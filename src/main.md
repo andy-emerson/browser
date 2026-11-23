@@ -508,7 +508,7 @@ living untrusted page is blocked by them from its next request
 impl Browser {
     fn launch(window: Rc<Window>, proxy: EventLoopProxy<AppEvent>) -> Browser {
         let container = wrapper::Container::new(&window);
-        let data = data_dir();
+        let (data, move_notice) = data_dir();
         delete_old_site_data(&data);
         let rules = content_rules(&data);
         let lists = Lists::open(&data);
@@ -516,7 +516,7 @@ impl Browser {
         if let Some(a) = &aside {
             testlog::event!("navigator-damaged", { "kept": a.kept, "saving": a.saving });
         }
-        let notice = aside.map(|a| a.notice).unwrap_or_default();
+        let notice = [move_notice, aside.map(|a| a.notice)].into_iter().flatten().collect::<Vec<_>>().join(" ");
         let bar = wrapper::build_bar(&container, proxy.clone()).expect("navigation bar");
         let pane = wrapper::build_pane(&container, proxy.clone()).expect("menu pane");
         let drag = proxy.clone();
@@ -573,25 +573,40 @@ impl Browser {
 
 The browser keeps its files (the navigator, the compiled content rules and
 the block lists) in the folder `MAKO_DATA_DIR` names, or else in its own
-folder in the platform's data folder: `Mako` in Application Support on
-macOS, as Mac apps name theirs, and `mako-browser` in `~/.local/share` (or
-`XDG_DATA_HOME`) on Linux, lower case as XDG's are, and named as the
-package is, since `mako` there is already a notification daemon's. The
-integration tests set `MAKO_DATA_DIR` so that each run starts from a folder
-of its own. Pages keep nothing there (D46).
+folder in the platform's data folder: `org.makobrowser.mako` in
+Application Support on macOS, the bundle identifier of `Mako.app`, since a
+plain `Mako` could be another product's (G29 lists three) and APFS ignores
+case; and `mako-browser` in `~/.local/share` (or `XDG_DATA_HOME`) on Linux,
+lower case as XDG's are, and named as the package is, since `mako` there is
+already a notification daemon's. The browser can't tell which bundle it
+runs in, so `Mako Debug.app` (`org.makobrowser.mako.debug`) uses the same
+folder. If the system gives no data folder (`dirs::data_dir`, which fails
+only without a home folder), the folder is the same name in the current
+folder, and nothing is moved: an old folder there isn't known to be the
+user's. The integration tests set `MAKO_DATA_DIR` so that each run starts
+from a folder of its own. Pages keep nothing there (D46).
+
+`data_dir` gives the folder, and the notice for the pane if the folder
+from before the name couldn't be moved (below).
 
 ```rust
 #[cfg(target_os = "macos")]
-const DATA_FOLDER: &str = "Mako";
+const DATA_FOLDER: &str = "org.makobrowser.mako";
 #[cfg(not(target_os = "macos"))]
 const DATA_FOLDER: &str = "mako-browser";
 
-fn data_dir() -> PathBuf {
+fn data_dir() -> (PathBuf, Option<String>) {
     if let Ok(dir) = std::env::var("MAKO_DATA_DIR") {
-        return PathBuf::from(dir);
+        return (PathBuf::from(dir), None);
     }
-    let base = dirs::data_dir().unwrap_or_else(|| PathBuf::from("."));
-    carry_over(&base.join(OLD_DATA_FOLDER), base.join(DATA_FOLDER))
+    default_data_dir(dirs::data_dir())
+}
+
+fn default_data_dir(base: Option<PathBuf>) -> (PathBuf, Option<String>) {
+    match base {
+        Some(base) => carry_over(&base.join(OLD_DATA_FOLDER), base.join(DATA_FOLDER)),
+        None => (PathBuf::from(".").join(DATA_FOLDER), None),
+    }
 }
 ```
 
@@ -601,29 +616,49 @@ over, the default folder is moved once: at launch, if the old folder
 exists and the new one doesn't, the old one is renamed to the new (both
 are in the same data folder, so nothing is copied). Anything at the new
 path, even a link to nothing, counts as there, and then nothing is moved
-and the old folder is left as it is. If the move fails, it is reported on
-standard error and the browser uses the old folder for this run, so
-nothing the user had is lost; the next launch tries again. A folder named
-by `MAKO_DATA_DIR` is never moved. Once no installation from before the
-name is left, this can go.
+and the old folder is left as it is.
+
+A rename that fails is looked at again. If the new folder is there by
+now, another instance started at the same moment has just moved it (this
+one's rename found the old folder gone), and the new folder is used, with
+nothing to say. Otherwise the browser uses the old folder for this run, so
+nothing the user had is lost, and says so: on standard error, and in the
+pane's notice, as for a navigator file it can't read (`ui.md`), since a
+user who starts the app from Finder sees no standard error. The next
+launch tries again. A folder named by `MAKO_DATA_DIR` is never moved.
+Once no installation from before the name is left, this can go.
 
 ```rust
 const OLD_DATA_FOLDER: &str = "untitled-browser";
 
-fn carry_over(old: &Path, new: PathBuf) -> PathBuf {
+fn carry_over(old: &Path, new: PathBuf) -> (PathBuf, Option<String>) {
     if std::fs::symlink_metadata(&new).is_ok() || std::fs::symlink_metadata(old).is_err() {
-        return new;
+        return (new, None);
     }
     match std::fs::rename(old, &new) {
         Ok(()) => {
             testlog::event!("data-folder-moved", {});
-            new
+            (new, None)
         }
-        Err(e) => {
-            eprintln!("the data folder couldn't be moved from {} to {}: {e}", old.display(), new.display());
-            old.to_path_buf()
-        }
+        Err(e) => not_moved(old, new, &e),
     }
+}
+```
+
+```rust
+fn not_moved(old: &Path, new: PathBuf, e: &std::io::Error) -> (PathBuf, Option<String>) {
+    if std::fs::symlink_metadata(&new).is_ok() {
+        return (new, None);
+    }
+    eprintln!("the data folder couldn't be moved from {} to {}: {e}", old.display(), new.display());
+    testlog::event!("data-folder-not-moved", { "error": e.to_string() });
+    let notice = format!(
+        "Your data from before the name Mako couldn't be moved from {} to {} ({e}). \
+         The browser uses the old folder this time, and tries again at the next launch.",
+        old.display(),
+        new.display()
+    );
+    (old.to_path_buf(), Some(notice))
 }
 ```
 
@@ -1019,7 +1054,7 @@ impl Browser {
     fn push_notice_panel(&self) {
         let open = self.ui.notice_open();
         testlog::event!("notice-panel", { "open": open });
-        let _ = self.bar.evaluate_script(&format!("window.ub && window.ub.noticePanel({open});"));
+        let _ = self.bar.evaluate_script(&format!("window.mako && window.mako.noticePanel({open});"));
     }
 }
 ```
@@ -1115,7 +1150,7 @@ notice goes.
 ```rust
 impl Browser {
     fn bar_dropped(&mut self, item: &str, from_view: bool) {
-        let _ = self.bar.evaluate_script("window.ub && window.ub.clearNotice();");
+        let _ = self.bar.evaluate_script("window.mako && window.mako.clearNotice();");
         match self.refused_from_page(item, from_view) {
             Some(why) => {
                 let slot = self.focused().unwrap_or_default();
@@ -1160,7 +1195,7 @@ doesn't know changes nothing. The pane's page saying it is ready is sent the
 pane's state, and in a test-hooks build the first time given the test
 hooks' navigation, as the bar is. Any action other than the pane saying it is
 ready is the user acting, so it clears the pane's notice and the bar's: the
-bar is told to hide its notice (`window.ub.clearNotice`) before the action
+bar is told to hide its notice (`window.mako.clearNotice`) before the action
 is applied, so a notice the action itself brings (a page that couldn't be
 opened) still shows. This adds no message from the bar: the pane's message
 was validated by the UI (`ui.md`) like every other.
@@ -1171,7 +1206,7 @@ impl Browser {
         testlog::event!("pane-message", { "message": format!("{message:?}") });
         if !matches!(message, PaneMessage::Ready {}) {
             self.ui.set_pane_notice(String::new());
-            let _ = self.bar.evaluate_script("window.ub && window.ub.clearNotice();");
+            let _ = self.bar.evaluate_script("window.mako && window.mako.clearNotice();");
         }
         let changed = match message {
             PaneMessage::Ready {} => {
@@ -1382,7 +1417,7 @@ impl Browser {
             LauncherMessage::Terminal {} => {
                 testlog::event!("launcher-message", { "entry": id, "message": "Terminal" });
                 if self.ui.rows.choose_terminal(id) {
-                    let _ = self.bar.evaluate_script("window.ub && window.ub.clearNotice();");
+                    let _ = self.bar.evaluate_script("window.mako && window.mako.clearNotice();");
                     self.stop(id);
                     self.apply();
                 }
@@ -1428,7 +1463,7 @@ bar's old notice goes.
 ```rust
 impl Browser {
     fn dropped(&mut self, id: &str, items: &[String], from_view: bool) {
-        let _ = self.bar.evaluate_script("window.ub && window.ub.clearNotice();");
+        let _ = self.bar.evaluate_script("window.mako && window.mako.clearNotice();");
         let mut urls = Vec::new();
         let mut refused = None;
         for item in items {
@@ -2467,7 +2502,7 @@ impl Browser {
                 "trust": if state.trusted { "trusted" } else { "untrusted" },
             },
         );
-        update_bar(&self.bar, &format!("window.ub && window.ub.update({json});"), seq);
+        update_bar(&self.bar, &format!("window.mako && window.mako.update({json});"), seq);
     }
 }
 ```
@@ -2524,7 +2559,7 @@ impl Browser {
         let state = self.ui.downloads.state(wrapper::CAN_PAUSE);
         testlog::event!("downloads", state);
         let json = serde_json::to_string(&state).expect("the downloads' state serializes");
-        let _ = self.bar.evaluate_script(&format!("window.ub && window.ub.downloads({json});"));
+        let _ = self.bar.evaluate_script(&format!("window.mako && window.mako.downloads({json});"));
     }
 }
 ```
@@ -2538,7 +2573,7 @@ impl Browser {
         let state = self.ui.pane(|id| self.running.contains_key(id));
         testlog::event!("pane", state);
         let json = serde_json::to_string(&state).expect("the pane's state serializes");
-        let _ = self.pane.evaluate_script(&format!("window.ub && window.ub.update({json});"));
+        let _ = self.pane.evaluate_script(&format!("window.mako && window.mako.update({json});"));
     }
 }
 ```
@@ -2594,10 +2629,11 @@ asks for nothing. That holds on Linux (the `trust-switch-loads` scenario:
 no listed request a running page asks for after its view is dropped
 reaches the server, and a page mid-load at the flip sends none); on macOS
 `end_page` does nothing, and a page ends when its view is freed, so it
-may still ask for requests for a moment after the flip. M5's Mac session
-of 2026-11-22 measured that moment (Q33): requests stop when the flood
-row closes, and views are freed within about 60 ms; how many a page asks
-for within it wasn't counted. Then the event loop's `apply` gives each
+may still ask for requests for a moment after the flip. At M5's Mac
+session of 2026-11-22 (`docs/plans/M5-mac-sessions.md`) the flood page's
+requests stopped when its row closed, and flipped views were freed within
+about 60 ms. Q33 still open: how many requests a page asks for in that
+moment wasn't counted. Then the event loop's `apply` gives each
 page on screen a new view at once, loading the page's address as the navigator holds it; every
 other row waits unloaded until it is selected, as any row without a view
 does. Every web view goes together, so a pop-up and its opener, which
@@ -4250,31 +4286,31 @@ fn run_live_step(browser: &mut Browser, target: &str, message: serde_json::Value
 the message as a label the tests can wait for. A script of the browser's
 own, not the view's page's, lists each element the page names: by its id,
 or, for an element the page makes many of and gives no id (the pane's rows
-and what is in them, the downloads list's controls), by a `data-ub`
+and what is in them, the downloads list's controls), by a `data-mako`
 attribute; for the bar every button too, so the tests can check that none
 sits right of the address field (D131). For each it gives its name (the
-`data-ub`, or `<tag>#<id>`, as `button#shield`), its rectangle as
+`data-mako`, or `<tag>#<id>`, as `button#shield`), its rectangle as
 `[x, y, width, height]`, whether it can be seen (it has a size, and
 neither it nor what holds it is hidden or fully transparent), its
 `aria-pressed` (the shield's state, D154), its tag, whether it is a
 disabled control (`disabled`, the notice icon's state, D141), whether it
 has the page's keyboard focus (`focused`), and for an element the page
-marks `data-ub-text` (the notice panel's text, its live region) its text.
+marks `data-mako-text` (the notice panel's text, its live region) its text.
 
 ```rust
 #[cfg(feature = "test-hooks")]
 fn log_rects(view: &WebView, event: &'static str, label: String) {
-    let selector = if event == "bar-rects" { "[data-ub], [id], button" } else { "[data-ub], [id]" };
+    let selector = if event == "bar-rects" { "[data-mako], [id], button" } else { "[data-mako], [id]" };
     let script = format!(
         "[...document.querySelectorAll('{selector}')].map((el) => {{ \
             const r = el.getBoundingClientRect(); \
             const seen = r.width > 0 && r.height > 0 \
                 && el.checkVisibility({{ opacityProperty: true, visibilityProperty: true }}); \
-            return {{ ub: el.dataset.ub || el.tagName.toLowerCase() + '#' + el.id, \
+            return {{ mako: el.dataset.mako || el.tagName.toLowerCase() + '#' + el.id, \
                       rect: [r.x, r.y, r.width, r.height], visible: seen, \
                       pressed: el.getAttribute('aria-pressed'), tag: el.tagName.toLowerCase(), \
                       disabled: el.disabled === true, focused: el === document.activeElement, \
-                      text: el.hasAttribute('data-ub-text') ? el.textContent : null }}; }})"
+                      text: el.hasAttribute('data-mako-text') ? el.textContent : null }}; }})"
     );
     let _ = view.evaluate_script_with_callback(&script, move |json| {
         let items: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
@@ -4285,17 +4321,17 @@ fn log_rects(view: &WebView, event: &'static str, label: String) {
 
 The `ui-rects` step (below) reads each view's elements with a script of
 the browser's own, not the view's page's (`RECTS`): each element the page
-names, by its `data-ub` or as `<tag>#<id>`, its rectangle as
+names, by its `data-mako` or as `<tag>#<id>`, its rectangle as
 `[x, y, width, height]`, and whether it can be seen, as `log_rects` reads
 them.
 
 ```rust
 #[cfg(feature = "test-hooks")]
-const RECTS: &str = "[...document.querySelectorAll('[data-ub], [id]')].map((el) => { \
+const RECTS: &str = "[...document.querySelectorAll('[data-mako], [id]')].map((el) => { \
     const r = el.getBoundingClientRect(); \
     const seen = r.width > 0 && r.height > 0 \
         && el.checkVisibility({ opacityProperty: true, visibilityProperty: true }); \
-    return { ub: el.dataset.ub || el.tagName.toLowerCase() + '#' + el.id, rect: [r.x, r.y, r.width, r.height], \
+    return { mako: el.dataset.mako || el.tagName.toLowerCase() + '#' + el.id, rect: [r.x, r.y, r.width, r.height], \
              visible: seen }; })";
 ```
 
@@ -4394,7 +4430,7 @@ fn drive_terminal(browser: &Browser, target: &str, text: &str) {
             ));
         }
         _ => {
-            let _ = t.view.evaluate_script_with_callback("window.ub.screen()", move |screen| {
+            let _ = t.view.evaluate_script_with_callback("window.mako.screen()", move |screen| {
                 let text: String = serde_json::from_str(&screen).unwrap_or(screen);
                 testlog::event!("screen", { "entry": id, "text": text });
             });

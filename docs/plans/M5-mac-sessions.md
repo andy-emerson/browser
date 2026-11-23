@@ -1,0 +1,119 @@
+# M5 part 1: the Agent's record of the Mac sessions
+
+## Mac session 2026-11-21 evening (debug app, build at session start)
+- 180/181 sleep: PASS (wake trigger, both due, helper 8s, installed).
+- 49: PASS. 50: not run (needs a real sign-in). 51: PASS for store and data folder (block-lists, content-rules, navigator.toml); ~/Library check not run (sandbox can't see it).
+- 52: PASS (site-data gone, navigator.toml unchanged md5).
+- 53: deferred (drags from Finder, with the drops section).
+- 54, 55, 56: PASS (server log: no from=probe from the file: page; all three from the local page).
+- 57: httpbin refuses redirects to internal names ("Forbidden redirect target"); local fallback PASS.
+- 58: PASS.
+- 59, 60, 61: PASS (own full-screen window, no notice; f typed, stays).
+- 62: Esc ends it, pane/pair as before: PASS. The ⌘` part not run (the full-screen window is its own Space; ⌘` did nothing).
+- 64: PASS ("refused: TypeError").
+- 65, 66: not run (video site; green-button Space switching).
+- 67: PASS (local and public PDF).
+- 68: PASS alone (page-closed, neighbour selected) and paired (example.com left unpaired).
+- 69: link and window.open open a row right after: PASS. **FAIL: "window.open in 10 seconds" opened a new row after 10 s** (expected refused, D96).
+- Observation F2: twice, the first click on a page just after selecting its row did nothing (view-clicked logged, button not activated); the next click, same place, worked. Pointer had moved from the pane to the button and rested 0.6–0.8 s.
+- 70: PASS (each opens an "Empty / Empty" row right after; field shows about:blank for both).
+- F2 reproduced 4 times; every failing click was within ~4 px of an earlier click in that page, made before the page was hidden; the retry 1 px away worked. Hypothesis (unchecked): the guard's "same screen place teaches nothing" (A8) still holds the place from before the pointer left, so coming back to the same pixel learns nothing and the click is held. Probably both systems.
+- 71: PASS. 72: both "no access: TypeError", no prompt (navigator.mediaDevices absent on the Mac).
+- 73, 74 (46x113, resized 54x140): PASS. 75–77: done earlier (T23 pastes). 78: zsh PASS (shown within 2 s, 100000); bash 3.2 (no bracketed paste) took about 2 minutes to echo, then 100000; browser responsive throughout.
+- 79, 80, 81, 82, 83, 84: PASS. 85, 86: not run.
+- 87: PASS (Ticks 9→64 while hidden; terminal at 60).
+- 88: pill New/Launcher, cursor in the bar's field: PASS. 89: PASS (via 68).
+- 90: list opens/closes, button always there: PASS (not re-checked "No downloads yet" this run). The list scrolls once it overflows.
+- 91: PASS (two GETs, Finished, reload not Stop, 100000 bytes, rw-------); quick double click: two rows, two files, both Finished.
+- 94: PASS (Cancel right after Resume stays Cancelled, file stops at 9.6 MB; three Pause/Resume pairs each went on; one file, 20000000, Finished; three download-resumed lines, wry-name null).
+- 97: PASS (Failed). 98: PASS ("named (1)", "_ (1).._escape.txt", é…(1).txt, all in Downloads).
+- 99: PASS. 100: PASS (both Download Linked File, Download Image pixel (1).svg, plain-HTTP refused with the notice, Open Link in New Window opens Probe, hooked added true). 106: PASS (Copy Link, ⌘A/⌘V in the field, download then click opens Arrived as a row).
+- F2 refined: also after the pointer comes back into the page from the bar's downloads list; moving within the page first always fixed it. Possibly a computer-use teleport effect (one move event on entry); needs a harness check before calling it a bug.
+- 103, 104, 105: PASS (cookie shared, link kept, result reached the opener, row closed and opener selected; paired opener refused full screen "refused: TypeError").
+- Tool limit: with a page dialog showing, full-screen clicks were refused by the computer-use tool ("could not verify which document"); background app_* tools work. 112 (resize with a prompt) not run for that reason.
+- 109: PASS. 111: PASS. 113 (done with a confirm, not a prompt): clicks/scroll/typing on the dimmed page did nothing; the confirm survived a row change and took Esc: PASS. 114: PASS (headed 127.0.0.1).
+- **115: FAIL (F4).** While a dialog waits in a hidden row, the shown row's page is drawn dimmed grey (no box), on every other row I selected; it stays usable (Tab, click on a link worked). The grey goes once the hidden dialog is answered. Back on the dialogs row the alert is there and takes Return.
+- F3 (once): right after a click in a page, an immediate click on the address field didn't focus it; a second click did.
+- F4 more: with a pair, a dialog in one half dims BOTH halves (the other page grey too, still usable). The dim goes when the dialog is answered or its page is closed.
+- 129 (pair part): alert in one half stays when the other half is focused and reloaded: PASS (apart from F4's grey).
+- 117: Alert 1→2→3 on OK: PASS. While the loop page loads the bar's button is Stop, so Reload can't be clicked; Stop leaves the alert (as 128 expects). Closing the row ended it, no crash. CPU not watched.
+- 119: PASS (no box after reload or in a new row; trusted asked once; then no box either way).
+- 120: PASS (box on 127.0.0.1:8000 and localhost:8001; port 8001 never got a sign-in).
+- 121: PASS (me:wrong once, box back with "me" filled; right signs in; after the change one request with right, then changed). **F5:** the first request to /auth-strict carried `me:pw`, the password kept for realm "Test pages" on the same host, before any box: a kept password is sent to another realm on the same server (WebKit's own preemptive send, probably). To check on Linux and against T18's "for that server and realm".
+- 101: PASS. 122: PASS (box each time, Cancel shows "Not signed in", trusted too; no keychain item for localhost, grep finds nothing). 123: PASS (one 401, image with no box, reload no box).
+- 51 (Library part): no site data. ~/Library/WebKit holds ContentRuleLists from older builds (Nov 14–19: block-lists-1/2/3, untitled-request-policy; ~130 MB), none written today: leftovers the current sweep can't see (it sweeps its own store). F6, minor; the user may want them deleted.
+- Mac shell: the browser's own terminal works as a shell on the Mac for these checks.
+- 124: PASS (while the box showed keydown/keyup/mousemove didn't move; after Esc keyup 0; held Esc on a confirm added no keydown). 125: not run (⌘Tab needs a system-keys grant).
+- 126: partly via 120 (typing an address while a sign-in box shows navigates and the box goes); Stop/Back variants not run.
+- 127: alert + Reload: the alert goes and the page reloads at once: PASS. Other variants not run.
+- 128: PASS (Stop leaves the alert over the page; button back to Reload; OK answers it).
+- 167: greys by eye in dark mode (field frame, pane, list, panel, launcher): PASS; light mode not looked at.
+- 170: no trust.toml: PASS. 174: PASS (filled after restart). 175: PASS (download finished across the flip).
+- 177, 178: PASS (trusted: all loaded on 127.0.0.1; file: probe still refused). 179: by log, lists installed before the first update at launch.
+- Own lists (second instance started from a browser terminal with command E's variables; data folder Browser/ub-check-data-own, log Browser/own.jsonl):
+  - 182: PASS (both lists fetched, set 1, blocking 9, hiding 5).
+  - 183, 184, 185, 186: PASS.
+  - 187: PASS on requests (no request for ub-page-blocked or ub-docpop; ub-popup loads). Seen: for a blocked page the old page stays on screen with the old address in the field, and its pill is renamed "localhost": no error page. O7.
+- 189: PASS.
+- **190 / Q33 measurement: F8.** Flood page opened trusted, shield flipped after 3 s. After the flip (entry-stopped at t0): 12 more requests within 60 ms, then ONE REQUEST A SECOND, without end: still going at t0+47 s, and still going after the flood row was closed (closed at t0+31.6 s, requests at t0+47 s). The old trusted page keeps running, throttled to 1 Hz, after its view is gone. Command F at t0+~25 s gave 19.
+- F8 continued: the 1-per-second requests stopped only when that browser quit.
+- 191: PASS (printed "the kept block lists couldn't be loaded: the record names no rule list", lists fetched again, set 2, page blocked as 183).
+- 192: PASS (each data folder kept its own lists: ads.html blocked at once with the usual folder, lists.html at once with the own folder).
+- 188: not run.
+- 193: PASS unscrolled (button still, scrollbar moved by the block, click "the grow button"); scrolled variant not done (one wheel tick scrolls too far to keep the button in view).
+- 194: PASS (swap; still click nothing; still right-click no menu, though it selected the word "the" under the pointer, O9; after a pixel move "THE AD").
+- 195: PASS while scrolled: pointer on a Line for 10 s with blocks added every 3 s, then on the bar for 10 s: the lines stayed still. The at-the-top part inconclusive (identical pink blocks).
+- 196: item 1 (link) stays still: PASS, but only when the pointer reached it by a move inside the page; arriving straight from the bar it moved down. **Item 2 (button inside a web component): FAIL (F9), twice: it moved down by the block's height, the pointer resting on it.** Item 3 (plain text in main): moves down: PASS. Items 4, 5 not checked.
+- F2 explained (likely): the first pointer event after the pointer enters a page from outside it (bar, pane, downloads list) isn't learned: a single teleported move from outside leaves the guard and the anchoring with nothing under the pointer, so the click is held and nothing is anchored. A hand entering makes many events, so this may be an automation-only effect; the harness can check it (one synthetic move from outside onto a button, then click).
+- 197: pop-up part PASS (button exactly still, click lands); the opener part not redone (193 covers a normal page).
+- 198: PASS (listed.html opens as a row, BLOCKED/BLOCKED/loaded; after closing the opener's row and reloading; after two flips and reload). 199: PASS (trusted opener's pop-up: all loaded).
+- Seen: the usual data folder's navigator now holds many "Terminal" rows from earlier runs (each shows a fresh shell); expected by design, just clutter.
+- 164: via the menu's Quit (⌘Q needs a system-keys grant): PASS (hop row saved as ?left=2, navigator-saved, no quit event, no crash report). The shell-process part not checked.
+- Drops: 139 PASS (pixel.svg from Finder opens in the launcher's row). 145 file part PASS ("files: pixel.svg"). 146 file part PASS (nothing; logged Refuse(Dropped)). 147 PASS (page-drop-marked then navigation Refuse(Dropped), same address). 144 data link onto the field PASS (error page "This link was refused", logged drag-on-drop-target and Refuse(FromPage)); web, file, blob links not done (my drags of them didn't start).
+- O10: after dragging from Finder, the first click on the address field (window inactive) only activates the window; the field doesn't take the keyboard until a second click.
+- 153, 154, 155: PASS (refused at load; click-2; key-3; refused late, paste still key-3). Note against F1: a late clipboard write is refused on the Mac, but a late window.open is not.
+- Not run this session: 50, 53, 62 (⌘` part), 65, 66, 85, 86, 112, 116, 125, 126 (Stop/Back), 127 (other variants), 131–138, 140–143, 144 (web/file/blob), 148–152, 156, 157, 159, 161–163, 165, 166, 168, 169, 171–173, 176, 188, 196 (items 4, 5), 200–202; the Mac dialog-cap measurement.
+
+## Mac session 2026-11-22 morning (debug build of m5-macfix, ce98fc6 + 2e91a4a)
+- Launch hang before: the rebuilt app waited on macOS's Desktop-folder prompt (sample: open() of debug.log); a Downloads-folder prompt likewise at the first download. Both allowed by the Human.
+- 69 / F1: FIXED. "window.open in 10 seconds" -> "refused"; the window.open button still opens Arrived as a row.
+- 115 / F4: FIXED. Alert in a hidden row: the shown row (Anchoring) not grey (arrange dimmed null), clicks work; back on Dialogs the alert is there, takes Return.
+- 116 / F4: FIXED. Paired Dialogs+Copy: prompt grey only on its half; the other half took a click and typing; prompt answered "answered".
+- 129 (pair part): PASS. Alert in Dialogs half stays while the Copy half is focused and reloaded (page-load logged). The first Reload click right after a click into the page was not taken (no page-load); the second was (F2-like, automation).
+- 112: PASS for the box (centred, everything in view, wider/taller, narrower/shorter, unpaired). O11: the page under the dialog isn't redrawn at the new size until the dialog is answered (dark area beside the stale page); likely WebKit (the page's process waits on the dialog), not checked against Safari.
+- 190 / F8: STILL FAILS. view-freed logged 0 times in the session (7 views built, rows closed). Tracker requests ~193/s until the flood row closed (t+10.6 s after the flip), then 3/s without end. The probe says no WKWebView is freed: something keeps them.
+- 196 / F9: STILL FAILS. Item 2 (button in an open shadow root) moved down by the block, pointer reached by moves inside the page. Linux's integration test of the same passes.
+- 95: PASS. Pause, Resume twice quickly: one download-resumed, Resume greyed, one entry, big (13).bin 20000000 bytes, Finished; no second file.
+
+## 2026-11-22 12:40, debug build of m5-macfix 0076a86 (F8 fix 532ca43, F9 fix 0076a86); data and log now in ~/ub-check (no Desktop prompt)
+- F8: STILL FAILS. Flood page, trust flip twice, row closed: 4 view-built, 0 view-freed; 3 req/s after close. heap: 4 WryWebView + 2 KVO-subclassed WryWebView alive (2 chrome + 4 content = none freed); 6 WryNavigationDelegate, 4 UntitledFrontDelegate, 4 UntitledFreedWatch alive. leaks: 4 unreachable cycles of _NSLocalEventObserver + block (the click monitors, which hold the view weakly; not the views). leaks --traceTree (conservative, so pointers may be weak): one view referenced from TaoWindow._lastLeftHit; another from WebKit::NavigationState via WTF::RunLoop. Files on the Mac: ~/ub-check/leaks.txt, trace.txt.
+- F9: STILL FAILS with 0076a86: item 2 moved down by the block (pointer reached via the page, over the padding, onto the button); item 1 above stayed.
+- 127: PASS (alert+Reload, alert+typed address, Back/alert/Forward/Back, confirm+Reload, prompt+Reload, logger sign-in+Reload: each dialog went and the page changed at once).
+- 126: PASS (sign-in box: typed address opens Arrived; Stop keeps dialogs.html; Back goes back; no "Not signed in", no crash). Index-first variant not done (Back went to the page before).
+- 135: PASS for prompt + close row (neighbour selected, no crash) and prompt + shield flips; the drop part not done.
+- 136: no sign-in box anywhere. self-signed and expired badssl: nothing shown at all, the old page stays and the field goes back to it (same class as O7: a refused load leaves the old page, no message). client.badssl.com: the server's "400 No required SSL certificate was sent", no box.
+- 138: PASS: window close with an alert quits at once (process gone, no crash report); kill -TERM with a confirm up: gone within 0.5 s, navigator-saved + quit logged. Exit status not seen (launched by open).
+- 157: PASS (system picker; pixel.svg (113 bytes), file.bin (100000 bytes); cancel changed nothing).
+- 162: PASS (prompt field ⌘A ⌘C ⌘V ⌘X ⌘Z; sign-in password ⌘C copied nothing: name field pasted the older clipboard).
+- 172 (part): PASS: the error page stays over the page through two shield flips (row change not done).
+- 173: PASS (from the page straight to the shield, click: flips at once, both ways).
+
+## 2026-11-22 13:10, debug build of m5-macfix ce70dd1 (the right tarball at last)
+- The 12:40 run was of a STALE tarball: device_commit_files sent the previous file (same size, no new code) when committed right after git archive. Requests 12 and 18 built old code; request 19 (re-sent, checked by grep) built ce70dd1. The debug binary then failed its signature (SIGKILL, Code Signature Invalid); fixed by copy+mv and `codesign -f -s -`.
+- F8: FIXED. Trust flips: each replaced view logs view-dropped (retain_count 6, wry delegates null, front 2, navigator_holders 1) and view-freed 35-60 ms later. Closing the flood row: view-freed at once; the server's tracker requests stop at that second (none after).
+- F9: FIXED. Trace: take on the padding (div#i2), then mousemove onto the button: chooses the button in the shadow root; on the insertion, adjust moved 162, scrolled 162 (sy 480 -> 642); item 2 stays at the same screen place, item 1 scrolls off.
+
+## 2026-11-22 14:37, debug build of m5-macfix 102ecb1 (the ties; checked in the tarball before building; re-signed)
+- 135: PASS both ways (prompt then close its row: view-dropped then view-freed, no crash; prompt then shield flip: box gone, no crash).
+- Download across a drop: PASS. Slow download started, its row closed 2 s in (view-dropped with front 3, view-freed at once); the download went on and ended Finished, big (15).bin 20000000 bytes; no crash report. (The Downloads-folder prompt came again after re-signing; the Human allowed it.)
+- 196: PASS (item 2 held; the inserted block above, item 2 at the same place).
+- 190: PASS (two flips: each replaced view dropped and freed; closing the flood row frees its view and the server's requests stop in that second).
+
+## 2026-11-22 15:0x, m5/merge 50852f8 on the Mac (request 25): plain and test-hooks builds with no warnings; cargo test all pass (lib 334 passed, 3 ignored; every other suite ok).
+
+## 2026-11-22 16:55-17:05, debug build of 50852f8 (computer use, the Human away)
+- 140: PASS (arrived.html, pixel.svg, test.pdf dragged together onto a launcher: arrived.html in the launcher's row, the two others each in a new row after it, in that order).
+- 141: PASS (example.com text from TextEdit onto a launcher opens it in the launcher's row; hello world: the launcher stays, notice "Not an address. Type a web address, such as example.com").
+- O12 (new, to check): one click on New right after the click that brought the window forward opened two launchers 50 ms apart (entry-opened e131 and e133 at 935.213 and 935.262). Not seen with a single click on an already active window (e125).
+- 144: PASS for the web link (opens example.com in the row), the data link and the blob link ("This link was refused", the field holding the link's address; navigation Refuse(FromPage); drag-on-drop-target logged; no drop-via-wry). The file link's drag doesn't start (as on 2026-11-21): nothing dropped.
+- 131: not run: the computer-use tool refuses pointer moves over the browser while a page dialog is up, so a drag can't be carried onto the shield. For the Human.

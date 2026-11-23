@@ -189,7 +189,7 @@ fn the_binary_holds_the_test_hooks_only_in_a_test_hooks_build() {
     }
 }
 
-// `window.ub.screen()`, the terminal's text for the tests, is a test hook
+// `window.mako.screen()`, the terminal's text for the tests, is a test hook
 // too. The terminal page embedded in the binary (found from its title to its
 // `</html>`) must not define it in a plain build, and the binary must hold
 // no such definition anywhere else. In a test-hooks build some definition
@@ -220,16 +220,16 @@ fn loose_screen() -> regex::bytes::Regex {
 }
 
 #[test]
-fn window_ub_screen_is_only_in_a_test_hooks_build() {
-    let old = b"window.ub = {\n    screen() {\n      const lines = [];";
+fn window_mako_screen_is_only_in_a_test_hooks_build() {
+    let old = b"window.mako = {\n    screen() {\n      const lines = [];";
     assert!(strict_screen().is_match(old) && loose_screen().is_match(old), "control: the old definition is found");
-    assert!(!strict_screen().is_match(b"t.view.evaluate_script(\"window.ub.screen()\")"), "control: a call isn't a definition");
+    assert!(!strict_screen().is_match(b"t.view.evaluate_script(\"window.mako.screen()\")"), "control: a call isn't a definition");
     let (path, bin) = binary_bytes();
     let page = terminal_page(bin).expect("control: the terminal page is embedded in the binary");
     assert!(contains(page, "pasted()") && contains(page, "new Terminal("), "control: it is the real page");
     let lossy = |m: regex::bytes::Match| String::from_utf8_lossy(m.as_bytes()).into_owned();
     if cfg!(feature = "test-hooks") {
-        assert!(strict_screen().is_match(bin), "a test-hooks build should supply window.ub.screen ({path})");
+        assert!(strict_screen().is_match(bin), "a test-hooks build should supply window.mako.screen ({path})");
     } else {
         let in_page: Vec<String> = loose_screen().find_iter(page).map(lossy).collect();
         assert!(in_page.is_empty(), "the plain binary's terminal page defines screen: {in_page:?}");

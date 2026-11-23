@@ -586,7 +586,7 @@ main can put the focus on its side (D38). It takes no drops.
 ```rust
 pub fn build_error_page(container: &Container, to: &ViewSender, refusal: &ui::Refusal) -> wry::Result<WebView> {
     let data = serde_json::to_string(refusal).expect("a refusal is strings");
-    let setup = format!("window.ubRefusal = Object.freeze({data});");
+    let setup = format!("window.makoRefusal = Object.freeze({data});");
     let me = to.clone();
     let view = build_trusted_view(container, ERROR_PAGE, "error", to.proxy.clone(), Some(setup), None, move |raw| {
         ui::parse_error_page(raw).map(|message| me.event(ViewEvent::ErrorPage(message)))
@@ -626,13 +626,13 @@ There can be several terminals, so a terminal's messages carry its view key
 on it are reported like a content view's.
 
 The terminal page is told the paste size limit by its setup script, which
-defines a frozen `window.ubLimits` before the page runs. The page then
+defines a frozen `window.makoLimits` before the page runs. The page then
 refuses an oversized paste itself, with the same limit the viewer holds the
 messages to (`viewer::MAX_PASTE_BYTES`), so the two can't disagree.
 
 ```rust
 pub fn build_terminal(container: &Container, to: &ViewSender) -> wry::Result<WebView> {
-    let limits = format!("window.ubLimits = Object.freeze({{ maxPaste: {} }});", viewer::MAX_PASTE_BYTES);
+    let limits = format!("window.makoLimits = Object.freeze({{ maxPaste: {} }});", viewer::MAX_PASTE_BYTES);
     let setup = format!("{limits}\n{}", terminal_test_hooks());
     let me = to.clone();
     let view = build_trusted_view(container, TERMINAL_PAGE, "terminal", to.proxy.clone(), Some(setup), None, move |raw| {
@@ -645,7 +645,7 @@ pub fn build_terminal(container: &Container, to: &ViewSender) -> wry::Result<Web
 
 In a test-hooks build the setup script also carries the terminal's test
 hook, `assets/terminal/test-hooks.js`, which gives the page a
-`window.ub.screen()` for the integration tests to read the terminal's text
+`window.mako.screen()` for the integration tests to read the terminal's text
 with. The shipped page has no such function, and a plain build doesn't
 include the file. That file's own comments say how it reaches the
 terminal from outside the page.

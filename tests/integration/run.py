@@ -1357,7 +1357,7 @@ def scenario_launcher_pair():
         for side in ["right", "left"]:
             r = launcher_pair_run(mover, side)
             label = f"launcher pair ({mover} paired on the {side})"
-            btn = [i for i in r.get("items") or [] if i.get("ub") == LAUNCHER_TERMINAL and i.get("view") == "launcher"]
+            btn = [i for i in r.get("items") or [] if i.get("mako") == LAUNCHER_TERMINAL and i.get("view") == "launcher"]
             check(f"{label}: the launcher's Terminal button is visible in its half",
                   bool(btn) and btn[0].get("visible") is True and bool(r.get("rect"))
                   and r["rect"][0] <= btn[0]["rect"][0] < r["rect"][0] + r["rect"][2], (btn, r.get("rect")))
@@ -3698,19 +3698,19 @@ def with_setup(steps, drive, takes_steps=True):
 #
 #   Step ["ui-rects", label]: asks each of our own views that exists (the
 #   bar, the pane, the shown launcher, and any other view of ours) for its
-#   elements the page names (by id, or by a `data-ub` attribute where it
+#   elements the page names (by id, or by a `data-mako` attribute where it
 #   gives no id), as ["pane-rects", label] asks the pane alone.
 #   ui-rects {label, items}  logged once, after every view asked has
-#            answered: `items` a list of {view, ub, rect, visible}, `view`
+#            answered: `items` a list of {view, mako, rect, visible}, `view`
 #            the view's name ("bar", "pane", "launcher", or another view's
-#            own name), `ub` and `visible` as pane-rects gives them, and
+#            own name), `mako` and `visible` as pane-rects gives them, and
 #            `rect` [x, y, width, height] in the window's coordinates (the
 #            view's place in the window added to the element's
 #            getBoundingClientRect()). A view that isn't on screen (the
 #            closed pane) reports its elements not visible, or none. Like
 #            pane-rects, a test-hooks script of Rust's, not the views' own.
 #   The launcher's Terminal button is its button#terminal (M5 T6, MN-P6:
-#   found by the page's own id, no data-ub). Where in the launcher it sits
+#   found by the page's own id, no data-mako). Where in the launcher it sits
 #   is the build's.
 #   MAKO_TEST_CHROME_NAV (main.md, "Our views' navigation") is given to the
 #   launcher's view once its page says it is ready (as to the bar's and the
@@ -3743,9 +3743,9 @@ def ui_rects(st, label):
     return [i for i in (items if isinstance(items, list) else []) if isinstance(i, dict)]
 
 
-def ui_shown(items, ub):
-    """The visible elements `ub` among a ui-rects answer's items."""
-    return [i for i in items or [] if i.get("ub") == ub and i.get("visible") is True]
+def ui_shown(items, name):
+    """The visible elements `name` among a ui-rects answer's items."""
+    return [i for i in items or [] if i.get("mako") == name and i.get("visible") is True]
 
 
 def terminal_button(st, what, timeout=WAIT):
@@ -5453,8 +5453,8 @@ def notice_icon(ev, label):
     {name: item}."""
     for e in ev:
         if e["event"] == "bar-rects" and e["detail"]["label"] == label:
-            return {i.get("ub"): i for i in e["detail"]["items"] if isinstance(i, dict)
-                    and i.get("ub") in ("button#notice", "section#notice-panel", "p#notice-text", BAR_FIELD)}
+            return {i.get("mako"): i for i in e["detail"]["items"] if isinstance(i, dict)
+                    and i.get("mako") in ("button#notice", "section#notice-panel", "p#notice-text", BAR_FIELD)}
     return {}
 
 
@@ -5586,12 +5586,12 @@ def scenario_notice_icon():
           bool(held) and all(d["url"] == "" and d.get("refused") is False for d in held), held)
 
 
-def bar_item(ev, label, ub):
-    """The item `ub` in the bar-rects answer `label` (the raw item: rect,
+def bar_item(ev, label, name):
+    """The item `name` in the bar-rects answer `label` (the raw item: rect,
     visible, disabled, focused, text), or {}."""
     for e in ev:
         if e["event"] == "bar-rects" and e["detail"]["label"] == label:
-            return next((i for i in e["detail"]["items"] if isinstance(i, dict) and i.get("ub") == ub), {})
+            return next((i for i in e["detail"]["items"] if isinstance(i, dict) and i.get("mako") == name), {})
     return {}
 
 
@@ -5686,7 +5686,7 @@ def scenario_notice_keyboard():
     for k, (key, _) in enumerate(want):
         items = [e for e in ev if e["event"] == "bar-rects" and e["detail"]["label"] == f"kb move {k}"]
         its = items[0]["detail"]["items"] if items else []
-        focused = next((i.get("ub") for i in its if i.get("focused") and i.get("ub") in
+        focused = next((i.get("mako") for i in its if i.get("focused") and i.get("mako") in
                         ("div#display", "button#shield", "button#notice")), None)
         got.append((key, focused, bar_item(ev, f"kb move {k}", "button#notice").get("disabled")))
     check(f"{label}: round 3: the focus moves field, shield, icon (Shift+Tab back from the icon to the shield and the "
@@ -6162,7 +6162,7 @@ def scenario_test_hooks():
     """The test hooks exist only in a test-hooks build: run with
     MAKO_EXIT_AFTER_MS and MAKO_TEST_LOG set, the plain binary neither exits by
     itself nor writes the log. (That neither binary holds the other's hook
-    names, window.ub.screen included, is tests/test_hooks.rs.)"""
+    names, window.mako.screen included, is tests/test_hooks.rs.)"""
     # Control: the test-hooks binary, with the same environment, exits by
     # itself and writes its log.
     proc, log = launch({"MAKO_TEST_SHELL": BASH}, ms=500)
@@ -6261,8 +6261,8 @@ def scenario_test_hooks():
 #            running: bool   whether the page has a running view (the dot).
 #   pane-rects {label, items}
 #            logged in answer to the step ["pane-rects", label]:
-#            the pane page's elements it names, each {ub, rect, visible}:
-#            `ub` the element's `data-ub`, or `<tag>#<id>` for one the page
+#            the pane page's elements it names, each {mako, rect, visible}:
+#            `mako` the element's `data-mako`, or `<tag>#<id>` for one the page
 #            gives an id instead (M5 T6, MN-P6), `rect` its
 #            getBoundingClientRect() as [x, y, width, height] in CSS pixels
 #            of the pane's view, `visible` whether it can be seen (its rect
@@ -6308,8 +6308,8 @@ def scenario_test_hooks():
 # M4 T9, as T17 changed it (D154): the trust switch's test-log events and
 # steps are listed under "M4, T17: the trust switch" below. The step
 # "bar-rects" LABEL, as "pane-rects", is for the bar's page: it logs
-# bar-rects {label, items}, each item {ub, rect, visible, tag} for an
-# element the page names and for every button (ub its `data-ub`, or
+# bar-rects {label, items}, each item {mako, rect, visible, tag} for an
+# element the page names and for every button (mako its `data-mako`, or
 # "<tag>#<id>"), rect in the bar view's CSS pixels. The address field is
 # div#display; the shield, button#shield, sits inside it, at its left end,
 # and no button is right of it (D131).
@@ -6327,7 +6327,7 @@ def scenario_test_hooks():
 #   arrange  gains `errors`: {entry: [x, y, w, h]} for each error page placed
 #   focus    gains `error` true when the focused page's error page took it
 #   bar-rects items gain `disabled` (a disabled control) and `text` (for an
-#            element marked data-ub-text: the notice panel's p#notice-text);
+#            element marked data-mako-text: the notice panel's p#notice-text);
 #            the notice icon is button#notice, its panel section#notice-panel
 #   chrome-message "NoticePanel { open: true }" / "... false }"
 #
@@ -8429,28 +8429,28 @@ PANE_AT = (0, 44)  # the pane's view in the window: at the left, below the bar (
 
 
 def pane_items(ev, label):
-    """The answer to the step ["pane-rects", label]: {ub: (rect,
+    """The answer to the step ["pane-rects", label]: {mako: (rect,
     visible)}, or None if none was logged."""
     for e in ev:
         if e["event"] == "pane-rects" and e["detail"]["label"] == label:
             items = e["detail"]["items"]
-            return {i.get("ub"): (i.get("rect"), i.get("visible")) for i in (items if isinstance(items, list) else [])
+            return {i.get("mako"): (i.get("rect"), i.get("visible")) for i in (items if isinstance(items, list) else [])
                     if isinstance(i, dict)}
     return None
 
 
-def pane_point(store, origin, label, ub, fx=0.5, fy=0.5):
-    """The screen point at (fx, fy) of element `ub` in the answer `label`
+def pane_point(store, origin, label, name, fx=0.5, fy=0.5):
+    """The screen point at (fx, fy) of element `name` in the answer `label`
     kept in `store`, with the window at `origin`; None if unknown."""
-    item = (store.get(label) or {}).get(ub)
+    item = (store.get(label) or {}).get(name)
     r = item[0] if item else None
     if not (isinstance(r, list) and len(r) == 4 and origin):
         return None
     return (origin[0] + PANE_AT[0] + int(r[0] + r[2] * fx), origin[1] + PANE_AT[1] + int(r[1] + r[3] * fy))
 
 
-def shown_in_pane(items, ub):
-    return bool(items) and ub in items and items[ub][1] is True
+def shown_in_pane(items, name):
+    return bool(items) and name in items and items[name][1] is True
 
 
 def marker_at(items, row, below):
@@ -8547,13 +8547,13 @@ def scenario_pane_ui():
             seen["rects"][label] = pane_items([hit], label) if hit else None
             return seen["rects"][label]
 
-        def at(label, ub, fx=0.5, fy=0.5):
-            return pane_point(seen["rects"], bo, label, ub, fx, fy)
+        def at(label, name, fx=0.5, fy=0.5):
+            return pane_point(seen["rects"], bo, label, name, fx, fy)
 
-        def hover(where, label, ub, shown):
+        def hover(where, label, name, shown):
             # The pane's answer `label` once the pane has redrawn after the
             # mouse moved `where`: asked again after each later redrawing
-            # until `ub` is `shown` (or hidden), since a redrawing of the
+            # until `name` is `shown` (or hidden), since a redrawing of the
             # pane's last change may come first. If it never is, the pane
             # stops redrawing and the wait fails, naming it.
             XCONN.drain()
@@ -8562,7 +8562,7 @@ def scenario_pane_ui():
             while drawn_after(PANE_AREA, f"the pane redrawn for {label}", since):
                 since = XCONN.drawn_count
                 got = rects(label)
-                if got is None or shown_in_pane(got, ub) == shown:
+                if got is None or shown_in_pane(got, name) == shown:
                     return
 
         def done(name, t):
@@ -8774,8 +8774,8 @@ def scenario_pane_ui_refresh():
             seen["rects"][label] = pane_items([hit], label) if hit else None
             return seen["rects"][label]
 
-        def at(label, ub, fx=0.5, fy=0.5):
-            return pane_point(seen["rects"], bo, label, ub, fx, fy)
+        def at(label, name, fx=0.5, fy=0.5):
+            return pane_point(seen["rects"], bo, label, name, fx, fy)
 
         def press(p):
             # Start the drag with a few small moves down, and wait for it to
@@ -9005,8 +9005,8 @@ def scenario_pane_folders():
             seen["rects"][label] = pane_items([hit], label) if hit else None
             return seen["rects"][label]
 
-        def at(label, ub, fx=0.5, fy=0.5):
-            return pane_point(seen["rects"], bo, label, ub, fx, fy)
+        def at(label, name, fx=0.5, fy=0.5):
+            return pane_point(seen["rects"], bo, label, name, fx, fy)
 
         def glide(p, q, steps=10):
             for i in range(1, steps + 1):
@@ -10007,6 +10007,33 @@ def scenario_old_data_folder():
           panes and [r.get("id") for r in panes[-1].get("rows", [])] == ["e6"], panes[-1:])
     check("old data folder: with both there, nothing is moved",
           not any(e["event"] == "data-folder-moved" for e in ev) and tree(old2) == before, tree(old2))
+
+    # A move that fails: the data folder made immutable (chattr +i, which
+    # holds for root too), so the rename is refused. The old folder is used,
+    # with its rows, and the pane says so, beside standard error.
+    home3 = WORK / f"old-data-stuck-home-{time.time_ns()}"
+    share3 = home3 / ".local" / "share"
+    old3, new3 = share3 / "untitled-browser", share3 / "mako-browser"
+    write_rows(old3, rows)
+    stuck = subprocess.run(["chattr", "+i", str(share3)], capture_output=True, text=True)
+    check("old data folder: control: the data folder can be made immutable", stuck.returncode == 0, stuck.stderr)
+    try:
+        log = until_pane(2.5, extra={"HOME": str(home3), "MAKO_DATA_DIR": None, "MAKO_TEST_SHELL": BASH})
+    finally:
+        subprocess.run(["chattr", "-i", str(share3)])
+    ev = events(log)
+    panes = [e["detail"] for e in ev if e["event"] == "pane"]
+    notice = (panes[0].get("notice") or "") if panes else ""
+    check("old data folder: a failed move is logged, and the old folder's rows are loaded",
+          any(e["event"] == "data-folder-not-moved" for e in ev)
+          and panes and [r.get("id") for r in panes[-1].get("rows", [])] == ["e2", "e4"], panes[-1:])
+    check("old data folder: a failed move is told in the pane, naming both folders",
+          "couldn't be moved" in notice and str(old3) in notice and str(new3) in notice, notice)
+    err = max(WORK.glob("stderr-*.log"), key=lambda f: f.stat().st_mtime_ns)  # run_browser's, for this run
+    check("old data folder: a failed move is told on standard error too",
+          "the data folder couldn't be moved" in err.read_text(errors="replace"), [])
+    check("old data folder: after a failed move the old folder is still there, and no new one",
+          old3.is_dir() and not os.path.lexists(new3), sorted(p.name for p in share3.iterdir()))
 
 
 def scenario_out_of_range_ids():
@@ -11283,7 +11310,7 @@ def scenario_permissions():
 #            which loads the page's address as the navigator holds it.
 #   Step "bar-rects" LABEL  as before; the shield is button#shield, its
 #            aria-pressed "true" (trusted) or "false" (untrusted), never
-#            anything else (M5 T6, MN-P6: the page's own state, no data-ub).
+#            anything else (M5 T6, MN-P6: the page's own state, no data-mako).
 #            bar_items names it "shield trusted" or "shield untrusted".
 #   Gone: trust.toml (neither read nor written), the bar's `shown`
 #            confirmation (bar-shown), trust-held, trust-saved,
@@ -11295,16 +11322,16 @@ TOGGLE = {"type": "toggle-trust"}
 
 
 def bar_item_name(i):
-    """A bar-rects item's name: its `ub`, but the shield (button#shield) by
+    """A bar-rects item's name: its `mako`, but the shield (button#shield) by
     what its aria-pressed says, "shield trusted" or "shield untrusted"
     ("shield pressed=<value>" for anything else)."""
-    if i.get("ub") != "button#shield":
-        return i.get("ub")
+    if i.get("mako") != "button#shield":
+        return i.get("mako")
     return "shield " + {"true": "trusted", "false": "untrusted"}.get(i.get("pressed"), f"pressed={i.get('pressed')}")
 
 
 def bar_items(ev, label):
-    """The answer to the step ["bar-rects", label]: {ub: (rect, visible)},
+    """The answer to the step ["bar-rects", label]: {mako: (rect, visible)},
     or None if none was logged."""
     for e in ev:
         if e["event"] == "bar-rects" and e["detail"]["label"] == label:
@@ -11321,8 +11348,8 @@ def shield_shown(items):
     answer at all."""
     if items is None:
         return None
-    shown = [ub.split(" ", 1)[1] for ub, (_, visible) in items.items()
-             if isinstance(ub, str) and ub.startswith("shield ") and visible is True]
+    shown = [name.split(" ", 1)[1] for name, (_, visible) in items.items()
+             if isinstance(name, str) and name.startswith("shield ") and visible is True]
     return shown[0] if len(shown) == 1 else ("hidden" if not shown else f"several: {shown}")
 
 
@@ -11336,22 +11363,22 @@ def shield_placed(items):
     if not items:
         return False, items
     field = items.get(BAR_FIELD, (None, None))[0]
-    shields = [r for ub, (r, v) in items.items() if isinstance(ub, str) and ub.startswith("shield ") and v is True]
+    shields = [r for name, (r, v) in items.items() if isinstance(name, str) and name.startswith("shield ") and v is True]
     if not (isinstance(field, list) and len(shields) == 1):
         return False, (field, shields)
     (fx, fy, fw, fh), (sx, sy, sw, sh) = field, shields[0]
     inside = fx - 0.5 <= sx and sx + sw <= fx + fw + 0.5 and fy - 0.5 <= sy and sy + sh <= fy + fh + 0.5
     at_left = sx - fx <= 12 and sx + sw <= fx + fw / 4
-    right = [ub for ub, (r, v) in items.items()
-             if v is True and isinstance(ub, str) and not ub.startswith("shield ") and ub != "button#notice"
-             and (ub.startswith("button#") or ub in BAR_UB_BUTTONS) and isinstance(r, list) and r[0] + r[2] > fx + 0.5]
+    right = [name for name, (r, v) in items.items()
+             if v is True and isinstance(name, str) and not name.startswith("shield ") and name != "button#notice"
+             and (name.startswith("button#") or name in BAR_MAKO_BUTTONS) and isinstance(r, list) and r[0] + r[2] > fx + 0.5]
     return inside and at_left and not right, {"field": field, "shield": shields[0], "right of the field": right}
 
 
-# The bar's buttons that carry a data-ub of their own (the rest are listed
+# The bar's buttons that carry a data-mako of their own (the rest are listed
 # as button#<id>): none since M5 T6 (MN-P6), the Downloads button being
 # button#downloads. The address field is the page's div#display.
-BAR_UB_BUTTONS = set()
+BAR_MAKO_BUTTONS = set()
 BAR_FIELD = "div#display"
 
 
@@ -11376,8 +11403,8 @@ def click_shield(st, wid, label):
     Returns (the click's time, the bar-rects items), the time None if no
     shield was found."""
     items = bar_rects(st, label)
-    rect = next((r for ub, (r, v) in (items or {}).items()
-                 if isinstance(ub, str) and ub.startswith("shield ") and v is True), None)
+    rect = next((r for key, (r, v) in (items or {}).items()
+                 if isinstance(key, str) and key.startswith("shield ") and v is True), None)
     if not (isinstance(rect, list) and len(rect) == 4):
         return None, items
     bar = last_bar_rect(events(CURRENT.get("log")))
@@ -11542,8 +11569,8 @@ def scenario_trust_switch():
         # it. The shield's place is read first (it doesn't move), so the click needs no step after the change.
         url = pub_page("w9")
         items = s["typed shield"] = bar_rects(st, "before the address change")
-        rect = next((r for ub, (r, v) in (items or {}).items()
-                     if isinstance(ub, str) and ub.startswith("shield ") and v is True), None)
+        rect = next((r for key, (r, v) in (items or {}).items()
+                     if isinstance(key, str) and key.startswith("shield ") and v is True), None)
         bar = last_bar_rect(events(CURRENT.get("log")))
         typed = handled(st, "bar", {"type": "navigate", "input": url})
         shown = typed and logged(lambda e: e["event"] == "address" and e["detail"]["url"] == url,
@@ -12240,7 +12267,7 @@ def scenario_logind_wake():
 #   bar-rects {label, items}
 #            logged in answer to the step ["bar-rects", label]: pane-rects'
 #            script (main.md, "Live steps") run in the bar's view, so items
-#            are the bar's elements it names, each {ub, rect, visible}. The
+#            are the bar's elements it names, each {mako, rect, visible}. The
 #            Downloads button is button#downloads (its id; M5 T6, MN-P6).
 #            The bar's view is at the window's top left,
 #            so its CSS pixels are window coordinates (BAR_BUTTONS).
@@ -12307,7 +12334,7 @@ def dl_latest(pred, what, after=None):
 
 
 def bar_items_live(st, label):
-    """Sends ["bar-rects", label] and waits for its answer: {ub: (rect,
+    """Sends ["bar-rects", label] and waits for its answer: {mako: (rect,
     visible)}, or None with a failed check."""
     t = st.send("bar-rects", label)
     e = logged(lambda e: e["event"] == "bar-rects" and e["detail"]["label"] == label,
@@ -12507,7 +12534,7 @@ def scenario_downloads():
         out["cancel-id"] = part and part.get("id")
         DL_SEEN.add(out["cancel-id"])
         # 5b. Cancel by a real click on the list's Cancel button
-        # (data-ub="cancel-<id>"), while the download's progress keeps
+        # (data-mako="cancel-<id>"), while the download's progress keeps
         # changing: the button is pressed, the list is shown a new state,
         # and only then released, so a list that rebuilt its rows would lose
         # the click.

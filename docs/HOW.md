@@ -187,7 +187,7 @@ Linux (Xvfb, WebKitGTK 2.52.6), `m4/merge` at `52746a6` unless a row says otherw
 
 | Check | Result |
 |---|---|
-| `cargo build` (plain and `test-hooks`) | No warnings. The plain binary holds no test-hook names except `UB_DATA_DIR` (`tests/test_hooks.rs`, 2 plain, 2 hooks). |
+| `cargo build` (plain and `test-hooks`) | No warnings. The plain binary holds no test-hook names except `MAKO_DATA_DIR` (`tests/test_hooks.rs`, 2 plain, 2 hooks). |
 | `cargo test` | 261 passed, 0 failed, including `no_timers` 4, `complete_items` 2, `no_bridge` 2, `tangle` 22. |
 | `tests/integration/run.py`, all scenarios | 1,390 passed, 0 failed. |
 | Mutation testing (`tests/mutants.sh`), at `d41f8af` | Library: 966 tried, 761 caught, 107 missed (94 in the converter). Integration, 7 groups: 166 of 391 tried, 119 caught, 33 missed. Summary and proposed tests: `claude/reviews/M4-mutation-testing.md`. |

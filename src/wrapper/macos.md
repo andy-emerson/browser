@@ -14,7 +14,14 @@ WebKitGTK's filters (`viewer.md`). The block lists are downloaded with Foundatio
 
 macOS is built and tested by the Human, not by the Agent (D49): this file
 isn't compiled where the rest is checked. The parts not yet checked on a
-Mac say so.
+Mac say so. What was seen on a Mac is in the Agent's record, `docs/plans/M5-mac-sessions.md`,
+which the notes below cite by session and manual-check step. The whole
+file last built on a Mac at M5's merge `50852f8`, with no warnings, and
+`cargo test` passed there (2026-11-22, the record's request 25). Since
+then M5 T26 removed two test-hooks probes (the anchoring trace and the
+dropped views' probe) and M5 T27 renamed the browser (the Objective-C
+classes' names, the full-screen content world, the `mako::` paths): none
+of that has been built on a Mac yet.
 
 The browser needs macOS 13 (Ventura) or later (D155): this file uses
 what macOS 13 has without asking whether it is there (the full-screen
@@ -272,7 +279,8 @@ the `WKUserScript` and `WKContentWorld` features of `objc2-web-kit`
 Checked on a Mac only by hand, at M5's session of 2026-11-22: the script
 ran in its own world (a test-hooks trace of its decisions, since removed,
 came through a handler that existed only in that world), and the manual
-check's step 196 passed, a button in a web component held. The
+check's step 196 passed, a button in a web component held. The trace's
+removal (M5 T26) hasn't been built on a Mac. The
 integration tests that check the script are Linux's.
 
 ```rust
@@ -500,13 +508,18 @@ which is safe and seen: a drag that reaches the target is logged
 (`drag-on-drop-target`) and one that reaches wry's handler
 (`drop-via-wry`), so the Mac run sees which path a drop took.
 
-Checked on a Mac in part (M5's session of 2026-11-21): a file dragged
+Checked on a Mac in part. At M5's session of 2026-11-21: a file dragged
 from Finder onto the launcher opened in its row (step 139), and a page's
 `data:` link dragged onto the address field reached the target
-(`drag-on-drop-target`) and was refused as from a page (step 144).
-Unchecked: text and links from another app, on the bar or the launcher,
-and a page's web, `file:` and `blob:` links (step 144's others: those
-drags didn't start). For the launcher this goes beyond
+(`drag-on-drop-target`) and was refused as from a page (step 144). At
+the session of 2026-11-22 (a build of `50852f8`): three files dragged
+together onto a launcher opened in order, the first in its row (step
+140); text from TextEdit dropped on a launcher opened as an address, and
+words that aren't one were refused with the notice (step 141); and a
+page's web link dragged onto the field opened in the row, while its
+`blob:` link was refused as the `data:` one was (step 144). Unchecked:
+text and links from another app on the bar, and a page's `file:` link
+(its drag didn't start). For the launcher this goes beyond
 Q14, which named the bar: the target is given to every view with
 `takes`, so on macOS a link or text dropped on the launcher now opens
 there too, as D143 says and Linux does (to the Human, M5 T20).
@@ -917,9 +930,11 @@ fn wait(begin: impl FnOnce(Box<dyn FnOnce(Result<ContentRules, String>)>) -> Res
 `content_rule_identifiers` answers which lists the store holds
 (`getAvailableContentRuleListIdentifiers:`), as on Linux, each in the
 store at the folder it is given (`store`, above): `main.md` gives the
-block lists' own, apart from the local-network guard's, and removes only
-the block lists' (by their identifiers' prefix) and the guard's list from
-before the name, `untitled-request-policy`.
+block lists' own, apart from the local-network guard's. From the block
+lists' store it removes only the block lists' (by their identifiers'
+prefix); from the guard's (`content-rules`) it removes only the guard's
+list from before the name, `untitled-request-policy`, at launch. That
+call is new with the rename (M5 T27): not yet compiled or run on a Mac.
 Unchecked on a Mac: that the completion comes on the main thread's run
 loop, as the other store completions are expected to.
 
@@ -1295,8 +1310,8 @@ pub fn is_loading(view: &WebView) -> bool {
 ## Downloads
 
 Written to mirror the Linux code, and not compiled where the rest is
-checked (D49). Built on a Mac (M5's merge `50852f8`, 2026-11-22, with no
-warnings) and checked by the manual check's download steps (M5's
+checked (D49). Built on a Mac at M5's merge `50852f8` with no warnings (2026-11-22,
+the Agent's record, `docs/plans/M5-mac-sessions.md`, request 25) and checked by the manual check's download steps (M5's
 sessions: 90, 91, 94 and 97 to 99 on 2026-11-21; 95 on 2026-11-22).
 
 A download goes where wry puts it, the system's Downloads folder (D94),
@@ -3462,9 +3477,9 @@ monitor is removed and that press goes on as usual. An answer by the
 pointer (OK, Cancel) has no key to hold. A monitor sees the events of
 every window of the browser, before AppKit sends them on; a key that is
 never pressed again leaves it waiting, at one check per key event.
-Seen on a Mac (M5's session of 2026-11-21, step 124): after Esc in a
-sign-in box's field and Return on a confirm the page saw no key-up, and
-holding Esc on a confirm gave it no key-downs, so the field's command
+Seen on a Mac (M5's session of 2026-11-21, step 124): after Esc closed
+a sign-in box the page saw no key-up, and holding Esc on a confirm gave
+it no key-downs (the Return on a confirm wasn't recorded), so the field's command
 and the panel's `keyDown:` are called with the key-down as the current
 event.
 
@@ -4259,16 +4274,17 @@ At M5's Mac session of 2026-11-22 (a test-hooks build of this design,
 with a probe of each dropped view since removed), each view replaced by a
 trust flip or whose row was closed was freed (`view-freed`, "Freed
 views"): a flipped view 35 to 60 ms after it was dropped, a closed row's
-at once. That is Q33's measurement: the flood page's requests (the
-manual check's step 190) stopped in the second its row was closed, and a
-flipped page's view was freed within about 60 ms. A row closed with a
+at once: the flood page's requests (the manual check's step 190) stopped
+in the second its row was closed, and a flipped page's view was freed
+within about 60 ms. The probe's removal (M5 T26) hasn't been built on a
+Mac. A row closed with a
 prompt showing, and a trust flip under a prompt, ended the dialog with no
 crash (step 135); and a download whose row was closed went on to the end
 (Finished, the whole file). D154's claim that a page asks for nothing
 once the switch flips holds on Linux (measured: `trust-switch-loads`);
 on macOS a page may still ask for requests in the moment before its view
-is freed and its process handles the close, and how many it asked for
-after a flip, before its view went, wasn't counted.
+is freed and its process handles the close. Q33 still open: how many
+it asks for after a flip, before its view goes, wasn't counted.
 
 ```rust
 pub fn end_page(_view: &WebView) {}
@@ -4349,9 +4365,10 @@ browser then goes on running rather than exiting with status 0. Closing
 the gap would take a wait for the registration, which dispatch sources
 don't report.
 
-It compiles on a Mac (M5's merge `50852f8`, 2026-11-22, with no
-warnings). Seen on a Mac (M5's session of 2026-11-22, step 138): a
-`kill -TERM` sent to the running browser, with a confirm showing, made
+It built on a Mac at M5's merge `50852f8` with no warnings (2026-11-22,
+the Agent's record, `docs/plans/M5-mac-sessions.md`, request 25). Seen on a Mac (M5's session of 2026-11-22,
+step 138, run with a confirm showing where the step asks for an alert): a
+`kill -TERM` sent to the running browser made
 it save (`navigator-saved`, then `quit`) and end within half a second.
 Unchecked on a Mac: its exit status (step 138 started it with `open`, so
 none was seen); and that a signal arriving before the event loop runs
@@ -4418,8 +4435,8 @@ tao, with its `NSWorkspace` feature turned on (Cargo.toml); that feature
 only adds the bindings of AppKit's `NSWorkspace.h`, and neither it,
 `NSWorkspace`'s `notificationCenter`, nor the notification is deprecated.
 
-It compiles on a Mac (M5's merge `50852f8`, 2026-11-22, with no
-warnings), and waking a Mac from sleep ran each registered check once
+It built on a Mac at M5's merge `50852f8` with no warnings (2026-11-22,
+the Agent's record, `docs/plans/M5-mac-sessions.md`, request 25), and waking a Mac from sleep ran each registered check once
 (M5's session of 2026-11-21, steps 180 and 181).
 
 ```rust
@@ -4503,12 +4520,14 @@ until the process ends. A failure to build the menus is the browser
 failing to start, as for the window: muda fails only on a key it can't
 parse, and these items' keys are its own.
 
-It compiles on a Mac against muda 0.21.2 (M5's merge `50852f8`,
-2026-11-22, with no warnings). Seen on a Mac: the menu's Quit saves and
-quits, with no crash report (M5's session of 2026-11-21, step 164: the
-hop row's changed address was kept); ⌘A, ⌘C, ⌘X, ⌘V and ⌘Z work in a
-prompt's field and a sign-in box's fields (2026-11-22, step 162), and
-⌘A and ⌘V in the address field (2026-11-21, step 106). Unchecked on a
+It built on a Mac against muda 0.21.2 at M5's merge `50852f8` with no
+warnings (2026-11-22, the Agent's record, `docs/plans/M5-mac-sessions.md`, request 25). Seen on a Mac: the
+menu's Quit saves and quits, with no crash report (M5's session of
+2026-11-21, step 164: the hop row's changed address was kept); ⌘A, ⌘C,
+⌘X, ⌘V and ⌘Z work in a prompt's field, and in a sign-in box's password
+field ⌘C copied nothing (2026-11-22, step 162); and ⌘V works in the
+address field (2026-11-21, step 106). The menu's name, "Mako", is M5
+T27's, not yet built on a Mac. Unchecked on a
 Mac: the keys in a page and in the terminal (steps 159 and 161, not
 run), and the ⌘Q key itself, which step 164 couldn't press (the session
 had no grant for system keys); by reading muda, it is the Quit item's key equivalent.

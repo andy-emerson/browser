@@ -1397,7 +1397,10 @@ scripts, fetches and frames blocked; `data:` loads never), and which the
 lists don't mean. So a rule for WebSockets and other types, or for every
 type, is two rules (`by_scheme`, below), the same in all but their
 `url-filter` and `resource-type`. `||` with nothing after it is such a
-pattern too: nothing names a host. With a host after `||`, the host part
+pattern too: nothing names a host; and so is `||^`, a host anchor followed
+only by a separator, which names none either (written as a host anchor it
+would be `^[^:]+:(//)?([^/]+\.)?`, which matches `blob:` loads). With a
+host after `||`, the host part
 is written: it says the address has that host, in any scheme.
 
 ```rust
@@ -1407,7 +1410,7 @@ const ANY_WEBSOCKET: &str = "^wss?://";
 const SEPARATOR: &str = "[^a-zA-Z0-9_.%-]";
 
 fn plain_expression(anchor: Anchor, body: &str, end: bool, match_case: bool) -> Result<String, Unconvertible> {
-    if body.is_empty() {
+    if body.is_empty() || (anchor == Anchor::Host && body == "^") {
         return Ok(ANY_ADDRESS.into());
     }
     let text = match anchor {

@@ -1,6 +1,8 @@
 # Handoff: proposed changes to the working agreement (AGENTS.md)
 
-Collected from the Mako project, sessions of 2026-11-08 and 2026-11-09, for the Human to work into the shared instruction set. Written to be project-agnostic. Nothing here has been applied to AGENTS.md; the Agent never edits it.
+The project was renamed Mako on 2026-11-22.
+
+Collected from the Untitled Browser project, sessions of 2026-11-08 and 2026-11-09, for the Human to work into the shared instruction set. Written to be project-agnostic. Nothing here has been applied to AGENTS.md; the Agent never edits it.
 
 ## Process: the build phase
 
@@ -38,7 +40,7 @@ Collected from the Mako project, sessions of 2026-11-08 and 2026-11-09, for the 
 
 ## Testing
 
-Collected in one place from what the Human taught in the Mako project. Items 1–4 and 9b above say parts of this; this section is meant to replace them when the agreement is rewritten.
+Collected in one place from what the Human taught in the Untitled Browser project. Items 1–4 and 9b above say parts of this; this section is meant to replace them when the agreement is rewritten.
 
 25. **What a test suite is for.** It shows the program does what its documents say, and keeps showing it as the code changes. It must be comprehensive: every guarantee the documents make has a check, and a guarantee with no check is a gap. It must not be wasteful: no two checks guard the same thing, no check checks nothing, and none guards code or a guarantee that no longer exists. Tests are trimmed to save time, never to save lines, and removing a test never leaves a guarantee unchecked.
 26. **Who writes tests.** Tests are written by an agent other than the one that writes the code under test, from the claim, not from the code. Tests for new behaviour, or for a defect, are written before the code and shown to fail on the code as it stands.
@@ -51,7 +53,7 @@ Collected in one place from what the Human taught in the Mako project. Items 1�
 
 ## The Agent: subtract first
 
-Written by the Agent after the Mako session of 2026-11-10, where its habit of adding (code, checks, runs, reviews, rounds, process) cost hours. For the Human to keep, cut or rewrite.
+Written by the Agent after the Untitled Browser session of 2026-11-10, where its habit of adding (code, checks, runs, reviews, rounds, process) cost hours. For the Human to keep, cut or rewrite.
 
 31. **Before adding anything,** whether code, a test, a run, a review, a round or a rule, name the instruction or principle that requires it. If none does, don't add it.
 32. **Where instructions are silent, take the smallest reading,** not the largest, and say which one was taken.
@@ -76,7 +78,7 @@ Written by the Agent after the Mako session of 2026-11-10, where its habit of ad
 
 22. **Literate source (optional per project).** Code is written as code blocks in Markdown, beside the prose that explains it, and a build step joins the blocks into source files. Explanations live only in the Markdown, never as comments in the generated code. The Markdown is the only source, and generated files aren't kept. This makes code explanations part of the documentation the validation pass reviews.
 
-23. **Principles turn into decisions through a strategy schematic.** The image is `claude/strategies.svg` in the Mako project. It's project-agnostic except for the answers a project gives.
+23. **Principles turn into decisions through a strategy schematic.** The image is `claude/strategies.svg` in the Untitled Browser project. It's project-agnostic except for the answers a project gives.
     - **The root:** "Everything necessary to do one thing well": all of the things, and only the things, needed to do it. The project names its one thing.
     - **Two principles come from the root:**
       - **Simplicity,** from "only the things". It applies to every feature.
@@ -97,7 +99,7 @@ Written by the Agent after the Mako session of 2026-11-10, where its habit of ad
       - Keeping things apart usually means not connecting them, or choosing the setting that gives each its own, before building a wall of our own.
       - Reaching Harden it means the need is real. Harden as far as possible, and record what can't be made safe as a named risk.
       - Answers can differ by platform.
-    - **Why:** In Mako, principles stated as a list led to defences that duplicated what the engine already does, about 450 lines. Asking "does trusted meet untrusted?" before "how do we defend it?" catches that.
+    - **Why:** In the Untitled Browser, principles stated as a list led to defences that duplicated what the engine already does, about 450 lines. Asking "does trusted meet untrusted?" before "how do we defend it?" catches that.
 
 24. **Rename the three project documents by what the developer does with each** (the Human's proposal, not yet tried):
 

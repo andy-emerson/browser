@@ -67,7 +67,7 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
   // shell has the mode on (D11, D36; viewer.md, "The paste guard"). The page
   // only says whether it is on: xterm.js tracks the shell's DECSET 2004 in
   // term.modes, from the output written to it so far. With the mode off, a
-  // paste's lines run. Rust gives the size limit (window.ubLimits) before
+  // paste's lines run. Rust gives the size limit (window.makoLimits) before
   // this page runs, and a larger paste is refused here, with a notice.
   //
   // A page's string can hold a lone surrogate (half of a UTF-16 pair, with
@@ -85,7 +85,7 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
     e.stopImmediatePropagation();
     const text = wellFormed(e.clipboardData ? e.clipboardData.getData("text/plain") : "");
     if (!text) return;
-    const max = window.ubLimits.maxPaste;
+    const max = window.makoLimits.maxPaste;
     if (new TextEncoder().encode(text).length > max) {
       showNotice("Paste refused: it is larger than " + max / (1024 * 1024) + " MB.");
       return;
@@ -99,7 +99,7 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
   const decoder = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
 
   // Called by Rust.
-  window.ub = {
+  window.mako = {
     // Each write is acknowledged once drawn, so the shell's output is paced
     // to what the view can draw.
     write(b64) {
