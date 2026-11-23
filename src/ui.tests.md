@@ -5580,7 +5580,25 @@ fn downloads_are_listed_newest_first_and_stay_as_they_ended() {
     let first = &state.items[1];
     assert_eq!((first.name.as_deref(), first.path.as_deref()), (Some("a.txt"), Some("/d/a.txt")));
     assert_eq!((first.state, first.received, first.total), (DownloadState::Cancelled, 5, Some(10)));
-    assert!(!state.open && list.toggle() && list.state(false).open);
+    assert!(!list.is_open() && list.toggle() && list.is_open());
+}
+```
+
+What the downloads panel is sent is the list and whether a download can
+be paused, nothing more: whether the panel is open is the browser's, and
+the panel's page has no use for it (T3's review). This fails if the state
+carries a field the panel doesn't read.
+
+```rust
+#[test]
+fn the_panel_is_sent_the_list_and_nothing_more() {
+    let mut list = DownloadList::default();
+    list.toggle();
+    list.apply(1, DownloadEvent::Started);
+    let sent = serde_json::to_value(list.state(true)).unwrap();
+    let mut keys: Vec<&str> = sent.as_object().unwrap().keys().map(String::as_str).collect();
+    keys.sort();
+    assert_eq!(keys, ["items", "pause"]);
 }
 ```
 
