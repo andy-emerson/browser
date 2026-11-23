@@ -1637,7 +1637,15 @@ through.
   `mouseout` with no `relatedTarget`, which also forgets what it had) or
   goes into a frame of it, since it may be moved or put under the pointer
   after the pointer stopped (a frame moved over the thing by CSS, a frame
-  swapped in). A frame starts that way. So does a document rewritten with
+  swapped in). Except where the pointer left it: an event at the very
+  place on the screen it left from, on the same element in the same
+  links and buttons, has the pointer over what was under it when it last
+  stopped, unchanged, and teaches it again. That is a row shown again
+  under a still pointer (a hidden page's view is moved off the window,
+  and WebKit gives the page a `mouseout` with no `relatedTarget` then and
+  a `mouseover` when it is back, though not every time: the T10 scenario
+  `reshow-click` saw the still click stopped in 4 of 6 runs before this).
+  A frame starts that way. So does a document rewritten with
   `document.open()`, whether a fresh copy of the script runs in it or the
   old one goes on (the anchoring scenario's run under a never-moving
   pointer fails without it). A top-level page that has just loaded can't

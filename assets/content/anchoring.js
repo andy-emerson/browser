@@ -41,7 +41,9 @@
   // A document that hasn't had the pointer for a while (away) learns only
   // the place from its next event, wherever it is: the pointer was in
   // another document (it left this one, or went into a frame of it), and
-  // this one may have been moved or put under it since it stopped. (A
+  // this one may have been moved or put under it since it stopped; unless
+  // it is back where it left this document, on the same thing (`left`,
+  // below), which is then known again. (A
   // document around a frame the pointer is in hears none of the moves in
   // it, so it doesn't know where in the frame the pointer is.) A frame
   // starts away, since it can be put under a still pointer, and so does a
@@ -166,12 +168,26 @@
   const settle = () => {
     if (!scrolling) turn = false;
   };
+  // What was under the pointer when it left the document, and where
+  // (below, "The pointer leaves"), until the next event.
+  let left = null;
   const learn = (e) => {
     cx = e.clientX;
     cy = e.clientY;
     if (e.screenX === sx && e.screenY === sy && !away) return;
     settle();
-    const placeOnly = away;
+    // Back where the pointer left the document, on the same element in
+    // the same links and buttons: the pointer is over what was under it
+    // when it last stopped, unchanged, so that is known again. The
+    // document was taken from under a still pointer and put back (its row
+    // shown again: a hidden page's view is moved off the window, and
+    // WebKit gives the page a mouseout then, and a mouseover when it is
+    // back), or the pointer went out and came back to the same pixel.
+    const back = away && left !== null && e.screenX === left.sx && e.screenY === left.sy
+      && e.target === left.el && e.target.isConnected && left.links.length === linksOf(e.target).length
+      && linksOf(e.target).every((el, i) => el === left.links[i]);
+    left = null;
+    const placeOnly = away && !back;
     sx = e.screenX;
     sy = e.screenY;
     away = frameElement(e.target);
@@ -185,9 +201,12 @@
   };
   listen('mouseover', learn);
   listen('mousemove', learn);
-  // The pointer leaves the document: what was under it here is forgotten.
+  // The pointer leaves the document: what was under it here is forgotten,
+  // and kept aside with the place it left from (`left`, above), if this
+  // copy knew it.
   listen('mouseout', (e) => {
     if (e.relatedTarget) return;
+    left = !away && under !== null ? { el: under, links, sx: e.screenX, sy: e.screenY } : null;
     away = true;
     here = false;
     take(null);
@@ -336,6 +355,7 @@
     if (!records.some((r) => r.removedNodes.length > 0)) return;
     for (const [target, type, f] of installed) target.addEventListener(type, f, true);
     away = true;
+    left = null;
     turn = false;
     reached = false;
     scrolling = false;
