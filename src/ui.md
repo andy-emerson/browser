@@ -4933,7 +4933,7 @@ impl Command {
         match viewer {
             Viewer::Page => true,
             Viewer::Launcher => !web_only && self != C::Home,
-            Viewer::Terminal => !web_only && !(system == System::Mac && matches!(self, C::NextRow | C::PreviousRow)),
+            Viewer::Terminal => !(web_only || system == System::Mac && matches!(self, C::NextRow | C::PreviousRow)),
         }
     }
 }

@@ -7712,7 +7712,7 @@ fn the_greying_and_the_shortcuts_follow_one_rule() {
         for c in Command::ALL {
             assert!(c.acts_on(system, Viewer::Page), "{system:?} {c:?}: everything can act on a web page");
             assert_eq!(c.acts_on(system, Viewer::Launcher), !web.contains(&c) && c != Home, "{system:?} {c:?} on the launcher");
-            let terminal = !web.contains(&c) && !(system == System::Mac && matches!(c, NextRow | PreviousRow));
+            let terminal = !(web.contains(&c) || system == System::Mac && matches!(c, NextRow | PreviousRow));
             assert_eq!(c.acts_on(system, Viewer::Terminal), terminal, "{system:?} {c:?} on a terminal");
         }
         let s = shortcuts(system);
@@ -8446,7 +8446,7 @@ fn each_damaged_value_falls_back_to_its_default_alone() {
         ("home", "home = \"javascript:alert(1)\"", "home"),
         ("downloads", "downloads = \"relative/folder\"", "downloads"),
         ("downloads", "downloads = 5", "downloads"),
-        ("downloads", "downloads = \"/proc\"", "downloads"),
+        ("downloads", "downloads = \"/etc/hosts\"", "downloads"),
         ("zoom", "zoom = 1.3", "zoom"),
         ("zoom", "zoom = \"1.0\"", "zoom"),
         ("option-as-meta", "option-as-meta = \"yes\"", "option-as-meta"),

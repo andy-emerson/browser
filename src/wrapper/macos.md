@@ -3388,10 +3388,13 @@ calls, what opens it, and what logs each link's action for the tests
 from `build_content`.
 
 ```rust
+/// What logs a link's action: WebKit's `buttonNumber` and `modifierFlags`.
+type LinkLog = Box<dyn Fn(i64, &str)>;
+
 struct Behind {
     navigate: Rc<dyn Fn(String) -> bool>,
     open: Box<dyn Fn(String)>,
-    log: Box<dyn Fn(i64, &str)>,
+    log: LinkLog,
 }
 ```
 
