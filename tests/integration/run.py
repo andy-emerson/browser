@@ -9802,7 +9802,7 @@ def scenario_rows_drops():
                       ("e6", ("e7", "http://localhost:8080/t0b-d", "page"), None),
                       ("e8", ("e9", "http://localhost:8080/t0b-e", "page"), None),
                       ("e10", ("e11", "http://localhost:8080/t0b-f", "page"), None)])
-    seen = {"rects": {}, "t": {}, "held": {}, "steps": [], "raw": {}}
+    seen = {"rects": {}, "t": {}, "held": {}, "steps": []}
     PANE_AREA = (PANE_AT[0], PANE_AT[1], 300, 756)  # on the screen (ui::PANE_WIDTH; the window is at 0, 0)
 
     def drive(st):
@@ -10258,7 +10258,7 @@ def held_drops(label, rows, drops, held_ok=None, tail=None):
     reset_server_log()
     data = WORK / f"{label}-{time.time_ns()}"
     write_rows(data, rows)
-    seen = {"rects": {}, "t": {}, "held": {}, "steps": []}
+    seen = {"rects": {}, "t": {}, "held": {}, "steps": [], "raw": {}}
     PANE_AREA = (PANE_AT[0], PANE_AT[1], 300, 756)  # on the screen (ui::PANE_WIDTH; the window is at 0, 0)
 
     def drive(st):
