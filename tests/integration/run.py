@@ -7248,7 +7248,12 @@ def scenario_outside_drops():
                 # any) is left; then the keyboard (Tab to the page's own
                 # link to the same address, Return) must still open it.
                 # Back to the page, the link dropped once more, and a
-                # click on the page's own link must open it too.
+                # click on the page's own link must open it too. The link's
+                # host has no address (.invalid), so its load fails, and
+                # since O7 (D174) the browser's error page shows for it
+                # over e1, which Back leaves (until O7 WebKit's own error
+                # page committed at the link's address, and Back loaded
+                # /drop-target again).
                 link = "https://example.invalid/outside"
                 drags("page-again", 300, 600, kinds=("link",))
                 wait_until(lambda: len([q for q in paths() if q.startswith("/report/drop?")]) >= 5,
@@ -7256,22 +7261,15 @@ def scenario_outside_drops():
                 seen["e1_keys"] = time.time()
                 xdo("key", "Tab")
                 xdo("key", "Return")
-                wait_for(before, lambda e: e["event"] == "page-load" and e["detail"]["started"]
-                         and e["detail"]["entry"] == "e1" and e["detail"]["url"] == link,
-                         "e1 to open its own link, by the keyboard", after=seen["e1_keys"])
-                seen["e1_back"] = time.time()
-                handled(st, "bar", {"type": "back"})
-                wait_for(before, lambda e: e["event"] == "page-load" and not e["detail"]["started"]
-                         and e["detail"]["entry"] == "e1" and e["detail"]["url"] == "http://localhost:8080/drop-target",
-                         "e1 back at /drop-target", after=seen["e1_back"])
+                wait_for(before, is_error_page("e1", link), "e1 to open its own link, by the keyboard",
+                         after=seen["e1_keys"])
+                seen["e1_back"], _ = back_from_refusal(st, "e1", "e1 back at /drop-target")
                 drags("page-again", 300, 600, kinds=("link",))
                 wait_until(lambda: len([q for q in paths() if q.startswith("/report/drop?")]) >= 6,
                            "the page to report the link dropped a third time")
                 seen["e1_click"] = time.time()
                 xdo("mousemove", *map(str, to(100, 44 + 30)), "click", "1")
-                wait_for(before, lambda e: e["event"] == "page-load" and e["detail"]["started"]
-                         and e["detail"]["entry"] == "e1" and e["detail"]["url"] == "https://example.invalid/outside",
-                         "e1 to open its own link, clicked", after=seen["e1_click"])
+                wait_for(before, is_error_page("e1", link), "e1 to open its own link, clicked", after=seen["e1_click"])
             # 5. Onto a web page that takes none (T4, D97, D144), once
             # selected and loaded. The native file's drag waits for the
             # link's navigation to be refused. Watched 5 s from the end of
@@ -7293,7 +7291,8 @@ def scenario_outside_drops():
                 watch_on(seen["no_zone_quiet"], 5.0)
                 seen["no_zone_end"] = time.time()
                 st.send("bar", {"type": "navigate", "input": "https://example.invalid/outside"})
-                e3_finished("https://example.invalid/outside", "the typed link to open in e3", seen["no_zone_end"])
+                wait_for(before, is_error_page("e3", "https://example.invalid/outside"),
+                         "the typed link to open in e3 (its load fails: the error page, D174)", seen["no_zone_end"])
                 # 5b. D144: a page whose drop handler, not taking the drop,
                 # adds an iframe: the iframe's navigation (to another
                 # address) comes between the drop and WebKit's load of the
@@ -7595,18 +7594,22 @@ def scenario_outside_drops():
     check("T4: the page that takes drops gets the link dropped again (D144: its drop isn't stopped)",
           len(drops) == 6 and all("text/uri-list" in d.get("types", "").split(",") for d in drops[4:]), drops)
     link = "https://example.invalid/outside"
+    # The link's load fails (its host has no address), so "opens" is the
+    # navigation allowed and its load reaching the engine, whose failure
+    # shows the error page for e1 at the link's address (D174).
     e1_keyed = [e["detail"] for e in ev if e1_keys is not None and e1_back is not None and e1_keys <= e["t"] < e1_back
-                and e["detail"].get("entry") == "e1" and e["event"] in ("page-load", "navigation")]
+                and e["detail"].get("entry") == "e1" and e["event"] in ("page-load", "navigation", "error-page")]
     check("T4: after the link was dropped on the page that takes drops, Tab and Return on its own link to the same "
-          "address still open it (a key press ends the mark, as a click does)",
+          "address still open it (a key press ends the mark, as a click does; allowed, and its load fails to the "
+          "error page)",
           {"entry": "e1", "url": link, "decision": "Allow"} in e1_keyed
-          and any(d.get("started") is True and d.get("url") == link for d in e1_keyed), e1_keyed)
+          and any(d.get("address") == link for d in e1_keyed), e1_keyed)
     e1_clicked = [e["detail"] for e in ev if e1_click is not None and e["t"] >= e1_click
-                  and e["detail"].get("entry") == "e1" and e["event"] in ("page-load", "navigation")]
+                  and e["detail"].get("entry") == "e1" and e["event"] in ("page-load", "navigation", "error-page")]
     check("T4: after the link was dropped on the page that takes drops, a click on its own link to the same address "
-          "still opens it (allowed, and committed in e1)",
+          "still opens it (allowed, and its load fails to the error page in e1)",
           {"entry": "e1", "url": link, "decision": "Allow"} in e1_clicked
-          and any(d.get("started") is True and d.get("url") == link for d in e1_clicked), e1_clicked)
+          and any(d.get("address") == link for d in e1_clicked), e1_clicked)
 
     # T4 (D97, D144): a page without a drop zone is left as it is. A drop's
     # navigation can come after the next drag has begun, so the windows
@@ -7637,10 +7640,11 @@ def scenario_outside_drops():
         print(f"     (reported, not checked) on the page that takes no drops, WebKit asked to open the dropped files: "
               f"{[u for u in files if u in nz_refused]} (each refused); navigations: {navs}")
         typed_t = nz_end
-        typed = [e["detail"] for e in e3(typed_t) if e["event"] in ("page-load", "navigation")]
-        check("T4: the same address typed in the bar afterwards still opens in e3 (allowed, and committed)",
+        typed = [e["detail"] for e in e3(typed_t) if e["event"] in ("page-load", "navigation", "error-page")]
+        check("T4: the same address typed in the bar afterwards still opens in e3 (allowed, and its load fails to "
+              "the error page, D174)",
               {"entry": "e3", "url": link, "decision": "Allow"} in typed
-              and any(d.get("started") is True and d.get("url") == link for d in typed), typed)
+              and any(d.get("address") == link for d in typed), typed)
     print(f"     (reported, not checked) the source's dropEffect on the page without a drop zone: "
           f"{[(k, effects.get(('no-zone', k))) for k in item_ids]}")
     f0, f1 = seen.get("frame_t0"), seen.get("frame_end")

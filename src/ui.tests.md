@@ -456,6 +456,7 @@ fn a_page_goes_back_to_the_launcher_in_its_place() {
     assert_eq!(focused(&n), Some(id.clone()));
     let after = n.rows().to_vec();
     assert!(!n.back_to_launcher(&id), "already a launcher");
+    assert_eq!(n.rows(), after.as_slice());
     let terminal = n.new_launcher();
     assert!(n.choose_terminal(&terminal));
     let after_terminal = n.rows().to_vec();
@@ -463,7 +464,6 @@ fn a_page_goes_back_to_the_launcher_in_its_place() {
         assert!(!n.back_to_launcher(other), "{other}");
         assert_eq!(n.rows(), after_terminal.as_slice(), "{other}");
     }
-    assert_eq!(&after_terminal[..after.len()], after.as_slice());
 }
 ```
 

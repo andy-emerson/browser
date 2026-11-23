@@ -387,6 +387,12 @@ chosen from; any other page, a web page that has an address or a terminal,
 is left as it is and the call reports false, so nothing turns a page into a
 terminal (D118).
 
+`back_to_launcher` is the way back: a web page typed on the launcher whose
+first load failed is the launcher again when the user leaves its error
+page with Back (D174, `main.md`, "Refused addresses"), keeping its id and
+its place, with no address. Only a web page can go back; anything else is
+left as it is and the call reports false.
+
 ```rust
 impl Navigator {
     pub fn new_launcher(&mut self) -> String {
@@ -397,6 +403,16 @@ impl Navigator {
         match self.page_mut(id) {
             Some(p) if p.is_launcher() => {
                 *p = Page { id: p.id.clone(), title: String::new(), url: String::new(), kind: Kind::Terminal };
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn back_to_launcher(&mut self, id: &str) -> bool {
+        match self.page_mut(id) {
+            Some(p) if p.kind == Kind::Page => {
+                *p = Page { id: p.id.clone(), title: String::new(), url: String::new(), kind: Kind::Launcher };
                 true
             }
             _ => false,
@@ -1505,8 +1521,12 @@ page reads (`assets/chrome/index.html`).
   hides and is never greyed out (D121, D154).
 - `refused` is set when the focused page, or the empty view, shows the
   error page (D141): `url` is then the address that was refused, which the
-  field keeps, Back goes back from it, and there is nothing to reload or
-  go forward to.
+  field keeps, Back goes back from it where something was there before
+  (`can_go_back`), and there is nothing to go forward to.
+- `can_reload` is set when that error page is a failed load's (D174),
+  which Reload tries again, as other browsers' Reload does on their error
+  pages; a refused address's has nothing to reload. It is never set for a
+  page's own state, whose Reload the bar's page judges by its address.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1525,6 +1545,7 @@ pub struct ChromeState {
     pub nothing_shown: bool,
     pub trusted: bool,
     pub refused: bool,
+    pub can_reload: bool,
 }
 ```
 
@@ -2022,7 +2043,9 @@ What main reads of the focused page's view for the bar: the address to
 show (`ViewNavigator::shown`), whether it is loading, and whether back and
 forward are possible. With no web page focused, it is the default:
 nothing. While the error page shows (`refused`), main gives the refused
-address instead, with Back possible and nothing loading.
+address instead, with nothing loading, Back possible where something was
+there before the error page, and, for a failed load's, Reload
+(`can_reload`).
 
 ```rust
 #[derive(Default)]
@@ -2032,6 +2055,7 @@ pub struct BarPage {
     pub can_go_back: bool,
     pub can_go_forward: bool,
     pub refused: bool,
+    pub can_reload: bool,
 }
 ```
 
@@ -2086,6 +2110,7 @@ impl Ui {
             nothing_shown,
             trusted,
             refused: page.refused,
+            can_reload: page.refused && page.can_reload,
         };
         if notice.is_empty() && self.last_bar.as_ref() == Some(&state) {
             return None;

@@ -254,7 +254,10 @@ once the loop has ended, when there is no one left to tell.
   state, the divider's split and what the bar was last sent;
 - `running`, the running view of each page that has one, by page id;
 - `refusals`, the error page shown in a page's place, by page id, or in
-  the empty view's, under the empty id (D141; "Refused addresses");
+  the empty view's, under the empty id (D141; "Refused addresses"), and
+  `from_launcher`, the web pages typed on a launcher that haven't
+  committed a page yet, which Back from a failed load's error page makes
+  launchers again (D174, there);
 - `full_screen`, the page that is full screen, if one is (D20), and
   `may_full_screen`, the one page that may go full screen now: the shown,
   focused page, kept by `arrange`. It is shared with each page's
@@ -285,6 +288,7 @@ struct Browser {
     ui: ui::Ui,
     running: HashMap<String, Running>,
     refusals: HashMap<String, ErrorPage>,
+    from_launcher: std::collections::HashSet<String>,
     full_screen: Option<String>,
     may_full_screen: Rc<RefCell<Option<String>>>,
     maker: Maker,
@@ -555,6 +559,7 @@ impl Browser {
             ui,
             running: HashMap::new(),
             refusals: HashMap::new(),
+            from_launcher: Default::default(),
             full_screen: None,
             may_full_screen: Rc::default(),
             maker,
@@ -1006,7 +1011,8 @@ impl Browser {
                     self.user_load(WebView::go_back);
                 }
             }
-            ChromeMessage::Forward {} | ChromeMessage::Reload {} | ChromeMessage::Stop {} if self.shows_refusal() => {}
+            ChromeMessage::Reload {} if self.shows_refusal() => self.retry_refusal(),
+            ChromeMessage::Forward {} | ChromeMessage::Stop {} if self.shows_refusal() => {}
             ChromeMessage::Forward {} => self.user_load(WebView::go_forward),
             ChromeMessage::Reload {} => self.user_load(WebView::reload),
             ChromeMessage::Stop {} => self.stop_load(),
@@ -1092,10 +1098,17 @@ there is no page to show in the row's place.
 A page's text that is an address does: a `javascript:`, `data:`,
 `file:` or `blob:` address (a link or text) dragged onto the bar, refused, is shown as the
 refused address, as the URL parser writes it (control and bidi
-characters escaped), the way the error page shows any refused address. The
-navigator then says which page it goes to (`ui::Navigator::typed`): the
-focused page, or with nothing selected a new page in a new row. A web page
-that has a view loads it there. Any other page is given a new view by
+characters escaped), the way the error page shows any refused address. A
+web page that has a view and has committed a page loads it there, and the
+navigator is left as it is: the page's address is the one the engine
+commits (`committed`, which saves it as the user's), so a load that fails
+or never commits leaves the page's address the committed one, never the
+one typed, even for a moment (D174). Otherwise the navigator says which
+page it goes to (`ui::Navigator::typed`): the focused page, or with nothing
+selected a new page in a new row, with the address typed as its address,
+which it keeps if its load fails, as a browser's new tab keeps the address
+that failed (D174, "Refused addresses"). A web page with a view but
+nothing committed (one whose first load failed) loads it there too. Any other page is given a new view by
 `apply`, which loads the address the navigator gave it; so a terminal's view
 is dropped first, which ends its shell (D42), and so is a launcher's, so the
 page typed replaces the launcher in its row (D118).
@@ -1124,7 +1137,11 @@ impl Browser {
             }
         };
         self.clear_refusal(&slot);
-        let page = self.ui.rows.typed(&url);
+        let committed = |id: &String| matches!(self.running.get(id), Some(Running::Page(p)) if p.nav.borrow().committed().is_some());
+        let page = match self.focused().filter(committed) {
+            Some(page) => page,
+            None => self.ui.rows.typed(&url),
+        };
         if matches!(self.running.get(&page), Some(Running::Page(_))) {
             self.load_user(&page, &url);
         } else {
@@ -1274,9 +1291,7 @@ impl Browser {
                     self.push_bar(notice);
                 }
             }
-            ViewEvent::LoadFailed { url, kind, message } => {
-                self.show_refusal(id.to_string(), ui::load_refusal(&url, kind, &message));
-            }
+            ViewEvent::LoadFailed { url, kind, message } => self.load_failed(id, url, kind, &message),
         }
     }
 }
@@ -1335,7 +1350,8 @@ impl Browser {
 A page's load committing or finishing (`page_load`) is logged, and then
 takes the step for a commit or for a finish;
 either way the bar is updated. When a load commits (`committed`), its
-address is the page's new address. If the commit is of a navigation the
+address is the page's new address, and a page typed on a launcher is a
+page from then on (`from_launcher`, "Refused addresses"). If the commit is of a navigation the
 user started (an address typed, back, forward or reload, or a saved page
 selected), the navigator is saved then; otherwise the change waits for the
 next save. The save is made even when the commit leaves the page's address
@@ -1362,6 +1378,7 @@ impl Browser {
     }
 
     fn committed(&mut self, id: &str, user: bool, url: &str) {
+        self.from_launcher.remove(id);
         let changed = self.ui.rows.set_url(id, url);
         if user {
             self.save();
@@ -1581,6 +1598,10 @@ that is the window the page made full screen (on macOS it may be one the
 user chose, B30). The tests are told of each page or terminal stopped
 (`entry-stopped`). A launcher's view is dropped without that: it runs
 nothing, and its page goes on as what the user chose or typed there (D118).
+A launcher's page that is now a web page is noted (`from_launcher`) until
+it commits a page, so Back from a failed first load can make it the
+launcher again (D174, "Refused addresses"); any other page's view dropped
+ends the note.
 
 ```rust
 impl Browser {
@@ -1613,7 +1634,15 @@ impl Browser {
 
     fn stop(&mut self, id: &str) {
         self.maker.governing.borrow_mut().remove(id);
-        if self.running.remove(id).is_some_and(|r| !matches!(r, Running::Launcher(_))) {
+        let was = self.running.remove(id);
+        let typed_on_launcher = matches!(was, Some(Running::Launcher(_)))
+            && self.ui.rows.page(id).is_some_and(|p| p.kind == Kind::Page);
+        if typed_on_launcher {
+            self.from_launcher.insert(id.to_string());
+        } else {
+            self.from_launcher.remove(id);
+        }
+        if was.is_some_and(|r| !matches!(r, Running::Launcher(_))) {
             testlog::event!("entry-stopped", { "entry": id });
         }
         if self.full_screen.as_deref() == Some(id) {
@@ -2053,6 +2082,22 @@ that was there, as for a refused address. This is so for any page's
 load, typed, a link or the page's own, focused or not: a page not shown
 keeps its error page until it is, as a tab does.
 
+A failed load's error page is left as other browsers' are (O7 round 1,
+Familiarity). Back returns to what was there before (`Back`): the page
+under it, if the page had committed one; the launcher, for a page typed
+on a launcher that has committed nothing (`from_launcher`), which is made
+the launcher again in its place (`ui::Navigator::back_to_launcher`); and
+for a page that has committed nothing and wasn't a launcher (a new row's
+first load, a pop-up's), there is nothing before it, so Back is greyed
+and its message changes nothing. Reload tries the failed address again
+(`retry_refusal`), as Chrome's and Safari's Reload do on their error
+pages: the error page goes and the address is loaded in the page as one
+typed is (`load_user`). The row's address is the navigator's: an
+existing page keeps its committed address (`navigate_user` leaves it),
+and a page with nothing committed keeps the address that failed, which is
+what is saved and opened again after a relaunch, as Chrome restores a
+failed tab to its failed address.
+
 The error page goes in front of the page it was asked for, the focused
 page (or the launcher it was dropped on), which is left as it was,
 running, under it; with nothing selected, it fills the empty view (D54),
@@ -2060,11 +2105,12 @@ and no row is made. So the row shows the error page; Back leaves it
 (`leave_refusal`) and shows the page under it again, as it was, the way
 Back from an error page returns to the page before; and since the
 navigator never hears of it, the page's saved address is the one it had,
-and nothing of the refusal is ever saved. A terminal under it keeps its
+and nothing of a refused address is ever saved. A terminal under it keeps its
 shell, and a launcher stays a launcher. While it shows, the bar shows the
 refused address (`push_bar`), Back possible, and nothing to go forward to,
 reload or stop (`shows_refusal`): its Forward and Reload are greyed, and
-their messages change nothing.
+their messages change nothing. A failed load's error page differs only in
+Back and Reload (below).
 
 It stays until the user leaves it: Back, an address typed (or dropped on
 the bar) that is taken, which goes to the page under it as any typed
@@ -2073,7 +2119,8 @@ closes takes its error page with it, and so does the empty view when a
 row is selected (`apply`). An error page is per page, so selecting
 another row and coming back finds it still there, as a tab keeps its
 error page. A trust flip (D154) leaves it too, over the page loaded again
-under it.
+under it. Nothing of a refused address is ever saved; a failed load's
+address is saved only where the row had nothing else (above).
 
 Each error page has its own view, with a generation of its own like any
 view's, and its key names the page it is shown for (the empty id for the
@@ -2081,23 +2128,45 @@ empty view, which no page has: ids are `e` and a number). It is placed
 where its page would be (`place_refusals`), and its page's own view is
 moved off the window as a hidden page's is, still running (D30).
 
+Each error page holds where Back goes from it (`back`), and, for a failed
+load's, the address Reload tries again (`retry`): none for a refused
+address.
+
 ```rust
 struct ErrorPage {
     gen: u64,
     view: WebView,
     address: String,
+    back: Back,
+    retry: Option<String>,
 }
 ```
 
-`show_refusal` shows `refusal`'s error page in `slot`'s place, replacing
+```rust
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Back {
+    Under,
+    Launcher,
+    Nothing,
+}
+```
+
+`show_error_page` shows `refusal`'s error page in `slot`'s place, replacing
 any there, logs it (`error-page`), and arranges the views and tells the
 bar. A view that couldn't be built is reported as any view is, and the
 reason then goes behind the bar's notice icon instead, so the user still
 learns why.
 
+`show_refusal` is `show_error_page` for a refused address: Back shows
+the page under it, and there is nothing to reload.
+
 ```rust
 impl Browser {
     fn show_refusal(&mut self, slot: String, refusal: ui::Refusal) {
+        self.show_error_page(slot, refusal, Back::Under, None);
+    }
+
+    fn show_error_page(&mut self, slot: String, refusal: ui::Refusal, back: Back, retry: Option<String>) {
         let gen = self.maker.gen();
         let to = wrapper::ViewSender::new(&slot, gen, self.proxy.clone());
         testlog::event!(
@@ -2106,7 +2175,7 @@ impl Browser {
         );
         match wrapper::build_error_page(&self.container, &to, &refusal) {
             Ok(view) => {
-                self.refusals.insert(slot, ErrorPage { gen, view, address: refusal.address });
+                self.refusals.insert(slot, ErrorPage { gen, view, address: refusal.address, back, retry });
                 self.arrange();
                 self.push_bar("");
             }
@@ -2124,7 +2193,13 @@ whether it had (logged as `error-page-gone`); the caller arranges the views.
 `focused_slot` is the place the bar's buttons act on: the focused page,
 or with nothing selected the empty view. `shows_refusal` says whether
 that place shows an error page, and `leave_refusal` is Back from it: the
-page under it is shown again, as it was.
+page under it is shown again, as it was; or the page is made the launcher
+again, its view dropped and the launcher's built by `apply`; or, with
+nothing before it, nothing is done, and Back is still taken (the engine's
+Back isn't asked: the page has nothing to go back to). `retry_refusal` is
+Reload on a failed load's: the error page goes and the address is loaded
+again in the page as the user's (`load_user`); on a refused address's, it
+does nothing.
 
 ```rust
 impl Browser {
@@ -2145,12 +2220,53 @@ impl Browser {
     }
 
     fn leave_refusal(&mut self) -> bool {
-        let left = self.clear_refusal(&self.focused_slot());
-        if left {
-            self.arrange();
-            self.push_bar("");
+        let slot = self.focused_slot();
+        let Some(back) = self.refusals.get(&slot).map(|e| e.back) else { return false };
+        match back {
+            Back::Nothing => return true,
+            Back::Under => {
+                self.clear_refusal(&slot);
+                self.arrange();
+                self.push_bar("");
+            }
+            Back::Launcher => {
+                self.clear_refusal(&slot);
+                if self.ui.rows.back_to_launcher(&slot) {
+                    self.stop(&slot);
+                }
+                self.apply();
+            }
         }
-        left
+        true
+    }
+
+    fn retry_refusal(&mut self) {
+        let slot = self.focused_slot();
+        let Some(url) = self.refusals.get(&slot).and_then(|e| e.retry.clone()) else { return };
+        self.clear_refusal(&slot);
+        self.load_user(&slot, &url);
+        self.arrange();
+        self.push_bar("");
+    }
+}
+```
+
+`load_failed` shows a failed load's error page (D174) for page `id`, from
+what the engine said (`ui::load_refusal`), with Reload trying the address
+again, and Back going to what was there before: the page under it if
+the page has committed one (its navigator's `committed`), the launcher if
+it was typed on one and has committed nothing since (`from_launcher`),
+and otherwise nothing.
+
+```rust
+impl Browser {
+    fn load_failed(&mut self, id: &str, url: String, kind: ui::Failure, message: &str) {
+        let back = match self.running.get(id) {
+            Some(Running::Page(p)) if p.nav.borrow().committed().is_some() => Back::Under,
+            _ if self.from_launcher.contains(id) => Back::Launcher,
+            _ => Back::Nothing,
+        };
+        self.show_error_page(id.to_string(), ui::load_refusal(&url, kind, message), back, Some(url));
     }
 }
 ```
@@ -2482,8 +2598,9 @@ shows the launcher's state is the navigator's, by the focused page's kind
 (`ui::Ui::bar`), not the view's: a page another page opened with an empty
 address (`window.open()`, `take_born`) is a web page, never the launcher.
 While the focused page, or the empty view, shows the error page (D141),
-the bar is given the refused address instead, with Back possible
-(`refused`; "Refused addresses"). The state can't fail to serialize: it is strings and flags. The shield shows the trust switch,
+the bar is given the refused address instead, with Back possible where
+something was there before, and Reload for a failed load's
+(`refused`, `can_reload`; "Refused addresses"). The state can't fail to serialize: it is strings and flags. The shield shows the trust switch,
 whatever is focused (D154). The state reaches the bar's page as a script
 (`update_bar`, below), numbered for the tests (`bar_number`). The test
 log's `address` event gives the shield as `trust`: `"trusted"` or
@@ -2495,8 +2612,9 @@ impl Browser {
     fn push_bar(&mut self, notice: &str) {
         let refused = self.refusals.get(&self.focused_slot()).map(|e| ui::BarPage {
             url: e.address.clone(),
-            can_go_back: true,
+            can_go_back: e.back != Back::Nothing,
             refused: true,
+            can_reload: e.retry.is_some(),
             ..ui::BarPage::default()
         });
         let page = refused.or_else(|| {
@@ -2506,6 +2624,7 @@ impl Browser {
                 can_go_back: p.view.can_go_back().unwrap_or(false),
                 can_go_forward: p.view.can_go_forward().unwrap_or(false),
                 refused: false,
+                can_reload: false,
             })
         });
         let Some(state) = self.ui.bar(page.unwrap_or_default(), self.maker.trusted.get(), notice) else { return };

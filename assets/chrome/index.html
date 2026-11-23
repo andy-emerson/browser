@@ -141,7 +141,8 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   const display = $("display"), input = $("input"), notice = $("notice"), panel = $("notice-panel");
   const [before, domain, after] = display.children;
   let state = { url: "", before: "", domain: "", after: "", loading: false, canGoBack: false, canGoForward: false,
-    notice: "", paneOpen: false, terminal: false, emptyPage: false, nothingShown: false, trusted: false, refused: false };
+    notice: "", paneOpen: false, terminal: false, emptyPage: false, nothingShown: false, trusted: false, refused: false,
+    canReload: false };
   // Shown when no row is selected, the empty view (D54). Provisional, pending the owner's choice.
   const NOTHING_SHOWN_HINT = "Type an address, or click New";
 
@@ -182,9 +183,10 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     $("back").disabled = !state.canGoBack;
     $("forward").disabled = !state.canGoForward;
     // A terminal's state has no address and is never loading, so this covers it.
-    // The error page (D141) has nothing to reload: the field holds the
-    // address that was refused, not a page's.
-    $("reload").disabled = state.refused || (!state.url && !state.loading);
+    // A refused address's error page (D141) has nothing to reload: the
+    // field holds the address that was refused, not a page's. A failed
+    // load's (D174) reloads the address that failed (canReload).
+    $("reload").disabled = state.refused ? !state.canReload : (!state.url && !state.loading);
     $("reload").setAttribute("aria-label", state.loading ? "Stop" : "Reload");
     // The icons are SVG elements, which have no `hidden` property: setting
     // one did nothing, so Stop never showed. The attribute itself is set.
