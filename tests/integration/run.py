@@ -7304,7 +7304,7 @@ def scenario_open_behind():
 #   find {entry, open, text, status}
 #                         the find bar's state as sent to it: whether it is
 #                         open, for which page, the text searched and what
-#                         the bar says ("1 of 3", "No matches", "").
+#                         the bar says ("3 matches", "No matches", "").
 #   find-focus {}         the find bar given the keyboard.
 #   find-message {message}  a message from the find bar's page.
 #   find-cleared {entry}  the engine told to end the page's find (its
@@ -7349,24 +7349,19 @@ def find_says(text, status, after):
                   and e["detail"]["status"] == status, f"the find bar to say {status!r} for {text!r}", after=after)
 
 
-FIND_PLACES = {"1 of 3": "0", "2 of 3": "11", "3 of 3": "22"}  # the bar's words and where /find's match then starts
+FIND_MATCHES = ("0", "11", "22")  # where /find's three matches start
 
 
-def find_agrees(text, after, what):
-    """Waits for the find bar, open, searching `text`, and the /find page
-    A's selection, both as reported since `after`, to agree: the bar at a
-    match ("2 of 3") with the page's selection at it (11), or the bar with
-    no place ("3 matches", after WebKit moved the selection off the match,
-    wherever it is now); returns (words, where), or None. The engine moved
-    the selection to a match since `after` either way."""
+def find_moved(text, after, what):
+    """Waits for the find bar, open, searching `text`, to say "3 matches",
+    and for the engine to have moved the /find page A's selection to a
+    match since `after` (the bar says how many, not which: review round
+    1); returns where the selection last went, or None."""
     def now():
         words = [e["detail"]["status"] for e in events(CURRENT["log"])
                  if e["event"] == "find" and e["t"] >= after and e["detail"]["open"] and e["detail"]["text"] == text]
-        at = find_reports("A", "at", after)
-        if not (words and at and any(a in FIND_PLACES.values() for a in at)):
-            return None
-        w, a = words[-1], at[-1]
-        return (w, a) if FIND_PLACES.get(w) == a or w == "3 matches" else None
+        at = [a for a in find_reports("A", "at", after) if a in FIND_MATCHES]
+        return at[-1] if words and words[-1] == "3 matches" and at else None
     return wait_until(now, what, alive=CURRENT.get("proc"))
 
 
@@ -7376,20 +7371,20 @@ def scenario_find():
     (A | B). Ctrl+F in A opens the find bar over A's top right and gives it
     the keyboard; "apple" typed there finds the first of the three, which
     the engine selects in the page (the page reports where the selection
-    starts), and the bar says "1 of 3". Return moves to the next ("2 of 3", the
-    selection at 11), Shift+Return back, Ctrl+G (Find Next) on and
+    starts), and the bar says "3 matches" (how many, not which: neither
+    engine says which, and WebKit moves the page's selection by itself;
+    review round 1, A). Return moves to the next (the selection at 11, as
+    a rule), Shift+Return back, Ctrl+G (Find Next) on and
     Ctrl+Shift+G (Find Previous) back, and a search started at another
-    match (one letter taken off): after each, the bar agrees with the
-    engine (review round 1, A, E): "n of 3" with the page's selection at
-    the nth match, or, once WebKit has moved the selection off the match
-    (seen: a caret the page had put back, after a relayout or a moment
-    after a key), "3 matches", no place claimed. One more letter finds nothing ("No
+    match (one letter taken off): after each, the engine has moved the
+    page's selection to a match, and the bar says "3 matches", never a
+    place the engine didn't report (review round 1, A, E). One more letter finds nothing ("No
     matches"); Backspace finds the three again. With the downloads panel
     open (Ctrl+J), a press in the find bar closes the panel (H). Escape closes the bar and
     ends the find (the engine is told: `find-cleared`), and the keyboard
     is back in the page (a key typed reaches it). Ctrl+F again opens the
-    bar with the text kept, agreeing with the engine, and Return then
-    moves it, agreeing (E). An arrangement while the bar has the
+    bar with the text kept, found again, and Return then moves the engine
+    (E). An arrangement while the bar has the
     keyboard (the window resized) leaves its field as typed, not selected
     to be replaced (D). A click in the address field takes the keyboard
     from the find bar, and an arrangement then doesn't hand it back (L).
@@ -7431,21 +7426,21 @@ def scenario_find():
             return
         t = time.time()
         xdo("type", "--delay", "60", "apple")  # --delay: input pacing, not a wait
-        seen["first"] = bool(find_says("apple", "1 of 3", t))
+        seen["first"] = bool(find_says("apple", "3 matches", t))
         seen["first_at"] = find_report("A", "at", "0", "the first apple selected in the page", t)
         for label, keys in [("return", "Return"), ("shift+return", "shift+Return"), ("ctrl+g", "ctrl+g"),
                             ("ctrl+shift+g", "ctrl+shift+g"), ("return2", "Return"), ("shorter", "BackSpace")]:
             t = time.time()
             xdo("key", keys)
             text = "appl" if label == "shorter" else "apple"
-            seen[label] = find_agrees(text, t, f"{keys}: the bar and the page's selection to agree")
+            seen[label] = find_moved(text, t, f"{keys}: the bar and the engine")
         seen["commands"] = [e["detail"]["command"] for e in events(CURRENT["log"]) if e["event"] == "command"]
         t = time.time()
         xdo("type", "--delay", "60", "es")  # --delay: input pacing, not a wait
         seen["none"] = bool(find_says("apples", "No matches", t))
         t = time.time()
         xdo("key", "BackSpace")
-        seen["again"] = bool(find_says("apple", "1 of 3", t))
+        seen["again"] = bool(find_says("apple", "3 matches", t))
         # H: the downloads panel open, a press in the find bar closes it.
         t = time.time()
         xdo("key", "ctrl+j")
@@ -7469,10 +7464,10 @@ def scenario_find():
         # E: reopened, the bar and the engine agree: at the first match.
         t = time.time()
         xdo("key", "ctrl+f")
-        seen["reopened"] = find_agrees("apple", t, "reopened: the bar and the page's selection to agree")
+        seen["reopened"] = find_moved("apple", t, "reopened: the bar and the engine")
         t = time.time()
         xdo("key", "Return")
-        seen["reopened_next"] = find_agrees("apple", t, "then Return: the bar and the page's selection to agree")
+        seen["reopened_next"] = find_moved("apple", t, "then Return: the bar and the engine")
         # D: an arrangement (the window resized) while the find bar has the
         # keyboard leaves its field as it is: a letter then typed is added.
         # (Resizes come last: after a relayout WebKit may put back a caret
@@ -7535,16 +7530,16 @@ def scenario_find():
         page = pages[0]
         ok_place = (bar[1] == page[1] and bar[0] + bar[2] == page[0] + page[2] - 8 and bar[2] == 360 and bar[3] == 40)
     check("find: the bar hangs over its page's top right (the pair's left), 360 by 40, 8 from its right edge", ok_place, place)
-    check("find: the text typed finds the first match: the bar says 1 of 3", seen.get("first"), seen)
+    check("find: the text typed is found: the bar says 3 matches", seen.get("first"), seen)
     check("find: the engine selects the first match in the page", seen.get("first_at") == "0", seen.get("first_at"))
     steps = {k: seen.get(k) for k in ("return", "shift+return", "ctrl+g", "ctrl+shift+g", "return2", "shorter")}
-    print(f"     find: the bar and the selection after each key: {steps}")
-    check("find: Return and Shift+Return move the engine, and the bar says where it is (or that it no longer knows)",
+    print(f"     find: where the engine moved the selection after each key: {steps}")
+    check("find: Return and Shift+Return move the engine, the bar saying 3 matches",
           seen.get("return") and seen.get("shift+return"), steps)
     check("find: Ctrl+G is Find Next and Ctrl+Shift+G Find Previous, from the find bar, the bar as the engine moved",
           seen.get("ctrl+g") and seen.get("ctrl+shift+g")
           and {"find-next", "find-previous"} <= set(seen.get("commands") or []), (steps, seen.get("commands")))
-    check("find: a search started at another match agrees with the engine", seen.get("return2") and seen.get("shorter"), steps)
+    check("find: a search started at another match finds again, the bar saying 3 matches", seen.get("return2") and seen.get("shorter"), steps)
     check("find: text that isn't on the page says No matches", seen.get("none"), seen)
     check("find: back to text that is, found again", seen.get("again"), seen)
     check("find: a press in the find bar closes the downloads panel", seen.get("panel_closed"), seen.get("bar"))
@@ -7554,9 +7549,9 @@ def scenario_find():
           "address_kept" in seen and seen["address_kept"] == [], seen.get("address_kept"))
     check("find: Escape closes the bar and ends the find", seen.get("closed"), seen)
     check("find: the keyboard is back in the page after Escape", seen.get("key_in_page") == "k", seen.get("key_in_page"))
-    check("find: Ctrl+F again opens the bar with the text kept, the bar agreeing with the engine",
+    check("find: Ctrl+F again opens the bar with the text kept, found again",
           seen.get("reopened"), seen.get("reopened"))
-    check("find: and Return then moves the engine, the bar agreeing", seen.get("reopened_next"), seen.get("reopened_next"))
+    check("find: and Return then moves the engine", seen.get("reopened_next"), seen.get("reopened_next"))
     check("find: a click in the page gives it the keyboard, the bar left open", seen.get("click_page") == "q" and seen.get("still_open"),
           (seen.get("click_page"), seen.get("still_open")))
     check("find: a click in another viewer closes the bar and ends the find", seen.get("other_viewer"), seen.get("other_viewer"))
@@ -7606,7 +7601,7 @@ def scenario_find_follows():
         if not t:
             return
         xdo("type", "--delay", "60", "apple")  # --delay: input pacing, not a wait
-        if not find_says("apple", "1 of 3", t):
+        if not find_says("apple", "3 matches", t):
             return
         # G: an error page in A's place.
         t = time.time()
@@ -7616,7 +7611,7 @@ def scenario_find_follows():
         seen["error"] = bool(shown) and closed(t, "the bar closed for the error page")
         # F: a trust flip.
         t = open_on(wid, R_PAIR, "e3")
-        if not (t and find_says("apple", "1 of 3", t)):
+        if not (t and find_says("apple", "3 matches", t)):
             return
         t = time.time()
         if not flip(st, True):
@@ -7626,7 +7621,7 @@ def scenario_find_follows():
             return
         # B: full screen.
         t = open_on(wid, R_PAIR, "e3")
-        if not (t and find_says("apple", "1 of 3", t)):
+        if not (t and find_says("apple", "3 matches", t)):
             return
         bar = [e for e in events(CURRENT["log"]) if e["event"] == "arrange" and e["t"] >= t and e["detail"].get("find")]
         if not bar:

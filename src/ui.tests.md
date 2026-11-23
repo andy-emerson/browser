@@ -7643,7 +7643,7 @@ shape:
   what was searched and what the engine answered: `search(text)` asks,
   `answer(FindAnswer)` takes an answer (`Found` for a search, a Next or a
   Previous, `FindOp`, or `Counted`), and `status()` is the bar's words
-  ("2 of 3", "No matches", or nothing).
+  ("3 matches", "No matches", or nothing).
 - `find_bar(page)` is the bar's place over a page's place;
   `Arrangement::find` is it while the bar is open for the focused page.
 - `parse_find` reads the find bar's messages (`FindMessage`): `ready`,
@@ -7816,28 +7816,16 @@ fn page_of(id: &str) -> Page {
 }
 ```
 
-What the bar says (`FindState::status`) follows what the engine answered
-and nothing else (T5 review, round 1: the bar counted its own steps, and
-said "2 of 3" before, or without, the engine moving). A search's answer
-puts the bar at the first match, which is true because every search
-starts from the page's top (`main.md`, "Find, zoom and printing"); a
-Next's or a Previous's answer moves it on or back, wrapping round at
-either end as the engine's search wraps (WebKitGTK gives a count but not
-which match is current, so the bar counts the moves the engine answered,
-as WebKit itself counts them, `FindController::findString`). Each answer
-names the text it was for: one for a text since replaced (the user typed
-on) is dropped. The page's selection is reported too (`Selected`): the
-engine's find selects each match it moves to, and a selection that
-isn't the text searched means the user, or WebKit itself (seen in round
-1: a caret the page had before, put back after a relayout), moved it
-off the match, and the next move starts from there; the bar then keeps
-no place, and says only how many matches there are, until the next
-search. A count past the limit is WebKit's
-`kWKMoreThanMaximumMatchCount`, `u32::MAX`, and the bar then says only
-that there are more than 1000, as WebKit then keeps no place either.
-Where the engine gives no count (WKWebView), a match found shows nothing.
-This fails if the words run ahead of the engine, take an answer for
-another text, or don't wrap.
+What the bar says (`FindState::status`) is what the engine answered and
+nothing else: how many matches there are, not which one the page shows
+(review round 1, A and E: a place counted from the engine's moves didn't
+stay true, as WebKit moves the page's selection by itself, and neither
+engine says which match is current). Each answer names the text it was
+for: one for a text since replaced (the user typed on) is dropped. A
+count past the limit is WebKit's `kWKMoreThanMaximumMatchCount`,
+`u32::MAX`. Where the engine gives no count (WKWebView), a match found
+shows nothing. This fails if the words run ahead of the engine, take an
+answer for another text, or claim a place.
 
 ```rust
 #[test]
@@ -7850,35 +7838,15 @@ fn the_find_bar_says_what_the_engine_answered() {
     f.search("apple");
     assert_eq!(f.status(), "", "asked, not answered");
     f.answer(counted("apple", 3));
-    assert_eq!(f.status(), "", "counted, not yet at a match");
+    assert_eq!(f.status(), "", "counted, not yet found");
     f.answer(found("apple", Search, true));
-    assert_eq!(f.status(), "1 of 3");
+    assert_eq!(f.status(), "3 matches");
     f.answer(found("apple", Next, true));
-    assert_eq!(f.status(), "2 of 3", "moved when the engine said it moved");
-    f.answer(found("apple", Next, true));
-    f.answer(found("apple", Next, true));
-    assert_eq!(f.status(), "1 of 3", "wraps round after the last");
+    assert_eq!(f.status(), "3 matches", "a move claims no place");
     f.answer(found("apple", Previous, true));
-    assert_eq!(f.status(), "3 of 3", "and before the first");
+    assert_eq!(f.status(), "3 matches");
     f.answer(found("apple", Next, false));
     assert_eq!(f.status(), "No matches", "the engine found none any more");
-
-    let selected = |text: &str| FindAnswer::Selected { text: text.into() };
-    f.search("apple");
-    f.answer(counted("apple", 3));
-    f.answer(selected(""));
-    f.answer(found("apple", Search, true));
-    f.answer(selected("Apple"));
-    assert_eq!(f.status(), "1 of 3", "the engine's own selection of the match, in any case");
-    f.answer(selected(""));
-    assert_eq!(f.status(), "3 matches", "the selection moved off the match (a click, WebKit): no place");
-    f.answer(found("apple", Next, true));
-    assert_eq!(f.status(), "3 matches", "a move from an unknown place is still unknown");
-    f.search("apple");
-    f.answer(counted("apple", 1));
-    f.answer(found("apple", Search, true));
-    f.answer(selected("pie"));
-    assert_eq!(f.status(), "1 match");
 
     f.search("apples");
     assert_eq!(f.status(), "", "a new search starts afresh");
@@ -7889,22 +7857,24 @@ fn the_find_bar_says_what_the_engine_answered() {
     f.answer(found("apples", Search, false));
     assert_eq!(f.status(), "No matches");
 
+    f.search("pie");
+    f.answer(counted("pie", 1));
+    f.answer(found("pie", Search, true));
+    assert_eq!(f.status(), "1 match");
+
     f.search("pear");
     f.answer(found("pear", Search, true));
-    f.answer(found("pear", Next, true));
-    assert_eq!(f.status(), "", "no count (WKWebView): no place to show");
+    assert_eq!(f.status(), "", "no count (WKWebView): nothing to say but the match shown");
 
     assert_eq!(MAX_FIND_MATCHES, 1000);
     f.search("a");
     f.answer(counted("a", u32::MAX));
     f.answer(found("a", Search, true));
     assert_eq!(f.status(), "More than 1000 matches");
-    f.answer(found("a", Previous, true));
-    assert_eq!(f.status(), "More than 1000 matches", "no place past the limit");
     f.search("a");
     f.answer(counted("a", 1000));
     f.answer(found("a", Search, true));
-    assert_eq!(f.status(), "1 of 1000", "at the limit, counted");
+    assert_eq!(f.status(), "1000 matches", "at the limit, counted");
 
     f.search("");
     assert_eq!(f.status(), "", "no text, no words");
