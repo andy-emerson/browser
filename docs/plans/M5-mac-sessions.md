@@ -117,3 +117,16 @@
 - O12 (new, to check): one click on New right after the click that brought the window forward opened two launchers 50 ms apart (entry-opened e131 and e133 at 935.213 and 935.262). Not seen with a single click on an already active window (e125).
 - 144: PASS for the web link (opens example.com in the row), the data link and the blob link ("This link was refused", the field holding the link's address; navigation Refuse(FromPage); drag-on-drop-target logged; no drop-via-wry). The file link's drag doesn't start (as on 2026-11-21): nothing dropped.
 - 131: not run: the computer-use tool refuses pointer moves over the browser while a page dialog is up, so a drag can't be carried onto the shield. For the Human.
+
+## 2026-11-22 evening: M5 part 2 T0, the favicon probe (requests 26, 27)
+- Swift probe, local server on 127.0.0.1:8123, rule `{"url-filter":"icon-blocked"} block`.
+- B2 (`WKWebView.startDownload(using:)`): both icons downloaded in both stores (non-persistent and a `forIdentifier` store); requests carried the view's cookie (`probe=untrusted`, `probe=trusted`); files written to the destination given.
+- Control: the page's own `<img>` of the blocked icon never requested (naturalWidth 0); the allowed one fetched.
+- B3 (hidden view, same non-persistent store and rule list, `loadHTMLString("<img src=…>", baseURL: page)`): blocked icon never requested; allowed one requested with the page's cookie; `takeSnapshot` returned a 16×16 image.
+- WebKit didn't request the page's `<link rel=icon>` by itself.
+
+## 2026-11-22 evening: the renamed build (requests 28–30)
+- `m5/t27` at a33badb (T26 + T27 + review fixes + macOS Clippy fixes): plain and test-hooks builds, `cargo test` (all ok), `cargo clippy --all-targets` (no warnings) on macOS 26.3.1, rustc 1.96.0. (14260c0 had 5 macOS-only Clippy warnings; fixed in a33badb.)
+- Mako.app (`org.makobrowser.mako`) and Mako Debug.app (`org.makobrowser.mako.debug`) made, ad-hoc signed, `codesign -v` ok. App menu: "About Mako", "Quit Mako", "Quit and Keep Windows"; menu bar title is the bundle's name.
+- Smoke: Mako Debug with a fresh data folder, `MAKO_START_URL=https://example.com/`: block lists compiled and installed (135,422 rules), page loaded, title "Example Domain", clean exit.
+- Background computer-use input (app_click/app_type) doesn't reach the window's web views; full-screen tools are needed for manual steps.
