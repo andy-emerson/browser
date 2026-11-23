@@ -1109,6 +1109,32 @@ fn a_page_moves_to_any_place_in_its_own_row() {
 }
 ```
 
+The moves the Human tried on the Mac (T1, round 2), each by name: in a row
+of three a page one place right, one place left, and to the end; in a pair
+the first page to the end; and a page from another row into the third
+place of a pair. Each is the `move_page` the pane sends for it, and the row
+ends as the move says. This fails if any of these moves, as the pane sends
+it, comes out otherwise.
+
+```rust
+#[test]
+fn the_moves_tried_on_the_mac_each_come_out_as_dropped() {
+    let cases: [(&str, &str, &str, usize, &[&str]); 6] = [
+        ("one right", "a1", "t1", 1, &["a2", "a1", "a3"]),
+        ("one right, from the middle", "a2", "t1", 2, &["a1", "a3", "a2"]),
+        ("one left", "a3", "t1", 1, &["a1", "a3", "a2"]),
+        ("to the end", "a1", "t1", 2, &["a2", "a3", "a1"]),
+        ("a pair's first to the end", "c1", "t3", 1, &["c2", "c1"]),
+        ("into the third place of a pair", "b1", "t3", 2, &["c1", "c2", "b1"]),
+    ];
+    for (name, page, row, at, want) in cases {
+        let mut n = three();
+        assert!(n.move_page(page, row, at), "{name}");
+        assert_eq!(page_ids(get(&n, row)), want.iter().map(|s| s.to_string()).collect::<Vec<_>>(), "{name}");
+    }
+}
+```
+
 A single row's page moved within its own row stays where it is: the call
 changes nothing.
 
