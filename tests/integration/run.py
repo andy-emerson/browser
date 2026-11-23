@@ -9488,8 +9488,9 @@ def divider_drag(i, xs, y, record):
     releases (window coordinates; `record["origin"]` makes them the
     screen's). After each move it waits for the browser to log the views
     arranged with that divider centred on the pointer (the arrange event's
-    `dividers`), so every position is a motion of its own. Appends (time,
-    x) for each position reached; returns (time pressed, time released)."""
+    `dividers`), so every position is a motion of its own. Appends (the time
+    the move began, divider, x) for each position; returns (time pressed,
+    time released)."""
     ox, oy = record["origin"]
     xdo("mousemove", str(ox + xs[0]), str(oy + y))
     t_down = time.time()
@@ -9497,7 +9498,9 @@ def divider_drag(i, xs, y, record):
     for x in xs[1:]:
         t = time.time()
         xdo("mousemove", str(ox + x), str(oy + y))
-        record["moves"].append((time.time(), i, x))
+        # The time before the move: the browser may arrange for it before
+        # xdotool has returned, and the check counts arranges from here.
+        record["moves"].append((t, i, x))
         logged(lambda e: e["event"] == "arrange" and len(arranged_dividers(e["detail"])) > i
                and arranged_dividers(e["detail"])[i][0] + DIVIDER_WIDTH // 2 == x,
                f"divider {i} to follow the pointer to x {x}", after=t)
