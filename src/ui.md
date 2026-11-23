@@ -36,8 +36,10 @@ what it means:
 7. **The file** is `navigator.toml`, which the rows are saved in and read
    back from (`to_toml`, `from_toml`), and which `NavigatorFile` reads at
    launch, sets aside when damaged, and writes when the rows change.
-8. **The clock** is the one place the browser reads the time: the
-   wall-clock stamps for file names and the test log (`Clock`).
+8. **The history** is `history.toml`, where trusted visits are appended
+   (`History`, D168).
+9. **The clock** is the one place the browser reads the time: the
+   wall-clock stamps for file names, visits and the test log (`Clock`).
 
 Trust is one switch for the whole open web (D154), which main holds and
 flips; the UI only shows it, in the bar's shield (`ChromeState`).
@@ -3186,6 +3188,357 @@ fn replace_file(dir: &Path, tmp: &Path, path: &Path, text: &str) -> std::io::Res
     f.write_all(text.as_bytes())?;
     f.sync_all()?;
     std::fs::rename(tmp, path)
+}
+```
+
+## The history
+
+While the browser is trusted, each page the user visits is recorded in
+`history.toml` in the data folder (D168): a TOML file, one `[[visit]]`
+table per visit, appended, never rewritten, so a growing history stays
+cheap to add to (an appended array of tables is still valid TOML).
+Untrusted visits are never written (D167: untrusted mode is read as close
+to private browsing). Nothing reads the file yet but the check at launch;
+Show History is later (D180).
+
+A visit is the commit of a top-level load of a web page's view, which
+main reports: a typed address, a link, back, forward, reload, a redirect's
+end, a saved page selected. A frame's load isn't one (wry reports the main
+frame's only), nor a change inside the page (a fragment, `pushState`),
+which commits nothing. It holds the address, the page's title if one is
+known, and the time of the commit in Unix seconds.
+
+```rust
+#[derive(Clone, Debug, PartialEq)]
+pub struct Visit {
+    pub url: String,
+    pub title: Option<String>,
+    pub at: u64,
+}
+```
+
+At the commit the new page's title isn't known yet: the engine reports it
+once the page has given it, which for a small page can be after its load
+has finished (seen in the `history` scenario: a page whose `<title>` is
+its first line finished first). So a visit waits for its title, and is
+written at the first of: the page's first title that isn't empty (with
+it), the end of its view (`end`), its page's next commit, and the
+history's end (the browser's), each without one. Waiting costs nothing on
+disk; a visit still waiting when the browser crashes is lost.
+
+`History` holds the folder; whether visits are recorded, which is off for
+this run when a damaged file couldn't be moved aside, so it is never
+appended to; the visit waiting for each page, by page id; and whether a
+failed append has been reported yet.
+
+```rust
+pub struct History {
+    dir: PathBuf,
+    recording: bool,
+    waiting: std::collections::HashMap<String, Visit>,
+    failure_reported: bool,
+}
+```
+
+```rust
+const HISTORY_FILE: &str = "history.toml";
+```
+
+What an event did to the file: nothing, a visit written, or an append that
+failed, with the error and, the first time in a run, the notice for the
+pane.
+
+```rust
+pub enum Appended {
+    Nothing,
+    Written(Visit),
+    Failed { error: std::io::Error, notice: Option<String> },
+}
+```
+
+`open` checks the file once, at launch (`check_history`), and reads
+nothing else of it. A file that can't be read, or isn't a history this
+browser writes, is damaged, and is set aside as a damaged navigator file is
+(D31, D44): renamed with a timestamp, kept whole, and the pane says so;
+visits go on into a new file. If it can't even be moved aside, recording
+is off, so the file is never appended to. The check reads the whole file,
+so a launch takes longer the longer the history grows.
+
+```rust
+impl History {
+    pub fn open(dir: &Path) -> (History, Option<SetAside>) {
+        let history = |recording: bool| History {
+            dir: dir.to_path_buf(),
+            recording,
+            waiting: std::collections::HashMap::new(),
+            failure_reported: false,
+        };
+        let why = match std::fs::read_to_string(dir.join(HISTORY_FILE)).map(|text| check_history(&text)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (history(true), None),
+            Err(e) => e.to_string(),
+            Ok(Err(why)) => why,
+            Ok(Ok(())) => return (history(true), None),
+        };
+        let aside = set_history_aside(dir, &why);
+        (history(aside.saving), Some(aside))
+    }
+}
+```
+
+A history this browser writes is TOML whose top level holds only
+`version`, which is 1, and `visit`, a list of tables; each visit holds a
+`url`, a `time` that is a date-time with its offset, and maybe a `title`,
+the strings strings, and nothing else. An empty file is a history with
+nothing in it.
+
+```rust
+fn check_history(text: &str) -> Result<(), String> {
+    let doc: toml::Table = toml::from_str(text).map_err(|e| damaged(e).0)?;
+    for (key, value) in &doc {
+        match key.as_str() {
+            "version" if value.as_integer() == Some(1) => {}
+            "version" => return Err(format!("unknown format version {value}")),
+            "visit" => {
+                let visits = value.as_array().ok_or("visit isn't a list of tables")?;
+                for visit in visits {
+                    check_visit(visit)?;
+                }
+            }
+            other => return Err(format!("unknown key {other}")),
+        }
+    }
+    Ok(())
+}
+
+fn check_visit(visit: &toml::Value) -> Result<(), String> {
+    let visit = visit.as_table().ok_or("a visit isn't a table")?;
+    for (key, value) in visit {
+        let sound = match key.as_str() {
+            "url" | "title" => value.is_str(),
+            "time" => value.as_datetime().is_some_and(|t| t.date.is_some() && t.time.is_some() && t.offset.is_some()),
+            _ => false,
+        };
+        if !sound {
+            return Err(format!("a visit's {key} isn't one this browser writes"));
+        }
+    }
+    if !(visit.contains_key("url") && visit.contains_key("time")) {
+        return Err("a visit has no url or no time".to_string());
+    }
+    Ok(())
+}
+```
+
+`set_history_aside` renames a damaged file `history.toml.damaged-<stamp>`
+and gives the notice for it; when the rename fails, recording goes off,
+and the notice says that it couldn't be moved aside either. It is the
+navigator's `set_aside` with the history's words.
+
+```rust
+fn set_history_aside(dir: &Path, why: &str) -> SetAside {
+    let stamp = Clock::unix_nanos();
+    let kept_name = format!("{HISTORY_FILE}.damaged-{stamp}");
+    let kept = dir.join(&kept_name);
+    let (notice, saving) = match std::fs::rename(dir.join(HISTORY_FILE), &kept) {
+        Ok(()) => (
+            format!("Your history couldn't be read ({why}). The file was kept as {kept_name}, and a new history starts."),
+            true,
+        ),
+        Err(e) => (
+            format!(
+                "Your history couldn't be read ({why}) or moved aside ({e}): \
+                 no visits are recorded until the browser restarts."
+            ),
+            false,
+        ),
+    };
+    SetAside { kept, saving, notice }
+}
+```
+
+`commit` is told of each commit of a web page's view: the page's id, the
+address, whether the browser is trusted, and the time. It first writes
+the visit waiting for the page, if one is (the page's next commit is one
+of its ends), and answers what that did. Then, if trusted and the address
+is a web page's (`recorded`), the new visit waits for its title.
+Untrusted, nothing waits, so nothing of an untrusted visit can reach the
+file later.
+
+```rust
+impl History {
+    pub fn commit(&mut self, page: &str, url: &str, trusted: bool, at: u64) -> Appended {
+        let before = self.end(page);
+        if trusted && recorded(url) {
+            self.waiting.insert(page.to_string(), Visit { url: url.to_string(), title: None, at });
+        }
+        before
+    }
+}
+```
+
+Only web pages' addresses are recorded: `http`, `https` and `file`. A page
+opened with no address, `about:blank`, isn't a visit, and a `data:`
+address holds the page itself, which can be large.
+
+```rust
+fn recorded(url: &str) -> bool {
+    Url::parse(url).is_ok_and(|u| matches!(u.scheme(), "http" | "https" | "file"))
+}
+```
+
+`title` is told of each title a page reports: the first that isn't empty
+writes the page's waiting visit with it. A later title, or one with no
+visit waiting, writes nothing. `end` writes the page's waiting visit
+without a title: main calls it when the page's view ends.
+
+```rust
+impl History {
+    pub fn title(&mut self, page: &str, title: &str) -> Appended {
+        if title.is_empty() {
+            return Appended::Nothing;
+        }
+        match self.waiting.remove(page) {
+            Some(visit) => self.append(Visit { title: Some(title.to_string()), ..visit }),
+            None => Appended::Nothing,
+        }
+    }
+
+    pub fn end(&mut self, page: &str) -> Appended {
+        match self.waiting.remove(page) {
+            Some(visit) => self.append(visit),
+            None => Appended::Nothing,
+        }
+    }
+}
+```
+
+When the history is dropped, the browser is ending, and every visit still
+waiting is written, oldest first, without its title; there is no one left
+to tell of a failure.
+
+```rust
+impl Drop for History {
+    fn drop(&mut self) {
+        let mut waiting: Vec<Visit> = self.waiting.drain().map(|(_, v)| v).collect();
+        waiting.sort_by_key(|v| v.at);
+        for visit in waiting {
+            let _ = self.append(visit);
+        }
+    }
+}
+```
+
+`append` adds one visit to the end of the file, opened for appending only,
+so what is there is never rewritten; a file that is new or empty is begun
+with `version = 1`, which lets a later format be recognised. The visit's
+text goes in one write. Two copies of Mako on one data folder could both
+find the file empty and both write `version = 1`; the file is then
+damaged, and set aside at the next launch. Each table begins with an empty line, so even
+after a write cut short (a full disk) the next visit starts a line of its
+own; the file is then damaged, and set aside at the next launch. An
+append that fails is reported, with a notice the first time in a run, and
+the visit is not kept: the next one is tried as usual. With recording off,
+nothing is written.
+
+```rust
+impl History {
+    fn append(&mut self, visit: Visit) -> Appended {
+        if !self.recording {
+            return Appended::Nothing;
+        }
+        match append_visit(&self.dir, &visit) {
+            Ok(()) => Appended::Written(visit),
+            Err(error) => {
+                let notice = (!self.failure_reported).then(|| format!("A visit couldn't be added to your history ({error})."));
+                self.failure_reported = true;
+                Appended::Failed { error, notice }
+            }
+        }
+    }
+}
+
+fn append_visit(dir: &Path, visit: &Visit) -> std::io::Result<()> {
+    use std::io::Write as _;
+    std::fs::create_dir_all(dir)?;
+    let mut file = std::fs::OpenOptions::new().append(true).create(true).open(dir.join(HISTORY_FILE))?;
+    let head = if file.metadata()?.len() == 0 { "version = 1\n" } else { "" };
+    file.write_all(format!("{head}{}", visit_toml(visit)).as_bytes())
+}
+```
+
+A visit's table: its address and title as TOML strings (`toml` writes
+them, escapes included), and its time as a TOML offset date-time, which is
+RFC 3339, in UTC (`rfc3339`), with no quotes: a date-time, not text.
+
+```rust
+fn visit_toml(visit: &Visit) -> String {
+    let string = |text: &str| toml::Value::String(text.to_string()).to_string();
+    let title = visit.title.as_deref().map(|t| format!("title = {}\n", string(t))).unwrap_or_default();
+    format!("\n[[visit]]\nurl = {}\n{title}time = {}\n", string(&visit.url), rfc3339(visit.at))
+}
+```
+
+`rfc3339` writes Unix seconds as a date and time in UTC, to the second,
+`YYYY-MM-DDTHH:MM:SSZ`. The date is the proleptic Gregorian calendar's,
+from the days since the epoch (`civil_from_days`, Howard Hinnant's
+algorithm, which needs no loop and no table: it counts in 400-year eras,
+whose days are always 146 097, from a year that begins on 1 March, so the
+leap day is the year's last).
+
+```rust
+pub fn rfc3339(secs: u64) -> String {
+    let (days, rest) = (secs / 86_400, secs % 86_400);
+    let (y, m, d) = civil_from_days(days as i64);
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rest / 3_600, rest % 3_600 / 60, rest % 60)
+}
+
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    (y, m, d)
+}
+```
+
+`clear` empties the history (D180's Clear Browsing Data…): the visits
+waiting are dropped, the file is removed, so the next visit begins a new
+one, and so is every damaged history set aside, this run's or an earlier
+one's (`history.toml.damaged-*`), since they hold old visits (T6 review,
+round 2). Nothing else in the folder is touched. With the file gone,
+recording is on again, even if it was off: what it guarded against, a
+damaged file that couldn't be moved aside, is gone. A file that can't be
+removed is the error, after the others have been tried.
+
+```rust
+impl History {
+    pub fn clear(&mut self) -> std::io::Result<()> {
+        self.waiting.clear();
+        let aside = format!("{HISTORY_FILE}.damaged-");
+        let mut result = match std::fs::remove_file(self.dir.join(HISTORY_FILE)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            done => done,
+        };
+        if result.is_ok() {
+            self.recording = true;
+        }
+        let entries = match std::fs::read_dir(&self.dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return result,
+            Err(e) => return result.and(Err(e)),
+        };
+        for entry in entries.flatten() {
+            if entry.file_name().to_string_lossy().starts_with(&aside) {
+                result = result.and(std::fs::remove_file(entry.path()));
+            }
+        }
+        result
+    }
 }
 ```
 

@@ -20256,6 +20256,612 @@ def scenario_blocklists_caps():
               "WebKit accepted stays)", blocked_ok(r.get("p3"), blocked=LISTED | {"second"}), r.get("p3"))
         no_real_requests(real, label)
 
+# M5 part 2, T6: trusted mode's cookies and history (D167, D168), and
+# clearing them (D180's Clear Browsing Data…, the mechanism; the menu item
+# is T9's).
+#
+# The test-log events these scenarios read, besides the M3 ones:
+#   untrusted-store        {entry, store}: a web page's view was made with a
+#                          site-data store of its own, in memory (D46), as
+#                          every untrusted page's is; `store` numbers it in
+#                          the run (Linux; macOS logs view-built instead)
+#   untrusted-store-freed  {store}: that store is gone (freed by the engine)
+#   history-visit          {entry, url, title}: a visit appended to
+#                          history.toml (title null when none was known)
+#   history-damaged        {kept, recording}: at launch, a history.toml that
+#                          couldn't be read was set aside as `kept`
+#   cleared                {what, ok}: a "clear" step ("history", "cookies"
+#                          or "cache") is done: the engine has answered
+#
+# A "clear" step (main.md, "The script") clears one of the three, as
+# Clear Browsing Data… will (T9).
+
+T6_BASE = "http://localhost:8080"
+
+
+def cookies_sent(url, a, b=None):
+    """The Cookie headers the test server got for `url` (its path and
+    query, as the server logs a request) at or after `a` and before `b`."""
+    parts = urllib.parse.urlsplit(url)
+    return [e["cookie"] for e in pages_asked(parts.path + (f"?{parts.query}" if parts.query else ""), a, b)]
+
+
+def cookie_names(header):
+    """The names in a Cookie header."""
+    return sorted(p.split("=", 1)[0].strip() for p in header.split(";") if p.strip())
+
+
+def go(st, url):
+    """Types `url` into the bar (the focused page) and waits for it to finish
+    loading; returns the time the step was handled, or None."""
+    nav = handled(st, "bar", {"type": "navigate", "input": url})
+    return nav["t"] if nav and finished(url, nav["t"]) else None
+
+
+def store_of(entry, after):
+    """The number of the untrusted store made for `entry` at or after `after`, or None."""
+    e = logged(is_event("untrusted-store", entry=entry), f"{entry}'s untrusted store", after=after)
+    return e and e["detail"]["store"]
+
+
+def freed(store, after, what):
+    """Waits for the untrusted store `store` to be freed at or after `after`."""
+    return store is not None and logged(is_event("untrusted-store-freed", store=store), what, after=after)
+
+
+def files_holding(folder, needles, skip=()):
+    """The files under `folder` (relative names, `skip` left out) whose bytes hold any of `needles`."""
+    out = []
+    for f in sorted(folder.rglob("*")):
+        rel = str(f.relative_to(folder))
+        if f.is_file() and rel not in skip:
+            data = f.read_bytes()
+            if any(n.encode() in data for n in needles):
+                out.append(rel)
+    return out
+
+
+def written_outside(home):
+    """Every file written in the run's home folder (the browser's whole world
+    outside its data folder), left out: the GPU driver's shader cache and
+    GStreamer's registry of its plugins (the graphics and media stacks',
+    not web stores), and the Downloads folder (where downloads go, D94)."""
+    left_out = [(".cache", "mesa_shader_cache"), (".cache", "gstreamer-1.0"), ("Downloads",)]
+    return sorted(str(f.relative_to(home)) for f in home.rglob("*")
+                  if f.is_file() and not any(f.relative_to(home).parts[:len(p)] == p for p in left_out))
+
+
+def scenario_trusted_cookies():
+    """D167 (T6): trusted pages keep WebKit's saved store; an untrusted
+    page's cookies go at the first of its row closing, the browser
+    quitting, or the switch flipped to trusted (D154: the one switch).
+
+    Run 1. Rows e2 (e1, /cookie-named?n=mkuA) and e4 (e3,
+    /cookie-named?n=mktA). Untrusted, e1 sets mkuA and, at /seen?at=r1-u,
+    sends it (the control: the store works). Flipped to trusted: e1 loads
+    again without it, and its untrusted store is freed. e3, trusted, sets
+    mktA and sends it at /seen?at=r1-t; the cookie probe finds it in e3's
+    view and not in the bar's or the pane's (D28). A download from e3
+    while two trusted pages live is listed once. Flipped back: e3 loads
+    again without mktA (trusted cookies aren't untrusted pages'), and sets
+    mkuB untrusted; the run quits untrusted. The data folder then holds the
+    trusted store (web-data), with no file holding either untrusted
+    cookie, and nothing is written outside it.
+
+    Run 2, a relaunch on the same folder, rows e2 (e1, /seen?at=r2-a) and
+    e4 (e3, /seen?at=r2-b). Untrusted, e1 sends no cookie (mkuA and mkuB
+    went; mktA is the trusted store's). Flipped to trusted, e1 sends mktA
+    only: the trusted cookie survived the restart, and neither untrusted
+    one is there. Flipped back, e3 (untrusted) sets mkuC; its row closed,
+    its store is freed, and e1's, in a row still open, is not."""
+    reset_server_log()
+    label = "trusted cookies"
+    b = T6_BASE
+    data = WORK / f"trusted-cookies-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", f"{b}/cookie-named?n=mkuA", "page"), None),
+                      ("e4", ("e3", f"{b}/cookie-named?n=mktA", "page"), None)])
+    extra = {"MAKO_TEST_COOKIE_PROBE": b + "/"}
+    s = {}
+
+    def run1(st):
+        if not bar_ready():
+            return
+        sel = handled(st, "pane", {"type": "select", "row": "e2"})
+        if not (sel and finished(f"{b}/cookie-named?n=mkuA", sel["t"])):
+            return
+        s["e1 store"] = store_of("e1", sel["t"])
+        s["t r1-u"] = go(st, f"{b}/seen?at=r1-u")
+        f = s["flip 1"] = flip(st, True)
+        if not (f and s["t r1-u"]):
+            return
+        s["r1-u again"] = finished(f"{b}/seen?at=r1-u", f["t"])
+        s["e1 freed at flip"] = freed(s["e1 store"], f["t"], "e1's untrusted store to be freed after the flip")
+        sel = handled(st, "pane", {"type": "select", "row": "e4"})
+        if not (sel and finished(f"{b}/cookie-named?n=mktA", sel["t"])):
+            return
+        s["probe"] = logged(lambda e: e["event"] == "cookie-probe" and "mktA" in e["detail"]["content"],
+                            "the cookie probe to find mktA in e3's view", after=sel["t"])
+        s["t r1-t"] = go(st, f"{b}/seen?at=r1-t")
+        # A download from e3, with e1 trusted too: the trusted store's
+        # downloads are followed once, and placed by the browser's own
+        # download hook (D112, D123): a suggested name that isn't a plain
+        # file name ("..") is saved as `download` in ~/Downloads, which the
+        # run's home folder doesn't have until the hook makes it. Without
+        # the hook on the trusted store, WebKit's own default places it.
+        t = time.time()
+        st.send("bar", {"type": "navigate", "input": f"{b}/dl/file?name=..&size=10&fill=mk"})
+        s["download"] = dl_latest(lambda i: i.get("state") == "finished", "the trusted page's download to finish", after=t)
+        s["t download"] = t
+        f2 = s["flip 2"] = flip(st, False)
+        if not f2:
+            return
+        s["r1-t again"] = finished(f"{b}/seen?at=r1-t", f2["t"])
+        s["t mkuB"] = go(st, f"{b}/cookie-named?n=mkuB")
+
+    steps_run(None, run1, data_dir=data, extra=extra)
+    home1 = LAST_HOME["path"]
+    t1 = s.get("flip 1") and s["flip 1"]["t"]
+    sent = cookies_sent(f"{b}/seen?at=r1-u", 0, t1)
+    check(f"{label}: control: an untrusted page sends the cookie it set (mkuA)",
+          bool(sent) and all("mkuA=yes" in c for c in sent), sent)
+    again = cookies_sent(f"{b}/seen?at=r1-u", t1) if t1 else None
+    check(f"{label}: flipped to trusted, the page loads again without its untrusted cookie",
+          bool(s.get("r1-u again")) and again and all("mkuA" not in c for c in again), again)
+    check(f"{label}: ... and its untrusted store is freed (untrusted-store-freed)",
+          bool(s.get("e1 freed at flip")), (s.get("e1 store"), s.get("e1 freed at flip")))
+    sent = cookies_sent(f"{b}/seen?at=r1-t", 0, s.get("flip 2") and s["flip 2"]["t"])
+    check(f"{label}: control: a trusted page sends the cookie it set (mktA)",
+          bool(sent) and all("mktA=yes" in c for c in sent), sent)
+    pr = s.get("probe") and s["probe"]["detail"]
+    check(f"{label}: the cookie probe finds the trusted cookie in the page's view, and not in the bar's or the pane's (D28)",
+          bool(pr) and "mktA" in pr["content"] and pr["chrome"] == [] and pr["pane"] == [], pr)
+    dl = [d for d in dl_states(events(CURRENT.get("log")), s.get("t download"))]
+    names = {i.get("id") for d in dl for i in dl_items(d)}
+    check(f"{label}: a trusted page's download, with two trusted pages living, is listed once",
+          bool(s.get("download")) and len(names) == 1, (s.get("download"), names))
+    saved = home1 / "Downloads" / "download"
+    got = s.get("download") or {}
+    check(f"{label}: ... placed by the browser's own hook (D112, D123): a name that isn't a plain file name is "
+          "saved as `download` in ~/Downloads, which the hook made",
+          got.get("path") == str(saved) and saved.is_file() and saved.read_bytes() == dl_body("mk", 10),
+          (got.get("path"), sorted(str(p.relative_to(home1)) for p in home1.rglob("*") if p.is_file())[:20]))
+    t2 = s.get("flip 2") and s["flip 2"]["t"]
+    again = cookies_sent(f"{b}/seen?at=r1-t", t2) if t2 else None
+    check(f"{label}: flipped back, the page loads again without the trusted store's cookie",
+          bool(s.get("r1-t again")) and again and all("mktA" not in c for c in again), again)
+    check(f"{label}: control: untrusted again, the page set mkuB", bool(s.get("t mkuB")), s.get("t mkuB"))
+    check(f"{label}: the trusted store is kept in the data folder (web-data)",
+          (data / "web-data").is_dir() and any(f.is_file() for f in (data / "web-data").rglob("*")),
+          sorted(str(p.relative_to(data)) for p in data.rglob("*"))[:40])
+    holding = files_holding(data, ["mkuA", "mkuB"], skip=("navigator.toml",))
+    check(f"{label}: no file in the data folder holds an untrusted cookie", holding == [], holding)
+    check(f"{label}: nothing is written outside the data folder, trusted pages included", written_outside(home1) == [],
+          written_outside(home1))
+
+    write_rows(data, [("e2", ("e1", f"{b}/seen?at=r2-a", "page"), None),
+                      ("e4", ("e3", f"{b}/seen?at=r2-b", "page"), None)])
+    reset_server_log()
+    r = {}
+
+    def run2(st):
+        if not bar_ready():
+            return
+        sel = handled(st, "pane", {"type": "select", "row": "e2"})
+        if not (sel and finished(f"{b}/seen?at=r2-a", sel["t"])):
+            return
+        r["e1 store"] = store_of("e1", sel["t"])
+        f = r["flip 1"] = flip(st, True)
+        if not (f and finished(f"{b}/seen?at=r2-a", f["t"])):
+            return
+        f2 = r["flip 2"] = flip(st, False)
+        if not (f2 and finished(f"{b}/seen?at=r2-a", f2["t"])):
+            return
+        r["e1 store 2"] = store_of("e1", f2["t"])
+        sel = handled(st, "pane", {"type": "select", "row": "e4"})
+        if not (sel and finished(f"{b}/seen?at=r2-b", sel["t"])):
+            return
+        r["e3 store"] = store_of("e3", sel["t"])
+        if not go(st, f"{b}/cookie-named?n=mkuC"):
+            return
+        c = r["close"] = handled(st, "pane", {"type": "close", "page": "e3"})
+        if not c:
+            return
+        r["e3 freed"] = freed(r["e3 store"], c["t"], "e3's untrusted store to be freed once its row closed")
+        # e1's store, in a row still open, must not go: watched 1 s.
+        watch_on(c["t"], 1.0)
+        r["t end"] = time.time()
+
+    steps_run(None, run2, data_dir=data, extra=extra)
+    f1 = r.get("flip 1") and r["flip 1"]["t"]
+    f2 = r.get("flip 2") and r["flip 2"]["t"]
+    before = cookies_sent(f"{b}/seen?at=r2-a", 0, f1)
+    check(f"{label}: after a relaunch, untrusted, the page sends no cookie (the untrusted ones went at quit and at "
+          "the flip; the trusted one is the trusted store's)", bool(before) and all(c == "" for c in before), before)
+    trusted = cookies_sent(f"{b}/seen?at=r2-a", f1, f2) if f1 else None
+    check(f"{label}: after a relaunch, trusted, the page sends the trusted cookie and only it: a trusted login survives "
+          "a restart, an untrusted one doesn't", bool(trusted) and all(cookie_names(c) == ["mktA"] for c in trusted), trusted)
+    check(f"{label}: an untrusted page's store is freed once its row closes",
+          bool(r.get("e3 freed")), (r.get("e3 store"), r.get("e3 freed")))
+    left = r.get("e1 store 2")
+    still = [e for e in events(CURRENT.get("log")) if e["event"] == "untrusted-store-freed"
+             and e["detail"]["store"] == left and r.get("t end") and e["t"] < r["t end"]]
+    check(f"{label}: ... and a page's store in a row still open is not", left is not None and still == [], (left, still))
+
+
+def history_visits(data):
+    """The visits in data/history.toml as (url, title), and the parsed file
+    (None if there is no file, "damaged" if it isn't TOML)."""
+    import tomllib
+    f = data / "history.toml"
+    if not f.exists():
+        return [], None
+    try:
+        doc = tomllib.loads(f.read_text())
+    except tomllib.TOMLDecodeError as e:
+        return [], f"damaged: {e}"
+    return [(v.get("url"), v.get("title")) for v in doc.get("visit", [])], doc
+
+
+def scenario_history():
+    """D168 (T6): trusted visits only are appended to history.toml, one
+    [[visit]] table each, with the page's title and the commit's time in
+    UTC; the file is only ever appended; a damaged one is set aside.
+
+    Run 1, rows e2 (e1, /hist?n=a). Untrusted, e1 loads /hist?n=a and then
+    /hist?n=u1: no file is written. Flipped to trusted, e1 loads /hist?n=a
+    again (a visit), then /hist-frame (a visit; its frame isn't one), and
+    /hist?n=b (a visit). Flipped back, /hist?n=u2: not written. The file
+    then parses as TOML: version 1, three visits in order, each with its
+    title and a time in the run, written as a TOML date-time in UTC.
+
+    Run 2, a relaunch: flipped to trusted, e1 loads /hist?n=c: the file is
+    the first run's text with one visit after it.
+
+    Run 3, a relaunch with the file damaged (cut inside a table): the
+    browser starts, the file is set aside whole (history-damaged, a
+    history.toml.damaged-* beside it), the pane says so, and a trusted
+    visit starts a new file holding only it."""
+    reset_server_log()
+    label = "history"
+    b = T6_BASE
+    data = WORK / f"history-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", f"{b}/hist?n=a", "page"), None)])
+    s = {}
+
+    def run1(st):
+        if not bar_ready():
+            return
+        sel = handled(st, "pane", {"type": "select", "row": "e2"})
+        if not (sel and finished(f"{b}/hist?n=a", sel["t"]) and go(st, f"{b}/hist?n=u1")):
+            return
+        s["untrusted file"] = (data / "history.toml").exists()
+        s["t0"] = time.time()
+        f = flip(st, True)
+        if not (f and finished(f"{b}/hist?n=u1", f["t"])):
+            return
+        for url in (f"{b}/hist?n=a", f"{b}/hist-frame", f"{b}/hist?n=b"):
+            if not go(st, url):
+                return
+        s["visits"] = logged(lambda e: e["event"] == "history-visit" and e["detail"]["url"] == f"{b}/hist?n=b",
+                             "the last trusted visit to be written")
+        f2 = flip(st, False)
+        if not (f2 and finished(f"{b}/hist?n=b", f2["t"]) and go(st, f"{b}/hist?n=u2")):
+            return
+        s["t1"] = time.time()
+
+    steps_run(None, run1, data_dir=data)
+    visits, doc = history_visits(data)
+    check(f"{label}: untrusted visits make no file", s.get("untrusted file") is False, s.get("untrusted file"))
+    check(f"{label}: the file parses as TOML, version 1", isinstance(doc, dict) and doc.get("version") == 1, doc)
+    # The flip's own load of e1 (its address then, /hist?n=u1) is a trusted
+    # visit too.
+    want = [(f"{b}/hist?n=u1", "hist u1"), (f"{b}/hist?n=a", "hist a"), (f"{b}/hist-frame", "hist frame"),
+            (f"{b}/hist?n=b", "hist b")]
+    check(f"{label}: trusted visits only, top-level only, in order, each with its title", visits == want,
+          (visits, want))
+    times = [v.get("time") for v in (doc.get("visit", []) if isinstance(doc, dict) else [])]
+    import datetime as _dt
+    ok_times = bool(times) and all(isinstance(t, _dt.datetime) and t.utcoffset() == _dt.timedelta(0)
+                                   and s.get("t0", 0) - 1 <= t.timestamp() <= s.get("t1", 0) + 1 for t in times)
+    check(f"{label}: each visit's time is a TOML date-time in UTC, within the run", ok_times, times)
+    text1 = (data / "history.toml").read_text() if (data / "history.toml").exists() else ""
+    check(f"{label}: the untrusted visits' addresses are nowhere in the file", "n=u2" not in text1 and text1 != "",
+          text1[-300:])
+
+    def run2(st):
+        if not bar_ready():
+            return
+        f = flip(st, True)
+        sel = f and handled(st, "pane", {"type": "select", "row": "e2"})
+        if not (sel and finished(f"{b}/hist?n=u2", sel["t"])):
+            return
+        go(st, f"{b}/hist?n=c")
+
+    steps_run(None, run2, data_dir=data)
+    text2 = (data / "history.toml").read_text() if (data / "history.toml").exists() else ""
+    visits2, _ = history_visits(data)
+    check(f"{label}: a relaunch appends: the file is the first run's text, then the new visits",
+          text1 != "" and text2.startswith(text1) and visits2[len(visits):] == [(f"{b}/hist?n=u2", "hist u2"),
+                                                                                (f"{b}/hist?n=c", "hist c")],
+          visits2[len(visits):])
+
+    # Cut inside a table, as a write cut short would leave it.
+    cut = (text2 or "version = 1\n") + '\n[[visit]]\nurl = "http://localhost:8080/cu'
+    (data / "history.toml").write_text(cut)
+    r = {}
+
+    def run3(st):
+        if not bar_ready():
+            return
+        f = flip(st, True)
+        sel = f and handled(st, "pane", {"type": "select", "row": "e2"})
+        if not (sel and finished(f"{b}/hist?n=c", sel["t"])):
+            return
+        r["visit"] = logged(lambda e: e["event"] == "history-visit" and e["detail"]["url"] == f"{b}/hist?n=c",
+                            "the visit after the damaged file to be written", after=sel["t"])
+
+    log = steps_run(None, run3, data_dir=data)
+    ev = events(log)
+    dam = [e["detail"] for e in ev if e["event"] == "history-damaged"]
+    kept = sorted(p.name for p in data.glob("history.toml.damaged-*"))
+    check(f"{label}: a damaged file is set aside whole at launch (history-damaged), and the browser runs",
+          len(dam) == 1 and len(kept) == 1 and (data / kept[0]).read_text() == cut and bool(r.get("visit")),
+          (dam, kept))
+    panes = [e["detail"] for e in ev if e["event"] == "pane"]
+    notice = panes[0].get("notice", "") if panes else ""
+    check(f"{label}: ... the pane says so, naming where it was kept", bool(kept) and kept[0] in notice, notice)
+    visits3, doc3 = history_visits(data)
+    check(f"{label}: ... and a new file holds only the new visit", isinstance(doc3, dict) and
+          visits3 == [(f"{b}/hist?n=c", "hist c")], visits3)
+
+
+def scenario_clear_data():
+    """D180's Clear Browsing Data… (T6: the mechanism; the menu is T9's):
+    history, cookies and cache, each cleared on its own, each of the
+    trusted store, by a "clear" step.
+
+    "cookies" is cookies and site data together, as Chrome and Firefox
+    clear them (the coordinator's ruling, 2026-11-23): localStorage,
+    IndexedDB and the rest of the website data, but not the cache.
+
+    One run, trusted: e1 sets cookie mkcA, then /store-set stores a value
+    in its site's localStorage and /store-check reads it back (the control),
+    then e1 loads /cache-page?n=1 (the image /cached-res is fetched) and
+    /cache-page?n=2 (it isn't: the cache holds it, the control). Clear
+    cache: /cache-page?n=3 fetches the image again; the cookie is still
+    sent; the localStorage value is still there; the history file is
+    unchanged by the clear. Clear cookies: the next load sends no cookie;
+    the localStorage value is gone; /cache-page?n=4 doesn't fetch the image
+    (the cache, warm again, is kept); the history file is unchanged by the
+    clear. e1 sets mkcB. Clear history: the file goes;
+    mkcB is still sent; /cache-page?n=5 doesn't fetch the image; a
+    damaged history set aside by an earlier run (history.toml.damaged-*)
+    goes too, and the navigator's damaged file stays (T6 review, round 2).
+    The next trusted visit starts a new file.
+
+    A second run, trusted (T6 review, round 2, and the coordinator's
+    option C): e1 follows a link to /auth and the user signs in in the box;
+    /auth typed again is answered with no box (the control: the sign-in is
+    remembered). Clear cookies forgets the browser's own kept sign-ins: its
+    list of trusted ones is empty after the clear (sign-ins-forgotten).
+    WebKitGTK's own session copy can't be cleared by its public API, and
+    is kept as WebKit does it (F5): /auth typed again is still sent the
+    credentials, with no box, and so is a trusted view made after the
+    clear (the switch flipped to untrusted and back, which ends e1's view
+    and builds a new one), since the copy is the shared trusted store's,
+    not a view's. That is the documented limit, checked as it is, so an
+    engine that one day clears it shows up here. A relaunch, trusted: mkcA doesn't come
+    back (the clear reached the disk); mkcB does."""
+    reset_server_log()
+    label = "clear data"
+    b = T6_BASE
+    data = WORK / f"clear-data-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", f"{b}/cookie-named?n=mkcA", "page"), None)])
+    hist = data / "history.toml"
+    (data / "history.toml.damaged-1").write_text("[[visit]]\nurl = 'http://localhost:8080/old'\n")
+    (data / "navigator.toml.damaged-2").write_text("rows")
+    s = {}
+
+    def clear(st, what):
+        t = st.send("clear", what)
+        e = logged(lambda e: e["event"] == "cleared" and e["detail"]["what"] == what, f"the {what} to be cleared", after=t)
+        return e
+
+    def image_asked(a, b_=None):
+        return len(pages_asked("/cached-res", a, b_))
+
+    def stored(st, at):
+        """Loads /store-check?<at> in e1 and returns what it found in its
+        site's localStorage ("" for nothing), or None."""
+        st.send("bar", {"type": "navigate", "input": f"{b}/store-check?{at}"})
+        rep = wait_until(lambda: next((r for r in store_reports() if r.get("at") == at), None),
+                         f"the store report {at}", alive=CURRENT.get("proc"))
+        return rep and rep.get("ls")
+
+    def run(st):
+        if not bar_ready():
+            return
+        f = flip(st, True)
+        sel = f and handled(st, "pane", {"type": "select", "row": "e2"})
+        if not (sel and finished(f"{b}/cookie-named?n=mkcA", sel["t"])):
+            return
+        st.send("bar", {"type": "navigate", "input": f"{b}/store-set"})
+        s["ls before"] = wait_until(lambda: next((r.get("ls") for r in store_reports() if r.get("at") == "same"), None),
+                                    "the store report same", alive=CURRENT.get("proc"))
+        t = go(st, f"{b}/cache-page?n=1")
+        t2 = t and go(st, f"{b}/cache-page?n=2")
+        if not t2:
+            return
+        s["first image"], s["second image"] = image_asked(t, t2), image_asked(t2)
+        before = hist.read_bytes() if hist.exists() else None
+        s["cache"] = clear(st, "cache")
+        s["hist after cache"] = (before, hist.read_bytes() if hist.exists() else None)
+        t3 = go(st, f"{b}/cache-page?n=3")
+        if not t3:
+            return
+        s["image after cache"] = image_asked(t3)
+        s["cookie after cache"] = cookies_sent(f"{b}/cache-page?n=3", t3)
+        s["ls after cache"] = stored(st, "after-cache")
+        before = hist.read_bytes() if hist.exists() else None
+        s["cookies"] = clear(st, "cookies")
+        s["hist after cookies"] = (before, hist.read_bytes() if hist.exists() else None)
+        s["ls after cookies"] = stored(st, "after-cookies")
+        t4 = go(st, f"{b}/cache-page?n=4")
+        if not (t4 and go(st, f"{b}/cookie-named?n=mkcB")):
+            return
+        s["image after cookies"] = image_asked(t4)
+        s["cookie after cookies"] = cookies_sent(f"{b}/cache-page?n=4", t4)
+        s["history"] = clear(st, "history")
+        s["hist gone"] = not hist.exists()
+        s["damaged left"] = sorted(p.name for p in data.glob("*.damaged-*"))
+        t5 = go(st, f"{b}/cache-page?n=5")
+        if not t5:
+            return
+        s["image after history"] = image_asked(t5)
+        s["cookie after history"] = cookies_sent(f"{b}/cache-page?n=5", t5)
+        s["new visit"] = logged(lambda e: e["event"] == "history-visit" and e["detail"]["url"] == f"{b}/cache-page?n=5",
+                                "the visit after the clear to be written", after=t5)
+
+    steps_run(None, run, data_dir=data)
+    check(f"{label}: control: a trusted page's localStorage holds what it stored", s.get("ls before") == "v-ls",
+          s.get("ls before"))
+    check(f"{label}: control: the image is fetched once, then kept in the cache",
+          s.get("first image") == 1 and s.get("second image") == 0, (s.get("first image"), s.get("second image")))
+    check(f"{label}: clearing the cache is done (cleared, ok)", bool(s.get("cache")) and s["cache"]["detail"]["ok"] is True,
+          s.get("cache"))
+    check(f"{label}: ... the image is fetched again", s.get("image after cache") == 1, s.get("image after cache"))
+    c = s.get("cookie after cache") or []
+    check(f"{label}: ... the cookie is kept", bool(c) and all("mkcA=yes" in x for x in c), c)
+    check(f"{label}: ... the site data is kept (localStorage)", s.get("ls after cache") == "v-ls", s.get("ls after cache"))
+    h = s.get("hist after cache")
+    check(f"{label}: ... the history is kept", bool(h) and h[0] is not None and h[0] == h[1], h and (len(h[0] or b""),
+                                                                                                   len(h[1] or b"")))
+    check(f"{label}: clearing cookies is done (cleared, ok)",
+          bool(s.get("cookies")) and s["cookies"]["detail"]["ok"] is True, s.get("cookies"))
+    c = s.get("cookie after cookies") or []
+    check(f"{label}: ... the next load sends no cookie", bool(c) and all(x == "" for x in c), c)
+    check(f"{label}: ... and the site data with them: the localStorage value is gone",
+          s.get("ls after cookies") == "", s.get("ls after cookies"))
+    check(f"{label}: ... the cache is kept", s.get("image after cookies") == 0, s.get("image after cookies"))
+    h = s.get("hist after cookies")
+    check(f"{label}: ... the history is kept", bool(h) and h[0] is not None and h[0] == h[1], h and (len(h[0] or b""),
+                                                                                                   len(h[1] or b"")))
+    check(f"{label}: clearing history is done (cleared, ok), and the file is gone",
+          bool(s.get("history")) and s["history"]["detail"]["ok"] is True and s.get("hist gone") is True,
+          (s.get("history"), s.get("hist gone")))
+    check(f"{label}: ... the damaged history set aside earlier goes too, and the navigator's damaged file stays",
+          s.get("damaged left") == ["navigator.toml.damaged-2"], s.get("damaged left"))
+    c = s.get("cookie after history") or []
+    check(f"{label}: ... the cookies are kept", bool(c) and all(cookie_names(x) == ["mkcB"] for x in c), c)
+    check(f"{label}: ... the cache is kept", s.get("image after history") == 0, s.get("image after history"))
+    visits, _ = history_visits(data)
+    check(f"{label}: ... and the next trusted visit starts a new file holding only what came after",
+          bool(s.get("new visit")) and visits == [(f"{b}/cache-page?n=5", "cache 5")], visits)
+
+    reset_server_log()
+    link = "https://public.test:8443/link?to=/auth"
+    auth = "https://public.test:8443/auth"
+    sdata = WORK / f"clear-signin-{time.time_ns()}"
+    write_rows(sdata, [("e2", ("e1", link, "page"), None)])
+    g = {}
+
+    def signin(st):
+        if not bar_ready():
+            return
+        f = flip(st, True)
+        sel = f and handled(st, "pane", {"type": "select", "row": "e2"})
+        wid = window_id()
+        if not (sel and wid and finished(link, sel["t"])):
+            return
+        t = time.time()
+        xdo("mousemove", "--window", wid, *map(str, DR_MID), "click", "1")
+        if not dialog_box_event(t, "sign-in"):
+            return
+        xdo("type", "ub-user")
+        xdo("key", "Tab")
+        xdo("type", "ub-pass")
+        xdo("key", "Return")
+        g["signed in"] = finished(auth, t) and wait_until(
+            lambda: next((x for x in server_log() if x["path"] == "/auth" and x["auth"] and x["t"] >= t), None),
+            "the sign-in's credentials", alive=CURRENT.get("proc"))
+        if not g["signed in"]:
+            return
+        t2 = g["t again"] = go(st, link)
+        nav = t2 and handled(st, "bar", {"type": "navigate", "input": auth})
+        g["again"] = nav and finished(auth, nav["t"])
+        g["t again end"] = time.time()
+        if not g["again"]:
+            return
+        g["cleared"] = clear(st, "cookies")
+        if not g["cleared"]:
+            return
+        t3 = g["t after"] = time.time()
+        if not go(st, link):
+            return
+        nav = handled(st, "bar", {"type": "navigate", "input": auth})
+        g["loaded after"] = nav and finished(auth, nav["t"])
+        g["asked after"] = [x for x in server_log() if x["path"] == "/auth" and x["t"] >= t3]
+        g["t end"] = time.time()
+        # A trusted view made after the clear.
+        if not go(st, link):
+            return
+        f1 = flip(st, False)
+        if not (f1 and finished(link, f1["t"])):
+            return
+        f2 = flip(st, True)
+        if not (f2 and finished(link, f2["t"])):
+            return
+        g["new view"] = logged(is_event("entry-opened", entry="e1"), "e1's new trusted view", after=f2["t"])
+        t4 = g["t new"] = time.time()
+        nav = handled(st, "bar", {"type": "navigate", "input": auth})
+        g["new loaded"] = nav and finished(auth, nav["t"])
+        g["new asked"] = [x for x in server_log() if x["path"] == "/auth" and x["t"] >= t4]
+        g["t new end"] = time.time()
+
+    steps_run(None, signin, data_dir=sdata)
+    ta, tb = g.get("t again"), g.get("t again end")
+    boxes = [e for e in events(CURRENT.get("log")) if ta and tb and e["event"] == "dialog-box" and ta <= e["t"] < tb]
+    check(f"{label}: control: signed in, /auth again is answered with no box", bool(g.get("signed in"))
+          and bool(g.get("again")) and boxes == [], (g.get("signed in"), boxes))
+    ev = events(CURRENT.get("log"))
+    tc = g.get("cleared") and g["cleared"]["t"]
+    forgot = [e["detail"] for e in ev if e["event"] == "sign-ins-forgotten" and tc and e["t"] <= tc]
+    check(f"{label}: clearing cookies empties the browser's own kept trusted sign-ins (sign-ins-forgotten: "
+          "some forgotten, none left)",
+          len(forgot) == 1 and forgot[0]["trusted"] is True and forgot[0]["forgotten"] >= 1 and forgot[0]["left"] == 0,
+          forgot)
+    asked = g.get("asked after") or []
+    t3, te = g.get("t after"), g.get("t end")
+    after_boxes = [e for e in ev if t3 and te and e["event"] == "dialog-box" and t3 <= e["t"] < te]
+    check(f"{label}: documented limit (Linux, option C): WebKit's session copy of the sign-in still answers after "
+          "the clear: /auth is sent the credentials, loads, and no box is drawn",
+          bool(g.get("loaded after")) and bool(asked) and all(x["auth"] == "Basic dWItdXNlcjp1Yi1wYXNz" for x in asked)
+          and after_boxes == [], (asked, after_boxes))
+    asked = g.get("new asked") or []
+    t4, te = g.get("t new"), g.get("t new end")
+    new_boxes = [e for e in ev if t4 and te and e["event"] == "dialog-box" and t4 <= e["t"] < te]
+    check(f"{label}: ... and so does it for a trusted view made after the clear (the copy is the shared trusted "
+          "store's, until quit)",
+          bool(g.get("new view")) and bool(g.get("new loaded")) and bool(asked)
+          and all(x["auth"] == "Basic dWItdXNlcjp1Yi1wYXNz" for x in asked) and new_boxes == [], (asked, new_boxes))
+
+    reset_server_log()
+    write_rows(data, [("e2", ("e1", f"{b}/seen?at=after-clear", "page"), None)])
+    r = {}
+
+    def again(st):
+        if not bar_ready():
+            return
+        f = flip(st, True)
+        sel = f and handled(st, "pane", {"type": "select", "row": "e2"})
+        r["loaded"] = sel and finished(f"{b}/seen?at=after-clear", sel["t"])
+
+    steps_run(None, again, data_dir=data)
+    c = cookies_sent(f"{b}/seen?at=after-clear", 0)
+    check(f"{label}: after a relaunch, the cleared cookie doesn't come back, and the one set after the clear does",
+          bool(r.get("loaded")) and bool(c) and all(cookie_names(x) == ["mkcB"] for x in c), c)
+
+
 SCENARIOS = {
     "lifecycle": scenario_lifecycle,
     "logind-wake": scenario_logind_wake,
@@ -20351,6 +20957,9 @@ SCENARIOS = {
     "trust-switch": scenario_trust_switch,
     "trust-switch-popups": scenario_trust_switch_popups,
     "trust-switch-loads": scenario_trust_switch_loads,
+    "trusted-cookies": scenario_trusted_cookies,
+    "history": scenario_history,
+    "clear-data": scenario_clear_data,
     "new-page": scenario_new_page,
     "bar-drops": scenario_bar_drops,
     "new-on-bar": scenario_new_on_bar,

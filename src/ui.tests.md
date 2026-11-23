@@ -2,7 +2,8 @@
 
 The tests of the UI part (`ui.md`), in the order of its sections: the
 navigator, the address field, the layout, the messages, the state sent to
-the views, the UI's state, the user's navigation, the file, and the trust
+the views, the UI's state, the user's navigation, the file, the history
+of trusted visits (written before its code, M5 part 2 T6), and the trust
 switch (written before its code, M4 T17), with the downloads list and a
 dialog's text after them. They are
 the body of the `tests` module inside `ui`, so `super::*` is the UI module,
@@ -5767,6 +5768,423 @@ fn a_failed_save_is_reported_once_and_tried_again() {
     std::fs::remove_file(&dir).unwrap();
     assert!(matches!(file.save(&n), Saved::Written));
     assert_eq!(nav_text(&dir).unwrap(), n.to_toml());
+    std::fs::remove_dir_all(&base).unwrap();
+}
+```
+
+## The history
+
+These tests check the history of trusted visits (D168): `history.toml` in
+the data folder, one `[[visit]]` table appended per visit, recorded only
+while trusted, never rewritten (`ui.md`, "The history"). They are written
+before the code (M5 part 2, T6), against this shape:
+
+- `History::open(dir)` reads the file once, at launch, only to check it:
+  it gives the history and, for a damaged file, what was set aside
+  (`SetAside`, as the navigator's file gives; `saving` says whether visits
+  are still recorded).
+- A visit is a committed top-level load of a web page's view. Main tells
+  the history of each commit, `commit(page, url, trusted, at)`, with the
+  page's id, the address, the trust switch and the time in Unix seconds; of
+  each title the page reports, `title(page, title)`; and of the end of the
+  page's view, `end(page)`. Each answers what it appended
+  (`Appended`).
+- A trusted commit's visit waits for its title: it is appended at the
+  first of its page's first title that isn't empty (with that title), the
+  view ending (`end`), the page's next commit, and
+  the history being dropped (the browser's end), each without a title.
+- Only `http`, `https` and `file` addresses are recorded.
+- The time is written as a TOML offset date-time, which is RFC 3339, in
+  UTC (`rfc3339`).
+- A new file starts with `version = 1`.
+- `clear` removes the file (D180's Clear Browsing Data…, T9's menu), and
+  any visit still waiting.
+
+`hist_text` reads the history file in a folder, and `visits` parses it as
+TOML and gives its visits as tables.
+
+```rust
+fn hist_text(dir: &std::path::Path) -> std::io::Result<String> {
+    std::fs::read_to_string(dir.join("history.toml"))
+}
+
+fn visits(text: &str) -> Vec<toml::Table> {
+    let doc: toml::Table = toml::from_str(text).unwrap_or_else(|e| panic!("valid TOML: {e}\n{text}"));
+    doc.get("visit")
+        .map(|v| v.as_array().expect("visit is an array").iter().map(|t| t.as_table().expect("a table").clone()).collect())
+        .unwrap_or_default()
+}
+```
+
+### The time
+
+`rfc3339` writes Unix seconds as an RFC 3339 date-time in UTC, to the
+second, with `Z`: the epoch, a leap day, the last second of a century and
+the first day after a century that is no leap year. This fails if the
+calendar is off by a day anywhere, or the zone isn't UTC.
+
+```rust
+#[test]
+fn the_time_is_rfc_3339_in_utc() {
+    assert_eq!(rfc3339(0), "1970-01-01T00:00:00Z");
+    assert_eq!(rfc3339(951_868_799), "2000-02-29T23:59:59Z");
+    assert_eq!(rfc3339(946_684_799), "1999-12-31T23:59:59Z");
+    assert_eq!(rfc3339(4_107_542_400), "2100-03-01T00:00:00Z");
+    assert_eq!(rfc3339(1_795_428_930), "2026-11-23T10:15:30Z");
+}
+```
+
+### A visit is appended
+
+A trusted commit and then its title append one `[[visit]]` table: the
+file parses back as TOML, with `version = 1`, and the visit holds the
+address, the title and the time, the time a TOML date-time (not a
+string) that is the commit's. The answer names what was written. This
+fails if nothing is written, the file isn't valid TOML, or a field is
+missing or of the wrong kind.
+
+```rust
+#[test]
+fn a_trusted_visit_is_appended_with_its_title_and_time() {
+    let dir = folder("history-one");
+    let (mut history, aside) = History::open(&dir);
+    assert!(aside.is_none());
+    assert!(matches!(history.commit("e1", "https://example.com/a", true, 1_795_428_930), Appended::Nothing));
+    assert!(hist_text(&dir).is_err(), "nothing yet: the visit waits for its title");
+    match history.title("e1", "Page A") {
+        Appended::Written(v) => assert_eq!(v, Visit { url: "https://example.com/a".into(), title: Some("Page A".into()), at: 1_795_428_930 }),
+        _ => panic!("the visit is written once its title is known"),
+    }
+    let text = hist_text(&dir).unwrap();
+    let doc: toml::Table = toml::from_str(&text).unwrap();
+    assert_eq!(doc.get("version").and_then(|v| v.as_integer()), Some(1), "{text}");
+    let v = visits(&text);
+    assert_eq!(v.len(), 1, "{text}");
+    assert_eq!(v[0].get("url").and_then(|u| u.as_str()), Some("https://example.com/a"));
+    assert_eq!(v[0].get("title").and_then(|t| t.as_str()), Some("Page A"));
+    let time = v[0].get("time").and_then(|t| t.as_datetime()).unwrap_or_else(|| panic!("a date-time: {text}"));
+    assert_eq!(time.to_string(), "2026-11-23T10:15:30Z");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+```
+
+The file is only ever appended to: after each further visit, the text
+before it is the start of the text after, byte for byte, and the visits
+are in the order they were made. A history opened again on the same
+folder (a relaunch) appends after what the file held. A title with
+quotes, a backslash and a line break, and an address with a quote, are
+written as TOML strings and read back as they were. This fails if the
+file is rewritten, a visit is lost, or a string isn't escaped.
+
+```rust
+#[test]
+fn the_file_is_only_appended() {
+    let dir = folder("history-append");
+    let (mut history, _) = History::open(&dir);
+    let odd = "say \"hi\" \\ there\nnext";
+    let pages = [("https://a.test/", "A"), ("https://b.test/q=\"x\"", odd), ("http://c.test/", "C")];
+    let mut before = String::new();
+    for (i, (url, title)) in pages.iter().enumerate() {
+        history.commit("e1", url, true, 1_000 + i as u64);
+        assert!(matches!(history.title("e1", title), Appended::Written(_)));
+        let now = hist_text(&dir).unwrap();
+        assert!(now.starts_with(&before) && now.len() > before.len(), "appended:\n{before}\n---\n{now}");
+        before = now;
+    }
+    drop(history);
+    let (mut history, aside) = History::open(&dir);
+    assert!(aside.is_none(), "a file of ours is not damaged");
+    history.commit("e9", "https://d.test/", true, 2_000);
+    history.end("e9");
+    let now = hist_text(&dir).unwrap();
+    assert!(now.starts_with(&before), "a relaunch appends");
+    let v = visits(&now);
+    let got: Vec<(&str, Option<&str>)> =
+        v.iter().map(|t| (t["url"].as_str().unwrap(), t.get("title").and_then(|x| x.as_str()))).collect();
+    assert_eq!(got, vec![("https://a.test/", Some("A")), ("https://b.test/q=\"x\"", Some(odd)), ("http://c.test/", Some("C")),
+                         ("https://d.test/", None)]);
+    assert_eq!(now.matches("version").count(), 1, "one version line, at the start:\n{now}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+```
+
+### Untrusted visits are never written
+
+An untrusted commit is never written, whatever follows it: its title, the
+end of its view, the next commit, the history's end. No file is made. A
+trusted visit after it is the only one written. This fails if any
+untrusted visit reaches the file.
+
+```rust
+#[test]
+fn untrusted_visits_are_never_written() {
+    let dir = folder("history-untrusted");
+    {
+        let (mut history, _) = History::open(&dir);
+        assert!(matches!(history.commit("e1", "https://secret.test/1", false, 1), Appended::Nothing));
+        assert!(matches!(history.title("e1", "Secret"), Appended::Nothing));
+        assert!(matches!(history.end("e1"), Appended::Nothing));
+        history.commit("e1", "https://secret.test/2", false, 2);
+        history.commit("e3", "https://secret.test/3", false, 3);
+        assert!(matches!(history.commit("e1", "https://secret.test/4", false, 4), Appended::Nothing));
+        assert!(hist_text(&dir).is_err(), "no file is made for untrusted visits");
+        history.commit("e5", "https://kept.test/", true, 5);
+        history.end("e5");
+        history.commit("e3", "https://secret.test/5", false, 6);
+    }
+    let text = hist_text(&dir).unwrap();
+    assert!(!text.contains("secret"), "{text}");
+    assert_eq!(visits(&text).len(), 1, "{text}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+```
+
+### When a visit is written
+
+A visit is written once: at its first title that isn't empty; a later
+title doesn't write it again. Without a title it is written, with no
+`title` key, at the first of the end of its view (`end`), the
+page's next commit, and the history's end; `end` with nothing waiting
+writes nothing. Visits of two pages wait apart. This fails if a visit is
+written twice, lost, or given another page's title.
+
+```rust
+#[test]
+fn each_visit_is_written_once_at_its_title_or_its_end() {
+    let dir = folder("history-when");
+    {
+        let (mut history, _) = History::open(&dir);
+        history.commit("e1", "https://a.test/", true, 1);
+        assert!(matches!(history.title("e1", ""), Appended::Nothing), "an empty title waits");
+        assert!(matches!(history.title("e1", "A"), Appended::Written(_)));
+        assert!(matches!(history.title("e1", "A again"), Appended::Nothing), "written once");
+        assert!(matches!(history.end("e1"), Appended::Nothing), "nothing waits");
+
+        history.commit("e1", "https://b.test/", true, 2);
+        history.commit("e3", "https://c.test/", true, 3);
+        match history.commit("e1", "https://d.test/", true, 4) {
+            Appended::Written(v) => assert_eq!((v.url.as_str(), v.title), ("https://b.test/", None)),
+            _ => panic!("the next commit writes the visit before it"),
+        }
+        assert!(matches!(history.title("e3", "C"), Appended::Written(_)), "e3's visit waits apart from e1's");
+        match history.end("e1") {
+            Appended::Written(v) => assert_eq!(v.url, "https://d.test/"),
+            _ => panic!("the view's end writes it"),
+        }
+        history.commit("e5", "https://e.test/", true, 5);
+    }
+    let text = hist_text(&dir).unwrap();
+    let v = visits(&text);
+    let got: Vec<(&str, Option<&str>)> =
+        v.iter().map(|t| (t["url"].as_str().unwrap(), t.get("title").and_then(|x| x.as_str()))).collect();
+    assert_eq!(got, vec![("https://a.test/", Some("A")), ("https://b.test/", None), ("https://c.test/", Some("C")),
+                         ("https://d.test/", None), ("https://e.test/", None)], "{text}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+```
+
+### Which addresses are recorded
+
+Web pages' addresses are recorded: `http`, `https` and `file`. A page
+with no address, `about:blank`, and a `data:` address are not, even while
+trusted. This fails if a blank or `data:` page is written, or a web page
+isn't.
+
+```rust
+#[test]
+fn only_web_addresses_are_recorded() {
+    let dir = folder("history-schemes");
+    {
+        let (mut history, _) = History::open(&dir);
+        for (i, url) in ["", "about:blank", "data:text/html,hello", "https://a.test/", "http://b.test/", "file:///tmp/c.html"]
+            .iter()
+            .enumerate()
+        {
+            history.commit(&format!("e{i}"), url, true, i as u64);
+            history.end(&format!("e{i}"));
+        }
+    }
+    let text = hist_text(&dir).unwrap();
+    let urls: Vec<String> = visits(&text).iter().map(|t| t["url"].as_str().unwrap().to_string()).collect();
+    assert_eq!(urls, ["https://a.test/", "http://b.test/", "file:///tmp/c.html"], "{text}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+```
+
+### Clearing
+
+`clear` removes the file and drops a visit that is waiting, so nothing of
+before reaches the file again; the next visit starts a new file, with
+`version = 1`. Clearing with no file succeeds. This fails if the file
+survives the clear, or a waiting visit is written after it.
+
+```rust
+#[test]
+fn clearing_removes_the_file_and_what_waits() {
+    let dir = folder("history-clear");
+    let (mut history, _) = History::open(&dir);
+    history.commit("e1", "https://old.test/", true, 1);
+    history.end("e1");
+    history.commit("e3", "https://waiting.test/", true, 2);
+    history.clear().unwrap();
+    assert!(hist_text(&dir).is_err(), "the file is gone");
+    assert!(matches!(history.end("e3"), Appended::Nothing), "the waiting visit went with it");
+    history.clear().unwrap();
+    history.commit("e1", "https://new.test/", true, 3);
+    history.end("e1");
+    drop(history);
+    let text = hist_text(&dir).unwrap();
+    assert!(text.starts_with("version = 1\n"), "{text}");
+    let urls: Vec<String> = visits(&text).iter().map(|t| t["url"].as_str().unwrap().to_string()).collect();
+    assert_eq!(urls, ["https://new.test/"]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+```
+
+Clearing also removes every damaged history set aside, this run's and
+earlier runs' (`history.toml.damaged-*`): they hold old visits (T6
+review, round 2). Nothing else in the folder is touched: the navigator's
+damaged files, and a file whose name only starts like one. It does so
+with recording off too, once the file is gone. This fails if a set-aside
+history survives a clear, or another file goes with it.
+
+```rust
+#[test]
+fn clearing_removes_the_damaged_histories_set_aside() {
+    let dir = folder("history-clear-damaged");
+    std::fs::write(dir.join("history.toml.damaged-1"), "old visits").unwrap();
+    std::fs::write(dir.join("history.toml"), "not toml [[").unwrap();
+    std::fs::write(dir.join("navigator.toml.damaged-2"), "rows").unwrap();
+    std::fs::write(dir.join("history.toml.bak"), "mine").unwrap();
+    let (mut history, aside) = History::open(&dir);
+    assert!(aside.is_some_and(|a| a.saving));
+    history.clear().unwrap();
+    let mut left: Vec<String> =
+        std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    left.sort();
+    assert_eq!(left, ["history.toml.bak", "navigator.toml.damaged-2"]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+```
+
+With recording off (a damaged file that couldn't be moved aside),
+clearing turns it on again once the file is gone: here the data folder
+is a file, so the history can't be read or moved aside; then it is
+replaced by a folder, and after the clear a visit is written. This fails
+if a clear leaves recording off.
+
+```rust
+#[test]
+fn clearing_turns_recording_back_on() {
+    let base = folder("history-clear-recording");
+    let dir = base.join("data");
+    std::fs::write(&dir, "").unwrap();
+    let (mut history, aside) = History::open(&dir);
+    assert!(aside.is_some_and(|a| !a.saving), "recording off");
+    std::fs::remove_file(&dir).unwrap();
+    std::fs::create_dir(&dir).unwrap();
+    history.clear().unwrap();
+    history.commit("e1", "https://a.test/", true, 1);
+    assert!(matches!(history.end("e1"), Appended::Written(_)), "recording is on again");
+    assert_eq!(visits(&hist_text(&dir).unwrap()).len(), 1);
+    std::fs::remove_dir_all(&base).unwrap();
+}
+```
+
+### A damaged history
+
+A damaged file is set aside as the navigator's is (D31, D44): renamed with
+a timestamp, kept whole, a notice naming where; visits are still
+recorded, into a new file. Damaged is: not TOML, an unknown version, a
+key that isn't `version` or `visit`, a visit with no address or with a
+time that isn't a date-time, or with a key of its own we don't write.
+This fails if a damaged file is appended to, lost, or taken as sound.
+
+```rust
+#[test]
+fn a_damaged_history_is_set_aside_and_a_new_one_started() {
+    let damaged = [
+        "not toml [[",
+        "version = 2\n",
+        "version = 1\nother = 3\n",
+        "version = 1\n[[visit]]\ntime = 2026-11-23T10:15:30Z\n",
+        "version = 1\n[[visit]]\nurl = \"https://a.test/\"\ntime = \"yesterday\"\n",
+        "version = 1\n[[visit]]\nurl = \"https://a.test/\"\ntime = 2026-11-23T10:15:30Z\ncolour = \"red\"\n",
+        "version = 1\n[[visit]]\nurl = \"https://a.test/\"\ntime = 2026-11-23T10:15:30Z\n[[visit]]\nurl = \"https://b.test/\"\ntime = 2026-11-23T10:1",
+    ];
+    for (i, text) in damaged.iter().enumerate() {
+        let dir = folder(&format!("history-damaged-{i}"));
+        std::fs::write(dir.join("history.toml"), text).unwrap();
+        let (mut history, aside) = History::open(&dir);
+        let aside = aside.unwrap_or_else(|| panic!("damaged: {text:?}"));
+        assert!(aside.saving, "visits are still recorded");
+        assert_eq!(std::fs::read_to_string(&aside.kept).unwrap(), *text, "kept whole");
+        let kept = aside.kept.file_name().unwrap().to_str().unwrap().to_string();
+        assert!(kept.starts_with("history.toml.damaged-"), "{kept}");
+        assert!(aside.notice.contains(&kept), "{}", aside.notice);
+        assert!(hist_text(&dir).is_err(), "moved aside");
+        history.commit("e1", "https://new.test/", true, 1);
+        history.end("e1");
+        let now = hist_text(&dir).unwrap();
+        assert!(now.starts_with("version = 1\n") && visits(&now).len() == 1, "{now}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    for sound in ["", "version = 1\n", "version = 1\n[[visit]]\nurl = \"https://a.test/\"\ntime = 2026-11-23T10:15:30Z\n"] {
+        let dir = folder("history-sound");
+        std::fs::write(dir.join("history.toml"), sound).unwrap();
+        let (_, aside) = History::open(&dir);
+        assert!(aside.is_none(), "sound: {sound:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+```
+
+A file that can't be read and can't be moved aside turns recording off,
+so it is never appended to: here the data folder is a file, as in the
+navigator's test, then replaced by a folder where a visit could be
+written, and none is. This fails if visits are still recorded.
+
+```rust
+#[test]
+fn a_history_that_cannot_be_moved_aside_turns_recording_off() {
+    let base = folder("history-unmovable");
+    let dir = base.join("data");
+    std::fs::write(&dir, "").unwrap();
+    let (mut history, aside) = History::open(&dir);
+    let aside = aside.expect("set aside");
+    assert!(!aside.saving && aside.notice.contains("moved aside"), "{}", aside.notice);
+    std::fs::remove_file(&dir).unwrap();
+    std::fs::create_dir(&dir).unwrap();
+    history.commit("e1", "https://a.test/", true, 1);
+    assert!(matches!(history.end("e1"), Appended::Nothing));
+    assert!(hist_text(&dir).is_err(), "nothing written");
+    std::fs::remove_dir_all(&base).unwrap();
+}
+```
+
+An append that fails reports it, with a notice the first time only, and
+the history goes on: once the folder can be written again, the next visit
+is. The write fails because a file stands where the data folder would be.
+This fails if a failed append is reported as written, or the notice is
+given every time or never.
+
+```rust
+#[test]
+fn a_failed_append_is_reported_once() {
+    let base = folder("history-failing");
+    let dir = base.join("data");
+    let (mut history, aside) = History::open(&dir);
+    assert!(aside.is_none());
+    std::fs::write(&dir, "").unwrap();
+    history.commit("e1", "https://a.test/", true, 1);
+    assert!(matches!(history.end("e1"), Appended::Failed { notice: Some(_), .. }), "the first failure");
+    history.commit("e1", "https://b.test/", true, 2);
+    assert!(matches!(history.end("e1"), Appended::Failed { notice: None, .. }), "reported once");
+    std::fs::remove_file(&dir).unwrap();
+    history.commit("e1", "https://c.test/", true, 3);
+    assert!(matches!(history.end("e1"), Appended::Written(_)));
+    let urls: Vec<String> = visits(&hist_text(&dir).unwrap()).iter().map(|t| t["url"].as_str().unwrap().to_string()).collect();
+    assert_eq!(urls, ["https://c.test/"]);
     std::fs::remove_dir_all(&base).unwrap();
 }
 ```
