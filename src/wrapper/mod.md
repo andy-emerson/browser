@@ -952,13 +952,15 @@ Familiarity): cookies, local and session storage, IndexedDB, service
 workers and every other kind of website data the engine keeps, but the
 cache and the list of sites that asked for HTTPS only (HSTS); and with
 them the browser's own kept sign-ins for trusted pages
-(`forget_sign_ins`). The ruling is that clearing signs you out, as
-Firefox does, which needs WebKit's own copy of a sign-in for the session
-to go too. On Linux it doesn't: WebKitGTK has no public call that clears
-a session's credentials (no website-data type for them), and the
-`clear-data` scenario shows a trusted page signed in before the clear is
-still sent its credentials after it, with no box (open, to the
-coordinator, T6 review round 2). On macOS it is unchecked. Or its cache,
+(`forget_sign_ins`). WebKit's own copy of a sign-in for the session is
+left as WebKit keeps it (the coordinator's option C, 2026-11-23,
+following the Human's F5: kept as WebKit does it; logged for the Human,
+with ending the trusted pages or answering without WebKit's copy as the
+alternatives). A known limit on Linux: WebKitGTK has no public call that
+clears a session's credentials, so a trusted page signed in before the
+clear is still sent its credentials after it, with no box, until quit
+(the `clear-data` scenario checks it as it is). On macOS, whether
+WebKit's copy goes with the store's data is unchecked. Or its cache,
 the other choice. Cookies and
 site data are what Chrome and Firefox clear under that name; HSTS is
 not: both clear it there, and Mako never clears it, on either system,

@@ -640,11 +640,11 @@ names, `ALL`, but the two caches and HSTS, `wrapper/mod.md`) or its cache
 (the disk cache and the web processes' memory caches), and calls `done`
 with the engine's answer. Clearing cookies also forgets the trusted
 pages' kept sign-ins (`forget_sign_ins`, under "Dialogs"), first. It
-can't make WebKit forget its own copy of a sign-in for the session
+doesn't make WebKit forget its own copy of a sign-in for the session
 (ForSession, "Dialogs"): WebKitGTK 2.52's public API has no call or
-website-data type for it, so a trusted page signed in before the clear
-is still sent its credentials after it (seen in `clear-data`; open,
-`wrapper/mod.md`).
+website-data type for it, and it is kept as WebKit does it (option C,
+under "Dialogs"), so a trusted page signed in before the clear is still
+sent its credentials after it, until quit (`clear-data` checks it).
 
 ```rust
 impl SavedContext {
@@ -2403,12 +2403,23 @@ impl SignInKey {
 ```
 
 `forget_sign_ins` forgets every kept sign-in of one trust: the trusted
-ones when the saved store's cookies are cleared (D180, "The saved store"),
-so the next request for them shows the box again.
+ones when the saved store's cookies are cleared (D180, "The saved
+store"). It logs how many it forgot and how many of that trust are left
+(`sign-ins-forgotten`), for the `clear-data` scenario. WebKit's own copy
+of a sign-in for the session is not ours to forget, and stays until quit
+(the coordinator's option C, 2026-11-23, following F5: kept as WebKit
+does it), so a page signed in before the clear is still sent its
+credentials after it, with no box: a documented limit on Linux, which
+`clear-data` checks as it is.
 
 ```rust
 pub fn forget_sign_ins(trusted: bool) {
-    KEPT_SIGN_INS.with_borrow_mut(|all| all.retain(|k| k.key.trusted != trusted));
+    let (forgotten, left) = KEPT_SIGN_INS.with_borrow_mut(|all| {
+        let before = all.len();
+        all.retain(|k| k.key.trusted != trusted);
+        (before - all.len(), all.iter().filter(|k| k.key.trusted == trusted).count())
+    });
+    crate::testlog::event!("sign-ins-forgotten", { "trusted": trusted, "forgotten": forgotten, "left": left });
 }
 ```
 

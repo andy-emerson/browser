@@ -19787,13 +19787,15 @@ def scenario_clear_data():
     goes too, and the navigator's damaged file stays (T6 review, round 2).
     The next trusted visit starts a new file.
 
-    A second run, trusted (T6 review, round 2: clearing cookies signs you
-    out, as Firefox does): e1 follows a link to /auth and the user signs in
-    in the box; /auth typed again is answered with no box (the control:
-    the sign-in is remembered). Clear cookies: /auth typed again draws the
-    sign-in box (WebKit's remembered credential and the browser's own kept
-    one both went), and the request after the clear carries no
-    credentials. A relaunch, trusted: mkcA doesn't come
+    A second run, trusted (T6 review, round 2, and the coordinator's
+    option C): e1 follows a link to /auth and the user signs in in the box;
+    /auth typed again is answered with no box (the control: the sign-in is
+    remembered). Clear cookies forgets the browser's own kept sign-ins: its
+    list of trusted ones is empty after the clear (sign-ins-forgotten).
+    WebKitGTK's own session copy can't be cleared by its public API, and
+    is kept as WebKit does it (F5): /auth typed again is still sent the
+    credentials, with no box. That is the documented limit, checked as it
+    is, so an engine that one day clears it shows up here. A relaunch, trusted: mkcA doesn't come
     back (the clear reached the disk); mkcB does."""
     reset_server_log()
     label = "clear data"
@@ -19942,19 +19944,29 @@ def scenario_clear_data():
         if not go(st, link):
             return
         nav = handled(st, "bar", {"type": "navigate", "input": auth})
-        g["box after"] = nav and dialog_box_event(nav["t"], "sign-in")
+        g["loaded after"] = nav and finished(auth, nav["t"])
         g["asked after"] = [x for x in server_log() if x["path"] == "/auth" and x["t"] >= t3]
+        g["t end"] = time.time()
 
     steps_run(None, signin, data_dir=sdata)
     ta, tb = g.get("t again"), g.get("t again end")
     boxes = [e for e in events(CURRENT.get("log")) if ta and tb and e["event"] == "dialog-box" and ta <= e["t"] < tb]
     check(f"{label}: control: signed in, /auth again is answered with no box", bool(g.get("signed in"))
           and bool(g.get("again")) and boxes == [], (g.get("signed in"), boxes))
-    check(f"{label}: after clearing cookies, /auth draws the sign-in box again: clearing signs you out",
-          bool(g.get("box after")), g.get("box after"))
+    ev = events(CURRENT.get("log"))
+    tc = g.get("cleared") and g["cleared"]["t"]
+    forgot = [e["detail"] for e in ev if e["event"] == "sign-ins-forgotten" and tc and e["t"] <= tc]
+    check(f"{label}: clearing cookies empties the browser's own kept trusted sign-ins (sign-ins-forgotten: "
+          "some forgotten, none left)",
+          len(forgot) == 1 and forgot[0]["trusted"] is True and forgot[0]["forgotten"] >= 1 and forgot[0]["left"] == 0,
+          forgot)
     asked = g.get("asked after") or []
-    check(f"{label}: ... and the request after the clear carries no credentials",
-          bool(asked) and all(x["auth"] == "" for x in asked), asked)
+    t3, te = g.get("t after"), g.get("t end")
+    after_boxes = [e for e in ev if t3 and te and e["event"] == "dialog-box" and t3 <= e["t"] < te]
+    check(f"{label}: documented limit (Linux, option C): WebKit's session copy of the sign-in still answers after "
+          "the clear: /auth is sent the credentials, loads, and no box is drawn",
+          bool(g.get("loaded after")) and bool(asked) and all(x["auth"] == "Basic dWItdXNlcjp1Yi1wYXNz" for x in asked)
+          and after_boxes == [], (asked, after_boxes))
 
     reset_server_log()
     write_rows(data, [("e2", ("e1", f"{b}/seen?at=after-clear", "page"), None)])

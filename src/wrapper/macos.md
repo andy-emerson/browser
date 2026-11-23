@@ -4321,11 +4321,18 @@ impl SignInKey {
 
 `forget_sign_ins` forgets every kept sign-in of one trust: the trusted
 ones when the saved store's cookies are cleared (D180, "The saved
-store").
+store"), logging how many it forgot and how many of that trust are left
+(`sign-ins-forgotten`), as on Linux. Whether WebKit's own session copy
+of a sign-in survives the clear on macOS is unchecked.
 
 ```rust
 pub fn forget_sign_ins(trusted: bool) {
-    KEPT_SIGN_INS.with_borrow_mut(|all| all.retain(|k| k.trusted != trusted));
+    let (forgotten, left) = KEPT_SIGN_INS.with_borrow_mut(|all| {
+        let before = all.len();
+        all.retain(|k| k.trusted != trusted);
+        (before - all.len(), all.iter().filter(|k| k.trusted == trusted).count())
+    });
+    crate::testlog::event!("sign-ins-forgotten", { "trusted": trusted, "forgotten": forgotten, "left": left });
 }
 ```
 
