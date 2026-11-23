@@ -23430,7 +23430,6 @@ def scenario_favicons():
 # shows once they run out.
 
 SETTINGS_HOME = "http://localhost:8080/settings-home"
-NOT_AN_ADDRESS = "Not an address. Type a web address, such as example.com"  # ui::Refused::NotAnAddress.reason()
 
 
 def settings_step(st, message):
@@ -23516,6 +23515,7 @@ def scenario_settings():
     What fails on the code before T9b: there is no Settings… command, no
     settings page and no settings.toml (every step from 1 on)."""
     reset_server_log()
+    DL_SEEN.clear()  # another scenario's download ids, in a run of several
     label = "settings"
     home_dir, system_folder = downloads_home()
     chosen = WORK / f"settings-chosen-{time.time_ns()}"

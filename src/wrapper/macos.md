@@ -1012,6 +1012,61 @@ define_class!(
 static PRINT_KEY: [u8; 1] = [0];
 ```
 
+## The folder chooser
+
+The settings' Downloads folder (D180) is chosen with AppKit's own open
+panel (`NSOpenPanel`), choosing folders only, one, with New Folder, run
+as a sheet on the browser's window (`beginSheetModalForWindow:completionHandler:`),
+as Safari asks for its downloads folder. A sheet doesn't block the event
+loop. Its answer comes to the completion handler: the folder's URL for
+`NSModalResponseOK` (1), none otherwise; its path is handed on (`done`).
+One sheet at a time on the window (`attachedSheet`, as Print's): a second
+Choose… while one is up does nothing, logged as skipped. Public API only
+(D160): `NSOpenPanel`'s documented calls. The test log has
+`folder-chooser` as it shows (`open`) and as it is answered (`closed`,
+with the path or none).
+
+Unchecked on a Mac: all of it, written from Apple's documentation, never
+built.
+
+```rust
+impl Container {
+    pub fn choose_folder(&self, title: &str, start: Option<&Path>, done: impl Fn(Option<PathBuf>) + 'static) {
+        let window = self.window.ns_window() as *mut AnyObject;
+        let sheet: *mut AnyObject = unsafe { msg_send![window, attachedSheet] };
+        if !sheet.is_null() {
+            crate::testlog::event!("folder-chooser", { "state": "skipped" });
+            return;
+        }
+        unsafe {
+            let panel: Retained<AnyObject> = msg_send![objc2::class!(NSOpenPanel), openPanel];
+            let _: () = msg_send![&*panel, setCanChooseFiles: false];
+            let _: () = msg_send![&*panel, setCanChooseDirectories: true];
+            let _: () = msg_send![&*panel, setCanCreateDirectories: true];
+            let _: () = msg_send![&*panel, setAllowsMultipleSelection: false];
+            let _: () = msg_send![&*panel, setMessage: &*NSString::from_str(title)];
+            if let Some(start) = start {
+                let url = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(&start.to_string_lossy()), true);
+                let _: () = msg_send![&*panel, setDirectoryURL: &*url];
+            }
+            let answered = panel.clone();
+            let handler = RcBlock::new(move |response: isize| {
+                let folder = if response == 1 {
+                    let url: *mut NSURL = msg_send![&*answered, URL];
+                    url.as_ref().and_then(|u| u.path()).map(|p| PathBuf::from(p.to_string()))
+                } else {
+                    None
+                };
+                crate::testlog::event!("folder-chooser", { "state": "closed", "path": folder.as_ref().map(|p| p.display().to_string()) });
+                done(folder);
+            });
+            let _: () = msg_send![&*panel, beginSheetModalForWindow: window, completionHandler: &*handler];
+        }
+        crate::testlog::event!("folder-chooser", { "state": "open" });
+    }
+}
+```
+
 ## The keys
 
 The browser's keys are its menu items' key equivalents here (under "The
@@ -6059,7 +6114,10 @@ Previous and Use Selection for Find, and Zoom In, Zoom Out and Actual
 Size; T9 adds D180's other items (Settings…, Clear Browsing Data…, Help)
 the same way.
 
-Settings… (and the Home address it would hold) are T9's.
+Settings… (T9b, D180) is the app menu's own item (`ui::APP_MENU`), after
+About and a separator, with ⌘, (`ui::chord`), titled and greyed as the
+others are (`show`); the rest of the app menu is AppKit's. T9's other
+part adds Clear Browsing Data… and Help.
 
 `muda` is in `Cargo.toml` for macOS only, with none of its features: its
 one default feature is its GTK backend, for Linux, and its AppKit backend
@@ -6103,16 +6161,20 @@ pub fn menu_bar(name: &str, proxy: tao::event_loop::EventLoopProxy<super::AppEve
         .name(Some(name))
         .version(Some(env!("CARGO_PKG_VERSION")))
         .build();
+    let mut items = Vec::new();
     let app = Submenu::with_items(
         name,
         true,
-        &[
-            &PredefinedMenuItem::about(Some(&format!("About {name}")), Some(about)),
-            &PredefinedMenuItem::separator(),
-            &PredefinedMenuItem::quit(Some(&format!("Quit {name}"))),
-        ],
+        &[&PredefinedMenuItem::about(Some(&format!("About {name}")), Some(about)), &PredefinedMenuItem::separator()],
     )
     .expect("app menu");
+    for command in mako::ui::APP_MENU {
+        let item = MenuItem::with_id(command.name(), command.name(), false, accelerator(*command));
+        app.append(&item).expect("menu item");
+        items.push((*command, item));
+    }
+    app.append(&PredefinedMenuItem::separator()).expect("separator");
+    app.append(&PredefinedMenuItem::quit(Some(&format!("Quit {name}")))).expect("Quit");
     let edit = Submenu::with_items(
         "Edit",
         true,
@@ -6128,7 +6190,6 @@ pub fn menu_bar(name: &str, proxy: tao::event_loop::EventLoopProxy<super::AppEve
     )
     .expect("Edit menu");
     let menu = Menu::with_items(&[&app]).expect("menu bar");
-    let mut items = Vec::new();
     for (title, entries) in mako::ui::MENUS {
         let submenu = if *title == "Edit" { edit.clone() } else { Submenu::new(*title, true) };
         if *title == "Edit" {
@@ -6226,6 +6287,7 @@ fn accelerator(command: mako::ui::Command) -> Option<muda::accelerator::Accelera
         Key::Char('.') => Code::Period,
         Key::Char('[') => Code::BracketLeft,
         Key::Char(']') => Code::BracketRight,
+        Key::Char(',') => Code::Comma,
         Key::Char(other) => unreachable!("no Mac key is {other:?} (ui::chord)"),
     };
     Some(Accelerator::new(mods, code))

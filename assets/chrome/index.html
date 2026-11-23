@@ -125,6 +125,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     <svg id="kind-page" class="kind" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/></svg>
     <svg id="kind-launcher" class="kind" viewBox="0 0 24 24" aria-hidden="true" hidden><rect x="4" y="4" width="16" height="16" rx="4" stroke-dasharray="3 3"/></svg>
     <svg id="kind-terminal" class="kind" viewBox="0 0 24 24" aria-hidden="true" hidden><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M12 15h5"/></svg>
+    <svg id="kind-settings" class="kind" viewBox="0 0 24 24" aria-hidden="true" hidden><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg>
     <!-- Last in the field, after the address, as it is seen at the
          field's right end: the keyboard reaches it before the shield. -->
     <button id="notice" type="button" aria-label="No notice" title="No notice" aria-expanded="false" disabled>
@@ -154,7 +155,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   const [before, domain, after] = display.children;
   let state = { url: "", before: "", domain: "", after: "", loading: false, canGoBack: false, canGoForward: false,
     notice: "", paneOpen: false, terminal: false, folder: "", emptyPage: false, nothingShown: false, trusted: false,
-    refused: false, canReload: false, canGoHome: false };
+    refused: false, canReload: false, canGoHome: false, settings: false };
   // Whether the downloads panel is open (`window.mako.downloadsOpen`).
   let downloadsOpen = false;
   // Shown when no row is selected, the empty view (D54). Provisional, pending the owner's choice.
@@ -174,6 +175,14 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
       before.textContent = "";
       domain.textContent = "Terminal";
       after.textContent = state.folder;
+      return;
+    }
+    // The settings page is the active viewer (D180): the field says so,
+    // by its icon, as for a terminal.
+    if (state.settings) {
+      before.textContent = "";
+      domain.textContent = "Settings";
+      after.textContent = "";
       return;
     }
     const hint = state.nothingShown ? NOTHING_SHOWN_HINT : "";
@@ -201,13 +210,13 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   function render() {
     fit();
     // An address typed over a terminal replaces it with a web page (D42).
-    input.placeholder = state.nothingShown ? NOTHING_SHOWN_HINT : state.terminal ? "Type an address to open a page" : "";
+    input.placeholder = state.nothingShown ? NOTHING_SHOWN_HINT : state.terminal || state.settings ? "Type an address to open a page" : "";
     // The active viewer's kind (D176): SVG elements have no `hidden`
     // property, so the attribute itself is set. The globe otherwise: a web
     // page, the empty view (nothingShown), and an error page (refused),
     // whatever it is over.
-    const kind = state.terminal ? "terminal" : state.emptyPage ? "launcher" : "page";
-    for (const k of ["page", "terminal", "launcher"]) $("kind-" + k).toggleAttribute("hidden", k !== kind);
+    const kind = state.terminal ? "terminal" : state.settings ? "settings" : state.emptyPage ? "launcher" : "page";
+    for (const k of ["page", "terminal", "launcher", "settings"]) $("kind-" + k).toggleAttribute("hidden", k !== kind);
     $("rows").setAttribute("aria-expanded", String(state.paneOpen));
     $("back").disabled = !state.canGoBack;
     $("forward").disabled = !state.canGoForward;

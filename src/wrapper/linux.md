@@ -1430,6 +1430,59 @@ pub fn print(view: &WebView, id: &str) {
 }
 ```
 
+## The folder chooser
+
+The settings' Downloads folder (D180) is chosen with GTK's own folder
+chooser (`GtkFileChooserDialog`, choosing a folder, with a button to make
+a new one), over the browser's window and modal to it, as a GTK app asks
+for a folder. It is shown, not run: `show`, not `run`, so it needs no
+main loop of its own, and the browser's events go on being handled while
+it is up (unlike print's `run_dialog`). Its answer comes through its
+`response` signal: the folder chosen for Select, none for Cancel, Escape
+or the window closed; it is destroyed then, and the answer handed on
+(`done`). One at a time: a second Choose… while one is up does nothing
+(`CHOOSING`), and logs that it was skipped. The test log has
+`folder-chooser` as it shows (`open`), and as it is answered (`closed`,
+with the folder's path, or none).
+
+```rust
+thread_local! {
+    static CHOOSING: Cell<bool> = const { Cell::new(false) };
+}
+
+impl Container {
+    pub fn choose_folder(&self, title: &str, start: Option<&Path>, done: impl Fn(Option<PathBuf>) + 'static) {
+        if CHOOSING.with(Cell::get) {
+            crate::testlog::event!("folder-chooser", { "state": "skipped" });
+            return;
+        }
+        let parent = self.fixed.toplevel().and_then(|w| w.downcast::<gtk::Window>().ok());
+        let dialog = gtk::FileChooserDialog::with_buttons(
+            Some(title),
+            parent.as_ref(),
+            gtk::FileChooserAction::SelectFolder,
+            &[("_Cancel", gtk::ResponseType::Cancel), ("_Select", gtk::ResponseType::Accept)],
+        );
+        dialog.set_modal(true);
+        dialog.set_create_folders(true);
+        if let Some(start) = start {
+            dialog.set_current_folder(start);
+        }
+        dialog.connect_response(move |d, response| {
+            let folder = if response == gtk::ResponseType::Accept { d.filename() } else { None };
+            crate::testlog::event!("folder-chooser", { "state": "closed", "path": folder.as_ref().map(|p| p.display().to_string()) });
+            CHOOSING.with(|c| c.set(false));
+            // SAFETY: the dialog is ours, made above, and nothing reads it after.
+            unsafe { d.destroy() };
+            done(folder);
+        });
+        CHOOSING.with(|c| c.set(true));
+        dialog.show();
+        crate::testlog::event!("folder-chooser", { "state": "open" });
+    }
+}
+```
+
 ## The keys
 
 The browser's keys (D166) are read here, from GTK's key presses: each

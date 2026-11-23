@@ -8179,7 +8179,7 @@ fn a_home_address_is_checked_as_a_typed_address() {
     assert_eq!(home_setting("  ", false), Ok(String::new()), "blank is the launcher");
     assert_eq!(home_setting("example.com", false), Ok("https://example.com/".to_string()));
     assert_eq!(home_setting("http://localhost:8080/home", false), user_address("http://localhost:8080/home", false));
-    for bad in ["hello", "javascript:alert(1)", "data:text/html,hi"] {
+    for bad in ["hello", "javascript:alert(1)", "file:///etc/"] {
         let refused = home_setting(bad, false).expect_err(bad);
         assert_eq!(Err(refused), user_address(bad, false), "the field's own answer for {bad}");
     }
@@ -8265,19 +8265,19 @@ fails if a second settings page is made, it isn't shown, or it reaches
 ```rust
 #[test]
 fn settings_open_once_in_a_row_of_their_own_and_are_never_saved() {
-    let mut n = sample();
+    let mut n = file_sample();
     let saved = n.to_toml();
     assert!(n.open_settings());
     let page = n.focused_page().cloned().expect("the settings page focused");
     assert_eq!(page.kind, Kind::Settings);
-    assert_eq!(n.rows().len(), 5, "in a new row");
+    assert_eq!(n.rows().len(), 6, "in a new row");
     assert_eq!(n.to_toml(), saved, "never in the file");
-    assert!(n.select("r1"));
+    assert!(n.select("e1"));
     assert!(n.open_settings(), "selecting it again is a change");
     assert_eq!(n.focused_page().map(|p| p.id.clone()), Some(page.id.clone()), "the same page");
-    assert_eq!(n.rows().len(), 5, "no second one");
+    assert_eq!(n.rows().len(), 6, "no second one");
     assert!(!n.open_settings(), "already shown: nothing to do");
-    assert_eq!(Navigator::from_toml(&n.to_toml()).map(|r| r.rows().len()), Ok(4));
+    assert_eq!(Navigator::from_toml(&n.to_toml()).map(|r| r.rows().len()), Ok(5));
     assert!(n.home(&page.id), "Home makes it the launcher in its place");
     assert!(n.focused_page().is_some_and(Page::is_launcher));
 }
