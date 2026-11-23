@@ -803,9 +803,8 @@ the bar is the browser's own, as on Linux (`ui::FindBar`,
 `WKFindConfiguration`: case-insensitive, wrapping round, forwards or
 backwards. The engine moves to the match and selects it, and answers
 whether it found one (`WKFindResult`'s `matchFound`), sent as the
-view's `Found` naming the text and whether a search, a Next or a
-Previous it answers (`ui::FindAnswer`; each call has its own completion
-handler, so no queue is needed here as on Linux); it doesn't count
+view's `Found` naming the text it was asked for (`ui::FindAnswer`; each
+call has its own completion handler); it doesn't count
 matches, so the bar says "No matches" or nothing (`ui::FindState`).
 `search` and `step` are the same search, `step` backwards for Previous:
 each looks from the current selection, which a search leaves on the
@@ -831,22 +830,21 @@ impl Finder {
     }
 
     pub fn search(&self, view: &WebView, text: &str) {
-        self.find(view, text, mako::ui::FindOp::Search);
+        self.find(view, text, false);
     }
 
     pub fn step(&self, view: &WebView, text: &str, forward: bool) {
-        self.find(view, text, if forward { mako::ui::FindOp::Next } else { mako::ui::FindOp::Previous });
+        self.find(view, text, !forward);
     }
 
     pub fn end(&self, _view: &WebView) {}
 
-    fn find(&self, view: &WebView, text: &str, op: mako::ui::FindOp) {
+    fn find(&self, view: &WebView, text: &str, backwards: bool) {
         let webview: Retained<WKWebView> = Retained::into_super(view.webview());
-        let backwards = op == mako::ui::FindOp::Previous;
         let (on, asked) = (self.on.clone(), text.to_string());
         let done = RcBlock::new(move |result: *mut AnyObject| {
             let found: bool = !result.is_null() && unsafe { msg_send![result, matchFound] };
-            on(mako::ui::FindAnswer::Found { text: asked.clone(), op, found });
+            on(mako::ui::FindAnswer::Found { text: asked.clone(), found });
         });
         unsafe {
             let config: Retained<AnyObject> = msg_send![objc2::class!(WKFindConfiguration), new];
@@ -972,7 +970,12 @@ pub fn print(view: &WebView, id: &str) {
 
 `PrintDone` is the sheet's delegate: it holds the page's web view, and
 when the sheet and its printing are done, logs it and lets the view go,
-and itself with it (the association is cleared).
+and itself with it (the association is cleared). Clearing the
+association may release the delegate's last other hold on itself, in
+the middle of its own method: so it holds itself (`_keep`) until the
+method returns, and takes the view out of its cell in a statement of its
+own, so no borrow of its fields is alive when it may go (review round
+2).
 
 ```rust
 struct PrintIvars {
@@ -990,7 +993,9 @@ define_class!(
         #[unsafe(method(printOperationDidRun:success:contextInfo:))]
         fn did_run(&self, _operation: *mut AnyObject, success: objc2::runtime::Bool, _context: *mut c_void) {
             crate::testlog::event!("print-dialog", { "entry": self.ivars().id, "state": "closed", "response": if success.as_bool() { "print" } else { "cancel" } });
-            if let Some(view) = self.ivars().view.borrow_mut().take() {
+            let _keep: Retained<PrintDone> = self.retain();
+            let view = self.ivars().view.borrow_mut().take();
+            if let Some(view) = view {
                 unsafe {
                     objc2::ffi::objc_setAssociatedObject(
                         Retained::as_ptr(&view) as *mut AnyObject,

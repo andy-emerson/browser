@@ -2145,18 +2145,18 @@ page) changes nothing.
 **Escape** in the bar, or its Close, closes it (`close_find`): the
 engine ends the page's find, which takes its highlights off the page
 (`wrapper::Finder::end`, logged as `find-cleared`), and the keyboard goes
-back to the page. The bar also closes when it no longer has the view it
-was opened on to find in (`follow_find`, at every arrangement): the
-active viewer is another page or row, its page closed, or its page's view
-replaced (a flip of the trust switch, a relaunch: the find was the old
-view's, and the new one is loading the page anew; review round 1, F), or
-an error page shown in its page's place, which would leave its searches
-going to the page hidden under it (G). Full screen hides it, as it hides
-the bar and the pane (B). A press elsewhere (a page, the pane, a
-divider, the bar, Open address) leaves the bar open but takes the
-keyboard from it, so an arrangement doesn't give it back; a press in the
-bar gives it back (`AppEvent::FindPressed`), and closes the downloads
-panel, as a press in a page does (H).
+back to the page. The find bar also closes when it no longer has the
+view it was opened on to find in (`follow_find`, at every arrangement):
+the active viewer is another page or row, its page closed, or its page's
+view replaced (a flip of the trust switch, a relaunch: the find was the
+old view's, and the new one is loading the page anew; review round 1,
+F), or an error page shown in its page's place, which would leave its
+searches going to the page hidden under it (G). Full screen hides it, as
+it hides the navigation bar and the pane (B). A press elsewhere (a page,
+the pane, a divider, the navigation bar, Open address) leaves the find
+bar open but takes the keyboard from it, so an arrangement doesn't give
+it back; a press in the find bar gives it back (`AppEvent::FindPressed`),
+and closes the downloads panel, as a press in a page does (H).
 
 ```rust
 impl Browser {

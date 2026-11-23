@@ -4438,7 +4438,9 @@ of the page it finds in, hanging from the bar as the downloads panel
 does, so the page isn't moved. It is `FIND_WIDTH` wide, less on a page
 too narrow for it, keeping `FIND_INSET` from the page's right edge (and
 its left), and `FIND_HEIGHT` tall; on a page too narrow for any, it has
-no width, at the page's left edge or the window's. `find_bar` is its place over a page's.
+no width, `FIND_INSET` left of the page's right edge, or at the window's
+left edge where that is less than `FIND_INSET` from it. `find_bar` is its
+place over a page's.
 
 ```rust
 pub const FIND_WIDTH: u32 = 360;
@@ -4522,10 +4524,9 @@ impl Ui {
 What the engine answered. WebKit answers each find it is asked for once,
 in the order asked (`FindController::findString`: one `DidFindString`
 or `DidFailToFindString`), and each count once (`DidCountStringMatches`).
-Each answer here names what it answers (`FindAnswer`): `Found`, for a
-search (`FindOp::Search`) or a move to the next or the previous match
-(`Next`, `Previous`), whether a match was found; `Counted`, how many
-matches there are, where the engine counts (WebKitGTK does, up to
+Each answer here names the text the engine was finding (`FindAnswer`):
+`Found`, for a search or a move to the next or the previous match,
+whether a match was found; `Counted`, how many matches there are, where the engine counts (WebKitGTK does, up to
 `MAX_FIND_MATCHES`; past it WebKit answers `kWKMoreThanMaximumMatchCount`,
 `u32::MAX`; WKWebView's public find gives no count). Each names the text
 it was for, and an answer for a text since replaced (the user typed on)
@@ -4534,16 +4535,9 @@ is dropped.
 ```rust
 pub const MAX_FIND_MATCHES: u32 = 1000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FindOp {
-    Search,
-    Next,
-    Previous,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FindAnswer {
-    Found { text: String, op: FindOp, found: bool },
+    Found { text: String, found: bool },
     Counted { text: String, count: u32 },
 }
 ```
@@ -4587,7 +4581,7 @@ impl FindState {
     pub fn answer(&mut self, answer: FindAnswer) {
         match answer {
             FindAnswer::Counted { text, count } if text == self.text => self.count = Some(count),
-            FindAnswer::Found { text, found, .. } if text == self.text => self.found = Some(found),
+            FindAnswer::Found { text, found } if text == self.text => self.found = Some(found),
             _ => {}
         }
     }
