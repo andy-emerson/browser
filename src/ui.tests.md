@@ -7641,8 +7641,9 @@ shape:
   `view()` the view it was opened on; `Ui::follow_find()` closes it when
   the active viewer is no longer its page. Its `state` (`FindState`) is
   what was searched and what the engine answered: `search(text)` asks,
-  `answer(FindAnswer)` takes an answer (`Found` for a search, a Next or a
-  Previous, `FindOp`, or `Counted`), and `status()` is the bar's words
+  `answer(FindAnswer)` takes an answer (`Found`, for a search or a move
+  to the next or the previous match, or `Counted`), each naming the text
+  the engine was finding, and `status()` is the bar's words
   ("3 matches", "No matches", or nothing).
 - `find_bar(page)` is the bar's place over a page's place;
   `Arrangement::find` is it while the bar is open for the focused page.
@@ -7830,8 +7831,7 @@ answer for another text, or claim a place.
 ```rust
 #[test]
 fn the_find_bar_says_what_the_engine_answered() {
-    use FindOp::*;
-    let found = |text: &str, op, found| FindAnswer::Found { text: text.into(), op, found };
+    let found = |text: &str, found| FindAnswer::Found { text: text.into(), found };
     let counted = |text: &str, count| FindAnswer::Counted { text: text.into(), count };
     let mut f = FindState::default();
     assert_eq!(f.status(), "");
@@ -7839,41 +7839,39 @@ fn the_find_bar_says_what_the_engine_answered() {
     assert_eq!(f.status(), "", "asked, not answered");
     f.answer(counted("apple", 3));
     assert_eq!(f.status(), "", "counted, not yet found");
-    f.answer(found("apple", Search, true));
+    f.answer(found("apple", true));
     assert_eq!(f.status(), "3 matches");
-    f.answer(found("apple", Next, true));
-    assert_eq!(f.status(), "3 matches", "a move claims no place");
-    f.answer(found("apple", Previous, true));
-    assert_eq!(f.status(), "3 matches");
-    f.answer(found("apple", Next, false));
+    f.answer(found("apple", true));
+    assert_eq!(f.status(), "3 matches", "a move to the next or the previous claims no place");
+    f.answer(found("apple", false));
     assert_eq!(f.status(), "No matches", "the engine found none any more");
 
     f.search("apples");
     assert_eq!(f.status(), "", "a new search starts afresh");
-    f.answer(found("apple", Next, true));
+    f.answer(found("apple", true));
     f.answer(counted("apple", 3));
     assert_eq!(f.status(), "", "late answers for the text before are dropped");
     f.answer(counted("apples", 0));
-    f.answer(found("apples", Search, false));
+    f.answer(found("apples", false));
     assert_eq!(f.status(), "No matches");
 
     f.search("pie");
     f.answer(counted("pie", 1));
-    f.answer(found("pie", Search, true));
+    f.answer(found("pie", true));
     assert_eq!(f.status(), "1 match");
 
     f.search("pear");
-    f.answer(found("pear", Search, true));
+    f.answer(found("pear", true));
     assert_eq!(f.status(), "", "no count (WKWebView): nothing to say but the match shown");
 
     assert_eq!(MAX_FIND_MATCHES, 1000);
     f.search("a");
     f.answer(counted("a", u32::MAX));
-    f.answer(found("a", Search, true));
+    f.answer(found("a", true));
     assert_eq!(f.status(), "More than 1000 matches");
     f.search("a");
     f.answer(counted("a", 1000));
-    f.answer(found("a", Search, true));
+    f.answer(found("a", true));
     assert_eq!(f.status(), "1000 matches", "at the limit, counted");
 
     f.search("");
