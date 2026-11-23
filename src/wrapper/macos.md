@@ -1753,8 +1753,10 @@ The copy's own web-page preferences turn the content's JavaScript off
 (`allowsContentJavaScript`, public since macOS 11): the document holds
 no script, and an icon address can run none. A configuration's copy
 shares its preferences objects with the original, as `build_content`
-found of `preferences`, so the hidden view is given a copy of its own,
-and the page's own JavaScript is left on. Scripts the browser itself
+found of `preferences`, so the hidden view is given new web-page
+preferences of its own (`WKWebpagePreferences` can't be copied: on the
+Mac, `copy` threw "unrecognized selector", 2026-11-23), and the page's
+own JavaScript is left on. Scripts the browser itself
 runs in its own world, as `ICON_READ` is, are not content JavaScript, and
 still run. The page's user content controller, shared, also brings the
 anchoring script (D127), which WebKit runs as the browser's own; it is
@@ -2005,8 +2007,7 @@ impl IconFetch {
         let configuration: Retained<objc2_web_kit::WKWebViewConfiguration> =
             unsafe { msg_send![&*page.configuration(), copy] };
         unsafe {
-            let shared: Retained<AnyObject> = msg_send![&*configuration, defaultWebpagePreferences];
-            let own: Retained<AnyObject> = msg_send![&*shared, copy];
+            let own: Retained<AnyObject> = msg_send![objc2::class!(WKWebpagePreferences), new];
             let _: () = msg_send![&*own, setAllowsContentJavaScript: false];
             let _: () = msg_send![&*configuration, setDefaultWebpagePreferences: &*own];
         }
