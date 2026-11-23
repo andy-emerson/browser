@@ -2488,7 +2488,8 @@ def make_handler(port):
                 # the engine's zoom changes), where the selection starts in
                 # the paragraph whenever it changes (`at`, -1 elsewhere,
                 # with its text, `sel`: the engine's find selects the
-                # match), and each key pressed in it (`key`).
+                # match), and each key pressed in it (`key`). A double
+                # click asks for full screen (`fs`, 1 granted, 0 refused).
                 from urllib.parse import parse_qs, urlsplit
                 name = parse_qs(urlsplit(self.path).query).get("name", ["?"])[0]
                 body = (
@@ -2502,6 +2503,8 @@ def make_handler(port):
                     " report('at=' + at + '&sel=' + encodeURIComponent(s.toString())); });"
                     "document.addEventListener('keydown', (e) => report('key=' + encodeURIComponent(e.key)));"
                     "addEventListener('resize', () => report('w=' + innerWidth));"
+                    "document.addEventListener('dblclick', () => document.documentElement.requestFullscreen()"
+                    ".then(() => report('fs=1'), () => report('fs=0')));"
                     "report('loaded=1&w=' + innerWidth);</script>"
                 )
                 self._send(200, "text/html", body.encode())

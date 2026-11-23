@@ -7432,13 +7432,15 @@ shape:
   new level if it changed; `Ui::zoom_of(page)` is a page's level, each
   page its own; `Ui::forget_closed()` drops the levels of pages that are
   gone.
-- `Ui::find` is the find bar (`FindBar`): `open(page)` opens it for a
-  page (and gives it the keyboard), `close()` closes it and gives the page
-  it was for, `page()` is that page while open; `Ui::follow_find()`
-  closes it when the active viewer is no longer its page. Its `state`
-  (`FindState`) is what was searched and what the engine said:
-  `search(text)`, `found(bool)`, `counted(n)`, `step(forward)`, and
-  `status()`, the bar's words ("2 of 3", "No matches", or nothing).
+- `Ui::find` is the find bar (`FindBar`): `open(page, view)` opens it
+  for a page's view (and gives it the keyboard), `close()` closes it and
+  gives the page it was for, `page()` is that page while open and
+  `view()` the view it was opened on; `Ui::follow_find()` closes it when
+  the active viewer is no longer its page. Its `state` (`FindState`) is
+  what was searched and what the engine answered: `search(text)` asks,
+  `answer(FindAnswer)` takes an answer (`Found` for a search, a Next or a
+  Previous, `FindOp`, or `Counted`), and `status()` is the bar's words
+  ("2 of 3", "No matches", or nothing).
 - `find_bar(page)` is the bar's place over a page's place;
   `Arrangement::find` is it while the bar is open for the focused page.
 - `parse_find` reads the find bar's messages (`FindMessage`): `ready`,
@@ -7567,6 +7569,8 @@ fn the_find_bar_hangs_over_its_page() {
     assert_eq!(find_bar(page), Rect { x: 300 + 900 - 8 - 360, y: BAR_HEIGHT, width: 360, height: 40 });
     let narrow = Rect { x: 0, y: BAR_HEIGHT, width: 200, height: 700 };
     assert_eq!(find_bar(narrow), Rect { x: 8, y: BAR_HEIGHT, width: 184, height: 40 });
+    let sliver = Rect { x: 0, y: BAR_HEIGHT, width: 4, height: 700 };
+    assert_eq!(find_bar(sliver), Rect { x: 0, y: BAR_HEIGHT, width: 0, height: 40 }, "no room: nothing, no underflow");
 
     let mut ui = Ui::new(Navigator::from_rows(vec![row("r1", "", page_of("a1"), Some(page_of("a2"))), row("r2", "", page_of("b1"), None)]), String::new());
     assert!(ui.rows.select("r1"));
@@ -7574,9 +7578,11 @@ fn the_find_bar_hangs_over_its_page() {
     assert_eq!(closed.find, None);
     assert_eq!(ui.find.page(), None);
     let focused = ui.rows.focused_page().unwrap().id.clone();
-    assert!(ui.find.open(&focused));
+    assert!(ui.find.open(&focused, 7));
+    assert_eq!(ui.find.view(), Some(7), "the view it was opened on");
     assert!(ui.find.keyboard(), "opening it gives it the keyboard");
-    assert!(!ui.find.open(&focused), "open already");
+    assert!(!ui.find.open(&focused, 7), "open already");
+    assert!(ui.find.open(&focused, 8), "the page's view replaced");
     let open = ui.layout(1200, 800);
     let at = ui.rows.focus_at().unwrap().1;
     assert_eq!(open.find, Some(find_bar(open.pages[at])), "over the focused page's top right");
@@ -7587,14 +7593,15 @@ fn the_find_bar_hangs_over_its_page() {
     assert_eq!(ui.find.page(), None);
     assert_eq!(ui.layout(1200, 800).find, None);
     let other = ui.rows.focused_page().unwrap().id.clone();
-    assert!(ui.find.open(&other));
+    assert!(ui.find.open(&other, 9));
     ui.find.set_keyboard(false);
     assert!(!ui.find.keyboard(), "a press elsewhere takes the keyboard from it");
     assert!(ui.rows.select("r2"));
     assert_eq!(ui.follow_find(), Some(other.clone()), "another row: closed");
-    assert!(ui.find.open("b1"));
+    assert!(ui.find.open("b1", 10));
     assert_eq!(ui.find.close(), Some("b1".to_string()));
     assert_eq!(ui.find.close(), None, "closed already");
+    assert_eq!(ui.find.view(), None);
 }
 ```
 
@@ -7606,48 +7613,74 @@ fn page_of(id: &str) -> Page {
 }
 ```
 
-What the bar says (`FindState::status`): nothing before the engine has
-answered, or with no text; "No matches" when it found none; "n of m"
-once it has counted, n moving with Next and Previous and wrapping round
-at either end, as the engine's own search wraps (WebKitGTK gives a count
-but not which match is current, so the bar counts its steps, as
-Epiphany's does); "n of more than 1000" past the count's limit. Where the
-engine gives no count (WKWebView), a match found shows nothing. A new
-search starts at the first match. This fails if the words don't follow
-what the engine said, or the place doesn't wrap.
+What the bar says (`FindState::status`) follows what the engine answered
+and nothing else (T5 review, round 1: the bar counted its own steps, and
+said "2 of 3" before, or without, the engine moving). A search's answer
+puts the bar at the first match, which is true because every search
+starts from the page's top (`main.md`, "Find, zoom and printing"); a
+Next's or a Previous's answer moves it on or back, wrapping round at
+either end as the engine's search wraps (WebKitGTK gives a count but not
+which match is current, so the bar counts the moves the engine answered,
+as WebKit itself counts them, `FindController::findString`). Each answer
+names the text it was for: one for a text since replaced (the user typed
+on) is dropped. A count past the limit is WebKit's
+`kWKMoreThanMaximumMatchCount`, `u32::MAX`, and the bar then says only
+that there are more than 1000, as WebKit then keeps no place either.
+Where the engine gives no count (WKWebView), a match found shows nothing.
+This fails if the words run ahead of the engine, take an answer for
+another text, or don't wrap.
 
 ```rust
 #[test]
-fn the_find_bar_says_what_the_engine_found() {
+fn the_find_bar_says_what_the_engine_answered() {
+    use FindOp::*;
+    let found = |text: &str, op, found| FindAnswer::Found { text: text.into(), op, found };
+    let counted = |text: &str, count| FindAnswer::Counted { text: text.into(), count };
     let mut f = FindState::default();
     assert_eq!(f.status(), "");
     f.search("apple");
-    assert_eq!(f.status(), "", "the engine hasn't answered");
-    f.found(true);
-    assert_eq!(f.status(), "", "found, not counted (WKWebView gives no count)");
-    f.counted(3);
+    assert_eq!(f.status(), "", "asked, not answered");
+    f.answer(counted("apple", 3));
+    assert_eq!(f.status(), "", "counted, not yet at a match");
+    f.answer(found("apple", Search, true));
     assert_eq!(f.status(), "1 of 3");
-    f.step(true);
-    assert_eq!(f.status(), "2 of 3");
-    f.step(true);
-    f.step(true);
+    f.answer(found("apple", Next, true));
+    assert_eq!(f.status(), "2 of 3", "moved when the engine said it moved");
+    f.answer(found("apple", Next, true));
+    f.answer(found("apple", Next, true));
     assert_eq!(f.status(), "1 of 3", "wraps round after the last");
-    f.step(false);
+    f.answer(found("apple", Previous, true));
     assert_eq!(f.status(), "3 of 3", "and before the first");
+    f.answer(found("apple", Next, false));
+    assert_eq!(f.status(), "No matches", "the engine found none any more");
+
     f.search("apples");
     assert_eq!(f.status(), "", "a new search starts afresh");
-    f.found(false);
-    f.counted(0);
+    f.answer(found("apple", Next, true));
+    f.answer(counted("apple", 3));
+    assert_eq!(f.status(), "", "late answers for the text before are dropped");
+    f.answer(counted("apples", 0));
+    f.answer(found("apples", Search, false));
     assert_eq!(f.status(), "No matches");
-    f.step(true);
-    assert_eq!(f.status(), "No matches", "nothing to step to");
-    f.search("a");
-    f.found(true);
-    f.counted(MAX_FIND_MATCHES + 1);
-    assert_eq!(f.status(), "1 of more than 1000");
+
+    f.search("pear");
+    f.answer(found("pear", Search, true));
+    f.answer(found("pear", Next, true));
+    assert_eq!(f.status(), "", "no count (WKWebView): no place to show");
+
     assert_eq!(MAX_FIND_MATCHES, 1000);
+    f.search("a");
+    f.answer(counted("a", u32::MAX));
+    f.answer(found("a", Search, true));
+    assert_eq!(f.status(), "More than 1000 matches");
+    f.answer(found("a", Previous, true));
+    assert_eq!(f.status(), "More than 1000 matches", "no place past the limit");
+    f.search("a");
+    f.answer(counted("a", 1000));
+    f.answer(found("a", Search, true));
+    assert_eq!(f.status(), "1 of 1000", "at the limit, counted");
+
     f.search("");
-    f.found(false);
     assert_eq!(f.status(), "", "no text, no words");
     assert_eq!(f.text(), "");
 }

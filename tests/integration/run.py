@@ -7352,33 +7352,51 @@ def find_says(text, status, after):
 
 def scenario_find():
     """M5 part 2 T5 (D139): find in page on Linux, WebKitGTK's own
-    (WebKitFindController), by real keys. Ctrl+F in the page opens the find
-    bar over the page's top right and gives it the keyboard; "apple" typed
-    there finds the first of the three, which the engine selects in the
-    page (the page reports where the selection starts), and the bar says
-    "1 of 3". (The engine's highlighting of the other matches, a page
-    overlay, isn't drawn under this setup's Xvfb: a screenshot during the
-    find showed the current match selected and the others plain, so it
-    isn't checked here.) Return moves to the next ("2 of 3", the selection
-    at 11), Shift+Return back ("1 of 3", at 0), Ctrl+G (Find Next) on
-    ("2 of 3"), Ctrl+Shift+G (Find Previous) back. One more letter finds
-    nothing ("No matches"); Backspace finds the three again. Escape closes
-    the bar and ends the find (the engine is told: `find-cleared`), and
-    the keyboard is back in the page (a key typed reaches it). Ctrl+F
-    again opens the bar with the text kept, found again. In the launcher,
-    Ctrl+F opens nothing."""
+    (WebKitFindController), by real keys, in A, the left page of a pair
+    (A | B). Ctrl+F in A opens the find bar over A's top right and gives it
+    the keyboard; "apple" typed there finds the first of the three, which
+    the engine selects in the page (the page reports where the selection
+    starts), and the bar says "1 of 3". An arrangement while typing (the
+    window resized) leaves the field's text as typed, not selected to be
+    replaced (review round 1, D). Return moves to the next ("2 of 3", the
+    selection at 11), Shift+Return back, Ctrl+G (Find Next) on and
+    Ctrl+Shift+G (Find Previous) back, the bar following what the engine
+    did (review round 1, A). A search started at the second match (one
+    letter taken off) starts again at the first, and the bar says so: "1
+    of 3", the selection at 0 (A, E). One more letter finds nothing ("No
+    matches"); Backspace finds the three again. With the downloads panel
+    open (Ctrl+J), a press in the find bar closes the panel (H). A click
+    in the address field takes the keyboard from the find bar, and an
+    arrangement then doesn't hand it back (L). Escape closes the bar and
+    ends the find (the engine is told: `find-cleared`), and the keyboard
+    is back in the page (a key typed reaches it). Ctrl+F again opens the
+    bar with the text kept, at the first match, as the engine is: Return
+    then goes to the second (E). A click in the page gives the page the
+    keyboard, the bar staying open (L); a click in B, another viewer,
+    closes it (L). In the launcher, Ctrl+F opens nothing. (The engine's
+    highlighting of the other matches, a page overlay, isn't drawn under
+    this setup's Xvfb, so it isn't checked here.)"""
     reset_server_log()
     data = WORK / f"find-{time.time_ns()}"
-    write_rows(data, [("e2", ("e1", FIND_A, "page"), None)])
+    write_rows(data, [("e2", ("e1", FIND_A, "page"), ("e3", FIND_B, "page"))])
     seen = {}
+
+    def find_bar_now():
+        placed = [e for e in events(CURRENT["log"]) if e["event"] == "arrange"]
+        return placed[-1]["detail"].get("find") if placed else None
+
+    def resized(wid, w, h):
+        t = time.time()
+        xdo("windowsize", wid, str(w), str(h))
+        return logged(lambda e: e["event"] == "arrange" and e["detail"]["area"][2] == w, f"arranged at {w} wide", after=t)
 
     def drive(st):
         wid = window_id()
-        if not (wid and bar_ready() and logged(loaded("e1"), "the find page to load")):
+        if not (wid and bar_ready() and logged(loaded("e1"), "A to load") and logged(loaded("e3"), "B to load")):
             return
         t = time.time()
-        xdo("mousemove", "--window", wid, *map(str, IN_PAGE), "click", "1")
-        if not logged(is_event("view-clicked", page="e1"), "the click on the page", after=t):
+        xdo("mousemove", "--window", wid, *map(str, L_PAIR), "click", "1")
+        if not logged(is_event("view-clicked", page="e1"), "the click on A", after=t):
             return
         t = time.time()
         xdo("key", "ctrl+f")
@@ -7390,21 +7408,52 @@ def scenario_find():
         if not (seen["opened"] and logged(lambda e: e["event"] == "find-message" and e["detail"]["message"] == "Ready", "the find bar ready")):
             return
         t = time.time()
-        xdo("type", "--delay", "60", "apple")  # --delay: input pacing, not a wait
+        xdo("type", "--delay", "60", "appl")  # --delay: input pacing, not a wait
+        if not (find_says("appl", "1 of 3", t) and resized(wid, 1100, 800)):
+            return
+        t = time.time()
+        xdo("type", "--delay", "60", "e")  # --delay: input pacing, not a wait
         seen["first"] = bool(find_says("apple", "1 of 3", t))
         seen["first_at"] = find_report("A", "at", "0", "the first apple selected in the page", t)
+        if not resized(wid, 1200, 800):
+            return
         for label, keys, status, at in [("return", "Return", "2 of 3", "11"), ("shift+return", "shift+Return", "1 of 3", "0"),
-                                        ("ctrl+g", "ctrl+g", "2 of 3", "11"), ("ctrl+shift+g", "ctrl+shift+g", "1 of 3", "0")]:
+                                        ("ctrl+g", "ctrl+g", "2 of 3", "11"), ("ctrl+shift+g", "ctrl+shift+g", "1 of 3", "0"),
+                                        ("return2", "Return", "2 of 3", "11"), ("shorter", "BackSpace", "1 of 3", "0")]:
             t = time.time()
             xdo("key", keys)
-            seen[label] = bool(find_says("apple", status, t)) and find_report("A", "at", at, f"{keys}: the selection at {at}", t)
+            text = "appl" if label == "shorter" else "apple"
+            seen[label] = bool(find_says(text, status, t)) and find_report("A", "at", at, f"{keys}: the selection at {at}", t)
         seen["commands"] = [e["detail"]["command"] for e in events(CURRENT["log"]) if e["event"] == "command"]
         t = time.time()
-        xdo("type", "--delay", "60", "s")  # --delay: input pacing, not a wait
+        xdo("type", "--delay", "60", "es")  # --delay: input pacing, not a wait
         seen["none"] = bool(find_says("apples", "No matches", t))
         t = time.time()
         xdo("key", "BackSpace")
         seen["again"] = bool(find_says("apple", "1 of 3", t))
+        # H: the downloads panel open, a press in the find bar closes it.
+        t = time.time()
+        xdo("key", "ctrl+j")
+        if not logged(lambda e: e["event"] == "downloads" and e["detail"]["open"], "the downloads panel open", after=t):
+            return
+        bar = find_bar_now()
+        seen["bar"] = bar
+        in_bar = (bar[0] + 40, bar[1] + bar[3] // 2) if bar else (300, 64)
+        t = time.time()
+        xdo("mousemove", "--window", wid, *map(str, in_bar), "click", "1")
+        seen["panel_closed"] = bool(logged(lambda e: e["event"] == "downloads" and not e["detail"]["open"],
+                                           "the downloads panel closed by the press in the find bar", after=t))
+        # L: a click in the address field takes the keyboard from the find
+        # bar; an arrangement then doesn't hand it back.
+        t = time.time()
+        xdo("mousemove", "--window", wid, "800", "22", "click", "1")
+        watch_on(t, 0.5)
+        if not resized(wid, 1100, 800):
+            return
+        seen["address_kept"] = [e["t"] for e in events(CURRENT["log"]) if e["event"] == "find-focus" and e["t"] >= t]
+        if not resized(wid, 1200, 800):
+            return
+        xdo("mousemove", "--window", wid, *map(str, in_bar), "click", "1")
         t = time.time()
         xdo("key", "Escape")
         seen["closed"] = bool(logged(lambda e: e["event"] == "find" and e["detail"]["open"] is False, "the find bar closed", after=t)
@@ -7413,12 +7462,30 @@ def scenario_find():
         t = time.time()
         xdo("type", "--delay", "60", "k")  # --delay: input pacing, not a wait
         seen["key_in_page"] = find_report("A", "key", "k", "the key typed after Escape to reach the page", t)
+        # E: reopened, the bar and the engine agree: at the first match.
         t = time.time()
         xdo("key", "ctrl+f")
-        seen["reopened"] = bool(find_says("apple", "1 of 3", t))
-        xdo("key", "Escape")
-        if not logged(lambda e: e["event"] == "find" and e["detail"]["open"] is False, "closed again", after=t):
+        seen["reopened"] = bool(find_says("apple", "1 of 3", t)) and find_report("A", "at", "0", "reopened: the selection at 0", t)
+        t = time.time()
+        xdo("key", "Return")
+        seen["reopened_next"] = bool(find_says("apple", "2 of 3", t)) and find_report("A", "at", "11", "then Return: at 11", t)
+        # L: a click in the page gives it the keyboard; the bar stays open.
+        t = time.time()
+        xdo("mousemove", "--window", wid, *map(str, L_PAIR), "click", "1")
+        if not logged(is_event("view-clicked", page="e1"), "the click on A", after=t):
             return
+        t = time.time()
+        xdo("type", "--delay", "60", "q")  # --delay: input pacing, not a wait
+        seen["click_page"] = find_report("A", "key", "q", "a key typed after the click to reach the page", t)
+        seen["still_open"] = find_bar_now() is not None and not [
+            e for e in events(CURRENT["log"]) if e["event"] == "find-message" and e["t"] >= t and "Search" in e["detail"]["message"]]
+        # L: a click in B, another viewer, closes the bar.
+        t = time.time()
+        xdo("mousemove", "--window", wid, *map(str, R_PAIR), "click", "1")
+        seen["other_viewer"] = bool(logged(lambda e: e["event"] == "find" and e["detail"]["open"] is False, "the bar closed for B", after=t)
+                                    and logged(is_event("find-cleared", entry="e1"), "A's find ended", after=t)
+                                    and logged(lambda e: e["event"] == "arrange" and e["detail"]["focus"] == "e3"
+                                               and e["detail"].get("find") is None, "B focused, no find bar", after=t))
         # The launcher: Ctrl+F opens nothing.
         t = time.time()
         xdo("key", "ctrl+t")
@@ -7441,24 +7508,124 @@ def scenario_find():
         bar, pages = place
         page = pages[0]
         ok_place = (bar[1] == page[1] and bar[0] + bar[2] == page[0] + page[2] - 8 and bar[2] == 360 and bar[3] == 40)
-    check("find: the bar hangs over the page's top right, 360 by 40, 8 from its right edge", ok_place, place)
-    check("find: the text typed finds the first match: the bar says 1 of 3", seen.get("first"), seen)
+    check("find: the bar hangs over its page's top right (the pair's left), 360 by 40, 8 from its right edge", ok_place, place)
+    check("find: an arrangement while typing keeps the text typed (the field isn't selected again)", seen.get("first"), seen)
     check("find: the engine selects the first match in the page", seen.get("first_at") == "0", seen.get("first_at"))
     check("find: Return moves to the next match (2 of 3, the selection at 11)", seen.get("return"), seen)
     check("find: Shift+Return moves back (1 of 3, at 0)", seen.get("shift+return"), seen)
-    check("find: Ctrl+G is Find Next and Ctrl+Shift+G Find Previous, from the find bar",
+    check("find: Ctrl+G is Find Next and Ctrl+Shift+G Find Previous, from the find bar, the bar as the engine moved",
           seen.get("ctrl+g") and seen.get("ctrl+shift+g")
           and {"find-next", "find-previous"} <= set(seen.get("commands") or []), seen.get("commands"))
+    check("find: a search started at the second match starts again at the first (1 of 3, at 0)",
+          seen.get("return2") and seen.get("shorter"), seen)
     check("find: text that isn't on the page says No matches", seen.get("none"), seen)
     check("find: back to text that is, found again", seen.get("again"), seen)
+    check("find: a press in the find bar closes the downloads panel", seen.get("panel_closed"), seen.get("bar"))
+    check("find: after a click in the address field, an arrangement doesn't give the find bar the keyboard",
+          "address_kept" in seen and seen["address_kept"] == [], seen.get("address_kept"))
     check("find: Escape closes the bar and ends the find", seen.get("closed"), seen)
     check("find: the keyboard is back in the page after Escape", seen.get("key_in_page") == "k", seen.get("key_in_page"))
-    check("find: Ctrl+F again opens the bar with the text kept, found again", seen.get("reopened"), seen)
+    check("find: Ctrl+F again opens the bar with the text kept, at the first match as the engine is",
+          seen.get("reopened") == "0", seen.get("reopened"))
+    check("find: and Return then goes to the second (the bar and the engine agree)", seen.get("reopened_next") == "11",
+          seen.get("reopened_next"))
+    check("find: a click in the page gives it the keyboard, the bar left open", seen.get("click_page") == "q" and seen.get("still_open"),
+          (seen.get("click_page"), seen.get("still_open")))
+    check("find: a click in another viewer closes the bar and ends the find", seen.get("other_viewer"), seen.get("other_viewer"))
     a = seen.get("launcher_t")
     later = [e for e in ev if a and e["t"] >= a]
     check("find: in the launcher, Ctrl+F opens no find bar",
           a is not None and not [e for e in later if e["event"] == "find" and e["detail"]["open"]]
           and not [e for e in later if e["event"] == "arrange" and e["detail"].get("find")], [e["event"] for e in later][:12])
+
+
+def scenario_find_follows():
+    """M5 part 2 T5, review round 1 (D139): the find bar follows its page's
+    view. In A | B: with the bar open for A, an error page shown in A's
+    place (a refused address typed) closes it, so no search goes to the
+    page hidden under it (G). Open for B, a flip of the trust switch, which
+    replaces every page's view, closes it: the find was the old view's (F).
+    Open for B again, B going full screen hides it, as the bar, the pane
+    and the downloads panel are hidden: the page's white shows where the
+    bar was (B)."""
+    reset_server_log()
+    data = WORK / f"find-follows-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", FIND_A, "page"), ("e3", FIND_B, "page"))])
+    seen = {}
+
+    def closed(after, what):
+        return bool(logged(lambda e: e["event"] == "find" and e["detail"]["open"] is False, what, after=after)
+                    and logged(lambda e: e["event"] == "arrange" and e["detail"].get("find") is None, f"{what}: no bar placed", after=after))
+
+    def open_on(wid, point, entry):
+        t = time.time()
+        xdo("mousemove", "--window", wid, *map(str, point), "click", "1")
+        if not logged(is_event("view-clicked", page=entry), f"the click on {entry}", after=t):
+            return None
+        t = time.time()
+        xdo("key", "ctrl+f")
+        if not logged(lambda e: e["event"] == "find" and e["detail"]["open"] and e["detail"]["entry"] == entry, f"the bar open for {entry}", after=t):
+            return None
+        if not logged(lambda e: e["event"] == "find-message" and e["detail"]["message"] == "Ready", "the find bar ready"):
+            return None
+        return t
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(loaded("e1"), "A to load") and logged(loaded("e3"), "B to load")):
+            return
+        t = open_on(wid, L_PAIR, "e1")
+        if not t:
+            return
+        xdo("type", "--delay", "60", "apple")  # --delay: input pacing, not a wait
+        if not find_says("apple", "1 of 3", t):
+            return
+        # G: an error page in A's place.
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": "http://public.test/"}):
+            return
+        shown = logged(lambda e: e["event"] == "arrange" and "e1" in (e["detail"].get("errors") or {}), "A's error page shown", after=t)
+        seen["error"] = bool(shown) and closed(t, "the bar closed for the error page")
+        # F: a trust flip.
+        t = open_on(wid, R_PAIR, "e3")
+        if not (t and find_says("apple", "1 of 3", t)):
+            return
+        t = time.time()
+        if not flip(st, True):
+            return
+        seen["flip"] = closed(t, "the bar closed by the flip")
+        if not logged(loaded("e3"), "B loaded again", after=t):
+            return
+        # B: full screen.
+        t = open_on(wid, R_PAIR, "e3")
+        if not (t and find_says("apple", "1 of 3", t)):
+            return
+        bar = [e for e in events(CURRENT["log"]) if e["event"] == "arrange" and e["t"] >= t and e["detail"].get("find")]
+        if not bar:
+            return
+        x, y, w, h = bar[-1]["detail"]["find"]
+        point = (x + 3, y + h // 2)  # the bar's own grey, left of its field
+        seen["bar_grey"] = window_pixels(wid, [point])
+        t = time.time()
+        xdo("mousemove", "--window", wid, *map(str, R_PAIR), "click", "--repeat", "2", "1")
+        if not (logged(lambda e: e["event"] == "arrange-full-screen" and e["detail"]["page"] == "e3", "B full screen", after=t)
+                and find_report("B", "fs", "1", "B's full screen granted", t)):
+            return
+        seen["full"] = wait_until(lambda: (window_pixels(wid, [point]) or [None])[0] == "rgb(255,255,255)" and "white",
+                                  "the page's white where the find bar was", x=True) or window_pixels(wid, [point])
+        t = time.time()
+        xdo("key", "Escape")
+        logged(lambda e: e["event"] == "arrange" and e["t"] >= t, "full screen left", after=t)
+        seen["end"] = time.time()
+
+    steps_run(None, with_setup([("pane", {"type": "select", "row": "e2"})], drive), data_dir=data)
+    check("find follows: control: every step was reached, and the bar was drawn before full screen",
+          seen.get("end") is not None and seen.get("bar_grey") not in (None, ["rgb(255,255,255)"]),
+          (sorted(seen), seen.get("bar_grey")))
+    check("find follows: an error page in the page's place closes the find bar", seen.get("error"), seen.get("error"))
+    check("find follows: a flip of the trust switch, replacing the page's view, closes the find bar", seen.get("flip"), seen.get("flip"))
+    check("find follows: the page full screen hides the find bar (the page shows where it was)", seen.get("full") == "white",
+          seen.get("full"))
 
 
 def scenario_zoom():
@@ -7535,6 +7702,12 @@ def scenario_zoom():
             return
         watch_on(t, 1.0)
         seen["a_back"] = width("A", None)
+        # A's view replaced (a trust flip): the new view is set to A's zoom.
+        t = time.time()
+        if not (flip(st, True) and logged(loaded("e1"), "A loaded again", after=t)
+                and find_report("A", "loaded", "1", "A's report from its new view", t)):
+            return
+        seen["a_flipped"] = width("A", t)
         seen["end"] = time.time()
 
     log = steps_run(None, with_setup([("pane", {"type": "select", "row": "e2"})], drive), data_dir=data)
@@ -7551,6 +7724,9 @@ def scenario_zoom():
     a0 = (seen.get("first") or (None, None))[0]
     back = seen.get("a_back")
     check("zoom: a page's zoom is kept while its row is away", a0 and back and abs(back - round(a0 / 1.1)) <= 2, (a0, back))
+    flipped_w = seen.get("a_flipped")
+    check("zoom: a page's zoom is kept when its view is replaced (a trust flip)",
+          a0 and flipped_w and abs(flipped_w - round(a0 / 1.1)) <= 2, (a0, flipped_w))
 
 
 def scenario_print():
@@ -7559,10 +7735,13 @@ def scenario_print():
     print dialog opens, as a window on the display named Print (seen from
     outside the browser, xdotool); Escape there cancels it, the dialog
     goes and the engine answers "cancel"; the browser goes on (a key then
-    reaches the page). In the launcher, Ctrl+P opens no dialog."""
+    reaches the page). Ctrl+P and Ctrl+W pressed together (the row closed
+    before the dialog is run) open no dialog for the page gone, and the
+    browser goes on (review round 1, C). In the launcher, Ctrl+P opens no
+    dialog."""
     reset_server_log()
     data = WORK / f"print-{time.time_ns()}"
-    write_rows(data, [("e2", ("e1", FIND_A, "page"), None)])
+    write_rows(data, [("e2", ("e1", FIND_A, "page"), None), ("e5", ("e4", FIND_B, "page"), None)])
     seen = {}
 
     def dialogs():
@@ -7596,6 +7775,17 @@ def scenario_print():
         xdo("mousemove", "--window", wid, *map(str, IN_PAGE), "click", "1")
         xdo("type", "--delay", "60", "k")  # --delay: input pacing, not a wait
         seen["after"] = find_report("A", "key", "k", "a key reaching the page after the dialog", t)
+        # C: the row closed before the dialog is run.
+        t = time.time()
+        seen["close_t"] = t
+        xdo("key", "--delay", "5", "ctrl+p", "ctrl+w")  # --delay: input pacing, not a wait
+        seen["closed_row"] = bool(logged(is_command("print"), "Print", after=t) and logged(is_command("close-row"), "Close row", after=t)
+                                  and logged(lambda e: e["event"] == "arrange" and e["detail"]["selected"] == "e5", "the other row", after=t))
+        watch_on(t, 1.5)
+        seen["close_windows"] = dialogs()
+        if seen["close_windows"]:
+            xdo("windowfocus", "--sync", seen["close_windows"][0])
+            xdo("key", "Escape")
         t = time.time()
         xdo("key", "ctrl+t")
         made = logged(lambda e: e["event"] == "entry-opened" and e["detail"]["kind"] == "launcher", "the launcher", after=t)
@@ -7617,6 +7807,12 @@ def scenario_print():
     check("print: Escape cancels it: the engine answers cancel and the dialog goes",
           seen.get("response") == "cancel" and seen.get("gone"), (seen.get("response"), seen.get("gone")))
     check("print: the browser goes on after it (a key reaches the page)", seen.get("after") == "k", seen.get("after"))
+    c = seen.get("close_t")
+    check("print: Ctrl+P with the row closed at once opens no dialog, and the browser goes on",
+          c is not None and seen.get("closed_row") and seen.get("close_windows") == [] and seen.get("end") is not None
+          and [e["detail"]["state"] for e in ev if e["event"] == "print-dialog" and e["t"] >= c and e["t"] < (seen.get("launcher_t") or 1e18)]
+          == ["skipped"], (seen.get("closed_row"), seen.get("close_windows"),
+                           [e["detail"] for e in ev if e["event"] == "print-dialog" and c and e["t"] >= c]))
     a = seen.get("launcher_t")
     check("print: in the launcher, Ctrl+P opens no dialog", a is not None and seen.get("launcher_windows") == []
           and not [e for e in ev if e["event"] == "print-dialog" and e["t"] >= a], seen.get("launcher_windows"))
@@ -22384,6 +22580,7 @@ SCENARIOS = {
     "keys-click-terminal": scenario_keys_click_terminal,
     "open-behind": scenario_open_behind,
     "find": scenario_find,
+    "find-follows": scenario_find_follows,
     "zoom": scenario_zoom,
     "print": scenario_print,
     "hidden-timer": scenario_hidden_timer,
