@@ -2184,12 +2184,13 @@ background main can name, so there is no case where it is unknown:
 - a web page, and our own pages (the launcher, an error page), the colour
   the engine reports for it (`wrapper::read_background`): on macOS
   WebKit's colour for under the page, which it takes from the page; on
-  Linux the page's own background as its style gives it (`css_colour`),
-  or, where the page leaves it transparent, the view's own background,
-  white for a web view (`VIEW_BACKGROUND`, also taken until the engine
-  has answered). A page whose background is an image or a gradient is
-  outlined for the colour the engine reports for it, whatever is drawn
-  over that.
+  Linux the page's own background colour, whatever space it is written
+  in, laid over what is under it by its alpha (`page_background`): the
+  view's own background, white for a web view (`VIEW_BACKGROUND`, also
+  taken until the engine has answered), or, for a page that asks for a
+  dark scheme (`color-scheme`), the engine's dark ground (`DARK_CANVAS`).
+  A page whose background is an image or a gradient is outlined for the
+  colour the engine reports for it, whatever is drawn over that.
 
 ```rust
 pub const OUTLINE_WIDTH: u32 = 2;
@@ -2197,6 +2198,7 @@ pub const OUTLINE_ON_LIGHT: f64 = 0.35;
 pub const OUTLINE_ON_DARK: f64 = 0.80;
 pub const TERMINAL_BACKGROUND: [u8; 3] = [0x18, 0x18, 0x18];
 pub const VIEW_BACKGROUND: [u8; 3] = [0xff, 0xff, 0xff];
+pub const DARK_CANVAS: [u8; 3] = [0x1e, 0x1e, 0x1e];
 ```
 
 ```rust
@@ -2236,25 +2238,21 @@ pub fn luminance(rgb: [u8; 3]) -> f64 {
 }
 ```
 
-`css_colour` reads a colour as an engine's computed style writes it,
-`rgb(r, g, b)` or `rgba(r, g, b, a)`, components rounded, each 0 to 255.
-A transparent one (alpha 0, or `transparent`) is none, so main takes the
-view's own background; so is anything else, such as a colour in another
-space, which this doesn't read.
+`page_background` is a page's background from what its script answered
+(`wrapper/linux.md`, "A view's background"): `rgba`, its colour painted to
+one pixel, with its alpha, or none; and `dark`, whether the page asks for
+a dark scheme. What is under the page is the view's own background
+(`view`), or the engine's dark ground for a dark-scheme page; the
+page's colour is laid over it, weighted by its alpha, so an opaque colour
+is itself and a transparent one leaves what is under it.
 
 ```rust
-pub fn css_colour(text: &str) -> Option<[u8; 3]> {
-    let inner = text.trim().strip_prefix("rgba(").or_else(|| text.trim().strip_prefix("rgb("))?.strip_suffix(')')?;
-    let parts: Vec<f64> = inner.split(',').map(|p| p.trim().parse::<f64>()).collect::<Result<_, _>>().ok()?;
-    let (rgb, alpha) = match parts.as_slice() {
-        [r, g, b] => ([*r, *g, *b], 1.0),
-        [r, g, b, a] => ([*r, *g, *b], *a),
-        _ => return None,
-    };
-    if alpha <= 0.0 || rgb.iter().any(|c| !(0.0..=255.0).contains(c)) {
-        return None;
-    }
-    Some(rgb.map(|c| c.round() as u8))
+pub fn page_background(rgba: Option<[u8; 4]>, dark: bool, view: [u8; 3]) -> [u8; 3] {
+    let under = if dark { DARK_CANVAS } else { view };
+    let Some([r, g, b, a]) = rgba else { return under };
+    let a = a as f64 / 255.0;
+    let mix = |c: u8, u: u8| (c as f64 * a + u as f64 * (1.0 - a)).round() as u8;
+    [mix(r, under[0]), mix(g, under[1]), mix(b, under[2])]
 }
 ```
 

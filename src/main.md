@@ -2597,9 +2597,13 @@ again when it finishes, since the page's style may come between, and when
 a launcher's or an error page's page says it is ready. The answer comes
 back through the event loop as the view's `Background`, with the view's
 key, so an answer from a view since replaced is dropped as any of its
-events is; it is kept (`backgrounds`), and if it is the active viewer's the
-outline is drawn again in the new grey (`show_outline`), logged as
-`outline`, without arranging the views again.
+events is; it is kept (`backgrounds`), and if it changed and is the
+active viewer's (its error page's, while one shows) the outline is drawn
+again in the new grey (`show_outline`), logged as `outline`, without
+arranging the views again. A page full screen in the main window has no
+outline, as `arrange` says, so then nothing is drawn. On Linux the
+engine also answers again, unasked, when the system's light or dark
+preference changes (`wrapper/linux.md`, "A view's background").
 
 ```rust
 impl Browser {
@@ -2631,13 +2635,16 @@ impl Browser {
     }
 
     fn background_read(&mut self, key: String, rgb: [u8; 3]) {
-        if self.backgrounds.insert(key, rgb) != Some(rgb) {
+        let active = self.focused().map(|f| if self.refusals.contains_key(&f) { format!("error {f}") } else { f });
+        let changed = self.backgrounds.insert(key.clone(), rgb) != Some(rgb);
+        if changed && active.as_deref() == Some(key.as_str()) {
             self.show_outline();
         }
     }
 
     fn show_outline(&mut self) {
-        if self.full_screen.is_some() && !wrapper::FULL_SCREEN_OWN_WINDOW {
+        let shown = self.ui.rows.shown();
+        if self.full_screen.as_ref().is_some_and(|p| shown.contains(p)) && !wrapper::FULL_SCREEN_OWN_WINDOW {
             return;
         }
         let (w, h) = size(&self.window);

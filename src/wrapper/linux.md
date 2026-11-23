@@ -1640,27 +1640,103 @@ fn exit_full_screen(view: &webkit2gtk::WebView) {
 
 The outline's grey is chosen from the background of the view it outlines
 (`ui.md`, "The active viewer's outline"). `read_background` asks the
-view's page for it, with a script in a world of the browser's own,
-`mako-background`, whose `getComputedStyle` a page's script can't replace:
-the root element's background, as the canvas takes it, else the body's;
-an empty answer when both are transparent. `ui::css_colour` reads it, and
-where it gives none (transparent, or a colour it doesn't read, or no
-answer) the view's own background is taken, WebKitGTK's
-`background-color`, white for a web view. `then` is given the colour.
+view's page for it, with a script (`BACKGROUND`) in a world of the
+browser's own, `mako-background`, whose `getComputedStyle`, canvas and
+`matchMedia` a page's script can't replace:
+
+- the root element's background colour, as the canvas takes it, else the
+  body's, painted to a one-pixel canvas and read back, so a colour
+  written in any space the engine knows (`oklch()`, `lab()`, `color()`)
+  comes back as sRGB, with its alpha; a colour the canvas doesn't take
+  leaves the pixel transparent;
+- whether the page asks for a dark scheme: its root's `color-scheme`
+  holds `dark`, and either not `light` or the system prefers dark.
+
+`ui::page_background` lays that colour over the view's own background
+(WebKitGTK's `background-color`, white for a web view), or over the
+engine's dark ground for a dark-scheme page, and `then` is given the
+result; with no answer, the view's own background.
+
+The page's answer can change while it stays loaded. The one change
+caught is the system's light or dark preference: the script listens for
+`prefers-color-scheme` changing (once per document, in its world) and
+then posts to a handler of the browser's in that world
+(`makoBackground`), which reads the background again and gives it to the
+last `then` given for that view (`READERS`, forgotten with the view).
+Not caught: a page changing its own background later (a single-page app
+switching its theme by script or class, an animation), which is read
+again only at the next load.
 
 ```rust
-const BACKGROUND: &str = "(() => { for (const el of [document.documentElement, document.body]) { \
-    if (!el) continue; const c = getComputedStyle(el).backgroundColor; \
-    if (c && c !== 'transparent' && !/^rgba\\(.*,\\s*0\\)$/.test(c)) return c; } return ''; })()";
+const BACKGROUND_WORLD: &str = "mako-background";
+const BACKGROUND_HANDLER: &str = "makoBackground";
 
-pub fn read_background(view: &WebView, then: impl FnOnce([u8; 3]) + 'static) {
-    use javascriptcore::ValueExt;
+const BACKGROUND: &str = "(() => { \
+    if (!window.makoWatching) { window.makoWatching = true; \
+      matchMedia('(prefers-color-scheme: dark)').addEventListener('change', \
+        () => window.webkit.messageHandlers.makoBackground.postMessage('')); } \
+    const root = document.documentElement; \
+    const scheme = root ? getComputedStyle(root).colorScheme || '' : ''; \
+    const dark = /\\bdark\\b/.test(scheme) \
+      && (!/\\blight\\b/.test(scheme) || matchMedia('(prefers-color-scheme: dark)').matches); \
+    const canvas = document.createElement('canvas'); canvas.width = canvas.height = 1; \
+    const g = canvas.getContext('2d', { willReadFrequently: true }); \
+    for (const el of [root, document.body]) { \
+      if (!el) continue; \
+      g.clearRect(0, 0, 1, 1); g.fillStyle = 'rgba(0, 0, 0, 0)'; \
+      g.fillStyle = getComputedStyle(el).backgroundColor; g.fillRect(0, 0, 1, 1); \
+      const p = g.getImageData(0, 0, 1, 1).data; \
+      if (p[3] > 0) return JSON.stringify({ rgba: [p[0], p[1], p[2], p[3]], dark }); } \
+    return JSON.stringify({ rgba: null, dark }); })()";
+
+type Reader = Rc<dyn Fn([u8; 3])>;
+
+thread_local! {
+    static READERS: RefCell<HashMap<usize, Reader>> = RefCell::default();
+}
+
+#[derive(serde::Deserialize)]
+struct Answer {
+    rgba: Option<[u8; 4]>,
+    dark: bool,
+}
+
+pub fn read_background(view: &WebView, then: impl Fn([u8; 3]) + 'static) {
     let webview = view.webview();
+    let key = webview.as_ptr() as usize;
+    let first = READERS.with(|r| r.borrow_mut().insert(key, Rc::new(then)).is_none());
+    if first {
+        watch_scheme(&webview, key);
+    }
+    ask_background(&webview, key);
+}
+
+fn ask_background(webview: &webkit2gtk::WebView, key: usize) {
+    use javascriptcore::ValueExt;
     let c = webview.background_color();
     let own = [c.red(), c.green(), c.blue()].map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8);
-    webview.evaluate_javascript(BACKGROUND, Some("mako-background"), None, None::<&gio::Cancellable>, move |answer| {
-        let read = answer.ok().and_then(|v| mako::ui::css_colour(&v.to_str()));
-        then(read.unwrap_or(own));
+    webview.evaluate_javascript(BACKGROUND, Some(BACKGROUND_WORLD), None, None::<&gio::Cancellable>, move |answer| {
+        let answer = answer.ok().and_then(|v| serde_json::from_str::<Answer>(&v.to_str()).ok());
+        let rgb = answer.map_or(own, |a| mako::ui::page_background(a.rgba, a.dark, own));
+        if let Some(then) = READERS.with(|r| r.borrow().get(&key).cloned()) {
+            then(rgb);
+        }
+    });
+}
+
+fn watch_scheme(webview: &webkit2gtk::WebView, key: usize) {
+    use webkit2gtk::UserContentManagerExt;
+    if let Some(manager) = webview.user_content_manager() {
+        manager.register_script_message_handler_in_world(BACKGROUND_HANDLER, BACKGROUND_WORLD);
+        let weak = webview.downgrade();
+        manager.connect_script_message_received(Some(BACKGROUND_HANDLER), move |_, _| {
+            if let Some(w) = weak.upgrade() {
+                ask_background(&w, key);
+            }
+        });
+    }
+    webview.connect_destroy(move |_| {
+        READERS.with(|r| r.borrow_mut().remove(&key));
     });
 }
 ```
