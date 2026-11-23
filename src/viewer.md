@@ -932,9 +932,11 @@ impl Pty {
 The shell is told it runs in an xterm-compatible terminal with 256 colours
 and 24-bit colour, which is what the terminal view (xterm.js) draws, and it
 starts in `start_folder`: the user's home folder when there is one, and
-otherwise the browser's own working folder, which it then inherits. The
-bar shows that folder for the terminal (D176); it is where the shell
-started, not where it is now, which the browser isn't told.
+otherwise the browser's own working folder (the shell would inherit it
+anyway); with neither, it is started with no folder set, and inherits
+the browser's. The one choice serves both the shell and the bar, which
+shows that folder for the terminal (D176): where the shell started, not
+where it is now, which the browser isn't told.
 
 ```rust
 fn shell_command(program: Option<&[&str]>) -> CommandBuilder {
@@ -948,8 +950,8 @@ fn shell_command(program: Option<&[&str]>) -> CommandBuilder {
     };
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
-    if let Some(home) = dirs::home_dir() {
-        cmd.cwd(home);
+    if let Some(folder) = start_folder() {
+        cmd.cwd(folder);
     }
     cmd
 }
