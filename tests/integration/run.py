@@ -3335,7 +3335,7 @@ def scenario_ui():
             xdo("mousemove", "--window", wid, x, "22", "click", "1")
             if logged(is_event("chrome-message", message=name), f"the bar's {name}", after=t):
                 finished(url, after=t)
-        # Back (the second button; the first is the menu).
+        # Back (the second button; the first is the rows-pane button).
         press("62", "Back", one, two)
         screenshot("ui-3-back")
         # Forward (the third button).
@@ -4604,13 +4604,13 @@ def scenario_paste():
 
 
 def scenario_pane_and_navigator():
-    """M2 and M3: the menu button opens and closes the pane, which leaves
+    """M2 and M3: the rows-pane button opens and closes the pane, which leaves
     nothing on screen when closed; New; a refused typed address makes no
     page; closing the only terminal shows the empty view (D54). Hidden
     pages, and closing one, are hidden-timer's; relaunch is relaunch-rows';
     damaged files are out-of-range-ids'; a page's own changes are
     page-changes'."""
-    # Click the menu button, open and closed; New in between (as the pane's
+    # Click the rows-pane button, open and closed; New in between (as the pane's
     # message: the pane's buttons are T10's).
     data = WORK / f"nav-{time.time_ns()}"
     # Points inside where the pane opens, away from any text, and a point
@@ -4661,10 +4661,10 @@ def scenario_pane_and_navigator():
     check("on screen, the closed pane leaves nothing: its area shows the content again",
           content_fills(px.get("after")), px)
     arr = arranges(events(log))
-    check("the menu button opens the pane", any(a["pane"] for a in arr), arr)
+    check("the rows-pane button opens the pane", any(a["pane"] for a in arr), arr)
     check("New, then the Terminal button (D118), makes and shows a second terminal, in a second row",
           any(a["selected"] == "e4" and a["shown"] == ["e3"] for a in arr), [a["shown"] for a in arr])
-    check("the menu button closes the pane, and the content takes the space",
+    check("the rows-pane button closes the pane, and the content takes the space",
           arr and arr[-1]["pane"] is False and arr[-1]["area"][0] == 0 and (arranged_at(arr[-1], 0) or [None])[0] == 0,
           arr[-1:])
     check("two terminals are saved, one row each",
@@ -5132,13 +5132,16 @@ def notice_pixel_run(label, point, trigger, notice_seen, action, hold, setup=(),
 
 
 # Inside the notices' padding, clear of their text. M5 T9 (D141): the
-# bar's notice is behind its icon at the field's right end, which is 8 px
-# inside the window's: the icon (26 px, 3 px inside the field's end, so
-# x 1163 to 1189) is on the notice's grey while there is one, and its
-# glyph's circle (12 px across, at its middle, x 1176) starts at x 1169,
-# so x 1166 at the bar's middle is on the grey, clear of the glyph. The
-# terminal's notice ends 12 px from the content view's right and bottom.
-BAR_NOTICE_POINT = (1166, 22)
+# bar's notice is behind its icon at the field's right end. M5 T2 (D171):
+# the shield and Downloads (34 px each, 4 px apart) are right of the
+# field, which ends 8 px before the shield (the 4 px gap and the field's 4 px right margin), so 88 px inside the window's
+# right (1200 - 8 - 34 - 4 - 34 - 4 - 4 = x 1112): the icon (26 px, 3 px
+# inside the field's end, so x 1083 to 1109) is on the notice's grey
+# while there is one, and its glyph's circle (12 px across, at its
+# middle, x 1096) starts at x 1090, so x 1086 at the bar's middle is on
+# the grey, clear of the glyph. The terminal's notice ends 12 px from the
+# content view's right and bottom.
+BAR_NOTICE_POINT = (1086, 22)
 # The first row in the open pane, as the pane is laid out today: the pane
 # starts below the bar (44 px); the list's padding takes 8 px, and a row is
 # at least 44 px tall, with 2 px below it (pane.html), so y 72 is inside the
@@ -5646,6 +5649,13 @@ def bar_item(ev, label, name):
     return {}
 
 
+# The keys of notice-keyboard's round 3, from the icon, each with where the
+# focus must then be: the bar's order is the field, the notice icon at its
+# right end, then the shield right of the field (M5 T2, D171).
+NOTICE_KB_MOVES = [("Tab", "button#shield"), ("shift+Tab", "button#notice"), ("shift+Tab", "div#display"),
+                   ("Tab", "button#notice"), ("super", "button#notice")]
+
+
 def scenario_notice_keyboard():
     """M5 T9 round 2: the notice icon works from the keyboard, and its notice
     is announced. The bar has the keyboard (a click on the field, then
@@ -5661,13 +5671,14 @@ def scenario_notice_keyboard():
     and greyed the icon before it could be reached; and the notice wasn't
     in any live region (the panel's, hidden, held it).
 
-    Round 3: from the icon, Shift+Tab twice (shield, then the field), Tab
-    twice (shield, icon) and Super alone, each keeping the notice: the
-    order field, shield, icon both ways. Enter opens the panel; Shift+Tab
-    to the shield keeps it; Right there, an action, takes the notice away
-    and closes the panel. Fails on round 2: X11 sends Shift+Tab as
-    ISO_Left_Tab, whose key WebKitGTK doesn't give as "Tab", and Super's
-    key isn't "Meta", so both took the notice away."""
+    Round 3: from the icon, Tab (the shield), Shift+Tab twice (the icon,
+    then the field), Tab (the icon) and Super alone, each keeping the
+    notice: the order field, icon, shield both ways (M5 T2, D171: the
+    shield is right of the field, after the icon at its right end). Enter
+    opens the panel; Tab to the shield keeps it; Right there, an action,
+    takes the notice away and closes the panel. Fails on round 2: X11
+    sends Shift+Tab as ISO_Left_Tab, whose key WebKitGTK doesn't give as
+    "Tab", and Super's key isn't "Meta", so both took the notice away."""
     seen = {"tabs": 0}
 
     def drive(st):
@@ -5695,7 +5706,7 @@ def scenario_notice_keyboard():
             return
         # Round 3: the keys that move the focus, both ways, and a lone
         # modifier keep the notice; each is read after it (bar-rects).
-        for key in ["shift+Tab", "shift+Tab", "Tab", "Tab", "super"]:
+        for key in [k for k, _ in NOTICE_KB_MOVES]:
             xdo("key", key)
             k = len(seen.setdefault("moves", []))
             bar_rects(st, f"kb move {k}")
@@ -5705,9 +5716,9 @@ def scenario_notice_keyboard():
         seen["opened"] = logged(is_event("chrome-message", message="NoticePanel { open: true }"),
                                 "Enter on the icon to open its panel", after=t)
         bar_rects(st, "kb panel")
-        # Back to the shield (the notice kept), then Right there, a key that
+        # On to the shield (the notice kept), then Right there, a key that
         # is an action: the notice goes, and the panel closes.
-        xdo("key", "shift+Tab")
+        xdo("key", "Tab")
         bar_rects(st, "kb shield again")
         t = time.time()
         xdo("key", "Right")
@@ -5731,8 +5742,7 @@ def scenario_notice_keyboard():
           bool(seen.get("opened")) and bar_item(ev, "kb panel", "section#notice-panel").get("visible") is True
           and bar_item(ev, "kb panel", "p#notice-text").get("text") == note,
           (bar_item(ev, "kb panel", "section#notice-panel"), bar_item(ev, "kb panel", "p#notice-text")))
-    want = [("shift+Tab", "button#shield"), ("shift+Tab", "div#display"), ("Tab", "button#shield"),
-            ("Tab", "button#notice"), ("super", "button#notice")]
+    want = NOTICE_KB_MOVES
     got = []
     for k, (key, _) in enumerate(want):
         items = [e for e in ev if e["event"] == "bar-rects" and e["detail"]["label"] == f"kb move {k}"]
@@ -5740,12 +5750,12 @@ def scenario_notice_keyboard():
         focused = next((i.get("mako") for i in its if i.get("focused") and i.get("mako") in
                         ("div#display", "button#shield", "button#notice")), None)
         got.append((key, focused, bar_item(ev, f"kb move {k}", "button#notice").get("disabled")))
-    check(f"{label}: round 3: the focus moves field, shield, icon (Shift+Tab back from the icon to the shield and the "
-          "field, Tab forward again), and Super alone keeps it on the icon",
+    check(f"{label}: round 3: the focus moves field, icon, shield (Tab from the icon to the shield, Shift+Tab back to "
+          "the icon and the field, Tab forward again), and Super alone keeps it on the icon",
           [(k, f) for k, f, _ in got] == want, got)
     check(f"{label}: round 3: Shift+Tab, Tab and Super alone each keep the notice (the icon stays enabled)",
           len(got) == 5 and all(d is False for _, _, d in got), got)
-    check(f"{label}: round 3: Shift+Tab from the open panel's icon keeps the notice too",
+    check(f"{label}: round 3: Tab from the open panel's icon to the shield keeps the notice too",
           bar_item(ev, "kb shield again", "button#notice").get("disabled") is False
           and bar_item(ev, "kb shield again", "button#shield").get("focused") is True,
           (bar_item(ev, "kb shield again", "button#notice"), bar_item(ev, "kb shield again", "button#shield")))
@@ -6370,8 +6380,8 @@ def scenario_test_hooks():
 # bar-rects {label, items}, each item {mako, rect, visible, tag} for an
 # element the page names and for every button (mako its `data-mako`, or
 # "<tag>#<id>"), rect in the bar view's CSS pixels. The address field is
-# div#display; the shield, button#shield, sits inside it, at its left end,
-# and no button is right of it (D131).
+# div#display; the shield, button#shield, sits right of it, outside it,
+# then Downloads (M5 T2, D171, which changed D131).
 # Added in M4 T5 (D118): the step "ui-rects" and its event, specified above
 # make_terminal.
 # M5 T9 (D141): notices out of the address field.
@@ -8041,8 +8051,9 @@ def scenario_drag_out():
           f"{[one(k).get('offered') for k in 'tli']}")
 
 
-# The bar's buttons, centred at y 22: menu, Back, Forward, then Reload (Stop
-# while a page loads), each 34 px wide, 4 px apart, from x 8.
+# The bar's buttons, centred at y 22: the rows-pane button, Back, Forward,
+# then Reload (Stop while a page loads), each 34 px wide, 4 px apart, from
+# x 8 (D171: New follows them, then the field, the shield and Downloads).
 BAR_BUTTONS = {"back": (63, 22), "forward": (101, 22), "reload": (139, 22), "stop": (139, 22)}
 BB_TWO = "http://localhost:8080/bb-two"
 
@@ -11915,26 +11926,193 @@ def shield_shown(items):
     return shown[0] if len(shown) == 1 else ("hidden" if not shown else f"several: {shown}")
 
 
-def shield_placed(items):
-    """D131 in a bar-rects answer: the visible shield lies inside the
-    address field's rect, in its left end (its left edge within 12 px of
-    the field's, and wholly in the field's left quarter), and every visible
-    button other than the shield ends left of the field, but the notice
-    icon, which is inside the field at its right end (M5 T9, D141; checked
-    by notice-icon). Returns (ok, what was seen)."""
-    if not items:
+# M5 T2 (D171, which changes D131): the bar's controls, left to right, are
+# the rows-pane button, Back, Forward, Reload (Stop while a page loads),
+# New, the address field, the shield, Downloads. The shield is a button of
+# the bar outside the field, right of it, first; the notice icon stays
+# inside the field at its right end (D141; D171 doesn't move it). The
+# rows-pane button is button#rows; its icon is a sidebar (D180), not ☰.
+BAR_ORDER = ["button#rows", "button#back", "button#forward", "button#reload", "button#new", "field",
+             "shield", "button#downloads"]
+
+
+def bar_field(items):
+    """The address field's rect in a bar-rects answer: div#display, or,
+    while the field is open for typing (the launcher asks for an address,
+    D118), its input#input, which takes the same box. None if neither is
+    visible."""
+    for name in (BAR_FIELD, "input#input"):
+        r, v = (items or {}).get(name, (None, None))
+        if v is True and isinstance(r, list) and len(r) == 4:
+            return r
+    return None
+
+
+def bar_order(items):
+    """D171 in a bar-rects answer: the bar's visible controls (every visible
+    button, the shield and the address field), but the notice icon, which
+    is inside the field (D141), read left to right by their left edges,
+    are BAR_ORDER, the shield named "shield" whatever its state; each ends
+    before the next begins (none overlaps the next), and all are on the
+    bar's line (inside its top 44 px). Returns (ok, what was seen: the
+    names in order, with their rects)."""
+    field = bar_field(items)
+    if field is None:
         return False, items
-    field = items.get(BAR_FIELD, (None, None))[0]
-    shields = [r for name, (r, v) in items.items() if isinstance(name, str) and name.startswith("shield ") and v is True]
-    if not (isinstance(field, list) and len(shields) == 1):
+    seen = [("field", field)]
+    for name, (r, v) in (items or {}).items():
+        if not (v is True and isinstance(name, str) and isinstance(r, list) and len(r) == 4):
+            continue
+        if name.startswith("shield "):
+            seen.append(("shield", r))
+        elif name != "button#notice" and (name.startswith("button#") or name in BAR_MAKO_BUTTONS):
+            seen.append((name, r))
+    seen.sort(key=lambda s: s[1][0])
+    names = [n for n, _ in seen]
+    apart = all(a[0] + a[2] <= b[0] + 0.5 for (_, a), (_, b) in zip(seen, seen[1:]))
+    on_bar = all(r[1] >= 0 and r[1] + r[3] <= 44 + 0.5 for _, r in seen)
+    return names == BAR_ORDER and apart and on_bar, [(n, [round(x) for x in r]) for n, r in seen]
+
+
+def shield_placed(items):
+    """D171 in a bar-rects answer: one visible shield, outside the address
+    field (their rects don't meet) and right of it, the first control right
+    of the field (no button between them), and Downloads right of the
+    shield. Returns (ok, what was seen)."""
+    field = bar_field(items)
+    shields = [r for name, (r, v) in (items or {}).items()
+               if isinstance(name, str) and name.startswith("shield ") and v is True]
+    if not (field and len(shields) == 1):
         return False, (field, shields)
-    (fx, fy, fw, fh), (sx, sy, sw, sh) = field, shields[0]
-    inside = fx - 0.5 <= sx and sx + sw <= fx + fw + 0.5 and fy - 0.5 <= sy and sy + sh <= fy + fh + 0.5
-    at_left = sx - fx <= 12 and sx + sw <= fx + fw / 4
-    right = [name for name, (r, v) in items.items()
-             if v is True and isinstance(name, str) and not name.startswith("shield ") and name != "button#notice"
-             and (name.startswith("button#") or name in BAR_MAKO_BUTTONS) and isinstance(r, list) and r[0] + r[2] > fx + 0.5]
-    return inside and at_left and not right, {"field": field, "shield": shields[0], "right of the field": right}
+    (fx, fy, fw, fh), s = field, shields[0]
+    outside_right = s[0] >= fx + fw - 0.5
+    between = [name for name, (r, v) in items.items()
+               if v is True and isinstance(name, str) and name.startswith("button#") and name != "button#notice"
+               and isinstance(r, list) and fx + fw - 0.5 <= r[0] < s[0]]
+    dl = items.get("button#downloads", (None, None))[0]
+    after = isinstance(dl, list) and dl[0] >= s[0] + s[2] - 0.5
+    return outside_right and not between and after, {"field": field, "shield": s, "between": between, "downloads": dl}
+
+
+def rows_button_icon():
+    """The rows-pane button (button#rows) as the bar's page ships it
+    (assets/chrome/index.html, the bytes the browser embeds): its
+    aria-label, and whether its icon is a sidebar (D180), a window outline
+    (one rect, most of the 24-unit box) with one vertical line down its
+    left half, top to bottom, and nothing like ☰ (no horizontal line
+    across it). Returns (label, sidebar, the icon's shapes)."""
+    from html.parser import HTMLParser
+
+    class Find(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.depth, self.label, self.shapes = 0, None, []
+
+        def handle_starttag(self, tag, attrs):
+            a = dict(attrs)
+            if tag == "button" and a.get("id") == "rows":
+                self.depth, self.label = 1, a.get("aria-label")
+            elif self.depth:
+                self.depth += 1
+                if tag in ("rect", "path", "line"):
+                    self.shapes.append((tag, a))
+
+        def handle_endtag(self, tag):
+            if self.depth:
+                self.depth -= 1
+
+        def handle_startendtag(self, tag, attrs):
+            self.handle_starttag(tag, attrs)
+            self.handle_endtag(tag)
+
+    f = Find()
+    f.feed((ROOT / "assets" / "chrome" / "index.html").read_text())
+    rects = [a for t, a in f.shapes if t == "rect"]
+    paths = [a.get("d", "") for t, a in f.shapes if t == "path"]
+    num = lambda a, k: float(a.get(k, "nan"))  # noqa: E731
+    outline = len(rects) == 1 and num(rects[0], "width") >= 14 and num(rects[0], "height") >= 12
+    divider = False
+    if outline:
+        x, y, w, h = (num(rects[0], k) for k in ("x", "y", "width", "height"))
+        for d in paths:
+            m = re.fullmatch(r"\s*M\s*([\d.]+)[\s,]+([\d.]+)\s*v\s*([\d.]+)\s*", d)
+            if m:
+                lx, ly, lh = map(float, m.groups())
+                divider |= x < lx < x + w / 2 and abs(ly - y) <= 0.5 and abs(lh - h) <= 0.5
+    across = any(re.search(r"h\s*1[2-9]|H\s*2[0-4]", d) for d in paths)
+    return f.label, outline and divider and not across, f.shapes
+
+
+BO_PAGE = "http://localhost:8080/bb-one"
+
+
+def scenario_bar_order():
+    """M5 T2 (D171, D180, D121): the bar's layout. In every state the run
+    passes through, the bar's visible controls, left to right, are the
+    rows-pane button, Back, Forward, Reload, New, the address field, the
+    shield, Downloads (bar_order), none overlapping the next; the shield is
+    outside the field, right of it, first (shield_placed); and the notice
+    icon is inside the field at its right end, as D141 put it (D171
+    doesn't move it). The states: the empty view at launch; a web page
+    loaded; the pane opened by a real click on the rows-pane button (it
+    keeps its job); a terminal focused; the launcher (its field open for
+    typing). Buttons don't appear or disappear (D121), so the same eight
+    are there in each. The rows-pane button, as the bar's page ships it,
+    is named "Rows" (not "Menu": D180 gives Linux a ☰ menu of its own) and
+    its icon is a sidebar, not ☰ (rows_button_icon).
+
+    What fails on the code before T2: the first button is button#menu,
+    Downloads sits left of the field between Reload and New, and the
+    shield is inside the field at its left end; the button is named
+    "Menu", its icon three lines (☰)."""
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        seen["empty"] = bar_rects(st, "bo empty")
+        t = time.time()
+        if not (handled(st, "bar", {"type": "navigate", "input": "localhost:8080/bb-one"})
+                and finished(BO_PAGE, after=t) and bar_shows(BO_PAGE, after=t)):
+            return
+        seen["page"] = bar_rects(st, "bo page")
+        r, v = (seen["page"] or {}).get("button#rows", (None, None))
+        if v is True and isinstance(r, list):
+            t = seen["t_rows"] = time.time()
+            xdo("mousemove", "--window", wid, str(int(r[0] + r[2] / 2)), str(int(r[1] + r[3] / 2)), "click", "1")
+            xdo("mousemove", "--window", wid, "700", "500")
+            seen["pane"] = logged(lambda e: e["event"] == "arrange" and e["detail"]["pane"] is True,
+                                  "the rows-pane button's click to open the pane", after=t)
+            if seen["pane"]:
+                seen["pane open"] = bar_rects(st, "bo pane open")
+        if not new_terminal(st, "e3"):
+            return
+        seen["terminal"] = bar_rects(st, "bo terminal")
+        new = handled(st, "bar", {"type": "new"})
+        if new and logged(lambda e: e["event"] == "launcher-ready", "the launcher to be ready", after=new["t"]):
+            seen["launcher"] = bar_rects(st, "bo launcher")
+
+    steps_run(None, drive)
+    label = "T2 bar order"
+    for state in ("empty", "page", "pane open", "terminal", "launcher"):
+        items = seen.get(state)
+        ok, what = bar_order(items)
+        check(f"{label}: left to right: rows pane, Back, Forward, Reload, New, the field, the shield, Downloads "
+              f"(D171) ({state})", ok, what)
+        ok, what = shield_placed(items)
+        check(f"{label}: the shield is outside the field, right of it, first (D171) ({state})", ok, what)
+        if state != "launcher":  # the field open for typing hides div#display, which icon_at_field_end reads
+            icon = {k: {"rect": r, "visible": v} for k, (r, v) in (items or {}).items()
+                    if k in ("button#notice", BAR_FIELD)}
+            check(f"{label}: the notice icon is inside the field at its right end (D141) ({state})",
+                  icon_at_field_end(icon), icon)
+    check(f"{label}: a real click on the rows-pane button opens the pane (its job is unchanged)",
+          bool(seen.get("pane")), seen.get("t_rows"))
+    name, sidebar, shapes = rows_button_icon()
+    check(f"{label}: the rows-pane button is named \"Rows\" (aria-label)", name == "Rows", name)
+    check(f"{label}: its icon is a sidebar (a window outline with a panel down its left side), not ☰ (D180)",
+          sidebar, shapes)
 
 
 # The bar's buttons that carry a data-mako of their own (the rest are listed
@@ -12039,7 +12217,9 @@ def scenario_trust_switch():
     data folder: the browser neither reads nor writes it.
 
     Run 1, a first launch (the lists are fetched and installed first). The
-    empty view's shield shows untrusted, inside the address field. e5 is
+    empty view's shield shows untrusted, right of the address field (D171:
+    outside it, first, Downloads after it; so too with the terminal and
+    the launcher focused). e5 is
     opened (its row selected), then the terminal, then e2: every web page
     is blocked, whatever its site. The terminal's shield shows the switch.
     The switch flipped to trusted (the bar's toggle): the pages on screen
@@ -12168,9 +12348,10 @@ def scenario_trust_switch():
           tr(s.get("empty")) == "untrusted", s.get("empty"))
     check(f"{label}: ... and its shield shows it, not greyed out (D154)",
           shield_shown(s.get("empty shield")) == "untrusted", s.get("empty shield"))
-    ok, what = shield_placed(s.get("empty shield"))
-    check(f"{label}: the shield is inside the address field, at its left end, and no button is right of it (D131)",
-          ok, what)
+    for state in ("empty shield", "terminal shield", "launcher shield"):
+        ok, what = shield_placed(s.get(state))
+        check(f"{label}: the shield is outside the address field, right of it, first, and Downloads right of it "
+              f"(D171) ({state})", ok, what)
     for tag, what in [("w5", "e5 (LONG_HOST)"), ("w1", "e1 (public.test)"), ("w3", "e3 (other.test)")]:
         check(f"{label}: untrusted at launch, every web page is blocked: {what} (the guard still holds)",
               blocked_ok(s.get(f"{tag} untrusted")), s.get(f"{tag} untrusted"))
@@ -13711,9 +13892,8 @@ def scenario_new_page():
 #            button is; the address field is div#display (BAR_FIELD).
 #   pane-rects the pane holds no button#new, shown or not.
 #   chrome-message "New"  the bar's New, by a real click on button#new.
-# Where on the bar New sits among the other buttons is the build's, so long
-# as it is left of the field; the order right of the field is not checked
-# (the Human is trying the shield and Downloads there, not a decision).
+# Here New is checked left of the field; the bar's whole order (D171: New
+# right after Reload) is bar-order's (M5 T2).
 
 BAR_NEW = "button#new"  # the bar's New button, by its id
 BAR_DRAG = "http://localhost:8080/bar-drag"
@@ -13723,7 +13903,7 @@ T13_FIRST, T13_TYPED = "http://localhost:8080/t13-first", "http://localhost:8080
 def field_drop_point(items):
     """Where a drag is dropped on the address field (window coordinates,
     the bar's CSS pixels being the window's): 60 px into the field from its
-    left end, past the shield inside it, at its middle height. None if the
+    left end, at its middle height. None if the
     bar's answer has no visible field."""
     f = (items or {}).get(BAR_FIELD, (None, None))
     r, visible = f
@@ -19311,6 +19491,7 @@ SCENARIOS = {
     "outside-drops": scenario_outside_drops,
     "drag-out": scenario_drag_out,
     "bar-buttons": scenario_bar_buttons,
+    "bar-order": scenario_bar_order,
     "focused-page": scenario_focused_page,
     "focused-history": scenario_focused_history,
     "pane-ui": scenario_pane_ui,

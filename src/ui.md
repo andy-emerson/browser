@@ -1369,9 +1369,9 @@ a unit variant would accept `{"type":"back","extra":1}` and ignore the
 extra field.
 
 The navigation bar may say it has loaded and wants the current state
-(`ready`), ask for back, forward, reload or stop, open or close the menu
-pane (`toggle-pane`), ask for a `new` row (which opens the launcher, D118;
-New is the bar's, left of the address field, D131), ask to navigate to what the user typed
+(`ready`), ask for back, forward, reload or stop, open or close the rows
+pane (`toggle-pane`, from the rows-pane button), ask for a `new` row (which opens the launcher, D118;
+New is the bar's, left of the address field, D171), ask to navigate to what the user typed
 (`navigate`, with the typed text as `input`), or flip the trust switch
 (`toggle-trust`, from the shield, D154), which names nothing. What the user
 typed is not yet a URL; turning it into one is `normalize_input`'s job.
@@ -1578,8 +1578,8 @@ page reads (`assets/chrome/index.html`).
   address field asks for an address.
 - `nothing_shown` is set when no row is selected, the empty view (D54): the
   address field asks for an address, with a hint.
-- `trusted` is the trust switch (D154), which the shield at the left end
-  of the address field shows (D131), whatever is focused. The shield never
+- `trusted` is the trust switch (D154), which the shield right of the
+  address field shows (D171), whatever is focused. The shield never
   hides and is never greyed out (D121, D154).
 - `refused` is set when the focused page, or the empty view, shows the
   error page (D141): `url` is then the address that was refused, which the
