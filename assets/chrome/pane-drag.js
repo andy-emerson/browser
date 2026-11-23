@@ -35,9 +35,9 @@
 // What is logged for each op: `shown`, the preview as drawn (`shownNow`),
 // and `sent`, the messages the op made the pane send. A sweep
 // { sweep: { start, hold, nx, ny } } holds the drag at `hold`, notes what
-// is shown and its box, and then for each of an nx by ny grid of points
-// inside that box makes the same drag again, moves it on to the point and
-// drops it there, noting what it sent. A chase { chase: { start, aim,
+// is shown and its box (a page's copy less its edge bands), and then for
+// each of an nx by ny grid of points inside that box makes the same drag
+// again, moves it on to the point and drops it there, noting what it sent. A chase { chase: { start, aim,
 // moves } } aims a drag at a target as drawn now (`aim`: { row, place }, a
 // place in a row, or { above, below }, a new row in a gap) and, after
 // each move, aims again at where it is drawn then, `moves` times, noting
@@ -123,9 +123,13 @@
     (at || document.elementFromPoint(x, y) || document.body).dispatchEvent(e);
   }
   let source = null;
+  // The pane drawn afresh from STATE. A drop kept from Rust leaves the
+  // pane waiting for an answer, which holds back a state with the rows as
+  // drawn (STATE's): a state with other rows (none) ends the wait first.
   function reset() {
     if (source) fire("dragend", 0, 0, source);
     source = null;
+    window.mako.update({ ...STATE, rows: [] });
     window.mako.update(STATE);
   }
   function op(o) {
@@ -166,8 +170,13 @@
     op(["start", start]);
     const held = op(["over", hold]);
     const s = shownEl();
-    const b = s && s.getBoundingClientRect();
-    const out = { held: held.shown, at: held.at, box: b ? [b.x, b.y, b.width, b.height] : null, points: [] };
+    // A page's copy, less its edge bands (a quarter of it at the top and
+    // the bottom, D179), which offer the new row above or below; the new
+    // row's line whole.
+    const r = s && s.getBoundingClientRect();
+    const band = r && s.dataset.mako !== "preview-row" ? r.height / 4 : 0;
+    const b = r && { left: r.left, top: r.top + band, width: r.width, height: r.height - 2 * band };
+    const out = { held: held.shown, at: held.at, box: b ? [b.left, b.top, b.width, b.height] : null, points: [] };
     if (!b) return out;
     for (let j = 0; j < ny; j++) {
       for (let i = 0; i < nx; i++) {
