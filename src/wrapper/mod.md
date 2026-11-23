@@ -85,7 +85,7 @@ Both modules offer the same items, in the order above: `Container` (with
 its `build`, `outline`, `add_divider`, `set_focusable` and
 `watch_full_screen`), `place`, `Divider`
 (with its `place`), `build_content`, `created`, `on_click`, `guard_drags`, `take_drops`, `LOADS_FOLDERS`,
-`SavedContext` (with its `wry` and `clear`), `saved_context`, `on_store_freed`,
+`SavedContext` (with its `wry` and `clear`), `saved_context`, `forget_kept_icons`, `on_store_freed`,
 `ContentRules` (with its `add_to` and `remove_from`), `RuleStore`, `rule_store`, `compile_content_rules`,
 `load_content_rules`, `load_content_rules_later`, `forget_content_rules`,
 `content_rule_identifiers`,
@@ -960,8 +960,13 @@ every content view's), and the platform's context for it
 and kept to the end, so a run that is never trusted makes nothing on
 disk.
 
+Trusted pages' icons are kept in its folder's `icons` (`ICONS_FOLDER`,
+D170): WebKitGTK's favicon database on Linux, the browser's own files on
+macOS.
+
 ```rust
 const SAVED_FOLDER: &str = "web-data";
+const ICONS_FOLDER: &str = "icons";
 
 pub struct SavedStore {
     dir: PathBuf,
@@ -1045,6 +1050,21 @@ impl SavedStore {
             Ok(context) => context.clear(what, done),
             Err(e) => done(Err(e.to_string())),
         }
+    }
+}
+```
+
+`forget_icons` deletes the trusted pages' kept icons, for Clear history
+(`main.md`, "Clearing what trusted mode keeps"): the platform's
+`forget_kept_icons`, given the icons' folder and the store's context if
+it has been made this run, without making it (a run that was never
+trusted needn't start one to delete files).
+
+```rust
+impl SavedStore {
+    pub fn forget_icons(&self) -> Result<(), String> {
+        let context = self.context.borrow();
+        crate::wrapper::forget_kept_icons(&self.dir.join(ICONS_FOLDER), context.as_ref())
     }
 }
 ```

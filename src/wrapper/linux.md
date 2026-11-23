@@ -652,7 +652,7 @@ pub fn saved_context(dir: &Path, downloads: &Downloads) -> wry::Result<SavedCont
     let anchor = WebViewBuilder::new_with_web_context(&mut wry).with_devtools(false);
     let anchor = download_hooks(anchor, downloads).build_gtk(&home)?;
     let engine = anchor.webview().context().ok_or(wry::Error::InitScriptError)?;
-    engine.set_favicon_database_directory(Some(&dir.join("icons").to_string_lossy()));
+    engine.set_favicon_database_directory(Some(&dir.join(super::ICONS_FOLDER).to_string_lossy()));
     if let Some(cookies) = engine.website_data_manager().and_then(|m| m.cookie_manager()) {
         cookies.set_persistent_storage(&dir.join("cookies.sqlite").to_string_lossy(), CookiePersistentStorage::Sqlite);
     }
@@ -700,6 +700,35 @@ impl SavedContext {
             }
             None => done(Err("the saved store has no website-data manager".to_string())),
         }
+    }
+}
+```
+
+`forget_kept_icons` deletes the trusted pages' kept icons (Clear history,
+D170): the folder, WebKit's database file and its journal, from the disk
+at once. With the saved store's context made this run, the database is
+open, and WebKit is first asked to clear it
+(`webkit_favicon_database_clear`), so it forgets them in memory too.
+That alone isn't enough: SQLite keeps the deleted rows' bytes in the
+database's journal (`WebpageIcons.db-wal`) and free pages, where the
+`favicons` scenario found the icon after the clear. Deleting the files
+while SQLite holds them open is safe on Linux: they go from the folder at
+once, and SQLite goes on writing to the open, unnamed files, which the
+system frees when the browser quits. The cost: an icon a trusted page
+shows after the clear, in the same run, is kept only until quit, and
+fetched again in the next run. Without the context nothing has the
+database open, and the folder is simply deleted; one that isn't there is
+already clear.
+
+```rust
+pub fn forget_kept_icons(folder: &Path, context: Option<&SavedContext>) -> Result<(), String> {
+    use webkit2gtk::FaviconDatabaseExt;
+    if let Some(database) = context.and_then(|c| c.engine.favicon_database()) {
+        database.clear();
+    }
+    match std::fs::remove_dir_all(folder) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+        _ => Ok(()),
     }
 }
 ```

@@ -1065,6 +1065,22 @@ impl SavedContext {
 }
 ```
 
+`forget_kept_icons` deletes the trusted pages' kept icons (Clear history,
+D170): the folder `Icons` keeps them in ("A page's icon"), the browser's
+own files, which nothing holds open. WebKit's own cache of the icons'
+responses is the trusted store's cache, cleared with the cache. An icon
+being fetched as the history is cleared may still be written once it
+arrives. Unbuilt and unchecked, as the rest of the icons' code.
+
+```rust
+pub fn forget_kept_icons(folder: &Path, _context: Option<&SavedContext>) -> Result<(), String> {
+    match std::fs::remove_dir_all(folder) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+        _ => Ok(()),
+    }
+}
+```
+
 In a test-hooks build, `on_store_freed` watches nothing on macOS: an
 untrusted page's own store is its view's configuration's, and the view's
 own end is logged (`view-freed`, below). That the store is freed with
@@ -1723,7 +1739,8 @@ page's own images (D170's Trust). The brief for T8 said one hidden view
 per trust mode; that would share one store among every untrusted page,
 whose stores are each their own (D167), so one untrusted page's icon
 requests could carry cookies another set: here the view is per page, made
-for one icon and gone once it is read. The Human's to confirm.
+for one icon and released once it is read (accepted, the coordinator's
+ruling of 2026-11-23, logged for the Human; below, after `IconFetch`).
 
 `Icons` holds what this needs across pages: the window, whose content
 view the hidden views are placed in (off the window's edge, as a page
@@ -1743,7 +1760,7 @@ pub struct Icons {
 
 impl Icons {
     pub fn new(data: &Path, container: &Container) -> Icons {
-        Icons { window: container.window.clone(), kept: data.join(super::SAVED_FOLDER).join("icons") }
+        Icons { window: container.window.clone(), kept: data.join(super::SAVED_FOLDER).join(super::ICONS_FOLDER) }
     }
 }
 ```
@@ -1790,7 +1807,7 @@ holds it, the hidden one included).
 ```rust
 pub struct IconWatch {
     observer: Retained<UrlObserver>,
-    fetch: Rc<RefCell<Option<Fetch>>>,
+    fetch: Rc<RefCell<Option<IconFetch>>>,
 }
 
 impl Drop for IconWatch {
@@ -1804,7 +1821,7 @@ impl Drop for IconWatch {
 
 pub fn watch_icon(view: &WebView, trusted: bool, icons: &Icons, on_icon: impl Fn(Option<Vec<u8>>) + 'static) -> IconWatch {
     let webview: Retained<WKWebView> = Retained::into_super(view.webview());
-    let fetch: Rc<RefCell<Option<Fetch>>> = Rc::default();
+    let fetch: Rc<RefCell<Option<IconFetch>>> = Rc::default();
     let on_icon: Rc<dyn Fn(Option<Vec<u8>>)> = Rc::new(on_icon);
     let (weak, icons, pending) = (objc2::rc::Weak::from_retained(&webview), icons.clone(), fetch.clone());
     let on_change = move || {
@@ -1838,7 +1855,7 @@ the page's scripts can't reach or change, and chooses the icon's address
 (`viewer::icon_address`: the first icon link, else `/favicon.ico`; a page
 not on the web has none). With no address the page has no icon. A trusted
 page's icon kept on disk is shown at once; either way the icon is then
-fetched (`Fetch::start`).
+fetched (`IconFetch::start`).
 
 ```rust
 const ICON_WORLD: &str = "mako-icons";
@@ -1855,7 +1872,7 @@ fn find_icon(
     webview: &WKWebView,
     trusted: bool,
     icons: &Icons,
-    pending: &Rc<RefCell<Option<Fetch>>>,
+    pending: &Rc<RefCell<Option<IconFetch>>>,
     on_icon: Rc<dyn Fn(Option<Vec<u8>>)>,
 ) {
     let Some(mtm) = MainThreadMarker::new() else { return };
@@ -1871,7 +1888,7 @@ fn find_icon(
             on_icon(Some(png));
         }
         let Some(webview) = weak.load() else { return };
-        let fetch = Fetch::start(&webview, &icons, &page, &address, trusted, on_icon.clone(), &pending);
+        let fetch = IconFetch::start(&webview, &icons, &page, &address, trusted, on_icon.clone(), &pending);
         *pending.borrow_mut() = fetch;
     });
     unsafe {
@@ -1902,6 +1919,19 @@ over. Either way the fetch ends:
 its observer is unregistered and its view taken out of the window, and
 the page's watch lets it go.
 
+A hidden view is released as soon as it has done its one job (the
+coordinator's ruling, 2026-11-23, which also accepted the view per page):
+once its snapshot is taken, or once its load ended with no image (blocked,
+missing, failed), `finish` takes the fetch out of the page's watch and
+ends it, and the last strong reference to the view, the fetch's own (its
+observer's included), goes with it; the blocks WebKit still holds keep
+only weak ones. So no hidden view, and no WebContent process WebKit may
+have started for it, outlives its icon: at most one per page while an
+icon is being fetched, and none once it has been. A fetch also ends when
+the page's next load ends (a new fetch takes its place) and when the
+page's view goes (the watch is dropped). Only a snapshot WebKit never
+answers would keep a view until one of those; none is expected.
+
 The document's background is the pane's own (its `--bg` in each scheme),
 so an icon with transparent parts reads on the pane as it would on the
 page: a snapshot has no transparency, and a view's own background is
@@ -1912,12 +1942,12 @@ the window's edge, the snapshot's size at the screen's scale, the colour
 scheme the hidden view follows.
 
 ```rust
-struct Fetch {
+struct IconFetch {
     view: Retained<WKWebView>,
     observer: Retained<UrlObserver>,
 }
 
-impl Fetch {
+impl IconFetch {
     fn start(
         page: &WKWebView,
         icons: &Icons,
@@ -1925,8 +1955,8 @@ impl Fetch {
         address: &str,
         trusted: bool,
         on_icon: Rc<dyn Fn(Option<Vec<u8>>)>,
-        pending: &Rc<RefCell<Option<Fetch>>>,
-    ) -> Option<Fetch> {
+        pending: &Rc<RefCell<Option<IconFetch>>>,
+    ) -> Option<IconFetch> {
         let mtm = MainThreadMarker::new()?;
         let parent: Retained<NSView> = unsafe { Retained::retain(icons.window.ns_view().cast::<NSView>()) }?;
         let configuration: Retained<objc2_web_kit::WKWebViewConfiguration> =
@@ -1950,7 +1980,7 @@ impl Fetch {
             let base = NSURL::URLWithString(&NSString::from_str(page_url));
             let _ = view.loadHTMLString_baseURL(&NSString::from_str(&icon_document(address)), base.as_deref());
         }
-        Some(Fetch { view, observer })
+        Some(IconFetch { view, observer })
     }
 
     fn end(self) {
@@ -1992,7 +2022,7 @@ fn read_icon(
     address: &str,
     trusted: bool,
     on_icon: Rc<dyn Fn(Option<Vec<u8>>)>,
-    pending: &Rc<RefCell<Option<Fetch>>>,
+    pending: &Rc<RefCell<Option<IconFetch>>>,
 ) {
     let Some(mtm) = MainThreadMarker::new() else { return };
     let (weak, icons, address, pending) = (objc2::rc::Weak::from_retained(&view.retain()), icons.clone(), address.to_string(), pending.clone());
@@ -2033,7 +2063,7 @@ fn read_icon(
     }
 }
 
-fn finish(pending: &Rc<RefCell<Option<Fetch>>>, on_icon: &Rc<dyn Fn(Option<Vec<u8>>)>, png: Option<Vec<u8>>) {
+fn finish(pending: &Rc<RefCell<Option<IconFetch>>>, on_icon: &Rc<dyn Fn(Option<Vec<u8>>)>, png: Option<Vec<u8>>) {
     let fetch = pending.borrow_mut().take();
     if let Some(fetch) = fetch {
         fetch.end();

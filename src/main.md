@@ -3156,7 +3156,11 @@ remembered for the session but not HSTS: the coordinator's rulings,
 2026-11-23; `wrapper::WebData`), or the cache.
 Untrusted pages keep nothing on disk, so each clears what trusted pages
 kept. `clear_history` removes the
-history's file (`ui::History::clear`); `clear_web_data` asks the engine to
+history's file (`ui::History::clear`), and the trusted pages' kept icons
+with it (`wrapper::SavedStore::forget_icons`, D170): they too say which
+sites were visited, and Chrome drops favicons with the history (the
+coordinator's ruling, 2026-11-23); the icons the pane shows now stay, in
+memory. It logs `cleared` as working only if both did. `clear_web_data` asks the engine to
 clear the saved store's cookies and site data, or its cache
 (`wrapper::SavedStore::clear`),
 and the engine answers when it is done. Each logs `cleared` with whether
@@ -3172,7 +3176,11 @@ impl Browser {
         if let Err(e) = &cleared {
             eprintln!("the history couldn't be cleared: {e}");
         }
-        testlog::event!("cleared", { "what": "history", "ok": cleared.is_ok() });
+        let icons = self.maker.saved.forget_icons();
+        if let Err(e) = &icons {
+            eprintln!("the kept icons couldn't be cleared: {e}");
+        }
+        testlog::event!("cleared", { "what": "history", "ok": cleared.is_ok() && icons.is_ok() });
     }
 
     #[allow(dead_code)]
