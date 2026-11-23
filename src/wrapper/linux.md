@@ -4501,6 +4501,18 @@ pub fn end_page(view: &WebView) {
 }
 ```
 
+`on_process_ended` calls `ended` when a view's web process ends
+(`web-process-terminated`: it crashed, ran out of memory or was ended,
+`end_page`), which the popup's view needs (`main.md`, "The popup"): a
+view whose process has gone shows nothing and answers nothing until its
+page is loaded again.
+
+```rust
+pub fn on_process_ended(view: &WebView, ended: impl Fn() + 'static) {
+    view.webview().connect_web_process_terminated(move |_, _| ended());
+}
+```
+
 ## Waking the event loop
 
 The event loop sleeps until something happens. Only the test hooks work on

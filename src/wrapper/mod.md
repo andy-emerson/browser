@@ -103,7 +103,7 @@ its `build`, `outline`, `add_divider`, `set_focusable`, `on_command`,
 `content_rule_identifiers`,
 `harden_content_view`,
 `forget_sign_ins`, `DOWNLOAD_HOOKS_ON_CONTEXT`,
-`on_close` and `CloseWatch`,
+`on_close` and `CloseWatch`, `on_process_ended`,
 `allow_full_screen`, `FullScreenWatch`, `FULL_SCREEN_OWN_WINDOW`,
 `in_own_full_screen_window`,
 `install_url_watch` and
@@ -258,7 +258,7 @@ page's view or shell carries its view key (under "View keys").
 
 The bar's messages are `Chrome`, the pane's `Pane`, the downloads
 panel's `Downloads` (D172), the popup's `Popup` (the ☰ menu and the
-panels it opens, D180), the find bar's `Find` (D139), a press in the
+panels it opens, D180) and the end of its web process `PopupEnded`, the find bar's `Find` (D139), a press in the
 find bar `FindPressed`, a press in the bar `BarPressed`, a press in the pane `PaneClicked`, and what a drag from
 outside dropped on the bar is `BarDropped`: the one item the bar took
 (`bar_drops`, below), a file's address included (M5 Q10), unchecked, and
@@ -295,6 +295,7 @@ pub enum AppEvent {
     Pane(PaneMessage),
     Downloads(DownloadsMessage),
     Popup(PopupMessage),
+    PopupEnded,
     Find(FindMessage),
     FindPressed,
     BarPressed,
@@ -685,9 +686,17 @@ over the pages while one is open (`ui::popup_panel`), as the downloads
 panel is. Its messages are its own (`ui::parse_popup`): it can't send the
 bar's or the panel's.
 
+Its web process ending is reported (`on_process_ended`) as `PopupEnded`,
+so main can close what it shows and load its page again (T9a's review,
+round 3).
+
 ```rust
 pub fn build_popup(container: &Container, proxy: EventLoopProxy<AppEvent>) -> wry::Result<WebView> {
-    build_trusted_view(container, POPUP_PAGE, "popup", proxy, None, None, |raw| ui::parse_popup(raw).map(AppEvent::Popup))
+    let to = proxy.clone();
+    let view = build_trusted_view(container, POPUP_PAGE, "popup", proxy, None, None, |raw| ui::parse_popup(raw).map(AppEvent::Popup))?;
+    // Fails only once the event loop has ended; nothing to do then.
+    crate::wrapper::on_process_ended(&view, move || drop(to.send_event(AppEvent::PopupEnded)));
+    Ok(view)
 }
 ```
 

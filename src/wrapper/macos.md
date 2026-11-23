@@ -5882,6 +5882,19 @@ it asks for after a flip, before its view goes, wasn't counted.
 pub fn end_page(_view: &WebView) {}
 ```
 
+`on_process_ended` hears nothing on macOS, as built: WebKit tells a
+view's navigation delegate when its web content process ends
+(`webViewWebContentProcessDidTerminate:`), and a trusted view's delegate
+is wry's own, which the browser doesn't take over (a content view's is
+ours, "Building a content view"). So on the Mac a popup whose process
+ends stays as Linux's did before T9a's review, round 3: open and
+unanswering until the window loses the keyboard or a press outside it
+closes it. Known limit; it needs the trusted views' delegate to be ours.
+
+```rust
+pub fn on_process_ended(_view: &WebView, _ended: impl Fn() + 'static) {}
+```
+
 ## Waking the event loop
 
 Nothing to do on macOS: tao's loop wakes itself for

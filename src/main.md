@@ -1047,6 +1047,7 @@ impl Browser {
             Event::UserEvent(AppEvent::Pane(message)) => self.handle_pane(message),
             Event::UserEvent(AppEvent::Downloads(message)) => self.handle_downloads(message),
             Event::UserEvent(AppEvent::Popup(message)) => self.handle_popup(message),
+            Event::UserEvent(AppEvent::PopupEnded) => self.popup_ended(),
             Event::UserEvent(AppEvent::Find(message)) => self.handle_find(message),
             Event::UserEvent(AppEvent::FindPressed) => {
                 self.ui.find.set_keyboard(true);
@@ -1520,8 +1521,8 @@ it is logged as `popup-message`.
   (`clear_web_data`), and nothing else; only while Clear Browsing Data…
   is open. It closes the panel first.
 
-- **Laid out**: its page has the state last sent drawn into it, laid
-  out at the size it was told (`laid-out`, with that state's number).
+- **Laid out**: its page has the state last sent applied, laid out at
+  the size it was told (`laid-out`, with that state's number).
   Only then does the popup come on screen (`popup_shown`, and an
   arrangement, which places it, raises it and gives it the keyboard),
   logged as `popup-shown`. Until then it is open but off the window, at
@@ -1533,7 +1534,22 @@ it is logged as `popup-message`.
   draws, and a view off the window draws none, so its viewport can keep
   the old size until it is on screen (seen: 300 px, the menu's, after the
   view was given the shortcuts' 640, with no resize event). A report for
-  an older state, or once it is on screen, changes nothing.
+  an older state, or once it is on screen, changes nothing. Limits: only
+  the first showing waits for it; a later state (the menu's greying
+  changing under it) or a resize while it is on screen is applied as it
+  comes, and may show one frame of the old layout first. And what the
+  first frame on screen shows isn't checked at the pixel level: the tests
+  read the page's elements, which have the new state, and WebKitGTK may
+  show the last frame it drew until it draws again.
+- **Its web process ends** (`AppEvent::PopupEnded`, from the engine,
+  `wrapper::on_process_ended`; Linux only, `macos.md` says why): whatever
+  it showed is closed (`popup_ended`), as by its Escape (the keyboard
+  back to the ☰ button for the menu, to the page for a panel), so nothing
+  is left open off the window, or on it unanswering, and its page is
+  loaded again, which says it is ready as at launch. Nothing else tells
+  of a page that never answers (no Ready, no laid-out), and no timer
+  waits for one: such a popup stays open off the window until something
+  closes it (a press outside, the window losing the keyboard).
 
 `toggle_menu` is the ☰ button: it opens the menu, or closes it if it is
 open, as the Downloads button does its panel (the keyboard then back to
@@ -1598,6 +1614,18 @@ impl Browser {
                 }
             }
         }
+    }
+
+    fn popup_ended(&mut self) {
+        testlog::event!("popup-ended", { "open": self.ui.popup().map(ui::Popup::name) });
+        #[cfg(feature = "test-hooks")]
+        {
+            self.popup_ready = false;
+        }
+        *self.popup_sent.borrow_mut() = None;
+        let to = if self.ui.popup() == Some(ui::Popup::Menu) { Handover::Button } else { Handover::Page };
+        self.close_panels(to);
+        let _ = self.popup.reload();
     }
 
     fn toggle_menu(&mut self) {
@@ -6062,6 +6090,8 @@ message goes through. The targets are:
 - `popup`: a message as if from the popup's page (D180), through its
   parser, so a test can send what its page wouldn't (a greyed item's
   command).
+- `end-popup`: ends the popup's web process, as WebKit's own call does
+  (`wrapper::end_page`), as if it had crashed; its message is ignored.
 - `popup-rects`: logs where the popup's elements are (the ☰ menu's or a
   panel's, D180), in the window's coordinates, as `downloads-rects` does
   the downloads panel's.
@@ -6126,6 +6156,7 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
                 browser.handle_popup(m);
             }
         }
+        "end-popup" => wrapper::end_page(&browser.popup),
         "popup-rects" => {
             let (w, h) = size(&browser.window);
             let at = browser.ui.layout(w, h).popup;
