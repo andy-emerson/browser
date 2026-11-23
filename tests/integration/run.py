@@ -1449,7 +1449,8 @@ def scenario_close_self():
 # Window coordinates, pane closed, 1200 wide, the bar 44 px high: the
 # middle of each half of a pair's content views (the browser draws a dialog
 # in the middle of the view that asked, dimming the view; M5, Q20), and a point near the top of the
-# right half, outside any dialog.
+# right half, outside any dialog and inside the active viewer's outline
+# (D176), which is only two pixels from the view's edge.
 DIALOG_LEFT, DIALOG_RIGHT, DIALOG_RIGHT_EDGE = (300, 420), (900, 420), (700, 120)
 BLUE, GREEN = "rgb(0,0,255)", "rgb(0,204,0)"   # server.py's /blue and /dialogs
 
@@ -1458,11 +1459,12 @@ def dialog_run(label, right_url, ask, answer, done):
     """D105: a dialog shows over the page that asked, never as a row. A
     pair: /blue on the left, `right_url` on the right, the asker. A click
     on the right half asks (`ask(wid)`, which clicks) and moves the focus
-    there, so the left half is dimmed (G18). Both pages are one colour, so
-    the dialog must be drawn over the right half (its middle unlike its
-    edge), with the left
-    half as it is once the dialog has gone (the same dimmed blue: the
-    dialog isn't over it), no new window on the display and no new row.
+    there. Nothing dims the left half for that any more (D176, M5 part 2's
+    T1: the active viewer has an outline instead), so it stays blue. Both
+    pages are one colour, so the dialog must be drawn over the right half
+    (its middle unlike its edge), with the left half as it is once the
+    dialog has gone (the same blue: neither the dialog nor a dimming is
+    over it), no new window on the display and no new row.
     `answer()` types the answer; `done(t)` waits for the outcome (the
     page's report, or the server's log) and returns it, or a false value
     if it isn't the one wanted; and the dialog is then gone from the right
@@ -1489,8 +1491,8 @@ def dialog_run(label, right_url, ask, answer, done):
         if not logged(is_event("focus", page="e3"), "the focus on the asking page", after=t):
             return
         seen["during"] = shows(lambda: window_pixels(wid, points),
-                               lambda v: v and v[0] != BLUE and v[1] != v[2],
-                               f"{label}: a dialog drawn over the right half, the left half dimmed")
+                               lambda v: v and v[0] == BLUE and v[1] != v[2],
+                               f"{label}: a dialog drawn over the right half, the left half still blue")
         seen["windows_during"] = visible_windows()
         screenshot(f"dialog-{label.replace(' ', '-')}")
         if not seen["during"] or seen["during"][1] == seen["during"][2]:
@@ -1511,6 +1513,8 @@ def dialog_run(label, right_url, ask, answer, done):
           during[1] is not None and during[1] != during[2], (before, during))
     check(f"dialog {label}: ... and not over the other page of the pair (its left half the same with and "
           "without the dialog)", during[0] is not None and during[0] == after[0], (during, after))
+    check(f"dialog {label}: D176: the other page of the pair isn't dimmed while the asking page is focused (still "
+          "blue)", during[0] == BLUE, during)
     check(f"dialog {label}: ... and not as a window (the display's window list is unchanged)",
           seen.get("windows_before") is not None and seen.get("windows_during") == seen["windows_before"],
           (seen.get("windows_before"), seen.get("windows_during")))
@@ -3752,7 +3756,7 @@ def with_setup(steps, drive, takes_steps=True):
 #   elements the page names (by id, or by a `data-mako` attribute where it
 #   gives no id), as ["pane-rects", label] asks the pane alone.
 #   ui-rects {label, items}  logged once, after every view asked has
-#            answered: `items` a list of {view, mako, rect, visible}, `view`
+#            answered: `items` a list of {view, mako, rect, visible, current}, `view`
 #            the view's name ("bar", "pane", "launcher", or another view's
 #            own name), `mako` and `visible` as pane-rects gives them, and
 #            `rect` [x, y, width, height] in the window's coordinates (the
@@ -6330,13 +6334,14 @@ def scenario_test_hooks():
 #   ipc-dropped; trusted-navigation-refused
 #
 # Changed:
-#   arrange  {pane, selected, shown, focus, dimmed, running, area, pages, dividers}
+#   arrange  {pane, selected, shown, focus, outline, running, area, pages, dividers}
 #            selected: the selected row's id, or null (the empty view);
 #            shown: the page ids on screen, in order ([] for none);
 #            focus: the focused page's id, or null with nothing selected;
-#            dimmed: the unfocused pages of a selected row of two or three,
-#            in order, else [] (a single page id or null before M5 part 2's
-#            T0b);
+#            outline: the active viewer's outline [x, y, w, h] (D176, M5
+#            part 2's T1: the focused page's place), or null with nothing
+#            shown; it replaced `dimmed`, the unfocused pages, with D56's
+#            dimming;
 #            running: every page with a running view;
 #            area, pages, dividers: the layout's rectangles [x, y, w, h]
 #            (ui::Arrangement): the shown pages' in order and the dividers'
@@ -6348,15 +6353,24 @@ def scenario_test_hooks():
 #            {id, folder, selected, pages}, pages each {id, title, detail,
 #            ...}, in order, one to three (`left` and `right` before T0b,
 #            which page_at reads either way). The scenarios read only
-#            rows[].id, the pages' id and title, and notice.
+#            rows[].id, the pages' id and title, and notice. Each page
+#            gains `active` (M5 part 2's T1): the active viewer.
 #
 # New:
 #   view-clicked {page}
 #            the platform reported a mouse press on a content or terminal
 #            view (spike T2), logged as it arrives, before it is acted on.
-#   focus    {page, dimmed}  the focus was applied to a view (keys go only
-#            to `page`; `dimmed` the pages dimmed, as in arrange), logged after
-#            a select, a click, and any action that moves the focus.
+#   focus    {page}  the focus was applied to a view (keys go only
+#            to `page`), logged after a select, a click, and any action that
+#            moves the focus (its `dimmed` went with the dimming, D176).
+#   focus-probe {label, keyboard, views}  the answer to the live step
+#            ["focus-probe", label] (M5 part 2's T1, D176): `keyboard` the
+#            view the platform says has the keyboard (a page's id, "bar",
+#            "pane", "error <id>", or null); `views` {name: {document,
+#            term, block, outline}} for each view whose page can answer:
+#            document.hasFocus(), and for a terminal whether xterm.js has
+#            the keyboard (term) and whether its caret is drawn solid
+#            (block) or hollow (outline).
 #   drag-refused {view}  a trusted view ("bar", "pane" or "terminal")
 #            refused a drag that started outside it (the drag guard, spike
 #            T1, B15); logged at least once per refused drag.
@@ -6389,9 +6403,15 @@ def scenario_test_hooks():
 #              (no "unpair ROW" any more: D179 removed the unpair button)
 #              "dot PAGE"       the running dot (absent, or not visible,
 #                               for a page that isn't running)
-#              "div#marker"     the mark of where a drag would drop: visible
-#                               while a drop place is marked, absent or not
-#                               visible otherwise (pane-ui-refresh reads it)
+#              "preview-row", "preview PAGE"  the drop preview (M5 part 2's
+#                               T1, round 2: it replaced div#marker): while
+#                               a drag is held where it would drop, the
+#                               list shows the drop, a copy of the row moved
+#                               or of a new row in its gap ("preview-row"),
+#                               or a copy of the page at its new place in a
+#                               row ("preview PAGE"), what is dragged gone
+#                               from its old place (not visible); none
+#                               otherwise (pane-ui-refresh reads them)
 #            Where the elements sit is the pane's choice: the scenario reads
 #            their positions from this event.
 #
@@ -6887,69 +6907,442 @@ def region_brightness(shot, box):
         return None
 
 
+# M5 part 2's T1 (D176): `current` in pane-rects, bar-rects and ui-rects
+# items is the element's aria-current (the pane marks the selected row
+# "page" and the active pill "true"); the bar's kind is its svg#kind-page
+# or svg#kind-terminal, and div#display carries its text (data-mako-text).
+# The active viewer is shown by a grey outline
+# around it, not by dimming the others (D56's dimming, and D148's drops
+# through it, are gone). The outline is ui.md's OUTLINE_WIDTH (2) pixels
+# inside the active page's place, one grey chosen from what it outlines
+# (the Human, T1 round 2): ui.md's OUTLINE_ON_LIGHT on a light background
+# (dark grey: our white test pages), OUTLINE_ON_DARK on a dark one (light
+# grey: the terminal, a blue page), here as 0 to 255, with the tolerance a
+# screenshot's reading allows.
+OUTLINE_ON_LIGHT, OUTLINE_ON_DARK, OUTLINE_SLACK = 89, 204, 12
+
+
+def outline_points(r):
+    """Points on the outline of the place `r` [x, y, w, h], two pixels in
+    from each edge's middle (each of its two rows or columns), in window
+    coordinates; and a point in its middle."""
+    x, y, w, h = r
+    edges = []
+    for k in (0, 1):
+        edges += [(x + k, y + h // 2), (x + w - 1 - k, y + h // 2), (x + w // 2, y + k), (x + w // 2, y + h - 1 - k)]
+    return edges, (x + w // 2, y + h // 2)
+
+
+def outline_read(wid, places):
+    """For each place, the grey levels of its outline points and of its
+    middle, read from the X server: [(edges, middle)], each level -1 for a
+    pixel that isn't grey (its red, green and blue more than 3 apart, as on
+    a blue page); None if unread."""
+    out = []
+    for r in places:
+        edges, middle = outline_points(r)
+        got = XCONN.rgb(wid, edges + [middle]) if wid else [None]
+        if None in got:
+            return None
+        grey = [round(sum(c) / 3) if max(c) - min(c) <= 3 else -1 for c in got]
+        out.append((grey[:-1], grey[-1]))
+    return out
+
+
+def outline_is(edges, grey=OUTLINE_ON_LIGHT):
+    """Whether outline_points' readings are the outline, both its pixels
+    of `grey`."""
+    return all(abs(v - grey) <= OUTLINE_SLACK for v in edges)
+
+
+def no_outline(edges):
+    return all(v < 0 or (abs(v - OUTLINE_ON_LIGHT) > 3 * OUTLINE_SLACK and abs(v - OUTLINE_ON_DARK) > 3 * OUTLINE_SLACK)
+               for v in edges)
+
+
+def outlined(read, active, bright=(), grey=OUTLINE_ON_LIGHT):
+    """Whether a reading shows the outline around place `active` alone, in
+    `grey`, and each place in `bright` undimmed (its middle white, as the
+    plain white pages are)."""
+    return bool(read) and all(outline_is(e, grey) if i == active else no_outline(e) for i, (e, _) in enumerate(read)) \
+        and all(read[i][1] >= 240 for i in bright)
+
+
+def focus_probe(st, label):
+    """The browser's answer to ["focus-probe", label] (main.md): {keyboard,
+    views}, or None with a failed check."""
+    t = st.send("focus-probe", label)
+    e = logged(lambda e: e["event"] == "focus-probe" and e["detail"]["label"] == label, f"the focus probe ({label})",
+               after=t)
+    return e and e["detail"]
+
+
+def keyboard_only(probe, name):
+    """Whether only view `name` has the keyboard: the platform says so,
+    its page's document has the focus, and no other view's does."""
+    views = (probe or {}).get("views") or {}
+    return bool(probe) and probe.get("keyboard") == name and (views.get(name) or {}).get("document") is True \
+        and not any(v.get("document") for n, v in views.items() if n != name)
+
+
 def scenario_dimming():
-    """T8, G18: in a selected pair the unfocused view is dimmed and the
-    focused one isn't, read as brightness from screenshots (as spike T3
-    did). Both pages are plain white, so a darker half is the dimming.
-    Clicking the other half swaps them; a single row is not dimmed."""
+    """T8, G18, as M5 part 2's T1 (D176) changed it: in a selected pair
+    nothing is dimmed, and the grey outline is around the focused half
+    alone, read from the screen. Both pages are plain white, so a darker
+    middle would be dimming. Clicking the other half moves the outline; a
+    single row is not dimmed, and its page has the outline. The outline's
+    grey goes by what it outlines (T1 round 2): dark grey on these white
+    pages, light grey on a blue page (row e8), and dark again once that
+    page goes to a white one (its new background read at the load)."""
     data = WORK / f"dim-{time.time_ns()}"
     write_rows(data, [("e2", ("e1", "http://localhost:8080/bright?n=L", "page"), None),
                       ("e4", ("e3", "http://localhost:8080/bright?n=R", "page"), None),
-                      ("e6", ("e5", "http://localhost:8080/bright?n=S", "page"), None)])
-    LEFT, RIGHT = (50, 100, 550, 750), (650, 100, 1150, 750)  # inside each half, window coordinates
+                      ("e6", ("e5", "http://localhost:8080/bright?n=S", "page"), None),
+                      ("e8", ("e7", "https://public.test:8443/blue", "page"), None),
+                      ("e10", ("e9", "http://localhost:8080/dark-scheme", "page"), None)])
     seen = {}
-
-    def bright(v):
-        return v is not None and v >= 200
-
-    def dim(v, than):
-        return v is not None and than is not None and v <= 0.75 * than
     before = set(WORK.glob("events-*.log"))
 
-    def shoot(name):
-        ART.mkdir(parents=True, exist_ok=True)
-        shot = ART / f"dim-{name}.png"
-        subprocess.run(["import", "-window", seen["wid"], str(shot)], env={"DISPLAY": DISPLAY, "PATH": "/usr/bin:/bin"},
-                       capture_output=True)
-        return (region_brightness(shot, LEFT), region_brightness(shot, RIGHT))
+    def places(page):
+        a = wait_for(before, lambda e: e["event"] == "arrange" and e["detail"]["focus"] == page, f"{page} arranged")
+        return a and arranged_pages(a["detail"])
 
     def drive(st):
-        # Each screenshot once the browser has logged the focus it shows,
-        # then again at each redraw until the halves read as the check
-        # expects (the check reads the last one). Row e6 is selected once
-        # the pair's shots are taken.
         seen["wid"] = wid = window_id()
         ok = wait_for(before, loaded("e1"), "e1 to load") and wait_for(before, loaded("e3"), "e3 to load")
-        if not wid or not ok or not wait_for(before, is_event("focus", page="e1", dimmed=["e3"]), "e1 focused, e3 dimmed"):
+        if not wid or not ok or not wait_for(before, is_event("focus", page="e1"), "e1 focused"):
             return
-        seen["left-focused"] = shows(lambda: shoot("left-focused"), lambda v: bright(v[0]) and dim(v[1], v[0]),
-                                     "the left page bright and the right dimmed")
+        pair = places("e1")
+        seen["left-focused"] = shows(lambda: outline_read(wid, pair), lambda v: outlined(v, 0, (0, 1)),
+                                     "the outline around the left page alone, neither dimmed")
         t = time.time()
         xdo("mousemove", "--window", wid, *map(str, R_PAIR), "click", "1")
-        wait_for(before, is_event("focus", page="e3", dimmed=["e1"]), "the click to focus e3, e1 dimmed", after=t)
-        seen["right-focused"] = shows(lambda: shoot("right-focused"), lambda v: bright(v[1]) and dim(v[0], v[1]),
-                                      "the right page bright and the left dimmed")
+        wait_for(before, is_event("focus", page="e3"), "the click to focus e3", after=t)
+        seen["right-focused"] = shows(lambda: outline_read(wid, pair), lambda v: outlined(v, 1, (0, 1)),
+                                      "the outline around the right page alone, neither dimmed")
         if handled(st, "pane", {"type": "select", "row": "e6"}):
             wait_for(before, loaded("e5"), "e5 to load")
             wait_for(before, is_event("focus", page="e5"), "e5 focused")
-            seen["single"] = shows(lambda: shoot("single"), lambda v: bright(v[0]) and bright(v[1]),
-                                   "the single page bright")
+            single = places("e5")
+            seen["single"] = shows(lambda: outline_read(wid, single), lambda v: outlined(v, 0, (0,)),
+                                   "the single page outlined, not dimmed")
+        if handled(st, "pane", {"type": "select", "row": "e8"}):
+            wait_for(before, loaded("e7"), "e7 (blue) to load")
+            blue = places("e7")
+            seen["blue"] = shows(lambda: outline_read(wid, blue), lambda v: outlined(v, 0, grey=OUTLINE_ON_DARK),
+                                 "the blue page outlined in light grey")
+            t = time.time()
+            st.send("bar", {"type": "navigate", "input": "localhost:8080/bright?n=W"})
+            wait_for(before, lambda e: e["event"] == "page-load" and not e["detail"]["started"] and e["detail"]["entry"] == "e7"
+                     and e["detail"]["url"] == "http://localhost:8080/bright?n=W", "e7 to load a white page", after=t)
+            seen["white-again"] = shows(lambda: outline_read(wid, blue), lambda v: outlined(v, 0, grey=OUTLINE_ON_LIGHT),
+                                        "the outline dark grey again on the white page")
+        # A page asking for a dark scheme by its meta tag alone, with no
+        # background of its own: taken as dark (T1 round 4); what the
+        # engine paints under it is read and reported.
+        if handled(st, "pane", {"type": "select", "row": "e10"}):
+            wait_for(before, loaded("e9"), "e9 (dark scheme) to load")
+            dark = places("e9")
+            seen["dark-scheme"] = shows(lambda: outline_read(wid, dark), lambda v: outlined(v, 0, grey=OUTLINE_ON_DARK),
+                                        "the dark-scheme page outlined in light grey")
+            # Read once the page has painted: before that the view shows
+            # GTK's window colour (seen: (246, 245, 244)), neither the
+            # page's dark ground nor white.
+            mid = dark and outline_points(dark[0])[1]
+            seen["dark-ground"] = mid and shows(lambda: XCONN.rgb(wid, [mid]),
+                                                lambda v: bool(v) and v[0] is not None and (max(v[0]) <= 60 or min(v[0]) >= 250),
+                                                "the dark-scheme page painted")
     log = steps_run(None, with_setup([("pane", {"type": "move-page", "page": "e3", "row": "e2", "at": 1}),
                                       ("pane", {"type": "select", "row": "e2"})], drive), data_dir=data, stop_after=True)
     ev = events(log)
     lf, rf, single = seen.get("left-focused"), seen.get("right-focused"), seen.get("single")
+    check("dimming: control: the screen was read", bool(lf and rf and single), seen)
+    check("in a pair focused on the left, neither page is dimmed (both middles white)",
+          bool(lf) and lf[0][1] >= 240 and lf[1][1] >= 240, lf)
+    check("in a pair focused on the left, the outline is around the left page, dark grey on its white",
+          bool(lf) and outline_is(lf[0][0]), lf)
+    check("... and not around the right page", bool(lf) and no_outline(lf[1][0]), lf)
+    check("after a click on the right view, neither page is dimmed", bool(rf) and rf[0][1] >= 240 and rf[1][1] >= 240, rf)
+    check("after a click on the right view, the outline is around it alone",
+          bool(rf) and outline_is(rf[1][0]) and no_outline(rf[0][0]), rf)
+    check("a single page is not dimmed, and has the outline", bool(single) and single[0][1] >= 240
+          and outline_is(single[0][0]), single)
+    blue, white = seen.get("blue"), seen.get("white-again")
+    check("on a blue page (dark), the outline is light grey", bool(blue) and outline_is(blue[0][0], OUTLINE_ON_DARK), blue)
+    check("... and once that view loads a white page, dark grey again", bool(white) and outline_is(white[0][0]), white)
+    ds = seen.get("dark-scheme")
+    print(f"     dimming: what WebKitGTK paints under a page with <meta name=color-scheme content=dark>: {seen.get('dark-ground')}")
+    check("a page asking for a dark scheme by its meta tag, with no background of its own, is outlined in light grey",
+          bool(ds) and outline_is(ds[0][0], OUTLINE_ON_DARK), ds)
+    arr = [(e["detail"]["focus"], e["detail"].get("outline"), arranged_pages(e["detail"]), e["detail"]["shown"])
+           for e in ev if e["event"] == "arrange" and e["detail"]["focus"]]
+    check("dimming: the log agrees: each arrangement's outline is the focused page's place, and nothing is dimmed",
+          bool(arr) and all(o is not None and o == pages[shown.index(f)] for f, o, pages, shown in arr)
+          and [f for f, *_ in arr if f in ("e1", "e3", "e5", "e7", "e9")][-1:] == ["e9"]
+          and not any("dimmed" in e["detail"] for e in ev if e["event"] in ("arrange", "focus")), arr[-3:])
 
-    focus = [(e["detail"]["page"], e["detail"]["dimmed"]) for e in ev if e["event"] == "focus"]
-    check("dimming: control: the screenshots were taken", lf and rf and single, seen)
-    check("dimming: control: a single page (no pair) is not dimmed, and the page is white",
-          single and bright(single[0]) and bright(single[1]), single)
-    check("in a pair focused on the left, the left view is not dimmed", lf and bright(lf[0]), lf)
-    check("in a pair focused on the left, the right view is dimmed", lf and dim(lf[1], lf[0]), lf)
-    check("after a click on the right view, it is not dimmed", rf and bright(rf[1]), rf)
-    check("after a click on the right view, the left view is dimmed", rf and dim(rf[0], rf[1]), rf)
-    check("dimming: the log agrees (focus e1 with e3 dimmed, then e3 with e1 dimmed, then e5 with none)",
-          ("e1", ["e3"]) in focus and ("e3", ["e1"]) in focus and ("e5", []) in focus
-          and focus.index(("e1", ["e3"])) < focus.index(("e3", ["e1"])) < focus.index(("e5", [])), focus)
+
+ACTIVE_PAGES = {"e1": "A", "e3": "B", "e5": "C", "e7": "D"}
+
+
+def scenario_active_viewer():
+    """M5 part 2's T1 (D176, D166; F14, O16): the active viewer is always
+    the focused place of the selected row, and is shown as such: the grey
+    outline around it alone (read from the screen), the bar's field
+    showing its kind (a page's icon and address, or a terminal's icon,
+    "Terminal" and its folder), the pane marking its row and its pill
+    (aria-current), and it alone having the keyboard (the platform's focus
+    and its page's document focus; a terminal's block caret solid only
+    while active, hollow otherwise). Nothing is dimmed. Followed through:
+    a real click on each page of a row of three; a real click on each
+    pill (F14: a pair's right pill showed the left page); a row selected
+    (the focus on its first page); the active page closed; a launcher
+    turned terminal (O16: the terminal takes the keyboard at once, real
+    keys typed with no click reach its shell); and the terminal joining a
+    row and losing and regaining the focus to clicks."""
+    data = WORK / f"active-{time.time_ns()}"
+    write_rows(data, [(f"e{int(p[1:]) + 1}", (p, f"http://localhost:8080/bright?n={n}", "page"), None)
+                      for p, n in ACTIVE_PAGES.items()])
+    seen = {"states": []}
+    before = set(WORK.glob("events-*.log"))
+
+    def arranged(page, after):
+        a = wait_for(before, lambda e: e["event"] == "arrange" and e["detail"]["focus"] == page,
+                     f"the views arranged with {page} focused", after=after)
+        return a and a["detail"]
+
+    def state(st, label, page, kind, after, bright=True):
+        """Everything that shows the active viewer, read once the browser
+        has arranged the views with `page` focused (since `after`)."""
+        got = {"label": label, "page": page}
+        a = arranged(page, after)
+        if not a:
+            seen["states"].append(got)
+            return got
+        shown = a["shown"]
+        got["shown"], got["at"], got["outline"] = shown, shown.index(page), a.get("outline")
+        places = arranged_pages(a)
+        white = tuple(i for i, p in enumerate(shown) if p in ACTIVE_PAGES) if bright else ()
+        got["grey"] = grey = OUTLINE_ON_DARK if kind == "terminal" else OUTLINE_ON_LIGHT
+        got["screen"] = shows(lambda: outline_read(seen["wid"], places), lambda v: outlined(v, got["at"], white, grey),
+                              f"{label}: the outline around {page} alone, nothing dimmed")
+        got["white"] = white
+        got["places"] = places
+        # The probe is a live step, run once the browser has finished
+        # handling what came before it, so the bar's state for this
+        # arrangement has been sent by then: the last `address` before the
+        # probe's answer (an unchanged state isn't sent again).
+        got["probe"] = probe = focus_probe(st, label)
+        sent = [e for e in events(latest_log(before)) if e["event"] == "address" and probe
+                and e["t"] <= max(x["t"] for x in events(latest_log(before)) if x["event"] == "focus-probe"
+                                  and x["detail"]["label"] == label)]
+        addr = sent[-1] if sent else None
+        got["address"] = addr and addr["detail"]
+        if addr:
+            bar_ran(addr)
+        bar = bar_raw(st, f"{label} bar")
+        got["bar"] = {k: bar.get(k) for k in ("svg#kind-page", "svg#kind-terminal", "div#display")} if bar else None
+        ui = ui_rects(st, f"{label} ui") or []
+        got["pane"] = {i["mako"]: i.get("current") for i in ui if i.get("view") == "pane"
+                       and (i.get("mako", "").startswith("pill ") or i.get("mako", "").startswith("row "))}
+        got["pills"] = {i["mako"][5:]: i.get("rect") for i in ui if i.get("view") == "pane" and i.get("mako", "").startswith("pill ")}
+        got["closes"] = {i["mako"][6:]: i.get("rect") for i in ui if i.get("view") == "pane" and i.get("mako", "").startswith("close ")}
+        seen["states"].append(got)
+        return got
+
+    def click_view(st, label, page, kind="page"):
+        a = arranged_now()
+        r = arranged_pages(a)[a["shown"].index(page)]
+        t = time.time()
+        xdo("mousemove", "--window", seen["wid"], str(r[0] + r[2] // 2), str(r[1] + r[3] // 2), "click", "1")
+        wait_for(before, is_event("view-clicked", page=page), f"{label}: the click on {page}", after=t)
+        return state(st, label, page, kind, t)
+
+    def click_pill(st, label, page, pills, kind="page"):
+        r = pills.get(page)
+        if not r:
+            check(f"{label}: control: the pill of {page} is in the pane", False, pills)
+            return None
+        t = time.time()
+        # On the pill's text, clear of its close button at its right end.
+        xdo("mousemove", "--window", seen["wid"], str(int(r[0] + r[2] * 0.3)), str(int(r[1] + r[3] / 2)), "click", "1")
+        return state(st, label, page, kind, t)
+
+    def arranged_now():
+        return [e["detail"] for e in events(latest_log(before)) if e["event"] == "arrange"][-1]
+
+    def drive(st):
+        seen["wid"] = window_id()
+        if not seen["wid"] or not bar_ready() or not all(wait_for(before, loaded(p), f"{p} to load") for p in ("e1", "e3", "e5")):
+            return
+        first = state(st, "selected", "e1", "page", 0)
+        for page in ("e3", "e5", "e1"):
+            click_view(st, f"view {page}", page)
+        pills = first.get("pills") or {}
+        for page in ("e3", "e5", "e1", "e5"):
+            click_pill(st, f"pill {page}", page, pills)
+        t = time.time()
+        if handled(st, "pane", {"type": "select", "row": "e8"}) and wait_for(before, loaded("e7"), "e7 to load"):
+            state(st, "select e8", "e7", "page", t)
+        t = time.time()
+        if handled(st, "pane", {"type": "select", "row": "e2"}):
+            state(st, "select e2", "e1", "page", t)
+        click_pill(st, "pill e3 again", "e3", pills)
+        t = time.time()
+        if handled(st, "pane", {"type": "close", "page": "e3"}):
+            # The focus keeps to its place: e5 is at e3's now.
+            state(st, "close e3", "e5", "page", t)
+        # The bar's kind by viewer kind: a launcher's own icon, then the
+        # globe once an address typed there makes it a page.
+        t = time.time()
+        if handled(st, "bar", {"type": "new"}):
+            made = wait_for(before, lambda e: e["event"] == "entry-opened" and e["detail"]["kind"] == "launcher",
+                            "a launcher for the kind icons", after=t)
+            if made:
+                seen["kinds"] = [("launcher", kind_icons(st, "kind launcher", lambda e: e["empty"] is True, t))]
+                t = time.time()
+                st.send("bar", {"type": "navigate", "input": "localhost:8080/bright?n=L"})
+                wait_for(before, lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                         and e["detail"]["entry"] == made["detail"]["entry"], "the launcher's page to load", after=t)
+                seen["kinds"].append(("page", kind_icons(st, "kind page", lambda e: e["url"] == "http://localhost:8080/bright?n=L", t)))
+        # O16: New, the launcher's Terminal, then real keys with no click.
+        t = time.time()
+        if not handled(st, "bar", {"type": "new"}):
+            return
+        opened = wait_for(before, lambda e: e["event"] == "entry-opened" and e["detail"]["kind"] == "launcher",
+                          "the launcher's view", after=t)
+        term = opened and opened["detail"]["entry"]
+        seen["terminal"] = term
+        tp = term and press_terminal_button(st, "active viewer")
+        made = tp and wait_for(before, is_event("entry-opened", entry=term, kind="terminal"), "the terminal made", after=tp)
+        ready = made and wait_for(before, is_event("terminal-ready", entry=term), "the terminal ready", after=tp)
+        if not ready:
+            return
+        # Typed at once, as the page says it is ready, before anything else
+        # is asked of the browser: the keys must find the terminal already
+        # holding the keyboard (O16; main.md, focus_ready_terminal).
+        t = time.time()
+        xdo("type", "--delay", "20", "echo o16-$((6*7))")
+        xdo("key", "Return")
+        seen["typed"] = screen_until(st, lambda s: "o16-42" in s, "the typed command's output")
+        seen["typed_inputs"] = [e for e in events(latest_log(before)) if e["event"] == "terminal-input" and e["t"] >= t]
+        got = state(st, "launcher to terminal", term, "terminal", tp)
+        seen.setdefault("kinds", []).append(("terminal", kind_icons(st, "kind terminal", lambda e: e["terminal"] is True, tp)))
+        # The terminal joins row e2 [e1, e5]: it takes the focus there (D179).
+        row = [e["detail"] for e in events(latest_log(before)) if e["event"] == "pane"][-1]
+        e2 = next((r for r in row["rows"] if r["id"] == "e2"), None)
+        t = time.time()
+        if e2 and handled(st, "pane", {"type": "move-page", "page": term, "row": "e2", "at": 2}):
+            joined = state(st, "terminal joins e2", term, "terminal", t)
+            click_view(st, "view e1 beside the terminal", "e1")
+            click_view(st, "view the terminal", term, "terminal")
+            click_pill(st, "pill e5 beside the terminal", "e5", joined.get("pills") or {})
+
+    log = steps_run(None, with_setup([("pane", {"type": "move-page", "page": "e3", "row": "e2", "at": 1}),
+                                      ("pane", {"type": "move-page", "page": "e5", "row": "e2", "at": 2}),
+                                      ("bar", {"type": "toggle-pane"}),
+                                      ("pane", {"type": "select", "row": "e2"})], drive),
+                    data_dir=data, extra={"MAKO_TEST_SHELL": BASH})
+    ev = events(log)
+    states = seen["states"]
+    term = seen.get("terminal")
+    labels = [s["label"] for s in states]
+    check("active viewer: control: every step was reached", "pill e5 beside the terminal" in labels, labels)
+    for s in states:
+        label, page = s["label"], s["page"]
+        terminal = page == term
+        check(f"active viewer, {label}: the outline is around the active place, {page}, alone, and nothing is dimmed",
+              outlined(s.get("screen"), s.get("at", -1), s.get("white", ()), s.get("grey", -1)),
+              (s.get("shown"), s.get("screen")))
+        check(f"active viewer, {label}: the log puts the outline at {page}'s place",
+              s.get("places") is not None and s.get("outline") == s["places"][s["at"]], (s.get("outline"), s.get("places")))
+        b = s.get("bar") or {}
+        page_icon, term_icon, display = b.get("svg#kind-page"), b.get("svg#kind-terminal"), b.get("div#display") or {}
+        if terminal:
+            check(f"active viewer, {label}: the bar's field shows the terminal's icon, \"Terminal\" and its folder",
+                  bool(term_icon and term_icon.get("visible")) and not (page_icon and page_icon.get("visible"))
+                  and "Terminal" in (display.get("text") or "") and "~" in (display.get("text") or ""), b)
+        else:
+            want = f"localhost:8080/bright?n={ACTIVE_PAGES[page]}"
+            check(f"active viewer, {label}: the bar's field shows a page's icon and {page}'s address",
+                  bool(page_icon and page_icon.get("visible")) and not (term_icon and term_icon.get("visible"))
+                  and (s.get("address") or {}).get("terminal") is False
+                  and want.replace("http://", "") in (display.get("text") or "").replace(" ", ""), (b, s.get("address")))
+        pane = s.get("pane") or {}
+        row = next((r for r in ("e2", "e8", "e10") if f"pill {page}" in pane and pane.get(f"row {r}") is not None), None)
+        marked_pills = [k[5:] for k, v in pane.items() if k.startswith("pill ") and v == "true"]
+        marked_rows = [k[4:] for k, v in pane.items() if k.startswith("row ") and v == "page"]
+        check(f"active viewer, {label}: the pane marks the active row and, in a row of several, the active pill alone",
+              len(marked_rows) == 1 and marked_pills == ([page] if len(s.get("shown") or []) > 1 else marked_pills)
+              and len(marked_pills) <= 1, (marked_rows, marked_pills, row))
+        probe = s.get("probe") or {}
+        views = probe.get("views") or {}
+        check(f"active viewer, {label}: only {page} has the keyboard (the platform's focus and its document's)",
+              keyboard_only(probe, page), probe)
+        if term in views:
+            v = views[term]
+            caret = (v.get("term") is True and v.get("block") is True and v.get("outline") is False) if terminal \
+                else (v.get("term") is False and v.get("outline") is True)
+            check(f"active viewer, {label}: the terminal's block caret is {'solid' if terminal else 'hollow'}",
+                  caret, v)
+    for s in states:
+        bad = pills_apart(s.get("pills") or {}, s.get("closes") or {})
+        check(f"active viewer, {s['label']}: in each row of several, the pills stand apart, each with its close button "
+              "inside it (an even border for every pill)", s.get("pills") is not None and bad == [], bad)
+    kinds = dict(seen.get("kinds") or [])
+    icons = {"launcher": "svg#kind-launcher", "page": "svg#kind-page", "terminal": "svg#kind-terminal"}
+    for kind in ("launcher", "page", "terminal"):
+        shown = kinds.get(kind)
+        check(f"active viewer: the bar's kind icon for a {kind} is its own ({icons[kind]}) alone",
+              shown is not None and [n for n, v in shown.items() if v] == [icons[kind]], shown)
+    typed = seen.get("typed") or ""
+    check("active viewer, O16: real keys typed right after choosing Terminal, with no click, reach its shell",
+          "o16-42" in typed and bool(seen.get("typed_inputs")), (typed[-200:], len(seen.get("typed_inputs") or [])))
+    check("active viewer: nothing is dimmed in any arrangement (no `dimmed` in the log)",
+          not any("dimmed" in e["detail"] for e in ev if e["event"] in ("arrange", "focus")))
+
+
+def pills_apart(pills, closes):
+    """The faults among the pane's pills (ui-rects rects, window
+    coordinates): in each row (pills sharing a top), neighbours that touch
+    or overlap (less than 2 px apart, so one's border can't show whole),
+    and close buttons not wholly inside their own pill. [] when none."""
+    bad = []
+    rows = {}
+    for page, r in pills.items():
+        if isinstance(r, list):
+            rows.setdefault(round(r[1] + r[3] / 2), []).append((r[0], page, r))
+    for line in rows.values():
+        line.sort()
+        for (_, a, ra), (_, b, rb) in zip(line, line[1:]):
+            if rb[0] - (ra[0] + ra[2]) < 2:
+                bad.append(("touch", a, b, ra, rb))
+    for page, c in closes.items():
+        r = pills.get(page)
+        if isinstance(c, list) and isinstance(r, list) and not (
+                c[0] >= r[0] and c[1] >= r[1] and c[0] + c[2] <= r[0] + r[2] + 0.5 and c[1] + c[3] <= r[1] + r[3] + 0.5):
+            bad.append(("close outside", page, c, r))
+    return bad
+
+
+def kind_icons(st, label, sent, after):
+    """Which of the bar's kind icons are visible once the bar has run the
+    state `sent` (a predicate on an `address` event's detail, logged since
+    `after`): {mako: visible} for each of the three."""
+    addr = logged(lambda e: e["event"] == "address" and sent(e["detail"]), f"the bar's state ({label})", after=after)
+    if addr:
+        bar_ran(addr)
+    items = bar_raw(st, label) or {}
+    return {k: bool((items.get(k) or {}).get("visible")) for k in ("svg#kind-page", "svg#kind-terminal", "svg#kind-launcher")}
+
+
+def bar_raw(st, label):
+    """The answer to ["bar-rects", label] as {mako: item}, or None."""
+    t = st.send("bar-rects", label)
+    e = logged(lambda e: e["event"] == "bar-rects" and e["detail"]["label"] == label, f"the bar's elements ({label})",
+               after=t)
+    items = e and e["detail"]["items"]
+    return {i.get("mako"): i for i in items if isinstance(i, dict)} if isinstance(items, list) else None
 
 
 def window_origin(wid):
@@ -7192,9 +7585,10 @@ def scenario_outside_drops():
       each with its reason in the bar, and the launcher stays; (D147,
       D148) a file:, a data: and a blob: link dragged from one of our web
       pages (e3, paired beside the launcher, showing /drag-links) onto the
-      launcher, the dimmed half of the pair, are refused there with their
-      reason, and the launcher stays, until a native file from outside,
-      dropped on it last, still dimmed, opens.
+      launcher, the half of the pair that isn't active (nothing is dimmed
+      since D176), are refused there with their reason, and the launcher
+      stays, until a native file from outside, dropped on it last, still
+      not the active half, opens.
     - The launcher's page never sees a drag: in a test-hooks build it holds
       a listener that sends a message no launcher message parses
       (ipc-dropped) on any dragenter, dragover or drop, and another once at
@@ -7523,13 +7917,14 @@ def scenario_outside_drops():
             # the native file from outside. Both points are clear of the
             # drag source's windows, which overlap the window's middle. A
             # drag from e3 focuses e3 as it starts, so the launcher is the
-            # dimmed half of the pair when each drop lands (D148: the
-            # dimming lets drops through). Each refusal's error page shows in
+            # half of the pair that isn't active when each drop lands
+            # (D148 let drops through its dimming; since M5 part 2's T1,
+            # D176, nothing is dimmed). Each refusal's error page shows in
             # the launcher's place (M5 T9, D141), and is left before the
             # next drag: a click on it (at the drop's point) focuses the
             # launcher, and the bar's Back leaves it; a click on e3's empty
             # top right then focuses e3 again, as the drags do, so the
-            # launcher is the dimmed half for the native file.
+            # launcher is the half that isn't active for the native file.
             got = launcher("from-page")
             if got and handled(st, "pane", {"type": "move-page", "page": "e3", "row": got[1], "at": 1}):
                 arranged = wait_for(before, lambda e: e["event"] == "arrange" and e["detail"]["shown"] == [got[0], "e3"]
@@ -7565,10 +7960,10 @@ def scenario_outside_drops():
                             wait_for(before, lambda e: e["event"] == "arrange" and e["detail"]["focus"] == "e3",
                                      "a click on e3 to focus it again", after=t2)
                     seen["from_page_native"] = time.time()
-                    seen["from_page_dimmed"] = [e["detail"]["dimmed"] for e in events(latest_log(before))
-                                                if e["event"] == "arrange"][-1:]
+                    seen["from_page_focus"] = [e["detail"]["focus"] for e in events(latest_log(before))
+                                               if e["event"] == "arrange"][-1:]
                     drags("launcher-from-page", dx, dy, kinds=("native",))
-                    finished(got[0], dropped_url, "the native file to open in the dimmed launcher beside the page")
+                    finished(got[0], dropped_url, "the native file to open in the launcher beside the active page")
             seen["launchers_end"] = time.time()
             # Nothing may reach the bar from the drops: watched 37 s from the
             # last Return on the address field (54ff932: at least 37 s of
@@ -7915,8 +8310,8 @@ def scenario_outside_drops():
               "drag began and ended)", [(u, ok) for u, ok, _ in fp] == [(u, True) for u in PAGE_LINK_SCHEMES], fp)
         refusals = [e["detail"] for e in ev if e["event"] == "navigation" and e["detail"].get("user") is True
                     and e["t"] >= a and (n0 is None or e["t"] < n0)]
-        check("T4: a file:, a data: and a blob: link dragged from one of our web pages onto the launcher (the dimmed "
-              "half of the pair, D148) are each refused, in order (D147, Refuse(FromPage))",
+        check("T4: a file:, a data: and a blob: link dragged from one of our web pages onto the launcher (the half "
+              "of the pair that isn't active, D148) are each refused, in order (D147, Refuse(FromPage))",
               [r.get("url", "").split(":")[0] + ":" for r in refusals] == PAGE_LINK_SCHEMES
               and all(r.get("decision") == "Refuse(FromPage)" for r in refusals), refusals)
         pages = [e["detail"] for e in ev if e["event"] == "error-page" and e["t"] >= a and (n0 is None or e["t"] < n0)]
@@ -7932,9 +8327,10 @@ def scenario_outside_drops():
                          and e["t"] >= a and (n0 is None or e["t"] < n0)]
         check("T4: the launcher stays a launcher while the page's links are refused", before_native == ["launcher"],
               before_native)
-        check("T4: control: the launcher was the dimmed half when the native file was dropped on it",
-              seen.get("from_page_dimmed") == [[entry]], seen.get("from_page_dimmed"))
-        check("T4: a native file from outside the browser, dropped on the dimmed launcher, opens there (D148; D147 "
+        check("T4: control: the launcher was the half that isn't active (e3 focused) when the native file was "
+              "dropped on it", seen.get("from_page_focus") == ["e3"], seen.get("from_page_focus"))
+        check("T4: a native file from outside the browser, dropped on the launcher that isn't active, opens there "
+              "(D148; D147 "
               "leaves it as it was)", n0 is not None and loads_of(entry, n0, None) == [dropped_url]
               and opened_as(entry, a) == ["launcher", "page"], (loads_of(entry, n0, None) if n0 else None,
                                                                  opened_as(entry, a)))
@@ -8571,13 +8967,27 @@ def shown_in_pane(items, name):
     return bool(items) and name in items and items[name][1] is True
 
 
+def folder_top(items, folder, first):
+    """Whether the answer `items` previews a row (preview-row) at the top of
+    folder `folder`: below the folder's heading ("heading FOLDER") and above
+    its first row `first`, as they are drawn with it (3 px of slack)."""
+    r = items or {}
+    h = (r.get(f"heading {folder}") or (None,))[0]
+    f = (r.get(f"row {first}") or (None,))[0]
+    m = preview_shown(r).get("preview-row")
+    return bool(h and f and m) and m[1] >= h[1] + h[3] - 3 and m[1] + m[3] <= f[1] + 3
+
+
 def marker_at(items, row, below):
-    """Whether the pane's answer `items` shows its drop marker as the line at
-    the lower edge of `row` (`below`) or at its upper edge."""
+    """Whether the pane's answer `items` previews a row (preview-row) just
+    below `row` (`below`) or just above it, as they are drawn with it
+    (rows are 2 px apart; 4 px of slack)."""
     r = items or {}
     box = (r.get(f"row {row}") or (None,))[0]
-    mark = r.get("div#marker")
-    return bool(box and mark and mark[1] and mark[0][1] == (box[1] + box[3] if below else box[1]) - 1)
+    m = preview_shown(r).get("preview-row")
+    if not (box and m):
+        return False
+    return abs(m[1] - (box[1] + box[3] + 2)) <= 4 if below else abs(m[1] + m[3] + 2 - box[1]) <= 4
 
 
 def settled(rects, label, p, ok, since, redrawn):
@@ -8650,7 +9060,7 @@ def scenario_pane_ui():
                       ("e6", ("e5", "http://localhost:8080/t10-c", "page"), None),
                       ("e8", ("e7", "http://localhost:8080/t10-d", "page"), None)])
     seen = {"acts": [], "rects": {}}
-    PANE_AREA = (PANE_AT[0], PANE_AT[1], 260, 756)  # on the screen (ui::PANE_WIDTH; the window is at 0, 0)
+    PANE_AREA = (PANE_AT[0], PANE_AT[1], 300, 756)  # on the screen (ui::PANE_WIDTH; the window is at 0, 0)
 
     def drive(st):
         # Each step follows what it needs: an answer to the pane's last
@@ -8701,12 +9111,16 @@ def scenario_pane_ui():
                  "select": 3.5}
 
         def click(p, name):
+            # An action with no span of 54ff932's (select-grip, the last)
+            # isn't waited on: its "nothing else" runs to the end of the
+            # run, past the pane's answer to the next pane-rects.
             if p:
                 t = time.time()
                 seen["acts"].append((name, t))
                 xdo("mousemove", *map(str, p), "click", "1")
                 done(name, t)
-                watch_on(t, SPANS[name])
+                if name in SPANS:
+                    watch_on(t, SPANS[name])
 
         def drag_from(src, dst, name):
             if src and dst:
@@ -8753,6 +9167,11 @@ def scenario_pane_ui():
             watch_on(t_new, SPANS["new"])
         rects("select")
         click(at("select", "pill e1", 0.25), "select")
+        # A click on a row off its pills (its grip, which only drags when
+        # moved) selects the row with no page named (T1 review). It sends
+        # nothing else to the end of the run.
+        rects("select-grip")
+        click(at("select-grip", "grip e4"), "select-grip")
         rects("final")
         screenshot("t10-final")
 
@@ -8814,7 +9233,11 @@ def scenario_pane_ui():
             ("close", 'Close { page: "e3" }', [("e2", "e1", "e5"), ("e4", "e7", None)]),
             ("move", 'Move { row: "e4", to: 0 }', [("e4", "e7", None), ("e2", "e1", "e5")]),
             ("new", "New", None),
-            ("select", 'Select { row: "e2" }', None)]
+            # A pill's click selects its row with the focus on its page
+            # (D176, F14: M5 part 2's T1), so the message names the page.
+            ("select", 'Select { row: "e2", page: Some("e1") }', None),
+            # Off the pills, the row's own click names no page.
+            ("select-grip", 'Select { row: "e4", page: None }', None)]
     check("pane ui: control: every action was made (its positions were found)", names == [w[0] for w in want], names)
     times = dict(acts)
     order = [w[0] for w in want]
@@ -8847,6 +9270,10 @@ def scenario_pane_ui():
             rows = (after or {}).get("rows", [])
             check("pane ui: after the click on row e2, it is selected",
                   [r.get("id") for r in rows if r.get("selected")] == ["e2"], [(r.get("id"), r.get("selected")) for r in rows])
+        if name == "select-grip":
+            rows = (after or {}).get("rows", [])
+            check("pane ui: after the click on row e4's grip, e4 is selected",
+                  [r.get("id") for r in rows if r.get("selected")] == ["e4"], [(r.get("id"), r.get("selected")) for r in rows])
 
 
 def scenario_pane_ui_refresh():
@@ -8860,16 +9287,16 @@ def scenario_pane_ui_refresh():
        dropped on the lower half of e2, now the last row. With the current
        index that is Move { row: "e8", to: 3 } (e8 below e2); with the
        index the drag started with it is no move at all. The pane must then
-       show e8 last, and no drop marker.
+       show e8 last, and no drop preview.
     B. A real drag of e4's grip is held over row e6 while the pane redraws
-       (control: the drop marker shows), then moved off the pane, onto the
-       page, and released there: no message is sent, and no drop marker is
+       (control: the drop preview shows), then moved off the pane, onto the
+       page, and released there: no message is sent, and no drop preview is
        left.
     C. Then a fresh drag (e4's grip above e8) still sends the right move:
        the state a lost dragend leaves behind doesn't spoil the next drag.
 
-    The drop marker is read from the pane-rects hook as the element with
-    id "marker" (div#marker)."""
+    The drop preview is read from the pane-rects hook as the copies named
+    "preview-row" and "preview PAGE" (preview_shown)."""
     reset_server_log()
     data = WORK / f"t10-refresh-{time.time_ns()}"
     write_rows(data, [("e2", ("e1", "http://localhost:8080/title-timer", "page"), None),
@@ -8916,7 +9343,7 @@ def scenario_pane_ui_refresh():
                        f"{n} redraws of the pane", alive=CURRENT.get("proc"))
 
         def settled_at(label, p, row, below):
-            # The pane's marker at that edge of the row (settled); the title
+            # The pane's preview at that edge of the row (settled); the title
             # timer redraws the pane several times a second.
             return settled(rects, label, p, lambda r: marker_at(r, row, below), time.time,
                            lambda t: redraws(1, t))
@@ -8953,14 +9380,14 @@ def scenario_pane_ui_refresh():
             seen["settled"]["a"] = settled_at("a-settled", dst, "e2", True)
         seen["t"]["a-drop"] = time.time()
         release_and_end(since)
-        # After the drop's message, two redraws: a drop marker the redraws
+        # After the drop's message, two redraws: a drop preview the redraws
         # brought back would show by then.
         user_msg(seen["t"]["a-drop"], "the message of drop A")
         redraws(2, time.time())
         # The spans below match or exceed 54ff932's, each from the earliest
         # time its drop or release could come (its answers at 5.4, 8, 9,
         # 11, 13.5, 14.5 and 19.5 s; the exit at 24 s).
-        watch_on(seen["t"]["a-drop"], 2.5)  # no marker left: 54ff932's drop at 5.5 s or later, a-after at 8 s
+        watch_on(seen["t"]["a-drop"], 2.5)  # no preview left: 54ff932's drop at 5.5 s or later, a-after at 8 s
         rects("a-after")
         screenshot("t10-refresh-a")
         watch_on(seen["t"]["a-drop"], 3.5)  # A sends nothing else: B began at 9 s
@@ -8973,7 +9400,7 @@ def scenario_pane_ui_refresh():
         seen["t"]["b"] = time.time()
         since = press(g)
         glide((g[0], g[1] + 20), over)
-        # The marker shows once the pane has handled the drag over e6
+        # The preview shows once the pane has handled the drag over e6
         # (settled); the control below is whether it did.
         seen["settled"]["b"] = settled_at("b-held", over, "e6", True)
         screenshot("t10-refresh-b-held")
@@ -8982,7 +9409,7 @@ def scenario_pane_ui_refresh():
         # the drag to the page's view, so the release drops there, not on
         # the pane at the last motion GTK sent it (settled, above; seen once
         # in T19's round 2, a Move sent). The pane's own dragleave keeps its
-        # last point inside, so its marker can't say this.
+        # last point inside, so its preview can't say this.
         off = (bo[0] + 700, bo[1] + 500)
         seen["t"]["b-off"] = time.time()
         glide(over, off)
@@ -9028,7 +9455,7 @@ def scenario_pane_ui_refresh():
                 and not e["detail"]["message"].startswith('Move { row: "e2"')]
 
     def marker(label):
-        return shown_in_pane(R.get(label), "div#marker")
+        return bool(preview_shown(R.get(label)))
 
     t_moved = first_time(ev, is_pane_msg('Move { row: "e2"'))
     redraws = [e["t"] for e in ev if e["event"] == "pane" and T.get("a") and T["a"] <= e["t"] < (T.get("a-drop") or 0)]
@@ -9042,41 +9469,41 @@ def scenario_pane_ui_refresh():
     check("pane refresh: control: when A was dropped, the rows were e4, e6, e8, e2 (e8 at index 2)",
           mid and [r[0] for r in pane_shape(mid)] == ["e4", "e6", "e8", "e2"], mid and pane_shape(mid))
     got = user_msgs(T.get("a"), T.get("b"))
-    # Controls: the pane had the pointer where each drop must go (its marker
+    # Controls: the pane had the pointer where each drop must go (its preview
     # there) before the release; without it a drop may land at a motion GTK
     # sent earlier (settled), and the message checks would test GTK's lag.
-    check("pane refresh: control: before A's release, the pane showed its drop marker below e2",
+    check("pane refresh: control: before A's release, the pane showed its drop preview below e2",
           seen["settled"].get("a") is True, seen["settled"].get("a"))
     check('pane refresh: A, dropped below e2 after a redraw, sends Move { row: "e8", to: 3 } (the current index)',
           got == ['Move { row: "e8", to: 3 }'], got)
     after = last_pane(ev, T.get("a-drop") or 0, T.get("b"))
     check("pane refresh: after A, e8 is last", after and [r[0] for r in pane_shape(after)] == ["e4", "e6", "e2", "e8"],
           after and pane_shape(after))
-    check("pane refresh: after A, no drop marker is left", R.get("a-after") is not None and not marker("a-after"),
-          (R.get("a-after") or {}).get("div#marker"))
+    check("pane refresh: after A, no drop preview is left", R.get("a-after") is not None and not marker("a-after"),
+          (R.get("a-after") or {}).get("preview-row"))
     # B.
-    check("pane refresh: control: during drag B, over e6's lower half, the drop marker shows below e6",
-          seen["settled"].get("b") is True and marker("b-held"), (R.get("b-held") or {}).get("div#marker"))
+    check("pane refresh: control: during drag B, over e6's lower half, the drop preview shows below e6",
+          seen["settled"].get("b") is True and marker("b-held"), (R.get("b-held") or {}).get("preview-row"))
     check("pane refresh: control: before B's release, the page under the pointer reported the drag over it",
           bool(seen.get("page drag")), seen.get("page drag"))
     got = user_msgs(T.get("b"), T.get("c"))
     check("pane refresh: B, released off the pane after redraws, sends no message", T.get("b") and got == [], got)
-    check("pane refresh: after B, no drop marker is left", R.get("b-after") is not None and not marker("b-after"),
-          (R.get("b-after") or {}).get("div#marker"))
+    check("pane refresh: after B, no drop preview is left", R.get("b-after") is not None and not marker("b-after"),
+          (R.get("b-after") or {}).get("preview-row"))
     # C.
     order_c = [r[0] for r in pane_shape(last_pane(ev, T.get("b") or 0, T.get("c")) or {})]
     got = user_msgs(T.get("c"), None)
     want_to = order_c.index("e8") - 1 if "e8" in order_c and "e4" in order_c and order_c.index("e4") < order_c.index("e8") \
         else (order_c.index("e8") if "e8" in order_c else None)
-    check("pane refresh: control: before C's release, the pane showed its drop marker above e8",
+    check("pane refresh: control: before C's release, the pane showed its drop preview above e8",
           seen["settled"].get("c") is True, seen["settled"].get("c"))
     check(f"pane refresh: C, a fresh drag of e4 above e8, sends Move {{ row: \"e4\", to: {want_to} }}",
           T.get("c") and got == [f'Move {{ row: "e4", to: {want_to} }}'], (order_c, got))
     end = last_pane(ev, T.get("c") or 0)
     s = [r[0] for r in pane_shape(end)] if end else []
-    check("pane refresh: after C, e4 is just above e8, and no drop marker is left",
+    check("pane refresh: after C, e4 is just above e8, and no drop preview is left",
           "e4" in s and "e8" in s and s.index("e4") + 1 == s.index("e8") and R.get("c-after") is not None
-          and not marker("c-after"), (s, (R.get("c-after") or {}).get("div#marker")))
+          and not marker("c-after"), (s, (R.get("c-after") or {}).get("preview-row")))
 
 
 def scenario_pane_folders():
@@ -9089,28 +9516,34 @@ def scenario_pane_folders():
     A. The pane is told the rows grouped: e2, e6, e4 (today: the file's
        order, e2, e4, e6).
     B. A real drag of e2's grip over the lower half of e6 marks a drop
-       (control: the marker shows). Moved on to the upper half of e6, the
-       drop would put e2 where it already is, right above e6: the marker
+       (control: the preview shows). Moved on to the upper half of e6, the
+       drop would put e2 where it already is, right above e6: the preview
        must go. Released there, nothing is sent. Today the list's order
        makes it a move (Move { row: "e2", to: 1 }) that changes nothing on
-       the screen: the marker shows a line above e6, and the drop sends it.
+       the screen: the preview shows the row above e6, and the drop sends it.
     C. Control: a fresh drag of e6's grip onto e2's upper half sends
        Move { row: "e6", to: 0 }, and the pane shows e6, e2, e4.
     D. New (a pane step) adds its row after the last top-level row, before
-       the folder's: e6, e2, the new row, e4 (today: at the very end).
-    Then navigator.toml holds the rows in that order."""
+       the folder's: e6, e2, the new row, e4, e8 (today: at the very end).
+    E. (T1 round 3) A real drag of e8's grip, the folder's second row, held
+       on the top band of e4, the folder's first: the preview's new place
+       for the row is at the top of the folder, below its heading and
+       above e4, not above the heading. Then Escape: nothing is sent.
+    Then navigator.toml holds the rows in that order. Work holds e4 and
+    e8, so the folder has a top gap of its own."""
     reset_server_log()
     data = WORK / f"pn19-{time.time_ns()}"
     data.mkdir(parents=True, exist_ok=True)
     q = json.dumps
     out = ["version = 2", ""]
-    for row, folder, page, path in [("e2", "", "e1", "pn19-a"), ("e4", "Work", "e3", "pn19-b"), ("e6", "", "e5", "pn19-c")]:
+    for row, folder, page, path in [("e2", "", "e1", "pn19-a"), ("e4", "Work", "e3", "pn19-b"), ("e6", "", "e5", "pn19-c"),
+                                    ("e8", "Work", "e7", "pn19-d")]:
         out += ["[[row]]", f"id = {q(row)}", f"folder = {q(folder)}", "",
                 "[row.left]", f"id = {q(page)}", 'title = ""', f"url = {q('http://localhost:8080/' + path)}",
                 'kind = "page"', ""]
     (data / "navigator.toml").write_text("\n".join(out))
     seen = {"rects": {}, "t": {}}
-    PANE_AREA = (PANE_AT[0], PANE_AT[1], 260, 756)  # on the screen (ui::PANE_WIDTH; the window is at 0, 0)
+    PANE_AREA = (PANE_AT[0], PANE_AT[1], 300, 756)  # on the screen (ui::PANE_WIDTH; the window is at 0, 0)
 
     def drive(st):
         wid = window_id()
@@ -9156,7 +9589,7 @@ def scenario_pane_folders():
         settled_on("b-low", low, lambda r: marker_at(r, "e6", True))
         screenshot("pn19-b-low")
         glide(low, high, 4)
-        settled_on("b-high", high, lambda r: r is not None and not shown_in_pane(r, "div#marker"))
+        settled_on("b-high", high, lambda r: r is not None and not preview_shown(r))
         screenshot("pn19-b-high")
         seen["t"]["b-drop"] = time.time()
         release_and_end(began)
@@ -9178,6 +9611,18 @@ def scenario_pane_folders():
         seen["t"]["d"] = time.time()
         if handled(st, "bar", {"type": "new"}):
             logged(lambda e: e["event"] == "pane", "the pane's state after New", after=seen["t"]["d"])
+        # E.
+        rects("e-start")
+        g, top = at("e-start", "grip e8"), at("e-start", "row e4", 0.5, 0.125)
+        if g and top:
+            seen["t"]["e"] = time.time()
+            began = press_and_begin(*g, [(g[0], g[1] + 4 * i) for i in range(1, 6)], PANE_DRAG_START)
+            glide((g[0], g[1] + 20), top)
+            settled_on("e-held", top, lambda r: folder_top(r, "Work", "e4"))
+            screenshot("pn19-e-held")
+            xdo("key", "Escape")
+            release_and_end(began)
+            rects("e-after")
         seen["t"]["end"] = time.time()
 
     log = steps_run(None, with_setup([("bar", {"type": "toggle-pane"})], drive), data_dir=data)
@@ -9194,17 +9639,18 @@ def scenario_pane_folders():
     # A.
     first = next((e["detail"] for e in ev if e["event"] == "pane"), None)
     check("pane folders: control: the pane answered where its elements are", bool(R.get("start")), sorted(R))
-    check("pane folders: control: the pane was told the three rows, e4 in folder Work",
-          first and sorted(order(first)) == ["e2", "e4", "e6"]
-          and {r.get("id"): r.get("folder") for r in first.get("rows", [])} == {"e2": "", "e4": "Work", "e6": ""}, first)
-    check("pane folders: the rows of a file that interleaves a folder are kept top level first: e2, e6, e4",
-          order(first) == ["e2", "e6", "e4"], order(first))
+    check("pane folders: control: the pane was told the four rows, e4 and e8 in folder Work",
+          first and sorted(order(first)) == ["e2", "e4", "e6", "e8"]
+          and {r.get("id"): r.get("folder") for r in first.get("rows", [])} == {"e2": "", "e4": "Work", "e6": "", "e8": "Work"},
+          first)
+    check("pane folders: the rows of a file that interleaves a folder are kept top level first: e2, e6, e4, e8",
+          order(first) == ["e2", "e6", "e4", "e8"], order(first))
     # B.
     check("pane folders: control: dragging e2 over e6's lower half marks a drop",
-          shown_in_pane(R.get("b-low"), "div#marker"), (R.get("b-low") or {}).get("div#marker"))
+          bool(preview_shown(R.get("b-low"))), (R.get("b-low") or {}).get("preview-row"))
     check("pane folders: over e6's upper half, where e2 already is, no drop is marked",
-          R.get("b-high") is not None and not shown_in_pane(R.get("b-high"), "div#marker"),
-          (R.get("b-high") or {}).get("div#marker"))
+          R.get("b-high") is not None and not preview_shown(R.get("b-high")),
+          (R.get("b-high") or {}).get("preview-row"))
     got = msgs(T.get("b"), T.get("c"))
     check("pane folders: dropping e2 right above e6, where it already is, sends nothing", T.get("b") and got == [], got)
     # C.
@@ -9212,13 +9658,20 @@ def scenario_pane_folders():
     check('pane folders: control: dragging e6 onto e2\'s upper half sends Move { row: "e6", to: 0 }',
           T.get("c") and got == ['Move { row: "e6", to: 0 }'], got)
     after_c = last_pane(ev, T.get("c") or 0, T.get("d"))
-    check("pane folders: control: after it, the pane shows e6, e2, e4", order(after_c) == ["e6", "e2", "e4"],
+    check("pane folders: control: after it, the pane shows e6, e2, e4, e8", order(after_c) == ["e6", "e2", "e4", "e8"],
           order(after_c))
     # D.
     after_d = last_pane(ev, T.get("d") or 0)
     o = order(after_d) or []
-    check("pane folders: New adds its row after the last top-level row, before the folder's: e6, e2, new, e4",
-          len(o) == 4 and o[:2] == ["e6", "e2"] and o[3] == "e4", o)
+    check("pane folders: New adds its row after the last top-level row, before the folder's: e6, e2, new, e4, e8",
+          len(o) == 5 and o[:2] == ["e6", "e2"] and o[3:] == ["e4", "e8"], o)
+    # E.
+    check("pane folders: e8 held on the top band of e4, the folder's first row, previews the row at the folder's top: "
+          "below the folder's heading and above e4 (T1 round 3)", folder_top(R.get("e-held"), "Work", "e4"),
+          ((R.get("e-held") or {}).get("heading Work"), preview_shown(R.get("e-held")), (R.get("e-held") or {}).get("row e4")))
+    check("pane folders: ... and after Escape nothing is sent, and no preview is left",
+          T.get("e") is not None and msgs(T.get("e"), None) == [] and R.get("e-after") is not None
+          and not preview_shown(R.get("e-after")), (msgs(T.get("e"), None), preview_shown(R.get("e-after"))))
     nav = nav_shape(read_nav(data))
     check("pane folders: navigator.toml holds the rows in the same order", nav and [r for r, _ in nav] == o,
           (nav, o))
@@ -9239,10 +9692,11 @@ def scenario_pane_folders():
 #            either is accepted where the scenario says so.
 #   arrange  carries `pages`, the shown pages' rectangles in order, and
 #            `dividers`, the dividers' between them, each [x, y, w, h].
-#   pane-rects  as before; the drag's indicator is still div#marker, the one
-#            mark of where a drop goes: a thin line in the gap where a new
-#            row would go, or a box over the row a page would join (D179).
-#            No element is named "unpair ROW" any more.
+#   pane-rects  as before; the drag's indicator is the drop preview (M5
+#            part 2's T1, round 2, in place of div#marker): a copy of the
+#            new or moved row in its gap, or of the page at its place in the
+#            row it would join (D179). No element is named "unpair ROW" any
+#            more.
 #
 # Where a drop lands, as the scenarios aim: a row's top or bottom edge band
 # is about a quarter of its height each (D179), so they aim at an eighth of
@@ -9250,36 +9704,55 @@ def scenario_pane_folders():
 # place a page takes in a row is by the pill it lands on, its left half
 # before it and its right half after it.
 
+def preview_shown(items):
+    """The visible parts of the drop preview in the answer `items`
+    ({mako: rect}), the copies named "preview-row" and "preview PAGE"."""
+    return {k: v[0] for k, v in (items or {}).items()
+            if k and k.startswith("preview") and v and v[1] is True and isinstance(v[0], list)}
+
+
 def marker_box(items):
-    """The drop marker's rectangle in the answer `items` if it is shown, else None."""
-    m = (items or {}).get("div#marker")
-    return m[0] if m and m[1] and isinstance(m[0], list) and len(m[0]) == 4 else None
+    """The drop preview's rectangle in the answer `items`: the copy of a
+    row in a gap if one shows, else a page's copy in a row; None when no
+    preview shows."""
+    p = preview_shown(items)
+    return p.get("preview-row") or next(iter(p.values()), None)
 
 
 def line_in_gap(items, above, below):
-    """Whether the answer `items` shows the drop marker as a thin line in the
-    gap between rows `above` and `below` (either None at an end of the list):
-    no more than 4 px tall, its middle no more than 3 px from the gap."""
-    m = marker_box(items)
-    if not m or m[3] > 4:
-        return False
-    mid = m[1] + m[3] / 2
+    """Whether the answer `items` previews a row in the gap between rows
+    `above` and `below` (either None at an end of the list): a copy of a
+    row (preview-row) shown below the one and above the other, as they are
+    drawn with it (3 px of slack)."""
+    m = preview_shown(items).get("preview-row")
     a = (items.get(f"row {above}") or (None,))[0] if above else None
     b = (items.get(f"row {below}") or (None,))[0] if below else None
-    if (above and not a) or (below and not b):
+    if not m or (above and not a) or (below and not b):
         return False
-    return (not a or mid >= a[1] + a[3] - 3) and (not b or mid <= b[1] + 3)
+    return (not a or m[1] >= a[1] + a[3] - 3) and (not b or m[1] + m[3] <= b[1] + 3)
 
 
 def row_marked(items, row):
-    """Whether the answer `items` shows the drop marker as a box over row
-    `row`: at least half its height, and inside it (4 px of slack)."""
-    m = marker_box(items)
+    """Whether the answer `items` previews a page joining row `row`: a copy
+    of a page (preview PAGE) shown inside the row (4 px of slack)."""
     r = ((items or {}).get(f"row {row}") or (None,))[0]
-    if not (m and r):
+    if not r:
         return False
-    return (m[3] >= r[3] / 2 and m[0] >= r[0] - 4 and m[1] >= r[1] - 4
-            and m[0] + m[2] <= r[0] + r[2] + 4 and m[1] + m[3] <= r[1] + r[3] + 4)
+    return any(k != "preview-row" and m[0] >= r[0] - 4 and m[1] >= r[1] - 4 and m[0] + m[2] <= r[0] + r[2] + 4
+               and m[1] + m[3] <= r[1] + r[3] + 4 for k, m in preview_shown(items).items())
+
+
+def preview_at(items, row, page, place):
+    """Whether the answer `items` previews `page` at place `place` of row
+    `row`: its copy (preview PAGE) inside the row, with `place` of the row's
+    visible pills left of it."""
+    r = ((items or {}).get(f"row {row}") or (None,))[0]
+    c = preview_shown(items).get(f"preview {page}")
+    if not (r and c and in_row(c, r)):
+        return False
+    left = [k for k, v in (items or {}).items() if k and k.startswith("pill ") and v and v[1] is True
+            and isinstance(v[0], list) and in_row(v[0], r) and v[0][0] < c[0]]
+    return len(left) == place
 
 
 def scenario_rows_drops():
@@ -9337,7 +9810,7 @@ def scenario_rows_drops():
                       ("e8", ("e9", "http://localhost:8080/t0b-e", "page"), None),
                       ("e10", ("e11", "http://localhost:8080/t0b-f", "page"), None)])
     seen = {"rects": {}, "t": {}, "held": {}, "steps": []}
-    PANE_AREA = (PANE_AT[0], PANE_AT[1], 260, 756)  # on the screen (ui::PANE_WIDTH; the window is at 0, 0)
+    PANE_AREA = (PANE_AT[0], PANE_AT[1], 300, 756)  # on the screen (ui::PANE_WIDTH; the window is at 0, 0)
 
     def drive(st):
         wid = window_id()
@@ -9616,6 +10089,314 @@ def arranged_dividers(detail):
     return [d for d in detail.get("dividers") or [] if isinstance(d, list)]
 
 
+def row_box(items, row):
+    r = (items or {}).get(f"row {row}")
+    return r[0] if r and isinstance(r[0], list) else None
+
+
+def in_row(r, box):
+    """Whether rect `r` lies in the row whose box is `box`: its middle
+    between the row's top and bottom (1 px of slack). (Not `inside`, the
+    dialogs' check that a rect is wholly in an area.)"""
+    return box[1] - 1 <= r[1] + r[3] / 2 <= box[1] + box[3] + 1
+
+
+def scenario_drop_preview():
+    """M5 part 2's T1, round 2 (the Human, on the Mac): while a pill is
+    dragged over the list, the pane previews the drop: the row it would
+    join shows it at its new place among the others (D179: a pill's left
+    half before it, its right half after it), or a new row stands in the
+    gap, and the page is gone from its old place; nothing else marks it
+    (no box, line or insertion line). Releasing makes it real; Escape, or a
+    release where nothing would change, puts the list back as it was.
+
+    Rows e2: e1, e4: e3, e6: e5 | e7, single rows e8 to e16 holding e9 to
+    e17; e2 selected, the pane open.
+    1. one-0: e9 onto e3's left half: previewed at place 0 of e4; at 0.
+    2. one-1: e11 onto e1's right half: place 1 of e2; at 1.
+    3. two-0: e13 onto e5's left half: place 0 of e6; at 0.
+    4. two-1: e15 onto e9's right half (e4 is e9 | e3): place 1; at 1.
+    5. two-2: e17 onto e11's right half (e2 is e1 | e11): place 2; at 2.
+    6. escape: e7 onto e1's left half, then Escape: nothing sent, and the
+       list as it was, no preview left. e2 is full by then (e1 | e11 |
+       e17), so the held drop is a new row (D179: a full row offers only
+       the gaps beside it), previewed as one (preview-row).
+    7. no change: e1 dropped on its own place (onto e11's left half: before
+       e11, where it is): nothing sent, no preview left.
+
+    The preview while held is reported KNOWN (the held-input limit of Xvfb
+    and xdotool, the Human's T0b ruling); the drops' messages, the rows
+    they make and that no preview is left after each count."""
+    rows = [("e2", ("e1", "http://localhost:8080/bright?n=1", "page"), None),
+            ("e4", ("e3", "http://localhost:8080/bright?n=3", "page"), None),
+            ("e6", ("e5", "http://localhost:8080/bright?n=5", "page"), ("e7", "http://localhost:8080/bright?n=7", "page"))] \
+        + [(f"e{n + 1}", (f"e{n}", f"http://localhost:8080/bright?n={n}", "page"), None) for n in range(9, 18, 2)]
+    drops = [("one-0", "e9", "e3", 0.25), ("one-1", "e11", "e1", 0.75), ("two-0", "e13", "e5", 0.25),
+             ("two-1", "e15", "e9", 0.75), ("two-2", "e17", "e11", 0.75),
+             ("escape", "e7", "e1", 0.25, "escape"), ("no-change", "e1", "e11", 0.25, "none")]
+    place = {"one-0": ("e4", 0), "one-1": ("e2", 1), "two-0": ("e6", 0), "two-1": ("e4", 1), "two-2": ("e2", 2)}
+    page_of = {d[0]: d[1] for d in drops}
+
+    def busy(st, rects, bo, seen):
+        # 8. (T1 round 4) A drag started before Rust's answer to a drop:
+        # Rust holds the pane's state back (the hold-pane hook), e1 is
+        # dropped below the last row (a new row), and while that drop is
+        # unanswered a drag of e11 to the same place is tried. It must not
+        # start (the pane works out places against the state it has), so
+        # nothing more is sent; once the answer is let through, the list
+        # shows e1's new row and e11 still in e2, and isn't busy.
+        t = st.send("hold-pane", True)
+        if not logged(is_event("pane-held", held=True), "the pane's state held back", after=t):
+            return
+        rects("busy-start")
+        src = pane_point(seen["rects"], bo, "busy-start", "pill e1")
+        dst = pane_point(seen["rects"], bo, "busy-start", "row e6", 0.5, 0.9)
+        if not (src and dst):
+            return
+        seen["t"]["busy"] = time.time()
+        drag(*src, *dst, start=PANE_DRAG_START)
+        if not logged(lambda e: e["event"] == "pane-message" and e["detail"]["message"].startswith("MoveOut"),
+                      "the drop of e1 below the last row", after=seen["t"]["busy"]):
+            return
+        rects("busy-held")
+        src2 = pane_point(seen["rects"], bo, "busy-held", "pill e11")
+        if src2:
+            seen["t"]["busy-try"] = time.time()
+            xdo("mousemove", *map(str, src2))
+            xdo("mousedown", "1")
+            for i in range(1, 11):
+                xdo("mousemove", str(src2[0] + (dst[0] - src2[0]) * i // 10), str(src2[1] + (dst[1] - src2[1]) * i // 10))
+            xdo("mouseup", "1")
+            # The pane answers in order, after any message the try sent.
+            rects("busy-tried")
+        seen["t"]["busy-release"] = time.time()
+        st.send("hold-pane", False)
+        logged(lambda e: e["event"] == "pane", "the held state let through", after=seen["t"]["busy-release"])
+        rects("busy-after")
+
+    def held(name, r):
+        if name == "no-change":
+            return r is not None and not preview_shown(r)
+        if name == "escape":
+            return "preview-row" in preview_shown(r) and "preview e7" in preview_shown(r)
+        row, at = place[name]
+        return preview_at(r, row, page_of[name], at)
+    ev, seen = held_drops("drop-preview", rows, drops, held, busy)
+    R = seen["rects"]
+    check("drop preview: control: every drag was made", seen["steps"] == [d[0] for d in drops], seen["steps"])
+    start = R.get("start") or {}
+    check("drop preview: the old marks are gone (no div#marker, no div#insert), and nothing is previewed before a drag",
+          bool(start) and "div#marker" not in start and "div#insert" not in start and not preview_shown(start),
+          {k: v for k, v in start.items() if k in ("div#marker", "div#insert") or k.startswith("preview")})
+    for d in drops:
+        name, page = d[0], d[1]
+        after = R.get(f"{name}-after")
+        check(f"drop preview, {name}: once the drag has ended, no preview is left, and {page}'s pill is shown",
+              after is not None and not preview_shown(after) and shown_in_pane(after, f"pill {page}"),
+              (preview_shown(after), (after or {}).get(f"pill {page}")))
+        if name in place:
+            row, at = place[name]
+            # With where the pane last saw the drag's motion (nav#list's
+            # data-over) and where it was held, in the pane's coordinates.
+            held_at = ((seen["raw"].get(f"{name}-held") or {}).get("nav#list") or {}).get("over")
+            known(f"drop preview, {name}: held on the {'left' if d[3] < 0.5 else 'right'} half of {d[2]}'s pill, the "
+                  f"pane shows {page} at place {at} of row {row}", seen["held"].get(name) is True,
+                  (preview_shown(R.get(f"{name}-held")), "last motion seen at", held_at, "held at",
+                   held_point(R, name, d)))
+            check(f"drop preview, {name}: ... and dropped there, it sends MovePage {{ page: {page}, row: {row}, at: {at} }}",
+                  seen["msgs"].get(name) == [f'MovePage {{ page: "{page}", row: "{row}", at: {at} }}'], seen["msgs"].get(name))
+    known("drop preview, escape: held on the full row e2's inner area, the pane shows e7 in a new row (D179)",
+          seen["held"].get("escape") is True, preview_shown(R.get("escape-held")))
+
+    def pills_of(r):
+        return sorted((v[0][1], v[0][0], k) for k, v in (r or {}).items() if k.startswith("pill ") and v and v[1] is True)
+    for name in ("escape", "no-change"):
+        steps = seen["steps"]
+        before = R.get(steps[steps.index(name) - 1] + "-after") if name in steps else None
+        after = R.get(f"{name}-after")
+        check(f"drop preview, {name}: nothing is sent, and the pills stand as before the drag",
+              name in steps and seen["msgs"].get(name) == [] and before is not None
+              and pills_of(after) == pills_of(before), (seen["msgs"].get(name), pills_of(before), pills_of(after)))
+    raw, T = seen["raw"], seen["t"]
+    busy_of = lambda name: ((raw.get(name) or {}).get("nav#list") or {}).get("busy")  # noqa: E731
+    check("drop preview, busy: control: the drop of e1 below the last row was sent while the answer was held",
+          "busy" in T and any(e["event"] == "pane-message" and e["detail"]["message"].startswith('MoveOut { page: "e1"')
+                              and e["t"] >= T["busy"] for e in ev), T.get("busy"))
+    check("drop preview, busy: while the drop is unanswered, the list is marked busy (aria-busy)",
+          busy_of("busy-held") == "true", busy_of("busy-held"))
+    tried = [e["detail"]["message"] for e in ev if e["event"] == "pane-message" and "busy-try" in T
+             and e["t"] >= T["busy-try"] and e["detail"]["message"] != "Ready"]
+    check("drop preview, busy: a drag of e11 tried before the answer doesn't start: nothing is sent", "busy-try" in T
+          and tried == [], tried)
+    final = pane_rows(last_pane(ev, 0))
+    check("drop preview, busy: once the answer comes, e1 is in a new last row, e11 still in e2, and the list isn't busy",
+          bool(final) and final[-1] == (final[-1][0], ["e1"]) and ("e2", ["e11", "e17"]) in final
+          and busy_of("busy-after") is None and not preview_shown(R.get("busy-after")), (final, busy_of("busy-after")))
+    check("drop preview: the rows end as the drops put them (e2: e11 | e17 once e1 left, e4: e9 | e15 | e3, "
+          "e6: e13 | e5 | e7)",
+          ("e2", ["e11", "e17"]) in final and ("e4", ["e9", "e15", "e3"]) in final
+          and ("e6", ["e13", "e5", "e7"]) in final, final)
+
+
+def held_point(R, name, drop):
+    """Where held_drops held drag `drop` ((name, page, onto, fx, ...)), in
+    the pane's coordinates: (fx, 0.5) of `onto`'s pill as the pane drew it
+    before the drag (its answer before `name`), as "x,y"."""
+    names = list(R)
+    i = names.index(f"{name}-held") if f"{name}-held" in names else -1
+    before = R.get(names[i - 1]) if i > 0 else None
+    r = ((before or {}).get(f"pill {drop[2]}") or (None,))[0]
+    return f"{round(r[0] + r[2] * drop[3])},{round(r[1] + r[3] / 2)}" if r else None
+
+
+def held_drops(label, rows, drops, held_ok=None, tail=None):
+    """Real held drags of pills in the pane (as rows-drops makes them):
+    rows from the file `rows`, e2 selected, the pane open. Each drop is
+    (name, page, onto, fx): the pill of `page` dragged onto the point at
+    (fx, 0.5) of `onto`'s pill (a pill's left half before it, its right
+    half after it, D179), held there until `held_ok(name, answer)` says
+    the pane shows the drop (asked again at each redraw, `settled`; with no
+    `held_ok`, not waited for), then released. Returns (events, seen):
+    seen["msgs"][name] the pane's messages from that drag until the next,
+    seen["held"][name] whether the held pane was seen right, and
+    seen["rects"] every pane answer, and seen["raw"] its items as the hook
+    gave them. `tail(st, rects, bo, seen)`, if given, runs after the
+    drops, in the same run."""
+    reset_server_log()
+    data = WORK / f"{label}-{time.time_ns()}"
+    write_rows(data, rows)
+    seen = {"rects": {}, "t": {}, "held": {}, "steps": [], "raw": {}}
+    PANE_AREA = (PANE_AT[0], PANE_AT[1], 300, 756)  # on the screen (ui::PANE_WIDTH; the window is at 0, 0)
+
+    def drive(st):
+        wid = window_id()
+        if not wid or not logged(lambda e: e["event"] == "pane-message" and e["detail"]["message"] == "Ready",
+                                 "the pane to be ready"):
+            return
+        xdo("mousemove", "--window", wid, "700", "600")
+        bo = window_origin(wid)
+
+        def rects(name):
+            t = st.send("pane-rects", name)
+            hit = logged(lambda e: e["event"] == "pane-rects" and e["detail"]["label"] == name,
+                         f"the pane's answer {name}", after=t)
+            seen["rects"][name] = pane_items([hit], name) if hit else None
+            items = hit["detail"]["items"] if hit else None
+            seen["raw"][name] = {i.get("mako"): i for i in items if isinstance(i, dict)} if isinstance(items, list) else None
+            return seen["rects"][name]
+
+        def mark():
+            XCONN.drain()
+            return XCONN.drawn_count
+
+        now = "start"
+        if not rects(now):
+            return
+        for name, page, onto, fx, *how in drops:
+            how = how[0] if how else "drop"
+            src = pane_point(seen["rects"], bo, now, f"pill {page}")
+            dst = pane_point(seen["rects"], bo, now, f"pill {onto}", fx, 0.5)
+            if not (src and dst):
+                break
+            seen["steps"].append(name)
+            seen["t"][name] = time.time()
+            began = press_and_begin(*src, [(src[0], src[1] + 3 * i) for i in range(1, 6)], PANE_DRAG_START)
+            p = (src[0], src[1] + 15)
+            for i in range(1, 11):
+                xdo("mousemove", str(p[0] + (dst[0] - p[0]) * i // 10), str(p[1] + (dst[1] - p[1]) * i // 10))
+            # The last step again, a pixel off and back, so the pane is
+            # sent a motion at the target itself after the path's: a held
+            # check then tells a motion lagging behind from a wrong drop.
+            xdo("mousemove", str(dst[0]), str(dst[1] + 1))
+            xdo("mousemove", str(dst[0]), str(dst[1]))
+            if held_ok:
+                seen["held"][name] = settled(rects, f"{name}-held", dst, lambda r, name=name: held_ok(name, r), mark,
+                                             lambda since: drawn_after(PANE_AREA, f"the pane redrawn for {name}", since))
+            if how == "escape":
+                xdo("key", "Escape")
+            release_and_end(began)
+            if how != "drop":
+                # Nothing is sent: the pane is asked once the drag has
+                # ended, and answers in order, after any message it sent.
+                now = f"{name}-after"
+                rects(now)
+                continue
+            msg = logged(lambda e: e["event"] == "pane-message" and e["detail"]["message"] != "Ready",
+                         f"the pane's message for {name}", after=seen["t"][name])
+            if msg:
+                logged(lambda e: e["event"] == "pane", f"the pane's state after {name}", after=msg["t"])
+            now = f"{name}-after"
+            rects(now)
+        if tail:
+            seen["t"]["tail"] = time.time()
+            tail(st, rects, bo, seen)
+
+    log = steps_run(None, with_setup([("bar", {"type": "toggle-pane"}), ("pane", {"type": "select", "row": "e2"})], drive),
+                    data_dir=data)
+    ev = events(log)
+    steps = seen["steps"]
+    seen["msgs"] = {}
+    for i, name in enumerate(steps):
+        a = seen["t"].get(name)
+        b = seen["t"].get(steps[i + 1]) if i + 1 < len(steps) else seen["t"].get("tail")
+        seen["msgs"][name] = [e["detail"]["message"] for e in ev if e["event"] == "pane-message" and e["t"] >= a
+                              and (b is None or e["t"] < b) and e["detail"]["message"] != "Ready"
+                              and not e["detail"]["message"].startswith("Select")]
+    return ev, seen
+
+
+def scenario_reorder():
+    """M5 part 2's T1, round 2 (the Human, on the Mac: "moving a page right
+    doesn't work"; "a page can't be dragged into the third place of a row
+    of two"): every kind of move within a row, and into a pair's third
+    place, with the real mouse, by D179's rule (a pill's left half before
+    it, its right half after it). Row e2 is e1 | e3 | e5, row e8 is e7 |
+    e9, row e10 holds e11 alone.
+    1. one right: e1 onto e3's right half: e3 | e1 | e5.
+    2. to the end: e3 onto e5's right half: e1 | e5 | e3.
+    3. one left: e3 onto e5's left half: e1 | e3 | e5.
+    4. one right, from the middle: e3 onto e5's right half: e1 | e5 | e3.
+    5. a pair's first to its end: e7 onto e9's right half: e9 | e7.
+    6. into the third place of a pair: e11 onto e7's right half:
+       e9 | e7 | e11.
+    The drops' messages and the rows they make are checked. What the pane
+    shows while each is held (the drop preview: the page at its new place)
+    is a known limit of this setup, as in rows-drops, reported KNOWN."""
+    rows = [("e2", ("e1", "http://localhost:8080/bright?n=1", "page"), ("e3", "http://localhost:8080/bright?n=3", "page")),
+            ("e6", ("e5", "http://localhost:8080/bright?n=5", "page"), None),
+            ("e8", ("e7", "http://localhost:8080/bright?n=7", "page"), ("e9", "http://localhost:8080/bright?n=9", "page")),
+            ("e10", ("e11", "http://localhost:8080/bright?n=11", "page"), None)]
+    # e5 joins e2 first, as the drop makes it (the file holds two a row).
+    drops = [("setup", "e5", "e3", 0.75), ("one-right", "e1", "e3", 0.75), ("to-end", "e3", "e5", 0.75),
+             ("one-left", "e3", "e5", 0.25), ("middle-right", "e3", "e5", 0.75), ("pair-end", "e7", "e9", 0.75),
+             ("pair-third", "e11", "e7", 0.75)]
+    want = {"setup": ('MovePage { page: "e5", row: "e2", at: 2 }', ["e1", "e3", "e5"]),
+            "one-right": ('MovePage { page: "e1", row: "e2", at: 1 }', ["e3", "e1", "e5"]),
+            "to-end": ('MovePage { page: "e3", row: "e2", at: 2 }', ["e1", "e5", "e3"]),
+            "one-left": ('MovePage { page: "e3", row: "e2", at: 1 }', ["e1", "e3", "e5"]),
+            "middle-right": ('MovePage { page: "e3", row: "e2", at: 2 }', ["e1", "e5", "e3"]),
+            "pair-end": ('MovePage { page: "e7", row: "e8", at: 1 }', ["e9", "e7"]),
+            "pair-third": ('MovePage { page: "e11", row: "e8", at: 2 }', ["e9", "e7", "e11"])}
+    place = {"setup": ("e2", 2), "one-right": ("e2", 1), "to-end": ("e2", 2), "one-left": ("e2", 1),
+             "middle-right": ("e2", 2), "pair-end": ("e8", 1), "pair-third": ("e8", 2)}
+    page_of = {d[0]: d[1] for d in drops}
+    ev, seen = held_drops("reorder", rows, drops,
+                          lambda name, r: preview_at(r, place[name][0], page_of[name], place[name][1]))
+    check("reorder: control: every drag was made", seen["steps"] == [d[0] for d in drops], seen["steps"])
+    for name, page, onto, fx in drops:
+        msg, order = want[name]
+        known(f"reorder, {name}: while held there, the pane previews {page} at place {place[name][1]} of row "
+              f"{place[name][0]}", seen["held"].get(name) is True, marker_box(seen["rects"].get(f"{name}-held")))
+        row = "e8" if name.startswith("pair") else "e2"
+        check(f"reorder, {name}: {page} dropped on the {'left' if fx < 0.5 else 'right'} half of {onto}'s pill sends {msg}",
+              seen["msgs"].get(name) == [msg], seen["msgs"].get(name))
+        after = seen["rects"].get(f"{name}-after") or {}
+        drawn = sorted((r[0][0], k[5:]) for k, r in after.items() if k.startswith("pill ") and r and isinstance(r[0], list)
+                       and row_box(after, row) and in_row(r[0], row_box(after, row)))
+        check(f"reorder, {name}: ... and the pane then draws row {row} as {' | '.join(order)}",
+              [p for _, p in drawn] == order, drawn)
+
+
 def scenario_rows_dividers():
     """T0b, D177, D39: a row of three pages and its two dividers. Rows e2:
     e1 (red) | e3 (blue), e4: e5, e6: e7; pane closed, 1200 wide. A pane
@@ -9723,7 +10504,7 @@ def rgb_at(wid, points):
 
 
 def hue(rgb):
-    """"red" or "blue" for a point showing one of the two pages (dimmed or not), else "other"."""
+    """"red" or "blue" for a point showing one of the two pages, else "other"."""
     if not rgb:
         return None
     r, g, b = rgb
@@ -11256,7 +12037,7 @@ def scenario_fullscreen_restore():
     """D66 on Linux, Simplify T6 review: a page of a pair goes full screen
     in the main window, which shows only it: no bar, no pane, not the
     pair's other page. Leaving puts the main window back exactly: the pair,
-    the pane open, the focus on the left, the right dimmed, the divider
+    the pane open, the focus on the left (its outline, D176), the divider
     dragged off the middle, all observed in its pixels. Then (below) a
     terminal in another row ends by itself while the page is full screen."""
     data = WORK / f"fs-restore-{time.time_ns()}"
@@ -11275,7 +12056,10 @@ def scenario_fullscreen_restore():
         # The pane is open, so the split isn't split_at(x): the drag is
         # done once the browser has arranged the pair off the middle.
         t = time.time()
-        pointer_drag([x, x - 60, x - 120, x - 160], 400, rec, follows=False)
+        # Dragged right of the middle: with the pane 300 wide (D181), a
+        # drag of 160 to the left left the page too narrow for its word,
+        # which OCR then couldn't read.
+        pointer_drag([x, x + 60, x + 120, x + 160], 400, rec, follows=False)
         moved = wait_for(before, lambda e: e["event"] == "arrange" and e["detail"]["shown"] == ["e1", "e3"]
                          and isinstance(arranged_at(e["detail"], 0), list) and isinstance(arranged_at(e["detail"], 1), list)
                          and abs(arranged_at(e["detail"], 0)[2] - arranged_at(e["detail"], 1)[2]) > 40, "the split dragged", after=t)
@@ -11291,6 +12075,14 @@ def scenario_fullscreen_restore():
                                     lambda sh: (lambda o: all(w in o for w in ("page", "public.test", "bright")))(ocr(sh)),
                                     "the page's word, the address and the pane on screen")
         seen["ocr_before"] = ocr(seen["shot_before"])
+        # The outline is where the views are now: the drag's last motions
+        # may have moved the split after the arrangement read above.
+        def now_left():
+            a = [e["detail"] for e in events(latest_log(before)) if e["event"] == "arrange"
+                 and e["detail"]["shown"] == ["e1", "e3"]]
+            return arranged_at(a[-1], 0) if a else left
+        seen["outline_before"] = shows(lambda: outline_read(wid, [now_left()]), lambda v: outlined(v, 0),
+                                       "the outline around the left page")
         seen["t_click"] = time.time()
         xdo("click", "1")
         wait_server(lambda p: p.startswith("/report/fs-state?in=1"), "the page in full screen", after=seen["t_click"])
@@ -11309,6 +12101,10 @@ def scenario_fullscreen_restore():
                                    lambda sh: shot_difference(seen["shot_before"], sh) <= SAME_SHOT and "page" in ocr(sh),
                                    "the main window to look as before")
         seen["ocr_after"] = ocr(seen["shot_after"])
+        # The outline is back on the left page, the active viewer: read
+        # where it is drawn, not only as part of the whole window's look.
+        seen["outline_after"] = shows(lambda: outline_read(wid, [now_left()]), lambda v: outlined(v, 0),
+                                      "the outline around the left page again")
 
     reset_server_log()
     with fullscreen_wm():
@@ -11319,12 +12115,16 @@ def scenario_fullscreen_restore():
     t_click, t_esc, main = seen.get("t_click"), seen.get("t_esc"), seen.get("main")
     print(f"     restore: before {b}\n     restore: reports {[p for _, p in fs_reports()]}")
     print(f"     restore: OCR before {seen.get('ocr_before', '')[:200]!r}, during {seen.get('ocr_during', '')[:200]!r}")
-    ok_before = b and b["pane"] and b["shown"] == ["e1", "e3"] and b["focus"] == "e1" and b["dimmed"] == ["e3"] \
+    ok_before = b and b["pane"] and b["shown"] == ["e1", "e3"] and b["focus"] == "e1" and b.get("outline") == arranged_at(b, 0) \
         and isinstance(arranged_at(b, 0), list) and isinstance(arranged_at(b, 1), list) and abs(arranged_at(b, 0)[2] - arranged_at(b, 1)[2]) > 40
-    check("restore: control: before full screen, a pair with the pane open, left focused, right dimmed, "
+    check("restore: control: before full screen, a pair with the pane open, left focused and outlined, "
           "the divider off the middle", ok_before, b)
     # Control: OCR reads the bar (the address) and the pane (the right
     # page's title) before full screen.
+    check("restore: control: before full screen, the outline is read around the left page (D176)",
+          outlined(seen.get("outline_before"), 0), seen.get("outline_before"))
+    check("restore: after Esc, the outline is around the left page again, read where it is drawn (D176)",
+          outlined(seen.get("outline_after"), 0), seen.get("outline_after"))
     check("restore: control: OCR reads the page's word, the address and the pane before full screen",
           all(w in seen.get("ocr_before", "") for w in ("page", "public.test", "bright")), seen.get("ocr_before", "")[:200])
     entered = t_click is not None and any(s[1] for s in states if t_click <= s[0] < t_esc)
@@ -13368,11 +14168,14 @@ def scenario_downloads():
         # addresses all went to e1, the page the first one made.
         if new_terminal(st, entry="e3"):
             button_seen(st, "a terminal focused", 1200, out["button"])
+        # The narrowest window the layout is for, MIN_WIDTH (500 since
+        # D181's 300 px pane; ui.md): a narrower one is laid out as it and
+        # clipped, by design.
         t = time.time()
-        xdo("windowsize", wid, "480", "400")
-        if logged(lambda e: e["event"] == "layout" and e["detail"]["width"] == 480, "the views laid out at 480 wide",
+        xdo("windowsize", wid, "500", "400")
+        if logged(lambda e: e["event"] == "layout" and e["detail"]["width"] == 500, "the views laid out at 500 wide",
                   after=t):
-            button_seen(st, "a narrow window (480 wide)", 480, out["button"])
+            button_seen(st, "a narrow window (500 wide, the minimum)", 500, out["button"])
 
     log = steps_run(None, drive, data_dir=data, cwd=str(cwd), extra={"HOME": str(home), "MAKO_TEST_SHELL": BASH})
     ev = events(log)
@@ -13401,7 +14204,7 @@ def scenario_downloads():
 
     # The button.
     for state in ["the empty view", "a page shown, after a download", "the list open", "a download running",
-                  "the pane open", "a terminal focused", "a narrow window (480 wide)"]:
+                  "the pane open", "a terminal focused", "a narrow window (500 wide, the minimum)"]:
         ok, r = out["button"].get(state, (False, "not read"))
         check(f"{label}: the Downloads button is on the bar and visible: {state}", ok, r)
 
@@ -19985,6 +20788,612 @@ def scenario_blocklists_caps():
               "WebKit accepted stays)", blocked_ok(r.get("p3"), blocked=LISTED | {"second"}), r.get("p3"))
         no_real_requests(real, label)
 
+# M5 part 2, T6: trusted mode's cookies and history (D167, D168), and
+# clearing them (D180's Clear Browsing Data…, the mechanism; the menu item
+# is T9's).
+#
+# The test-log events these scenarios read, besides the M3 ones:
+#   untrusted-store        {entry, store}: a web page's view was made with a
+#                          site-data store of its own, in memory (D46), as
+#                          every untrusted page's is; `store` numbers it in
+#                          the run (Linux; macOS logs view-built instead)
+#   untrusted-store-freed  {store}: that store is gone (freed by the engine)
+#   history-visit          {entry, url, title}: a visit appended to
+#                          history.toml (title null when none was known)
+#   history-damaged        {kept, recording}: at launch, a history.toml that
+#                          couldn't be read was set aside as `kept`
+#   cleared                {what, ok}: a "clear" step ("history", "cookies"
+#                          or "cache") is done: the engine has answered
+#
+# A "clear" step (main.md, "The script") clears one of the three, as
+# Clear Browsing Data… will (T9).
+
+T6_BASE = "http://localhost:8080"
+
+
+def cookies_sent(url, a, b=None):
+    """The Cookie headers the test server got for `url` (its path and
+    query, as the server logs a request) at or after `a` and before `b`."""
+    parts = urllib.parse.urlsplit(url)
+    return [e["cookie"] for e in pages_asked(parts.path + (f"?{parts.query}" if parts.query else ""), a, b)]
+
+
+def cookie_names(header):
+    """The names in a Cookie header."""
+    return sorted(p.split("=", 1)[0].strip() for p in header.split(";") if p.strip())
+
+
+def go(st, url):
+    """Types `url` into the bar (the focused page) and waits for it to finish
+    loading; returns the time the step was handled, or None."""
+    nav = handled(st, "bar", {"type": "navigate", "input": url})
+    return nav["t"] if nav and finished(url, nav["t"]) else None
+
+
+def store_of(entry, after):
+    """The number of the untrusted store made for `entry` at or after `after`, or None."""
+    e = logged(is_event("untrusted-store", entry=entry), f"{entry}'s untrusted store", after=after)
+    return e and e["detail"]["store"]
+
+
+def freed(store, after, what):
+    """Waits for the untrusted store `store` to be freed at or after `after`."""
+    return store is not None and logged(is_event("untrusted-store-freed", store=store), what, after=after)
+
+
+def files_holding(folder, needles, skip=()):
+    """The files under `folder` (relative names, `skip` left out) whose bytes hold any of `needles`."""
+    out = []
+    for f in sorted(folder.rglob("*")):
+        rel = str(f.relative_to(folder))
+        if f.is_file() and rel not in skip:
+            data = f.read_bytes()
+            if any(n.encode() in data for n in needles):
+                out.append(rel)
+    return out
+
+
+def written_outside(home):
+    """Every file written in the run's home folder (the browser's whole world
+    outside its data folder), left out: the GPU driver's shader cache and
+    GStreamer's registry of its plugins (the graphics and media stacks',
+    not web stores), and the Downloads folder (where downloads go, D94)."""
+    left_out = [(".cache", "mesa_shader_cache"), (".cache", "gstreamer-1.0"), ("Downloads",)]
+    return sorted(str(f.relative_to(home)) for f in home.rglob("*")
+                  if f.is_file() and not any(f.relative_to(home).parts[:len(p)] == p for p in left_out))
+
+
+def scenario_trusted_cookies():
+    """D167 (T6): trusted pages keep WebKit's saved store; an untrusted
+    page's cookies go at the first of its row closing, the browser
+    quitting, or the switch flipped to trusted (D154: the one switch).
+
+    Run 1. Rows e2 (e1, /cookie-named?n=mkuA) and e4 (e3,
+    /cookie-named?n=mktA). Untrusted, e1 sets mkuA and, at /seen?at=r1-u,
+    sends it (the control: the store works). Flipped to trusted: e1 loads
+    again without it, and its untrusted store is freed. e3, trusted, sets
+    mktA and sends it at /seen?at=r1-t; the cookie probe finds it in e3's
+    view and not in the bar's or the pane's (D28). A download from e3
+    while two trusted pages live is listed once. Flipped back: e3 loads
+    again without mktA (trusted cookies aren't untrusted pages'), and sets
+    mkuB untrusted; the run quits untrusted. The data folder then holds the
+    trusted store (web-data), with no file holding either untrusted
+    cookie, and nothing is written outside it.
+
+    Run 2, a relaunch on the same folder, rows e2 (e1, /seen?at=r2-a) and
+    e4 (e3, /seen?at=r2-b). Untrusted, e1 sends no cookie (mkuA and mkuB
+    went; mktA is the trusted store's). Flipped to trusted, e1 sends mktA
+    only: the trusted cookie survived the restart, and neither untrusted
+    one is there. Flipped back, e3 (untrusted) sets mkuC; its row closed,
+    its store is freed, and e1's, in a row still open, is not."""
+    reset_server_log()
+    label = "trusted cookies"
+    b = T6_BASE
+    data = WORK / f"trusted-cookies-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", f"{b}/cookie-named?n=mkuA", "page"), None),
+                      ("e4", ("e3", f"{b}/cookie-named?n=mktA", "page"), None)])
+    extra = {"MAKO_TEST_COOKIE_PROBE": b + "/"}
+    s = {}
+
+    def run1(st):
+        if not bar_ready():
+            return
+        sel = handled(st, "pane", {"type": "select", "row": "e2"})
+        if not (sel and finished(f"{b}/cookie-named?n=mkuA", sel["t"])):
+            return
+        s["e1 store"] = store_of("e1", sel["t"])
+        s["t r1-u"] = go(st, f"{b}/seen?at=r1-u")
+        f = s["flip 1"] = flip(st, True)
+        if not (f and s["t r1-u"]):
+            return
+        s["r1-u again"] = finished(f"{b}/seen?at=r1-u", f["t"])
+        s["e1 freed at flip"] = freed(s["e1 store"], f["t"], "e1's untrusted store to be freed after the flip")
+        sel = handled(st, "pane", {"type": "select", "row": "e4"})
+        if not (sel and finished(f"{b}/cookie-named?n=mktA", sel["t"])):
+            return
+        s["probe"] = logged(lambda e: e["event"] == "cookie-probe" and "mktA" in e["detail"]["content"],
+                            "the cookie probe to find mktA in e3's view", after=sel["t"])
+        s["t r1-t"] = go(st, f"{b}/seen?at=r1-t")
+        # A download from e3, with e1 trusted too: the trusted store's
+        # downloads are followed once, and placed by the browser's own
+        # download hook (D112, D123): a suggested name that isn't a plain
+        # file name ("..") is saved as `download` in ~/Downloads, which the
+        # run's home folder doesn't have until the hook makes it. Without
+        # the hook on the trusted store, WebKit's own default places it.
+        t = time.time()
+        st.send("bar", {"type": "navigate", "input": f"{b}/dl/file?name=..&size=10&fill=mk"})
+        s["download"] = dl_latest(lambda i: i.get("state") == "finished", "the trusted page's download to finish", after=t)
+        s["t download"] = t
+        f2 = s["flip 2"] = flip(st, False)
+        if not f2:
+            return
+        s["r1-t again"] = finished(f"{b}/seen?at=r1-t", f2["t"])
+        s["t mkuB"] = go(st, f"{b}/cookie-named?n=mkuB")
+
+    steps_run(None, run1, data_dir=data, extra=extra)
+    home1 = LAST_HOME["path"]
+    t1 = s.get("flip 1") and s["flip 1"]["t"]
+    sent = cookies_sent(f"{b}/seen?at=r1-u", 0, t1)
+    check(f"{label}: control: an untrusted page sends the cookie it set (mkuA)",
+          bool(sent) and all("mkuA=yes" in c for c in sent), sent)
+    again = cookies_sent(f"{b}/seen?at=r1-u", t1) if t1 else None
+    check(f"{label}: flipped to trusted, the page loads again without its untrusted cookie",
+          bool(s.get("r1-u again")) and again and all("mkuA" not in c for c in again), again)
+    check(f"{label}: ... and its untrusted store is freed (untrusted-store-freed)",
+          bool(s.get("e1 freed at flip")), (s.get("e1 store"), s.get("e1 freed at flip")))
+    sent = cookies_sent(f"{b}/seen?at=r1-t", 0, s.get("flip 2") and s["flip 2"]["t"])
+    check(f"{label}: control: a trusted page sends the cookie it set (mktA)",
+          bool(sent) and all("mktA=yes" in c for c in sent), sent)
+    pr = s.get("probe") and s["probe"]["detail"]
+    check(f"{label}: the cookie probe finds the trusted cookie in the page's view, and not in the bar's or the pane's (D28)",
+          bool(pr) and "mktA" in pr["content"] and pr["chrome"] == [] and pr["pane"] == [], pr)
+    dl = [d for d in dl_states(events(CURRENT.get("log")), s.get("t download"))]
+    names = {i.get("id") for d in dl for i in dl_items(d)}
+    check(f"{label}: a trusted page's download, with two trusted pages living, is listed once",
+          bool(s.get("download")) and len(names) == 1, (s.get("download"), names))
+    saved = home1 / "Downloads" / "download"
+    got = s.get("download") or {}
+    check(f"{label}: ... placed by the browser's own hook (D112, D123): a name that isn't a plain file name is "
+          "saved as `download` in ~/Downloads, which the hook made",
+          got.get("path") == str(saved) and saved.is_file() and saved.read_bytes() == dl_body("mk", 10),
+          (got.get("path"), sorted(str(p.relative_to(home1)) for p in home1.rglob("*") if p.is_file())[:20]))
+    t2 = s.get("flip 2") and s["flip 2"]["t"]
+    again = cookies_sent(f"{b}/seen?at=r1-t", t2) if t2 else None
+    check(f"{label}: flipped back, the page loads again without the trusted store's cookie",
+          bool(s.get("r1-t again")) and again and all("mktA" not in c for c in again), again)
+    check(f"{label}: control: untrusted again, the page set mkuB", bool(s.get("t mkuB")), s.get("t mkuB"))
+    check(f"{label}: the trusted store is kept in the data folder (web-data)",
+          (data / "web-data").is_dir() and any(f.is_file() for f in (data / "web-data").rglob("*")),
+          sorted(str(p.relative_to(data)) for p in data.rglob("*"))[:40])
+    holding = files_holding(data, ["mkuA", "mkuB"], skip=("navigator.toml",))
+    check(f"{label}: no file in the data folder holds an untrusted cookie", holding == [], holding)
+    check(f"{label}: nothing is written outside the data folder, trusted pages included", written_outside(home1) == [],
+          written_outside(home1))
+
+    write_rows(data, [("e2", ("e1", f"{b}/seen?at=r2-a", "page"), None),
+                      ("e4", ("e3", f"{b}/seen?at=r2-b", "page"), None)])
+    reset_server_log()
+    r = {}
+
+    def run2(st):
+        if not bar_ready():
+            return
+        sel = handled(st, "pane", {"type": "select", "row": "e2"})
+        if not (sel and finished(f"{b}/seen?at=r2-a", sel["t"])):
+            return
+        r["e1 store"] = store_of("e1", sel["t"])
+        f = r["flip 1"] = flip(st, True)
+        if not (f and finished(f"{b}/seen?at=r2-a", f["t"])):
+            return
+        f2 = r["flip 2"] = flip(st, False)
+        if not (f2 and finished(f"{b}/seen?at=r2-a", f2["t"])):
+            return
+        r["e1 store 2"] = store_of("e1", f2["t"])
+        sel = handled(st, "pane", {"type": "select", "row": "e4"})
+        if not (sel and finished(f"{b}/seen?at=r2-b", sel["t"])):
+            return
+        r["e3 store"] = store_of("e3", sel["t"])
+        if not go(st, f"{b}/cookie-named?n=mkuC"):
+            return
+        c = r["close"] = handled(st, "pane", {"type": "close", "page": "e3"})
+        if not c:
+            return
+        r["e3 freed"] = freed(r["e3 store"], c["t"], "e3's untrusted store to be freed once its row closed")
+        # e1's store, in a row still open, must not go: watched 1 s.
+        watch_on(c["t"], 1.0)
+        r["t end"] = time.time()
+
+    steps_run(None, run2, data_dir=data, extra=extra)
+    f1 = r.get("flip 1") and r["flip 1"]["t"]
+    f2 = r.get("flip 2") and r["flip 2"]["t"]
+    before = cookies_sent(f"{b}/seen?at=r2-a", 0, f1)
+    check(f"{label}: after a relaunch, untrusted, the page sends no cookie (the untrusted ones went at quit and at "
+          "the flip; the trusted one is the trusted store's)", bool(before) and all(c == "" for c in before), before)
+    trusted = cookies_sent(f"{b}/seen?at=r2-a", f1, f2) if f1 else None
+    check(f"{label}: after a relaunch, trusted, the page sends the trusted cookie and only it: a trusted login survives "
+          "a restart, an untrusted one doesn't", bool(trusted) and all(cookie_names(c) == ["mktA"] for c in trusted), trusted)
+    check(f"{label}: an untrusted page's store is freed once its row closes",
+          bool(r.get("e3 freed")), (r.get("e3 store"), r.get("e3 freed")))
+    left = r.get("e1 store 2")
+    still = [e for e in events(CURRENT.get("log")) if e["event"] == "untrusted-store-freed"
+             and e["detail"]["store"] == left and r.get("t end") and e["t"] < r["t end"]]
+    check(f"{label}: ... and a page's store in a row still open is not", left is not None and still == [], (left, still))
+
+
+def history_visits(data):
+    """The visits in data/history.toml as (url, title), and the parsed file
+    (None if there is no file, "damaged" if it isn't TOML)."""
+    import tomllib
+    f = data / "history.toml"
+    if not f.exists():
+        return [], None
+    try:
+        doc = tomllib.loads(f.read_text())
+    except tomllib.TOMLDecodeError as e:
+        return [], f"damaged: {e}"
+    return [(v.get("url"), v.get("title")) for v in doc.get("visit", [])], doc
+
+
+def scenario_history():
+    """D168 (T6): trusted visits only are appended to history.toml, one
+    [[visit]] table each, with the page's title and the commit's time in
+    UTC; the file is only ever appended; a damaged one is set aside.
+
+    Run 1, rows e2 (e1, /hist?n=a). Untrusted, e1 loads /hist?n=a and then
+    /hist?n=u1: no file is written. Flipped to trusted, e1 loads /hist?n=a
+    again (a visit), then /hist-frame (a visit; its frame isn't one), and
+    /hist?n=b (a visit). Flipped back, /hist?n=u2: not written. The file
+    then parses as TOML: version 1, three visits in order, each with its
+    title and a time in the run, written as a TOML date-time in UTC.
+
+    Run 2, a relaunch: flipped to trusted, e1 loads /hist?n=c: the file is
+    the first run's text with one visit after it.
+
+    Run 3, a relaunch with the file damaged (cut inside a table): the
+    browser starts, the file is set aside whole (history-damaged, a
+    history.toml.damaged-* beside it), the pane says so, and a trusted
+    visit starts a new file holding only it."""
+    reset_server_log()
+    label = "history"
+    b = T6_BASE
+    data = WORK / f"history-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", f"{b}/hist?n=a", "page"), None)])
+    s = {}
+
+    def run1(st):
+        if not bar_ready():
+            return
+        sel = handled(st, "pane", {"type": "select", "row": "e2"})
+        if not (sel and finished(f"{b}/hist?n=a", sel["t"]) and go(st, f"{b}/hist?n=u1")):
+            return
+        s["untrusted file"] = (data / "history.toml").exists()
+        s["t0"] = time.time()
+        f = flip(st, True)
+        if not (f and finished(f"{b}/hist?n=u1", f["t"])):
+            return
+        for url in (f"{b}/hist?n=a", f"{b}/hist-frame", f"{b}/hist?n=b"):
+            if not go(st, url):
+                return
+        s["visits"] = logged(lambda e: e["event"] == "history-visit" and e["detail"]["url"] == f"{b}/hist?n=b",
+                             "the last trusted visit to be written")
+        f2 = flip(st, False)
+        if not (f2 and finished(f"{b}/hist?n=b", f2["t"]) and go(st, f"{b}/hist?n=u2")):
+            return
+        s["t1"] = time.time()
+
+    steps_run(None, run1, data_dir=data)
+    visits, doc = history_visits(data)
+    check(f"{label}: untrusted visits make no file", s.get("untrusted file") is False, s.get("untrusted file"))
+    check(f"{label}: the file parses as TOML, version 1", isinstance(doc, dict) and doc.get("version") == 1, doc)
+    # The flip's own load of e1 (its address then, /hist?n=u1) is a trusted
+    # visit too.
+    want = [(f"{b}/hist?n=u1", "hist u1"), (f"{b}/hist?n=a", "hist a"), (f"{b}/hist-frame", "hist frame"),
+            (f"{b}/hist?n=b", "hist b")]
+    check(f"{label}: trusted visits only, top-level only, in order, each with its title", visits == want,
+          (visits, want))
+    times = [v.get("time") for v in (doc.get("visit", []) if isinstance(doc, dict) else [])]
+    import datetime as _dt
+    ok_times = bool(times) and all(isinstance(t, _dt.datetime) and t.utcoffset() == _dt.timedelta(0)
+                                   and s.get("t0", 0) - 1 <= t.timestamp() <= s.get("t1", 0) + 1 for t in times)
+    check(f"{label}: each visit's time is a TOML date-time in UTC, within the run", ok_times, times)
+    text1 = (data / "history.toml").read_text() if (data / "history.toml").exists() else ""
+    check(f"{label}: the untrusted visits' addresses are nowhere in the file", "n=u2" not in text1 and text1 != "",
+          text1[-300:])
+
+    def run2(st):
+        if not bar_ready():
+            return
+        f = flip(st, True)
+        sel = f and handled(st, "pane", {"type": "select", "row": "e2"})
+        if not (sel and finished(f"{b}/hist?n=u2", sel["t"])):
+            return
+        go(st, f"{b}/hist?n=c")
+
+    steps_run(None, run2, data_dir=data)
+    text2 = (data / "history.toml").read_text() if (data / "history.toml").exists() else ""
+    visits2, _ = history_visits(data)
+    check(f"{label}: a relaunch appends: the file is the first run's text, then the new visits",
+          text1 != "" and text2.startswith(text1) and visits2[len(visits):] == [(f"{b}/hist?n=u2", "hist u2"),
+                                                                                (f"{b}/hist?n=c", "hist c")],
+          visits2[len(visits):])
+
+    # Cut inside a table, as a write cut short would leave it.
+    cut = (text2 or "version = 1\n") + '\n[[visit]]\nurl = "http://localhost:8080/cu'
+    (data / "history.toml").write_text(cut)
+    r = {}
+
+    def run3(st):
+        if not bar_ready():
+            return
+        f = flip(st, True)
+        sel = f and handled(st, "pane", {"type": "select", "row": "e2"})
+        if not (sel and finished(f"{b}/hist?n=c", sel["t"])):
+            return
+        r["visit"] = logged(lambda e: e["event"] == "history-visit" and e["detail"]["url"] == f"{b}/hist?n=c",
+                            "the visit after the damaged file to be written", after=sel["t"])
+
+    log = steps_run(None, run3, data_dir=data)
+    ev = events(log)
+    dam = [e["detail"] for e in ev if e["event"] == "history-damaged"]
+    kept = sorted(p.name for p in data.glob("history.toml.damaged-*"))
+    check(f"{label}: a damaged file is set aside whole at launch (history-damaged), and the browser runs",
+          len(dam) == 1 and len(kept) == 1 and (data / kept[0]).read_text() == cut and bool(r.get("visit")),
+          (dam, kept))
+    panes = [e["detail"] for e in ev if e["event"] == "pane"]
+    notice = panes[0].get("notice", "") if panes else ""
+    check(f"{label}: ... the pane says so, naming where it was kept", bool(kept) and kept[0] in notice, notice)
+    visits3, doc3 = history_visits(data)
+    check(f"{label}: ... and a new file holds only the new visit", isinstance(doc3, dict) and
+          visits3 == [(f"{b}/hist?n=c", "hist c")], visits3)
+
+
+def scenario_clear_data():
+    """D180's Clear Browsing Data… (T6: the mechanism; the menu is T9's):
+    history, cookies and cache, each cleared on its own, each of the
+    trusted store, by a "clear" step.
+
+    "cookies" is cookies and site data together, as Chrome and Firefox
+    clear them (the coordinator's ruling, 2026-11-23): localStorage,
+    IndexedDB and the rest of the website data, but not the cache.
+
+    One run, trusted: e1 sets cookie mkcA, then /store-set stores a value
+    in its site's localStorage and /store-check reads it back (the control),
+    then e1 loads /cache-page?n=1 (the image /cached-res is fetched) and
+    /cache-page?n=2 (it isn't: the cache holds it, the control). Clear
+    cache: /cache-page?n=3 fetches the image again; the cookie is still
+    sent; the localStorage value is still there; the history file is
+    unchanged by the clear. Clear cookies: the next load sends no cookie;
+    the localStorage value is gone; /cache-page?n=4 doesn't fetch the image
+    (the cache, warm again, is kept); the history file is unchanged by the
+    clear. e1 sets mkcB. Clear history: the file goes;
+    mkcB is still sent; /cache-page?n=5 doesn't fetch the image; a
+    damaged history set aside by an earlier run (history.toml.damaged-*)
+    goes too, and the navigator's damaged file stays (T6 review, round 2).
+    The next trusted visit starts a new file.
+
+    A second run, trusted (T6 review, round 2, and the coordinator's
+    option C): e1 follows a link to /auth and the user signs in in the box;
+    /auth typed again is answered with no box (the control: the sign-in is
+    remembered). Clear cookies forgets the browser's own kept sign-ins: its
+    list of trusted ones is empty after the clear (sign-ins-forgotten).
+    WebKitGTK's own session copy can't be cleared by its public API, and
+    is kept as WebKit does it (F5): /auth typed again is still sent the
+    credentials, with no box, and so is a trusted view made after the
+    clear (the switch flipped to untrusted and back, which ends e1's view
+    and builds a new one), since the copy is the shared trusted store's,
+    not a view's. That is the documented limit, checked as it is, so an
+    engine that one day clears it shows up here. A relaunch, trusted: mkcA doesn't come
+    back (the clear reached the disk); mkcB does."""
+    reset_server_log()
+    label = "clear data"
+    b = T6_BASE
+    data = WORK / f"clear-data-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", f"{b}/cookie-named?n=mkcA", "page"), None)])
+    hist = data / "history.toml"
+    (data / "history.toml.damaged-1").write_text("[[visit]]\nurl = 'http://localhost:8080/old'\n")
+    (data / "navigator.toml.damaged-2").write_text("rows")
+    s = {}
+
+    def clear(st, what):
+        t = st.send("clear", what)
+        e = logged(lambda e: e["event"] == "cleared" and e["detail"]["what"] == what, f"the {what} to be cleared", after=t)
+        return e
+
+    def image_asked(a, b_=None):
+        return len(pages_asked("/cached-res", a, b_))
+
+    def stored(st, at):
+        """Loads /store-check?<at> in e1 and returns what it found in its
+        site's localStorage ("" for nothing), or None."""
+        st.send("bar", {"type": "navigate", "input": f"{b}/store-check?{at}"})
+        rep = wait_until(lambda: next((r for r in store_reports() if r.get("at") == at), None),
+                         f"the store report {at}", alive=CURRENT.get("proc"))
+        return rep and rep.get("ls")
+
+    def run(st):
+        if not bar_ready():
+            return
+        f = flip(st, True)
+        sel = f and handled(st, "pane", {"type": "select", "row": "e2"})
+        if not (sel and finished(f"{b}/cookie-named?n=mkcA", sel["t"])):
+            return
+        st.send("bar", {"type": "navigate", "input": f"{b}/store-set"})
+        s["ls before"] = wait_until(lambda: next((r.get("ls") for r in store_reports() if r.get("at") == "same"), None),
+                                    "the store report same", alive=CURRENT.get("proc"))
+        t = go(st, f"{b}/cache-page?n=1")
+        t2 = t and go(st, f"{b}/cache-page?n=2")
+        if not t2:
+            return
+        s["first image"], s["second image"] = image_asked(t, t2), image_asked(t2)
+        before = hist.read_bytes() if hist.exists() else None
+        s["cache"] = clear(st, "cache")
+        s["hist after cache"] = (before, hist.read_bytes() if hist.exists() else None)
+        t3 = go(st, f"{b}/cache-page?n=3")
+        if not t3:
+            return
+        s["image after cache"] = image_asked(t3)
+        s["cookie after cache"] = cookies_sent(f"{b}/cache-page?n=3", t3)
+        s["ls after cache"] = stored(st, "after-cache")
+        before = hist.read_bytes() if hist.exists() else None
+        s["cookies"] = clear(st, "cookies")
+        s["hist after cookies"] = (before, hist.read_bytes() if hist.exists() else None)
+        s["ls after cookies"] = stored(st, "after-cookies")
+        t4 = go(st, f"{b}/cache-page?n=4")
+        if not (t4 and go(st, f"{b}/cookie-named?n=mkcB")):
+            return
+        s["image after cookies"] = image_asked(t4)
+        s["cookie after cookies"] = cookies_sent(f"{b}/cache-page?n=4", t4)
+        s["history"] = clear(st, "history")
+        s["hist gone"] = not hist.exists()
+        s["damaged left"] = sorted(p.name for p in data.glob("*.damaged-*"))
+        t5 = go(st, f"{b}/cache-page?n=5")
+        if not t5:
+            return
+        s["image after history"] = image_asked(t5)
+        s["cookie after history"] = cookies_sent(f"{b}/cache-page?n=5", t5)
+        s["new visit"] = logged(lambda e: e["event"] == "history-visit" and e["detail"]["url"] == f"{b}/cache-page?n=5",
+                                "the visit after the clear to be written", after=t5)
+
+    steps_run(None, run, data_dir=data)
+    check(f"{label}: control: a trusted page's localStorage holds what it stored", s.get("ls before") == "v-ls",
+          s.get("ls before"))
+    check(f"{label}: control: the image is fetched once, then kept in the cache",
+          s.get("first image") == 1 and s.get("second image") == 0, (s.get("first image"), s.get("second image")))
+    check(f"{label}: clearing the cache is done (cleared, ok)", bool(s.get("cache")) and s["cache"]["detail"]["ok"] is True,
+          s.get("cache"))
+    check(f"{label}: ... the image is fetched again", s.get("image after cache") == 1, s.get("image after cache"))
+    c = s.get("cookie after cache") or []
+    check(f"{label}: ... the cookie is kept", bool(c) and all("mkcA=yes" in x for x in c), c)
+    check(f"{label}: ... the site data is kept (localStorage)", s.get("ls after cache") == "v-ls", s.get("ls after cache"))
+    h = s.get("hist after cache")
+    check(f"{label}: ... the history is kept", bool(h) and h[0] is not None and h[0] == h[1], h and (len(h[0] or b""),
+                                                                                                   len(h[1] or b"")))
+    check(f"{label}: clearing cookies is done (cleared, ok)",
+          bool(s.get("cookies")) and s["cookies"]["detail"]["ok"] is True, s.get("cookies"))
+    c = s.get("cookie after cookies") or []
+    check(f"{label}: ... the next load sends no cookie", bool(c) and all(x == "" for x in c), c)
+    check(f"{label}: ... and the site data with them: the localStorage value is gone",
+          s.get("ls after cookies") == "", s.get("ls after cookies"))
+    check(f"{label}: ... the cache is kept", s.get("image after cookies") == 0, s.get("image after cookies"))
+    h = s.get("hist after cookies")
+    check(f"{label}: ... the history is kept", bool(h) and h[0] is not None and h[0] == h[1], h and (len(h[0] or b""),
+                                                                                                   len(h[1] or b"")))
+    check(f"{label}: clearing history is done (cleared, ok), and the file is gone",
+          bool(s.get("history")) and s["history"]["detail"]["ok"] is True and s.get("hist gone") is True,
+          (s.get("history"), s.get("hist gone")))
+    check(f"{label}: ... the damaged history set aside earlier goes too, and the navigator's damaged file stays",
+          s.get("damaged left") == ["navigator.toml.damaged-2"], s.get("damaged left"))
+    c = s.get("cookie after history") or []
+    check(f"{label}: ... the cookies are kept", bool(c) and all(cookie_names(x) == ["mkcB"] for x in c), c)
+    check(f"{label}: ... the cache is kept", s.get("image after history") == 0, s.get("image after history"))
+    visits, _ = history_visits(data)
+    check(f"{label}: ... and the next trusted visit starts a new file holding only what came after",
+          bool(s.get("new visit")) and visits == [(f"{b}/cache-page?n=5", "cache 5")], visits)
+
+    reset_server_log()
+    link = "https://public.test:8443/link?to=/auth"
+    auth = "https://public.test:8443/auth"
+    sdata = WORK / f"clear-signin-{time.time_ns()}"
+    write_rows(sdata, [("e2", ("e1", link, "page"), None)])
+    g = {}
+
+    def signin(st):
+        if not bar_ready():
+            return
+        f = flip(st, True)
+        sel = f and handled(st, "pane", {"type": "select", "row": "e2"})
+        wid = window_id()
+        if not (sel and wid and finished(link, sel["t"])):
+            return
+        t = time.time()
+        xdo("mousemove", "--window", wid, *map(str, DR_MID), "click", "1")
+        if not dialog_box_event(t, "sign-in"):
+            return
+        xdo("type", "ub-user")
+        xdo("key", "Tab")
+        xdo("type", "ub-pass")
+        xdo("key", "Return")
+        g["signed in"] = finished(auth, t) and wait_until(
+            lambda: next((x for x in server_log() if x["path"] == "/auth" and x["auth"] and x["t"] >= t), None),
+            "the sign-in's credentials", alive=CURRENT.get("proc"))
+        if not g["signed in"]:
+            return
+        t2 = g["t again"] = go(st, link)
+        nav = t2 and handled(st, "bar", {"type": "navigate", "input": auth})
+        g["again"] = nav and finished(auth, nav["t"])
+        g["t again end"] = time.time()
+        if not g["again"]:
+            return
+        g["cleared"] = clear(st, "cookies")
+        if not g["cleared"]:
+            return
+        t3 = g["t after"] = time.time()
+        if not go(st, link):
+            return
+        nav = handled(st, "bar", {"type": "navigate", "input": auth})
+        g["loaded after"] = nav and finished(auth, nav["t"])
+        g["asked after"] = [x for x in server_log() if x["path"] == "/auth" and x["t"] >= t3]
+        g["t end"] = time.time()
+        # A trusted view made after the clear.
+        if not go(st, link):
+            return
+        f1 = flip(st, False)
+        if not (f1 and finished(link, f1["t"])):
+            return
+        f2 = flip(st, True)
+        if not (f2 and finished(link, f2["t"])):
+            return
+        g["new view"] = logged(is_event("entry-opened", entry="e1"), "e1's new trusted view", after=f2["t"])
+        t4 = g["t new"] = time.time()
+        nav = handled(st, "bar", {"type": "navigate", "input": auth})
+        g["new loaded"] = nav and finished(auth, nav["t"])
+        g["new asked"] = [x for x in server_log() if x["path"] == "/auth" and x["t"] >= t4]
+        g["t new end"] = time.time()
+
+    steps_run(None, signin, data_dir=sdata)
+    ta, tb = g.get("t again"), g.get("t again end")
+    boxes = [e for e in events(CURRENT.get("log")) if ta and tb and e["event"] == "dialog-box" and ta <= e["t"] < tb]
+    check(f"{label}: control: signed in, /auth again is answered with no box", bool(g.get("signed in"))
+          and bool(g.get("again")) and boxes == [], (g.get("signed in"), boxes))
+    ev = events(CURRENT.get("log"))
+    tc = g.get("cleared") and g["cleared"]["t"]
+    forgot = [e["detail"] for e in ev if e["event"] == "sign-ins-forgotten" and tc and e["t"] <= tc]
+    check(f"{label}: clearing cookies empties the browser's own kept trusted sign-ins (sign-ins-forgotten: "
+          "some forgotten, none left)",
+          len(forgot) == 1 and forgot[0]["trusted"] is True and forgot[0]["forgotten"] >= 1 and forgot[0]["left"] == 0,
+          forgot)
+    asked = g.get("asked after") or []
+    t3, te = g.get("t after"), g.get("t end")
+    after_boxes = [e for e in ev if t3 and te and e["event"] == "dialog-box" and t3 <= e["t"] < te]
+    check(f"{label}: documented limit (Linux, option C): WebKit's session copy of the sign-in still answers after "
+          "the clear: /auth is sent the credentials, loads, and no box is drawn",
+          bool(g.get("loaded after")) and bool(asked) and all(x["auth"] == "Basic dWItdXNlcjp1Yi1wYXNz" for x in asked)
+          and after_boxes == [], (asked, after_boxes))
+    asked = g.get("new asked") or []
+    t4, te = g.get("t new"), g.get("t new end")
+    new_boxes = [e for e in ev if t4 and te and e["event"] == "dialog-box" and t4 <= e["t"] < te]
+    check(f"{label}: ... and so does it for a trusted view made after the clear (the copy is the shared trusted "
+          "store's, until quit)",
+          bool(g.get("new view")) and bool(g.get("new loaded")) and bool(asked)
+          and all(x["auth"] == "Basic dWItdXNlcjp1Yi1wYXNz" for x in asked) and new_boxes == [], (asked, new_boxes))
+
+    reset_server_log()
+    write_rows(data, [("e2", ("e1", f"{b}/seen?at=after-clear", "page"), None)])
+    r = {}
+
+    def again(st):
+        if not bar_ready():
+            return
+        f = flip(st, True)
+        sel = f and handled(st, "pane", {"type": "select", "row": "e2"})
+        r["loaded"] = sel and finished(f"{b}/seen?at=after-clear", sel["t"])
+
+    steps_run(None, again, data_dir=data)
+    c = cookies_sent(f"{b}/seen?at=after-clear", 0)
+    check(f"{label}: after a relaunch, the cleared cookie doesn't come back, and the one set after the clear does",
+          bool(r.get("loaded")) and bool(c) and all(cookie_names(x) == ["mkcB"] for x in c), c)
+
+
 SCENARIOS = {
     "lifecycle": scenario_lifecycle,
     "logind-wake": scenario_logind_wake,
@@ -20060,6 +21469,7 @@ SCENARIOS = {
     "hidden-timer": scenario_hidden_timer,
     "page-stores": scenario_page_stores,
     "dimming": scenario_dimming,
+    "active-viewer": scenario_active_viewer,
     "outside-drops": scenario_outside_drops,
     "drag-out": scenario_drag_out,
     "bar-buttons": scenario_bar_buttons,
@@ -20071,6 +21481,8 @@ SCENARIOS = {
     "pane-folders": scenario_pane_folders,
     "divider": scenario_divider,
     "rows-drops": scenario_rows_drops,
+    "drop-preview": scenario_drop_preview,
+    "reorder": scenario_reorder,
     "rows-dividers": scenario_rows_dividers,
     "relaunch-rows": scenario_relaunch_rows,
     "old-launcher": scenario_old_launcher,
@@ -20078,6 +21490,9 @@ SCENARIOS = {
     "trust-switch": scenario_trust_switch,
     "trust-switch-popups": scenario_trust_switch_popups,
     "trust-switch-loads": scenario_trust_switch_loads,
+    "trusted-cookies": scenario_trusted_cookies,
+    "history": scenario_history,
+    "clear-data": scenario_clear_data,
     "new-page": scenario_new_page,
     "bar-drops": scenario_bar_drops,
     "new-on-bar": scenario_new_on_bar,

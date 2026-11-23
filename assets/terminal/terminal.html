@@ -27,6 +27,10 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
     // The cursor blinks. In xterm.js's DOM renderer, used here, the blink is
     // a CSS animation: there is no timer for it in this page or the browser.
     cursorBlink: true,
+    // The block is solid only while this terminal has the keyboard, the
+    // active viewer, and hollow otherwise (D176): xterm.js's own focus.
+    cursorStyle: "block",
+    cursorInactiveStyle: "outline",
     fontFamily: 'ui-monospace, "SF Mono", Menlo, "DejaVu Sans Mono", monospace',
     fontSize: 13,
     scrollback: 5000,
@@ -111,8 +115,10 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
   };
 
   new ResizeObserver(fitSize).observe(document.getElementById("term"));
+  // The page takes no focus itself: the browser gives the keyboard to the
+  // active viewer alone, a terminal once its page is ready (main.md,
+  // "Terminal messages"; D176, O16).
   send({ type: "ready" });
-  term.focus();
 })();
 </script>
 </body>

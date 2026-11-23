@@ -243,8 +243,10 @@ fn window_mako_screen_is_only_in_a_test_hooks_build() {
 // main, that is whether the bar's, the pane's and the downloads panel's
 // pages have said they are ready (`bar_ready`, `pane_ready`,
 // `panel_ready`, M5 part 2's T3), read only by `ui-rects` and used to
-// time `MAKO_TEST_CHROME_NAV`, and the number of the bar's last state
-// (`bar_seq`, for the `address` and `bar-updated` events). A plain build
+// time `MAKO_TEST_CHROME_NAV`, the number of the bar's last state
+// (`bar_seq`, for the `address` and `bar-updated` events), and whether the
+// pane's state is held back and one is waiting (`pane_held`,
+// `pane_waiting`, the `hold-pane` step, M5 part 2's T1). A plain build
 // must hold none of them. The binary is the debug build Cargo makes for
 // this test, whose debug information (in the binary, or on macOS gathered
 // by `dsymutil`, which keeps what the linked code uses) names every field
@@ -255,11 +257,11 @@ fn window_mako_screen_is_only_in_a_test_hooks_build() {
 // binary without debug information, or on macOS debug information that
 // `dsymutil` couldn't gather). In a test-hooks build nothing is asserted
 // of them: where they live there is the code's choice. Fails on
-// master before M5 T6 (the three then found). A launcher's own flag
+// master before M5 T6 (the first three found). A launcher's own flag
 // (`LauncherView::ready`) has a name too common to search for:
 // main.tests.md checks it.
 
-const TEST_ONLY_STATE: &[&str] = &["bar_ready", "pane_ready", "panel_ready", "bar_seq"];
+const TEST_ONLY_STATE: &[&str] = &["bar_ready", "pane_ready", "panel_ready", "bar_seq", "pane_held", "pane_waiting"];
 
 fn names(hay: &[u8], name: &str) -> bool {
     contains(hay, &format!("\0{name}\0"))

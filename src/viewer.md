@@ -720,7 +720,7 @@ couldn't start.
 
 The terminal's page can't be written to until it has loaded and said it is
 ready, so shell output is held in `pending` until then, and `pending` is
-`None` once the page is ready. This needs no limit of its own: the shell
+`None` once the page is ready (`is_ready`). This needs no limit of its own: the shell
 pauses once `MAX_IN_FLIGHT` bytes are unacknowledged by the page, which
 bounds what can pile up.
 
@@ -760,10 +760,11 @@ impl ToPage {
 ```
 
 A session starts holding output for its page. When the page is ready
-(`message`), the output held for it is written. The page needs no word to
-take the keyboard then: it focuses its terminal itself as it loads
-(`terminal.html`), and a view given the keyboard later is told to by main
-(`Running::focus`). Keystrokes go to the shell, as do resizes and
+(`message`), the output held for it is written. The page takes no focus
+itself as it loads: main gives the keyboard to the active viewer alone,
+telling a terminal's page to focus its terminal (`Running::focus`) when it
+is arranged as the active viewer and again once its page is ready (D176,
+O16), so an inactive terminal's caret stays hollow. Keystrokes go to the shell, as do resizes and
 acknowledgements of the output the page has written. A paste goes to the
 shell as the paste guard prepares it (`prepare_paste`), and the page is
 told it went. A session whose shell couldn't start has nothing to send
@@ -775,6 +776,10 @@ is ready, and written straight to the page after that.
 impl Terminal {
     pub fn new(pty: Option<Pty>) -> Terminal {
         Terminal { pty, pending: Some(Vec::new()) }
+    }
+
+    pub fn is_ready(&self) -> bool {
+        self.pending.is_none()
     }
 
     pub fn message(&mut self, message: TerminalMessage) -> Vec<ToPage> {
@@ -926,7 +931,12 @@ impl Pty {
 `shell_command` says what to run: the default shell or the given program.
 The shell is told it runs in an xterm-compatible terminal with 256 colours
 and 24-bit colour, which is what the terminal view (xterm.js) draws, and it
-starts in the user's home folder when there is one.
+starts in `start_folder`: the user's home folder when there is one, and
+otherwise the browser's own working folder (the shell would inherit it
+anyway); with neither, it is started with no folder set, and inherits
+the browser's. The one choice serves both the shell and the bar, which
+shows that folder for the terminal (D176): where the shell started, not
+where it is now, which the browser isn't told.
 
 ```rust
 fn shell_command(program: Option<&[&str]>) -> CommandBuilder {
@@ -940,10 +950,16 @@ fn shell_command(program: Option<&[&str]>) -> CommandBuilder {
     };
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
-    if let Some(home) = dirs::home_dir() {
-        cmd.cwd(home);
+    if let Some(folder) = start_folder() {
+        cmd.cwd(folder);
     }
     cmd
+}
+```
+
+```rust
+pub fn start_folder() -> Option<std::path::PathBuf> {
+    dirs::home_dir().or_else(|| std::env::current_dir().ok())
 }
 ```
 

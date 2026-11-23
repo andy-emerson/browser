@@ -420,6 +420,10 @@ for (const type of ['dragenter', 'dragover']) addEventListener(type, () => {
 addEventListener('dragleave', () => { told = false; });
 addEventListener('drop', () => { told = false; });
 </script>""",
+    # A page that asks for a dark scheme by its meta tag alone, with no
+    # background of its own (T1 round 4: the outline's grey for it, and
+    # what WebKitGTK paints under it).
+    "/dark-scheme": """<!doctype html><meta name="color-scheme" content="dark"><title>dark scheme</title>""",
     # A plain white page with nothing on it, for reading brightness.
     "/bright": """<!doctype html><title>bright</title>
 <style>html, body { margin: 0; height: 100%; background: #fff; }</style>""",
@@ -2295,6 +2299,33 @@ def make_handler(port):
                 qs = parse_qs(urlsplit(self.path).query)
                 self._send(200, "text/html",
                            hide_page(qs.get("tag", [""])[0], qs.get("frame", [""])[0], qs.get("loads", [""])[0]).encode())
+                return
+            # M5 part 2, T6 (D167, D168, D180): the trusted store, the
+            # history and clearing. /cookie-named?n=<name> sets the long-lived
+            # cookie <name>=yes (a day, Path=/), so each run's cookies can be
+            # told apart by name; /hist?n=<name> is a page titled "hist
+            # <name>", for the history; /hist-frame is one titled "hist frame"
+            # holding a frame of /hist?n=inner, a load that isn't top-level;
+            # /cache-page?n=<name> is a page holding /cached-res, an image the
+            # browser may keep for a day (Cache-Control), so whether the
+            # browser asked for it again shows whether its cache held it.
+            if path in ("/cookie-named", "/hist", "/hist-frame", "/cache-page", "/cached-res"):
+                from urllib.parse import parse_qs, urlsplit
+                name = parse_qs(urlsplit(self.path).query).get("n", [""])[0]
+                safe = "".join(c for c in name if c.isalnum() or c in "-_")
+                if path == "/cookie-named":
+                    self._send(200, "text/html", f"<!doctype html><title>cookie {safe}</title>set".encode(),
+                               {"Set-Cookie": f"{safe}=yes; Max-Age=86400; Path=/"})
+                elif path == "/hist":
+                    self._send(200, "text/html", f"<!doctype html><title>hist {safe}</title>hist".encode())
+                elif path == "/hist-frame":
+                    self._send(200, "text/html",
+                               b'<!doctype html><title>hist frame</title><iframe src="/hist?n=inner"></iframe>')
+                elif path == "/cache-page":
+                    self._send(200, "text/html",
+                               f'<!doctype html><title>cache {safe}</title><img src="/cached-res">'.encode())
+                else:
+                    self._send(200, "image/png", PIXEL, {"Cache-Control": "max-age=86400"})
                 return
             if path == "/blocklist-page":
                 from urllib.parse import parse_qs, urlsplit

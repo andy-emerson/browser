@@ -17,12 +17,16 @@ platform (D49). Each platform's document takes these in this order:
 
 - the **container** the views are placed in, how a view is moved and
   sized inside it, how the downloads panel is put over the others
-  (`raise`, D172), the dimming of an unfocused view, and the dividers
+  (`raise`, D172), the active viewer's outline (D176), and the dividers
   between a row's pages;
 - **building a content view**, with the engine's report of the main
   frame's failed load (`LoadFailed`), a new page's view built for the page
   that opened it (`created`), and the anchoring script in the engine's
   isolated world (D127);
+- **the saved store** trusted pages share (D167): the engine's own
+  website-data store, saved (`SavedContext`, made by `saved_context`), and
+  clearing its cookies or its cache; and, in a test-hooks build, an
+  untrusted page's own store's end (`on_store_freed`);
 - which view was **clicked**, keeping the **focus** on one view, and
   refusing **drags** from outside a trusted view, or taking them natively
   on the launcher, and watching **drops** on a page (D97, D144) as the view
@@ -72,27 +76,30 @@ library's viewer is built on, so it is compiled into the library as
 can't depend on the binary, and so its tests run as unit tests.
 
 Both modules offer the same items, in the order above: `Container` (with
-its `build`, `dim`, `add_divider`, `set_focusable` and
+its `build`, `outline`, `add_divider`, `set_focusable` and
 `watch_full_screen`), `place`, `raise`, `Divider`
 (with its `place`), `build_content`, `created`, `on_click`, `watch_menus`, `on_dialog`, `guard_drags`, `take_drops`, `LOADS_FOLDERS`,
+`SavedContext` (with its `wry` and `clear`), `saved_context`, `on_store_freed`,
 `ContentRules` (with its `add_to` and `remove_from`), `RuleStore`, `rule_store`, `compile_content_rules`,
 `load_content_rules`, `load_content_rules_later`, `forget_content_rules`,
 `content_rule_identifiers`,
 `harden_content_view`,
+`forget_sign_ins`, `DOWNLOAD_HOOKS_ON_CONTEXT`,
 `on_close` and `CloseWatch`,
 `allow_full_screen`, `FullScreenWatch`, `FULL_SCREEN_OWN_WINDOW`,
 `in_own_full_screen_window`,
 `install_url_watch` and
-`UrlWatch`, `current_url`, `load_url`, `Downloads` (with its `new`,
-`cancel`, `pause` and `resume`), `download_hooks`, `CAN_PAUSE`, `is_loading`, `focus`, `end_page_dialogs`, `fetch`, `stop`, only when the `test-hooks` feature is on `wake_at` and
-`mock_capture`, and
+`UrlWatch`, `current_url`, `load_url`, `read_background`, `Downloads` (with its `new`,
+`cancel`, `pause` and `resume`), `download_hooks`, `CAN_PAUSE`, `is_loading`, `focus`, `end_page_dialogs`, `fetch`, `stop`, only when the `test-hooks` feature is on `wake_at`,
+`mock_capture` and `has_keyboard`, and
 `catch_termination` (with its `Termination`), `watch_wake`, and `menu_bar`
 (with its `MenuBar`). Where a platform can't do
 what an item asks, the item does less, and its file says so. What the
 platforms report back of full screen, `FullScreen`, is the same on both,
 so it is defined once, below, and so are `Drops` and `Carried`, what a
-view that takes drops from outside is given, and `LoadFailed`, what each
-reports of a page's failed load.
+view that takes drops from outside is given, `LoadFailed`, what each
+reports of a page's failed load, and `SavedStore` and `WebData`, the saved
+store as the rest of the browser sees it and what can be cleared of it.
 
 Both platforms compile the content rules by handing them to WebKit and
 waiting for its answer. The browser shows no web content before the rules
@@ -329,6 +336,8 @@ What a page's view or shell reports:
   engine allowed (D113).
 - `PtyOutput`: a shell wrote output.
 - `PtyExited`: a shell ended, or couldn't start.
+- `Background`: the engine's answer to `read_background`, the colour behind
+  the view's page, for the active viewer's outline (D176).
 
 ```rust
 #[derive(Debug)]
@@ -348,6 +357,7 @@ pub enum ViewEvent {
     Closed,
     PtyOutput(Vec<u8>),
     PtyExited(Ended),
+    Background([u8; 3]),
 }
 ```
 
@@ -372,8 +382,10 @@ is kept apart from the browser's trusted code (D7). Views come in two kinds:
   bridge of any kind, so no website has a path to the Rust side, the
   toolbar or the shell. Every navigation they make goes through the request
   policy (D20, `viewer.md`), downloads go to the Downloads folder (D94),
-  and each has a site-data store of its own, in memory only (D46), except
-  a new page a page opens, which shares its opener's (D126).
+  and, while the browser is untrusted, each has a site-data store of its
+  own, in memory only (D46), except a new page a page opens, which shares
+  its opener's (D126); while trusted, they share WebKit's saved store
+  (D167, "The saved store", below).
 
 The bridge is made in one place only, `build_trusted_view`, and the bar,
 the pane, the downloads panel, the launchers, the terminals and the error pages are all built
@@ -406,7 +418,7 @@ the viewer's checks.
 
 ```rust
 use std::borrow::Cow;
-use std::cell::RefCell;
+use std::cell::{RefCell, RefMut};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -829,11 +841,19 @@ handler. `opener` is given for a new page a page opened (below): what the
 engine gave about its opener, which the new view is built on. `open` is
 what to do when this view's page opens a new page. `trusted` is the trust
 switch as the view is made (D154), which the view keeps for its life: a
-flip ends every web page.
+flip ends every web page. `saved` is the store trusted pages keep their
+site data in (`SavedStore`, below).
 
-The view is built incognito, which gives it a site-data store of its own,
-in memory only (D46; spike T4); a view built on its opener shares the
-opener's instead (`build_content`). Its developer tools are off, as a
+Where the view keeps its site data follows the switch (D167). Untrusted,
+it is built incognito, which gives it a site-data store of its own, in
+memory only (D46; spike T4), which goes with the view. Trusted, it is
+built on the saved store's context, which every trusted page shares, and
+which the engine saves (`SavedStore::context`); the store is made the
+first time it is needed. Either way a view built on its opener shares the
+opener's store instead (`build_content`), so it is built incognito, as
+wry needs a builder of some kind, and the engine then uses the opener's.
+The builder is begun here, by the switch, so the checks below read every
+setting it is given. Its developer tools are off, as a
 trusted view's are: wry turns them on in every debug build (wry 0.57.1's
 default under `debug_assertions`), which `cargo build` is, and the page's
 right-click menu then showed WebKit's Inspect Element (B52, on a Mac;
@@ -849,7 +869,12 @@ The builder is given, in order, the handlers below: new windows handed to
 `open`, titles passed on, page loads recorded, and every
 navigation judged. Last it is given wry's download hooks, by the platform
 (`wrapper::download_hooks`), with `downloads`, which follows every
-download of every content view (D94, D101). Every navigation, of the page and of its frames (the
+download of every content view (D94, D101), except a trusted view built
+on the saved store where the platform's hooks belong to the context
+(`DOWNLOAD_HOOKS_ON_CONTEXT`, Linux): there the store's own view was given
+them once, as the store was made (`linux.md`, "The saved store"), and a
+second hook on the same context would only be one more asked for every
+download (T6 review, round 2). Every navigation, of the page and of its frames (the
 engine doesn't tell them apart), goes through wry's navigation handler to
 `judge`, except one WebKit reports with no request or no URL: wry 0.57.1
 then leaves the decision to WebKit's default, which allows it.
@@ -882,18 +907,25 @@ back goes to no handler connected after it, and the browser's own (the
 click's report, which moves the focus to the view) should still see it.
 
 ```rust
+#[allow(clippy::too_many_arguments)]
 pub fn build_content_view(
     container: &Container,
     to: &ViewSender,
     nav: Rc<RefCell<ViewNavigator>>,
     downloads: &Downloads,
+    saved: &SavedStore,
     opener: Option<&NewWindowFeatures>,
     open: NewWindow,
     trusted: bool,
 ) -> wry::Result<WebView> {
     let judged = to.clone();
-    let builder = WebViewBuilder::new()
-        .with_incognito(true)
+    let on_saved = trusted && opener.is_none();
+    let mut shared = if on_saved { Some(saved.context()?) } else { None };
+    let builder = match shared.as_deref_mut() {
+        Some(context) => WebViewBuilder::new_with_web_context(context.wry()),
+        None => WebViewBuilder::new().with_incognito(true),
+    };
+    let builder = builder
         .with_devtools(false)
         .with_new_window_req_handler(open_new_window(to, open))
         .with_document_title_changed_handler(pass_title(to))
@@ -902,7 +934,11 @@ pub fn build_content_view(
             let nav = nav.clone();
             move |url| judge(&judged, &nav, url)
         });
-    let builder = crate::wrapper::download_hooks(builder, downloads);
+    let builder = if on_saved && crate::wrapper::DOWNLOAD_HOOKS_ON_CONTEXT {
+        builder
+    } else {
+        crate::wrapper::download_hooks(builder, downloads)
+    };
     let (menu, failed, marks) = (to.clone(), to.clone(), nav.clone());
     let view = crate::wrapper::build_content(
         container,
@@ -929,6 +965,110 @@ pub fn build_content_view(
     report_dialogs(&view, to);
     crate::wrapper::guard_presses(&view);
     Ok(view)
+}
+```
+
+### The saved store
+
+Trusted pages keep their site data in WebKit's own saved store (D167),
+one for all of them, as a browser's normal pages share one: cookies,
+local storage, the cache. WebKit chooses its format; on Linux the browser
+names its folder, `web-data` in the data folder, and on macOS WebKit's
+default store keeps its data where WebKit chooses for the app
+(`macos.md`).
+`SavedStore` is that store as the rest of the browser sees it: the
+folder, the downloads (which must follow the store's downloads once, as
+every content view's), and the platform's context for it
+(`SavedContext`), made the first time a trusted page or a clear needs it
+and kept to the end, so a run that is never trusted makes nothing on
+disk.
+
+```rust
+const SAVED_FOLDER: &str = "web-data";
+
+pub struct SavedStore {
+    dir: PathBuf,
+    downloads: Downloads,
+    context: RefCell<Option<crate::wrapper::SavedContext>>,
+}
+```
+
+What can be cleared of it (D180's Clear Browsing Data…, whose third
+choice, the history, is the browser's own file, `ui::History`): its
+cookies and site data together (the coordinator's ruling, 2026-11-23, by
+Familiarity): cookies, local and session storage, IndexedDB, service
+workers and every other kind of website data the engine keeps, but the
+cache and the list of sites that asked for HTTPS only (HSTS); and with
+them the browser's own kept sign-ins for trusted pages
+(`forget_sign_ins`), which happens before the engine is asked and stands
+even if the clear then fails. WebKit's own copy of a sign-in for the
+session is left as WebKit keeps it (the coordinator's option C, 2026-11-23,
+following the Human's F5: kept as WebKit does it; logged for the Human,
+with ending the trusted pages or answering without WebKit's copy as the
+alternatives). A known limit on Linux: WebKitGTK has no public call that
+clears a session's credentials, and the copy is the shared trusted
+store's, not a view's, so until quit every trusted page that meets the
+same protection space (host, port and realm) is still sent the credentials after the clear, with no box, views
+made after the clear included (the `clear-data` scenario checks both as
+they are). On macOS, whether
+WebKit's copy goes with the store's data is unchecked. Or its cache,
+the other choice. Cookies and
+site data are what Chrome and Firefox clear under that name. HSTS is
+where Mako differs: it never clears it, on either system, because macOS
+has no public type for it and the two systems should behave the same
+(as far as was checked, Chrome clears it with the cache and Firefox with
+both, unconfirmed). Keeping it costs little, since public sites are reached over
+HTTPS only anyway (D9). That HSTS survives a clear is unchecked: the test
+server sends no HSTS header on a host whose certificate WebKit trusts,
+and D9 refuses the plain-HTTP address that would show an upgrade. Each is cleared by the engine's own call,
+which answers when it is done. Until T9's menu item names them (D180), only the test hooks'
+`clear` step does (`main.md`), so a plain build never makes either.
+
+```rust
+#[derive(Clone, Copy, Debug)]
+#[allow(dead_code)]
+pub enum WebData {
+    Cookies,
+    Cache,
+}
+
+impl WebData {
+    pub fn name(self) -> &'static str {
+        match self {
+            WebData::Cookies => "cookies",
+            WebData::Cache => "cache",
+        }
+    }
+}
+```
+
+`context` gives the store's context, making it if it isn't made yet
+(`saved_context`), and lends it for as long as the caller holds it: a
+view is built on it while it is held. A context that can't be made is
+an error for the view being built, or the clear, and is tried again the
+next time. `clear` clears one of the two and calls `done` with how it
+went.
+
+```rust
+impl SavedStore {
+    pub fn new(data: &Path, downloads: &Downloads) -> SavedStore {
+        SavedStore { dir: data.join(SAVED_FOLDER), downloads: downloads.clone(), context: RefCell::new(None) }
+    }
+
+    fn context(&self) -> wry::Result<RefMut<'_, crate::wrapper::SavedContext>> {
+        if self.context.borrow().is_none() {
+            let made = crate::wrapper::saved_context(&self.dir, &self.downloads)?;
+            *self.context.borrow_mut() = Some(made);
+        }
+        Ok(RefMut::map(self.context.borrow_mut(), |c| c.as_mut().expect("made above")))
+    }
+
+    pub fn clear(&self, what: WebData, done: impl FnOnce(Result<(), String>) + Send + 'static) {
+        match self.context() {
+            Ok(context) => context.clear(what, done),
+            Err(e) => done(Err(e.to_string())),
+        }
+    }
 }
 ```
 

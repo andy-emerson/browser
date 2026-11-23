@@ -2,7 +2,8 @@
 
 The tests of the UI part (`ui.md`), in the order of its sections: the
 navigator, the address field, the layout, the messages, the state sent to
-the views, the UI's state, the user's navigation, the file, and the trust
+the views, the UI's state, the user's navigation, the file, the history
+of trusted visits (written before its code, M5 part 2 T6), and the trust
 switch (written before its code, M4 T17), with the downloads list and a
 dialog's text after them. They are
 the body of the `tests` module inside `ui`, so `super::*` is the UI module,
@@ -440,6 +441,39 @@ fn selecting_another_row_focuses_its_first_page() {
     n.click(2);
     assert!(n.select("t3") && n.select("t1"));
     assert_eq!((focus(&n), focused(&n).as_deref()), (0, Some("a1")));
+}
+```
+
+### A pill's click (D176, F14)
+
+A click on a page's pill in the pane makes that page the active viewer:
+its row is selected and the focus is on that page's place
+(`select_page`), whichever page of a row of one, two or three it is, from
+the row already selected or another. Found on the Mac (F14): the pill of a
+pair's right page selected its row with the focus on the left page, so the
+bar showed the left page's address. A page that isn't in the row named
+(the pane drew a row that has since changed), and an unknown row or page,
+change nothing and say so. This fails if a pill's click focuses the row's
+first page, leaves the selection where it was, or acts on a page that
+isn't in the row named.
+
+```rust
+#[test]
+fn a_pills_click_makes_its_page_the_active_viewer() {
+    let mut n = three();
+    for (page, row, at) in [("a3", "t1", 2), ("a2", "t1", 1), ("a1", "t1", 0), ("c2", "t3", 1), ("b1", "t2", 0), ("a3", "t1", 2)] {
+        assert!(n.select_page(row, page), "{page}");
+        assert_eq!(n.selected(), Some(row), "{page}");
+        assert_eq!((focus(&n), focused(&n).as_deref()), (at, Some(page)), "{page}");
+    }
+    let mut n = sample();
+    assert!(n.select_page("r2", "e2"));
+    assert_eq!((n.selected(), focus(&n), focused(&n).as_deref()), (Some("r2"), 1, Some("e2")), "a pair's right page (F14)");
+    let before = snap(&n);
+    for (row, page) in [("r3", "e2"), ("r2", "nope"), ("nope", "e2"), ("nope", "nope")] {
+        assert!(!n.select_page(row, page), "{row} {page}");
+        assert_eq!(snap(&n), before, "{row} {page} changes nothing");
+    }
 }
 ```
 
@@ -1076,6 +1110,32 @@ fn a_page_moves_to_any_place_in_its_own_row() {
 }
 ```
 
+The moves the Human tried on the Mac (T1, round 2), each by name: in a row
+of three a page one place right, one place left, and to the end; in a pair
+the first page to the end; and a page from another row into the third
+place of a pair. Each is the `move_page` the pane sends for it, and the row
+ends as the move says. This fails if any of these moves, as the pane sends
+it, comes out otherwise.
+
+```rust
+#[test]
+fn the_moves_tried_on_the_mac_each_come_out_as_dropped() {
+    let cases: [(&str, &str, &str, usize, &[&str]); 6] = [
+        ("one right", "a1", "t1", 1, &["a2", "a1", "a3"]),
+        ("one right, from the middle", "a2", "t1", 2, &["a1", "a3", "a2"]),
+        ("one left", "a3", "t1", 1, &["a1", "a3", "a2"]),
+        ("to the end", "a1", "t1", 2, &["a2", "a3", "a1"]),
+        ("a pair's first to the end", "c1", "t3", 1, &["c2", "c1"]),
+        ("into the third place of a pair", "b1", "t3", 2, &["c1", "c2", "b1"]),
+    ];
+    for (name, page, row, at, want) in cases {
+        let mut n = three();
+        assert!(n.move_page(page, row, at), "{name}");
+        assert_eq!(page_ids(get(&n, row)), want.iter().map(|s| s.to_string()).collect::<Vec<_>>(), "{name}");
+    }
+}
+```
+
 A single row's page moved within its own row stays where it is: the call
 changes nothing.
 
@@ -1688,7 +1748,7 @@ fn random_operations_keep_the_invariants() {
         let rows = row_ids(&n);
         let pages = all_page_ids(&n);
         // Keep the list from growing without bound: past 12 rows, close.
-        let op = if rows.len() > 12 { 8 } else { rng.below(9) };
+        let op = if rows.len() > 12 { 9 } else { rng.below(10) };
         let (ok, expected) = random_step(&mut n, &mut rng, op, &before, &rows, &pages, step);
         assert_eq!(ok, expected, "step {step}: op {op} returned {ok}");
         if !ok {
@@ -1732,9 +1792,11 @@ fn random_step(
         }
         5 => step_move_page(n, rng, before, rows, pages, step),
         6 => step_move_out(n, rng, before, pages, step),
+        8 => step_select_page(n, rng, rows, pages, step),
         7 => {
             // Unknown ids into every operation that takes one.
             let ok = n.select("nope")
+                | n.select_page("nope", "nope")
                 | n.move_row("nope", 0)
                 | n.move_page("nope", "nope", 0)
                 | n.move_out("nope", 0)
@@ -1746,6 +1808,28 @@ fn random_step(
             (n.close(&p), pages.contains(&p))
         }
     }
+}
+```
+
+A pill's click (`select_page`, D176): a page in the row named ends
+focused, with that row selected; any other pair changes nothing. The row
+is drawn as often from the page's own row as from any other, so both
+cases come up.
+
+```rust
+fn step_select_page(n: &mut Navigator, rng: &mut Lcg, rows: &[String], pages: &[String], step: usize) -> (bool, bool) {
+    let p = pick(rng, pages);
+    let own = row_of(n, &p).map(|r| r.id.clone());
+    let r = match own.clone() {
+        Some(own) if rng.below(2) == 0 => own,
+        _ => pick(rng, rows),
+    };
+    let ok = n.select_page(&r, &p);
+    if ok {
+        assert_eq!(focused(n).as_deref(), Some(p.as_str()), "step {step}");
+        assert_eq!(n.selected(), Some(r.as_str()), "step {step}");
+    }
+    (ok, own.as_deref() == Some(r.as_str()))
 }
 ```
 
@@ -2737,7 +2821,8 @@ fn divider_centre(a: &Arrangement) -> f64 {
 
 The same x is a different ratio with the pane open, since the area then
 starts at the pane's edge: at x = 700 in a 1200-pixel window, the left page
-is 697 pixels with the pane closed and 437 with it open. This fails if
+is 697 pixels with the pane closed and 397 with it open (the pane 300
+wide, D181). This fails if
 `ratio_at` ignores the pane, or centres the divider's edge rather than its
 middle.
 
@@ -2749,7 +2834,7 @@ fn dragging_centres_the_divider_on_the_pointer() {
     assert!((divider_centre(&closed) - 700.0).abs() <= 1.0, "{closed:?}");
     assert!((divider_centre(&open) - 700.0).abs() <= 1.0, "{open:?}");
     assert!(closed.pages[0].width.abs_diff(697) <= 1, "{closed:?}");
-    assert!(open.pages[0].width.abs_diff(437) <= 1, "{open:?}");
+    assert!(open.pages[0].width.abs_diff(397) <= 1, "{open:?}");
     assert_ne!(ratio_at(1200, false, 700.0), ratio_at(1200, true, 700.0));
 }
 ```
@@ -2867,7 +2952,9 @@ place. This fails on any x where the divider wouldn't follow the pointer.
 fn every_drag_centres_the_divider_once_clamped() {
     let half = DIVIDER_WIDTH as f64 / 2.0;
     for pane_open in [false, true] {
-        for w in [700, 1000, 1200, 1679, 2560] {
+        // 720: narrow, with room for two minimum pages beside the open pane
+        // (300 wide since D181; it was 700 beside a 260 pane).
+        for w in [720, 1000, 1200, 1679, 2560] {
             let area = arrange(w, 800, pane_open, Content::None).area;
             assert!(available(area) >= 2 * MIN_PAGE_WIDTH);
             let lo = area.x as f64 + MIN_PAGE_WIDTH as f64 + half;
@@ -3127,8 +3214,10 @@ fn drops_oversized_input() {
 The pane's messages are the navigator's operations (D37, D40, D41, D43,
 D178, D179): `ready`, `select` a row, `move` a row to a place, `move-page`
 a page to a place in a row (its own, to reorder it, or another, to join
-it), `move-out` a page into a new row at a place in the list, and `close` a
-page. `pair` and `unpair` are gone (D179). Each shape parses into its
+it), `move-out` a page into a new row at a place in the list, `close` a
+page. A `select` from a click on a page's pill names that page too
+(`page`), which the click makes the active viewer (D176, F14). `pair` and
+`unpair` are gone (D179). Each shape parses into its
 variant, with its fields as given, in any order. The longest id `valid_id`
 takes, nine digits, is accepted. This fails if a message the pane sends no
 longer parses. (M5 part 2's T0b wrote this before the code: `move-page`
@@ -3139,7 +3228,6 @@ expect.)
 #[test]
 fn each_pane_message_parses() {
     assert_eq!(parse_pane(r#"{"type":"ready"}"#), Some(PaneMessage::Ready {}));
-    assert_eq!(parse_pane(r#"{"type":"select","row":"e2"}"#), Some(PaneMessage::Select { row: "e2".into() }));
     assert_eq!(parse_pane(r#"{"type":"move","row":"e4","to":0}"#), Some(PaneMessage::Move { row: "e4".into(), to: 0 }));
     assert_eq!(parse_pane(r#"{"type":"move","row":"e4","to":7}"#), Some(PaneMessage::Move { row: "e4".into(), to: 7 }));
     for at in [0, 1, 2] {
@@ -3150,6 +3238,11 @@ fn each_pane_message_parses() {
     }
     assert_eq!(parse_pane(r#"{"type":"move-out","page":"e3","to":4}"#), Some(PaneMessage::MoveOut { page: "e3".into(), to: 4 }));
     assert_eq!(parse_pane(r#"{"type":"close","page":"e1"}"#), Some(PaneMessage::Close { page: "e1".into() }));
+    assert_eq!(parse_pane(r#"{"type":"select","row":"e2"}"#), Some(PaneMessage::Select { row: "e2".into(), page: None }));
+    assert_eq!(
+        parse_pane(r#"{"type":"select","row":"e2","page":"e3"}"#),
+        Some(PaneMessage::Select { row: "e2".into(), page: Some("e3".into()) })
+    );
     // Fields in another order are the same message.
     assert_eq!(
         parse_pane(r#"{"at":1,"row":"e2","page":"e3","type":"move-page"}"#),
@@ -3188,6 +3281,7 @@ fn every_id_field_is_checked() {
             format!(r#"{{"type":"move-page","page":"e3","row":{id},"at":0}}"#),
             format!(r#"{{"type":"move-out","page":{id},"to":0}}"#),
             format!(r#"{{"type":"close","page":{id}}}"#),
+            format!(r#"{{"type":"select","row":"e2","page":{id}}}"#),
         ];
         for raw in &messages {
             assert_eq!(parse_pane(raw), None, "{raw}");
@@ -3198,6 +3292,7 @@ fn every_id_field_is_checked() {
     assert_eq!(parse_pane(r#"{"type":"close","page":null}"#), None);
     assert_eq!(parse_pane(r#"{"type":"close","page":["e1"]}"#), None);
     assert_eq!(parse_pane(r#"{"type":"move-out","page":3,"to":0}"#), None);
+    assert_eq!(parse_pane(r#"{"type":"select","row":"e2","page":4}"#), None);
 }
 ```
 
@@ -3226,7 +3321,9 @@ fn a_bad_place_is_refused() {
 ```
 
 A message with a field its variant doesn't have is refused, the field-less
-`ready` included, and so is one missing a field it needs. This
+`ready` included, and so is one missing a field it needs (a `select`
+may name a `page` since T1, D176, which `each_pane_message_parses`
+checks; nothing more). This
 fails if `deny_unknown_fields` is removed from the pane's messages, or
 `ready` is written without braces.
 
@@ -3236,7 +3333,7 @@ fn extra_or_missing_fields_are_refused() {
     for raw in [
         r#"{"type":"ready","row":"e2"}"#,
         r#"{"type":"select","row":"e2","side":"left"}"#,
-        r#"{"type":"select","row":"e2","page":"e1"}"#,
+        r#"{"type":"select","row":"e2","page":"e1","at":0}"#,
         r#"{"type":"move","row":"e2","to":0,"folder":"x"}"#,
         r#"{"type":"move-page","page":"e3","row":"e2","at":0,"side":"left"}"#,
         r#"{"type":"move-page","page":"e3","row":"e2","at":0,"to":0}"#,
@@ -3400,7 +3497,7 @@ The same for the pane.
 fn pane_drops_messages_that_are_not_objects_with_a_string_type() {
     // Positive control: the object forms of the same messages parse.
     assert_eq!(parse_pane(r#"{"type":"ready"}"#), Some(PaneMessage::Ready {}));
-    assert_eq!(parse_pane(r#"{"type":"select","row":"e2"}"#), Some(PaneMessage::Select { row: "e2".into() }));
+    assert_eq!(parse_pane(r#"{"type":"select","row":"e2"}"#), Some(PaneMessage::Select { row: "e2".into(), page: None }));
     assert_eq!(parse_pane(r#"{"type":"close","page":"e1"}"#), Some(PaneMessage::Close { page: "e1".into() }));
     assert_eq!(parse_pane(r#"{"type":"move","row":"e2","to":0}"#), Some(PaneMessage::Move { row: "e2".into(), to: 0 }));
     assert_eq!(
@@ -3911,6 +4008,151 @@ fn a_divider_of_three_moves_only_its_neighbours() {
 }
 ```
 
+### The active viewer's outline (D176)
+
+The active viewer has a grey outline, `OUTLINE_WIDTH` (2) pixels, around
+its place: the focused page's rectangle in the arrangement, whichever
+place of a row of one, two or three that is. It is one grey, chosen from
+the background of what it outlines (the Human, T1 round 2): dark grey
+(`OUTLINE_ON_LIGHT`) on a light background, light grey
+(`OUTLINE_ON_DARK`) on a dark one. Main gives the background: for a web
+page the colour the engine reports, for the terminal its own dark ground
+(`TERMINAL_BACKGROUND`). With nothing selected there is no outline. This
+fails if the outline is on another place than the focused page's, stays
+on the first place after the focus moved, is drawn with nothing shown,
+or takes its grey from anything but the background it is given.
+
+```rust
+#[test]
+fn the_outline_is_around_the_active_place() {
+    assert_eq!(OUTLINE_WIDTH, 2);
+    let white = [255, 255, 255];
+    let mut ui = Ui::new(three(), String::new());
+    let a = ui.layout(1200, 800);
+    assert_eq!(ui.outline(&a, white), None, "nothing selected");
+    ui.rows.select("t1");
+    for at in [0, 2, 1] {
+        ui.rows.click(at);
+        let a = ui.layout(1200, 800);
+        assert_eq!(ui.outline(&a, white), Some(Outline { rect: a.pages[at], grey: OUTLINE_ON_LIGHT }), "place {at}");
+        assert_eq!(ui.outline(&a, [0, 0, 0]), Some(Outline { rect: a.pages[at], grey: OUTLINE_ON_DARK }), "place {at}, dark");
+    }
+    let mut ui = sample_ui();
+    ui.rows.select("r1");
+    let a = ui.layout(1200, 800);
+    assert_eq!(ui.outline(&a, TERMINAL_BACKGROUND), Some(Outline { rect: a.area, grey: OUTLINE_ON_DARK }), "a terminal");
+}
+```
+
+The grey goes by the background's relative luminance (sRGB, as WCAG
+reckons it): at or above `LIGHT_FROM` (0.2, about a mid grey's) the
+background is light and the outline dark grey, below it light grey. The
+two greys are far apart, and each far from the ground it is drawn on:
+white, black, a mid grey on each side of the line, our terminal's dark
+ground, a saturated blue (dark: little luminance) and yellow (light).
+This fails if the threshold is moved off the middle, the luminance
+ignores the eye's weighting of green over blue, or a grey is chosen that
+vanishes on its ground.
+
+```rust
+#[test]
+fn the_outlines_grey_is_chosen_from_the_background() {
+    assert!((..=0.4).contains(&OUTLINE_ON_LIGHT) && (0.75..).contains(&OUTLINE_ON_DARK));
+    let cases: [([u8; 3], f64); 8] = [
+        ([255, 255, 255], OUTLINE_ON_LIGHT),
+        ([0, 0, 0], OUTLINE_ON_DARK),
+        ([140, 140, 140], OUTLINE_ON_LIGHT),
+        ([100, 100, 100], OUTLINE_ON_DARK),
+        (TERMINAL_BACKGROUND, OUTLINE_ON_DARK),
+        ([0, 0, 255], OUTLINE_ON_DARK),
+        ([255, 255, 0], OUTLINE_ON_LIGHT),
+        ([0, 160, 0], OUTLINE_ON_LIGHT),
+    ];
+    for (bg, grey) in cases {
+        assert_eq!(outline_grey(bg), grey, "{bg:?}: luminance {}", luminance(bg));
+    }
+    assert!((luminance([255, 255, 255]) - 1.0).abs() < 1e-9 && luminance([0, 0, 0]) == 0.0);
+}
+```
+
+A page's background as main takes it (`page_background`), from what the
+page's own script answers (`wrapper/linux.md`, "A view's background"):
+its root's or body's background colour painted to one pixel, with its
+alpha, and whether the page asks for a dark scheme. An opaque colour is
+taken as it is; a partly transparent one is laid over what is under it,
+weighted by its alpha; a transparent page shows what is under it. Under
+it is the view's own background, or, for a page whose `color-scheme` is
+dark, the engine's dark ground (`DARK_CANVAS`). This fails if a partial
+alpha is ignored or taken as opaque, a transparent page is taken as
+black, or a dark-scheme page with no background of its own is taken as
+light.
+
+```rust
+#[test]
+fn a_pages_background_is_composited_over_what_is_under_it() {
+    let white = [255, 255, 255];
+    assert_eq!(page_background(Some([10, 20, 30, 255]), false, white), [10, 20, 30], "opaque");
+    assert_eq!(page_background(Some([0, 0, 0, 128]), false, white), [127, 127, 127], "half black over white");
+    assert_eq!(page_background(Some([0, 0, 0, 0]), false, white), white, "transparent: the view's");
+    assert_eq!(page_background(None, false, white), white, "no answer: the view's");
+    assert_eq!(page_background(None, true, white), DARK_CANVAS, "transparent, dark scheme");
+    assert_eq!(page_background(Some([255, 255, 255, 51]), true, white), [75, 75, 75], "a fifth white over the dark ground");
+    assert_eq!(outline_grey(page_background(None, true, white)), OUTLINE_ON_DARK);
+}
+```
+
+The outline, the pane's mark and the bar's kind all follow the focus, the
+one place the navigator keeps (D38, D176), through every operation that
+moves it: a click on a view, a pill's click, a row selected, a page
+joining, reordered, leaving, closed, and a launcher turned terminal.
+After each, the outline is on the focused page's place, the pane marks
+that page alone, and the bar shows a terminal exactly when it is one.
+This fails if any of the three is worked out from something other than
+the focus, and so parts from the others after some operation.
+
+```rust
+#[test]
+fn the_outline_the_pane_and_the_bar_follow_the_focus() {
+    let mut ui = Ui::new(three(), String::new());
+    let launcher = ui.rows.new_launcher();
+    type Op = Box<dyn Fn(&mut Ui)>;
+    let launcher_page = launcher.clone();
+    let ops: Vec<(&str, Op)> = vec![
+        ("select t1", Box::new(|ui| assert!(ui.rows.select("t1")))),
+        ("click 2", Box::new(|ui| ui.rows.click(2))),
+        ("pill a2", Box::new(|ui| assert!(ui.rows.select_page("t1", "a2")))),
+        ("select t3", Box::new(|ui| assert!(ui.rows.select("t3")))),
+        ("click 1", Box::new(|ui| ui.rows.click(1))),
+        ("join b1 into t3", Box::new(|ui| assert!(ui.rows.move_page("b1", "t3", 0)))),
+        ("reorder c2 first", Box::new(|ui| assert!(ui.rows.move_page("c2", "t3", 0)))),
+        ("close the focused", Box::new(|ui| {
+            let f = ui.rows.focused_page().unwrap().id.clone();
+            assert!(ui.rows.close(&f));
+        })),
+        ("c1 leaves", Box::new(|ui| assert!(ui.rows.move_out("c1", 0)))),
+        ("pill the launcher", Box::new(move |ui| {
+            let row = ui.rows.rows().iter().find(|r| r.pages.iter().any(|p| p.id == launcher_page)).unwrap().id.clone();
+            assert!(ui.rows.select_page(&row, &launcher_page));
+        })),
+        ("launcher to terminal", Box::new(move |ui| assert!(ui.rows.choose_terminal(&launcher)))),
+        ("pill a3", Box::new(|ui| assert!(ui.rows.select_page("t1", "a3")))),
+    ];
+    for (name, op) in ops {
+        op(&mut ui);
+        let a = ui.layout(1200, 800);
+        let focused = ui.rows.focused_page().cloned().expect("a page is focused");
+        let at = ui.rows.shown().iter().position(|id| *id == focused.id).expect("the focused page is shown");
+        let outline = ui.outline(&a, [255, 255, 255]).expect("an outline");
+        assert_eq!(outline.rect, a.pages[at], "{name}: the outline");
+        let marked: Vec<String> =
+            ui.pane(|_| false).rows.iter().flat_map(|r| r.pages.clone()).filter(|p| p.active).map(|p| p.id).collect();
+        assert_eq!(marked, std::slice::from_ref(&focused.id), "{name}: the pane's mark");
+        let bar = ui.bar(BarPage::default(), false, "n").expect("a notice is always sent");
+        assert_eq!(bar.terminal, focused.kind == Kind::Terminal, "{name}: the bar's kind");
+    }
+}
+```
+
 ### The bar's state
 
 `bar_of` is the bar's state with `selected` selected (or nothing) and the
@@ -4026,6 +4268,68 @@ fn a_failed_loads_error_page_state_can_reload() {
 }
 ```
 
+The bar's field shows the active viewer's kind (D176): a page's address,
+or for a terminal "Terminal" and its folder, which main gives in the
+`BarPage` as it does a page's address (`folder`). The folder reaches the
+bar only for a terminal: a web page, the launcher, the empty view and an
+error page over a terminal show none, whatever main gives. This fails if
+a terminal's folder is lost on the way, or shown for another kind.
+
+```rust
+#[test]
+fn the_bar_shows_a_terminals_folder_and_no_other_kinds() {
+    let with = |url: &str| BarPage { url: url.into(), folder: "~/src".into(), ..BarPage::default() };
+    let s = bar_of(Some("r1"), with(""));
+    assert!(s.terminal && s.folder == "~/src", "a terminal: {s:?}");
+    for (selected, url) in [(Some("r4"), "https://p2.example/"), (None, "")] {
+        let s = bar_of(selected, with(url));
+        assert!(!s.terminal && s.folder.is_empty(), "{selected:?}: {s:?}");
+    }
+    let mut ui = sample_ui();
+    ui.rows.new_launcher();
+    let s = ui.bar(with(""), false, "").expect("the first state is sent");
+    assert!(s.empty_page && s.folder.is_empty(), "the launcher: {s:?}");
+    let s = bar_of(Some("r1"), BarPage { refused: true, ..with("hello") });
+    assert!(s.refused && !s.terminal && s.folder.is_empty(), "an error page over a terminal: {s:?}");
+}
+```
+
+The bar's kind icon goes by the active viewer's kind: a web page's, a
+terminal's (`terminal`) or the launcher's (`empty_page`), never two of
+them, so the bar's page needs no other field to choose it. This fails if
+a launcher's state could also read as a terminal's, or a web page's as
+either.
+
+```rust
+#[test]
+fn the_bar_tells_the_three_kinds_apart() {
+    let kinds = |s: &ChromeState| (s.terminal, s.empty_page);
+    assert_eq!(kinds(&bar_of(Some("r1"), BarPage::default())), (true, false), "a terminal");
+    assert_eq!(kinds(&bar_of(Some("r4"), BarPage { url: "https://p2.example/".into(), ..BarPage::default() })), (false, false));
+    let mut ui = sample_ui();
+    ui.rows.new_launcher();
+    assert_eq!(kinds(&ui.bar(BarPage::default(), false, "").unwrap()), (false, true), "the launcher");
+}
+```
+
+A terminal's folder is shown as shells show it: the home folder as `~`,
+a folder under it from `~/`, and any other folder as it is; a folder
+whose name only starts as the home's does is not under it. This fails if
+the home is shown in full, or a sibling of it is taken for it.
+
+```rust
+#[test]
+fn a_folder_is_shown_from_home() {
+    use std::path::Path;
+    let home = Some(Path::new("/home/u"));
+    assert_eq!(folder_shown(Path::new("/home/u"), home), "~");
+    assert_eq!(folder_shown(Path::new("/home/u/src/mako"), home), "~/src/mako");
+    assert_eq!(folder_shown(Path::new("/home/u2"), home), "/home/u2");
+    assert_eq!(folder_shown(Path::new("/tmp"), home), "/tmp");
+    assert_eq!(folder_shown(Path::new("/"), None), "/");
+}
+```
+
 A state the same as the last one sent isn't sent again, unless it has a
 notice: a notice is always sent. A changed state is sent. This fails if an
 unchanged state is sent, or a new one or a notice isn't.
@@ -4068,13 +4372,22 @@ fn the_pane_is_sent_the_rows_and_the_notice() {
     assert_eq!(s.notice, "a notice");
     let rows: Vec<(&str, bool)> = s.rows.iter().map(|r| (r.id.as_str(), r.selected)).collect();
     assert_eq!(rows, [("r1", false), ("r4", false), ("r5", false), ("r6", false), ("r7", false), ("r2", true), ("r3", false)]);
-    let pane_page = |id: &str, detail: &str, running| PanePage { id: id.into(), title: id.into(), detail: detail.into(), running };
-    assert_eq!(s.rows[0].pages, [pane_page("p1", "Terminal", false)]);
-    assert_eq!(s.rows[5].pages, [pane_page("e1", "e1.example", false), pane_page("e2", "e2.example", true)]);
+    let pane_page = |id: &str, detail: &str, running, active| PanePage {
+        id: id.into(),
+        title: id.into(),
+        detail: detail.into(),
+        running,
+        active,
+    };
+    assert_eq!(s.rows[0].pages, [pane_page("p1", "Terminal", false, false)]);
+    assert_eq!(s.rows[5].pages, [pane_page("e1", "e1.example", false, true), pane_page("e2", "e2.example", true, false)]);
     assert_eq!(s.rows[5].folder, "Local");
-    assert_eq!(s.rows[2].pages, [pane_page("p3", "Empty", false)]);
-    assert_eq!(s.rows[3].pages, [pane_page("p4", "Local file", false)]);
-    assert_eq!(s.rows[4].pages, [PanePage { id: "p5".into(), title: "New".into(), detail: "Launcher".into(), running: false }]);
+    assert_eq!(s.rows[2].pages, [pane_page("p3", "Empty", false, false)]);
+    assert_eq!(s.rows[3].pages, [pane_page("p4", "Local file", false, false)]);
+    assert_eq!(
+        s.rows[4].pages,
+        [PanePage { id: "p5".into(), title: "New".into(), detail: "Launcher".into(), running: false, active: false }]
+    );
 }
 ```
 
@@ -4091,6 +4404,35 @@ fn the_pane_is_sent_every_page_of_a_row_in_order() {
     let rows: Vec<(&str, Vec<&str>)> = s.rows.iter().map(|r| (r.id.as_str(), r.pages.iter().map(|p| p.id.as_str()).collect())).collect();
     assert_eq!(rows, [("t1", vec!["a1", "a2", "a3"]), ("t2", vec!["b1"]), ("t3", vec!["c1", "c2"]), ("t4", vec!["d1"])]);
     assert!(s.rows[0].selected);
+}
+```
+
+The pane marks the active viewer (D176): the selected row, and in it the
+active page, the focused one, alone among every page of every row. It
+follows a click on a view, a pill's click and a row selected; with nothing
+selected no page is marked. This fails if a page of another row is marked,
+two are, or the mark stays on the first page after the focus moved.
+
+```rust
+#[test]
+fn the_pane_marks_the_active_page_alone() {
+    let active = |ui: &Ui| -> Vec<String> {
+        let s = ui.pane(|_| false);
+        s.rows.iter().flat_map(|r| &r.pages).filter(|p| p.active).map(|p| p.id.clone()).collect()
+    };
+    let mut ui = Ui::new(three(), String::new());
+    assert!(active(&ui).is_empty(), "nothing selected");
+    ui.rows.select("t1");
+    assert_eq!(active(&ui), ["a1"]);
+    ui.rows.click(2);
+    assert_eq!(active(&ui), ["a3"], "a click on the third view");
+    assert!(ui.rows.select_page("t1", "a2"));
+    assert_eq!(active(&ui), ["a2"], "a click on the second pill");
+    assert!(ui.rows.select_page("t3", "c2"));
+    assert_eq!(active(&ui), ["c2"], "a pill of another row");
+    assert!(ui.pane(|_| false).rows.iter().all(|r| r.selected == (r.id == "t3")), "its row is the one selected");
+    ui.rows.select("t2");
+    assert_eq!(active(&ui), ["b1"], "a single row's page");
 }
 ```
 
@@ -5426,6 +5768,423 @@ fn a_failed_save_is_reported_once_and_tried_again() {
     std::fs::remove_file(&dir).unwrap();
     assert!(matches!(file.save(&n), Saved::Written));
     assert_eq!(nav_text(&dir).unwrap(), n.to_toml());
+    std::fs::remove_dir_all(&base).unwrap();
+}
+```
+
+## The history
+
+These tests check the history of trusted visits (D168): `history.toml` in
+the data folder, one `[[visit]]` table appended per visit, recorded only
+while trusted, never rewritten (`ui.md`, "The history"). They are written
+before the code (M5 part 2, T6), against this shape:
+
+- `History::open(dir)` reads the file once, at launch, only to check it:
+  it gives the history and, for a damaged file, what was set aside
+  (`SetAside`, as the navigator's file gives; `saving` says whether visits
+  are still recorded).
+- A visit is a committed top-level load of a web page's view. Main tells
+  the history of each commit, `commit(page, url, trusted, at)`, with the
+  page's id, the address, the trust switch and the time in Unix seconds; of
+  each title the page reports, `title(page, title)`; and of the end of the
+  page's view, `end(page)`. Each answers what it appended
+  (`Appended`).
+- A trusted commit's visit waits for its title: it is appended at the
+  first of its page's first title that isn't empty (with that title), the
+  view ending (`end`), the page's next commit, and
+  the history being dropped (the browser's end), each without a title.
+- Only `http`, `https` and `file` addresses are recorded.
+- The time is written as a TOML offset date-time, which is RFC 3339, in
+  UTC (`rfc3339`).
+- A new file starts with `version = 1`.
+- `clear` removes the file (D180's Clear Browsing Data…, T9's menu), and
+  any visit still waiting.
+
+`hist_text` reads the history file in a folder, and `visits` parses it as
+TOML and gives its visits as tables.
+
+```rust
+fn hist_text(dir: &std::path::Path) -> std::io::Result<String> {
+    std::fs::read_to_string(dir.join("history.toml"))
+}
+
+fn visits(text: &str) -> Vec<toml::Table> {
+    let doc: toml::Table = toml::from_str(text).unwrap_or_else(|e| panic!("valid TOML: {e}\n{text}"));
+    doc.get("visit")
+        .map(|v| v.as_array().expect("visit is an array").iter().map(|t| t.as_table().expect("a table").clone()).collect())
+        .unwrap_or_default()
+}
+```
+
+### The time
+
+`rfc3339` writes Unix seconds as an RFC 3339 date-time in UTC, to the
+second, with `Z`: the epoch, a leap day, the last second of a century and
+the first day after a century that is no leap year. This fails if the
+calendar is off by a day anywhere, or the zone isn't UTC.
+
+```rust
+#[test]
+fn the_time_is_rfc_3339_in_utc() {
+    assert_eq!(rfc3339(0), "1970-01-01T00:00:00Z");
+    assert_eq!(rfc3339(951_868_799), "2000-02-29T23:59:59Z");
+    assert_eq!(rfc3339(946_684_799), "1999-12-31T23:59:59Z");
+    assert_eq!(rfc3339(4_107_542_400), "2100-03-01T00:00:00Z");
+    assert_eq!(rfc3339(1_795_428_930), "2026-11-23T10:15:30Z");
+}
+```
+
+### A visit is appended
+
+A trusted commit and then its title append one `[[visit]]` table: the
+file parses back as TOML, with `version = 1`, and the visit holds the
+address, the title and the time, the time a TOML date-time (not a
+string) that is the commit's. The answer names what was written. This
+fails if nothing is written, the file isn't valid TOML, or a field is
+missing or of the wrong kind.
+
+```rust
+#[test]
+fn a_trusted_visit_is_appended_with_its_title_and_time() {
+    let dir = folder("history-one");
+    let (mut history, aside) = History::open(&dir);
+    assert!(aside.is_none());
+    assert!(matches!(history.commit("e1", "https://example.com/a", true, 1_795_428_930), Appended::Nothing));
+    assert!(hist_text(&dir).is_err(), "nothing yet: the visit waits for its title");
+    match history.title("e1", "Page A") {
+        Appended::Written(v) => assert_eq!(v, Visit { url: "https://example.com/a".into(), title: Some("Page A".into()), at: 1_795_428_930 }),
+        _ => panic!("the visit is written once its title is known"),
+    }
+    let text = hist_text(&dir).unwrap();
+    let doc: toml::Table = toml::from_str(&text).unwrap();
+    assert_eq!(doc.get("version").and_then(|v| v.as_integer()), Some(1), "{text}");
+    let v = visits(&text);
+    assert_eq!(v.len(), 1, "{text}");
+    assert_eq!(v[0].get("url").and_then(|u| u.as_str()), Some("https://example.com/a"));
+    assert_eq!(v[0].get("title").and_then(|t| t.as_str()), Some("Page A"));
+    let time = v[0].get("time").and_then(|t| t.as_datetime()).unwrap_or_else(|| panic!("a date-time: {text}"));
+    assert_eq!(time.to_string(), "2026-11-23T10:15:30Z");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+```
+
+The file is only ever appended to: after each further visit, the text
+before it is the start of the text after, byte for byte, and the visits
+are in the order they were made. A history opened again on the same
+folder (a relaunch) appends after what the file held. A title with
+quotes, a backslash and a line break, and an address with a quote, are
+written as TOML strings and read back as they were. This fails if the
+file is rewritten, a visit is lost, or a string isn't escaped.
+
+```rust
+#[test]
+fn the_file_is_only_appended() {
+    let dir = folder("history-append");
+    let (mut history, _) = History::open(&dir);
+    let odd = "say \"hi\" \\ there\nnext";
+    let pages = [("https://a.test/", "A"), ("https://b.test/q=\"x\"", odd), ("http://c.test/", "C")];
+    let mut before = String::new();
+    for (i, (url, title)) in pages.iter().enumerate() {
+        history.commit("e1", url, true, 1_000 + i as u64);
+        assert!(matches!(history.title("e1", title), Appended::Written(_)));
+        let now = hist_text(&dir).unwrap();
+        assert!(now.starts_with(&before) && now.len() > before.len(), "appended:\n{before}\n---\n{now}");
+        before = now;
+    }
+    drop(history);
+    let (mut history, aside) = History::open(&dir);
+    assert!(aside.is_none(), "a file of ours is not damaged");
+    history.commit("e9", "https://d.test/", true, 2_000);
+    history.end("e9");
+    let now = hist_text(&dir).unwrap();
+    assert!(now.starts_with(&before), "a relaunch appends");
+    let v = visits(&now);
+    let got: Vec<(&str, Option<&str>)> =
+        v.iter().map(|t| (t["url"].as_str().unwrap(), t.get("title").and_then(|x| x.as_str()))).collect();
+    assert_eq!(got, vec![("https://a.test/", Some("A")), ("https://b.test/q=\"x\"", Some(odd)), ("http://c.test/", Some("C")),
+                         ("https://d.test/", None)]);
+    assert_eq!(now.matches("version").count(), 1, "one version line, at the start:\n{now}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+```
+
+### Untrusted visits are never written
+
+An untrusted commit is never written, whatever follows it: its title, the
+end of its view, the next commit, the history's end. No file is made. A
+trusted visit after it is the only one written. This fails if any
+untrusted visit reaches the file.
+
+```rust
+#[test]
+fn untrusted_visits_are_never_written() {
+    let dir = folder("history-untrusted");
+    {
+        let (mut history, _) = History::open(&dir);
+        assert!(matches!(history.commit("e1", "https://secret.test/1", false, 1), Appended::Nothing));
+        assert!(matches!(history.title("e1", "Secret"), Appended::Nothing));
+        assert!(matches!(history.end("e1"), Appended::Nothing));
+        history.commit("e1", "https://secret.test/2", false, 2);
+        history.commit("e3", "https://secret.test/3", false, 3);
+        assert!(matches!(history.commit("e1", "https://secret.test/4", false, 4), Appended::Nothing));
+        assert!(hist_text(&dir).is_err(), "no file is made for untrusted visits");
+        history.commit("e5", "https://kept.test/", true, 5);
+        history.end("e5");
+        history.commit("e3", "https://secret.test/5", false, 6);
+    }
+    let text = hist_text(&dir).unwrap();
+    assert!(!text.contains("secret"), "{text}");
+    assert_eq!(visits(&text).len(), 1, "{text}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+```
+
+### When a visit is written
+
+A visit is written once: at its first title that isn't empty; a later
+title doesn't write it again. Without a title it is written, with no
+`title` key, at the first of the end of its view (`end`), the
+page's next commit, and the history's end; `end` with nothing waiting
+writes nothing. Visits of two pages wait apart. This fails if a visit is
+written twice, lost, or given another page's title.
+
+```rust
+#[test]
+fn each_visit_is_written_once_at_its_title_or_its_end() {
+    let dir = folder("history-when");
+    {
+        let (mut history, _) = History::open(&dir);
+        history.commit("e1", "https://a.test/", true, 1);
+        assert!(matches!(history.title("e1", ""), Appended::Nothing), "an empty title waits");
+        assert!(matches!(history.title("e1", "A"), Appended::Written(_)));
+        assert!(matches!(history.title("e1", "A again"), Appended::Nothing), "written once");
+        assert!(matches!(history.end("e1"), Appended::Nothing), "nothing waits");
+
+        history.commit("e1", "https://b.test/", true, 2);
+        history.commit("e3", "https://c.test/", true, 3);
+        match history.commit("e1", "https://d.test/", true, 4) {
+            Appended::Written(v) => assert_eq!((v.url.as_str(), v.title), ("https://b.test/", None)),
+            _ => panic!("the next commit writes the visit before it"),
+        }
+        assert!(matches!(history.title("e3", "C"), Appended::Written(_)), "e3's visit waits apart from e1's");
+        match history.end("e1") {
+            Appended::Written(v) => assert_eq!(v.url, "https://d.test/"),
+            _ => panic!("the view's end writes it"),
+        }
+        history.commit("e5", "https://e.test/", true, 5);
+    }
+    let text = hist_text(&dir).unwrap();
+    let v = visits(&text);
+    let got: Vec<(&str, Option<&str>)> =
+        v.iter().map(|t| (t["url"].as_str().unwrap(), t.get("title").and_then(|x| x.as_str()))).collect();
+    assert_eq!(got, vec![("https://a.test/", Some("A")), ("https://b.test/", None), ("https://c.test/", Some("C")),
+                         ("https://d.test/", None), ("https://e.test/", None)], "{text}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+```
+
+### Which addresses are recorded
+
+Web pages' addresses are recorded: `http`, `https` and `file`. A page
+with no address, `about:blank`, and a `data:` address are not, even while
+trusted. This fails if a blank or `data:` page is written, or a web page
+isn't.
+
+```rust
+#[test]
+fn only_web_addresses_are_recorded() {
+    let dir = folder("history-schemes");
+    {
+        let (mut history, _) = History::open(&dir);
+        for (i, url) in ["", "about:blank", "data:text/html,hello", "https://a.test/", "http://b.test/", "file:///tmp/c.html"]
+            .iter()
+            .enumerate()
+        {
+            history.commit(&format!("e{i}"), url, true, i as u64);
+            history.end(&format!("e{i}"));
+        }
+    }
+    let text = hist_text(&dir).unwrap();
+    let urls: Vec<String> = visits(&text).iter().map(|t| t["url"].as_str().unwrap().to_string()).collect();
+    assert_eq!(urls, ["https://a.test/", "http://b.test/", "file:///tmp/c.html"], "{text}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+```
+
+### Clearing
+
+`clear` removes the file and drops a visit that is waiting, so nothing of
+before reaches the file again; the next visit starts a new file, with
+`version = 1`. Clearing with no file succeeds. This fails if the file
+survives the clear, or a waiting visit is written after it.
+
+```rust
+#[test]
+fn clearing_removes_the_file_and_what_waits() {
+    let dir = folder("history-clear");
+    let (mut history, _) = History::open(&dir);
+    history.commit("e1", "https://old.test/", true, 1);
+    history.end("e1");
+    history.commit("e3", "https://waiting.test/", true, 2);
+    history.clear().unwrap();
+    assert!(hist_text(&dir).is_err(), "the file is gone");
+    assert!(matches!(history.end("e3"), Appended::Nothing), "the waiting visit went with it");
+    history.clear().unwrap();
+    history.commit("e1", "https://new.test/", true, 3);
+    history.end("e1");
+    drop(history);
+    let text = hist_text(&dir).unwrap();
+    assert!(text.starts_with("version = 1\n"), "{text}");
+    let urls: Vec<String> = visits(&text).iter().map(|t| t["url"].as_str().unwrap().to_string()).collect();
+    assert_eq!(urls, ["https://new.test/"]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+```
+
+Clearing also removes every damaged history set aside, this run's and
+earlier runs' (`history.toml.damaged-*`): they hold old visits (T6
+review, round 2). Nothing else in the folder is touched: the navigator's
+damaged files, and a file whose name only starts like one. It does so
+with recording off too, once the file is gone. This fails if a set-aside
+history survives a clear, or another file goes with it.
+
+```rust
+#[test]
+fn clearing_removes_the_damaged_histories_set_aside() {
+    let dir = folder("history-clear-damaged");
+    std::fs::write(dir.join("history.toml.damaged-1"), "old visits").unwrap();
+    std::fs::write(dir.join("history.toml"), "not toml [[").unwrap();
+    std::fs::write(dir.join("navigator.toml.damaged-2"), "rows").unwrap();
+    std::fs::write(dir.join("history.toml.bak"), "mine").unwrap();
+    let (mut history, aside) = History::open(&dir);
+    assert!(aside.is_some_and(|a| a.saving));
+    history.clear().unwrap();
+    let mut left: Vec<String> =
+        std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    left.sort();
+    assert_eq!(left, ["history.toml.bak", "navigator.toml.damaged-2"]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+```
+
+With recording off (a damaged file that couldn't be moved aside),
+clearing turns it on again once the file is gone: here the data folder
+is a file, so the history can't be read or moved aside; then it is
+replaced by a folder, and after the clear a visit is written. This fails
+if a clear leaves recording off.
+
+```rust
+#[test]
+fn clearing_turns_recording_back_on() {
+    let base = folder("history-clear-recording");
+    let dir = base.join("data");
+    std::fs::write(&dir, "").unwrap();
+    let (mut history, aside) = History::open(&dir);
+    assert!(aside.is_some_and(|a| !a.saving), "recording off");
+    std::fs::remove_file(&dir).unwrap();
+    std::fs::create_dir(&dir).unwrap();
+    history.clear().unwrap();
+    history.commit("e1", "https://a.test/", true, 1);
+    assert!(matches!(history.end("e1"), Appended::Written(_)), "recording is on again");
+    assert_eq!(visits(&hist_text(&dir).unwrap()).len(), 1);
+    std::fs::remove_dir_all(&base).unwrap();
+}
+```
+
+### A damaged history
+
+A damaged file is set aside as the navigator's is (D31, D44): renamed with
+a timestamp, kept whole, a notice naming where; visits are still
+recorded, into a new file. Damaged is: not TOML, an unknown version, a
+key that isn't `version` or `visit`, a visit with no address or with a
+time that isn't a date-time, or with a key of its own we don't write.
+This fails if a damaged file is appended to, lost, or taken as sound.
+
+```rust
+#[test]
+fn a_damaged_history_is_set_aside_and_a_new_one_started() {
+    let damaged = [
+        "not toml [[",
+        "version = 2\n",
+        "version = 1\nother = 3\n",
+        "version = 1\n[[visit]]\ntime = 2026-11-23T10:15:30Z\n",
+        "version = 1\n[[visit]]\nurl = \"https://a.test/\"\ntime = \"yesterday\"\n",
+        "version = 1\n[[visit]]\nurl = \"https://a.test/\"\ntime = 2026-11-23T10:15:30Z\ncolour = \"red\"\n",
+        "version = 1\n[[visit]]\nurl = \"https://a.test/\"\ntime = 2026-11-23T10:15:30Z\n[[visit]]\nurl = \"https://b.test/\"\ntime = 2026-11-23T10:1",
+    ];
+    for (i, text) in damaged.iter().enumerate() {
+        let dir = folder(&format!("history-damaged-{i}"));
+        std::fs::write(dir.join("history.toml"), text).unwrap();
+        let (mut history, aside) = History::open(&dir);
+        let aside = aside.unwrap_or_else(|| panic!("damaged: {text:?}"));
+        assert!(aside.saving, "visits are still recorded");
+        assert_eq!(std::fs::read_to_string(&aside.kept).unwrap(), *text, "kept whole");
+        let kept = aside.kept.file_name().unwrap().to_str().unwrap().to_string();
+        assert!(kept.starts_with("history.toml.damaged-"), "{kept}");
+        assert!(aside.notice.contains(&kept), "{}", aside.notice);
+        assert!(hist_text(&dir).is_err(), "moved aside");
+        history.commit("e1", "https://new.test/", true, 1);
+        history.end("e1");
+        let now = hist_text(&dir).unwrap();
+        assert!(now.starts_with("version = 1\n") && visits(&now).len() == 1, "{now}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    for sound in ["", "version = 1\n", "version = 1\n[[visit]]\nurl = \"https://a.test/\"\ntime = 2026-11-23T10:15:30Z\n"] {
+        let dir = folder("history-sound");
+        std::fs::write(dir.join("history.toml"), sound).unwrap();
+        let (_, aside) = History::open(&dir);
+        assert!(aside.is_none(), "sound: {sound:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+```
+
+A file that can't be read and can't be moved aside turns recording off,
+so it is never appended to: here the data folder is a file, as in the
+navigator's test, then replaced by a folder where a visit could be
+written, and none is. This fails if visits are still recorded.
+
+```rust
+#[test]
+fn a_history_that_cannot_be_moved_aside_turns_recording_off() {
+    let base = folder("history-unmovable");
+    let dir = base.join("data");
+    std::fs::write(&dir, "").unwrap();
+    let (mut history, aside) = History::open(&dir);
+    let aside = aside.expect("set aside");
+    assert!(!aside.saving && aside.notice.contains("moved aside"), "{}", aside.notice);
+    std::fs::remove_file(&dir).unwrap();
+    std::fs::create_dir(&dir).unwrap();
+    history.commit("e1", "https://a.test/", true, 1);
+    assert!(matches!(history.end("e1"), Appended::Nothing));
+    assert!(hist_text(&dir).is_err(), "nothing written");
+    std::fs::remove_dir_all(&base).unwrap();
+}
+```
+
+An append that fails reports it, with a notice the first time only, and
+the history goes on: once the folder can be written again, the next visit
+is. The write fails because a file stands where the data folder would be.
+This fails if a failed append is reported as written, or the notice is
+given every time or never.
+
+```rust
+#[test]
+fn a_failed_append_is_reported_once() {
+    let base = folder("history-failing");
+    let dir = base.join("data");
+    let (mut history, aside) = History::open(&dir);
+    assert!(aside.is_none());
+    std::fs::write(&dir, "").unwrap();
+    history.commit("e1", "https://a.test/", true, 1);
+    assert!(matches!(history.end("e1"), Appended::Failed { notice: Some(_), .. }), "the first failure");
+    history.commit("e1", "https://b.test/", true, 2);
+    assert!(matches!(history.end("e1"), Appended::Failed { notice: None, .. }), "reported once");
+    std::fs::remove_file(&dir).unwrap();
+    history.commit("e1", "https://c.test/", true, 3);
+    assert!(matches!(history.end("e1"), Appended::Written(_)));
+    let urls: Vec<String> = visits(&hist_text(&dir).unwrap()).iter().map(|t| t["url"].as_str().unwrap().to_string()).collect();
+    assert_eq!(urls, ["https://c.test/"]);
     std::fs::remove_dir_all(&base).unwrap();
 }
 ```

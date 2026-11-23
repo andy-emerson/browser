@@ -261,6 +261,9 @@ once the loop has ended, when there is no one left to tell.
   `from_launcher`, the web pages typed on a launcher that haven't
   committed a page yet, which Back from a failed load's error page makes
   launchers again (D174, there);
+- `backgrounds`, the background the engine last reported for each view
+  that has one read, by page id, or `error ` and the page id for an error
+  page, for the outline's grey (D176; "The outline's grey");
 - `full_screen`, the page that is full screen, if one is (D20), and
   `may_full_screen`, the one page that may go full screen now: the shown,
   focused page, kept by `arrange`. It is shared with each page's
@@ -270,6 +273,8 @@ once the loop has ended, when there is no one left to tell.
   next view gets;
 - `file`, the navigator's file (`ui::NavigatorFile`), described under
   "Saving the navigator";
+- `history`, the history of trusted visits (`ui::History`, D168),
+  described under "Trust";
 - `lists`, the block lists' rules and their progress (`Lists`, under
   "Block lists");
 - `downloads`, which follows every content view's downloads and cancels
@@ -278,8 +283,10 @@ once the loop has ended, when there is no one left to tell.
 - in a test-hooks build only, what only the test hooks read (D59):
   whether the bar's, the pane's and the downloads panel's pages have said
   they are ready (`bar_ready`, `pane_ready`, `panel_ready`; see "Our
-  views' navigation"), and the number
-  of the last state sent to the bar (`bar_seq`, `bar_number`).
+  views' navigation"), the number
+  of the last state sent to the bar (`bar_seq`, `bar_number`), and
+  whether the pane's state is being held back (`pane_held`, and
+  `pane_waiting` when one was; the `hold-pane` step, under "Live steps").
 
 ```rust
 struct Browser {
@@ -294,11 +301,13 @@ struct Browser {
     ui: ui::Ui,
     running: HashMap<String, Running>,
     refusals: HashMap<String, ErrorPage>,
+    backgrounds: HashMap<String, [u8; 3]>,
     from_launcher: std::collections::HashSet<String>,
     full_screen: Option<String>,
     may_full_screen: Rc<RefCell<Option<String>>>,
     maker: Maker,
     file: ui::NavigatorFile,
+    history: ui::History,
     lists: Lists,
     downloads: wrapper::Downloads,
     #[cfg(feature = "test-hooks")]
@@ -309,6 +318,10 @@ struct Browser {
     panel_ready: bool,
     #[cfg(feature = "test-hooks")]
     bar_seq: u64,
+    #[cfg(feature = "test-hooks")]
+    pane_held: std::cell::Cell<bool>,
+    #[cfg(feature = "test-hooks")]
+    pane_waiting: std::cell::Cell<bool>,
 }
 ```
 
@@ -328,6 +341,8 @@ can't be reached. So what building a content view takes is kept apart, in
 - `next_gen`, the generation the next view gets, for every view;
 - `born`, the new pages' views built and not yet given a row, which
   `Browser::adopt` takes;
+- `saved`, the store trusted pages keep their site data in, saved in the
+  data folder (`wrapper::SavedStore`, D167, under "Trust");
 - `trusted`, the trust switch (D154, under "Trust"), and `lists`, the
   block lists' rules in force (under "Block lists"), shared with the
   browser's own, so that every content view, a new page's too, takes its
@@ -349,6 +364,7 @@ struct Maker {
     ids: ui::Ids,
     next_gen: Rc<std::cell::Cell<u64>>,
     born: Rc<RefCell<Vec<Born>>>,
+    saved: Rc<wrapper::SavedStore>,
     trusted: Rc<std::cell::Cell<bool>>,
     lists: Rc<RefCell<Option<Rc<RuleSet>>>>,
     stores: Rc<RefCell<Vec<std::rc::Weak<Store>>>>,
@@ -497,8 +513,14 @@ struct TerminalView {
 `launch` gets everything the browser needs before it shows anything, in
 this order: the container for the views, the data folder with the old
 site-data folder deleted, the content rules, the block lists' rules kept
-from before (`Lists::open`), and the navigator from its
-file (`ui::NavigatorFile::read`), logging a damaged file set aside. The
+from before (`Lists::open`), the navigator from its
+file (`ui::NavigatorFile::read`), logging a damaged file set aside, and
+the history of trusted visits (`ui::History::open`), logging a damaged
+file set aside too; the pane's notice says what each set aside. The
+store trusted pages keep their site data in (`wrapper::SavedStore`) is
+named here, in the data folder, and made only when a trusted page or a
+clear first needs it, so a run that is never trusted writes nothing of
+it. The
 trust switch starts untrusted, at every launch: it is never stored (D154).
 Then
 it builds the bar, the pane, the downloads panel (D172) and the dividers, each of which sends each
@@ -528,7 +550,15 @@ impl Browser {
         if let Some(a) = &aside {
             testlog::event!("navigator-damaged", { "kept": a.kept, "saving": a.saving });
         }
-        let notice = [move_notice, aside.map(|a| a.notice)].into_iter().flatten().collect::<Vec<_>>().join(" ");
+        let (history, history_aside) = ui::History::open(&data);
+        if let Some(a) = &history_aside {
+            testlog::event!("history-damaged", { "kept": a.kept, "recording": a.saving });
+        }
+        let notice = [move_notice, aside.map(|a| a.notice), history_aside.map(|a| a.notice)]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" ");
         let bar = wrapper::build_bar(&container, proxy.clone()).expect("navigation bar");
         let pane = wrapper::build_pane(&container, proxy.clone()).expect("menu pane");
         let panel = wrapper::build_downloads(&container, proxy.clone()).expect("downloads panel");
@@ -560,6 +590,7 @@ impl Browser {
             ids: ui.rows.ids(),
             next_gen: Rc::new(std::cell::Cell::new(1)),
             born: Rc::default(),
+            saved: Rc::new(wrapper::SavedStore::new(&data, &downloads)),
             trusted: Rc::new(std::cell::Cell::new(false)),
             lists: lists.installed.clone(),
             stores: Rc::default(),
@@ -578,11 +609,13 @@ impl Browser {
             ui,
             running: HashMap::new(),
             refusals: HashMap::new(),
+            backgrounds: HashMap::new(),
             from_launcher: Default::default(),
             full_screen: None,
             may_full_screen: Rc::default(),
             maker,
             file,
+            history,
             downloads,
             #[cfg(feature = "test-hooks")]
             bar_ready: false,
@@ -592,6 +625,10 @@ impl Browser {
             panel_ready: false,
             #[cfg(feature = "test-hooks")]
             bar_seq: 0,
+            #[cfg(feature = "test-hooks")]
+            pane_held: std::cell::Cell::new(false),
+            #[cfg(feature = "test-hooks")]
+            pane_waiting: std::cell::Cell::new(false),
         };
         browser.arrange();
         browser
@@ -612,7 +649,9 @@ folder. If the system gives no data folder (`dirs::data_dir`, which fails
 only without a home folder), the folder is the same name in the current
 folder, and nothing is moved: an old folder there isn't known to be the
 user's. The integration tests set `MAKO_DATA_DIR` so that each run starts
-from a folder of its own. Pages keep nothing there (D46).
+from a folder of its own. Untrusted pages keep nothing there (D46);
+trusted pages keep their site data there on Linux (`web-data`, D167), and
+their visits (`history.toml`, D168).
 
 `data_dir` gives the folder, and the notice for the pane if the folder
 from before the name couldn't be moved (below).
@@ -1341,7 +1380,9 @@ ready is the user acting, so it clears the pane's notice and the bar's: the
 bar is told to hide its notice (`window.mako.clearNotice`) before the action
 is applied, so a notice the action itself brings (a page that couldn't be
 opened) still shows. This adds no message from the bar: the pane's message
-was validated by the UI (`ui.md`) like every other.
+was validated by the UI (`ui.md`) like every other. An action that changes
+nothing is still answered with the pane's state, unchanged: the pane keeps
+the preview of a drop it sent until that answer redraws it (T1).
 
 ```rust
 impl Browser {
@@ -1358,7 +1399,8 @@ impl Browser {
                 self.push_pane();
                 return;
             }
-            PaneMessage::Select { row } => self.ui.rows.select(&row),
+            PaneMessage::Select { row, page: None } => self.ui.rows.select(&row),
+            PaneMessage::Select { row, page: Some(page) } => self.ui.rows.select_page(&row, &page),
             PaneMessage::Move { row, to } => self.ui.rows.move_row(&row, to),
             PaneMessage::MovePage { page, row, at } => self.ui.rows.move_page(&page, &row, at),
             PaneMessage::MoveOut { page, to } => self.ui.rows.move_out(&page, to),
@@ -1366,6 +1408,8 @@ impl Browser {
         };
         if changed {
             self.apply();
+        } else {
+            self.push_pane();
         }
     }
 }
@@ -1377,10 +1421,12 @@ impl Browser {
 the page's running one. The larger cases have steps of their own, below. A
 change of address, history or loading updates the bar, and records the
 page's address. A title
-change is recorded the same way as an address. A dialog asked by a page
-shown closes the downloads panel (D172), the page needing the user's
-attention; one asked by a page in a row not shown waits there, as its
-dialog does, and closes nothing. A refusal is shown in the
+change is recorded the same way as an address, and given to the history,
+which a visit waiting for its title takes (`ui::History`, under "Trust").
+A dialog asked by a page shown closes the downloads panel (D172), the
+page needing the user's attention; one asked by a page in a row not
+shown waits there, as its dialog does, and closes nothing.
+A refusal is shown in the
 bar, behind its notice icon (D141), only if the page it came from is
 focused: the page went nowhere, so its address stays in the field, and
 the icon says why. A load that failed before it committed, of a kind the
@@ -1414,6 +1460,8 @@ impl Browser {
             ViewEvent::FullScreen(change) => self.full_screen_changed(id, change),
             ViewEvent::Closed => self.page_closed(id),
             ViewEvent::Title(title) => {
+                let appended = self.history.title(id, &title);
+                self.appended(id, appended);
                 if self.ui.rows.set_title(id, &title) {
                     self.push_pane();
                 }
@@ -1424,13 +1472,15 @@ impl Browser {
                 }
             }
             ViewEvent::LoadFailed { url, kind, message } => self.load_failed(id, url, kind, &message),
+            ViewEvent::Background(rgb) => self.background_read(id.to_string(), rgb),
         }
     }
 }
 ```
 
 A click on one of the selected row's views focuses that page, by its place
-in the row (D38), and the views are arranged again for it; a press on any
+in the row (D38), and the views are arranged again for it; the bar shows
+it, and the pane, when the focus moved, marks it (D176). A press on any
 of them closes the downloads panel too (D172), in the same arrangement,
 so the page clicked is handed the keyboard once. A click on a view that isn't shown
 changes nothing more. When a shell ends, its terminal closes as its
@@ -1456,11 +1506,15 @@ impl Browser {
             }
             return;
         };
+        let was = self.focused();
         self.ui.rows.click(at);
         self.arrange();
         self.push_bar("");
         if closed {
             self.push_downloads();
+        }
+        if self.focused() != was {
+            self.push_pane();
         }
     }
 
@@ -1504,11 +1558,14 @@ nothing. An address the page changed while it loaded is shown only once
 the load finishes (see `shown_url`), so `finished` records it then. The
 cookie probe, a test hook, runs when a load finishes. Each commit is a
 page load, and a trigger of the block lists' check (D150, `check_lists`).
+Each commit is told to the history, with the switch and the time (under
+"Trust").
 
 ```rust
 impl Browser {
     fn page_load(&mut self, id: &str, started: bool, user: bool, url: &str) {
         testlog::event!("page-load", { "entry": id, "started": started, "user": user, "url": url });
+        self.read_background(id);
         if started {
             self.committed(id, user, url);
             self.check_lists("page-load");
@@ -1519,6 +1576,8 @@ impl Browser {
     }
 
     fn committed(&mut self, id: &str, user: bool, url: &str) {
+        let appended = self.history.commit(id, url, self.maker.trusted.get(), visit_time());
+        self.appended(id, appended);
         self.from_launcher.remove(id);
         if self.commit_clears(id) {
             self.arrange();
@@ -1581,6 +1640,7 @@ impl Browser {
                 #[cfg(not(feature = "test-hooks"))]
                 let _ = l;
                 testlog::event!("launcher-ready", { "entry": id });
+                self.read_background(id);
             }
             LauncherMessage::Terminal {} => {
                 testlog::event!("launcher-message", { "entry": id, "message": "Terminal" });
@@ -1686,6 +1746,12 @@ many bytes it wrote (markers included, so a bracketed paste shows as 12
 bytes more than its cleaned text), and so is
 the page saying it is ready (`terminal-ready`): from then on it takes
 input and draws the shell's output, and nothing else tells the tests so.
+A terminal that is the active viewer when its page says it is ready is
+given the keyboard then (`focus_ready_terminal`, O16): the keyboard was
+given to its view as it was arranged, before its page had loaded, and a
+terminal chosen on the launcher must take the keys typed next with no
+click (the page itself takes no focus as it loads, so an inactive
+terminal's caret stays hollow).
 Typed input is logged too (`terminal-input`): the page sends it once it
 has handled the key, so the tests know the page has seen it. So is each
 acknowledgement of output drawn (`terminal-drawn`): the page sends one
@@ -1697,7 +1763,10 @@ once it has written the shell's output into its screen, after which a
 impl Browser {
     fn handle_terminal(&mut self, id: &str, message: TerminalMessage) {
         match message {
-            TerminalMessage::Ready {} => testlog::event!("terminal-ready", { "entry": id }),
+            TerminalMessage::Ready {} => {
+                testlog::event!("terminal-ready", { "entry": id });
+                self.focus_ready_terminal(id);
+            }
             TerminalMessage::Input { .. } => testlog::event!("terminal-input", { "entry": id }),
             TerminalMessage::Ack { bytes } => testlog::event!("terminal-drawn", { "entry": id, "bytes": bytes }),
             TerminalMessage::Resize { cols, rows } => {
@@ -1711,6 +1780,16 @@ impl Browser {
                 testlog::event!("paste", { "entry": id, "bytes": bytes });
             }
             let _ = t.view.evaluate_script(&to.script());
+        }
+    }
+
+    fn focus_ready_terminal(&self, id: &str) {
+        if self.focused().as_deref() != Some(id) || self.refusals.contains_key(id) || self.full_screen.is_some() {
+            return;
+        }
+        if let Some(running) = self.running.get(id) {
+            running.focus(&self.bar);
+            testlog::event!("focus", { "page": id });
         }
     }
 
@@ -1735,7 +1814,11 @@ shows the page tries again.
 
 Then the views are arranged, the navigator saved, and the bar and the pane
 told what changed. So every user action is saved at once. Dropping a
-page's view destroys it; dropping a terminal's ends its shell. A page that
+page's view destroys it, and with it an untrusted page's store, which is
+the view's own (D46, D167: a closed row's cookies go with it), unless a
+page it opened, which shares it, still lives; a visit of the page still
+waiting for its title is written (`ui::History::end`). Dropping a
+terminal's ends its shell. A page that
 was full screen when its view is dropped leaves full screen with it, and
 the main window is taken out of full screen on every platform; on Linux
 that is the window the page made full screen (on macOS it may be one the
@@ -1779,7 +1862,10 @@ impl Browser {
     }
 
     fn stop(&mut self, id: &str) {
+        let appended = self.history.end(id);
+        self.appended(id, appended);
         self.maker.governing.borrow_mut().remove(id);
+        self.backgrounds.remove(id);
         let was = self.running.remove(id);
         let typed_on_launcher = matches!(was, Some(Running::Launcher(_)))
             && self.ui.rows.page(id).is_some_and(|p| p.kind == Kind::Page);
@@ -1857,7 +1943,11 @@ switch as it is made, which it keeps for its life (its sign-in
 passwords are kept apart by it; `wrapper::build_content_view`). `content_view` returns the
 view with the rule store that governs it (`Maker::store_for`). Content views are built by
 `Maker` (above), a new page's too (`opener`, under "New pages"), and
-`maker.gen` hands out the generations.
+`maker.gen` hands out the generations. The view's site data is kept as
+the switch says (D167, `wrapper::build_content_view`): trusted, in the
+saved store all trusted pages share (`saved`); untrusted, in a store of
+its own in memory (D46), whose end a test-hooks build logs
+(`watch_store`, under "Test hooks"); a new page's, in its opener's.
 
 ```rust
 impl Browser {
@@ -1896,7 +1986,8 @@ impl Maker {
         opener: Option<(&str, &NewWindowFeatures)>,
     ) -> Option<(WebView, Rc<Store>)> {
         let features = opener.map(|(_, f)| f);
-        let view = match wrapper::build_content_view(&self.container, to, nav.clone(), &self.downloads, features, self.new_window(id), self.trusted.get()) {
+        let trusted = self.trusted.get();
+        let view = match wrapper::build_content_view(&self.container, to, nav.clone(), &self.downloads, &self.saved, features, self.new_window(id), trusted) {
             Ok(v) => v,
             Err(e) => {
                 open_failed(id, "content view failed", e);
@@ -1905,6 +1996,9 @@ impl Maker {
         };
         wrapper::harden_content_view(&view);
         mock_capture(&view);
+        if !trusted && opener.is_none() {
+            watch_store(&view, id);
+        }
         let own = match wrapper::rule_store(&view) {
             Ok(own) => own,
             Err(e) => {
@@ -2378,6 +2472,7 @@ does nothing.
 ```rust
 impl Browser {
     fn clear_refusal(&mut self, slot: &str) -> bool {
+        self.backgrounds.remove(&format!("error {slot}"));
         let had = self.refusals.remove(slot).is_some();
         if had {
             testlog::event!("error-page-gone", { "entry": slot });
@@ -2474,6 +2569,7 @@ impl Browser {
         match event {
             ViewEvent::ErrorPage(ui::ErrorPageMessage::Ready {}) => {
                 testlog::event!("error-page-ready", { "entry": slot });
+                self.read_error_background(slot);
                 #[cfg(feature = "test-hooks")]
                 if let Some(e) = self.refusals.get(slot) {
                     let slot = slot.to_string();
@@ -2485,6 +2581,7 @@ impl Browser {
             }
             ViewEvent::Clicked if !slot.is_empty() => self.clicked(slot),
             ViewEvent::Clicked => self.close_downloads(Handover::Page),
+            ViewEvent::Background(rgb) => self.background_read(format!("error {slot}"), rgb),
             _ => {}
         }
     }
@@ -2520,11 +2617,12 @@ pane is open, and the selected row: the layout first (`ui::Ui::layout`), then th
 bar and the pane, then every page's view. Then the focus (D38), which is
 always a page of the selected row, so shown (`ui::Navigator::focused_page`): the
 focused page is the only one that may go full screen (`may_full_screen`,
-D20), unless it is under an error page (D141); in a row of two or three,
-every other shown page is dimmed (D56), and otherwise nothing is, the
-open downloads panel never (it lies over them); and the focused page is given the
+D20), unless it is under an error page (D141); it is the active viewer,
+outlined in grey (`ui::Ui::outline`, drawn by `Container::outline`, D176),
+and nothing else is marked or dimmed; and the focused page is given the
 keyboard (or, for the launcher, the bar: `Running::focus`), or its error
-page is, when it shows one. While the downloads panel is open (D172) the
+page is, when it shows one. The arrangement's log gives the outline's
+place (`outline`). While the downloads panel is open (D172) the
 panel has the keyboard instead, so Escape closes it and Tab reaches its
 controls (logged as `downloads-focus`); a press anywhere outside it closes
 it, and the next arrangement gives the keyboard back, unless it is told
@@ -2564,14 +2662,14 @@ impl Browser {
         self.place_pages(&shown, &a.pages, a.area, focus.as_ref());
         let errors = self.place_refusals(&shown, &a.pages, a.area, shown.is_empty().then_some(a.area));
         self.allow_full_screen(focus.clone().filter(|f| !self.refusals.contains_key(f)));
-        let dimmed: Vec<usize> = (0..shown.len()).filter(|&i| shown.len() > 1 && Some(&shown[i]) != focus.as_ref()).collect();
-        self.container.dim(&dimmed.iter().map(|&i| a.pages[i]).collect::<Vec<_>>(), a.downloads);
-        let dimmed: Vec<&String> = dimmed.iter().map(|&i| &shown[i]).collect();
+        let outline = self.ui.outline(&a, self.active_background());
+        self.container.outline(outline);
         testlog::event!(
             "arrange",
             {
                 "pane": self.ui.pane_open(), "selected": self.ui.rows.selected(), "shown": shown, "focus": focus,
-                "dimmed": dimmed, "running": self.running.keys().collect::<Vec<_>>(),
+                "outline": rect_json(outline.map(|o| o.rect)), "outline_grey": outline.map(|o| o.grey),
+                "running": self.running.keys().collect::<Vec<_>>(),
                 "area": rect_json(Some(a.area)),
                 "pages": a.pages.iter().map(|&r| rect_json(Some(r))).collect::<Vec<_>>(),
                 "dividers": a.dividers.iter().map(|&r| rect_json(Some(r))).collect::<Vec<_>>(),
@@ -2588,13 +2686,13 @@ impl Browser {
         }
         if let Some(error) = focus.as_ref().and_then(|f| self.refusals.get(f)) {
             wrapper::focus(&error.view);
-            testlog::event!("focus", { "page": focus, "dimmed": dimmed, "error": true });
+            testlog::event!("focus", { "page": focus, "error": true });
             return;
         }
         let focused = focus.and_then(|f| self.running.get(&f).map(|r| (f, r)));
         if let Some((page, running)) = focused.filter(|(_, r)| !wrapper::in_own_full_screen_window(r.view())) {
             running.focus(&self.bar);
-            testlog::event!("focus", { "page": page, "dimmed": dimmed });
+            testlog::event!("focus", { "page": page });
         }
     }
 }
@@ -2713,6 +2811,79 @@ fn rect_json(r: Option<Rect>) -> serde_json::Value {
 }
 ```
 
+### The outline's grey
+
+The outline's grey is chosen from the background of what it outlines
+(`ui::Ui::outline`). `active_background` is that background for the
+active viewer: its error page's, while it shows one; the terminal's own
+dark ground for a terminal; and for a web page or a launcher the colour the
+engine last reported for its view, or, before it has, a web view's own
+white (`ui::VIEW_BACKGROUND`).
+
+The engine is asked (`read_background`) when a page's load commits and
+again when it finishes, since the page's style may come between, and when
+a launcher's or an error page's page says it is ready. The answer comes
+back through the event loop as the view's `Background`, with the view's
+key, so an answer from a view since replaced is dropped as any of its
+events is; it is kept (`backgrounds`), and if it changed and is the
+active viewer's (its error page's, while one shows) the outline is drawn
+again in the new grey (`show_outline`), logged as `outline`, without
+arranging the views again. A page full screen in the main window has no
+outline, as `arrange` says, so then nothing is drawn. On Linux the
+engine also answers again, unasked, when the system's light or dark
+preference changes (`wrapper/linux.md`, "A view's background").
+
+```rust
+impl Browser {
+    fn active_background(&self) -> [u8; 3] {
+        let Some(id) = self.focused() else { return ui::VIEW_BACKGROUND };
+        if self.refusals.contains_key(&id) {
+            return self.backgrounds.get(&format!("error {id}")).copied().unwrap_or(ui::VIEW_BACKGROUND);
+        }
+        match self.running.get(&id) {
+            Some(Running::Terminal(_)) => ui::TERMINAL_BACKGROUND,
+            _ => self.backgrounds.get(&id).copied().unwrap_or(ui::VIEW_BACKGROUND),
+        }
+    }
+
+    fn read_background(&self, id: &str) {
+        let (view, gen) = match self.running.get(id) {
+            Some(Running::Page(p)) => (&p.view, p.gen),
+            Some(Running::Launcher(l)) => (&l.view, l.gen),
+            _ => return,
+        };
+        let to = wrapper::ViewSender::new(id, gen, self.proxy.clone());
+        wrapper::read_background(view, move |rgb| to.send(ViewEvent::Background(rgb)));
+    }
+
+    fn read_error_background(&self, slot: &str) {
+        let Some(e) = self.refusals.get(slot) else { return };
+        let to = wrapper::ViewSender::new(slot, e.gen, self.proxy.clone());
+        wrapper::read_background(&e.view, move |rgb| to.send(ViewEvent::Background(rgb)));
+    }
+
+    fn background_read(&mut self, key: String, rgb: [u8; 3]) {
+        let active = self.focused().map(|f| if self.refusals.contains_key(&f) { format!("error {f}") } else { f });
+        let changed = self.backgrounds.insert(key.clone(), rgb) != Some(rgb);
+        if changed && active.as_deref() == Some(key.as_str()) {
+            self.show_outline();
+        }
+    }
+
+    fn show_outline(&mut self) {
+        let shown = self.ui.rows.shown();
+        if self.full_screen.as_ref().is_some_and(|p| shown.contains(p)) && !wrapper::FULL_SCREEN_OWN_WINDOW {
+            return;
+        }
+        let (w, h) = size(&self.window);
+        let a = self.ui.layout(w, h);
+        let outline = self.ui.outline(&a, self.active_background());
+        self.container.outline(outline);
+        testlog::event!("outline", { "rect": rect_json(outline.map(|o| o.rect)), "grey": outline.map(|o| o.grey) });
+    }
+}
+```
+
 ### Dragging a divider
 
 Each motion of a drag moves that divider's place in the split
@@ -2737,7 +2908,7 @@ A page may go full screen (D20, D66). On macOS the engine moves it to a
 window of its own and the main window is left as it is (under "Arranging
 the views"). On Linux it stays in the main window, and while it is full
 screen it has the whole window and nothing else of the browser's is on
-screen: the bar, the pane, the downloads panel, the dividers and the dimming are hidden, and
+screen: the bar, the pane, the downloads panel, the dividers and the outline are hidden, and
 every other view, the other pages of its row included, is moved off the
 window as hidden pages are (`place_pages`, with the page as the only one
 shown and the whole window as its place), and so is every error page
@@ -2766,7 +2937,7 @@ impl Browser {
         for divider in &self.dividers {
             divider.place(None);
         }
-        self.container.dim(&[], None);
+        self.container.outline(None);
         self.place_pages(std::slice::from_ref(&page), &[whole], whole, Some(&page));
         self.place_refusals(&[], &[], whole, None);
         self.allow_full_screen(Some(page.clone()));
@@ -2831,7 +3002,9 @@ address (`window.open()`, `take_born`) is a web page, never the launcher.
 While the focused page, or the empty view, shows the error page (D141),
 the bar is given the refused address instead, with Back possible where
 something was there before, and Reload for a failed load's
-(`refused`, `can_reload`; "Refused addresses"). The state can't fail to serialize: it is strings and flags. The shield shows the trust switch,
+(`refused`, `can_reload`; "Refused addresses"). A focused terminal gives
+the folder its shell started in (`viewer::start_folder`), shown from home
+(`ui::folder_shown`), which the bar shows with "Terminal" (D176). The state can't fail to serialize: it is strings and flags. The shield shows the trust switch,
 whatever is focused (D154). The state reaches the bar's page as a script
 (`update_bar`, below), numbered for the tests (`bar_number`). The test
 log's `address` event gives the shield as `trust`: `"trusted"` or
@@ -2854,9 +3027,13 @@ impl Browser {
                 loading: wrapper::is_loading(&p.view),
                 can_go_back: p.view.can_go_back().unwrap_or(false),
                 can_go_forward: p.view.can_go_forward().unwrap_or(false),
-                refused: false,
-                can_reload: false,
+                ..ui::BarPage::default()
             })
+        });
+        let page = page.or_else(|| {
+            let terminal = self.ui.rows.focused_page().is_some_and(|p| p.kind == Kind::Terminal);
+            let folder = viewer::start_folder().filter(|_| terminal)?;
+            Some(ui::BarPage { folder: ui::folder_shown(&folder, dirs::home_dir().as_deref()), ..ui::BarPage::default() })
         });
         let Some(state) = self.ui.bar(page.unwrap_or_default(), self.maker.trusted.get(), notice) else { return };
         let seq = self.bar_number();
@@ -2865,6 +3042,7 @@ impl Browser {
             "address",
             {
                 "url": state.url, "domain": state.display.domain, "notice": notice, "terminal": state.terminal,
+                "folder": state.folder,
                 "loading": state.loading, "empty": state.empty_page, "refused": state.refused, "seq": seq,
                 "trust": if state.trusted { "trusted" } else { "untrusted" },
             },
@@ -2935,11 +3113,19 @@ impl Browser {
 ```
 
 `push_pane` sends the pane its state (`ui::Ui::pane`), telling the UI which
-pages have a running view. It too is strings and flags.
+pages have a running view. It too is strings and flags. In a test-hooks
+build a test may hold the pane's state back (`hold-pane`, under "Live
+steps"): it is then neither logged nor sent, only noted, and the latest
+is sent when the hold ends.
 
 ```rust
 impl Browser {
     fn push_pane(&self) {
+        #[cfg(feature = "test-hooks")]
+        if self.pane_held.get() {
+            self.pane_waiting.set(true);
+            return;
+        }
         let state = self.ui.pane(|id| self.running.contains_key(id));
         testlog::event!("pane", state);
         let json = serde_json::to_string(&state).expect("the pane's state serializes");
@@ -3032,6 +3218,112 @@ impl Browser {
             self.stop(&id);
         }
         self.apply();
+    }
+}
+```
+
+### What trusted mode keeps
+
+The switch also decides what a page keeps (D167, D168). Untrusted, each
+web page's view keeps its site data in a store of its own, in memory
+(D46), and a page it opens shares it (D126). The store goes with the last
+view that holds it, so an untrusted page's cookies go at the first of
+three: its row closes (its view is dropped, `stop`), the browser quits
+(memory is all it had), or the switch is flipped (every web page's view
+is ended and dropped, above). A store a page and the pages it opened
+share lives until the last row using it closes: a pop-up whose opener's
+row has closed keeps the store, and its cookies, until its own row
+closes (the coordinator's ruling, 2026-11-23). Nothing else holds such a
+store: a view whose page is ended at a flip is dropped at once, and one
+built and not yet given a row is given its row first, so it is ended
+with the rest. A download under way when its page goes is the engine's,
+and keeps what it needs of the store until it ends (ruled fine, the same
+day). A test-hooks build logs each
+untrusted store's end (`watch_store`, under "Test hooks").
+
+Trusted, every web page's view keeps its site data in one store that is
+saved: WebKit's own (`wrapper::SavedStore`), in the data folder on Linux
+and where WebKit keeps an app's on macOS. So trusted logins survive a
+restart, and nothing of the untrusted stores ever reaches it. Being one
+store, it is shared by every trusted page, as a browser's normal pages
+share theirs: a sign-in one trusted page answers is kept for the session,
+and is there for other trusted pages of the same site (ruled fine, the
+coordinator, 2026-11-23: that is the trusted store's meaning).
+
+While trusted, each visit is appended to the history (`ui::History`,
+D168): main tells it of every commit of a web page's view with the
+switch and the time (`visit_time`), of every title, and of the end of
+every view; untrusted visits are never written. What it wrote
+is logged (`history-visit`), and an append that failed is reported on
+standard error and in the test log, and the first failure of a run in the
+pane, as a failed save of the navigator is.
+
+```rust
+impl Browser {
+    fn appended(&mut self, id: &str, appended: ui::Appended) {
+        match appended {
+            ui::Appended::Nothing => {}
+            ui::Appended::Written(v) => {
+                testlog::event!("history-visit", { "entry": id, "url": v.url, "title": v.title });
+            }
+            ui::Appended::Failed { error, notice } => {
+                eprintln!("a visit couldn't be added to the history: {error}");
+                testlog::event!("history-failed", { "entry": id, "error": error.to_string() });
+                if let Some(notice) = notice {
+                    self.ui.set_pane_notice(notice);
+                    self.push_pane();
+                }
+            }
+        }
+    }
+}
+```
+
+A visit's time is the wall clock's, in whole seconds since the Unix
+epoch, read through the browser's one clock (`ui::Clock`, D138).
+
+```rust
+fn visit_time() -> u64 {
+    ui::Clock::unix_secs() as u64
+}
+```
+
+### Clearing what trusted mode keeps
+
+Clear Browsing Data… (D180) clears any of three things, each on its own:
+the history, the cookies and site data (together, with the sign-ins
+remembered for the session but not HSTS: the coordinator's rulings,
+2026-11-23; `wrapper::WebData`), or the cache.
+Untrusted pages keep nothing on disk, so each clears what trusted pages
+kept. `clear_history` removes the
+history's file (`ui::History::clear`); `clear_web_data` asks the engine to
+clear the saved store's cookies and site data, or its cache
+(`wrapper::SavedStore::clear`),
+and the engine answers when it is done. Each logs `cleared` with whether
+it worked, and a failure on standard error too. The menu item that will
+call them is T9's (D180); until then only the test hooks' `clear` step
+does (under "Test hooks"), so a plain build doesn't call them.
+
+```rust
+impl Browser {
+    #[allow(dead_code)]
+    fn clear_history(&mut self) {
+        let cleared = self.history.clear();
+        if let Err(e) = &cleared {
+            eprintln!("the history couldn't be cleared: {e}");
+        }
+        testlog::event!("cleared", { "what": "history", "ok": cleared.is_ok() });
+    }
+
+    #[allow(dead_code)]
+    fn clear_web_data(&self, what: wrapper::WebData) {
+        let name = what.name();
+        self.maker.saved.clear(what, move |cleared: Result<(), String>| {
+            if let Err(e) = &cleared {
+                eprintln!("the {name} couldn't be cleared: {e}");
+            }
+            testlog::event!("cleared", { "what": name, "ok": cleared.is_ok() });
+        });
     }
 }
 ```
@@ -4565,6 +4857,13 @@ message goes through. The targets are:
   nothing), as the list's own cancel control does.
 - `ui-rects`: logs where the elements of each of our views on screen are
   (`log_ui_rects`).
+- `hold-pane`: with `true`, holds the pane's state back from then on
+  (`push_pane`), so a test can act in the pane before Rust's answer to
+  its last message reaches it; with `false`, ends the hold and sends the
+  latest state, if one was held. Logged as `pane-held` with the value.
+- `focus-probe`: logs which view has the keyboard, and what each view's
+  page says of its own focus (`log_focus_probe`), so the tests can check
+  that only the active viewer has the keyboard and a live caret (D176).
 - `paste`, `type` and `screen`: act on the focused terminal
   (`drive_terminal`).
 - `blocklists-fetch`: both block lists are asked about now, whatever
@@ -4576,6 +4875,9 @@ message goes through. The targets are:
 - `wake`: a wake from sleep, sent to the event loop exactly as the
   system's wake is (`AppEvent::Wake`, see "Lifecycle triggers"), so every
   registered check runs once. Its message is ignored.
+- `clear`: clears what its message names, `history`, `cookies` (with
+  site data) or `cache`, as Clear Browsing Data… will (D180, under "Trust"); any other
+  message does nothing.
 
 Any other target does nothing.
 
@@ -4607,6 +4909,15 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
             }
         }
         "ui-rects" => log_ui_rects(browser, message.as_str().unwrap_or("").to_string()),
+        "focus-probe" => log_focus_probe(browser, message.as_str().unwrap_or("").to_string()),
+        "hold-pane" => {
+            let hold = message.as_bool().unwrap_or(false);
+            browser.pane_held.set(hold);
+            testlog::event!("pane-held", { "held": hold });
+            if !hold && browser.pane_waiting.replace(false) {
+                browser.push_pane();
+            }
+        }
         "paste" if message.is_array() => {
             let units: Vec<u16> = serde_json::from_value(message).unwrap_or_default();
             drive_terminal(browser, target, &format!("String.fromCharCode(...{})", serde_json::json!(units)));
@@ -4622,6 +4933,12 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
         "wake" => {
             let _ = browser.proxy.send_event(AppEvent::Wake);
         }
+        "clear" => match message.as_str() {
+            Some("history") => browser.clear_history(),
+            Some("cookies") => browser.clear_web_data(wrapper::WebData::Cookies),
+            Some("cache") => browser.clear_web_data(wrapper::WebData::Cache),
+            _ => {}
+        },
         _ => {}
     }
 }
@@ -4689,7 +5006,10 @@ of controls (D171). For each it gives its name (the
 `data-mako`, or `<tag>#<id>`, as `button#shield`), its rectangle as
 `[x, y, width, height]`, whether it can be seen (it has a size, and
 neither it nor what holds it is hidden or fully transparent), its
-`aria-pressed` (the shield's state, D154), its tag, whether it is a
+`aria-pressed` (the shield's state, D154), its `aria-current` (the pane's
+marks of the active row and page, D176), its `aria-busy` (the pane's list
+while a drop it sent is unanswered), its `data-over` (where the pane's
+list last saw a drag's motion, as "x,y"), its tag, whether it is a
 disabled control (`disabled`, the notice icon's state, D141), whether it
 has the page's keyboard focus (`focused`), and for an element the page
 marks `data-mako-text` (the notice panel's text, its live region) its text,
@@ -4708,7 +5028,9 @@ fn log_rects(view: &WebView, event: &'static str, label: String, at: Option<Rect
                 && el.checkVisibility({{ opacityProperty: true, visibilityProperty: true }}); \
             return {{ mako: el.dataset.mako || el.tagName.toLowerCase() + '#' + el.id, \
                       rect: [r.x + {dx}, r.y + {dy}, r.width, r.height], visible: seen, \
-                      pressed: el.getAttribute('aria-pressed'), tag: el.tagName.toLowerCase(), \
+                      pressed: el.getAttribute('aria-pressed'), current: el.getAttribute('aria-current'), \
+                      busy: el.getAttribute('aria-busy'), over: el.dataset.over || null, \
+                      tag: el.tagName.toLowerCase(), \
                       disabled: el.disabled === true, focused: el === document.activeElement, \
                       ring: getComputedStyle(el).outlineStyle, \
                       text: el.hasAttribute('data-mako-text') ? el.textContent : null }}; }})"
@@ -4723,8 +5045,8 @@ fn log_rects(view: &WebView, event: &'static str, label: String, at: Option<Rect
 The `ui-rects` step (below) reads each view's elements with a script of
 the browser's own, not the view's page's (`RECTS`): each element the page
 names, by its `data-mako` or as `<tag>#<id>`, its rectangle as
-`[x, y, width, height]`, and whether it can be seen, as `log_rects` reads
-them.
+`[x, y, width, height]`, whether it can be seen, and its `aria-current`,
+as `log_rects` reads them.
 
 ```rust
 #[cfg(feature = "test-hooks")]
@@ -4733,7 +5055,7 @@ const RECTS: &str = "[...document.querySelectorAll('[data-mako], [id]')].map((el
     const seen = r.width > 0 && r.height > 0 \
         && el.checkVisibility({ opacityProperty: true, visibilityProperty: true }); \
     return { mako: el.dataset.mako || el.tagName.toLowerCase() + '#' + el.id, rect: [r.x, r.y, r.width, r.height], \
-             visible: seen }; })";
+             visible: seen, current: el.getAttribute('aria-current') }; })";
 ```
 
 `ui-rects` logs these for each of our own views on screen at once (D118):
@@ -4795,6 +5117,69 @@ fn log_ui_rects(browser: &mut Browser, label: String) {
             answers.0 -= 1;
             if answers.0 == 0 {
                 testlog::event!("ui-rects", { "label": label, "items": answers.1 });
+            }
+        });
+    }
+}
+```
+
+`focus-probe` logs where the keyboard is (D176): `keyboard` names the one
+view the platform says has it (`wrapper::has_keyboard`), by its page's id,
+or `bar` or `pane`, or `error <id>` for an error page (D141), or is null
+when none of ours has it. `views` holds what each view's page says of
+itself, asked with a script of the browser's own (`FOCUS`): whether its
+document has the focus (`document.hasFocus()`, which is what WebKit draws
+a page's caret by), and for a terminal whether xterm.js has the keyboard
+(`term`, its `focus` class) and how its block caret is drawn (`block`
+solid, `outline` hollow). As for `ui-rects`, only a view whose page can
+answer is asked: the bar and the pane once ready, a launcher once ready,
+a terminal once its page is ready, and a web page or an error page once
+it has an address committed; the event is logged once every view asked
+has answered.
+
+```rust
+#[cfg(feature = "test-hooks")]
+const FOCUS: &str = "(() => { const x = document.querySelector('.xterm'); \
+    return { document: document.hasFocus(), term: x ? x.classList.contains('focus') : null, \
+             block: !!document.querySelector('.xterm-cursor-block'), \
+             outline: !!document.querySelector('.xterm-cursor-outline') }; })()";
+```
+
+```rust
+#[cfg(feature = "test-hooks")]
+fn log_focus_probe(browser: &Browser, label: String) {
+    use std::sync::{Arc, Mutex};
+    let mut views: Vec<(String, &WebView, bool)> = Vec::new();
+    views.push(("bar".to_string(), &browser.bar, browser.bar_ready));
+    views.push(("pane".to_string(), &browser.pane, browser.pane_ready));
+    for (id, running) in &browser.running {
+        let ready = match running {
+            Running::Page(p) => !wrapper::current_url(&p.view).is_empty(),
+            Running::Launcher(l) => l.ready,
+            Running::Terminal(t) => t.session.is_ready(),
+        };
+        views.push((id.clone(), running.view(), ready));
+    }
+    for (slot, error) in &browser.refusals {
+        let ready = !wrapper::current_url(&error.view).is_empty();
+        views.push((format!("error {slot}"), &error.view, ready));
+    }
+    let keyboard = views.iter().find(|(_, v, _)| wrapper::has_keyboard(v)).map(|(n, _, _)| n.clone());
+    let asked: Vec<(String, &WebView)> = views.into_iter().filter(|(_, _, r)| *r).map(|(n, v, _)| (n, v)).collect();
+    if asked.is_empty() {
+        testlog::event!("focus-probe", { "label": label, "keyboard": keyboard, "views": {} });
+        return;
+    }
+    let answers = Arc::new(Mutex::new((asked.len(), serde_json::Map::new())));
+    for (name, view) in asked {
+        let (answers, label, keyboard) = (answers.clone(), label.clone(), keyboard.clone());
+        let _ = view.evaluate_script_with_callback(FOCUS, move |json| {
+            let answer: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
+            let Ok(mut answers) = answers.lock() else { return };
+            answers.1.insert(name.clone(), answer);
+            answers.0 -= 1;
+            if answers.0 == 0 {
+                testlog::event!("focus-probe", { "label": label, "keyboard": keyboard, "views": answers.1 });
             }
         });
     }
@@ -4937,6 +5322,33 @@ fn mock_capture(view: &WebView) {
     }
     #[cfg(not(feature = "test-hooks"))]
     let _ = view;
+}
+```
+
+### An untrusted store's end
+
+`watch_store` logs, in a test-hooks build, an untrusted page's own store
+as its view is made (`untrusted-store`, with the page and the store's
+number in the run) and again when the engine has freed it
+(`untrusted-store-freed`, with the same number), so the tests can see that
+a closed row's or a flipped page's cookies are gone with their store, not
+only out of sight (D167). The platform watches the store
+(`wrapper::on_store_freed`); on macOS it watches nothing, and the view's
+own end is logged instead (`view-freed`, `macos.md`), the store being the
+view's configuration's. A plain build watches nothing.
+
+```rust
+fn watch_store(view: &WebView, id: &str) {
+    #[cfg(feature = "test-hooks")]
+    {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let store = NEXT.fetch_add(1, Ordering::Relaxed);
+        testlog::event!("untrusted-store", { "entry": id, "store": store });
+        wrapper::on_store_freed(view, move || testlog::event!("untrusted-store-freed", { "store": store }));
+    }
+    #[cfg(not(feature = "test-hooks"))]
+    let _ = (view, id);
 }
 ```
 
