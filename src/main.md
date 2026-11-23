@@ -1223,7 +1223,9 @@ ready is the user acting, so it clears the pane's notice and the bar's: the
 bar is told to hide its notice (`window.mako.clearNotice`) before the action
 is applied, so a notice the action itself brings (a page that couldn't be
 opened) still shows. This adds no message from the bar: the pane's message
-was validated by the UI (`ui.md`) like every other.
+was validated by the UI (`ui.md`) like every other. An action that changes
+nothing is still answered with the pane's state, unchanged: the pane keeps
+the preview of a drop it sent until that answer redraws it (T1).
 
 ```rust
 impl Browser {
@@ -1249,6 +1251,8 @@ impl Browser {
         };
         if changed {
             self.apply();
+        } else {
+            self.push_pane();
         }
     }
 }
