@@ -136,6 +136,18 @@ def check(name, ok, detail=""):
     print(("PASS " if ok else "FAIL ") + name + (f"  [{detail}]" if detail and not ok else ""))
 
 
+# Checks that this test setup can't make pass, the Human's ruling for each
+# named where it is used: run and reported as KNOWN PASS or KNOWN FAIL, and
+# counted apart, never failing the run. What they check is then checked by
+# hand where the setup's limit doesn't apply.
+known_results = []
+
+
+def known(name, ok, detail=""):
+    known_results.append((name, bool(ok), detail))
+    print(("KNOWN PASS " if ok else "KNOWN FAIL ") + name + (f"  [{detail}]" if detail and not ok else ""))
+
+
 # ------------------------------------------------------------ waiting
 #
 # The harness waits only on events (tests/support/waiting.py): a file
@@ -9242,7 +9254,21 @@ def scenario_rows_drops():
        row: "e4", to: 3 }, e4 last with its three pages.
 
     No element of the pane is an unpair button, with a pair and with a row
-    of three shown. Screenshots go to $MAKO_ARTIFACTS as t0b-*.png."""
+    of three shown. Screenshots go to $MAKO_ARTIFACTS as t0b-*.png.
+
+    The drop indicator during a held drag is checked by hand, on a real
+    desktop: the macOS manual check, and Linux's when a Linux desktop is
+    available. Here three of its checks (1, 3 and 5's marks while held)
+    are known limits of the setup (the Human's ruling, T0b), reported as
+    KNOWN and not failing the run: under Xvfb and xdotool, input to the
+    pane's web view is held back while the button is down. The pane was
+    seen to get only 2 to 5 dragover events a drag, its last ones short of
+    where the pointer was held, with none from hundreds of one-pixel moves
+    after; a build with the pane's drags made of pointer events (the
+    option-D trial) got only 3 or 4 pointermoves a drag and its release
+    late, while the GTK divider strip got every motion in the same runs
+    (rows-dividers). Every other check here, the messages, the states and
+    the other marks, still counts."""
     reset_server_log()
     data = WORK / f"t0b-drops-{time.time_ns()}"
     write_rows(data, [("e2", ("e1", "http://localhost:8080/t0b-a", "page"), None),
@@ -9409,7 +9435,7 @@ def scenario_rows_drops():
               bool(items) and not any(u and u.startswith("unpair ") for u in items), sorted(u for u in items or {} if u and "unpair" in u))
 
     # 1. The gap.
-    check("rows drops: dragging e5 into the gap between e6 and e8 shows a line in that gap", H.get("gap") is True,
+    known("rows drops: dragging e5 into the gap between e6 and e8 shows a line in that gap", H.get("gap") is True,
           marker_box(R.get("gap-held")))
     check('rows drops: dropped there, it sends MoveOut { page: "e5", to: 3 }', msgs("gap") == ['MoveOut { page: "e5", to: 3 }'],
           msgs("gap"))
@@ -9426,7 +9452,7 @@ def scenario_rows_drops():
     check("rows drops: ... and e7's row is just above e10, which still holds e11 alone",
           pages_after("edge") == [["e1"], ["e3"], ["e5"], ["e9"], ["e7"], ["e11"]], rows_after("edge"))
     # 3. The inner area of a row with room.
-    check("rows drops: dragging e9 into the inner area of e4 (room for two more) marks row e4", H.get("join") is True,
+    known("rows drops: dragging e9 into the inner area of e4 (room for two more) marks row e4", H.get("join") is True,
           marker_box(R.get("join-held")))
     check('rows drops: dropped on the right half of e3\'s pill, it sends MovePage { page: "e9", row: "e4", at: 1 }',
           msgs("join") == ['MovePage { page: "e9", row: "e4", at: 1 }'], msgs("join"))
@@ -9440,7 +9466,7 @@ def scenario_rows_drops():
           msgs("reorder-2") == ['MovePage { page: "e9", row: "e4", at: 0 }'], msgs("reorder-2"))
     check("rows drops: ... e4 holds e9 | e3", ("e4", ["e9", "e3"]) in (rows_after("reorder-2") or []), rows_after("reorder-2"))
     # 5. Joining at the middle place.
-    check("rows drops: dragging e11 into e4's inner area (room for one) marks row e4", H.get("join-middle") is True,
+    known("rows drops: dragging e11 into e4's inner area (room for one) marks row e4", H.get("join-middle") is True,
           marker_box(R.get("join-middle-held")))
     check('rows drops: dropped on the left half of e3 (place 1), it sends MovePage { page: "e11", row: "e4", at: 1 }',
           msgs("join-middle") == ['MovePage { page: "e11", row: "e4", at: 1 }'], msgs("join-middle"))
@@ -18901,7 +18927,10 @@ def main():
         failed = [r for r in results if not r[1]]
         print(f"\nArtifacts: {keep_artifacts(bool(failed) or sys.exc_info()[0] is not None)}")
         shutil.rmtree(WORK, ignore_errors=True)
-    print(f"\n{len(results) - len(failed)} passed, {len(failed)} failed")
+    known_failed = [r for r in known_results if not r[1]]
+    print(f"\n{len(results) - len(failed)} passed, {len(failed)} failed"
+          + (f" (known limits of the setup, not counted: {len(known_results) - len(known_failed)} passed, "
+             f"{len(known_failed)} failed)" if known_results else ""))
     sys.exit(1 if failed else 0)
 
 
