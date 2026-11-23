@@ -160,12 +160,19 @@ Nothing here is in WHY.md until the Human approves it at the review.
 ### D177. Rows of up to three pages (changes D37, D39, D40; moved from M8 to M5)
 - **Question:** How many pages can a row hold?
 - **Options:** Two, as now; up to three; up to four, as Arc allows.
-- **Decision** (the Human, 2026-11-22): up to three, built in M5 part 2, looking and working as rows do now with three places instead of two. A pill dropped into a row of one or two joins it where it lands; a full row takes no more. The row's width starts in equal shares, with a divider between each pair of neighbours, reset as D39 says. The unpair button stays for now and splits the row into one row per page, left first (the Human: "until I know what is actually better"). `navigator.toml` goes to version 3, and version 2 files are read and converted.
+- **Decision** (the Human, 2026-11-22): up to three, built in M5 part 2, looking and working as rows do now with three places instead of two. The row's width starts in equal shares, with a divider between each pair of neighbours, reset as D39 says. `navigator.toml` goes to version 3, and version 2 files are read and converted. How pages join, move and leave is D178 and D179.
 - **Why:** Three fits the five viewers (a page, its docs and a terminal side by side) and, done now, the active viewer, the keys and M6's features are built for it once instead of reworked. More than three makes every page narrower than most sites' phone layout on a laptop.
 - **Principles:** Familiarity; Optimization (being better at the one thing).
-- **Reopen trigger:** A better way for a page to leave a row is found (the Agent's option A, dragging a pill out, is not decided).
 
 ### D178. Reordering the pages in a row
 - **Question:** How does the user change a page's place within its row?
 - **Decision** (the Human, 2026-11-22; part of the original design, missing from D40): dragging a pill sideways within its row moves it to the place where it's dropped. Built with D177.
 - **Principles:** Familiarity.
+
+### D179. Where a dragged pill goes (changes D40; closes M8's "leaving a pair by dragging")
+- **Question:** When a pill is dragged out of its place, does it make a new row or join another row, and how does a page leave a row?
+- **Options:** (A) By where it's dropped, as a file tree does: onto a row joins it, between rows makes a new row. (B) The divider dragged to the edge. (C) The unpair button splits off the clicked page. (D) A "Move to new row" menu item.
+- **Decision** (the Human, 2026-11-22): A, with one rule. A dropped pill makes a new row between the two rows nearest the drop, unless both hold: the drop is inside a row's inner area, not its top or bottom edge band, and that row has room (fewer than three pages). Then it joins that row at the place where it lands. A full row therefore only ever offers above and below. While dragging, a line in the gap shows a new row, and a highlighted row shows joining. The unpair button is removed. The row's grip still moves a whole row.
+- **Why:** One gesture for everything a pill does (move within its row, join a row, leave as a new row), told apart by where it lands, as file trees tell "into" from "between". One rule covers the full row without a special case. The button did one thing badly (the Human: "I don't like what works") and dragging now does it.
+- **Principles:** Familiarity, Simplicity.
+- **Reopen trigger:** In use, the edge bands are too thin or too wide to hit reliably.

@@ -1,6 +1,6 @@
-# Milestone plan: M5, part 2 (draft for the Human's approval)
+# Milestone plan: M5, part 2 
 
-**Not approved yet.** Drafted 2026-11-22 from the Human's rulings of that day. Once approved, this part is the boundary of consent for its build, as part 1 (`M5.md`) was for its own.
+**Approved** by the Human, 2026-11-22, with D177–D179 added. This part is the boundary of consent for its build, as part 1 (`M5.md`) was for its own.
 
 ## The milestone
 
@@ -24,7 +24,7 @@
 
 ## Decisions
 
-**Closed and used here:** D166 (G16), D167 (G28's cookies), D168 (history), D169 (Home), D170 (favicons), D171 (the bar), D172 (the downloads panel), D173 (G30), D176 (the active viewer); with D139, D154, D126, D160, D46 (changed), D50 (changed).
+**Closed and used here:** D177, D178, D179, D166 (G16), D167 (G28's cookies), D168 (history), D169 (Home), D170 (favicons), D171 (the bar), D172 (the downloads panel), D173 (G30), D176 (the active viewer); with D139, D154, D126, D160, D46 (changed), D50 (changed).
 
 **Named stops:**
 - **The menus and settings table:** every menu and its items, and every setting (ours and the usual ones), for the Human to mark keep, drop or move. It also covers where settings are stored and the Option-as-Meta setting. T9 waits for it, and so does T7's Home address setting.
@@ -35,7 +35,7 @@
 | # | Task | Claim | Evidence | Depends on |
 |---|---|---|---|---|
 | T0 | The favicon probe (D170) | On macOS, WebKit's public icon download from a page's own view is blocked by that view's block lists and kept out of the saved store when untrusted, or it isn't. Probe only: nothing built. | A throwaway probe run on the Mac: a blocked icon address, an allowed one, untrusted and trusted; result recorded in the Mac sessions file. | — |
-| T0b | Rows of up to three pages (D177, D178) | A row holds one, two or three pages, looking and working as now with three places: a pill dropped into a row of one or two joins where it lands, a full row refuses it; dividers between neighbours, equal shares to start; a pill dragged sideways within its row moves there; the unpair button makes one row per page, left first; `navigator.toml` version 3, version 2 converted. | Tests first: each drop, the refusal, reordering in rows of two and three, unpair from three, the dividers, the file's conversion (integration and unit). Mac: the manual check's pane steps again. | — |
+| T0b | Rows of up to three pages (D177, D178, D179) | A row holds one, two or three pages, looking and working as now with three places; dividers between neighbours, equal shares to start; a pill dragged sideways within its row moves there; a dropped pill makes a new row between rows unless it lands in a row's inner area and that row has room, when it joins there; a line or a highlight shows which while dragging; the unpair button is gone; `navigator.toml` version 3, version 2 converted. | Tests first: each drop (gap, edge band, inner area of a row with room, of a full row), reordering in rows of two and three, leaving a row, the dividers, the file's conversion (integration and unit). Mac: the manual check's pane steps again. | — |
 | T1 | The active viewer shown (D176) | A grey outline around the active viewer; the bar's field shows its kind (page or terminal icon); the pane marks the active row or half; a live caret only in the active viewer (the terminal's block hollow when inactive). No dimming of others. Both systems. | Tests first: the outline, the bar's kind and the pane's mark follow focus through clicks, keys and pairs (integration). Mac: the manual check's new steps. | T0b |
 | T2 | The bar's layout (D171) | The shield and Downloads right of the field, the shield first; New, back, forward and reload left. The shield out of the field. | Tests first: the bar's order; the shield works from its new place (trust-switch scenarios). Mac. | — |
 | T3 | The downloads panel (D172) | The list drops from its button as a panel about 380 px wide over the page; the page isn't pushed down; the button never goes away; Pause, Resume and Cancel as now. | Tests first: the panel's place and size, the page's area unchanged while it is open, closing it. Mac: steps 90–95 again. | T2 |
