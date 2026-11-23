@@ -8030,8 +8030,7 @@ fn each_damaged_value_falls_back_to_its_default_alone() {
     assert_eq!(s.zoom, 1.5);
     assert!(s.option_as_meta);
 
-    let cases: [(&str, &str, &str); 11] = [
-        ("downloads", "downloads = [\"/tmp\"]", "downloads"),
+    let cases: [(&str, &str, &str); 10] = [
         ("home", "home = 7", "home"),
         ("home", "home = \"hello\"", "home"),
         ("home", "home = \"javascript:alert(1)\"", "home"),
@@ -8113,6 +8112,35 @@ fn a_downloads_folder_not_there_at_launch_is_kept() {
     assert!(written.contains("downloads = \"/media/mako-unplugged-drive/Downloads\""), "{written}");
     let names: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
     assert!(!names.iter().any(|n| n.contains("damaged")), "no copy set aside: {names:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+```
+
+Only a folder not found is missing (review round 4): a link to a drive
+not plugged in, which leads nowhere now, is the same unplugged drive and
+kept; a path that can't be a folder at all (through a file, which the
+system answers "not a directory") is refused, with its error, as Choose…
+would. This fails if a dangling link is taken as damage, or any error
+that isn't "not found" is taken for a missing folder.
+
+```rust
+#[test]
+fn only_a_folder_not_found_is_missing() {
+    let dir = settings_folder("links");
+    let link = dir.join("downloads-link");
+    std::os::unix::fs::symlink("/media/mako-unplugged-drive/Downloads", &link).unwrap();
+    let text = format!("version = 1\ndownloads = {:?}\n", link.to_str().unwrap());
+    let (s, problems) = Settings::from_toml(&text, false);
+    assert_eq!(problems, Vec::<String>::new(), "a dangling link is an unplugged drive");
+    assert_eq!(s.downloads.as_deref(), Some(link.as_path()));
+
+    std::fs::write(dir.join("a-file"), b"x").unwrap();
+    let through = dir.join("a-file").join("x");
+    let text = format!("version = 1\ndownloads = {:?}\n", through.to_str().unwrap());
+    let (s, problems) = Settings::from_toml(&text, false);
+    assert_eq!(s.downloads, None, "a path through a file isn't kept");
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].starts_with("downloads"), "{problems:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 ```
