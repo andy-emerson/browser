@@ -1788,7 +1788,17 @@ sentence of their own (`Failure`):
   (`g-tls-error-quark` 2), which WebKitGTK reports once its own
   `load-failed-with-tls-errors` goes unanswered; on macOS
   `NSURLErrorDomain`'s certificate errors, -1201 to -1204 (bad date,
-  untrusted, unknown root, not yet valid).
+  untrusted, unknown root, not yet valid), and its generic TLS failure,
+  `NSURLErrorSecureConnectionFailed` (-1200), when the error carries the
+  server's trust that failed (`peer_trust`: the URL loading system's
+  `NSURLErrorFailingURLPeerTrustErrorKey`, which `wrapper/macos.md`
+  reads). WebKit's network process judges the certificate itself and
+  refuses it, and the load then fails with -1200, not a certificate
+  code: a self-signed and an expired certificate both did (F10, M5's Mac
+  session of 2026-11-22). A -1200 without the peer's trust failed before
+  any certificate was judged, and is `Other`. The client certificate's
+  codes, -1205 and -1206 (the server rejected or asked for the user's
+  certificate), aren't about the site's, and are `Other` too.
 - `CantConnect`: no connection to the server: on Linux GIO's
   `G_IO_ERROR_CONNECTION_REFUSED` (`g-io-error-quark` 39); on macOS
   `NSURLErrorCannotConnectToHost` (-1004).
@@ -1812,8 +1822,10 @@ The Linux codes are the ones WebKitGTK 2.52.6 reported in O7's probe (a
 `$document` filter, a certificate for other names, a closed port, an
 unknown host), and the integration suite checks them (`load-failures`);
 the macOS codes are Apple's documented constants and WebKit's own
-(`WebKitErrorFrameLoadBlockedByContentBlocker` is 104), not yet seen on a
-Mac. The domains of the two engines differ, so one table holds both.
+(`WebKitErrorFrameLoadBlockedByContentBlocker` is 104). On a Mac (M5's
+session of 2026-11-22) -1003 and -1004 were seen, and a bad certificate
+came as -1200; that the peer's trust comes with it is Apple's documented
+key, not yet seen on a Mac. The domains of the two engines differ, so one table holds both.
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1825,13 +1837,14 @@ pub enum Failure {
     Other,
 }
 
-pub fn failure(domain: &str, code: i64) -> Option<Failure> {
+pub fn failure(domain: &str, code: i64, peer_trust: bool) -> Option<Failure> {
     let kind = match (domain, code) {
         ("WebKitNetworkError", 302) | ("NSURLErrorDomain", -999) => return None,
         ("WebKitPolicyError" | "WebKitErrorDomain", 102) => return None,
         ("WebKitPluginError" | "WebKitErrorDomain", 204) => return None,
         ("WebKitPolicyError" | "WebKitErrorDomain", 104) => Failure::Blocked,
         ("g-tls-error-quark", 2) | ("NSURLErrorDomain", -1204..=-1201) => Failure::BadCertificate,
+        ("NSURLErrorDomain", -1200) if peer_trust => Failure::BadCertificate,
         ("g-io-error-quark", 39) | ("NSURLErrorDomain", -1004) => Failure::CantConnect,
         ("g-resolver-error-quark", 0 | 1) | ("NSURLErrorDomain", -1003 | -1006) => Failure::HostNotFound,
         _ => Failure::Other,
