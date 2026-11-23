@@ -177,3 +177,46 @@ fn a_dialogs_words_go_into_its_view_broken_and_whole() {
     });
 }
 ```
+
+## A key GTK reports is its chord (D166, M5 part 2 T4)
+
+`chord_of` turns the key GTK reports (its keyval and its modifier state)
+into the UI's `Chord`, which `ui::command` reads (`linux.md`, "The
+keys"); written before its code. A letter is its lower case, with Shift a
+modifier of its own; Shift+Tab, which X reports as `ISO_Left_Tab`, is Tab
+with Shift; Alt is GDK's Mod1 and Super is ⌘'s place (`command`); the
+modifiers that don't change what a key is (Num Lock, Caps Lock, the
+pointer's buttons) are left out. A key that is only a modifier, or none
+the commands use, is none. GDK's keyval functions need no display. This
+fails if Ctrl+Shift+T reads as anything but T with Ctrl and Shift,
+Ctrl+Shift+Tab isn't Tab, Num Lock makes a key no command, or a lone
+modifier is a chord.
+
+```rust
+#[test]
+fn a_gdk_key_is_its_chord() {
+    use crate::ui::{Chord, Key, Mods};
+    use gdk::keys::constants as keys;
+    use gdk::ModifierType as M;
+    let mods = |ctrl, shift, alt, command| Mods { ctrl, shift, alt, command };
+    let cases = [
+        (keys::t, M::CONTROL_MASK, Some(Chord { key: Key::Char('t'), mods: mods(true, false, false, false) })),
+        (keys::T, M::CONTROL_MASK | M::SHIFT_MASK, Some(Chord { key: Key::Char('t'), mods: mods(true, true, false, false) })),
+        (keys::Tab, M::CONTROL_MASK, Some(Chord { key: Key::Tab, mods: mods(true, false, false, false) })),
+        (keys::ISO_Left_Tab, M::CONTROL_MASK | M::SHIFT_MASK, Some(Chord { key: Key::Tab, mods: mods(true, true, false, false) })),
+        (keys::Escape, M::empty(), Some(Chord { key: Key::Escape, mods: Mods::default() })),
+        (keys::Left, M::MOD1_MASK, Some(Chord { key: Key::Left, mods: mods(false, false, true, false) })),
+        (keys::Right, M::MOD1_MASK | M::MOD2_MASK, Some(Chord { key: Key::Right, mods: mods(false, false, true, false) })),
+        (keys::Home, M::MOD1_MASK | M::LOCK_MASK, Some(Chord { key: Key::Home, mods: mods(false, false, true, false) })),
+        (keys::r, M::CONTROL_MASK | M::BUTTON1_MASK, Some(Chord { key: Key::Char('r'), mods: mods(true, false, false, false) })),
+        (keys::t, M::SUPER_MASK, Some(Chord { key: Key::Char('t'), mods: mods(false, false, false, true) })),
+        (keys::bracketleft, M::CONTROL_MASK, Some(Chord { key: Key::Char('['), mods: mods(true, false, false, false) })),
+        (keys::Control_L, M::CONTROL_MASK, None),
+        (keys::Shift_L, M::empty(), None),
+        (keys::F5, M::empty(), None),
+    ];
+    for (keyval, state, want) in cases {
+        assert_eq!(chord_of(keyval, state), want, "{keyval:?} {state:?}");
+    }
+}
+```

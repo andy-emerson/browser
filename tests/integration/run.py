@@ -6739,6 +6739,435 @@ def scenario_pane_select_keys():
           keys("P") == ["a", "b", "c"], keys("P"))
 
 
+# ------------------------------------------------------ M5 part 2, T4: the keys
+#
+# The browser's keys (D166; D180's list), pressed as the user presses them
+# (xdotool, real X key events), in a web page, a terminal and the launcher;
+# and links opened behind by a middle click or a Ctrl-click (D126). Written
+# before the code. The browser logs each command a key (or, on the Mac, a
+# menu item) gives it:
+#
+#   command {command}   the command's name (`ui::Command::name`: new-row,
+#                       reopen-closed-row, open-address, close-row,
+#                       toggle-rows, show-downloads, reload, stop, back,
+#                       forward, home, next-row, previous-row), logged as
+#                       the browser takes it, before it acts on it.
+#   open-address {}     the bar's page has run Open address's script: its
+#                       field holds the keyboard, its text selected.
+#   open-behind {entry, url, page}
+#                       page `entry` had a link opened behind (D126): `page`
+#                       the new page's id, waiting in its row, unloaded.
+
+KEYS_P = "http://localhost:8080/keys?name=P&prevent=1"  # takes every key it sees
+KEYS_Q = "http://localhost:8080/keys?name=Q"
+KEYS_R = "http://localhost:8080/keys?name=R"
+
+
+def is_command(name):
+    return lambda e: e["event"] == "command" and e["detail"]["command"] == name
+
+
+def scenario_keys():
+    """M5 part 2 T4 (D166, D180): the browser's keys on Linux, by real key
+    presses, in web pages and the launcher. Page P takes every key it sees
+    (preventDefault); page Q (later R) takes none. Each key, then its effect:
+
+    - Ctrl+R in P: P takes it (it isn't reserved): no reload.
+    - Ctrl+Tab in P: Next row, though P takes every key (reserved: P never
+      sees it).
+    - Ctrl+R in Q: Q sees it first and doesn't take it, so it reloads.
+    - Ctrl+L: the address field holds the keyboard with its text
+      selected: an address typed replaces it, and loads (R).
+    - Alt+Left, Alt+Right: Back to Q, Forward to R.
+    - Escape while a slow page loads: Stop; it never commits.
+    - Ctrl+Shift+Tab: Previous row, back to P, which never sees it.
+    - Ctrl+T in P: New row, a launcher (P never sees the T).
+    - In the launcher (the keyboard in the bar's field): Ctrl+Tab and
+      Ctrl+Shift+Tab move between rows, wrapping round; Ctrl+W closes it;
+      Ctrl+Shift+T then reopens nothing (a launcher isn't kept).
+    - Ctrl+W in P: its row closes, though P takes every key; Ctrl+Shift+T
+      brings it back as a new page in a row at its old place, loaded.
+    - Alt+Home in P: P takes it (not reserved): no Home.
+    - Ctrl+Shift+L: the rows pane opens. Ctrl+J: the downloads list opens.
+    - Ctrl+Tab, then Alt+Home in R: R becomes the launcher in its place.
+    """
+    reset_server_log()
+    data = WORK / f"keys-commands-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", KEYS_P, "page"), None), ("e4", ("e3", KEYS_Q, "page"), None)])
+    seen = {"marks": {}}
+
+    def press(label, keys):
+        t = time.time()
+        seen["marks"][label] = t
+        xdo("key", keys)
+        return t
+
+    def arranged(pred, what, after):
+        return logged(lambda e: e["event"] == "arrange" and pred(e["detail"]), what, after=after)
+
+    def shows(row, page, what, after):
+        return arranged(lambda a: a["selected"] == row and a["focus"] == page, what, after)
+
+    def commit(entry, url, after):
+        return logged(lambda e: e["event"] == "page-load" and e["detail"]["started"] and e["detail"]["entry"] == entry
+                      and e["detail"]["url"] == url, f"{entry} to commit {url}", after=after)
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(loaded("e1"), "e1 to load")):
+            return
+        t = time.time()
+        xdo("mousemove", "--window", wid, "600", "450", "click", "1")
+        if not logged(is_event("view-clicked", page="e1"), "the click on P", after=t):
+            return
+        # Ctrl+R in P, which takes it: P reports it, and nothing reloads.
+        t = press("p ctrl+r", "ctrl+r")
+        seen["p_took_r"] = bool(keys_reported("P", ["r"], t))
+        watch_on(t, 1.0)
+        seen["p_r_end"] = time.time()
+        # Ctrl+Tab in P: Next row, e4 (Q).
+        t = press("p ctrl+Tab", "ctrl+Tab")
+        seen["next"] = bool(logged(is_command("next-row"), "Next row from P", after=t)
+                            and shows("e4", "e3", "row e4 shown", t))
+        if not (seen["next"] and logged(loaded("e3"), "Q to load", after=t)):
+            return
+        # Ctrl+R in Q, which doesn't take it: Q sees it first, then it reloads.
+        t = press("q ctrl+r", "ctrl+r")
+        seen["q_saw_r"] = bool(keys_reported("Q", ["r"], t))
+        seen["reload"] = bool(logged(is_command("reload"), "Reload", after=t) and commit("e3", KEYS_Q, t))
+        if not (seen["reload"] and finished(KEYS_Q, after=t)):
+            return
+        # Ctrl+L: the field takes the keyboard, its text selected; what is
+        # typed replaces it.
+        t = press("q ctrl+l", "ctrl+l")
+        seen["open_address"] = bool(logged(is_command("open-address"), "Open address", after=t)
+                                    and logged(is_event("open-address"), "the field opened", after=t))
+        if not seen["open_address"]:
+            return
+        t = time.time()
+        xdo("type", "--delay", "40", "localhost:8080/keys?name=R")  # --delay: input pacing, not a wait
+        xdo("key", "Return")
+        typed = logged(lambda e: e["event"] == "chrome-message" and e["detail"]["message"].startswith("Navigate"),
+                       "the typed address sent", after=t)
+        seen["typed"] = typed and typed["detail"]["message"]
+        if not (typed and finished(KEYS_R, after=t)):
+            return
+        # Alt+Left, Alt+Right: Back and Forward.
+        t = press("r alt+Left", "alt+Left")
+        seen["back"] = bool(logged(is_command("back"), "Back", after=t) and commit("e3", KEYS_Q, t))
+        if not (seen["back"] and finished(KEYS_Q, after=t)):
+            return
+        t = press("q alt+Right", "alt+Right")
+        seen["forward"] = bool(logged(is_command("forward"), "Forward", after=t) and commit("e3", KEYS_R, t))
+        if not (seen["forward"] and finished(KEYS_R, after=t)):
+            return
+        # Escape while the slow page (2 s) loads: Stop.
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": "localhost:8080/slow"}):
+            return
+        if not logged(lambda e: e["event"] == "address" and e["detail"]["loading"] is True, "the slow page loading", after=t):
+            return
+        seen["slow_typed"] = t
+        t = press("r Escape", "Escape")
+        seen["stop"] = bool(logged(is_command("stop"), "Stop", after=t)
+                            and logged(lambda e: e["event"] == "address" and e["detail"]["loading"] is False,
+                                       "the stopped load over", after=t))
+        watch_on(seen["slow_typed"], 3.0)  # past /slow's answer, 2 s after it was asked for
+        # Ctrl+Shift+Tab: Previous row, back to P.
+        t = press("r ctrl+shift+Tab", "ctrl+shift+Tab")
+        seen["previous"] = bool(logged(is_command("previous-row"), "Previous row", after=t)
+                                and shows("e2", "e1", "row e2 shown", t))
+        if not seen["previous"]:
+            return
+        # Ctrl+T in P: a launcher in a new row.
+        t = press("p ctrl+t", "ctrl+t")
+        made = logged(is_command("new-row"), "New row", after=t) and \
+            logged(lambda e: e["event"] == "entry-opened" and e["detail"]["kind"] == "launcher", "the launcher", after=t)
+        launcher = made and made["detail"]["entry"]
+        shown = launcher and arranged(lambda a: a["shown"] == [launcher] and a["focus"] == launcher, "the launcher shown", t)
+        seen["new"] = bool(shown)
+        if not shown:
+            return
+        launcher_row = shown["detail"]["selected"]
+        seen["launcher"] = (launcher, launcher_row)
+        if not logged(is_event("launcher-ready", entry=launcher), "the launcher ready", after=t):
+            return
+        # In the launcher: Next wraps round to the first row, Previous back.
+        t = press("launcher ctrl+Tab", "ctrl+Tab")
+        seen["launcher_next"] = bool(logged(is_command("next-row"), "Next row from the launcher", after=t)
+                                     and shows("e2", "e1", "row e2 shown, wrapping round", t))
+        t = press("p ctrl+shift+Tab again", "ctrl+shift+Tab")
+        seen["launcher_previous"] = bool(logged(is_command("previous-row"), "Previous row, wrapping round", after=t)
+                                         and shows(launcher_row, launcher, "the launcher's row shown again", t))
+        if not seen["launcher_previous"]:
+            return
+        # Ctrl+W closes the launcher; Ctrl+Shift+T has nothing to reopen.
+        t = press("launcher ctrl+w", "ctrl+w")
+        seen["launcher_close"] = bool(logged(is_command("close-row"), "Close row in the launcher", after=t)
+                                      and shows("e4", "e3", "row e4 shown after the launcher closed", t))
+        t = press("ctrl+shift+t, nothing to reopen", "ctrl+shift+t")
+        seen["reopen_nothing"] = bool(logged(is_command("reopen-closed-row"), "Reopen with nothing kept", after=t))
+        watch_on(t, 1.0)
+        seen["reopen_nothing_end"] = time.time()
+        # Ctrl+W in P, which takes every key: its row closes all the same.
+        t = press("r ctrl+shift+Tab to P", "ctrl+shift+Tab")
+        if not shows("e2", "e1", "row e2 shown for the close", t):
+            return
+        t = press("p ctrl+w", "ctrl+w")
+        seen["close"] = bool(logged(is_command("close-row"), "Close row in P", after=t)
+                             and logged(is_event("entry-stopped", entry="e1"), "P stopped", after=t)
+                             and shows("e4", "e3", "row e4 shown after P closed", t))
+        if not seen["close"]:
+            return
+        # Ctrl+Shift+T: P back, as a new page in a new row at its old place.
+        t = press("ctrl+shift+t", "ctrl+shift+t")
+        made = logged(is_command("reopen-closed-row"), "Reopen closed row", after=t) and \
+            logged(lambda e: e["event"] == "entry-opened" and e["detail"]["kind"] == "page", "P reopened", after=t)
+        again = made and made["detail"]["entry"]
+        seen["reopened"] = again
+        shown = again and arranged(lambda a: a["shown"] == [again] and a["focus"] == again, "P's new row shown", t)
+        seen["reopened_shown"] = shown and shown["detail"]
+        seen["reopened_pane"] = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "pane" and e["t"] >= t][-1:]
+        if not (shown and logged(loaded(again), "P to load again", after=t)):
+            return
+        seen["reopened_fetched"] = bool(wait_server(lambda p: p == "/keys?name=P&prevent=1", "P fetched again", after=t))
+        # Alt+Home in P, which takes it: no Home.
+        t = press("p alt+Home", "alt+Home")
+        seen["p_took_home"] = bool(keys_reported("P", ["Home"], t))
+        watch_on(t, 1.0)
+        seen["p_home_end"] = time.time()
+        # Ctrl+Shift+L: the rows pane; Ctrl+J: the downloads list.
+        t = press("ctrl+shift+l", "ctrl+shift+l")
+        seen["rows"] = bool(logged(is_command("toggle-rows"), "Show rows", after=t)
+                            and arranged(lambda a: a["pane"] is True, "the pane open", t))
+        t = press("ctrl+j", "ctrl+j")
+        seen["downloads"] = bool(logged(is_command("show-downloads"), "Show downloads", after=t)
+                                 and logged(lambda e: e["event"] == "downloads" and e["detail"]["open"] is True,
+                                            "the downloads list open", after=t))
+        # Ctrl+Tab to R, then Alt+Home: R becomes the launcher in its place.
+        t = press("p ctrl+Tab to R", "ctrl+Tab")
+        if not shows("e4", "e3", "row e4 shown for Home", t):
+            return
+        t = press("r alt+Home", "alt+Home")
+        seen["home"] = bool(logged(is_command("home"), "Home", after=t)
+                            and logged(is_event("entry-opened", entry="e3", kind="launcher"), "R the launcher", after=t))
+        seen["end"] = time.time()
+
+    log = steps_run(None, with_setup([("pane", {"type": "select", "row": "e2"})], drive), data_dir=data)
+    ev = events(log)
+    srv = server_log()
+    m = seen["marks"]
+    start, end = m.get("p ctrl+r"), seen.get("end")
+
+    def keys(name, a, b):
+        return key_reports(srv, name, a, b)
+    commands = [e for e in ev if e["event"] == "command"]
+    check("keys: control: every step was reached", end is not None, sorted(m))
+    check("keys: a page takes a key that isn't reserved (Ctrl+R): it sees it, and nothing reloads",
+          seen.get("p_took_r") and not [e for e in ev if e["event"] == "page-load" and e["detail"]["entry"] == "e1"
+                                         and start and seen.get("p_r_end") and start <= e["t"] <= seen["p_r_end"]]
+          and not [c for c in commands if c["detail"]["command"] == "reload" and c["t"] <= seen.get("p_r_end", 0)],
+          [c["detail"] for c in commands][:3])
+    check("keys: Ctrl+Tab in a page that takes every key is Next row (reserved)", seen.get("next"), seen)
+    check("keys: Ctrl+R in a page that doesn't take it reloads, the page seeing it first",
+          seen.get("reload") and seen.get("q_saw_r"), seen)
+    check("keys: Ctrl+L gives the address field the keyboard, its text selected: what is typed replaces it",
+          seen.get("open_address") and seen.get("typed") == 'Navigate { input: "localhost:8080/keys?name=R" }', seen.get("typed"))
+    check("keys: Alt+Left is Back and Alt+Right Forward", seen.get("back") and seen.get("forward"), seen)
+    slow = [e["detail"]["url"] for e in ev if e["event"] == "page-load" and e["detail"]["started"]
+            and e["detail"]["url"].endswith("/slow")]
+    check("keys: Escape while a page loads is Stop: the stopped page never commits", seen.get("stop") and not slow, slow)
+    check("keys: Ctrl+Shift+Tab is Previous row", seen.get("previous"), seen)
+    check("keys: Ctrl+T in a page that takes every key makes a launcher in a new row (reserved)", seen.get("new"), seen)
+    check("keys: in the launcher, Ctrl+Tab and Ctrl+Shift+Tab move between rows, wrapping round",
+          seen.get("launcher_next") and seen.get("launcher_previous"), seen)
+    check("keys: Ctrl+W in the launcher closes its row", seen.get("launcher_close"), seen)
+    a, b = m.get("ctrl+shift+t, nothing to reopen"), seen.get("reopen_nothing_end")
+    opened_then = [e for e in ev if e["event"] == "entry-opened" and a and b and a <= e["t"] <= b]
+    check("keys: a closed launcher isn't kept to reopen (Ctrl+Shift+T opens nothing)",
+          seen.get("reopen_nothing") and a is not None and b is not None and not opened_then, opened_then)
+    check("keys: Ctrl+W in a page that takes every key closes its row (reserved)", seen.get("close"), seen)
+    rs = seen.get("reopened_shown") or {}
+    pane = (seen.get("reopened_pane") or [{}])[0]
+    first = (pane.get("rows") or [{}])[0]
+    check("keys: Ctrl+Shift+T reopens the closed page as a new page, in a row at its old place, shown and loaded",
+          bool(seen.get("reopened")) and seen.get("reopened") != "e1" and seen.get("reopened_fetched")
+          and [p.get("id") for p in row_pages(first)] == [seen.get("reopened")], (rs, first))
+    check("keys: a page takes Alt+Home (not reserved): no Home",
+          seen.get("p_took_home") and not [c for c in commands if c["detail"]["command"] == "home"
+                                           and c["t"] <= seen.get("p_home_end", 0)], seen.get("p_took_home"))
+    check("keys: Ctrl+Shift+L opens the rows pane", seen.get("rows"), seen)
+    check("keys: Ctrl+J opens the downloads list", seen.get("downloads"), seen)
+    check("keys: Alt+Home makes the active page the launcher in its place", seen.get("home"), seen)
+    p_keys = keys("P", start, end)
+    check("keys: the page that takes every key never saw a reserved key (Tab, T or W with Ctrl)",
+          start is not None and end is not None and not {"Tab", "t", "T", "w", "W"} & set(p_keys), p_keys)
+    check("keys: control: that page saw the keys that aren't reserved (R and Home)",
+          {"r", "Home"} <= set(p_keys), p_keys)
+
+
+TERMINAL_KEYS = [
+    # (key, whether xterm.js sends the shell bytes for it, so its input is logged)
+    ("ctrl+t", True), ("ctrl+Tab", True), ("ctrl+shift+Tab", True), ("ctrl+shift+t", False),
+    ("ctrl+l", True), ("ctrl+r", True), ("ctrl+g", True), ("alt+Left", True), ("alt+Right", True),
+    ("alt+Home", True), ("ctrl+shift+l", False), ("ctrl+j", True), ("Escape", True), ("ctrl+c", True),
+]
+
+
+def scenario_keys_terminal():
+    """M5 part 2 T4 (D166): the terminal gets every key while it holds the
+    keyboard, the browser's reserved ones included. Ctrl+W deletes a word
+    in the shell (bash): "echo abc def", Ctrl+W, "X" prints "abc X". Then
+    each of the browser's keys pressed in the terminal reaches it (its
+    page sends the shell their bytes, logged as terminal-input, where
+    xterm.js has bytes for the key), and none acts as the browser's
+    command: no command is logged, the row shown stays the terminal's, no
+    launcher is made, the pane and the downloads list stay closed. The
+    terminal still has the keyboard after them: a command typed then runs.
+    """
+    reset_server_log()
+    data = WORK / f"keys-terminal-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", "http://localhost:8080/keys?name=T1", "page"), None)])
+    seen = {"inputs": {}}
+
+    def drive(st):
+        if not (window_id() and bar_ready()):
+            return
+        if not new_terminal(st, "e3"):
+            return
+        seen["start"] = time.time()
+        xdo("type", "--delay", "40", "echo abc def")  # --delay: input pacing, not a wait
+        xdo("key", "ctrl+w")
+        xdo("type", "--delay", "40", "X")
+        xdo("key", "Return")
+        seen["word"] = screen_until(st, lambda s: "abc X" in s.replace("echo abc X", ""), "Ctrl+W's word deleted")
+        xdo("type", "--delay", "40", "echo zq9")
+        for key, sends in TERMINAL_KEYS:
+            t = time.time()
+            xdo("key", key)
+            if sends:
+                got = logged(is_event("terminal-input", entry="e3"), f"{key} to reach the terminal", after=t)
+                seen["inputs"][key] = bool(got)
+        xdo("type", "--delay", "40", "echo done-$((1+1))")
+        xdo("key", "Return")
+        seen["done"] = screen_until(st, lambda s: "done-2" in s.replace("echo done-$((1+1))", ""), "the command after the keys")
+        seen["end"] = time.time()
+
+    log = steps_run(None, drive, data_dir=data, extra={"MAKO_TEST_SHELL": BASH})
+    ev = events(log)
+    a, b = seen.get("start"), seen.get("end")
+    during = [e for e in ev if a is not None and b is not None and a <= e["t"] <= b]
+    check("keys in the terminal: control: every step was reached", b is not None, seen)
+    check("keys in the terminal: Ctrl+W reaches the shell, which deletes a word", "abc X" in (seen.get("word") or "")
+          .replace("echo abc X", ""), (seen.get("word") or "")[-200:])
+    for key, sends in TERMINAL_KEYS:
+        if sends:
+            check(f"keys in the terminal: {key} reaches the terminal (its input logged)", seen["inputs"].get(key), seen["inputs"])
+    commands = [e["detail"] for e in during if e["event"] == "command"]
+    check("keys in the terminal: none of the browser's keys acts as its command there", a is not None and not commands, commands)
+    moved = [e["detail"]["selected"] for e in during if e["event"] == "arrange" and e["detail"]["selected"] != "e4"]
+    opened = [e["detail"] for e in during if e["event"] == "entry-opened"]
+    panes = [e["detail"]["pane"] for e in during if e["event"] == "arrange" and e["detail"]["pane"]]
+    lists = [e for e in during if e["event"] == "downloads" and e["detail"].get("open")]
+    check("keys in the terminal: the row shown stays the terminal's, nothing is opened, the pane and the downloads stay closed",
+          a is not None and not moved and not opened and not panes and not lists, (moved, opened, panes, len(lists)))
+    check("keys in the terminal: the terminal still has the keyboard after them (a command typed runs)",
+          "done-2" in (seen.get("done") or "").replace("echo done-$((1+1))", ""), (seen.get("done") or "")[-200:])
+
+
+BEHIND = "http://localhost:8080/behind"
+
+
+def scenario_open_behind():
+    """M5 part 2 T4 (D166, D126): a middle click on a link, then a
+    Ctrl-click on another, by the real pointer, each open the link in a new
+    row in the background: after the page's row, the second after the
+    first, neither selected; the active viewer doesn't change (the row
+    shown and its focus stay, the page doesn't navigate); and neither page
+    is loaded (the server never sees it, and it has no view) until its row
+    is selected, when it loads. Control: a plain click on the second link
+    then navigates the page itself, as before."""
+    reset_server_log()
+    data = WORK / f"behind-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", BEHIND, "page"), None), ("e4", ("e3", "http://localhost:8080/keys?name=B4", "page"), None)])
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(loaded("e1"), "the links page to load")):
+            return
+        a = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "arrange"][-1]
+        r = arranged_pages(a)[0]
+        first = (str(r[0] + 100), str(r[1] + 150))
+        second = (str(r[0] + 100), str(r[1] + 450))
+        t = time.time()
+        seen["t_middle"] = t
+        xdo("mousemove", "--window", wid, *first, "click", "2")
+        one = logged(lambda e: e["event"] == "open-behind" and e["detail"]["entry"] == "e1", "the middle click opened behind", after=t)
+        seen["one"] = one and one["detail"]
+        t = time.time()
+        seen["t_ctrl"] = t
+        xdo("mousemove", "--window", wid, *second)
+        xdo("keydown", "ctrl")
+        xdo("click", "1")
+        xdo("keyup", "ctrl")
+        two = logged(lambda e: e["event"] == "open-behind" and e["detail"]["entry"] == "e1" and e["t"] >= t,
+                     "the Ctrl-click opened behind", after=t)
+        seen["two"] = two and two["detail"]
+        if not (one and two):
+            return
+        # Nothing of either is asked for while their rows wait.
+        watch_on(t, 1.5)
+        seen["waited"] = time.time()
+        seen["pane"] = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "pane"][-1]
+        rows = seen["pane"]["rows"]
+        row_of = {p.get("id"): r["id"] for r in rows for p in row_pages(r)}
+        behind_row = row_of.get(one["detail"]["page"])
+        t = time.time()
+        if behind_row and handled(st, "pane", {"type": "select", "row": behind_row}):
+            seen["selected_loaded"] = bool(logged(loaded(one["detail"]["page"]), "the first link's page to load once selected", after=t))
+        # Control: back to the links page; a plain click on the second link navigates it.
+        t = time.time()
+        if handled(st, "pane", {"type": "select", "row": "e2"}) and logged(loaded("e1"), "the links page shown again", after=t):
+            a = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "arrange"][-1]
+            r = arranged_pages(a)[0]
+            t = time.time()
+            xdo("mousemove", "--window", wid, str(r[0] + 100), str(r[1] + 450), "click", "1")
+            seen["plain"] = bool(logged(lambda e: e["event"] == "page-load" and e["detail"]["started"] and e["detail"]["entry"] == "e1"
+                                        and e["detail"]["url"].endswith("/keys?name=BG2"), "the plain click to navigate the page", after=t))
+
+    log = steps_run(None, with_setup([("pane", {"type": "select", "row": "e2"})], drive), data_dir=data)
+    ev = events(log)
+    srv = server_log()
+    one, two = seen.get("one") or {}, seen.get("two") or {}
+    tm, waited = seen.get("t_middle"), seen.get("waited")
+    check("open behind: a middle click on a link opens it behind, as a new page of its address",
+          one.get("url") == "http://localhost:8080/keys?name=BG1" and bool(one.get("page")), one)
+    check("open behind: a Ctrl-click on a link opens it behind too",
+          two.get("url") == "http://localhost:8080/keys?name=BG2" and bool(two.get("page")), two)
+    pane = seen.get("pane") or {}
+    order = [[p.get("id") for p in row_pages(r)] for r in pane.get("rows") or []]
+    check("open behind: each in a row of its own right after the page's row, in the order of the clicks",
+          order == [["e1"], [one.get("page")], [two.get("page")], ["e3"]], order)
+    check("open behind: the page's row stays selected (the pane marks no other)",
+          [r["id"] for r in pane.get("rows") or [] if r.get("selected")] == ["e2"], pane)
+    during = [e for e in ev if tm is not None and waited is not None and tm <= e["t"] <= waited]
+    off = [e["detail"] for e in during if e["event"] == "arrange" and (e["detail"]["selected"] != "e2" or e["detail"]["focus"] != "e1")]
+    navigated = [e["detail"] for e in during if e["event"] == "page-load" and e["detail"]["entry"] == "e1"]
+    check("open behind: the active viewer doesn't change, and the page doesn't navigate",
+          tm is not None and not off and not navigated, (off, navigated))
+    opened = [e["detail"]["entry"] for e in during if e["event"] == "entry-opened"]
+    fetched = [e["path"] for e in srv if tm is not None and waited is not None and tm <= e["t"] <= waited
+               and e["path"].startswith("/keys?name=BG")]
+    check("open behind: neither page is loaded while its row waits (no view, nothing asked of the server)",
+          tm is not None and not opened and not fetched, (opened, fetched))
+    check("open behind: the first loads once its row is selected", seen.get("selected_loaded")
+          and any(e["path"] == "/keys?name=BG1" for e in srv), seen.get("selected_loaded"))
+    check("open behind: control: a plain click on a link navigates the page itself", seen.get("plain"), seen.get("plain"))
+    clicks = [e["detail"]["page"] for e in ev if e["event"] == "view-clicked"]
+    check("open behind: control: the clicks reached the page's view", clicks.count("e1") >= 2, clicks)
+
+
 def scenario_hidden_timer():
     """T8, D41: a hidden page keeps running, and closing it stops it. A page
     whose timer changes its title every 300 ms (and reports each change) is
@@ -20933,6 +21362,9 @@ SCENARIOS = {
     "ui": scenario_ui,
     "focus-keys": scenario_focus_keys,
     "pane-select-keys": scenario_pane_select_keys,
+    "keys": scenario_keys,
+    "keys-terminal": scenario_keys_terminal,
+    "open-behind": scenario_open_behind,
     "hidden-timer": scenario_hidden_timer,
     "page-stores": scenario_page_stores,
     "dimming": scenario_dimming,
