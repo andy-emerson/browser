@@ -5790,8 +5790,9 @@ def scenario_icon_notices():
     2. A launcher drop where some items open and one is refused: two files
        from outside at once, the first a plain page, the second at a path
        whose URL is over 8 KiB (not an address). The first opens in the
-       launcher's row; the bar's notice says the other isn't an address; no
-       error page; the field never holds the refused URL.
+       launcher's row; the bar's notice says the other isn't an address,
+       and still does once the first has loaded (F15); no error page; the
+       field never holds the refused URL.
 
     Not covered: the error page's view failing to build (`show_refusal`'s
     fallback to the icon): no test hook can make a trusted view fail to
@@ -5855,6 +5856,16 @@ def scenario_icon_notices():
                                     "the first file to load in the launcher's row", after=t)
             seen["drop_notice"] = logged(lambda e: e["event"] == "address" and e["detail"]["notice"],
                                          "the bar's notice for the file left out", after=t)
+            # F15: the notice outlives the load it came with. Once the bar
+            # has run its state for the loaded file (the first state, after
+            # the load finished, with its address and not loading), and so
+            # every state before it, its elements are read.
+            done = seen["loaded"]
+            after_load = done and logged(lambda e: e["event"] == "address" and e["detail"]["url"] == ok_url
+                                         and not e["detail"]["loading"], "the bar's state for the loaded file",
+                                         after=done["t"])
+            if after_load and bar_ran(after_load):
+                bar_rects(st, "after-load")
         finally:
             if src.poll() is None:
                 os.killpg(src.pid, 15)
@@ -5871,6 +5882,11 @@ def scenario_icon_notices():
     check(f"{label}: ... and the one left out goes behind the notice icon (not an address), with no error page",
           bool(dn) and dn["detail"]["notice"] == NOT_AN_ADDRESS_SENTENCE and not any(e["event"] == "error-page" for e in ev),
           dn and dn["detail"])
+    icon = notice_icon(ev, "after-load")
+    shown = (icon.get("button#notice", {}).get("disabled") is False
+             and icon.get("p#notice-text", {}).get("text") == NOT_AN_ADDRESS_SENTENCE)
+    check(f"{label}: ... and the notice still shows once the first file has loaded (F15: the load doesn't clear it)",
+          shown, icon)
     leaked = [e["detail"]["url"][:80] for e in ev if e["event"] == "address" and "%C3%A9%C3%A9" in e["detail"]["url"]]
     check(f"{label}: ... and the field never holds the refused file's URL", leaked == [], leaked)
 
