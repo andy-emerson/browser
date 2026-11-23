@@ -15703,6 +15703,141 @@ def scenario_blocklists_document():
         no_real_requests(real, label)
 
 
+
+# O7 (D174): a load the engine refused or that failed shows our error page,
+# as a refused address does (D141). Each kind as WebKitGTK 2.52.6 reports it
+# (probed for O7): the error's domain and code, and the page's heading and
+# reason, as ui.md's Failure gives them.
+BAD_CERT_HOST = "badcert.test"
+BAD_CERT_MARK = "# mako-integration bad-certificate host"
+LOAD_FAILURES = [
+    # (label, the address typed, the engine's domain, its code, heading, reason)
+    ("a page the block lists block", "https://public.test:8443/ub-unlisted.html?tag={name}",
+     "WebKitPolicyError", 104, "This page was blocked", "Blocked: the block lists block this page"),
+    ("a bad certificate", f"https://{BAD_CERT_HOST}:8443/lf-cert", "g-tls-error-quark", 2,
+     "This connection isn't private", "Refused: the site's certificate isn't valid"),
+    ("a refused connection", "https://public.test:8444/lf-refused", "g-io-error-quark", 39,
+     "This site can't be reached", "Couldn't connect to the server"),
+    ("an unknown host", "https://no-such-host.test/lf-host", "g-resolver-error-quark", None,
+     "This site can't be reached", "The site's server couldn't be found"),
+]
+
+
+class BadCertificateHost:
+    """BAD_CERT_HOST in the run's own /etc/hosts, at 127.0.0.1, where the
+    test server's certificate doesn't name it: a connection to it on 8443
+    gets a certificate for other names, which WebKit refuses (a bad
+    certificate, as a real site with a wrong or expired one is). Removed on
+    exit."""
+
+    def __enter__(self):
+        hosts = Path("/etc/hosts")
+        text = hosts.read_text()
+        hosts.write_text(text + ("" if text.endswith("\n") else "\n") + f"127.0.0.1 {BAD_CERT_HOST} {BAD_CERT_MARK}\n")
+        return self
+
+    def __exit__(self, *exc):
+        hosts = Path("/etc/hosts")
+        hosts.write_text("".join(l for l in hosts.read_text().splitlines(True) if BAD_CERT_MARK not in l))
+        return False
+
+
+def scenario_load_failures():
+    """O7 (D174): a load the engine refused (the block lists block the page
+    itself, a bad certificate) or that failed (a refused connection, a host
+    no name server knows) shows our own error page in the page's place, as
+    "This isn't an address" does (D141), saying what happened, with the
+    address kept in the field. Following the engine, the kind is read from
+    WebKit's own error (its domain and code, logged with main-load-failed),
+    not guessed. Untrusted, once the lists (with a $document filter) are
+    installed, with e2 (e1, /bright) selected, each address in
+    LOAD_FAILURES is typed in turn. Each:
+
+    - the main frame's load fails, with the engine's domain and code (an
+      unknown host's code is the resolver's: not found, or, in the run's
+      namespace with no name server, a temporary failure);
+    - the error page shows for e1, with the kind's heading, the address
+      and the reason, and its text says so;
+    - the field holds the address throughout, marked refused, with no
+      notice; it never goes back to /bright while the error page shows;
+    - WebKit's own error page never loads in e1 (no commit at the failed
+      address), and the page asked for never reached the server;
+    - Back leaves it and shows /bright again, with no load of e1.
+
+    Fails on the code before O7: no error page is shown (error-page is
+    never logged), WebKit's own error page commits in e1 instead, and
+    main-load-failed has no domain or code."""
+    reset_server_log()
+    label = "load-failures"
+    name = f"lf-{time.time_ns()}"
+    write_lists(name, easylist=EASYLIST + DOCUMENT_FILTER)
+    data = WORK / f"load-failures-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", T9_PAGE, "page"), None)])
+    cases = [(lab, url.format(name=name), *rest) for lab, url, *rest in LOAD_FAILURES]
+    seen = {}
+    with RealListHosts() as real, BadCertificateHost():
+        def drive(st):
+            if not logged(lambda e: e["event"] == "blocklist-installed", "the block rules to be installed"):
+                return
+            if not bar_ready():
+                return
+            t = time.time()
+            if not (handled(st, "pane", {"type": "select", "row": "e2"}) and finished(T9_PAGE, after=t)
+                    and bar_shows(T9_PAGE, after=t)):
+                return
+            for lab, url, *_ in cases:
+                c = seen[lab] = {"t": st.send("bar", {"type": "navigate", "input": url})}
+                c["failed"] = logged(lambda e: e["event"] == "main-load-failed" and e["detail"]["url"] == url,
+                                     f"the load of {url} to fail", after=c["t"])
+                c["shown"] = logged(is_error_page("e1", url), f"the error page for {lab}", after=c["t"])
+                c["read"] = c["shown"] and logged(is_event("error-page-text", entry="e1"),
+                                                  f"the error page's text for {lab}", after=c["shown"]["t"])
+                held = c["shown"] and logged(field_holds(url), f"the bar to hold {url}, refused",
+                                             after=c["shown"]["t"])
+                c["held"] = held and bar_ran(held) and held
+                c["back"], c["gone"] = back_from_refusal(st, "e1", lab)
+                c["after"] = c["gone"] and bar_shows(T9_PAGE, after=c["gone"]["t"])
+        log = steps_run(None, drive, data_dir=data, extra={"MAKO_TEST_LIST_BASE": list_base(name)})
+        no_real_requests(real, label)
+    ev = events(log)
+
+    def between(a, b, pred):
+        return [e for e in ev if a is not None and e["t"] >= a and (b is None or e["t"] < b) and pred(e)]
+
+    for lab, url, domain, code, heading, reason in cases:
+        c = seen.get(lab, {})
+        n = f"{label}, {lab}"
+        f = c.get("failed")
+        codes = (0, 1) if code is None else (code,)
+        check(f"{n}: the main frame's load fails, as WebKit reports it ({domain} {codes})",
+              bool(f) and f["detail"]["domain"] == domain and f["detail"]["code"] in codes, f and f["detail"])
+        sh, read = c.get("shown"), c.get("read")
+        check(f"{n}: the error page shows for e1, with its heading, the address and the reason",
+              bool(sh) and sh["detail"] == {"entry": "e1", "address": url, "heading": heading, "reason": reason},
+              sh and sh["detail"])
+        check(f"{n}: the page says so (its text holds the heading, the address and the reason)",
+              bool(read) and all(x in read["detail"]["text"] for x in (heading, url, reason)), read and read["detail"])
+        gone = c.get("gone")
+        held = between(sh and sh["t"], gone and gone["t"], lambda e: e["event"] == "address")
+        check(f"{n}: the field holds the address throughout, refused, with no notice",
+              bool(held) and all(field_holds(url)(e) for e in held), [e["detail"] for e in held])
+        own = between(c.get("t"), c.get("after") and c["after"]["t"],
+                      lambda e: e["event"] == "page-load" and e["detail"]["entry"] == "e1"
+                      and e["detail"]["started"] and e["detail"]["url"] == url)
+        check(f"{n}: WebKit's own error page never loads in e1 (no commit at {url})", own == [],
+              [e["detail"] for e in own])
+        path = url.split("/", 3)[3]
+        check(f"{n}: the server was never asked for the page", not any(p.lstrip("/") == path for p in paths()),
+              path)
+        loads = between(gone and gone["t"], c.get("after") and c["after"]["t"],
+                        lambda e: e["event"] in ("page-load", "entry-stopped", "entry-opened")
+                        and e["detail"].get("entry") == "e1")
+        check(f"{n}: Back leaves it and shows e1 as it was ({T9_PAGE}, no load)",
+              bool(gone) and bool(c.get("after")) and loads == [], [(e["event"], e["detail"]) for e in loads])
+    nav = read_nav(data)
+    check(f"{label}: the file holds e2 (e1, {T9_PAGE}) at the end, no failed address",
+          nav is not None and [(p.get("id"), p.get("url")) for p in nav_pages(nav)] == [("e1", T9_PAGE)], nav)
+
 # M5: element hiding. The stand-in EasyList adds a generic hiding filter, one
 # for public.test, one for every site but LONG_HOST, and a page exception
 # (@@...$document) for one address; server.py's /hide-page has an element
@@ -18072,6 +18207,7 @@ SCENARIOS = {
     "page-changes": scenario_page_changes_wait_for_the_user,
     "notices": scenario_notices,
     "refusal-pages": scenario_refusal_pages,
+    "load-failures": scenario_load_failures,
     "notice-icon": scenario_notice_icon,
     "notice-keyboard": scenario_notice_keyboard,
     "icon-notices": scenario_icon_notices,

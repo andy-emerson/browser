@@ -253,6 +253,64 @@ fn a_list_is_due_once_its_stated_expiry_has_passed() {
 }
 ```
 
+## Which compiled lists a sweep removes (T21, D175)
+
+`unused_lists` is the decision every sweep of a rule store makes: of the
+identifiers the store holds, the block lists' (`SET_PREFIX`) that aren't
+in `keep`. The local-network guard's list, and any other that isn't a
+block list's, is never one. Fails if a list in force is removed, an old
+set or a bare `rules = N` set is kept, or another kind of list is touched.
+
+```rust
+#[test]
+fn a_sweep_removes_only_the_block_lists_not_kept() {
+    let held: Vec<String> = [
+        "block-lists-3-blocking",
+        "block-lists-3-hiding",
+        "block-lists-2-blocking",
+        "block-lists-2-hiding",
+        "block-lists-7",
+        "mako-request-policy",
+        "something-else",
+    ]
+    .map(String::from)
+    .into();
+    let keep = ["block-lists-3-blocking".to_string(), "block-lists-3-hiding".to_string()];
+    assert_eq!(unused_lists(&held, &keep), ["block-lists-2-blocking", "block-lists-2-hiding", "block-lists-7"]);
+    assert_eq!(unused_lists(&held, &[]).len(), 5, "with nothing kept, every block list");
+    assert!(unused_lists(&[], &keep).is_empty());
+}
+```
+
+`unused_in_default_store` is the same decision for WebKit's default store
+on macOS (D175), which builds before M5 T21's review used for the block
+lists and the guard's rules, and the browser now uses for nothing (each
+data folder has its own store): so every block list in it goes, with
+nothing kept, and so do the guard's lists under either name. A list of
+any other name is left. Fails if one of the browser's old lists is left,
+or a list it never made is removed.
+
+```rust
+#[test]
+fn the_default_store_keeps_none_of_the_browsers_lists() {
+    let held: Vec<String> = [
+        "block-lists-1",
+        "block-lists-2",
+        "block-lists-3-blocking",
+        "untitled-request-policy",
+        "mako-request-policy",
+        "someone-else",
+    ]
+    .map(String::from)
+    .into();
+    assert_eq!(
+        unused_in_default_store(&held),
+        ["block-lists-1", "block-lists-2", "block-lists-3-blocking", "untitled-request-policy", "mako-request-policy"]
+    );
+    assert!(unused_in_default_store(&["someone-else".to_string()]).is_empty());
+}
+```
+
 ## State only the test hooks read (D59, MN-P6)
 
 D59's scope (the Human, 2026-11-17, M4 code review MN-P6, ruled B): state
