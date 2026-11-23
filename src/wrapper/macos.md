@@ -21,8 +21,9 @@ file last built on a Mac at M5's merge `50852f8`, with no warnings, and
 then M5 T26 removed two test-hooks probes (the anchoring trace and the
 dropped views' probe) and M5 T27 renamed the browser (the Objective-C
 classes' names, the full-screen content world, the `mako::` paths), and
-M5's F16 made the dividers ("The divider"): none of that has been built
-on a Mac yet.
+M5's F16 made the dividers ("The divider"). F16 was built on the Mac on
+2026-11-22 (`5cbbdd6`, clean, `cargo test` and Clippy passed), with the
+rename, and the Human checked the dividers by hand there.
 
 The browser needs macOS 13 (Ventura) or later (D155): this file uses
 what macOS 13 has without asking whether it is there (the full-screen
@@ -123,8 +124,12 @@ A divider between two neighbouring pages of a row (D39, D177) is a strip
 in the window's content view, the view the web views are children of
 (`build_as_child`): an `NSView` of our own (`DividerStrip`) rather than a
 web view, which `place` puts over a rectangle, or hides. Main makes one
-for each place a divider can be, two for rows of three. Unchecked on a
-Mac: none of this section has been built or run there yet.
+for each place a divider can be, two for rows of three. Built and
+checked on a Mac (2026-11-22, the Human): the resize cursor shows over the
+strip and dragging it resizes the pages. Unchecked: rows of three (two
+dividers), full screen, a press in a window that isn't the key window, a
+live window resize, and the cursor while the pointer runs ahead of the
+strip over a web view.
 
 ```rust
 pub struct Divider {
@@ -158,8 +163,8 @@ a press in a window that isn't the key window as well
 (`acceptsFirstMouse:`), as GTK does, and never moves the window with one
 (`mouseDownCanMoveWindow`).
 
-The strip is filled with the same grey as Linux's (`#c8c8c8`, a white of
-200/255), opaque, in light and dark mode alike. The pointer over it is
+The strip is filled with Linux's grey (`#c8c8c8`, red, green and blue
+each 200/255, in sRGB as the chrome's colours are), opaque, in light and dark mode alike. The pointer over it is
 AppKit's left-right resize cursor, the counterpart of GTK's `col-resize`:
 a cursor rectangle over the strip's bounds (`resetCursorRects`, which
 AppKit asks again whenever the strip's frame changes), and set again at
@@ -189,7 +194,7 @@ define_class!(
     impl DividerStrip {
         #[unsafe(method(drawRect:))]
         fn draw_rect(&self, dirty: NSRect) {
-            NSColor::colorWithWhite_alpha(DIVIDER_GREY, 1.0).set();
+            NSColor::colorWithSRGBRed_green_blue_alpha(DIVIDER_GREY, DIVIDER_GREY, DIVIDER_GREY, 1.0).set();
             NSRectFill(objc2_foundation::NSIntersectionRect(dirty, self.bounds()));
         }
 
@@ -253,6 +258,10 @@ moved off the window), so a press there finds the strip. The strip isn't
 moved to the front at each `place`, since taking a view out of its
 superview during its own drag could end the drag.
 
+The strip keeps its distance from the top of the content view while the
+window is resized (`ViewMinYMargin`), as wry's web views do, so it
+doesn't drift until the next `place`.
+
 ```rust
 impl Container {
     pub fn add_divider(&self, on_drag: impl Fn(f64) + 'static) -> Divider {
@@ -262,6 +271,7 @@ impl Container {
         let strip = mtm.alloc::<DividerStrip>().set_ivars(StripIvars { on_drag: Box::new(on_drag) });
         let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0));
         let strip: Retained<DividerStrip> = unsafe { msg_send![super(strip), initWithFrame: frame] };
+        strip.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinYMargin);
         strip.setHidden(true);
         parent.addSubview(&strip);
         Divider { parent, strip }
