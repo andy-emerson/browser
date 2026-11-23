@@ -365,6 +365,12 @@ handler is connected after the dialogs' (`watch_dialogs`, under
 "Dialogs"), whose own handler, which ends a sign-in box with its load
 (D159) and returns `false`, must run for every failure.
 
+An untrusted view not opened by another has a context of its own, which
+wry makes ephemeral (incognito): its icons are kept in memory only
+(`keep_icons_in_memory`, under "A page's icon"), before it loads
+anything. A trusted view's context is the saved store's, whose icons are
+kept in its folder ("The saved store"), and a new page's is its opener's.
+
 The boundary's one function takes all eight things a platform needs to
 build the view.
 
@@ -387,6 +393,7 @@ pub fn build_content(
     let view = container.build(builder)?;
     if opener.is_none() && !trusted {
         downloads.watch(&view);
+        keep_icons_in_memory(&view);
     }
     add_anchoring(&view)?;
     watch_drops(&view, nav);
@@ -612,6 +619,12 @@ has no handlers but wry's download hook (`download_hooks`), and its
 developer tools are off, as every view's are. It and its container are
 kept with the context to the end.
 
+The context keeps trusted pages' icons too (D170): its favicon database
+is in the folder's `icons` (WebKit's `WebpageIcons.db` there), set as the
+context is made, before any page loads, so a trusted page's icon is kept
+across a restart and shown without being fetched again while WebKit
+holds it fresh ("A page's icon").
+
 WebKit keeps a manager's cookies in memory unless told where to save them;
 wry tells it, in a text file (`cookies`). The store tells it again, before
 any page has loaded: in `cookies.sqlite`, SQLite, WebKit's own default
@@ -639,6 +652,7 @@ pub fn saved_context(dir: &Path, downloads: &Downloads) -> wry::Result<SavedCont
     let anchor = WebViewBuilder::new_with_web_context(&mut wry).with_devtools(false);
     let anchor = download_hooks(anchor, downloads).build_gtk(&home)?;
     let engine = anchor.webview().context().ok_or(wry::Error::InitScriptError)?;
+    engine.set_favicon_database_directory(Some(&dir.join("icons").to_string_lossy()));
     if let Some(cookies) = engine.website_data_manager().and_then(|m| m.cookie_manager()) {
         cookies.set_persistent_storage(&dir.join("cookies.sqlite").to_string_lossy(), CookiePersistentStorage::Sqlite);
     }
@@ -1951,6 +1965,100 @@ it whenever it shows the page.
 ```rust
 pub fn is_loading(view: &WebView) -> bool {
     view.webview().is_loading()
+}
+```
+
+## A page's icon
+
+WebKitGTK finds a page's icon by itself (D170): the page's `<link
+rel=icon>`, or else `/favicon.ico` at its origin, as WebKit chooses. It
+fetches it as one of the page's own loads, through the page's web
+process, with the page's content rules (its block lists and the
+local-network guard's, so a blocked icon is never asked for: the
+`favicons` scenario) and its context's store, and keeps it in the
+context's favicon database, which WebKitGTK only has once it is given a
+folder. Each context is given one before it loads anything:
+
+- trusted pages' context, the saved store's, its folder's `icons`, on
+  disk ("The saved store");
+- each untrusted page's own context, ephemeral, a folder that can never
+  exist (`NO_ICONS`, under `/dev/null`, which is no folder). For an
+  ephemeral context WebKitGTK opens its database without writing to it
+  (`IconDatabase`'s `AllowDatabaseWrite::No`), and with no file there it
+  doesn't touch the disk at all: the icons it fetches are kept in its
+  memory, and go with the context, which goes with the page's view. So
+  an untrusted page's icon is never written, nor any trace of which
+  icons it fetched (the favicon-cache tracking D170 names), and it can't
+  read the trusted pages' database either. The `favicons` scenario
+  checks the disk: no file in the data folder or the home folder holds
+  an icon after an untrusted run, and the trusted run's database does.
+
+```rust
+const NO_ICONS: &str = "/dev/null/mako-icons";
+
+fn keep_icons_in_memory(view: &WebView) {
+    if let Some(context) = view.webview().context() {
+        context.set_favicon_database_directory(Some(NO_ICONS));
+    }
+}
+```
+
+The view's `favicon` property is the icon its database gives for the
+page showing, or none, and GTK notifies each change: a new page's icon
+once WebKit has it, none when a page with no icon commits. `watch_icon`
+reports each, and the icon already there as the watch is made (a new
+page's view is watched only once it is given its row, after its load
+began): as the bytes of a PNG (`icon_png`), or none. Like the address's
+watch, the handler lives as long as the view, so the watch is `()`, and
+`Icons`, what the platform needs to fetch icons, is nothing here: the
+trust (`trusted`) and the folders are the contexts' own, set above.
+
+```rust
+#[derive(Clone)]
+pub struct Icons;
+
+impl Icons {
+    pub fn new(_data: &Path, _container: &Container) -> Icons {
+        Icons
+    }
+}
+
+pub type IconWatch = ();
+
+pub fn watch_icon(view: &WebView, _trusted: bool, _icons: &Icons, on_icon: impl Fn(Option<Vec<u8>>) + 'static) -> IconWatch {
+    let webview = view.webview();
+    let report = Rc::new(move |v: &webkit2gtk::WebView| on_icon(v.favicon().and_then(|s| icon_png(&s))));
+    if webview.favicon().is_some() {
+        report(&webview);
+    }
+    webview.connect_favicon_notify(move |v| report(v));
+}
+```
+
+`icon_png` turns the icon WebKitGTK gives, a cairo image surface, into
+PNG bytes, through a GdkPixbuf. The pane draws an icon 16 px square, so
+one larger than twice that (`ICON_PX`, for a display at twice the
+density) is scaled down to fit it, keeping its shape: a site's 256 px
+icon would otherwise be sent to the pane in every state. An icon that
+isn't an image surface, or that GdkPixbuf can't read or write, is none.
+
+```rust
+const ICON_PX: i32 = 32;
+
+fn icon_png(surface: &gtk::cairo::Surface) -> Option<Vec<u8>> {
+    let image = gtk::cairo::ImageSurface::try_from(surface.clone()).ok()?;
+    let (w, h) = (image.width(), image.height());
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    let pixbuf = gdk::pixbuf_get_from_surface(surface, 0, 0, w, h)?;
+    let pixbuf = if w.max(h) > ICON_PX {
+        let fit = |n: i32| (n * ICON_PX / w.max(h)).max(1);
+        pixbuf.scale_simple(fit(w), fit(h), gtk::gdk_pixbuf::InterpType::Bilinear)?
+    } else {
+        pixbuf
+    };
+    pixbuf.save_to_bufferv("png", &[]).ok()
 }
 ```
 

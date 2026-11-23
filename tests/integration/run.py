@@ -20870,7 +20870,9 @@ def scenario_clear_data():
 #            ("data:image/png;base64,…"), or "" for none, when the
 #            pane draws its placeholder.
 # The pane names each pill's icon "icon PAGE" (its data-mako), the image
-# or the placeholder, for pane-rects.
+# or the placeholder, for pane-rects. And
+#   page-icon  {entry, bytes}: a page's view reported its icon, a PNG of
+#              that many bytes, or none (0).
 
 ICON_BASE = "https://public.test:8443"
 
@@ -21043,8 +21045,9 @@ def scenario_favicons():
     check(f"{label}: a page with no icon link gets its site's /favicon.ico (the blue icon)",
           near(png_pixel(e3), (0, 0, 255)), (e3 or "")[:80])
     check(f"{label}: ... which the server was asked for", "/favicon.ico" in asked, asked[-20:])
-    check(f"{label}: an icon the block lists block is never asked for",
-          s.get("last") is not None and not any("ub-listed-ad" in p for p in asked), [p for p in asked if "icon" in p])
+    check(f"{label}: an icon the block lists block is never asked for (its page is)",
+          s.get("last") is not None and any(p.startswith("/icon-page?icon=%2Ficon%2Fub-listed-ad") for p in asked)
+          and not any(p.startswith("/icon/ub-listed-ad") for p in asked), [p for p in asked if "icon" in p])
     check(f"{label}: ... and its page has no icon: the pane's state gives it none",
           s.get("last") is not None and icon_of(s["last"], "e5") == "", icon_of(s.get("last"), "e5"))
     px = s.get("pixels") or [None, None, None]

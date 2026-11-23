@@ -1669,9 +1669,11 @@ pub struct PaneRow {
 A page has its id, its title, a `detail` line (the page's host, "Local
 file" for a `file:` page, "Empty" for any other page with no host,
 "Launcher" for a launcher, or "Terminal" for a terminal), whether it is
-running, which the pane shows as a dot, and whether it is the active
+running, which the pane shows as a dot, whether it is the active
 viewer (`active`, D176: the selected row's focused page), whose pill the
-pane marks in a row of two or three.
+pane marks in a row of two or three, and its `icon` (D170): the icon its
+view last reported, as a `data:` address of a PNG (`icon_url`), or empty
+for none, when the pane draws its placeholder.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1681,6 +1683,23 @@ pub struct PanePage {
     pub detail: String,
     pub running: bool,
     pub active: bool,
+    pub icon: String,
+}
+```
+
+A page's icon is the site's own picture, fetched by the engine as it
+fetches the page's images, with the page's block lists and its trust's
+store (D170, `wrapper/mod.md`, "A page's icon"), and handed over as the
+bytes of a PNG, which the wrapper encodes whatever the site sent. It
+reaches the pane as a `data:` address, the one kind of image the pane's
+policy allows (`wrapper/mod.md`, "The bundled pages"): the pane loads
+nothing from anywhere, and the site never learns the icon is shown.
+`icon_url` writes it.
+
+```rust
+pub fn icon_url(png: &[u8]) -> String {
+    use base64::Engine;
+    format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png))
 }
 ```
 
@@ -2033,7 +2052,9 @@ bar's state are computed with:
   sent again;
 - `notice_open`, whether the bar's notice panel is open (D141), which makes
   the bar's view taller (`bar_height`);
-- `downloads`, the downloads list (below), which main changes directly.
+- `downloads`, the downloads list (below), which main changes directly;
+- `icons`, each page's icon (D170) as the pane is sent it, by page id: in
+  memory only, for as long as the page's view keeps it (`set_icon`).
 
 A `Ui` starts from the navigator as read, with the notice reading it left;
 if there is one, the pane opens so that the user sees it. Main changes the
@@ -2059,6 +2080,7 @@ pub struct Ui {
     split_of: Vec<String>,
     last_bar: Option<ChromeState>,
     notice_open: bool,
+    icons: std::collections::HashMap<String, String>,
 }
 
 impl Ui {
@@ -2072,6 +2094,7 @@ impl Ui {
             split_of: Vec::new(),
             last_bar: None,
             notice_open: false,
+            icons: std::collections::HashMap::new(),
         }
     }
 
@@ -2325,7 +2348,32 @@ titled "New", the name of the button that opened it and of its page, and
 its detail, the second line, where a web page shows its host, says what
 kind of thing it is, "Launcher", as "Terminal" and "Local file" do (D90;
 M5's Q17, as the Human ruled it). Both follow its kind, not its page's
-title.
+title. Each page's icon is the one `set_icon` last kept for it, or none.
+
+`set_icon` keeps a page's icon, as its view reported it (D170), or with
+none (`None`: the view reported none, or the view is gone) takes it off,
+and says whether the pane's state changed, so main sends it only then. An
+untrusted page's icon is kept only here, in memory, and main takes it off
+when the page's view ends (`stop` in `main.md`), so it goes when the
+page's cookies go: its row closed, the browser quit, or the switch
+flipped (D167). The wrapper reports every icon as a PNG, so bytes that
+don't begin as a PNG does are taken for none, as is an icon for a page
+the rows don't have: the pane is never sent an address of another kind.
+An icon left for a page whose row then closes is sent with no row, so
+the pane never shows it.
+
+```rust
+impl Ui {
+    pub fn set_icon(&mut self, page: &str, png: Option<&[u8]>) -> bool {
+        const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+        let url = png.filter(|b| b.starts_with(PNG) && self.rows.page(page).is_some()).map(icon_url);
+        match url {
+            Some(url) => self.icons.insert(page.to_string(), url.clone()).as_deref() != Some(url.as_str()),
+            None => self.icons.remove(page).is_some(),
+        }
+    }
+}
+```
 
 ```rust
 impl Ui {
@@ -2375,6 +2423,7 @@ impl Ui {
             },
             running: running(&p.id),
             active: active.as_deref() == Some(p.id.as_str()),
+            icon: self.icons.get(&p.id).cloned().unwrap_or_default(),
         };
         let rows = self
             .rows

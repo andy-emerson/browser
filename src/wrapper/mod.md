@@ -42,6 +42,13 @@ platform (D49). Each platform's document takes these in this order:
 - a page going **full screen** (only the shown, focused page, D20) and
   leaving it, the engine's own way (D66);
 - following a view's **address and history**;
+- a page's **icon** (D170): the engine's own, fetched as the page's
+  images are, with its block lists and its trust's store, reported as a
+  PNG whenever it changes (`watch_icon`, with `IconWatch` and `Icons`):
+  on Linux WebKitGTK's favicon database, kept in the saved store's folder
+  for trusted pages and in memory only for untrusted ones; on macOS,
+  where WebKit fetches no icon by itself, a hidden view that loads the
+  icon as an image and whose snapshot is the icon (D170's B3);
 - **downloads**: following each one the engine makes, for the downloads
   list, and cancelling, pausing and resuming one where the engine can
   (D94, D101);
@@ -88,7 +95,8 @@ its `build`, `outline`, `add_divider`, `set_focusable` and
 `allow_full_screen`, `FullScreenWatch`, `FULL_SCREEN_OWN_WINDOW`,
 `in_own_full_screen_window`,
 `install_url_watch` and
-`UrlWatch`, `current_url`, `load_url`, `read_background`, `Downloads` (with its `new`,
+`UrlWatch`, `current_url`, `load_url`, `read_background`, `Icons` (with its `new`), `IconWatch`,
+`watch_icon`, `Downloads` (with its `new`,
 `cancel`, `pause` and `resume`), `download_hooks`, `CAN_PAUSE`, `is_loading`, `focus`, `end_page_dialogs`, `fetch`, `stop`, only when the `test-hooks` feature is on `wake_at`,
 `mock_capture` and `has_keyboard`, and
 `catch_termination` (with its `Termination`), `watch_wake`, and `menu_bar`
@@ -328,6 +336,8 @@ What a page's view or shell reports:
 - `PtyExited`: a shell ended, or couldn't start.
 - `Background`: the engine's answer to `read_background`, the colour behind
   the view's page, for the active viewer's outline (D176).
+- `Icon`: the page's icon changed (D170, `watch_icon`): the bytes of a
+  PNG, or none when the page shows none.
 
 ```rust
 #[derive(Debug)]
@@ -347,6 +357,7 @@ pub enum ViewEvent {
     PtyOutput(Vec<u8>),
     PtyExited(Ended),
     Background([u8; 3]),
+    Icon(Option<Vec<u8>>),
 }
 ```
 
@@ -762,6 +773,11 @@ served with:
   the error page's `assets/error/error.html`). Their policy,
   `PAGE_CSP`, allows nothing to load (`default-src 'none'`) except the
   styles and scripts written inline in the page itself.
+- The pane shows each page's icon (D170), which main sends it in its
+  state as a `data:` address of a PNG (`ui::icon_url`), so its policy,
+  `PANE_CSP`, is `PAGE_CSP` with images from `data:` addresses allowed,
+  and from nowhere else: the pane still loads nothing, and no site is
+  asked for anything by it.
 - The terminal page loads the vendored xterm.js, its fit add-on and its
   stylesheet (`assets/terminal/vendor/`) from the same origin, so its
   policy, `TERMINAL_CSP`, also allows scripts and styles from
@@ -775,12 +791,13 @@ relative to the file the macro is in. The generated file is
 ```rust
 fn bundled(path: &str) -> Option<(&'static [u8], &'static str, &'static str)> {
     const PAGE_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'";
+    const PANE_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:";
     const TERMINAL_CSP: &str =
         concat!("default-src 'none'; style-src ", origin!(), " 'unsafe-inline'; script-src ", origin!(), " 'unsafe-inline'");
     const HTML: &str = "text/html; charset=utf-8";
     Some(match path {
         BAR_PAGE => (include_bytes!("../../assets/chrome/index.html"), HTML, PAGE_CSP),
-        PANE_PAGE => (include_bytes!("../../assets/chrome/pane.html"), HTML, PAGE_CSP),
+        PANE_PAGE => (include_bytes!("../../assets/chrome/pane.html"), HTML, PANE_CSP),
         LAUNCHER_PAGE => (include_bytes!("../../assets/launcher/launcher.html"), HTML, PAGE_CSP),
         ERROR_PAGE => (include_bytes!("../../assets/error/error.html"), HTML, PAGE_CSP),
         TERMINAL_PAGE => (include_bytes!("../../assets/terminal/terminal.html"), HTML, TERMINAL_CSP),
