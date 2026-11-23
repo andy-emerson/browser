@@ -10064,27 +10064,35 @@ def shown_in_pane(items, name):
     return bool(items) and name in items and items[name][1] is True
 
 
+def new_row_line(items):
+    """The middle (y) of the new row's line in the answer `items` (the
+    preview of a new row or a row moved, preview-row: a line in the gap,
+    drawn over the rows), or None when none shows."""
+    m = preview_shown(items).get("preview-row")
+    return m[1] + m[3] / 2 if m else None
+
+
 def folder_top(items, folder, first):
-    """Whether the answer `items` previews a row (preview-row) at the top of
-    folder `folder`: below the folder's heading ("heading FOLDER") and above
-    its first row `first`, as they are drawn with it (3 px of slack)."""
+    """Whether the answer `items` previews a new row (preview-row's line) at
+    the top of folder `folder`: between the folder's heading ("heading
+    FOLDER") and its first row `first` (3 px of slack)."""
     r = items or {}
     h = (r.get(f"heading {folder}") or (None,))[0]
     f = (r.get(f"row {first}") or (None,))[0]
-    m = preview_shown(r).get("preview-row")
-    return bool(h and f and m) and m[1] >= h[1] + h[3] - 3 and m[1] + m[3] <= f[1] + 3
+    y = new_row_line(r)
+    return bool(h and f) and y is not None and h[1] + h[3] - 3 <= y <= f[1] + 3
 
 
-def marker_at(items, row, below):
-    """Whether the pane's answer `items` previews a row (preview-row) just
-    below `row` (`below`) or just above it, as they are drawn with it
-    (rows are 2 px apart; 4 px of slack)."""
+def new_row_at(items, row, below):
+    """Whether the pane's answer `items` previews a new row (preview-row's
+    line) just below `row` (`below`) or just above it: in the 2 px between
+    rows (3 px of slack)."""
     r = items or {}
     box = (r.get(f"row {row}") or (None,))[0]
-    m = preview_shown(r).get("preview-row")
-    if not (box and m):
+    y = new_row_line(r)
+    if not box or y is None:
         return False
-    return abs(m[1] - (box[1] + box[3] + 2)) <= 4 if below else abs(m[1] + m[3] + 2 - box[1]) <= 4
+    return abs(y - (box[1] + box[3] + 1)) <= 3 if below else abs(y - (box[1] - 1)) <= 3
 
 
 def settled(rects, label, p, ok, since, redrawn):
@@ -10380,17 +10388,26 @@ def scenario_pane_ui_refresh():
     row's element with them. Rows e2, e4, e6, e8; e2 selected; pane open.
 
     A. A real drag of e8's grip is held while a scripted move (e2 to the
-       end) reorders the rows, so e8 goes from index 3 to 2; then it is
-       dropped on the lower half of e2, now the last row. With the current
-       index that is Move { row: "e8", to: 3 } (e8 below e2); with the
-       index the drag started with it is no move at all. The pane must then
-       show e8 last, and no drop preview.
+       end) reorders Rust's rows, so e8 goes from index 3 to 2. The pane
+       isn't redrawn during the drag (WebKit loses a drag whose element is
+       removed), so it still draws e2 at the top, and a drop is worked out
+       on the rows as drawn, the state that came meanwhile held and never
+       used for it (the rebuild after the diagnosis of 2026-11-23: what is
+       under the pointer is what the release does). Dropped on the lower
+       half of e2 as drawn, it shows the line below e2 and sends what that
+       shows, Move { row: "e8", to: 1 }, which Rust applies to its own
+       rows: e4, e8, e6, e2. (Before the rebuild the drop was worked out
+       on the newest state, Move { row: "e8", to: 3 }, e8 below e2 where
+       e2 had gone: messages name places by index, so a row reordered
+       during a drag moves what such a drop means.) The pane then shows
+       Rust's rows, and no drop preview.
     B. A real drag of e4's grip is held over row e6 while the pane redraws
        (control: the drop preview shows), then moved off the pane, onto the
        page, and released there: no message is sent, and no drop preview is
        left.
-    C. Then a fresh drag (e4's grip above e8) still sends the right move:
-       the state a lost dragend leaves behind doesn't spoil the next drag.
+    C. Then a fresh drag (e4's grip onto the last row's lower half) still
+       sends the right move: the state a lost dragend leaves behind doesn't
+       spoil the next drag.
 
     The drop preview is read from the pane-rects hook as the copies named
     "preview-row" and "preview PAGE" (preview_shown)."""
@@ -10442,7 +10459,7 @@ def scenario_pane_ui_refresh():
         def settled_at(label, p, row, below):
             # The pane's preview at that edge of the row (settled); the title
             # timer redraws the pane several times a second.
-            return settled(rects, label, p, lambda r: marker_at(r, row, below), time.time,
+            return settled(rects, label, p, lambda r: new_row_at(r, row, below), time.time,
                            lambda t: redraws(1, t))
 
         def user_msg(after, what):
@@ -10523,15 +10540,17 @@ def scenario_pane_ui_refresh():
         watch_on(seen["t"]["b-release"], 3.5)  # B sends nothing: C began at 14.5 s
         # C.
         rects("c")
-        g, dst = at("c", "grip e4"), at("c", "row e8", 0.5, 0.2)
-        if g and dst:
+        last = (pane_rows(last_pane(events(CURRENT.get("log")), 0)) or [(None, [])])[-1][0]
+        seen["c-last"] = last
+        g, dst = at("c", "grip e4"), at("c", f"row {last}", 0.5, 0.8)
+        if g and dst and last != "e4":
             seen["t"]["c"] = time.time()
             # A drag as `drag` makes one, with the release once the pane has
-            # the pointer above e8 (settled).
+            # the pointer below the last row (settled).
             path = [(g[0] + (dst[0] - g[0]) * i // 20, g[1] + (dst[1] - g[1]) * i // 20) for i in range(1, 21)]
             began = press_and_begin(*g, path, PANE_DRAG_START)
             if began:
-                seen["settled"]["c"] = settled_at("c-held", dst, "e8", False)
+                seen["settled"]["c"] = settled_at("c-held", dst, last, True)
             release_and_end(began)
             user_msg(seen["t"]["c"], "the message of drag C")
             redraws(2, time.time())
@@ -10571,11 +10590,12 @@ def scenario_pane_ui_refresh():
     # sent earlier (settled), and the message checks would test GTK's lag.
     check("pane refresh: control: before A's release, the pane showed its drop preview below e2",
           seen["settled"].get("a") is True, seen["settled"].get("a"))
-    check('pane refresh: A, dropped below e2 after a redraw, sends Move { row: "e8", to: 3 } (the current index)',
-          got == ['Move { row: "e8", to: 3 }'], got)
+    check('pane refresh: A, dropped below e2 as drawn, sends what its preview showed, Move { row: "e8", to: 1 } '
+          '(the rows as drawn; the state that came meanwhile is never used for a drop)',
+          got == ['Move { row: "e8", to: 1 }'], got)
     after = last_pane(ev, T.get("a-drop") or 0, T.get("b"))
-    check("pane refresh: after A, e8 is last", after and [r[0] for r in pane_shape(after)] == ["e4", "e6", "e2", "e8"],
-          after and pane_shape(after))
+    check("pane refresh: after A, Rust's rows are e4, e8, e6, e2 (index 1 of its own rows)",
+          after and [r[0] for r in pane_shape(after)] == ["e4", "e8", "e6", "e2"], after and pane_shape(after))
     check("pane refresh: after A, no drop preview is left", R.get("a-after") is not None and not marker("a-after"),
           (R.get("a-after") or {}).get("preview-row"))
     # B.
@@ -10590,16 +10610,15 @@ def scenario_pane_ui_refresh():
     # C.
     order_c = [r[0] for r in pane_shape(last_pane(ev, T.get("b") or 0, T.get("c")) or {})]
     got = user_msgs(T.get("c"), None)
-    want_to = order_c.index("e8") - 1 if "e8" in order_c and "e4" in order_c and order_c.index("e4") < order_c.index("e8") \
-        else (order_c.index("e8") if "e8" in order_c else None)
-    check("pane refresh: control: before C's release, the pane showed its drop preview above e8",
-          seen["settled"].get("c") is True, seen["settled"].get("c"))
-    check(f"pane refresh: C, a fresh drag of e4 above e8, sends Move {{ row: \"e4\", to: {want_to} }}",
+    want_to = len(order_c) - 1
+    check("pane refresh: control: before C's release, the pane showed its drop preview below the last row",
+          seen["settled"].get("c") is True, (seen.get("c-last"), seen["settled"].get("c")))
+    check(f"pane refresh: C, a fresh drag of e4 below the last row, sends Move {{ row: \"e4\", to: {want_to} }}",
           T.get("c") and got == [f'Move {{ row: "e4", to: {want_to} }}'], (order_c, got))
     end = last_pane(ev, T.get("c") or 0)
     s = [r[0] for r in pane_shape(end)] if end else []
-    check("pane refresh: after C, e4 is just above e8, and no drop preview is left",
-          "e4" in s and "e8" in s and s.index("e4") + 1 == s.index("e8") and R.get("c-after") is not None
+    check("pane refresh: after C, e4 is last, and no drop preview is left",
+          s[-1:] == ["e4"] and R.get("c-after") is not None
           and not marker("c-after"), (s, (R.get("c-after") or {}).get("preview-row")))
 
 
@@ -10683,7 +10702,7 @@ def scenario_pane_folders():
         seen["t"]["b"] = time.time()
         began = press_and_begin(*g, [(g[0], g[1] + 4 * i) for i in range(1, 6)], PANE_DRAG_START)
         glide((g[0], g[1] + 20), low)
-        settled_on("b-low", low, lambda r: marker_at(r, "e6", True))
+        settled_on("b-low", low, lambda r: new_row_at(r, "e6", True))
         screenshot("pn19-b-low")
         glide(low, high, 4)
         settled_on("b-high", high, lambda r: r is not None and not preview_shown(r))
@@ -10790,16 +10809,22 @@ def scenario_pane_folders():
 #   arrange  carries `pages`, the shown pages' rectangles in order, and
 #            `dividers`, the dividers' between them, each [x, y, w, h].
 #   pane-rects  as before; the drag's indicator is the drop preview (M5
-#            part 2's T1, round 2, in place of div#marker): a copy of the
-#            new or moved row in its gap, or of the page at its place in the
-#            row it would join (D179). No element is named "unpair ROW" any
-#            more.
+#            part 2's T1, round 2, in place of div#marker; rebuilt so that
+#            nothing moves up or down during a drag): a line in the gap for
+#            a new or moved row (preview-row), or a faint copy of the page
+#            at its place in the row it would join or move in (preview
+#            PAGE). No element is named "unpair ROW" any more.
 #
 # Where a drop lands, as the scenarios aim: a row's top or bottom edge band
-# is about a quarter of its height each (D179), so they aim at an eighth of
-# the height for an edge band and at the middle for the inner area; and the
-# place a page takes in a row is by the pill it lands on, its left half
-# before it and its right half after it.
+# is a quarter of its pills' box each (D179; the box is 36 px, 4 px inside
+# a 44 px row, every row the same height), so they aim at an eighth of the
+# row's height for an edge band and at the middle for the inner area; and
+# the place a page takes in a row is by the pill it lands on, its left half
+# before it and its right half after it. What the pane shows while a drag
+# is held, and that a release does what it shows, is checked
+# deterministically by pane-drag; the drags here are real (xdotool), a
+# smoke check of the whole path: the release's message and the rows it
+# makes.
 
 def preview_shown(items):
     """The visible parts of the drop preview in the answer `items`
@@ -10808,28 +10833,28 @@ def preview_shown(items):
             if k and k.startswith("preview") and v and v[1] is True and isinstance(v[0], list)}
 
 
-def marker_box(items):
-    """The drop preview's rectangle in the answer `items`: the copy of a
-    row in a gap if one shows, else a page's copy in a row; None when no
-    preview shows."""
+def preview_box(items):
+    """The drop preview's rectangle in the answer `items`: the new row's
+    line if one shows, else a page's copy in a row; None when no preview
+    shows."""
     p = preview_shown(items)
     return p.get("preview-row") or next(iter(p.values()), None)
 
 
-def line_in_gap(items, above, below):
-    """Whether the answer `items` previews a row in the gap between rows
-    `above` and `below` (either None at an end of the list): a copy of a
-    row (preview-row) shown below the one and above the other, as they are
-    drawn with it (3 px of slack)."""
-    m = preview_shown(items).get("preview-row")
+def new_row_in_gap(items, above, below):
+    """Whether the answer `items` previews a new row in the gap between rows
+    `above` and `below` (either None at an end of the list): the line
+    (preview-row) between the one's bottom and the other's top (3 px of
+    slack)."""
+    y = new_row_line(items)
     a = (items.get(f"row {above}") or (None,))[0] if above else None
     b = (items.get(f"row {below}") or (None,))[0] if below else None
-    if not m or (above and not a) or (below and not b):
+    if y is None or (above and not a) or (below and not b):
         return False
-    return (not a or m[1] >= a[1] + a[3] - 3) and (not b or m[1] + m[3] <= b[1] + 3)
+    return (not a or y >= a[1] + a[3] - 3) and (not b or y <= b[1] + 3)
 
 
-def row_marked(items, row):
+def joins_row(items, row):
     """Whether the answer `items` previews a page joining row `row`: a copy
     of a page (preview PAGE) shown inside the row (4 px of slack)."""
     r = ((items or {}).get(f"row {row}") or (None,))[0]
@@ -10855,50 +10880,47 @@ def preview_at(items, row, page, place):
 def scenario_rows_drops():
     """T0b, D177, D178, D179: where a dragged pill goes, with the real mouse.
     Rows e2: e1, e4: e3 | e5, e6: e7, e8: e9, e10: e11; e2 selected, the
-    pane open. Each drag is held where it will drop until the pane shows
-    its mark there (settled), and released; then the pane's message and
-    state are read:
+    pane open. Each drag is held where it will drop, until the pane is
+    seen to show the drop there (its preview, settled) or the wait ends,
+    and released; then the pane's message and state are read:
 
-    1. gap: pill e5 (from the pair e4) into the gap between e6 and e8: a
-       line in that gap, then MoveOut { page: "e5", to: 3 }, a new row of
-       e5 between them, e4 keeping e3.
-    2. edge band: pill e7 (alone in e6) onto row e10's top edge band: a
-       line above e10, not a mark on it although it has room; e7's row
-       goes just above e10.
+    1. gap: pill e5 (from the pair e4) into the gap between e6 and e8:
+       MoveOut { page: "e5", to: 3 }, a new row of e5 between them, e4
+       keeping e3.
+    2. edge band: pill e7 (alone in e6) onto row e10's top edge band,
+       though e10 has room: e7's row goes just above e10.
     3. inner area, room: pill e9 (alone in e8) onto the right half of e3's
-       pill, in row e4's inner area: row e4 marked, then MovePage { page:
-       "e9", row: "e4", at: 1 }; e8 goes.
+       pill, in row e4's inner area: MovePage { page: "e9", row: "e4",
+       at: 1 }; e8 goes.
     4. reorder in a pair: pill e9 onto the left half of e3's pill in its
        own row: MovePage { page: "e9", row: "e4", at: 0 }, e4 = e9 | e3.
     5. inner area, room, the middle place: pill e11 (alone in e10) onto
-       the left half of e3's pill: row e4 marked, then MovePage { page:
-       "e11", row: "e4", at: 1 }, e4 = e9 | e11 | e3, a row of three.
+       the left half of e3's pill: MovePage { page: "e11", row: "e4", at:
+       1 }, e4 = e9 | e11 | e3, a row of three.
     6. inner area of a full row: pill e1 (alone in the selected e2) onto
-       the lower half of e4's inner area: a line below e4, never a mark on
-       it, and e1's row goes below e4; e4 keeps its three.
+       the lower half of e4's inner area: e1's row goes below e4, which
+       keeps its three.
     7. reorder in a row of three: pill e9 onto the right half of e3's pill:
        MovePage { page: "e9", row: "e4", at: 2 }, e4 = e11 | e3 | e9.
     8. a lone page next to its own row: pill e1 onto the top edge band of
-       the row right below its own: no mark, and nothing sent.
+       the row right below its own: nothing sent.
     9. the grip: e4's grip onto the lower half of the last row: Move {
        row: "e4", to: 3 }, e4 last with its three pages.
 
     No element of the pane is an unpair button, with a pair and with a row
     of three shown. Screenshots go to $MAKO_ARTIFACTS as t0b-*.png.
 
-    The drop indicator during a held drag is checked by hand, on a real
-    desktop: the macOS manual check, and Linux's when a Linux desktop is
-    available. Here three of its checks (1, 3 and 5's marks while held)
-    are known limits of the setup (the Human's ruling, T0b), reported as
-    KNOWN and not failing the run: under Xvfb and xdotool, input to the
-    pane's web view is held back while the button is down. The pane was
-    seen to get only 2 to 5 dragover events a drag, its last ones short of
-    where the pointer was held, with none from hundreds of one-pixel moves
-    after; a build with the pane's drags made of pointer events (the
-    option-D trial) got only 3 or 4 pointermoves a drag and its release
-    late, while the GTK divider strip got every motion in the same runs
-    (rows-dividers). Every other check here, the messages, the states and
-    the other marks, still counts."""
+    A smoke check of real input. What the pane shows while a drag is held,
+    and that a release does what it shows, is checked by pane-drag, with
+    the page's own drag events: here, under Xvfb and xdotool, input to the
+    pane's web view is held back while the button is down (the Human's
+    ruling, T0b). The pane was seen to get only 2 to 5 dragover events a
+    drag, its last ones short of where the pointer was held, with none
+    from hundreds of one-pixel moves after; a build with the pane's drags
+    made of pointer events (the option-D trial) got only 3 or 4
+    pointermoves a drag and its release late, while the GTK divider strip
+    got every motion in the same runs (rows-dividers). On a real desktop
+    the held preview is checked by hand (the macOS manual check)."""
     reset_server_log()
     data = WORK / f"t0b-drops-{time.time_ns()}"
     write_rows(data, [("e2", ("e1", "http://localhost:8080/t0b-a", "page"), None),
@@ -10981,26 +11003,26 @@ def scenario_rows_drops():
                 logged(lambda e: e["event"] == "pane", f"the pane's state after {name}", after=msg["t"])
             rects(f"{name}-after")
 
-        none = lambda r: r is not None and marker_box(r) is None  # noqa: E731
+        none = lambda r: r is not None and preview_box(r) is None  # noqa: E731
 
         if not rects("start"):
             return
         screenshot("t0b-start")
         # 1. The gap between e6 and e8.
         held_drop("gap", at("start", "pill e5"), gap_point("start", "e6", "e8"),
-                  lambda r: line_in_gap(r, "e6", "e8"))
+                  lambda r: new_row_in_gap(r, "e6", "e8"))
         # 2. Row e10's top edge band.
         held_drop("edge", at("gap-after", "pill e7"), at("gap-after", "row e10", 0.5, 0.125),
-                  lambda r: line_in_gap(r, "e8", "e10"))
+                  lambda r: new_row_in_gap(r, "e8", "e10"))
         # 3. Row e4's inner area, on the right half of e3's pill.
         held_drop("join", at("edge-after", "pill e9"), at("edge-after", "pill e3", 0.75, 0.5),
-                  lambda r: row_marked(r, "e4"))
+                  lambda r: joins_row(r, "e4"))
         # 4. Within e4, onto the left half of e3's pill.
         held_drop("reorder-2", at("join-after", "pill e9"), at("join-after", "pill e3", 0.25, 0.5),
-                  lambda r: marker_box(r) is not None)
+                  lambda r: preview_box(r) is not None)
         # 5. e4's inner area again, on the left half of e3's pill (place 1).
         held_drop("join-middle", at("reorder-2-after", "pill e11"), at("reorder-2-after", "pill e3", 0.25, 0.5),
-                  lambda r: row_marked(r, "e4"))
+                  lambda r: joins_row(r, "e4"))
         screenshot("t0b-three")
         # 6. The full row e4's inner area, its lower half.
         nxt = None
@@ -11010,10 +11032,10 @@ def scenario_rows_drops():
             nxt = ids[ids.index("e4") + 1]
         seen["after-e4"] = nxt
         held_drop("full", at("join-middle-after", "pill e1"), at("join-middle-after", "pill e11", 0.5, 0.62),
-                  lambda r: line_in_gap(r, "e4", nxt) and not row_marked(r, "e4"))
+                  lambda r: new_row_in_gap(r, "e4", nxt) and not joins_row(r, "e4"))
         # 7. Within the row of three, onto the right half of e3's pill.
         held_drop("reorder-3", at("full-after", "pill e9"), at("full-after", "pill e3", 0.75, 0.5),
-                  lambda r: marker_box(r) is not None)
+                  lambda r: preview_box(r) is not None)
         # 8. e1, alone in its row, onto the top edge band of the row right below it.
         own = row_of_page("e1")
         seen["own"] = own
@@ -11023,13 +11045,13 @@ def scenario_rows_drops():
         seen["last"] = last
         if last:
             held_drop("grip", at("lone-after", "grip e4"), at("lone-after", f"row {last}", 0.5, 0.8),
-                      lambda r: line_in_gap(r, last, None))
+                      lambda r: new_row_in_gap(r, last, None))
         screenshot("t0b-end")
 
     log = steps_run(None, with_setup([("bar", {"type": "toggle-pane"}), ("pane", {"type": "select", "row": "e2"})], drive),
                     data_dir=data)
     ev = events(log)
-    R, T, H = seen["rects"], seen["t"], seen["held"]
+    R, T = seen["rects"], seen["t"]
     steps = seen["steps"]
 
     def window(name):
@@ -11065,8 +11087,6 @@ def scenario_rows_drops():
               bool(items) and not any(u and u.startswith("unpair ") for u in items), sorted(u for u in items or {} if u and "unpair" in u))
 
     # 1. The gap.
-    known("rows drops: dragging e5 into the gap between e6 and e8 shows a line in that gap", H.get("gap") is True,
-          marker_box(R.get("gap-held")))
     check('rows drops: dropped there, it sends MoveOut { page: "e5", to: 3 }', msgs("gap") == ['MoveOut { page: "e5", to: 3 }'],
           msgs("gap"))
     rows = rows_after("gap") or []
@@ -11074,30 +11094,22 @@ def scenario_rows_drops():
           [ps for _, ps in rows] == [["e1"], ["e3"], ["e7"], ["e5"], ["e9"], ["e11"]]
           and [r for r, _ in rows][:3] == ["e2", "e4", "e6"] and rows[3][0] not in ("e2", "e4", "e6", "e8", "e10"), rows)
     # 2. The edge band.
-    check("rows drops: dragging e7 onto row e10's top edge band shows a line above e10, not a mark on e10",
-          H.get("edge") is True and not row_marked(R.get("edge-held"), "e10"), marker_box(R.get("edge-held")))
     got = msgs("edge")
     check('rows drops: dropped there, it sends Move { row: "e6", to: 4 } or MoveOut { page: "e7", to: 4 }',
           got in (['Move { row: "e6", to: 4 }'], ['MoveOut { page: "e7", to: 4 }']), got)
     check("rows drops: ... and e7's row is just above e10, which still holds e11 alone",
           pages_after("edge") == [["e1"], ["e3"], ["e5"], ["e9"], ["e7"], ["e11"]], rows_after("edge"))
     # 3. The inner area of a row with room.
-    known("rows drops: dragging e9 into the inner area of e4 (room for two more) marks row e4", H.get("join") is True,
-          marker_box(R.get("join-held")))
     check('rows drops: dropped on the right half of e3\'s pill, it sends MovePage { page: "e9", row: "e4", at: 1 }',
           msgs("join") == ['MovePage { page: "e9", row: "e4", at: 1 }'], msgs("join"))
     check("rows drops: ... e4 holds e3 | e9, and e9's old row e8 is gone",
           ("e4", ["e3", "e9"]) in (rows_after("join") or []) and "e8" not in [r for r, _ in rows_after("join") or []],
           rows_after("join"))
     # 4. Reorder in a pair.
-    check("rows drops: control: dragging e9 within its own row shows a mark", H.get("reorder-2") is True,
-          marker_box(R.get("reorder-2-held")))
     check('rows drops: e9 dropped on the left half of e3, in its own row, sends MovePage { page: "e9", row: "e4", at: 0 } (D178)',
           msgs("reorder-2") == ['MovePage { page: "e9", row: "e4", at: 0 }'], msgs("reorder-2"))
     check("rows drops: ... e4 holds e9 | e3", ("e4", ["e9", "e3"]) in (rows_after("reorder-2") or []), rows_after("reorder-2"))
     # 5. Joining at the middle place.
-    known("rows drops: dragging e11 into e4's inner area (room for one) marks row e4", H.get("join-middle") is True,
-          marker_box(R.get("join-middle-held")))
     check('rows drops: dropped on the left half of e3 (place 1), it sends MovePage { page: "e11", row: "e4", at: 1 }',
           msgs("join-middle") == ['MovePage { page: "e11", row: "e4", at: 1 }'], msgs("join-middle"))
     check("rows drops: ... e4 is a row of three, e9 | e11 | e3, shown with three pills (D177)",
@@ -11105,16 +11117,12 @@ def scenario_rows_drops():
           and all(shown_in_pane(R.get("join-middle-after"), f"pill {p}") for p in ("e9", "e11", "e3")),
           (rows_after("join-middle"), sorted(u for u in R.get("join-middle-after") or {} if u and u.startswith("pill "))))
     # 6. The inner area of a full row.
-    check("rows drops: dragging e1 into the full row e4's inner area shows a line below e4, never a mark on e4",
-          H.get("full") is True, (seen.get("after-e4"), marker_box(R.get("full-held"))))
     got = msgs("full")
     check('rows drops: dropped there, it sends Move { row: "e2", to: 1 } or MoveOut { page: "e1", to: 1 }',
           got in (['Move { row: "e2", to: 1 }'], ['MoveOut { page: "e1", to: 1 }']), got)
     check("rows drops: ... e1's row is just below e4, which keeps its three pages",
           pages_after("full")[:2] == [["e9", "e11", "e3"], ["e1"]], rows_after("full"))
     # 7. Reorder in a row of three.
-    check("rows drops: control: dragging e9 within its full row shows a mark", H.get("reorder-3") is True,
-          marker_box(R.get("reorder-3-held")))
     check('rows drops: e9 dropped on the right half of e3, in its full row, sends MovePage { page: "e9", row: "e4", at: 2 } (D178)',
           msgs("reorder-3") == ['MovePage { page: "e9", row: "e4", at: 2 }'], msgs("reorder-3"))
     check("rows drops: ... e4 holds e11 | e3 | e9", ("e4", ["e11", "e3", "e9"]) in (rows_after("reorder-3") or []),
@@ -11122,12 +11130,8 @@ def scenario_rows_drops():
     # 8. A lone page right next to its own row.
     check("rows drops: control: e1's own row was found, with a row below it", bool(seen.get("own")) and "lone" in steps,
           seen.get("own"))
-    check("rows drops: e1, alone in its row, held right below its own row, shows no mark",
-          H.get("lone") is True and marker_box(R.get("lone-held")) is None, marker_box(R.get("lone-held")))
-    check("rows drops: ... and dropped there, sends nothing", "lone" in steps and msgs("lone") == [], msgs("lone"))
+    check("rows drops: e1, alone in its row, dropped right below its own row, sends nothing", "lone" in steps and msgs("lone") == [], msgs("lone"))
     # 9. The grip still moves a whole row.
-    check("rows drops: control: dragging e4's grip below the last row shows a line below it", H.get("grip") is True,
-          (seen.get("last"), marker_box(R.get("grip-held"))))
     check('rows drops: e4\'s grip dropped below the last row sends Move { row: "e4", to: 3 }',
           msgs("grip") == ['Move { row: "e4", to: 3 }'], msgs("grip"))
     check("rows drops: ... e4 is last, with its three pages", (rows_after("grip") or [(None, None)])[-1] == ("e4", ["e11", "e3", "e9"]),
@@ -11201,11 +11205,13 @@ def in_row(r, box):
 def scenario_drop_preview():
     """M5 part 2's T1, round 2 (the Human, on the Mac): while a pill is
     dragged over the list, the pane previews the drop: the row it would
-    join shows it at its new place among the others (D179: a pill's left
-    half before it, its right half after it), or a new row stands in the
-    gap, and the page is gone from its old place; nothing else marks it
-    (no box, line or insertion line). Releasing makes it real; Escape, or a
-    release where nothing would change, puts the list back as it was.
+    join shows a copy of it at its new place among the others (D179: a
+    pill's left half before it, its right half after it), or a line in the
+    gap shows a new row, and the page is dimmed in its old place (nothing
+    moves up or down: the rebuild after the diagnosis of 2026-11-23); the
+    old marks (div#marker, div#insert) are gone. Releasing makes it real;
+    Escape, or a release where nothing would change, puts the list back as
+    it was.
 
     Rows e2: e1, e4: e3, e6: e5 | e7, single rows e8 to e16 holding e9 to
     e17; e2 selected, the pane open.
@@ -11217,13 +11223,14 @@ def scenario_drop_preview():
     6. escape: e7 onto e1's left half, then Escape: nothing sent, and the
        list as it was, no preview left. e2 is full by then (e1 | e11 |
        e17), so the held drop is a new row (D179: a full row offers only
-       the gaps beside it), previewed as one (preview-row).
+       the gaps beside it).
     7. no change: e1 dropped on its own place (onto e11's left half: before
        e11, where it is): nothing sent, no preview left.
 
-    The preview while held is reported KNOWN (the held-input limit of Xvfb
-    and xdotool, the Human's T0b ruling); the drops' messages, the rows
-    they make and that no preview is left after each count."""
+    The drags are real (xdotool), a smoke check: the drops' messages, the
+    rows they make and that no preview is left after each. What the pane
+    shows while a drag is held is checked by pane-drag (the held-input
+    limit of Xvfb and xdotool, the Human's T0b ruling, rows-drops)."""
     rows = [("e2", ("e1", "http://localhost:8080/bright?n=1", "page"), None),
             ("e4", ("e3", "http://localhost:8080/bright?n=3", "page"), None),
             ("e6", ("e5", "http://localhost:8080/bright?n=5", "page"), ("e7", "http://localhost:8080/bright?n=7", "page"))] \
@@ -11275,7 +11282,7 @@ def scenario_drop_preview():
         if name == "no-change":
             return r is not None and not preview_shown(r)
         if name == "escape":
-            return "preview-row" in preview_shown(r) and "preview e7" in preview_shown(r)
+            return "preview-row" in preview_shown(r)
         row, at = place[name]
         return preview_at(r, row, page_of[name], at)
     ev, seen = held_drops("drop-preview", rows, drops, held, busy)
@@ -11293,17 +11300,8 @@ def scenario_drop_preview():
               (preview_shown(after), (after or {}).get(f"pill {page}")))
         if name in place:
             row, at = place[name]
-            # With where the pane last saw the drag's motion (nav#list's
-            # data-over) and where it was held, in the pane's coordinates.
-            held_at = ((seen["raw"].get(f"{name}-held") or {}).get("nav#list") or {}).get("over")
-            known(f"drop preview, {name}: held on the {'left' if d[3] < 0.5 else 'right'} half of {d[2]}'s pill, the "
-                  f"pane shows {page} at place {at} of row {row}", seen["held"].get(name) is True,
-                  (preview_shown(R.get(f"{name}-held")), "last motion seen at", held_at, "held at",
-                   held_point(R, name, d)))
             check(f"drop preview, {name}: ... and dropped there, it sends MovePage {{ page: {page}, row: {row}, at: {at} }}",
                   seen["msgs"].get(name) == [f'MovePage {{ page: "{page}", row: "{row}", at: {at} }}'], seen["msgs"].get(name))
-    known("drop preview, escape: held on the full row e2's inner area, the pane shows e7 in a new row (D179)",
-          seen["held"].get("escape") is True, preview_shown(R.get("escape-held")))
 
     def pills_of(r):
         return sorted((v[0][1], v[0][0], k) for k, v in (r or {}).items() if k.startswith("pill ") and v and v[1] is True)
@@ -11335,17 +11333,6 @@ def scenario_drop_preview():
           and ("e6", ["e13", "e5", "e7"]) in final, final)
 
 
-def held_point(R, name, drop):
-    """Where held_drops held drag `drop` ((name, page, onto, fx, ...)), in
-    the pane's coordinates: (fx, 0.5) of `onto`'s pill as the pane drew it
-    before the drag (its answer before `name`), as "x,y"."""
-    names = list(R)
-    i = names.index(f"{name}-held") if f"{name}-held" in names else -1
-    before = R.get(names[i - 1]) if i > 0 else None
-    r = ((before or {}).get(f"pill {drop[2]}") or (None,))[0]
-    return f"{round(r[0] + r[2] * drop[3])},{round(r[1] + r[3] / 2)}" if r else None
-
-
 def held_drops(label, rows, drops, held_ok=None, tail=None):
     """Real held drags of pills in the pane (as rows-drops makes them):
     rows from the file `rows`, e2 selected, the pane open. Each drop is
@@ -11353,7 +11340,9 @@ def held_drops(label, rows, drops, held_ok=None, tail=None):
     (fx, 0.5) of `onto`'s pill (a pill's left half before it, its right
     half after it, D179), held there until `held_ok(name, answer)` says
     the pane shows the drop (asked again at each redraw, `settled`; with no
-    `held_ok`, not waited for), then released. Returns (events, seen):
+    `held_ok`, not waited for) or the wait ends, then released: so the
+    release goes where it was held, as far as the setup lets it (the
+    held-input limit, rows-drops). Returns (events, seen):
     seen["msgs"][name] the pane's messages from that drag until the next,
     seen["held"][name] whether the held pane was seen right, and
     seen["rects"] every pane answer, and seen["raw"] its items as the hook
@@ -11456,9 +11445,10 @@ def scenario_reorder():
     5. a pair's first to its end: e7 onto e9's right half: e9 | e7.
     6. into the third place of a pair: e11 onto e7's right half:
        e9 | e7 | e11.
-    The drops' messages and the rows they make are checked. What the pane
-    shows while each is held (the drop preview: the page at its new place)
-    is a known limit of this setup, as in rows-drops, reported KNOWN."""
+    The drags are real (xdotool), a smoke check: the drops' messages and
+    the rows they make. What the pane shows while each is held (the page's
+    copy at its new place) is checked by pane-drag (the held-input limit,
+    rows-drops)."""
     rows = [("e2", ("e1", "http://localhost:8080/bright?n=1", "page"), ("e3", "http://localhost:8080/bright?n=3", "page")),
             ("e6", ("e5", "http://localhost:8080/bright?n=5", "page"), None),
             ("e8", ("e7", "http://localhost:8080/bright?n=7", "page"), ("e9", "http://localhost:8080/bright?n=9", "page")),
@@ -11482,8 +11472,6 @@ def scenario_reorder():
     check("reorder: control: every drag was made", seen["steps"] == [d[0] for d in drops], seen["steps"])
     for name, page, onto, fx in drops:
         msg, order = want[name]
-        known(f"reorder, {name}: while held there, the pane previews {page} at place {place[name][1]} of row "
-              f"{place[name][0]}", seen["held"].get(name) is True, marker_box(seen["rects"].get(f"{name}-held")))
         row = "e8" if name.startswith("pair") else "e2"
         check(f"reorder, {name}: {page} dropped on the {'left' if fx < 0.5 else 'right'} half of {onto}'s pill sends {msg}",
               seen["msgs"].get(name) == [msg], seen["msgs"].get(name))
@@ -11510,7 +11498,7 @@ def scenario_reorder():
 #   pane-drag {label, answer}  logged with the script's answer: {runs:
 #            [...]}, each run's notes, or {error}.
 #
-# The invariants the rebuild holds (the spec, panedrag-spec.md):
+# The invariants the rebuild holds:
 #   I1  a pointer over what the preview shows (the page's copy, or the new
 #       row's line) keeps it, and releasing there does what it shows;
 #   I2  a pointer that doesn't move never changes the preview;
