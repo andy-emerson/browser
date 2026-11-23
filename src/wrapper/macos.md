@@ -1964,6 +1964,7 @@ impl IconFetch {
         let frame = NSRect::new(NSPoint::new(-1000.0, -1000.0), NSSize::new(16.0, 16.0));
         let view = unsafe { WKWebView::initWithFrame_configuration(mtm.alloc::<WKWebView>(), frame, &configuration) };
         parent.addSubview(&view);
+        let document = icon_document(address);
         let (weak, icons, address, pending, done) =
             (objc2::rc::Weak::from_retained(&view), icons.clone(), address.to_string(), pending.clone(), Rc::new(Cell::new(false)));
         let on_change = move || {
@@ -1978,7 +1979,7 @@ impl IconFetch {
         unsafe {
             view.addObserver_forKeyPath_options_context(&observer, ns_string!("loading"), NSKeyValueObservingOptions::New, std::ptr::null_mut());
             let base = NSURL::URLWithString(&NSString::from_str(page_url));
-            let _ = view.loadHTMLString_baseURL(&NSString::from_str(&icon_document(&address)), base.as_deref());
+            let _ = view.loadHTMLString_baseURL(&NSString::from_str(&document), base.as_deref());
         }
         Some(IconFetch { view, observer })
     }
