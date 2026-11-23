@@ -7116,13 +7116,16 @@ def scenario_active_viewer():
         ready = made and wait_for(before, is_event("terminal-ready", entry=term), "the terminal ready", after=tp)
         if not ready:
             return
-        got = state(st, "launcher to terminal", term, "terminal", tp)
-        seen.setdefault("kinds", []).append(("terminal", kind_icons(st, "kind terminal", lambda e: e["terminal"] is True, tp)))
+        # Typed at once, as the page says it is ready, before anything else
+        # is asked of the browser: the keys must find the terminal already
+        # holding the keyboard (O16; main.md, focus_ready_terminal).
         t = time.time()
         xdo("type", "--delay", "20", "echo o16-$((6*7))")
         xdo("key", "Return")
         seen["typed"] = screen_until(st, lambda s: "o16-42" in s, "the typed command's output")
         seen["typed_inputs"] = [e for e in events(latest_log(before)) if e["event"] == "terminal-input" and e["t"] >= t]
+        got = state(st, "launcher to terminal", term, "terminal", tp)
+        seen.setdefault("kinds", []).append(("terminal", kind_icons(st, "kind terminal", lambda e: e["terminal"] is True, tp)))
         # The terminal joins row e2 [e1, e5]: it takes the focus there (D179).
         row = [e["detail"] for e in events(latest_log(before)) if e["event"] == "pane"][-1]
         e2 = next((r for r in row["rows"] if r["id"] == "e2"), None)
