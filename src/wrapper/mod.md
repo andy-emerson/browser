@@ -83,6 +83,7 @@ its `build`, `dim`, `add_divider`, `set_focusable` and
 `load_content_rules`, `load_content_rules_later`, `forget_content_rules`,
 `content_rule_identifiers`,
 `harden_content_view`,
+`forget_sign_ins`, `DOWNLOAD_HOOKS_ON_CONTEXT`,
 `on_close` and `CloseWatch`,
 `allow_full_screen`, `FullScreenWatch`, `FULL_SCREEN_OWN_WINDOW`,
 `in_own_full_screen_window`,
@@ -821,7 +822,12 @@ The builder is given, in order, the handlers below: new windows handed to
 `open`, titles passed on, page loads recorded, and every
 navigation judged. Last it is given wry's download hooks, by the platform
 (`wrapper::download_hooks`), with `downloads`, which follows every
-download of every content view (D94, D101). Every navigation, of the page and of its frames (the
+download of every content view (D94, D101), except a trusted view built
+on the saved store where the platform's hooks belong to the context
+(`DOWNLOAD_HOOKS_ON_CONTEXT`, Linux): there the store's own view was given
+them once, as the store was made (`linux.md`, "The saved store"), and a
+second hook on the same context would only be one more asked for every
+download (T6 review, round 2). Every navigation, of the page and of its frames (the
 engine doesn't tell them apart), goes through wry's navigation handler to
 `judge`, except one WebKit reports with no request or no URL: wry 0.57.1
 then leaves the decision to WebKit's default, which allows it.
@@ -866,7 +872,8 @@ pub fn build_content_view(
     trusted: bool,
 ) -> wry::Result<WebView> {
     let judged = to.clone();
-    let mut shared = if trusted && opener.is_none() { Some(saved.context()?) } else { None };
+    let on_saved = trusted && opener.is_none();
+    let mut shared = if on_saved { Some(saved.context()?) } else { None };
     let builder = match shared.as_deref_mut() {
         Some(context) => WebViewBuilder::new_with_web_context(context.wry()),
         None => WebViewBuilder::new().with_incognito(true),
@@ -880,7 +887,11 @@ pub fn build_content_view(
             let nav = nav.clone();
             move |url| judge(&judged, &nav, url)
         });
-    let builder = crate::wrapper::download_hooks(builder, downloads);
+    let builder = if on_saved && crate::wrapper::DOWNLOAD_HOOKS_ON_CONTEXT {
+        builder
+    } else {
+        crate::wrapper::download_hooks(builder, downloads)
+    };
     let (menu, failed, marks) = (to.clone(), to.clone(), nav.clone());
     let view = crate::wrapper::build_content(
         container,
@@ -914,8 +925,9 @@ pub fn build_content_view(
 Trusted pages keep their site data in WebKit's own saved store (D167),
 one for all of them, as a browser's normal pages share one: cookies,
 local storage, the cache. WebKit chooses its format; on Linux the browser
-names its folder, `web-data` in the data folder, and on macOS WebKit keeps
-it where it keeps an app's, under `~/Library/WebKit` (`macos.md`).
+names its folder, `web-data` in the data folder, and on macOS WebKit's
+default store keeps its data where WebKit chooses for the app
+(`macos.md`).
 `SavedStore` is that store as the rest of the browser sees it: the
 folder, the downloads (which must follow the store's downloads once, as
 every content view's), and the platform's context for it
@@ -935,12 +947,25 @@ pub struct SavedStore {
 
 What can be cleared of it (D180's Clear Browsing Data…, whose third
 choice, the history, is the browser's own file, `ui::History`): its
-cookies and site data together, as Chrome and Firefox clear them (the
-coordinator's ruling, 2026-11-23, by Familiarity): cookies, local and
-session storage, IndexedDB, service workers and every other kind of
-website data the engine keeps, but the cache; or its cache, the other
-choice. Each is cleared by the engine's own call, which answers when it is
-done. Until T9's menu item names them (D180), only the test hooks'
+cookies and site data together (the coordinator's ruling, 2026-11-23, by
+Familiarity): cookies, local and session storage, IndexedDB, service
+workers and every other kind of website data the engine keeps, but the
+cache and the list of sites that asked for HTTPS only (HSTS); and with
+them the browser's own kept sign-ins for trusted pages
+(`forget_sign_ins`). The ruling is that clearing signs you out, as
+Firefox does, which needs WebKit's own copy of a sign-in for the session
+to go too. On Linux it doesn't: WebKitGTK has no public call that clears
+a session's credentials (no website-data type for them), and the
+`clear-data` scenario shows a trusted page signed in before the clear is
+still sent its credentials after it, with no box (open, to the
+coordinator, T6 review round 2). On macOS it is unchecked. Or its cache,
+the other choice. Cookies and
+site data are what Chrome and Firefox clear under that name; HSTS is
+not: both clear it there, and Mako never clears it, on either system,
+because macOS has no public type for it and the two systems should
+behave the same. Keeping it costs little, since public sites are reached
+over HTTPS only anyway (D9). Each is cleared by the engine's own call,
+which answers when it is done. Until T9's menu item names them (D180), only the test hooks'
 `clear` step does (`main.md`), so a plain build never makes either.
 
 ```rust

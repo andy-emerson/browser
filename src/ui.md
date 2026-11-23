@@ -3071,14 +3071,15 @@ it), the end of its view (`end`), its page's next commit, and the
 history's end (the browser's), each without one. Waiting costs nothing on
 disk; a visit still waiting when the browser crashes is lost.
 
-`History` holds the folder, or `None` when recording is off for this run
-(a damaged file that couldn't be moved aside, so it is never appended to);
-the visit waiting for each page, by page id; and whether a failed append
-has been reported yet.
+`History` holds the folder; whether visits are recorded, which is off for
+this run when a damaged file couldn't be moved aside, so it is never
+appended to; the visit waiting for each page, by page id; and whether a
+failed append has been reported yet.
 
 ```rust
 pub struct History {
-    dir: Option<PathBuf>,
+    dir: PathBuf,
+    recording: bool,
     waiting: std::collections::HashMap<String, Visit>,
     failure_reported: bool,
 }
@@ -3112,7 +3113,8 @@ so a launch takes longer the longer the history grows.
 impl History {
     pub fn open(dir: &Path) -> (History, Option<SetAside>) {
         let history = |recording: bool| History {
-            dir: recording.then(|| dir.to_path_buf()),
+            dir: dir.to_path_buf(),
+            recording,
             waiting: std::collections::HashMap::new(),
             failure_reported: false,
         };
@@ -3274,7 +3276,9 @@ impl Drop for History {
 `append` adds one visit to the end of the file, opened for appending only,
 so what is there is never rewritten; a file that is new or empty is begun
 with `version = 1`, which lets a later format be recognised. The visit's
-text goes in one write. Each table begins with an empty line, so even
+text goes in one write. Two copies of Mako on one data folder could both
+find the file empty and both write `version = 1`; the file is then
+damaged, and set aside at the next launch. Each table begins with an empty line, so even
 after a write cut short (a full disk) the next visit starts a line of its
 own; the file is then damaged, and set aside at the next launch. An
 append that fails is reported, with a notice the first time in a run, and
@@ -3284,8 +3288,10 @@ nothing is written.
 ```rust
 impl History {
     fn append(&mut self, visit: Visit) -> Appended {
-        let Some(dir) = &self.dir else { return Appended::Nothing };
-        match append_visit(dir, &visit) {
+        if !self.recording {
+            return Appended::Nothing;
+        }
+        match append_visit(&self.dir, &visit) {
             Ok(()) => Appended::Written(visit),
             Err(error) => {
                 let notice = (!self.failure_reported).then(|| format!("A visit couldn't be added to your history ({error})."));
@@ -3346,18 +3352,37 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
 ```
 
 `clear` empties the history (D180's Clear Browsing Data…): the visits
-waiting are dropped, and the file is removed, so the next visit begins a
-new one. With no file, or recording off, there is nothing to remove.
+waiting are dropped, the file is removed, so the next visit begins a new
+one, and so is every damaged history set aside, this run's or an earlier
+one's (`history.toml.damaged-*`), since they hold old visits (T6 review,
+round 2). Nothing else in the folder is touched. With the file gone,
+recording is on again, even if it was off: what it guarded against, a
+damaged file that couldn't be moved aside, is gone. A file that can't be
+removed is the error, after the others have been tried.
 
 ```rust
 impl History {
     pub fn clear(&mut self) -> std::io::Result<()> {
         self.waiting.clear();
-        let Some(dir) = &self.dir else { return Ok(()) };
-        match std::fs::remove_file(dir.join(HISTORY_FILE)) {
+        let aside = format!("{HISTORY_FILE}.damaged-");
+        let mut result = match std::fs::remove_file(self.dir.join(HISTORY_FILE)) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             done => done,
+        };
+        if result.is_ok() {
+            self.recording = true;
         }
+        let entries = match std::fs::read_dir(&self.dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return result,
+            Err(e) => return result.and(Err(e)),
+        };
+        for entry in entries.flatten() {
+            if entry.file_name().to_string_lossy().starts_with(&aside) {
+                result = result.and(std::fs::remove_file(entry.path()));
+            }
+        }
+        result
     }
 }
 ```

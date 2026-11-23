@@ -863,8 +863,10 @@ pub const LOADS_FOLDERS: bool = false;
 ## The saved store
 
 Trusted pages share WebKit's default website-data store
-(`WKWebsiteDataStore.defaultDataStore`, D167), which WebKit saves where it
-keeps an app's site data, under `~/Library/WebKit`, in its own format.
+(`WKWebsiteDataStore.defaultDataStore`, D167), which keeps its data where
+WebKit chooses for the app, in its own format: in `~/Library` locations
+such as `WebKit`, `HTTPStorages` and `Caches` (unchecked: no Mac session
+has looked).
 wry 0.57.1 gives a view that store when it is built neither incognito nor
 with a store identifier, as every trusted view is (on wry's context,
 `wrapper/mod.md`). A store of Mako's own by identifier
@@ -888,10 +890,13 @@ pub fn saved_context(_dir: &Path, _downloads: &Downloads) -> wry::Result<SavedCo
 `wry` lends wry's context, for a trusted view to be built on. `clear`
 asks the default store to remove, modified since the distant past (all of
 it), either its cookies and site data (every type WebKit names,
-`allWebsiteDataTypes`, but the two caches) or its cache (the disk cache
-and the memory cache),
-and calls `done` when WebKit's completion handler runs; WebKit reports no
-failure. Unbuilt and unchecked here: written on Linux, built on the Mac.
+`allWebsiteDataTypes`, but the two caches; macOS has no public type for
+HSTS, so it is never cleared, as on Linux) or its cache (the disk cache
+and the memory cache). Clearing cookies first forgets the trusted pages'
+kept sign-ins (`forget_sign_ins`, under "The sign-in box"); whether
+WebKit's own session credentials go with the store's data on macOS is
+unchecked. `done` is called when WebKit's completion handler runs; WebKit
+reports no failure. Unbuilt and unchecked here: written on Linux, built on the Mac.
 
 ```rust
 impl SavedContext {
@@ -908,6 +913,7 @@ impl SavedContext {
         let caches: [&NSString; 2] = unsafe { [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache] };
         let types: Retained<NSSet<NSString>> = match what {
             super::WebData::Cookies => {
+                forget_sign_ins(true);
                 let all = unsafe { WKWebsiteDataStore::allWebsiteDataTypes(mtm) };
                 let kept: Vec<Retained<NSString>> = all.iter().filter(|t| !caches.iter().any(|c| **c == **t)).collect();
                 NSSet::from_retained_slice(&kept)
@@ -928,7 +934,16 @@ impl SavedContext {
 
 In a test-hooks build, `on_store_freed` watches nothing on macOS: an
 untrusted page's own store is its view's configuration's, and the view's
-own end is logged (`view-freed`, below).
+own end is logged (`view-freed`, below). That the store is freed with
+the view, and its cookies with it, is unchecked on macOS.
+
+wry's download hook is given to each view on macOS, as the view's own
+navigation delegate answers its downloads, so trusted views are given it
+too.
+
+```rust
+pub const DOWNLOAD_HOOKS_ON_CONTEXT: bool = false;
+```
 
 ```rust
 #[cfg(feature = "test-hooks")]
@@ -4301,6 +4316,16 @@ impl SignInKey {
     fn forget(&self) {
         KEPT_SIGN_INS.with_borrow_mut(|all| all.retain(|k| !self.is(k)));
     }
+}
+```
+
+`forget_sign_ins` forgets every kept sign-in of one trust: the trusted
+ones when the saved store's cookies are cleared (D180, "The saved
+store").
+
+```rust
+pub fn forget_sign_ins(trusted: bool) {
+    KEPT_SIGN_INS.with_borrow_mut(|all| all.retain(|k| k.trusted != trusted));
 }
 ```
 

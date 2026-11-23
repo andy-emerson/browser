@@ -2969,8 +2969,9 @@ fn visit_time() -> u64 {
 ### Clearing what trusted mode keeps
 
 Clear Browsing Data… (D180) clears any of three things, each on its own:
-the history, the cookies and site data (together, as Chrome and Firefox
-clear them: the coordinator's ruling, 2026-11-23), or the cache.
+the history, the cookies and site data (together, with the sign-ins
+remembered for the session but not HSTS: the coordinator's rulings,
+2026-11-23; `wrapper::WebData`), or the cache.
 Untrusted pages keep nothing on disk, so each clears what trusted pages
 kept. `clear_history` removes the
 history's file (`ui::History::clear`); `clear_web_data` asks the engine to

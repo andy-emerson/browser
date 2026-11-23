@@ -594,8 +594,9 @@ coming before any trusted page. So the store makes a view of its own on
 the context at once, the anchor, whose WebKit object gives the context's.
 The anchor is placed in a container of its own that is in no window, is
 never given an address, and so loads nothing and starts no web process; it
-has no handlers, and its developer tools are off, as every view's are. It
-and its container are kept with the context to the end.
+has no handlers but wry's download hook (`download_hooks`), and its
+developer tools are off, as every view's are. It and its container are
+kept with the context to the end.
 
 WebKit keeps a manager's cookies in memory unless told where to save them;
 wry tells it, in a text file (`cookies`). The store tells it again, before
@@ -603,12 +604,11 @@ any page has loaded: in `cookies.sqlite`, SQLite, WebKit's own default
 where it has one (the GTK 4 API's network session). The context announces
 every download a trusted page starts, so the store follows them here,
 once (`Downloads::watch_context`), and `build_content` doesn't follow a
-trusted page's again. wry's own download hook is still given to each
-trusted view, and wry adds it to the shared context each time, so a
-download there asks each hook added; the first answers, with the same
-answer each would give (`in_downloads_folder`), and the rest aren't
-asked. The hooks stay until the browser ends, one for every trusted page
-built.
+trusted page's again. wry adds a view's download hook to its context, not
+to the view, so the hook is given once too, to the anchor, and not to the
+trusted views built on the context (`DOWNLOAD_HOOKS_ON_CONTEXT`,
+`wrapper/mod.md`): it answers every download of the context, whichever
+view started it.
 
 ```rust
 pub struct SavedContext {
@@ -622,7 +622,8 @@ pub fn saved_context(dir: &Path, downloads: &Downloads) -> wry::Result<SavedCont
     use webkit2gtk::{CookieManagerExt, CookiePersistentStorage, WebsiteDataManagerExt};
     let mut wry = wry::WebContext::new(Some(dir.to_path_buf()));
     let home = gtk::Fixed::new();
-    let anchor = WebViewBuilder::new_with_web_context(&mut wry).with_devtools(false).build_gtk(&home)?;
+    let anchor = WebViewBuilder::new_with_web_context(&mut wry).with_devtools(false);
+    let anchor = download_hooks(anchor, downloads).build_gtk(&home)?;
     let engine = anchor.webview().context().ok_or(wry::Error::InitScriptError)?;
     if let Some(cookies) = engine.website_data_manager().and_then(|m| m.cookie_manager()) {
         cookies.set_persistent_storage(&dir.join("cookies.sqlite").to_string_lossy(), CookiePersistentStorage::Sqlite);
@@ -635,9 +636,15 @@ pub fn saved_context(dir: &Path, downloads: &Downloads) -> wry::Result<SavedCont
 `wry` lends wry's context, for a trusted view to be built on. `clear`
 asks the manager to clear, of any age (a time span of 0, all of it),
 either its cookies and site data (every kind of website data WebKitGTK
-names, `ALL`, but the two caches) or its cache (the disk cache and the
-web processes' memory caches), and calls `done` with the engine's
-answer.
+names, `ALL`, but the two caches and HSTS, `wrapper/mod.md`) or its cache
+(the disk cache and the web processes' memory caches), and calls `done`
+with the engine's answer. Clearing cookies also forgets the trusted
+pages' kept sign-ins (`forget_sign_ins`, under "Dialogs"), first. It
+can't make WebKit forget its own copy of a sign-in for the session
+(ForSession, "Dialogs"): WebKitGTK 2.52's public API has no call or
+website-data type for it, so a trusted page signed in before the clear
+is still sent its credentials after it (seen in `clear-data`; open,
+`wrapper/mod.md`).
 
 ```rust
 impl SavedContext {
@@ -649,7 +656,10 @@ impl SavedContext {
         use webkit2gtk::{WebsiteDataManagerExtManual, WebsiteDataTypes};
         const CACHES: WebsiteDataTypes = WebsiteDataTypes::DISK_CACHE.union(WebsiteDataTypes::MEMORY_CACHE);
         let types = match what {
-            super::WebData::Cookies => WebsiteDataTypes::ALL - CACHES,
+            super::WebData::Cookies => {
+                forget_sign_ins(true);
+                WebsiteDataTypes::ALL - CACHES - WebsiteDataTypes::HSTS_CACHE
+            }
             super::WebData::Cache => CACHES,
         };
         match self.engine.website_data_manager() {
@@ -675,6 +685,14 @@ pub fn on_store_freed(view: &WebView, freed: impl FnOnce() + 'static) {
         let _ = manager.add_weak_ref_notify_local(freed);
     }
 }
+```
+
+`DOWNLOAD_HOOKS_ON_CONTEXT` says that wry's download hook belongs to
+the context here (wry 0.57.1's `register_download_handler`), so the
+trusted views on the saved store's context aren't given it again.
+
+```rust
+pub const DOWNLOAD_HOOKS_ON_CONTEXT: bool = true;
 ```
 
 ## Which view was clicked
@@ -2381,6 +2399,16 @@ impl SignInKey {
     fn forget(&self) {
         KEPT_SIGN_INS.with_borrow_mut(|all| all.retain(|k| k.key != *self));
     }
+}
+```
+
+`forget_sign_ins` forgets every kept sign-in of one trust: the trusted
+ones when the saved store's cookies are cleared (D180, "The saved store"),
+so the next request for them shows the box again.
+
+```rust
+pub fn forget_sign_ins(trusted: bool) {
+    KEPT_SIGN_INS.with_borrow_mut(|all| all.retain(|k| k.key.trusted != trusted));
 }
 ```
 
