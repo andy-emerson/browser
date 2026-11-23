@@ -3569,10 +3569,14 @@ def scenario_attacks():
     cwd.mkdir()
     home, folder = downloads_home()
     DL_SEEN.clear()
+    # Only files written by this run: another scenario run earlier in the
+    # same run folder (as a --jobs worker runs several) may have left its
+    # own download of the same file in its own home.
+    before = set(WORK.rglob("evil*.desktop"))
     steps_run(None, lambda st: (bar_ready() and download(st, "https://public.test:8443/download",
                                                                "the .desktop file")),
                     cwd=str(cwd), extra={"HOME": str(home)})
-    written = [f for f in WORK.rglob("evil*.desktop")]
+    written = [f for f in WORK.rglob("evil*.desktop") if f not in before]
     check("the download was asked for (server reached)", "/download" in paths(), paths())
     check("the download is saved only in the Downloads folder", written != [] and
           all(f.parent == folder for f in written), written)
@@ -12581,13 +12585,18 @@ def scenario_out_of_range_ids():
 # ------------------------------------------------------------- Simplify T6
 
 def ocr(png):
-    """The text tesseract reads in a screenshot, lower-cased ('' if none).
-    The shot is enlarged three times first: at its own size tesseract
-    misreads the bar's small, partly dimmed text."""
+    """The text tesseract reads in a screenshot, lower-cased ('' if none):
+    what it reads with the shot enlarged three times (at its own size it
+    misreads the bar's small, partly dimmed text) and, after it, what it
+    reads at the shot's own size (enlarged, a page's very large word can
+    go unread: since the bar gained Home and ☰, "PAGE" in the full-screen
+    page was read only at its own size). Reading both only adds text, so
+    a check that something is not on screen gets no easier to pass."""
     big = WORK / f"ocr-{time.time_ns()}.png"
     subprocess.run(["convert", str(png), "-resize", "300%", str(big)], capture_output=True)
-    r = subprocess.run(["tesseract", str(big), "-", "--psm", "11"], capture_output=True, text=True)
-    return r.stdout.lower()
+    read = [subprocess.run(["tesseract", str(f), "-", "--psm", "11"], capture_output=True, text=True).stdout
+            for f in (big, png)]
+    return "\n".join(read).lower()
 
 
 X_ENV = {"DISPLAY": DISPLAY, "PATH": "/usr/bin:/bin"}
