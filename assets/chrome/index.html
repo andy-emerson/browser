@@ -201,6 +201,8 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     input.placeholder = state.nothingShown ? NOTHING_SHOWN_HINT : state.terminal ? "Type an address to open a page" : "";
     // The active viewer's kind (D176): SVG elements have no `hidden`
     // property, so the attribute itself is set.
+    // The globe otherwise: a web page, the empty view (nothingShown), and
+    // an error page (refused), whatever it is over.
     const kind = state.terminal ? "terminal" : state.emptyPage ? "launcher" : "page";
     for (const k of ["page", "terminal", "launcher"]) $("kind-" + k).toggleAttribute("hidden", k !== kind);
     $("menu").setAttribute("aria-expanded", String(state.paneOpen));

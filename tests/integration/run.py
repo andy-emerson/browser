@@ -7452,9 +7452,10 @@ def scenario_outside_drops():
       each with its reason in the bar, and the launcher stays; (D147,
       D148) a file:, a data: and a blob: link dragged from one of our web
       pages (e3, paired beside the launcher, showing /drag-links) onto the
-      launcher, the dimmed half of the pair, are refused there with their
-      reason, and the launcher stays, until a native file from outside,
-      dropped on it last, still dimmed, opens.
+      launcher, the half of the pair that isn't active (nothing is dimmed
+      since D176), are refused there with their reason, and the launcher
+      stays, until a native file from outside, dropped on it last, still
+      not the active half, opens.
     - The launcher's page never sees a drag: in a test-hooks build it holds
       a listener that sends a message no launcher message parses
       (ipc-dropped) on any dragenter, dragover or drop, and another once at

@@ -1594,7 +1594,12 @@ page reads (`assets/chrome/index.html`).
 - `terminal` is set when the focused page is a terminal, so there is no
   address to display: the field shows the terminal's icon, "Terminal" and
   `folder`, the folder its shell started in (D176), as `folder_shown`
-  writes it. `folder` is empty for any other kind.
+  writes it. `folder` is empty for any other kind. The bar's kind icon
+  (D176) is the terminal's when `terminal` is set, the launcher's when
+  `empty_page` is, and the globe otherwise: so with nothing selected
+  (`nothing_shown`) the bar shows the globe, and so it does while an error
+  page shows (`refused`), even over a terminal or the launcher, since
+  neither flag is set then.
 - `empty_page` is set when the focused page is the launcher (D118), so the
   address field asks for an address.
 - `nothing_shown` is set when no row is selected, the empty view (D54): the
