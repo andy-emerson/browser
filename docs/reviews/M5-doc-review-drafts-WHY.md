@@ -98,3 +98,61 @@ Nothing here is in WHY.md until the Human approves it at the review.
 - **Why:** Familiarity: each viewer keeps its own users' habits; pages behave as in every browser.
 - **Principles:** Familiarity, Simplicity.
 - **Reopen trigger:** A new viewer whose conventions clash with the browser's reserved keys; users missing a keyboard route out of a terminal on Linux.
+
+### D167. What the trust switch keeps: cookies (G28)
+- **Question:** Where do trusted pages keep cookies and site data, and when are an untrusted page's new cookies cleared?
+- **Options:** Clear untrusted cookies when the row closes; when the browser quits; when the row is flipped to trusted; at the first of the three. Trusted: our own saved store, or WebKit's own saved store.
+- **Decision** (the Human, 2026-11-22): untrusted pages keep D46's store in memory, and their new cookies go at the first of: the row closes, the browser quits, or the row is flipped to trusted. Trusted pages use WebKit's own saved website-data store (WebKit chooses its place and format: under `~/Library/WebKit` on macOS, a folder we name on Linux).
+- **Why:** Untrusted mode will be read as close to private browsing, so nothing of it outlives the session. Trusted mode is for sites you keep, so their logins stay. WebKit already stores site data; we don't write our own.
+- **Principles:** Trust, Familiarity.
+- **Changes:** D46 (trusted pages now keep a saved store).
+- **Reopen trigger:** The secrets manager (M6).
+
+### D168. History while trusted
+- **Question:** G28 says history is recorded while trusted. In what format?
+- **Options:** WebKit's own (there is none: WebKit keeps only each view's back and forward); TOML rewritten whole; TOML appended.
+- **Decision** (the Human, 2026-11-22): a TOML file, one `[[visit]]` table appended per visit, recorded only for trusted pages; nothing is rewritten.
+- **Why:** Same format as `navigator.toml`; appending keeps a growing history cheap (an appended array of tables is valid TOML).
+- **Principles:** Simplicity, Familiarity.
+- **Changes:** D50 (the browser now keeps a history, trusted pages only).
+
+### D169. Home
+- **Question:** What does the Home button do, and what is home?
+- **Decision** (the Human, 2026-11-22): Home turns the active viewer into home. Home defaults to the launcher, and can be set to any valid address in the menu (one of the settings).
+- **Principles:** Familiarity.
+
+### D170. Favicons
+- **Question:** Where do pills' icons come from, and where are they kept?
+- **Options (macOS):** (A) WebKit's private icon hook, as Safari; (B1) our own request; (B2) WebKit's public download call on the page's own view; (C) none.
+- **Decision** (the Human, 2026-11-22): Linux uses WebKitGTK's favicon database. macOS: B2, so the icon is fetched inside WebKit's session for the page, subject to a Mac probe that the block lists and trust apply to it; if they don't, back to the Human (B1 or C). Trusted pages' icons are kept on disk; untrusted pages' icons in memory only, cleared with untrusted cookies, and never written to the trusted cache.
+- **Why:** A: no private API (D160, D155, Q1). Untrusted icons on disk would be a history (G28) and a known tracking vector (favicon-cache supercookies, NDSS 2021).
+- **Principles:** Familiarity, Trust.
+
+### D171. The bar's layout (changes D131)
+- **Question:** Which side of the address field do the buttons go on?
+- **Decision** (the Human, 2026-11-22, after the mockup): New, back, forward and reload stay left; the shield and Downloads sit right of the field, the shield first. The shield leaves the field.
+- **Why:** Familiarity: every browser puts Downloads right of the address. The shield is the one trust switch (D154), not a setting of the address in the field, so inside the field it read as per-site; browser-wide toggles sit right of the address in other browsers.
+- **Principles:** Familiarity.
+- **Changes:** D131 (one side for every control; the shield inside the field).
+
+### D172. The downloads panel
+- **Decision** (the Human, 2026-11-22, the mockup "Bar and downloads panel"): the list drops from its button as a small panel, about 380 px wide, over the page rather than pushing it down; each download shows its name, progress and Pause, Resume and Cancel (greyed when they don't apply). The button never goes away.
+- **Principles:** Familiarity.
+- **Changes:** D104's look.
+
+### D173. No system bus on Linux (G30)
+- **Decision** (the Human, 2026-11-22): accepted as built: with no system bus, or once it's lost, the browser runs on with wake checks off; launch checks and page-load checks still keep the lists current.
+- **Principles:** Simplicity.
+
+### D174. A refused or failed load shows an error page (O7)
+- **Question:** When a load is refused (the block lists, a bad certificate) or fails, the old page stayed on screen with no message, and the address went back.
+- **Decision** (the Human, 2026-11-22): show an error page, as for "This isn't an address", saying what happened, with the address kept in the field.
+- **Principles:** Familiarity, No surprises.
+
+### D175. Unused rule stores are swept on macOS too (F6)
+- **Decision** (the Human, 2026-11-22): at launch, macOS removes content-rule stores the browser no longer uses (about 130 MB had piled up from old builds), as Linux does since T21.
+- **Principles:** Simplicity.
+
+### D176. Showing the active viewer (part of D166)
+- **Decision** (the Human, 2026-11-22, the mockup "Active viewer"): a grey outline around the active viewer; the bar's field shows the active viewer's kind (a terminal or page icon); the pane marks the active row or half; a live caret only in the active viewer (the terminal's block hollow when not active). Not dimming the others; not name strips. Built first in M5 part 2.
+- **Principles:** Familiarity, No surprises.
