@@ -4114,7 +4114,6 @@ SHELL_END = ROOT / "tests" / "support" / "shell-end.sh"
 # A bar notice that says the shell ended with an error: it names an error,
 # the exit status, the signal, or that the shell couldn't start.
 ERROR_NOTICE = re.compile(r"error|status|signal|exit code|exited with|couldn.t start|failed to start|killed", re.I)
-NOT_AN_ADDRESS = "Not an address"
 
 
 def end_fifo():
@@ -7878,15 +7877,6 @@ def kind_icons(st, label, sent, after):
         bar_ran(addr)
     items = bar_raw(st, label) or {}
     return {k: bool((items.get(k) or {}).get("visible")) for k in ("svg#kind-page", "svg#kind-terminal", "svg#kind-launcher")}
-
-
-def bar_raw(st, label):
-    """The answer to ["bar-rects", label] as {mako: item}, or None."""
-    t = st.send("bar-rects", label)
-    e = logged(lambda e: e["event"] == "bar-rects" and e["detail"]["label"] == label, f"the bar's elements ({label})",
-               after=t)
-    items = e and e["detail"]["items"]
-    return {i.get("mako"): i for i in items if isinstance(i, dict)} if isinstance(items, list) else None
 
 
 def window_origin(wid):
@@ -22608,7 +22598,7 @@ def files_holding_bytes(folder, needle):
     return sorted(str(f.relative_to(folder)) for f in folder.rglob("*") if f.is_file() and needle in f.read_bytes())
 
 
-def near(rgb, want, slack=8):
+def near_rgb(rgb, want, slack=8):
     return bool(rgb) and all(abs(a - b) <= slack for a, b in zip(rgb, want))
 
 
@@ -22687,7 +22677,7 @@ def scenario_favicons():
         points = [pane_point(s["rects"], (0, 0), "icons", f"icon {p}") for p in ("e1", "e3", "e5")]
         s["points"] = points
         s["pixels"] = shows(lambda: XCONN.rgb(wid, points) if wid and None not in points else None,
-                            lambda v: bool(v) and None not in v and near(v[0], (255, 0, 0)) and near(v[1], (0, 0, 255)),
+                            lambda v: bool(v) and None not in v and near_rgb(v[0], (255, 0, 0)) and near_rgb(v[1], (0, 0, 255)),
                             "the pane to draw the icons")
         s["last"] = last_pane(events(CURRENT.get("log")), 0)
         screenshot("favicons-pane")
@@ -22698,11 +22688,11 @@ def scenario_favicons():
     e1 = s.get("e1") and icon_of(s["e1"]["detail"], "e1")
     check(f"{label}: control: the test lists are installed", bool(s.get("installed")), s.get("installed"))
     check(f"{label}: a page's <link rel=icon> is its pill's icon, as a PNG data: address in the pane's state "
-          "(the red icon)", near(png_pixel(e1), (255, 0, 0)), (e1 or "")[:80])
+          "(the red icon)", near_rgb(png_pixel(e1), (255, 0, 0)), (e1 or "")[:80])
     check(f"{label}: ... which the server was asked for", any(p.startswith("/icon/red.png") for p in asked), asked[-20:])
     e3 = s.get("e3") and icon_of(s["e3"]["detail"], "e3")
     check(f"{label}: a page with no icon link gets its site's /favicon.ico (the blue icon)",
-          near(png_pixel(e3), (0, 0, 255)), (e3 or "")[:80])
+          near_rgb(png_pixel(e3), (0, 0, 255)), (e3 or "")[:80])
     check(f"{label}: ... which the server was asked for", "/favicon.ico" in asked, asked[-20:])
     check(f"{label}: an icon the block lists block is never asked for (its page is)",
           s.get("last") is not None and any(p.startswith("/icon-page?icon=%2Ficon%2Fub-listed-ad") for p in asked)
@@ -22711,7 +22701,7 @@ def scenario_favicons():
           s.get("last") is not None and icon_of(s["last"], "e5") == "", icon_of(s.get("last"), "e5"))
     px = s.get("pixels") or [None, None, None]
     check(f"{label}: on screen each pill shows its icon in the icon's own colours (red, blue)",
-          near(px[0], (255, 0, 0)) and near(px[1], (0, 0, 255)), (px, s.get("points")))
+          near_rgb(px[0], (255, 0, 0)) and near_rgb(px[1], (0, 0, 255)), (px, s.get("points")))
     check(f"{label}: ... and the page with none shows the placeholder, in a grey",
           bool(px[2]) and px[2][0] == px[2][1] == px[2][2], px[2])
     if s.get("rects") and s["rects"].get("icons"):
@@ -22748,13 +22738,13 @@ def scenario_favicons():
 
     steps_run(None, run2, data_dir=data2)
     check(f"{label}: untrusted, the page's pill gets its icon (magenta)",
-          near(png_pixel(r.get("untrusted") and icon_of(r["untrusted"]["detail"], "e1")), (255, 0, 255)),
+          near_rgb(png_pixel(r.get("untrusted") and icon_of(r["untrusted"]["detail"], "e1")), (255, 0, 255)),
           bool(r.get("untrusted")))
     check(f"{label}: flipped to trusted, the pane's next state has no icon for the page (its untrusted icon went "
           "with its view)", bool(r.get("after flip")) and icon_of(r["after flip"]["detail"], "e1") == "",
           r.get("after flip") and icon_of(r["after flip"]["detail"], "e1"))
     check(f"{label}: ... then the trusted page's icon",
-          near(png_pixel(r.get("trusted") and icon_of(r["trusted"]["detail"], "e1")), (255, 0, 255)),
+          near_rgb(png_pixel(r.get("trusted") and icon_of(r["trusted"]["detail"], "e1")), (255, 0, 255)),
           bool(r.get("trusted")))
     holding = files_holding_bytes(data2, b"mkicon-kept")
     check(f"{label}: trusted, the icon is kept in the data folder (web-data/icons; the control for run 1's check)",
@@ -22775,7 +22765,7 @@ def scenario_favicons():
     steps_run(None, run3, data_dir=data2)
     asked = paths()
     check(f"{label}: after a relaunch, trusted, the page's pill shows its icon",
-          near(png_pixel(q.get("icon") and icon_of(q["icon"]["detail"], "e1")), (255, 0, 255)), bool(q.get("icon")))
+          near_rgb(png_pixel(q.get("icon") and icon_of(q["icon"]["detail"], "e1")), (255, 0, 255)), bool(q.get("icon")))
     check(f"{label}: ... and its icon is never asked for again: it was kept across the restart",
           bool(q.get("icon")) and any(p.startswith("/icon-page") for p in asked)
           and not any(p.startswith("/icon/kept.png") for p in asked), asked)
@@ -22833,7 +22823,7 @@ def scenario_favicons():
 
     after = c.get("pane after clear")
     check(f"{label}: ... and the icons the pane shows stay: its next state still gives the page its icon",
-          bool(after) and near(png_pixel(icon_of(after["detail"], "e1")), (255, 0, 255)),
+          bool(after) and near_rgb(png_pixel(icon_of(after["detail"], "e1")), (255, 0, 255)),
           after and (icon_of(after["detail"], "e1") or "")[:40])
 
     reset_server_log()
