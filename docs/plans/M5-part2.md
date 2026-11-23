@@ -1,0 +1,58 @@
+# Milestone plan: M5, part 2 
+
+**Approved** by the Human, 2026-11-22, with D177–D179 added. This part is the boundary of consent for its build, as part 1 (`M5.md`) was for its own.
+
+## The milestone
+
+**M5's claim** (HOW.md): the everyday features on the UI side. Part 1 earned the M4 review's proposals, our own anchoring, the converter, notices out of the field, New on the bar, menus on macOS, the link drop and M4's macOS checks. This part earns the rest:
+
+- **Which viewer has the keyboard is obvious** (D176).
+- **The keys** (D166): browser keys in web and PDF viewers and the launcher, the terminal's own keys in the terminal, the reserved set for pages, middle-click and ⌘/Ctrl-click opening in the background.
+- **Find in page, zoom and printing**, WebKit's own, on their keys (D139).
+- **The bar as decided** (D171): the shield and Downloads right of the field; the downloads list as a small panel from its button (D172).
+- **Trusted mode keeps what it should** (D167, D168): trusted pages' cookies in WebKit's saved store; untrusted cookies cleared at row close, quit or a flip to trusted; history recorded while trusted, as appended TOML.
+- **Home** (D169).
+- **Favicons in pills** (D170): WebKitGTK's database on Linux; macOS by WebKit's public download call, after its probe; untrusted icons in memory only.
+- **Menus and settings on all three systems**, from the table the Human settles (a named stop, below).
+
+**This part's check (M5's):**
+- the full Linux suite passes;
+- `cargo test`, the source checks and Clippy pass;
+- the macOS build and `cargo test` pass on the Mac, and the manual check's new steps pass there;
+- a fresh reviewer finds nothing broken, unused or redundant that isn't recorded;
+- then M5's review phase, with the documentation review for all of M5.
+
+## Decisions
+
+**Closed and used here:** D177, D178, D179, D166 (G16), D167 (G28's cookies), D168 (history), D169 (Home), D170 (favicons), D171 (the bar), D172 (the downloads panel), D173 (G30), D176 (the active viewer); with D139, D154, D126, D160, D46 (changed), D50 (changed).
+
+**Named stops:**
+- **The menus and settings table:** every menu and its items, and every setting (ours and the usual ones), for the Human to mark keep, drop or move. It also covers where settings are stored and the Option-as-Meta setting. T9 waits for it, and so does T7's Home address setting.
+- **The favicon probe on the Mac** (T0, run first, at the next Mac session): if WebKit's download of the icon escapes the block lists or the trust switch, stop: B1 or C goes to the Human, well before T8 is built.
+
+## Tasks
+
+| # | Task | Claim | Evidence | Depends on |
+|---|---|---|---|---|
+| T0 | The favicon probe (D170) | On macOS, WebKit's public icon download from a page's own view is blocked by that view's block lists and kept out of the saved store when untrusted, or it isn't. Probe only: nothing built. | A throwaway probe run on the Mac: a blocked icon address, an allowed one, untrusted and trusted; result recorded in the Mac sessions file. | — |
+| T0b | Rows of up to three pages (D177, D178, D179) | A row holds one, two or three pages, looking and working as now with three places; dividers between neighbours, equal shares to start; a pill dragged sideways within its row moves there; a dropped pill makes a new row between rows unless it lands in a row's inner area and that row has room, when it joins there; a line or a highlight shows which while dragging; the unpair button is gone; `navigator.toml` version 4, versions 1–3 converted. | Tests first: each drop (gap, edge band, inner area of a row with room, of a full row), reordering in rows of two and three, leaving a row, the dividers, the file's conversion (integration and unit). Mac: the manual check's pane steps again. | — |
+| T1 | The active viewer shown (D176) | A grey outline around the active viewer; the bar's field shows its kind (page or terminal icon); the pane marks the active row or half; a live caret only in the active viewer (the terminal's block hollow when inactive). No dimming of others. Both systems. | Tests first: the outline, the bar's kind and the pane's mark follow focus through clicks, keys and pairs (integration). Mac: the manual check's new steps. | T0b |
+| T2 | The bar's layout (D171) | The shield and Downloads right of the field, the shield first; New, back, forward and reload left. The shield out of the field. | Tests first: the bar's order; the shield works from its new place (trust-switch scenarios). Mac. | — |
+| T3 | The downloads panel (D172) | The list drops from its button as a panel about 380 px wide over the page; the page isn't pushed down; the button never goes away; Pause, Resume and Cancel as now. | Tests first: the panel's place and size, the page's area unchanged while it is open, closing it. Mac: steps 90–95 again. | T2 |
+| T4 | The keys (D166) | Browser keys in web and PDF viewers and the launcher (⌘ on macOS, Ctrl on Linux): new, close, next and previous row, reopen closed row, reload, back, forward, the address field, find, zoom, print. Pages may take any key but the reserved set (as Chrome and Safari reserve, checked when built). The terminal gets every key while active, the reserved ones included. Option on macOS keeps the terminal's convention. Middle-click and ⌘/Ctrl-click on a link open it in a new row in the background (D126: it waits until shown). | Tests first: each key in a page, a terminal and the launcher; a page's handler can't take a reserved key; a background-opened row waits. Mac: each key in each viewer. | T1 |
+| T5 | Find, zoom and printing (D139) | WebKit's own find in page (next, previous, a count where the engine gives one), zoom (in, out, reset, per row) and printing (the system's dialog), on T4's keys and in the menu. | Tests first: find highlights and moves; zoom changes and resets; print opens the dialog (by hook on Linux). Mac. | T4 |
+| T6 | Trusted mode's cookies and history (D167, D168) | Trusted pages use WebKit's saved website-data store; untrusted pages keep D46's in-memory store, and their new cookies are cleared at the first of row close, quit and a flip to trusted. Trusted visits are appended to a TOML history as `[[visit]]` tables; untrusted visits never are. Clear cookies and Clear history in the menu. | Tests first: a trusted login survives a restart, an untrusted one doesn't; each of the three clearing events; history gets trusted visits only, appended; the clear items. | — |
+| T7 | Home (D169) | A Home button turns the active viewer into home; home is the launcher unless set to a valid address in settings. | Tests first: Home from a page, a terminal and a pair half; a set home address; an invalid one refused. | T9 for the setting |
+| T8 | Favicons (D170) | Pills show the page's icon. Linux: WebKitGTK's favicon database, kept out of untrusted pages. macOS: a hidden view per trust mode with the page's store and block lists loads the icon as an image, and its snapshot is the icon (D170, B3); the icon's address from the page's `<link rel=icon>`, else `/favicon.ico`. Untrusted icons in memory only, cleared with untrusted cookies. | Tests first: icons appear; an untrusted icon never reaches disk; a blocked icon isn't fetched. | T0 |
+| T9 | Menus and settings | As the Human's table settles it: the menus and their items on all three systems (macOS's app, Edit and others; a way in on Linux), Settings…, and where settings are stored. | Stop: the table. Then tests first per item. Mac. | the table |
+| T10 | Known bugs found on the way | O11 if it's ours (the page under a dialog not redrawn on resize: check Safari first); O12 (one click on New opening two launchers, if it reproduces). | A probe each; a test where it's ours. | — |
+
+## How each task is run
+
+As part 1: tests first, written by a test writer and shown to fail; a separate reviewer per diff who sees only the claim and the diff and asks "symptom or cause?" (D86); two review rounds at most, then the cost comes to the Human; follow the engine; no timers; macOS built and checked on the Human's Mac (the tarball checked on the Mac before each build).
+
+## Progress
+
+| Task | State | Evidence |
+| --- | --- | --- |
+| T0 | **Done** (2026-11-22) | Probe on the Human's Mac: B2 fails (a blocked icon fetched; the page's own image blocked by the same rule; a file always written); B3 passes. The Human chose B3. Record: `M5-mac-sessions.md`. |

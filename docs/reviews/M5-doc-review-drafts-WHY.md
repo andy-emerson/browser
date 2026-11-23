@@ -83,3 +83,97 @@ Nothing here is in WHY.md until the Human approves it at the review.
 - **Why:** The Human's choice. Not checked: trademarks.
 - **Principles:** The colour rule (the logo is grey).
 - **Reopen trigger:** A trademark conflict; the domain unavailable.
+
+### D166. Keyboard shortcuts (G16)
+- **Question:** Browsers and terminals each have a traditional set of keys, and they overlap. Which wins, and how do the other viewers (PDF, markdown, table, the launcher) fit?
+- **Options:** Ctrl+Shift for browser commands in a terminal (rejected: browsers already give Ctrl+Shift keys their own meanings, so it trades one set of clashes for another); new keys of our own; the rule below.
+- **Decision** (the Human, 2026-11-22):
+  - A key that exists in one place only, or means the same in both, stays what it is and acts on the active viewer (find, zoom, copy, paste, print).
+  - On a clash, the active viewer wins: our own viewers (the terminal now; the markdown and table viewers when built) over the browser.
+  - The web and PDF viewers and the launcher use the browser's keys. A web page may take any key except the set browsers reserve for themselves (new, close, next and previous, reopen closed; the exact list per Chrome and Safari when built).
+  - The terminal gets even the reserved keys while it is active (Ctrl+W deletes a word).
+  - The Option key on macOS keeps the terminal's convention (it types characters; "Option as Meta" is a possible setting).
+  - Middle-click and Ctrl/⌘-click on a link keep their browser meanings (open in the background; D126: such a row waits until shown).
+  - Because the same key can do different things in different viewers, the active viewer is made obvious: an outline on it, the bar showing its kind, the pane marking its row or half, and a caret only in it (not dimming the others, not name strips). The design is mocked up, and built as soon as it is approved.
+- **Why:** Familiarity: each viewer keeps its own users' habits; pages behave as in every browser.
+- **Principles:** Familiarity, Simplicity.
+- **Reopen trigger:** A new viewer whose conventions clash with the browser's reserved keys; users missing a keyboard route out of a terminal on Linux.
+
+### D167. What the trust switch keeps: cookies (G28)
+- **Question:** Where do trusted pages keep cookies and site data, and when are an untrusted page's new cookies cleared?
+- **Options:** Clear untrusted cookies when the row closes; when the browser quits; when the row is flipped to trusted; at the first of the three. Trusted: our own saved store, or WebKit's own saved store.
+- **Decision** (the Human, 2026-11-22): untrusted pages keep D46's store in memory, and their new cookies go at the first of: the row closes, the browser quits, or the row is flipped to trusted. Trusted pages use WebKit's own saved website-data store (WebKit chooses its place and format: under `~/Library/WebKit` on macOS, a folder we name on Linux).
+- **Why:** Untrusted mode will be read as close to private browsing, so nothing of it outlives the session. Trusted mode is for sites you keep, so their logins stay. WebKit already stores site data; we don't write our own.
+- **Principles:** Trust, Familiarity.
+- **Changes:** D46 (trusted pages now keep a saved store).
+- **Reopen trigger:** The secrets manager (M6).
+
+### D168. History while trusted
+- **Question:** G28 says history is recorded while trusted. In what format?
+- **Options:** WebKit's own (there is none: WebKit keeps only each view's back and forward); TOML rewritten whole; TOML appended.
+- **Decision** (the Human, 2026-11-22): a TOML file, one `[[visit]]` table appended per visit, recorded only for trusted pages; nothing is rewritten.
+- **Why:** Same format as `navigator.toml`; appending keeps a growing history cheap (an appended array of tables is valid TOML).
+- **Principles:** Simplicity, Familiarity.
+- **Changes:** D50 (the browser now keeps a history, trusted pages only).
+
+### D169. Home
+- **Question:** What does the Home button do, and what is home?
+- **Decision** (the Human, 2026-11-22): Home turns the active viewer into home. Home defaults to the launcher, and can be set to any valid address in the menu (one of the settings).
+- **Principles:** Familiarity.
+
+### D170. Favicons
+- **Question:** Where do pills' icons come from, and where are they kept?
+- **Options (macOS):** (A) WebKit's private icon hook, as Safari; (B1) our own request; (B2) WebKit's public download call on the page's own view; (C) none.
+- **Options (macOS), after the probe:** (B3) a hidden view per trust mode, sharing the page's store and block lists, loads a page holding only the icon as an image, and its snapshot is the icon.
+- **Decision** (the Human, 2026-11-22): Linux uses WebKitGTK's favicon database. macOS: first B2, subject to a Mac probe that the block lists and trust apply to it. The probe (M5 part 2 T0, 2026-11-22, on the Human's Mac) found that WebKit's download call isn't judged by the view's block lists (a blocked icon was fetched; the same rule stopped the page's own image), though it carries the view's cookies, and that it always writes a file. Then B3 (the Human, 2026-11-22): in the probe the blocked icon was never asked for, the allowed one was asked for with the page's cookies, and the snapshot came back in memory. WebKit on macOS fetches no icon by itself, so the icon's address is read from the page's `<link rel=icon>`, else `/favicon.ico`. Trusted pages' icons are kept on disk; untrusted pages' icons in memory only, cleared with untrusted cookies, and never written to the trusted cache.
+- **Why:** A: no private API (D160, D155, Q1). B2 escapes the block lists and writes to disk; B1 would rebuild the blocking ourselves; B3 is public, lets WebKit judge the icon as it judges the page's images (Trust), and keeps untrusted icons in memory, at the cost of one hidden view per trust mode. Untrusted icons on disk would be a history (G28) and a known tracking vector (favicon-cache supercookies, NDSS 2021).
+- **Principles:** Familiarity, Trust.
+
+### D171. The bar's layout (changes D131)
+- **Question:** Which side of the address field do the buttons go on?
+- **Decision** (the Human, 2026-11-22, after the mockup): New, back, forward and reload stay left; the shield and Downloads sit right of the field, the shield first. The shield leaves the field.
+- **Why:** Familiarity: every browser puts Downloads right of the address. The shield is the one trust switch (D154), not a setting of the address in the field, so inside the field it read as per-site; browser-wide toggles sit right of the address in other browsers.
+- **Principles:** Familiarity.
+- **Changes:** D131 (one side for every control; the shield inside the field).
+
+### D172. The downloads panel
+- **Decision** (the Human, 2026-11-22, the mockup "Bar and downloads panel"): the list drops from its button as a small panel, about 380 px wide, over the page rather than pushing it down; each download shows its name, progress and Pause, Resume and Cancel (greyed when they don't apply). The button never goes away.
+- **Principles:** Familiarity.
+- **Changes:** D104's look.
+
+### D173. No system bus on Linux (G30)
+- **Decision** (the Human, 2026-11-22): accepted as built: with no system bus, or once it's lost, the browser runs on with wake checks off; launch checks and page-load checks still keep the lists current.
+- **Principles:** Simplicity.
+
+### D174. A refused or failed load shows an error page (O7)
+- **Question:** When a load is refused (the block lists, a bad certificate) or fails, the old page stayed on screen with no message, and the address went back.
+- **Decision** (the Human, 2026-11-22): show an error page, as for "This isn't an address", saying what happened, with the address kept in the field.
+- **Principles:** Familiarity, No surprises.
+
+### D175. Unused rule stores are swept on macOS too (F6)
+- **Decision** (the Human, 2026-11-22): at launch, macOS removes content-rule stores the browser no longer uses (about 130 MB had piled up from old builds), as Linux does since T21.
+- **Principles:** Simplicity.
+
+### D176. Showing the active viewer (part of D166)
+- **Decision** (the Human, 2026-11-22, the mockup "Active viewer"): a grey outline around the active viewer; the bar's field shows the active viewer's kind (a terminal or page icon); the pane marks the active row or half; a live caret only in the active viewer (the terminal's block hollow when not active). Not dimming the others; not name strips. Built first in M5 part 2.
+- **Principles:** Familiarity, No surprises.
+
+### D177. Rows of up to three pages (changes D37, D39, D40; moved from M8 to M5)
+- **Question:** How many pages can a row hold?
+- **Options:** Two, as now; up to three; up to four, as Arc allows.
+- **Decision** (the Human, 2026-11-22): up to three, built in M5 part 2, looking and working as rows do now with three places instead of two. The row's width starts in equal shares, with a divider between each pair of neighbours, reset as D39 says. `navigator.toml` goes to version 4 (version 3 is UB-P1's, with the launcher's kind), each row's pages a list, and versions 1 to 3 are read and converted. How pages join, move and leave is D178 and D179.
+- **Why:** Three fits the five viewers (a page, its docs and a terminal side by side) and, done now, the active viewer, the keys and M6's features are built for it once instead of reworked. More than three makes every page narrower than most sites' phone layout on a laptop.
+- **Principles:** Familiarity; Optimization (being better at the one thing).
+
+### D178. Reordering the pages in a row
+- **Question:** How does the user change a page's place within its row?
+- **Decision** (the Human, 2026-11-22; part of the original design, missing from D40): dragging a pill sideways within its row moves it to the place where it's dropped. Built with D177.
+- **Principles:** Familiarity.
+
+### D179. Where a dragged pill goes (changes D40; closes M8's "leaving a pair by dragging")
+- **Question:** When a pill is dragged out of its place, does it make a new row or join another row, and how does a page leave a row?
+- **Options:** (A) By where it's dropped, as a file tree does: onto a row joins it, between rows makes a new row. (B) The divider dragged to the edge. (C) The unpair button splits off the clicked page. (D) A "Move to new row" menu item.
+- **Decision** (the Human, 2026-11-22): A, with one rule. A dropped pill makes a new row between the two rows nearest the drop, unless both hold: the drop is inside a row's inner area, not its top or bottom edge band, and that row has room (fewer than three pages). Then it joins that row at the place where it lands. A full row therefore only ever offers above and below another page; the new row goes in the nearer gap (the lower half of a row means below it). The place within a row is set by the pill the drop lands on: its left half before it, its right half after it. A page can still be moved within its own row when the row is full (D178). Out-of-range places are clamped, as rows are. The page moved or joined takes the focus; a page leaving the selected row leaves the row selected, with the focus on the page now at its place, or the last. Dragging one of three dividers moves only its two neighbours. While dragging, a line in the gap shows a new row, and a highlighted row shows joining. The unpair button is removed. The row's grip still moves a whole row.
+- **Why:** One gesture for everything a pill does (move within its row, join a row, leave as a new row), told apart by where it lands, as file trees tell "into" from "between". One rule covers the full row without a special case. The button did one thing badly (the Human: "I don't like what works") and dragging now does it.
+- **Principles:** Familiarity, Simplicity.
+- **Reopen trigger:** In use, the edge bands are too thin or too wide to hit reliably.
