@@ -7011,6 +7011,54 @@ def scenario_keys():
           {"r", "l"} <= set(p_keys), p_keys)
 
 
+def scenario_keys_click_terminal():
+    """M5 part 2 T4, review round 2: the terminal gets its keys from the
+    moment a click gives it the keyboard, before the browser has arranged
+    the views for that click. Row e2 is a page beside a terminal; the page
+    has the keyboard; one xdotool call clicks the terminal and presses
+    Ctrl+W at once, then "X" and Return: the shell deleted a word ("abc X"
+    shows), no Close row is taken, and the row keeps both its pages."""
+    reset_server_log()
+    data = WORK / f"keys-click-terminal-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", "http://localhost:8080/keys?name=CT", "page"), ("e3", "", "terminal"))])
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(loaded("e1"), "the page to load")
+                and logged(is_event("terminal-ready", entry="e3"), "the terminal ready")):
+            return
+        t = time.time()
+        xdo("mousemove", "--window", wid, *map(str, R_PAIR), "click", "1")
+        if not logged(lambda e: e["event"] == "arrange" and e["detail"]["focus"] == "e3", "the terminal focused", after=t):
+            return
+        xdo("type", "--delay", "40", "echo abc def")  # --delay: input pacing, not a wait
+        t = time.time()
+        xdo("mousemove", "--window", wid, *map(str, L_PAIR), "click", "1")
+        if not logged(lambda e: e["event"] == "arrange" and e["detail"]["focus"] == "e1", "the page focused", after=t):
+            return
+        seen["start"] = time.time()
+        xdo("mousemove", "--window", wid, *map(str, R_PAIR), "click", "1", "key", "ctrl+w")
+        xdo("type", "--delay", "40", "X")
+        xdo("key", "Return")
+        seen["word"] = screen_until(st, lambda s: "abc X" in s.replace("echo abc X", ""), "Ctrl+W's word deleted")
+        seen["end"] = time.time()
+
+    log = steps_run(None, with_setup([("pane", {"type": "select", "row": "e2"})], drive), data_dir=data,
+                    extra={"MAKO_TEST_SHELL": BASH})
+    ev = events(log)
+    a, b = seen.get("start"), seen.get("end")
+    during = [e for e in ev if a is not None and b is not None and a <= e["t"] <= b]
+    check("keys, a click on the terminal: control: every step was reached", b is not None, seen)
+    check("keys, a click on the terminal: Ctrl+W pressed at once reaches the shell, which deletes a word",
+          "abc X" in (seen.get("word") or "").replace("echo abc X", ""), (seen.get("word") or "")[-200:])
+    commands = [e["detail"] for e in during if e["event"] == "command"]
+    stopped = [e["detail"] for e in during if e["event"] == "entry-stopped"]
+    shown = [e["detail"]["shown"] for e in during if e["event"] == "arrange"]
+    check("keys, a click on the terminal: no Close row, and the row keeps both its pages",
+          a is not None and not commands and not stopped and all(s == ["e1", "e3"] for s in shown), (commands, stopped, shown))
+
+
 TERMINAL_KEYS = [
     # (key, whether xterm.js sends the shell bytes for it, so its input is logged)
     ("ctrl+t", True), ("ctrl+Tab", True), ("ctrl+shift+Tab", True), ("ctrl+shift+t", False),
@@ -7087,7 +7135,8 @@ def scenario_open_behind():
     """M5 part 2 T4 (D166, D126): a middle click on a link, then a
     Ctrl-click on another, by the real pointer, each open the link in a new
     row in the background: after the page's row, the second after the
-    first, neither selected; the active viewer doesn't change (the row
+    first, neither selected, and Ctrl+Return on a link that has the
+    keyboard does the same; the active viewer doesn't change (the row
     shown and its focus stay, the page doesn't navigate); and neither page
     is loaded (the server never sees it, and it has no view) until its row
     is selected, when it loads. Control: a plain click on a third link
@@ -7122,7 +7171,19 @@ def scenario_open_behind():
         seen["two"] = two and two["detail"]
         if not (one and two):
             return
-        # Nothing of either is asked for while their rows wait.
+        # Ctrl+Return on the third link, which Tab gives the keyboard to
+        # (the Ctrl-click focused the second): opened behind too, as in
+        # Chrome (review round 2).
+        t = time.time()
+        seen["t_return"] = t
+        xdo("key", "Tab")
+        xdo("key", "ctrl+Return")
+        three = logged(lambda e: e["event"] == "open-behind" and e["detail"]["entry"] == "e1" and e["t"] >= t,
+                       "Ctrl+Return opened behind", after=t)
+        seen["three"] = three and three["detail"]
+        if not three:
+            return
+        # Nothing of any is asked for while their rows wait.
         watch_on(t, 1.5)
         seen["waited"] = time.time()
         seen["pane"] = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "pane"][-1]
@@ -7147,10 +7208,19 @@ def scenario_open_behind():
           one.get("url") == "http://localhost:8080/keys?name=BG1" and bool(one.get("page")), one)
     check("open behind: a Ctrl-click on a link opens it behind too",
           two.get("url") == "http://localhost:8080/keys?name=BG2" and bool(two.get("page")), two)
+    three = seen.get("three") or {}
+    check("open behind: Ctrl+Return on a link that has the keyboard opens it behind too",
+          three.get("url") == "http://localhost:8080/keys?name=BG3" and bool(three.get("page")), three)
     pane = seen.get("pane") or {}
     order = [[p.get("id") for p in row_pages(r)] for r in pane.get("rows") or []]
     check("open behind: each in a row of its own right after the page's row, in the order of the clicks",
-          order == [["e1"], [one.get("page")], [two.get("page")], ["e3"]], order)
+          order == [["e1"], [one.get("page")], [two.get("page")], [three.get("page")], ["e3"]], order)
+    actions = [e["detail"] for e in ev if e["event"] == "link-action" and e["detail"].get("entry") == "e1"]
+    check("open behind: each link's action is logged with its button and modifiers (the middle click's button 2, "
+          "the Ctrl-click's and Ctrl+Return's Ctrl)",
+          any(a.get("button") == 2 for a in actions)
+          and sum(1 for a in actions if "CONTROL" in a.get("modifiers", "")) >= 2, actions)
+    print(f"     (reported, not checked) the link actions: {actions}")
     check("open behind: the page's row stays selected (the pane marks no other)",
           [r["id"] for r in pane.get("rows") or [] if r.get("selected")] == ["e2"], pane)
     during = [e for e in ev if tm is not None and waited is not None and tm <= e["t"] <= waited]
@@ -21366,6 +21436,7 @@ SCENARIOS = {
     "pane-select-keys": scenario_pane_select_keys,
     "keys": scenario_keys,
     "keys-terminal": scenario_keys_terminal,
+    "keys-click-terminal": scenario_keys_click_terminal,
     "open-behind": scenario_open_behind,
     "hidden-timer": scenario_hidden_timer,
     "page-stores": scenario_page_stores,

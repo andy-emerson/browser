@@ -7151,7 +7151,9 @@ fn a_key_goes_where_what_holds_the_keyboard_says() {
 ### Opening a link behind
 
 A middle click on a link, or a click with Ctrl (Linux) or ⌘ (the Mac),
-opens it in a new row in the background (D126, D166). With Shift as
+opens it in a new row in the background (D126, D166), and so does Return
+with Ctrl (⌘ on the Mac) on a link that has the keyboard, as in Chrome
+(the engine says no button then, `Button::Keyboard`). With Shift as
 well, the browsers open it in front instead, which Mako leaves to the
 engine for now, so it isn't opened behind; and a plain click, a right
 click, and the other system's modifier aren't either (Ctrl-click is the
@@ -7171,6 +7173,11 @@ fn a_middle_click_or_a_ctrl_or_cmd_click_opens_behind() {
         (System::Linux, Button::Middle, with("shift"), false),
         (System::Linux, Button::Left, with("cmd"), false),
         (System::Linux, Button::Other, with("ctrl"), false),
+        (System::Linux, Button::Keyboard, with("ctrl"), true),
+        (System::Linux, Button::Keyboard, none, false),
+        (System::Linux, Button::Keyboard, with("ctrl+shift"), false),
+        (System::Mac, Button::Keyboard, with("cmd"), true),
+        (System::Mac, Button::Keyboard, none, false),
         (System::Mac, Button::Left, with("cmd"), true),
         (System::Mac, Button::Middle, none, true),
         (System::Mac, Button::Left, with("ctrl"), false),
