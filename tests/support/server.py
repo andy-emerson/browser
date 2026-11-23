@@ -432,6 +432,15 @@ addEventListener('drop', () => { told = false; });
 a { display: block; height: 200px; }</style>
 <a id=first href="/keys?name=BG1">first</a><a id=second href="/keys?name=BG2">second</a>
 <a id=third href="/keys?name=BG3">third</a>""",
+    # A Ctrl-click the page makes itself, as it loads (no user's gesture):
+    # it must not open the link behind (D166, T4 review round 3).
+    "/behind-synthetic": """<!doctype html><title>behind synthetic</title>
+<a id=l href="/keys?name=SYN">link</a><script>
+addEventListener('load', () => {
+  fetch('/report/synthetic-clicked');
+  document.getElementById('l').dispatchEvent(new MouseEvent('click', { ctrlKey: true, metaKey: true, bubbles: true, cancelable: true }));
+});
+</script>""",
     "/bright": """<!doctype html><title>bright</title>
 <style>html, body { margin: 0; height: 100%; background: #fff; }</style>""",
     # Reports any text dropped on it.

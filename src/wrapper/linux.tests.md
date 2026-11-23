@@ -183,20 +183,23 @@ fn a_dialogs_words_go_into_its_view_broken_and_whole() {
 `chord_of` turns the key GTK reports (its keyval, its hardware keycode
 and its modifier state) into the UI's `Chord`, which `ui::command` reads
 (`linux.md`, "The keys"). A letter is its lower case, with Shift a
-modifier of its own; any other character is the one the key types
-without Shift, so Shift+`[` is `[` with Shift, not `{`. A key whose
-layout gives no Latin letter (a Cyrillic or Greek layout) is the key at
-the same place on a US keyboard, by its keycode, as Chrome does on Linux,
-so Ctrl and the key where T is are New row on any layout (review round
-2). A layout that gives a Latin letter keeps it, wherever its key is
-(Dvorak's T, keycode 45, is T), as Chrome and GTK's own accelerators do. Shift+Tab, which X reports as `ISO_Left_Tab`, is Tab with Shift; Alt
+modifier of its own. Any ASCII character the layout gives is that
+character (its keysym, as GTK's accelerators match), wherever its key
+is: Dvorak's T (keycode 45) is T, and Dvorak's `,` (at the US W,
+keycode 25) is `,`, so Ctrl+`,` there is no Close row (review round 3);
+Shift+`[` is `{` with Shift, which no command uses. A character that
+isn't ASCII (a Cyrillic or Greek letter) is the key at the same place on
+a US keyboard, by its keycode, so Ctrl and the key where T is are New
+row on a Cyrillic layout (round 2), and Cyrillic `т`, at the US N
+(keycode 57), is N, not T. Shift+Tab, which X reports as `ISO_Left_Tab`, is Tab with Shift; Alt
 is GDK's Mod1 and Super is ⌘'s place (`command`); the modifiers that
 don't change what a key is (Num Lock, Caps Lock, the pointer's buttons)
 are left out. A key that is only a modifier, or none the commands use, is
 none. GDK's keyval functions need no display. The keycodes are X's (the
 evdev code plus 8): 28 is T, 34 is `[`, 46 is L. This fails if Ctrl+Shift+T
-reads as anything but T with Ctrl and Shift, Shift+`[` isn't `[`, a
-Cyrillic letter isn't its key's place, Ctrl+Shift+Tab isn't Tab, Num Lock
+reads as anything but T with Ctrl and Shift, an ASCII character is read
+by its key's US place (Dvorak's `,` as W), a Cyrillic letter isn't its
+key's place, Ctrl+Shift+Tab isn't Tab, Num Lock
 makes a key no command, or a lone modifier is a chord.
 
 ```rust
@@ -213,7 +216,9 @@ fn a_gdk_key_is_its_chord() {
         (keys::Cyrillic_ie, 28, M::CONTROL_MASK, Some(Chord { key: Key::Char('t'), mods: mods(true, false, false, false) })),
         (keys::Cyrillic_IE, 28, M::CONTROL_MASK | M::SHIFT_MASK, Some(Chord { key: Key::Char('t'), mods: mods(true, true, false, false) })),
         (keys::Cyrillic_de, 46, M::CONTROL_MASK, Some(Chord { key: Key::Char('l'), mods: mods(true, false, false, false) })),
-        (keys::braceleft, 34, M::CONTROL_MASK | M::SHIFT_MASK, Some(Chord { key: Key::Char('['), mods: mods(true, true, false, false) })),
+        (keys::braceleft, 34, M::CONTROL_MASK | M::SHIFT_MASK, Some(Chord { key: Key::Char('{'), mods: mods(true, true, false, false) })),
+        (keys::comma, 25, M::CONTROL_MASK, Some(Chord { key: Key::Char(','), mods: mods(true, false, false, false) })),
+        (keys::Cyrillic_te, 57, M::CONTROL_MASK, Some(Chord { key: Key::Char('n'), mods: mods(true, false, false, false) })),
         (keys::Tab, 23, M::CONTROL_MASK, Some(Chord { key: Key::Tab, mods: mods(true, false, false, false) })),
         (keys::ISO_Left_Tab, 23, M::CONTROL_MASK | M::SHIFT_MASK, Some(Chord { key: Key::Tab, mods: mods(true, true, false, false) })),
         (keys::Escape, 9, M::empty(), Some(Chord { key: Key::Escape, mods: Mods::default() })),

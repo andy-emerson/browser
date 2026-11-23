@@ -6756,6 +6756,8 @@ def scenario_pane_select_keys():
 #                       the browser takes it, before it acts on it.
 #   open-address {}     the bar's page has run Open address's script: its
 #                       field holds the keyboard, its text selected.
+#   menus {items}       the menus' state as shown (ui::Ui::menu_items):
+#                       each item's command, title and whether enabled.
 #   open-behind {entry, url, page}
 #                       page `entry` had a link opened behind (D126): `page`
 #                       the new page's id, waiting in its row, unloaded.
@@ -6763,6 +6765,13 @@ def scenario_pane_select_keys():
 KEYS_P = "http://localhost:8080/keys?name=P&prevent=1"  # takes every key it sees
 KEYS_Q = "http://localhost:8080/keys?name=Q"
 KEYS_R = "http://localhost:8080/keys?name=R"
+
+
+def menu_title(event, command):
+    """The title a `menus` event gives the item of `command` (the menus'
+    state, ui::Ui::menu_items, logged each time it is shown), or None."""
+    items = (event or {}).get("detail", {}).get("items") or []
+    return next((i.get("title") for i in items if i.get("command") == command), None)
 
 
 def is_command(name):
@@ -6953,6 +6962,16 @@ def scenario_keys():
         seen["downloads"] = bool(logged(is_command("show-downloads"), "Show downloads", after=t)
                                  and logged(lambda e: e["event"] == "downloads" and e["detail"]["open"] is True,
                                             "the downloads list open", after=t))
+        seen["menus_open"] = menu_title(logged(lambda e: e["event"] == "menus" and menu_title(e, "show-downloads") == "Hide Downloads",
+                                               "the menus to say Hide Downloads", after=t), "show-downloads")
+        # The notice panel opening closes the downloads panel: the menus
+        # follow (review round 3: they stayed at Hide Downloads).
+        t = time.time()
+        if handled(st, "bar", {"type": "notice-panel", "open": True}):
+            seen["menus_closed"] = menu_title(logged(
+                lambda e: e["event"] == "menus" and menu_title(e, "show-downloads") == "Show Downloads",
+                "the menus to say Show Downloads once the notice panel closed the downloads", after=t), "show-downloads")
+            handled(st, "bar", {"type": "notice-panel", "open": False})
         # Alt+Home: R becomes the launcher in its place.
         t = press("r alt+Home", "alt+Home")
         seen["home"] = bool(logged(is_command("home"), "Home", after=t)
@@ -7005,6 +7024,9 @@ def scenario_keys():
           and not [c for c in commands if c["detail"]["command"] == "open-address" and a <= c["t"] <= b], seen.get("p_took_l"))
     check("keys: Ctrl+Shift+L opens the rows pane", seen.get("rows"), seen)
     check("keys: Ctrl+J opens the downloads list", seen.get("downloads"), seen)
+    check("keys: the menus' item says Hide Downloads while the panel is open, and Show Downloads once the notice "
+          "panel has closed it", seen.get("menus_open") == "Hide Downloads" and seen.get("menus_closed") == "Show Downloads",
+          (seen.get("menus_open"), seen.get("menus_closed")))
     check("keys: Alt+Home makes the active page the launcher in its place", seen.get("home"), seen)
     p_keys = keys("P", start, end)
     check("keys: the page that takes every key never saw a reserved key (Tab, T or W with Ctrl)",
@@ -7240,6 +7262,27 @@ def scenario_open_behind():
     check("open behind: control: a plain click on a link navigates the page itself", seen.get("plain"), seen.get("plain"))
     clicks = [e["detail"]["page"] for e in ev if e["event"] == "view-clicked"]
     check("open behind: control: the clicks reached the page's view", clicks.count("e1") >= 3, clicks)
+    # Review round 3: a click the page makes itself, with Ctrl, opens
+    # nothing behind: /behind-synthetic dispatches a Ctrl-click on its link
+    # as it loads, with no user's gesture.
+    reset_server_log()
+    data = WORK / f"behind-synthetic-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", "http://localhost:8080/behind-synthetic", "page"), None)])
+    synth = {}
+
+    def drive_synthetic(st):
+        if not (window_id() and bar_ready() and logged(loaded("e1"), "the synthetic page to load")):
+            return
+        synth["dispatched"] = bool(wait_server(lambda p: p == "/report/synthetic-clicked", "the page's own Ctrl-click"))
+        synth["navigated"] = bool(logged(lambda e: e["event"] == "navigation" and e["detail"].get("url", "").endswith("/keys?name=SYN"),
+                                         "the page's link judged"))
+        watch_on(time.time(), 1.0)
+    log = steps_run(None, with_setup([("pane", {"type": "select", "row": "e2"})], drive_synthetic), data_dir=data)
+    ev = events(log)
+    behind = [e["detail"] for e in ev if e["event"] == "open-behind"]
+    check("open behind: control: the page dispatched its own Ctrl-click, and its link was asked for",
+          synth.get("dispatched") and synth.get("navigated"), synth)
+    check("open behind: a Ctrl-click the page makes itself (no user's gesture) opens no row behind", not behind, behind)
 
 
 def scenario_hidden_timer():
