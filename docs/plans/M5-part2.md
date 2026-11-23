@@ -27,7 +27,7 @@
 **Closed and used here:** D177, D178, D179, D166 (G16), D167 (G28's cookies), D168 (history), D169 (Home), D170 (favicons), D171 (the bar), D172 (the downloads panel), D173 (G30), D176 (the active viewer); with D139, D154, D126, D160, D46 (changed), D50 (changed).
 
 **Named stops:**
-- **The menus and settings table:** closed by the Human, 2026-11-22 (D180). Bookmarks stay open as a new gate with M8.
+- **The menus and settings table:** closed by the Human, 2026-11-22 (D180). Bookmarks stay open as a new gate, in M6.
 - **The favicon probe on the Mac** (T0, run first, at the next Mac session): if WebKit's download of the icon escapes the block lists or the trust switch, stop: B1 or C goes to the Human, well before T8 is built.
 
 ## Tasks

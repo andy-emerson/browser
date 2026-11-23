@@ -187,6 +187,6 @@ Nothing here is in WHY.md until the Human approves it at the review.
   - **Clear Browsing Data…** is one item with three choices, history, cookies and cache (as Chrome and Firefox; Safari clears all three in one), in place of separate clear items. Untrusted pages keep nothing on disk, so it clears what trusted pages kept.
   - **Settings:** Home address (D169), Downloads folder, Default zoom, Terminal: Option as Meta (macOS, off by default, D166), block lists' "Check for updates now" with when they last updated. Later: which block lists, the terminal's shell and font size, the secrets manager's own settings. None: light or dark (follows the system), searching from the field (Mako doesn't search), restoring rows (always).
   - **Kept in** `settings.toml` in the data folder, beside `navigator.toml`.
-  - **Bookmarks:** not dropped. How they'd live in the rows pane is open (a new gate, with M8's navigator and folders); no Bookmarks menu until then.
+  - **Bookmarks:** not dropped. How they'd live in the rows pane is open: a new gate, moved to M6 (the Human, 2026-11-22); no Bookmarks menu until then.
 - **Why:** Familiarity per system; one place to find every command and its key.
 - **Principles:** Familiarity, Simplicity.
