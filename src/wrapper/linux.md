@@ -118,7 +118,9 @@ Painted over the views, it would be painted over the downloads panel too
 own, drawn above the page and its outline (the coordinator's ruling, T3).
 So while the panel is shown its place is left out of the painting
 (`clear`): a clip of the whole container less that rectangle, by the
-even-odd rule.
+even-odd rule, inside a saved state of the context (`save`, `restore`),
+so the clip and the rule end with the outline's painting and nothing
+drawn after it inherits them.
 
 `new_outline` connects the painting, after the `Fixed`'s own `draw`
 handler, which draws the views, and returns the outline it paints, which
@@ -137,20 +139,20 @@ fn new_outline(fixed: &gtk::Fixed) -> (Painted<Outline>, Painted<Rect>) {
     fixed.connect_local("draw", true, move |args| {
         let cr = args[1].get::<gtk::cairo::Context>().expect("draw is given a cairo context");
         let Some(o) = shown.get() else { return Some(false.to_value()) };
+        let _ = cr.save();
         if let Some(c) = kept.get() {
             let a = args[0].get::<gtk::Fixed>().expect("draw is the Fixed's").allocation();
             cr.set_fill_rule(gtk::cairo::FillRule::EvenOdd);
             cr.rectangle(0.0, 0.0, a.width() as f64, a.height() as f64);
             cr.rectangle(c.x as f64, c.y as f64, c.width as f64, c.height as f64);
             cr.clip();
-            cr.set_fill_rule(gtk::cairo::FillRule::Winding);
         }
         cr.set_source_rgb(o.grey, o.grey, o.grey);
         for (x, y, w, h) in bands(o.rect, mako::ui::OUTLINE_WIDTH as f64) {
             cr.rectangle(x, y, w, h);
         }
         let _ = cr.fill();
-        cr.reset_clip();
+        let _ = cr.restore();
         Some(false.to_value())
     });
     (outline, clear)
@@ -222,7 +224,9 @@ The views tile the window (`ui.md`), all but one: the downloads panel
 (D172) lies over the pages. GTK stacks a widget's window made later over
 its siblings, and a page's view, a dialog's panel and a divider can be
 made after the panel's view, which is made at launch, so `raise` puts a
-view's window over every sibling's, each time main shows the panel. A
+view's window over every sibling's, each time main shows the panel and
+each time the outline is set while it is shown (`draw_outline`, in
+`main.md`); a raise changes nothing of the keyboard here. A
 view not yet realized has no window, and nothing to raise; it is
 realized when first shown.
 

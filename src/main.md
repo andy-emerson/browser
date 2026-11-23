@@ -2889,6 +2889,12 @@ ruling, T3): the outline leaves the panel's place out
 (`Container::keep_clear`, which Linux's painting needs), and the panel
 is raised again after the outline is set (`wrapper::raise`, which
 macOS needs: its outline is a view put on top of the others each time).
+The open panel has the keyboard (`arrange`), and is given it again after
+the raise: on macOS moving a view among its siblings may take its first
+responder, and `show_outline` (a page's background read) comes while
+the panel is in use, with no arrangement after it to give it back. Of
+the two ways (giving it back, or raising only when the outline view
+moved), this is the one that also covers a raise that did move it.
 
 ```rust
 impl Browser {
@@ -2898,6 +2904,7 @@ impl Browser {
         self.container.keep_clear(a.downloads);
         if a.downloads.is_some() {
             wrapper::raise(&self.panel);
+            wrapper::focus(&self.panel);
         }
         outline
     }

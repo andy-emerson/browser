@@ -266,7 +266,10 @@ earlier ones, and wry adds each web view to the window's content view as
 it is built (`build_as_child`), so a page's view built after the panel's,
 which is made at launch, would cover it. `raise` moves a view to the
 front of its superview's subviews, above all its siblings, each time
-main shows the panel: AppKit's `addSubview:positioned:relativeTo:` with
+main shows the panel and each time the outline is set while it is shown
+(`draw_outline`, in `main.md`, after the outline view is put on top),
+after which main gives the panel the keyboard again, in case the
+reordering took its first responder: AppKit's `addSubview:positioned:relativeTo:` with
 no sibling named, which for a view already there only reorders it. The
 drop targets laid over the bar and a launcher (`Over`, under "Dialogs";
 "Taking drops on the launcher and the bar") are left where they are,
