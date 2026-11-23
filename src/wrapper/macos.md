@@ -102,9 +102,12 @@ subview again, since a view built later (a new row's) goes on top, and
 its frame is set from the place: the layout's coordinates are from the
 top left, so where the content view isn't flipped (AppKit's default) y
 is counted up from its bottom. With no outline it is hidden. While the window is resized live, AppKit
-moves it with the content view's top edge (`ViewMinYMargin`: the margin
-below it flexes) until the next arrangement places
-it again, so it doesn't lag behind the views it outlines. Unchecked on
+moves it with the content view's top edge until the next arrangement
+places it again, so it doesn't lag behind the views it outlines: the
+margin that flexes is the one away from the top, which is the one below
+it (`ViewMinYMargin`) in an unflipped content view, AppKit's default, and
+the one above it in numbers (`ViewMaxYMargin`) in a flipped one; the mask
+is chosen with y, by the same `isFlipped`. Unchecked on
 a Mac: all of this; that a `WKWebView` (layer-backed) is drawn under a
 sibling of ours above it, which the outline asks for by being
 layer-backed itself (`setWantsLayer`).
@@ -141,7 +144,13 @@ impl Container {
         let view = held.get_or_insert_with(|| OutlineView::new(mtm)).clone();
         let height = parent.bounds().size.height;
         let r = o.rect;
-        let y = if parent.isFlipped() { r.y as f64 } else { height - r.y as f64 - r.height as f64 };
+        let flipped = parent.isFlipped();
+        let y = if flipped { r.y as f64 } else { height - r.y as f64 - r.height as f64 };
+        view.setAutoresizingMask(if flipped {
+            NSAutoresizingMaskOptions::ViewMaxYMargin
+        } else {
+            NSAutoresizingMaskOptions::ViewMinYMargin
+        });
         view.setFrame(NSRect::new(NSPoint::new(r.x as f64, y), NSSize::new(r.width as f64, r.height as f64)));
         view.ivars().grey.set(o.grey);
         let ours: &NSView = &view;
@@ -193,7 +202,6 @@ impl OutlineView {
         let view = mtm.alloc::<OutlineView>().set_ivars(OutlineIvars { grey: Cell::new(mako::ui::OUTLINE_ON_LIGHT) });
         let view: Retained<OutlineView> = unsafe { msg_send![super(view), initWithFrame: NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0))] };
         view.setWantsLayer(true);
-        view.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinYMargin);
         view
     }
 }
@@ -205,13 +213,17 @@ The outline's grey is chosen from the background of the view it outlines
 (`ui.md`, "The active viewer's outline"). On macOS that is WebKit's
 `underPageBackgroundColor` (public since macOS 12), which by default WebKit
 takes from the page's own background, and which always gives a colour.
-`read_background` reads it in sRGB and gives it to `then` at once.
+`read_background` reads it in sRGB and gives it to `then` at once. It is
+read at each load (`main.md`) and not watched: a change of the system's
+light or dark preference, or a page changing its background later, is
+seen at the next load. Unchecked on a Mac whether WebKit's colour follows
+those.
 Unchecked on a Mac: that it follows the page's colour (a dark page, a
 page whose background changes on a new load), and the conversion. A
 colour that can't be put in sRGB is taken as white, the web view's own.
 
 ```rust
-pub fn read_background(view: &WebView, then: impl FnOnce([u8; 3]) + 'static) {
+pub fn read_background(view: &WebView, then: impl Fn([u8; 3]) + 'static) {
     let webview: Retained<WKWebView> = Retained::into_super(view.webview());
     let colour: Option<Retained<NSColor>> = unsafe { msg_send![&*webview, underPageBackgroundColor] };
     let space: Option<Retained<AnyObject>> = unsafe { msg_send![objc2::class!(NSColorSpace), sRGBColorSpace] };
