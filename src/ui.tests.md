@@ -5693,6 +5693,30 @@ fn clearing_removes_the_damaged_histories_set_aside() {
 }
 ```
 
+With recording off (a damaged file that couldn't be moved aside),
+clearing turns it on again once the file is gone: here the data folder
+is a file, so the history can't be read or moved aside; then it is
+replaced by a folder, and after the clear a visit is written. This fails
+if a clear leaves recording off.
+
+```rust
+#[test]
+fn clearing_turns_recording_back_on() {
+    let base = folder("history-clear-recording");
+    let dir = base.join("data");
+    std::fs::write(&dir, "").unwrap();
+    let (mut history, aside) = History::open(&dir);
+    assert!(aside.is_some_and(|a| !a.saving), "recording off");
+    std::fs::remove_file(&dir).unwrap();
+    std::fs::create_dir(&dir).unwrap();
+    history.clear().unwrap();
+    history.commit("e1", "https://a.test/", true, 1);
+    assert!(matches!(history.end("e1"), Appended::Written(_)), "recording is on again");
+    assert_eq!(visits(&hist_text(&dir).unwrap()).len(), 1);
+    std::fs::remove_dir_all(&base).unwrap();
+}
+```
+
 ### A damaged history
 
 A damaged file is set aside as the navigator's is (D31, D44): renamed with

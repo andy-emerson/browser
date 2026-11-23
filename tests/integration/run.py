@@ -19541,9 +19541,13 @@ def scenario_trusted_cookies():
                             "the cookie probe to find mktA in e3's view", after=sel["t"])
         s["t r1-t"] = go(st, f"{b}/seen?at=r1-t")
         # A download from e3, with e1 trusted too: the trusted store's
-        # downloads are followed once.
+        # downloads are followed once, and placed by the browser's own
+        # download hook (D112, D123): a suggested name that isn't a plain
+        # file name ("..") is saved as `download` in ~/Downloads, which the
+        # run's home folder doesn't have until the hook makes it. Without
+        # the hook on the trusted store, WebKit's own default places it.
         t = time.time()
-        st.send("bar", {"type": "navigate", "input": f"{b}/dl/file?name=mk-trusted.txt&size=10&fill=x"})
+        st.send("bar", {"type": "navigate", "input": f"{b}/dl/file?name=..&size=10&fill=mk"})
         s["download"] = dl_latest(lambda i: i.get("state") == "finished", "the trusted page's download to finish", after=t)
         s["t download"] = t
         f2 = s["flip 2"] = flip(st, False)
@@ -19573,6 +19577,12 @@ def scenario_trusted_cookies():
     names = {i.get("id") for d in dl for i in dl_items(d)}
     check(f"{label}: a trusted page's download, with two trusted pages living, is listed once",
           bool(s.get("download")) and len(names) == 1, (s.get("download"), names))
+    saved = home1 / "Downloads" / "download"
+    got = s.get("download") or {}
+    check(f"{label}: ... placed by the browser's own hook (D112, D123): a name that isn't a plain file name is "
+          "saved as `download` in ~/Downloads, which the hook made",
+          got.get("path") == str(saved) and saved.is_file() and saved.read_bytes() == dl_body("mk", 10),
+          (got.get("path"), sorted(str(p.relative_to(home1)) for p in home1.rglob("*") if p.is_file())[:20]))
     t2 = s.get("flip 2") and s["flip 2"]["t"]
     again = cookies_sent(f"{b}/seen?at=r1-t", t2) if t2 else None
     check(f"{label}: flipped back, the page loads again without the trusted store's cookie",
@@ -19794,8 +19804,11 @@ def scenario_clear_data():
     list of trusted ones is empty after the clear (sign-ins-forgotten).
     WebKitGTK's own session copy can't be cleared by its public API, and
     is kept as WebKit does it (F5): /auth typed again is still sent the
-    credentials, with no box. That is the documented limit, checked as it
-    is, so an engine that one day clears it shows up here. A relaunch, trusted: mkcA doesn't come
+    credentials, with no box, and so is a trusted view made after the
+    clear (the switch flipped to untrusted and back, which ends e1's view
+    and builds a new one), since the copy is the shared trusted store's,
+    not a view's. That is the documented limit, checked as it is, so an
+    engine that one day clears it shows up here. A relaunch, trusted: mkcA doesn't come
     back (the clear reached the disk); mkcB does."""
     reset_server_log()
     label = "clear data"
@@ -19947,6 +19960,21 @@ def scenario_clear_data():
         g["loaded after"] = nav and finished(auth, nav["t"])
         g["asked after"] = [x for x in server_log() if x["path"] == "/auth" and x["t"] >= t3]
         g["t end"] = time.time()
+        # A trusted view made after the clear.
+        if not go(st, link):
+            return
+        f1 = flip(st, False)
+        if not (f1 and finished(link, f1["t"])):
+            return
+        f2 = flip(st, True)
+        if not (f2 and finished(link, f2["t"])):
+            return
+        g["new view"] = logged(is_event("entry-opened", entry="e1"), "e1's new trusted view", after=f2["t"])
+        t4 = g["t new"] = time.time()
+        nav = handled(st, "bar", {"type": "navigate", "input": auth})
+        g["new loaded"] = nav and finished(auth, nav["t"])
+        g["new asked"] = [x for x in server_log() if x["path"] == "/auth" and x["t"] >= t4]
+        g["t new end"] = time.time()
 
     steps_run(None, signin, data_dir=sdata)
     ta, tb = g.get("t again"), g.get("t again end")
@@ -19967,6 +19995,13 @@ def scenario_clear_data():
           "the clear: /auth is sent the credentials, loads, and no box is drawn",
           bool(g.get("loaded after")) and bool(asked) and all(x["auth"] == "Basic dWItdXNlcjp1Yi1wYXNz" for x in asked)
           and after_boxes == [], (asked, after_boxes))
+    asked = g.get("new asked") or []
+    t4, te = g.get("t new"), g.get("t new end")
+    new_boxes = [e for e in ev if t4 and te and e["event"] == "dialog-box" and t4 <= e["t"] < te]
+    check(f"{label}: ... and so does it for a trusted view made after the clear (the copy is the shared trusted "
+          "store's, until quit)",
+          bool(g.get("new view")) and bool(g.get("new loaded")) and bool(asked)
+          and all(x["auth"] == "Basic dWItdXNlcjp1Yi1wYXNz" for x in asked) and new_boxes == [], (asked, new_boxes))
 
     reset_server_log()
     write_rows(data, [("e2", ("e1", f"{b}/seen?at=after-clear", "page"), None)])
