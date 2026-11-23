@@ -645,7 +645,8 @@ fails. It doesn't make WebKit forget its own copy of a sign-in for the
 session (ForSession, "Dialogs"): WebKitGTK 2.52's public API has no call
 or website-data type for it, and it is kept as WebKit does it (option C,
 under "Dialogs"). The copy is the shared trusted context's, not a
-view's, so until quit every trusted page that reaches that server is
+view's, so until quit every trusted page that meets the same protection
+space (host, port and realm) is
 still sent the credentials after the clear, with no box, views made
 after the clear included (`clear-data` checks both).
 
@@ -2126,7 +2127,8 @@ untrusted view's store is its own and goes with it (D46, D126); a
 trusted view's is the saved store all trusted views share (D167, "The
 saved store"), so WebKit's copy of a trusted sign-in reaches every
 trusted page until quit, and a clear of cookies doesn't end it. The
-browser keeps it beyond the view too, until quit or such a clear (M5
+browser keeps it beyond the view too, until quit, or for a trusted
+sign-in until such a clear (M5
 T18, G28; "Kept until quit", below).
 
 ```rust
@@ -2324,7 +2326,7 @@ clearing cookies forgets the trusted ones (`forget_sign_ins`, below). An
 untrusted view's site-data store is its own and goes with it (D46), so
 WebKit's own keeping (ForSession) ends with the view; a trusted view's
 is the shared saved store's (D167), so WebKit's keeping lasts until quit
-for every trusted view. This is the browser's, across both.
+for every trusted view. Mako's own keeping covers both kinds of view.
 `SignInKey` is what a password is for, as a protection space is on
 macOS: the server's protocol, host and port, its realm, the sign-in
 scheme, and whether it is a proxy, read from WebKit's request; and the
@@ -2418,7 +2420,8 @@ store"). It logs how many it forgot and how many of that trust are left
 (`sign-ins-forgotten`), for the `clear-data` scenario. WebKit's own copy
 of a sign-in for the session is not ours to forget, and stays until quit
 (the coordinator's option C, 2026-11-23, following F5: kept as WebKit
-does it), so every trusted page reaching that server, a view made after
+does it), so every trusted page meeting the same protection space, a
+view made after
 the clear included, is still sent the credentials, with no box: a
 documented limit on Linux, which `clear-data` checks as it is.
 

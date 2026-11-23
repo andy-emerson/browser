@@ -959,8 +959,8 @@ following the Human's F5: kept as WebKit does it; logged for the Human,
 with ending the trusted pages or answering without WebKit's copy as the
 alternatives). A known limit on Linux: WebKitGTK has no public call that
 clears a session's credentials, and the copy is the shared trusted
-store's, not a view's, so until quit every trusted page that reaches that
-server is still sent the credentials after the clear, with no box, views
+store's, not a view's, so until quit every trusted page that meets the
+same protection space (host, port and realm) is still sent the credentials after the clear, with no box, views
 made after the clear included (the `clear-data` scenario checks both as
 they are). On macOS, whether
 WebKit's copy goes with the store's data is unchecked. Or its cache,
@@ -968,8 +968,8 @@ the other choice. Cookies and
 site data are what Chrome and Firefox clear under that name. HSTS is
 where Mako differs: it never clears it, on either system, because macOS
 has no public type for it and the two systems should behave the same
-(Chrome clears it with the cache, Firefox with both, the T6 reviewer
-found). Keeping it costs little, since public sites are reached over
+(as far as was checked, Chrome clears it with the cache and Firefox with
+both, unconfirmed). Keeping it costs little, since public sites are reached over
 HTTPS only anyway (D9). That HSTS survives a clear is unchecked: the test
 server sends no HSTS header on a host whose certificate WebKit trusts,
 and D9 refuses the plain-HTTP address that would show an upgrade. Each is cleared by the engine's own call,
