@@ -105,7 +105,7 @@ AppKit's bindings (`objc2-app-kit`, a dependency); not built yet.
 
 ```rust
 impl Container {
-    pub fn dim(&self, _over: &[Rect]) {}
+    pub fn dim(&self, _over: &[Rect], _clear: Option<Rect>) {}
 }
 ```
 
@@ -116,6 +116,31 @@ do. The function exists so that `wrapper/mod.md` can call it on every platform.
 
 ```rust
 pub fn place(_view: &WebView, _x: i32, _y: i32, _width: i32, _height: i32, _seen: bool) {}
+```
+
+### Over the others
+
+The views tile the window (`ui.md`), all but one: the downloads panel
+(D172) lies over the pages. AppKit draws a view's later subviews over its
+earlier ones, and wry adds each web view to the window's content view as
+it is built (`build_as_child`), so a page's view built after the panel's,
+which is made at launch, would cover it. `raise` moves a view to the
+front of its superview's subviews, above all its siblings, each time
+main shows the panel: AppKit's `addSubview:positioned:relativeTo:` with
+no sibling named, which for a view already there only reorders it. The
+drop targets laid over the bar and a launcher (`Over`, under "Dialogs";
+"Taking drops on the launcher and the bar") are left where they are,
+over their own views, so the panel, raised after the launcher's, is over
+the launcher's too; it isn't over the bar. Unbuilt and unchecked on a Mac (M5 part 2, T3): that the
+reordering keeps the view's first responder and its page.
+
+```rust
+pub fn raise(view: &WebView) {
+    let webview: Retained<NSView> = Retained::into_super(Retained::into_super(view.webview()));
+    if let Some(parent) = unsafe { webview.superview() } {
+        parent.addSubview_positioned_relativeTo(&webview, objc2_app_kit::NSWindowOrderingMode::Above, None);
+    }
+}
 ```
 
 ### The divider

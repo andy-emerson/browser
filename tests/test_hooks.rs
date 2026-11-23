@@ -240,9 +240,10 @@ fn window_mako_screen_is_only_in_a_test_hooks_build() {
 
 // D59's scope (the Human, 2026-11-17, M4 code review MN-P6, ruled B):
 // state that only the test hooks read is in a test-hooks build only. In
-// main, that is whether the bar's and the pane's pages have said they are
-// ready (`bar_ready`, `pane_ready`, read only by `ui-rects` and used to
-// time `MAKO_TEST_CHROME_NAV`) and the number of the bar's last state
+// main, that is whether the bar's, the pane's and the downloads panel's
+// pages have said they are ready (`bar_ready`, `pane_ready`,
+// `panel_ready`, M5 part 2's T3), read only by `ui-rects` and used to
+// time `MAKO_TEST_CHROME_NAV`, and the number of the bar's last state
 // (`bar_seq`, for the `address` and `bar-updated` events). A plain build
 // must hold none of them. The binary is the debug build Cargo makes for
 // this test, whose debug information (in the binary, or on macOS gathered
@@ -253,12 +254,12 @@ fn window_mako_screen_is_only_in_a_test_hooks_build() {
 // the same way, so the search can't pass by finding no names at all (a
 // binary without debug information, or on macOS debug information that
 // `dsymutil` couldn't gather). In a test-hooks build nothing is asserted
-// of the three: where they live there is the code's choice. Fails on
-// master before M5 T6 (all three found). A launcher's own flag
+// of them: where they live there is the code's choice. Fails on
+// master before M5 T6 (the three then found). A launcher's own flag
 // (`LauncherView::ready`) has a name too common to search for:
 // main.tests.md checks it.
 
-const TEST_ONLY_STATE: &[&str] = &["bar_ready", "pane_ready", "bar_seq"];
+const TEST_ONLY_STATE: &[&str] = &["bar_ready", "pane_ready", "panel_ready", "bar_seq"];
 
 fn names(hay: &[u8], name: &str) -> bool {
     contains(hay, &format!("\0{name}\0"))

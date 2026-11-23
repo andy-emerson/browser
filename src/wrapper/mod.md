@@ -16,7 +16,8 @@ the same way everywhere lives behind this boundary, in one module per
 platform (D49). Each platform's document takes these in this order:
 
 - the **container** the views are placed in, how a view is moved and
-  sized inside it, the dimming of an unfocused view, and the dividers
+  sized inside it, how the downloads panel is put over the others
+  (`raise`, D172), the dimming of an unfocused view, and the dividers
   between a row's pages;
 - **building a content view**, with the engine's report of the main
   frame's failed load (`LoadFailed`), a new page's view built for the page
@@ -72,7 +73,7 @@ can't depend on the binary, and so its tests run as unit tests.
 
 Both modules offer the same items, in the order above: `Container` (with
 its `build`, `dim`, `add_divider`, `set_focusable` and
-`watch_full_screen`), `place`, `Divider`
+`watch_full_screen`), `place`, `raise`, `Divider`
 (with its `place`), `build_content`, `created`, `on_click`, `guard_drags`, `take_drops`, `LOADS_FOLDERS`,
 `ContentRules` (with its `add_to` and `remove_from`), `RuleStore`, `rule_store`, `compile_content_rules`,
 `load_content_rules`, `load_content_rules_later`, `forget_content_rules`,
@@ -229,7 +230,8 @@ sent through tao's proxy. They are defined here, beside the views that send
 them, so the wrapper never names anything of `main`'s. An event from a
 page's view or shell carries its view key (under "View keys").
 
-The bar's messages are `Chrome`, the pane's `Pane`, and what a drag from
+The bar's messages are `Chrome`, the pane's `Pane`, the downloads
+panel's `Downloads` (D172), a press in the pane `PaneClicked`, and what a drag from
 outside dropped on the bar is `BarDropped`: the one item the bar took
 (`bar_drops`, below), a file's address included (M5 Q10), unchecked, and
 whether it came from one of our views (D147; M5 T12).
@@ -255,6 +257,8 @@ steps"), a target and its message; a plain build has no such event.
 pub enum AppEvent {
     Chrome(ChromeMessage),
     Pane(PaneMessage),
+    Downloads(DownloadsMessage),
+    PaneClicked,
     BarDropped { item: String, from_view: bool },
     View { key: ViewKey, event: ViewEvent },
     Divider(usize, f64),
@@ -346,12 +350,13 @@ Every web view in the window is built here, and this is where web content
 is kept apart from the browser's trusted code (D7). Views come in two kinds:
 
 - **Trusted views** are the browser's own: the navigation bar, the menu
-  pane, the launchers New opens (D118), the terminals and the error pages
-  (D141). They load only
+  pane, the downloads panel (D172), the launchers New opens (D118), the
+  terminals and the error pages (D141). They load only
   pages bundled into the browser, served from the browser's own `app`
   scheme with a strict Content-Security-Policy. Each gets a message bridge
   to Rust, and every message it sends is validated (by `ui.md` for the bar,
-  the pane and the launcher, by `viewer.md` for a terminal) and dropped if
+  the pane, the downloads panel and the launcher, by `viewer.md` for a
+  terminal) and dropped if
   it isn't valid. They never navigate away from that page, never show
   their page a drag from outside (D45; the launcher and the bar take one
   natively, D118, M5 T12), open no windows, have no developer tools, and keep no data on
@@ -364,7 +369,7 @@ is kept apart from the browser's trusted code (D7). Views come in two kinds:
   a new page a page opens, which shares its opener's (D126).
 
 The bridge is made in one place only, `build_trusted_view`, and the bar,
-the pane, the launchers, the terminals and the error pages are all built
+the pane, the downloads panel, the launchers, the terminals and the error pages are all built
 through it. `tests/no_bridge.rs`
 holds this section to that: it fails if `build_content_view` ever gains a
 message handler or a custom scheme, or if a bridge is made anywhere else.
@@ -404,7 +409,7 @@ use wry::http::{header, Request, Response};
 use wry::{NewWindowFeatures, NewWindowResponse, PageLoadEvent, WebView, WebViewBuilder};
 
 use crate::testlog;
-use mako::ui::{ChromeMessage, DownloadEvent, ErrorPageMessage, LauncherMessage, PaneMessage, ViewNavigator};
+use mako::ui::{ChromeMessage, DownloadEvent, DownloadsMessage, ErrorPageMessage, LauncherMessage, PaneMessage, ViewNavigator};
 use mako::viewer::{Ended, TerminalMessage};
 use mako::{ui, viewer};
 ```
@@ -569,9 +574,34 @@ fn bar_drops(send: impl Fn(AppEvent) + 'static) -> Drops {
 }
 ```
 
+The pane also reports a press on it (`wrapper::on_click`, as a page's
+view does) as `PaneClicked`, which closes the downloads panel, as a press
+anywhere outside it does (D172); its page sends no message for a press
+that changes nothing.
+
 ```rust
 pub fn build_pane(container: &Container, proxy: EventLoopProxy<AppEvent>) -> wry::Result<WebView> {
-    build_trusted_view(container, PANE_PAGE, "pane", proxy, None, None, |raw| ui::parse_pane(raw).map(AppEvent::Pane))
+    let to = proxy.clone();
+    let view = build_trusted_view(container, PANE_PAGE, "pane", proxy, None, None, |raw| {
+        ui::parse_pane(raw).map(AppEvent::Pane)
+    })?;
+    // Fails only once the event loop has ended; nothing to do then.
+    crate::wrapper::on_click(&view, move || drop(to.send_event(AppEvent::PaneClicked)));
+    Ok(view)
+}
+```
+
+The downloads panel (D172) is the list of this run's downloads, in a view
+of its own that main places over the pages, under the bar's Downloads
+button, while it is open (`ui::downloads_panel`), so the page under it
+isn't moved. Its messages are its own (`ui::parse_downloads`): it can't
+send the bar's.
+
+```rust
+pub fn build_downloads(container: &Container, proxy: EventLoopProxy<AppEvent>) -> wry::Result<WebView> {
+    build_trusted_view(container, DOWNLOADS_PAGE, "downloads", proxy, None, None, |raw| {
+        ui::parse_downloads(raw).map(AppEvent::Downloads)
+    })
 }
 ```
 
@@ -713,6 +743,7 @@ The pages trusted views load, by their path on that origin:
 ```rust
 const BAR_PAGE: &str = "/index.html";
 const PANE_PAGE: &str = "/pane.html";
+const DOWNLOADS_PAGE: &str = "/downloads.html";
 const LAUNCHER_PAGE: &str = "/launcher.html";
 const TERMINAL_PAGE: &str = "/terminal.html";
 const ERROR_PAGE: &str = "/error.html";
@@ -745,7 +776,7 @@ the browser with `include_bytes!`, so nothing is read from disk at run time.
 Each file comes with its content type and the Content-Security-Policy it is
 served with:
 
-- The bar, the pane, the launcher and the error page are single,
+- The bar, the pane, the downloads panel, the launcher and the error page are single,
   self-contained pages (the launcher's is `assets/launcher/launcher.html`,
   the error page's `assets/error/error.html`). Their policy,
   `PAGE_CSP`, allows nothing to load (`default-src 'none'`) except the
@@ -769,6 +800,7 @@ fn bundled(path: &str) -> Option<(&'static [u8], &'static str, &'static str)> {
     Some(match path {
         BAR_PAGE => (include_bytes!("../../assets/chrome/index.html"), HTML, PAGE_CSP),
         PANE_PAGE => (include_bytes!("../../assets/chrome/pane.html"), HTML, PAGE_CSP),
+        DOWNLOADS_PAGE => (include_bytes!("../../assets/chrome/downloads.html"), HTML, PAGE_CSP),
         LAUNCHER_PAGE => (include_bytes!("../../assets/launcher/launcher.html"), HTML, PAGE_CSP),
         ERROR_PAGE => (include_bytes!("../../assets/error/error.html"), HTML, PAGE_CSP),
         TERMINAL_PAGE => (include_bytes!("../../assets/terminal/terminal.html"), HTML, TERMINAL_CSP),
@@ -1590,7 +1622,9 @@ impl ViewSender {
 
 A click on a content view, a launcher, a terminal or an error page is reported by the platform
 (`wrapper::on_click`) and sent to the event loop as `Clicked`, with the
-view's key, so `main.rs` can move the focus to it (D38).
+view's key, so `main.rs` can move the focus to it (D38). A press on the
+pane is reported the same way, as `PaneClicked` (`build_pane`), so that it
+closes the downloads panel (D172).
 
 ```rust
 fn report_clicks(view: &WebView, to: &ViewSender) {

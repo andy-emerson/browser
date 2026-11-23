@@ -5643,7 +5643,7 @@ button, or a close misreports a change.
 fn the_downloads_panel_drops_over_the_page() {
     assert_eq!(DOWNLOADS_WIDTH, 380);
     assert_eq!(DOWNLOADS_INSET, 8, "the bar's own padding at its right end (index.html's nav)");
-    assert!(DOWNLOADS_HEIGHT <= MIN_HEIGHT - BAR_HEIGHT, "it fits below the bar at the minimum height");
+    const { assert!(DOWNLOADS_HEIGHT <= MIN_HEIGHT - BAR_HEIGHT, "it fits below the bar at the minimum height") };
     let panel = |w: u32| Rect { x: w - DOWNLOADS_INSET - DOWNLOADS_WIDTH, y: BAR_HEIGHT, width: DOWNLOADS_WIDTH, height: DOWNLOADS_HEIGHT };
     let rows = vec![row("r1", "", page("p1", Kind::Page), Some(page("p2", Kind::Page)))];
     for (w, h, pane, nav) in [

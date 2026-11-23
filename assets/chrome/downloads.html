@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Downloads</title>
+<style>
+/* The downloads panel (D172): this run's downloads, in a view of its own
+   that drops from the bar's Downloads button over the page (ui.md,
+   downloads_panel). The view is the panel: its frame is the page's edge.
+   Greys only, in both schemes, as the bar's. */
+:root {
+  --bg: #f4f4f4; --line: #dcdcdc; --text: #1e1e1e; --muted: #5f5f5f; --button: #3e3e3e;
+  --hover: #e6e6e6; --focus: #5e5e5e;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #242424; --line: #3c3c3c; --text: #ededed; --muted: #a4a4a4; --button: #d6d6d6;
+    --hover: #333333; --focus: #a4a4a4;
+  }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--text);
+  font: 14px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, system-ui, sans-serif; user-select: none; }
+body { display: flex; flex-direction: column; border: 1px solid var(--line); border-top: 0; }
+h1 { margin: 0; padding: 10px 12px 6px; font-size: 13px; font-weight: 600; line-height: 1.2; }
+#list { flex: 1; min-height: 0; overflow-y: auto; padding: 0 8px 4px; }
+ol { list-style: none; margin: 0; padding: 0; }
+li { display: flex; align-items: center; gap: 6px; min-height: 44px; padding: 4px; border-bottom: 1px solid var(--line); }
+li:last-child { border-bottom: 0; }
+.what { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.2; }
+.status { color: var(--muted); font-size: 12px; line-height: 1.2; }
+button { height: 28px; padding: 0 8px; border: 0; border-radius: 6px; background: transparent; color: var(--button);
+  font: inherit; font-size: 12px; cursor: pointer; }
+button:hover:not(:disabled) { background: var(--hover); }
+button:disabled { opacity: 0.35; cursor: default; }
+/* The keyboard's ring is a grey of our own, never the engine's accent (B56). */
+button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.empty { color: var(--muted); padding: 12px 4px; line-height: 1.2; }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<h1>Downloads</h1>
+<section id="list" aria-label="Downloads">
+  <ol></ol>
+  <div class="empty" hidden>No downloads yet</div>
+</section>
+<script>
+"use strict";
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const send = (msg) => window.ipc.postMessage(JSON.stringify(msg));
+
+  // A size in bytes, for the list.
+  const size = (n) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(0)} KB`
+    : `${(n / 1048576).toFixed(1)} MB`;
+  const STATES = { finished: "Finished", failed: "Failed", cancelled: "Cancelled" };
+  // A control on an item: a small button sending `type` for its id, named
+  // for the tests by its data-mako ("cancel-d3"), since it has no id of its
+  // own.
+  const control = (label, type, id) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = label;
+    b.dataset.mako = `${type.replace("-download", "")}-${id}`;
+    b.addEventListener("click", () => send({ type, id }));
+    return b;
+  };
+
+  // Each download's row, by id, made once and then only updated: the list
+  // is sent again at every bit of progress, and a row made afresh each time
+  // would replace a button between the press and the release of a click on
+  // it, and the click would be lost. Its buttons never appear or disappear
+  // (D121's rule): each is made with the row and stays, disabled while it
+  // doesn't apply, so a click on it sends nothing. A button the platform
+  // never has (Pause and Resume on Linux) is never made.
+  const rows = new Map();
+  function row(id, list) {
+    if (rows.has(id)) return rows.get(id);
+    const li = document.createElement("li");
+    const what = document.createElement("div");
+    what.className = "what";
+    const name = document.createElement("span");
+    name.className = "name";
+    const status = document.createElement("span");
+    status.className = "status";
+    what.append(name, status);
+    const pause = list.pause ? control("Pause", "pause-download", id) : null;
+    const resume = list.pause ? control("Resume", "resume-download", id) : null;
+    const cancel = control("Cancel", "cancel-download", id);
+    li.append(what, ...[pause, resume].filter(Boolean), cancel);
+    const r = { li, name, status, pause, resume, cancel };
+    rows.set(id, r);
+    return r;
+  }
+
+  // The downloads list (`ui::DownloadsState`), newest first. A name comes
+  // from the page that started the download, so it is only ever set as
+  // text. Rows are kept in the list's order; a row already in its place
+  // isn't moved, and only what changed in it is set.
+  function render(list) {
+    const ol = $("list").querySelector("ol");
+    list.items.forEach((item, i) => {
+      const r = row(item.id, list);
+      const set = (el, key, value) => { if (el[key] !== value) el[key] = value; };
+      set(r.name, "textContent", item.name ?? "Starting…");
+      set(r.name, "title", item.path ?? "");
+      const got = item.total ? `${size(item.received)} of ${size(item.total)}` : size(item.received);
+      set(r.status, "textContent", STATES[item.state] ?? (item.state === "paused" ? `Paused, ${got}` : got));
+      if (r.pause) set(r.pause, "disabled", item.state !== "running");
+      if (r.resume) set(r.resume, "disabled", item.state !== "paused");
+      set(r.cancel, "disabled", !(item.state === "running" || item.state === "paused"));
+      if (ol.children[i] !== r.li) ol.insertBefore(r.li, ol.children[i] ?? null);
+    });
+    $("list").querySelector(".empty").hidden = list.items.length > 0;
+  }
+
+  // Called by Rust. Only displayed, never trusted back.
+  window.mako = {
+    // The downloads list's state (`ui::DownloadsState`).
+    downloads(list) { render(list); },
+  };
+
+  // Escape closes the panel (D172). The panel has the keyboard while it is
+  // open (main.md, arrange), so Escape comes here.
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      send({ type: "close" });
+    }
+  });
+  // The panel never takes a drop (D7, D45).
+  for (const ev of ["dragover", "drop"]) document.addEventListener(ev, (e) => e.preventDefault());
+
+  send({ type: "ready" });
+})();
+</script>
+</body>
+</html>

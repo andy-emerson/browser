@@ -74,7 +74,7 @@ that holds the focus (under "Keeping the focus").
 ```rust
 pub struct Container {
     fixed: gtk::Fixed,
-    dim: Rc<RefCell<Vec<Rect>>>,
+    dim: Dimming,
     focused: Focused,
 }
 ```
@@ -113,35 +113,55 @@ which was the box, and then looks only up its parents, which don't
 include the view, so a drop on the dimmed half reached nothing (B42). Now
 a drop on any page of the row reaches that page (D148).
 
+Painted over everything, it would be painted over the downloads panel
+too (D172), the one view that lies over a page, which isn't dimmed: so
+the panel's rectangle, while it is open, is left out of the painting (a
+clip of the whole container less that rectangle, by the even-odd rule).
+
 `new_dim` connects the painting, after the `Fixed`'s own `draw` handler,
-which draws the views, and returns the rectangles it paints, which start
-as none.
+which draws the views, and returns what it paints: the rectangles, which
+start as none, and the one left out, none to start.
 
 ```rust
-fn new_dim(fixed: &gtk::Fixed) -> Rc<RefCell<Vec<Rect>>> {
-    let dim: Rc<RefCell<Vec<Rect>>> = Rc::default();
+type Dimming = Rc<RefCell<(Vec<Rect>, Option<Rect>)>>;
+
+fn new_dim(fixed: &gtk::Fixed) -> Dimming {
+    let dim: Dimming = Rc::default();
     let over = dim.clone();
     fixed.connect_local("draw", true, move |args| {
         let cr = args[1].get::<gtk::cairo::Context>().expect("draw is given a cairo context");
+        let fixed = args[0].get::<gtk::Fixed>().expect("draw is the Fixed's");
+        let (rects, clear) = &*over.borrow();
+        if let Some(c) = clear {
+            let a = fixed.allocation();
+            cr.set_fill_rule(gtk::cairo::FillRule::EvenOdd);
+            cr.rectangle(0.0, 0.0, a.width() as f64, a.height() as f64);
+            cr.rectangle(c.x as f64, c.y as f64, c.width as f64, c.height as f64);
+            cr.clip();
+            cr.set_fill_rule(gtk::cairo::FillRule::Winding);
+        }
         cr.set_source_rgba(0.0, 0.0, 0.0, 0.5);
-        for r in over.borrow().iter() {
+        for r in rects {
             cr.rectangle(r.x as f64, r.y as f64, r.width as f64, r.height as f64);
         }
         let _ = cr.fill();
+        cr.reset_clip();
         Some(false.to_value())
     });
     dim
 }
 ```
 
-`dim` sets the rectangles to paint, none for none, and has the `Fixed`
-drawn again where they changed.
+`dim` sets the rectangles to paint, none for none, and the one to leave
+out (`clear`, the open downloads panel's), and has the `Fixed` drawn
+again where they changed.
 
 ```rust
 impl Container {
-    pub fn dim(&self, over: &[Rect]) {
-        if *self.dim.borrow() != over {
-            *self.dim.borrow_mut() = over.to_vec();
+    pub fn dim(&self, over: &[Rect], clear: Option<Rect>) {
+        let now = (over.to_vec(), clear);
+        if *self.dim.borrow() != now {
+            *self.dim.borrow_mut() = now;
             self.fixed.queue_draw();
         }
     }
@@ -169,6 +189,24 @@ pub fn place(view: &WebView, x: i32, y: i32, width: i32, height: i32, seen: bool
     webview.queue_resize();
     if let Some(dialogs) = dialogs_of(&webview) {
         dialogs.follow(x, y, width, height, seen);
+    }
+}
+```
+
+### Over the others
+
+The views tile the window (`ui.md`), all but one: the downloads panel
+(D172) lies over the pages. GTK stacks a widget's window made later over
+its siblings, and a page's view, a dialog's panel and a divider can be
+made after the panel's view, which is made at launch, so `raise` puts a
+view's window over every sibling's, each time main shows the panel. A
+view not yet realized has no window, and nothing to raise; it is
+realized when first shown.
+
+```rust
+pub fn raise(view: &WebView) {
+    if let Some(window) = view.webview().window() {
+        window.raise();
     }
 }
 ```

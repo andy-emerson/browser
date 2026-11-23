@@ -216,8 +216,8 @@ Everything that happens in a view arrives at the event loop as an
 sends an event through tao's proxy rather than touching the browser's state
 itself. The events are defined by the wrapper, which builds the views that
 send them (`wrapper/mod.md`, "Events"), so the dependency points only from
-main to the wrapper. Messages from the bar and the pane have already been
-validated by the UI (`ui.md`) before they become events.
+main to the wrapper. Messages from the bar, the pane and the downloads
+panel have already been validated by the UI (`ui.md`) before they become events.
 
 An event from a page's view or shell carries that view's key: the page's id
 and the view's generation, a number that is new for every view the browser
@@ -249,9 +249,9 @@ once the loop has ended, when there is no one left to tell.
 
 - the window, and the platform container the views are placed in;
 - the event loop proxy, which every view and shell is given to send events;
-- the bar and pane views, and the dividers between the shown pages, one
-  fewer than a row holds at most (`ui::MAX_PAGES`), each placed or hidden
-  as the layout says;
+- the bar and pane views, the downloads panel's view (`panel`, D172), and
+  the dividers between the shown pages, one fewer than a row holds at
+  most (`ui::MAX_PAGES`), each placed or hidden as the layout says;
 - `ui`, what the UI holds (`ui::Ui`): the navigator's rows, the pane's
   state, the dividers' split and what the bar was last sent;
 - `running`, the running view of each page that has one, by page id;
@@ -275,8 +275,9 @@ once the loop has ended, when there is no one left to tell.
   one (`wrapper::Downloads`); the list the bar shows of them is the UI's
   (`ui.downloads`); and
 - in a test-hooks build only, what only the test hooks read (D59):
-  whether the bar's and the pane's pages have said they are ready
-  (`bar_ready`, `pane_ready`; see "Our views' navigation"), and the number
+  whether the bar's, the pane's and the downloads panel's pages have said
+  they are ready (`bar_ready`, `pane_ready`, `panel_ready`; see "Our
+  views' navigation"), and the number
   of the last state sent to the bar (`bar_seq`, `bar_number`).
 
 ```rust
@@ -286,6 +287,7 @@ struct Browser {
     proxy: EventLoopProxy<AppEvent>,
     bar: WebView,
     pane: WebView,
+    panel: WebView,
     dividers: Vec<wrapper::Divider>,
     ui: ui::Ui,
     running: HashMap<String, Running>,
@@ -301,6 +303,8 @@ struct Browser {
     bar_ready: bool,
     #[cfg(feature = "test-hooks")]
     pane_ready: bool,
+    #[cfg(feature = "test-hooks")]
+    panel_ready: bool,
     #[cfg(feature = "test-hooks")]
     bar_seq: u64,
 }
@@ -495,7 +499,7 @@ from before (`Lists::open`), and the navigator from its
 file (`ui::NavigatorFile::read`), logging a damaged file set aside. The
 trust switch starts untrusted, at every launch: it is never stored (D154).
 Then
-it builds the bar, the pane and the dividers, each of which sends each
+it builds the bar, the pane, the downloads panel (D172) and the dividers, each of which sends each
 motion of a drag of it to the event loop with its place, and the downloads, which send what the engine
 reports of each to the event loop. Generations start at 1.
 
@@ -525,6 +529,7 @@ impl Browser {
         let notice = [move_notice, aside.map(|a| a.notice)].into_iter().flatten().collect::<Vec<_>>().join(" ");
         let bar = wrapper::build_bar(&container, proxy.clone()).expect("navigation bar");
         let pane = wrapper::build_pane(&container, proxy.clone()).expect("menu pane");
+        let panel = wrapper::build_downloads(&container, proxy.clone()).expect("downloads panel");
         let dividers = (0..ui::MAX_PAGES - 1)
             .map(|i| {
                 let drag = proxy.clone();
@@ -559,6 +564,7 @@ impl Browser {
             proxy,
             bar,
             pane,
+            panel,
             dividers,
             ui,
             running: HashMap::new(),
@@ -573,6 +579,8 @@ impl Browser {
             bar_ready: false,
             #[cfg(feature = "test-hooks")]
             pane_ready: false,
+            #[cfg(feature = "test-hooks")]
+            panel_ready: false,
             #[cfg(feature = "test-hooks")]
             bar_seq: 0,
         };
@@ -853,7 +861,9 @@ browser ends:
   browser before then (see "The program"), so the event never reaches
   it.
 - A resize rearranges the views (`resized`).
-- Messages from the bar and the pane go to their handlers, what was
+- Messages from the bar, the pane and the downloads panel go to their
+  handlers, a press on the pane closes the downloads panel
+  (`close_downloads`, under "The downloads panel"), what was
   dropped on the bar to `bar_dropped` (under "Messages from the bar"), a motion
   of a divider to `drag_divider`, a download's event to the downloads
   list (`download_changed`), a new page's view built to `adopt`
@@ -885,6 +895,8 @@ impl Browser {
             }
             Event::UserEvent(AppEvent::Chrome(message)) => self.handle_chrome(message),
             Event::UserEvent(AppEvent::Pane(message)) => self.handle_pane(message),
+            Event::UserEvent(AppEvent::Downloads(message)) => self.handle_downloads(message),
+            Event::UserEvent(AppEvent::PaneClicked) => self.close_downloads(false),
             Event::UserEvent(AppEvent::BarDropped { item, from_view }) => self.bar_dropped(&item, from_view),
             Event::UserEvent(AppEvent::Divider(divider, x)) => self.drag_divider(divider, x),
             Event::UserEvent(AppEvent::Download { id, event }) => self.download_changed(id, event),
@@ -974,15 +986,13 @@ which `apply` builds and shows. `toggle_pane` opens or closes the pane, which ch
 views are arranged again, and the bar shows the pane's new state. The pane
 is sent its state whichever way it went: that keeps it current without
 depending on whether a hidden page runs the scripts it is sent, which is
-unchecked. The downloads list opens and closes the same
-way (`toggle_downloads`): it shows in the bar's view, which is taller while
-it is open (`ui::bar_height`). Cancelling, pausing or resuming a download
-names it by the number of the id the list gave it (the message holds the
-number `ui::parse` read), and the platform does it (`wrapper::Downloads`).
-The shield's toggle goes to `toggle_trust` (see "Trust"). The notice
-icon's panel (D141) opens and closes the same way as the downloads list,
-in the bar's view, made taller for it (`notice_panel`): the browser holds
-whether it is open, and the bar's page shows what it is told. While the error page shows (D141), Back
+unchecked. The downloads panel opens and closes the same
+way (`toggle_downloads`), and closes on a press in the bar outside its
+button (`close-downloads`, `close_downloads`, under "The downloads
+panel"). The shield's toggle goes to `toggle_trust` (see "Trust"). The notice
+icon's panel (D141) opens and closes in the bar's view, made taller for
+it (`notice_panel`): the browser holds whether it is open, and the bar's
+page shows what it is told. While the error page shows (D141), Back
 leaves it where there is something before it (`leave_refusal`), Reload
 tries a failed load's address again (`retry_refusal`, D174), and Forward
 and Stop, greyed in the bar, change nothing, nor does Reload on a refused
@@ -1007,10 +1017,8 @@ impl Browser {
                 self.apply();
             }
             ChromeMessage::ToggleDownloads {} => self.toggle_downloads(),
+            ChromeMessage::CloseDownloads {} => self.close_downloads(false),
             ChromeMessage::NoticePanel { open } => self.notice_panel(open),
-            ChromeMessage::CancelDownload { id } => self.downloads.cancel(id),
-            ChromeMessage::PauseDownload { id } => self.downloads.pause(id),
-            ChromeMessage::ResumeDownload { id } => self.downloads.resume(id),
             ChromeMessage::Navigate { input } => self.navigate_typed(&input),
             ChromeMessage::Back {} => {
                 if !self.leave_refusal() {
@@ -1044,12 +1052,13 @@ impl Browser {
 }
 ```
 
-The notice panel and the downloads list take the same room in the bar's
-view, so only one is open at a time: the panel opening closes the list,
-and the list opening closes the panel (above). The bar's page asks; only
-a change is acted on: the views are arranged, and the bar's page told
-whether to show the panel (`push_notice_panel`), so the panel is drawn
-only while the bar's view has room for it.
+Only one of the notice panel and the downloads panel is open at a time,
+both dropping below the bar's right half: the notice panel opening
+closes the downloads panel, and the downloads panel opening closes the
+notice panel (above). The bar's page asks; only a change is acted on:
+the views are arranged, and the bar's page told whether to show the
+notice panel (`push_notice_panel`), so the panel is drawn only while the
+bar's view has room for it.
 
 ```rust
 impl Browser {
@@ -1057,8 +1066,7 @@ impl Browser {
         if !self.ui.set_notice_open(open) {
             return;
         }
-        if open && self.ui.downloads.is_open() {
-            self.ui.downloads.toggle();
+        if open && self.ui.downloads.close() {
             self.push_downloads();
         }
         self.arrange();
@@ -1069,21 +1077,6 @@ impl Browser {
         let open = self.ui.notice_open();
         testlog::event!("notice-panel", { "open": open });
         let _ = self.bar.evaluate_script(&format!("window.mako && window.mako.noticePanel({open});"));
-    }
-}
-```
-
-A download's event (`AppEvent::Download`) changes its item in the list
-(`ui::DownloadList::apply`), and the bar is sent the list only if it
-changed. A download is not a page's: it goes on, and stays listed, after
-the page that started it is closed or navigated.
-
-```rust
-impl Browser {
-    fn download_changed(&mut self, id: u64, event: ui::DownloadEvent) {
-        if self.ui.downloads.apply(id, event) {
-            self.push_downloads();
-        }
     }
 }
 ```
@@ -1212,6 +1205,70 @@ impl Browser {
 }
 ```
 
+## The downloads panel
+
+The downloads panel (D172) is the list of this run's downloads, in a view
+of its own over the page, under the bar's Downloads button. When its page
+says it is ready it is sent the list; in a test-hooks build, the first
+time, it is also given the test hooks' navigation (`ready_once`). Escape
+in it asks to close it (`close`), and its controls cancel, pause or
+resume a download, named by the number of the id the list gave it (the
+message holds the number `ui::parse_downloads` read); the platform does
+it (`wrapper::Downloads`). A message from it is logged as
+`downloads-message`.
+
+`close_downloads` closes the panel, if it is open: on Escape, on a press
+in the bar outside the button, and on a press on anything else outside
+it: a page, a terminal, a launcher or an error page (`clicked`), or the
+pane (`AppEvent::PaneClicked`). A press in the panel itself closes
+nothing. Only a change is acted on: the views are arranged and the panel
+and the bar told. The panel had the keyboard (`arrange`), and closing it
+on Escape gives it back to the focused page (`keyboard`), as the
+arrangement does. A press in the bar or the pane has already given that
+view the keyboard, and the arrangement leaves it there: given back to
+the page, it would be taken from the address field just clicked into.
+
+```rust
+impl Browser {
+    fn handle_downloads(&mut self, message: ui::DownloadsMessage) {
+        testlog::event!("downloads-message", { "message": format!("{message:?}") });
+        match message {
+            ui::DownloadsMessage::Ready {} => {
+                #[cfg(feature = "test-hooks")]
+                ready_once(&mut self.panel_ready, &self.panel);
+                self.push_downloads();
+            }
+            ui::DownloadsMessage::Close {} => self.close_downloads(true),
+            ui::DownloadsMessage::CancelDownload { id } => self.downloads.cancel(id),
+            ui::DownloadsMessage::PauseDownload { id } => self.downloads.pause(id),
+            ui::DownloadsMessage::ResumeDownload { id } => self.downloads.resume(id),
+        }
+    }
+
+    fn close_downloads(&mut self, keyboard: bool) {
+        if self.ui.downloads.close() {
+            self.arrange_for(keyboard);
+            self.push_downloads();
+        }
+    }
+}
+```
+
+A download's event (`AppEvent::Download`) changes its item in the list
+(`ui::DownloadList::apply`), and the panel is sent the list only if it
+changed. A download is not a page's: it goes on, and stays listed, after
+the page that started it is closed or navigated.
+
+```rust
+impl Browser {
+    fn download_changed(&mut self, id: u64, event: ui::DownloadEvent) {
+        if self.ui.downloads.apply(id, event) {
+            self.push_downloads();
+        }
+    }
+}
+```
+
 ## Messages from the pane
 
 Each of the pane's actions is an operation on the navigator. One that
@@ -1304,7 +1361,8 @@ impl Browser {
 ```
 
 A click on one of the selected row's views focuses that page, by its place
-in the row (D38), and the views are arranged again for it. A click on a view that isn't shown
+in the row (D38), and the views are arranged again for it; a press on any
+of them closes the downloads panel (`close_downloads`, D172). A click on a view that isn't shown
 changes nothing more. When a shell ends, its terminal closes as its
 close button would close it, removing the page (D41, D53); if it ended in
 an error, the bar says so. A web page that closes its window goes the same
@@ -1320,6 +1378,7 @@ another still open (Q27, `ui::Navigator::close_itself`).
 impl Browser {
     fn clicked(&mut self, id: &str) {
         testlog::event!("view-clicked", { "page": id });
+        self.close_downloads(true);
         let Some(at) = self.ui.rows.shown().iter().position(|s| s == id) else { return };
         self.ui.rows.click(at);
         self.arrange();
@@ -2323,7 +2382,8 @@ are. Its page saying it is ready is logged (`error-page-ready`), and in a
 test-hooks build the text it shows is read then, with a script of the
 browser's own, not the page's, and logged (`error-page-text`), so the tests
 see what the user reads. A click on it puts the focus on its place in the row, as a
-click on the page under it would (D38).
+click on the page under it would (D38); a click on the empty view's, which
+has no place, only closes the downloads panel, as any press outside it does.
 
 ```rust
 impl Browser {
@@ -2345,6 +2405,7 @@ impl Browser {
                 }
             }
             ViewEvent::Clicked if !slot.is_empty() => self.clicked(slot),
+            ViewEvent::Clicked => self.close_downloads(true),
             _ => {}
         }
     }
@@ -2381,9 +2442,17 @@ bar and the pane, then every page's view. Then the focus (D38), which is
 always a page of the selected row, so shown (`ui::Navigator::focused_page`): the
 focused page is the only one that may go full screen (`may_full_screen`,
 D20), unless it is under an error page (D141); in a row of two or three,
-every other shown page is dimmed (D56), and otherwise nothing is; and the focused page is given the
+every other shown page is dimmed (D56), and otherwise nothing is, the
+open downloads panel never (it lies over them); and the focused page is given the
 keyboard (or, for the launcher, the bar: `Running::focus`), or its error
-page is, when it shows one. The error pages are placed after the pages
+page is, when it shows one. While the downloads panel is open (D172) the
+panel has the keyboard instead, so Escape closes it and Tab reaches its
+controls (logged as `downloads-focus`); a press anywhere outside it closes
+it, and the next arrangement gives the keyboard back, unless it is told
+not to (`arrange_for`, with `keyboard` false: the press that closed the
+panel was in the bar or the pane, which it gave the keyboard; see
+`close_downloads`). The panel's place is logged with the arrangement
+(`downloads`, none while it is closed). The error pages are placed after the pages
 (`place_refusals`), and logged with the arrangement (`errors`: each one
 placed in the window, by the id of the page it is shown for, the empty id
 for the empty view's).
@@ -2399,6 +2468,10 @@ handled, which may be out of date.
 ```rust
 impl Browser {
     fn arrange(&mut self) {
+        self.arrange_for(true);
+    }
+
+    fn arrange_for(&mut self, keyboard: bool) {
         let shown = self.ui.rows.shown();
         if let Some(page) = self.full_screen.clone().filter(|p| shown.contains(p) && !wrapper::FULL_SCREEN_OWN_WINDOW) {
             self.arrange_full_screen(page);
@@ -2412,7 +2485,7 @@ impl Browser {
         let errors = self.place_refusals(&shown, &a.pages, a.area, shown.is_empty().then_some(a.area));
         self.allow_full_screen(focus.clone().filter(|f| !self.refusals.contains_key(f)));
         let dimmed: Vec<usize> = (0..shown.len()).filter(|&i| shown.len() > 1 && Some(&shown[i]) != focus.as_ref()).collect();
-        self.container.dim(&dimmed.iter().map(|&i| a.pages[i]).collect::<Vec<_>>());
+        self.container.dim(&dimmed.iter().map(|&i| a.pages[i]).collect::<Vec<_>>(), a.downloads);
         let dimmed: Vec<&String> = dimmed.iter().map(|&i| &shown[i]).collect();
         testlog::event!(
             "arrange",
@@ -2422,9 +2495,17 @@ impl Browser {
                 "area": rect_json(Some(a.area)),
                 "pages": a.pages.iter().map(|&r| rect_json(Some(r))).collect::<Vec<_>>(),
                 "dividers": a.dividers.iter().map(|&r| rect_json(Some(r))).collect::<Vec<_>>(),
-                "errors": errors,
+                "errors": errors, "downloads": rect_json(a.downloads),
             },
         );
+        if a.downloads.is_some() {
+            wrapper::focus(&self.panel);
+            testlog::event!("downloads-focus", {});
+            return;
+        }
+        if !keyboard {
+            return;
+        }
         if let Some(error) = focus.as_ref().and_then(|f| self.refusals.get(f)) {
             wrapper::focus(&error.view);
             testlog::event!("focus", { "page": focus, "dimmed": dimmed, "error": true });
@@ -2441,8 +2522,10 @@ impl Browser {
 
 The bar is always shown, each divider is placed where the layout puts it,
 the first between the first two pages, and one the layout has no place
-for is hidden; and the pane is shown where the layout puts it, or hidden if
-the layout has none (`place_bar_and_pane`). Then `place_pages` puts the
+for is hidden; the pane is shown where the layout puts it, or hidden if
+the layout has none; and so is the downloads panel, which is put over
+every other view as it is shown (`wrapper::raise`), since views made
+later (a new page's, a dialog's panel) lie over it (`place_bar_and_pane`). Then `place_pages` puts the
 selected row's pages in their places, in order. Every other running
 view is moved off the window to the left rather than hidden: WebKit
 throttles a hidden page until it all but stops, and hidden pages must keep
@@ -2475,6 +2558,16 @@ impl Browser {
             }
             None => {
                 let _ = self.pane.set_visible(false);
+            }
+        }
+        match a.downloads {
+            Some(r) => {
+                wrapper::set_bounds(&self.panel, r);
+                let _ = self.panel.set_visible(true);
+                wrapper::raise(&self.panel);
+            }
+            None => {
+                let _ = self.panel.set_visible(false);
             }
         }
     }
@@ -2564,7 +2657,7 @@ A page may go full screen (D20, D66). On macOS the engine moves it to a
 window of its own and the main window is left as it is (under "Arranging
 the views"). On Linux it stays in the main window, and while it is full
 screen it has the whole window and nothing else of the browser's is on
-screen: the bar, the pane, the dividers and the dimming are hidden, and
+screen: the bar, the pane, the downloads panel, the dividers and the dimming are hidden, and
 every other view, the other pages of its row included, is moved off the
 window as hidden pages are (`place_pages`, with the page as the only one
 shown and the whole window as its place), and so is every error page
@@ -2589,10 +2682,11 @@ impl Browser {
         let whole = Rect { x: 0, y: 0, width: w, height: h };
         let _ = self.bar.set_visible(false);
         let _ = self.pane.set_visible(false);
+        let _ = self.panel.set_visible(false);
         for divider in &self.dividers {
             divider.place(None);
         }
-        self.container.dim(&[]);
+        self.container.dim(&[], None);
         self.place_pages(std::slice::from_ref(&page), &[whole], whole, Some(&page));
         self.place_refusals(&[], &[], whole, None);
         self.allow_full_screen(Some(page.clone()));
@@ -2735,11 +2829,12 @@ impl Browser {
 }
 ```
 
-`push_downloads` sends the bar the downloads list's state
+`push_downloads` sends the downloads panel the list's state
 (`ui::DownloadList::state`), with whether the platform can pause and
 resume a download (`wrapper::CAN_PAUSE`; every platform can cancel one),
-and logs it as `downloads`. Like the bar's, the state is strings, numbers
-and flags, and can't fail to serialize.
+and the bar whether it is open, for its button; and logs the state as
+`downloads`. Like the bar's, the state is strings, numbers and flags, and
+can't fail to serialize.
 
 ```rust
 impl Browser {
@@ -2747,7 +2842,9 @@ impl Browser {
         let state = self.ui.downloads.state(wrapper::CAN_PAUSE);
         testlog::event!("downloads", state);
         let json = serde_json::to_string(&state).expect("the downloads' state serializes");
-        let _ = self.bar.evaluate_script(&format!("window.mako && window.mako.downloads({json});"));
+        let _ = self.panel.evaluate_script(&format!("window.mako && window.mako.downloads({json});"));
+        let open = state.open;
+        let _ = self.bar.evaluate_script(&format!("window.mako && window.mako.downloadsOpen({open});"));
     }
 }
 ```
@@ -4374,6 +4471,10 @@ message goes through. The targets are:
 - `bar` and `pane`: a message as if from the bar or the pane.
 - `pane-rects` and `bar-rects`: log where the pane's or the bar's elements
   are (`log_rects`).
+- `downloads-rects`: logs where the downloads panel's elements are, in the
+  window's coordinates (`log_rects`, the panel's place added; D172). While
+  the panel is closed it has no place, and its elements are logged where
+  its page has them.
 - `download-cancel`: cancels a download by its id in the list (raw text,
   so its number is read here, `ui::download_id`; any other text does
   nothing), as the list's own cancel control does.
@@ -4408,8 +4509,13 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
                 browser.handle_pane(m);
             }
         }
-        "pane-rects" => log_rects(&browser.pane, "pane-rects", message.as_str().unwrap_or("").to_string()),
-        "bar-rects" => log_rects(&browser.bar, "bar-rects", message.as_str().unwrap_or("").to_string()),
+        "pane-rects" => log_rects(&browser.pane, "pane-rects", message.as_str().unwrap_or("").to_string(), None),
+        "bar-rects" => log_rects(&browser.bar, "bar-rects", message.as_str().unwrap_or("").to_string(), None),
+        "downloads-rects" => {
+            let (w, h) = size(&browser.window);
+            let at = browser.ui.layout(w, h).downloads;
+            log_rects(&browser.panel, "downloads-rects", message.as_str().unwrap_or("").to_string(), at);
+        }
         "download-cancel" => {
             if let Some(n) = ui::download_id(message.as_str().unwrap_or("")) {
                 browser.downloads.cancel(n);
@@ -4485,8 +4591,11 @@ fn run_live_step(browser: &mut Browser, target: &str, message: serde_json::Value
 ```
 
 `log_rects` logs where one of our own views' elements are (the pane's for
-`pane-rects`, the bar's for `bar-rects`, the event named as the step), with
-the message as a label the tests can wait for. A script of the browser's
+`pane-rects`, the bar's for `bar-rects`, the downloads panel's for
+`downloads-rects`, the event named as the step), with
+the message as a label the tests can wait for, each rectangle in the
+view's own coordinates, or in the window's with the view's place `at`
+added. A script of the browser's
 own, not the view's page's, lists each element the page names: by its id,
 or, for an element the page makes many of and gives no id (the pane's rows
 and what is in them, the downloads list's controls), by a `data-mako`
@@ -4502,7 +4611,8 @@ marks `data-mako-text` (the notice panel's text, its live region) its text.
 
 ```rust
 #[cfg(feature = "test-hooks")]
-fn log_rects(view: &WebView, event: &'static str, label: String) {
+fn log_rects(view: &WebView, event: &'static str, label: String, at: Option<Rect>) {
+    let (dx, dy) = at.map_or((0, 0), |r| (r.x, r.y));
     let selector = if event == "bar-rects" { "[data-mako], [id], button" } else { "[data-mako], [id]" };
     let script = format!(
         "[...document.querySelectorAll('{selector}')].map((el) => {{ \
@@ -4510,7 +4620,7 @@ fn log_rects(view: &WebView, event: &'static str, label: String) {
             const seen = r.width > 0 && r.height > 0 \
                 && el.checkVisibility({{ opacityProperty: true, visibilityProperty: true }}); \
             return {{ mako: el.dataset.mako || el.tagName.toLowerCase() + '#' + el.id, \
-                      rect: [r.x, r.y, r.width, r.height], visible: seen, \
+                      rect: [r.x + {dx}, r.y + {dy}, r.width, r.height], visible: seen, \
                       pressed: el.getAttribute('aria-pressed'), tag: el.tagName.toLowerCase(), \
                       disabled: el.disabled === true, focused: el === document.activeElement, \
                       text: el.hasAttribute('data-mako-text') ? el.textContent : null }}; }})"
@@ -4539,8 +4649,9 @@ const RECTS: &str = "[...document.querySelectorAll('[data-mako], [id]')].map((el
 ```
 
 `ui-rects` logs these for each of our own views on screen at once (D118):
-the bar, the pane while it is open, and each launcher shown in the selected
-row, each named (`bar`, `pane`, `launcher`) and its elements placed in the
+the bar, the pane while it is open, the downloads panel while it is open
+(D172), and each launcher shown in the selected
+row, each named (`bar`, `pane`, `downloads`, `launcher`) and its elements placed in the
 window's coordinates, the view's place from the layout added to each
 element's rectangle. It logs one `ui-rects` event, with the label, once
 every view asked has answered. A view that isn't on screen (the closed
@@ -4564,6 +4675,9 @@ fn log_ui_rects(browser: &mut Browser, label: String) {
     }
     if let Some(r) = a.pane.filter(|_| browser.pane_ready) {
         asked.push(("pane", &browser.pane, r));
+    }
+    if let Some(r) = a.downloads.filter(|_| browser.panel_ready) {
+        asked.push(("downloads", &browser.panel, r));
     }
     for (id, &r) in browser.ui.rows.shown().iter().zip(&a.pages) {
         if let Some(Running::Launcher(l)) = browser.running.get(id) {
@@ -4687,7 +4801,7 @@ views (the bar, the pane, a launcher, or a terminal as it is built) to load
 it, which the view must refuse (D7), so the tests can check that each
 refuses to leave its page. Without the hook, nothing is loaded.
 
-The bar, the pane and a launcher are told once their page has said it is
+The bar, the pane, the downloads panel and a launcher are told once their page has said it is
 ready (`ready_once`), the first time it does, which also records that it is.
 Told before, the view would start the refused load in place of its own
 page's, which then never loads: the view would refuse and stay blank, and
