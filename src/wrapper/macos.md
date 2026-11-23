@@ -1978,7 +1978,7 @@ impl IconFetch {
         unsafe {
             view.addObserver_forKeyPath_options_context(&observer, ns_string!("loading"), NSKeyValueObservingOptions::New, std::ptr::null_mut());
             let base = NSURL::URLWithString(&NSString::from_str(page_url));
-            let _ = view.loadHTMLString_baseURL(&NSString::from_str(&icon_document(address)), base.as_deref());
+            let _ = view.loadHTMLString_baseURL(&NSString::from_str(&icon_document(&address)), base.as_deref());
         }
         Some(IconFetch { view, observer })
     }
