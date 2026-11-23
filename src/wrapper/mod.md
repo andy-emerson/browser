@@ -952,21 +952,27 @@ Familiarity): cookies, local and session storage, IndexedDB, service
 workers and every other kind of website data the engine keeps, but the
 cache and the list of sites that asked for HTTPS only (HSTS); and with
 them the browser's own kept sign-ins for trusted pages
-(`forget_sign_ins`). WebKit's own copy of a sign-in for the session is
-left as WebKit keeps it (the coordinator's option C, 2026-11-23,
+(`forget_sign_ins`), which happens before the engine is asked and stands
+even if the clear then fails. WebKit's own copy of a sign-in for the
+session is left as WebKit keeps it (the coordinator's option C, 2026-11-23,
 following the Human's F5: kept as WebKit does it; logged for the Human,
 with ending the trusted pages or answering without WebKit's copy as the
 alternatives). A known limit on Linux: WebKitGTK has no public call that
-clears a session's credentials, so a trusted page signed in before the
-clear is still sent its credentials after it, with no box, until quit
-(the `clear-data` scenario checks it as it is). On macOS, whether
+clears a session's credentials, and the copy is the shared trusted
+store's, not a view's, so until quit every trusted page that reaches that
+server is still sent the credentials after the clear, with no box, views
+made after the clear included (the `clear-data` scenario checks both as
+they are). On macOS, whether
 WebKit's copy goes with the store's data is unchecked. Or its cache,
 the other choice. Cookies and
-site data are what Chrome and Firefox clear under that name; HSTS is
-not: both clear it there, and Mako never clears it, on either system,
-because macOS has no public type for it and the two systems should
-behave the same. Keeping it costs little, since public sites are reached
-over HTTPS only anyway (D9). Each is cleared by the engine's own call,
+site data are what Chrome and Firefox clear under that name. HSTS is
+where Mako differs: it never clears it, on either system, because macOS
+has no public type for it and the two systems should behave the same
+(Chrome clears it with the cache, Firefox with both, the T6 reviewer
+found). Keeping it costs little, since public sites are reached over
+HTTPS only anyway (D9). That HSTS survives a clear is unchecked: the test
+server sends no HSTS header on a host whose certificate WebKit trusts,
+and D9 refuses the plain-HTTP address that would show an upgrade. Each is cleared by the engine's own call,
 which answers when it is done. Until T9's menu item names them (D180), only the test hooks'
 `clear` step does (`main.md`), so a plain build never makes either.
 

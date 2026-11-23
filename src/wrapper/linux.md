@@ -639,12 +639,15 @@ either its cookies and site data (every kind of website data WebKitGTK
 names, `ALL`, but the two caches and HSTS, `wrapper/mod.md`) or its cache
 (the disk cache and the web processes' memory caches), and calls `done`
 with the engine's answer. Clearing cookies also forgets the trusted
-pages' kept sign-ins (`forget_sign_ins`, under "Dialogs"), first. It
-doesn't make WebKit forget its own copy of a sign-in for the session
-(ForSession, "Dialogs"): WebKitGTK 2.52's public API has no call or
-website-data type for it, and it is kept as WebKit does it (option C,
-under "Dialogs"), so a trusted page signed in before the clear is still
-sent its credentials after it, until quit (`clear-data` checks it).
+pages' kept sign-ins (`forget_sign_ins`, under "Dialogs"), first: that
+happens before the engine is asked, and stands even if the clear then
+fails. It doesn't make WebKit forget its own copy of a sign-in for the
+session (ForSession, "Dialogs"): WebKitGTK 2.52's public API has no call
+or website-data type for it, and it is kept as WebKit does it (option C,
+under "Dialogs"). The copy is the shared trusted context's, not a
+view's, so until quit every trusted page that reaches that server is
+still sent the credentials after the clear, with no box, views made
+after the clear included (`clear-data` checks both).
 
 ```rust
 impl SavedContext {
@@ -2118,9 +2121,13 @@ enum Reply {
 The `ScriptDialog` is released when the reply goes; WebKit holds no
 reference of its own once its signal has returned. A sign-in's credential
 has persistence ForSession: WebKit keeps it in memory, in the view's
-site-data store, which goes with its view (D46, D126), so the page's own
-requests don't each ask again; the browser keeps it beyond the view,
-until quit (M5 T18, G28; "Kept until quit", below).
+site-data store, so the page's own requests don't each ask again. An
+untrusted view's store is its own and goes with it (D46, D126); a
+trusted view's is the saved store all trusted views share (D167, "The
+saved store"), so WebKit's copy of a trusted sign-in reaches every
+trusted page until quit, and a clear of cookies doesn't end it. The
+browser keeps it beyond the view too, until quit or such a clear (M5
+T18, G28; "Kept until quit", below).
 
 ```rust
 impl Reply {
@@ -2312,9 +2319,12 @@ fn is_sign_in(request: &webkit2gtk::AuthenticationRequest) -> bool {
 
 **Kept until quit** (M5 T18, as on macOS). A name and password entered in
 a sign-in box are used again for the same server and realm until the
-browser quits, in any view, and are never written anywhere. Each view's
-site-data store is its own and goes with it (D46), so WebKit's own
-keeping (ForSession) ends with the view; this is the browser's.
+browser quits, in any view, and are never written anywhere, except that
+clearing cookies forgets the trusted ones (`forget_sign_ins`, below). An
+untrusted view's site-data store is its own and goes with it (D46), so
+WebKit's own keeping (ForSession) ends with the view; a trusted view's
+is the shared saved store's (D167), so WebKit's keeping lasts until quit
+for every trusted view. This is the browser's, across both.
 `SignInKey` is what a password is for, as a protection space is on
 macOS: the server's protocol, host and port, its realm, the sign-in
 scheme, and whether it is a proxy, read from WebKit's request; and the
@@ -2408,9 +2418,9 @@ store"). It logs how many it forgot and how many of that trust are left
 (`sign-ins-forgotten`), for the `clear-data` scenario. WebKit's own copy
 of a sign-in for the session is not ours to forget, and stays until quit
 (the coordinator's option C, 2026-11-23, following F5: kept as WebKit
-does it), so a page signed in before the clear is still sent its
-credentials after it, with no box: a documented limit on Linux, which
-`clear-data` checks as it is.
+does it), so every trusted page reaching that server, a view made after
+the clear included, is still sent the credentials, with no box: a
+documented limit on Linux, which `clear-data` checks as it is.
 
 ```rust
 pub fn forget_sign_ins(trusted: bool) {
