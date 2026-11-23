@@ -2237,7 +2237,7 @@ define_class!(
             if let Some(kept) = key.answer_from_kept(challenge) {
                 return done.call((NSURLSessionAuthChallengeDisposition::UseCredential, Retained::as_ptr(&kept) as *mut NSURLCredential));
             }
-            let realm = key.space.realm().unwrap_or_else(NSString::new);
+            let realm = key.space.realm().unwrap_or_default();
             let name = challenge.proposedCredential().and_then(|c| c.user()).unwrap_or_else(NSString::new);
             let fields = vec![
                 FieldSpec { secure: false, text: name, placeholder: Some(ns_string!("Name")) },
@@ -2437,7 +2437,7 @@ fn hook_link_menu(view: &WebView) {
             objc2::ffi::class_addMethod(
                 (class as *const objc2::runtime::AnyClass).cast_mut(),
                 sel!(willOpenMenu:withEvent:),
-                std::mem::transmute::<_, objc2::runtime::Imp>(hook),
+                std::mem::transmute::<unsafe extern "C-unwind" fn(&WKWebView, Sel, &AnyObject, *mut AnyObject), objc2::runtime::Imp>(hook),
                 c"v@:@@".as_ptr(),
             )
         };
@@ -3617,7 +3617,7 @@ impl DialogPanel {
         let owner = |a: &AnyObject| -> *const AnyObject { unsafe { msg_send![a, owner] } };
         for area in self.ivars().tracking.take() {
             let areas: Retained<objc2_foundation::NSArray<AnyObject>> = unsafe { msg_send![page, trackingAreas] };
-            let replaced = areas.iter().any(|a| owner(&*a) == owner(&*area));
+            let replaced = areas.iter().any(|a| owner(&a) == owner(&area));
             if !replaced {
                 let _: () = unsafe { msg_send![page, addTrackingArea: &*area] };
             }
@@ -4119,11 +4119,13 @@ until it comes: `Unchanged` for a 304, or the validators of a 200), why it
 failed if it has, and `done`, taken out once the task ends.
 
 ```rust
+type FetchDone = Box<dyn FnOnce(Result<super::Fetched, String>) + Send>;
+
 struct Fetch {
     body: Vec<u8>,
     answer: Option<super::Fetched>,
     failed: Option<String>,
-    done: Option<Box<dyn FnOnce(Result<super::Fetched, String>) + Send>>,
+    done: Option<FetchDone>,
 }
 ```
 
