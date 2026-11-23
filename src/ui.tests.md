@@ -3952,17 +3952,21 @@ fn a_divider_of_three_moves_only_its_neighbours() {
 
 The active viewer has a grey outline, `OUTLINE_WIDTH` (2) pixels, around
 its place: the focused page's rectangle in the arrangement, whichever
-place of a row of one, two or three that is. Its grey is a mid grey, and
-slightly lighter on a terminal, which is dark. With nothing selected
-there is no outline. This fails if the outline is on another place than
-the focused page's, stays on the first place after the focus moved, or
-is drawn with nothing shown.
+place of a row of one, two or three that is. It is two-toned so that it
+shows on any page, light or dark (the Human, on the Mac): a 1 px dark
+grey line outside (`OUTLINE_DARK`) and a 1 px light grey line inside it
+(`OUTLINE_LIGHT`), the same on every kind of viewer. With nothing
+selected there is no outline. This fails if the outline is on another
+place than the focused page's, stays on the first place after the focus
+moved, is drawn with nothing shown, or its two greys are too close to
+tell apart.
 
 ```rust
 #[test]
 fn the_outline_is_around_the_active_place() {
     assert_eq!(OUTLINE_WIDTH, 2);
-    assert!((0.3..0.8).contains(&OUTLINE_GREY) && OUTLINE_GREY < OUTLINE_GREY_TERMINAL && OUTLINE_GREY_TERMINAL < 0.8);
+    assert!(OUTLINE_DARK <= 0.4 && OUTLINE_LIGHT >= 0.8, "{OUTLINE_DARK} {OUTLINE_LIGHT}");
+    let tones = |rect| Outline { rect, outer: OUTLINE_DARK, inner: OUTLINE_LIGHT };
     let mut ui = Ui::new(three(), String::new());
     let a = ui.layout(1200, 800);
     assert_eq!(ui.outline(&a), None, "nothing selected");
@@ -3970,12 +3974,12 @@ fn the_outline_is_around_the_active_place() {
     for at in [0, 2, 1] {
         ui.rows.click(at);
         let a = ui.layout(1200, 800);
-        assert_eq!(ui.outline(&a), Some(Outline { rect: a.pages[at], grey: OUTLINE_GREY }), "place {at}");
+        assert_eq!(ui.outline(&a), Some(tones(a.pages[at])), "place {at}");
     }
     let mut ui = sample_ui();
     ui.rows.select("r1");
     let a = ui.layout(1200, 800);
-    assert_eq!(ui.outline(&a), Some(Outline { rect: a.area, grey: OUTLINE_GREY_TERMINAL }), "a terminal, alone in its row");
+    assert_eq!(ui.outline(&a), Some(tones(a.area)), "a terminal, alone in its row, the same two greys");
 }
 ```
 
@@ -4027,7 +4031,6 @@ fn the_outline_the_pane_and_the_bar_follow_the_focus() {
         assert_eq!(marked, std::slice::from_ref(&focused.id), "{name}: the pane's mark");
         let bar = ui.bar(BarPage::default(), false, "n").expect("a notice is always sent");
         assert_eq!(bar.terminal, focused.kind == Kind::Terminal, "{name}: the bar's kind");
-        assert_eq!(outline.grey == OUTLINE_GREY_TERMINAL, focused.kind == Kind::Terminal, "{name}: the outline's grey");
     }
 }
 ```
@@ -4170,6 +4173,24 @@ fn the_bar_shows_a_terminals_folder_and_no_other_kinds() {
     assert!(s.empty_page && s.folder.is_empty(), "the launcher: {s:?}");
     let s = bar_of(Some("r1"), BarPage { refused: true, ..with("hello") });
     assert!(s.refused && !s.terminal && s.folder.is_empty(), "an error page over a terminal: {s:?}");
+}
+```
+
+The bar's kind icon goes by the active viewer's kind: a web page's, a
+terminal's (`terminal`) or the launcher's (`empty_page`), never two of
+them, so the bar's page needs no other field to choose it. This fails if
+a launcher's state could also read as a terminal's, or a web page's as
+either.
+
+```rust
+#[test]
+fn the_bar_tells_the_three_kinds_apart() {
+    let kinds = |s: &ChromeState| (s.terminal, s.empty_page);
+    assert_eq!(kinds(&bar_of(Some("r1"), BarPage::default())), (true, false), "a terminal");
+    assert_eq!(kinds(&bar_of(Some("r4"), BarPage { url: "https://p2.example/".into(), ..BarPage::default() })), (false, false));
+    let mut ui = sample_ui();
+    ui.rows.new_launcher();
+    assert_eq!(kinds(&ui.bar(BarPage::default(), false, "").unwrap()), (false, true), "the launcher");
 }
 ```
 

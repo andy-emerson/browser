@@ -6854,10 +6854,11 @@ def region_brightness(shot, box):
 # The active viewer is shown by a grey outline
 # around it, not by dimming the others (D56's dimming, and D148's drops
 # through it, are gone). The outline is ui.md's OUTLINE_WIDTH (2) pixels
-# inside the active page's place, in ui.md's OUTLINE_GREY, or
-# OUTLINE_GREY_TERMINAL around a terminal (lighter, on its dark ground):
-# here as 0 to 255, with the tolerance a screenshot's reading allows.
-OUTLINE_PAGE, OUTLINE_TERMINAL, OUTLINE_SLACK = 140, 166, 12
+# inside the active page's place, two-toned so it shows on any ground
+# (the Human, on the Mac): its outer pixel ui.md's OUTLINE_DARK, its inner
+# one OUTLINE_LIGHT, here as 0 to 255, with the tolerance a screenshot's
+# reading allows.
+OUTLINE_DARK, OUTLINE_LIGHT, OUTLINE_SLACK = 89, 217, 12
 
 
 def outline_points(r):
@@ -6885,19 +6886,22 @@ def outline_read(wid, places):
     return out
 
 
-def outline_is(edges, grey):
-    return all(abs(v - grey) <= OUTLINE_SLACK for v in edges)
+def outline_is(edges):
+    """Whether outline_points' readings are the outline: the outer pixel of
+    each edge dark grey, the inner light grey."""
+    return all(abs(v - OUTLINE_DARK) <= OUTLINE_SLACK for v in edges[:4]) \
+        and all(abs(v - OUTLINE_LIGHT) <= OUTLINE_SLACK for v in edges[4:])
 
 
 def no_outline(edges):
-    return all(abs(v - OUTLINE_PAGE) > 3 * OUTLINE_SLACK and abs(v - OUTLINE_TERMINAL) > 3 * OUTLINE_SLACK for v in edges)
+    return all(abs(v - OUTLINE_DARK) > 3 * OUTLINE_SLACK for v in edges[:4])
 
 
-def outlined(read, active, grey, bright=()):
-    """Whether a reading shows the outline around place `active` alone, in
-    `grey`, and each place in `bright` undimmed (its middle white, as the
-    plain white pages are)."""
-    return bool(read) and all(outline_is(e, grey) if i == active else no_outline(e) for i, (e, _) in enumerate(read)) \
+def outlined(read, active, bright=()):
+    """Whether a reading shows the outline around place `active` alone,
+    and each place in `bright` undimmed (its middle white, as the plain
+    white pages are)."""
+    return bool(read) and all(outline_is(e) if i == active else no_outline(e) for i, (e, _) in enumerate(read)) \
         and all(read[i][1] >= 240 for i in bright)
 
 
@@ -6941,18 +6945,18 @@ def scenario_dimming():
         if not wid or not ok or not wait_for(before, is_event("focus", page="e1"), "e1 focused"):
             return
         pair = places("e1")
-        seen["left-focused"] = shows(lambda: outline_read(wid, pair), lambda v: outlined(v, 0, OUTLINE_PAGE, (0, 1)),
+        seen["left-focused"] = shows(lambda: outline_read(wid, pair), lambda v: outlined(v, 0, (0, 1)),
                                      "the outline around the left page alone, neither dimmed")
         t = time.time()
         xdo("mousemove", "--window", wid, *map(str, R_PAIR), "click", "1")
         wait_for(before, is_event("focus", page="e3"), "the click to focus e3", after=t)
-        seen["right-focused"] = shows(lambda: outline_read(wid, pair), lambda v: outlined(v, 1, OUTLINE_PAGE, (0, 1)),
+        seen["right-focused"] = shows(lambda: outline_read(wid, pair), lambda v: outlined(v, 1, (0, 1)),
                                       "the outline around the right page alone, neither dimmed")
         if handled(st, "pane", {"type": "select", "row": "e6"}):
             wait_for(before, loaded("e5"), "e5 to load")
             wait_for(before, is_event("focus", page="e5"), "e5 focused")
             single = places("e5")
-            seen["single"] = shows(lambda: outline_read(wid, single), lambda v: outlined(v, 0, OUTLINE_PAGE, (0,)),
+            seen["single"] = shows(lambda: outline_read(wid, single), lambda v: outlined(v, 0, (0,)),
                                    "the single page outlined, not dimmed")
     log = steps_run(None, with_setup([("pane", {"type": "move-page", "page": "e3", "row": "e2", "at": 1}),
                                       ("pane", {"type": "select", "row": "e2"})], drive), data_dir=data, stop_after=True)
@@ -6961,14 +6965,14 @@ def scenario_dimming():
     check("dimming: control: the screen was read", bool(lf and rf and single), seen)
     check("in a pair focused on the left, neither page is dimmed (both middles white)",
           bool(lf) and lf[0][1] >= 240 and lf[1][1] >= 240, lf)
-    check("in a pair focused on the left, the outline is around the left page, in the page's grey",
-          bool(lf) and outline_is(lf[0][0], OUTLINE_PAGE), lf)
+    check("in a pair focused on the left, the outline is around the left page, dark outside and light inside",
+          bool(lf) and outline_is(lf[0][0]), lf)
     check("... and not around the right page", bool(lf) and no_outline(lf[1][0]), lf)
     check("after a click on the right view, neither page is dimmed", bool(rf) and rf[0][1] >= 240 and rf[1][1] >= 240, rf)
     check("after a click on the right view, the outline is around it alone",
-          bool(rf) and outline_is(rf[1][0], OUTLINE_PAGE) and no_outline(rf[0][0]), rf)
+          bool(rf) and outline_is(rf[1][0]) and no_outline(rf[0][0]), rf)
     check("a single page is not dimmed, and has the outline", bool(single) and single[0][1] >= 240
-          and outline_is(single[0][0], OUTLINE_PAGE), single)
+          and outline_is(single[0][0]), single)
     arr = [(e["detail"]["focus"], e["detail"].get("outline"), arranged_pages(e["detail"]), e["detail"]["shown"])
            for e in ev if e["event"] == "arrange" and e["detail"]["focus"]]
     check("dimming: the log agrees: each arrangement's outline is the focused page's place, and nothing is dimmed",
@@ -7017,12 +7021,10 @@ def scenario_active_viewer():
         shown = a["shown"]
         got["shown"], got["at"], got["outline"] = shown, shown.index(page), a.get("outline")
         places = arranged_pages(a)
-        grey = OUTLINE_TERMINAL if kind == "terminal" else OUTLINE_PAGE
         white = tuple(i for i, p in enumerate(shown) if p in ACTIVE_PAGES) if bright else ()
-        got["screen"] = shows(lambda: outline_read(seen["wid"], places), lambda v: outlined(v, got["at"], grey, white),
+        got["screen"] = shows(lambda: outline_read(seen["wid"], places), lambda v: outlined(v, got["at"], white),
                               f"{label}: the outline around {page} alone, nothing dimmed")
         got["white"] = white
-        got["grey"] = grey
         got["places"] = places
         # The probe is a live step, run once the browser has finished
         # handling what came before it, so the bar's state for this
@@ -7087,6 +7089,19 @@ def scenario_active_viewer():
         if handled(st, "pane", {"type": "close", "page": "e3"}):
             # The focus keeps to its place: e5 is at e3's now.
             state(st, "close e3", "e5", "page", t)
+        # The bar's kind by viewer kind: a launcher's own icon, then the
+        # globe once an address typed there makes it a page.
+        t = time.time()
+        if handled(st, "bar", {"type": "new"}):
+            made = wait_for(before, lambda e: e["event"] == "entry-opened" and e["detail"]["kind"] == "launcher",
+                            "a launcher for the kind icons", after=t)
+            if made:
+                seen["kinds"] = [("launcher", kind_icons(st, "kind launcher", lambda e: e["empty"] is True, t))]
+                t = time.time()
+                st.send("bar", {"type": "navigate", "input": "localhost:8080/bright?n=L"})
+                wait_for(before, lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                         and e["detail"]["entry"] == made["detail"]["entry"], "the launcher's page to load", after=t)
+                seen["kinds"].append(("page", kind_icons(st, "kind page", lambda e: e["url"] == "http://localhost:8080/bright?n=L", t)))
         # O16: New, the launcher's Terminal, then real keys with no click.
         t = time.time()
         if not handled(st, "bar", {"type": "new"}):
@@ -7101,6 +7116,7 @@ def scenario_active_viewer():
         if not ready:
             return
         got = state(st, "launcher to terminal", term, "terminal", tp)
+        seen.setdefault("kinds", []).append(("terminal", kind_icons(st, "kind terminal", lambda e: e["terminal"] is True, tp)))
         t = time.time()
         xdo("type", "--delay", "20", "echo o16-$((6*7))")
         xdo("key", "Return")
@@ -7130,7 +7146,7 @@ def scenario_active_viewer():
         label, page = s["label"], s["page"]
         terminal = page == term
         check(f"active viewer, {label}: the outline is around the active place, {page}, alone, and nothing is dimmed",
-              outlined(s.get("screen"), s.get("at", -1), s.get("grey", -1), s.get("white", ())),
+              outlined(s.get("screen"), s.get("at", -1), s.get("white", ())),
               (s.get("shown"), s.get("screen")))
         check(f"active viewer, {label}: the log puts the outline at {page}'s place",
               s.get("places") is not None and s.get("outline") == s["places"][s["at"]], (s.get("outline"), s.get("places")))
@@ -7163,11 +7179,28 @@ def scenario_active_viewer():
                 else (v.get("term") is False and v.get("outline") is True)
             check(f"active viewer, {label}: the terminal's block caret is {'solid' if terminal else 'hollow'}",
                   caret, v)
+    kinds = dict(seen.get("kinds") or [])
+    icons = {"launcher": "svg#kind-launcher", "page": "svg#kind-page", "terminal": "svg#kind-terminal"}
+    for kind in ("launcher", "page", "terminal"):
+        shown = kinds.get(kind)
+        check(f"active viewer: the bar's kind icon for a {kind} is its own ({icons[kind]}) alone",
+              shown is not None and [n for n, v in shown.items() if v] == [icons[kind]], shown)
     typed = seen.get("typed") or ""
     check("active viewer, O16: real keys typed right after choosing Terminal, with no click, reach its shell",
           "o16-42" in typed and bool(seen.get("typed_inputs")), (typed[-200:], len(seen.get("typed_inputs") or [])))
     check("active viewer: nothing is dimmed in any arrangement (no `dimmed` in the log)",
           not any("dimmed" in e["detail"] for e in ev if e["event"] in ("arrange", "focus")))
+
+
+def kind_icons(st, label, sent, after):
+    """Which of the bar's kind icons are visible once the bar has run the
+    state `sent` (a predicate on an `address` event's detail, logged since
+    `after`): {mako: visible} for each of the three."""
+    addr = logged(lambda e: e["event"] == "address" and sent(e["detail"]), f"the bar's state ({label})", after=after)
+    if addr:
+        bar_ran(addr)
+    items = bar_raw(st, label) or {}
+    return {k: bool((items.get(k) or {}).get("visible")) for k in ("svg#kind-page", "svg#kind-terminal", "svg#kind-launcher")}
 
 
 def bar_raw(st, label):
@@ -9984,7 +10017,9 @@ def scenario_insert_line():
         size = "one" if name.startswith("one") else "two"
         known(f"insert line: dragging {page} onto the {'left' if fx < 0.5 else 'right'} half of {onto}'s pill (a row of "
               f"{size}) shows the line at place {place}, in the row's box", H.get(name) is True,
-              (seen["rects"].get(f"{name}-held") or {}).get("div#insert"))
+              (lambda r: (r.get("div#insert"), insert_x(r, row, place, page),
+                          {k: v[0] for k, v in r.items() if k.startswith("pill ") or k == f"row {row}"}))(
+                  seen["rects"].get(f"{name}-held") or {}))
         check(f"insert line: ... and dropped there, it sends MovePage {{ page: {page}, row: {row}, at: {place} }}",
               got == [f'MovePage {{ page: "{page}", row: "{row}", at: {place} }}'], got)
     final = pane_rows(last_pane(ev, 0))
