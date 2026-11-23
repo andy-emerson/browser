@@ -69,7 +69,8 @@ view its own rectangle and they never overlap. Every view, trusted or
 content, is built into this one container.
 
 Besides the views, the container holds the active viewer's outline
-(below) and the view that holds the focus (under "Keeping the focus").
+(below), the view that holds the focus (under "Keeping the focus"), and
+Home's key (under "Home's key").
 
 ```rust
 pub struct Container {
@@ -77,12 +78,13 @@ pub struct Container {
     outline: Painted<Outline>,
     clear: Painted<Rect>,
     focused: Focused,
+    home: Rc<HomeKey>,
 }
 ```
 
 Making the container puts the `Fixed` in the window, then adds the outline's
-painting to it, and connects the window's handler that keeps the keyboard in the
-focused page. Every view is then built into the `Fixed` (`build`).
+painting to it, and connects the window's handlers that keep the keyboard in the
+focused page and that take Home's key. Every view is then built into the `Fixed` (`build`).
 
 ```rust
 impl Container {
@@ -93,7 +95,9 @@ impl Container {
         fixed.show_all();
         let (outline, clear) = new_outline(&fixed);
         let focused = hold_focus(window);
-        Container { fixed, outline, clear, focused }
+        let home = Rc::new(HomeKey::default());
+        take_home_key(window, home.clone());
+        Container { fixed, outline, clear, focused, home }
     }
 
     pub fn build(&self, builder: WebViewBuilder) -> wry::Result<WebView> {
@@ -1122,6 +1126,91 @@ fn hold_focus(window: &Window) -> Focused {
         }
     });
     focused
+}
+```
+
+## Home's key
+
+Home's key on Linux is Alt+Home (D169), Chrome's and Firefox's there.
+Until the browser's keys (D166, M5 part 2 T4) are built on this branch,
+it is the only browser key read here, the smallest way in: a handler on
+the window's key presses that hands Home to the browser through
+`on_home`, which `main.rs` gives (it sends `AppEvent::Home`).
+
+GTK gives a key press to the window first, before the widget with the
+focus, and the handler connected here runs before GTK's own (which passes
+the key on to that widget): so Home's key is taken here, and the press
+stops, so the view never sees it. It goes to the browser before the page
+because WebKitGTK's own handling of a page's Home (scrolling to the top)
+would take it otherwise, as Epiphany, WebKitGTK's own browser, finds; and
+because Alt+Home is the browser's in every browser here, not a page's.
+
+The terminal is the exception (D166: the terminal gets every key while
+it is active): while the view with GTK's focus is a terminal's, the key
+goes on to it, and its page sends the shell the key's bytes. What holds
+the keyboard is read from GTK's own focus at the key, not from what
+`main.rs` last arranged: a click moves GTK's focus at once, before the
+browser hears of it. A terminal's view is marked so as it is made
+(`mark_terminal`, by `wrapper::build_terminal`); the marks are held
+weakly, and views gone are dropped from them at the next mark. Anything
+else with the keyboard (a web page, the bar's field, the pane, the
+launcher, a dialog's box) gives the key to Home, which acts on the
+active viewer.
+
+```rust
+#[derive(Default)]
+struct HomeKey {
+    terminals: RefCell<Vec<glib::WeakRef<gtk::Widget>>>,
+    on: RefCell<Option<Rc<dyn Fn()>>>,
+}
+
+impl Container {
+    pub fn on_home(&self, on: impl Fn() + 'static) {
+        *self.home.on.borrow_mut() = Some(Rc::new(on));
+    }
+
+    pub fn mark_terminal(&self, view: &WebView) {
+        let widget: gtk::Widget = view.webview().upcast();
+        let mut terminals = self.home.terminals.borrow_mut();
+        terminals.retain(|w| w.upgrade().is_some());
+        terminals.push(widget.downgrade());
+    }
+}
+
+fn take_home_key(window: &Window, home: Rc<HomeKey>) {
+    window.gtk_window().connect_key_press_event(move |w, event| {
+        if !is_home_key(&event.keyval(), event.state()) {
+            return glib::Propagation::Proceed;
+        }
+        let focused = w.focused_widget();
+        let terminal = focused.is_some_and(|f| home.terminals.borrow().iter().any(|t| t.upgrade().as_ref() == Some(&f)));
+        if terminal {
+            return glib::Propagation::Proceed;
+        }
+        let on = home.on.borrow().clone();
+        if let Some(on) = on {
+            on();
+        }
+        glib::Propagation::Stop
+    });
+}
+```
+
+`is_home_key` is whether a press is Alt+Home: the Home key or the
+keypad's, with Alt (X's first modifier, `MOD1`) and no other modifier
+that changes a key's meaning (Ctrl, Shift, Super, Hyper, and X's
+`MOD3`–`MOD5`, where AltGr and Super usually sit); the lock keys, which X
+reports as modifiers too (Caps Lock; Num Lock, `MOD2`), and the mouse
+buttons, are left out of it, and so is GDK's Meta, which on a PC keyboard
+is the Alt key itself where GDK reports it at all.
+
+```rust
+fn is_home_key(key: &gdk::keys::Key, state: gdk::ModifierType) -> bool {
+    use gdk::keys::constants as k;
+    use gdk::ModifierType as M;
+    let meaning = M::CONTROL_MASK | M::SHIFT_MASK | M::MOD1_MASK | M::MOD3_MASK | M::MOD4_MASK | M::MOD5_MASK
+        | M::SUPER_MASK | M::HYPER_MASK;
+    (*key == k::Home || *key == k::KP_Home) && state & meaning == M::MOD1_MASK
 }
 ```
 
@@ -4103,12 +4192,14 @@ select-all don't need one here: WebKitGTK takes Ctrl+C, Ctrl+V and the
 rest itself. So `menu_bar` makes nothing, and
 `muda` is not in the Linux build (`Cargo.toml` names it for macOS only).
 It exists so that `main.rs` makes the same call on every platform
-(`macos.md`, "The menu bar").
+(`macos.md`, "The menu bar"); the proxy, which the Mac's Home item sends
+through, isn't needed here, where Home's key is the container's ("Home's
+key").
 
 ```rust
 pub struct MenuBar;
 
-pub fn menu_bar(_name: &str) -> MenuBar {
+pub fn menu_bar(_name: &str, _proxy: tao::event_loop::EventLoopProxy<super::AppEvent>) -> MenuBar {
     MenuBar
 }
 ```

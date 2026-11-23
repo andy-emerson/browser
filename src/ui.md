@@ -409,6 +409,14 @@ page with Back (D174, `main.md`, "Refused addresses"), keeping its id and
 its place, with no address. Only a web page can go back; anything else is
 left as it is and the call reports false.
 
+`home` is Home (D169) while home is the launcher (`home_address`, below):
+the page `id`, a web page or a terminal, alone in its row or one of two
+or three there, becomes the launcher in its place, the same launcher New
+makes, keeping its id and its row, as the Terminal button keeps them the
+other way. The row's other pages, the selection and the focus are left
+as they were. The launcher is home already: it is left as it is, and the
+call reports false, as for an unknown id.
+
 ```rust
 impl Navigator {
     pub fn new_launcher(&mut self) -> String {
@@ -435,6 +443,16 @@ impl Navigator {
         }
     }
 
+    pub fn home(&mut self, id: &str) -> bool {
+        match self.page_mut(id) {
+            Some(p) if !p.is_launcher() => {
+                *p = Page { id: p.id.clone(), title: String::new(), url: String::new(), kind: Kind::Launcher };
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub fn typed(&mut self, url: &str) -> String {
         let Some((i, at)) = self.focus_at() else { return self.push(Kind::Page, url) };
         let p = &mut self.rows[i].pages[at];
@@ -450,6 +468,31 @@ impl Navigator {
         self.selected = Some((id, 0));
         page
     }
+}
+```
+
+### Home
+
+What home is (D169): the launcher, or an address the user set. Setting
+one is T9's (M5 part 2: Settings…, D180's Home address, kept in
+`settings.toml`, a valid address taken and an invalid one refused), and
+isn't built yet, so `home_address` is the seam it fills: the one place
+main asks what home is, which today always answers the launcher. When the
+setting comes, this function reads it and gives `Address` for a set,
+valid one; nothing else changes its callers. An address as home is
+opened as one typed in the field is, over the active viewer
+(`main.md`, "Messages from the bar", `go_home`); that path is unused
+until the setting exists, so it is untested.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Home {
+    Launcher,
+    Address(String),
+}
+
+pub fn home_address() -> Home {
+    Home::Launcher
 }
 ```
 
@@ -1406,7 +1449,9 @@ extra field.
 The navigation bar may say it has loaded and wants the current state
 (`ready`), ask for back, forward, reload or stop, open or close the rows
 pane (`toggle-pane`, from the rows-pane button), ask for a `new` row (which opens the launcher, D118;
-New is the bar's, left of the address field, D171), ask to navigate to what the user typed
+New is the bar's, left of the address field, D171), ask for `home` (D169,
+from the Home button right after Reload; it names nothing, since Home
+acts on the active viewer), ask to navigate to what the user typed
 (`navigate`, with the typed text as `input`), or flip the trust switch
 (`toggle-trust`, from the shield, D154), which names nothing. What the user
 typed is not yet a URL; turning it into one is `normalize_input`'s job.
@@ -1431,6 +1476,7 @@ pub enum ChromeMessage {
     Stop {},
     TogglePane {},
     New {},
+    Home {},
     Navigate { input: String },
     ToggleTrust {},
     ToggleDownloads {},
@@ -1657,6 +1703,12 @@ page reads (`assets/chrome/index.html`).
   error page (D141): `url` is then the address that was refused, which the
   field keeps, Back goes back from it where something was there before
   (`can_go_back`), and there is nothing to go forward to.
+- `can_go_home` is set when Home (D169) has something to do: there is an
+  active viewer, and it isn't home already. While home is the launcher
+  (`home_address`) that is any focused page but the launcher, an error
+  page over a page included; with nothing selected there is nothing to
+  turn into home. The Home button is greyed otherwise, never hidden
+  (D121).
 - `can_reload` is set when that error page is a failed load's (D174),
   which Reload tries again, as other browsers' Reload does on their error
   pages; a refused address's has nothing to reload. Main sets it only for
@@ -1681,6 +1733,7 @@ pub struct ChromeState {
     pub nothing_shown: bool,
     pub trusted: bool,
     pub refused: bool,
+    pub can_go_home: bool,
     pub can_reload: bool,
 }
 ```
@@ -2397,6 +2450,7 @@ impl Ui {
             nothing_shown,
             trusted,
             refused: page.refused,
+            can_go_home: self.rows.focused_page().is_some_and(|p| !p.is_launcher() || home_address() != Home::Launcher),
             can_reload: page.can_reload,
         };
         if notice.is_empty() && self.last_bar.as_ref() == Some(&state) {

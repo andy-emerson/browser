@@ -59,9 +59,12 @@ platform (D49). Each platform's document takes these in this order:
   event loop hears about, so the browser can save and exit cleanly;
 - **waking from sleep**, the system's word for it turned into a call the
   event loop hears about, for the lifecycle triggers (D108).
-- the **menu bar**: on macOS an app menu (About, Quit) and an Edit menu,
-  AppKit's own items, so the standard ⌘ keys work in every view (B40); on
-  Linux none yet.
+- **Home's key** (D169): on Linux read by the container itself, Alt+Home,
+  ahead of the page, but left to a terminal (`on_home`, `mark_terminal`);
+  on macOS the menu bar's item;
+- the **menu bar**: on macOS an app menu (About, Quit), an Edit menu,
+  AppKit's own items, so the standard ⌘ keys work in every view (B40),
+  and a History menu holding Home (⇧⌘H, D180); on Linux none yet.
 
 On Linux (`linux.md`) the engine is WebKitGTK; on macOS (`macos.md`) it is
 WKWebView. Windows is designed for but not built (D49): a Windows module
@@ -76,8 +79,8 @@ library's viewer is built on, so it is compiled into the library as
 can't depend on the binary, and so its tests run as unit tests.
 
 Both modules offer the same items, in the order above: `Container` (with
-its `build`, `outline`, `add_divider`, `set_focusable` and
-`watch_full_screen`), `place`, `raise`, `Divider`
+its `build`, `outline`, `add_divider`, `set_focusable`, `on_home`,
+`mark_terminal` and `watch_full_screen`), `place`, `raise`, `Divider`
 (with its `place`), `build_content`, `created`, `on_click`, `watch_menus`, `on_dialog`, `guard_drags`, `take_drops`, `LOADS_FOLDERS`,
 `SavedContext` (with its `wry` and `clear`), `saved_context`, `on_store_freed`,
 `ContentRules` (with its `add_to` and `remove_from`), `RuleStore`, `rule_store`, `compile_content_rules`,
@@ -253,6 +256,9 @@ panel (D172);
 because a download outlives the page that started it;
 `Born`, sent when a page has opened a new page and its view has been built
 (`build_content_view`, below), for main to give it a row;
+`Home`, Home's key (D169: Alt+Home on Linux, the container's,
+`linux.md`, "Home's key") or its menu item (the Mac's History menu,
+⇧⌘H, `macos.md`, "The menu bar");
 `Quit`, sent when the operating system asks the browser to end (a
 termination signal; see "The program" in `main.md`); `Wake`, sent when
 the system has woken from sleep (`watch_wake`; see "Lifecycle triggers" in
@@ -274,6 +280,7 @@ pub enum AppEvent {
     Divider(usize, f64),
     Download { id: u64, event: DownloadEvent },
     Born,
+    Home,
     Quit,
     Wake,
     Lists(ListsEvent),
@@ -701,7 +708,10 @@ fn drag_test_hooks() -> Option<String> {
 
 There can be several terminals, so a terminal's messages carry its view key
 (below), through `to`, to tell `main.rs` which terminal sent them. Clicks
-on it are reported like a content view's.
+on it are reported like a content view's. The container is told the
+view is a terminal's (`mark_terminal`), so Home's key (D169) is left to
+it while it holds the keyboard (D166: the terminal gets every key; on
+the Mac the menus have ⌘ keys first, and this marks nothing).
 
 The terminal page is told the paste size limit by its setup script, which
 defines a frozen `window.makoLimits` before the page runs. The page then
@@ -717,6 +727,7 @@ pub fn build_terminal(container: &Container, to: &ViewSender) -> wry::Result<Web
         viewer::parse_terminal(raw).map(|message| me.event(ViewEvent::Terminal(message)))
     })?;
     report_clicks(&view, to);
+    container.mark_terminal(&view);
     Ok(view)
 }
 ```

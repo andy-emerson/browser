@@ -137,6 +137,13 @@ impl Container {
 
     pub fn keep_clear(&self, _clear: Option<Rect>) {}
 
+    // Home's key is the menu bar's on the Mac (History, ⇧⌘H, "The menu
+    // bar"): wry hands every ⌘ key to the menus, so the container reads
+    // no key, and marks no terminal.
+    pub fn on_home(&self, _on: impl Fn() + 'static) {}
+
+    pub fn mark_terminal(&self, _view: &WebView) {}
+
     pub fn outline(&self, outline: Option<Outline>) {
         use tao::platform::macos::WindowExtMacOS;
         let Some(mtm) = MainThreadMarker::new() else { return };
@@ -5093,7 +5100,7 @@ key press.
 So the browser has the smallest menu bar a Mac app has, made with `muda`,
 Tauri's menu crate (trusted after M5's T10 review): an app
 menu, About and Quit, and an Edit menu, Undo, Redo, Cut, Copy, Paste and
-Select All. Every item is one of muda's predefined items, which are
+Select All. Every item of these two is one of muda's predefined items, which are
 AppKit's own: each sends AppKit's standard action (`undo:`, `redo:`,
 `cut:`, `copy:`, `paste:`, `selectAll:`) with no target, so it goes to
 the first responder, under the standard keys (⌘Z, ⇧⌘Z, ⌘X, ⌘C, ⌘V,
@@ -5107,9 +5114,9 @@ turns AppKit's automatic enabling off (`setAutoenablesItems(false)`), so
 nothing is ever greyed. An item with nothing to act on (Copy with
 nothing selected, say) does nothing, and AppKit beeps where no view in
 the chain takes the action.
-Nothing here handles an action
-itself, so no menu event ever reaches the browser, and nothing listens
-for one.
+Nothing here handles an Edit or app item's action
+itself, so no menu event from them reaches the browser; the one event
+listened for is Home's, below.
 
 Quit sends `terminate:` to the application (⌘Q). AppKit then asks tao's
 application delegate, which ends tao's loop: the browser hears that as
@@ -5121,16 +5128,30 @@ muda would otherwise take the running program's name, which for a binary
 outside an app bundle is its file's name. The app menu's own title is
 never shown: macOS puts the application's name there.
 
-Settings… (and the Home address it would hold) are left out until where
-settings are stored is decided.
+A History menu holds Home (D169, D180: Safari's place and its key,
+⇧⌘H), the one item of the browser's own until the browser's keys and
+menus (M5 part 2 T4, T9) are built on this branch. It is muda's own item
+(`MenuItem`), with the id `home` and the accelerator ⇧⌘H (muda's `META`
+is ⌘); choosing it, or pressing its key in any view, makes muda call the
+menu event handler set here, which sends `AppEvent::Home` through the
+loop's proxy, and `main.rs` acts on it (`go_home`). muda calls the
+handler on the main thread, but asks for one that can be sent between
+threads, so the proxy is held behind a `Mutex`. The item is always
+enabled, as the Edit items are: where Home doesn't apply (the launcher,
+nothing selected), it does nothing; greying it there, as D180 asks, comes
+with T4's menu states. In a terminal, ⇧⌘H is Home too: the menus take ⌘
+keys before any view, and a terminal on the Mac leaves ⌘ keys to the
+app, as Terminal does.
+
+Settings… (and the Home address it would hold) are T9's.
 
 `muda` is in `Cargo.toml` for macOS only, with none of its features: its
 one default feature is its GTK backend, for Linux, and its AppKit backend
 is always on, on macOS. Linux has no menu bar yet (`linux.md`).
 
 `menu_bar` is called once, from `main` on the main thread, after the
-event loop is made (so tao has set up the application), and before it
-runs. The menu bar lasts as long as the `MenuBar` it returns: muda takes
+event loop and its proxy are made (so tao has set up the application),
+and before it runs. The menu bar lasts as long as the `MenuBar` it returns: muda takes
 the menu off the application when its last handle goes, and About's
 panel reads the item's details through a weak reference. `main` keeps it
 until the process ends. A failure to build the menus is the browser
@@ -5148,14 +5169,17 @@ T27's, not yet built on a Mac. Unchecked on a
 Mac: the keys in a page and in the terminal (steps 159 and 161, not
 run), and the ⌘Q key itself, which step 164 couldn't press (the session
 had no grant for system keys); by reading muda, it is the Quit item's key equivalent.
+The History menu and its Home item (M5 part 2 T7) have not been built on
+a Mac: the item, its key, and its event reaching the loop are unchecked.
 
 ```rust
 pub struct MenuBar {
     _menu: muda::Menu,
 }
 
-pub fn menu_bar(name: &str) -> MenuBar {
-    use muda::{AboutMetadataBuilder, Menu, PredefinedMenuItem, Submenu};
+pub fn menu_bar(name: &str, proxy: tao::event_loop::EventLoopProxy<super::AppEvent>) -> MenuBar {
+    use muda::accelerator::{Accelerator, Code, Modifiers};
+    use muda::{AboutMetadataBuilder, Menu, MenuItem, PredefinedMenuItem, Submenu};
     let about = AboutMetadataBuilder::new()
         .name(Some(name))
         .version(Some(env!("CARGO_PKG_VERSION")))
@@ -5184,7 +5208,17 @@ pub fn menu_bar(name: &str) -> MenuBar {
         ],
     )
     .expect("Edit menu");
-    let menu = Menu::with_items(&[&app, &edit]).expect("menu bar");
+    let home = MenuItem::with_id("home", "Home", true, Some(Accelerator::new(Modifiers::META | Modifiers::SHIFT, Code::KeyH)));
+    let history = Submenu::with_items("History", true, &[&home]).expect("History menu");
+    let menu = Menu::with_items(&[&app, &edit, &history]).expect("menu bar");
+    let proxy = std::sync::Mutex::new(proxy);
+    muda::MenuEvent::set_event_handler(Some(move |event: muda::MenuEvent| {
+        if event.id() == "home" {
+            if let Ok(proxy) = proxy.lock() {
+                let _ = proxy.send_event(super::AppEvent::Home);
+            }
+        }
+    }));
     menu.init_for_nsapp();
     MenuBar { _menu: menu }
 }

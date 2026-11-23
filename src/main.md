@@ -134,11 +134,12 @@ then. A pass after the browser has ended (tao's `LoopDestroyed`, after
 the loop has ended any other way) finds nothing to run: the hooks
 aren't run again, so a test run's end is saved and logged once.
 
-The menu bar (`wrapper::menu_bar`) is made once the event loop is, since
-on macOS the loop sets up the application whose menu bar it is; on Linux
-there is none yet, and the call makes nothing. Its items are AppKit's
-own, so they need nothing from the browser, and nothing it does reaches
-the loop except Quit, which ends it (see "The event loop").
+The menu bar (`wrapper::menu_bar`) is made once the event loop and its
+proxy are, since on macOS the loop sets up the application whose menu bar
+it is; on Linux there is none yet, and the call makes nothing. Its
+AppKit items (About, Quit, Edit's) need nothing from the browser, and
+Quit ends the loop (see "The event loop"); its History menu's Home (D169)
+sends `AppEvent::Home` through the proxy.
 
 `main` keeps its own handles to the window, the menu bar and the proxy,
 and gives the browser clones of the window and the proxy. The loop never
@@ -154,8 +155,8 @@ fn main() {
     let termination = wrapper::catch_termination();
     testlog::event!("termination-caught", {});
     let event_loop = EventLoopBuilder::<AppEvent>::with_user_event().build();
-    let _menu_bar = wrapper::menu_bar(NAME);
     let proxy = event_loop.create_proxy();
+    let _menu_bar = wrapper::menu_bar(NAME, proxy.clone());
     let quit = proxy.clone();
     termination.on(move || {
         let _ = quit.send_event(AppEvent::Quit);
@@ -511,7 +512,8 @@ struct TerminalView {
 ## Starting the browser
 
 `launch` gets everything the browser needs before it shows anything, in
-this order: the container for the views, the data folder with the old
+this order: the container for the views, given what Home's key does (on
+Linux the container reads it, D169: it sends `AppEvent::Home`), the data folder with the old
 site-data folder deleted, the content rules, the block lists' rules kept
 from before (`Lists::open`), the navigator from its
 file (`ui::NavigatorFile::read`), logging a damaged file set aside, and
@@ -542,6 +544,10 @@ living untrusted page is blocked by them from its next request
 impl Browser {
     fn launch(window: Rc<Window>, proxy: EventLoopProxy<AppEvent>) -> Browser {
         let container = wrapper::Container::new(&window);
+        let home = proxy.clone();
+        container.on_home(move || {
+            let _ = home.send_event(AppEvent::Home);
+        });
         let (data, move_notice) = data_dir();
         delete_old_site_data(&data);
         let rules = content_rules(&data);
@@ -931,6 +937,9 @@ browser ends:
   of a divider to `drag_divider`, a download's event to the downloads
   list (`download_changed`), a new page's view built to `adopt`
   (under "New pages"), and the block lists' progress to `handle_lists`.
+- Home's key or menu item (`Home`, D169) goes to `go_home` (under
+  "Messages from the bar"), as the bar's Home button does; the tests are
+  told of it as a command (`command`, `home`).
 - An event from an error page's view (D141) is handled for the place it
   shows in, if that view is still the one shown there (`is_error_view`).
 - An event from a page's view or shell is handled for the page its key
@@ -973,6 +982,10 @@ impl Browser {
             Event::UserEvent(AppEvent::Divider(divider, x)) => self.drag_divider(divider, x),
             Event::UserEvent(AppEvent::Download { id, event }) => self.download_changed(id, event),
             Event::UserEvent(AppEvent::Born) => self.adopt(),
+            Event::UserEvent(AppEvent::Home) => {
+                testlog::event!("command", { "command": "home" });
+                self.go_home();
+            }
             Event::UserEvent(AppEvent::Lists(event)) => self.handle_lists(event),
             #[cfg(feature = "test-hooks")]
             Event::UserEvent(AppEvent::Step(target, message)) => return run_live_step(self, &target, message),
@@ -1054,7 +1067,8 @@ build, the first time, it is also given the test hooks' navigation
 (`ready_once`, under "Our views' navigation"). An address typed in the bar goes to
 `navigate_typed`; back, forward, reload and stop act on the focused page.
 New makes a launcher in a new row (`ui::Navigator::new_launcher`, D118),
-which `apply` builds and shows. `toggle_pane` opens or closes the pane, which changes the layout, so the
+which `apply` builds and shows. Home (D169) makes the active viewer home
+(`go_home`, below). `toggle_pane` opens or closes the pane, which changes the layout, so the
 views are arranged again, and the bar shows the pane's new state. The pane
 is sent its state whichever way it went: that keeps it current without
 depending on whether a hidden page runs the scripts it is sent, which is
@@ -1069,6 +1083,24 @@ leaves it where there is something before it (`leave_refusal`), Reload
 tries a failed load's address again (`retry_refusal`, D174), and Forward
 and Stop, greyed in the bar, change nothing, nor does Reload on a refused
 address's error page: the page they would act on is hidden under it.
+
+`go_home` is Home (D169), from the bar's Home button, its key on Linux
+(Alt+Home, `wrapper/linux.md`, "Home's key") and its menu item on the Mac
+(History, ⇧⌘H, `wrapper/macos.md`, "The menu bar"). It acts on the
+active viewer, the focused page, whatever it is: a web page, a terminal,
+or one page of a row of two or three. What home is comes from one place,
+`ui::home_address`, which answers the launcher until T9's setting. Then
+the navigator makes the page the launcher in its place
+(`ui::Navigator::home`), and its view is dropped, as the Terminal
+button drops the launcher's the other way: a web page's ends, with its
+error page if it showed one, and a terminal's ends its shell. `apply`
+builds the launcher's view in its place, the same as New's, and saves,
+and the bar, told the launcher's state, opens its field for an address.
+The launcher is home already, and with nothing selected there is no
+viewer, so Home does nothing there; the bar greys its button then
+(`ui::ChromeState::can_go_home`). An address as home (the setting, not
+yet built) is opened as an address typed in the field over the active
+viewer is (`navigate_typed`), with its checks.
 
 ```rust
 impl Browser {
@@ -1088,6 +1120,7 @@ impl Browser {
                 self.ui.rows.new_launcher();
                 self.apply();
             }
+            ChromeMessage::Home {} => self.go_home(),
             ChromeMessage::ToggleDownloads {} => self.toggle_downloads(),
             ChromeMessage::CloseDownloads {} => self.close_downloads(Handover::Kept),
             ChromeMessage::NoticePanel { open } => self.notice_panel(open),
@@ -1103,6 +1136,20 @@ impl Browser {
             ChromeMessage::Reload {} => self.user_load(WebView::reload),
             ChromeMessage::Stop {} => self.stop_load(),
             ChromeMessage::ToggleTrust {} => self.toggle_trust(),
+        }
+    }
+
+    fn go_home(&mut self) {
+        let Some(id) = self.focused() else { return };
+        match ui::home_address() {
+            ui::Home::Launcher => {
+                if self.ui.rows.home(&id) {
+                    self.clear_refusal(&id);
+                    self.stop(&id);
+                    self.apply();
+                }
+            }
+            ui::Home::Address(address) => self.navigate_typed(&address),
         }
     }
 
