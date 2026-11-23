@@ -14636,6 +14636,14 @@ def scenario_downloads_panel():
         out["pixels"] = shows(lambda: rgb_at(wid, [inside, beside]),
                               lambda v: bool(v[0] and v[1]) and hue_green(v[1]) and not hue_green(v[0]),
                               "the panel's grey over the page, the page's green beside it")
+        # The active viewer's outline (D176) runs along the page's top,
+        # 2 px from y 44; the panel is drawn above it (the coordinator's
+        # ruling, T3): inside the panel's place that band shows the panel's
+        # own ground, beside it the outline's grey.
+        top_in, top_out = (px + pw // 2, py + 1), (px - 60, py + 1)
+        out["top"] = shows(lambda: rgb_at(wid, [top_in, top_out]),
+                           lambda v: bool(v[0] and v[1]) and is_panel_ground(v[0]) and is_outline_grey(v[1]),
+                           "the panel's top edge over the outline, the outline beside it")
         # 2. A click on the page outside the panel: the page gets it, the panel closes.
         t = out["t_page"] = click(300, 160)
         out["page-press"] = wait_server(lambda p: p.startswith("/report/dlu-press?"), "the page's press report",
@@ -14717,6 +14725,11 @@ def scenario_downloads_panel():
     px = out.get("pixels") or [None, None]
     check(f"{label}: it is over the page: its grey shows in its place, the page's green beside it (the band the "
           f"old list took)", bool(px[0] and px[1]) and hue_green(px[1]) and not hue_green(px[0]), px)
+    top = out.get("top") or [None, None]
+    check(f"{label}: control: the active viewer's outline runs along the page's top beside the panel",
+          bool(top[1]) and is_outline_grey(top[1]), top)
+    check(f"{label}: the panel is drawn above the outline: its top edge isn't crossed by the outline's band",
+          bool(top[0]) and is_panel_ground(top[0]), top)
     items = out.get("items") or {}
     row_in = {k: v for k, v in items.items() if isinstance(k, str) and k.endswith(f"-{item.get('id')}")}
     cancel = items.get(f"cancel-{item.get('id')}")
@@ -15031,6 +15044,18 @@ def downloads_panel_full_screen():
     check(f"{label}: control: full screen granted", bool(o.get("granted")))
     check(f"{label}: the page going full screen closes the panel", bool(closed) and bool(full)
           and closed["t"] >= full["t"], (closed, full))
+
+def is_panel_ground(rgb):
+    """Whether a point shows the downloads panel's ground (#f4f4f4, its light
+    scheme's --bg; Xvfb's pages are light)."""
+    return bool(rgb) and all(abs(c - 0xf4) <= 6 for c in rgb)
+
+
+def is_outline_grey(rgb):
+    """Whether a point shows the outline's dark grey (ui.md OUTLINE_ON_LIGHT,
+    0.35 of white: about 89), on a light page."""
+    return bool(rgb) and max(rgb) - min(rgb) <= 6 and all(abs(c - 89) <= 12 for c in rgb)
+
 
 def hue_green(rgb):
     """Whether a point shows the page's #0c0."""
