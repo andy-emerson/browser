@@ -19768,13 +19768,20 @@ def scenario_clear_data():
     history, cookies and cache, each cleared on its own, each of the
     trusted store, by a "clear" step.
 
-    One run, trusted: e1 sets cookie mkcA, loads /cache-page?n=1 (the image
-    /cached-res is fetched) and /cache-page?n=2 (it isn't: the cache holds
-    it, the control). Clear cache: /cache-page?n=3 fetches the image again;
-    the cookie is still sent; the history file is unchanged by the clear.
-    Clear cookies: the next load sends no cookie; /cache-page?n=4 doesn't
-    fetch the image (the cache, warm again, is kept); the history file is
-    unchanged by the clear. e1 sets mkcB. Clear history: the file goes;
+    "cookies" is cookies and site data together, as Chrome and Firefox
+    clear them (the coordinator's ruling, 2026-11-23): localStorage,
+    IndexedDB and the rest of the website data, but not the cache.
+
+    One run, trusted: e1 sets cookie mkcA, then /store-set stores a value
+    in its site's localStorage and /store-check reads it back (the control),
+    then e1 loads /cache-page?n=1 (the image /cached-res is fetched) and
+    /cache-page?n=2 (it isn't: the cache holds it, the control). Clear
+    cache: /cache-page?n=3 fetches the image again; the cookie is still
+    sent; the localStorage value is still there; the history file is
+    unchanged by the clear. Clear cookies: the next load sends no cookie;
+    the localStorage value is gone; /cache-page?n=4 doesn't fetch the image
+    (the cache, warm again, is kept); the history file is unchanged by the
+    clear. e1 sets mkcB. Clear history: the file goes;
     mkcB is still sent; /cache-page?n=5 doesn't fetch the image. The next
     trusted visit starts a new file. A relaunch, trusted: mkcA doesn't come
     back (the clear reached the disk); mkcB does."""
@@ -19794,6 +19801,14 @@ def scenario_clear_data():
     def image_asked(a, b_=None):
         return len(pages_asked("/cached-res", a, b_))
 
+    def stored(st, at):
+        """Loads /store-check?<at> in e1 and returns what it found in its
+        site's localStorage ("" for nothing), or None."""
+        st.send("bar", {"type": "navigate", "input": f"{b}/store-check?{at}"})
+        rep = wait_until(lambda: next((r for r in store_reports() if r.get("at") == at), None),
+                         f"the store report {at}", alive=CURRENT.get("proc"))
+        return rep and rep.get("ls")
+
     def run(st):
         if not bar_ready():
             return
@@ -19801,6 +19816,9 @@ def scenario_clear_data():
         sel = f and handled(st, "pane", {"type": "select", "row": "e2"})
         if not (sel and finished(f"{b}/cookie-named?n=mkcA", sel["t"])):
             return
+        st.send("bar", {"type": "navigate", "input": f"{b}/store-set"})
+        s["ls before"] = wait_until(lambda: next((r.get("ls") for r in store_reports() if r.get("at") == "same"), None),
+                                    "the store report same", alive=CURRENT.get("proc"))
         t = go(st, f"{b}/cache-page?n=1")
         t2 = t and go(st, f"{b}/cache-page?n=2")
         if not t2:
@@ -19814,9 +19832,11 @@ def scenario_clear_data():
             return
         s["image after cache"] = image_asked(t3)
         s["cookie after cache"] = cookies_sent(f"{b}/cache-page?n=3", t3)
+        s["ls after cache"] = stored(st, "after-cache")
         before = hist.read_bytes() if hist.exists() else None
         s["cookies"] = clear(st, "cookies")
         s["hist after cookies"] = (before, hist.read_bytes() if hist.exists() else None)
+        s["ls after cookies"] = stored(st, "after-cookies")
         t4 = go(st, f"{b}/cache-page?n=4")
         if not (t4 and go(st, f"{b}/cookie-named?n=mkcB")):
             return
@@ -19833,6 +19853,8 @@ def scenario_clear_data():
                                 "the visit after the clear to be written", after=t5)
 
     steps_run(None, run, data_dir=data)
+    check(f"{label}: control: a trusted page's localStorage holds what it stored", s.get("ls before") == "v-ls",
+          s.get("ls before"))
     check(f"{label}: control: the image is fetched once, then kept in the cache",
           s.get("first image") == 1 and s.get("second image") == 0, (s.get("first image"), s.get("second image")))
     check(f"{label}: clearing the cache is done (cleared, ok)", bool(s.get("cache")) and s["cache"]["detail"]["ok"] is True,
@@ -19840,6 +19862,7 @@ def scenario_clear_data():
     check(f"{label}: ... the image is fetched again", s.get("image after cache") == 1, s.get("image after cache"))
     c = s.get("cookie after cache") or []
     check(f"{label}: ... the cookie is kept", bool(c) and all("mkcA=yes" in x for x in c), c)
+    check(f"{label}: ... the site data is kept (localStorage)", s.get("ls after cache") == "v-ls", s.get("ls after cache"))
     h = s.get("hist after cache")
     check(f"{label}: ... the history is kept", bool(h) and h[0] is not None and h[0] == h[1], h and (len(h[0] or b""),
                                                                                                    len(h[1] or b"")))
@@ -19847,6 +19870,8 @@ def scenario_clear_data():
           bool(s.get("cookies")) and s["cookies"]["detail"]["ok"] is True, s.get("cookies"))
     c = s.get("cookie after cookies") or []
     check(f"{label}: ... the next load sends no cookie", bool(c) and all(x == "" for x in c), c)
+    check(f"{label}: ... and the site data with them: the localStorage value is gone",
+          s.get("ls after cookies") == "", s.get("ls after cookies"))
     check(f"{label}: ... the cache is kept", s.get("image after cookies") == 0, s.get("image after cookies"))
     h = s.get("hist after cookies")
     check(f"{label}: ... the history is kept", bool(h) and h[0] is not None and h[0] == h[1], h and (len(h[0] or b""),
