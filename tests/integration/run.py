@@ -6076,8 +6076,9 @@ def scenario_signals():
     """SIGTERM, SIGINT and SIGHUP make the browser save navigator.toml and
     exit cleanly. A page changes its own title (not written yet, as
     page-changes shows); then the signal is sent to the browser's process.
-    The process exits within a few seconds with status 0, and the file holds
-    the new title."""
+    The process exits within a few seconds with status 0, the file holds
+    the new title, and "quit" is logged once (O18). Then SIGTERM with a
+    page's confirm showing: the same, status 0 and one "quit"."""
     import signal as sigmod
     LATE = "LATE-TITLE-SET"
     for name in ["SIGTERM", "SIGINT", "SIGHUP"]:
@@ -6112,6 +6113,7 @@ def scenario_signals():
             stop(proc, 9)
             live.close()
         final = f.read_text() if f.exists() else ""
+        quits = [round(e["t"], 3) for e in events(log) if e["event"] == "quit"]
         # Controls: the browser's process was found; the page's title reached
         # the browser; before the signal the file held the page but not its
         # title.
@@ -6124,6 +6126,30 @@ def scenario_signals():
               (seen.get("took"), seen["gone"]))
         check(f"{name}: it exits cleanly (status 0)", seen["code"] == 0, seen["code"])
         check(f"{name}: the file holds the page's new title after it", LATE in final, final)
+        # O18: one signal is one quit, logged once (the Mac's log had two,
+        # 1.2 s apart).
+        check(f"{name}: the browser quits once (one quit logged)", len(quits) == 1, quits)
+    # O18, with a page's dialog showing (manual check step 138 on the Mac):
+    # SIGTERM still quits at once, cleanly, and once.
+    live = Steps()
+    proc, log = launch({"MAKO_TEST_SHELL": BASH, **live.env()})
+    seen = {"pid": None, "asked": None, "code": None}
+    try:
+        seen["pid"] = pid = browser_pid(proc.pid)
+        if bar_ready():
+            live.send("bar", {"type": "navigate", "input": "localhost:8080/dialogs?kind=confirm&on=load"})
+        seen["asked"] = logged(lambda e: e["event"] == "dialog-asked", "the page's confirm to be asked")
+        if pid and seen["asked"]:
+            os.kill(pid, sigmod.SIGTERM)
+            seen["code"] = wait_proc(proc, "the browser, after SIGTERM with a confirm up")
+    finally:
+        stop(proc, 9)
+        live.close()
+    quits = [round(e["t"], 3) for e in events(log) if e["event"] == "quit"]
+    check("SIGTERM with a confirm up: control: the browser's process was found and the confirm asked",
+          seen["pid"] is not None and seen["asked"] is not None, seen)
+    check("SIGTERM with a confirm up: it exits cleanly (status 0)", seen["code"] == 0, seen["code"])
+    check("SIGTERM with a confirm up: the browser quits once (one quit logged)", len(quits) == 1, quits)
 
 
 def sigterm_caught(pid):
