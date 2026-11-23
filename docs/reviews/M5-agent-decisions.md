@@ -9,3 +9,5 @@ Each entry: the date, the decision, what it rests on (a principle, two principle
 | 2026-11-22 | The three held-marker checks are recorded as a limit of the test setup (KNOWN outcome), with the marker checked by hand. | The Human's ruling on the Agent's recommendation | rows-drops |
 | 2026-11-22 | O7: a failed load's error page goes when the page under it commits; a refused address's stays (Q39). Back on an error page decided at the press. | Follow the engine (WebKit's own page was replaced at commit) | m5/o7-f6 |
 | 2026-11-22 | O14 (a hidden page's own commit clears a failed load's error page) and O13 (WebKit blanks restricted ports) recorded, not changed. | The Agent's reasoning: rare, engine behaviour | M5.md |
+| 2026-11-22 | T2 (bar layout) given to one writer for tests and code, with an independent reviewer after, instead of a separate test writer. | The Agent's reasoning: a small layout task; the reviewer still checks claim and diff | m5/bar |
+| 2026-11-22 | Process slip: the Agent deleted /tmp/mako-it-* while the rows suite was running, which cut that run short; it was rerun. | (A mistake, recorded.) | — |
