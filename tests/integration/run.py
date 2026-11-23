@@ -11687,7 +11687,10 @@ def scenario_fullscreen_restore():
         # The pane is open, so the split isn't split_at(x): the drag is
         # done once the browser has arranged the pair off the middle.
         t = time.time()
-        pointer_drag([x, x - 60, x - 120, x - 160], 400, rec, follows=False)
+        # Dragged right of the middle: with the pane 300 wide (D181), a
+        # drag of 160 to the left left the page too narrow for its word,
+        # which OCR then couldn't read.
+        pointer_drag([x, x + 60, x + 120, x + 160], 400, rec, follows=False)
         moved = wait_for(before, lambda e: e["event"] == "arrange" and e["detail"]["shown"] == ["e1", "e3"]
                          and isinstance(arranged_at(e["detail"], 0), list) and isinstance(arranged_at(e["detail"], 1), list)
                          and abs(arranged_at(e["detail"], 0)[2] - arranged_at(e["detail"], 1)[2]) > 40, "the split dragged", after=t)
