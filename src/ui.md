@@ -464,6 +464,48 @@ impl Navigator {
 }
 ```
 
+### Home
+
+What home is (D169): the launcher, or an address the user set. Setting
+one is T9's (M5 part 2: Settings…, D180's Home address, kept in
+`settings.toml`, a valid address taken and an invalid one refused), and
+isn't built yet, so `home_address` is the seam it fills: the one place
+main asks what home is, which today always answers the launcher. When the
+setting comes, this function reads it and gives `Address` for a set,
+valid one; nothing else changes its callers. An address as home is
+opened as one typed in the field is, over the active viewer
+(`main.md`, "The browser's commands", `go_home`); that path is unused
+until the setting exists, so it is untested.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Home {
+    Launcher,
+    Address(String),
+}
+
+pub fn home_address() -> Home {
+    Home::Launcher
+}
+```
+
+`Ui::can_go_home` is whether Home has something to do, the one rule the
+bar's Home button and the Mac's Home menu item both follow: there is an
+active viewer, and it isn't home already. While home is the launcher
+that is any focused page but the launcher, and the launcher too while an
+error page shows over its slot (`refused`, a refused address typed in
+its field): that isn't home, and Home clears it back to the launcher.
+With nothing selected there is nothing to turn into home, error page or
+not.
+
+```rust
+impl Ui {
+    pub fn can_go_home(&self, refused: bool) -> bool {
+        self.rows.focused_page().is_some_and(|p| refused || !p.is_launcher() || home_address() != Home::Launcher)
+    }
+}
+```
+
 ### New pages from a page
 
 A new page a page opens (D126) goes in a new single row right after the
@@ -793,8 +835,8 @@ impl Navigator {
 `home` is Home (D169): the page `id`, a web page or a terminal, becomes
 the launcher in its place, keeping its id and its row, as the launcher's
 Terminal button keeps it the other way. The launcher is left as it is, and
-the call reports false. A set home address is T7's (with its setting), and
-will make the page that address instead.
+the call reports false. It is what Home does while home is the launcher
+(`home_address`, under "Home"); an address as home is opened instead.
 
 ```rust
 impl Navigator {
@@ -1447,7 +1489,11 @@ pub const PANE_WIDTH: u32 = 300;
 ```
 
 The layout is designed for windows no smaller than 500 by 320: with the
-pane open (300 wide, D181) the content keeps at least 200 pixels. Main gives
+pane open (300 wide, D181) the content keeps at least 200 pixels. At 500
+the bar's address field is narrowest: by the bar's CSS (eight 34-pixel
+buttons, 4-pixel gaps, 8 pixels of padding each side and the field's own
+4-pixel margins) it is 172 pixels wide, 38 fewer since Home (D169) joined
+the bar; computed, not measured. Main gives
 the window this as its minimum size, but a minimum size is only a request
 to the window system (on X11 a hint a window manager may ignore), so
 `arrange` lays out any smaller window as described above rather than rely
@@ -1592,7 +1638,9 @@ extra field.
 The navigation bar may say it has loaded and wants the current state
 (`ready`), ask for back, forward, reload or stop, open or close the rows
 pane (`toggle-pane`, from the rows-pane button), ask for a `new` row (which opens the launcher, D118;
-New is the bar's, left of the address field, D171), ask to navigate to what the user typed
+New is the bar's, left of the address field, D171), ask for `home` (D169,
+from the Home button right after Reload; it names nothing, since Home
+acts on the active viewer), ask to navigate to what the user typed
 (`navigate`, with the typed text as `input`), or flip the trust switch
 (`toggle-trust`, from the shield, D154), which names nothing. What the user
 typed is not yet a URL; turning it into one is `normalize_input`'s job.
@@ -1617,6 +1665,7 @@ pub enum ChromeMessage {
     Stop {},
     TogglePane {},
     New {},
+    Home {},
     Navigate { input: String },
     ToggleTrust {},
     ToggleDownloads {},
@@ -1843,6 +1892,9 @@ page reads (`assets/chrome/index.html`).
   error page (D141): `url` is then the address that was refused, which the
   field keeps, Back goes back from it where something was there before
   (`can_go_back`), and there is nothing to go forward to.
+- `can_go_home` is set when Home (D169) has something to do
+  (`Ui::can_go_home`, below, which the Mac's Home menu item asks too).
+  The Home button is greyed otherwise, never hidden (D121).
 - `can_reload` is set when that error page is a failed load's (D174),
   which Reload tries again, as other browsers' Reload does on their error
   pages; a refused address's has nothing to reload. Main sets it only for
@@ -1867,6 +1919,7 @@ pub struct ChromeState {
     pub nothing_shown: bool,
     pub trusted: bool,
     pub refused: bool,
+    pub can_go_home: bool,
     pub can_reload: bool,
 }
 ```
@@ -1899,9 +1952,11 @@ pub struct PaneRow {
 A page has its id, its title, a `detail` line (the page's host, "Local
 file" for a `file:` page, "Empty" for any other page with no host,
 "Launcher" for a launcher, or "Terminal" for a terminal), whether it is
-running, which the pane shows as a dot, and whether it is the active
+running, which the pane shows as a dot, whether it is the active
 viewer (`active`, D176: the selected row's focused page), whose pill the
-pane marks in a row of two or three.
+pane marks in a row of two or three, and its `icon` (D170): the icon its
+view last reported, as a `data:` address of a PNG (`icon_url`), or empty
+for none, when the pane draws its placeholder.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1911,6 +1966,23 @@ pub struct PanePage {
     pub detail: String,
     pub running: bool,
     pub active: bool,
+    pub icon: String,
+}
+```
+
+A page's icon is the site's own picture, fetched by the engine as it
+fetches the page's images, with the page's block lists and its trust's
+store (D170, `wrapper/mod.md`, "A page's icon"), and handed over as the
+bytes of a PNG, which the wrapper encodes whatever the site sent. It
+reaches the pane as a `data:` address, the one kind of image the pane's
+policy allows (`wrapper/mod.md`, "The bundled pages"): the pane loads
+nothing from anywhere, and the site never learns the icon is shown.
+`icon_url` writes it.
+
+```rust
+pub fn icon_url(png: &[u8]) -> String {
+    use base64::Engine;
+    format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png))
 }
 ```
 
@@ -2265,6 +2337,8 @@ bar's state are computed with:
   the bar's view taller (`bar_height`);
 - `downloads`, the downloads list (below), which main changes directly;
   while it is open, the downloads panel shows it (`downloads_panel`).
+- `icons`, each page's icon (D170) as the pane is sent it, by page id: in
+  memory only, for as long as the page's view keeps it (`set_icon`).
 
 A `Ui` starts from the navigator as read, with the notice reading it left;
 if there is one, the pane opens so that the user sees it. Main changes the
@@ -2293,6 +2367,7 @@ pub struct Ui {
     zooms: std::collections::HashMap<String, f64>,
     pub default_zoom: f64,
     pub find: FindBar,
+    icons: std::collections::HashMap<String, String>,
 }
 
 impl Ui {
@@ -2309,6 +2384,7 @@ impl Ui {
             zooms: std::collections::HashMap::new(),
             default_zoom: DEFAULT_ZOOM,
             find: FindBar::default(),
+            icons: std::collections::HashMap::new(),
         }
     }
 
@@ -2571,7 +2647,32 @@ titled "New", the name of the button that opened it and of its page, and
 its detail, the second line, where a web page shows its host, says what
 kind of thing it is, "Launcher", as "Terminal" and "Local file" do (D90;
 M5's Q17, as the Human ruled it). Both follow its kind, not its page's
-title.
+title. Each page's icon is the one `set_icon` last kept for it, or none.
+
+`set_icon` keeps a page's icon, as its view reported it (D170), or with
+none (`None`: the view reported none, or the view is gone) takes it off,
+and says whether the pane's state changed, so main sends it only then. An
+untrusted page's icon is kept only here, in memory, and main takes it off
+when the page's view ends (`stop` in `main.md`), so it goes when the
+page's cookies go: its row closed, the browser quit, or the switch
+flipped (D167). The wrapper reports every icon as a PNG, so bytes that
+don't begin as a PNG does are taken for none, as is an icon for a page
+the rows don't have: the pane is never sent an address of another kind.
+An icon left for a page whose row then closes is sent with no row, so
+the pane never shows it.
+
+```rust
+impl Ui {
+    pub fn set_icon(&mut self, page: &str, png: Option<&[u8]>) -> bool {
+        const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+        let url = png.filter(|b| b.starts_with(PNG) && self.rows.page(page).is_some()).map(icon_url);
+        match url {
+            Some(url) => self.icons.insert(page.to_string(), url.clone()).as_deref() != Some(url.as_str()),
+            None => self.icons.remove(page).is_some(),
+        }
+    }
+}
+```
 
 ```rust
 impl Ui {
@@ -2593,6 +2694,7 @@ impl Ui {
             nothing_shown,
             trusted,
             refused: page.refused,
+            can_go_home: self.can_go_home(page.refused),
             can_reload: page.can_reload,
         };
         if notice.is_empty() && self.last_bar.as_ref() == Some(&state) {
@@ -2621,6 +2723,7 @@ impl Ui {
             },
             running: running(&p.id),
             active: active.as_deref() == Some(p.id.as_str()),
+            icon: self.icons.get(&p.id).cloned().unwrap_or_default(),
         };
         let rows = self
             .rows
@@ -4176,8 +4279,8 @@ active viewer is and can do is read from the bar's state last sent
 terminal, the launcher, the empty view or an error page) can reload, and
 a failed load's error page too (`can_reload`); Back and Forward as the bar
 shows them; Stop while a page loads. Before the bar's first state, none
-of those four applies. Close row and Home need something shown, and Home
-not the launcher (it is home already). Reopen needs a page kept
+of those four applies. Close row needs something shown; Home is enabled where the bar's Home
+button is (`can_go_home`, below). Reopen needs a page kept
 (`can_reopen`). Next and Previous need a row to go to, and on the Mac
 aren't the terminal's (above). Find, zoom and print apply to a web page
 only (D139: with an address shown, not its error page), as Reload does;
@@ -4209,7 +4312,7 @@ impl Ui {
                     Command::NewRow | Command::OpenAddress | Command::ToggleRows | Command::ShowDownloads => true,
                     Command::ReopenClosedRow => self.rows.can_reopen(),
                     Command::CloseRow => focused.is_some(),
-                    Command::Home => focused.is_some_and(|p| !p.is_launcher()),
+                    Command::Home => self.can_go_home(bar.is_some_and(|b| b.refused)),
                     Command::Reload => web || bar.is_some_and(|b| b.refused && b.can_reload),
                     Command::Stop => bar.is_some_and(|b| b.loading && !b.refused),
                     Command::Back => bar.is_some_and(|b| b.can_go_back),

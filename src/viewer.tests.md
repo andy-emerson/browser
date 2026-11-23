@@ -499,6 +499,110 @@ fn no_pattern_uses_alternation_or_counted_repeats() {
 }
 ```
 
+### A page's icon
+
+Where a page's icon is asked for on macOS (D170): WebKit there asks for
+no icon by itself, so the browser reads the page's `<link>` elements, each
+as its `rel` and its `href` as the page resolved it, and chooses. These
+tests were written before the code (M5 part 2 T8). `links` makes the
+list from pairs.
+
+```rust
+fn links(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+    pairs.iter().map(|(r, h)| (r.to_string(), h.to_string())).collect()
+}
+```
+
+A link whose `rel` holds the word `icon` names the icon, whatever the
+case and whatever other words are with it (`shortcut icon`, the old form);
+the first such link wins, and links of other kinds are passed over,
+`apple-touch-icon` among them (a word of its own, not `icon`). This fails
+if a link that isn't an icon is taken, a later icon wins, or the old
+form or another case is missed.
+
+```rust
+#[test]
+fn the_first_link_whose_rel_has_the_word_icon_names_the_icon() {
+    let page = "https://example.com/a/b?q=1";
+    let chosen = |pairs: &[(&str, &str)]| icon_address(page, &links(pairs));
+    assert_eq!(
+        chosen(&[("stylesheet", "https://example.com/s.css"), ("icon", "https://example.com/i.png"), ("icon", "https://example.com/j.png")]),
+        Some("https://example.com/i.png".to_string())
+    );
+    assert_eq!(chosen(&[("shortcut icon", "https://cdn.example/f.ico")]), Some("https://cdn.example/f.ico".to_string()));
+    assert_eq!(chosen(&[("ICON", "https://example.com/i.png")]), Some("https://example.com/i.png".to_string()));
+    assert_eq!(chosen(&[("  Shortcut\tIcon ", "https://example.com/i.png")]), Some("https://example.com/i.png".to_string()));
+    assert_eq!(
+        chosen(&[("apple-touch-icon", "https://example.com/t.png"), ("icons", "https://example.com/x.png")]),
+        Some("https://example.com/favicon.ico".to_string()),
+        "neither is the word icon"
+    );
+}
+```
+
+With no icon link, the icon is `/favicon.ico` at the page's own origin:
+its scheme, host and port, none of its path or query. This fails if the
+port is lost or the page's path is kept.
+
+```rust
+#[test]
+fn with_no_icon_link_the_icon_is_favicon_ico_at_the_pages_origin() {
+    assert_eq!(icon_address("https://example.com/a/b?q=1#f", &[]), Some("https://example.com/favicon.ico".to_string()));
+    assert_eq!(icon_address("http://localhost:8080/x", &[]), Some("http://localhost:8080/favicon.ico".to_string()));
+    assert_eq!(
+        icon_address("https://public.test:8443/p", &links(&[("stylesheet", "https://public.test:8443/s.css")])),
+        Some("https://public.test:8443/favicon.ico".to_string())
+    );
+}
+```
+
+A link's address is taken only if it is a web address (`http` or
+`https`), and is resolved against the page if the page didn't resolve it;
+one that isn't (a `data:` or `javascript:` address, an unreadable one, an
+empty one) is passed over, for the next icon link or `/favicon.ico`. A
+page that isn't a web page (a local file, `about:blank`, our own `app:`
+pages, a `data:` page) has no icon. This fails if a link of another
+scheme is taken, a relative one isn't resolved, or a page that isn't on
+the web is given an icon.
+
+```rust
+#[test]
+fn only_web_addresses_are_icons_and_only_web_pages_have_them() {
+    let page = "https://example.com/a/b";
+    let chosen = |pairs: &[(&str, &str)]| icon_address(page, &links(pairs));
+    assert_eq!(
+        chosen(&[("icon", "data:image/png;base64,AAAA"), ("icon", "javascript:1"), ("icon", ""), ("icon", "https://example.com/ok.png")]),
+        Some("https://example.com/ok.png".to_string())
+    );
+    assert_eq!(chosen(&[("icon", "data:image/png;base64,AAAA")]), Some("https://example.com/favicon.ico".to_string()));
+    assert_eq!(chosen(&[("icon", "i/x.png")]), Some("https://example.com/a/i/x.png".to_string()));
+    for not_web in ["file:///home/u/p.html", "about:blank", "app://localhost/pane.html", "data:text/html,hi", "", "not an address"] {
+        assert_eq!(icon_address(not_web, &links(&[("icon", "https://example.com/i.png")])), None, "{not_web}");
+    }
+}
+```
+
+On macOS a trusted page's icon is kept on disk by its address (D170), in
+a file whose name `icon_file` gives: the same for the same address, in
+every run, another for another address, and a plain file name whatever
+the address holds. This fails if the name changes from run to run (a
+kept icon would never be found again), two addresses share one, or the
+name could leave the folder.
+
+```rust
+#[test]
+fn a_kept_icons_file_is_named_by_its_address() {
+    let a = icon_file("https://example.com/favicon.ico");
+    assert_eq!(a, icon_file("https://example.com/favicon.ico"));
+    assert_eq!(a, "e004381b1f611187.png", "the same name in every run: FNV-1a's 64 bits, in hex");
+    assert_ne!(a, icon_file("https://example.com/favicon.icp"));
+    for odd in ["https://e.com/../../etc/passwd", "https://e.com/a/b?c=/d", &"x".repeat(5000)] {
+        let n = icon_file(odd);
+        assert!(n.len() == 20 && n.ends_with(".png") && n[..16].chars().all(|c| c.is_ascii_hexdigit()), "{n}");
+    }
+}
+```
+
 ## The terminal: tests
 
 ### The messages

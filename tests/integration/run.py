@@ -4114,7 +4114,6 @@ SHELL_END = ROOT / "tests" / "support" / "shell-end.sh"
 # A bar notice that says the shell ended with an error: it names an error,
 # the exit status, the signal, or that the shell couldn't start.
 ERROR_NOTICE = re.compile(r"error|status|signal|exit code|exited with|couldn.t start|failed to start|killed", re.I)
-NOT_AN_ADDRESS = "Not an address"
 
 
 def end_fifo():
@@ -8410,15 +8409,6 @@ def kind_icons(st, label, sent, after):
         bar_ran(addr)
     items = bar_raw(st, label) or {}
     return {k: bool((items.get(k) or {}).get("visible")) for k in ("svg#kind-page", "svg#kind-terminal", "svg#kind-launcher")}
-
-
-def bar_raw(st, label):
-    """The answer to ["bar-rects", label] as {mako: item}, or None."""
-    t = st.send("bar-rects", label)
-    e = logged(lambda e: e["event"] == "bar-rects" and e["detail"]["label"] == label, f"the bar's elements ({label})",
-               after=t)
-    items = e and e["detail"]["items"]
-    return {i.get("mako"): i for i in items if isinstance(i, dict)} if isinstance(items, list) else None
 
 
 def window_origin(wid):
@@ -13848,11 +13838,12 @@ def shield_shown(items):
 
 # M5 T2 (D171, which changes D131): the bar's controls, left to right, are
 # the rows-pane button, Back, Forward, Reload (Stop while a page loads),
-# New, the address field, the shield, Downloads. The shield is a button of
+# Home (M5 part 2 T7, D169: right after Reload, Chrome's place; D171
+# didn't place it), New, the address field, the shield, Downloads. The shield is a button of
 # the bar outside the field, right of it, first; the notice icon stays
 # inside the field at its right end (D141; D171 doesn't move it). The
 # rows-pane button is button#rows; its icon is a sidebar (D180), not ☰.
-BAR_ORDER = ["button#rows", "button#back", "button#forward", "button#reload", "button#new", "field",
+BAR_ORDER = ["button#rows", "button#back", "button#forward", "button#reload", "button#home", "button#new", "field",
              "shield", "button#downloads"]
 
 
@@ -13969,14 +13960,15 @@ BO_PAGE = "http://localhost:8080/bb-one"
 def scenario_bar_order():
     """M5 T2 (D171, D180, D121): the bar's layout. In every state the run
     passes through, the bar's visible controls, left to right, are the
-    rows-pane button, Back, Forward, Reload, New, the address field, the
-    shield, Downloads (bar_order), none overlapping the next; the shield is
+    rows-pane button, Back, Forward, Reload, Home (M5 part 2 T7), New, the
+    address field, the shield, Downloads (bar_order), none overlapping the
+    next; the shield is
     outside the field, right of it, first (shield_placed); and the notice
     icon is inside the field at its right end, as D141 put it (D171
     doesn't move it). The states: the empty view at launch; a web page
     loaded; the pane opened by a real click on the rows-pane button (it
     keeps its job); a terminal focused; the launcher (its field open for
-    typing). Buttons don't appear or disappear (D121), so the same eight
+    typing). Buttons don't appear or disappear (D121), so the same nine
     are there in each. The rows-pane button, as the bar's page ships it,
     is named "Rows" (not "Menu": D180 gives Linux a ☰ menu of its own) and
     its icon is a sidebar, not ☰ (rows_button_icon).
@@ -13984,7 +13976,8 @@ def scenario_bar_order():
     What fails on the code before T2: the first button is button#menu,
     Downloads sits left of the field between Reload and New, and the
     shield is inside the field at its left end; the button is named
-    "Menu", its icon three lines (☰)."""
+    "Menu", its icon three lines (☰). Before T7: no Home between Reload
+    and New."""
     seen = {}
 
     def drive(st):
@@ -14018,7 +14011,7 @@ def scenario_bar_order():
     for state in ("empty", "page", "pane open", "terminal", "launcher"):
         items = seen.get(state)
         ok, what = bar_order(items)
-        check(f"{label}: left to right: rows pane, Back, Forward, Reload, New, the field, the shield, Downloads "
+        check(f"{label}: left to right: rows pane, Back, Forward, Reload, Home, New, the field, the shield, Downloads "
               f"(D171) ({state})", ok, what)
         ok, what = shield_placed(items)
         check(f"{label}: the shield is outside the field, right of it, first (D171) ({state})", ok, what)
@@ -16876,6 +16869,345 @@ def scenario_new_on_bar():
           seen.get("entry") == "e1" and arr.get("selected") == "e2" and arr.get("focus") == "e1", (seen.get("entry"), arr))
 
 
+# ------------------------------------------------------------- Home (D169)
+#
+# M5 part 2 T7, written before its code. Home turns the active viewer into
+# home, which is the launcher until T9's setting gives it an address: the
+# same launcher New opens (D118), in the active viewer's place (a web page,
+# a terminal, or one page of a row of two or three), keeping its id and
+# its row. The bar's Home button is right after Reload (Chrome's place;
+# BAR_ORDER), button#home, aria-label "Home", greyed (disabled) where
+# there is nothing to turn into home: on the launcher, and in the empty
+# view. Its message is the bar's `home`, logged as chrome-message "Home".
+# Home's key on Linux is Alt+Home (Chrome's and Firefox's), the browser's
+# before the page, but a terminal's own while it holds the keyboard
+# (D166); the browser logs a command a key gives it as
+#   command {command}   "home" (T4's event, the same name)
+# and acts on it.
+
+HOME_A = "http://localhost:8080/home-a"
+HOME_B = "http://localhost:8080/home-b"
+HOME_C = "http://localhost:8080/home-c"
+HOME_TYPED = "http://localhost:8080/home-typed"
+BAR_HOME = "button#home"
+
+
+def home_button():
+    """The Home button as the bar's page ships it
+    (assets/chrome/index.html, the bytes the browser embeds): its
+    aria-label, and its icon's shapes (tag, attributes). None for the
+    label if there is no button#home."""
+    from html.parser import HTMLParser
+
+    class Find(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.depth, self.label, self.shapes = 0, None, []
+
+        def handle_starttag(self, tag, attrs):
+            a = dict(attrs)
+            if tag == "button" and a.get("id") == "home":
+                self.depth, self.label = 1, a.get("aria-label")
+            elif self.depth:
+                self.depth += 1
+                self.shapes.append((tag, a))
+
+        def handle_endtag(self, tag):
+            if self.depth:
+                self.depth -= 1
+
+        def handle_startendtag(self, tag, attrs):
+            self.handle_starttag(tag, attrs)
+            self.handle_endtag(tag)
+    f = Find()
+    f.feed((ROOT / "assets/chrome/index.html").read_text())
+    return f.label, f.shapes
+
+
+def bar_raw(st, label):
+    """Sends ["bar-rects", label] and waits for its answer: the raw items,
+    by name ({name: item}, with its `disabled`), or None."""
+    t = st.send("bar-rects", label)
+    e = logged(lambda e: e["event"] == "bar-rects" and e["detail"]["label"] == label, f"the bar's elements ({label})",
+               after=t)
+    items = e and e["detail"]["items"]
+    return {bar_item_name(i): i for i in items if isinstance(i, dict)} if isinstance(items, list) else None
+
+
+def home_state(raw):
+    """What a bar_raw answer shows of the Home button: "enabled",
+    "disabled", "hidden" (there but not visible) or "missing"."""
+    item = (raw or {}).get(BAR_HOME)
+    if not item:
+        return "missing"
+    if item.get("visible") is not True:
+        return "hidden"
+    return "disabled" if item.get("disabled") else "enabled"
+
+
+def click_bar_home(st, wid, label):
+    """A real click on the bar's Home, where the bar's page says it is (read
+    with bar-rects, labelled `label`), then the pointer moved into the
+    content area. Returns (the click's time or None, the raw items)."""
+    raw = bar_raw(st, label)
+    item = (raw or {}).get(BAR_HOME) or {}
+    r = item.get("rect")
+    if not (item.get("visible") is True and isinstance(r, list) and len(r) == 4):
+        return None, raw
+    t = time.time()
+    xdo("mousemove", "--window", wid, str(int(r[0] + r[2] / 2)), str(int(r[1] + r[3] / 2)), "click", "1")
+    xdo("mousemove", "--window", wid, "700", "500")
+    return t, raw
+
+
+def made_home(entry, after, what):
+    """Waits for `entry`'s launcher view to be made and ready (Home's
+    launcher in its place). Returns the launcher-ready event, or None."""
+    opened = logged(is_event("entry-opened", entry=entry, kind="launcher"), f"{entry} made the launcher ({what})",
+                    after=after)
+    return opened and logged(is_event("launcher-ready", entry=entry), f"{entry}'s launcher ready ({what})",
+                             after=opened["t"])
+
+
+def pane_row_pages(detail, row):
+    """A `pane` event's row `row` as [(page id, title, detail)], or None."""
+    for r in (detail or {}).get("rows", []):
+        if r.get("id") == row:
+            return [(p.get("id"), p.get("title"), p.get("detail")) for p in row_pages(r)]
+    return None
+
+
+def scenario_home():
+    """M5 part 2 T7 (D169): the bar's Home, by real clicks.
+
+    1. Rows from a file: e2 (e1, /home-a) and a pair e5 (e3 /home-b, e4
+       /home-c). e2 selected and loaded: Home is on the bar right after
+       Reload (bar_order), enabled. The Home key alone, with the page
+       holding the keyboard (clicked), is the page's: no command, nothing
+       made (Alt+Home is T4's `keys` and `keys-terminal`). A click on Home sends the bar's Home
+       (and nothing else), ends e1's web view and makes e1 the launcher in
+       its place (row e2, selected, e1 focused and shown alone); the pane
+       shows e1 as New's launcher ("New", "Launcher"); Home is greyed
+       there, and the bar's `home` sent again changes nothing. An address
+       refused there ("hello") shows the error page over the launcher's
+       slot: Home is enabled on it (it isn't home), and a click clears the
+       error page back to the launcher (error-page-gone, the bar told the
+       launcher), ending and making nothing. An address typed with no
+       click then opens in e1, as on New's launcher.
+    2. The pair: e4, its second half, focused; Home makes e4 the launcher
+       in its half: e3 keeps its view (not stopped), the row shows e3 then
+       e4, e4 focused; the pane shows the row as e3, then the launcher.
+       navigator.toml keeps it: row e5's pages e3 (a page) and e4 (the
+       launcher), and row e2's e1 the page typed.
+    3. From the empty view, a terminal (e1 in row e2, by New and the
+       launcher's Terminal button): Home is enabled; a click ends the
+       terminal and makes e1 the launcher in its place; the bar no longer
+       shows a terminal and opens its field (the launcher's state); the
+       launcher's Terminal button then makes a terminal there again. In
+       the empty view itself, before, Home is greyed.
+
+    What fails on the code before T7: there is no Home button (every click
+    and every bar-order check with Home fails). Before review round 2:
+    Home is greyed on the error page over the launcher, and does nothing
+    there."""
+    reset_server_log()
+    label = "Home"
+    name, shapes = home_button()
+    check(f"{label}: the bar's page has a Home button, aria-label \"Home\"", name == "Home", name)
+    svgs = [a for t, a in shapes if t == "svg"]
+    marks = [(t, a) for t, a in shapes if t in ("path", "rect", "circle", "line", "polyline", "polygon")]
+    check(f"{label}: its icon is a stroke icon as the others' (an svg of shapes, no fill or colour of its own)",
+          len(svgs) == 1 and marks and not any(k in a for _, a in marks for k in ("fill", "stroke", "style"))
+          and not any(k in svgs[0] for k in ("fill", "stroke", "style")), shapes)
+
+    data = WORK / f"home-page-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", HOME_A, "page"), None), ("e5", ("e3", HOME_B, "page"), ("e4", HOME_C, "page"))])
+    seen = {}
+
+    def page_run(st):
+        wid = window_id()
+        t = time.time()
+        if not (wid and bar_ready() and handled(st, "pane", {"type": "select", "row": "e2"})
+                and logged(loaded("e1"), "e1 to load", after=t) and bar_shows(HOME_A, after=t)):
+            return
+        seen["page"] = bar_raw(st, "home page")
+        seen["page order"] = bar_rects(st, "home page order")
+        t = time.time()
+        xdo("mousemove", "--window", wid, "600", "450", "click", "1")
+        if not logged(is_event("view-clicked", page="e1"), "the click on the page", after=t):
+            return
+        seen["t_plain"] = t = time.time()
+        xdo("key", "Home")
+        watch_on(t, 1.0)  # the subject: Home alone gives no command in that span
+        seen["t_plain_end"] = time.time()
+        t, _ = click_bar_home(st, wid, "home page click")
+        seen["t_home"] = t
+        if t is None or not made_home("e1", t, "from a page"):
+            return
+        seen["arrange"] = logged(lambda e: e["event"] == "arrange" and e["detail"]["focus"] == "e1"
+                                 and "e1" in e["detail"]["running"], "e1's launcher arranged", after=t)
+        sent = logged(lambda e: e["event"] == "address" and e["detail"]["empty"] is True, "the bar told the launcher",
+                      after=t)
+        if not (sent and bar_ran(sent)):
+            return
+        seen["launcher"] = bar_raw(st, "home launcher")
+        seen["launcher order"] = bar_rects(st, "home launcher order")
+        seen["t_again"] = t = time.time()
+        if handled(st, "bar", {"type": "home"}):
+            watch_on(t, 1.0)  # the subject: nothing is stopped or made in that span
+        seen["t_refuse"] = t = st.send("bar", {"type": "navigate", "input": "hello"})
+        shown = logged(lambda e: e["event"] == "error-page" and e["detail"]["entry"] == "e1",
+                       "the error page over the launcher's slot", after=t)
+        held = shown and logged(lambda e: e["event"] == "address" and e["detail"]["url"] == "hello",
+                                "the bar told the error page", after=shown["t"])
+        if not (held and bar_ran(held)):
+            return
+        seen["refused"] = bar_raw(st, "home refused")
+        t, _ = click_bar_home(st, wid, "home refused click")
+        seen["t_refused_home"] = t
+        seen["gone"] = t and logged(is_event("error-page-gone", entry="e1"), "Home to clear the error page", after=t)
+        sent = seen["gone"] and logged(lambda e: e["event"] == "address" and e["detail"]["empty"] is True,
+                                       "the bar told the launcher again", after=t)
+        if not (sent and bar_ran(sent)):
+            return
+        seen["refused arrange"] = logged(lambda e: e["event"] == "arrange" and e["detail"]["focus"] == "e1",
+                                         "the launcher arranged again", after=t)
+        seen["t_type"] = time.time()
+        xdo("type", "--delay", "15", "localhost:8080/home-typed")  # --delay: input pacing, not a wait
+        xdo("key", "Return")
+        if not logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"] and e["detail"]["entry"] == "e1"
+                      and e["detail"]["url"] == HOME_TYPED, "the typed address to load in e1", after=seen["t_type"]):
+            return
+        # 2. The pair's second half.
+        # The pane's select of one page (D176's pill click): its Debug form
+        # names the page as Some("e4"), which handled() doesn't match, so
+        # the focus it gives is waited for instead.
+        t = st.send("pane", {"type": "select", "row": "e5", "page": "e4"})
+        if not (logged(loaded("e4"), "e4 to load", after=t) and logged(loaded("e3"), "e3 to load", after=t)
+                and logged(lambda e: e["event"] == "arrange" and e["detail"]["focus"] == "e4", "e4 focused", after=t)
+                and bar_shows(HOME_C, after=t)):
+            return
+        seen["t_pair"] = t = time.time()
+        seen["pair"] = bar_raw(st, "home pair")
+        t, _ = click_bar_home(st, wid, "home pair click")
+        seen["t_pair_home"] = t
+        if t is None or not made_home("e4", t, "from a pair's half"):
+            return
+        seen["pair arrange"] = logged(lambda e: e["event"] == "arrange" and e["detail"]["focus"] == "e4"
+                                      and "e4" in e["detail"]["running"], "e4's launcher arranged", after=t)
+        seen["t_end"] = time.time()
+
+    log = steps_run(None, page_run, data_dir=data)
+    ev = events(log)
+    t_home, t_again, t_type = seen.get("t_home"), seen.get("t_again"), seen.get("t_type")
+    for state in ("page order", "launcher order"):
+        ok, what = bar_order(seen.get(state))
+        check(f"{label}: the bar's order with Home after Reload (D171, Chrome's place) ({state})", ok, what)
+    check(f"{label}: Home is enabled on a web page", home_state(seen.get("page")) == "enabled", home_state(seen.get("page")))
+    check(f"{label}: control: Home was clicked on the page", t_home is not None)
+    msgs = [e["detail"]["message"] for e in ev if e["event"] == "chrome-message" and t_home is not None
+            and t_home <= e["t"] < (t_again or float("inf"))]
+    check(f"{label}: the click sends the bar's Home, and only it", msgs == ["Home"], msgs)
+    stopped = [e["detail"]["entry"] for e in ev if e["event"] == "entry-stopped" and t_home is not None
+               and t_home <= e["t"] < (t_again or float("inf"))]
+    check(f"{label}: from a page: e1's web view ends", stopped == ["e1"], stopped)
+    arr = (seen.get("arrange") or {}).get("detail") or {}
+    check(f"{label}: from a page: e1 is the launcher in its place, row e2 selected, e1 shown alone and focused",
+          arr.get("selected") == "e2" and arr.get("shown") == ["e1"] and arr.get("focus") == "e1", arr)
+    pane = last_pane(ev, t_home, t_again)
+    check(f"{label}: from a page: the pane shows row e2 as New's launcher (\"New\", \"Launcher\")",
+          pane_row_pages(pane, "e2") == [("e1", "New", "Launcher")], pane_row_pages(pane, "e2"))
+    check(f"{label}: Home is greyed on the launcher (it is home already), and still there (D121)",
+          home_state(seen.get("launcher")) == "disabled", home_state(seen.get("launcher")))
+    a, b = seen.get("t_plain"), seen.get("t_plain_end")
+    plain = [e for e in ev if a is not None and b is not None and a <= e["t"] < b
+             and e["event"] in ("command", "entry-opened", "entry-stopped")]
+    check(f"{label}: the Home key alone in a page is the page's: no command, nothing made",
+          a is not None and b is not None and plain == [], [(e["event"], e["detail"]) for e in plain])
+    t_refuse, t_rh = seen.get("t_refuse"), seen.get("t_refused_home")
+    again = [e for e in ev if t_again is not None and t_again <= e["t"] < (t_refuse or float("inf"))
+             and e["event"] in ("entry-stopped", "entry-opened")]
+    check(f"{label}: the bar's home on the launcher changes nothing", t_again is not None and again == [],
+          [(e["event"], e["detail"]) for e in again])
+    typed = [e["detail"].get("entry") for e in ev if e["event"] == "page-load" and e["detail"]["started"]
+             and t_type is not None and e["t"] >= t_type and e["detail"]["url"] == HOME_TYPED]
+    check(f"{label}: Home is enabled on an error page over the launcher (it isn't home)",
+          home_state(seen.get("refused")) == "enabled", home_state(seen.get("refused")))
+    check(f"{label}: Home there clears the error page back to the launcher", bool(seen.get("gone")), t_rh)
+    made = [(e["event"], e["detail"]) for e in ev if t_rh is not None and t_rh <= e["t"] < (t_type or float("inf"))
+            and e["event"] in ("entry-stopped", "entry-opened")]
+    arr = (seen.get("refused arrange") or {}).get("detail") or {}
+    check(f"{label}: ... ending and making nothing, e1 the launcher shown and focused",
+          t_rh is not None and made == [] and arr.get("shown") == ["e1"] and arr.get("focus") == "e1", (made, arr))
+    check(f"{label}: Home's launcher is New's: an address typed with no click opens in e1", typed[:1] == ["e1"], typed)
+    t_ph = seen.get("t_pair_home")
+    check(f"{label}: Home is enabled on a pair's half", home_state(seen.get("pair")) == "enabled",
+          home_state(seen.get("pair")))
+    stopped = [e["detail"]["entry"] for e in ev if e["event"] == "entry-stopped" and t_ph is not None and e["t"] >= t_ph]
+    check(f"{label}: from a pair's half: only e4's view ends (e3 keeps its)", t_ph is not None and stopped == ["e4"],
+          stopped)
+    arr = (seen.get("pair arrange") or {}).get("detail") or {}
+    check(f"{label}: from a pair's half: the row shows e3 then e4, e4 the launcher, focused",
+          arr.get("selected") == "e5" and arr.get("shown") == ["e3", "e4"] and arr.get("focus") == "e4"
+          and "e3" in (arr.get("running") or []), arr)
+    pane = last_pane(ev, t_ph) if t_ph is not None else None
+    rows = pane_row_pages(pane, "e5")
+    check(f"{label}: from a pair's half: the pane shows e3 as it was, then the launcher",
+          bool(rows) and len(rows) == 2 and rows[0][0] == "e3" and rows[0][1:] != ("New", "Launcher")
+          and rows[1] == ("e4", "New", "Launcher"), rows)
+    nav = read_nav(data) or {}
+    saved = {r.get("id"): [(p.get("id"), p.get("kind"), p.get("url", "")) for p in
+                           [saved_page(r, i) for i in range(3)] if p] for r in nav.get("row", []) if isinstance(r, dict)}
+    check(f"{label}: navigator.toml keeps it: e5 holds e3 (a page) and e4 (the launcher), e2 the page typed",
+          saved.get("e5") == [("e3", "page", HOME_B), ("e4", "launcher", "")]
+          and saved.get("e2") == [("e1", "page", HOME_TYPED)], saved)
+
+    # 3. A terminal.
+    data = WORK / f"home-terminal-{time.time_ns()}"
+    data.mkdir(parents=True, exist_ok=True)
+    seen = {}
+
+    def terminal_run(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        seen["empty"] = bar_raw(st, "home empty")
+        if not new_terminal(st, "e1"):
+            return
+        sent = logged(lambda e: e["event"] == "address" and e["detail"]["terminal"] is True, "the bar told the terminal")
+        if not (sent and bar_ran(sent)):
+            return
+        seen["terminal"] = bar_raw(st, "home terminal")
+        t, _ = click_bar_home(st, wid, "home terminal click")
+        seen["t_home"] = t
+        if t is None or not made_home("e1", t, "from a terminal"):
+            return
+        seen["address"] = logged(lambda e: e["event"] == "address" and e["detail"]["empty"] is True,
+                                 "the bar told the launcher", after=t)
+        seen["t_again"] = t = press_terminal_button(st, "home terminal again")
+        seen["again"] = t and logged(is_event("entry-opened", entry="e1", kind="terminal"),
+                                     "the Terminal button to make e1 a terminal again", after=t)
+
+    log = steps_run(None, terminal_run, data_dir=data, extra={"MAKO_TEST_SHELL": BASH})
+    ev = events(log)
+    t_home, t_again = seen.get("t_home"), seen.get("t_again")
+    check(f"{label}: Home is greyed in the empty view (nothing to turn into home), and still there (D121)",
+          home_state(seen.get("empty")) == "disabled", home_state(seen.get("empty")))
+    check(f"{label}: Home is enabled on a terminal", home_state(seen.get("terminal")) == "enabled",
+          home_state(seen.get("terminal")))
+    stopped = [e["detail"]["entry"] for e in ev if e["event"] == "entry-stopped" and t_home is not None
+               and t_home <= e["t"] < (t_again or float("inf"))]
+    check(f"{label}: from a terminal: its view and shell end", stopped == ["e1"], stopped)
+    addr = (seen.get("address") or {}).get("detail") or {}
+    check(f"{label}: from a terminal: the bar shows the launcher in its place (no terminal, its field open)",
+          addr.get("empty") is True and addr.get("terminal") is False, addr)
+    pane = last_pane(ev, t_home, t_again) if t_home is not None else None
+    check(f"{label}: from a terminal: the pane shows row e2 as New's launcher",
+          pane_row_pages(pane, "e2") == [("e1", "New", "Launcher")], pane_row_pages(pane, "e2"))
+    check(f"{label}: from a terminal: Home's launcher is New's: its Terminal button makes a terminal there again",
+          bool(seen.get("again")), t_again)
+
+
 # ------------------------------------------------------------ anchoring (D127)
 #
 # M4 T15: while the pointer is over an element of a page, content added or
@@ -17486,7 +17818,7 @@ def scenario_anchoring():
     # Round 4: the user's action is one thing (a move during the user's
     # own scroll ends nothing of it). WebKit gives the page no pointer
     # motion while a wheel scroll it is running goes on (the move arrives
-    # after its scrollend), so that is checked in the simulation below.
+    # after its scrollend), so that is checked in the simulation (scenario_anchor_sim).
     # A wheel turn the page cancels scrolls nothing and starts nothing; nor
     # does a sideways turn over a panel that can't scroll sideways. A key
     # held while the page scrolls itself is typing: its release learns
@@ -17514,51 +17846,6 @@ def scenario_anchoring():
     check("click guard, a key held through the page's scroll (CA-P8 B): after the key's release, a still click "
           "lands, as after typing (the page's next click report is that click's, at the unmoved spot, its second "
           "click)", clicked is not None and num(clicked, "cx") == ANCHOR_POINT[0] and clicked.get("n") == "2", clicked)
-    # The simulation (server.py's /anchor-sim): the browser's script, run
-    # by the page in its own world against a stand-in window and document,
-    # driven by stand-in events, for what real input can't make happen.
-    reset_server_log()
-    run = f"sim-{time.time_ns()}"
-    sim = {}
-
-    def read_sim():
-        r = anchor_report(run, "sim")
-        try:
-            sim.update(json.loads(r["seen"]) if r else {})
-        except (KeyError, ValueError):
-            pass
-    run_browser(f"https://public.test:8443/anchor-sim?run={run}", during=read_sim, stop_after=True)
-    print("     (reported) simulation: " + json.dumps(sim))
-    for name, want, what in [
-        ("wheel_relearns", True, "control: after the user's wheel scroll, a press lands on what is now under the pointer"),
-        ("sideways_can", True, "control: after a sideways wheel scroll of a panel that scrolls sideways, a press lands "
-                                "on what is now under the pointer"),
-        ("move_during_scroll_relearns", True, "a move during the user's wheel scroll ends nothing: at its scrollend "
-                                              "what is now under the pointer is learned, and a press on it lands"),
-        ("move_during_scroll_then_key_then_page_scroll", False,
-         "after a move during the user's scroll and then a key, the page's own scroll is learned from nothing: "
-         "a press on what it scrolled under the pointer is stopped"),
-        ("cancelled_wheel_then_page_scroll", False, "a wheel the page cancels starts nothing: a press on what the "
-                                                    "page's own scroll then put under the pointer is stopped"),
-        ("key_held_through_page_scroll", True, "a key held while the page scrolls itself is typing (CA-P8 B): at "
-                                               "the key's release what is now under the pointer is learned, and a "
-                                               "press on it lands"),
-        ("sideways_cannot", False, "a sideways wheel over a panel that can't scroll sideways starts nothing: a press "
-                                   "on what the page's own scroll then put under the pointer is stopped"),
-        ("mid_scroll_turn_then_page_scroll", False, "a turn during the user's scroll leaves nothing open after its "
-                                                    "scrollend: a press on what the page's own scroll then put under "
-                                                    "the pointer is stopped"),
-        ("hidden_cancel_stopPropagation_then_page_scroll", False,
-         "a turn the page cancels and hides from the window (stopPropagation) starts nothing: a press on what the "
-         "page's own scroll then put under the pointer is stopped"),
-        ("hidden_cancel_stopImmediatePropagation_then_page_scroll", False,
-         "a turn the page cancels and hides from the window (stopImmediatePropagation) starts nothing: a press on "
-         "what the page's own scroll then put under the pointer is stopped"),
-        ("locked_page_turn_then_page_scroll", False, "a turn on a page whose scrolling is locked (overflow hidden) "
-                                                     "starts nothing: a press on what the page's own scroll then put "
-                                                     "under the pointer is stopped"),
-    ]:
-        check(f"click guard, simulated: {what}", sim.get(name) is want, sim.get(name))
     swap_checks("document.open() under a never-moving pointer, with a link in the button's place",
                 anchor_swap_run("ask-reopen", then="ask-none", still=True, ad=True))
 
@@ -17933,6 +18220,252 @@ def grab_guard_run(grab):
         out["w"] = anchor_reports(run, "w")[n:]
         return out
     return page_run("/anchor-grab", "", drive, f"grab-{int(grab)}")
+
+
+RESHOW_AT = DR_MID  # (600, 420), in the window: inside the page's view when its row is shown alone
+
+
+def reshow_run(case):
+    """M5 T10: a click on a link right after its row is shown again.
+    Rows: e2 (e1, server.py's /reshow, one link over the whole view) and
+    e4 (e3, /blue). e2 is shown and the pointer comes from the bar onto
+    the link at RESHOW_AT in two motions, each seen by the page, so the
+    page has the pointer resting on the link. Then, by `case`:
+    - "moved": e4 is shown, the pointer goes to the bar (as a hand going
+      to the pane would), e2 is shown again, and the pointer comes back
+      onto the link 10 px from where it rested, in two motions 1 px apart
+      (as arrive: a real move into a page is more than one motion), each
+      seen by the page; a real click.
+    - "still": e4 is shown and then e2 again, the pointer resting where
+      it was all along; a real click there.
+    - "still-swap": as "still", then the page replaces the link with
+      another under the still pointer (#swap); a real click and a real
+      right click there, then a 1 px move and a click.
+    - "hidden-swap": e4 is shown, the page replaces its link while its
+      row isn't shown (anc-swapped), and e2 is shown again under the
+      still pointer; a real click and a real right click there, then a
+      1 px move and a click.
+    Returns {ready, origin, click (the page's first click report), clicks,
+    nav (the links followed), mx (the moved click's page x, the swaps)}."""
+    reset_server_log()
+    run = f"reshow-{case}-{time.time_ns()}"
+    data = WORK / f"reshow-{case}-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", f"https://public.test:8443/reshow?run={run}", "page"), None),
+                      ("e4", ("e3", "https://public.test:8443/blue?n=4", "page"), None)])
+    got = {}
+
+    def moveto(wid, x, y, origin):
+        since = len(anchor_reports(run, "pmove"))
+        xdo("mousemove", "--window", wid, "--sync", str(x), str(y))
+        px, py = x - origin[0], y - origin[1]
+        return wait_until(lambda: any(num(q, "px") == px and num(q, "py") == py
+                                      for q in anchor_reports(run, "pmove")[since:]),
+                          f"the page's report of the pointer at {x}, {y}", alive=CURRENT.get("proc"))
+
+    def drive(st):
+        def shown(row, page):
+            t = time.time()
+            return handled(st, "pane", {"type": "select", "row": row}) and logged(
+                lambda e: e["event"] == "arrange" and e["detail"]["shown"] == [page], f"{row} shown", after=t)
+        t = time.time()
+        wid = select_e2(st)
+        if not wid or not anchor_report(run, "ready"):
+            return
+        got["ready"] = True
+        arr = logged(lambda e: e["event"] == "arrange" and e["detail"]["shown"] == ["e1"], "e2 shown", after=t)
+        if not arr:
+            return
+        origin = got["origin"] = arr["detail"]["pages"][0][:2]
+        x, y = RESHOW_AT
+        xdo("mousemove", "--window", wid, "--sync", *map(str, ANCHOR_AWAY))
+        if not moveto(wid, x - 1, y, origin) or not moveto(wid, x, y, origin):
+            return
+        if not shown("e4", "e3"):
+            return
+        if case == "moved":
+            xdo("mousemove", "--window", wid, "--sync", *map(str, ANCHOR_AWAY))
+        if case == "hidden-swap":
+            if not release(run, "act") or not anchor_report(run, "swapped"):
+                return
+            got["settled"] = True
+        if not shown("e2", "e1"):
+            return
+        if case == "moved":
+            x += 10
+            if not moveto(wid, x - 1, y, origin) or not moveto(wid, x, y, origin):
+                return
+        if case == "still-swap":
+            if not release(run, "act") or not anchor_report(run, "settled"):
+                return
+            got["settled"] = True
+        if case in ("still-swap", "hidden-swap"):
+            xdo("click", "1")
+            xdo("click", "3")
+            x += 1
+            got["mx"] = x - origin[0]
+            xdo("mousemove", "--window", wid, "--sync", str(x), str(y))
+        xdo("click", "1")
+        got["click"] = anchor_report(run, "click")
+        got["nav"] = wait_until(lambda: anchor_reports(run, "nav"), "a link followed", alive=CURRENT.get("proc"))
+        got["clicks"] = anchor_reports(run, "click")
+        # The crossing the view's move off the window and back gives the
+        # page, if it reached WebKit: a mouseout with no relatedTarget at
+        # the resting point on the screen (the window is at the screen's
+        # corner), then a mouseover there (before the swap, in still-swap;
+        # on #swap, in hidden-swap).
+        rx, ry = RESHOW_AT
+        outs = [num(q, "q") for q in anchor_reports(run, "out")
+                if q.get("rel") == "0" and num(q, "sx") == rx and num(q, "sy") == ry]
+        swapped = [num(q, "q") for q in anchor_reports(run, "swapped")]
+        overs = [num(q, "q") for q in anchor_reports(run, "pmove")
+                 if q.get("k") == "mouseover" and num(q, "sx") == rx and num(q, "sy") == ry
+                 and q.get("on") == ("swap" if case == "hidden-swap" else "l")
+                 and (case != "still-swap" or (swapped and num(q, "q") < swapped[0]))]
+        got["crossing"] = bool(outs) and any(o > min(outs) for o in overs)
+    steps_run(None, drive, data_dir=data)
+    print(f"     (reported) reshow {case}: " + json.dumps(got))
+    return got
+
+
+RESHOW_TRIES = 4  # runs of a resting case, for one in which the crossing reached the page
+
+
+def reshow_outcome(case, label, got):
+    """The checks of a reshow_run's clicks: in moved and still the click
+    lands on the link and follows it; in the swaps the still click and
+    right click reach nothing and only the 1 px moved click's link
+    (#swap) is followed."""
+    c, nav = got.get("click"), got.get("nav") or []
+    if case in ("moved", "still"):
+        check(f"{label}: the click lands on the link (the page's first click report is on #l)",
+              c is not None and c.get("on") == "l" and c.get("n") == "1" and c.get("downs") == "1", c)
+        check(f"{label}: ... and the link is followed", [q.get("on") for q in nav] == ["l"], nav)
+        return
+    moved = c is not None and num(c, "cx") == got.get("mx")
+    check(f"{label}: the still click and right click reach none of the page's handlers "
+          "(its first click report is the moved click's, counting one mousedown, one pointerdown, "
+          "one mouseup, no contextmenu)",
+          moved and c.get("on") == "swap" and c.get("n") == "1" and c.get("downs") == "1"
+          and c.get("pdowns") == "1" and c.get("ups") == "1" and c.get("ctx") == "0", c)
+    check(f"{label}: no link is followed but the moved click's (#swap)", [q.get("on") for q in nav] == ["swap"], nav)
+
+
+def reshow_crossed(case, label):
+    """reshow_run(case), again until the page saw the crossing (its
+    mouseout and mouseover, reshow_run's `crossing`), at most RESHOW_TRIES
+    times: sometimes the whole crossing doesn't reach WebKit, and a run
+    without it shows nothing of the take-back. Each run without it is
+    said, and its clicks are still checked (reshow_outcome), so that a run
+    again can't hide another fault; the control fails if none had it."""
+    for i in range(RESHOW_TRIES):
+        got = reshow_run(case)
+        if got.get("crossing") or not got.get("ready"):
+            break
+        print(f"     (no crossing) {label}: run {i + 1} of {RESHOW_TRIES}: the page saw no mouseout and mouseover "
+              "at the resting point; this run shows nothing of the take-back")
+        reshow_outcome(case, f"{label}, run {i + 1} without the crossing", got)
+    check(f"{label}: control: the page saw the crossing (a mouseout with no relatedTarget at the resting point, "
+          f"then a mouseover there), in one of at most {RESHOW_TRIES} runs", got.get("crossing") is True,
+          got.get("crossing"))
+    return got
+
+
+def scenario_anchor_sim():
+    """The simulation (server.py's /anchor-sim): the browser's script, run
+    by the page in its own world against a stand-in window and document,
+    driven by stand-in events, for what real input can't make happen.
+    One page load; each scenario's result is checked against what it
+    must be."""
+    reset_server_log()
+    run = f"sim-{time.time_ns()}"
+    sim = {}
+
+    def read_sim():
+        r = anchor_report(run, "sim")
+        try:
+            sim.update(json.loads(r["seen"]) if r else {})
+        except (KeyError, ValueError):
+            pass
+    run_browser(f"https://public.test:8443/anchor-sim?run={run}", during=read_sim, stop_after=True)
+    print("     (reported) simulation: " + json.dumps(sim))
+    for name, want, what in [
+        ("wheel_relearns", True, "control: after the user's wheel scroll, a press lands on what is now under the pointer"),
+        ("sideways_can", True, "control: after a sideways wheel scroll of a panel that scrolls sideways, a press lands "
+                                "on what is now under the pointer"),
+        ("move_during_scroll_relearns", True, "a move during the user's wheel scroll ends nothing: at its scrollend "
+                                              "what is now under the pointer is learned, and a press on it lands"),
+        ("move_during_scroll_then_key_then_page_scroll", False,
+         "after a move during the user's scroll and then a key, the page's own scroll is learned from nothing: "
+         "a press on what it scrolled under the pointer is stopped"),
+        ("cancelled_wheel_then_page_scroll", False, "a wheel the page cancels starts nothing: a press on what the "
+                                                    "page's own scroll then put under the pointer is stopped"),
+        ("key_held_through_page_scroll", True, "a key held while the page scrolls itself is typing (CA-P8 B): at "
+                                               "the key's release what is now under the pointer is learned, and a "
+                                               "press on it lands"),
+        ("sideways_cannot", False, "a sideways wheel over a panel that can't scroll sideways starts nothing: a press "
+                                   "on what the page's own scroll then put under the pointer is stopped"),
+        ("mid_scroll_turn_then_page_scroll", False, "a turn during the user's scroll leaves nothing open after its "
+                                                    "scrollend: a press on what the page's own scroll then put under "
+                                                    "the pointer is stopped"),
+        ("hidden_cancel_stopPropagation_then_page_scroll", False,
+         "a turn the page cancels and hides from the window (stopPropagation) starts nothing: a press on what the "
+         "page's own scroll then put under the pointer is stopped"),
+        ("hidden_cancel_stopImmediatePropagation_then_page_scroll", False,
+         "a turn the page cancels and hides from the window (stopImmediatePropagation) starts nothing: a press on "
+         "what the page's own scroll then put under the pointer is stopped"),
+        ("locked_page_turn_then_page_scroll", False, "a turn on a page whose scrolling is locked (overflow hidden) "
+                                                     "starts nothing: a press on what the page's own scroll then put "
+                                                     "under the pointer is stopped"),
+        # M5 T10: the pointer resting on an element leaves the document (a
+        # mouseout with no relatedTarget) and comes back (a mouseover).
+        ("back_same_pixel_same_element", True, "the pointer back at the very pixel it left from, on the same "
+                                               "element in the same links, buttons and forms (a row shown again "
+                                               "under a still pointer): a press on it lands"),
+        ("back_other_pixel_same_element", False, "the pointer back on the same element at another pixel: only the "
+                                                 "place is learned, and a press there is stopped"),
+        ("back_same_pixel_newly_in_a", False, "the pointer back at the same pixel on the same element, which the "
+                                              "page put in a link while the pointer was out: a press is stopped"),
+        ("back_same_pixel_newly_in_form", False, "the pointer back at the same pixel on the same element, which the "
+                                                 "page put in a form while the pointer was out: a press is stopped"),
+        ("back_same_pixel_other_element", False, "the pointer back at the same pixel on another element (the same "
+                                                 "parent, the same links): a press is stopped"),
+        ("back_same_pixel_out_of_its_link", False, "the pointer back at the same pixel on the same element, which the "
+                                                   "page took out of its link while the pointer was out: a press is "
+                                                   "stopped"),
+        ("back_same_pixel_after_rewrite", False, "the document rewritten (document.open(), the copy going on) while "
+                                                 "the pointer was out: what was kept is dropped, and a press back at "
+                                                 "the same pixel on the same element is stopped"),
+        ("back_same_pixel_after_event_elsewhere", False, "an event elsewhere in between (the pointer back at "
+                                                         "another pixel, onto an embedded frame) drops what was "
+                                                         "kept: a press back at the first pixel on the same element, "
+                                                         "out of the frame, is stopped"),
+    ]:
+        check(f"click guard, simulated: {what}", sim.get(name) is want, sim.get(name))
+
+
+def scenario_reshow_click():
+    """M5 T10: the click guard (D135, D140) and a row shown again. A
+    pointer that moves onto a link in a row shown again, and clicks,
+    follows it (moved); so does one that rested on the link through the
+    switch, since the link is the element that was under it when it last
+    stopped, in the same links, buttons and forms (still). The guard
+    still holds: the page replacing the link under the still pointer
+    after the switch (still-swap), or while its row wasn't shown
+    (hidden-swap), gets no click, and a 1 px move then lets a click
+    through. The resting cases are run until the page saw the crossing
+    (reshow_crossed)."""
+    for case in ("moved", "still"):
+        label = f"click guard, row shown again ({case})"
+        got = reshow_run(case) if case == "moved" else reshow_crossed(case, label)
+        check(f"{label}: control: the page loaded and saw the pointer on its link", bool(got.get("ready")),
+              got.get("ready"))
+        reshow_outcome(case, label, got)
+    for case, when in (("still-swap", "after the switch"), ("hidden-swap", "while its row wasn't shown")):
+        label = f"click guard, row shown again, the link replaced under the still pointer {when}"
+        got = reshow_crossed(case, label)
+        check(f"{label}: control: the page loaded, saw the pointer and made its swap",
+              bool(got.get("ready")) and bool(got.get("settled")), got)
+        reshow_outcome(case, label, got)
 
 
 def scenario_own_anchoring():
@@ -22503,6 +23036,344 @@ def scenario_clear_data():
           bool(r.get("loaded")) and bool(c) and all(cookie_names(x) == ["mkcB"] for x in c), c)
 
 
+
+# M5 part 2 T8 (D170): pages' icons in their pills.
+#
+# The `pane` event's pages each gain
+#   icon     the page's icon as a data: address of a PNG
+#            ("data:image/png;base64,…"), or "" for none, when the
+#            pane draws its placeholder.
+# The pane names each pill's icon "icon PAGE" (its data-mako), the image
+# or the placeholder, for pane-rects. And
+#   page-icon  {entry, bytes}: a page's view reported its icon, a PNG of
+#              that many bytes, or none (0).
+
+ICON_BASE = "https://public.test:8443"
+
+
+def icon_page(name, colour):
+    """A page on public.test whose <link rel=icon> names /icon/<name>.png of
+    `colour` (rrggbb), marked mkicon-<name> (server.py's icon_png)."""
+    return f"{ICON_BASE}/icon-page?icon=" + urllib.parse.quote(f"/icon/{name}.png?c={colour}", safe="")
+
+
+def png_pixel(data_url, fx=0.5, fy=0.5):
+    """The colour (r, g, b) of the pixel at (fx, fy) of the PNG a data:
+    address holds: 8-bit RGB or RGBA, not interlaced, as GdkPixbuf writes
+    it. None if it isn't such a PNG."""
+    import base64
+    import struct
+    import zlib
+    prefix = "data:image/png;base64,"
+    if not isinstance(data_url, str) or not data_url.startswith(prefix):
+        return None
+    png = base64.b64decode(data_url[len(prefix):])
+    if png[:8] != b"\x89PNG\r\n\x1a\n":
+        return None
+    at, idat, head = 8, b"", None
+    while at < len(png):
+        n, kind = struct.unpack(">I4s", png[at:at + 8])
+        body = png[at + 8:at + 8 + n]
+        if kind == b"IHDR":
+            head = struct.unpack(">IIBBBBB", body)
+        elif kind == b"IDAT":
+            idat += body
+        at += 12 + n
+    if not head or head[2] != 8 or head[3] not in (2, 6) or head[6] != 0:
+        return None
+    w, h, bpp = head[0], head[1], 3 if head[3] == 2 else 4
+    raw, stride, rows, prev = zlib.decompress(idat), w * bpp, [], bytearray(w * bpp)
+    for y in range(h):
+        f, line = raw[y * (stride + 1)], bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
+        for i in range(stride):
+            a = line[i - bpp] if i >= bpp else 0
+            b, c = prev[i], prev[i - bpp] if i >= bpp else 0
+            if f == 1:
+                line[i] = (line[i] + a) & 255
+            elif f == 2:
+                line[i] = (line[i] + b) & 255
+            elif f == 3:
+                line[i] = (line[i] + (a + b) // 2) & 255
+            elif f == 4:
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                line[i] = (line[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
+        rows.append(line)
+        prev = line
+    x, y = min(w - 1, int(w * fx)), min(h - 1, int(h * fy))
+    return tuple(rows[y][x * bpp:x * bpp + 3])
+
+
+def icon_of(detail, page):
+    """The icon the `pane` event's detail gives `page`, or None if the page
+    isn't in it."""
+    for r in (detail or {}).get("rows", []):
+        for p in row_pages(r):
+            if p.get("id") == page:
+                return p.get("icon")
+    return None
+
+
+def icon_shown(page, after, what):
+    """Waits for a `pane` event at or after `after` giving `page` an icon;
+    returns the event, or None."""
+    return logged(lambda e: e["event"] == "pane" and bool(icon_of(e["detail"], page)), what, after=after)
+
+
+def files_named(folder, word):
+    """The files under `folder` whose names hold `word`, any case."""
+    return sorted(str(f.relative_to(folder)) for f in folder.rglob("*") if f.is_file() and word.lower() in f.name.lower())
+
+
+def files_holding_bytes(folder, needle):
+    """The files under `folder` whose bytes hold `needle` (bytes)."""
+    return sorted(str(f.relative_to(folder)) for f in folder.rglob("*") if f.is_file() and needle in f.read_bytes())
+
+
+def near_rgb(rgb, want, slack=8):
+    return bool(rgb) and all(abs(a - b) <= slack for a, b in zip(rgb, want))
+
+
+def scenario_favicons():
+    """D170 (M5 part 2 T8): a page's pill shows its icon, left of its title,
+    in its own colours; a page with none shows a grey placeholder. On Linux
+    the icons are WebKitGTK's favicon database's: for trusted pages kept in
+    the data folder (web-data/icons), for untrusted ones in memory only.
+
+    Run 1, untrusted, the test lists installed (a stand-in EasyList holding
+    /ub-listed-ad.), the pane open. Rows e2 (e1, a page on public.test whose
+    <link rel=icon> is a red /icon/red.png), e4 (e3, a page on other.test
+    with no icon link: other.test's /favicon.ico is blue) and e6 (e5, a page
+    whose icon link, /icon/ub-listed-ad.png, the list blocks), each
+    selected in turn:
+
+    - e1's pill gets the red icon (the pane's state, and on screen: the
+      icon's middle in the pill is red); the server was asked for it;
+    - e3's gets the blue /favicon.ico, which the server was asked for;
+    - e5's icon is never asked for (the block lists apply to icons), and
+      its pill shows the placeholder: no icon in the state, and a grey on
+      screen;
+    - nothing of an icon reaches the disk: no file in the data folder or
+      the run's home holds an icon's bytes (each served icon is marked,
+      mkicon-<name>) or is named for icons, and nothing is written outside
+      the data folder.
+
+    Run 2, a data folder of its own, row e2 (e1, a page whose icon is a
+    magenta /icon/kept.png). Untrusted, e1's pill gets the icon. Flipped
+    to trusted, the pane's next state has no icon for e1 (an untrusted
+    icon goes with its page's view, as untrusted cookies do), and then the
+    trusted view's icon. The data folder then keeps it (web-data/icons
+    holds a file with its bytes: the control that run 1's disk check can
+    see an icon). Run 3, a relaunch on that folder, flipped to trusted
+    with e2 selected: e1's pill shows the icon, and the server is never
+    asked for /icon/kept.png: the trusted icon was kept across the
+    restart.
+
+    Runs 4 to 6: Clear history deletes the kept trusted icons (the
+    coordinator's ruling, 2026-11-23), whether or not a trusted page has
+    opened WebKit's database in the run: no file in the data folder holds
+    the icon after either clear, and a trusted load asks for it again. The
+    icons the pane shows stay after the clear (in memory, the pane's state:
+    T8 review round 2's F8)."""
+    reset_server_log()
+    label = "favicons"
+    name = f"fav-{time.time_ns()}"
+    write_lists(name)
+    data = WORK / f"favicons-{time.time_ns()}"
+    red, fallback = icon_page("red", "ff0000"), "https://other.test:8443/fav-fallback"
+    blocked = icon_page("ub-listed-ad", "00ff00")
+    write_rows(data, [("e2", ("e1", red, "page"), None), ("e4", ("e3", fallback, "page"), None),
+                      ("e6", ("e5", blocked, "page"), None)])
+    s = {}
+
+    def run1(st):
+        s["installed"] = logged(lambda e: e["event"] == "blocklist-installed", "the block rules to be installed")
+        if not (s["installed"] and bar_ready() and handled(st, "bar", {"type": "toggle-pane"})):
+            return
+        for row, page, url in (("e2", "e1", red), ("e4", "e3", fallback)):
+            sel = handled(st, "pane", {"type": "select", "row": row})
+            if not (sel and finished(url, sel["t"])):
+                return
+            s[page] = icon_shown(page, sel["t"], f"{page}'s icon in the pane's state")
+        sel = handled(st, "pane", {"type": "select", "row": "e6"})
+        if not (sel and finished(blocked, sel["t"])):
+            return
+        # The blocked icon must never be asked for: watched 1.5 s after its
+        # page finished loading (an icon is asked for as the page loads).
+        watch_on(time.time(), 1.5)
+        t = st.send("pane-rects", "icons")
+        hit = logged(lambda e: e["event"] == "pane-rects" and e["detail"]["label"] == "icons", "the pane's icons",
+                     after=t)
+        s["rects"] = {"icons": pane_items([hit], "icons") if hit else None}
+        wid = window_id()
+        points = [pane_point(s["rects"], (0, 0), "icons", f"icon {p}") for p in ("e1", "e3", "e5")]
+        s["points"] = points
+        s["pixels"] = shows(lambda: XCONN.rgb(wid, points) if wid and None not in points else None,
+                            lambda v: bool(v) and None not in v and near_rgb(v[0], (255, 0, 0)) and near_rgb(v[1], (0, 0, 255)),
+                            "the pane to draw the icons")
+        s["last"] = last_pane(events(CURRENT.get("log")), 0)
+        screenshot("favicons-pane")
+
+    steps_run(None, run1, data_dir=data, extra={"MAKO_TEST_LIST_BASE": list_base(name)})
+    home = LAST_HOME["path"]
+    asked = paths()
+    e1 = s.get("e1") and icon_of(s["e1"]["detail"], "e1")
+    check(f"{label}: control: the test lists are installed", bool(s.get("installed")), s.get("installed"))
+    check(f"{label}: a page's <link rel=icon> is its pill's icon, as a PNG data: address in the pane's state "
+          "(the red icon)", near_rgb(png_pixel(e1), (255, 0, 0)), (e1 or "")[:80])
+    check(f"{label}: ... which the server was asked for", any(p.startswith("/icon/red.png") for p in asked), asked[-20:])
+    e3 = s.get("e3") and icon_of(s["e3"]["detail"], "e3")
+    check(f"{label}: a page with no icon link gets its site's /favicon.ico (the blue icon)",
+          near_rgb(png_pixel(e3), (0, 0, 255)), (e3 or "")[:80])
+    check(f"{label}: ... which the server was asked for", "/favicon.ico" in asked, asked[-20:])
+    check(f"{label}: an icon the block lists block is never asked for (its page is)",
+          s.get("last") is not None and any(p.startswith("/icon-page?icon=%2Ficon%2Fub-listed-ad") for p in asked)
+          and not any(p.startswith("/icon/ub-listed-ad") for p in asked), [p for p in asked if "icon" in p])
+    check(f"{label}: ... and its page has no icon: the pane's state gives it none",
+          s.get("last") is not None and icon_of(s["last"], "e5") == "", icon_of(s.get("last"), "e5"))
+    px = s.get("pixels") or [None, None, None]
+    check(f"{label}: on screen each pill shows its icon in the icon's own colours (red, blue)",
+          near_rgb(px[0], (255, 0, 0)) and near_rgb(px[1], (0, 0, 255)), (px, s.get("points")))
+    check(f"{label}: ... and the page with none shows the placeholder, in a grey",
+          bool(px[2]) and px[2][0] == px[2][1] == px[2][2], px[2])
+    if s.get("rects") and s["rects"].get("icons"):
+        r1 = s["rects"]["icons"].get("icon e1")
+        t1 = s["rects"]["icons"].get("pill e1")
+        title_left = r1 and t1 and r1[0][0] < t1[0][0] + t1[0][2] / 2
+        check(f"{label}: the icon is at the pill's left, before its title", bool(title_left), (r1, t1))
+    marks = files_holding_bytes(data, b"mkicon-") + files_holding_bytes(home, b"mkicon-")
+    check(f"{label}: untrusted, no file in the data folder or the home folder holds an icon", marks == [], marks)
+    named = files_named(data, "icon") + files_named(home, "icon")
+    check(f"{label}: ... nor is named for icons (WebKit's WebpageIcons.db)", named == [], named)
+    check(f"{label}: ... and nothing is written outside the data folder", written_outside(home) == [],
+          written_outside(home))
+
+    reset_server_log()
+    data2 = WORK / f"favicons-kept-{time.time_ns()}"
+    kept = icon_page("kept", "ff00ff")
+    write_rows(data2, [("e2", ("e1", kept, "page"), None)])
+    r = {}
+
+    def run2(st):
+        if not bar_ready():
+            return
+        sel = handled(st, "pane", {"type": "select", "row": "e2"})
+        if not (sel and finished(kept, sel["t"])):
+            return
+        r["untrusted"] = icon_shown("e1", sel["t"], "e1's untrusted icon")
+        f = r["flip"] = flip(st, True)
+        if not (r["untrusted"] and f):
+            return
+        r["after flip"] = logged(lambda e: e["event"] == "pane", "the pane's state after the flip", after=f["t"])
+        r["trusted"] = icon_shown("e1", f["t"], "e1's trusted icon")
+        r["finished"] = finished(kept, f["t"])
+
+    steps_run(None, run2, data_dir=data2)
+    check(f"{label}: untrusted, the page's pill gets its icon (magenta)",
+          near_rgb(png_pixel(r.get("untrusted") and icon_of(r["untrusted"]["detail"], "e1")), (255, 0, 255)),
+          bool(r.get("untrusted")))
+    check(f"{label}: flipped to trusted, the pane's next state has no icon for the page (its untrusted icon went "
+          "with its view)", bool(r.get("after flip")) and icon_of(r["after flip"]["detail"], "e1") == "",
+          r.get("after flip") and icon_of(r["after flip"]["detail"], "e1"))
+    check(f"{label}: ... then the trusted page's icon",
+          near_rgb(png_pixel(r.get("trusted") and icon_of(r["trusted"]["detail"], "e1")), (255, 0, 255)),
+          bool(r.get("trusted")))
+    holding = files_holding_bytes(data2, b"mkicon-kept")
+    check(f"{label}: trusted, the icon is kept in the data folder (web-data/icons; the control for run 1's check)",
+          bool(holding) and all(h.startswith("web-data/icons/") for h in holding), holding)
+
+    reset_server_log()
+    q = {}
+
+    def run3(st):
+        if not bar_ready():
+            return
+        f = flip(st, True)
+        sel = f and handled(st, "pane", {"type": "select", "row": "e2"})
+        if not (sel and finished(kept, sel["t"])):
+            return
+        q["icon"] = icon_shown("e1", sel["t"], "e1's kept icon")
+
+    steps_run(None, run3, data_dir=data2)
+    asked = paths()
+    check(f"{label}: after a relaunch, trusted, the page's pill shows its icon",
+          near_rgb(png_pixel(q.get("icon") and icon_of(q["icon"]["detail"], "e1")), (255, 0, 255)), bool(q.get("icon")))
+    check(f"{label}: ... and its icon is never asked for again: it was kept across the restart",
+          bool(q.get("icon")) and any(p.startswith("/icon-page") for p in asked)
+          and not any(p.startswith("/icon/kept.png") for p in asked), asked)
+
+    # Clear history deletes the kept trusted icons (the coordinator's
+    # ruling, 2026-11-23: they reveal which sites were visited; Chrome drops
+    # favicons with history). Run 4: cleared at once, untrusted, before any
+    # trusted page has made the trusted store's context. Run 5: trusted,
+    # the icon fetched and kept again (it wasn't kept), then cleared while
+    # that context has its database open. Run 6: trusted again, the icon
+    # is asked for again.
+    def clear_history(st):
+        t = st.send("clear", "history")
+        return logged(lambda e: e["event"] == "cleared" and e["detail"]["what"] == "history", "the history cleared",
+                      after=t)
+
+    c = {}
+
+    def run4(st):
+        if bar_ready():
+            c["cleared 4"] = clear_history(st)
+
+    steps_run(None, run4, data_dir=data2)
+    held = files_holding_bytes(data2, b"mkicon-kept")
+    check(f"{label}: Clear history, before any trusted page this run, deletes the kept trusted icons",
+          bool(c.get("cleared 4")) and c["cleared 4"]["detail"]["ok"] is True and held == [], (c.get("cleared 4"), held))
+
+    reset_server_log()
+
+    def run5(st):
+        if not bar_ready():
+            return
+        f = flip(st, True)
+        sel = f and handled(st, "pane", {"type": "select", "row": "e2"})
+        if not (sel and finished(kept, sel["t"])):
+            return
+        c["icon 5"] = icon_shown("e1", sel["t"], "e1's icon, fetched again")
+        c["kept 5"] = files_holding_bytes(data2, b"mkicon-kept")
+        c["cleared 5"] = c["icon 5"] and clear_history(st)
+        # The icons the pane shows stay after the clear: they are in
+        # memory, the pane's state, and only the kept ones go. The pane's
+        # next state (a select of the row it is on) still has e1's.
+        sel = c["cleared 5"] and handled(st, "pane", {"type": "select", "row": "e2"})
+        c["pane after clear"] = sel and logged(lambda e: e["event"] == "pane", "the pane's state after the clear",
+                                               after=sel["t"])
+
+    steps_run(None, run5, data_dir=data2)
+    asked = paths()
+    check(f"{label}: after the clear, the trusted page's icon is asked for again (it wasn't kept) and shown",
+          bool(c.get("icon 5")) and any(p.startswith("/icon/kept.png") for p in asked), asked)
+    held = files_holding_bytes(data2, b"mkicon-kept")
+    check(f"{label}: Clear history with trusted pages open deletes the kept icons (WebKit's favicon database "
+          "included)", bool(c.get("cleared 5")) and c["cleared 5"]["detail"]["ok"] is True and held == [],
+          (c.get("kept 5"), c.get("cleared 5"), held))
+
+    after = c.get("pane after clear")
+    check(f"{label}: ... and the icons the pane shows stay: its next state still gives the page its icon",
+          bool(after) and near_rgb(png_pixel(icon_of(after["detail"], "e1")), (255, 0, 255)),
+          after and (icon_of(after["detail"], "e1") or "")[:40])
+
+    reset_server_log()
+
+    def run6(st):
+        if not bar_ready():
+            return
+        f = flip(st, True)
+        sel = f and handled(st, "pane", {"type": "select", "row": "e2"})
+        if sel and finished(kept, sel["t"]):
+            c["icon 6"] = icon_shown("e1", sel["t"], "e1's icon after the second clear")
+
+    steps_run(None, run6, data_dir=data2)
+    asked = paths()
+    check(f"{label}: ... and after a relaunch the icon is asked for again: nothing of it was kept",
+          bool(c.get("icon 6")) and any(p.startswith("/icon/kept.png") for p in asked), asked)
+
+
 SCENARIOS = {
     "lifecycle": scenario_lifecycle,
     "logind-wake": scenario_logind_wake,
@@ -22511,6 +23382,8 @@ SCENARIOS = {
     "downloads-panel": scenario_downloads_panel,
     "anchoring": scenario_anchoring,
     "own-anchoring": scenario_own_anchoring,
+    "anchor-sim": scenario_anchor_sim,
+    "reshow-click": scenario_reshow_click,
     "upload": scenario_upload,
     "clipboard": scenario_clipboard,
     "permissions": scenario_permissions,
@@ -22608,11 +23481,13 @@ SCENARIOS = {
     "trust-switch-popups": scenario_trust_switch_popups,
     "trust-switch-loads": scenario_trust_switch_loads,
     "trusted-cookies": scenario_trusted_cookies,
+    "favicons": scenario_favicons,
     "history": scenario_history,
     "clear-data": scenario_clear_data,
     "new-page": scenario_new_page,
     "bar-drops": scenario_bar_drops,
     "new-on-bar": scenario_new_on_bar,
+    "home": scenario_home,
     "blocklists": scenario_blocklists,
     "blocklists-document": scenario_blocklists_document,
     "blocklists-popups": scenario_blocklists_popups,
