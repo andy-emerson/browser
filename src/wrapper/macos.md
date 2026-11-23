@@ -2554,8 +2554,9 @@ carries the server's trust that failed, under
 `NSURLErrorFailingURLPeerTrustErrorKey` (a `SecTrust`, only looked for,
 never read), is passed on as `peer_trust`: with -1200 it is what tells a
 refused certificate from another TLS failure (F10, `ui.md`'s `failure`).
-Unbuilt on a Mac; that WebKit's -1200 for a refused certificate carries
-the key is Apple's documentation of the key, not yet seen. The view's own
+Seen on a Mac (2026-11-23, M5's F10): self-signed, expired and
+wrong-host certificates each came as -1200 with the key, and showed the
+bad-certificate page. The view's own
 `URL` isn't: by the time of a provisional failure it is the old page's
 again (M5's Mac session, step 187: the field went back). With neither,
 the address is empty, and `wrapper/mod.md` then shows no error page.

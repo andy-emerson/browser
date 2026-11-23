@@ -876,7 +876,7 @@ pub fn build_content_view(
         move |f: crate::wrapper::LoadFailed| {
             testlog::event!(
                 "main-load-failed",
-                { "entry": failed.key.page, "url": f.url, "domain": f.domain, "code": f.code, "before_commit": f.before_commit },
+                { "entry": failed.key.page, "url": f.url, "domain": f.domain, "code": f.code, "peer_trust": f.peer_trust, "before_commit": f.before_commit },
             );
             nav.borrow_mut().failed(&f.url);
             let shown = ui::failure(&f.domain, f.code, f.peer_trust).filter(|_| f.before_commit && !f.url.is_empty());

@@ -1824,8 +1824,8 @@ unknown host), and the integration suite checks them (`load-failures`);
 the macOS codes are Apple's documented constants and WebKit's own
 (`WebKitErrorFrameLoadBlockedByContentBlocker` is 104). On a Mac (M5's
 session of 2026-11-22) -1003 and -1004 were seen, and a bad certificate
-came as -1200; that the peer's trust comes with it is Apple's documented
-key, not yet seen on a Mac. The domains of the two engines differ, so one table holds both.
+came as -1200, with the peer's trust (seen 2026-11-23, F10). The
+domains of the two engines differ, so one table holds both.
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
