@@ -19782,8 +19782,18 @@ def scenario_clear_data():
     the localStorage value is gone; /cache-page?n=4 doesn't fetch the image
     (the cache, warm again, is kept); the history file is unchanged by the
     clear. e1 sets mkcB. Clear history: the file goes;
-    mkcB is still sent; /cache-page?n=5 doesn't fetch the image. The next
-    trusted visit starts a new file. A relaunch, trusted: mkcA doesn't come
+    mkcB is still sent; /cache-page?n=5 doesn't fetch the image; a
+    damaged history set aside by an earlier run (history.toml.damaged-*)
+    goes too, and the navigator's damaged file stays (T6 review, round 2).
+    The next trusted visit starts a new file.
+
+    A second run, trusted (T6 review, round 2: clearing cookies signs you
+    out, as Firefox does): e1 follows a link to /auth and the user signs in
+    in the box; /auth typed again is answered with no box (the control:
+    the sign-in is remembered). Clear cookies: /auth typed again draws the
+    sign-in box (WebKit's remembered credential and the browser's own kept
+    one both went), and the request after the clear carries no
+    credentials. A relaunch, trusted: mkcA doesn't come
     back (the clear reached the disk); mkcB does."""
     reset_server_log()
     label = "clear data"
@@ -19791,6 +19801,8 @@ def scenario_clear_data():
     data = WORK / f"clear-data-{time.time_ns()}"
     write_rows(data, [("e2", ("e1", f"{b}/cookie-named?n=mkcA", "page"), None)])
     hist = data / "history.toml"
+    (data / "history.toml.damaged-1").write_text("[[visit]]\nurl = 'http://localhost:8080/old'\n")
+    (data / "navigator.toml.damaged-2").write_text("rows")
     s = {}
 
     def clear(st, what):
@@ -19844,6 +19856,7 @@ def scenario_clear_data():
         s["cookie after cookies"] = cookies_sent(f"{b}/cache-page?n=4", t4)
         s["history"] = clear(st, "history")
         s["hist gone"] = not hist.exists()
+        s["damaged left"] = sorted(p.name for p in data.glob("*.damaged-*"))
         t5 = go(st, f"{b}/cache-page?n=5")
         if not t5:
             return
@@ -19879,12 +19892,69 @@ def scenario_clear_data():
     check(f"{label}: clearing history is done (cleared, ok), and the file is gone",
           bool(s.get("history")) and s["history"]["detail"]["ok"] is True and s.get("hist gone") is True,
           (s.get("history"), s.get("hist gone")))
+    check(f"{label}: ... the damaged history set aside earlier goes too, and the navigator's damaged file stays",
+          s.get("damaged left") == ["navigator.toml.damaged-2"], s.get("damaged left"))
     c = s.get("cookie after history") or []
     check(f"{label}: ... the cookies are kept", bool(c) and all(cookie_names(x) == ["mkcB"] for x in c), c)
     check(f"{label}: ... the cache is kept", s.get("image after history") == 0, s.get("image after history"))
     visits, _ = history_visits(data)
     check(f"{label}: ... and the next trusted visit starts a new file holding only what came after",
           bool(s.get("new visit")) and visits == [(f"{b}/cache-page?n=5", "cache 5")], visits)
+
+    reset_server_log()
+    link = "https://public.test:8443/link?to=/auth"
+    auth = "https://public.test:8443/auth"
+    sdata = WORK / f"clear-signin-{time.time_ns()}"
+    write_rows(sdata, [("e2", ("e1", link, "page"), None)])
+    g = {}
+
+    def signin(st):
+        if not bar_ready():
+            return
+        f = flip(st, True)
+        sel = f and handled(st, "pane", {"type": "select", "row": "e2"})
+        wid = window_id()
+        if not (sel and wid and finished(link, sel["t"])):
+            return
+        t = time.time()
+        xdo("mousemove", "--window", wid, *map(str, DR_MID), "click", "1")
+        if not dialog_box_event(t, "sign-in"):
+            return
+        xdo("type", "ub-user")
+        xdo("key", "Tab")
+        xdo("type", "ub-pass")
+        xdo("key", "Return")
+        g["signed in"] = finished(auth, t) and wait_until(
+            lambda: next((x for x in server_log() if x["path"] == "/auth" and x["auth"] and x["t"] >= t), None),
+            "the sign-in's credentials", alive=CURRENT.get("proc"))
+        if not g["signed in"]:
+            return
+        t2 = g["t again"] = go(st, link)
+        nav = t2 and handled(st, "bar", {"type": "navigate", "input": auth})
+        g["again"] = nav and finished(auth, nav["t"])
+        g["t again end"] = time.time()
+        if not g["again"]:
+            return
+        g["cleared"] = clear(st, "cookies")
+        if not g["cleared"]:
+            return
+        t3 = g["t after"] = time.time()
+        if not go(st, link):
+            return
+        nav = handled(st, "bar", {"type": "navigate", "input": auth})
+        g["box after"] = nav and dialog_box_event(nav["t"], "sign-in")
+        g["asked after"] = [x for x in server_log() if x["path"] == "/auth" and x["t"] >= t3]
+
+    steps_run(None, signin, data_dir=sdata)
+    ta, tb = g.get("t again"), g.get("t again end")
+    boxes = [e for e in events(CURRENT.get("log")) if ta and tb and e["event"] == "dialog-box" and ta <= e["t"] < tb]
+    check(f"{label}: control: signed in, /auth again is answered with no box", bool(g.get("signed in"))
+          and bool(g.get("again")) and boxes == [], (g.get("signed in"), boxes))
+    check(f"{label}: after clearing cookies, /auth draws the sign-in box again: clearing signs you out",
+          bool(g.get("box after")), g.get("box after"))
+    asked = g.get("asked after") or []
+    check(f"{label}: ... and the request after the clear carries no credentials",
+          bool(asked) and all(x["auth"] == "" for x in asked), asked)
 
     reset_server_log()
     write_rows(data, [("e2", ("e1", f"{b}/seen?at=after-clear", "page"), None)])

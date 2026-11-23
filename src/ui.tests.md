@@ -5667,6 +5667,32 @@ fn clearing_removes_the_file_and_what_waits() {
 }
 ```
 
+Clearing also removes every damaged history set aside, this run's and
+earlier runs' (`history.toml.damaged-*`): they hold old visits (T6
+review, round 2). Nothing else in the folder is touched: the navigator's
+damaged files, and a file whose name only starts like one. It does so
+with recording off too, once the file is gone. This fails if a set-aside
+history survives a clear, or another file goes with it.
+
+```rust
+#[test]
+fn clearing_removes_the_damaged_histories_set_aside() {
+    let dir = folder("history-clear-damaged");
+    std::fs::write(dir.join("history.toml.damaged-1"), "old visits").unwrap();
+    std::fs::write(dir.join("history.toml"), "not toml [[").unwrap();
+    std::fs::write(dir.join("navigator.toml.damaged-2"), "rows").unwrap();
+    std::fs::write(dir.join("history.toml.bak"), "mine").unwrap();
+    let (mut history, aside) = History::open(&dir);
+    assert!(aside.is_some_and(|a| a.saving));
+    history.clear().unwrap();
+    let mut left: Vec<String> =
+        std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    left.sort();
+    assert_eq!(left, ["history.toml.bak", "navigator.toml.damaged-2"]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+```
+
 ### A damaged history
 
 A damaged file is set aside as the navigator's is (D31, D44): renamed with
