@@ -461,6 +461,48 @@ impl Navigator {
 }
 ```
 
+### Home
+
+What home is (D169): the launcher, or an address the user set. Setting
+one is T9's (M5 part 2: Settings…, D180's Home address, kept in
+`settings.toml`, a valid address taken and an invalid one refused), and
+isn't built yet, so `home_address` is the seam it fills: the one place
+main asks what home is, which today always answers the launcher. When the
+setting comes, this function reads it and gives `Address` for a set,
+valid one; nothing else changes its callers. An address as home is
+opened as one typed in the field is, over the active viewer
+(`main.md`, "The browser's commands", `go_home`); that path is unused
+until the setting exists, so it is untested.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Home {
+    Launcher,
+    Address(String),
+}
+
+pub fn home_address() -> Home {
+    Home::Launcher
+}
+```
+
+`Ui::can_go_home` is whether Home has something to do, the one rule the
+bar's Home button and the Mac's Home menu item both follow: there is an
+active viewer, and it isn't home already. While home is the launcher
+that is any focused page but the launcher, and the launcher too while an
+error page shows over its slot (`refused`, a refused address typed in
+its field): that isn't home, and Home clears it back to the launcher.
+With nothing selected there is nothing to turn into home, error page or
+not.
+
+```rust
+impl Ui {
+    pub fn can_go_home(&self, refused: bool) -> bool {
+        self.rows.focused_page().is_some_and(|p| refused || !p.is_launcher() || home_address() != Home::Launcher)
+    }
+}
+```
+
 ### New pages from a page
 
 A new page a page opens (D126) goes in a new single row right after the
@@ -790,8 +832,8 @@ impl Navigator {
 `home` is Home (D169): the page `id`, a web page or a terminal, becomes
 the launcher in its place, keeping its id and its row, as the launcher's
 Terminal button keeps it the other way. The launcher is left as it is, and
-the call reports false. A set home address is T7's (with its setting), and
-will make the page that address instead.
+the call reports false. It is what Home does while home is the launcher
+(`home_address`, under "Home"); an address as home is opened instead.
 
 ```rust
 impl Navigator {
@@ -1440,7 +1482,11 @@ pub const PANE_WIDTH: u32 = 300;
 ```
 
 The layout is designed for windows no smaller than 500 by 320: with the
-pane open (300 wide, D181) the content keeps at least 200 pixels. Main gives
+pane open (300 wide, D181) the content keeps at least 200 pixels. At 500
+the bar's address field is narrowest: by the bar's CSS (eight 34-pixel
+buttons, 4-pixel gaps, 8 pixels of padding each side and the field's own
+4-pixel margins) it is 172 pixels wide, 38 fewer since Home (D169) joined
+the bar; computed, not measured. Main gives
 the window this as its minimum size, but a minimum size is only a request
 to the window system (on X11 a hint a window manager may ignore), so
 `arrange` lays out any smaller window as described above rather than rely
@@ -1585,7 +1631,9 @@ extra field.
 The navigation bar may say it has loaded and wants the current state
 (`ready`), ask for back, forward, reload or stop, open or close the rows
 pane (`toggle-pane`, from the rows-pane button), ask for a `new` row (which opens the launcher, D118;
-New is the bar's, left of the address field, D171), ask to navigate to what the user typed
+New is the bar's, left of the address field, D171), ask for `home` (D169,
+from the Home button right after Reload; it names nothing, since Home
+acts on the active viewer), ask to navigate to what the user typed
 (`navigate`, with the typed text as `input`), or flip the trust switch
 (`toggle-trust`, from the shield, D154), which names nothing. What the user
 typed is not yet a URL; turning it into one is `normalize_input`'s job.
@@ -1610,6 +1658,7 @@ pub enum ChromeMessage {
     Stop {},
     TogglePane {},
     New {},
+    Home {},
     Navigate { input: String },
     ToggleTrust {},
     ToggleDownloads {},
@@ -1836,6 +1885,9 @@ page reads (`assets/chrome/index.html`).
   error page (D141): `url` is then the address that was refused, which the
   field keeps, Back goes back from it where something was there before
   (`can_go_back`), and there is nothing to go forward to.
+- `can_go_home` is set when Home (D169) has something to do
+  (`Ui::can_go_home`, below, which the Mac's Home menu item asks too).
+  The Home button is greyed otherwise, never hidden (D121).
 - `can_reload` is set when that error page is a failed load's (D174),
   which Reload tries again, as other browsers' Reload does on their error
   pages; a refused address's has nothing to reload. Main sets it only for
@@ -1860,6 +1912,7 @@ pub struct ChromeState {
     pub nothing_shown: bool,
     pub trusted: bool,
     pub refused: bool,
+    pub can_go_home: bool,
     pub can_reload: bool,
 }
 ```
@@ -2624,6 +2677,7 @@ impl Ui {
             nothing_shown,
             trusted,
             refused: page.refused,
+            can_go_home: self.can_go_home(page.refused),
             can_reload: page.can_reload,
         };
         if notice.is_empty() && self.last_bar.as_ref() == Some(&state) {
@@ -4133,8 +4187,8 @@ active viewer is and can do is read from the bar's state last sent
 terminal, the launcher, the empty view or an error page) can reload, and
 a failed load's error page too (`can_reload`); Back and Forward as the bar
 shows them; Stop while a page loads. Before the bar's first state, none
-of those four applies. Close row and Home need something shown, and Home
-not the launcher (it is home already). Reopen needs a page kept
+of those four applies. Close row needs something shown; Home is enabled where the bar's Home
+button is (`can_go_home`, below). Reopen needs a page kept
 (`can_reopen`). Next and Previous need a row to go to, and on the Mac
 aren't the terminal's (above). The others always apply. The rows pane's
 and the downloads' items say what they will do, Show while closed and
@@ -4163,7 +4217,7 @@ impl Ui {
                     Command::NewRow | Command::OpenAddress | Command::ToggleRows | Command::ShowDownloads => true,
                     Command::ReopenClosedRow => self.rows.can_reopen(),
                     Command::CloseRow => focused.is_some(),
-                    Command::Home => focused.is_some_and(|p| !p.is_launcher()),
+                    Command::Home => self.can_go_home(bar.is_some_and(|b| b.refused)),
                     Command::Reload => web || bar.is_some_and(|b| b.refused && b.can_reload),
                     Command::Stop => bar.is_some_and(|b| b.loading && !b.refused),
                     Command::Back => bar.is_some_and(|b| b.can_go_back),

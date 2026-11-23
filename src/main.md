@@ -1078,7 +1078,8 @@ build, the first time, it is also given the test hooks' navigation
 `navigate_typed`. The bar's buttons are the browser's commands, and do
 what their keys do (`act`, under "The browser's commands"): back,
 forward, reload and stop act on the focused page; New makes a launcher in a new row (`ui::Navigator::new_launcher`, D118),
-which `apply` builds and shows. `toggle_pane` opens or closes the pane, which changes the layout, so the
+which `apply` builds and shows; Home (D169, right after Reload) makes the
+active viewer home (`go_home`). `toggle_pane` opens or closes the pane, which changes the layout, so the
 views are arranged again, and the bar shows the pane's new state. The pane
 is sent its state whichever way it went: that keeps it current without
 depending on whether a hidden page runs the scripts it is sent, which is
@@ -1109,6 +1110,7 @@ impl Browser {
             }
             ChromeMessage::TogglePane {} => self.act(ui::Command::ToggleRows),
             ChromeMessage::New {} => self.act(ui::Command::NewRow),
+            ChromeMessage::Home {} => self.act(ui::Command::Home),
             ChromeMessage::ToggleDownloads {} => self.act(ui::Command::ShowDownloads),
             ChromeMessage::CloseDownloads {} => self.close_downloads(Handover::Kept),
             ChromeMessage::NoticePanel { open } => self.notice_panel(open),
@@ -1855,11 +1857,17 @@ row, D176):
   page, as the bar's buttons do; while it shows the error page (D141),
   Back leaves it where there is something before it, Reload tries a
   failed load again (D174), and Forward and Stop change nothing.
-- **Home** makes the active viewer home (D169): until T7's setting, the
-  launcher in its place (`ui::Navigator::home`): its view is dropped (a
-  terminal's shell ends, D42) and `apply` builds the launcher's, as
-  choosing Terminal on the launcher does the other way. An error page
-  over it goes.
+- **Home** makes the active viewer home (D169): a web page, a terminal,
+  or one page of a row of two or three. What home is comes from one
+  place, `ui::home_address`, which answers the launcher until T9's
+  setting: the launcher in its place (`ui::Navigator::home`): its view is
+  dropped (a terminal's shell ends, D42) and `apply` builds the
+  launcher's, as choosing Terminal on the launcher does the other way. An
+  error page over it goes. On the launcher itself Home does nothing,
+  except clear an error page over its slot (a refused address typed in
+  its field) back to the launcher, whose view stays. An address as home (the setting, not yet
+  built) is opened as an address typed in the field over the active
+  viewer is (`navigate_typed`), with its checks; that path is untested.
 - **Next row** and **Previous row** select the row after or before, in
   the pane's order, wrapping round (`ui::Navigator::select_next`); a row
   never shown is opened then, as on its selection in the pane (D126).
@@ -1922,10 +1930,17 @@ impl Browser {
 
     fn go_home(&mut self) {
         let Some(id) = self.focused() else { return };
-        if self.ui.rows.home(&id) {
-            self.clear_refusal(&id);
-            self.stop(&id);
-            self.apply();
+        match ui::home_address() {
+            ui::Home::Launcher => {
+                if self.ui.rows.home(&id) {
+                    self.clear_refusal(&id);
+                    self.stop(&id);
+                    self.apply();
+                } else if self.clear_refusal(&id) {
+                    self.apply();
+                }
+            }
+            ui::Home::Address(address) => self.navigate_typed(&address),
         }
     }
 }
