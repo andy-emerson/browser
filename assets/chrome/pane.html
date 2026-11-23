@@ -344,9 +344,18 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
     return { box: gap.line, cls: "line", msg: { type: "move-out", page: drag.id, to } };
   }
 
+  // Every motion of a drag of ours says the drop may be taken ("move"),
+  // even where it would change nothing: the engine delivers a drop only if
+  // the last motion it reported took it, and that motion may lie behind
+  // the pointer (B45). A page dragged one place right crosses its own
+  // place and its neighbour's left half, where nothing would change; when
+  // the last motion reported was there, the drop on the neighbour's right
+  // half never came (T1 round 2: reorder's one-right, on Linux; likely the
+  // Mac's "moving right doesn't work"). The drop itself sends nothing
+  // where nothing would change.
   list.addEventListener("dragover", (e) => {
     const t = target(e);
-    e.dataTransfer.dropEffect = t ? "move" : "none";
+    e.dataTransfer.dropEffect = drag ? "move" : "none";
     show(t && t.box, t && t.cls, t && t.at);
   });
   list.addEventListener("drop", (e) => {
