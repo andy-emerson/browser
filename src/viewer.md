@@ -787,7 +787,11 @@ pub struct Terminal {
 ```
 
 What the session tells the page: output to write, to give the keyboard to
-the terminal inside it, or that a paste went to the shell. `script` is
+the terminal inside it, that a paste went to the shell, or whether the
+Mac's Option key is Meta (`OptionAsMeta`, the setting Terminal: Option as
+Meta, D180, D166; main sends it, not the session: `main.md`, "Terminal
+messages"), which the page gives xterm.js as its own option,
+`macOptionIsMeta`, read on the Mac only. `script` is
 each as the page's own call: output goes as base64 text to
 `window.mako.write`, since base64 has no character that could end the
 script's string, whatever bytes the shell writes. `Pasted` carries how
@@ -801,6 +805,7 @@ pub enum ToPage {
     Write(Vec<u8>),
     Focus,
     Pasted { bytes: usize },
+    OptionAsMeta(bool),
 }
 
 impl ToPage {
@@ -809,6 +814,7 @@ impl ToPage {
             ToPage::Write(bytes) => format!("window.mako.write('{}');", base64::engine::general_purpose::STANDARD.encode(bytes)),
             ToPage::Focus => "window.mako && window.mako.focus();".to_string(),
             ToPage::Pasted { .. } => "window.mako.pasted();".to_string(),
+            ToPage::OptionAsMeta(on) => format!("window.mako && window.mako.optionAsMeta({on});"),
         }
     }
 }

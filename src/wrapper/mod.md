@@ -264,7 +264,7 @@ outside dropped on the bar is `BarDropped`: the one item the bar took
 (`bar_drops`, below), a file's address included (M5 Q10), unchecked, and
 whether it came from one of our views (D147; M5 T12).
 
-Besides the views' own, seven events come from outside them: `Divider`, sent on every
+Besides the views' own, eight events come from outside them: `Divider`, sent on every
 motion of a drag of a divider, with the divider's place among the row's
 dividers (0 the leftmost) and the pointer's x in the window;
 `DividerPressed`, a press on a divider, which closes the downloads
@@ -277,6 +277,9 @@ because a download outlives the page that started it;
 `Command`, one of the browser's commands (`ui::Command`, D166), from its
 key (Linux: the container's keys, `linux.md`, "The keys") or its menu
 item (the Mac: `macos.md`, "The menu bar");
+`FolderChosen`, the system's folder chooser answered (`Container::choose_folder`,
+for the settings' Downloads folder, D180): the folder chosen, a place
+with no local path, or a cancel (`ui::FolderChoice`);
 `Quit`, sent when the operating system asks the browser to end (a
 termination signal; see "The program" in `main.md`); `Wake`, sent when
 the system has woken from sleep (`watch_wake`; see "Lifecycle triggers" in
@@ -303,6 +306,7 @@ pub enum AppEvent {
     Download { id: u64, event: DownloadEvent },
     Born,
     Command(ui::Command),
+    FolderChosen(ui::FolderChoice),
     Quit,
     Wake,
     Lists(ListsEvent),
@@ -341,6 +345,7 @@ What a page's view or shell reports:
 
 - `Terminal`: a validated message from a terminal view's page.
 - `Launcher`: a validated message from a launcher view's page (D118).
+- `Settings`: a validated message from the settings page's view (D180).
 - `ErrorPage`: a validated message from an error page's view (D141).
 - `Dropped`: what a drag from outside dropped on a launcher (`Drops`,
   D143), unchecked, and whether it came from one of our views (D147).
@@ -384,6 +389,7 @@ What a page's view or shell reports:
 pub enum ViewEvent {
     Terminal(TerminalMessage),
     Launcher(LauncherMessage),
+    Settings(SettingsMessage),
     ErrorPage(ErrorPageMessage),
     Dropped { items: Vec<String>, from_view: bool },
     Clicked,
@@ -412,7 +418,7 @@ is kept apart from the browser's trusted code (D7). Views come in two kinds:
 
 - **Trusted views** are the browser's own: the navigation bar, the menu
   pane, the downloads panel (D172), the find bar (D139), the launchers New opens (D118), the
-  terminals and the error pages (D141). They load only
+  terminals, the error pages (D141) and the settings page (D180). They load only
   pages bundled into the browser, served from the browser's own `app`
   scheme with a strict Content-Security-Policy. Each gets a message bridge
   to Rust, and every message it sends is validated (by `ui.md` for the bar,
@@ -473,7 +479,8 @@ use wry::{NewWindowFeatures, NewWindowResponse, PageLoadEvent, WebView, WebViewB
 
 use crate::testlog;
 use mako::ui::{
-    ChromeMessage, DownloadEvent, DownloadsMessage, ErrorPageMessage, FindMessage, LauncherMessage, PaneMessage, PopupMessage, ViewNavigator,
+    ChromeMessage, DownloadEvent, DownloadsMessage, ErrorPageMessage, FindMessage, LauncherMessage, PaneMessage, PopupMessage, SettingsMessage,
+    ViewNavigator,
 };
 use mako::viewer::{Ended, TerminalMessage};
 use mako::{ui, viewer};
@@ -727,6 +734,27 @@ pub fn build_launcher(container: &Container, to: &ViewSender) -> wry::Result<Web
 }
 ```
 
+The settings page (D180, M5 part 2 T9b) is the browser's own page for
+the user's settings, shown as a viewer in a row, as the launcher is. Its
+messages carry its view key, through `to`, and become
+`ViewEvent::Settings`; its parser is the UI's (`ui::parse_settings`),
+which refuses a zoom that isn't one of the levels. It is given no path
+and sends none: the downloads folder comes from the system's chooser
+(`Container::choose_folder`), never from the page. Clicks on it are
+reported like a launcher's, so a click puts the focus on its place in
+the row (D38). It takes no drops.
+
+```rust
+pub fn build_settings(container: &Container, to: &ViewSender) -> wry::Result<WebView> {
+    let me = to.clone();
+    let view = build_trusted_view(container, SETTINGS_PAGE, "settings", to.proxy.clone(), None, None, move |raw| {
+        ui::parse_settings(raw).map(|message| me.event(ViewEvent::Settings(message)))
+    })?;
+    report_clicks(&view, to);
+    Ok(view)
+}
+```
+
 An error page (D141) shows that an address the user asked for was
 refused, in the place of the page it was asked for, or of the empty view.
 Like the launcher it is one of our own pages, and there can be several,
@@ -845,6 +873,7 @@ const POPUP_PAGE: &str = "/popup.html";
 const LAUNCHER_PAGE: &str = "/launcher.html";
 const TERMINAL_PAGE: &str = "/terminal.html";
 const ERROR_PAGE: &str = "/error.html";
+const SETTINGS_PAGE: &str = "/settings.html";
 ```
 
 `serve` answers every request on the `app` scheme. A request is served only
@@ -874,7 +903,8 @@ the browser with `include_bytes!`, so nothing is read from disk at run time.
 Each file comes with its content type and the Content-Security-Policy it is
 served with:
 
-- The bar, the pane, the downloads panel, the popup (D180), the find bar, the launcher and the error page are single,
+- The bar, the pane, the downloads panel, the popup (D180), the find bar, the launcher, the error page and the
+  settings page (`assets/chrome/settings.html`) are single,
   self-contained pages (the launcher's is `assets/launcher/launcher.html`,
   the error page's `assets/error/error.html`). Their policy,
   `PAGE_CSP`, allows nothing to load (`default-src 'none'`) except the
@@ -909,6 +939,7 @@ fn bundled(path: &str) -> Option<(&'static [u8], &'static str, &'static str)> {
         POPUP_PAGE => (include_bytes!("../../assets/chrome/popup.html"), HTML, PAGE_CSP),
         LAUNCHER_PAGE => (include_bytes!("../../assets/launcher/launcher.html"), HTML, PAGE_CSP),
         ERROR_PAGE => (include_bytes!("../../assets/error/error.html"), HTML, PAGE_CSP),
+        SETTINGS_PAGE => (include_bytes!("../../assets/chrome/settings.html"), HTML, PAGE_CSP),
         TERMINAL_PAGE => (include_bytes!("../../assets/terminal/terminal.html"), HTML, TERMINAL_CSP),
         "/terminal/xterm.js" => (include_bytes!("../../assets/terminal/vendor/xterm.js"), "text/javascript", TERMINAL_CSP),
         "/terminal/addon-fit.js" => {
@@ -1240,10 +1271,17 @@ fn open_new_window(to: &ViewSender, open: NewWindow) -> impl Fn(String, NewWindo
 
 A download goes to the system's Downloads folder (D94), which wry finds
 through the `dirs` crate (the XDG setting on Linux) and names the file in,
-numbering it if the name is taken. Each platform's download hook calls
-`in_downloads_folder` with the path wry chose, which makes sure of two
-things wry doesn't:
+numbering it if the name is taken, unless the user chose another in the
+settings (D180's Downloads folder; `set_downloads_folder`, below). Each
+platform's download hook calls `in_downloads_folder` with the path wry
+chose, which makes sure of three things wry doesn't:
 
+- **The folder is the user's choice** while there is one and it is
+  there: the download goes to the chosen folder, with wry's name,
+  numbered there. A chosen folder that isn't there at the time (a drive
+  unplugged) is passed over for the system's, as with no choice, so the
+  download still lands in a Downloads folder, as Chrome falls back to its
+  default when its chosen folder is gone.
 - **There is a Downloads folder** (D112). When the system names none, or
   names one that doesn't exist, wry would save in the working folder, or
   fail. Instead the download goes to `~/Downloads`, created if need be.
@@ -1270,13 +1308,37 @@ and the list shows it failed: the user didn't cancel it.
 pub fn in_downloads_folder(path: &mut PathBuf) -> bool {
     let set = dirs::download_dir();
     let wry_folder = set.clone().or_else(|| std::env::current_dir().ok());
-    let Some(folder) = set.filter(|d| d.is_dir()).or_else(home_downloads) else { return false };
+    let chosen = CHOSEN_DOWNLOADS.with(|c| c.borrow().clone()).filter(|d| d.is_dir());
+    let Some(folder) = chosen.or_else(|| set.filter(|d| d.is_dir())).or_else(home_downloads) else { return false };
     let name = wry_folder.as_deref().and_then(|w| directly_in(path, w)).map(OsStr::to_os_string);
     let too_long = name.as_ref().is_some_and(|n| n.len() > MAX_NAME);
     if name.is_none() || too_long || wry_folder.as_deref() != Some(folder.as_path()) {
         *path = numbered(&folder, name.as_deref().unwrap_or(OsStr::new("download")));
     }
     directly_in(path, &folder).is_some()
+}
+```
+
+The folder the user chose is kept here for the download hooks, which wry
+calls with nothing of the browser's in reach: one per thread, the main
+thread's being the browser's, where wry calls the hooks and main sets it
+(`set_downloads_folder`, from the settings at launch and on each
+change). `downloads_folder` is the folder the next download goes to, for
+the settings page to show: the chosen one while it is there, else the
+system's, else `~/Downloads` (which isn't made just to be shown).
+
+```rust
+thread_local! {
+    static CHOSEN_DOWNLOADS: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+}
+
+pub fn set_downloads_folder(folder: Option<PathBuf>) {
+    CHOSEN_DOWNLOADS.with(|c| *c.borrow_mut() = folder);
+}
+
+pub fn downloads_folder() -> Option<PathBuf> {
+    let chosen = CHOSEN_DOWNLOADS.with(|c| c.borrow().clone()).filter(|d| d.is_dir());
+    chosen.or_else(|| dirs::download_dir().filter(|d| d.is_dir())).or_else(|| Some(dirs::home_dir()?.join("Downloads")))
 }
 ```
 

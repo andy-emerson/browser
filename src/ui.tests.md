@@ -55,7 +55,7 @@ and a launcher none.
 fn page(id: &str, kind: Kind) -> Page {
     let url = match kind {
         Kind::Page => format!("https://{id}.example/"),
-        Kind::Terminal | Kind::Launcher => String::new(),
+        Kind::Terminal | Kind::Launcher | Kind::Settings => String::new(),
     };
     Page { id: id.to_string(), title: id.to_string(), url, kind }
 }
@@ -7275,7 +7275,8 @@ Forward, Ctrl+J for the downloads as Chrome. T5's are Safari's on the
 Mac (⌘P, ⌘F, ⌘G, ⇧⌘G, ⌘E for Use Selection for Find, ⌘= for Zoom In,
 ⌘- and ⌘0) and Chrome's and Firefox's on Linux (Ctrl+P, Ctrl+F, Ctrl+G,
 Ctrl+Shift+G, Ctrl+=, Ctrl+- and Ctrl+0), where Use selection for find
-has none. This fails if any key is other than these.
+has none. T9's Settings… is ⌘, on the Mac (every Mac app's) and Ctrl+,
+on Linux (M5 part 2 T9b's brief). This fails if any key is other than these.
 
 ```rust
 #[test]
@@ -7303,6 +7304,7 @@ fn each_command_has_its_key_on_each_system() {
         (ZoomIn, k(c('='), "ctrl")),
         (ZoomOut, k(c('-'), "ctrl")),
         (ActualSize, k(c('0'), "ctrl")),
+        (Settings, k(c(','), "ctrl")),
     ];
     let mac = [
         (NewRow, k(c('t'), "cmd")),
@@ -7326,6 +7328,7 @@ fn each_command_has_its_key_on_each_system() {
         (ZoomIn, k(c('='), "cmd")),
         (ZoomOut, k(c('-'), "cmd")),
         (ActualSize, k(c('0'), "cmd")),
+        (Settings, k(c(','), "cmd")),
     ];
     assert_eq!(mac.len(), Command::ALL.len() - 2, "the menus' own two items have no key (T9)");
     assert_eq!(linux.len(), Command::ALL.len() - 3, "nor has Use selection for find on Linux");
@@ -7507,13 +7510,14 @@ Print…), Edit (Find…, Find Next, Find Previous, Use Selection for Find,
 after the Mac's own editing items), View (the rows pane, Downloads,
 Reload, Stop, Zoom In, Zoom Out, Actual Size), History (Back, Forward,
 Home, Clear Browsing Data…), Window (Next and Previous row) and Help
-(Keyboard Shortcuts). Linux's ☰ menu holds the same items in the same
+(Settings… and Keyboard Shortcuts, Linux; the Mac's Settings… is the
+app menu's, `APP_MENU`, T9b). Linux's ☰ menu holds the same items in the same
 groups, each a section of the one menu, with no separator inside a
 section (T9a's choice, as GNOME's menus and Firefox's and Chrome's ☰
 menus on Linux group theirs: sections, not submenus), and without Use
-Selection for Find, which has no key there. The items of the Mac's own
-menus (the app menu, Undo to Select All, Minimize and the rest) and
-Settings… (T9 part b) aren't the browser's commands, and aren't here.
+Selection for Find, which has no key there; Settings… first in its last
+section. The items of the Mac's own menus (About, Undo to Select All,
+Minimize and the rest) aren't the browser's commands, and aren't here.
 This fails if a menu is missing, misplaced or holds an item D180 doesn't
 put there.
 
@@ -7543,9 +7547,10 @@ fn the_menus_are_d180s_on_each_system() {
             ("View", vec![ToggleRows, ShowDownloads, Reload, Stop, ZoomIn, ZoomOut, ActualSize]),
             ("History", vec![Back, Forward, Home, ClearBrowsingData]),
             ("Window", vec![NextRow, PreviousRow]),
-            ("Help", vec![KeyboardShortcuts]),
+            ("Help", vec![Settings, KeyboardShortcuts]),
         ]
     );
+    assert_eq!(APP_MENU, [Settings], "the Mac's Settings… is the app menu's (D180: Mako, About, Settings…)");
     for (name, items) in menus(System::Linux) {
         assert!(items.iter().all(Option::is_some), "a section of the ☰ menu has no separator inside it ({name})");
     }
@@ -7562,7 +7567,9 @@ key has no item, or two, or an item without a key creeps in.
 fn every_command_with_a_key_has_one_item() {
     use Command::*;
     for system in [System::Linux, System::Mac] {
-        let items: Vec<Command> = menus(system).iter().flat_map(|(_, items)| items.iter().flatten().copied()).collect();
+        let app: &[Command] = if system == System::Mac { APP_MENU } else { &[] };
+        let items: Vec<Command> =
+            menus(system).iter().flat_map(|(_, items)| items.iter().flatten().copied()).chain(app.iter().copied()).collect();
         for command in Command::ALL {
             let n = items.iter().filter(|&&c| c == command).count();
             if chord(system, command).is_some() {
@@ -7634,7 +7641,8 @@ list to drift), and the shell's common keys, marked as the shell's:
 - web pages and PDFs: every command with a key, in `Command::ALL`'s
   order, each marked where a page may use the key first
   (`page_first`, `Route::AfterPage`);
-- the launcher: the keys that reach the browser there, but those that act
+- the launcher: the keys that reach the browser there (Settings… first,
+  in `Command::ALL`'s order), but those that act
   on a web page only (Reload, Stop, Back, Forward, Print, find and zoom)
   and Home, which does nothing on the launcher;
 - a terminal: the keys that reach the browser while it is active, which on
@@ -7665,11 +7673,11 @@ fn the_shortcuts_list_every_key_from_the_bindings() {
             assert!(!k.title.is_empty());
         }
         let launcher: Vec<Command> = s.viewers[1].keys.iter().map(|k| k.command).collect();
-        assert_eq!(launcher, [NewRow, ReopenClosedRow, OpenAddress, CloseRow, ToggleRows, ShowDownloads, NextRow, PreviousRow], "{system:?}");
+        assert_eq!(launcher, [Settings, NewRow, ReopenClosedRow, OpenAddress, CloseRow, ToggleRows, ShowDownloads, NextRow, PreviousRow], "{system:?}");
         let terminal: Vec<Command> = s.viewers[2].keys.iter().map(|k| k.command).collect();
         match system {
             System::Linux => assert!(terminal.is_empty(), "every key is the terminal's (D166)"),
-            System::Mac => assert_eq!(terminal, [NewRow, ReopenClosedRow, OpenAddress, CloseRow, ToggleRows, ShowDownloads, Home]),
+            System::Mac => assert_eq!(terminal, [Settings, NewRow, ReopenClosedRow, OpenAddress, CloseRow, ToggleRows, ShowDownloads, Home]),
         }
         let ctrl = |c: char| key_label(system, Chord { key: Key::Char(c), mods: Mods { ctrl: true, ..Mods::default() } });
         let shell: Vec<&str> = s.shell.iter().map(|k| k.key.as_str()).collect();
@@ -7741,7 +7749,7 @@ view under it moves.
 #[test]
 fn the_menu_drops_from_its_button_and_the_panels_over_the_page() {
     assert_eq!(BUTTON_STEP, 38, "a 34 px button and the bar's 4 px gap (index.html)");
-    assert_eq!(menu_height(System::Linux), 2 * MENU_PADDING + 22 * MENU_ROW + 5 * MENU_SEPARATOR, "22 items in 6 sections");
+    assert_eq!(menu_height(System::Linux), 2 * MENU_PADDING + 23 * MENU_ROW + 5 * MENU_SEPARATOR, "23 items in 6 sections");
     let menu = |w: u32, h: u32| Rect {
         x: w - DOWNLOADS_INSET - MENU_WIDTH,
         y: BAR_HEIGHT,
@@ -7876,14 +7884,14 @@ a terminal or the launcher, or with nothing shown; Close row and Home
 only with something shown, and Home not on the launcher; Reopen only
 with a page to reopen; Next and Previous only with a row to go to, and,
 on the Mac, not in a terminal (whose key they are then); New row, Open
-address, the rows pane and the downloads always. This fails if an item
+address, the rows pane, the downloads and Settings… (T9b) always. This fails if an item
 is enabled where it does nothing, or greyed where it acts.
 
 ```rust
 #[test]
 fn an_item_is_greyed_where_it_does_not_apply() {
     use Command::*;
-    let always: HashSet<Command> = [NewRow, OpenAddress, ToggleRows, ShowDownloads, ClearBrowsingData, KeyboardShortcuts].into();
+    let always: HashSet<Command> = [NewRow, OpenAddress, ToggleRows, ShowDownloads, ClearBrowsingData, KeyboardShortcuts, Settings].into();
     let mut ui = sample_ui();
     assert_eq!(enabled(&ui, System::Mac), always.iter().copied().chain([NextRow, PreviousRow]).collect(), "nothing shown");
 
@@ -8229,5 +8237,539 @@ fn the_find_bars_messages_are_its_own() {
     }
     let huge = format!(r#"{{"type":"search","text":"{}"}}"#, "a".repeat(MAX_MESSAGE_BYTES));
     assert_eq!(parse_find(&huge), None, "over the size limit");
+}
+```
+
+## The settings (D180; M5 part 2 T9b)
+
+These tests check the settings (`ui.md`, "The settings"), written before
+their code (M5 part 2, T9 part b), against this shape:
+
+- `Settings` is what the user set: `home` (empty for the launcher, D169,
+  or an address as the address field writes it), `downloads` (`None` for
+  the system's Downloads folder, D94, or a folder), `zoom` (one of T5's
+  `ZOOM_LEVELS`) and `option_as_meta` (the terminal's Option key as Meta,
+  the Mac's only, off by default, D166). `Settings::default()` is all of
+  those defaults.
+- `Settings::to_toml` writes `settings.toml`'s text, version first
+  (`SETTINGS_VERSION`, 1); `Settings::from_toml(text, loads_folders)`
+  reads it back value by value, giving the settings and the problems
+  found, one line each naming its key: a value that can't be used falls
+  back to its default alone, and a file that can't be read at all (not
+  TOML, no version or an unknown one) gives every default.
+- `home_setting(input, loads_folders)` is a Home address as the user
+  typed it, checked as the address field checks a typed address
+  (`user_address`): empty is the launcher, a valid one is written as the
+  field writes it, and any other is refused with the field's reason
+  (`Refused`).
+- `writable_folder(path)` says whether downloads can be written to a
+  folder, or why not.
+- `SettingsFile::read(dir, loads_folders)` reads the file in the data
+  folder, giving the file, the settings and a notice for the pane when
+  something couldn't be read; the file is then left as it is, and set
+  aside (`settings.toml.damaged-<stamp>`) only when the first change is
+  written over it. `SettingsFile::save` writes a change atomically
+  (`Saved`), and writes nothing when nothing changed.
+- `home_address(home)` is what home is, from the setting.
+- `Ui::settings` holds them; `Ui::start_with` takes the settings read at
+  launch, and `Ui::set_settings` a change, after which a new default zoom
+  applies to new pages only: a page that exists keeps the level it is at.
+- `Navigator::open_settings` shows the settings page, a page of its own
+  kind (`Kind::Settings`) in a new row, or the one already open; it is
+  never written to `navigator.toml`.
+- `parse_settings` reads the settings page's messages
+  (`SettingsMessage`).
+
+`settings_folder` makes an empty folder of its own for a test, as
+`folder` does for the navigator's.
+
+```rust
+fn settings_folder(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("mako-settings-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+```
+
+### The defaults and the file's text
+
+With no file every setting is its default: home is the launcher, the
+system's Downloads folder, actual size, Option as Option. The text
+written holds the version first, then every setting, and reads back as
+what was written, with nothing to report. This fails if a default is
+other than D180's, the version isn't first, or a value doesn't survive
+being written and read.
+
+```rust
+#[test]
+fn the_settings_default_and_survive_their_file() {
+    let d = Settings::default();
+    assert_eq!(d.home, "");
+    assert_eq!(d.downloads, None);
+    assert_eq!(d.zoom, DEFAULT_ZOOM);
+    assert!(!d.option_as_meta, "off by default (D166)");
+    assert_eq!(SETTINGS_VERSION, 1);
+    let text = d.to_toml();
+    assert!(text.starts_with("version = 1\n"), "{text}");
+    assert_eq!(Settings::from_toml(&text, false), (d.clone(), vec![]));
+
+    let somewhere = settings_folder("somewhere else");
+    let set = Settings {
+        home: "https://example.com/".into(),
+        downloads: Some(somewhere.clone()),
+        zoom: 1.25,
+        option_as_meta: true,
+    };
+    let text = set.to_toml();
+    for key in ["home", "downloads", "zoom", "option-as-meta"] {
+        assert!(text.lines().any(|l| l.starts_with(&format!("{key} = "))), "{key} in\n{text}");
+    }
+    let (read, problems) = Settings::from_toml(&text, false);
+    assert_eq!(problems, Vec::<String>::new());
+    assert_eq!(read.home, set.home);
+    assert_eq!(read.zoom, set.zoom);
+    assert_eq!(read.downloads, set.downloads);
+    assert!(read.option_as_meta);
+    let _ = std::fs::remove_dir_all(&somewhere);
+}
+```
+
+### A value that can't be used falls back alone
+
+Each value that can't be used (of the wrong type, a home that isn't an
+address, a downloads folder that isn't one, a zoom that isn't one of the
+steps) falls back to its default, and only it: the others are kept as
+read, and the problem names its key. A downloads folder that is there is
+checked as Choose… checks one (`downloads_choice`): one that can't be
+written to falls back to the system's, with a notice, as any other bad
+value (review round 1). One that isn't there is no bad value (below). A key the format doesn't have is
+reported too, and changes nothing. An integer zoom is a level (1 is
+1.0), and a home address is kept as the field writes it. This fails if
+one bad value takes the others with it, a bad value is kept, or a
+problem goes unreported.
+
+```rust
+#[test]
+fn each_damaged_value_falls_back_to_its_default_alone() {
+    let good = "version = 1\nhome = \"example.com\"\ndownloads = \"\"\nzoom = 1.5\noption-as-meta = true\n";
+    let (s, problems) = Settings::from_toml(good, false);
+    assert_eq!(problems, Vec::<String>::new());
+    assert_eq!(s.home, "https://example.com/", "kept as the address field writes it");
+    assert_eq!(s.zoom, 1.5);
+    assert!(s.option_as_meta);
+
+    let cases: [(&str, &str, &str); 10] = [
+        ("home", "home = 7", "home"),
+        ("home", "home = \"hello\"", "home"),
+        ("home", "home = \"javascript:alert(1)\"", "home"),
+        ("downloads", "downloads = \"relative/folder\"", "downloads"),
+        ("downloads", "downloads = 5", "downloads"),
+        ("downloads", "downloads = \"/proc\"", "downloads"),
+        ("zoom", "zoom = 1.3", "zoom"),
+        ("zoom", "zoom = \"1.0\"", "zoom"),
+        ("option-as-meta", "option-as-meta = \"yes\"", "option-as-meta"),
+        ("colour", "colour = \"dark\"", "colour"),
+    ];
+    for (key, line, named) in cases {
+        let text: String = good
+            .lines()
+            .map(|l| if l.starts_with(&format!("{key} = ")) { line.to_string() } else { l.to_string() })
+            .chain((key == "colour").then(|| line.to_string()))
+            .map(|l| l + "\n")
+            .collect();
+        let (s, problems) = Settings::from_toml(&text, false);
+        assert_eq!(problems.len(), 1, "{line}: {problems:?}");
+        assert!(problems[0].starts_with(named), "{line}: {problems:?}");
+        let d = Settings::default();
+        assert_eq!(s.home, if key == "home" { d.home.clone() } else { "https://example.com/".to_string() }, "{line}");
+        assert_eq!(s.zoom, if key == "zoom" { d.zoom } else { 1.5 }, "{line}");
+        assert_eq!(s.option_as_meta, key != "option-as-meta", "{line}");
+        assert_eq!(s.downloads, None, "{line}");
+    }
+
+    let (s, problems) = Settings::from_toml("version = 1\nzoom = 2\n", false);
+    assert_eq!((s.zoom, problems), (2.0, vec![]), "an integer level; missing keys are their defaults, unreported");
+}
+```
+
+### A file that can't be read at all
+
+A file that isn't TOML, has no version, or has a version this browser
+doesn't know (one a later browser wrote) gives every default, its values
+unread, with the problem reported. This fails if values are taken from a
+file whose format isn't known, or the problem isn't reported.
+
+```rust
+#[test]
+fn a_file_of_no_known_version_gives_every_default() {
+    for (text, named) in [
+        ("version = 2\nzoom = 1.5\n", "version 2"),
+        ("zoom = 1.5\n", "version"),
+        ("version = \"1\"\nzoom = 1.5\n", "version"),
+        ("zoom = = 1.5\n", ""),
+        ("", "version"),
+    ] {
+        let (s, problems) = Settings::from_toml(text, false);
+        assert_eq!(s, Settings::default(), "{text:?}");
+        assert_eq!(problems.len(), 1, "{text:?}: {problems:?}");
+        assert!(problems[0].contains(named), "{text:?}: {problems:?}");
+    }
+}
+```
+
+### A downloads folder not there at launch is kept
+
+A downloads folder that isn't there at launch (a drive not plugged in)
+is still the user's choice (review round 3): it is read with no problem,
+so the file isn't damaged, and a change of another setting writes it
+back as it was, with no copy set aside. Downloads meanwhile go to the
+system's folder, which the settings page says. This fails if an
+unplugged drive costs the user their folder.
+
+```rust
+#[test]
+fn a_downloads_folder_not_there_at_launch_is_kept() {
+    let dir = settings_folder("unplugged");
+    let text = "version = 1\ndownloads = \"/media/mako-unplugged-drive/Downloads\"\n";
+    std::fs::write(dir.join("settings.toml"), text).unwrap();
+    let (mut file, s, notice) = SettingsFile::read(&dir, false);
+    assert_eq!(notice, None, "not a damaged value");
+    assert_eq!(s.downloads.as_deref(), Some(std::path::Path::new("/media/mako-unplugged-drive/Downloads")));
+    assert!(matches!(file.save(&Settings { zoom: 1.5, ..s }), Saved::Written));
+    let written = std::fs::read_to_string(dir.join("settings.toml")).unwrap();
+    assert!(written.contains("downloads = \"/media/mako-unplugged-drive/Downloads\""), "{written}");
+    let names: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    assert!(!names.iter().any(|n| n.contains("damaged")), "no copy set aside: {names:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+```
+
+Only a folder not found is missing (review round 4): a link to a drive
+not plugged in, which leads nowhere now, is the same unplugged drive and
+kept; a path that can't be a folder at all (through a file, which the
+system answers "not a directory") is refused, with its error, as Choose…
+would. This fails if a dangling link is taken as damage, or any error
+that isn't "not found" is taken for a missing folder.
+
+```rust
+#[test]
+fn only_a_folder_not_found_is_missing() {
+    let dir = settings_folder("links");
+    let link = dir.join("downloads-link");
+    std::os::unix::fs::symlink("/media/mako-unplugged-drive/Downloads", &link).unwrap();
+    let text = format!("version = 1\ndownloads = {:?}\n", link.to_str().unwrap());
+    let (s, problems) = Settings::from_toml(&text, false);
+    assert_eq!(problems, Vec::<String>::new(), "a dangling link is an unplugged drive");
+    assert_eq!(s.downloads.as_deref(), Some(link.as_path()));
+
+    std::fs::write(dir.join("a-file"), b"x").unwrap();
+    let through = dir.join("a-file").join("x");
+    let text = format!("version = 1\ndownloads = {:?}\n", through.to_str().unwrap());
+    let (s, problems) = Settings::from_toml(&text, false);
+    assert_eq!(s.downloads, None, "a path through a file isn't kept");
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].starts_with("downloads"), "{problems:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+```
+
+### Reading and saving the file
+
+No file is every default, with no notice, and the first save writes the
+file; saving the same settings again writes nothing; reading it again
+gives them back. This fails if a missing file is taken as damaged, or
+unchanged settings are written.
+
+```rust
+#[test]
+fn the_settings_file_is_written_only_on_a_change() {
+    let dir = settings_folder("none");
+    let (mut file, s, notice) = SettingsFile::read(&dir, false);
+    assert_eq!((s.clone(), notice), (Settings::default(), None));
+    assert!(!dir.join("settings.toml").exists(), "reading writes nothing");
+    assert!(matches!(file.save(&s), Saved::Unchanged), "the defaults, unchanged, aren't written");
+    let set = Settings { zoom: 0.9, ..Settings::default() };
+    assert!(matches!(file.save(&set), Saved::Written));
+    assert_eq!(std::fs::read_to_string(dir.join("settings.toml")).unwrap(), set.to_toml());
+    assert!(matches!(file.save(&set), Saved::Unchanged));
+    let (_, again, notice) = SettingsFile::read(&dir, false);
+    assert_eq!((again, notice), (set, None));
+    let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert_eq!(left, ["settings.toml"], "no temporary file is left");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+```
+
+A damaged file is left for the user as it is: read value by value, with
+a notice naming what couldn't be read, and not written at launch. The
+first change sets it aside, as the navigator's file is (D31), named
+`settings.toml.damaged-<stamp>`, holding the text as it was, and then
+writes the settings, the good values read kept. A file of a version this
+browser doesn't know is never written over either. This fails if a
+damaged file is rewritten at launch, or lost when a setting changes.
+
+```rust
+#[test]
+fn a_damaged_file_is_left_and_set_aside_at_the_first_change() {
+    let dir = settings_folder("damaged");
+    let damaged = "version = 1\nhome = \"example.com\"\nzoom = 1.3\n";
+    std::fs::write(dir.join("settings.toml"), damaged).unwrap();
+    let (mut file, s, notice) = SettingsFile::read(&dir, false);
+    assert_eq!(s.home, "https://example.com/", "the good value kept");
+    assert_eq!(s.zoom, DEFAULT_ZOOM, "the bad one at its default");
+    let notice = notice.expect("a notice for the pane");
+    assert!(notice.contains("zoom"), "{notice}");
+    assert_eq!(std::fs::read_to_string(dir.join("settings.toml")).unwrap(), damaged, "left as it is");
+    assert!(matches!(file.save(&s), Saved::Unchanged), "nothing changed, nothing written");
+    assert_eq!(std::fs::read_to_string(dir.join("settings.toml")).unwrap(), damaged);
+
+    let changed = Settings { option_as_meta: true, ..s.clone() };
+    assert!(matches!(file.save(&changed), Saved::Written));
+    assert_eq!(std::fs::read_to_string(dir.join("settings.toml")).unwrap(), changed.to_toml());
+    let kept: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("settings.toml.damaged-"))
+        .map(|e| std::fs::read_to_string(e.path()).unwrap())
+        .collect();
+    assert_eq!(kept, [damaged], "set aside, as it was");
+    assert!(matches!(file.save(&Settings { zoom: 1.1, ..changed }), Saved::Written));
+    let aside = std::fs::read_dir(&dir).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains("damaged")).count();
+    assert_eq!(aside, 1, "set aside once");
+
+    let later = settings_folder("later");
+    std::fs::write(later.join("settings.toml"), "version = 2\nzoom = 1.5\n").unwrap();
+    let (mut file, s, notice) = SettingsFile::read(&later, false);
+    assert_eq!(s, Settings::default());
+    assert!(notice.is_some_and(|n| n.contains("version 2")));
+    assert!(matches!(file.save(&Settings { zoom: 2.0, ..s }), Saved::Written));
+    let aside: Vec<_> = std::fs::read_dir(&later).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    assert!(aside.iter().any(|n| n.starts_with("settings.toml.damaged-")), "{aside:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&later);
+}
+```
+
+### The Home address
+
+A Home address is checked as the address field checks a typed one
+(`user_address`), and refused with the same reason, which the settings
+page shows as the field's notice would (`Refused::reason`): text that
+isn't an address, and an address the policy refuses. Empty is the
+launcher. A valid one is written as the field writes it. What home is
+follows the setting: the launcher while it is empty, the address
+otherwise. This fails if the setting takes what the field would refuse,
+or refuses what it would take.
+
+```rust
+#[test]
+fn a_home_address_is_checked_as_a_typed_address() {
+    assert_eq!(home_setting("", false), Ok(String::new()));
+    assert_eq!(home_setting("  ", false), Ok(String::new()), "blank is the launcher");
+    assert_eq!(home_setting("example.com", false), Ok("https://example.com/".to_string()));
+    assert_eq!(home_setting("http://localhost:8080/home", false), user_address("http://localhost:8080/home", false));
+    for bad in ["hello", "javascript:alert(1)", "file:///etc/"] {
+        let refused = home_setting(bad, false).expect_err(bad);
+        assert_eq!(Err(refused), user_address(bad, false), "the field's own answer for {bad}");
+    }
+    assert_eq!(home_address(""), Home::Launcher);
+    assert_eq!(home_address("https://example.com/"), Home::Address("https://example.com/".into()));
+}
+```
+
+While home is an address, Home has something to do on the launcher too
+(it opens the address there), and the menu item and the button follow
+(`can_go_home`). This fails if the setting doesn't reach Home.
+
+```rust
+#[test]
+fn home_follows_the_setting() {
+    let mut ui = Ui::new(Navigator::new(), String::new());
+    ui.rows.new_launcher();
+    assert!(!ui.can_go_home(false), "the launcher is home while home is the launcher");
+    ui.set_settings(Settings { home: "https://example.com/".into(), ..Settings::default() });
+    assert!(ui.can_go_home(false), "an address as home: Home opens it, even from the launcher");
+}
+```
+
+### The downloads folder
+
+A folder downloads can be written to is accepted; a file, a folder that
+isn't there, and one that can't be written to (Linux's `/proc`, which no
+one can write a file in, root included) are refused, with why. This fails
+if an unwritable folder is taken, or the check leaves a file behind.
+
+A folder chosen must also be one `settings.toml` can hold, its path
+valid UTF-8 (`downloads_choice`), and a folder the chooser gave no local
+path for (a network place) is none. This fails if a folder that can't be
+written in the file, or written to, is taken.
+
+```rust
+#[test]
+fn a_chosen_folder_must_be_writable_and_written_as_text() {
+    let dir = settings_folder("choice");
+    assert_eq!(downloads_choice(&dir), Ok(()));
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let odd = dir.join(std::ffi::OsStr::from_bytes(b"caf\xe9"));
+        std::fs::create_dir(&odd).unwrap();
+        assert_eq!(writable_folder(&odd), Ok(()), "control: writable");
+        assert!(downloads_choice(&odd).is_err(), "not UTF-8: can't be kept in settings.toml");
+        assert!(downloads_choice(std::path::Path::new("/proc")).is_err());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+```
+
+A navigator file written by hand that holds the settings page has it
+left out as it is read, and a row of it alone with it; the file still
+reads. This fails if the settings page is read back, or the file is
+taken as damaged for it.
+
+```rust
+#[test]
+fn a_hand_written_settings_page_is_read_without_it() {
+    let text = r#"version = 4
+
+[[row]]
+id = "e2"
+folder = ""
+
+[[row.page]]
+id = "e1"
+title = ""
+url = "https://a.example/"
+kind = "page"
+
+[[row.page]]
+id = "e3"
+title = ""
+url = ""
+kind = "settings"
+
+[[row]]
+id = "e5"
+folder = ""
+
+[[row.page]]
+id = "e4"
+title = ""
+url = ""
+kind = "settings"
+"#;
+    let n = Navigator::from_toml(text).expect("reads");
+    assert_eq!(n.rows().len(), 1, "the row of the settings page alone is left out");
+    let ids: Vec<&str> = n.rows()[0].pages.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(ids, ["e1"]);
+}
+```
+
+```rust
+#[test]
+fn only_a_writable_folder_takes_downloads() {
+    let dir = settings_folder("writable");
+    assert_eq!(writable_folder(&dir), Ok(()));
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "the check leaves nothing");
+    std::fs::write(dir.join("a-file"), b"x").unwrap();
+    assert!(writable_folder(&dir.join("a-file")).is_err());
+    assert!(writable_folder(&dir.join("missing")).is_err());
+    #[cfg(target_os = "linux")]
+    assert!(writable_folder(std::path::Path::new("/proc")).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+```
+
+### The default zoom
+
+A new default zoom applies to new pages, and pages that exist keep their
+own level: one zoomed keeps its zoom, and one at the old default stays
+at it. A page made after the change starts at the new default, and Actual
+Size goes to it. At launch the settings read are taken as they are, with
+nothing kept at a level from before. This fails if a change of the
+default moves a page already open, or a new page doesn't get it.
+
+```rust
+#[test]
+fn a_new_default_zoom_applies_to_new_pages_only() {
+    let mut ui = Ui::new(three(), String::new());
+    ui.start_with(Settings { zoom: 1.25, ..Settings::default() });
+    assert_eq!(ui.zoom_of("a1"), 1.25, "at launch every page starts at the default read");
+    assert_eq!(ui.zoom("a2", Command::ZoomIn), Some(1.5));
+    ui.set_settings(Settings { zoom: 0.8, ..ui.settings.clone() });
+    assert_eq!(ui.settings.zoom, 0.8);
+    assert_eq!(ui.zoom_of("a1"), 1.25, "an open page at the old default keeps it");
+    assert_eq!(ui.zoom_of("a2"), 1.5, "a zoomed page keeps its zoom");
+    let new = ui.rows.typed("https://new.example/");
+    assert_eq!(ui.zoom_of(&new), 0.8, "a new page starts at the new default");
+    assert_eq!(ui.zoom("a1", Command::ActualSize), Some(0.8), "Actual Size is the new default");
+}
+```
+
+### The settings page in the rows
+
+Settings… shows the settings page as a viewer in a new row (as Chrome
+and Firefox show theirs in a tab), selected and focused; asked for
+again, it selects the one already open rather than make another, from
+wherever the user is. It is the browser's own, kept only while open:
+the navigator's file never holds it, and a row of it alone is left out
+of the file. Home turns it into the launcher as it does any page. This
+fails if a second settings page is made, it isn't shown, or it reaches
+`navigator.toml`.
+
+```rust
+#[test]
+fn settings_open_once_in_a_row_of_their_own_and_are_never_saved() {
+    let mut n = file_sample();
+    let saved = n.to_toml();
+    assert!(n.open_settings());
+    let page = n.focused_page().cloned().expect("the settings page focused");
+    assert_eq!(page.kind, Kind::Settings);
+    assert_eq!(n.rows().len(), 6, "in a new row");
+    assert_eq!(n.to_toml(), saved, "never in the file");
+    assert!(n.select("e1"));
+    assert!(n.open_settings(), "selecting it again is a change");
+    assert_eq!(n.focused_page().map(|p| p.id.clone()), Some(page.id.clone()), "the same page");
+    assert_eq!(n.rows().len(), 6, "no second one");
+    assert!(!n.open_settings(), "already shown: nothing to do");
+    assert_eq!(Navigator::from_toml(&n.to_toml()).map(|r| r.rows().len()), Ok(5));
+    assert!(n.home(&page.id), "Home makes it the launcher in its place");
+    assert!(n.focused_page().is_some_and(Page::is_launcher));
+}
+```
+
+### The settings page's messages
+
+The settings page's messages are its own, of a closed set: it is ready,
+a Home address typed (any text: Rust checks it), a default zoom (one of
+the steps only), Option as Meta on or off, Choose… for the downloads
+folder, and Check for updates now. This fails if another view's message,
+an unknown field, or a zoom that isn't a step is taken.
+
+```rust
+#[test]
+fn the_settings_pages_messages_are_its_own() {
+    use SettingsMessage as M;
+    assert_eq!(parse_settings(r#"{"type":"ready"}"#), Some(M::Ready {}));
+    assert_eq!(parse_settings(r#"{"type":"home","address":"hello"}"#), Some(M::Home { address: "hello".into() }));
+    assert_eq!(parse_settings(r#"{"type":"home","address":""}"#), Some(M::Home { address: String::new() }));
+    assert_eq!(parse_settings(r#"{"type":"zoom","level":1.25}"#), Some(M::Zoom { level: 1.25 }));
+    assert_eq!(parse_settings(r#"{"type":"option-as-meta","on":true}"#), Some(M::OptionAsMeta { on: true }));
+    assert_eq!(parse_settings(r#"{"type":"choose-downloads"}"#), Some(M::ChooseDownloads {}));
+    assert_eq!(parse_settings(r#"{"type":"check-lists"}"#), Some(M::CheckLists {}));
+    for bad in [
+        r#"{"type":"zoom","level":1.3}"#,
+        r#"{"type":"zoom","level":"1.25"}"#,
+        r#"{"type":"home"}"#,
+        r#"{"type":"choose-downloads","path":"/etc"}"#,
+        r#"{"type":"navigate","input":"x"}"#,
+        r#"{"type":"option-as-meta","on":1}"#,
+        "{",
+    ] {
+        assert_eq!(parse_settings(bad), None, "{bad}");
+    }
+    let huge = format!(r#"{{"type":"home","address":"{}"}}"#, "a".repeat(MAX_MESSAGE_BYTES));
+    assert_eq!(parse_settings(&huge), None, "over the size limit");
 }
 ```

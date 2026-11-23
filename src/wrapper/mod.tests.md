@@ -271,3 +271,39 @@ fn the_pane_alone_may_show_images_and_only_from_data_addresses() {
     }
 }
 ```
+
+## The downloads folder the user chose (M5 part 2 T9b)
+
+Written before its code. A downloads folder chosen in the settings
+(D180; `set_downloads_folder`) is where the next download goes: the file
+keeps the name wry gave it, numbered in the chosen folder if the name is
+taken there. A chosen folder that is gone by the time of the download
+(a drive unplugged) is passed over for the system's, as with no choice,
+so the download still lands in a Downloads folder. With none chosen, the
+system's is used, as before. The choice is the thread's (the main
+thread's, in the browser), so each test sets its own. This fails if a
+download goes anywhere but the chosen folder while it is there.
+
+```rust
+#[test]
+fn a_download_goes_to_the_folder_the_user_chose() {
+    let chosen = Folder::with("chosen", &["taken.txt"]);
+    set_downloads_folder(Some(chosen.0.clone()));
+    assert_eq!(downloads_folder().as_deref(), Some(chosen.0.as_path()));
+    let wry = dirs::download_dir().or_else(|| std::env::current_dir().ok()).unwrap();
+    let mut path = wry.join("report.pdf");
+    assert!(in_downloads_folder(&mut path));
+    assert_eq!(path, chosen.0.join("report.pdf"));
+    let mut path = wry.join("taken.txt");
+    assert!(in_downloads_folder(&mut path));
+    assert_eq!(path, chosen.0.join("taken (1).txt"), "numbered in the chosen folder");
+
+    let gone = chosen.0.join("unplugged");
+    set_downloads_folder(Some(gone.clone()));
+    let mut path = wry.join("report.pdf");
+    assert!(in_downloads_folder(&mut path), "a download still goes somewhere");
+    assert!(!path.starts_with(&gone), "a folder that is gone is passed over: {path:?}");
+    set_downloads_folder(None);
+    assert_ne!(downloads_folder().as_deref(), Some(gone.as_path()));
+}
+```

@@ -2897,3 +2897,19 @@ fn an_acknowledgement_of_4_gib_empties_the_count_and_the_shell_continues() {
     assert_eq!(out.len(), 2 * MAX_IN_FLIGHT + 3);
 }
 ```
+
+## The terminal's Option key (M5 part 2 T9b)
+
+Written before its code. The Mac's Option key types characters in the
+terminal, its convention (D166), unless the setting Terminal: Option as
+Meta is on (D180): the page is told which (`ToPage::OptionAsMeta`), as
+xterm.js's own option, `macOptionIsMeta`, which it reads on the Mac only.
+This fails if the page is told the other value, or not by its own call.
+
+```rust
+#[test]
+fn the_terminal_is_told_whether_option_is_meta() {
+    assert_eq!(ToPage::OptionAsMeta(true).script(), "window.mako && window.mako.optionAsMeta(true);");
+    assert_eq!(ToPage::OptionAsMeta(false).script(), "window.mako && window.mako.optionAsMeta(false);");
+}
+```
