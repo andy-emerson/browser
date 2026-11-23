@@ -15659,9 +15659,9 @@ def scenario_blocklists_document():
       `$document` filter's pattern matches, reaches the server: the filter
       is for documents, not every type. (Brave's conversion, an empty type
       list, which WebKit reads as every type, blocks it.)
-    - typing https://public.test:8443/ub-unlisted.html opens WebKit's
-      blocked page: the load fails (main-load-failed) and the server is
-      never asked for it. (Brave's conversion, undone by the first-party
+    - typing https://public.test:8443/ub-unlisted.html is blocked: the
+      load fails (main-load-failed; since O7 the browser's error page shows
+      for it, `load-failures`) and the server is never asked for it. (Brave's conversion, undone by the first-party
       document exception after it, lets the page load.)
     - control: typing https://public.test:8443/ub-other.html, which no
       filter matches, loads, and the server is asked for it.
@@ -15798,6 +15798,7 @@ def scenario_load_failures():
                 held = c["shown"] and logged(field_holds(url), f"the bar to hold {url}, refused",
                                              after=c["shown"]["t"])
                 c["held"] = held and bar_ran(held) and held
+                c["nav_during"] = read_nav(data)
                 c["back"], c["gone"] = back_from_refusal(st, "e1", lab)
                 c["after"] = c["gone"] and bar_shows(T9_PAGE, after=c["gone"]["t"])
         log = steps_run(None, drive, data_dir=data, extra={"MAKO_TEST_LIST_BASE": list_base(name)})
@@ -15837,9 +15838,316 @@ def scenario_load_failures():
                         and e["detail"].get("entry") == "e1")
         check(f"{n}: Back leaves it and shows e1 as it was ({T9_PAGE}, no load)",
               bool(gone) and bool(c.get("after")) and loads == [], [(e["event"], e["detail"]) for e in loads])
+        during = c.get("nav_during")
+        check(f"{n}: while the error page shows, the file holds e1's committed address, not the failed one",
+              during is not None and [(p.get("id"), p.get("url")) for p in nav_pages(during)] == [("e1", T9_PAGE)],
+              during)
+        details = pane_details(ev, c.get("t"), c.get("after") and c["after"]["t"], "e1")
+        check(f"{n}: the navigator never holds the failed address for e1, even briefly (the pane's line for it "
+              "stays localhost's)", bool(details) and set(details) == {"localhost"}, details)
     nav = read_nav(data)
     check(f"{label}: the file holds e2 (e1, {T9_PAGE}) at the end, no failed address",
           nav is not None and [(p.get("id"), p.get("url")) for p in nav_pages(nav)] == [("e1", T9_PAGE)], nav)
+
+
+def pane_details(ev, a, b, page):
+    """The detail line (the host) the pane was sent for `page` in each pane
+    event in [a, b): what the navigator held for it then."""
+    out = []
+    for e in ev:
+        if a is None or e["t"] < a or (b is not None and e["t"] >= b) or e["event"] != "pane":
+            continue
+        out += [p.get("detail") for p in pane_pages(e["detail"]) if p.get("id") == page]
+    return out
+
+
+def buttons_on_error_page(ev, label):
+    """Whether the bar's Back and Reload were disabled in the bar-rects
+    answer `label`: (back disabled, reload disabled)."""
+    return (bar_item(ev, label, "button#back").get("disabled"), bar_item(ev, label, "button#reload").get("disabled"))
+
+
+REFUSED_PORT_URL = "https://public.test:8444/lf-{what}"
+
+
+def scenario_load_failure_new_row():
+    """O7 round 1 (D174; Familiarity): a load that fails with nothing before
+    it. With nothing selected, a typed address whose connection is refused
+    (nothing listens on public.test:8444) makes a new row, e2 (e1), whose
+    first load fails before it commits. As a browser's new tab does:
+
+    - the error page shows for e1, the field holding the address;
+    - Back is greyed (there is nothing to go back to), and a Back message
+      changes nothing: the error page stays;
+    - Reload is not greyed (it retries the address, scenario
+      load-failure-reload);
+    - the failed address is the row's address: the file holds e1 with it
+      while the error page shows and at the end (as Chrome restores a
+      failed tab to its failed address).
+
+    Fails on the code before round 1: Back is enabled, and Back leaves an
+    empty view; Reload is greyed."""
+    reset_server_log()
+    label = "load-failure-new-row"
+    url = REFUSED_PORT_URL.format(what="new-row")
+    data = WORK / f"lf-new-row-{time.time_ns()}"
+    s = {}
+
+    def drive(st):
+        if not bar_ready():
+            return
+        s["t"] = st.send("bar", {"type": "navigate", "input": url})
+        s["shown"] = logged(is_error_page("e1", url), "the error page for the new row's failed load", after=s["t"])
+        held = s["shown"] and logged(field_holds(url), f"the bar to hold {url}, refused", after=s["shown"]["t"])
+        if not (held and bar_ran(held)):
+            return
+        s["rects"] = bar_rects(st, "lf new row")
+        s["nav_during"] = read_nav(data)
+        s["back"] = time.time()
+        handled(st, "bar", {"type": "back"})
+        s["rects after back"] = bar_rects(st, "lf new row after back")
+        s["end"] = time.time()
+
+    log = steps_run(None, drive, data_dir=data)
+    ev = events(log)
+    sh = s.get("shown")
+    check(f"{label}: the error page shows for the new row's page, e1, with the address",
+          bool(sh) and sh["detail"]["address"] == url and sh["detail"]["heading"] == "This site can't be reached",
+          sh and sh["detail"])
+    check(f"{label}: on the error page Back is greyed and Reload is not", buttons_on_error_page(ev, "lf new row")
+          == (True, False), buttons_on_error_page(ev, "lf new row"))
+    gone = [e for e in ev if e["event"] == "error-page-gone" and s.get("back") and e["t"] >= s["back"]]
+    check(f"{label}: a Back message changes nothing: the error page stays", gone == [] and buttons_on_error_page(
+        ev, "lf new row after back") == (True, False), (gone, buttons_on_error_page(ev, "lf new row after back")))
+    during = s.get("nav_during")
+    check(f"{label}: while the error page shows, the file holds e1 with the failed address",
+          during is not None and [(p.get("id"), p.get("url")) for p in nav_pages(during)] == [("e1", url)], during)
+    nav = read_nav(data)
+    check(f"{label}: at the end too", nav is not None and [(p.get("id"), p.get("url")) for p in nav_pages(nav)]
+          == [("e1", url)], nav)
+
+
+def scenario_load_failure_launcher():
+    """O7 round 1 (D174; Familiarity): a launcher turned into a page whose
+    first load fails. New makes a launcher, e1 in e2; an address typed
+    there whose connection is refused makes e1 a page, and its load fails
+    before it commits:
+
+    - the error page shows for e1, the field holding the address, with
+      Back not greyed;
+    - while it shows, the file holds e1 as a page with the failed address;
+    - Back returns to what was there before, the launcher: the error page
+      goes, e1 is a launcher again (its view opened as one, the bar in the
+      launcher's state), and the file holds e1 as a launcher.
+
+    Fails on the code before round 1: Back leaves an empty white view (a
+    web page with nothing committed), and the file keeps the failed
+    address."""
+    reset_server_log()
+    label = "load-failure-launcher"
+    url = REFUSED_PORT_URL.format(what="launcher")
+    data = WORK / f"lf-launcher-{time.time_ns()}"
+    s = {}
+
+    def drive(st):
+        if not (bar_ready() and handled(st, "bar", {"type": "new"})):
+            return
+        if not logged(lambda e: e["event"] == "entry-opened" and e["detail"] == {"entry": "e1", "kind": "launcher"},
+                      "the launcher's view"):
+            return
+        s["t"] = st.send("bar", {"type": "navigate", "input": url})
+        s["shown"] = logged(is_error_page("e1", url), "the error page for the launcher's failed load", after=s["t"])
+        held = s["shown"] and logged(field_holds(url), f"the bar to hold {url}, refused", after=s["shown"]["t"])
+        if not (held and bar_ran(held)):
+            return
+        s["rects"] = bar_rects(st, "lf launcher")
+        s["nav_during"] = read_nav(data)
+        s["back"], s["gone"] = back_from_refusal(st, "e1", "the launcher's error page")
+        s["relaunched"] = s["gone"] and logged(
+            lambda e: e["event"] == "entry-opened" and e["detail"] == {"entry": "e1", "kind": "launcher"},
+            "e1's launcher view again", after=s["back"])
+        s["empty"] = s["gone"] and logged(lambda e: e["event"] == "address" and e["detail"]["empty"] is True
+                                          and e["detail"]["refused"] is False, "the bar in the launcher's state",
+                                          after=s["gone"]["t"])
+        s["end"] = time.time()
+
+    log = steps_run(None, drive, data_dir=data)
+    ev = events(log)
+    sh = s.get("shown")
+    check(f"{label}: the error page shows for e1, with the address", bool(sh) and sh["detail"]["address"] == url,
+          sh and sh["detail"])
+    check(f"{label}: on the error page Back and Reload are both not greyed",
+          buttons_on_error_page(ev, "lf launcher") == (False, False), buttons_on_error_page(ev, "lf launcher"))
+    during = s.get("nav_during")
+    check(f"{label}: while it shows, the file holds e1 as a page with the failed address",
+          during is not None and [(p.get("id"), p.get("url"), p.get("kind")) for p in nav_pages(during)]
+          == [("e1", url, "page")], during)
+    check(f"{label}: Back returns to the launcher: the error page goes, e1's launcher view opens again, and the bar "
+          "is in the launcher's state", bool(s.get("gone")) and bool(s.get("relaunched")) and bool(s.get("empty")),
+          (s.get("gone"), s.get("relaunched"), s.get("empty")))
+    nav = read_nav(data)
+    check(f"{label}: the file holds e1 as a launcher at the end",
+          nav is not None and [(p.get("id"), p.get("kind")) for p in nav_pages(nav)] == [("e1", "launcher")], nav)
+
+
+class PortUp:
+    """An HTTPS server on 127.0.0.1:8444 (the test certificate, which names
+    public.test), started by the scenario once it wants the refused port to
+    answer: every GET is answered 200 with a small page, and its path
+    recorded in `paths`. Stopped on exit."""
+
+    def __enter__(self):
+        import ssl
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        got = self.paths = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                got.append(self.path)
+                body = b"<!doctype html><title>up</title>up"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+        self.server = ThreadingHTTPServer(("127.0.0.1", 8444), Handler)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(CERT_DIR / "srv.crt", CERT_DIR / "srv.key")
+        self.server.socket = ctx.wrap_socket(self.server.socket, server_side=True)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        return self
+
+    def __exit__(self, *exc):
+        self.server.shutdown()
+        self.server.server_close()
+        return False
+
+
+def scenario_load_failure_reload():
+    """O7 round 1 (D174; as browsers do): Reload on a failed load's error
+    page retries the address that failed. e2 (e1, /bright) selected; an
+    address on public.test:8444, where nothing listens, is typed: its
+    connection is refused and the error page shows, Reload not greyed.
+    Then a server comes up on that port (PortUp), and Reload: the error
+    page goes, the address loads in e1 (it commits and finishes there,
+    the server is asked for it), and the bar shows it, loaded.
+
+    Fails on the code before round 1: Reload is greyed on the error page,
+    and its message changes nothing."""
+    reset_server_log()
+    label = "load-failure-reload"
+    url = REFUSED_PORT_URL.format(what="reload")
+    data = WORK / f"lf-reload-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", T9_PAGE, "page"), None)])
+    s = {}
+    up = {}
+
+    def drive(st):
+        if not bar_ready():
+            return
+        t = time.time()
+        if not (handled(st, "pane", {"type": "select", "row": "e2"}) and finished(T9_PAGE, after=t)
+                and bar_shows(T9_PAGE, after=t)):
+            return
+        s["t"] = st.send("bar", {"type": "navigate", "input": url})
+        s["shown"] = logged(is_error_page("e1", url), "the error page for the refused connection", after=s["t"])
+        held = s["shown"] and logged(field_holds(url), f"the bar to hold {url}, refused", after=s["shown"]["t"])
+        if not (held and bar_ran(held)):
+            return
+        s["rects"] = bar_rects(st, "lf reload")
+        with PortUp() as server:
+            s["reload"] = time.time()
+            handled(st, "bar", {"type": "reload"})
+            s["gone"] = logged(is_event("error-page-gone", entry="e1"), "Reload to leave the error page",
+                               after=s["reload"])
+            s["done"] = finished(url, after=s["reload"])
+            s["bar"] = s["done"] and bar_shows(url, after=s["reload"])
+            up["paths"] = list(server.paths)
+
+    log = steps_run(None, drive, data_dir=data)
+    ev = events(log)
+    check(f"{label}: the error page showed for the refused connection",
+          bool(s.get("shown")) and s["shown"]["detail"]["address"] == url, s.get("shown") and s["shown"]["detail"])
+    check(f"{label}: on it, Reload is not greyed (Back neither: e1's page is under it)",
+          buttons_on_error_page(ev, "lf reload") == (False, False), buttons_on_error_page(ev, "lf reload"))
+    commit = [e for e in ev if s.get("reload") and e["t"] >= s["reload"] and e["event"] == "page-load"
+              and e["detail"]["entry"] == "e1" and e["detail"]["started"] and e["detail"]["url"] == url]
+    check(f"{label}: Reload, once the server is up, leaves the error page and loads the address in e1 (it commits "
+          "and finishes, and the bar shows it)", bool(s.get("gone")) and bool(commit) and bool(s.get("done"))
+          and bool(s.get("bar")), (s.get("gone"), commit, s.get("done")))
+    check(f"{label}: the server was asked for it", up.get("paths") == ["/lf-reload"], up.get("paths"))
+
+
+def scenario_no_error_pages():
+    """O7 round 1 (D174's evidence gap): the failures the engine shows no
+    page for show none here either. e2 (e1, /bright) selected, in turn:
+
+    - Stop: /slow (a response that takes 2 s) typed, and once the server
+      has its request, Stop: the load is reported failed, cancelled
+      (WebKitNetworkError 302);
+    - superseded: /slow typed, and once the server has its request, /red
+      typed: /slow's load is reported failed, cancelled, and /red commits;
+    - a download: an address answered as an attachment typed: the load is
+      reported failed as a policy change (WebKitPolicyError 102) and the
+      download finishes in the list.
+
+    No error page shows at any time in the run, and e1 ends on /red."""
+    reset_server_log()
+    label = "no-error-pages"
+    SLOW, RED = "http://localhost:8080/slow", "http://localhost:8080/red"
+    DOWNLOAD = "https://public.test:8443/download"
+    data = WORK / f"no-error-pages-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", T9_PAGE, "page"), None)])
+    home, _ = downloads_home()
+    s = {}
+
+    def failed_at(url, after):
+        return logged(lambda e: e["event"] == "main-load-failed" and e["detail"]["url"] == url,
+                      f"the load of {url} to be reported failed", after=after)
+
+    def drive(st):
+        if not bar_ready():
+            return
+        t = time.time()
+        if not (handled(st, "pane", {"type": "select", "row": "e2"}) and finished(T9_PAGE, after=t)
+                and bar_shows(T9_PAGE, after=t)):
+            return
+        t = st.send("bar", {"type": "navigate", "input": SLOW})
+        if not wait_server(lambda p: p == "/slow", "the server to have /slow's request", after=t):
+            return
+        handled(st, "bar", {"type": "stop"})
+        s["stop"] = failed_at(SLOW, t)
+        s["stopped back"] = s["stop"] and bar_shows(T9_PAGE, after=s["stop"]["t"])
+        t = st.send("bar", {"type": "navigate", "input": SLOW})
+        if not wait_server(lambda p: p == "/slow", "the server to have /slow's request again", after=t):
+            return
+        st.send("bar", {"type": "navigate", "input": RED})
+        s["superseded"] = failed_at(SLOW, t)
+        s["red"] = finished(RED, after=t)
+        t = st.send("bar", {"type": "navigate", "input": DOWNLOAD})
+        s["download"] = failed_at(DOWNLOAD, t)
+        s["listed"] = dl_latest(lambda i: i.get("state") == "finished", "the download to finish", after=t)
+        s["end"] = time.time()
+
+    log = steps_run(None, drive, data_dir=data, extra={"HOME": str(home)})
+    ev = events(log)
+
+    def code(e):
+        return e and (e["detail"]["domain"], e["detail"]["code"])
+    check(f"{label}: Stop ends the load, reported cancelled", code(s.get("stop")) == ("WebKitNetworkError", 302)
+          and bool(s.get("stopped back")), s.get("stop") and s["stop"]["detail"])
+    check(f"{label}: a newer navigation ends the load, reported cancelled, and the newer one commits",
+          code(s.get("superseded")) == ("WebKitNetworkError", 302) and bool(s.get("red")),
+          s.get("superseded") and s["superseded"]["detail"])
+    check(f"{label}: a navigation that becomes a download is reported ended by a policy change, and the download "
+          "finishes", code(s.get("download")) == ("WebKitPolicyError", 102) and bool(s.get("listed")),
+          s.get("download") and s["download"]["detail"])
+    shown = [e["detail"] for e in ev if e["event"] == "error-page"]
+    check(f"{label}: no error page shows at any time in the run", bool(s.get("end")) and shown == [], shown)
 
 # M5: element hiding. The stand-in EasyList adds a generic hiding filter, one
 # for public.test, one for every site but LONG_HOST, and a page exception
@@ -16301,9 +16609,9 @@ def scenario_blocklists_popups():
       `$popup` filter matches, loads, and the server is asked for it: the
       filter is for pop-ups, not pages.
     - typing https://public.test:8443/ub-docpop.html, which the
-      `$document,popup` filter matches, opens WebKit's blocked page: the
-      load fails and the server is never asked for it (as D156 blocks a
-      `$document` page).
+      `$document,popup` filter matches, is blocked: the load fails (the
+      browser's error page shows for it since O7) and the server is never
+      asked for it (as D156 blocks a `$document` page).
     - a /pair-page opener that opens a pop-up on a click, for each case in
       `cases` below: a blocked pop-up's click runs (the page reports what
       window.open gave), the server is never asked for its address, and no
@@ -18211,6 +18519,10 @@ SCENARIOS = {
     "notices": scenario_notices,
     "refusal-pages": scenario_refusal_pages,
     "load-failures": scenario_load_failures,
+    "load-failure-new-row": scenario_load_failure_new_row,
+    "load-failure-launcher": scenario_load_failure_launcher,
+    "load-failure-reload": scenario_load_failure_reload,
+    "no-error-pages": scenario_no_error_pages,
     "notice-icon": scenario_notice_icon,
     "notice-keyboard": scenario_notice_keyboard,
     "icon-notices": scenario_icon_notices,

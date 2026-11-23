@@ -429,6 +429,44 @@ fn choosing_terminal_makes_only_the_launcher_a_terminal_in_its_row() {
 }
 ```
 
+A page typed on the launcher whose first load fails goes back to being
+the launcher when the user leaves its error page with Back (O7 round 1,
+D174: Back returns to what was there before). `back_to_launcher` makes the
+web page `id` a launcher again, in its place, with its id, no address and
+no title; it is refused for anything that isn't a web page (a launcher, a
+terminal, an unknown id), which it leaves as it was. This fails if it
+makes a new row or id, changes another page, or turns a terminal or a
+launcher into anything.
+
+```rust
+#[test]
+fn a_page_goes_back_to_the_launcher_in_its_place() {
+    let mut n = sample();
+    let id = n.new_launcher();
+    let row = n.selected().unwrap().to_string();
+    assert_eq!(n.typed("https://example.com/"), id, "typed on the launcher, the launcher's page");
+    let before = n.rows().to_vec();
+    let written = n.to_toml();
+    assert!(n.back_to_launcher(&id));
+    assert_ne!(n.to_toml(), written, "the change is written, so main saves it");
+    assert_eq!(n.rows().len(), before.len());
+    assert_eq!(&n.rows()[..2], &before[..2]);
+    assert_eq!(n.rows()[2].id, row);
+    assert_eq!(n.rows()[2].left, Page { id: id.clone(), title: String::new(), url: String::new(), kind: Kind::Launcher });
+    assert_eq!(focused(&n), Some(id.clone()));
+    let after = n.rows().to_vec();
+    assert!(!n.back_to_launcher(&id), "already a launcher");
+    let terminal = n.new_launcher();
+    assert!(n.choose_terminal(&terminal));
+    let after_terminal = n.rows().to_vec();
+    for other in [terminal.as_str(), "nope"] {
+        assert!(!n.back_to_launcher(other), "{other}");
+        assert_eq!(n.rows(), after_terminal.as_slice(), "{other}");
+    }
+    assert_eq!(&after_terminal[..after.len()], after.as_slice());
+}
+```
+
 ### What is dropped on the launcher
 
 A page may hand the launcher a web address, but not a `file:`, `data:` or
@@ -3522,6 +3560,25 @@ fn the_error_page_state_holds_the_refused_address() {
     let s = ui.bar(refused(), false, "").expect("the first state is sent");
     assert!(s.refused && !s.empty_page, "over the launcher: {s:?}");
     assert!(!bar_of(Some("r4"), BarPage::default()).refused);
+}
+```
+
+A failed load's error page (O7 round 1, D174) can retry: its state says
+so (`can_reload`), and Back is possible only where something was there
+before (`can_go_back` as main gives it). A refused address's error page
+can't reload, and no page's state but an error page's says it can. This
+fails if `can_reload` is lost on the way to the bar, or set where it
+wasn't given.
+
+```rust
+#[test]
+fn a_failed_loads_error_page_state_can_reload() {
+    let failed = BarPage { url: "https://example.com/".into(), refused: true, can_reload: true, ..BarPage::default() };
+    let s = bar_of(Some("r1"), failed);
+    assert!(s.refused && s.can_reload && !s.can_go_back, "{s:?}");
+    let refused = BarPage { url: "hello".into(), can_go_back: true, refused: true, ..BarPage::default() };
+    assert!(!bar_of(Some("r1"), refused).can_reload);
+    assert!(!bar_of(Some("r4"), BarPage { url: "https://p2.example/".into(), ..BarPage::default() }).can_reload);
 }
 ```
 
