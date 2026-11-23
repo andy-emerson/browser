@@ -16460,12 +16460,18 @@ def scenario_home():
 
     1. Rows from a file: e2 (e1, /home-a) and a pair e5 (e3 /home-b, e4
        /home-c). e2 selected and loaded: Home is on the bar right after
-       Reload (bar_order), enabled. A click on it sends the bar's Home
+       Reload (bar_order), enabled. The Home key alone, with the page
+       holding the keyboard (clicked), is the page's: no command, nothing
+       made (Alt+Home is T4's `keys` and `keys-terminal`). A click on Home sends the bar's Home
        (and nothing else), ends e1's web view and makes e1 the launcher in
        its place (row e2, selected, e1 focused and shown alone); the pane
        shows e1 as New's launcher ("New", "Launcher"); Home is greyed
-       there, and the bar's `home` sent again changes nothing; an address
-       typed with no click opens in e1, as on New's launcher.
+       there, and the bar's `home` sent again changes nothing. An address
+       refused there ("hello") shows the error page over the launcher's
+       slot: Home is enabled on it (it isn't home), and a click clears the
+       error page back to the launcher (error-page-gone, the bar told the
+       launcher), ending and making nothing. An address typed with no
+       click then opens in e1, as on New's launcher.
     2. The pair: e4, its second half, focused; Home makes e4 the launcher
        in its half: e3 keeps its view (not stopped), the row shows e3 then
        e4, e4 focused; the pane shows the row as e3, then the launcher.
@@ -16479,7 +16485,9 @@ def scenario_home():
        the empty view itself, before, Home is greyed.
 
     What fails on the code before T7: there is no Home button (every click
-    and every bar-order check with Home fails)."""
+    and every bar-order check with Home fails). Before review round 2:
+    Home is greyed on the error page over the launcher, and does nothing
+    there."""
     reset_server_log()
     label = "Home"
     name, shapes = home_button()
@@ -16502,6 +16510,14 @@ def scenario_home():
             return
         seen["page"] = bar_raw(st, "home page")
         seen["page order"] = bar_rects(st, "home page order")
+        t = time.time()
+        xdo("mousemove", "--window", wid, "600", "450", "click", "1")
+        if not logged(is_event("view-clicked", page="e1"), "the click on the page", after=t):
+            return
+        seen["t_plain"] = t = time.time()
+        xdo("key", "Home")
+        watch_on(t, 1.0)  # the subject: Home alone gives no command in that span
+        seen["t_plain_end"] = time.time()
         t, _ = click_bar_home(st, wid, "home page click")
         seen["t_home"] = t
         if t is None or not made_home("e1", t, "from a page"):
@@ -16517,6 +16533,23 @@ def scenario_home():
         seen["t_again"] = t = time.time()
         if handled(st, "bar", {"type": "home"}):
             watch_on(t, 1.0)  # the subject: nothing is stopped or made in that span
+        seen["t_refuse"] = t = st.send("bar", {"type": "navigate", "input": "hello"})
+        shown = logged(lambda e: e["event"] == "error-page" and e["detail"]["entry"] == "e1",
+                       "the error page over the launcher's slot", after=t)
+        held = shown and logged(lambda e: e["event"] == "address" and e["detail"]["url"] == "hello",
+                                "the bar told the error page", after=shown["t"])
+        if not (held and bar_ran(held)):
+            return
+        seen["refused"] = bar_raw(st, "home refused")
+        t, _ = click_bar_home(st, wid, "home refused click")
+        seen["t_refused_home"] = t
+        seen["gone"] = t and logged(is_event("error-page-gone", entry="e1"), "Home to clear the error page", after=t)
+        sent = seen["gone"] and logged(lambda e: e["event"] == "address" and e["detail"]["empty"] is True,
+                                       "the bar told the launcher again", after=t)
+        if not (sent and bar_ran(sent)):
+            return
+        seen["refused arrange"] = logged(lambda e: e["event"] == "arrange" and e["detail"]["focus"] == "e1",
+                                         "the launcher arranged again", after=t)
         seen["t_type"] = time.time()
         xdo("type", "--delay", "15", "localhost:8080/home-typed")  # --delay: input pacing, not a wait
         xdo("key", "Return")
@@ -16564,12 +16597,26 @@ def scenario_home():
           pane_row_pages(pane, "e2") == [("e1", "New", "Launcher")], pane_row_pages(pane, "e2"))
     check(f"{label}: Home is greyed on the launcher (it is home already), and still there (D121)",
           home_state(seen.get("launcher")) == "disabled", home_state(seen.get("launcher")))
-    again = [e for e in ev if t_again is not None and t_again <= e["t"] < (t_type or float("inf"))
+    a, b = seen.get("t_plain"), seen.get("t_plain_end")
+    plain = [e for e in ev if a is not None and b is not None and a <= e["t"] < b
+             and e["event"] in ("command", "entry-opened", "entry-stopped")]
+    check(f"{label}: the Home key alone in a page is the page's: no command, nothing made",
+          a is not None and b is not None and plain == [], [(e["event"], e["detail"]) for e in plain])
+    t_refuse, t_rh = seen.get("t_refuse"), seen.get("t_refused_home")
+    again = [e for e in ev if t_again is not None and t_again <= e["t"] < (t_refuse or float("inf"))
              and e["event"] in ("entry-stopped", "entry-opened")]
     check(f"{label}: the bar's home on the launcher changes nothing", t_again is not None and again == [],
           [(e["event"], e["detail"]) for e in again])
     typed = [e["detail"].get("entry") for e in ev if e["event"] == "page-load" and e["detail"]["started"]
              and t_type is not None and e["t"] >= t_type and e["detail"]["url"] == HOME_TYPED]
+    check(f"{label}: Home is enabled on an error page over the launcher (it isn't home)",
+          home_state(seen.get("refused")) == "enabled", home_state(seen.get("refused")))
+    check(f"{label}: Home there clears the error page back to the launcher", bool(seen.get("gone")), t_rh)
+    made = [(e["event"], e["detail"]) for e in ev if t_rh is not None and t_rh <= e["t"] < (t_type or float("inf"))
+            and e["event"] in ("entry-stopped", "entry-opened")]
+    arr = (seen.get("refused arrange") or {}).get("detail") or {}
+    check(f"{label}: ... ending and making nothing, e1 the launcher shown and focused",
+          t_rh is not None and made == [] and arr.get("shown") == ["e1"] and arr.get("focus") == "e1", (made, arr))
     check(f"{label}: Home's launcher is New's: an address typed with no click opens in e1", typed[:1] == ["e1"], typed)
     t_ph = seen.get("t_pair_home")
     check(f"{label}: Home is enabled on a pair's half", home_state(seen.get("pair")) == "enabled",
@@ -16637,76 +16684,6 @@ def scenario_home():
           pane_row_pages(pane, "e2") == [("e1", "New", "Launcher")], pane_row_pages(pane, "e2"))
     check(f"{label}: from a terminal: Home's launcher is New's: its Terminal button makes a terminal there again",
           bool(seen.get("again")), t_again)
-
-
-def scenario_home_key():
-    """M5 part 2 T7 (D169, D166): Home's key on Linux, Alt+Home (Chrome's
-    and Firefox's), by real key presses. A page (e1, /home-a, row e2) with
-    the keyboard (clicked): Home alone is the page's (no command, nothing
-    made); Alt+Home is the browser's: it logs the command home and makes
-    e1 the launcher in its place. Then the launcher's Terminal button makes
-    e1 a terminal; with the terminal holding the keyboard, Alt+Home is the
-    terminal's (D166: the terminal gets every key while it is active): its
-    page sends the shell the key's bytes (terminal-input), no command is
-    logged, and the terminal stays.
-
-    What fails on the code before T7: Alt+Home does nothing in the page."""
-    reset_server_log()
-    data = WORK / f"home-key-{time.time_ns()}"
-    write_rows(data, [("e2", ("e1", HOME_A, "page"), None)])
-    seen = {}
-
-    def drive(st):
-        wid = window_id()
-        t = time.time()
-        if not (wid and bar_ready() and handled(st, "pane", {"type": "select", "row": "e2"})
-                and logged(loaded("e1"), "e1 to load", after=t)):
-            return
-        t = time.time()
-        xdo("mousemove", "--window", wid, "600", "450", "click", "1")
-        if not logged(is_event("view-clicked", page="e1"), "the click on the page", after=t):
-            return
-        seen["t_plain"] = t = time.time()
-        xdo("key", "Home")
-        watch_on(t, 1.0)  # the subject: Home alone gives no command in that span
-        seen["t_alt"] = t = time.time()
-        xdo("key", "alt+Home")
-        seen["command"] = logged(lambda e: e["event"] == "command" and e["detail"]["command"] == "home",
-                                 "Alt+Home's command", after=t)
-        if not (seen["command"] and made_home("e1", t, "Alt+Home in a page")):
-            return
-        t = press_terminal_button(st, "home key terminal")
-        made = t and logged(is_event("entry-opened", entry="e1", kind="terminal"), "e1 a terminal", after=t)
-        if not (made and logged(is_event("terminal-ready", entry="e1"), "the terminal ready", after=made["t"])
-                and logged(lambda e: e["event"] == "arrange" and e["detail"]["focus"] == "e1", "the terminal focused",
-                           after=made["t"])):
-            return
-        seen["t_term"] = t = time.time()
-        xdo("key", "alt+Home")
-        seen["input"] = logged(is_event("terminal-input", entry="e1"), "Alt+Home's bytes to the shell", after=t)
-        watch_on(t, 1.0)  # the subject: no command, nothing stopped in that span
-        seen["t_end"] = time.time()
-
-    log = steps_run(None, drive, data_dir=data, extra={"MAKO_TEST_SHELL": BASH})
-    ev = events(log)
-    label = "Home's key"
-    a, b = seen.get("t_plain"), seen.get("t_alt")
-    plain = [e for e in ev if a is not None and b is not None and a <= e["t"] < b
-             and e["event"] in ("command", "entry-opened", "entry-stopped")]
-    check(f"{label}: Home alone in a page is the page's: no command, nothing made", a is not None and b is not None
-          and plain == [], [(e["event"], e["detail"]) for e in plain])
-    check(f"{label}: Alt+Home in a page is Home: the command home", bool(seen.get("command")))
-    stopped = [e["detail"]["entry"] for e in ev if e["event"] == "entry-stopped" and b is not None
-               and b <= e["t"] < (seen.get("t_term") or float("inf"))]
-    check(f"{label}: ... e1's web view ends and e1 is the launcher in its place",
-          stopped[:1] == ["e1"] and any(e["event"] == "entry-opened" and e["detail"] == {"entry": "e1", "kind": "launcher"}
-                                         for e in ev if b is not None and e["t"] >= b), stopped)
-    t0, t1 = seen.get("t_term"), seen.get("t_end")
-    during = [e for e in ev if t0 is not None and t1 is not None and t0 <= e["t"] <= t1]
-    check(f"{label}: control: the terminal step was reached", t1 is not None)
-    check(f"{label}: Alt+Home in a terminal is the terminal's: its bytes go to the shell", bool(seen.get("input")))
-    taken = [(e["event"], e["detail"]) for e in during if e["event"] in ("command", "entry-stopped", "entry-opened")]
-    check(f"{label}: ... no command, and the terminal stays", t1 is not None and taken == [], taken)
 
 
 # ------------------------------------------------------------ anchoring (D127)
@@ -22782,7 +22759,6 @@ SCENARIOS = {
     "bar-drops": scenario_bar_drops,
     "new-on-bar": scenario_new_on_bar,
     "home": scenario_home,
-    "home-key": scenario_home_key,
     "blocklists": scenario_blocklists,
     "blocklists-document": scenario_blocklists_document,
     "blocklists-popups": scenario_blocklists_popups,

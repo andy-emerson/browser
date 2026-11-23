@@ -607,17 +607,17 @@ fn a_page_goes_back_to_the_launcher_in_its_place() {
 
 ### Home
 
-Home (D169; M5 part 2 T7, written before its code) makes the page `id`
-home in its place: while home is the launcher (`home_address`, until
+Home (D169) makes the page `id` home in its place: while home is the launcher (`home_address`, until
 T9's setting), the page becomes the launcher, as New's is, keeping its id
 and its row's place, with no address and no title. A web page, a
 terminal, and one page of a row of two or three each become the
 launcher there, and the row's other pages are left as they were; the
-selection and the focus stay where they were. The launcher is home
-already, and an unknown id has no page: each is refused and changes
-nothing. This fails if Home makes a new row or id, changes another page
-(the other half of a pair, say), moves the focus, or turns a launcher
-into anything.
+selection and the focus stay where they were, also when the page is in
+a row not selected. The change is written, so main saves it. The
+launcher is home already, and an unknown id has no page: each is refused
+and changes nothing. This fails if Home makes a new row or id, changes
+another page (the other half of a pair, say), keeps the page's address,
+moves the selection or the focus, or turns a launcher into anything.
 
 ```rust
 #[test]
@@ -654,19 +654,18 @@ fn home_changes_only_that_page_in_each_place_of_a_row() {
     let before = n.rows().to_vec();
     assert!(!n.home(&id), "New's launcher is home already");
     assert_eq!(n.rows(), before.as_slice());
+    let mut n = sample();
+    assert!(n.select_page("r2", "e2"));
+    assert!(n.home("p1"), "a terminal in a row not selected");
+    let p = &get(&n, "r1").pages[0];
+    assert_eq!((p.id.as_str(), p.kind, p.url.as_str()), ("p1", Kind::Launcher, ""));
+    assert_eq!((n.selected(), focused(&n).as_deref()), (Some("r2"), Some("e2")), "the selection and focus stay");
 }
 ```
 
-Home is the launcher until the setting comes (D169: "home defaults to the
-launcher"; the setting, `settings.toml`'s home address, is T9's). This
-fails if anything else is made home before the setting exists.
-
-```rust
-#[test]
-fn home_is_the_launcher_until_the_setting() {
-    assert_eq!(home_address(), Home::Launcher);
-}
-```
+What home is (`home_address`) has no test of its own: it answers the
+launcher until T9's setting, and the branch of `go_home` that opens an
+address as home is untested until then.
 
 ### What is dropped on the launcher
 
@@ -1742,31 +1741,6 @@ fn only_the_users_last_closed_web_pages_reopen_last_first() {
     }
     assert_eq!(back.len(), REOPEN_DEPTH, "only the last {REOPEN_DEPTH}");
     assert_eq!(back.first().map(String::as_str), Some(format!("q{}", REOPEN_DEPTH + 3).as_str()));
-}
-```
-
-Home makes the page the launcher in its place, keeping its id and its
-row, for a web page and for a terminal, at any place of a row; the
-launcher itself is left as it is, and so is an unknown id. This fails if
-Home makes a new row, moves the page, keeps its old address, or reports
-a change for the launcher.
-
-```rust
-#[test]
-fn home_makes_the_page_the_launcher_in_its_place() {
-    let mut n = sample();
-    assert!(n.select("r2"));
-    n.click(1);
-    assert!(n.home("e2"));
-    let p = &get(&n, "r2").pages[1];
-    assert_eq!((p.id.as_str(), p.kind, p.url.as_str()), ("e2", Kind::Launcher, ""));
-    assert_eq!((n.selected(), focused(&n).as_deref()), (Some("r2"), Some("e2")));
-    assert!(n.home("p1"), "a terminal");
-    assert_eq!(get(&n, "r1").pages[0].kind, Kind::Launcher);
-    let before = snap(&n);
-    assert!(!n.home("e2"), "already the launcher");
-    assert!(!n.home("nope"));
-    assert_eq!(snap(&n), before);
 }
 ```
 
@@ -4583,11 +4557,12 @@ fn a_failed_loads_error_page_state_can_reload() {
 }
 ```
 
-The bar's Home button (D169, M5 part 2 T7, written before its code) can
+The bar's Home button (D169) can
 be pressed while there is an active viewer that isn't home already: a
 web page (running or not), a terminal, either half of a pair, and an
-error page over any of them (Home replaces what is under it). It is
-greyed on the launcher, which is home while home is the launcher
+error page over any of them, the launcher included (Home replaces what is under it, and over the
+launcher clears the error page back to it). It is
+greyed on the launcher with no error page over it, which is home while home is the launcher
 (`home_address`), and with nothing selected, where there is no viewer to
 turn into home. Buttons never appear or disappear (D121): greyed, it is
 still there. This fails if `can_go_home` is set on the launcher or the
@@ -4610,6 +4585,46 @@ fn the_bar_can_go_home_from_any_viewer_but_home() {
     ui.rows.new_launcher();
     let s = ui.bar(BarPage::default(), false, "").unwrap();
     assert!(s.empty_page && !s.can_go_home, "the launcher is home: {s:?}");
+    let refused = BarPage { url: "hello".into(), refused: true, ..BarPage::default() };
+    let s = ui.bar(refused, false, "").unwrap();
+    assert!(s.can_go_home, "an error page over the launcher isn't home: {s:?}");
+}
+```
+
+The bar's Home button and the Mac's Home menu item (D180) are enabled in
+the same places, both answered by one rule (`Ui::can_go_home`): for each
+active viewer, with and without an error page over it, the item is
+enabled exactly when the button is. This fails if the two disagree
+anywhere, the launcher with or without an error page over it among them.
+
+```rust
+#[test]
+fn the_bar_and_the_menu_agree_on_home() {
+    let refused = || BarPage { url: "hello".into(), refused: true, ..BarPage::default() };
+    let web = || BarPage { url: "https://p2.example/".into(), ..BarPage::default() };
+    let cases: [(&str, Option<(&str, &str)>, bool, fn() -> BarPage, bool); 9] = [
+        ("nothing selected", None, false, BarPage::default, false),
+        ("the empty view's error page", None, false, refused, false),
+        ("a web page", Some(("r4", "p2")), false, web, true),
+        ("an error page over a web page", Some(("r4", "p2")), false, refused, true),
+        ("a terminal", Some(("r1", "p1")), false, BarPage::default, true),
+        ("a pair's second half", Some(("r2", "e2")), false, web, true),
+        ("a pair's first half", Some(("r2", "e1")), false, web, true),
+        ("the launcher", None, true, BarPage::default, false),
+        ("an error page over the launcher", None, true, refused, true),
+    ];
+    for (what, select, launcher, page, want) in cases {
+        let mut ui = sample_ui();
+        if let Some((row, id)) = select {
+            assert!(ui.rows.select_page(row, id), "{what}");
+        }
+        if launcher {
+            ui.rows.new_launcher();
+        }
+        let bar = ui.bar(page(), false, "").expect("the first state is sent").can_go_home;
+        let menu = items(&ui, System::Mac)[&Command::Home].enabled;
+        assert_eq!((bar, menu), (want, want), "{what}: the bar's Home, the menu's");
+    }
 }
 ```
 
