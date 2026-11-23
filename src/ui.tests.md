@@ -3965,7 +3965,7 @@ tell apart.
 #[test]
 fn the_outline_is_around_the_active_place() {
     assert_eq!(OUTLINE_WIDTH, 2);
-    assert!(OUTLINE_DARK <= 0.4 && OUTLINE_LIGHT >= 0.8, "{OUTLINE_DARK} {OUTLINE_LIGHT}");
+    assert!((..=0.4).contains(&OUTLINE_DARK) && (0.8..).contains(&OUTLINE_LIGHT), "{OUTLINE_DARK} {OUTLINE_LIGHT}");
     let tones = |rect| Outline { rect, outer: OUTLINE_DARK, inner: OUTLINE_LIGHT };
     let mut ui = Ui::new(three(), String::new());
     let a = ui.layout(1200, 800);

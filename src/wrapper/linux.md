@@ -103,10 +103,10 @@ impl Container {
 
 ### The outline
 
-The active viewer's outline (D176, `ui::Ui::outline`) is four grey bands,
+The active viewer's outline (D176, `ui::Ui::outline`) is four bands,
 `ui::OUTLINE_WIDTH` pixels wide, just inside the edges of the active
-view's place, in the grey the UI gives (a mid grey, lighter on a
-terminal). It is not a widget: the `Fixed`'s own drawing paints it, after
+view's place, each two-toned as the UI gives: its outer pixel dark grey
+and its inner pixel light grey, so it shows on light and dark pages. It is not a widget: the `Fixed`'s own drawing paints it, after
 the views have drawn, so it lies over the view's edge, and there is
 nothing under the pointer but the view. A widget there would take the
 drops meant for the view: GTK finds a drop's widget as the topmost widget
@@ -124,11 +124,14 @@ fn new_outline(fixed: &gtk::Fixed) -> Rc<Cell<Option<Outline>>> {
     fixed.connect_local("draw", true, move |args| {
         let cr = args[1].get::<gtk::cairo::Context>().expect("draw is given a cairo context");
         if let Some(o) = shown.get() {
-            cr.set_source_rgb(o.grey, o.grey, o.grey);
-            for (x, y, w, h) in bands(o.rect) {
-                cr.rectangle(x, y, w, h);
+            let inside = Rect { x: o.rect.x + 1, y: o.rect.y + 1, width: o.rect.width.saturating_sub(2), height: o.rect.height.saturating_sub(2) };
+            for (r, grey, width) in [(o.rect, o.outer, 1.0), (inside, o.inner, 1.0)] {
+                cr.set_source_rgb(grey, grey, grey);
+                for (x, y, w, h) in bands(r, width) {
+                    cr.rectangle(x, y, w, h);
+                }
+                let _ = cr.fill();
             }
-            let _ = cr.fill();
         }
         Some(false.to_value())
     });
@@ -136,14 +139,17 @@ fn new_outline(fixed: &gtk::Fixed) -> Rc<Cell<Option<Outline>>> {
 }
 ```
 
-`bands` are the outline's four bands, as `(x, y, width, height)`: the top
-and the bottom across the whole place, the left and the right between
-them. A place too small for two bands across is all band.
+`bands` are the four bands of one tone, `b` pixels wide, as `(x, y,
+width, height)`: the top and the bottom across the whole rectangle, the
+left and the right between them. The outer tone's are the place's own
+edge, the inner tone's the place shrunk by that pixel, so the two
+together are `ui::OUTLINE_WIDTH` (2) wide. A rectangle too small for two
+bands across is all band.
 
 ```rust
-fn bands(r: Rect) -> [(f64, f64, f64, f64); 4] {
+fn bands(r: Rect, b: f64) -> [(f64, f64, f64, f64); 4] {
     let (x, y, w, h) = (r.x as f64, r.y as f64, r.width as f64, r.height as f64);
-    let b = (mako::ui::OUTLINE_WIDTH as f64).min(w / 2.0).min(h / 2.0);
+    let b = b.min(w / 2.0).min(h / 2.0);
     [(x, y, w, b), (x, y + h - b, w, b), (x, y + b, b, h - 2.0 * b), (x + w - b, y + b, b, h - 2.0 * b)]
 }
 ```

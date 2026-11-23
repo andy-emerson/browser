@@ -2152,23 +2152,26 @@ The active viewer, the focused page of the selected row (D38, D176), is
 shown by a grey outline around its place, `OUTLINE_WIDTH` pixels wide,
 drawn just inside the place's edges and over the view (the wrapper draws
 it, `Container::outline`): in a row of one, two or three alike, so it is
-always where the keys go. Its grey is a mid grey, `OUTLINE_GREY`, and on
-a terminal, which is dark, slightly lighter, `OUTLINE_GREY_TERMINAL`, so
-it reads as the same mark on either ground; greys only. The others are
+always where the keys go. It is two-toned so it shows on any ground,
+light or dark (the Human, on the Mac, where one mid grey showed only on
+dark views): a 1 px dark grey line outside (`outer`, `OUTLINE_DARK`) and
+a 1 px light grey line just inside it (`inner`, `OUTLINE_LIGHT`), the
+same on every kind of viewer; greys only. The others are
 not dimmed and have no name strip (D176). `outline` is the outline for an
 arrangement, or none when nothing is shown.
 
 ```rust
 pub const OUTLINE_WIDTH: u32 = 2;
-pub const OUTLINE_GREY: f64 = 0.55;
-pub const OUTLINE_GREY_TERMINAL: f64 = 0.65;
+pub const OUTLINE_DARK: f64 = 0.35;
+pub const OUTLINE_LIGHT: f64 = 0.85;
 ```
 
 ```rust
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Outline {
     pub rect: Rect,
-    pub grey: f64,
+    pub outer: f64,
+    pub inner: f64,
 }
 ```
 
@@ -2176,9 +2179,7 @@ pub struct Outline {
 impl Ui {
     pub fn outline(&self, a: &Arrangement) -> Option<Outline> {
         let (_, at) = self.rows.focus_at()?;
-        let page = self.rows.focused_page()?;
-        let grey = if page.kind == Kind::Terminal { OUTLINE_GREY_TERMINAL } else { OUTLINE_GREY };
-        Some(Outline { rect: *a.pages.get(at)?, grey })
+        Some(Outline { rect: *a.pages.get(at)?, outer: OUTLINE_DARK, inner: OUTLINE_LIGHT })
     }
 }
 ```
