@@ -76,7 +76,7 @@ the browser's keys (under "The keys").
 pub struct Container {
     fixed: gtk::Fixed,
     outline: Painted<Outline>,
-    clear: Painted<Rect>,
+    clear: Painted<[Option<Rect>; 2]>,
     focused: Focused,
     keys: Rc<Keys>,
 }
@@ -118,13 +118,14 @@ under the pointer and then looks only up its parents (B42, found with the
 dimming that was here before, D148). No other view is dimmed (D176).
 
 Painted over the views, it would be painted over the downloads panel too
-(D172), the one view that lies over a page: the panel is the browser's
-own, drawn above the page and its outline (the coordinator's ruling, T3).
-So while the panel is shown its place is left out of the painting
-(`clear`): a clip of the whole container less that rectangle, by the
-even-odd rule, inside a saved state of the context (`save`, `restore`),
-so the clip and the rule end with the outline's painting and nothing
-drawn after it inherits them.
+(D172), and the find bar (D139), the views that lie over a page: they are
+the browser's own, drawn above the page and its outline (the
+coordinator's ruling, T3). So while they are shown their places are left
+out of the painting (`clear`): a clip of the whole container less those
+rectangles, as a cairo region (the two may overlap, which a path clipped
+by the even-odd rule would paint again), inside a saved state of the
+context (`save`, `restore`), so the clip ends with the outline's painting
+and nothing drawn after it inherits it.
 
 `new_outline` connects the painting, after the `Fixed`'s own `draw`
 handler, which draws the views, and returns the outline it paints, which
@@ -136,19 +137,25 @@ or the place left out, or none.
 ```rust
 type Painted<T> = Rc<Cell<Option<T>>>;
 
-fn new_outline(fixed: &gtk::Fixed) -> (Painted<Outline>, Painted<Rect>) {
+fn new_outline(fixed: &gtk::Fixed) -> (Painted<Outline>, Painted<[Option<Rect>; 2]>) {
     let outline: Painted<Outline> = Rc::default();
-    let clear: Painted<Rect> = Rc::default();
+    let clear: Painted<[Option<Rect>; 2]> = Rc::default();
     let (shown, kept) = (outline.clone(), clear.clone());
     fixed.connect_local("draw", true, move |args| {
         let cr = args[1].get::<gtk::cairo::Context>().expect("draw is given a cairo context");
         let Some(o) = shown.get() else { return Some(false.to_value()) };
         let _ = cr.save();
-        if let Some(c) = kept.get() {
+        if let Some(clear) = kept.get() {
+            use gtk::cairo::{Region, RectangleInt};
             let a = args[0].get::<gtk::Fixed>().expect("draw is the Fixed's").allocation();
-            cr.set_fill_rule(gtk::cairo::FillRule::EvenOdd);
-            cr.rectangle(0.0, 0.0, a.width() as f64, a.height() as f64);
-            cr.rectangle(c.x as f64, c.y as f64, c.width as f64, c.height as f64);
+            let region = Region::create_rectangle(&RectangleInt::new(0, 0, a.width(), a.height()));
+            for c in clear.into_iter().flatten() {
+                let _ = region.subtract_rectangle(&RectangleInt::new(c.x as i32, c.y as i32, c.width as i32, c.height as i32));
+            }
+            for i in 0..region.num_rectangles() {
+                let r = region.rectangle(i);
+                cr.rectangle(r.x() as f64, r.y() as f64, r.width() as f64, r.height() as f64);
+            }
             cr.clip();
         }
         cr.set_source_rgb(o.grey, o.grey, o.grey);
@@ -176,12 +183,13 @@ fn bands(r: Rect, b: f64) -> [(f64, f64, f64, f64); 4] {
 ```
 
 `outline` sets the outline to paint, none for none, and `keep_clear` the
-place it leaves out, the shown downloads panel's or none; each has the
-`Fixed` drawn again where it changed.
+places it leaves out, the shown find bar's and downloads panel's, each or
+none; each has the `Fixed` drawn again where it changed.
 
 ```rust
 impl Container {
-    pub fn keep_clear(&self, clear: Option<Rect>) {
+    pub fn keep_clear(&self, clear: [Option<Rect>; 2]) {
+        let clear = clear.iter().any(Option::is_some).then_some(clear);
         if self.clear.get() != clear {
             self.clear.set(clear);
             self.fixed.queue_draw();
@@ -1216,6 +1224,116 @@ fn hold_focus(window: &Window) -> Focused {
         }
     });
     focused
+}
+```
+
+## Find, zoom and printing
+
+WebKitGTK's own find, zoom and printing (D139), as Epiphany, its own
+browser, uses them. The zoom is wry's (`WebView::zoom`, which is
+`webkit_web_view_set_zoom_level`), so nothing of it is here.
+
+**Find** is the view's `WebKitFindController`. `Finder::new` connects
+its three answers: `found-text` (the text was found, and the engine has
+moved to the match, selected it and highlights every match),
+`failed-to-find-text` and `counted-matches` (how many there are), each
+sent as the view's `Found`. `search` asks the engine to find the text
+from where the page's selection is, as its search goes, case-insensitive and wrapping round at the
+page's end, as browsers' find bars do (`CASE_INSENSITIVE`,
+`WRAP_AROUND`), and to count its matches, up to `ui::MAX_FIND_MATCHES`
+(past which WebKit answers with a count over it). `step` moves to the next or
+the previous match of the text being searched (`search_next`,
+`search_previous`, which keep the search's options). `end` ends the
+find: the engine takes its highlights off the page (`search_finish`); the
+match it moved to stays selected, as in Epiphany. `selected_text` reads
+the page's selection in a script world of the browser's own
+(`mako-find`), whose `getSelection` a page's script can't replace, and
+sends its text as the view's `Selection`. Each controller is the view's
+own, so a page's answers never reach another's bar.
+
+```rust
+pub struct Finder {
+    on_text: Rc<dyn Fn(String)>,
+}
+
+impl Finder {
+    pub fn new(view: &WebView, on: impl Fn(super::Found) + 'static, on_text: impl Fn(String) + 'static) -> Finder {
+        use webkit2gtk::FindControllerExt;
+        if let Some(controller) = view.webview().find_controller() {
+            let on: Rc<dyn Fn(super::Found)> = Rc::new(on);
+            let (found, failed, counted) = (on.clone(), on.clone(), on);
+            controller.connect_found_text(move |_, _| found(super::Found::Matched));
+            controller.connect_failed_to_find_text(move |_| failed(super::Found::NoMatch));
+            controller.connect_counted_matches(move |_, n| counted(super::Found::Counted(n)));
+        }
+        Finder { on_text: Rc::new(on_text) }
+    }
+
+    pub fn search(&self, view: &WebView, text: &str) {
+        use webkit2gtk::{FindControllerExt, FindOptions};
+        let Some(controller) = view.webview().find_controller() else { return };
+        let options = (FindOptions::CASE_INSENSITIVE | FindOptions::WRAP_AROUND).bits();
+        controller.search(text, options, mako::ui::MAX_FIND_MATCHES);
+        controller.count_matches(text, options, mako::ui::MAX_FIND_MATCHES);
+    }
+
+    pub fn step(&self, view: &WebView, _text: &str, forward: bool) {
+        use webkit2gtk::FindControllerExt;
+        let Some(controller) = view.webview().find_controller() else { return };
+        if forward {
+            controller.search_next();
+        } else {
+            controller.search_previous();
+        }
+    }
+
+    pub fn end(&self, view: &WebView) {
+        use webkit2gtk::FindControllerExt;
+        if let Some(controller) = view.webview().find_controller() {
+            controller.search_finish();
+        }
+    }
+
+    pub fn selected_text(&self, view: &WebView) {
+        use javascriptcore::ValueExt;
+        let on = self.on_text.clone();
+        view.webview().evaluate_javascript("getSelection().toString()", Some("mako-find"), None, None::<&gio::Cancellable>, move |answer| {
+            if let Ok(value) = answer {
+                on(value.to_str().to_string());
+            }
+        });
+    }
+}
+```
+
+**Printing** is the view's `WebKitPrintOperation`, run with GTK's print
+dialog (`run_dialog`), over the browser's window, as Epiphany prints: the
+dialog chooses the printer and the pages, and the engine then prints the
+page as it lays it out for paper. `run_dialog` runs the dialog modally,
+in a main loop of its own, and returns once it is answered. It is started
+from an idle callback, after the event the command came in has been
+handled, rather than inside tao's handling of that event, whose state is
+held while it runs; the browser's other events go on being handled
+while the dialog is up. The test log has `print-dialog` as it is run
+(`open`) and as it returns (`closed`, with the engine's answer).
+
+```rust
+pub fn print(view: &WebView, id: &str) {
+    use webkit2gtk::PrintOperationExt;
+    let webview = view.webview();
+    let parent = webview.toplevel().and_then(|w| w.downcast::<gtk::Window>().ok());
+    let operation = webkit2gtk::PrintOperation::new(&webview);
+    let id = id.to_string();
+    glib::idle_add_local_once(move || {
+        crate::testlog::event!("print-dialog", { "entry": id, "state": "open" });
+        let response = operation.run_dialog(parent.as_ref());
+        let response = match response {
+            webkit2gtk::PrintOperationResponse::Print => "print",
+            webkit2gtk::PrintOperationResponse::Cancel => "cancel",
+            _ => "other",
+        };
+        crate::testlog::event!("print-dialog", { "entry": id, "state": "closed", "response": response });
+    });
 }
 ```
 

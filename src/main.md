@@ -255,7 +255,8 @@ once the loop has ended, when there is no one left to tell.
 - the menu bar (`wrapper::MenuBar`; none on Linux), whose items the
   browser greys where they don't apply (D180, "The browser's commands");
 - the bar and pane views, the downloads panel's view (`panel`, D172) and
-  whether its right-click menu is up (`panel_menu`, `wrapper::watch_menus`), and
+  whether its right-click menu is up (`panel_menu`, `wrapper::watch_menus`),
+  the find bar's view (`finder`, D139; "Find, zoom and printing"), and
   the dividers between the shown pages, one fewer than a row holds at
   most (`ui::MAX_PAGES`), each placed or hidden as the layout says;
 - `ui`, what the UI holds (`ui::Ui`): the navigator's rows, the pane's
@@ -303,6 +304,7 @@ struct Browser {
     pane: WebView,
     panel: WebView,
     panel_menu: Rc<std::cell::Cell<bool>>,
+    finder: WebView,
     dividers: Vec<wrapper::Divider>,
     ui: ui::Ui,
     running: HashMap<String, Running>,
@@ -461,7 +463,10 @@ A web page's running view holds:
   screen and leaving it (D20), and `_close`, which reports the page closing
   its window (D113);
 - `_store`, the rule store that governs the view, which the page keeps
-  for as long as it lives ("Block lists").
+  for as long as it lives ("Block lists");
+- `finder`, the engine's find in the page (`wrapper::Finder`, D139),
+  whose answers come back as the view's `Found` ("Find, zoom and
+  printing").
 
 ```rust
 struct PageView {
@@ -472,6 +477,7 @@ struct PageView {
     _full_screen: wrapper::FullScreenWatch,
     _close: wrapper::CloseWatch,
     _store: Rc<Store>,
+    finder: wrapper::Finder,
 }
 ```
 
@@ -531,7 +537,7 @@ trust switch starts untrusted, at every launch: it is never stored (D154).
 The container is told to send the browser's
 commands from their keys to the event loop (`Container::on_command`; on
 Linux, "The browser's commands"). Then
-it builds the bar, the pane, the downloads panel (D172) and the dividers, each of which sends each
+it builds the bar, the pane, the downloads panel (D172), the find bar (D139) and the dividers, each of which sends each
 motion of a drag of it to the event loop with its place, and a press on it, and the downloads, which send what the engine
 reports of each to the event loop. Generations start at 1.
 
@@ -575,6 +581,7 @@ impl Browser {
         let pane = wrapper::build_pane(&container, proxy.clone()).expect("menu pane");
         let panel = wrapper::build_downloads(&container, proxy.clone()).expect("downloads panel");
         let panel_menu = wrapper::watch_menus(&panel);
+        let finder = wrapper::build_find(&container, proxy.clone()).expect("find bar");
         let dividers = (0..ui::MAX_PAGES - 1)
             .map(|i| {
                 let (drag, press) = (proxy.clone(), proxy.clone());
@@ -618,6 +625,7 @@ impl Browser {
             pane,
             panel_menu,
             panel,
+            finder,
             dividers,
             ui,
             running: HashMap::new(),
@@ -973,8 +981,16 @@ impl Browser {
             Event::UserEvent(AppEvent::Chrome(message)) => self.handle_chrome(message),
             Event::UserEvent(AppEvent::Pane(message)) => self.handle_pane(message),
             Event::UserEvent(AppEvent::Downloads(message)) => self.handle_downloads(message),
-            Event::UserEvent(AppEvent::PaneClicked) => self.close_downloads(Handover::Kept),
-            Event::UserEvent(AppEvent::DividerPressed) => self.close_downloads(Handover::Page),
+            Event::UserEvent(AppEvent::Find(message)) => self.handle_find(message),
+            Event::UserEvent(AppEvent::FindPressed) => self.ui.find.set_keyboard(true),
+            Event::UserEvent(AppEvent::PaneClicked) => {
+                self.ui.find.set_keyboard(false);
+                self.close_downloads(Handover::Kept);
+            }
+            Event::UserEvent(AppEvent::DividerPressed) => {
+                self.ui.find.set_keyboard(false);
+                self.close_downloads(Handover::Page);
+            }
             Event::WindowEvent { event: WindowEvent::Focused(focused), .. } => {
                 testlog::event!("window-focused", { "focused": focused });
                 if focused {
@@ -1484,6 +1500,8 @@ impl Browser {
             ViewEvent::LoadFailed { url, kind, message } => self.load_failed(id, url, kind, &message),
             ViewEvent::Background(rgb) => self.background_read(id.to_string(), rgb),
             ViewEvent::OpenBehind(url) => self.open_behind(id, &url),
+            ViewEvent::Found(found) => self.found(id, found),
+            ViewEvent::Selection(text) => self.use_selection(id, &text),
         }
     }
 }
@@ -1509,6 +1527,7 @@ another still open (Q27, `ui::Navigator::close_itself`).
 impl Browser {
     fn clicked(&mut self, id: &str) {
         testlog::event!("view-clicked", { "page": id });
+        self.ui.find.set_keyboard(false);
         let closed = self.ui.downloads.close();
         let Some(at) = self.ui.rows.shown().iter().position(|s| s == id) else {
             if closed {
@@ -1846,6 +1865,11 @@ row, D176):
 - **Next row** and **Previous row** select the row after or before, in
   the pane's order, wrapping round (`ui::Navigator::select_next`); a row
   never shown is opened then, as on its selection in the pane (D126).
+- **Print**, **Find**, **Find next** and **previous**, **Use selection
+  for find**, **Zoom in**, **Zoom out** and **Actual size** act on the
+  focused web page, the engine's own (D139), and do nothing for a
+  terminal, the launcher or an error page ("Find, zoom and printing",
+  below).
 
 While a page is full screen in the main window (Linux, D20), the
 commands that would change what is shown (New, Reopen, Open address, the
@@ -1900,6 +1924,8 @@ impl Browser {
                     self.apply();
                 }
             }
+            C::Print | C::Find | C::FindNext | C::FindPrevious | C::UseSelectionForFind => self.find_or_print(command),
+            C::ZoomIn | C::ZoomOut | C::ActualSize => self.zoom(command),
         }
     }
 
@@ -1926,7 +1952,8 @@ test types only once the field holds the keyboard.
 
 ```rust
 impl Browser {
-    fn open_address(&self) {
+    fn open_address(&mut self) {
+        self.ui.find.set_keyboard(false);
         let _ = self.bar.focus();
         let script = "window.mako && window.mako.openAddress();";
         #[cfg(feature = "test-hooks")]
@@ -2003,6 +2030,228 @@ impl Browser {
 }
 ```
 
+## Find, zoom and printing
+
+Find in page, zoom and printing are WebKit's own (D139), on the focused
+web page: a page's view with an address shown, not its error page
+(`find_page`). For a terminal, the launcher, an error page or nothing
+shown they do nothing, and their menu items are greyed
+(`ui::Ui::menu_items`).
+
+**Zoom** steps the page's level (`ui::Ui::zoom`) and sets it on the
+page's view with the engine's page zoom, wry's `zoom` (WebKitGTK's
+`webkit_web_view_set_zoom_level`, WKWebView's `pageZoom`), which zooms
+the page's layout, not only its text, as browsers do. Each page has its
+own level; a view built for a page (a new page, a relaunch, a trust flip
+rebuilding it, D154) is set to the page's level (`set_zoom`), so a page
+keeps it while it lives. The menus follow (Actual Size applies once
+zoomed). Logged as `zoom` with the level set.
+
+**Print** runs the engine's print operation with the system's dialog
+(`wrapper::print`), which prints the page as the engine lays it out for
+paper.
+
+```rust
+impl Browser {
+    fn find_page(&self) -> Option<(String, &PageView)> {
+        if self.shows_refusal() {
+            return None;
+        }
+        let id = self.focused()?;
+        let view = self.focused_view()?;
+        Some((id, view))
+    }
+
+    fn set_zoom(&self, id: &str, view: &WebView) {
+        let _ = view.zoom(self.ui.zoom_of(id));
+    }
+
+    fn zoom(&mut self, command: ui::Command) {
+        let Some((id, _)) = self.find_page() else { return };
+        let Some(level) = self.ui.zoom(&id, command) else { return };
+        if let Some((_, page)) = self.find_page() {
+            let _ = page.view.zoom(level);
+        }
+        testlog::event!("zoom", { "entry": id, "level": level });
+        self.show_menus();
+    }
+}
+```
+
+**Find** opens the find bar for the focused page (`ui::FindBar`, D139),
+over the page's top right, and gives it the keyboard, its text selected
+(`window.mako.focus`, in `assets/chrome/find.html`), so what the user
+types replaces it; it closes the downloads panel, which would hold the
+keyboard. The text of the last search is kept, and searched again in
+the page as the bar opens, as in Chrome. Every change of the field's
+text is a search (the bar's `search`), from the start of the page, as
+the user types; an empty field ends the find, its highlights with it.
+**Find next** and **previous** (their keys, the bar's Return and
+Shift+Return, its buttons) ask the engine for the next or the previous
+match, wrapping round; with the bar closed they open it, as Find does.
+**Use selection for find** reads the page's selected text from the
+engine (`wrapper::selected_text`) and makes it the text to find, as
+Safari's ⌘E does; if the bar is open for the page, it is searched.
+
+The engine answers each search: found or not, and on Linux how many
+matches (`wrapper::Found`, through the view's `Found`), which the bar's
+state takes (`ui::FindState`) and the bar is sent (`push_find`, logged as
+`find`). An answer from a page the bar isn't open for (closed since, or
+another page) changes nothing.
+
+**Escape** in the bar, or its Close, closes it (`close_find`): the
+engine ends the page's find, which takes its highlights off the page
+(`wrapper::Finder::end`, logged as `find-cleared`), and the keyboard goes
+back to the page. The bar also closes when the active viewer is no longer
+its page (`follow_find`, at every arrangement: another page or row
+focused, its page closed). A press elsewhere (a page, the pane, a divider,
+Open address) leaves the bar open but takes the keyboard from it, so an
+arrangement doesn't give it back; a press in the bar gives it back
+(`AppEvent::FindPressed`).
+
+```rust
+impl Browser {
+    fn find_or_print(&mut self, command: ui::Command) {
+        use ui::Command as C;
+        let Some((id, page)) = self.find_page() else { return };
+        match command {
+            C::Print => return wrapper::print(&page.view, &id),
+            C::UseSelectionForFind => return page.finder.selected_text(&page.view),
+            _ => {}
+        }
+        let open = self.ui.find.page() == Some(id.as_str());
+        match command {
+            C::Find => self.open_find(&id),
+            C::FindNext | C::FindPrevious if !open => self.open_find(&id),
+            _ => self.find_step(command == C::FindNext),
+        }
+    }
+
+    fn open_find(&mut self, id: &str) {
+        self.ui.find.open(id);
+        self.close_downloads(Handover::Kept);
+        let text = self.ui.find.state.text().to_string();
+        self.search(&text);
+        self.arrange();
+        self.focus_find();
+    }
+
+    fn focus_find(&self) {
+        wrapper::focus(&self.finder);
+        let _ = self.finder.evaluate_script("window.mako && window.mako.focus();");
+        testlog::event!("find-focus", {});
+    }
+
+    fn search(&mut self, text: &str) {
+        self.ui.find.state.search(text);
+        if let Some(page) = self.find_view() {
+            if text.is_empty() {
+                page.finder.end(&page.view);
+            } else {
+                page.finder.search(&page.view, text);
+            }
+        }
+        self.push_find();
+    }
+
+    fn find_step(&mut self, forward: bool) {
+        if self.ui.find.state.text().is_empty() {
+            return;
+        }
+        self.ui.find.state.step(forward);
+        if let Some(page) = self.find_view() {
+            page.finder.step(&page.view, self.ui.find.state.text(), forward);
+        }
+        self.push_find();
+    }
+
+    fn find_view(&self) -> Option<&PageView> {
+        match self.running.get(self.ui.find.page()?)? {
+            Running::Page(p) => Some(p),
+            _ => None,
+        }
+    }
+
+    fn handle_find(&mut self, message: ui::FindMessage) {
+        testlog::event!("find-message", { "message": format!("{message:?}") });
+        match message {
+            ui::FindMessage::Ready {} => self.push_find(),
+            ui::FindMessage::Search { text } => self.search(&text),
+            ui::FindMessage::Next {} => self.find_step(true),
+            ui::FindMessage::Previous {} => self.find_step(false),
+            ui::FindMessage::Close {} => self.close_find(),
+        }
+    }
+
+    fn found(&mut self, id: &str, found: wrapper::Found) {
+        if self.ui.find.page() != Some(id) {
+            return;
+        }
+        match found {
+            wrapper::Found::Matched => self.ui.find.state.found(true),
+            wrapper::Found::NoMatch => self.ui.find.state.found(false),
+            wrapper::Found::Counted(n) => self.ui.find.state.counted(n),
+        }
+        self.push_find();
+    }
+
+    fn use_selection(&mut self, id: &str, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        if self.ui.find.page() == Some(id) {
+            self.search(text);
+        } else {
+            self.ui.find.state.search(text);
+            self.push_find();
+        }
+    }
+
+    fn close_find(&mut self) {
+        let Some(page) = self.ui.find.close() else { return };
+        self.end_find(&page);
+        self.arrange();
+        self.push_find();
+    }
+
+    fn follow_find(&mut self) {
+        if let Some(page) = self.ui.follow_find() {
+            self.end_find(&page);
+            self.push_find();
+        }
+    }
+
+    fn end_find(&self, id: &str) {
+        if let Some(Running::Page(p)) = self.running.get(id) {
+            p.finder.end(&p.view);
+        }
+        testlog::event!("find-cleared", { "entry": id });
+    }
+
+    fn push_find(&self) {
+        let view = self.ui.find.state.view();
+        testlog::event!("find", { "open": self.ui.find.page().is_some(), "entry": self.ui.find.page(), "text": view.text, "status": view.status });
+        let json = serde_json::to_string(&view).expect("the find bar's state is strings");
+        let _ = self.finder.evaluate_script(&format!("window.mako && window.mako.find({json});"));
+    }
+}
+```
+
+A page's finder sends the engine's answers, and the page's selected text,
+with the view's key, so an answer from a view since replaced is dropped
+as any of its events is.
+
+```rust
+fn finder(view: &WebView, to: &wrapper::ViewSender) -> wrapper::Finder {
+    let (found, selected) = (to.clone(), to.clone());
+    wrapper::Finder::new(
+        view,
+        move |f| found.send(ViewEvent::Found(f)),
+        move |text| selected.send(ViewEvent::Selection(text)),
+    )
+}
+```
+
 ## Applying a change to the rows
 
 Every user action on the rows comes through `apply`, after the navigator
@@ -2056,6 +2305,7 @@ impl Browser {
                 failed = true;
             }
         }
+        self.ui.forget_closed();
         self.arrange();
         self.save();
         self.push_pane();
@@ -2160,10 +2410,12 @@ impl Browser {
             _full_screen: self.full_screen_watch(&view, id, to),
             _close: close_watch(&view, to),
             _store: store,
+            finder: finder(&view, to),
             gen,
             view,
             nav,
         };
+        self.set_zoom(id, &running.view);
         self.running.insert(id.to_string(), Running::Page(running));
         testlog::event!("entry-opened", { "entry": id, "kind": "page" });
         self.load_user(id, url);
@@ -2412,10 +2664,12 @@ impl Browser {
                 _full_screen: self.full_screen_watch(&b.view, &b.page, &b.to),
                 _close: close_watch(&b.view, &b.to),
                 _store: b.store,
+                finder: finder(&b.view, &b.to),
                 gen: b.gen,
                 view: b.view,
                 nav: b.nav,
             };
+            self.set_zoom(&b.page, &running.view);
             self.running.insert(b.page.clone(), Running::Page(running));
             testlog::event!("entry-opened", { "entry": b.page, "kind": "page" });
         }
@@ -2853,6 +3107,7 @@ impl Browser {
     }
 
     fn arrange_for(&mut self, keyboard: bool) {
+        self.follow_find();
         let shown = self.ui.rows.shown();
         if let Some(page) = self.full_screen.clone().filter(|p| shown.contains(p) && !wrapper::FULL_SCREEN_OWN_WINDOW) {
             self.arrange_full_screen(page);
@@ -2875,7 +3130,7 @@ impl Browser {
                 "area": rect_json(Some(a.area)),
                 "pages": a.pages.iter().map(|&r| rect_json(Some(r))).collect::<Vec<_>>(),
                 "dividers": a.dividers.iter().map(|&r| rect_json(Some(r))).collect::<Vec<_>>(),
-                "errors": errors, "downloads": rect_json(a.downloads),
+                "errors": errors, "downloads": rect_json(a.downloads), "find": rect_json(a.find),
             },
         );
         if a.downloads.is_some() {
@@ -2884,6 +3139,10 @@ impl Browser {
             return;
         }
         if !keyboard {
+            return;
+        }
+        if a.find.is_some() && self.ui.find.keyboard() {
+            self.focus_find();
             return;
         }
         if let Some(error) = focus.as_ref().and_then(|f| self.refusals.get(f)) {
@@ -2903,9 +3162,10 @@ impl Browser {
 The bar is always shown, each divider is placed where the layout puts it,
 the first between the first two pages, and one the layout has no place
 for is hidden; the pane is shown where the layout puts it, or hidden if
-the layout has none; and so is the downloads panel, which is put over
-every other view as it is shown (`wrapper::raise`), since views made
-later (a new page's, a dialog's panel) lie over it (`place_bar_and_pane`). Then `place_pages` puts the
+the layout has none; and so are the find bar and then the downloads
+panel, each put over every other view as it is shown (`wrapper::raise`),
+since views made later (a new page's, a dialog's panel) lie over them,
+the downloads panel last, over the find bar (`place_bar_and_pane`). Then `place_pages` puts the
 selected row's pages in their places, in order. Every other running
 view is moved off the window to the left rather than hidden: WebKit
 throttles a hidden page until it all but stops, and hidden pages must keep
@@ -2938,6 +3198,16 @@ impl Browser {
             }
             None => {
                 let _ = self.pane.set_visible(false);
+            }
+        }
+        match a.find {
+            Some(r) => {
+                wrapper::set_bounds(&self.finder, r);
+                let _ = self.finder.set_visible(true);
+                wrapper::raise(&self.finder);
+            }
+            None => {
+                let _ = self.finder.set_visible(false);
             }
         }
         match a.downloads {
@@ -3086,10 +3356,12 @@ impl Browser {
 ```
 
 `draw_outline` sets the outline for an arrangement, and keeps the
-downloads panel, when it is shown, drawn above it (the coordinator's
-ruling, T3): the outline leaves the panel's place out
-(`Container::keep_clear`, which Linux's painting needs), and the panel
-is raised again after the outline is set (`wrapper::raise`, which
+find bar and the downloads panel, when they are shown, drawn above it (the coordinator's
+ruling, T3): the outline leaves their places out
+(`Container::keep_clear`, which Linux's painting needs), and each
+is raised again after the outline is set, the panel last; the find bar,
+when it has the keyboard and the panel isn't open, is given it again, as
+the panel is (`wrapper::raise`, which
 macOS needs: its outline is a view put on top of the others each time).
 The open panel has the keyboard (`arrange`), and is given it again after
 the raise: on macOS moving a view among its siblings may take its first
@@ -3103,7 +3375,13 @@ impl Browser {
     fn draw_outline(&self, a: &ui::Arrangement) -> Option<ui::Outline> {
         let outline = self.ui.outline(a, self.active_background());
         self.container.outline(outline);
-        self.container.keep_clear(a.downloads);
+        self.container.keep_clear([a.find, a.downloads]);
+        if a.find.is_some() {
+            wrapper::raise(&self.finder);
+            if a.downloads.is_none() && self.ui.find.keyboard() {
+                wrapper::focus(&self.finder);
+            }
+        }
         if a.downloads.is_some() {
             wrapper::raise(&self.panel);
             wrapper::focus(&self.panel);

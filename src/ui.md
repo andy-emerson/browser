@@ -42,7 +42,10 @@ what it means:
    system, which a page may never take, where a key goes by what holds
    the keyboard, and the Mac's menus that carry them (`Command`, `route`,
    `MENUS`).
-10. **The clock** is the one place the browser reads the time: the
+10. **Find, zoom and printing** (D139) are the zoom's steps and each
+    page's level, and the find bar's state, place and messages
+    (`ZOOM_LEVELS`, `FindBar`, `find_bar`, `FindMessage`).
+11. **The clock** is the one place the browser reads the time: the
     wall-clock stamps for file names, visits and the test log (`Clock`).
 
 Trust is one switch for the whole open web (D154), which main holds and
@@ -1315,9 +1318,12 @@ An arrangement is a rectangle for every view on screen:
   page and no divider for a single page, and none for no row. Pages not
   shown are not laid out here; main moves them off the window.
 - `downloads`: the downloads panel (D172), a trusted view of its own, or
-  `None` while it is closed. It is the one view that lies over others: it
-  drops from the bar's Downloads button over the pages (and the pane),
-  which keep their places (`downloads_panel`).
+  `None` while it is closed. It lies over the others: it drops from the
+  bar's Downloads button over the pages (and the pane), which keep their
+  places (`downloads_panel`).
+- `find`: the find bar (D139), a trusted view of its own over the top
+  right of the page it finds in, or `None` while it is closed (`find_bar`,
+  under "Find, zoom and printing"). The downloads panel lies over it.
 
 ```rust
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1328,6 +1334,7 @@ pub struct Arrangement {
     pub pages: Vec<Rect>,
     pub dividers: Vec<Rect>,
     pub downloads: Option<Rect>,
+    pub find: Option<Rect>,
 }
 ```
 
@@ -1375,7 +1382,7 @@ fn arrange_under(bar: u32, window_width: u32, window_height: u32, pane_open: boo
     };
     let pane = pane_open.then_some(Rect { x: 0, y: bar, width: PANE_WIDTH, height: below });
     let bar = Rect { x: 0, y: 0, width, height: bar };
-    Arrangement { bar, pane, area, pages, dividers, downloads: None }
+    Arrangement { bar, pane, area, pages, dividers, downloads: None, find: None }
 }
 ```
 
@@ -2283,6 +2290,9 @@ pub struct Ui {
     split_of: Vec<String>,
     last_bar: Option<ChromeState>,
     notice_open: bool,
+    zooms: std::collections::HashMap<String, f64>,
+    pub default_zoom: f64,
+    pub find: FindBar,
 }
 
 impl Ui {
@@ -2296,6 +2306,9 @@ impl Ui {
             split_of: Vec::new(),
             last_bar: None,
             notice_open: false,
+            zooms: std::collections::HashMap::new(),
+            default_zoom: DEFAULT_ZOOM,
+            find: FindBar::default(),
         }
     }
 
@@ -2334,7 +2347,8 @@ over the rest while it is open (`downloads_panel`; it wins if both are
 asked for, and the notice panel's room is then not given, since main
 closes one when the other opens), the pane if open, and the selected
 row's page, full width, or its pages
-side by side at `edges`, with a divider between each two (D37, D39, D177).
+side by side at `edges`, the find bar over its page while it is open for
+the focused page (`find_bar`), with a divider between each two (D37, D39, D177).
 The split starts in equal shares (`equal_edges`), and goes back to them
 whenever what is shown changes (`follow_shown`): the selected row, or its
 pages or their order. So selecting another row and this one again resets
@@ -2363,7 +2377,10 @@ impl Ui {
         let open = self.downloads.is_open();
         let bar = bar_height(window_height, self.notice_open && !open);
         let downloads = open.then(|| downloads_panel(window_width));
-        Arrangement { downloads, ..arrange_under(bar, window_width, window_height, self.pane_open, content) }
+        let a = arrange_under(bar, window_width, window_height, self.pane_open, content);
+        let focused = self.rows.focused_page().map(|p| p.id.as_str());
+        let find = self.find.page().filter(|&p| Some(p) == focused).and_then(|_| self.rows.focus_at()).and_then(|(_, at)| a.pages.get(at)).map(|&r| find_bar(r));
+        Arrangement { downloads, find, ..a }
     }
 
     pub fn drag_divider(&mut self, window_width: u32, divider: usize, x: f64) -> bool {
@@ -3788,8 +3805,10 @@ with what each item says and whether it applies. Main acts on a command
 (`main.md`, "The browser's commands"); the platform reads the keys
 (`linux.md`, "The keys") or builds the menus (`macos.md`, "The menu bar").
 
-Find, zoom and print are T5's, and the rest of D180's menus T9's: each is
-one more `Command`, its key and its item, the same way.
+Find, zoom and print (T5, D139) are commands like the others, with
+their keys and items; what they do is under "Find, zoom and printing",
+below. The rest of D180's menus are T9's: each is one more `Command`, its
+key and its item, the same way.
 
 ### The commands
 
@@ -3813,18 +3832,34 @@ pub enum Command {
     Home,
     NextRow,
     PreviousRow,
+    Print,
+    Find,
+    FindNext,
+    FindPrevious,
+    UseSelectionForFind,
+    ZoomIn,
+    ZoomOut,
+    ActualSize,
 }
 
 impl Command {
-    pub const ALL: [Command; 13] = [
+    pub const ALL: [Command; 21] = [
         Command::NewRow,
         Command::ReopenClosedRow,
         Command::OpenAddress,
         Command::CloseRow,
+        Command::Print,
+        Command::Find,
+        Command::FindNext,
+        Command::FindPrevious,
+        Command::UseSelectionForFind,
         Command::ToggleRows,
         Command::ShowDownloads,
         Command::Reload,
         Command::Stop,
+        Command::ZoomIn,
+        Command::ZoomOut,
+        Command::ActualSize,
         Command::Back,
         Command::Forward,
         Command::Home,
@@ -3847,6 +3882,14 @@ impl Command {
             Command::Home => "home",
             Command::NextRow => "next-row",
             Command::PreviousRow => "previous-row",
+            Command::Print => "print",
+            Command::Find => "find",
+            Command::FindNext => "find-next",
+            Command::FindPrevious => "find-previous",
+            Command::UseSelectionForFind => "use-selection-for-find",
+            Command::ZoomIn => "zoom-in",
+            Command::ZoomOut => "zoom-out",
+            Command::ActualSize => "actual-size",
         }
     }
 
@@ -3864,7 +3907,8 @@ reserves new tab, close tab, reopen closed tab, next and previous tab,
 new window, new private window, close window and quit, and nothing else:
 not reload, back, forward, find or the address bar, which a page takes
 first. Mako has no windows, and Quit is the Mac's own menu item, so its
-set is the first five. Safari publishes no such list; WebKit's discussion
+set is the first five; find, zoom and print aren't in it, and a page
+takes their keys first, as in Chrome. Safari publishes no such list; WebKit's discussion
 of it (bug 13031) has pages overriding most ⌘ keys but ⌘W and ⌘Q. On
 the Mac the question doesn't arise as built: the menu takes every one of
 these keys before the page (below).
@@ -3934,11 +3978,19 @@ the next and previous row (Safari's tabs). On Linux, the browsers' own
 there (G16): Ctrl for ⌘ (Ctrl+T, Ctrl+Shift+T, Ctrl+L, Ctrl+W, Ctrl+R,
 Ctrl+Shift+L), Ctrl+Tab and Ctrl+Shift+Tab, Escape for Stop, Alt+Left and
 Alt+Right for Back and Forward, Alt+Home for Home (Firefox's), and
-Ctrl+J for the downloads (Chrome's). `command` is the command a key is,
-if any: exactly that key and those modifiers.
+Ctrl+J for the downloads (Chrome's). T5's are Safari's on the Mac (⌘P,
+⌘F, ⌘G and ⇧⌘G, ⌘E for Use Selection for Find, ⌘= for Zoom In, which
+Safari's menu shows as ⌘+, ⌘- and ⌘0) and Chrome's and Firefox's on
+Linux (Ctrl+P, Ctrl+F, Ctrl+G and Ctrl+Shift+G, Ctrl+=, Ctrl+- and
+Ctrl+0). No Linux browser has a key for Use selection for find, so it
+has none there (`None`). `command` is the command a key is, if any:
+exactly that key and those modifiers; and on Linux Ctrl with `+` too,
+with or without Shift, as Zoom In: Chrome and Firefox take Ctrl++ there,
+which is Ctrl+Shift+= on a US keyboard, the keypad's `+`, or a key of
+its own on other layouts.
 
 ```rust
-pub fn chord(system: System, command: Command) -> Chord {
+pub fn chord(system: System, command: Command) -> Option<Chord> {
     let mods = |ctrl, shift, alt, cmd| Mods { ctrl, shift, alt, command: cmd };
     let (mac, linux) = (system == System::Mac, system == System::Linux);
     let accel = |shift| mods(linux, shift, false, mac);
@@ -3961,12 +4013,25 @@ pub fn chord(system: System, command: Command) -> Chord {
         Command::Home => (Key::Home, mods(false, false, true, false)),
         Command::NextRow => (Key::Tab, mods(true, false, false, false)),
         Command::PreviousRow => (Key::Tab, mods(true, true, false, false)),
+        Command::Print => (Key::Char('p'), accel(false)),
+        Command::Find => (Key::Char('f'), accel(false)),
+        Command::FindNext => (Key::Char('g'), accel(false)),
+        Command::FindPrevious => (Key::Char('g'), accel(true)),
+        Command::UseSelectionForFind if mac => (Key::Char('e'), accel(false)),
+        Command::UseSelectionForFind => return None,
+        Command::ZoomIn => (Key::Char('='), accel(false)),
+        Command::ZoomOut => (Key::Char('-'), accel(false)),
+        Command::ActualSize => (Key::Char('0'), accel(false)),
     };
-    Chord { key, mods }
+    Some(Chord { key, mods })
 }
 
 pub fn command(system: System, key: Chord) -> Option<Command> {
-    Command::ALL.into_iter().find(|&c| chord(system, c) == key)
+    let plus = Mods { shift: key.mods.shift, ..Mods { ctrl: true, ..Mods::default() } };
+    if system == System::Linux && key.key == Key::Char('+') && key.mods == plus {
+        return Some(Command::ZoomIn);
+    }
+    Command::ALL.into_iter().find(|&c| chord(system, c) == Some(key))
 }
 ```
 
@@ -4064,14 +4129,41 @@ pub fn opens_behind(system: System, button: Button, mods: Mods) -> bool {
 ### The Mac's menus
 
 The menus holding the commands, in D180's menus and order (`None` a
-separator); the Mac's wrapper builds each, beside the app menu and the
-Edit menu (`macos.md`, "The menu bar"). Every command has one item there
-(D180). T9 adds D180's other items.
+separator), in the menu bar's order; the Mac's wrapper builds each after
+the app menu, the Edit menu's items after the Mac's own editing items
+(`macos.md`, "The menu bar"). Every command has one item there (D180).
+T9 adds D180's other items.
 
 ```rust
 pub const MENUS: &[(&str, &[Option<Command>])] = &[
-    ("File", &[Some(Command::NewRow), Some(Command::ReopenClosedRow), None, Some(Command::OpenAddress), None, Some(Command::CloseRow)]),
-    ("View", &[Some(Command::ToggleRows), Some(Command::ShowDownloads), None, Some(Command::Reload), Some(Command::Stop)]),
+    (
+        "File",
+        &[
+            Some(Command::NewRow),
+            Some(Command::ReopenClosedRow),
+            None,
+            Some(Command::OpenAddress),
+            None,
+            Some(Command::CloseRow),
+            None,
+            Some(Command::Print),
+        ],
+    ),
+    ("Edit", &[Some(Command::Find), Some(Command::FindNext), Some(Command::FindPrevious), Some(Command::UseSelectionForFind)]),
+    (
+        "View",
+        &[
+            Some(Command::ToggleRows),
+            Some(Command::ShowDownloads),
+            None,
+            Some(Command::Reload),
+            Some(Command::Stop),
+            None,
+            Some(Command::ZoomIn),
+            Some(Command::ZoomOut),
+            Some(Command::ActualSize),
+        ],
+    ),
     ("History", &[Some(Command::Back), Some(Command::Forward), Some(Command::Home)]),
     ("Window", &[Some(Command::NextRow), Some(Command::PreviousRow)]),
 ];
@@ -4087,7 +4179,10 @@ shows them; Stop while a page loads. Before the bar's first state, none
 of those four applies. Close row and Home need something shown, and Home
 not the launcher (it is home already). Reopen needs a page kept
 (`can_reopen`). Next and Previous need a row to go to, and on the Mac
-aren't the terminal's (above). The others always apply. The rows pane's
+aren't the terminal's (above). Find, zoom and print apply to a web page
+only (D139: with an address shown, not its error page), as Reload does;
+Zoom In not at the last zoom level, Zoom Out not at the first, and Actual
+Size not at the default, as Safari greys them. The others always apply. The rows pane's
 and the downloads' items say what they will do, Show while closed and
 Hide while open, as the Mac's own Show and Hide items do.
 
@@ -4120,6 +4215,10 @@ impl Ui {
                     Command::Back => bar.is_some_and(|b| b.can_go_back),
                     Command::Forward => bar.is_some_and(|b| b.can_go_forward),
                     Command::NextRow | Command::PreviousRow => can_move && !(system == System::Mac && terminal),
+                    Command::Print | Command::Find | Command::FindNext | Command::FindPrevious | Command::UseSelectionForFind => web,
+                    Command::ZoomIn | Command::ZoomOut | Command::ActualSize => {
+                        web && focused.is_some_and(|p| next_zoom(self.zoom_of(&p.id), command, self.default_zoom) != self.zoom_of(&p.id))
+                    }
                 };
                 MenuItemState { command, title: self.title(command), enabled }
             })
@@ -4143,8 +4242,272 @@ impl Ui {
             Command::Home => "Home",
             Command::NextRow => "Next Row",
             Command::PreviousRow => "Previous Row",
+            Command::Print => "Print…",
+            Command::Find => "Find…",
+            Command::FindNext => "Find Next",
+            Command::FindPrevious => "Find Previous",
+            Command::UseSelectionForFind => "Use Selection for Find",
+            Command::ZoomIn => "Zoom In",
+            Command::ZoomOut => "Zoom Out",
+            Command::ActualSize => "Actual Size",
         }
     }
+}
+```
+
+## Find, zoom and printing
+
+Find in page, zoom and printing are WebKit's own (D139): the engine
+finds, highlights, zooms and prints, and the system shows its print
+dialog. What is here is the pure part: the zoom's steps and each page's
+level, the find bar's state and place, and its messages. Main acts on the
+commands (`main.md`, "Find, zoom and printing"); each platform asks its
+engine (`linux.md` and `macos.md`, "Find, zoom and printing").
+
+### Zoom
+
+The zoom steps through the levels Chrome and Safari step through, from
+half to three times (Chrome goes further, to a quarter and five times;
+Safari stops at three), and stops at either end. Actual Size goes back to
+the default: `DEFAULT_ZOOM`, actual size, until T9's Default zoom setting
+(D180) sets `Ui::default_zoom`, the seam it is for. A page not zoomed is
+at the default. `next_zoom` is the level a zoom command gives from a
+level: the first level above it, or below it, or the default; any other
+command leaves it.
+
+```rust
+pub const ZOOM_LEVELS: [f64; 13] = [0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
+pub const DEFAULT_ZOOM: f64 = 1.0;
+
+pub fn next_zoom(level: f64, command: Command, default: f64) -> f64 {
+    const CLOSE: f64 = 1e-9;
+    let (least, most) = (ZOOM_LEVELS[0], ZOOM_LEVELS[ZOOM_LEVELS.len() - 1]);
+    match command {
+        Command::ZoomIn => ZOOM_LEVELS.into_iter().find(|&l| l > level + CLOSE).unwrap_or(most.max(level)),
+        Command::ZoomOut => ZOOM_LEVELS.into_iter().rev().find(|&l| l < level - CLOSE).unwrap_or(least.min(level)),
+        Command::ActualSize => default,
+        _ => level,
+    }
+}
+```
+
+Each page has its own level (per page view, as T5's plan says "per
+row"), held only while the page lives: zoom isn't saved across restarts
+(D180's Default zoom is T9's). `zoom` steps a page's level and gives the
+new level if it changed; `zoom_of` is a page's level; `forget_closed`
+drops the levels of pages the navigator no longer holds, which main calls
+as it applies a change to the rows. A page at the default holds no level,
+so a new default reaches it.
+
+```rust
+impl Ui {
+    pub fn zoom_of(&self, page: &str) -> f64 {
+        self.zooms.get(page).copied().unwrap_or(self.default_zoom)
+    }
+
+    pub fn zoom(&mut self, page: &str, command: Command) -> Option<f64> {
+        let now = self.zoom_of(page);
+        let next = next_zoom(now, command, self.default_zoom);
+        if next == now {
+            return None;
+        }
+        if next == self.default_zoom {
+            self.zooms.remove(page);
+        } else {
+            self.zooms.insert(page.to_string(), next);
+        }
+        Some(next)
+    }
+
+    pub fn forget_closed(&mut self) {
+        let rows = &self.rows;
+        self.zooms.retain(|id, _| rows.page(id).is_some());
+    }
+}
+```
+
+### The find bar
+
+The find bar is the browsers' find bar (Chrome's, Firefox's, Epiphany's
+on Linux): a field, what was found, Previous, Next and Close, in a
+trusted view of its own (`assets/chrome/find.html`), over the top right
+of the page it finds in, hanging from the bar as the downloads panel
+does, so the page isn't moved. It is `FIND_WIDTH` wide, less on a page
+too narrow for it, keeping `FIND_INSET` from the page's right edge (and
+its left), and `FIND_HEIGHT` tall. `find_bar` is its place over a page's.
+
+```rust
+pub const FIND_WIDTH: u32 = 360;
+pub const FIND_HEIGHT: u32 = 40;
+pub const FIND_INSET: u32 = 8;
+
+pub fn find_bar(page: Rect) -> Rect {
+    let width = FIND_WIDTH.min(page.width.saturating_sub(2 * FIND_INSET));
+    Rect { x: page.x + page.width - FIND_INSET - width, y: page.y, width, height: FIND_HEIGHT }
+}
+```
+
+It is open for one page, the active viewer, as a browser's find bar
+belongs to its tab: `open` opens it for a page (true if that changed
+anything); `close` closes it, giving the page it was for, whose find the
+engine then ends; `page` is that page while it is open. It has the
+keyboard when it opens, and keeps it through arrangements, until a press
+elsewhere takes it (`set_keyboard`), as the field of a browser's find bar
+does. Its `state` is what was searched and what the engine answered; the
+text is kept when it closes, and searched again when it opens, as in
+Chrome.
+
+```rust
+#[derive(Debug, Default)]
+pub struct FindBar {
+    page: Option<String>,
+    keyboard: bool,
+    pub state: FindState,
+}
+
+impl FindBar {
+    pub fn open(&mut self, page: &str) -> bool {
+        self.keyboard = true;
+        let changed = self.page.as_deref() != Some(page);
+        self.page = Some(page.to_string());
+        changed
+    }
+
+    pub fn close(&mut self) -> Option<String> {
+        self.keyboard = false;
+        self.page.take()
+    }
+
+    pub fn page(&self) -> Option<&str> {
+        self.page.as_deref()
+    }
+
+    pub fn keyboard(&self) -> bool {
+        self.keyboard && self.page.is_some()
+    }
+
+    pub fn set_keyboard(&mut self, keyboard: bool) {
+        self.keyboard = keyboard;
+    }
+}
+```
+
+`follow_find` closes the bar once the active viewer is no longer its
+page (another page focused, another row, the page closed), giving the
+page it was for; main calls it as it arranges the views.
+
+```rust
+impl Ui {
+    pub fn follow_find(&mut self) -> Option<String> {
+        let focused = self.rows.focused_page().map(|p| p.id.clone());
+        match self.find.page() {
+            Some(p) if Some(p) != focused.as_deref() => self.find.close(),
+            _ => None,
+        }
+    }
+}
+```
+
+What the engine answered for the text searched: whether it `found` it,
+and how many matches it `counted`, where the engine counts (WebKitGTK
+does, up to `MAX_FIND_MATCHES`, the most WebKit counts on the Mac too;
+WKWebView's public find gives no count). WebKitGTK doesn't say which
+match is current, so `at` is counted here, as Epiphany's find bar counts
+it: 1 for a new search, moved by Next and Previous (`step`), wrapping
+round at either end as the engine's search does (`WRAP_AROUND`). A
+search the user starts elsewhere in the page (a click, then Next) can
+leave it off by the matches skipped; Epiphany has the same. `status` is
+what the bar says: nothing before the engine has answered, with no text,
+or with a match found and no count; "No matches"; "n of m", or "n of
+more than 1000" past the count's limit.
+
+```rust
+pub const MAX_FIND_MATCHES: u32 = 1000;
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct FindState {
+    text: String,
+    found: Option<bool>,
+    count: Option<u32>,
+    at: u32,
+}
+
+impl FindState {
+    pub fn search(&mut self, text: &str) {
+        *self = FindState { text: text.to_string(), found: None, count: None, at: 1 };
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn found(&mut self, found: bool) {
+        self.found = Some(found);
+    }
+
+    pub fn counted(&mut self, count: u32) {
+        self.count = Some(count);
+    }
+
+    pub fn step(&mut self, forward: bool) {
+        let Some(count) = self.count.filter(|&c| c > 0).map(|c| c.min(MAX_FIND_MATCHES)) else { return };
+        self.at = match forward {
+            true if self.at >= count => 1,
+            true => self.at + 1,
+            false if self.at <= 1 => count,
+            false => self.at - 1,
+        };
+    }
+
+    pub fn status(&self) -> String {
+        if self.text.is_empty() {
+            return String::new();
+        }
+        match (self.found, self.count) {
+            (Some(false), _) | (_, Some(0)) => "No matches".to_string(),
+            (Some(true), Some(n)) if n > MAX_FIND_MATCHES => format!("{} of more than {MAX_FIND_MATCHES}", self.at),
+            (Some(true), Some(n)) => format!("{} of {n}", self.at),
+            _ => String::new(),
+        }
+    }
+}
+```
+
+What the find bar's page is sent (`window.mako.find`): the text and
+what the bar says. Strings only, so it can't fail to serialize.
+
+```rust
+#[derive(Debug, Serialize)]
+pub struct FindView {
+    pub text: String,
+    pub status: String,
+}
+
+impl FindState {
+    pub fn view(&self) -> FindView {
+        FindView { text: self.text.clone(), status: self.status() }
+    }
+}
+```
+
+The find bar's messages are its own: it may say it is ready, `search` for
+its field's text as the user types (empty when the field is emptied),
+ask for the `next` or `previous` match, or `close`. It can't send the
+bar's or anyone else's. Read within the same 16 KiB as the bar's.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum FindMessage {
+    Ready {},
+    Search { text: String },
+    Next {},
+    Previous {},
+    Close {},
+}
+
+pub fn parse_find(raw: &str) -> Option<FindMessage> {
+    parse_within(raw, MAX_MESSAGE_BYTES)
 }
 ```
 

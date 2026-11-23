@@ -59,6 +59,10 @@ platform (D49). Each platform's document takes these in this order:
   event loop hears about, so the browser can save and exit cleanly;
 - **waking from sleep**, the system's word for it turned into a call the
   event loop hears about, for the lifecycle triggers (D108).
+- **find, zoom and printing** (D139), the engine's own: a page's find
+  (`Finder`, with its `new`, `search`, `step`, `end` and
+  `selected_text`) and the print dialog (`print`); the zoom is wry's
+  own (`WebView::zoom`), the same on both;
 - the **browser's keys** (D166): on Linux read by the container itself,
   ahead of the page for the keys a page may not take, and after it for
   the others, by what has GTK's focus (`on_command`, `mark_keyboard`); on
@@ -86,7 +90,7 @@ its `build`, `outline`, `add_divider`, `set_focusable`, `on_command`,
 `mark_keyboard` and `watch_full_screen`), `place`, `raise`, `Divider`
 (with its `place`), `build_content`, `created`, `on_click`, `watch_menus`, `on_dialog`, `guard_drags`, `take_drops`, `LOADS_FOLDERS`,
 `SavedContext` (with its `wry` and `clear`), `saved_context`, `on_store_freed`,
-`ContentRules` (with its `add_to` and `remove_from`), `RuleStore`, `rule_store`, `compile_content_rules`,
+`Finder` and `print`, `ContentRules` (with its `add_to` and `remove_from`), `RuleStore`, `rule_store`, `compile_content_rules`,
 `load_content_rules`, `load_content_rules_later`, `forget_content_rules`,
 `content_rule_identifiers`,
 `harden_content_view`,
@@ -244,7 +248,8 @@ them, so the wrapper never names anything of `main`'s. An event from a
 page's view or shell carries its view key (under "View keys").
 
 The bar's messages are `Chrome`, the pane's `Pane`, the downloads
-panel's `Downloads` (D172), a press in the pane `PaneClicked`, and what a drag from
+panel's `Downloads` (D172), the find bar's `Find` (D139), a press in the
+find bar `FindPressed`, a press in the pane `PaneClicked`, and what a drag from
 outside dropped on the bar is `BarDropped`: the one item the bar took
 (`bar_drops`, below), a file's address included (M5 Q10), unchecked, and
 whether it came from one of our views (D147; M5 T12).
@@ -276,6 +281,8 @@ pub enum AppEvent {
     Chrome(ChromeMessage),
     Pane(PaneMessage),
     Downloads(DownloadsMessage),
+    Find(FindMessage),
+    FindPressed,
     PaneClicked,
     DividerPressed,
     BarDropped { item: String, from_view: bool },
@@ -352,6 +359,10 @@ What a page's view or shell reports:
   a middle click or a Ctrl/⌘-click (D166, D126), with its address, which
   the navigation policy has already allowed; the page itself didn't
   navigate.
+- `Found`: the engine's answer to a search in the page (`Found`, below;
+  D139).
+- `Selection`: the page's selected text, as the engine read it for Use
+  selection for find (`Finder::selected_text`).
 
 ```rust
 #[derive(Debug)]
@@ -373,6 +384,22 @@ pub enum ViewEvent {
     PtyExited(Ended),
     Background([u8; 3]),
     OpenBehind(String),
+    Found(Found),
+    Selection(String),
+}
+```
+
+What the engine answered a search in the page (D139, `Finder`):
+`Matched`, it found the text (and moved to it); `NoMatch`, it found none;
+`Counted`, how many matches there are, where the engine counts them
+(WebKitGTK; more than `ui::MAX_FIND_MATCHES` is that number and one).
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Found {
+    Matched,
+    NoMatch,
+    Counted(u32),
 }
 ```
 
@@ -382,7 +409,7 @@ Every web view in the window is built here, and this is where web content
 is kept apart from the browser's trusted code (D7). Views come in two kinds:
 
 - **Trusted views** are the browser's own: the navigation bar, the menu
-  pane, the downloads panel (D172), the launchers New opens (D118), the
+  pane, the downloads panel (D172), the find bar (D139), the launchers New opens (D118), the
   terminals and the error pages (D141). They load only
   pages bundled into the browser, served from the browser's own `app`
   scheme with a strict Content-Security-Policy. Each gets a message bridge
@@ -443,7 +470,7 @@ use wry::http::{header, Request, Response};
 use wry::{NewWindowFeatures, NewWindowResponse, PageLoadEvent, WebView, WebViewBuilder};
 
 use crate::testlog;
-use mako::ui::{ChromeMessage, DownloadEvent, DownloadsMessage, ErrorPageMessage, LauncherMessage, PaneMessage, ViewNavigator};
+use mako::ui::{ChromeMessage, DownloadEvent, DownloadsMessage, ErrorPageMessage, FindMessage, LauncherMessage, PaneMessage, ViewNavigator};
 use mako::viewer::{Ended, TerminalMessage};
 use mako::{ui, viewer};
 ```
@@ -639,6 +666,22 @@ pub fn build_downloads(container: &Container, proxy: EventLoopProxy<AppEvent>) -
 }
 ```
 
+The find bar (D139) is the browsers' find bar, in a view of its own that
+main places over the top right of the page it finds in while it is open
+(`ui::find_bar`). Its messages are its own (`ui::parse_find`). A press
+on it is reported (`wrapper::on_click`) as `FindPressed`: the bar then
+has the keyboard again, which an arrangement leaves with it.
+
+```rust
+pub fn build_find(container: &Container, proxy: EventLoopProxy<AppEvent>) -> wry::Result<WebView> {
+    let to = proxy.clone();
+    let view = build_trusted_view(container, FIND_PAGE, "find", proxy, None, None, |raw| ui::parse_find(raw).map(AppEvent::Find))?;
+    // Fails only once the event loop has ended; nothing to do then.
+    crate::wrapper::on_click(&view, move || drop(to.send_event(AppEvent::FindPressed)));
+    Ok(view)
+}
+```
+
 A launcher (D118) is the screen New opens in its new row, from which the
 user picks what the row becomes. Like a terminal there can be several, one
 in each row New made and the user hasn't chosen for yet, so its messages
@@ -778,6 +821,7 @@ The pages trusted views load, by their path on that origin:
 const BAR_PAGE: &str = "/index.html";
 const PANE_PAGE: &str = "/pane.html";
 const DOWNLOADS_PAGE: &str = "/downloads.html";
+const FIND_PAGE: &str = "/find.html";
 const LAUNCHER_PAGE: &str = "/launcher.html";
 const TERMINAL_PAGE: &str = "/terminal.html";
 const ERROR_PAGE: &str = "/error.html";
@@ -810,7 +854,7 @@ the browser with `include_bytes!`, so nothing is read from disk at run time.
 Each file comes with its content type and the Content-Security-Policy it is
 served with:
 
-- The bar, the pane, the downloads panel, the launcher and the error page are single,
+- The bar, the pane, the downloads panel, the find bar, the launcher and the error page are single,
   self-contained pages (the launcher's is `assets/launcher/launcher.html`,
   the error page's `assets/error/error.html`). Their policy,
   `PAGE_CSP`, allows nothing to load (`default-src 'none'`) except the
@@ -835,6 +879,7 @@ fn bundled(path: &str) -> Option<(&'static [u8], &'static str, &'static str)> {
         BAR_PAGE => (include_bytes!("../../assets/chrome/index.html"), HTML, PAGE_CSP),
         PANE_PAGE => (include_bytes!("../../assets/chrome/pane.html"), HTML, PAGE_CSP),
         DOWNLOADS_PAGE => (include_bytes!("../../assets/chrome/downloads.html"), HTML, PAGE_CSP),
+        FIND_PAGE => (include_bytes!("../../assets/chrome/find.html"), HTML, PAGE_CSP),
         LAUNCHER_PAGE => (include_bytes!("../../assets/launcher/launcher.html"), HTML, PAGE_CSP),
         ERROR_PAGE => (include_bytes!("../../assets/error/error.html"), HTML, PAGE_CSP),
         TERMINAL_PAGE => (include_bytes!("../../assets/terminal/terminal.html"), HTML, TERMINAL_CSP),
