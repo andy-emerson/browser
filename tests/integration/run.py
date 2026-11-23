@@ -16859,6 +16859,131 @@ def grab_guard_run(grab):
     return page_run("/anchor-grab", "", drive, f"grab-{int(grab)}")
 
 
+RESHOW_AT = DR_MID  # (600, 420), in the window: inside the page's view when its row is shown alone
+
+
+def reshow_run(case):
+    """M5 T10: a click on a link right after its row is shown again.
+    Rows: e2 (e1, server.py's /reshow, one link over the whole view) and
+    e4 (e3, /blue). e2 is shown and the pointer comes from the bar onto
+    the link at RESHOW_AT in two motions, each seen by the page, so the
+    page has the pointer resting on the link. Then, by `case`:
+    - "moved": e4 is shown, the pointer goes to the bar (as a hand going
+      to the pane would), e2 is shown again, and the pointer comes back
+      onto the link 10 px from where it rested, in two motions 1 px apart
+      (as arrive: a real move into a page is more than one motion), each
+      seen by the page; a real click.
+    - "still": e4 is shown and then e2 again, the pointer resting where
+      it was all along; a real click there.
+    - "still-swap": as "still", then the page replaces the link with
+      another under the still pointer (#swap); a real click and a real
+      right click there, then a 1 px move and a click.
+    - "hidden-swap": e4 is shown, the page replaces its link while its
+      row isn't shown (anc-swapped), and e2 is shown again under the
+      still pointer; a real click and a real right click there, then a
+      1 px move and a click.
+    Returns {ready, origin, click (the page's first click report), clicks,
+    nav (the links followed), mx (the moved click's page x, the swaps)}."""
+    reset_server_log()
+    run = f"reshow-{case}-{time.time_ns()}"
+    data = WORK / f"reshow-{case}-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", f"https://public.test:8443/reshow?run={run}", "page"), None),
+                      ("e4", ("e3", "https://public.test:8443/blue?n=4", "page"), None)])
+    got = {}
+
+    def moveto(wid, x, y, origin):
+        since = len(anchor_reports(run, "pmove"))
+        xdo("mousemove", "--window", wid, "--sync", str(x), str(y))
+        px, py = x - origin[0], y - origin[1]
+        return wait_until(lambda: any(num(q, "px") == px and num(q, "py") == py
+                                      for q in anchor_reports(run, "pmove")[since:]),
+                          f"the page's report of the pointer at {x}, {y}", alive=CURRENT.get("proc"))
+
+    def drive(st):
+        def shown(row, page):
+            t = time.time()
+            return handled(st, "pane", {"type": "select", "row": row}) and logged(
+                lambda e: e["event"] == "arrange" and e["detail"]["shown"] == [page], f"{row} shown", after=t)
+        t = time.time()
+        wid = select_e2(st)
+        if not wid or not anchor_report(run, "ready"):
+            return
+        got["ready"] = True
+        arr = logged(lambda e: e["event"] == "arrange" and e["detail"]["shown"] == ["e1"], "e2 shown", after=t)
+        if not arr:
+            return
+        origin = got["origin"] = arr["detail"]["pages"][0][:2]
+        x, y = RESHOW_AT
+        xdo("mousemove", "--window", wid, "--sync", *map(str, ANCHOR_AWAY))
+        if not moveto(wid, x - 1, y, origin) or not moveto(wid, x, y, origin):
+            return
+        if not shown("e4", "e3"):
+            return
+        if case == "moved":
+            xdo("mousemove", "--window", wid, "--sync", *map(str, ANCHOR_AWAY))
+        if case == "hidden-swap":
+            if not release(run, "act") or not anchor_report(run, "swapped"):
+                return
+            got["settled"] = True
+        if not shown("e2", "e1"):
+            return
+        if case == "moved":
+            x += 10
+            if not moveto(wid, x - 1, y, origin) or not moveto(wid, x, y, origin):
+                return
+        if case == "still-swap":
+            if not release(run, "act") or not anchor_report(run, "settled"):
+                return
+            got["settled"] = True
+        if case in ("still-swap", "hidden-swap"):
+            xdo("click", "1")
+            xdo("click", "3")
+            x += 1
+            got["mx"] = x - origin[0]
+            xdo("mousemove", "--window", wid, "--sync", str(x), str(y))
+        xdo("click", "1")
+        got["click"] = anchor_report(run, "click")
+        got["nav"] = wait_until(lambda: anchor_reports(run, "nav"), "a link followed", alive=CURRENT.get("proc"))
+        got["clicks"] = anchor_reports(run, "click")
+    steps_run(None, drive, data_dir=data)
+    print(f"     (reported) reshow {case}: " + json.dumps(got))
+    return got
+
+
+def scenario_reshow_click():
+    """M5 T10: the click guard (D135, D140) and a row shown again. A
+    pointer that moves onto a link in a row shown again, and clicks,
+    follows it (moved); so does one that rested on the link through the
+    switch, since the link is what was under it when it last stopped,
+    unchanged (still). The guard still holds: the page replacing the link
+    under the still pointer after the switch (still-swap), or while its
+    row wasn't shown (hidden-swap), gets no click, and a 1 px move then
+    lets a click through."""
+    for case in ("moved", "still"):
+        got = reshow_run(case)
+        label = f"click guard, row shown again ({case})"
+        check(f"{label}: control: the page loaded and saw the pointer on its link", bool(got.get("ready")),
+              got.get("ready"))
+        c, nav = got.get("click"), got.get("nav") or []
+        check(f"{label}: the click lands on the link (the page's first click report is on #l)",
+              c is not None and c.get("on") == "l" and c.get("n") == "1" and c.get("downs") == "1", c)
+        check(f"{label}: ... and the link is followed", [q.get("on") for q in nav] == ["l"], nav)
+    for case, when in (("still-swap", "after the switch"), ("hidden-swap", "while its row wasn't shown")):
+        got = reshow_run(case)
+        label = f"click guard, row shown again, the link replaced under the still pointer {when}"
+        check(f"{label}: control: the page loaded, saw the pointer and made its swap",
+              bool(got.get("ready")) and bool(got.get("settled")), got)
+        c, nav = got.get("click"), got.get("nav") or []
+        moved = c is not None and num(c, "cx") == got.get("mx")
+        check(f"{label}: the still click and right click reach none of the page's handlers "
+              "(its first click report is the moved click's, counting one mousedown, one pointerdown, "
+              "one mouseup, no contextmenu)",
+              moved and c.get("on") == "swap" and c.get("n") == "1" and c.get("downs") == "1"
+              and c.get("pdowns") == "1" and c.get("ups") == "1" and c.get("ctx") == "0", c)
+        check(f"{label}: no link is followed but the moved click's (#swap)", [q.get("on") for q in nav] == ["swap"],
+              nav)
+
+
 def scenario_own_anchoring():
     """M5 T3, the Human's ruling of 2026-11-19 (above). Each run is one page
     load with real X input, on server.py's /anchor page with its T3 modes
@@ -21435,6 +21560,7 @@ SCENARIOS = {
     "downloads-panel": scenario_downloads_panel,
     "anchoring": scenario_anchoring,
     "own-anchoring": scenario_own_anchoring,
+    "reshow-click": scenario_reshow_click,
     "upload": scenario_upload,
     "clipboard": scenario_clipboard,
     "permissions": scenario_permissions,

@@ -1713,6 +1713,52 @@ addEventListener('load', () => setTimeout(() => {
 </script>"""
 
 
+# /reshow?run=<run> (M5 T10, the click after a row is shown again): the
+# whole view is one link (#l, fixed over the viewport) to
+# /report/anc-nav?run=<run>&on=l, which the engine follows itself. Every
+# mouseover and mousemove the window sees is anc-pmove (px, py, k); every
+# mousedown, pointerdown, mouseup and contextmenu is counted, and each
+# click is anc-click (on, n, downs, pdowns, ups, ctx, cx, cy) before the
+# engine follows it. On the release of /hold/<run>-act the link is
+# replaced by another of the same size in the same place (#swap, to
+# anc-nav with on=swap), under the still pointer: anc-swapped at once
+# (the view may be off the window, its row not shown, where it draws no
+# frames), anc-settled two frames later.
+PAGES["/reshow"] = """<!doctype html><title>reshow</title>
+<body style="margin: 0"><script>
+(() => {
+const run = new URLSearchParams(location.search).get('run') || '';
+const report = (what, o) => fetch('/report/anc-' + what + '?' + new URLSearchParams(Object.assign({ run }, o || {})),
+  { keepalive: true }).catch(() => {});
+const css = 'position: fixed; top: 0; left: 0; right: 0; bottom: 0; display: block; background: #cfc';
+const link = (id) => {
+  const a = document.createElement('a');
+  a.id = id; a.textContent = id; a.style.cssText = css;
+  a.href = '/report/anc-nav?' + new URLSearchParams({ run, on: id });
+  return a;
+};
+const c = { downs: 0, pdowns: 0, ups: 0, ctx: 0 };
+let n = 0;
+for (const [t, k] of [['mousedown', 'downs'], ['pointerdown', 'pdowns'], ['mouseup', 'ups'], ['contextmenu', 'ctx']]) {
+  addEventListener(t, (e) => { c[k]++; if (t === 'contextmenu') e.preventDefault(); });
+}
+for (const t of ['mouseover', 'mousemove']) {
+  addEventListener(t, (e) => report('pmove', { px: e.clientX, py: e.clientY, k: t }));
+}
+addEventListener('click', (e) => report('click', Object.assign({ on: e.target.id, n: ++n, cx: e.clientX, cy: e.clientY }, c)));
+document.body.appendChild(link('l'));
+addEventListener('load', () => {
+  report('ready');
+  fetch('/hold/' + run + '-act').then((r) => r.text()).then(() => {
+    document.getElementById('l').replaceWith(link('swap'));
+    report('swapped');
+    requestAnimationFrame(() => requestAnimationFrame(() => report('settled')));
+  });
+});
+})();
+</script>"""
+
+
 # The anchoring simulation (M4 T15, round 4): /anchor-sim?run=<run>. The
 # page fetches the browser's own script (/anchor-src, served from
 # assets/content/anchoring.js) and runs it, in the page's world, against a
