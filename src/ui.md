@@ -1856,9 +1856,26 @@ A pane message is dropped unless every id it carries has the form the
 navigator gives ids (`valid_id`: `e` followed by a number), so it can't
 carry a path or other text into Rust as an id.
 
+A pane message may also carry its number, `seq`, beside its own fields:
+the pane numbers each drop it sends, and every pane state says the number
+of the last one Rust has handled (`PaneState::handled`), so the pane knows
+which state is the answer to its drop (`assets/chrome/pane.html`).
+`parse_pane_numbered` reads the message and its number, if any; the
+number is read with the message, from the same text, and the message's
+own fields are read as before, `deny_unknown_fields` and all.
+`parse_pane` is the message alone.
+
 ```rust
-pub fn parse_pane(raw: &str) -> Option<PaneMessage> {
-    let message: PaneMessage = parse_within(raw, MAX_MESSAGE_BYTES)?;
+#[derive(Deserialize)]
+struct Numbered {
+    #[serde(default)]
+    seq: Option<u64>,
+    #[serde(flatten)]
+    message: PaneMessage,
+}
+
+pub fn parse_pane_numbered(raw: &str) -> Option<(PaneMessage, Option<u64>)> {
+    let Numbered { seq, message } = parse_within(raw, MAX_MESSAGE_BYTES)?;
     let ids: &[&String] = match &message {
         PaneMessage::Ready {} => &[],
         PaneMessage::Select { row, page: Some(page) } => &[row, page],
@@ -1866,7 +1883,11 @@ pub fn parse_pane(raw: &str) -> Option<PaneMessage> {
         PaneMessage::MovePage { page, row, .. } => &[page, row],
         PaneMessage::MoveOut { page, .. } | PaneMessage::Close { page } => &[page],
     };
-    ids.iter().all(|id| valid_id(id)).then_some(message)
+    ids.iter().all(|id| valid_id(id)).then_some((message, seq))
+}
+
+pub fn parse_pane(raw: &str) -> Option<PaneMessage> {
+    parse_pane_numbered(raw).map(|(message, _)| message)
 }
 ```
 
@@ -1991,14 +2012,18 @@ pub struct ChromeState {
 }
 ```
 
-The pane is sent the navigator's rows, each as the pane displays it, and a
-notice. The field names here are single words, so they need no renaming.
+The pane is sent the navigator's rows, each as the pane displays it, a
+notice, and the number of the last numbered pane message handled
+(`handled`, 0 for none since the pane's page last said it was ready; see
+`parse_pane_numbered`). The field names here are single words, so they
+need no renaming.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PaneState {
     pub rows: Vec<PaneRow>,
     pub notice: String,
+    pub handled: u64,
 }
 ```
 
@@ -2416,7 +2441,8 @@ A `Ui` starts from the navigator as read, with the notice reading it left;
 if there is one, the pane opens so that the user sees it. Main changes the
 fields only through the methods below: `toggle_pane` opens or closes the
 pane and says whether it is now open; `set_pane_notice` sets the pane's
-notice, or drops it when given an empty one; `set_notice_open` sets
+notice, or drops it when given an empty one; `set_pane_handled` sets the
+number of the last numbered pane message handled, for the pane's state; `set_notice_open` sets
 whether the bar's notice panel is open and says whether that changed, and
 `notice_open` says whether it is; and `forget_bar` forgets the last state
 sent, when the bar's page has just loaded and has to be sent its state
@@ -2432,6 +2458,7 @@ pub struct Ui {
     pub downloads: DownloadList,
     pane_open: bool,
     pane_notice: String,
+    pane_handled: u64,
     edges: Vec<f64>,
     split_of: Vec<String>,
     last_bar: Option<ChromeState>,
@@ -2451,6 +2478,7 @@ impl Ui {
             downloads: DownloadList::default(),
             pane_open: !notice.is_empty(),
             pane_notice: notice,
+            pane_handled: 0,
             edges: Vec::new(),
             split_of: Vec::new(),
             last_bar: None,
@@ -2474,6 +2502,10 @@ impl Ui {
 
     pub fn set_pane_notice(&mut self, notice: String) {
         self.pane_notice = notice;
+    }
+
+    pub fn set_pane_handled(&mut self, handled: u64) {
+        self.pane_handled = handled;
     }
 
     pub fn set_notice_open(&mut self, open: bool) -> bool {
@@ -2824,7 +2856,7 @@ impl Ui {
                 pages: r.pages.iter().map(page).collect(),
             })
             .collect();
-        PaneState { rows, notice: self.pane_notice.clone() }
+        PaneState { rows, notice: self.pane_notice.clone(), handled: self.pane_handled }
     }
 }
 ```

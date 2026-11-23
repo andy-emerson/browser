@@ -292,7 +292,7 @@ steps"), a target and its message; a plain build has no such event.
 #[derive(Debug)]
 pub enum AppEvent {
     Chrome(ChromeMessage),
-    Pane(PaneMessage),
+    Pane(PaneMessage, Option<u64>),
     Downloads(DownloadsMessage),
     Popup(PopupMessage),
     PopupEnded,
@@ -658,7 +658,7 @@ that changes nothing.
 pub fn build_pane(container: &Container, proxy: EventLoopProxy<AppEvent>) -> wry::Result<WebView> {
     let to = proxy.clone();
     let view = build_trusted_view(container, PANE_PAGE, "pane", proxy, None, None, |raw| {
-        ui::parse_pane(raw).map(AppEvent::Pane)
+        ui::parse_pane_numbered(raw).map(|(message, seq)| AppEvent::Pane(message, seq))
     })?;
     // Fails only once the event loop has ended; nothing to do then.
     crate::wrapper::on_click(&view, move || drop(to.send_event(AppEvent::PaneClicked)));
