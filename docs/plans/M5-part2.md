@@ -56,3 +56,10 @@ As part 1: tests first, written by a test writer and shown to fail; a task's evi
 | Task | State | Evidence |
 | --- | --- | --- |
 | T0 | **Done** (2026-11-22) | Probe on the Human's Mac: B2 fails (a blocked icon fetched; the page's own image blocked by the same rule; a file always written); B3 passes. The Human chose B3. Record: `M5-mac-sessions.md`. |
+| T0b | **Earned on Linux** (merge 64400bc) | Its tests and the pane scenarios pass; held-drag marker checks recorded as a test-setup limit (Xvfb input lag, the Human). Mac: the Human checked the rows of three and the live reorder by hand (2026-11-23). |
+| T2 | **Earned on Linux** (merge 98fc179) | The bar's order and trust-switch scenarios pass. Mac: the Human saw the new order (2026-11-22). |
+| T6 | **Earned on Linux** (merge 5be15d9) | Its tests and the trust and history scenarios pass; three review rounds. Mac: builds, `cargo test` and Clippy clean. |
+| T1 | **Earned on Linux** (merge 9e450d5) | Its tests and the focus and pane scenarios pass; four review rounds. Mac: builds clean; the adaptive outline and live drag preview seen in the log and by the Human. Waiting: on-screen check of the merged build (O16). |
+| T3 | **Earned on Linux** (merge 2ae149f) | Its tests and the downloads scenarios pass; four review rounds. Mac: not yet built after the merge. |
+| T4 | **Earned on Linux** (merge 0159aca) | Round 3's evidence re-run: the chord unit test passes; `keys`, `keys-terminal`, `keys-click-terminal` and `open-behind`: 58 passed, 1 failed (the known `test_hooks` check under line-tables-only debug info, not T4's); `cargo test` 398 + 30. Mac: not yet built. One question for the Human (keyboard way out of a terminal on Linux). |
+| T10 (part) | F10 fixed (merge 068e343), checked on the Mac; O18 not reproduced; O17 engine behaviour, manual steps 143–144 corrected. | Open: F11, F12, O19, the click after re-show (in progress). |
