@@ -1856,9 +1856,12 @@ already shows, the pane's icon too, a trusted page's kept icon included.
 The watch remembers which address the shown icon is for (`shown`), since
 on macOS nothing takes a page's icon off when it moves on: a failure for
 another address than the shown one takes the icon off, as it is an
-earlier page's. A failure whose address wasn't found (the page's own
-script failed, as when its web process died) leaves the icon: the page
-is most likely still the one whose icon is shown.
+earlier page's. A failure whose address wasn't found (Mako's own script
+in the page's view, `ICON_LINKS`, failed, as when the web process died)
+leaves the icon: the page is most likely still the one whose icon is
+shown. Known limit: an icon that doesn't load because the network is
+down counts as no icon (the image can't tell a missing icon from an
+unreachable one), so a trusted page opened offline loses its kept icon.
 
 ```rust
 type FetchCell = RefCell<Option<IconFetch>>;
