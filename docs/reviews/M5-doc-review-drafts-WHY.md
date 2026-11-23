@@ -177,3 +177,16 @@ Nothing here is in WHY.md until the Human approves it at the review.
 - **Why:** One gesture for everything a pill does (move within its row, join a row, leave as a new row), told apart by where it lands, as file trees tell "into" from "between". One rule covers the full row without a special case. The button did one thing badly (the Human: "I don't like what works") and dragging now does it.
 - **Principles:** Familiarity, Simplicity.
 - **Reopen trigger:** In use, the edge bands are too thin or too wide to hit reliably.
+
+### D180. Menus and settings (M5 part 2's named stop; the table "Mako menus and settings")
+- **Question:** Which menus and items Mako has on each system, which settings, and where they are kept.
+- **Decision** (the Human, 2026-11-22, the table's recommendations except where he said otherwise):
+  - **Familiar to each system.** macOS: the menu bar only (as Safari), no menu button on the bar. Linux: no menu bar; a ☰ menu button at the right end of the bar holds what the Mac menu bar holds (as GNOME's apps, Firefox and Chrome there). The bar's rows-pane button gets a sidebar icon on both systems, so Linux has one ☰.
+  - **Menus (macOS):** Mako (About, Settings… ⌘,, Services, Hide/Hide Others/Show All, Quit, and macOS's own Quit and Keep Windows); File (New row, Reopen closed row, Open address, Close row, Print…; Open file… later; no New window, Share or Save as yet); Edit (Undo, Redo, Cut, Copy, Paste, Paste and Match Style, Select All, Find…, Find Next/Previous, Use Selection for Find, and the items macOS adds itself); View (rows pane, Downloads, Reload, Stop, Zoom In/Out/Actual Size, Enter Full Screen; Web Inspector later); History (Back, Forward, Home, Clear Browsing Data…; Show History later); Window (macOS's own items, plus Next row and Previous row, as Safari's tabs); Help (menu search, Keyboard Shortcuts).
+  - **Every Mako command with a key has a menu item;** an item that doesn't apply to the active viewer is greyed. Later viewers add their own commands the same way. The shell's own keys aren't Mako's and get no items: a **Keyboard Shortcuts** window lists Mako's keys per viewer and the shell's common keys, marked as the shell's.
+  - **Clear Browsing Data…** is one item with three choices, history, cookies and cache (as Chrome and Firefox; Safari clears all three in one), in place of separate clear items. Untrusted pages keep nothing on disk, so it clears what trusted pages kept.
+  - **Settings:** Home address (D169), Downloads folder, Default zoom, Terminal: Option as Meta (macOS, off by default, D166), block lists' "Check for updates now" with when they last updated. Later: which block lists, the terminal's shell and font size, the secrets manager's own settings. None: light or dark (follows the system), searching from the field (Mako doesn't search), restoring rows (always).
+  - **Kept in** `settings.toml` in the data folder, beside `navigator.toml`.
+  - **Bookmarks:** not dropped. How they'd live in the rows pane is open (a new gate, with M8's navigator and folders); no Bookmarks menu until then.
+- **Why:** Familiarity per system; one place to find every command and its key.
+- **Principles:** Familiarity, Simplicity.
