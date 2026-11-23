@@ -7088,6 +7088,9 @@ TERMINAL_KEYS = [
     ("ctrl+t", True), ("ctrl+Tab", True), ("ctrl+shift+Tab", True), ("ctrl+shift+t", False),
     ("ctrl+l", True), ("ctrl+r", True), ("ctrl+g", True), ("alt+Left", True), ("alt+Right", True),
     ("alt+Home", True), ("ctrl+shift+l", False), ("ctrl+j", True), ("Escape", True), ("ctrl+c", True),
+    # T5's: Find, Print, the zoom (xterm.js sends nothing for Ctrl with =, - or 0).
+    ("ctrl+f", True), ("ctrl+p", True), ("ctrl+shift+g", False), ("ctrl+equal", False), ("ctrl+minus", False),
+    ("ctrl+0", False),
 ]
 
 
@@ -7284,6 +7287,345 @@ def scenario_open_behind():
           synth.get("dispatched") and synth.get("navigated"), synth)
     check("open behind: a Ctrl-click the page makes itself (no user's gesture) opens no row behind", not behind, behind)
 
+
+
+# ------------------------------------------- M5 part 2, T5: find, zoom, print
+#
+# WebKit's own find in page, zoom and printing (D139), on T4's keys, pressed
+# as the user presses them (xdotool). Written before the code. The page is
+# /find (tests/support/server.py): three "apple"s, at 0, 11 and 22 of one
+# paragraph, which reports from inside the page what the engine did to it:
+# its width in CSS pixels on load and on each resize (the zoom), where the
+# selection starts (the engine's find selects the match it moves to), and
+# its keys. The browser logs:
+#
+#   command {command}     as T4's, with T5's names: print, find, find-next,
+#                         find-previous, use-selection-for-find, zoom-in,
+#                         zoom-out, actual-size.
+#   find {entry, open, text, status}
+#                         the find bar's state as sent to it: whether it is
+#                         open, for which page, the text searched and what
+#                         the bar says ("1 of 3", "No matches", "").
+#   find-focus {}         the find bar given the keyboard.
+#   find-message {message}  a message from the find bar's page.
+#   find-cleared {entry}  the engine told to end the page's find (its
+#                         highlights go).
+#   arrange {…, find}     the find bar's place, null while it is closed.
+#   zoom {entry, level}   a page's zoom set on its view.
+#   print-dialog {entry, state}
+#                         the system's print dialog for the page: "open" as
+#                         it is run, "closed" once it returns, with
+#                         `response` (the engine's answer: "print" or
+#                         "cancel").
+
+FIND_A = "http://localhost:8080/find?name=A"
+FIND_B = "http://localhost:8080/find?name=B"
+IN_PAGE = (600, 500)  # a white point of a single page, well below its text, pane closed
+
+
+def find_reports(name, key, after=None):
+    """The values of `key` the /find page `name` reported (since `after`),
+    in the order the server got them."""
+    from urllib.parse import parse_qs, urlsplit
+    out = []
+    for e in server_log():
+        if e["path"].startswith(f"/find-report?name={name}&") and (after is None or e["t"] >= after):
+            q = parse_qs(urlsplit(e["path"]).query)
+            if key in q:
+                out.append(q[key][0])
+    return out
+
+
+def find_report(name, key, value, what, after):
+    """Waits for the /find page `name` to report `key` as `value` (a
+    string, or a predicate on the string) since `after`."""
+    ok = value if callable(value) else (lambda v: v == value)
+    return wait_until(lambda: next((v for v in find_reports(name, key, after) if ok(v)), None), what,
+                      alive=CURRENT.get("proc"))
+
+
+def find_says(text, status, after):
+    """Waits for the find bar to be sent `text` and `status`, open."""
+    return logged(lambda e: e["event"] == "find" and e["detail"]["open"] is True and e["detail"]["text"] == text
+                  and e["detail"]["status"] == status, f"the find bar to say {status!r} for {text!r}", after=after)
+
+
+def scenario_find():
+    """M5 part 2 T5 (D139): find in page on Linux, WebKitGTK's own
+    (WebKitFindController), by real keys. Ctrl+F in the page opens the find
+    bar over the page's top right and gives it the keyboard; "apple" typed
+    there finds the first of the three, which the engine selects in the
+    page (the page reports where the selection starts) and highlights (the
+    page's white is shaded while the engine shows its matches), and the
+    bar says "1 of 3". Return moves to the next ("2 of 3", the selection
+    at 11), Shift+Return back ("1 of 3", at 0), Ctrl+G (Find Next) on
+    ("2 of 3"), Ctrl+Shift+G (Find Previous) back. One more letter finds
+    nothing ("No matches"); Backspace finds the three again. Escape closes
+    the bar and ends the find: the highlights go (the page is white again),
+    and the keyboard is back in the page (a key typed reaches it). Ctrl+F
+    again opens the bar with the text kept, found again. In the launcher,
+    Ctrl+F opens nothing."""
+    reset_server_log()
+    data = WORK / f"find-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", FIND_A, "page"), None)])
+    seen = {}
+
+    def pixel(wid):
+        return (window_pixels(wid, [IN_PAGE]) or [None])[0]
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(loaded("e1"), "the find page to load")):
+            return
+        t = time.time()
+        xdo("mousemove", "--window", wid, *map(str, IN_PAGE), "click", "1")
+        if not logged(is_event("view-clicked", page="e1"), "the click on the page", after=t):
+            return
+        seen["white"] = wait_until(lambda: pixel(wid) == "rgb(255,255,255)" and pixel(wid), "the page white", x=True)
+        t = time.time()
+        xdo("key", "ctrl+f")
+        seen["opened"] = bool(logged(is_command("find"), "Find", after=t)
+                              and logged(lambda e: e["event"] == "arrange" and e["detail"].get("find"), "the find bar placed", after=t)
+                              and logged(is_event("find-focus"), "the find bar given the keyboard", after=t))
+        placed = [e for e in events(CURRENT["log"]) if e["event"] == "arrange" and e["t"] >= t and e["detail"].get("find")]
+        seen["place"] = placed and (placed[-1]["detail"]["find"], placed[-1]["detail"]["pages"])
+        if not (seen["opened"] and logged(lambda e: e["event"] == "find-message" and e["detail"]["message"] == "Ready", "the find bar ready")):
+            return
+        t = time.time()
+        xdo("type", "--delay", "60", "apple")  # --delay: input pacing, not a wait
+        seen["first"] = bool(find_says("apple", "1 of 3", t))
+        seen["first_at"] = find_report("A", "at", "0", "the first apple selected in the page", t)
+        seen["shaded"] = wait_until(lambda: pixel(wid) not in (None, "rgb(255,255,255)") and pixel(wid),
+                                    "the page shaded by the engine's highlights", x=True)
+        for label, keys, status, at in [("return", "Return", "2 of 3", "11"), ("shift+return", "shift+Return", "1 of 3", "0"),
+                                        ("ctrl+g", "ctrl+g", "2 of 3", "11"), ("ctrl+shift+g", "ctrl+shift+g", "1 of 3", "0")]:
+            t = time.time()
+            xdo("key", keys)
+            seen[label] = bool(find_says("apple", status, t)) and find_report("A", "at", at, f"{keys}: the selection at {at}", t)
+        seen["commands"] = [e["detail"]["command"] for e in events(CURRENT["log"]) if e["event"] == "command"]
+        t = time.time()
+        xdo("type", "--delay", "60", "s")  # --delay: input pacing, not a wait
+        seen["none"] = bool(find_says("apples", "No matches", t))
+        t = time.time()
+        xdo("key", "BackSpace")
+        seen["again"] = bool(find_says("apple", "1 of 3", t))
+        t = time.time()
+        xdo("key", "Escape")
+        seen["closed"] = bool(logged(lambda e: e["event"] == "find" and e["detail"]["open"] is False, "the find bar closed", after=t)
+                              and logged(is_event("find-cleared", entry="e1"), "the find ended", after=t)
+                              and logged(lambda e: e["event"] == "arrange" and e["detail"].get("find") is None, "the bar gone", after=t))
+        seen["white_again"] = wait_until(lambda: pixel(wid) == "rgb(255,255,255)" and pixel(wid), "the page white again", x=True)
+        t = time.time()
+        xdo("type", "--delay", "60", "k")  # --delay: input pacing, not a wait
+        seen["key_in_page"] = find_report("A", "key", "k", "the key typed after Escape to reach the page", t)
+        t = time.time()
+        xdo("key", "ctrl+f")
+        seen["reopened"] = bool(find_says("apple", "1 of 3", t))
+        xdo("key", "Escape")
+        if not logged(lambda e: e["event"] == "find" and e["detail"]["open"] is False, "closed again", after=t):
+            return
+        # The launcher: Ctrl+F opens nothing.
+        t = time.time()
+        xdo("key", "ctrl+t")
+        made = logged(lambda e: e["event"] == "entry-opened" and e["detail"]["kind"] == "launcher", "the launcher", after=t)
+        if not (made and logged(is_event("launcher-ready", entry=made["detail"]["entry"]), "the launcher ready", after=t)):
+            return
+        t = time.time()
+        seen["launcher_t"] = t
+        xdo("key", "ctrl+f")
+        watch_on(t, 1.0)
+        seen["end"] = time.time()
+
+    log = steps_run(None, with_setup([("pane", {"type": "select", "row": "e2"})], drive), data_dir=data)
+    ev = events(log)
+    check("find: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    check("find: control: the page is white before the find", seen.get("white") == "rgb(255,255,255)", seen.get("white"))
+    check("find: Ctrl+F in a page opens the find bar and gives it the keyboard", seen.get("opened"), seen)
+    place = seen.get("place")
+    ok_place = False
+    if place:
+        bar, pages = place
+        page = pages[0]
+        ok_place = (bar[1] == page[1] and bar[0] + bar[2] == page[0] + page[2] - 8 and bar[2] == 360 and bar[3] == 40)
+    check("find: the bar hangs over the page's top right, 360 by 40, 8 from its right edge", ok_place, place)
+    check("find: the text typed finds the first match: the bar says 1 of 3", seen.get("first"), seen)
+    check("find: the engine selects the first match in the page", seen.get("first_at") == "0", seen.get("first_at"))
+    check("find: the engine highlights the matches (the page's white shaded)", seen.get("shaded"), seen.get("shaded"))
+    check("find: Return moves to the next match (2 of 3, the selection at 11)", seen.get("return"), seen)
+    check("find: Shift+Return moves back (1 of 3, at 0)", seen.get("shift+return"), seen)
+    check("find: Ctrl+G is Find Next and Ctrl+Shift+G Find Previous, from the find bar",
+          seen.get("ctrl+g") and seen.get("ctrl+shift+g")
+          and {"find-next", "find-previous"} <= set(seen.get("commands") or []), seen.get("commands"))
+    check("find: text that isn't on the page says No matches", seen.get("none"), seen)
+    check("find: back to text that is, found again", seen.get("again"), seen)
+    check("find: Escape closes the bar and ends the find", seen.get("closed"), seen)
+    check("find: the highlights go with it (the page white again)", seen.get("white_again") == "rgb(255,255,255)",
+          seen.get("white_again"))
+    check("find: the keyboard is back in the page after Escape", seen.get("key_in_page") == "k", seen.get("key_in_page"))
+    check("find: Ctrl+F again opens the bar with the text kept, found again", seen.get("reopened"), seen)
+    a = seen.get("launcher_t")
+    later = [e for e in ev if a and e["t"] >= a]
+    check("find: in the launcher, Ctrl+F opens no find bar",
+          a is not None and not [e for e in later if e["event"] == "find" and e["detail"]["open"]]
+          and not [e for e in later if e["event"] == "arrange" and e["detail"].get("find")], [e["event"] for e in later][:12])
+
+
+def scenario_zoom():
+    """M5 part 2 T5 (D139): zoom on Linux, WebKitGTK's own
+    (webkit_web_view_set_zoom_level), by real keys, per page. Two /find
+    pages side by side in one row, A and B. In A: Ctrl+= zooms in to 1.1
+    (A's width in CSS pixels, as A reports it, its own width at 1 over
+    1.1), Ctrl++ (Shift+=) to 1.25, Ctrl+- back to 1.1, Ctrl+0 to actual
+    size, A's first width again; B is untouched throughout (it reports no
+    new width). Then in B, Ctrl+- zooms B alone out to 0.9. The menus'
+    Actual Size item is greyed at actual size and applies once zoomed. The
+    zoom is kept while the row is away: shown again, A is as it was left."""
+    reset_server_log()
+    data = WORK / f"zoom-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", FIND_A, "page"), ("e3", FIND_B, "page")), ("e5", ("e4", KEYS_Q, "page"), None)])
+    seen = {"levels": []}
+
+    def width(name, after):
+        got = find_reports(name, "w", after)
+        return int(got[-1]) if got else None
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(loaded("e1"), "A to load") and logged(loaded("e3"), "B to load")):
+            return
+        a0 = find_report("A", "loaded", "1", "A's first report", None) and width("A", None)
+        b0 = find_report("B", "loaded", "1", "B's first report", None) and width("B", None)
+        seen["first"] = (a0, b0)
+        if not (a0 and b0):
+            return
+        t = time.time()
+        xdo("mousemove", "--window", wid, *map(str, L_PAIR), "click", "1")
+        if not logged(lambda e: e["event"] == "arrange" and e["detail"]["focus"] == "e1", "A focused", after=t):
+            return
+        seen["start"] = time.time()
+        for label, keys, level in [("in", "ctrl+equal", 1.1), ("plus", "ctrl+plus", 1.25), ("out", "ctrl+minus", 1.1),
+                                   ("reset", "ctrl+0", 1.0)]:
+            t = time.time()
+            xdo("key", keys)
+            z = logged(lambda e: e["event"] == "zoom" and e["detail"]["entry"] == "e1" and abs(e["detail"]["level"] - level) < 1e-9,
+                       f"{keys}: A at {level}", after=t)
+            want = round(a0 / level)
+            w = z and find_report("A", "w", lambda v: abs(int(v) - want) <= 2, f"{keys}: A's width about {want}", t)
+            seen[label] = (bool(z), w and int(w), want)
+            if label == "in":
+                seen["menu_zoomed"] = logged(lambda e: e["event"] == "menus" and any(
+                    i["command"] == "actual-size" and i["enabled"] for i in e["detail"]["items"]), "Actual Size enabled", after=t) is not None
+        seen["b_untouched"] = find_reports("B", "w", seen["start"])
+        t = time.time()
+        xdo("mousemove", "--window", wid, *map(str, R_PAIR), "click", "1")
+        if not logged(lambda e: e["event"] == "arrange" and e["detail"]["focus"] == "e3", "B focused", after=t):
+            return
+        t = time.time()
+        xdo("key", "ctrl+minus")
+        z = logged(lambda e: e["event"] == "zoom" and e["detail"]["entry"] == "e3" and abs(e["detail"]["level"] - 0.9) < 1e-9,
+                   "B at 0.9", after=t)
+        want = round(b0 / 0.9)
+        seen["b_out"] = (bool(z), find_report("B", "w", lambda v: abs(int(v) - want) <= 2, "B's width at 0.9", t), want)
+        seen["a_after_b"] = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "zoom" and e["t"] >= t
+                             and e["detail"]["entry"] == "e1"]
+        # A zoomed, the row away and back: A as it was left.
+        xdo("mousemove", "--window", wid, *map(str, L_PAIR), "click", "1")
+        t = time.time()
+        xdo("key", "ctrl+equal")
+        if not logged(lambda e: e["event"] == "zoom" and e["detail"]["entry"] == "e1", "A zoomed again", after=t):
+            return
+        t = time.time()
+        xdo("key", "ctrl+Tab")
+        if not logged(lambda e: e["event"] == "arrange" and e["detail"]["selected"] == "e5", "the other row", after=t):
+            return
+        t = time.time()
+        xdo("key", "ctrl+shift+Tab")
+        if not logged(lambda e: e["event"] == "arrange" and e["detail"]["selected"] == "e2", "back to the pair", after=t):
+            return
+        watch_on(t, 1.0)
+        seen["a_back"] = width("A", None)
+        seen["end"] = time.time()
+
+    log = steps_run(None, with_setup([("pane", {"type": "select", "row": "e2"})], drive), data_dir=data)
+    ev = events(log)
+    check("zoom: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    for label, keys in [("in", "Ctrl+="), ("plus", "Ctrl++"), ("out", "Ctrl+-"), ("reset", "Ctrl+0")]:
+        z, w, want = seen.get(label) or (None, None, None)
+        check(f"zoom: {keys} sets the page's zoom, and the page's width follows (about {want} CSS px)", z and w, seen.get(label))
+    check("zoom: the other page of the row isn't zoomed (it reports no new width)", seen.get("start") and seen.get("b_untouched") == [],
+          seen.get("b_untouched"))
+    z, w, want = seen.get("b_out") or (None, None, None)
+    check("zoom: Ctrl+- in the other page zooms it alone", z and w and not seen.get("a_after_b"), (seen.get("b_out"), seen.get("a_after_b")))
+    check("zoom: the menus' Actual Size applies once zoomed", seen.get("menu_zoomed"), seen.get("menu_zoomed"))
+    a0 = (seen.get("first") or (None, None))[0]
+    back = seen.get("a_back")
+    check("zoom: a page's zoom is kept while its row is away", a0 and back and abs(back - round(a0 / 1.1)) <= 2, (a0, back))
+
+
+def scenario_print():
+    """M5 part 2 T5 (D139): printing on Linux, WebKitGTK's own
+    (WebKitPrintOperation's dialog), by Ctrl+P in a page: the system's
+    print dialog opens, as a window on the display named Print (seen from
+    outside the browser, xdotool); Escape there cancels it, the dialog
+    goes and the engine answers "cancel"; the browser goes on (a key then
+    reaches the page). In the launcher, Ctrl+P opens no dialog."""
+    reset_server_log()
+    data = WORK / f"print-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", FIND_A, "page"), None)])
+    seen = {}
+
+    def dialogs():
+        return xdo("search", "--onlyvisible", "--name", "^Print$").split()
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(loaded("e1"), "the page to load")):
+            return
+        t = time.time()
+        xdo("mousemove", "--window", wid, *map(str, IN_PAGE), "click", "1")
+        if not logged(is_event("view-clicked", page="e1"), "the click on the page", after=t):
+            return
+        seen["before"] = dialogs()
+        t = time.time()
+        xdo("key", "ctrl+p")
+        seen["command"] = bool(logged(is_command("print"), "Print", after=t))
+        seen["open"] = bool(logged(is_event("print-dialog", entry="e1", state="open"), "the dialog run", after=t))
+        seen["window"] = wait_until(dialogs, "the print dialog on the display", x=True)
+        if not seen["window"]:
+            return
+        t = time.time()
+        xdo("key", "--window", seen["window"][0], "Escape")
+        closed = logged(is_event("print-dialog", entry="e1", state="closed"), "the dialog closed", after=t)
+        seen["response"] = closed and closed["detail"].get("response")
+        seen["gone"] = wait_until(lambda: not dialogs(), "the dialog off the display", x=True)
+        t = time.time()
+        xdo("mousemove", "--window", wid, *map(str, IN_PAGE), "click", "1")
+        xdo("type", "--delay", "60", "k")  # --delay: input pacing, not a wait
+        seen["after"] = find_report("A", "key", "k", "a key reaching the page after the dialog", t)
+        t = time.time()
+        xdo("key", "ctrl+t")
+        made = logged(lambda e: e["event"] == "entry-opened" and e["detail"]["kind"] == "launcher", "the launcher", after=t)
+        if not (made and logged(is_event("launcher-ready", entry=made["detail"]["entry"]), "the launcher ready", after=t)):
+            return
+        t = time.time()
+        seen["launcher_t"] = t
+        xdo("key", "ctrl+p")
+        watch_on(t, 1.5)
+        seen["launcher_windows"] = dialogs()
+        seen["end"] = time.time()
+
+    log = steps_run(None, with_setup([("pane", {"type": "select", "row": "e2"})], drive), data_dir=data)
+    ev = events(log)
+    check("print: control: every step was reached, and no print dialog was up before", seen.get("end") is not None
+          and seen.get("before") == [], (sorted(seen), seen.get("before")))
+    check("print: Ctrl+P in a page runs the engine's print dialog", seen.get("command") and seen.get("open"), seen)
+    check("print: the system's print dialog shows on the display", bool(seen.get("window")), seen.get("window"))
+    check("print: Escape cancels it: the engine answers cancel and the dialog goes",
+          seen.get("response") == "cancel" and seen.get("gone"), (seen.get("response"), seen.get("gone")))
+    check("print: the browser goes on after it (a key reaches the page)", seen.get("after") == "k", seen.get("after"))
+    a = seen.get("launcher_t")
+    check("print: in the launcher, Ctrl+P opens no dialog", a is not None and seen.get("launcher_windows") == []
+          and not [e for e in ev if e["event"] == "print-dialog" and e["t"] >= a], seen.get("launcher_windows"))
 
 def scenario_hidden_timer():
     """T8, D41: a hidden page keeps running, and closing it stops it. A page
@@ -22047,6 +22389,9 @@ SCENARIOS = {
     "keys-terminal": scenario_keys_terminal,
     "keys-click-terminal": scenario_keys_click_terminal,
     "open-behind": scenario_open_behind,
+    "find": scenario_find,
+    "zoom": scenario_zoom,
+    "print": scenario_print,
     "hidden-timer": scenario_hidden_timer,
     "page-stores": scenario_page_stores,
     "dimming": scenario_dimming,

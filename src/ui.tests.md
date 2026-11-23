@@ -7023,7 +7023,8 @@ before their code (M5 part 2, T4), against this shape:
 - `Command` is each of the browser's commands that has a key: New row,
   Reopen closed row, Open address, Close row, Show or hide the rows pane,
   Show downloads, Reload, Stop, Back, Forward, Home, Next row and
-  Previous row (find, zoom and print are T5's). `Command::ALL` lists
+  Previous row, and T5's Print, Find, Find next and previous, Use
+  selection for find, Zoom in, Zoom out and Actual size. `Command::ALL` lists
   them; each has a `name`, read back by `Command::from_name`, the menu
   item's id on the Mac.
 - `System` is Linux or the Mac. A key is a `Chord`: a `Key` (a letter
@@ -7031,8 +7032,9 @@ before their code (M5 part 2, T4), against this shape:
   key) with its modifiers (`Mods`: Ctrl, Shift, Alt or Option, and
   `command`, which is ⌘ on the Mac and Super on Linux).
 - `chord(system, command)` is the command's key, D180's on the Mac and
-  the browsers' own on Linux (G16); `command(system, chord)` is the
-  command a key is, if any.
+  the browsers' own on Linux (G16), or none where the system's browsers
+  have no key for it (T5: Use selection for find on Linux);
+  `command(system, chord)` is the command a key is, if any.
 - `Command::reserved` says whether a web page may never take the key:
   the set Chrome reserves for itself, of the commands Mako has.
 - `route(system, holder, command)` says where the key goes, by what
@@ -7062,8 +7064,11 @@ fn k(key: Key, mods: &str) -> Chord {
 Each command has the key D180 lists on the Mac, and on Linux the key
 Chrome and Firefox give it there (G16): Ctrl for ⌘, Ctrl+Tab for the
 next row on both, Escape for Stop and Alt with the arrows for Back and
-Forward, Ctrl+J for the downloads as Chrome. This fails if any key is
-other than these.
+Forward, Ctrl+J for the downloads as Chrome. T5's are Safari's on the
+Mac (⌘P, ⌘F, ⌘G, ⇧⌘G, ⌘E for Use Selection for Find, ⌘= for Zoom In,
+⌘- and ⌘0) and Chrome's and Firefox's on Linux (Ctrl+P, Ctrl+F, Ctrl+G,
+Ctrl+Shift+G, Ctrl+=, Ctrl+- and Ctrl+0), where Use selection for find
+has none. This fails if any key is other than these.
 
 ```rust
 #[test]
@@ -7084,6 +7089,13 @@ fn each_command_has_its_key_on_each_system() {
         (Home, k(Key::Home, "alt")),
         (NextRow, k(Key::Tab, "ctrl")),
         (PreviousRow, k(Key::Tab, "ctrl+shift")),
+        (Print, k(c('p'), "ctrl")),
+        (Find, k(c('f'), "ctrl")),
+        (FindNext, k(c('g'), "ctrl")),
+        (FindPrevious, k(c('g'), "ctrl+shift")),
+        (ZoomIn, k(c('='), "ctrl")),
+        (ZoomOut, k(c('-'), "ctrl")),
+        (ActualSize, k(c('0'), "ctrl")),
     ];
     let mac = [
         (NewRow, k(c('t'), "cmd")),
@@ -7099,19 +7111,29 @@ fn each_command_has_its_key_on_each_system() {
         (Home, k(c('h'), "cmd+shift")),
         (NextRow, k(Key::Tab, "ctrl")),
         (PreviousRow, k(Key::Tab, "ctrl+shift")),
+        (Print, k(c('p'), "cmd")),
+        (Find, k(c('f'), "cmd")),
+        (FindNext, k(c('g'), "cmd")),
+        (FindPrevious, k(c('g'), "cmd+shift")),
+        (UseSelectionForFind, k(c('e'), "cmd")),
+        (ZoomIn, k(c('='), "cmd")),
+        (ZoomOut, k(c('-'), "cmd")),
+        (ActualSize, k(c('0'), "cmd")),
     ];
-    for (system, table) in [(System::Linux, linux), (System::Mac, mac)] {
-        assert_eq!(table.len(), Command::ALL.len());
-        for (command, key) in table {
-            assert_eq!(chord(system, command), key, "{system:?} {command:?}");
+    assert_eq!(mac.len(), Command::ALL.len());
+    assert_eq!(linux.len(), Command::ALL.len() - 1, "Use selection for find has no key on Linux");
+    for (system, table) in [(System::Linux, &linux[..]), (System::Mac, &mac[..])] {
+        for &(command, key) in table {
+            assert_eq!(chord(system, command), Some(key), "{system:?} {command:?}");
         }
     }
+    assert_eq!(chord(System::Linux, UseSelectionForFind), None, "no Linux browser has a key for it");
 }
 ```
 
 A key is the command it is the key of, and nothing else is a command:
 the other system's modifier, an extra modifier, the bare letter, and the
-keys that are T5's or the engine's own (find, copy) are none. This fails
+engine's own keys (copy) are none. This fails
 if a key is matched loosely (ignoring a modifier), or on the wrong
 system's modifier.
 
@@ -7120,7 +7142,9 @@ system's modifier.
 fn a_key_is_its_command_and_nothing_else_is_one() {
     for system in [System::Linux, System::Mac] {
         for command in Command::ALL {
-            assert_eq!(super::command(system, chord(system, command)), Some(command), "{system:?} {command:?}");
+            if let Some(key) = chord(system, command) {
+                assert_eq!(super::command(system, key), Some(command), "{system:?} {command:?}");
+            }
         }
     }
     let c = Key::Char;
@@ -7130,7 +7154,9 @@ fn a_key_is_its_command_and_nothing_else_is_one() {
         (System::Linux, k(c('t'), "ctrl+alt")),
         (System::Linux, k(c('w'), "ctrl+shift")),
         (System::Linux, k(c('t'), "")),
-        (System::Linux, k(c('f'), "ctrl")),
+        (System::Linux, k(c('e'), "ctrl")),
+        (System::Linux, k(c('f'), "ctrl+shift")),
+        (System::Linux, k(c('p'), "")),
         (System::Linux, k(c('c'), "ctrl")),
         (System::Linux, k(Key::Escape, "shift")),
         (System::Linux, k(Key::Tab, "")),
@@ -7265,10 +7291,12 @@ fn a_middle_click_or_a_ctrl_or_cmd_click_opens_behind() {
 ### The menus (the Mac)
 
 Every command with a key has one menu item (D180), in the menus D180
-lists it in: File (New row, Reopen closed row, Open address, Close row),
-View (the rows pane, Downloads, Reload, Stop), History (Back, Forward,
-Home) and Window (Next and Previous row). This fails if a command has no
-item, two, or one in another menu.
+lists it in: File (New row, Reopen closed row, Open address, Close row,
+Print…), Edit (Find…, Find Next, Find Previous, Use Selection for Find,
+after the Mac's own editing items), View (the rows pane, Downloads,
+Reload, Stop, Zoom In, Zoom Out, Actual Size), History (Back, Forward,
+Home) and Window (Next and Previous row), in the menu bar's order. This
+fails if a command has no item, two, or one in another menu.
 
 ```rust
 #[test]
@@ -7278,8 +7306,9 @@ fn every_command_has_one_menu_item_in_its_menu() {
     assert_eq!(
         menus,
         [
-            ("File", vec![NewRow, ReopenClosedRow, OpenAddress, CloseRow]),
-            ("View", vec![ToggleRows, ShowDownloads, Reload, Stop]),
+            ("File", vec![NewRow, ReopenClosedRow, OpenAddress, CloseRow, Print]),
+            ("Edit", vec![Find, FindNext, FindPrevious, UseSelectionForFind]),
+            ("View", vec![ToggleRows, ShowDownloads, Reload, Stop, ZoomIn, ZoomOut, ActualSize]),
             ("History", vec![Back, Forward, Home]),
             ("Window", vec![NextRow, PreviousRow]),
         ]
@@ -7327,7 +7356,12 @@ fn an_item_is_greyed_where_it_does_not_apply() {
     assert!(ui.rows.select("r4"));
     ui.bar(BarPage { url: "https://p2.example/".into(), can_go_back: true, ..BarPage::default() }, false, "");
     let on = enabled(&ui, System::Linux);
-    assert_eq!(on, always.iter().copied().chain([CloseRow, Home, Reload, Back, NextRow, PreviousRow]).collect(), "a web page");
+    let page_only = [Print, Find, FindNext, FindPrevious, UseSelectionForFind, ZoomIn, ZoomOut];
+    assert_eq!(
+        on,
+        always.iter().copied().chain([CloseRow, Home, Reload, Back, NextRow, PreviousRow]).chain(page_only).collect(),
+        "a web page: Actual Size is greyed at actual size"
+    );
     ui.bar(BarPage { url: "https://p2.example/".into(), loading: true, can_go_forward: true, ..BarPage::default() }, false, "");
     let on = enabled(&ui, System::Linux);
     assert!(on.contains(&Stop) && on.contains(&Forward) && !on.contains(&Back), "{on:?}");
@@ -7381,5 +7415,261 @@ fn the_panes_and_the_downloads_items_say_what_they_will_do() {
     assert_eq!(title(&ui, Command::ReopenClosedRow), "Reopen Closed Row");
     assert_eq!(title(&ui, Command::OpenAddress), "Open Address");
     assert_eq!(title(&ui, Command::NextRow), "Next Row");
+}
+```
+
+## Find, zoom and printing (D139; M5 part 2 T5)
+
+These tests check find in page, zoom and printing (`ui.md`, "Find, zoom
+and printing"), written before their code (M5 part 2, T5), against this
+shape:
+
+- `ZOOM_LEVELS` is the zoom's steps, Chrome's and Safari's between half
+  and three times; `DEFAULT_ZOOM` is actual size, 1, until T9's setting;
+  `Ui::default_zoom` is the level Actual Size goes back to and a page
+  starts at (the seam T9's Default zoom sets). `Ui::zoom(page, command)`
+  steps a page's zoom for Zoom In, Zoom Out or Actual Size and gives the
+  new level if it changed; `Ui::zoom_of(page)` is a page's level, each
+  page its own; `Ui::forget_closed()` drops the levels of pages that are
+  gone.
+- `Ui::find` is the find bar (`FindBar`): `open(page)` opens it for a
+  page (and gives it the keyboard), `close()` closes it and gives the page
+  it was for, `page()` is that page while open; `Ui::follow_find()`
+  closes it when the active viewer is no longer its page. Its `state`
+  (`FindState`) is what was searched and what the engine said:
+  `search(text)`, `found(bool)`, `counted(n)`, `step(forward)`, and
+  `status()`, the bar's words ("2 of 3", "No matches", or nothing).
+- `find_bar(page)` is the bar's place over a page's place;
+  `Arrangement::find` is it while the bar is open for the focused page.
+- `parse_find` reads the find bar's messages (`FindMessage`): `ready`,
+  `search` with its `text`, `next`, `previous` and `close`.
+
+### Zoom
+
+The zoom steps through Chrome's and Safari's levels, from half to three
+times, and stops at either end; Actual Size goes back to the default.
+Each page has its own level: zooming one leaves the others as they were.
+A level is held only while the page lives (not saved: D180's Default zoom
+is T9's). This fails if a step skips or repeats a level, goes past an
+end, or one page's zoom changes another's.
+
+```rust
+#[test]
+fn zoom_steps_through_the_browsers_levels_per_page() {
+    assert_eq!(ZOOM_LEVELS, [0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0]);
+    assert_eq!(DEFAULT_ZOOM, 1.0);
+    let mut ui = sample_ui();
+    assert_eq!(ui.default_zoom, DEFAULT_ZOOM);
+    assert_eq!(ui.zoom_of("p2"), 1.0, "a page starts at the default");
+    let mut ups = Vec::new();
+    while let Some(level) = ui.zoom("p2", Command::ZoomIn) {
+        ups.push(level);
+    }
+    assert_eq!(ups, [1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0], "up to three times, then no change");
+    assert_eq!(ui.zoom_of("p2"), 3.0);
+    assert_eq!(ui.zoom_of("e1"), 1.0, "another page keeps its own");
+    assert_eq!(ui.zoom("p2", Command::ActualSize), Some(1.0));
+    assert_eq!(ui.zoom("p2", Command::ActualSize), None, "at actual size already");
+    let mut downs = Vec::new();
+    while let Some(level) = ui.zoom("e1", Command::ZoomOut) {
+        downs.push(level);
+    }
+    assert_eq!(downs, [0.9, 0.8, 0.75, 0.67, 0.5], "down to half, then no change");
+    assert_eq!(ui.zoom_of("p2"), 1.0, "the first page's own, untouched");
+    assert_eq!(ui.zoom("e1", Command::Reload), None, "only the zoom's commands zoom");
+
+    ui.default_zoom = 1.25;
+    assert_eq!(ui.zoom_of("e3"), 1.25, "a page not zoomed is at the default (T9's seam)");
+    assert_eq!(ui.zoom("e1", Command::ActualSize), Some(1.25), "Actual Size is the default");
+    assert_eq!(ui.zoom("e1", Command::ZoomIn), Some(1.5));
+    ui.default_zoom = 1.0;
+    assert_eq!(ui.zoom("e3", Command::ZoomIn), Some(1.1));
+    assert!(ui.rows.close("e3"));
+    ui.forget_closed();
+    assert_eq!(ui.zoom_of("e3"), 1.0, "a closed page's level is gone");
+    assert_eq!(ui.zoom_of("e1"), 1.5, "a living page's is kept");
+}
+```
+
+Find, zoom and print apply to a web page only (D139): greyed for a
+terminal, the launcher, an error page and nothing shown. Zoom In is
+greyed at three times, Zoom Out at half, Actual Size at the default, as
+Safari greys them. This fails if one of them applies where it does
+nothing.
+
+```rust
+#[test]
+fn find_zoom_and_print_apply_to_a_web_page_only() {
+    use Command::*;
+    let ours = [Print, Find, FindNext, FindPrevious, UseSelectionForFind, ZoomIn, ZoomOut, ActualSize];
+    let mut ui = sample_ui();
+    for system in [System::Linux, System::Mac] {
+        assert!(ours.iter().all(|c| !enabled(&ui, system).contains(c)), "nothing shown");
+    }
+    assert!(ui.rows.select("r1"));
+    ui.bar(BarPage { folder: "~".into(), ..BarPage::default() }, false, "");
+    assert!(ours.iter().all(|c| !enabled(&ui, System::Linux).contains(c)), "a terminal");
+    ui.rows.new_launcher();
+    ui.bar(BarPage::default(), false, "");
+    assert!(ours.iter().all(|c| !enabled(&ui, System::Mac).contains(c)), "the launcher");
+    assert!(ui.rows.select("r4"));
+    ui.bar(BarPage { url: "https://p2.example/".into(), refused: true, can_reload: true, ..BarPage::default() }, false, "");
+    assert!(ours.iter().all(|c| !enabled(&ui, System::Linux).contains(c)), "an error page");
+    ui.bar(BarPage { url: "https://p2.example/".into(), ..BarPage::default() }, false, "");
+    let on = enabled(&ui, System::Mac);
+    assert!(ours.iter().all(|c| on.contains(c) == (*c != ActualSize)), "a web page at actual size: {on:?}");
+    while ui.zoom("p2", ZoomIn).is_some() {}
+    let on = enabled(&ui, System::Mac);
+    assert!(!on.contains(&ZoomIn) && on.contains(&ZoomOut) && on.contains(&ActualSize), "at the most: {on:?}");
+    while ui.zoom("p2", ZoomOut).is_some() {}
+    let on = enabled(&ui, System::Mac);
+    assert!(on.contains(&ZoomIn) && !on.contains(&ZoomOut) && on.contains(&ActualSize), "at the least: {on:?}");
+    let title = |c| items(&ui, System::Mac)[&c].title;
+    assert_eq!(
+        [Print, Find, FindNext, FindPrevious, UseSelectionForFind, ZoomIn, ZoomOut, ActualSize].map(title),
+        ["Print…", "Find…", "Find Next", "Find Previous", "Use Selection for Find", "Zoom In", "Zoom Out", "Actual Size"]
+    );
+}
+```
+
+Ctrl with `+` is Zoom In too on Linux, as in Chrome and Firefox there:
+Ctrl+Shift+= (which types `+`), and the keypad's `+`, and a layout whose
+`+` needs no Shift. This fails if only `=` zooms in.
+
+```rust
+#[test]
+fn ctrl_plus_zooms_in_on_linux() {
+    let c = Key::Char;
+    assert_eq!(super::command(System::Linux, k(c('+'), "ctrl+shift")), Some(Command::ZoomIn));
+    assert_eq!(super::command(System::Linux, k(c('+'), "ctrl")), Some(Command::ZoomIn));
+    assert_eq!(super::command(System::Linux, k(c('+'), "")), None);
+    assert_eq!(super::command(System::Linux, k(c('+'), "ctrl+alt")), None);
+}
+```
+
+### The find bar
+
+The find bar is a small strip over the top right of the page it finds
+in, hanging from the bar as the downloads panel does, `FIND_WIDTH` wide
+(less on a page too narrow for it, keeping `FIND_INSET` each side) and
+`FIND_HEIGHT` tall. It is open for one page, the active viewer: it is
+placed only while that page is focused and shown, and `follow_find`
+closes it once the active viewer is another (giving the page it was for,
+whose highlights go). Nothing else moves while it is open. This fails if
+the bar is placed over another page, pushes a page, or stays open for a
+page no longer active.
+
+```rust
+#[test]
+fn the_find_bar_hangs_over_its_page() {
+    assert_eq!((FIND_WIDTH, FIND_HEIGHT, FIND_INSET), (360, 40, 8));
+    let page = Rect { x: 300, y: BAR_HEIGHT, width: 900, height: 700 };
+    assert_eq!(find_bar(page), Rect { x: 300 + 900 - 8 - 360, y: BAR_HEIGHT, width: 360, height: 40 });
+    let narrow = Rect { x: 0, y: BAR_HEIGHT, width: 200, height: 700 };
+    assert_eq!(find_bar(narrow), Rect { x: 8, y: BAR_HEIGHT, width: 184, height: 40 });
+
+    let mut ui = Ui::new(Navigator::from_rows(vec![row("r1", "", page_of("a1"), Some(page_of("a2"))), row("r2", "", page_of("b1"), None)]), String::new());
+    assert!(ui.rows.select("r1"));
+    let closed = ui.layout(1200, 800);
+    assert_eq!(closed.find, None);
+    assert_eq!(ui.find.page(), None);
+    let focused = ui.rows.focused_page().unwrap().id.clone();
+    assert!(ui.find.open(&focused));
+    assert!(ui.find.keyboard(), "opening it gives it the keyboard");
+    assert!(!ui.find.open(&focused), "open already");
+    let open = ui.layout(1200, 800);
+    let at = ui.rows.focus_at().unwrap().1;
+    assert_eq!(open.find, Some(find_bar(open.pages[at])), "over the focused page's top right");
+    assert_eq!((open.pane, open.area, &open.pages, &open.dividers), (closed.pane, closed.area, &closed.pages, &closed.dividers));
+    assert_eq!(ui.follow_find(), None, "the active viewer is still its page");
+    ui.rows.click(1 - at);
+    assert_eq!(ui.follow_find(), Some(focused.clone()), "another page is active: closed, for its page");
+    assert_eq!(ui.find.page(), None);
+    assert_eq!(ui.layout(1200, 800).find, None);
+    let other = ui.rows.focused_page().unwrap().id.clone();
+    assert!(ui.find.open(&other));
+    ui.find.set_keyboard(false);
+    assert!(!ui.find.keyboard(), "a press elsewhere takes the keyboard from it");
+    assert!(ui.rows.select("r2"));
+    assert_eq!(ui.follow_find(), Some(other.clone()), "another row: closed");
+    assert!(ui.find.open("b1"));
+    assert_eq!(ui.find.close(), Some("b1".to_string()));
+    assert_eq!(ui.find.close(), None, "closed already");
+}
+```
+
+`page_of` is a web page with an id, for the find bar's rows.
+
+```rust
+fn page_of(id: &str) -> Page {
+    page(id, Kind::Page)
+}
+```
+
+What the bar says (`FindState::status`): nothing before the engine has
+answered, or with no text; "No matches" when it found none; "n of m"
+once it has counted, n moving with Next and Previous and wrapping round
+at either end, as the engine's own search wraps (WebKitGTK gives a count
+but not which match is current, so the bar counts its steps, as
+Epiphany's does); "n of more than 1000" past the count's limit. Where the
+engine gives no count (WKWebView), a match found shows nothing. A new
+search starts at the first match. This fails if the words don't follow
+what the engine said, or the place doesn't wrap.
+
+```rust
+#[test]
+fn the_find_bar_says_what_the_engine_found() {
+    let mut f = FindState::default();
+    assert_eq!(f.status(), "");
+    f.search("apple");
+    assert_eq!(f.status(), "", "the engine hasn't answered");
+    f.found(true);
+    assert_eq!(f.status(), "", "found, not counted (WKWebView gives no count)");
+    f.counted(3);
+    assert_eq!(f.status(), "1 of 3");
+    f.step(true);
+    assert_eq!(f.status(), "2 of 3");
+    f.step(true);
+    f.step(true);
+    assert_eq!(f.status(), "1 of 3", "wraps round after the last");
+    f.step(false);
+    assert_eq!(f.status(), "3 of 3", "and before the first");
+    f.search("apples");
+    assert_eq!(f.status(), "", "a new search starts afresh");
+    f.found(false);
+    f.counted(0);
+    assert_eq!(f.status(), "No matches");
+    f.step(true);
+    assert_eq!(f.status(), "No matches", "nothing to step to");
+    f.search("a");
+    f.found(true);
+    f.counted(MAX_FIND_MATCHES + 1);
+    assert_eq!(f.status(), "1 of more than 1000");
+    assert_eq!(MAX_FIND_MATCHES, 1000);
+    f.search("");
+    f.found(false);
+    assert_eq!(f.status(), "", "no text, no words");
+    assert_eq!(f.text(), "");
+}
+```
+
+The find bar's messages are its own, of a closed set, and a `search`
+holds its text, which may be empty (the field emptied). This fails if
+another view's message, or an unknown field, is taken.
+
+```rust
+#[test]
+fn the_find_bars_messages_are_its_own() {
+    assert_eq!(parse_find(r#"{"type":"ready"}"#), Some(FindMessage::Ready {}));
+    assert_eq!(parse_find(r#"{"type":"search","text":"apple pie"}"#), Some(FindMessage::Search { text: "apple pie".into() }));
+    assert_eq!(parse_find(r#"{"type":"search","text":""}"#), Some(FindMessage::Search { text: String::new() }));
+    assert_eq!(parse_find(r#"{"type":"next"}"#), Some(FindMessage::Next {}));
+    assert_eq!(parse_find(r#"{"type":"previous"}"#), Some(FindMessage::Previous {}));
+    assert_eq!(parse_find(r#"{"type":"close"}"#), Some(FindMessage::Close {}));
+    for bad in [r#"{"type":"navigate","input":"x"}"#, r#"{"type":"search"}"#, r#"{"type":"next","x":1}"#, "{", ""] {
+        assert_eq!(parse_find(bad), None, "{bad}");
+    }
+    let huge = format!(r#"{{"type":"search","text":"{}"}}"#, "a".repeat(MAX_MESSAGE_BYTES));
+    assert_eq!(parse_find(&huge), None, "over the size limit");
 }
 ```
