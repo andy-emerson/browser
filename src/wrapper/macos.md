@@ -515,7 +515,7 @@ clicks in a page were reported (`view-clicked` in the test log), and a
 click into the other half of a pair moved the focus to it (step 116).
 Unchecked on a Mac: the monitor's removal after its view goes, and the
 hit-test (the review of T3, round 2): that a press on the downloads panel
-over a page is not reported as the page's (manual check, step 96).
+over a page is not reported as the page's (manual check, step 90).
 
 ```rust
 pub fn on_click(view: &WebView, on: impl Fn() + 'static) {
