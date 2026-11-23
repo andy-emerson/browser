@@ -218,20 +218,30 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
     return c;
   }
 
-  // Puts `node`, a new or moved row's copy, in gap `g` of `latest`: just
-  // after the row above that gap, as drawn, or, at the top, just before
-  // the first row. Placed by its neighbour rather than by counting the
-  // drawn rows, since the list isn't redrawn during a drag and may be in
-  // an older order than `latest` (pane-ui-refresh's A).
-  function putInGap(node, g) {
+  // Puts `node`, a new or moved row's copy of folder `folder`, in gap `g`
+  // of `latest`: just after the nearest drawn row of the folder above the
+  // gap; with none (the gap at the folder's top), just before the nearest
+  // drawn row of the folder below it, so below the folder's heading; with
+  // neither, at the list's end. Placed by its neighbours rather than by
+  // counting the drawn rows, since the list isn't redrawn during a drag
+  // and may be in an older order than `latest` (pane-ui-refresh's A).
+  function putInGap(node, g, folder) {
     const rows = latest.rows;
-    const above = g > 0 ? elementOf(rows[g - 1].id) : null;
-    if (above) {
-      list.insertBefore(node, above.nextSibling);
-      return;
+    for (let i = Math.min(g, rows.length) - 1; i >= 0 && rows[i].folder === folder; i--) {
+      const el = elementOf(rows[i].id);
+      if (el) {
+        list.insertBefore(node, el.nextSibling);
+        return;
+      }
     }
-    const first = rows.length ? elementOf(rows[0].id) : null;
-    list.insertBefore(node, first);
+    for (let i = g; i < rows.length && rows[i].folder === folder; i++) {
+      const el = elementOf(rows[i].id);
+      if (el) {
+        list.insertBefore(node, el);
+        return;
+      }
+    }
+    list.appendChild(node);
   }
 
   // Shows the drop `t` would make (D179, as `target` works it out) in the
@@ -259,7 +269,7 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
     if (m.type === "move") {
       const el = elementOf(m.row);
       if (!el) return;
-      putInGap(copyOf(el, "preview-row"), t.gap);
+      putInGap(copyOf(el, "preview-row"), t.gap, t.folder);
       el.classList.add("away");
       return;
     }
@@ -275,7 +285,7 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
       holder.classList.add("preview");
       holder.dataset.mako = "preview-row";
       holder.appendChild(copy);
-      putInGap(holder, t.gap);
+      putInGap(holder, t.gap, t.folder);
     } else {
       const into = elementOf(m.row);
       if (!into) return;
@@ -392,7 +402,7 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
       if (!gapFor(s, g, rows[from].folder)) return null;
       const to = g > from ? g - 1 : g;
       if (to === from) return null;
-      return { gap: g, msg: { type: "move", row: drag.id, to } };
+      return { gap: g, folder: rows[from].folder, msg: { type: "move", row: drag.id, to } };
     }
     const from = rows.findIndex((r) => r.pages.some((p) => p.id === drag.id));
     if (from < 0) return null;
@@ -424,7 +434,7 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
       if (g === from || g === from + 1) return null;
       to = g > from ? g - 1 : g;
     }
-    return { gap: g, msg: { type: "move-out", page: drag.id, to } };
+    return { gap: g, folder: own.folder, msg: { type: "move-out", page: drag.id, to } };
   }
 
   // Each motion over the list shows its drop; a drop sends what it is
@@ -478,6 +488,7 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
         folder = r.folder;
         const h = document.createElement("div");
         h.className = "heading";
+        h.dataset.mako = "heading " + folder;
         h.textContent = folder;
         list.appendChild(h);
       }
