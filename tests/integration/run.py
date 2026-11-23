@@ -7044,6 +7044,7 @@ def scenario_active_viewer():
         got["pane"] = {i["mako"]: i.get("current") for i in ui if i.get("view") == "pane"
                        and (i.get("mako", "").startswith("pill ") or i.get("mako", "").startswith("row "))}
         got["pills"] = {i["mako"][5:]: i.get("rect") for i in ui if i.get("view") == "pane" and i.get("mako", "").startswith("pill ")}
+        got["closes"] = {i["mako"][6:]: i.get("rect") for i in ui if i.get("view") == "pane" and i.get("mako", "").startswith("close ")}
         seen["states"].append(got)
         return got
 
@@ -7179,6 +7180,10 @@ def scenario_active_viewer():
                 else (v.get("term") is False and v.get("outline") is True)
             check(f"active viewer, {label}: the terminal's block caret is {'solid' if terminal else 'hollow'}",
                   caret, v)
+    for s in states:
+        bad = pills_apart(s.get("pills") or {}, s.get("closes") or {})
+        check(f"active viewer, {s['label']}: in each row of several, the pills stand apart, each with its close button "
+              "inside it (an even border for every pill)", s.get("pills") is not None and bad == [], bad)
     kinds = dict(seen.get("kinds") or [])
     icons = {"launcher": "svg#kind-launcher", "page": "svg#kind-page", "terminal": "svg#kind-terminal"}
     for kind in ("launcher", "page", "terminal"):
@@ -7190,6 +7195,29 @@ def scenario_active_viewer():
           "o16-42" in typed and bool(seen.get("typed_inputs")), (typed[-200:], len(seen.get("typed_inputs") or [])))
     check("active viewer: nothing is dimmed in any arrangement (no `dimmed` in the log)",
           not any("dimmed" in e["detail"] for e in ev if e["event"] in ("arrange", "focus")))
+
+
+def pills_apart(pills, closes):
+    """The faults among the pane's pills (ui-rects rects, window
+    coordinates): in each row (pills sharing a top), neighbours that touch
+    or overlap (less than 2 px apart, so one's border can't show whole),
+    and close buttons not wholly inside their own pill. [] when none."""
+    bad = []
+    rows = {}
+    for page, r in pills.items():
+        if isinstance(r, list):
+            rows.setdefault(round(r[1] + r[3] / 2), []).append((r[0], page, r))
+    for line in rows.values():
+        line.sort()
+        for (_, a, ra), (_, b, rb) in zip(line, line[1:]):
+            if rb[0] - (ra[0] + ra[2]) < 2:
+                bad.append(("touch", a, b, ra, rb))
+    for page, c in closes.items():
+        r = pills.get(page)
+        if isinstance(c, list) and isinstance(r, list) and not (
+                c[0] >= r[0] and c[1] >= r[1] and c[0] + c[2] <= r[0] + r[2] + 0.5 and c[1] + c[3] <= r[1] + r[3] + 0.5):
+            bad.append(("close outside", page, c, r))
+    return bad
 
 
 def kind_icons(st, label, sent, after):
