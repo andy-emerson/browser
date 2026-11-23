@@ -76,7 +76,7 @@ the browser's keys (under "The keys").
 pub struct Container {
     fixed: gtk::Fixed,
     outline: Painted<Outline>,
-    clear: Painted<[Option<Rect>; 2]>,
+    clear: Painted<[Option<Rect>; 3]>,
     focused: Focused,
     keys: Rc<Keys>,
 }
@@ -137,9 +137,9 @@ or the place left out, or none.
 ```rust
 type Painted<T> = Rc<Cell<Option<T>>>;
 
-fn new_outline(fixed: &gtk::Fixed) -> (Painted<Outline>, Painted<[Option<Rect>; 2]>) {
+fn new_outline(fixed: &gtk::Fixed) -> (Painted<Outline>, Painted<[Option<Rect>; 3]>) {
     let outline: Painted<Outline> = Rc::default();
-    let clear: Painted<[Option<Rect>; 2]> = Rc::default();
+    let clear: Painted<[Option<Rect>; 3]> = Rc::default();
     let (shown, kept) = (outline.clone(), clear.clone());
     fixed.connect_local("draw", true, move |args| {
         let cr = args[1].get::<gtk::cairo::Context>().expect("draw is given a cairo context");
@@ -183,12 +183,12 @@ fn bands(r: Rect, b: f64) -> [(f64, f64, f64, f64); 4] {
 ```
 
 `outline` sets the outline to paint, none for none, and `keep_clear` the
-places it leaves out, the shown find bar's and downloads panel's, each or
+places it leaves out, the shown find bar's, downloads panel's and popup's, each or
 none; each has the `Fixed` drawn again where it changed.
 
 ```rust
 impl Container {
-    pub fn keep_clear(&self, clear: [Option<Rect>; 2]) {
+    pub fn keep_clear(&self, clear: [Option<Rect>; 3]) {
         let clear = clear.iter().any(Option::is_some).then_some(clear);
         if self.clear.get() != clear {
             self.clear.set(clear);
@@ -4692,7 +4692,7 @@ pub fn watch_wake(woke: impl Fn() + Send + 'static, listening: impl FnOnce(&'sta
 
 ## The menu bar
 
-Linux has no menu bar (D180: its ☰ menu at the bar's right end is T9's).
+Linux has no menu bar (D180): its ☰ menu, at the bar's right end, is a view of the browser's own (`main.md`, "The popup"), which the bar's state's `menu_button` puts there.
 The browser's keys are taken by the container itself (under "The keys"),
 and the keyboard's copy, paste and select-all need no menu here:
 WebKitGTK takes Ctrl+C, Ctrl+V and the rest itself. So `menu_bar` makes

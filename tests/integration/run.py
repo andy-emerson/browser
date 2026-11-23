@@ -14117,6 +14117,24 @@ def popup_rects(st, label):
     return {i.get("mako"): i for i in items if isinstance(i, dict)} if isinstance(items, list) else None
 
 
+def popup_settled(st, section, place, what, reads=40):
+    """Reads the popup's elements until its page is laid out for its place:
+    section (section#menu, #clear or #shortcuts) as wide as place, at its
+    left. The view is moved and sized at once, and WebKit lays its page out
+    for the new size a little later (seen: the menu's items read as 1200
+    px wide, the window's, just after it opened), so a click placed by a
+    read before then misses. Each read waits for the last one's answer; no
+    timer. Returns the items, or the last read with a failed check."""
+    items = None
+    for n in range(reads):
+        items = popup_rects(st, f"{what}, settling {n}")
+        r = (items or {}).get(section, {}).get("rect")
+        if isinstance(r, list) and abs(r[0] - place[0]) <= 0.5 and abs(r[2] - place[2]) <= 0.5:
+            return items
+    check(f"the popup laid out for its place ({what})", False, (items or {}).get(section))
+    return items
+
+
 def popup_opened(kind, after, what):
     """Waits for the popup to be told it shows `kind` (menu, clear-data,
     shortcuts) and arranged for it, and to have the keyboard; returns the
@@ -14148,7 +14166,7 @@ def open_menu(st, wid, what):
     if not (v is True and isinstance(r, list)):
         return None, None
     arr = popup_opened("menu", click_at(wid, r), what)
-    return (arr, popup_rects(st, what)) if arr else (None, None)
+    return (arr, popup_settled(st, "section#menu", MENU_PANEL, what)) if arr else (None, None)
 
 
 def menu_greyed(items):
@@ -14367,12 +14385,21 @@ def clear_choose(st, wid, keep, what):
     """In the open Clear Browsing Data… panel, unchecks by real clicks
     every choice not in `keep` (they all start checked), and reads it back:
     returns the panel's items, or None."""
-    items = popup_rects(st, f"clear, {what}") or {}
+    items = popup_settled(st, "section#clear", CLEAR_PANEL, f"clear, {what}") or {}
+    want = {}
     for name in ("history", "cookies", "cache"):
         i = items.get(f"input#clear-{name}") or {}
+        want[name] = i.get("checked") is True and name in keep
         if name not in keep and i.get("checked") is True and i.get("rect"):
             click_at(wid, i["rect"])
-    return popup_rects(st, f"clear, chosen, {what}")
+    # The clicks reach the page a little after xdotool returns: read until
+    # it shows them (each read waits for the last one's answer).
+    chosen = None
+    for n in range(40):
+        chosen = popup_rects(st, f"clear, chosen, {what}, {n}") or {}
+        if all((chosen.get(f"input#clear-{k}") or {}).get("checked") is v for k, v in want.items()):
+            break
+    return chosen
 
 
 def scenario_clear_browsing_data():
@@ -14526,7 +14553,7 @@ def scenario_shortcuts():
         s["arr"] = popup_opened("shortcuts", click_at(wid, r), "shortcuts")
         if not s["arr"]:
             return
-        s["items"] = popup_rects(st, "the shortcuts")
+        s["items"] = popup_settled(st, "section#shortcuts", SHORTCUTS_PANEL, "the shortcuts")
         t = time.time()
         xdo("key", "Escape")
         s["closed"] = popup_closed(t, "by Escape")

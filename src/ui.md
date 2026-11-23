@@ -40,8 +40,11 @@ what it means:
    (`History`, D168).
 9. **The keys** (D166, D180) are which command each key is on each
    system, which a page may never take, where a key goes by what holds
-   the keyboard, and the Mac's menus that carry them (`Command`, `route`,
-   `MENUS`).
+   the keyboard, the menus that carry them on each system (the Mac's
+   menu bar, Linux's ☰ menu), how each system writes a key, the Keyboard
+   Shortcuts window's lists, and the view that shows the ☰ menu and the
+   panels it opens (`Command`, `route`, `menus`, `key_label`,
+   `shortcuts`, `Popup`).
 10. **Find, zoom and printing** (D139) are the zoom's steps and each
     page's level, and the find bar's state, place and messages
     (`ZOOM_LEVELS`, `FindBar`, `FindAnswer`, `find_bar`, `FindMessage`).
@@ -1366,6 +1369,10 @@ An arrangement is a rectangle for every view on screen:
 - `find`: the find bar (D139), a trusted view of its own over the top
   right of the page it finds in, or `None` while it is closed (`find_bar`,
   under "Find, zoom and printing"). The downloads panel lies over it.
+- `popup`: the ☰ menu, Clear Browsing Data… or Keyboard Shortcuts
+  (D180), whichever is open, in a trusted view of its own over the
+  others, or `None` while none is (`popup_panel`, under "The keys"). It
+  is never open with the downloads panel.
 
 ```rust
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1377,6 +1384,7 @@ pub struct Arrangement {
     pub dividers: Vec<Rect>,
     pub downloads: Option<Rect>,
     pub find: Option<Rect>,
+    pub popup: Option<Rect>,
 }
 ```
 
@@ -1424,7 +1432,7 @@ fn arrange_under(bar: u32, window_width: u32, window_height: u32, pane_open: boo
     };
     let pane = pane_open.then_some(Rect { x: 0, y: bar, width: PANE_WIDTH, height: below });
     let bar = Rect { x: 0, y: 0, width, height: bar };
-    Arrangement { bar, pane, area, pages, dividers, downloads: None, find: None }
+    Arrangement { bar, pane, area, pages, dividers, downloads: None, find: None, popup: None }
 }
 ```
 
@@ -1459,9 +1467,11 @@ The downloads panel (D172) drops from the bar's Downloads button, over
 the page rather than pushing it down, as other browsers' downloads
 panels do: a view of its own (`assets/chrome/downloads.html`), its top
 at the bar's bottom, `DOWNLOADS_WIDTH` wide and `DOWNLOADS_HEIGHT` tall,
-its right edge under the button's, which is the bar's last control
-(D171), `DOWNLOADS_INSET` (the bar's own padding, the `nav` rule in
-`index.html`) from the window's right edge. Nothing else moves while it is
+its right edge under the button's. On the Mac that is the bar's last
+control (D171), `DOWNLOADS_INSET` (the bar's own padding, the `nav` rule
+in `index.html`) from the window's right edge; on Linux the ☰ menu's
+button comes after it (D180), so the panel's edge is one button further
+in (`BUTTON_STEP`: a 34 px button and the 4 px gap before the next). Nothing else moves while it is
 open. It is placed by the window's width alone, laid out as the minimum
 for a smaller window, like everything else; it fits below the bar at the
 minimum size, so it is never cut. Its height is fixed, not its list's:
@@ -1472,10 +1482,12 @@ from its page first, and a list longer than it scrolls inside it.
 pub const DOWNLOADS_WIDTH: u32 = 380;
 pub const DOWNLOADS_HEIGHT: u32 = 240;
 pub const DOWNLOADS_INSET: u32 = 8;
+pub const BUTTON_STEP: u32 = 38;
 
-pub fn downloads_panel(window_width: u32) -> Rect {
+pub fn downloads_panel(system: System, window_width: u32) -> Rect {
     let width = window_width.max(MIN_WIDTH);
-    Rect { x: width - DOWNLOADS_INSET - DOWNLOADS_WIDTH, y: BAR_HEIGHT, width: DOWNLOADS_WIDTH, height: DOWNLOADS_HEIGHT }
+    let menu = if system == System::Linux { BUTTON_STEP } else { 0 };
+    Rect { x: width - DOWNLOADS_INSET - menu - DOWNLOADS_WIDTH, y: BAR_HEIGHT, width: DOWNLOADS_WIDTH, height: DOWNLOADS_HEIGHT }
 }
 ```
 
@@ -1493,7 +1505,8 @@ pane open (300 wide, D181) the content keeps at least 200 pixels. At 500
 the bar's address field is narrowest: by the bar's CSS (eight 34-pixel
 buttons, 4-pixel gaps, 8 pixels of padding each side and the field's own
 4-pixel margins) it is 172 pixels wide, 38 fewer since Home (D169) joined
-the bar; computed, not measured. Main gives
+the bar, and on Linux 134, 38 fewer again for the ☰ button (D180);
+computed, not measured. Main gives
 the window this as its minimum size, but a minimum size is only a request
 to the window system (on X11 a hint a window manager may ignore), so
 `arrange` lays out any smaller window as described above rather than rely
@@ -1648,7 +1661,10 @@ It may also open or close the
 downloads panel with its button (`toggle-downloads`), and close it
 (`close-downloads`), which a press anywhere in the bar but on that
 button does while it is open (D172). The panel's own controls are the
-panel's messages, below.
+panel's messages, below. On Linux the ☰ button opens or closes the menu
+(`toggle-menu`, D180), and a press anywhere else in the bar while the
+menu, or a panel it opened, is open closes it (`close-popup`). The
+menu's items are the popup's messages, below: the bar can't choose one.
 The notice icon at the field's right end (D141) asks for its panel, which
 shows the notice, to open or close (`notice-panel`, with `open`); main
 decides, makes the bar's view tall enough for it, and tells the bar's
@@ -1670,6 +1686,8 @@ pub enum ChromeMessage {
     ToggleTrust {},
     ToggleDownloads {},
     CloseDownloads {},
+    ToggleMenu {},
+    ClosePopup {},
     NoticePanel { open: bool },
 }
 ```
@@ -1900,6 +1918,11 @@ page reads (`assets/chrome/index.html`).
   pages; a refused address's has nothing to reload. Main sets it only for
   a failed load's error page, and the bar's page reads it only while
   `refused` is set: a page's own Reload it judges by its address.
+- `menu_button` is set where the bar has the ☰ menu's button at its
+  right end: on Linux, which has no menu bar (D180). The Mac's menus are
+  its menu bar's, and its bar has no such button. It is the system's, so
+  it never changes in a run: the button is there from the bar's first
+  state, and never comes or goes (D121).
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1921,6 +1944,7 @@ pub struct ChromeState {
     pub refused: bool,
     pub can_go_home: bool,
     pub can_reload: bool,
+    pub menu_button: bool,
 }
 ```
 
@@ -2339,6 +2363,8 @@ bar's state are computed with:
   while it is open, the downloads panel shows it (`downloads_panel`).
 - `icons`, each page's icon (D170) as the pane is sent it, by page id: in
   memory only, for as long as the page's view keeps it (`set_icon`).
+- `popup`, which of the ☰ menu, Clear Browsing Data… and Keyboard
+  Shortcuts is open, if one is (D180; `open_popup`, under "The keys").
 
 A `Ui` starts from the navigator as read, with the notice reading it left;
 if there is one, the pane opens so that the user sees it. Main changes the
@@ -2368,6 +2394,7 @@ pub struct Ui {
     pub default_zoom: f64,
     pub find: FindBar,
     icons: std::collections::HashMap<String, String>,
+    popup: Option<Popup>,
 }
 
 impl Ui {
@@ -2385,6 +2412,7 @@ impl Ui {
             default_zoom: DEFAULT_ZOOM,
             find: FindBar::default(),
             icons: std::collections::HashMap::new(),
+            popup: None,
         }
     }
 
@@ -2421,7 +2449,9 @@ impl Ui {
 taller while the notice panel is open (`bar_height`), the downloads panel
 over the rest while it is open (`downloads_panel`; it wins if both are
 asked for, and the notice panel's room is then not given, since main
-closes one when the other opens), the pane if open, and the selected
+closes one when the other opens), the popup's open menu or panel over
+everything (`popup_panel`, for this system; the notice panel's room is
+not given then either), the pane if open, and the selected
 row's page, full width, or its pages
 side by side at `edges`, the find bar over its page while it is open for
 the focused page (`find_bar`), with a divider between each two (D37, D39, D177).
@@ -2451,12 +2481,13 @@ impl Ui {
             _ => Content::Split { edges: self.edges.clone() },
         };
         let open = self.downloads.is_open();
-        let bar = bar_height(window_height, self.notice_open && !open);
-        let downloads = open.then(|| downloads_panel(window_width));
+        let bar = bar_height(window_height, self.notice_open && !open && self.popup.is_none());
+        let downloads = open.then(|| downloads_panel(SYSTEM, window_width));
+        let popup = self.popup.map(|p| popup_panel(SYSTEM, p, window_width, window_height));
         let a = arrange_under(bar, window_width, window_height, self.pane_open, content);
         let focused = self.rows.focused_page().map(|p| p.id.as_str());
         let find = self.find.page().filter(|&p| Some(p) == focused).and_then(|_| self.rows.focus_at()).and_then(|(_, at)| a.pages.get(at)).map(|&r| find_bar(r));
-        Arrangement { downloads, find, ..a }
+        Arrangement { downloads, find, popup, ..a }
     }
 
     pub fn drag_divider(&mut self, window_width: u32, divider: usize, x: f64) -> bool {
@@ -2696,6 +2727,7 @@ impl Ui {
             refused: page.refused,
             can_go_home: self.can_go_home(page.refused),
             can_reload: page.can_reload,
+            menu_button: SYSTEM == System::Linux,
         };
         if notice.is_empty() && self.last_bar.as_ref() == Some(&state) {
             return None;
@@ -3910,14 +3942,19 @@ with what each item says and whether it applies. Main acts on a command
 
 Find, zoom and print (T5, D139) are commands like the others, with
 their keys and items; what they do is under "Find, zoom and printing",
-below. The rest of D180's menus are T9's: each is one more `Command`, its
-key and its item, the same way.
+below. T9 adds the menus' other items the same way: Clear Browsing
+Data… and Keyboard Shortcuts (part a), each a `Command` with an item and
+no key, and Settings… (part b). Linux shows the same items in its ☰
+menu (D180), in a view of the browser's own ("The ☰ menu and the
+panels", below).
 
 ### The commands
 
-Each of the browser's commands that has a key. Its `name` is how the test
-log names it and the Mac's menu item's id, which `from_name` reads back;
-`ALL` lists them, in the menus' order.
+Each of the browser's commands: every one that has a key, and the menus'
+items that open a panel and have none (Clear Browsing Data… and Keyboard
+Shortcuts, D180, as Safari and Chrome give them none). Its `name` is how
+the test log names it, the Mac's menu item's id and the ☰ menu's, which
+`from_name` reads back; `ALL` lists them, in the menus' order.
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -3943,10 +3980,12 @@ pub enum Command {
     ZoomIn,
     ZoomOut,
     ActualSize,
+    ClearBrowsingData,
+    KeyboardShortcuts,
 }
 
 impl Command {
-    pub const ALL: [Command; 21] = [
+    pub const ALL: [Command; 23] = [
         Command::NewRow,
         Command::ReopenClosedRow,
         Command::OpenAddress,
@@ -3966,8 +4005,10 @@ impl Command {
         Command::Back,
         Command::Forward,
         Command::Home,
+        Command::ClearBrowsingData,
         Command::NextRow,
         Command::PreviousRow,
+        Command::KeyboardShortcuts,
     ];
 
     pub fn name(self) -> &'static str {
@@ -3993,6 +4034,8 @@ impl Command {
             Command::ZoomIn => "zoom-in",
             Command::ZoomOut => "zoom-out",
             Command::ActualSize => "actual-size",
+            Command::ClearBrowsingData => "clear-browsing-data",
+            Command::KeyboardShortcuts => "keyboard-shortcuts",
         }
     }
 
@@ -4086,7 +4129,8 @@ Ctrl+J for the downloads (Chrome's). T5's are Safari's on the Mac (⌘P,
 Safari's menu shows as ⌘+, ⌘- and ⌘0) and Chrome's and Firefox's on
 Linux (Ctrl+P, Ctrl+F, Ctrl+G and Ctrl+Shift+G, Ctrl+=, Ctrl+- and
 Ctrl+0). No Linux browser has a key for Use selection for find, so it
-has none there (`None`). `command` is the command a key is, if any:
+has none there (`None`); nor do Clear Browsing Data… and Keyboard
+Shortcuts, on either system. `command` is the command a key is, if any:
 exactly that key and those modifiers; and on Linux Ctrl with `+` too,
 with or without Shift, as Zoom In: Chrome and Firefox take Ctrl++ there,
 which is Ctrl+Shift+= on a US keyboard, the keypad's `+`, or a key of
@@ -4121,7 +4165,7 @@ pub fn chord(system: System, command: Command) -> Option<Chord> {
         Command::FindNext => (Key::Char('g'), accel(false)),
         Command::FindPrevious => (Key::Char('g'), accel(true)),
         Command::UseSelectionForFind if mac => (Key::Char('e'), accel(false)),
-        Command::UseSelectionForFind => return None,
+        Command::UseSelectionForFind | Command::ClearBrowsingData | Command::KeyboardShortcuts => return None,
         Command::ZoomIn => (Key::Char('='), accel(false)),
         Command::ZoomOut => (Key::Char('-'), accel(false)),
         Command::ActualSize => (Key::Char('0'), accel(false)),
@@ -4158,8 +4202,9 @@ What holds the keyboard decides where a command's key goes (D166):
   reserved ones included (Ctrl+W deletes a word).
 - `Holder::Ours`, one of the browser's own views (the bar, which holds the
   keyboard for the launcher, D118; the pane; an error page; a page's
-  dialog): every key is the browser's at once, but Escape, which is the
-  view's own (it ends the field's edit, or answers a dialog).
+  dialog; the popup, D180): every key is the browser's at once, but
+  Escape, which is the view's own (it ends the field's edit, answers a
+  dialog, or closes the ☰ menu or its panel).
 
 That is Linux. On the Mac every command is a menu item, and the menu
 takes its key before any view does (wry's web view hands every ⌘ key to
@@ -4229,16 +4274,26 @@ pub fn opens_behind(system: System, button: Button, mods: Mods) -> bool {
 }
 ```
 
-### The Mac's menus
+### The menus
 
-The menus holding the commands, in D180's menus and order (`None` a
-separator), in the menu bar's order; the Mac's wrapper builds each after
-the app menu, the Edit menu's items after the Mac's own editing items
-(`macos.md`, "The menu bar"). Every command has one item there (D180).
-T9 adds D180's other items.
+The menus holding the commands, D180's on each system (`menus`), each
+with its items in order (`None` a separator). On the Mac, the menu bar's
+menus after the app menu: File, Edit, View, History, Window and Help;
+the Mac's wrapper builds each, the Edit menu's items after the Mac's own
+editing items, and adds the Mac's own items to the others (`macos.md`,
+"The menu bar"). Settings… is the app menu's, there (T9 part b). On
+Linux, the ☰ menu: one menu holding the same items in the same groups,
+each group a section, with a line between sections and none inside one,
+as GNOME's menus and Firefox's and Chrome's ☰ menus on Linux group their
+items (sections of one menu, not submenus: every item one press away),
+and without Use Selection for Find, which has no key there (no Linux
+browser has the command). Every command with a key has one item there
+(D180); the two without one open their panels.
 
 ```rust
-pub const MENUS: &[(&str, &[Option<Command>])] = &[
+pub type Menus = &'static [(&'static str, &'static [Option<Command>])];
+
+const MAC_MENUS: Menus = &[
     (
         "File",
         &[
@@ -4267,9 +4322,40 @@ pub const MENUS: &[(&str, &[Option<Command>])] = &[
             Some(Command::ActualSize),
         ],
     ),
-    ("History", &[Some(Command::Back), Some(Command::Forward), Some(Command::Home)]),
+    ("History", &[Some(Command::Back), Some(Command::Forward), Some(Command::Home), None, Some(Command::ClearBrowsingData)]),
     ("Window", &[Some(Command::NextRow), Some(Command::PreviousRow)]),
+    ("Help", &[Some(Command::KeyboardShortcuts)]),
 ];
+
+// T9 part b: Settings… (`Command::Settings`, Ctrl+,) goes first in the
+// last section, before Keyboard Shortcuts, as GNOME's menus put
+// Preferences beside Keyboard Shortcuts.
+const LINUX_MENU: Menus = &[
+    ("File", &[Some(Command::NewRow), Some(Command::ReopenClosedRow), Some(Command::OpenAddress), Some(Command::CloseRow), Some(Command::Print)]),
+    ("Edit", &[Some(Command::Find), Some(Command::FindNext), Some(Command::FindPrevious)]),
+    (
+        "View",
+        &[
+            Some(Command::ToggleRows),
+            Some(Command::ShowDownloads),
+            Some(Command::Reload),
+            Some(Command::Stop),
+            Some(Command::ZoomIn),
+            Some(Command::ZoomOut),
+            Some(Command::ActualSize),
+        ],
+    ),
+    ("History", &[Some(Command::Back), Some(Command::Forward), Some(Command::Home), Some(Command::ClearBrowsingData)]),
+    ("Window", &[Some(Command::NextRow), Some(Command::PreviousRow)]),
+    ("Help", &[Some(Command::KeyboardShortcuts)]),
+];
+
+pub fn menus(system: System) -> Menus {
+    match system {
+        System::Mac => MAC_MENUS,
+        System::Linux => LINUX_MENU,
+    }
+}
 ```
 
 `menu_items` is each command's item as it is now: its title, and whether
@@ -4285,7 +4371,8 @@ button is (`can_go_home`, below). Reopen needs a page kept
 aren't the terminal's (above). Find, zoom and print apply to a web page
 only (D139: with an address shown, not its error page), as Reload does;
 Zoom In not at the last zoom level, Zoom Out not at the first, and Actual
-Size not at the default, as Safari greys them. The others always apply. The rows pane's
+Size not at the default, as Safari greys them. The others always apply,
+Clear Browsing Data… and Keyboard Shortcuts among them. The rows pane's
 and the downloads' items say what they will do, Show while closed and
 Hide while open, as the Mac's own Show and Hide items do.
 
@@ -4309,7 +4396,12 @@ impl Ui {
             .into_iter()
             .map(|command| {
                 let enabled = match command {
-                    Command::NewRow | Command::OpenAddress | Command::ToggleRows | Command::ShowDownloads => true,
+                    Command::NewRow
+                    | Command::OpenAddress
+                    | Command::ToggleRows
+                    | Command::ShowDownloads
+                    | Command::ClearBrowsingData
+                    | Command::KeyboardShortcuts => true,
                     Command::ReopenClosedRow => self.rows.can_reopen(),
                     Command::CloseRow => focused.is_some(),
                     Command::Home => self.can_go_home(bar.is_some_and(|b| b.refused)),
@@ -4330,31 +4422,452 @@ impl Ui {
 
     fn title(&self, command: Command) -> &'static str {
         match command {
-            Command::NewRow => "New Row",
-            Command::ReopenClosedRow => "Reopen Closed Row",
-            Command::OpenAddress => "Open Address",
-            Command::CloseRow => "Close Row",
             Command::ToggleRows if self.pane_open => "Hide Rows",
-            Command::ToggleRows => "Show Rows",
             Command::ShowDownloads if self.downloads.is_open() => "Hide Downloads",
-            Command::ShowDownloads => "Show Downloads",
-            Command::Reload => "Reload Page",
-            Command::Stop => "Stop",
-            Command::Back => "Back",
-            Command::Forward => "Forward",
-            Command::Home => "Home",
-            Command::NextRow => "Next Row",
-            Command::PreviousRow => "Previous Row",
-            Command::Print => "Print…",
-            Command::Find => "Find…",
-            Command::FindNext => "Find Next",
-            Command::FindPrevious => "Find Previous",
-            Command::UseSelectionForFind => "Use Selection for Find",
-            Command::ZoomIn => "Zoom In",
-            Command::ZoomOut => "Zoom Out",
-            Command::ActualSize => "Actual Size",
+            _ => title(command),
         }
     }
+}
+```
+
+`title` is a command's title where it has one alone: the rows pane's
+and the downloads' Show, and every other's own, which the Keyboard
+Shortcuts window lists them by, the toggles as "Show or Hide".
+
+```rust
+fn title(command: Command) -> &'static str {
+    match command {
+        Command::NewRow => "New Row",
+        Command::ReopenClosedRow => "Reopen Closed Row",
+        Command::OpenAddress => "Open Address",
+        Command::CloseRow => "Close Row",
+        Command::ToggleRows => "Show Rows",
+        Command::ShowDownloads => "Show Downloads",
+        Command::Reload => "Reload Page",
+        Command::Stop => "Stop",
+        Command::Back => "Back",
+        Command::Forward => "Forward",
+        Command::Home => "Home",
+        Command::NextRow => "Next Row",
+        Command::PreviousRow => "Previous Row",
+        Command::Print => "Print…",
+        Command::Find => "Find…",
+        Command::FindNext => "Find Next",
+        Command::FindPrevious => "Find Previous",
+        Command::UseSelectionForFind => "Use Selection for Find",
+        Command::ZoomIn => "Zoom In",
+        Command::ZoomOut => "Zoom Out",
+        Command::ActualSize => "Actual Size",
+        Command::ClearBrowsingData => "Clear Browsing Data…",
+        Command::KeyboardShortcuts => "Keyboard Shortcuts",
+    }
+}
+```
+
+### How a key is written
+
+`key_label` writes a key as the system writes it in its menus, for the
+☰ menu and the Keyboard Shortcuts window. On Linux, as GTK's, Firefox's
+and Chrome's menus there: the modifiers by name, Ctrl, Alt, Shift and
+Super in that order, then the key, joined with `+`; a letter in upper
+case, Escape as `Esc`, the arrows and Home by name; and Zoom In's `=`
+as `+`, since Ctrl++ is Zoom In there too (`command`) and Firefox writes
+it so (`=` is no other command's key). On the Mac, as AppKit draws a key
+equivalent in a menu: ⌃⌥⇧⌘ in that order, then the key, with Tab as ⇥,
+Escape as ⎋, the arrows as ← and →, and Home as ↖.
+
+```rust
+pub fn key_label(system: System, chord: Chord) -> String {
+    let m = chord.mods;
+    let mac = system == System::Mac;
+    let key = match chord.key {
+        Key::Tab if mac => "⇥".to_string(),
+        Key::Escape if mac => "⎋".to_string(),
+        Key::Left if mac => "←".to_string(),
+        Key::Right if mac => "→".to_string(),
+        Key::Home if mac => "↖".to_string(),
+        Key::Tab => "Tab".to_string(),
+        Key::Escape => "Esc".to_string(),
+        Key::Left => "Left".to_string(),
+        Key::Right => "Right".to_string(),
+        Key::Home => "Home".to_string(),
+        Key::Char('=') if !mac => "+".to_string(),
+        Key::Char(c) => c.to_uppercase().collect(),
+    };
+    if mac {
+        let mods = [(m.ctrl, "⌃"), (m.alt, "⌥"), (m.shift, "⇧"), (m.command, "⌘")];
+        let mut label: String = mods.iter().filter(|(on, _)| *on).map(|(_, s)| *s).collect();
+        label.push_str(&key);
+        label
+    } else {
+        let mods = [(m.ctrl, "Ctrl"), (m.alt, "Alt"), (m.shift, "Shift"), (m.command, "Super")];
+        let mut parts: Vec<&str> = mods.iter().filter(|(on, _)| *on).map(|(_, s)| *s).collect();
+        parts.push(&key);
+        parts.join("+")
+    }
+}
+```
+
+### The keyboard shortcuts
+
+The Keyboard Shortcuts window (D180) lists Mako's keys per viewer, made
+here from the bindings themselves (`chord` and `route`), so there is no
+second list to drift from them, and the shell's common keys, marked as
+the shell's: they are the shell's own, not Mako's, and have no menu
+items (D180).
+
+- **Web pages and PDFs**: every command with a key, in `Command::ALL`'s
+  order, each marked where a page may use the key first (`page_first`:
+  `Route::AfterPage`, as in Chrome).
+- **The launcher**: the keys that reach the browser there
+  (`Holder::Ours`), but those that act on a web page only (`web_only`:
+  Reload, Stop, Back, Forward, Print, find and zoom) and Home, which does
+  nothing on the launcher.
+- **A terminal**: the keys that reach the browser while it is active
+  (`Holder::Terminal`), but those acting on a web page only. On Linux
+  that is none (every key is the terminal's, D166), and the group says
+  so in words; on the Mac every ⌘ key is Mako's there, and ⌃Tab the
+  terminal's.
+
+Each command is named by its title (`title`), the toggles by what they
+do either way. `Shortcuts` is what the window is sent.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Shortcut {
+    #[serde(serialize_with = "command_name")]
+    pub command: Command,
+    pub title: &'static str,
+    pub key: String,
+    pub page_first: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ShortcutGroup {
+    pub viewer: &'static str,
+    pub title: &'static str,
+    pub note: &'static str,
+    pub keys: Vec<Shortcut>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ShellKey {
+    pub key: String,
+    pub what: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Shortcuts {
+    pub viewers: Vec<ShortcutGroup>,
+    pub shell: Vec<ShellKey>,
+}
+
+fn command_name<S: serde::Serializer>(command: &Command, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_str(command.name())
+}
+
+impl Command {
+    fn web_only(self) -> bool {
+        use Command as C;
+        matches!(
+            self,
+            C::Reload
+                | C::Stop
+                | C::Back
+                | C::Forward
+                | C::Print
+                | C::Find
+                | C::FindNext
+                | C::FindPrevious
+                | C::UseSelectionForFind
+                | C::ZoomIn
+                | C::ZoomOut
+                | C::ActualSize
+        )
+    }
+}
+```
+
+The shell's keys are the common ones of the shells and terminals of
+both systems (bash's and zsh's line editing, the terminal's signals),
+written as the system writes keys: each a Ctrl key, but Tab.
+
+```rust
+const SHELL_KEYS: [(Key, &str); 10] = [
+    (Key::Char('c'), "Interrupt the running program"),
+    (Key::Char('d'), "End the input (at an empty prompt, leave the shell)"),
+    (Key::Char('z'), "Suspend the running program"),
+    (Key::Char('l'), "Clear the screen"),
+    (Key::Char('r'), "Search the commands typed before"),
+    (Key::Tab, "Complete a command or a file's name"),
+    (Key::Char('a'), "Go to the start of the line"),
+    (Key::Char('e'), "Go to the end of the line"),
+    (Key::Char('w'), "Delete the word before the cursor"),
+    (Key::Char('u'), "Delete to the start of the line"),
+];
+
+pub fn shortcuts(system: System) -> Shortcuts {
+    let keys = |holder: Holder, keep: &dyn Fn(Command) -> bool| -> Vec<Shortcut> {
+        Command::ALL
+            .into_iter()
+            .filter(|&c| keep(c) && route(system, holder, c) != Route::Pass)
+            .filter_map(|c| {
+                chord(system, c).map(|k| Shortcut {
+                    command: c,
+                    title: match c {
+                        Command::ToggleRows => "Show or Hide Rows",
+                        Command::ShowDownloads => "Show or Hide Downloads",
+                        _ => title(c),
+                    },
+                    key: key_label(system, k),
+                    page_first: route(system, Holder::Page, c) == Route::AfterPage,
+                })
+            })
+            .collect()
+    };
+    let terminal_note = match system {
+        System::Linux => "While a terminal is active every key is the terminal's, Mako's included (Ctrl+W deletes a word): click the bar or the rows pane to use Mako's keys.",
+        System::Mac => "While a terminal is active its Control keys are the terminal's, ⌃Tab included; ⌘ keys are Mako's.",
+    };
+    let viewers = vec![
+        ShortcutGroup {
+            viewer: "page",
+            title: "Web pages and PDFs",
+            note: "",
+            keys: keys(Holder::Page, &|_| true).into_iter().map(|k| Shortcut { page_first: k.page_first, ..k }).collect(),
+        },
+        ShortcutGroup {
+            viewer: "launcher",
+            title: "The launcher",
+            note: "",
+            keys: keys(Holder::Ours, &|c| !c.web_only() && c != Command::Home).into_iter().map(|k| Shortcut { page_first: false, ..k }).collect(),
+        },
+        ShortcutGroup {
+            viewer: "terminal",
+            title: "A terminal",
+            note: terminal_note,
+            keys: keys(Holder::Terminal, &|c| !c.web_only()).into_iter().map(|k| Shortcut { page_first: false, ..k }).collect(),
+        },
+    ];
+    let shell = SHELL_KEYS
+        .iter()
+        .map(|&(key, what)| {
+            let ctrl = key != Key::Tab;
+            ShellKey { key: key_label(system, Chord { key, mods: Mods { ctrl, ..Mods::default() } }), what }
+        })
+        .collect();
+    Shortcuts { viewers, shell }
+}
+```
+
+### The ☰ menu and the panels
+
+Three things show in one view of the browser's own over the page
+(`assets/chrome/popup.html`), one at a time (`Popup`): Linux's ☰ menu
+(D180), and the two panels the menus open on both systems, Clear
+Browsing Data… and Keyboard Shortcuts. The view is built as the downloads
+panel's is, and for the same reasons (D172): a trusted view, placed over
+the pages, which keep their places; it has the keyboard while open; a
+press anywhere outside it, Escape, the window losing the keyboard, a
+dialog or full screen close it. GTK's own menu (a `GtkMenu` or
+`GtkPopover`, through tao's window) was the other way: it brings the
+menu's keys with it, but draws in the theme's accent colour (Adwaita's
+blue), not greys, would be placed over a web view from outside it, and
+can't be read by the tests' hooks, which read our views' elements
+(T9a's choice). The menu's keys are written in the view's page instead:
+Down and Up move among the items that apply, Home and End to the ends,
+Return or Space chooses, Escape closes, as in GTK's menus.
+
+The panels are panels, not pages in a row of their own (as Chrome and
+Firefox show their settings and help in a tab): a row's page would be a
+new kind of viewer, saved in `navigator.toml`, a format that outlives
+the change, for a list read for a moment and closed with Escape (T9a's
+choice).
+
+`Ui::open_popup` opens one, closing the downloads panel and the notice
+panel (only one panel is open at a time), and says whether anything
+changed; `close_popup` closes it and says which was open; `close_panels`
+closes whichever of the popup and the downloads panel is open, and says
+whether one was.
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Popup {
+    Menu,
+    ClearData,
+    Shortcuts,
+}
+
+impl Popup {
+    pub fn name(self) -> &'static str {
+        match self {
+            Popup::Menu => "menu",
+            Popup::ClearData => "clear-data",
+            Popup::Shortcuts => "shortcuts",
+        }
+    }
+}
+
+impl Ui {
+    pub fn popup(&self) -> Option<Popup> {
+        self.popup
+    }
+
+    pub fn open_popup(&mut self, popup: Popup) -> bool {
+        let changed = self.popup != Some(popup);
+        let downloads = self.downloads.close();
+        let notice = self.set_notice_open(false);
+        self.popup = Some(popup);
+        changed || downloads || notice
+    }
+
+    pub fn close_popup(&mut self) -> Option<Popup> {
+        self.popup.take()
+    }
+
+    pub fn close_panels(&mut self) -> bool {
+        let downloads = self.downloads.close();
+        self.close_popup().is_some() || downloads
+    }
+}
+```
+
+Where each goes (`popup_panel`), for a window of this size, laid out as
+the minimum for a smaller one, as everything else is. The ☰ menu drops
+from its button, the bar's last control on Linux, as the downloads
+panel does from its own: `MENU_WIDTH` wide, its right edge
+`DOWNLOADS_INSET` from the window's, its top the bar's bottom, and as
+tall as its items (`menu_height`: `MENU_PADDING` above and below, each
+item `MENU_ROW`, a `MENU_SEPARATOR` between two sections; the page's CSS
+gives the same sizes), or as fits below the bar, the inset kept, when it
+scrolls. Clear Browsing Data… and Keyboard Shortcuts are panels centred
+across the window, `PANEL_GAP` below the bar, as a Mac sheet drops from
+the top of its window: Clear `CLEAR_WIDTH` by `CLEAR_HEIGHT`, which fit
+at the minimum size, and Shortcuts `SHORTCUTS_WIDTH` wide (narrower in a
+narrow window, `PANEL_GAP` kept each side) and as tall as fits, up to
+`SHORTCUTS_HEIGHT`, scrolling inside.
+
+```rust
+pub const MENU_WIDTH: u32 = 300;
+pub const MENU_ROW: u32 = 28;
+pub const MENU_SEPARATOR: u32 = 9;
+pub const MENU_PADDING: u32 = 6;
+pub const PANEL_GAP: u32 = 12;
+pub const CLEAR_WIDTH: u32 = 360;
+pub const CLEAR_HEIGHT: u32 = 240;
+pub const SHORTCUTS_WIDTH: u32 = 640;
+pub const SHORTCUTS_HEIGHT: u32 = 720;
+
+pub fn menu_height(system: System) -> u32 {
+    let menus = menus(system);
+    let rows: usize = menus.iter().map(|(_, items)| items.iter().flatten().count()).sum();
+    2 * MENU_PADDING + rows as u32 * MENU_ROW + (menus.len() as u32).saturating_sub(1) * MENU_SEPARATOR
+}
+
+pub fn popup_panel(system: System, popup: Popup, window_width: u32, window_height: u32) -> Rect {
+    let (w, h) = (window_width.max(MIN_WIDTH), window_height.max(MIN_HEIGHT));
+    let top = BAR_HEIGHT + PANEL_GAP;
+    match popup {
+        Popup::Menu => Rect {
+            x: w - DOWNLOADS_INSET - MENU_WIDTH,
+            y: BAR_HEIGHT,
+            width: MENU_WIDTH,
+            height: menu_height(system).min(h - BAR_HEIGHT - DOWNLOADS_INSET),
+        },
+        Popup::ClearData => Rect { x: (w - CLEAR_WIDTH) / 2, y: top, width: CLEAR_WIDTH, height: CLEAR_HEIGHT },
+        Popup::Shortcuts => {
+            let width = SHORTCUTS_WIDTH.min(w - 2 * PANEL_GAP);
+            Rect { x: (w - width) / 2, y: top, width, height: SHORTCUTS_HEIGHT.min(h - BAR_HEIGHT - 2 * PANEL_GAP) }
+        }
+    }
+}
+```
+
+What the view is sent (`Ui::popup_state`), nothing while none is open,
+tagged by its `kind`:
+
+- the menu: its sections, as `menus` gives them for the system, each
+  item with its command's name, its title and whether it applies now,
+  as `menu_items` gives them (so it greys as the Mac's menu bar does),
+  and its key as the system writes it (`key_label`; none for an item
+  without one). Main sends it again whenever the items' state changes
+  while it is open;
+- Clear Browsing Data…: which of history, cookies and cache start
+  checked: all three, as Chrome's dialog starts (Firefox's starts with
+  history and cache; Safari clears all three with no choice);
+- Keyboard Shortcuts: `shortcuts`.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MenuEntry {
+    pub command: &'static str,
+    pub title: &'static str,
+    pub key: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum PopupState {
+    Menu { sections: Vec<Vec<MenuEntry>> },
+    ClearData { history: bool, cookies: bool, cache: bool },
+    Shortcuts(Shortcuts),
+}
+
+impl Ui {
+    pub fn popup_state(&self, system: System) -> Option<PopupState> {
+        Some(match self.popup? {
+            Popup::Menu => {
+                let items = self.menu_items(system);
+                let entry = |command: Command| {
+                    let item = items.iter().find(|i| i.command == command);
+                    MenuEntry {
+                        command: command.name(),
+                        title: item.map_or(title(command), |i| i.title),
+                        key: chord(system, command).map(|k| key_label(system, k)).unwrap_or_default(),
+                        enabled: item.is_some_and(|i| i.enabled),
+                    }
+                };
+                let sections = menus(system).iter().map(|(_, entries)| entries.iter().flatten().map(|&c| entry(c)).collect()).collect();
+                PopupState::Menu { sections }
+            }
+            Popup::ClearData => PopupState::ClearData { history: true, cookies: true, cache: true },
+            Popup::Shortcuts => PopupState::Shortcuts(shortcuts(system)),
+        })
+    }
+}
+```
+
+The view's messages are its own (`PopupMessage`), parsed as every
+trusted view's are (D7): it may say its page is `ready`, ask to `close`
+(Escape, Cancel, the shortcuts' Close), choose a menu item (`command`,
+naming a command by its name, read back as the command while the
+message is parsed, so main gets only a command there is), or ask to
+`clear` the choices checked (`history`, `cookies` and `cache`, each
+given). Main acts on a `command` only where its item applies
+(`menu_items`), so a message can't do what the menu greys.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum PopupMessage {
+    Ready {},
+    Close {},
+    Command {
+        #[serde(deserialize_with = "command_by_name")]
+        command: Command,
+    },
+    Clear { history: bool, cookies: bool, cache: bool },
+}
+
+fn command_by_name<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Command, D::Error> {
+    let name = String::deserialize(de)?;
+    Command::from_name(&name).ok_or_else(|| serde::de::Error::custom("not a command"))
+}
+
+pub fn parse_popup(raw: &str) -> Option<PopupMessage> {
+    parse_within(raw, MAX_MESSAGE_BYTES)
 }
 ```
 

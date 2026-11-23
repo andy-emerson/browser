@@ -7251,8 +7251,9 @@ before their code (M5 part 2, T4), against this shape:
   (`Route::Pass`).
 - `opens_behind(system, button, mods)` says whether a click on a link
   opens it in a new row in the background (D126, D166).
-- `MENUS` is the Mac's menus that hold these commands, by name, each with
-  its items in order (`None` a separator); `Ui::menu_items(system)` is
+- `menus(system)` is the menus that hold these commands on each system
+  (T9a; T4 had the Mac's alone, as `MENUS`), by name, each with its items
+  in order (`None` a separator); `Ui::menu_items(system)` is
   each command's item as it is now: its title and whether it is enabled,
   greyed where it doesn't apply to the active viewer (D180).
 
