@@ -7,7 +7,14 @@ browser logged (MAKO_TEST_LOG). Requires root, Xvfb, xdotool, ImageMagick
 `import`, dbus-run-session, and the test certificate set up by
 tests/support/setup-linux.sh.
 
-Usage: tests/integration/run.py [scenario ...]   (default: all)
+Usage: tests/integration/run.py [--jobs N] [scenario ...]   (default: all)
+
+--jobs N (or -j N; default JOBS: 4, or one per core if fewer) runs N
+scenarios at a time, each in a worker that is a run of its own, and then
+the ones in RUN_ALONE one at a time with nothing else running; the output
+and the summary are a one-process run's, in the order the scenarios were
+named (see "--jobs" near the end). --jobs 1, or a run with fewer than two
+scenarios outside RUN_ALONE, is one process, as before.
 Exits non-zero if any check fails. Screenshots and crash logs go to the
 run's own artifacts folder, which the run prints: kept (moved to
 /tmp/mako-artifacts/<run>) if a check failed, removed if all passed. Set
@@ -127,7 +134,9 @@ BIN = WORK / "mako-browser"
 PLAIN_BIN = WORK / "mako-browser-plain"
 DRAG_SOURCE = WORK / "spike_pane_drag"
 DROP_RECEIVER = WORK / "drop_receiver"
-ART = Path(os.environ.get("MAKO_ARTIFACTS", WORK / "artifacts"))
+# A worker of a --jobs run (see run_jobs) is given its own folder inside
+# the run's artifacts folder, MAKO_WORKER_ART.
+ART = Path(os.environ.get("MAKO_WORKER_ART") or os.environ.get("MAKO_ARTIFACTS", WORK / "artifacts"))
 results = []
 
 
@@ -21611,26 +21620,27 @@ HOOKS_BUILT = {"ok": False}
 HELD = {}
 
 
-def take_slot():
-    """Waits for one of the two SLOTS and holds it until the process ends:
-    two runs at most, as the machine has two cores and some scenarios have
-    timing windows. Both slot files are kept open while it waits, and each
-    is tried again when the kernel reports one closed: a run holding a slot
-    keeps its file open until it ends, and the close at its end is the
-    report. (Its own tries close nothing, so they report nothing.) Runs
-    queue here for as long as the runs before them take, so the deadline
-    is long: 12 hours, after which the run fails."""
-    files = [open(path, "a") for path in SLOTS]
+def take_slot(slots=SLOTS):
+    """Waits for one of `slots` (by default either of the two SLOTS) and
+    holds it until the process ends: two runs at most, as the machine has
+    two cores and some scenarios have timing windows. The slot files are
+    kept open while it waits, and each is tried again when the kernel
+    reports one closed: a run holding a slot keeps its file open until it
+    ends, and the close at its end is the report. (Its own tries close
+    nothing, so they report nothing.) Runs queue here for as long as the
+    runs before them take, so the deadline is long: 12 hours, after which
+    the run fails."""
+    files = [open(path, "a") for path in slots]
 
     def free():
-        for path, f in zip(SLOTS, files):
+        for path, f in zip(slots, files):
             try:
                 fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 return path, f
             except BlockingIOError:
                 pass
         return None
-    with waiting.Files(*SLOTS, mask=waiting.IN_CLOSE_WRITE | 0x10) as closes:  # 0x10: IN_CLOSE_NOWRITE
+    with waiting.Files(*slots, mask=waiting.IN_CLOSE_WRITE | 0x10) as closes:  # 0x10: IN_CLOSE_NOWRITE
         got = waiting.wait(free, 12 * 3600, [closes])
     if not got:
         print("FAIL waited 12 hours for a slot (another run held both)")
@@ -21639,7 +21649,17 @@ def take_slot():
     for other in files:
         if other is not f:
             other.close()
-    HELD.update(slot=path, file=f)
+    HELD.setdefault("slots", []).append((path, f))
+
+
+def take_both_slots():
+    """Waits for both SLOTS, the first and then the second, and holds them
+    until the process ends: a --jobs run (run_jobs) has the machine to
+    itself, as one of its workers alone has a one-slot run's. Always in the
+    same order, so two such runs can't each hold one and wait for the
+    other's; a one-slot run that takes the second meanwhile is waited for."""
+    for slot in SLOTS:
+        take_slot([slot])
 
 
 def isolate():
@@ -21741,39 +21761,334 @@ def keep_artifacts(keep):
     return "none kept (all checks passed)" if not keep else "none written"
 
 
-def main():
-    names = sys.argv[1:] or list(SCENARIOS)
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # so the run folder is removed
-    procs = []
-    print(f"Run folder {WORK}, artifacts in {ART} while it runs")
-    try:
-        build()
-        take_slot()
-        isolate()
-        procs = [start_display(), start_server()]
-        for n in names:
-            print(f"== {n}")
-            SCENARIOS[n]()
-    finally:
-        # A browser still running (the harness itself ended, by SIGTERM or
-        # an error, during a run) is killed with its session, so it can't
-        # outlive the harness and hold the display's slot.
-        for p in LAUNCHED:
-            # By process group, whether or not dbus-run-session (the group's
-            # leader) is still there: the browser may outlive it.
+# The scenarios a --jobs run (run_jobs) runs alone, after the others, with
+# no other worker running: the runs paced by the browser's own clock
+# (MAKO_EXIT_AFTER_MS, listed in the module's docstring) and the ones whose
+# subject is a harness sleep (a notice still shown after a hold, a signal a
+# given time into startup, test-hooks' exit time). Their time can run out
+# on a loaded machine ("the browser ended first"), and N runs at once on
+# two cores is one. Found by following each scenario's calls (and the
+# functions it names) through run.py to a launch with a fixed `ms`, a
+# run_browser with neither `steps` nor `stop_after`, or a time.sleep; the
+# list is what that search gave, and agrees with the docstring's. Every
+# other resource a scenario uses is the worker's own, as it is a run's:
+# its network namespace (so its ports, 8080 and 8443 and the local-network
+# and catcher ones, and /etc/hosts), its Xvfb (so the clipboard, focus,
+# the pointer and every other X state), its run folder (so each launch's
+# HOME, and in it the Downloads folder, the data folders and the private
+# system buses of logind-wake), and its own copies of the binaries (so
+# browser_pid's and signal-at-startup's search for BIN finds only its own
+# processes). Signals go to a launch's own process or session.
+RUN_ALONE = {
+    "navigation", "redirects-frames", "popups", "local-network", "bridge-stores", "navigation-state",
+    "relaunch-rows", "test-hooks", "notices", "signal-at-startup",
+}
+# The default for --jobs: 4, or one per core if the machine has fewer. On
+# two cores, four workers at once failed waits that one run alone or two
+# workers pass (downloads-panel's full screen, outside-drops' drops,
+# dialog-box's wrong password: each seen in some of four --jobs 4 runs of
+# 22 scenarios, never in --jobs 1 or --jobs 2 runs of them), so more
+# workers than cores is asked for by name, not by default.
+JOBS = min(4, os.cpu_count() or 1)
+
+
+def parse_args(argv):
+    """The scenarios named (default: all, in SCENARIOS' order) and --jobs N
+    (or -j N, --jobs=N)."""
+    names, jobs, args = [], JOBS, list(argv)
+    while args:
+        a = args.pop(0)
+        if a in ("--jobs", "-j") and args:
+            jobs = int(args.pop(0))
+        elif a.startswith("--jobs="):
+            jobs = int(a.split("=", 1)[1])
+        else:
+            names.append(a)
+    unknown = [n for n in names if n not in SCENARIOS]
+    if unknown:
+        print(f"unknown scenario(s): {' '.join(unknown)}")
+        shutil.rmtree(WORK, ignore_errors=True)
+        sys.exit(2)
+    return names or list(SCENARIOS), max(1, jobs)
+
+
+def kill_launched():
+    """A browser still running (the harness itself ended, by SIGTERM or an
+    error, during a run) is killed with its session, so it can't outlive
+    the harness and hold the display's slot."""
+    for p in LAUNCHED:
+        # By process group, whether or not dbus-run-session (the group's
+        # leader) is still there: the browser may outlive it. A leader
+        # already reaped may have left its number free, and another run's
+        # (or another worker's) new session may have it, so its group is
+        # killed only if one of its processes has this run's folder in its
+        # environment, as every launch's has.
+        if p.poll() is None or launched_here(p.pid):
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(p.pid, 9)
-            p.poll()
-        for p in procs:
-            p.terminate()
-        failed = [r for r in results if not r[1]]
-        print(f"\nArtifacts: {keep_artifacts(bool(failed) or sys.exc_info()[0] is not None)}")
-        shutil.rmtree(WORK, ignore_errors=True)
+        p.poll()
+
+
+def launched_here(pgid):
+    """Whether a process in group `pgid` has this run's folder in its
+    environment (MAKO_TEST_LOG, HOME and the rest name it)."""
+    mark = os.fsencode(f"={WORK}/")
+    for d in os.listdir("/proc"):
+        if not d.isdigit():
+            continue
+        try:
+            if int(Path(f"/proc/{d}/stat").read_text().rsplit(")", 1)[1].split()[2]) != pgid:
+                continue
+            if mark in Path(f"/proc/{d}/environ").read_bytes():
+                return True
+        except (OSError, ValueError, IndexError):
+            continue
+    return False
+
+
+def summary():
+    failed = [r for r in results if not r[1]]
     known_failed = [r for r in known_results if not r[1]]
     print(f"\n{len(results) - len(failed)} passed, {len(failed)} failed"
           + (f" (known limits of the setup, not counted: {len(known_results) - len(known_failed)} passed, "
              f"{len(known_failed)} failed)" if known_results else ""))
     sys.exit(1 if failed else 0)
+
+
+def main():
+    if os.environ.get("MAKO_WORKER"):
+        return worker()
+    names, jobs = parse_args(sys.argv[1:])
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # so the run folder is removed
+    # More than one worker only if more than one scenario can run alongside
+    # others; else the run is the one-process run it always was.
+    jobs = min(jobs, len([n for n in names if n not in RUN_ALONE]))
+    procs = []
+    print(f"Run folder {WORK}, artifacts in {ART} while it runs")
+    try:
+        build()
+        if jobs > 1:
+            take_both_slots()
+            run_jobs(names, jobs)
+        else:
+            take_slot()
+            isolate()
+            procs = [start_display(), start_server()]
+            for n in names:
+                print(f"== {n}")
+                SCENARIOS[n]()
+    finally:
+        kill_launched()
+        for p in procs:
+            p.terminate()
+        failed = [r for r in results if not r[1]]
+        print(f"\nArtifacts: {keep_artifacts(bool(failed) or sys.exc_info()[0] is not None)}")
+        shutil.rmtree(WORK, ignore_errors=True)
+    summary()
+
+
+# ------------------------------------------------------------ --jobs
+#
+# A --jobs N run builds once, takes both slots, and starts N workers: each
+# is this file run again (MAKO_WORKER set) as a run of its own, with its own
+# run folder, copies of the binaries this run built, namespaces, Xvfb and
+# test server, as a one-process run has (isolate, start_display,
+# start_server). The parent hands each idle worker the next scenario that
+# can run alongside others; once those are all done, one worker runs the
+# RUN_ALONE ones, one after another, the others having ended. A worker
+# writes each scenario's output and its checks' names and results to the
+# parent's run folder, and the parent prints the outputs in the order the
+# scenarios were named, each once all before it have printed, and counts
+# the results: the same lines and the same summary as a one-process run.
+# Two differences: a scenario that raises is a failed check of its own
+# ("... ended with an exception", its traceback in its output), and the
+# runs after it still run; and a worker's own setup failing (no Xvfb, no
+# server) is printed from its log, its scenario failing.
+
+
+class Worker:
+    def __init__(self, k, out):
+        r, w = os.pipe()
+        self.k, self.log = k, WORK / f"worker-{k}.log"
+        env = {**os.environ, "MAKO_WORKER": str(w), "MAKO_WORKER_FROM": str(WORK), "MAKO_WORKER_OUT": str(out),
+               "MAKO_WORKER_ART": str(ART / f"worker-{k}")}
+        env.pop("MAKO_ARTIFACTS", None)
+        with open(self.log, "w") as log:
+            self.proc = subprocess.Popen([sys.executable, str(Path(__file__).resolve())], stdin=subprocess.PIPE,
+                                         stdout=log, stderr=subprocess.STDOUT, pass_fds=(w,), env=env, text=True)
+        os.close(w)
+        self.ctl, self.buf = r, b""
+        self.ready, self.busy, self.closed = False, None, False
+
+    def fileno(self):
+        return self.ctl
+
+    def lines(self):
+        """The control pipe's complete lines read now, or None at its end."""
+        data = os.read(self.ctl, 4096)
+        if not data:
+            os.close(self.ctl)
+            return None
+        self.buf += data
+        *got, self.buf = self.buf.split(b"\n")
+        return [g.decode() for g in got]
+
+    def give(self, i, name):
+        self.busy = i
+        self.proc.stdin.write(f"{i} {name}\n")
+        self.proc.stdin.flush()
+
+    def close(self):
+        if not self.closed:
+            self.closed = True
+            with contextlib.suppress(BrokenPipeError):
+                self.proc.stdin.close()
+
+    def log_tail(self):
+        try:
+            return self.log.read_text(errors="replace")[-3000:]
+        except OSError:
+            return ""
+
+
+def run_jobs(names, jobs):
+    """Runs `names` in `jobs` workers (see above), and adds their checks'
+    results to this run's, printing each scenario's output in order."""
+    import selectors
+    out = WORK / "scenarios"
+    out.mkdir()
+    together = [(i, n) for i, n in enumerate(names) if n not in RUN_ALONE]
+    alone = [(i, n) for i, n in enumerate(names) if n in RUN_ALONE]
+    print(f"{jobs} workers: {len(together)} scenarios alongside each other, then {len(alone)} alone"
+          + (f" ({' '.join(n for _, n in alone)})" if alone else ""), flush=True)
+    done, printed, gone = {}, [0], set()
+
+    def finish(i, lost=None):
+        """Scenario i's output and results, and every output now in order
+        printed, its results counted. `lost`: why its worker didn't finish
+        it, a failed check of its own."""
+        res, txt = out / f"{i}.json", out / f"{i}.txt"
+        got = json.loads(res.read_text()) if res.exists() else {"results": [], "known": []}
+        text = txt.read_text(errors="replace") if txt.exists() else f"== {names[i]}\n"
+        if lost:
+            name = f"the scenario {names[i]} ran to its end in a worker"
+            text += ("" if text.endswith("\n") else "\n") + f"FAIL {name}  [{lost}]\n"
+            got["results"].append([name, False])
+        done[i] = (got, text)
+        while printed[0] in done:
+            g, t = done.pop(printed[0])
+            sys.stdout.write(t)
+            sys.stdout.flush()
+            results.extend((n, ok, "") for n, ok in g["results"])
+            known_results.extend((n, ok, "") for n, ok in g["known"])
+            printed[0] += 1
+
+    workers = [Worker(k, out) for k in range(jobs)]
+    sel = selectors.DefaultSelector()
+    for w in workers:
+        sel.register(w, selectors.EVENT_READ)
+    try:
+        while len(gone) < len(workers):
+            live = [w for w in workers if w not in gone]
+            for w in live:
+                if together and w.ready and w.busy is None and not w.closed:
+                    w.give(*together.pop(0))
+            if not together:
+                idle = [w for w in live if w.ready and w.busy is None and not w.closed]
+                running = [w for w in live if w.busy is not None]
+                # One worker is kept for the scenarios run alone, given the
+                # next once no other is running; every other idle one ends.
+                for w in idle[1:] if alone else idle:
+                    w.close()
+                if alone and idle and not running:
+                    idle[0].give(*alone.pop(0))
+            for key, _ in sel.select():
+                w = key.fileobj
+                got = w.lines()
+                for line in got or []:
+                    if line == "ready":
+                        w.ready = True
+                    elif line.startswith("done "):
+                        w.busy = None
+                        finish(int(line.split()[1]))
+                if got is None:  # the worker ended
+                    sel.unregister(w)
+                    gone.add(w)
+                    code = w.proc.wait()
+                    if w.busy is not None:
+                        finish(w.busy, f"worker {w.k} ended (exit {code}); its log ends: {w.log_tail()!r}")
+                        w.busy = None
+                    elif not w.ready:
+                        print(f"worker {w.k} ended before it was ready (exit {code}); its log:\n{w.log_tail()}",
+                              flush=True)
+        for i, _ in together + alone:
+            finish(i, "not run: every worker had ended")
+    finally:
+        for w in workers:
+            w.close()
+            if w.proc.poll() is None:
+                w.proc.terminate()
+        for w in workers:
+            try:
+                w.proc.wait(60)
+            except subprocess.TimeoutExpired:
+                w.proc.kill()
+                w.proc.wait()
+
+
+def worker():
+    """One worker of a --jobs run: a run of its own (its run folder, its
+    copies of the binaries the parent built, its namespaces, Xvfb and test
+    server) that runs the scenarios the parent sends on its input, one
+    line each ("<index> <name>"), until the input ends. Each scenario's
+    output goes to <index>.txt and its checks' names and results to
+    <index>.json in MAKO_WORKER_OUT; then "done <index>" on the control pipe,
+    which opens with "ready" once the run is set up."""
+    import traceback
+    ctl = os.fdopen(int(os.environ["MAKO_WORKER"]), "w", buffering=1)
+    out = Path(os.environ["MAKO_WORKER_OUT"])
+    built = Path(os.environ["MAKO_WORKER_FROM"])
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # so the run folder is removed
+    procs, real = [], sys.stdout
+    print(f"Worker run folder {WORK}, artifacts in {ART}", flush=True)
+    try:
+        for b in (BIN, PLAIN_BIN, DRAG_SOURCE, DROP_RECEIVER):
+            if (built / b.name).exists():
+                shutil.copy2(built / b.name, b)
+        isolate()
+        procs = [start_display(), start_server()]
+        ctl.write("ready\n")
+        while True:
+            line = sys.stdin.readline()
+            if not line.strip():
+                break
+            i, name = line.split()
+            r0, k0 = len(results), len(known_results)
+            with open(out / f"{i}.txt", "w") as f:
+                sys.stdout = f
+                try:
+                    print(f"== {name}")
+                    try:
+                        SCENARIOS[name]()
+                    except Exception as e:
+                        traceback.print_exc(file=f)
+                        check(f"the scenario {name} ended with an exception", False, repr(e))
+                        kill_launched()
+                finally:
+                    sys.stdout = real
+            got = {"results": [[n, ok] for n, ok, _ in results[r0:]],
+                   "known": [[n, ok] for n, ok, _ in known_results[k0:]]}
+            (out / f"{i}.json.part").write_text(json.dumps(got))
+            os.replace(out / f"{i}.json.part", out / f"{i}.json")
+            ctl.write(f"done {i}\n")
+    finally:
+        sys.stdout = real
+        kill_launched()
+        for p in procs:
+            p.terminate()
+        if ART.exists() and not any(ART.iterdir()):
+            ART.rmdir()
+        shutil.rmtree(WORK, ignore_errors=True)
 
 
 if __name__ == "__main__":
