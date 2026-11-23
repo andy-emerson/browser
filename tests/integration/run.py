@@ -10321,6 +10321,7 @@ def held_drops(label, rows, drops, held_ok=None, tail=None):
             now = f"{name}-after"
             rects(now)
         if tail:
+            seen["t"]["tail"] = time.time()
             tail(st, rects, bo, seen)
 
     log = steps_run(None, with_setup([("bar", {"type": "toggle-pane"}), ("pane", {"type": "select", "row": "e2"})], drive),
@@ -10330,7 +10331,7 @@ def held_drops(label, rows, drops, held_ok=None, tail=None):
     seen["msgs"] = {}
     for i, name in enumerate(steps):
         a = seen["t"].get(name)
-        b = seen["t"].get(steps[i + 1]) if i + 1 < len(steps) else None
+        b = seen["t"].get(steps[i + 1]) if i + 1 < len(steps) else seen["t"].get("tail")
         seen["msgs"][name] = [e["detail"]["message"] for e in ev if e["event"] == "pane-message" and e["t"] >= a
                               and (b is None or e["t"] < b) and e["detail"]["message"] != "Ready"
                               and not e["detail"]["message"].startswith("Select")]
