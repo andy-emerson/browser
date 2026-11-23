@@ -24,7 +24,8 @@
 // live box of the element named, or of what the preview shows when the
 // name is "shown" (the new row's line if one shows, else the page's copy);
 // or "here", the point of the last dragover or drop: a pointer that hasn't
-// moved, whatever has moved under it.
+// moved, whatever has moved under it; or { from: "here", dx, dy }, that
+// point moved by (dx, dy).
 //
 // A run that isn't live keeps what the pane sends: each message is noted
 // and not passed on, so many drops can be made against one state. A live
@@ -109,6 +110,7 @@
   let here = null;
   function point(p) {
     if (p === "here") return here;
+    if (p.from === "here") return here && [here[0] + (p.dx || 0), here[1] + (p.dy || 0)];
     if (Array.isArray(p)) return p;
     const el = p.on === "shown" ? shownEl() : byName(p.on);
     if (!el) return null;

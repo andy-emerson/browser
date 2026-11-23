@@ -11665,6 +11665,11 @@ def scenario_pane_drag():
                                                              ["over", "here"], ["drop", "here", "drawn"]]}
                                                     for _, src, p, shape, _ in changed])
         tests(st, "a", A)
+        # Out of a join shown, straight up or down: e1 held over e9's left
+        # quarter (joining e8 at place 0), then moved a pixel at a time.
+        seen["leave"] = pane_drag(st, "leave", [{"ops": [["start", "pill e1"], ["over", on("pill e9", 0.25), "drawn"]]
+                                                 + [["over", {"from": "here", "dy": dy}]] * 26 + [["end"]]}
+                                                for dy in (-1, 1)])
         t = time.time()
         if not handled(st, "pane", move_row("e4", 0)):
             return
@@ -11696,7 +11701,7 @@ def scenario_pane_drag():
 
     def runs(name):
         return ((seen.get(name) or {}).get("runs") or []) if isinstance(seen.get(name), dict) else []
-    for name in ("rule", "changed", "sweep-a", "chase-a", "repeat-a", "still-a", "sweep-b", "chase-b", "repeat-b", "still-b", "live"):
+    for name in ("rule", "changed", "leave", "sweep-a", "chase-a", "repeat-a", "still-a", "sweep-b", "chase-b", "repeat-b", "still-b", "live"):
         a = seen.get(name)
         check(f"pane drag: control: the step answered ({name})", bool(runs(name)) and "error" not in a,
               a.get("error") if isinstance(a, dict) else "no answer")
@@ -11720,6 +11725,27 @@ def scenario_pane_drag():
         check(f"pane drag, the rule: {name}: sends {want or 'nothing'}, previewed while held (or not, with nothing)",
               r is not None and sent == ([want] if want else []) and (held is None) == (want is None),
               (sent, held, [o.get("errors") for o in ops if o.get("errors")]))
+
+    # Leaving a join shown, straight up or down: the new row above or below
+    # e8 shows as soon as the pointer is in the edge band, a quarter of the
+    # pills' box (D179), as it does from anywhere else: what the preview
+    # shows doesn't shrink the bands.
+    for (way, want), r in zip((("up", {"above": "e4", "below": "e8"}), ("down", {"above": "e8", "below": "e10"})),
+                              runs("leave") or [None, None]):
+        ops = (r or {}).get("ops") or []
+        d = (ops[1].get("drawn") if len(ops) > 1 else None) or {}
+        e8 = next((x for x in d.get("rows", []) if x["name"] == "row e8"), None)
+        box = next((p["box"] for p in (e8 or {}).get("pills", []) if p["name"] == "pill e9"), None)
+        path = [(o["at"][1], o["shown"]) for o in ops[2:-1] if o.get("at")]
+        first = next((i for i, (_, sh) in enumerate(path) if sh != ops[1].get("shown")), None)
+        y = path[first][0] if first is not None else None
+        band = box and (box[1] + box[3] / 4 if way == "up" else box[1] + box[3] * 3 / 4)
+        ok = bool(box) and ops[1].get("shown") == {"row": "e8", "place": 0, "page": "e1"} and first is not None \
+            and all(sh == want for _, sh in path[first:]) \
+            and (y >= band - 1.5 if way == "up" else y <= band + 1.5)
+        check(f"pane drag, leaving a join shown, straight {way}: the new row {way == 'up' and 'above' or 'below'} e8 "
+              f"shows from the edge band's inner edge on (a quarter of the pill, y {band and round(band, 1)})", ok,
+              (ops[1].get("shown") if len(ops) > 1 else None, y, path[first][1] if first is not None else None))
 
     # Rows changed during the drag.
     for (name, _, _, shape, want), r in zip(changed, runs("changed") or [None] * len(changed)):
