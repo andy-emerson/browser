@@ -443,6 +443,39 @@ fn selecting_another_row_focuses_its_first_page() {
 }
 ```
 
+### A pill's click (D176, F14)
+
+A click on a page's pill in the pane makes that page the active viewer:
+its row is selected and the focus is on that page's place
+(`select_page`), whichever page of a row of one, two or three it is, from
+the row already selected or another. Found on the Mac (F14): the pill of a
+pair's right page selected its row with the focus on the left page, so the
+bar showed the left page's address. A page that isn't in the row named
+(the pane drew a row that has since changed), and an unknown row or page,
+change nothing and say so. This fails if a pill's click focuses the row's
+first page, leaves the selection where it was, or acts on a page that
+isn't in the row named.
+
+```rust
+#[test]
+fn a_pills_click_makes_its_page_the_active_viewer() {
+    let mut n = three();
+    for (page, row, at) in [("a3", "t1", 2), ("a2", "t1", 1), ("a1", "t1", 0), ("c2", "t3", 1), ("b1", "t2", 0), ("a3", "t1", 2)] {
+        assert!(n.select_page(row, page), "{page}");
+        assert_eq!(n.selected(), Some(row), "{page}");
+        assert_eq!((focus(&n), focused(&n).as_deref()), (at, Some(page)), "{page}");
+    }
+    let mut n = sample();
+    assert!(n.select_page("r2", "e2"));
+    assert_eq!((n.selected(), focus(&n), focused(&n).as_deref()), (Some("r2"), 1, Some("e2")), "a pair's right page (F14)");
+    let before = snap(&n);
+    for (row, page) in [("r3", "e2"), ("r2", "nope"), ("nope", "e2"), ("nope", "nope")] {
+        assert!(!n.select_page(row, page), "{row} {page}");
+        assert_eq!(snap(&n), before, "{row} {page} changes nothing");
+    }
+}
+```
+
 ### New
 
 New makes a launcher (D118) in a new single row after the last top-level row
@@ -1688,7 +1721,7 @@ fn random_operations_keep_the_invariants() {
         let rows = row_ids(&n);
         let pages = all_page_ids(&n);
         // Keep the list from growing without bound: past 12 rows, close.
-        let op = if rows.len() > 12 { 8 } else { rng.below(9) };
+        let op = if rows.len() > 12 { 9 } else { rng.below(10) };
         let (ok, expected) = random_step(&mut n, &mut rng, op, &before, &rows, &pages, step);
         assert_eq!(ok, expected, "step {step}: op {op} returned {ok}");
         if !ok {
@@ -1732,9 +1765,11 @@ fn random_step(
         }
         5 => step_move_page(n, rng, before, rows, pages, step),
         6 => step_move_out(n, rng, before, pages, step),
+        8 => step_select_page(n, rng, rows, pages, step),
         7 => {
             // Unknown ids into every operation that takes one.
             let ok = n.select("nope")
+                | n.select_page("nope", "nope")
                 | n.move_row("nope", 0)
                 | n.move_page("nope", "nope", 0)
                 | n.move_out("nope", 0)
@@ -1746,6 +1781,28 @@ fn random_step(
             (n.close(&p), pages.contains(&p))
         }
     }
+}
+```
+
+A pill's click (`select_page`, D176): a page in the row named ends
+focused, with that row selected; any other pair changes nothing. The row
+is drawn as often from the page's own row as from any other, so both
+cases come up.
+
+```rust
+fn step_select_page(n: &mut Navigator, rng: &mut Lcg, rows: &[String], pages: &[String], step: usize) -> (bool, bool) {
+    let p = pick(rng, pages);
+    let own = row_of(n, &p).map(|r| r.id.clone());
+    let r = match own.clone() {
+        Some(own) if rng.below(2) == 0 => own,
+        _ => pick(rng, rows),
+    };
+    let ok = n.select_page(&r, &p);
+    if ok {
+        assert_eq!(focused(n).as_deref(), Some(p.as_str()), "step {step}");
+        assert_eq!(n.selected(), Some(r.as_str()), "step {step}");
+    }
+    (ok, own.as_deref() == Some(r.as_str()))
 }
 ```
 
@@ -3127,8 +3184,10 @@ fn drops_oversized_input() {
 The pane's messages are the navigator's operations (D37, D40, D41, D43,
 D178, D179): `ready`, `select` a row, `move` a row to a place, `move-page`
 a page to a place in a row (its own, to reorder it, or another, to join
-it), `move-out` a page into a new row at a place in the list, and `close` a
-page. `pair` and `unpair` are gone (D179). Each shape parses into its
+it), `move-out` a page into a new row at a place in the list, `close` a
+page. A `select` from a click on a page's pill names that page too
+(`page`), which the click makes the active viewer (D176, F14). `pair` and
+`unpair` are gone (D179). Each shape parses into its
 variant, with its fields as given, in any order. The longest id `valid_id`
 takes, nine digits, is accepted. This fails if a message the pane sends no
 longer parses. (M5 part 2's T0b wrote this before the code: `move-page`
@@ -3139,7 +3198,6 @@ expect.)
 #[test]
 fn each_pane_message_parses() {
     assert_eq!(parse_pane(r#"{"type":"ready"}"#), Some(PaneMessage::Ready {}));
-    assert_eq!(parse_pane(r#"{"type":"select","row":"e2"}"#), Some(PaneMessage::Select { row: "e2".into() }));
     assert_eq!(parse_pane(r#"{"type":"move","row":"e4","to":0}"#), Some(PaneMessage::Move { row: "e4".into(), to: 0 }));
     assert_eq!(parse_pane(r#"{"type":"move","row":"e4","to":7}"#), Some(PaneMessage::Move { row: "e4".into(), to: 7 }));
     for at in [0, 1, 2] {
@@ -3150,6 +3208,11 @@ fn each_pane_message_parses() {
     }
     assert_eq!(parse_pane(r#"{"type":"move-out","page":"e3","to":4}"#), Some(PaneMessage::MoveOut { page: "e3".into(), to: 4 }));
     assert_eq!(parse_pane(r#"{"type":"close","page":"e1"}"#), Some(PaneMessage::Close { page: "e1".into() }));
+    assert_eq!(parse_pane(r#"{"type":"select","row":"e2"}"#), Some(PaneMessage::Select { row: "e2".into(), page: None }));
+    assert_eq!(
+        parse_pane(r#"{"type":"select","row":"e2","page":"e3"}"#),
+        Some(PaneMessage::Select { row: "e2".into(), page: Some("e3".into()) })
+    );
     // Fields in another order are the same message.
     assert_eq!(
         parse_pane(r#"{"at":1,"row":"e2","page":"e3","type":"move-page"}"#),
@@ -3188,6 +3251,7 @@ fn every_id_field_is_checked() {
             format!(r#"{{"type":"move-page","page":"e3","row":{id},"at":0}}"#),
             format!(r#"{{"type":"move-out","page":{id},"to":0}}"#),
             format!(r#"{{"type":"close","page":{id}}}"#),
+            format!(r#"{{"type":"select","row":"e2","page":{id}}}"#),
         ];
         for raw in &messages {
             assert_eq!(parse_pane(raw), None, "{raw}");
@@ -3198,6 +3262,7 @@ fn every_id_field_is_checked() {
     assert_eq!(parse_pane(r#"{"type":"close","page":null}"#), None);
     assert_eq!(parse_pane(r#"{"type":"close","page":["e1"]}"#), None);
     assert_eq!(parse_pane(r#"{"type":"move-out","page":3,"to":0}"#), None);
+    assert_eq!(parse_pane(r#"{"type":"select","row":"e2","page":4}"#), None);
 }
 ```
 
@@ -3400,7 +3465,7 @@ The same for the pane.
 fn pane_drops_messages_that_are_not_objects_with_a_string_type() {
     // Positive control: the object forms of the same messages parse.
     assert_eq!(parse_pane(r#"{"type":"ready"}"#), Some(PaneMessage::Ready {}));
-    assert_eq!(parse_pane(r#"{"type":"select","row":"e2"}"#), Some(PaneMessage::Select { row: "e2".into() }));
+    assert_eq!(parse_pane(r#"{"type":"select","row":"e2"}"#), Some(PaneMessage::Select { row: "e2".into(), page: None }));
     assert_eq!(parse_pane(r#"{"type":"close","page":"e1"}"#), Some(PaneMessage::Close { page: "e1".into() }));
     assert_eq!(parse_pane(r#"{"type":"move","row":"e2","to":0}"#), Some(PaneMessage::Move { row: "e2".into(), to: 0 }));
     assert_eq!(
@@ -3878,6 +3943,90 @@ fn a_divider_of_three_moves_only_its_neighbours() {
 }
 ```
 
+### The active viewer's outline (D176)
+
+The active viewer has a grey outline, `OUTLINE_WIDTH` (2) pixels, around
+its place: the focused page's rectangle in the arrangement, whichever
+place of a row of one, two or three that is. Its grey is a mid grey, and
+slightly lighter on a terminal, which is dark. With nothing selected
+there is no outline. This fails if the outline is on another place than
+the focused page's, stays on the first place after the focus moved, or
+is drawn with nothing shown.
+
+```rust
+#[test]
+fn the_outline_is_around_the_active_place() {
+    assert_eq!(OUTLINE_WIDTH, 2);
+    assert!((0.3..0.8).contains(&OUTLINE_GREY) && OUTLINE_GREY < OUTLINE_GREY_TERMINAL && OUTLINE_GREY_TERMINAL < 0.8);
+    let mut ui = Ui::new(three(), String::new());
+    let a = ui.layout(1200, 800);
+    assert_eq!(ui.outline(&a), None, "nothing selected");
+    ui.rows.select("t1");
+    for at in [0, 2, 1] {
+        ui.rows.click(at);
+        let a = ui.layout(1200, 800);
+        assert_eq!(ui.outline(&a), Some(Outline { rect: a.pages[at], grey: OUTLINE_GREY }), "place {at}");
+    }
+    let mut ui = sample_ui();
+    ui.rows.select("r1");
+    let a = ui.layout(1200, 800);
+    assert_eq!(ui.outline(&a), Some(Outline { rect: a.area, grey: OUTLINE_GREY_TERMINAL }), "a terminal, alone in its row");
+}
+```
+
+The outline, the pane's mark and the bar's kind all follow the focus, the
+one place the navigator keeps (D38, D176), through every operation that
+moves it: a click on a view, a pill's click, a row selected, a page
+joining, reordered, leaving, closed, and a launcher turned terminal.
+After each, the outline is on the focused page's place, the pane marks
+that page alone, and the bar shows a terminal exactly when it is one.
+This fails if any of the three is worked out from something other than
+the focus, and so parts from the others after some operation.
+
+```rust
+#[test]
+fn the_outline_the_pane_and_the_bar_follow_the_focus() {
+    let mut ui = Ui::new(three(), String::new());
+    let launcher = ui.rows.new_launcher();
+    type Op = Box<dyn Fn(&mut Ui)>;
+    let launcher_page = launcher.clone();
+    let ops: Vec<(&str, Op)> = vec![
+        ("select t1", Box::new(|ui| assert!(ui.rows.select("t1")))),
+        ("click 2", Box::new(|ui| ui.rows.click(2))),
+        ("pill a2", Box::new(|ui| assert!(ui.rows.select_page("t1", "a2")))),
+        ("select t3", Box::new(|ui| assert!(ui.rows.select("t3")))),
+        ("click 1", Box::new(|ui| ui.rows.click(1))),
+        ("join b1 into t3", Box::new(|ui| assert!(ui.rows.move_page("b1", "t3", 0)))),
+        ("reorder c2 first", Box::new(|ui| assert!(ui.rows.move_page("c2", "t3", 0)))),
+        ("close the focused", Box::new(|ui| {
+            let f = ui.rows.focused_page().unwrap().id.clone();
+            assert!(ui.rows.close(&f));
+        })),
+        ("c1 leaves", Box::new(|ui| assert!(ui.rows.move_out("c1", 0)))),
+        ("pill the launcher", Box::new(move |ui| {
+            let row = ui.rows.rows().iter().find(|r| r.pages.iter().any(|p| p.id == launcher_page)).unwrap().id.clone();
+            assert!(ui.rows.select_page(&row, &launcher_page));
+        })),
+        ("launcher to terminal", Box::new(move |ui| assert!(ui.rows.choose_terminal(&launcher)))),
+        ("pill a3", Box::new(|ui| assert!(ui.rows.select_page("t1", "a3")))),
+    ];
+    for (name, op) in ops {
+        op(&mut ui);
+        let a = ui.layout(1200, 800);
+        let focused = ui.rows.focused_page().cloned().expect("a page is focused");
+        let at = ui.rows.shown().iter().position(|id| *id == focused.id).expect("the focused page is shown");
+        let outline = ui.outline(&a).expect("an outline");
+        assert_eq!(outline.rect, a.pages[at], "{name}: the outline");
+        let marked: Vec<String> =
+            ui.pane(|_| false).rows.iter().flat_map(|r| r.pages.clone()).filter(|p| p.active).map(|p| p.id).collect();
+        assert_eq!(marked, [focused.id.clone()], "{name}: the pane's mark");
+        let bar = ui.bar(BarPage::default(), false, "n").expect("a notice is always sent");
+        assert_eq!(bar.terminal, focused.kind == Kind::Terminal, "{name}: the bar's kind");
+        assert_eq!(outline.grey == OUTLINE_GREY_TERMINAL, focused.kind == Kind::Terminal, "{name}: the outline's grey");
+    }
+}
+```
+
 ### The bar's state
 
 `bar_of` is the bar's state with `selected` selected (or nothing) and the
@@ -3993,6 +4142,50 @@ fn a_failed_loads_error_page_state_can_reload() {
 }
 ```
 
+The bar's field shows the active viewer's kind (D176): a page's address,
+or for a terminal "Terminal" and its folder, which main gives in the
+`BarPage` as it does a page's address (`folder`). The folder reaches the
+bar only for a terminal: a web page, the launcher, the empty view and an
+error page over a terminal show none, whatever main gives. This fails if
+a terminal's folder is lost on the way, or shown for another kind.
+
+```rust
+#[test]
+fn the_bar_shows_a_terminals_folder_and_no_other_kinds() {
+    let with = |url: &str| BarPage { url: url.into(), folder: "~/src".into(), ..BarPage::default() };
+    let s = bar_of(Some("r1"), with(""));
+    assert!(s.terminal && s.folder == "~/src", "a terminal: {s:?}");
+    for (selected, url) in [(Some("r4"), "https://p2.example/"), (None, "")] {
+        let s = bar_of(selected, with(url));
+        assert!(!s.terminal && s.folder.is_empty(), "{selected:?}: {s:?}");
+    }
+    let mut ui = sample_ui();
+    ui.rows.new_launcher();
+    let s = ui.bar(with(""), false, "").expect("the first state is sent");
+    assert!(s.empty_page && s.folder.is_empty(), "the launcher: {s:?}");
+    let s = bar_of(Some("r1"), BarPage { refused: true, ..with("hello") });
+    assert!(s.refused && !s.terminal && s.folder.is_empty(), "an error page over a terminal: {s:?}");
+}
+```
+
+A terminal's folder is shown as shells show it: the home folder as `~`,
+a folder under it from `~/`, and any other folder as it is; a folder
+whose name only starts as the home's does is not under it. This fails if
+the home is shown in full, or a sibling of it is taken for it.
+
+```rust
+#[test]
+fn a_folder_is_shown_from_home() {
+    use std::path::Path;
+    let home = Some(Path::new("/home/u"));
+    assert_eq!(folder_shown(Path::new("/home/u"), home), "~");
+    assert_eq!(folder_shown(Path::new("/home/u/src/mako"), home), "~/src/mako");
+    assert_eq!(folder_shown(Path::new("/home/u2"), home), "/home/u2");
+    assert_eq!(folder_shown(Path::new("/tmp"), home), "/tmp");
+    assert_eq!(folder_shown(Path::new("/"), None), "/");
+}
+```
+
 A state the same as the last one sent isn't sent again, unless it has a
 notice: a notice is always sent. A changed state is sent. This fails if an
 unchanged state is sent, or a new one or a notice isn't.
@@ -4035,13 +4228,22 @@ fn the_pane_is_sent_the_rows_and_the_notice() {
     assert_eq!(s.notice, "a notice");
     let rows: Vec<(&str, bool)> = s.rows.iter().map(|r| (r.id.as_str(), r.selected)).collect();
     assert_eq!(rows, [("r1", false), ("r4", false), ("r5", false), ("r6", false), ("r7", false), ("r2", true), ("r3", false)]);
-    let pane_page = |id: &str, detail: &str, running| PanePage { id: id.into(), title: id.into(), detail: detail.into(), running };
-    assert_eq!(s.rows[0].pages, [pane_page("p1", "Terminal", false)]);
-    assert_eq!(s.rows[5].pages, [pane_page("e1", "e1.example", false), pane_page("e2", "e2.example", true)]);
+    let pane_page = |id: &str, detail: &str, running, active| PanePage {
+        id: id.into(),
+        title: id.into(),
+        detail: detail.into(),
+        running,
+        active,
+    };
+    assert_eq!(s.rows[0].pages, [pane_page("p1", "Terminal", false, false)]);
+    assert_eq!(s.rows[5].pages, [pane_page("e1", "e1.example", false, true), pane_page("e2", "e2.example", true, false)]);
     assert_eq!(s.rows[5].folder, "Local");
-    assert_eq!(s.rows[2].pages, [pane_page("p3", "Empty", false)]);
-    assert_eq!(s.rows[3].pages, [pane_page("p4", "Local file", false)]);
-    assert_eq!(s.rows[4].pages, [PanePage { id: "p5".into(), title: "New".into(), detail: "Launcher".into(), running: false }]);
+    assert_eq!(s.rows[2].pages, [pane_page("p3", "Empty", false, false)]);
+    assert_eq!(s.rows[3].pages, [pane_page("p4", "Local file", false, false)]);
+    assert_eq!(
+        s.rows[4].pages,
+        [PanePage { id: "p5".into(), title: "New".into(), detail: "Launcher".into(), running: false, active: false }]
+    );
 }
 ```
 
@@ -4058,6 +4260,35 @@ fn the_pane_is_sent_every_page_of_a_row_in_order() {
     let rows: Vec<(&str, Vec<&str>)> = s.rows.iter().map(|r| (r.id.as_str(), r.pages.iter().map(|p| p.id.as_str()).collect())).collect();
     assert_eq!(rows, [("t1", vec!["a1", "a2", "a3"]), ("t2", vec!["b1"]), ("t3", vec!["c1", "c2"]), ("t4", vec!["d1"])]);
     assert!(s.rows[0].selected);
+}
+```
+
+The pane marks the active viewer (D176): the selected row, and in it the
+active page, the focused one, alone among every page of every row. It
+follows a click on a view, a pill's click and a row selected; with nothing
+selected no page is marked. This fails if a page of another row is marked,
+two are, or the mark stays on the first page after the focus moved.
+
+```rust
+#[test]
+fn the_pane_marks_the_active_page_alone() {
+    let active = |ui: &Ui| -> Vec<String> {
+        let s = ui.pane(|_| false);
+        s.rows.iter().flat_map(|r| &r.pages).filter(|p| p.active).map(|p| p.id.clone()).collect()
+    };
+    let mut ui = Ui::new(three(), String::new());
+    assert!(active(&ui).is_empty(), "nothing selected");
+    ui.rows.select("t1");
+    assert_eq!(active(&ui), ["a1"]);
+    ui.rows.click(2);
+    assert_eq!(active(&ui), ["a3"], "a click on the third view");
+    assert!(ui.rows.select_page("t1", "a2"));
+    assert_eq!(active(&ui), ["a2"], "a click on the second pill");
+    assert!(ui.rows.select_page("t3", "c2"));
+    assert_eq!(active(&ui), ["c2"], "a pill of another row");
+    assert!(ui.pane(|_| false).rows.iter().all(|r| r.selected == (r.id == "t3")), "its row is the one selected");
+    ui.rows.select("t2");
+    assert_eq!(active(&ui), ["b1"], "a single row's page");
 }
 ```
 

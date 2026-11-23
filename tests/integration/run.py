@@ -1449,7 +1449,8 @@ def scenario_close_self():
 # Window coordinates, pane closed, 1200 wide, the bar 44 px high: the
 # middle of each half of a pair's content views (the browser draws a dialog
 # in the middle of the view that asked, dimming the view; M5, Q20), and a point near the top of the
-# right half, outside any dialog.
+# right half, outside any dialog and inside the active viewer's outline
+# (D176), which is only two pixels from the view's edge.
 DIALOG_LEFT, DIALOG_RIGHT, DIALOG_RIGHT_EDGE = (300, 420), (900, 420), (700, 120)
 BLUE, GREEN = "rgb(0,0,255)", "rgb(0,204,0)"   # server.py's /blue and /dialogs
 
@@ -1458,11 +1459,12 @@ def dialog_run(label, right_url, ask, answer, done):
     """D105: a dialog shows over the page that asked, never as a row. A
     pair: /blue on the left, `right_url` on the right, the asker. A click
     on the right half asks (`ask(wid)`, which clicks) and moves the focus
-    there, so the left half is dimmed (G18). Both pages are one colour, so
-    the dialog must be drawn over the right half (its middle unlike its
-    edge), with the left
-    half as it is once the dialog has gone (the same dimmed blue: the
-    dialog isn't over it), no new window on the display and no new row.
+    there. Nothing dims the left half for that any more (D176, M5 part 2's
+    T1: the active viewer has an outline instead), so it stays blue. Both
+    pages are one colour, so the dialog must be drawn over the right half
+    (its middle unlike its edge), with the left half as it is once the
+    dialog has gone (the same blue: neither the dialog nor a dimming is
+    over it), no new window on the display and no new row.
     `answer()` types the answer; `done(t)` waits for the outcome (the
     page's report, or the server's log) and returns it, or a false value
     if it isn't the one wanted; and the dialog is then gone from the right
@@ -1489,8 +1491,8 @@ def dialog_run(label, right_url, ask, answer, done):
         if not logged(is_event("focus", page="e3"), "the focus on the asking page", after=t):
             return
         seen["during"] = shows(lambda: window_pixels(wid, points),
-                               lambda v: v and v[0] != BLUE and v[1] != v[2],
-                               f"{label}: a dialog drawn over the right half, the left half dimmed")
+                               lambda v: v and v[0] == BLUE and v[1] != v[2],
+                               f"{label}: a dialog drawn over the right half, the left half still blue")
         seen["windows_during"] = visible_windows()
         screenshot(f"dialog-{label.replace(' ', '-')}")
         if not seen["during"] or seen["during"][1] == seen["during"][2]:
@@ -1511,6 +1513,8 @@ def dialog_run(label, right_url, ask, answer, done):
           during[1] is not None and during[1] != during[2], (before, during))
     check(f"dialog {label}: ... and not over the other page of the pair (its left half the same with and "
           "without the dialog)", during[0] is not None and during[0] == after[0], (during, after))
+    check(f"dialog {label}: D176: the other page of the pair isn't dimmed while the asking page is focused (still "
+          "blue)", during[0] == BLUE, during)
     check(f"dialog {label}: ... and not as a window (the display's window list is unchanged)",
           seen.get("windows_before") is not None and seen.get("windows_during") == seen["windows_before"],
           (seen.get("windows_before"), seen.get("windows_during")))
@@ -3750,7 +3754,7 @@ def with_setup(steps, drive, takes_steps=True):
 #   elements the page names (by id, or by a `data-mako` attribute where it
 #   gives no id), as ["pane-rects", label] asks the pane alone.
 #   ui-rects {label, items}  logged once, after every view asked has
-#            answered: `items` a list of {view, mako, rect, visible}, `view`
+#            answered: `items` a list of {view, mako, rect, visible, current}, `view`
 #            the view's name ("bar", "pane", "launcher", or another view's
 #            own name), `mako` and `visible` as pane-rects gives them, and
 #            `rect` [x, y, width, height] in the window's coordinates (the
@@ -6276,13 +6280,14 @@ def scenario_test_hooks():
 #   ipc-dropped; trusted-navigation-refused
 #
 # Changed:
-#   arrange  {pane, selected, shown, focus, dimmed, running, area, pages, dividers}
+#   arrange  {pane, selected, shown, focus, outline, running, area, pages, dividers}
 #            selected: the selected row's id, or null (the empty view);
 #            shown: the page ids on screen, in order ([] for none);
 #            focus: the focused page's id, or null with nothing selected;
-#            dimmed: the unfocused pages of a selected row of two or three,
-#            in order, else [] (a single page id or null before M5 part 2's
-#            T0b);
+#            outline: the active viewer's outline [x, y, w, h] (D176, M5
+#            part 2's T1: the focused page's place), or null with nothing
+#            shown; it replaced `dimmed`, the unfocused pages, with D56's
+#            dimming;
 #            running: every page with a running view;
 #            area, pages, dividers: the layout's rectangles [x, y, w, h]
 #            (ui::Arrangement): the shown pages' in order and the dividers'
@@ -6294,15 +6299,24 @@ def scenario_test_hooks():
 #            {id, folder, selected, pages}, pages each {id, title, detail,
 #            ...}, in order, one to three (`left` and `right` before T0b,
 #            which page_at reads either way). The scenarios read only
-#            rows[].id, the pages' id and title, and notice.
+#            rows[].id, the pages' id and title, and notice. Each page
+#            gains `active` (M5 part 2's T1): the active viewer.
 #
 # New:
 #   view-clicked {page}
 #            the platform reported a mouse press on a content or terminal
 #            view (spike T2), logged as it arrives, before it is acted on.
-#   focus    {page, dimmed}  the focus was applied to a view (keys go only
-#            to `page`; `dimmed` the pages dimmed, as in arrange), logged after
-#            a select, a click, and any action that moves the focus.
+#   focus    {page}  the focus was applied to a view (keys go only
+#            to `page`), logged after a select, a click, and any action that
+#            moves the focus (its `dimmed` went with the dimming, D176).
+#   focus-probe {label, keyboard, views}  the answer to the live step
+#            ["focus-probe", label] (M5 part 2's T1, D176): `keyboard` the
+#            view the platform says has the keyboard (a page's id, "bar",
+#            "pane", "error <id>", or null); `views` {name: {document,
+#            term, block, outline}} for each view whose page can answer:
+#            document.hasFocus(), and for a terminal whether xterm.js has
+#            the keyboard (term) and whether its caret is drawn solid
+#            (block) or hollow (outline).
 #   drag-refused {view}  a trusted view ("bar", "pane" or "terminal")
 #            refused a drag that started outside it (the drag guard, spike
 #            T1, B15); logged at least once per refused drag.
@@ -6833,69 +6847,336 @@ def region_brightness(shot, box):
         return None
 
 
+# M5 part 2's T1 (D176): `current` in pane-rects, bar-rects and ui-rects
+# items is the element's aria-current (the pane marks the selected row
+# "page" and the active pill "true"); the bar's kind is its svg#kind-page
+# or svg#kind-terminal, and div#display carries its text (data-mako-text).
+# The active viewer is shown by a grey outline
+# around it, not by dimming the others (D56's dimming, and D148's drops
+# through it, are gone). The outline is ui.md's OUTLINE_WIDTH (2) pixels
+# inside the active page's place, in ui.md's OUTLINE_GREY, or
+# OUTLINE_GREY_TERMINAL around a terminal (lighter, on its dark ground):
+# here as 0 to 255, with the tolerance a screenshot's reading allows.
+OUTLINE_PAGE, OUTLINE_TERMINAL, OUTLINE_SLACK = 140, 166, 12
+
+
+def outline_points(r):
+    """Points on the outline of the place `r` [x, y, w, h], two pixels in
+    from each edge's middle (each of its two rows or columns), in window
+    coordinates; and a point in its middle."""
+    x, y, w, h = r
+    edges = []
+    for k in (0, 1):
+        edges += [(x + k, y + h // 2), (x + w - 1 - k, y + h // 2), (x + w // 2, y + k), (x + w // 2, y + h - 1 - k)]
+    return edges, (x + w // 2, y + h // 2)
+
+
+def outline_read(wid, places):
+    """For each place, the grey levels of its outline points and of its
+    middle, read from the X server: [(edges, middle)], None if unread."""
+    out = []
+    for r in places:
+        edges, middle = outline_points(r)
+        got = XCONN.rgb(wid, edges + [middle]) if wid else [None]
+        if None in got:
+            return None
+        grey = [round(sum(c) / 3) for c in got]
+        out.append((grey[:-1], grey[-1]))
+    return out
+
+
+def outline_is(edges, grey):
+    return all(abs(v - grey) <= OUTLINE_SLACK for v in edges)
+
+
+def no_outline(edges):
+    return all(abs(v - OUTLINE_PAGE) > 3 * OUTLINE_SLACK and abs(v - OUTLINE_TERMINAL) > 3 * OUTLINE_SLACK for v in edges)
+
+
+def outlined(read, active, grey, bright=()):
+    """Whether a reading shows the outline around place `active` alone, in
+    `grey`, and each place in `bright` undimmed (its middle white, as the
+    plain white pages are)."""
+    return bool(read) and all(outline_is(e, grey) if i == active else no_outline(e) for i, (e, _) in enumerate(read)) \
+        and all(read[i][1] >= 240 for i in bright)
+
+
+def focus_probe(st, label):
+    """The browser's answer to ["focus-probe", label] (main.md): {keyboard,
+    views}, or None with a failed check."""
+    t = st.send("focus-probe", label)
+    e = logged(lambda e: e["event"] == "focus-probe" and e["detail"]["label"] == label, f"the focus probe ({label})",
+               after=t)
+    return e and e["detail"]
+
+
+def keyboard_only(probe, name):
+    """Whether only view `name` has the keyboard: the platform says so,
+    its page's document has the focus, and no other view's does."""
+    views = (probe or {}).get("views") or {}
+    return bool(probe) and probe.get("keyboard") == name and (views.get(name) or {}).get("document") is True \
+        and not any(v.get("document") for n, v in views.items() if n != name)
+
+
 def scenario_dimming():
-    """T8, G18: in a selected pair the unfocused view is dimmed and the
-    focused one isn't, read as brightness from screenshots (as spike T3
-    did). Both pages are plain white, so a darker half is the dimming.
-    Clicking the other half swaps them; a single row is not dimmed."""
+    """T8, G18, as M5 part 2's T1 (D176) changed it: in a selected pair
+    nothing is dimmed, and the grey outline is around the focused half
+    alone, read from the screen. Both pages are plain white, so a darker
+    middle would be dimming. Clicking the other half moves the outline; a
+    single row is not dimmed, and its page has the outline."""
     data = WORK / f"dim-{time.time_ns()}"
     write_rows(data, [("e2", ("e1", "http://localhost:8080/bright?n=L", "page"), None),
                       ("e4", ("e3", "http://localhost:8080/bright?n=R", "page"), None),
                       ("e6", ("e5", "http://localhost:8080/bright?n=S", "page"), None)])
-    LEFT, RIGHT = (50, 100, 550, 750), (650, 100, 1150, 750)  # inside each half, window coordinates
     seen = {}
-
-    def bright(v):
-        return v is not None and v >= 200
-
-    def dim(v, than):
-        return v is not None and than is not None and v <= 0.75 * than
     before = set(WORK.glob("events-*.log"))
 
-    def shoot(name):
-        ART.mkdir(parents=True, exist_ok=True)
-        shot = ART / f"dim-{name}.png"
-        subprocess.run(["import", "-window", seen["wid"], str(shot)], env={"DISPLAY": DISPLAY, "PATH": "/usr/bin:/bin"},
-                       capture_output=True)
-        return (region_brightness(shot, LEFT), region_brightness(shot, RIGHT))
+    def places(page):
+        a = wait_for(before, lambda e: e["event"] == "arrange" and e["detail"]["focus"] == page, f"{page} arranged")
+        return a and arranged_pages(a["detail"])
 
     def drive(st):
-        # Each screenshot once the browser has logged the focus it shows,
-        # then again at each redraw until the halves read as the check
-        # expects (the check reads the last one). Row e6 is selected once
-        # the pair's shots are taken.
         seen["wid"] = wid = window_id()
         ok = wait_for(before, loaded("e1"), "e1 to load") and wait_for(before, loaded("e3"), "e3 to load")
-        if not wid or not ok or not wait_for(before, is_event("focus", page="e1", dimmed=["e3"]), "e1 focused, e3 dimmed"):
+        if not wid or not ok or not wait_for(before, is_event("focus", page="e1"), "e1 focused"):
             return
-        seen["left-focused"] = shows(lambda: shoot("left-focused"), lambda v: bright(v[0]) and dim(v[1], v[0]),
-                                     "the left page bright and the right dimmed")
+        pair = places("e1")
+        seen["left-focused"] = shows(lambda: outline_read(wid, pair), lambda v: outlined(v, 0, OUTLINE_PAGE, (0, 1)),
+                                     "the outline around the left page alone, neither dimmed")
         t = time.time()
         xdo("mousemove", "--window", wid, *map(str, R_PAIR), "click", "1")
-        wait_for(before, is_event("focus", page="e3", dimmed=["e1"]), "the click to focus e3, e1 dimmed", after=t)
-        seen["right-focused"] = shows(lambda: shoot("right-focused"), lambda v: bright(v[1]) and dim(v[0], v[1]),
-                                      "the right page bright and the left dimmed")
+        wait_for(before, is_event("focus", page="e3"), "the click to focus e3", after=t)
+        seen["right-focused"] = shows(lambda: outline_read(wid, pair), lambda v: outlined(v, 1, OUTLINE_PAGE, (0, 1)),
+                                      "the outline around the right page alone, neither dimmed")
         if handled(st, "pane", {"type": "select", "row": "e6"}):
             wait_for(before, loaded("e5"), "e5 to load")
             wait_for(before, is_event("focus", page="e5"), "e5 focused")
-            seen["single"] = shows(lambda: shoot("single"), lambda v: bright(v[0]) and bright(v[1]),
-                                   "the single page bright")
+            single = places("e5")
+            seen["single"] = shows(lambda: outline_read(wid, single), lambda v: outlined(v, 0, OUTLINE_PAGE, (0,)),
+                                   "the single page outlined, not dimmed")
     log = steps_run(None, with_setup([("pane", {"type": "move-page", "page": "e3", "row": "e2", "at": 1}),
                                       ("pane", {"type": "select", "row": "e2"})], drive), data_dir=data, stop_after=True)
     ev = events(log)
     lf, rf, single = seen.get("left-focused"), seen.get("right-focused"), seen.get("single")
+    check("dimming: control: the screen was read", bool(lf and rf and single), seen)
+    check("in a pair focused on the left, neither page is dimmed (both middles white)",
+          bool(lf) and lf[0][1] >= 240 and lf[1][1] >= 240, lf)
+    check("in a pair focused on the left, the outline is around the left page, in the page's grey",
+          bool(lf) and outline_is(lf[0][0], OUTLINE_PAGE), lf)
+    check("... and not around the right page", bool(lf) and no_outline(lf[1][0]), lf)
+    check("after a click on the right view, neither page is dimmed", bool(rf) and rf[0][1] >= 240 and rf[1][1] >= 240, rf)
+    check("after a click on the right view, the outline is around it alone",
+          bool(rf) and outline_is(rf[1][0], OUTLINE_PAGE) and no_outline(rf[0][0]), rf)
+    check("a single page is not dimmed, and has the outline", bool(single) and single[0][1] >= 240
+          and outline_is(single[0][0], OUTLINE_PAGE), single)
+    arr = [(e["detail"]["focus"], e["detail"].get("outline"), arranged_pages(e["detail"]), e["detail"]["shown"])
+           for e in ev if e["event"] == "arrange" and e["detail"]["focus"]]
+    check("dimming: the log agrees: each arrangement's outline is the focused page's place, and nothing is dimmed",
+          bool(arr) and all(o is not None and o == pages[shown.index(f)] for f, o, pages, shown in arr)
+          and [f for f, *_ in arr if f in ("e1", "e3", "e5")][-1:] == ["e5"]
+          and not any("dimmed" in e["detail"] for e in ev if e["event"] in ("arrange", "focus")), arr[-3:])
 
-    focus = [(e["detail"]["page"], e["detail"]["dimmed"]) for e in ev if e["event"] == "focus"]
-    check("dimming: control: the screenshots were taken", lf and rf and single, seen)
-    check("dimming: control: a single page (no pair) is not dimmed, and the page is white",
-          single and bright(single[0]) and bright(single[1]), single)
-    check("in a pair focused on the left, the left view is not dimmed", lf and bright(lf[0]), lf)
-    check("in a pair focused on the left, the right view is dimmed", lf and dim(lf[1], lf[0]), lf)
-    check("after a click on the right view, it is not dimmed", rf and bright(rf[1]), rf)
-    check("after a click on the right view, the left view is dimmed", rf and dim(rf[0], rf[1]), rf)
-    check("dimming: the log agrees (focus e1 with e3 dimmed, then e3 with e1 dimmed, then e5 with none)",
-          ("e1", ["e3"]) in focus and ("e3", ["e1"]) in focus and ("e5", []) in focus
-          and focus.index(("e1", ["e3"])) < focus.index(("e3", ["e1"])) < focus.index(("e5", [])), focus)
+
+ACTIVE_PAGES = {"e1": "A", "e3": "B", "e5": "C", "e7": "D"}
+
+
+def scenario_active_viewer():
+    """M5 part 2's T1 (D176, D166; F14, O16): the active viewer is always
+    the focused place of the selected row, and is shown as such: the grey
+    outline around it alone (read from the screen), the bar's field
+    showing its kind (a page's icon and address, or a terminal's icon,
+    "Terminal" and its folder), the pane marking its row and its pill
+    (aria-current), and it alone having the keyboard (the platform's focus
+    and its page's document focus; a terminal's block caret solid only
+    while active, hollow otherwise). Nothing is dimmed. Followed through:
+    a real click on each page of a row of three; a real click on each
+    pill (F14: a pair's right pill showed the left page); a row selected
+    (the focus on its first page); the active page closed; a launcher
+    turned terminal (O16: the terminal takes the keyboard at once, real
+    keys typed with no click reach its shell); and the terminal joining a
+    row and losing and regaining the focus to clicks."""
+    data = WORK / f"active-{time.time_ns()}"
+    write_rows(data, [(f"e{int(p[1:]) + 1}", (p, f"http://localhost:8080/bright?n={n}", "page"), None)
+                      for p, n in ACTIVE_PAGES.items()])
+    seen = {"states": []}
+    before = set(WORK.glob("events-*.log"))
+
+    def arranged(page, after):
+        a = wait_for(before, lambda e: e["event"] == "arrange" and e["detail"]["focus"] == page,
+                     f"the views arranged with {page} focused", after=after)
+        return a and a["detail"]
+
+    def state(st, label, page, kind, after, bright=True):
+        """Everything that shows the active viewer, read once the browser
+        has arranged the views with `page` focused (since `after`)."""
+        got = {"label": label, "page": page}
+        a = arranged(page, after)
+        if not a:
+            seen["states"].append(got)
+            return got
+        shown = a["shown"]
+        got["shown"], got["at"], got["outline"] = shown, shown.index(page), a.get("outline")
+        places = arranged_pages(a)
+        grey = OUTLINE_TERMINAL if kind == "terminal" else OUTLINE_PAGE
+        white = tuple(i for i, p in enumerate(shown) if p in ACTIVE_PAGES) if bright else ()
+        got["screen"] = shows(lambda: outline_read(seen["wid"], places), lambda v: outlined(v, got["at"], grey, white),
+                              f"{label}: the outline around {page} alone, nothing dimmed")
+        got["white"] = white
+        got["grey"] = grey
+        got["places"] = places
+        want_url = f"http://localhost:8080/bright?n={ACTIVE_PAGES[page]}" if page in ACTIVE_PAGES else None
+        if kind == "terminal":
+            addr = wait_for(before, lambda e: e["event"] == "address" and e["detail"]["terminal"] is True,
+                            f"{label}: the bar told of the terminal", after=after)
+        else:
+            addr = wait_for(before, lambda e: e["event"] == "address" and e["detail"]["url"] == want_url,
+                            f"{label}: the bar told of {want_url}", after=after)
+        got["address"] = addr and addr["detail"]
+        if addr:
+            bar_ran(addr)
+        bar = bar_raw(st, f"{label} bar")
+        got["bar"] = {k: bar.get(k) for k in ("svg#kind-page", "svg#kind-terminal", "div#display")} if bar else None
+        ui = ui_rects(st, f"{label} ui") or []
+        got["pane"] = {i["mako"]: i.get("current") for i in ui if i.get("view") == "pane"
+                       and (i.get("mako", "").startswith("pill ") or i.get("mako", "").startswith("row "))}
+        got["pills"] = {i["mako"][5:]: i.get("rect") for i in ui if i.get("view") == "pane" and i.get("mako", "").startswith("pill ")}
+        got["probe"] = focus_probe(st, label)
+        seen["states"].append(got)
+        return got
+
+    def click_view(st, label, page, kind="page"):
+        a = arranged_now()
+        r = arranged_pages(a)[a["shown"].index(page)]
+        t = time.time()
+        xdo("mousemove", "--window", seen["wid"], str(r[0] + r[2] // 2), str(r[1] + r[3] // 2), "click", "1")
+        wait_for(before, is_event("view-clicked", page=page), f"{label}: the click on {page}", after=t)
+        return state(st, label, page, kind, t)
+
+    def click_pill(st, label, page, pills, kind="page"):
+        r = pills.get(page)
+        if not r:
+            check(f"{label}: control: the pill of {page} is in the pane", False, pills)
+            return None
+        t = time.time()
+        # On the pill's text, clear of its close button at its right end.
+        xdo("mousemove", "--window", seen["wid"], str(int(r[0] + r[2] * 0.3)), str(int(r[1] + r[3] / 2)), "click", "1")
+        return state(st, label, page, kind, t)
+
+    def arranged_now():
+        return [e["detail"] for e in events(latest_log(before)) if e["event"] == "arrange"][-1]
+
+    def drive(st):
+        seen["wid"] = window_id()
+        t0 = time.time()
+        if not seen["wid"] or not all(wait_for(before, loaded(p), f"{p} to load") for p in ("e1", "e3", "e5")):
+            return
+        first = state(st, "selected", "e1", "page", 0)
+        for page in ("e3", "e5", "e1"):
+            click_view(st, f"view {page}", page)
+        pills = first.get("pills") or {}
+        for page in ("e3", "e5", "e1", "e5"):
+            click_pill(st, f"pill {page}", page, pills)
+        t = time.time()
+        if handled(st, "pane", {"type": "select", "row": "e8"}) and wait_for(before, loaded("e7"), "e7 to load"):
+            state(st, "select e8", "e7", "page", t)
+        t = time.time()
+        if handled(st, "pane", {"type": "select", "row": "e2"}):
+            state(st, "select e2", "e1", "page", t)
+        click_pill(st, "pill e3 again", "e3", pills)
+        t = time.time()
+        if handled(st, "pane", {"type": "close", "page": "e3"}):
+            # The focus keeps to its place: e5 is at e3's now.
+            state(st, "close e3", "e5", "page", t)
+        # O16: New, the launcher's Terminal, then real keys with no click.
+        t = time.time()
+        if not handled(st, "bar", {"type": "new"}):
+            return
+        opened = wait_for(before, lambda e: e["event"] == "entry-opened" and e["detail"]["kind"] == "launcher",
+                          "the launcher's view", after=t)
+        term = opened and opened["detail"]["entry"]
+        seen["terminal"] = term
+        tp = term and press_terminal_button(st, "active viewer")
+        made = tp and wait_for(before, is_event("entry-opened", entry=term, kind="terminal"), "the terminal made", after=tp)
+        ready = made and wait_for(before, is_event("terminal-ready", entry=term), "the terminal ready", after=tp)
+        if not ready:
+            return
+        got = state(st, "launcher to terminal", term, "terminal", tp)
+        t = time.time()
+        xdo("type", "--delay", "20", "echo o16-$((6*7))")
+        xdo("key", "Return")
+        seen["typed"] = screen_until(st, lambda s: "o16-42" in s, "the typed command's output")
+        seen["typed_inputs"] = [e for e in events(latest_log(before)) if e["event"] == "terminal-input" and e["t"] >= t]
+        # The terminal joins row e2 [e1, e5]: it takes the focus there (D179).
+        row = [e["detail"] for e in events(latest_log(before)) if e["event"] == "pane"][-1]
+        e2 = next((r for r in row["rows"] if r["id"] == "e2"), None)
+        t = time.time()
+        if e2 and handled(st, "pane", {"type": "move-page", "page": term, "row": "e2", "at": 2}):
+            joined = state(st, "terminal joins e2", term, "terminal", t)
+            click_view(st, "view e1 beside the terminal", "e1")
+            click_view(st, "view the terminal", term, "terminal")
+            click_pill(st, "pill e5 beside the terminal", "e5", joined.get("pills") or {})
+
+    log = steps_run(None, with_setup([("pane", {"type": "move-page", "page": "e3", "row": "e2", "at": 1}),
+                                      ("pane", {"type": "move-page", "page": "e5", "row": "e2", "at": 2}),
+                                      ("bar", {"type": "toggle-pane"}),
+                                      ("pane", {"type": "select", "row": "e2"})], drive),
+                    data_dir=data, extra={"MAKO_TEST_SHELL": BASH})
+    ev = events(log)
+    states = seen["states"]
+    term = seen.get("terminal")
+    labels = [s["label"] for s in states]
+    check("active viewer: control: every step was reached", "pill e5 beside the terminal" in labels, labels)
+    for s in states:
+        label, page = s["label"], s["page"]
+        terminal = page == term
+        check(f"active viewer, {label}: the outline is around the active place, {page}, alone, and nothing is dimmed",
+              outlined(s.get("screen"), s.get("at", -1), s.get("grey", -1), s.get("white", ())),
+              (s.get("shown"), s.get("screen")))
+        check(f"active viewer, {label}: the log puts the outline at {page}'s place",
+              s.get("places") is not None and s.get("outline") == s["places"][s["at"]], (s.get("outline"), s.get("places")))
+        b = s.get("bar") or {}
+        page_icon, term_icon, display = b.get("svg#kind-page"), b.get("svg#kind-terminal"), b.get("div#display") or {}
+        if terminal:
+            check(f"active viewer, {label}: the bar's field shows the terminal's icon, \"Terminal\" and its folder",
+                  bool(term_icon and term_icon.get("visible")) and not (page_icon and page_icon.get("visible"))
+                  and "Terminal" in (display.get("text") or "") and "~" in (display.get("text") or ""), b)
+        else:
+            want = f"localhost:8080/bright?n={ACTIVE_PAGES[page]}"
+            check(f"active viewer, {label}: the bar's field shows a page's icon and {page}'s address",
+                  bool(page_icon and page_icon.get("visible")) and not (term_icon and term_icon.get("visible"))
+                  and (s.get("address") or {}).get("terminal") is False
+                  and want.replace("http://", "") in (display.get("text") or "").replace(" ", ""), (b, s.get("address")))
+        pane = s.get("pane") or {}
+        row = next((r for r in ("e2", "e8", "e10") if f"pill {page}" in pane and pane.get(f"row {r}") is not None), None)
+        marked_pills = [k[5:] for k, v in pane.items() if k.startswith("pill ") and v == "true"]
+        marked_rows = [k[4:] for k, v in pane.items() if k.startswith("row ") and v == "page"]
+        check(f"active viewer, {label}: the pane marks the active row and, in a row of several, the active pill alone",
+              len(marked_rows) == 1 and marked_pills == ([page] if len(s.get("shown") or []) > 1 else marked_pills)
+              and len(marked_pills) <= 1, (marked_rows, marked_pills, row))
+        probe = s.get("probe") or {}
+        views = probe.get("views") or {}
+        check(f"active viewer, {label}: only {page} has the keyboard (the platform's focus and its document's)",
+              keyboard_only(probe, page), probe)
+        if term in views:
+            v = views[term]
+            caret = (v.get("term") is True and v.get("block") is True and v.get("outline") is False) if terminal \
+                else (v.get("term") is False and v.get("outline") is True)
+            check(f"active viewer, {label}: the terminal's block caret is {'solid' if terminal else 'hollow'}",
+                  caret, v)
+    typed = seen.get("typed") or ""
+    check("active viewer, O16: real keys typed right after choosing Terminal, with no click, reach its shell",
+          "o16-42" in typed and bool(seen.get("typed_inputs")), (typed[-200:], len(seen.get("typed_inputs") or [])))
+    check("active viewer: nothing is dimmed in any arrangement (no `dimmed` in the log)",
+          not any("dimmed" in e["detail"] for e in ev if e["event"] in ("arrange", "focus")))
+
+
+def bar_raw(st, label):
+    """The answer to ["bar-rects", label] as {mako: item}, or None."""
+    t = st.send("bar-rects", label)
+    e = logged(lambda e: e["event"] == "bar-rects" and e["detail"]["label"] == label, f"the bar's elements ({label})",
+               after=t)
+    items = e and e["detail"]["items"]
+    return {i.get("mako"): i for i in items if isinstance(i, dict)} if isinstance(items, list) else None
 
 
 def window_origin(wid):
@@ -7469,13 +7750,14 @@ def scenario_outside_drops():
             # the native file from outside. Both points are clear of the
             # drag source's windows, which overlap the window's middle. A
             # drag from e3 focuses e3 as it starts, so the launcher is the
-            # dimmed half of the pair when each drop lands (D148: the
-            # dimming lets drops through). Each refusal's error page shows in
+            # half of the pair that isn't active when each drop lands
+            # (D148 let drops through its dimming; since M5 part 2's T1,
+            # D176, nothing is dimmed). Each refusal's error page shows in
             # the launcher's place (M5 T9, D141), and is left before the
             # next drag: a click on it (at the drop's point) focuses the
             # launcher, and the bar's Back leaves it; a click on e3's empty
             # top right then focuses e3 again, as the drags do, so the
-            # launcher is the dimmed half for the native file.
+            # launcher is the half that isn't active for the native file.
             got = launcher("from-page")
             if got and handled(st, "pane", {"type": "move-page", "page": "e3", "row": got[1], "at": 1}):
                 arranged = wait_for(before, lambda e: e["event"] == "arrange" and e["detail"]["shown"] == [got[0], "e3"]
@@ -7511,10 +7793,10 @@ def scenario_outside_drops():
                             wait_for(before, lambda e: e["event"] == "arrange" and e["detail"]["focus"] == "e3",
                                      "a click on e3 to focus it again", after=t2)
                     seen["from_page_native"] = time.time()
-                    seen["from_page_dimmed"] = [e["detail"]["dimmed"] for e in events(latest_log(before))
-                                                if e["event"] == "arrange"][-1:]
+                    seen["from_page_focus"] = [e["detail"]["focus"] for e in events(latest_log(before))
+                                               if e["event"] == "arrange"][-1:]
                     drags("launcher-from-page", dx, dy, kinds=("native",))
-                    finished(got[0], dropped_url, "the native file to open in the dimmed launcher beside the page")
+                    finished(got[0], dropped_url, "the native file to open in the launcher beside the active page")
             seen["launchers_end"] = time.time()
             # Nothing may reach the bar from the drops: watched 37 s from the
             # last Return on the address field (54ff932: at least 37 s of
@@ -7861,8 +8143,8 @@ def scenario_outside_drops():
               "drag began and ended)", [(u, ok) for u, ok, _ in fp] == [(u, True) for u in PAGE_LINK_SCHEMES], fp)
         refusals = [e["detail"] for e in ev if e["event"] == "navigation" and e["detail"].get("user") is True
                     and e["t"] >= a and (n0 is None or e["t"] < n0)]
-        check("T4: a file:, a data: and a blob: link dragged from one of our web pages onto the launcher (the dimmed "
-              "half of the pair, D148) are each refused, in order (D147, Refuse(FromPage))",
+        check("T4: a file:, a data: and a blob: link dragged from one of our web pages onto the launcher (the half "
+              "of the pair that isn't active, D148) are each refused, in order (D147, Refuse(FromPage))",
               [r.get("url", "").split(":")[0] + ":" for r in refusals] == PAGE_LINK_SCHEMES
               and all(r.get("decision") == "Refuse(FromPage)" for r in refusals), refusals)
         pages = [e["detail"] for e in ev if e["event"] == "error-page" and e["t"] >= a and (n0 is None or e["t"] < n0)]
@@ -7878,9 +8160,10 @@ def scenario_outside_drops():
                          and e["t"] >= a and (n0 is None or e["t"] < n0)]
         check("T4: the launcher stays a launcher while the page's links are refused", before_native == ["launcher"],
               before_native)
-        check("T4: control: the launcher was the dimmed half when the native file was dropped on it",
-              seen.get("from_page_dimmed") == [[entry]], seen.get("from_page_dimmed"))
-        check("T4: a native file from outside the browser, dropped on the dimmed launcher, opens there (D148; D147 "
+        check("T4: control: the launcher was the half that isn't active (e3 focused) when the native file was "
+              "dropped on it", seen.get("from_page_focus") == ["e3"], seen.get("from_page_focus"))
+        check("T4: a native file from outside the browser, dropped on the launcher that isn't active, opens there "
+              "(D148; D147 "
               "leaves it as it was)", n0 is not None and loads_of(entry, n0, None) == [dropped_url]
               and opened_as(entry, a) == ["launcher", "page"], (loads_of(entry, n0, None) if n0 else None,
                                                                  opened_as(entry, a)))
@@ -9668,7 +9951,7 @@ def rgb_at(wid, points):
 
 
 def hue(rgb):
-    """"red" or "blue" for a point showing one of the two pages (dimmed or not), else "other"."""
+    """"red" or "blue" for a point showing one of the two pages, else "other"."""
     if not rgb:
         return None
     r, g, b = rgb
@@ -11201,7 +11484,7 @@ def scenario_fullscreen_restore():
     """D66 on Linux, Simplify T6 review: a page of a pair goes full screen
     in the main window, which shows only it: no bar, no pane, not the
     pair's other page. Leaving puts the main window back exactly: the pair,
-    the pane open, the focus on the left, the right dimmed, the divider
+    the pane open, the focus on the left (its outline, D176), the divider
     dragged off the middle, all observed in its pixels. Then (below) a
     terminal in another row ends by itself while the page is full screen."""
     data = WORK / f"fs-restore-{time.time_ns()}"
@@ -11264,9 +11547,9 @@ def scenario_fullscreen_restore():
     t_click, t_esc, main = seen.get("t_click"), seen.get("t_esc"), seen.get("main")
     print(f"     restore: before {b}\n     restore: reports {[p for _, p in fs_reports()]}")
     print(f"     restore: OCR before {seen.get('ocr_before', '')[:200]!r}, during {seen.get('ocr_during', '')[:200]!r}")
-    ok_before = b and b["pane"] and b["shown"] == ["e1", "e3"] and b["focus"] == "e1" and b["dimmed"] == ["e3"] \
+    ok_before = b and b["pane"] and b["shown"] == ["e1", "e3"] and b["focus"] == "e1" and b.get("outline") == arranged_at(b, 0) \
         and isinstance(arranged_at(b, 0), list) and isinstance(arranged_at(b, 1), list) and abs(arranged_at(b, 0)[2] - arranged_at(b, 1)[2]) > 40
-    check("restore: control: before full screen, a pair with the pane open, left focused, right dimmed, "
+    check("restore: control: before full screen, a pair with the pane open, left focused and outlined, "
           "the divider off the middle", ok_before, b)
     # Control: OCR reads the bar (the address) and the pane (the right
     # page's title) before full screen.
@@ -19308,6 +19591,7 @@ SCENARIOS = {
     "hidden-timer": scenario_hidden_timer,
     "page-stores": scenario_page_stores,
     "dimming": scenario_dimming,
+    "active-viewer": scenario_active_viewer,
     "outside-drops": scenario_outside_drops,
     "drag-out": scenario_drag_out,
     "bar-buttons": scenario_bar_buttons,

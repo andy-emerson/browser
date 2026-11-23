@@ -3853,6 +3853,19 @@ pub fn focus(view: &WebView) {
 }
 ```
 
+In a test-hooks build, `has_keyboard` says whether a view has the
+keyboard, for the tests' focus probe (`main.md`, "Live steps"): whether
+the window's first responder is the view or inside it, a dialog's panel
+included (`holds_focus`). Unchecked on a Mac.
+
+```rust
+#[cfg(feature = "test-hooks")]
+pub fn has_keyboard(view: &WebView) -> bool {
+    let webview: Retained<WKWebView> = Retained::into_super(view.webview());
+    holds_focus(&webview)
+}
+```
+
 ### The box
 
 The box is a fixed width, as tall as what it holds, and put in the

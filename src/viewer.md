@@ -720,7 +720,7 @@ couldn't start.
 
 The terminal's page can't be written to until it has loaded and said it is
 ready, so shell output is held in `pending` until then, and `pending` is
-`None` once the page is ready. This needs no limit of its own: the shell
+`None` once the page is ready (`is_ready`). This needs no limit of its own: the shell
 pauses once `MAX_IN_FLIGHT` bytes are unacknowledged by the page, which
 bounds what can pile up.
 
@@ -775,6 +775,10 @@ is ready, and written straight to the page after that.
 impl Terminal {
     pub fn new(pty: Option<Pty>) -> Terminal {
         Terminal { pty, pending: Some(Vec::new()) }
+    }
+
+    pub fn is_ready(&self) -> bool {
+        self.pending.is_none()
     }
 
     pub fn message(&mut self, message: TerminalMessage) -> Vec<ToPage> {

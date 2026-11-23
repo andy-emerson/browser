@@ -4379,6 +4379,9 @@ message goes through. The targets are:
   nothing), as the list's own cancel control does.
 - `ui-rects`: logs where the elements of each of our views on screen are
   (`log_ui_rects`).
+- `focus-probe`: logs which view has the keyboard, and what each view's
+  page says of its own focus (`log_focus_probe`), so the tests can check
+  that only the active viewer has the keyboard and a live caret (D176).
 - `paste`, `type` and `screen`: act on the focused terminal
   (`drive_terminal`).
 - `blocklists-fetch`: both block lists are asked about now, whatever
@@ -4416,6 +4419,7 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
             }
         }
         "ui-rects" => log_ui_rects(browser, message.as_str().unwrap_or("").to_string()),
+        "focus-probe" => log_focus_probe(browser, message.as_str().unwrap_or("").to_string()),
         "paste" if message.is_array() => {
             let units: Vec<u16> = serde_json::from_value(message).unwrap_or_default();
             drive_terminal(browser, target, &format!("String.fromCharCode(...{})", serde_json::json!(units)));
@@ -4495,7 +4499,8 @@ sits right of the address field (D131). For each it gives its name (the
 `data-mako`, or `<tag>#<id>`, as `button#shield`), its rectangle as
 `[x, y, width, height]`, whether it can be seen (it has a size, and
 neither it nor what holds it is hidden or fully transparent), its
-`aria-pressed` (the shield's state, D154), its tag, whether it is a
+`aria-pressed` (the shield's state, D154), its `aria-current` (the pane's
+marks of the active row and page, D176), its tag, whether it is a
 disabled control (`disabled`, the notice icon's state, D141), whether it
 has the page's keyboard focus (`focused`), and for an element the page
 marks `data-mako-text` (the notice panel's text, its live region) its text.
@@ -4511,7 +4516,8 @@ fn log_rects(view: &WebView, event: &'static str, label: String) {
                 && el.checkVisibility({{ opacityProperty: true, visibilityProperty: true }}); \
             return {{ mako: el.dataset.mako || el.tagName.toLowerCase() + '#' + el.id, \
                       rect: [r.x, r.y, r.width, r.height], visible: seen, \
-                      pressed: el.getAttribute('aria-pressed'), tag: el.tagName.toLowerCase(), \
+                      pressed: el.getAttribute('aria-pressed'), current: el.getAttribute('aria-current'), \
+                      tag: el.tagName.toLowerCase(), \
                       disabled: el.disabled === true, focused: el === document.activeElement, \
                       text: el.hasAttribute('data-mako-text') ? el.textContent : null }}; }})"
     );
@@ -4525,8 +4531,8 @@ fn log_rects(view: &WebView, event: &'static str, label: String) {
 The `ui-rects` step (below) reads each view's elements with a script of
 the browser's own, not the view's page's (`RECTS`): each element the page
 names, by its `data-mako` or as `<tag>#<id>`, its rectangle as
-`[x, y, width, height]`, and whether it can be seen, as `log_rects` reads
-them.
+`[x, y, width, height]`, whether it can be seen, and its `aria-current`,
+as `log_rects` reads them.
 
 ```rust
 #[cfg(feature = "test-hooks")]
@@ -4535,7 +4541,7 @@ const RECTS: &str = "[...document.querySelectorAll('[data-mako], [id]')].map((el
     const seen = r.width > 0 && r.height > 0 \
         && el.checkVisibility({ opacityProperty: true, visibilityProperty: true }); \
     return { mako: el.dataset.mako || el.tagName.toLowerCase() + '#' + el.id, rect: [r.x, r.y, r.width, r.height], \
-             visible: seen }; })";
+             visible: seen, current: el.getAttribute('aria-current') }; })";
 ```
 
 `ui-rects` logs these for each of our own views on screen at once (D118):
@@ -4593,6 +4599,69 @@ fn log_ui_rects(browser: &mut Browser, label: String) {
             answers.0 -= 1;
             if answers.0 == 0 {
                 testlog::event!("ui-rects", { "label": label, "items": answers.1 });
+            }
+        });
+    }
+}
+```
+
+`focus-probe` logs where the keyboard is (D176): `keyboard` names the one
+view the platform says has it (`wrapper::has_keyboard`), by its page's id,
+or `bar` or `pane`, or `error <id>` for an error page (D141), or is null
+when none of ours has it. `views` holds what each view's page says of
+itself, asked with a script of the browser's own (`FOCUS`): whether its
+document has the focus (`document.hasFocus()`, which is what WebKit draws
+a page's caret by), and for a terminal whether xterm.js has the keyboard
+(`term`, its `focus` class) and how its block caret is drawn (`block`
+solid, `outline` hollow). As for `ui-rects`, only a view whose page can
+answer is asked: the bar and the pane once ready, a launcher once ready,
+a terminal once its page is ready, and a web page or an error page once
+it has an address committed; the event is logged once every view asked
+has answered.
+
+```rust
+#[cfg(feature = "test-hooks")]
+const FOCUS: &str = "(() => { const x = document.querySelector('.xterm'); \
+    return { document: document.hasFocus(), term: x ? x.classList.contains('focus') : null, \
+             block: !!document.querySelector('.xterm-cursor-block'), \
+             outline: !!document.querySelector('.xterm-cursor-outline') }; })()";
+```
+
+```rust
+#[cfg(feature = "test-hooks")]
+fn log_focus_probe(browser: &Browser, label: String) {
+    use std::sync::{Arc, Mutex};
+    let mut views: Vec<(String, &WebView, bool)> = Vec::new();
+    views.push(("bar".to_string(), &browser.bar, browser.bar_ready));
+    views.push(("pane".to_string(), &browser.pane, browser.pane_ready));
+    for (id, running) in &browser.running {
+        let ready = match running {
+            Running::Page(p) => !wrapper::current_url(&p.view).is_empty(),
+            Running::Launcher(l) => l.ready,
+            Running::Terminal(t) => t.session.is_ready(),
+        };
+        views.push((id.clone(), running.view(), ready));
+    }
+    for (slot, error) in &browser.refusals {
+        let ready = !wrapper::current_url(&error.view).is_empty();
+        views.push((format!("error {slot}"), &error.view, ready));
+    }
+    let keyboard = views.iter().find(|(_, v, _)| wrapper::has_keyboard(v)).map(|(n, _, _)| n.clone());
+    let asked: Vec<(String, &WebView)> = views.into_iter().filter(|(_, _, r)| *r).map(|(n, v, _)| (n, v)).collect();
+    if asked.is_empty() {
+        testlog::event!("focus-probe", { "label": label, "keyboard": keyboard, "views": {} });
+        return;
+    }
+    let answers = Arc::new(Mutex::new((asked.len(), serde_json::Map::new())));
+    for (name, view) in asked {
+        let (answers, label, keyboard) = (answers.clone(), label.clone(), keyboard.clone());
+        let _ = view.evaluate_script_with_callback(FOCUS, move |json| {
+            let answer: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
+            let Ok(mut answers) = answers.lock() else { return };
+            answers.1.insert(name.clone(), answer);
+            answers.0 -= 1;
+            if answers.0 == 0 {
+                testlog::event!("focus-probe", { "label": label, "keyboard": keyboard, "views": answers.1 });
             }
         });
     }
