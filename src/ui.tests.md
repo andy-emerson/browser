@@ -556,7 +556,7 @@ fn a_page_goes_back_to_the_launcher_in_its_place() {
     assert_eq!(n.rows().len(), before.len());
     assert_eq!(&n.rows()[..2], &before[..2]);
     assert_eq!(n.rows()[2].id, row);
-    assert_eq!(n.rows()[2].left, Page { id: id.clone(), title: String::new(), url: String::new(), kind: Kind::Launcher });
+    assert_eq!(n.rows()[2].pages[0], Page { id: id.clone(), title: String::new(), url: String::new(), kind: Kind::Launcher });
     assert_eq!(focused(&n), Some(id.clone()));
     let after = n.rows().to_vec();
     assert!(!n.back_to_launcher(&id), "already a launcher");
