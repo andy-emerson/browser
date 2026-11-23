@@ -31,8 +31,7 @@ platform (D49). Each platform's document takes these in this order:
   content view; compiling the block lists' rules into a store, loading
   them from it, and attaching them to a content view as it is made, while
   the browser is untrusted, and swapping a newer set into a living view
-  (D154); and removing from the engine's default store, where it has one
-  (macOS), the lists the browser no longer keeps there (D175);
+  (D154);
 - **engine settings** wry doesn't expose, which harden a content view;
 - a page **closing its window** (`window.close()`), reported so that the
   page goes with it (D113);
@@ -77,7 +76,7 @@ its `build`, `dim`, `add_divider`, `set_focusable` and
 (with its `place`), `build_content`, `created`, `on_click`, `guard_drags`, `take_drops`, `LOADS_FOLDERS`,
 `ContentRules` (with its `add_to` and `remove_from`), `RuleStore`, `rule_store`, `compile_content_rules`,
 `load_content_rules`, `load_content_rules_later`, `forget_content_rules`,
-`content_rule_identifiers`, `sweep_default_rule_store`,
+`content_rule_identifiers`,
 `harden_content_view`,
 `on_close` and `CloseWatch`,
 `allow_full_screen`, `FullScreenWatch`, `FULL_SCREEN_OWN_WINDOW`,

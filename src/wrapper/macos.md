@@ -820,7 +820,10 @@ Each data folder has its own store, at `store_dir`, as on Linux
 the same program given the same folder, shares. It isn't the app's
 default store, which every data folder would share: there one folder's
 sweep of the sets not in force (`store_listed` in main) would remove
-another's (unchecked on a Mac). The store is a main-thread object. `outcome` turns WebKit's answer, a list or
+another's (unchecked on a Mac). So macOS's own store lives in the data
+folder and is swept there (`main.md`'s `store_listed` and `unused_lists`),
+by the same path as on Linux; the browser keeps nothing in the default
+store (D175). The store is a main-thread object. `outcome` turns WebKit's answer, a list or
 an error, into a result.
 
 ```rust
@@ -961,15 +964,6 @@ pub fn forget_content_rules(store_dir: &Path, identifier: &str) {
 ```rust
 pub fn content_rule_identifiers(store_dir: &Path, done: impl FnOnce(Vec<String>) + 'static) {
     let Ok(store) = store(store_dir) else { return done(vec![]) };
-    identifiers_of(&store, done);
-}
-```
-
-`identifiers_of` asks a store which lists it holds and calls `done` with
-their identifiers, once (WebKit's block may be called only once).
-
-```rust
-fn identifiers_of(store: &WKContentRuleListStore, done: impl FnOnce(Vec<String>) + 'static) {
     let done = RefCell::new(Some(done));
     let block: RcBlock<dyn Fn(*mut NSArray<NSString>)> = RcBlock::new(move |ids: *mut NSArray<NSString>| {
         if let Some(done) = done.borrow_mut().take() {
@@ -978,37 +972,6 @@ fn identifiers_of(store: &WKContentRuleListStore, done: impl FnOnce(Vec<String>)
         }
     });
     unsafe { store.getAvailableContentRuleListIdentifiers(Some(&*block)) };
-}
-```
-
-`sweep_default_rule_store` removes from WebKit's default store
-(`defaultStore`, the app's own, which builds used before each data
-folder had a store of its own) every list `unused` names of those it holds (D175;
-`main.md`'s `unused_in_default_store` decides which). It asks the store
-which lists it holds and removes those, each without waiting
-(`removeContentRuleListForIdentifier:completionHandler:`; removing one
-the store no longer holds does nothing), with public calls only, and logs
-what it removed (`default-store-swept`). It is called at launch and
-doesn't wait: the browser uses nothing in that store. Not yet compiled or
-run on a Mac. Unchecked: that the default store of today's build is the
-one older builds wrote to. WebKit keeps it under the app's bundle
-identifier, or a bare program's name; builds named Untitled
-(before M5 T27) ran under another name, so their lists may be in a
-store this build's default store isn't.
-
-```rust
-pub fn sweep_default_rule_store(unused: fn(&[String]) -> Vec<&str>) {
-    let Some(mtm) = MainThreadMarker::new() else { return };
-    let Some(store) = (unsafe { WKContentRuleListStore::defaultStore(mtm) }) else { return };
-    let held = store.clone();
-    identifiers_of(&store, move |identifiers| {
-        let removed = unused(&identifiers);
-        for id in &removed {
-            let block: RcBlock<dyn Fn(*mut NSError)> = RcBlock::new(|_error: *mut NSError| {});
-            unsafe { held.removeContentRuleListForIdentifier_completionHandler(Some(&NSString::from_str(id)), Some(&*block)) };
-        }
-        crate::testlog::event!("default-store-swept", { "removed": removed });
-    });
 }
 ```
 

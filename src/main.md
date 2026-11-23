@@ -488,8 +488,7 @@ struct TerminalView {
 
 `launch` gets everything the browser needs before it shows anything, in
 this order: the container for the views, the data folder with the old
-site-data folder deleted, the old lists in WebKit's default store
-removed (on macOS, without waiting; D175, under "Block lists"), the content rules, the block lists' rules kept
+site-data folder deleted, the content rules, the block lists' rules kept
 from before (`Lists::open`), and the navigator from its
 file (`ui::NavigatorFile::read`), logging a damaged file set aside. The
 trust switch starts untrusted, at every launch: it is never stored (D154).
@@ -515,7 +514,6 @@ impl Browser {
         let container = wrapper::Container::new(&window);
         let (data, move_notice) = data_dir();
         delete_old_site_data(&data);
-        wrapper::sweep_default_rule_store(unused_in_default_store);
         let rules = content_rules(&data);
         let lists = Lists::open(&data);
         let (file, rows, aside) = ui::NavigatorFile::read(&data);
@@ -979,8 +977,10 @@ The shield's toggle goes to `toggle_trust` (see "Trust"). The notice
 icon's panel (D141) opens and closes the same way as the downloads list,
 in the bar's view, made taller for it (`notice_panel`): the browser holds
 whether it is open, and the bar's page shows what it is told. While the error page shows (D141), Back
-leaves it (`leave_refusal`), and Forward, Reload and Stop, greyed in the
-bar, change nothing: the page they would act on is hidden under it.
+leaves it where there is something before it (`leave_refusal`), Reload
+tries a failed load's address again (`retry_refusal`, D174), and Forward
+and Stop, greyed in the bar, change nothing, nor does Reload on a refused
+address's error page: the page they would act on is hidden under it.
 
 ```rust
 impl Browser {
@@ -1258,7 +1258,7 @@ bar, behind its notice icon (D141), only if the page it came from is
 focused: the page went nowhere, so its address stays in the field, and
 the icon says why. A load that failed before it committed, of a kind the
 engine shows a page for, shows our error page in the page's place, saying
-what happened (`show_refusal`, D174; "Refused addresses"). An error page's message never comes from a page's own
+what happened (`load_failed`, D174; "Refused addresses"). An error page's message never comes from a page's own
 view (`error_view_event` takes those), so here it changes nothing. A change of full screen goes
 to `full_screen_changed`. A page that closed its window goes to
 `page_closed`.
@@ -1350,8 +1350,9 @@ impl Browser {
 A page's load committing or finishing (`page_load`) is logged, and then
 takes the step for a commit or for a finish;
 either way the bar is updated. When a load commits (`committed`), its
-address is the page's new address, and a page typed on a launcher is a
-page from then on (`from_launcher`, "Refused addresses"). If the commit is of a navigation the
+address is the page's new address, a page typed on a launcher is a
+page from then on (`from_launcher`), and a failed load's error page over
+it goes (`commit_clears`; both under "Refused addresses"). If the commit is of a navigation the
 user started (an address typed, back, forward or reload, or a saved page
 selected), the navigator is saved then; otherwise the change waits for the
 next save. The save is made even when the commit leaves the page's address
@@ -1379,6 +1380,9 @@ impl Browser {
 
     fn committed(&mut self, id: &str, user: bool, url: &str) {
         self.from_launcher.remove(id);
+        if self.commit_clears(id) {
+            self.arrange();
+        }
         let changed = self.ui.rows.set_url(id, url);
         if user {
             self.save();
@@ -1600,8 +1604,10 @@ user chose, B30). The tests are told of each page or terminal stopped
 nothing, and its page goes on as what the user chose or typed there (D118).
 A launcher's page that is now a web page is noted (`from_launcher`) until
 it commits a page, so Back from a failed first load can make it the
-launcher again (D174, "Refused addresses"); any other page's view dropped
-ends the note.
+launcher again (D174, "Refused addresses"). The note outlives the page's
+view being dropped while the page is still a web page (a trust flip
+rebuilds it, D154), and ends when the page goes or is no longer a web
+page.
 
 ```rust
 impl Browser {
@@ -1639,7 +1645,7 @@ impl Browser {
             && self.ui.rows.page(id).is_some_and(|p| p.kind == Kind::Page);
         if typed_on_launcher {
             self.from_launcher.insert(id.to_string());
-        } else {
+        } else if !self.ui.rows.page(id).is_some_and(|p| p.kind == Kind::Page) {
             self.from_launcher.remove(id);
         }
         if was.is_some_and(|r| !matches!(r, Running::Launcher(_))) {
@@ -2082,21 +2088,47 @@ that was there, as for a refused address. This is so for any page's
 load, typed, a link or the page's own, focused or not: a page not shown
 keeps its error page until it is, as a tab does.
 
-A failed load's error page is left as other browsers' are (O7 round 1,
-Familiarity). Back returns to what was there before (`Back`): the page
-under it, if the page had committed one; the launcher, for a page typed
-on a launcher that has committed nothing (`from_launcher`), which is made
-the launcher again in its place (`ui::Navigator::back_to_launcher`); and
-for a page that has committed nothing and wasn't a launcher (a new row's
-first load, a pop-up's), there is nothing before it, so Back is greyed
-and its message changes nothing. Reload tries the failed address again
+Back from any error page returns to what was there before, as other
+browsers' Back does (O7, Familiarity), and where that is is decided when
+Back is pressed, from what is under the error page then (`back_of`), not
+when the error page was shown: the page under it may have committed
+since, or had its view rebuilt by a trust flip. In order:
+
+- the page under it has committed a page (its navigator's `committed`):
+  Back takes the error page away and shows that page, as it is;
+- the page is a web page typed on a launcher that has committed nothing
+  since (`from_launcher`): Back makes it the launcher again in its place
+  (`ui::Navigator::back_to_launcher`);
+- a web page that has committed nothing otherwise (a new row's first
+  load, a pop-up's): there is nothing before it, so Back is greyed and
+  its message changes nothing;
+- anything else under it (a launcher, a terminal, the empty view, a page
+  with no view): Back takes the error page away and shows it.
+
+So a refused address typed over a failed load's error page is left the
+same way the failed load's would have been.
+
+Reload on a failed load's error page tries the failed address again
 (`retry_refusal`), as Chrome's and Safari's Reload do on their error
 pages: the error page goes and the address is loaded in the page as one
-typed is (`load_user`). The row's address is the navigator's: an
-existing page keeps its committed address (`navigate_user` leaves it),
-and a page with nothing committed keeps the address that failed, which is
-what is saved and opened again after a relaunch, as Chrome restores a
-failed tab to its failed address.
+typed is (`load_user`). A refused address's error page has nothing to
+reload. A known limit, recorded for later: the retry is a plain load of
+the address, so a form submission that failed is retried without its
+data, where browsers ask first whether to send it again.
+
+A failed load's error page goes when the page under it commits a page,
+as WebKit's own error page did: WebKit loaded it into the view itself, so
+the view's next commit replaced it. Ours is over the view, so it is taken
+away at that commit (`committed`): after a trust flip, say, the page's
+view is rebuilt, loads its address again, and what commits is shown. A
+refused address's error page stays over a commit, as before (D141; M5
+Q39's provisional default (3)).
+
+The row's address is the navigator's: an existing page keeps its
+committed address (`navigate_user` leaves it), and a page with nothing
+committed keeps the address that failed, which is what is saved and
+opened again after a relaunch, as Chrome restores a failed tab to its
+failed address.
 
 The error page goes in front of the page it was asked for, the focused
 page (or the launcher it was dropped on), which is left as it was,
@@ -2107,10 +2139,10 @@ Back from an error page returns to the page before; and since the
 navigator never hears of it, the page's saved address is the one it had,
 and nothing of a refused address is ever saved. A terminal under it keeps its
 shell, and a launcher stays a launcher. While it shows, the bar shows the
-refused address (`push_bar`), Back possible, and nothing to go forward to,
-reload or stop (`shows_refusal`): its Forward and Reload are greyed, and
-their messages change nothing. A failed load's error page differs only in
-Back and Reload (below).
+refused address (`push_bar`), Back possible as above, and nothing to go
+forward to or stop (`shows_refusal`): Forward is greyed, and so is Reload
+but on a failed load's error page, and their messages then change
+nothing.
 
 It stays until the user leaves it: Back, an address typed (or dropped on
 the bar) that is taken, which goes to the page under it as any typed
@@ -2119,8 +2151,9 @@ closes takes its error page with it, and so does the empty view when a
 row is selected (`apply`). An error page is per page, so selecting
 another row and coming back finds it still there, as a tab keeps its
 error page. A trust flip (D154) leaves it too, over the page loaded again
-under it. Nothing of a refused address is ever saved; a failed load's
-address is saved only where the row had nothing else (above).
+under it (a failed load's goes if the page then commits, above). Nothing
+of a refused address is ever saved; a failed load's address is saved only
+where the row had nothing else (above).
 
 Each error page has its own view, with a generation of its own like any
 view's, and its key names the page it is shown for (the empty id for the
@@ -2128,19 +2161,19 @@ empty view, which no page has: ids are `e` and a number). It is placed
 where its page would be (`place_refusals`), and its page's own view is
 moved off the window as a hidden page's is, still running (D30).
 
-Each error page holds where Back goes from it (`back`), and, for a failed
-load's, the address Reload tries again (`retry`): none for a refused
-address.
+Each error page holds, for a failed load's, the address Reload tries
+again (`retry`): none for a refused address.
 
 ```rust
 struct ErrorPage {
     gen: u64,
     view: WebView,
     address: String,
-    back: Back,
     retry: Option<String>,
 }
 ```
+
+Where Back goes from an error page (`Back`), as `back_of` decides it.
 
 ```rust
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2157,16 +2190,16 @@ bar. A view that couldn't be built is reported as any view is, and the
 reason then goes behind the bar's notice icon instead, so the user still
 learns why.
 
-`show_refusal` is `show_error_page` for a refused address: Back shows
-the page under it, and there is nothing to reload.
+`show_refusal` is `show_error_page` for a refused address, with nothing
+to reload.
 
 ```rust
 impl Browser {
     fn show_refusal(&mut self, slot: String, refusal: ui::Refusal) {
-        self.show_error_page(slot, refusal, Back::Under, None);
+        self.show_error_page(slot, refusal, None);
     }
 
-    fn show_error_page(&mut self, slot: String, refusal: ui::Refusal, back: Back, retry: Option<String>) {
+    fn show_error_page(&mut self, slot: String, refusal: ui::Refusal, retry: Option<String>) {
         let gen = self.maker.gen();
         let to = wrapper::ViewSender::new(&slot, gen, self.proxy.clone());
         testlog::event!(
@@ -2175,7 +2208,7 @@ impl Browser {
         );
         match wrapper::build_error_page(&self.container, &to, &refusal) {
             Ok(view) => {
-                self.refusals.insert(slot, ErrorPage { gen, view, address: refusal.address, back, retry });
+                self.refusals.insert(slot, ErrorPage { gen, view, address: refusal.address, retry });
                 self.arrange();
                 self.push_bar("");
             }
@@ -2192,7 +2225,8 @@ impl Browser {
 whether it had (logged as `error-page-gone`); the caller arranges the views.
 `focused_slot` is the place the bar's buttons act on: the focused page,
 or with nothing selected the empty view. `shows_refusal` says whether
-that place shows an error page, and `leave_refusal` is Back from it: the
+that place shows an error page, `back_of` is where Back from `slot`'s
+error page goes now (above), and `leave_refusal` is Back from it: the
 page under it is shown again, as it was; or the page is made the launcher
 again, its view dropped and the launcher's built by `apply`; or, with
 nothing before it, nothing is done, and Back is still taken (the engine's
@@ -2219,10 +2253,21 @@ impl Browser {
         self.refusals.contains_key(&self.focused_slot())
     }
 
+    fn back_of(&self, slot: &str) -> Back {
+        match self.running.get(slot) {
+            Some(Running::Page(p)) if p.nav.borrow().committed().is_some() => Back::Under,
+            Some(Running::Page(_)) if self.from_launcher.contains(slot) => Back::Launcher,
+            Some(Running::Page(_)) => Back::Nothing,
+            _ => Back::Under,
+        }
+    }
+
     fn leave_refusal(&mut self) -> bool {
         let slot = self.focused_slot();
-        let Some(back) = self.refusals.get(&slot).map(|e| e.back) else { return false };
-        match back {
+        if !self.refusals.contains_key(&slot) {
+            return false;
+        }
+        match self.back_of(&slot) {
             Back::Nothing => return true,
             Back::Under => {
                 self.clear_refusal(&slot);
@@ -2253,20 +2298,18 @@ impl Browser {
 
 `load_failed` shows a failed load's error page (D174) for page `id`, from
 what the engine said (`ui::load_refusal`), with Reload trying the address
-again, and Back going to what was there before: the page under it if
-the page has committed one (its navigator's `committed`), the launcher if
-it was typed on one and has committed nothing since (`from_launcher`),
-and otherwise nothing.
+again. `commit_clears` is the page's commit taking a failed load's error
+page away (above); it says whether there was one, for the caller to
+arrange the views.
 
 ```rust
 impl Browser {
     fn load_failed(&mut self, id: &str, url: String, kind: ui::Failure, message: &str) {
-        let back = match self.running.get(id) {
-            Some(Running::Page(p)) if p.nav.borrow().committed().is_some() => Back::Under,
-            _ if self.from_launcher.contains(id) => Back::Launcher,
-            _ => Back::Nothing,
-        };
-        self.show_error_page(id.to_string(), ui::load_refusal(&url, kind, message), back, Some(url));
+        self.show_error_page(id.to_string(), ui::load_refusal(&url, kind, message), Some(url));
+    }
+
+    fn commit_clears(&mut self, id: &str) -> bool {
+        self.refusals.get(id).is_some_and(|e| e.retry.is_some()) && self.clear_refusal(id)
     }
 }
 ```
@@ -2612,7 +2655,7 @@ impl Browser {
     fn push_bar(&mut self, notice: &str) {
         let refused = self.refusals.get(&self.focused_slot()).map(|e| ui::BarPage {
             url: e.address.clone(),
-            can_go_back: e.back != Back::Nothing,
+            can_go_back: self.back_of(&self.focused_slot()) != Back::Nothing,
             refused: true,
             can_reload: e.retry.is_some(),
             ..ui::BarPage::default()
@@ -3906,33 +3949,18 @@ impl Browser {
 }
 ```
 
-`unused_lists` is that decision alone, which every sweep of a store
-makes: of the identifiers a store holds, the block lists' that aren't in
-`keep`. It is the tests' (`main.tests.md`) as well as the sweeps'.
+`unused_lists` is that decision alone: of the identifiers a store holds,
+the block lists' that aren't in `keep`. It is the tests' (`main.tests.md`)
+as well as the sweep's. The sweep is the same on both systems: the block
+lists' store is the data folder's own on macOS too (`storeWithURL:` at
+the folder, `wrapper/macos.md`, "The store"), as on Linux, so the lists
+an old set left are removed there by this path. The browser keeps nothing
+in WebKit's default store on macOS (D175: builds before M5 T21's review
+did, and what they left there is removed by hand, once).
 
 ```rust
 fn unused_lists<'a>(identifiers: &'a [String], keep: &[String]) -> Vec<&'a str> {
     identifiers.iter().filter(|id| id.starts_with(SET_PREFIX) && !keep.contains(id)).map(String::as_str).collect()
-}
-```
-
-WebKit's default store on macOS is the app's own, outside the data
-folder: builds before M5 T21's review kept the block lists and the
-local-network guard's rules there, and nothing removed them once each
-data folder had its own store (F6: about 130 MB of them on the Mac).
-The browser now keeps nothing there, so at launch every list of its own
-in that store is removed (D175), and none is kept: every block list
-(`unused_lists`, with nothing kept), and the guard's under either name it
-has had (`untitled-request-policy`, `mako-request-policy`). A list of any
-other name isn't the browser's, and is left. The platform asks the store
-and removes them (`wrapper::sweep_default_rule_store`); WebKitGTK has no
-default store, so on Linux nothing is done.
-
-```rust
-fn unused_in_default_store(identifiers: &[String]) -> Vec<&str> {
-    let guard = |id: &String| ["untitled-request-policy", "mako-request-policy"].contains(&id.as_str());
-    let lists = unused_lists(identifiers, &[]);
-    identifiers.iter().filter(|id| lists.contains(&id.as_str()) || guard(id)).map(String::as_str).collect()
 }
 ```
 

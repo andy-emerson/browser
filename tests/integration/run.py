@@ -16188,9 +16188,9 @@ def scenario_error_page_back():
                 handled(st, "bar", TOGGLE)
                 again = logged(is_error_page("e1", url), "the error page again, the page's load failing again after "
                                "the flip", after=t)
-                held = again and logged(field_holds(url), "the bar to hold the address after the flip",
-                                        after=again["t"])
-                if not (held and bar_ran(held)):
+                # The bar's state is the one it already ran (the same
+                # address, refused), so none is sent again: none to wait for.
+                if not again:
                     return
                 c["again"] = again
             elif not refused_over(st, "over the launcher's page"):

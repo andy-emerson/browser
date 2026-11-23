@@ -1525,8 +1525,9 @@ page reads (`assets/chrome/index.html`).
   (`can_go_back`), and there is nothing to go forward to.
 - `can_reload` is set when that error page is a failed load's (D174),
   which Reload tries again, as other browsers' Reload does on their error
-  pages; a refused address's has nothing to reload. It is never set for a
-  page's own state, whose Reload the bar's page judges by its address.
+  pages; a refused address's has nothing to reload. Main sets it only for
+  a failed load's error page, and the bar's page reads it only while
+  `refused` is set: a page's own Reload it judges by its address.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -2110,7 +2111,7 @@ impl Ui {
             nothing_shown,
             trusted,
             refused: page.refused,
-            can_reload: page.refused && page.can_reload,
+            can_reload: page.can_reload,
         };
         if notice.is_empty() && self.last_bar.as_ref() == Some(&state) {
             return None;

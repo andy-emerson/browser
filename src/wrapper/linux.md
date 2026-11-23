@@ -1458,15 +1458,6 @@ unsafe extern "C" fn on_identifiers(
 }
 ```
 
-WebKitGTK has no default store: every store of content rules is at a
-folder the browser names, and the browser's are its data folder's own,
-which `main.md` sweeps itself. So `sweep_default_rule_store`, macOS's
-sweep of WebKit's default store (D175), has nothing to do here.
-
-```rust
-pub fn sweep_default_rule_store(_unused: fn(&[String]) -> Vec<&str>) {}
-```
-
 ## Hardening a content view
 
 `main.rs` calls this on every content view right after building it, before
