@@ -8011,10 +8011,10 @@ fn the_settings_default_and_survive_their_file() {
 Each value that can't be used (of the wrong type, a home that isn't an
 address, a downloads folder that isn't one, a zoom that isn't one of the
 steps) falls back to its default, and only it: the others are kept as
-read, and the problem names its key. A downloads folder is checked as
-Choose… checks one (`downloads_choice`): one that isn't there, or can't be
-written to, falls back to the system's, with a notice, as any other bad
-value (review round 1). A key the format doesn't have is
+read, and the problem names its key. A downloads folder that is there is
+checked as Choose… checks one (`downloads_choice`): one that can't be
+written to falls back to the system's, with a notice, as any other bad
+value (review round 1). One that isn't there is no bad value (below). A key the format doesn't have is
 reported too, and changes nothing. An integer zoom is a level (1 is
 1.0), and a home address is kept as the field writes it. This fails if
 one bad value takes the others with it, a bad value is kept, or a
@@ -8031,12 +8031,12 @@ fn each_damaged_value_falls_back_to_its_default_alone() {
     assert!(s.option_as_meta);
 
     let cases: [(&str, &str, &str); 11] = [
+        ("downloads", "downloads = [\"/tmp\"]", "downloads"),
         ("home", "home = 7", "home"),
         ("home", "home = \"hello\"", "home"),
         ("home", "home = \"javascript:alert(1)\"", "home"),
         ("downloads", "downloads = \"relative/folder\"", "downloads"),
         ("downloads", "downloads = 5", "downloads"),
-        ("downloads", "downloads = \"/no/such/folder/for/mako\"", "downloads"),
         ("downloads", "downloads = \"/proc\"", "downloads"),
         ("zoom", "zoom = 1.3", "zoom"),
         ("zoom", "zoom = \"1.0\"", "zoom"),
@@ -8087,6 +8087,33 @@ fn a_file_of_no_known_version_gives_every_default() {
         assert_eq!(problems.len(), 1, "{text:?}: {problems:?}");
         assert!(problems[0].contains(named), "{text:?}: {problems:?}");
     }
+}
+```
+
+### A downloads folder not there at launch is kept
+
+A downloads folder that isn't there at launch (a drive not plugged in)
+is still the user's choice (review round 3): it is read with no problem,
+so the file isn't damaged, and a change of another setting writes it
+back as it was, with no copy set aside. Downloads meanwhile go to the
+system's folder, which the settings page says. This fails if an
+unplugged drive costs the user their folder.
+
+```rust
+#[test]
+fn a_downloads_folder_not_there_at_launch_is_kept() {
+    let dir = settings_folder("unplugged");
+    let text = "version = 1\ndownloads = \"/media/mako-unplugged-drive/Downloads\"\n";
+    std::fs::write(dir.join("settings.toml"), text).unwrap();
+    let (mut file, s, notice) = SettingsFile::read(&dir, false);
+    assert_eq!(notice, None, "not a damaged value");
+    assert_eq!(s.downloads.as_deref(), Some(std::path::Path::new("/media/mako-unplugged-drive/Downloads")));
+    assert!(matches!(file.save(&Settings { zoom: 1.5, ..s }), Saved::Written));
+    let written = std::fs::read_to_string(dir.join("settings.toml")).unwrap();
+    assert!(written.contains("downloads = \"/media/mako-unplugged-drive/Downloads\""), "{written}");
+    let names: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    assert!(!names.iter().any(|n| n.contains("damaged")), "no copy set aside: {names:?}");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 ```
 
