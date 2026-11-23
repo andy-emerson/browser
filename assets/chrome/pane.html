@@ -121,8 +121,9 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
   //     (`drag`: its kind, its id and its element). The rows aren't
   //     redrawn while it lasts (WebKit loses a drag whose element is
   //     removed), so the drawn state is the drag's model: a state Rust
-  //     sends meanwhile waits in `pending`, is never used for the drop,
-  //     and is drawn when the drag ends without one. `shown` is the drop
+  //     sends meanwhile waits in `pending`, is drawn when the drag ends
+  //     without a drop, and is used only to say the drop shown in its
+  //     places at the release (`inState`). `shown` is the drop
   //     the preview shows: its message, and for a new row or a row moved
   //     the gap it goes in.
   //   - sent: the drop sent `shown`'s message; its preview stays until
@@ -456,15 +457,58 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
     e.dataTransfer.dropEffect = phase === "dragging" ? "move" : "none";
     if (phase === "dragging") moved(e.clientX, e.clientY);
   });
+  // The drop `t` shows, worked out on the drawn rows, as the message that
+  // makes it in `state`, Rust's rows now (they may have changed during the
+  // drag: a state that came meanwhile, `pending`). Messages name places by
+  // index, so the same place is found again by its neighbours' ids: a new
+  // row, or a row moved, goes just below the row drawn above its gap (or,
+  // with that one gone, just above the row drawn below it), counted in
+  // `state` as the navigator counts (the row moved, or the page's own row
+  // if the page is alone in it, left out); a page joining or moving in a
+  // row goes to that row by its id, at its place clamped to the row's
+  // pages now. Null where the drop no longer means anything: the page or
+  // row dragged, or the row joined, gone; every neighbour gone; or the row
+  // joined full now.
+  function inState(t, state) {
+    const m = t.msg;
+    const drawn = drawnState.rows;
+    const rows = state.rows;
+    const rowOfPage = (page) => rows.find((r) => r.pages.some((p) => p.id === page));
+    if (m.type === "move-page") {
+      const into = rows.find((r) => r.id === m.row);
+      if (!into || !rowOfPage(m.page)) return null;
+      const others = into.pages.filter((p) => p.id !== m.page).length;
+      if (into.pages.length === others && others >= MAX_PAGES) return null;
+      return { ...m, at: Math.min(m.at, others) };
+    }
+    let left;
+    if (m.type === "move") {
+      if (!rows.some((r) => r.id === m.row)) return null;
+      left = rows.filter((r) => r.id !== m.row);
+    } else {
+      const own = rowOfPage(m.page);
+      if (!own) return null;
+      left = own.pages.length === 1 ? rows.filter((r) => r !== own) : rows;
+    }
+    // A drawn row's index in `left`, if it is there, in the drag's folder.
+    const near = (r) => (r && r.folder === t.folder ? left.findIndex((l) => l.id === r.id && l.folder === t.folder) : -1);
+    const above = near(drawn[t.gap - 1]);
+    if (above >= 0) return { ...m, to: above + 1 };
+    const below = near(drawn[t.gap]);
+    return below >= 0 ? { ...m, to: below } : null;
+  }
+
   // A release is a last motion at its own place (the motion before may lie
   // behind it, B45), and then sends what the preview shows, which stays on
   // screen until Rust's answer redraws the list; or, with nothing shown,
-  // sends nothing and puts the list back.
+  // or nothing the drop still means in Rust's rows now (`inState`), sends
+  // nothing and puts the list back, drawing the state that waited.
   list.addEventListener("drop", (e) => {
     if (phase !== "dragging") return;
     moved(e.clientX, e.clientY);
     delete list.dataset.over;
-    if (!shown) {
+    const msg = shown && (pending ? inState(shown, pending) : shown.msg);
+    if (!msg) {
       finish();
       return;
     }
@@ -472,7 +516,7 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
     drag = null;
     pending = null;
     list.setAttribute("aria-busy", "true");
-    send(shown.msg);
+    send(msg);
   });
   // WebKit gives dragleave no relatedTarget, so leaving the pane is told by
   // where the pointer went: the list then shows no drop, and the drag goes

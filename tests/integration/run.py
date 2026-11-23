@@ -10388,26 +10388,19 @@ def scenario_pane_ui_refresh():
     row's element with them. Rows e2, e4, e6, e8; e2 selected; pane open.
 
     A. A real drag of e8's grip is held while a scripted move (e2 to the
-       end) reorders Rust's rows, so e8 goes from index 3 to 2. The pane
-       isn't redrawn during the drag (WebKit loses a drag whose element is
-       removed), so it still draws e2 at the top, and a drop is worked out
-       on the rows as drawn, the state that came meanwhile held and never
-       used for it (the rebuild after the diagnosis of 2026-11-23: what is
-       under the pointer is what the release does). Dropped on the lower
-       half of e2 as drawn, it shows the line below e2 and sends what that
-       shows, Move { row: "e8", to: 1 }, which Rust applies to its own
-       rows: e4, e8, e6, e2. (Before the rebuild the drop was worked out
-       on the newest state, Move { row: "e8", to: 3 }, e8 below e2 where
-       e2 had gone: messages name places by index, so a row reordered
-       during a drag moves what such a drop means.) The pane then shows
-       Rust's rows, and no drop preview.
+       end) reorders the rows, so e8 goes from index 3 to 2; then it is
+       dropped on the lower half of e2, now the last row (still drawn at
+       the top: the pane isn't redrawn during a drag, and works the drop
+       out on the rows as drawn, then says it in Rust's rows now by its
+       neighbours, below e2). With the current index that is Move { row:
+       "e8", to: 3 } (e8 below e2); the index as drawn would be 1. The
+       pane must then show e8 last, and no drop preview.
     B. A real drag of e4's grip is held over row e6 while the pane redraws
        (control: the drop preview shows), then moved off the pane, onto the
        page, and released there: no message is sent, and no drop preview is
        left.
-    C. Then a fresh drag (e4's grip onto the last row's lower half) still
-       sends the right move: the state a lost dragend leaves behind doesn't
-       spoil the next drag.
+    C. Then a fresh drag (e4's grip above e8) still sends the right move:
+       the state a lost dragend leaves behind doesn't spoil the next drag.
 
     The drop preview is read from the pane-rects hook as the copies named
     "preview-row" and "preview PAGE" (preview_shown)."""
@@ -10540,17 +10533,15 @@ def scenario_pane_ui_refresh():
         watch_on(seen["t"]["b-release"], 3.5)  # B sends nothing: C began at 14.5 s
         # C.
         rects("c")
-        last = (pane_rows(last_pane(events(CURRENT.get("log")), 0)) or [(None, [])])[-1][0]
-        seen["c-last"] = last
-        g, dst = at("c", "grip e4"), at("c", f"row {last}", 0.5, 0.8)
-        if g and dst and last != "e4":
+        g, dst = at("c", "grip e4"), at("c", "row e8", 0.5, 0.2)
+        if g and dst:
             seen["t"]["c"] = time.time()
             # A drag as `drag` makes one, with the release once the pane has
-            # the pointer below the last row (settled).
+            # the pointer above e8 (settled).
             path = [(g[0] + (dst[0] - g[0]) * i // 20, g[1] + (dst[1] - g[1]) * i // 20) for i in range(1, 21)]
             began = press_and_begin(*g, path, PANE_DRAG_START)
             if began:
-                seen["settled"]["c"] = settled_at("c-held", dst, last, True)
+                seen["settled"]["c"] = settled_at("c-held", dst, "e8", False)
             release_and_end(began)
             user_msg(seen["t"]["c"], "the message of drag C")
             redraws(2, time.time())
@@ -10590,12 +10581,11 @@ def scenario_pane_ui_refresh():
     # sent earlier (settled), and the message checks would test GTK's lag.
     check("pane refresh: control: before A's release, the pane showed its drop preview below e2",
           seen["settled"].get("a") is True, seen["settled"].get("a"))
-    check('pane refresh: A, dropped below e2 as drawn, sends what its preview showed, Move { row: "e8", to: 1 } '
-          '(the rows as drawn; the state that came meanwhile is never used for a drop)',
-          got == ['Move { row: "e8", to: 1 }'], got)
+    check('pane refresh: A, dropped below e2 after a redraw, sends Move { row: "e8", to: 3 } (the current index)',
+          got == ['Move { row: "e8", to: 3 }'], got)
     after = last_pane(ev, T.get("a-drop") or 0, T.get("b"))
-    check("pane refresh: after A, Rust's rows are e4, e8, e6, e2 (index 1 of its own rows)",
-          after and [r[0] for r in pane_shape(after)] == ["e4", "e8", "e6", "e2"], after and pane_shape(after))
+    check("pane refresh: after A, e8 is last", after and [r[0] for r in pane_shape(after)] == ["e4", "e6", "e2", "e8"],
+          after and pane_shape(after))
     check("pane refresh: after A, no drop preview is left", R.get("a-after") is not None and not marker("a-after"),
           (R.get("a-after") or {}).get("preview-row"))
     # B.
@@ -10610,15 +10600,16 @@ def scenario_pane_ui_refresh():
     # C.
     order_c = [r[0] for r in pane_shape(last_pane(ev, T.get("b") or 0, T.get("c")) or {})]
     got = user_msgs(T.get("c"), None)
-    want_to = len(order_c) - 1
-    check("pane refresh: control: before C's release, the pane showed its drop preview below the last row",
-          seen["settled"].get("c") is True, (seen.get("c-last"), seen["settled"].get("c")))
-    check(f"pane refresh: C, a fresh drag of e4 below the last row, sends Move {{ row: \"e4\", to: {want_to} }}",
+    want_to = order_c.index("e8") - 1 if "e8" in order_c and "e4" in order_c and order_c.index("e4") < order_c.index("e8") \
+        else (order_c.index("e8") if "e8" in order_c else None)
+    check("pane refresh: control: before C's release, the pane showed its drop preview above e8",
+          seen["settled"].get("c") is True, seen["settled"].get("c"))
+    check(f"pane refresh: C, a fresh drag of e4 above e8, sends Move {{ row: \"e4\", to: {want_to} }}",
           T.get("c") and got == [f'Move {{ row: "e4", to: {want_to} }}'], (order_c, got))
     end = last_pane(ev, T.get("c") or 0)
     s = [r[0] for r in pane_shape(end)] if end else []
-    check("pane refresh: after C, e4 is last, and no drop preview is left",
-          s[-1:] == ["e4"] and R.get("c-after") is not None
+    check("pane refresh: after C, e4 is just above e8, and no drop preview is left",
+          "e4" in s and "e8" in s and s.index("e4") + 1 == s.index("e8") and R.get("c-after") is not None
           and not marker("c-after"), (s, (R.get("c-after") or {}).get("preview-row")))
 
 
@@ -11556,6 +11547,12 @@ def scenario_pane_drag():
     - I3: a release sends the shown preview's message, with an update of
       the pane's state given mid-drag (held, not drawn, never used); live,
       so Rust applies it and the pane then draws the row as shown.
+    - Rows changed mid-drag (an update of Rust's rows given during the
+      drag): the drop shown is sent as the same place in the rows now, by
+      its neighbours' ids (rows reordered, a row closed, the row above the
+      gap gone, the grip's row; a join's place clamped); nothing is sent,
+      and the rows now are drawn, where the row joined is gone or full or
+      the page dragged is gone.
     - The rule (D178, D179): one drag from rest for each outcome, as the
       old pane's drops were checked: joining a row with room, moving
       within a full row, a full row's inner area giving the nearer gap,
@@ -11589,6 +11586,40 @@ def scenario_pane_drag():
          ("R3 e5 to gap 1", "pill e5", on("row e4", 0.5, 0.97), {"above": "e4", "below": "e2"}, move_out("e5", 1)),
          ("R3 e5 to gap 2", "pill e5", on("row e8", 0.5, 0.03), {"above": "e2", "below": "e8"}, move_out("e5", 2)),
          ("grip e8 to gap 0", "grip e8", on("row e4", 0.5, 0.3), {"above": None, "below": "e4"}, move_row("e8", 0))]
+    # Rust's rows changed during the drag (an update given mid-drag): the
+    # drop shown, worked out on the rows as drawn, is sent as the same place
+    # in the rows now, found by its neighbours' ids; or nothing, where the
+    # place is gone. (name, source, point, the rows now, message or None).
+    gap_e8 = on("row e8", 0.5, 0.08)   # e13 to a new row between e4 and e8: drawn, MoveOut { e13, 2 }
+    third = on("pill e11", 0.75)       # e1 to place 2 of e8: drawn, MovePage { e1, e8, 2 }
+    changed = [
+        ("rows reordered: a new row still between e4 and e8", "pill e13", gap_e8,
+         [("e8", ["e9", "e11"]), ("e2", ["e1"]), ("e4", ["e3", "e5", "e7"]), ("e10", ["e13"])], move_out("e13", 3)),
+        ("a row closed: a new row still below e4", "pill e13", gap_e8,
+         [("e4", ["e3", "e5", "e7"]), ("e8", ["e9", "e11"]), ("e10", ["e13"])], move_out("e13", 1)),
+        ("the row above the gap closed: a new row just above e8", "pill e13", gap_e8,
+         [("e2", ["e1"]), ("e8", ["e9", "e11"]), ("e10", ["e13"])], move_out("e13", 1)),
+        ("rows reordered: the grip's row still above e2", "grip e8", on("row e2", 0.5, 0.3),
+         [("e4", ["e3", "e5", "e7"]), ("e2", ["e1"]), ("e8", ["e9", "e11"]), ("e10", ["e13"])], move_row("e8", 1)),
+        ("a page of the row joined closed: its place clamped to the row's pages", "pill e1", third,
+         [("e2", ["e1"]), ("e4", ["e3", "e5", "e7"]), ("e8", ["e9"]), ("e10", ["e13"])], move_page("e1", "e8", 1)),
+        ("the row joined closed: nothing sent", "pill e1", third,
+         [("e2", ["e1"]), ("e4", ["e3", "e5", "e7"]), ("e10", ["e13"])], None),
+        ("the row joined full now: nothing sent", "pill e1", third,
+         [("e2", ["e1"]), ("e4", ["e3", "e5", "e7"]), ("e8", ["e9", "e11", "e13"])], None),
+        ("the page dragged closed: nothing sent", "pill e13", gap_e8,
+         [("e2", ["e1"]), ("e4", ["e3", "e5", "e7"]), ("e8", ["e9", "e11"])], None),
+    ]
+
+    def rows_now(pane, shape):
+        # The pane's state `pane` with its rows made `shape` [(row, [page])]:
+        # each row and page as `pane` has it, wherever it now is.
+        rows = {r["id"]: r for r in pane.get("rows", [])}
+        pages = {p["id"]: p for r in pane.get("rows", []) for p in r.get("pages") or []}
+        out = json.loads(json.dumps(pane))
+        out["rows"] = [dict(rows[r], pages=[pages[p] for p in ps]) for r, ps in shape]
+        return out
+
     # The rule, from rest in the first rows: (name, source, point, message or None).
     rule = [("joins a row with room, at the place its pill sets", "pill e1", on("pill e9", 0.25), move_page("e1", "e8", 0)),
             ("joins a lone row on its pill's right half", "pill e3", on("pill e13", 0.75), move_page("e3", "e10", 1)),
@@ -11629,6 +11660,10 @@ def scenario_pane_drag():
             return
         seen["rest-a"] = drawn_at_rest("rest-a")
         seen["rule"] = pane_drag(st, "rule", [{"ops": [["start", src], ["over", p], ["drop", "here"]]} for _, src, p, _ in rule])
+        pane0 = last_pane(events(CURRENT.get("log")), 0) or {}
+        seen["changed"] = pane_drag(st, "changed", [{"ops": [["start", src], ["over", p], ["update", rows_now(pane0, shape)],
+                                                             ["over", "here"], ["drop", "here", "drawn"]]}
+                                                    for _, src, p, shape, _ in changed])
         tests(st, "a", A)
         t = time.time()
         if not handled(st, "pane", move_row("e4", 0)):
@@ -11661,7 +11696,7 @@ def scenario_pane_drag():
 
     def runs(name):
         return ((seen.get(name) or {}).get("runs") or []) if isinstance(seen.get(name), dict) else []
-    for name in ("rule", "sweep-a", "chase-a", "repeat-a", "still-a", "sweep-b", "chase-b", "repeat-b", "still-b", "live"):
+    for name in ("rule", "changed", "sweep-a", "chase-a", "repeat-a", "still-a", "sweep-b", "chase-b", "repeat-b", "still-b", "live"):
         a = seen.get(name)
         check(f"pane drag: control: the step answered ({name})", bool(runs(name)) and "error" not in a,
               a.get("error") if isinstance(a, dict) else "no answer")
@@ -11685,6 +11720,19 @@ def scenario_pane_drag():
         check(f"pane drag, the rule: {name}: sends {want or 'nothing'}, previewed while held (or not, with nothing)",
               r is not None and sent == ([want] if want else []) and (held is None) == (want is None),
               (sent, held, [o.get("errors") for o in ops if o.get("errors")]))
+
+    # Rows changed during the drag.
+    for (name, _, _, shape, want), r in zip(changed, runs("changed") or [None] * len(changed)):
+        ops = (r or {}).get("ops") or []
+        sent = [m for o in ops for m in o.get("sent", [])]
+        held = ops[1].get("shown") if len(ops) > 1 else None
+        d = (ops[-1] if ops else {}).get("drawn") or {}
+        drawn_rows = [(x["name"][4:], [p["name"][5:] for p in x["pills"]]) for x in d.get("rows", [])]
+        check(f"pane drag, rows changed mid-drag: {name}: held, the drop shows; released, it sends {want or 'nothing'}",
+              r is not None and held is not None and sent == ([want] if want else []), (held, sent))
+        if want is None:
+            check(f"pane drag, rows changed mid-drag: {name}: ... and the pane draws the rows now, with no preview left",
+                  drawn_rows == shape and not d.get("preview"), (drawn_rows, d.get("preview")))
 
     def sweeps(label, cases):
         for (name, _, _, target, msg), r in zip(cases, runs(label) or [None] * len(cases)):
