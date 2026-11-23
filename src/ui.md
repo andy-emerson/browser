@@ -3978,7 +3978,9 @@ pub fn route(system: System, holder: Holder, command: Command) -> Route {
 
 A middle click on a link, or a click with Ctrl (Linux) or ⌘ (the Mac),
 opens it in a new row in the background (D166, D126), as browsers open a
-background tab. With Shift too, browsers open it in front instead; Mako
+background tab; and so does Return with Ctrl or ⌘ on a link that has the
+keyboard, as in Chrome, which the engine reports with no button
+(`Button::Keyboard`; WebKitGTK may report the left, as for a click). With Shift too, browsers open it in front instead; Mako
 leaves that click to the engine for now, as a plain click (unchanged
 from before). A Ctrl-click on the Mac is a right click, and gets the
 link menu. The platform says which button it was (`Button`).
@@ -3988,6 +3990,7 @@ link menu. The platform says which button it was (`Button`).
 pub enum Button {
     Left,
     Middle,
+    Keyboard,
     Other,
 }
 
@@ -3996,7 +3999,7 @@ pub fn opens_behind(system: System, button: Button, mods: Mods) -> bool {
         System::Linux => mods.ctrl && !mods.command,
         System::Mac => mods.command && !mods.ctrl,
     };
-    !mods.shift && !mods.alt && (button == Button::Middle || (button == Button::Left && modifier))
+    !mods.shift && !mods.alt && (button == Button::Middle || (matches!(button, Button::Left | Button::Keyboard) && modifier))
 }
 ```
 

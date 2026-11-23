@@ -528,6 +528,7 @@ pub fn build_content(
     trusted: bool,
     navigate: impl Fn(String) -> bool + 'static,
     behind: impl Fn(String) + 'static,
+    on_link: impl Fn(i64, &str) + 'static,
     judge: impl Fn(String) -> bool + 'static,
     on_failed: impl Fn(super::LoadFailed) -> bool + 'static,
 ) -> wry::Result<WebView> {
@@ -555,7 +556,7 @@ pub fn build_content(
     #[cfg(feature = "test-hooks")]
     watch_freed(&view);
     hook_link_menu(&view);
-    front_delegates(&view, downloads, trusted, judge, Behind { navigate, open: Box::new(behind) }, on_failed);
+    front_delegates(&view, downloads, trusted, judge, Behind { navigate, open: Box::new(behind), log: Box::new(on_link) }, on_failed);
     if opener.is_none() {
         add_anchoring(&view)?;
     }
@@ -686,7 +687,7 @@ impl Container {
 
 The browser's keys are its menu items' key equivalents here (under "The
 menu bar"), which AppKit hands the menu before any view, so the container
-reads no keys: `on_command` and `set_keyboard` do nothing, and a command
+reads no keys: `on_command` and `mark_keyboard` do nothing, and a command
 comes from the menu instead. A page can't take any of them first, as
 Linux lets it take the unreserved ones (`ui::route`; `linux.md`, "The
 keys"); and in a terminal, Next and Previous row are greyed (`ui::Ui::menu_items`),
@@ -696,7 +697,7 @@ so AppKit gives ⌃Tab to the terminal, which is unchecked on a Mac.
 impl Container {
     pub fn on_command(&self, _on: impl Fn(mako::ui::Command) + 'static) {}
 
-    pub fn set_keyboard(&self, _holder: mako::ui::Holder) {}
+    pub fn mark_keyboard(&self, _view: &WebView, _holder: mako::ui::Holder) {}
 }
 ```
 
@@ -2446,12 +2447,15 @@ struct FrontDelegateIvars {
 
 `Behind` is how a link opened in the background is judged and opened
 (D166, D126): the view's navigation judge, the same one wry's handler
-calls, and what opens it (`build_content`).
+calls, what opens it, and what logs each link's action for the tests
+(`link-action`, with WebKit's `buttonNumber` and `modifierFlags`), all
+from `build_content`.
 
 ```rust
 struct Behind {
     navigate: Rc<dyn Fn(String) -> bool>,
     open: Box<dyn Fn(String)>,
+    log: Box<dyn Fn(i64, &str)>,
 }
 ```
 
@@ -2582,7 +2586,9 @@ here first: a link opened behind (`behind_link`, below) is judged with
 the view's own navigation judge and, if allowed, opened behind, and the
 page's navigation cancelled; every other action is passed on to wry's,
 which judges it as before (wry 0.57.1 answers it, its navigation
-handler; were it not to, the action is allowed, as WebKit's default).
+handler). Were wry's delegate gone, or not answering, the action is
+judged here with the same judge, and cancelled if it has no address or
+is refused: never allowed unjudged (review round 2).
 Every other call, the navigation's response among them,
 goes straight to wry's (`forwardingTargetForSelector:`).
 
@@ -2641,8 +2647,8 @@ define_class!(
 
         #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
         fn decide_navigation(&self, webview: &AnyObject, action: &AnyObject, decide: &block2::DynBlock<dyn Fn(isize)>) {
-            if let Some(url) = behind_link(action) {
-                let behind = &self.ivars().behind;
+            let behind = &self.ivars().behind;
+            if let Some(url) = behind_link(action, &*behind.log) {
                 if (behind.navigate)(url.clone()) {
                     (behind.open)(url);
                 }
@@ -2652,7 +2658,11 @@ define_class!(
                 Some(wry) => {
                     let _: () = unsafe { msg_send![&*wry, webView: webview, decidePolicyForNavigationAction: action, decisionHandler: decide] };
                 }
-                None => decide.call((WK_NAVIGATION_ACTION_POLICY_ALLOW,)),
+                None => {
+                    let allowed = action_url(action).is_some_and(|url| (behind.navigate)(url));
+                    let policy = if allowed { WK_NAVIGATION_ACTION_POLICY_ALLOW } else { WK_NAVIGATION_ACTION_POLICY_CANCEL };
+                    decide.call((policy,));
+                }
             }
         }
 
@@ -2812,9 +2822,13 @@ define_class!(
 
 `behind_link` is the address of a link the user opened in the background
 (D166, D126), if the action is one: a link activated (`navigationType`
-0, `WKNavigationTypeLinkActivated`) by a middle click (`buttonNumber` 2,
-AppKit's numbering: 0 the left, 1 the right) or a click with ⌘
-(`modifierFlags`), as `ui::opens_behind` says. It reads the action by
+0, `WKNavigationTypeLinkActivated`) by a middle click, or a click or
+Return with ⌘ (`modifierFlags`), as `ui::opens_behind` says. WebKit's
+`buttonNumber` here is a mask of the buttons, not AppKit's event number
+(`WebEventFactory::toNSButtonNumber`, as the review read it): 0 for none
+(a key), 1 the left, 2 the right, 4 the middle. Each link's action is
+logged (`log`) with the mask and the flags, so a Mac run shows what
+WebKit gives. `action_url` is an action's address. It reads the action by
 its selectors, without the `WKNavigationAction` feature. A ⌘-click on a
 link that names a new window comes here too, before WebKit asks the UI
 delegate for a window (WebKit's order, unchecked on a Mac). Unchecked on a Mac
@@ -2825,7 +2839,7 @@ const WK_NAVIGATION_TYPE_LINK_ACTIVATED: isize = 0;
 const WK_NAVIGATION_ACTION_POLICY_CANCEL: isize = 0;
 const WK_NAVIGATION_ACTION_POLICY_ALLOW: isize = 1;
 
-fn behind_link(action: &AnyObject) -> Option<String> {
+fn behind_link(action: &AnyObject, log: &dyn Fn(i64, &str)) -> Option<String> {
     use objc2_app_kit::NSEventModifierFlags as F;
     let kind: isize = unsafe { msg_send![action, navigationType] };
     if kind != WK_NAVIGATION_TYPE_LINK_ACTIVATED {
@@ -2833,9 +2847,11 @@ fn behind_link(action: &AnyObject) -> Option<String> {
     }
     let number: isize = unsafe { msg_send![action, buttonNumber] };
     let flags: F = unsafe { msg_send![action, modifierFlags] };
+    log(number as i64, &format!("{flags:?}"));
     let button = match number {
-        0 => mako::ui::Button::Left,
-        2 => mako::ui::Button::Middle,
+        0 => mako::ui::Button::Keyboard,
+        1 => mako::ui::Button::Left,
+        4 => mako::ui::Button::Middle,
         _ => mako::ui::Button::Other,
     };
     let mods = mako::ui::Mods {
@@ -2847,6 +2863,10 @@ fn behind_link(action: &AnyObject) -> Option<String> {
     if !mako::ui::opens_behind(mako::ui::System::Mac, button, mods) {
         return None;
     }
+    action_url(action)
+}
+
+fn action_url(action: &AnyObject) -> Option<String> {
     let request: Option<Retained<AnyObject>> = unsafe { msg_send![action, request] };
     let url: Option<Retained<NSURL>> = request.and_then(|r| unsafe { msg_send![&*r, URL] });
     url.and_then(|u| u.absoluteString()).map(|s| s.to_string())

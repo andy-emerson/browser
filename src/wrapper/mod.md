@@ -60,7 +60,8 @@ platform (D49). Each platform's document takes these in this order:
   event loop hears about, for the lifecycle triggers (D108).
 - the **browser's keys** (D166): on Linux read by the container itself,
   ahead of the page for the keys a page may not take, and after it for
-  the others (`on_command`, `set_keyboard`); on macOS the menu bar's;
+  the others, by what has GTK's focus (`on_command`, `mark_keyboard`); on
+macOS the menu bar's;
 - the **menu bar**: on macOS an app menu (About, Quit) and an Edit menu,
   AppKit's own items, so the standard ⌘ keys work in every view (B40),
   and the browser's commands in File, View, History and Window (D180),
@@ -81,7 +82,7 @@ can't depend on the binary, and so its tests run as unit tests.
 
 Both modules offer the same items, in the order above: `Container` (with
 its `build`, `outline`, `add_divider`, `set_focusable`, `on_command`,
-`set_keyboard` and `watch_full_screen`), `place`, `Divider`
+`mark_keyboard` and `watch_full_screen`), `place`, `Divider`
 (with its `place`), `build_content`, `created`, `on_click`, `guard_drags`, `take_drops`, `LOADS_FOLDERS`,
 `SavedContext` (with its `wry` and `clear`), `saved_context`, `on_store_freed`,
 `ContentRules` (with its `add_to` and `remove_from`), `RuleStore`, `rule_store`, `compile_content_rules`,
@@ -867,7 +868,11 @@ since its address comes from the page; if it is allowed, the page doesn't
 navigate, and the address goes to the event loop (`ViewEvent::OpenBehind`),
 where `main.rs` gives it a row of its own that
 waits (`open_behind`); if not, the refusal is told as any refused
-navigation's is.
+navigation's is. Each link's action is logged for the tests
+(`link-action`), with the button and the modifiers as the engine gives
+them (WebKitGTK's GDK button and modifier mask; WebKit's `buttonNumber`
+mask and `modifierFlags` on the Mac), so what each engine reports can be
+read on each system.
 
 The platform builds the view with the
 downloads to follow it for, `opener` for a new page a page opened (D126,
@@ -925,7 +930,7 @@ pub fn build_content_view(
     } else {
         crate::wrapper::download_hooks(builder, downloads)
     };
-    let (menu, failed, marks, behind) = (to.clone(), to.clone(), nav.clone(), to.clone());
+    let (menu, failed, marks, behind, link) = (to.clone(), to.clone(), nav.clone(), to.clone(), to.clone());
     let navigate = {
         let nav = nav.clone();
         move |url| judge(&judged, &nav, url)
@@ -939,6 +944,9 @@ pub fn build_content_view(
         trusted,
         navigate,
         move |url: String| behind.send(ViewEvent::OpenBehind(url)),
+        move |button: i64, modifiers: &str| {
+            testlog::event!("link-action", { "entry": link.key.page, "button": button, "modifiers": modifiers });
+        },
         move |url| allowed(&menu, url),
         move |f: crate::wrapper::LoadFailed| {
             testlog::event!(

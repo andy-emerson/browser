@@ -95,7 +95,7 @@ impl Container {
         let outline = new_outline(&fixed);
         let focused = hold_focus(window);
         let keys = Rc::new(Keys::default());
-        take_keys(window, focused.clone(), keys.clone());
+        take_keys(window, keys.clone());
         Container { fixed, outline, focused, keys }
     }
 
@@ -301,9 +301,9 @@ impl Divider {
 `wrapper/mod.md` hands over a content view's builder, the downloads to follow, `opener`, given for a new page a page
 opened, `nav`, the view's navigator, `trusted`, the trust switch as the
 view is made (for the sign-in passwords kept until quit, apart by trust,
-under "Dialogs"), `navigate`, which judges every navigation, and
-`behind`, which opens a link in the background (both under
-"Navigations"), `judge`, how a download chosen from
+under "Dialogs"), `navigate`, which judges every navigation,
+`behind`, which opens a link in the background, and `on_link`, which
+logs a link's action (all under "Navigations"), `judge`, how a download chosen from
 the link menu is judged (under "Downloading from the link menu"), and `on_failed`, what to do when the main frame's load fails, given the
 address that failed.
 The view is built, its navigations judged (`judge_navigations`, under
@@ -371,7 +371,7 @@ handler is connected after the dialogs' (`watch_dialogs`, under
 "Dialogs"), whose own handler, which ends a sign-in box with its load
 (D159) and returns `false`, must run for every failure.
 
-The boundary's one function takes all ten things a platform needs to
+The boundary's one function takes all eleven things a platform needs to
 build the view.
 
 ```rust
@@ -385,6 +385,7 @@ pub fn build_content(
     trusted: bool,
     navigate: impl Fn(String) -> bool + 'static,
     behind: impl Fn(String) + 'static,
+    on_link: impl Fn(i64, &str) + 'static,
     judge: impl Fn(String) -> bool + 'static,
     on_failed: impl Fn(super::LoadFailed) -> bool + 'static,
 ) -> wry::Result<WebView> {
@@ -393,8 +394,9 @@ pub fn build_content(
         None => builder,
     };
     let view = container.build(builder)?;
-    judge_navigations(&view, navigate, behind);
+    judge_navigations(&view, navigate, behind, on_link);
     keys_after_page(&view, container.keys.clone());
+    container.mark_keyboard(&view, Holder::Page);
     if opener.is_none() && !trusted {
         downloads.watch(&view);
     }
@@ -445,7 +447,11 @@ navigation or, for a link that names a new window (`target=_blank`), as
 a new window: judged by `navigate` like any navigation of the page, and,
 if allowed, handed to `behind`; either way the page doesn't navigate and
 no window is made. WebKit's mouse buttons are GDK's: 1 the left, 2 the
-middle. MiniBrowser, WebKitGTK's own, opens a middle-clicked link in a
+middle, and 0 for none. Ctrl+Return on a link that has the keyboard
+opens it behind too, as in Chrome: WebKitGTK reports it as a left click
+with Ctrl (seen in `open-behind`'s log: button 1, `CONTROL_MASK`), and 0
+is taken as a key all the same, should it come. Each
+link's action is logged (`on_link`) with its button and its modifiers. MiniBrowser, WebKitGTK's own, opens a middle-clicked link in a
 new window the same way, from the action's mouse button; the engine left
 alone navigates the page itself (seen: before T4, a middle click left
 the page where it was, and a Ctrl-click navigated it). Any other new
@@ -453,7 +459,12 @@ window is left to WebKit, which asks for it with `create` (wry's new
 window handler, D126), as before.
 
 ```rust
-fn judge_navigations(view: &WebView, navigate: impl Fn(String) -> bool + 'static, behind: impl Fn(String) + 'static) {
+fn judge_navigations(
+    view: &WebView,
+    navigate: impl Fn(String) -> bool + 'static,
+    behind: impl Fn(String) + 'static,
+    on_link: impl Fn(i64, &str) + 'static,
+) {
     use webkit2gtk::{NavigationPolicyDecision, NavigationPolicyDecisionExt, NavigationType, PolicyDecisionExt, PolicyDecisionType, URIRequestExt};
     view.webview().connect_decide_policy(move |_, decision, kind| {
         let new_window = match kind {
@@ -466,12 +477,16 @@ fn judge_navigations(view: &WebView, navigate: impl Fn(String) -> bool + 'static
         };
         let Some(url) = action.request().and_then(|r| r.uri()).map(|u| u.to_string()) else { return false };
         let button = match action.mouse_button() {
+            0 => mako::ui::Button::Keyboard,
             1 => mako::ui::Button::Left,
             2 => mako::ui::Button::Middle,
             _ => mako::ui::Button::Other,
         };
         let state = gdk::ModifierType::from_bits_truncate(action.modifiers());
         let link = action.navigation_type() == NavigationType::LinkClicked;
+        if link {
+            on_link(i64::from(action.mouse_button()), &format!("{state:?}"));
+        }
         if link && mako::ui::opens_behind(System::Linux, button, mods_of(state)) {
             if navigate(url.clone()) {
                 behind(url);
@@ -1103,11 +1118,17 @@ not (`ui::command`), and where the command's key goes is the UI's too
 container's `on_command`, which `main.rs` gives (`Container::on_command`),
 and acted on there.
 
-What holds the keyboard is what `main.rs` says of the focused view
-(`set_keyboard`: a web page, a terminal, or ours, for the launcher and an
-error page, `ui::Holder`) while that view has GTK's focus; while anything
-else has it (the bar, the pane, a dialog's panel over the page), one of
-the browser's own views holds it (`Holder::Ours`).
+What holds the keyboard is read from GTK's own focus, at each key: the
+view with GTK's focus is a web page's or a terminal's if it was marked so
+as it was made (`mark_keyboard`: `build_content` marks each content view,
+and `main.rs` each terminal); anything else (the bar, the pane, the
+launcher, an error page, a dialog's panel over the page) is one of the
+browser's own (`Holder::Ours`). It isn't what `main.rs` last arranged: a
+click moves GTK's focus at once, before the browser hears of the click
+and arranges the views for it, so a key pressed in between (a click on a
+terminal and Ctrl+W at once) goes where the keyboard really is (review
+round 2; the `keys-click-terminal` scenario). The marks are held weakly,
+and views gone are dropped from them at the next mark.
 
 `OnCommand` is what `main.rs` gives to act on a command.
 
@@ -1118,7 +1139,7 @@ type OnCommand = Rc<dyn Fn(Command)>;
 ```rust
 #[derive(Default)]
 struct Keys {
-    holder: Cell<Option<Holder>>,
+    marked: RefCell<Vec<(glib::WeakRef<gtk::Widget>, Holder)>>,
     on: RefCell<Option<OnCommand>>,
 }
 
@@ -1129,6 +1150,15 @@ impl Keys {
             on(command);
         }
     }
+
+    fn holder_of(&self, widget: Option<&gtk::Widget>) -> Holder {
+        let Some(widget) = widget else { return Holder::Ours };
+        self.marked
+            .borrow()
+            .iter()
+            .find(|(w, _)| w.upgrade().as_ref() == Some(widget))
+            .map_or(Holder::Ours, |(_, h)| *h)
+    }
 }
 
 impl Container {
@@ -1136,8 +1166,11 @@ impl Container {
         *self.keys.on.borrow_mut() = Some(Rc::new(on));
     }
 
-    pub fn set_keyboard(&self, holder: Holder) {
-        self.keys.holder.set(Some(holder));
+    pub fn mark_keyboard(&self, view: &WebView, holder: Holder) {
+        let widget: gtk::Widget = view.webview().upcast();
+        let mut marked = self.keys.marked.borrow_mut();
+        marked.retain(|(w, _)| w.upgrade().is_some());
+        marked.push((widget.downgrade(), holder));
     }
 }
 ```
@@ -1152,16 +1185,13 @@ before: to the page first (`Route::AfterPage`), or to the view
 (`Route::Pass`, a terminal's every key).
 
 ```rust
-fn take_keys(window: &Window, focused: Focused, keys: Rc<Keys>) {
+fn take_keys(window: &Window, keys: Rc<Keys>) {
     window.gtk_window().connect_key_press_event(move |w, event| {
-        let Some(command) = chord_of(event.keyval(), event.state()).and_then(|c| mako::ui::command(System::Linux, c)) else {
+        let chord = chord_of(event.keyval(), event.hardware_keycode(), event.state());
+        let Some(command) = chord.and_then(|c| mako::ui::command(System::Linux, c)) else {
             return glib::Propagation::Proceed;
         };
-        let held = focused.borrow().as_ref().and_then(|f| f.upgrade());
-        let holder = match keys.holder.get() {
-            Some(h) if held.is_some() && w.focused_widget() == held => h,
-            _ => Holder::Ours,
-        };
+        let holder = keys.holder_of(w.focused_widget().as_ref());
         if mako::ui::route(System::Linux, holder, command) == Route::Now {
             keys.send(command);
             glib::Propagation::Stop
@@ -1191,7 +1221,7 @@ fn keys_after_page(view: &WebView, keys: Rc<Keys>) {
         let command = args
             .get(1)
             .and_then(|a| a.get::<gdk::Event>().ok())
-            .and_then(|e| e.downcast_ref::<gdk::EventKey>().and_then(|k| chord_of(k.keyval(), k.state())))
+            .and_then(|e| e.downcast_ref::<gdk::EventKey>().and_then(|k| chord_of(k.keyval(), k.hardware_keycode(), k.state())))
             .and_then(|c| mako::ui::command(System::Linux, c))
             .filter(|&c| mako::ui::route(System::Linux, Holder::Page, c) == Route::AfterPage);
         if let Some(command) = command {
@@ -1204,15 +1234,27 @@ fn keys_after_page(view: &WebView, keys: Rc<Keys>) {
 
 `chord_of` is the chord of the key GTK reports: the named keys the
 commands use (X reports Shift+Tab as `ISO_Left_Tab`, which is Tab with
-Shift here), or a letter in its lower case, or the character the key
-types without Shift, with the modifiers (`mods_of`): Ctrl, Shift, Alt
-(GDK's Mod1) and Super (GDK's Super, or Mod4, where X puts it), and none
-of the others (Num Lock, Caps Lock, the pointer's buttons), which don't
-change what a key is. A key that types nothing the commands name (a
-modifier alone, a function key) is none.
+Shift here), or the key's character, with the modifiers (`mods_of`):
+Ctrl, Shift, Alt (GDK's Mod1) and Super (GDK's Super, or Mod4, where X
+puts it), and none of the others (Num Lock, Caps Lock, the pointer's
+buttons), which don't change what a key is. A key that types nothing the
+commands name (a modifier alone, a function key) is none.
+
+The character is chosen as Chrome chooses it on Linux, so the keys work
+on every layout (review round 2):
+
+- a Latin letter the layout gives is that letter, in its lower case,
+  wherever its key is (Dvorak's T is T), as GTK's own accelerators match
+  by the key's symbol;
+- any other key, a non-Latin letter (Cyrillic, Greek) or a key that
+  Shift changes (`{` for `[`), is the character at its place on a US
+  keyboard without Shift, by its hardware keycode (`us_key`), so Ctrl and
+  the key where T is are New row on a Cyrillic layout, and Shift+`[` is
+  `[` with Shift;
+- a key with no US place known here keeps its own character, lowered.
 
 ```rust
-fn chord_of(keyval: gdk::keys::Key, state: gdk::ModifierType) -> Option<Chord> {
+fn chord_of(keyval: gdk::keys::Key, keycode: u16, state: gdk::ModifierType) -> Option<Chord> {
     use gdk::keys::constants as k;
     let key = if keyval == k::Tab || keyval == k::ISO_Left_Tab || keyval == k::KP_Tab {
         Key::Tab
@@ -1225,11 +1267,30 @@ fn chord_of(keyval: gdk::keys::Key, state: gdk::ModifierType) -> Option<Chord> {
     } else if keyval == k::Home || keyval == k::KP_Home {
         Key::Home
     } else {
-        Key::Char(keyval.to_lower().to_unicode().filter(|c| !c.is_control() && !c.is_whitespace())?)
+        let typed = keyval.to_lower().to_unicode().filter(|c| !c.is_control() && !c.is_whitespace())?;
+        Key::Char(if typed.is_ascii_lowercase() { typed } else { us_key(keycode).unwrap_or(typed) })
     };
     Some(Chord { key, mods: mods_of(state) })
 }
+```
 
+`us_key` is the character a key types on a US keyboard without Shift, by
+its X keycode (the Linux evdev code plus 8), for the letters, the digits
+and the punctuation keys of the main block.
+
+```rust
+fn us_key(keycode: u16) -> Option<char> {
+    const ROWS: [(u16, &str); 4] = [(10, "1234567890-="), (24, "qwertyuiop[]"), (38, "asdfghjkl;'`"), (52, "zxcvbnm,./")];
+    if keycode == 51 {
+        return Some('\\');
+    }
+    ROWS.iter().find_map(|&(first, keys)| keycode.checked_sub(first).and_then(|i| keys.chars().nth(usize::from(i))))
+}
+```
+
+`mods_of` is the four modifiers the commands use.
+
+```rust
 fn mods_of(state: gdk::ModifierType) -> Mods {
     use gdk::ModifierType as M;
     Mods {

@@ -1800,26 +1800,6 @@ impl Browser {
 }
 ```
 
-`holder` is what holds the keyboard as the browser gives it
-(`ui::Holder`), which the container routes the keys by (`ui::route`;
-`linux.md`, "The keys"): the active viewer's kind, a web page or a
-terminal; the browser's own, for the launcher (whose keyboard is the
-bar's, D118), an error page over the active viewer (D141), and the empty
-view.
-
-```rust
-impl Browser {
-    fn holder(&self) -> ui::Holder {
-        let Some(id) = self.focused().filter(|f| !self.refusals.contains_key(f)) else { return ui::Holder::Ours };
-        match self.running.get(&id) {
-            Some(Running::Page(_)) => ui::Holder::Page,
-            Some(Running::Terminal(_)) => ui::Holder::Terminal,
-            _ => ui::Holder::Ours,
-        }
-    }
-}
-```
-
 `show_menus` tells the menu bar each item's title and whether it applies
 now (`ui::Ui::menu_items`, D180), from the bar's state last sent and the
 rows; it is called whenever the bar is told its state (`push_bar`), which
@@ -1842,7 +1822,8 @@ browser (D147, `ui::page_may_hand`: `file:`, `data:`, `blob:`), nor a
 `javascript:` one: in a row of its own it would be loaded as the user's,
 with no page to stop it, and WebKit keeps a page from opening those
 itself, but not a row the browser makes. Such a link is refused, logged
-as the policy's refusals are, and said behind the bar's notice icon if
+as a page's refused navigation is (`navigation`, with the page's
+`entry`), and said behind the bar's notice icon if
 its page is the active one. Otherwise the navigator gives it a new row
 after the page's (`ui::Navigator::open_behind`), which `apply` saves and
 shows in the pane; it isn't shown, so it gets no view, and loads only
@@ -1853,7 +1834,7 @@ logged (`open-behind`) with the new page's id.
 impl Browser {
     fn open_behind(&mut self, id: &str, url: &str) {
         if !ui::page_may_hand(url) || url.starts_with("javascript:") {
-            testlog::event!("navigation", { "url": url, "user": true, "decision": "Refuse(FromPage)" });
+            testlog::event!("navigation", { "entry": id, "url": url, "decision": "Refuse(FromPage)" });
             if self.focused().as_deref() == Some(id) {
                 self.push_bar(ui::Refused::FromPage.reason());
             }
@@ -2173,6 +2154,7 @@ impl Browser {
             }
         };
         chrome_nav(&view);
+        self.container.mark_keyboard(&view, ui::Holder::Terminal);
         let pty = spawn_shell(id, to);
         self.running
             .insert(id.to_string(), Running::Terminal(TerminalView { gen, view, session: viewer::Terminal::new(pty) }));
@@ -2683,9 +2665,7 @@ D20), unless it is under an error page (D141); it is the active viewer,
 outlined in grey (`ui::Ui::outline`, drawn by `Container::outline`, D176),
 and nothing else is marked or dimmed; and the focused page is given the
 keyboard (or, for the launcher, the bar: `Running::focus`), or its error
-page is, when it shows one. The container is told what holds the
-keyboard then, for the browser's keys (`holder`, under "The browser's
-commands"). The arrangement's log gives the outline's
+page is, when it shows one. The arrangement's log gives the outline's
 place (`outline`). The error pages are placed after the pages
 (`place_refusals`), and logged with the arrangement (`errors`: each one
 placed in the window, by the id of the page it is shown for, the empty id
@@ -2728,7 +2708,6 @@ impl Browser {
                 "errors": errors,
             },
         );
-        self.container.set_keyboard(self.holder());
         if let Some(error) = focus.as_ref().and_then(|f| self.refusals.get(f)) {
             wrapper::focus(&error.view);
             testlog::event!("focus", { "page": focus, "error": true });
@@ -2973,7 +2952,6 @@ impl Browser {
         self.place_pages(std::slice::from_ref(&page), &[whole], whole, Some(&page));
         self.place_refusals(&[], &[], whole, None);
         self.allow_full_screen(Some(page.clone()));
-        self.container.set_keyboard(ui::Holder::Page);
         testlog::event!("arrange-full-screen", { "page": page, "area": rect_json(Some(whole)) });
         if let Some(running) = self.running.get(&page) {
             running.focus(&self.bar);
