@@ -11876,7 +11876,13 @@ def scenario_fullscreen_restore():
                                     lambda sh: (lambda o: all(w in o for w in ("page", "public.test", "bright")))(ocr(sh)),
                                     "the page's word, the address and the pane on screen")
         seen["ocr_before"] = ocr(seen["shot_before"])
-        seen["outline_before"] = shows(lambda: outline_read(wid, [left]), lambda v: outlined(v, 0),
+        # The outline is where the views are now: the drag's last motions
+        # may have moved the split after the arrangement read above.
+        def now_left():
+            a = [e["detail"] for e in events(latest_log(before)) if e["event"] == "arrange"
+                 and e["detail"]["shown"] == ["e1", "e3"]]
+            return arranged_at(a[-1], 0) if a else left
+        seen["outline_before"] = shows(lambda: outline_read(wid, [now_left()]), lambda v: outlined(v, 0),
                                        "the outline around the left page")
         seen["t_click"] = time.time()
         xdo("click", "1")
@@ -11898,7 +11904,7 @@ def scenario_fullscreen_restore():
         seen["ocr_after"] = ocr(seen["shot_after"])
         # The outline is back on the left page, the active viewer: read
         # where it is drawn, not only as part of the whole window's look.
-        seen["outline_after"] = shows(lambda: outline_read(wid, [left]), lambda v: outlined(v, 0),
+        seen["outline_after"] = shows(lambda: outline_read(wid, [now_left()]), lambda v: outlined(v, 0),
                                       "the outline around the left page again")
 
     reset_server_log()
