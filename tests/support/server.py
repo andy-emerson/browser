@@ -1412,6 +1412,26 @@ ANCHOR_FRAME_DOC = ("<body style='margin: 0; height: 120px; background: #c0c'><s
                     "document.addEventListener('click', (e) => parent.ancFrame('click', e), true);"
                     "document.addEventListener('mousemove', (e) => parent.ancFrame('move', e), true);"
                     "</script></body>")
+# M5 part 2, T3 (D172): the page under the downloads panel. It fills the
+# window with one colour (#0c0), so the panel's grey over it shows on
+# screen, and reports each press it gets, where it got it, and its own
+# viewport then: /report/dlu-press?x=<clientX>&y=<clientY>&w=<innerWidth>&h=<innerHeight>.
+PAGES["/dl-under"] = """<!doctype html><title>under the panel</title>
+<style>html, body { margin: 0; height: 100%; background: #0c0; }</style>
+<script>
+addEventListener('pointerdown', (e) => fetch('/report/dlu-press?' + new URLSearchParams({
+  x: Math.round(e.clientX), y: Math.round(e.clientY), w: innerWidth, h: innerHeight })), true);
+</script>"""
+# T3's review, round 3: a page that asks an alert later, when the harness
+# lets it: it fetches /dl/slow?gate=<gate> (reporting /report/alert-later-
+# waiting once it has asked), and alerts once the response is whole, so
+# the alert can come while its row isn't shown.
+PAGES["/alert-later"] = """<!doctype html><title>alert later</title><script>
+const gate = new URLSearchParams(location.search).get('gate') || 'alert-later';
+fetch('/dl/slow?' + new URLSearchParams({ name: 'a.txt', size: 64, fill: 'a', first: 0, gate }))
+  .then((r) => { fetch('/report/alert-later-waiting'); return r.text(); })
+  .then(() => alert('later'));
+</script>"""
 PAGES["/anchor"] = ANCHOR_HEAD + ANCHOR_TOP + '<div style="height: 50px"></div><button id="b">button</button>' + ANCHOR_REST
 PAGES["/anchor-text"] = ANCHOR_HEAD + ANCHOR_TOP + '<div style="height: 50px"></div><div id="b">text</div>' + ANCHOR_REST
 PAGES["/anchor-panel"] = (ANCHOR_HEAD + ANCHOR_TOP + '<div id="panel"><div id="pslot"></div><div style="height: 50px"></div>'

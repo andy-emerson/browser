@@ -74,7 +74,8 @@ Besides the views, the container holds the active viewer's outline
 ```rust
 pub struct Container {
     fixed: gtk::Fixed,
-    outline: Rc<Cell<Option<Outline>>>,
+    outline: Painted<Outline>,
+    clear: Painted<Rect>,
     focused: Focused,
 }
 ```
@@ -90,9 +91,9 @@ impl Container {
         let vbox = window.default_vbox().expect("tao provides a default vbox");
         vbox.pack_start(&fixed, true, true, 0);
         fixed.show_all();
-        let outline = new_outline(&fixed);
+        let (outline, clear) = new_outline(&fixed);
         let focused = hold_focus(window);
-        Container { fixed, outline, focused }
+        Container { fixed, outline, clear, focused }
     }
 
     pub fn build(&self, builder: WebViewBuilder) -> wry::Result<WebView> {
@@ -112,26 +113,49 @@ drops meant for the view: GTK finds a drop's widget as the topmost widget
 under the pointer and then looks only up its parents (B42, found with the
 dimming that was here before, D148). No other view is dimmed (D176).
 
+Painted over the views, it would be painted over the downloads panel too
+(D172), the one view that lies over a page: the panel is the browser's
+own, drawn above the page and its outline (the coordinator's ruling, T3).
+So while the panel is shown its place is left out of the painting
+(`clear`): a clip of the whole container less that rectangle, by the
+even-odd rule, inside a saved state of the context (`save`, `restore`),
+so the clip and the rule end with the outline's painting and nothing
+drawn after it inherits them.
+
 `new_outline` connects the painting, after the `Fixed`'s own `draw`
 handler, which draws the views, and returns the outline it paints, which
-starts as none.
+starts as none, and the place it leaves out, none to start.
+
+`Painted` is what the painting reads and the container sets: the outline,
+or the place left out, or none.
 
 ```rust
-fn new_outline(fixed: &gtk::Fixed) -> Rc<Cell<Option<Outline>>> {
-    let outline: Rc<Cell<Option<Outline>>> = Rc::default();
-    let shown = outline.clone();
+type Painted<T> = Rc<Cell<Option<T>>>;
+
+fn new_outline(fixed: &gtk::Fixed) -> (Painted<Outline>, Painted<Rect>) {
+    let outline: Painted<Outline> = Rc::default();
+    let clear: Painted<Rect> = Rc::default();
+    let (shown, kept) = (outline.clone(), clear.clone());
     fixed.connect_local("draw", true, move |args| {
         let cr = args[1].get::<gtk::cairo::Context>().expect("draw is given a cairo context");
-        if let Some(o) = shown.get() {
-            cr.set_source_rgb(o.grey, o.grey, o.grey);
-            for (x, y, w, h) in bands(o.rect, mako::ui::OUTLINE_WIDTH as f64) {
-                cr.rectangle(x, y, w, h);
-            }
-            let _ = cr.fill();
+        let Some(o) = shown.get() else { return Some(false.to_value()) };
+        let _ = cr.save();
+        if let Some(c) = kept.get() {
+            let a = args[0].get::<gtk::Fixed>().expect("draw is the Fixed's").allocation();
+            cr.set_fill_rule(gtk::cairo::FillRule::EvenOdd);
+            cr.rectangle(0.0, 0.0, a.width() as f64, a.height() as f64);
+            cr.rectangle(c.x as f64, c.y as f64, c.width as f64, c.height as f64);
+            cr.clip();
         }
+        cr.set_source_rgb(o.grey, o.grey, o.grey);
+        for (x, y, w, h) in bands(o.rect, mako::ui::OUTLINE_WIDTH as f64) {
+            cr.rectangle(x, y, w, h);
+        }
+        let _ = cr.fill();
+        let _ = cr.restore();
         Some(false.to_value())
     });
-    outline
+    (outline, clear)
 }
 ```
 
@@ -147,11 +171,19 @@ fn bands(r: Rect, b: f64) -> [(f64, f64, f64, f64); 4] {
 }
 ```
 
-`outline` sets the outline to paint, none for none, and has the `Fixed`
-drawn again where it changed.
+`outline` sets the outline to paint, none for none, and `keep_clear` the
+place it leaves out, the shown downloads panel's or none; each has the
+`Fixed` drawn again where it changed.
 
 ```rust
 impl Container {
+    pub fn keep_clear(&self, clear: Option<Rect>) {
+        if self.clear.get() != clear {
+            self.clear.set(clear);
+            self.fixed.queue_draw();
+        }
+    }
+
     pub fn outline(&self, outline: Option<Outline>) {
         if self.outline.get() != outline {
             self.outline.set(outline);
@@ -186,6 +218,26 @@ pub fn place(view: &WebView, x: i32, y: i32, width: i32, height: i32, seen: bool
 }
 ```
 
+### Over the others
+
+The views tile the window (`ui.md`), all but one: the downloads panel
+(D172) lies over the pages. GTK stacks a widget's window made later over
+its siblings, and a page's view, a dialog's panel and a divider can be
+made after the panel's view, which is made at launch, so `raise` puts a
+view's window over every sibling's, each time main shows the panel and
+each time the outline is set while it is shown (`draw_outline`, in
+`main.md`); a raise changes nothing of the keyboard here. A
+view not yet realized has no window, and nothing to raise; it is
+realized when first shown.
+
+```rust
+pub fn raise(view: &WebView) {
+    if let Some(window) = view.webview().window() {
+        window.raise();
+    }
+}
+```
+
 ### The divider
 
 A divider between two neighbouring pages of a row (D39, D177) is a strip in
@@ -210,6 +262,10 @@ acts on a motion or a leave only while that button is held, as the event's
 state says, so a pointer passing over it, or a drag with another button,
 does nothing.
 
+`on_press` is called for a press of any button on the strip, which moves
+nothing (a press alone isn't a drag); main closes the downloads panel on
+it (D172).
+
 The x is taken from the pointer's position on the screen, less the
 container's, rather than from the event's position in the strip, because
 the strip itself moves. The container has no window of its own, so its
@@ -218,8 +274,12 @@ position.
 
 ```rust
 impl Container {
-    pub fn add_divider(&self, on_drag: impl Fn(f64) + 'static) -> Divider {
+    pub fn add_divider(&self, on_drag: impl Fn(f64) + 'static, on_press: impl Fn() + 'static) -> Divider {
         let strip = new_strip();
+        strip.connect_button_press_event(move |_, _| {
+            on_press();
+            glib::Propagation::Stop
+        });
         let fixed = self.fixed.clone();
         let moved = Rc::new(move |state: gdk::ModifierType, root_x: f64| {
             if !state.contains(gdk::ModifierType::BUTTON1_MASK) {
@@ -250,7 +310,8 @@ The strip is a `gtk::EventBox`, with a GDK window of its own, so it gets
 the pointer's events, and a `col-resize` cursor. A press of any button on
 it starts GTK's implicit grab, so the strip keeps getting the pointer's
 events until the button is released, even while the pointer is over a
-content view (spike T3).
+content view (spike T3). The press itself is kept from what is under the
+strip (`add_divider` stops it there).
 
 ```rust
 fn new_strip() -> gtk::EventBox {
@@ -266,7 +327,6 @@ fn new_strip() -> gtk::EventBox {
             window.set_cursor(gdk::Cursor::from_name(&window.display(), "col-resize").as_ref());
         }
     });
-    strip.connect_button_press_event(|_, _| glib::Propagation::Stop);
     strip
 }
 ```
@@ -731,6 +791,53 @@ pub fn on_click(view: &WebView, on: impl Fn() + 'static) {
         on();
         glib::Propagation::Proceed
     });
+}
+```
+
+`watch_menus` follows a view's own right-click menu (WebKit's, for our
+views): whether one is up, from WebKit's `context-menu` (as it is about
+to show; returning `false` lets it show) to `context-menu-dismissed`.
+The menu takes GTK's grab, and the window is then reported as having
+lost the keyboard (tao's `Focused(false)`; seen in T3's review, round 3,
+on a right-click in the downloads panel), so main asks this before it
+takes a focus loss for the user leaving the window. The dismissal is
+logged (`menu-dismissed`) with whether the window is active then
+(`gtk::Window::is_active`). That can't tell the user leaving for another
+app while the menu was up from the user staying: on X11 (Xvfb, T3's
+review, round 4) the window is still inactive when the menu's dismissal
+comes even when the user stays, the focus coming back only after the
+grab ends, so closing the panel on it would close it after every
+right-click. It is logged, not acted on.
+
+```rust
+pub fn watch_menus(view: &WebView) -> Rc<Cell<bool>> {
+    let up: Rc<Cell<bool>> = Rc::default();
+    let (shown, gone) = (up.clone(), up.clone());
+    let webview = view.webview();
+    webview.connect_context_menu(move |_, _, _, _| {
+        shown.set(true);
+        false
+    });
+    webview.connect_context_menu_dismissed(move |webview| {
+        gone.set(false);
+        let active = webview.toplevel().and_then(|t| t.downcast::<gtk::Window>().ok()).is_some_and(|w| w.is_active());
+        crate::testlog::event!("menu-dismissed", { "active": active });
+    });
+    up
+}
+```
+
+`on_dialog` gives a content view's dialogs what to call each time the
+page asks one (`push`), once it is queued and the panel settled. Every
+content view has its dialogs (`watch_dialogs`, which `build_content`
+runs for each, trusted or not); our own views have none, so for one of
+them `on_dialog` sets nothing, and none is ever asked.
+
+```rust
+pub fn on_dialog(view: &WebView, on: impl Fn() + 'static) {
+    if let Some(dialogs) = dialogs_of(&view.webview()) {
+        *dialogs.asked.borrow_mut() = Some(Rc::new(on));
+    }
 }
 ```
 
@@ -2605,7 +2712,8 @@ placed (`at`, the `Fixed`'s coordinates and the view's size) and whether
 on the window (`seen`: its row is shown), the dialogs
 in the order they were asked, the panel while any is queued, the shown
 dialog's widgets, the view's click handler (`on_click`), which a press
-on the panel calls as a press on the page would, and whether `main.rs`
+on the panel calls as a press on the page would, what to call when a
+dialog is asked (`on_dialog`), and whether `main.rs`
 wants the view able to take the keyboard (`focusable`; it can only while
 no panel is over it), the committed page's host (`page_host`), and the
 view's trust (`trusted`, under which its sign-in passwords are kept). The first dialog is
@@ -2623,6 +2731,7 @@ struct Dialogs {
     panel: RefCell<Option<gtk::Layout>>,
     shown: RefCell<Option<Shown>>,
     clicked: RefCell<Option<Rc<dyn Fn()>>>,
+    asked: RefCell<Option<Rc<dyn Fn()>>>,
     focusable: Cell<bool>,
     page_host: RefCell<Option<String>>,
     trusted: bool,
@@ -2698,6 +2807,7 @@ fn watch_dialogs(view: &WebView, fixed: &gtk::Fixed, trusted: bool) {
         panel: RefCell::new(None),
         shown: RefCell::new(None),
         clicked: RefCell::new(None),
+        asked: RefCell::new(None),
         focusable: Cell::new(webview.can_focus()),
         page_host: RefCell::new(None),
         trusted,
@@ -2915,7 +3025,8 @@ impl Dialogs {
 ```
 
 `push` queues a dialog (telling the test log its kind) and settles the
-panel, which shows it if none is showing. The keyboard goes into it only if it was in its page already: a
+panel, which shows it if none is showing, and then says a dialog was
+asked (`on_dialog`). The keyboard goes into it only if it was in its page already: a
 dialog from a row that isn't shown, or from another page of the row,
 doesn't take the keyboard from the page the user is in. It gets the
 keyboard when its page is focused (`focus`).
@@ -2932,6 +3043,10 @@ impl Dialogs {
         self.queue.borrow_mut().push_back(asked);
         let focused = self.webview.upgrade().is_some_and(|w| w.is_focus()) || self.holds_focus();
         self.settle(focused);
+        let asked = self.asked.borrow().clone();
+        if let Some(asked) = asked {
+            asked();
+        }
     }
 }
 ```
