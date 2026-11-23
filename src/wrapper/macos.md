@@ -27,8 +27,12 @@ rename, and the Human checked the dividers by hand there. M5 part 2's T1
 then added the active viewer's outline (`OutlineView`), reading a view's
 background (`read_background`) and the tests' `has_keyboard`: none of
 that has been built on a Mac yet. T8's page icon ("A page's icon") was
-built on the Mac at `a8c9204`, with the coordinator's two fixes; its
-review round 2's fixes have not been.
+built on the Mac at `a8c9204`, with the coordinator's two fixes, and
+with its review round 2's fixes at `9e03a4a` (2026-11-23: built, `cargo
+test` passed, Clippy clean), though the icons haven't been seen on screen
+since round 2. Round 3's fixes (the icon cell held weakly, a failure
+leaving the shown icon and the kept file) are written on Linux and
+unbuilt.
 
 The browser needs macOS 13 (Ventura) or later (D155): this file uses
 what macOS 13 has without asking whether it is there (the full-screen
@@ -1734,7 +1738,10 @@ got none, and no icon file was written. Unchecked on a Mac: trusted
 icons kept and shown after a restart, Clear history deleting them, a
 blocked icon, the hidden views' release, the dark scheme. T8 review
 round 2's changes below (`IconFetch`'s `Drop` and id, JavaScript off in
-the hidden view, the kept icon's rules) are written on Linux and unbuilt.
+the hidden view, the kept icon's rules) were built on the Mac at
+`9e03a4a` (build, `cargo test`, Clippy clean), and their icons not yet
+seen on screen. Round 3's (`Found`, the cell held weakly) are written on
+Linux and unbuilt.
 
 The hidden view is built on a copy of the page's own configuration, so it
 shares the page's website-data store (its cookies, and for an untrusted
@@ -1792,8 +1799,9 @@ included; the icon is still fetched each time, as the page's images are:
 WebKit's own cache in the trusted store decides by the response's
 headers whether that asks the site again (no clock of ours,
 `tests/no_timers.rs`). An icon the fetch finds replaces the kept one; a
-fetch that finds no icon (the image didn't load) removes it; a snapshot
-or a PNG that failed leaves it as it was. `kept_icon` reads one, and
+fetch that finds no icon (the image didn't load) removes it; a fetch
+that failed (its check of the image answered with an error, its snapshot
+failed, or the PNG did) leaves it as it was. `kept_icon` reads one, and
 `keep_icon` writes one or, given none, removes one, each quietly doing
 nothing if it can't (an icon not kept is fetched all the same).
 
@@ -1829,10 +1837,41 @@ unregisters the observer and ends the fetch the same way, so no hidden view outl
 its page for long (an untrusted store is freed with the last view that
 holds it, the hidden one included).
 
+The watch is the cell's only owner: everything else that reaches it (the
+observers' closures, the blocks WebKit answers) holds it weakly
+(`std::rc::Weak`), and does nothing once it is gone. So an answer that
+comes after the watch was dropped, while the page's view lives on, can't
+start a fetch into a cell nobody owns: a fetch holds its observer, whose
+closure would hold the cell, which would hold the fetch, a cycle freed
+only when that fetch finished, and never if its snapshot never answered
+(T8 review round 3).
+
+Each look for an icon ends in what it found (`Found`): an icon, with its
+address; none, for a page that has none (no icon address, or an image
+that didn't load); or a failure, when it couldn't tell (a script or a
+snapshot WebKit answered with an error, or none, as when a web process
+died; a snapshot AppKit can't write as PNG). A failure is not "no icon":
+it leaves the kept file as it was and, for the icon address the pane
+already shows, the pane's icon too, a trusted page's kept icon included.
+The watch remembers which address the shown icon is for (`shown`), since
+on macOS nothing takes a page's icon off when it moves on: a failure for
+another address than the shown one takes the icon off, as it is an
+earlier page's. A failure whose address wasn't found (the page's own
+script failed, as when its web process died) leaves the icon: the page
+is most likely still the one whose icon is shown.
+
 ```rust
+type FetchCell = RefCell<Option<IconFetch>>;
+
+enum Found {
+    Icon(String, Vec<u8>),
+    NoIcon,
+    Failed(Option<String>),
+}
+
 pub struct IconWatch {
     observer: Retained<UrlObserver>,
-    fetch: Rc<RefCell<Option<IconFetch>>>,
+    fetch: Rc<FetchCell>,
 }
 
 impl Drop for IconWatch {
@@ -1845,17 +1884,38 @@ impl Drop for IconWatch {
 
 pub fn watch_icon(view: &WebView, trusted: bool, icons: &Icons, on_icon: impl Fn(Option<Vec<u8>>) + 'static) -> IconWatch {
     let webview: Retained<WKWebView> = Retained::into_super(view.webview());
-    let fetch: Rc<RefCell<Option<IconFetch>>> = Rc::default();
-    let on_icon: Rc<dyn Fn(Option<Vec<u8>>)> = Rc::new(on_icon);
-    let (weak, icons, pending) = (objc2::rc::Weak::from_retained(&webview), icons.clone(), fetch.clone());
+    let fetch: Rc<FetchCell> = Rc::default();
+    let shown: RefCell<Option<String>> = RefCell::new(None);
+    let report: Rc<dyn Fn(Found)> = Rc::new(move |found: Found| {
+        let png = match found {
+            Found::Icon(address, png) => {
+                *shown.borrow_mut() = Some(address);
+                Some(png)
+            }
+            Found::NoIcon => {
+                *shown.borrow_mut() = None;
+                None
+            }
+            Found::Failed(address) => {
+                if address.is_none() || *shown.borrow() == address {
+                    return;
+                }
+                *shown.borrow_mut() = None;
+                None
+            }
+        };
+        on_icon(png);
+    });
+    let (weak, icons, pending) = (objc2::rc::Weak::from_retained(&webview), icons.clone(), Rc::downgrade(&fetch));
     let on_change = move || {
         let Some(webview) = weak.load() else { return };
+        let Some(pending) = pending.upgrade() else { return };
         if unsafe { webview.isLoading() } {
             return;
         }
         let old = pending.borrow_mut().take();
         drop(old);
-        find_icon(&webview, trusted, &icons, &pending, on_icon.clone());
+        find_icon(&webview, trusted, &icons, &pending, report.clone());
     };
     let observer = UrlObserver::alloc().set_ivars(UrlObserverIvars { webview: webview.clone(), on_change: Box::new(on_change) });
     let observer: Retained<UrlObserver> = unsafe { msg_send![super(observer), init] };
@@ -1876,11 +1936,14 @@ its `rel` and its `href` resolved by the page (`ICON_LINKS`), with a
 script run in a content world of the browser's own (`ICON_WORLD`), which
 the page's scripts can't reach or change, and chooses the icon's address
 (`viewer::icon_address`: the first icon link, else `/favicon.ico`; a page
-not on the web has none). With no address the page has no icon. A trusted
+not on the web has none). With no address the page has no icon; a
+script that failed, or whose answer can't be read, is a failure, not no
+icon (`Found`). A trusted
 page's icon kept on disk is shown at once; either way the icon is then
 fetched (`IconFetch::start`), and the new fetch takes the old one's place
 in the watch's cell (`replace`), the old one, if any, dropped (and so
-ended) once the cell is no longer borrowed.
+ended) once the cell is no longer borrowed. If the watch is gone by the
+time the script answers, nothing is shown or fetched.
 
 ```rust
 const ICON_WORLD: &str = "mako-icons";
@@ -1897,25 +1960,30 @@ fn find_icon(
     webview: &WKWebView,
     trusted: bool,
     icons: &Icons,
-    pending: &Rc<RefCell<Option<IconFetch>>>,
-    on_icon: Rc<dyn Fn(Option<Vec<u8>>)>,
+    pending: &Rc<FetchCell>,
+    report: Rc<dyn Fn(Found)>,
 ) {
     let Some(mtm) = MainThreadMarker::new() else { return };
-    let (weak, icons, pending) = (objc2::rc::Weak::from_retained(&webview.retain()), icons.clone(), pending.clone());
-    let block = RcBlock::new(move |result: *mut AnyObject, _error: *mut NSError| {
-        let text = unsafe { result.as_ref() }.and_then(|r| r.downcast_ref::<NSString>()).map(|s| s.to_string());
-        let found = text.and_then(|t| serde_json::from_str::<IconLinks>(&t).ok());
-        let Some((page, address)) = found.and_then(|f| mako::viewer::icon_address(&f.page, &f.links).map(|a| (f.page, a)))
-        else {
-            return on_icon(None);
+    let (weak, icons, pending) = (objc2::rc::Weak::from_retained(&webview.retain()), icons.clone(), Rc::downgrade(pending));
+    let block = RcBlock::new(move |result: *mut AnyObject, error: *mut NSError| {
+        let Some(pending) = pending.upgrade() else { return };
+        let text = unsafe { result.as_ref() }
+            .filter(|_| error.is_null())
+            .and_then(|r| r.downcast_ref::<NSString>())
+            .map(|s| s.to_string());
+        let Some(found) = text.and_then(|t| serde_json::from_str::<IconLinks>(&t).ok()) else {
+            return report(Found::Failed(None));
+        };
+        let Some(address) = mako::viewer::icon_address(&found.page, &found.links) else {
+            return report(Found::NoIcon);
         };
         if trusted {
             if let Some(png) = icons.kept_icon(&address) {
-                on_icon(Some(png));
+                report(Found::Icon(address.clone(), png));
             }
         }
         let Some(webview) = weak.load() else { return };
-        let fetch = IconFetch::start(&webview, &icons, &page, &address, trusted, on_icon.clone(), &pending);
+        let fetch = IconFetch::start(&webview, &icons, &found.page, &address, trusted, report.clone(), &pending);
         let old = pending.replace(fetch);
         drop(old);
     });
@@ -1999,8 +2067,8 @@ impl IconFetch {
         page_url: &str,
         address: &str,
         trusted: bool,
-        on_icon: Rc<dyn Fn(Option<Vec<u8>>)>,
-        pending: &Rc<RefCell<Option<IconFetch>>>,
+        report: Rc<dyn Fn(Found)>,
+        pending: &Rc<FetchCell>,
     ) -> Option<IconFetch> {
         let mtm = MainThreadMarker::new()?;
         let parent: Retained<NSView> = unsafe { Retained::retain(icons.window.ns_view().cast::<NSView>()) }?;
@@ -2017,13 +2085,13 @@ impl IconFetch {
         parent.addSubview(&view);
         let document = icon_document(address);
         let (weak, icons, address, pending, done) =
-            (objc2::rc::Weak::from_retained(&view), icons.clone(), address.to_string(), pending.clone(), Rc::new(Cell::new(false)));
+            (objc2::rc::Weak::from_retained(&view), icons.clone(), address.to_string(), Rc::downgrade(pending), Rc::new(Cell::new(false)));
         let on_change = move || {
             let Some(view) = weak.load() else { return };
             if unsafe { view.isLoading() } || done.replace(true) {
                 return;
             }
-            read_icon(&view, id, &icons, &address, trusted, on_icon.clone(), &pending);
+            read_icon(&view, id, &icons, &address, trusted, report.clone(), &pending);
         };
         let observer = UrlObserver::alloc().set_ivars(UrlObserverIvars { webview: view.clone(), on_change: Box::new(on_change) });
         let observer: Retained<UrlObserver> = unsafe { msg_send![super(observer), init] };
@@ -2067,7 +2135,12 @@ fn icon_document(address: &str) -> String {
 (`ICON_READ`, in the browser's world), then snapshots the view, and ends
 the fetch with what it found (`finish`). Each answer is first checked to
 be its fetch's, the one in the watch's cell (`is_current`): a stale one
-does nothing, not even to the kept file.
+does nothing, not even to the kept file. An image that didn't load is no
+icon, and a trusted page's kept file goes. A script WebKit answered with
+an error or with nothing (the hidden view's web process died), a
+snapshot that failed, or one AppKit can't write as PNG, is a failure
+(`Found::Failed`): the kept file stays, and the watch leaves the shown
+icon as it is.
 
 ```rust
 const ICON_READ: &str = "(() => { const i = document.images[0]; return !!(i && i.complete && i.naturalWidth > 0); })()";
@@ -2078,30 +2151,45 @@ fn read_icon(
     icons: &Icons,
     address: &str,
     trusted: bool,
-    on_icon: Rc<dyn Fn(Option<Vec<u8>>)>,
-    pending: &Rc<RefCell<Option<IconFetch>>>,
+    report: Rc<dyn Fn(Found)>,
+    pending: &std::rc::Weak<FetchCell>,
 ) {
     let Some(mtm) = MainThreadMarker::new() else { return };
     let (weak, icons, address, pending) = (objc2::rc::Weak::from_retained(&view.retain()), icons.clone(), address.to_string(), pending.clone());
-    let block = RcBlock::new(move |result: *mut AnyObject, _error: *mut NSError| {
+    let block = RcBlock::new(move |result: *mut AnyObject, error: *mut NSError| {
         let Some(view) = weak.load().filter(|_| is_current(&pending, id)) else { return };
-        let loaded: bool = unsafe { result.as_ref() }.is_some_and(|r| unsafe { msg_send![r, boolValue] });
-        if !loaded {
-            if trusted {
-                icons.keep_icon(&address, None);
+        let loaded: Option<bool> = match unsafe { result.as_ref() } {
+            Some(r) if error.is_null() => {
+                let loaded: bool = unsafe { msg_send![r, boolValue] };
+                Some(loaded)
             }
-            return finish(&pending, id, &on_icon, None);
+            _ => None,
+        };
+        match loaded {
+            None => return finish(&pending, id, &report, Found::Failed(Some(address.clone()))),
+            Some(false) => {
+                if trusted {
+                    icons.keep_icon(&address, None);
+                }
+                return finish(&pending, id, &report, Found::NoIcon);
+            }
+            Some(true) => {}
         }
-        let (icons, address, pending, on_icon) = (icons.clone(), address.clone(), pending.clone(), on_icon.clone());
+        let (icons, address, pending, report) = (icons.clone(), address.clone(), pending.clone(), report.clone());
         let shot = RcBlock::new(move |image: *mut AnyObject, _error: *mut NSError| {
             if !is_current(&pending, id) {
                 return;
             }
-            let png = unsafe { image.as_ref() }.and_then(png_of);
-            if let (true, Some(png)) = (trusted, &png) {
-                icons.keep_icon(&address, Some(png));
-            }
-            finish(&pending, id, &on_icon, png);
+            let found = match unsafe { image.as_ref() }.and_then(png_of) {
+                Some(png) => {
+                    if trusted {
+                        icons.keep_icon(&address, Some(png.as_slice()));
+                    }
+                    Found::Icon(address.clone(), png)
+                }
+                None => Found::Failed(Some(address.clone())),
+            };
+            finish(&pending, id, &report, found);
         });
         unsafe {
             let _: () = msg_send![
@@ -2123,17 +2211,21 @@ fn read_icon(
     }
 }
 
-fn is_current(pending: &Rc<RefCell<Option<IconFetch>>>, id: u64) -> bool {
-    pending.borrow().as_ref().is_some_and(|f| f.id == id)
+fn is_current(pending: &std::rc::Weak<FetchCell>, id: u64) -> bool {
+    let Some(cell) = pending.upgrade() else { return false };
+    let now = cell.borrow().as_ref().map(|f| f.id);
+    now == Some(id)
 }
 
-fn finish(pending: &Rc<RefCell<Option<IconFetch>>>, id: u64, on_icon: &Rc<dyn Fn(Option<Vec<u8>>)>, png: Option<Vec<u8>>) {
+fn finish(pending: &std::rc::Weak<FetchCell>, id: u64, report: &Rc<dyn Fn(Found)>, found: Found) {
+    let Some(cell) = pending.upgrade() else { return };
     if !is_current(pending, id) {
         return;
     }
-    let fetch = pending.borrow_mut().take();
+    let fetch = cell.borrow_mut().take();
     drop(fetch);
-    on_icon(png);
+    drop(cell);
+    report(found);
 }
 ```
 
