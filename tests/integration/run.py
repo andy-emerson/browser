@@ -14337,12 +14337,27 @@ def scenario_menu():
         if arr:
             t = st.send("end-popup", "")
             seen["ended closed"] = popup_closed(t, "by its web process ending")
-            seen["ended ready"] = logged(lambda e: e["event"] == "popup-message" and e["detail"]["message"] == "Ready",
-                                         "the popup's page loaded again", after=t)
             fb = our_items(st, "bar-rects", "the bar after the popup's process ended")
             seen["ended focus"] = next((i.get("mako") for i in fb or [] if i.get("focused") is True), None)
+            # Not loaded again at the end (a page that keeps dying would
+            # loop), but at the next open.
+            seen["t end"] = t
+            t = seen["t reopen"] = time.time()
             arr, items = open_menu(st, wid, "after its process ended")
+            seen["ended ready"] = logged(lambda e: e["event"] == "popup-message" and e["detail"]["message"] == "Ready",
+                                         "the popup's page loaded again at the next open", after=t)
             seen["ended again"] = arr and items
+        # With no popup open, the Downloads panel open: the popup's process
+        # ending leaves the Downloads panel as it is.
+        t = time.time()
+        if handled(st, "bar", {"type": "toggle-downloads"}) and logged(
+                lambda e: e["event"] == "downloads" and e["detail"]["open"] is True, "the downloads panel open", after=t):
+            t = st.send("end-popup", "")
+            seen["dl ended"] = logged(lambda e: e["event"] == "popup-ended", "the popup's process ended, Downloads open",
+                                      after=t)
+            seen["dl after"] = seen["dl ended"] and (bar_rects(st, "after the popup ended, Downloads open") or {})
+            seen["dl closed"] = any(e["event"] == "downloads" and e["detail"]["open"] is False and e["t"] >= t
+                                    for e in events(CURRENT.get("log")))
     log = steps_run(None, drive)
     label = "T9a menu"
     bar = seen.get("bar") or {}
@@ -14426,11 +14441,18 @@ def scenario_menu():
           sorted(g))
     pressed = [e["detail"] for e in events(log) if e["event"] == "popup" and seen.get("ended closed")
                and e["t"] >= seen["ended closed"]["t"]]
+    check(f"{label}: with no popup open, its web process ending leaves the Downloads panel open",
+          bool(seen.get("dl ended")) and seen.get("dl closed") is False, seen.get("dl closed"))
     check(f"{label}: the popup's web process ending closes the open menu (none left open off the window)",
           bool(seen.get("ended closed")), pressed[:2])
     check(f"{label}: ... the keyboard goes back to the ☰ button", seen.get("ended focus") == MENU_BUTTON,
           seen.get("ended focus"))
-    check(f"{label}: ... its page is loaded again, and the next open shows the menu",
+    te, to = seen.get("t end"), seen.get("t reopen")
+    early = [e["t"] for e in events(log) if te and to and e["event"] == "popup-message"
+             and e["detail"]["message"] == "Ready" and te <= e["t"] < to]
+    check(f"{label}: ... its page isn't loaded again at once (so a page that keeps dying can't loop)",
+          bool(te and to) and early == [], early)
+    check(f"{label}: ... it is loaded again at the next open, which shows the menu",
           bool(seen.get("ended ready")) and bool(seen.get("ended again"))
           and "item-new-row" in (seen.get("ended again") or {}), bool(seen.get("ended again")))
 
@@ -14527,6 +14549,14 @@ def scenario_clear_browsing_data():
             t4 = time.time()
             xdo("key", "Escape")
             s["c4 closed"] = popup_closed(t4, "by Escape")
+        # The panel's web process ends while it is open (the end-popup
+        # step): it closes, and the keyboard goes to the page, e1.
+        if open_clear(st, wid, "fifth"):
+            t5 = time.time()
+            st.send("end-popup", "")
+            s["c5 closed"] = popup_closed(t5, "by its web process ending")
+            s["c5 probe"] = s["c5 closed"] and focus_probe(st, "after the panel's process ended")
+            s["c5 again"] = open_clear(st, wid, "after its process ended")
         # Nothing may be cleared after the second Clear (a late answer
         # would show here): the run goes on 1 s.
         watch_on(time.time(), 1.0)
@@ -14568,6 +14598,10 @@ def scenario_clear_browsing_data():
           c3.get("button#clear-go"))
     check(f"{label}: Cancel closes the panel", bool(s.get("c3 closed")))
     check(f"{label}: Escape closes it", bool(s.get("c4 closed")))
+    check(f"{label}: its web process ending closes the open panel", bool(s.get("c5 closed")))
+    check(f"{label}: ... and the keyboard goes to the page", (s.get("c5 probe") or {}).get("keyboard") == "e1",
+          (s.get("c5 probe") or {}).get("keyboard"))
+    check(f"{label}: ... and the next open shows the panel, its page loaded again", bool(s.get("c5 again")))
 
 
 # Every Mako key on Linux in a web page, as the Keyboard Shortcuts window
