@@ -160,9 +160,11 @@ view's navigator, `nav`, and keeps every drag from a page under a dialog
 is built (`built`, held weakly).
 Then the anchoring script is added (below), to every view but a new page's,
 which shares its opener's user content controller, and so its script.
-Nothing reports the main frame's failed load, so `on_failed` is never
-called, and a failed load leaves the user's mark until the next commit
-(`ui.md`, B9). The anchoring script is described in `wrapper/mod.md`
+The front piece is given `on_failed` too, which it calls when the main
+frame's load fails, before or after its commit, as Linux's `load-failed`
+does ("In front of wry's delegates"; D174): so the user's mark of a
+failed load ends then, as on Linux, where before O7 it lasted until the
+next commit (`ui.md`, B9). The anchoring script is described in `wrapper/mod.md`
 (D127).
 
 A new page's view (`opener`, D126) is built on the configuration WebKit
@@ -225,7 +227,7 @@ pub fn build_content(
     nav: Rc<RefCell<mako::ui::ViewNavigator>>,
     trusted: bool,
     judge: impl Fn(String) -> bool + 'static,
-    _on_failed: impl Fn(&str) + 'static,
+    on_failed: impl Fn(super::LoadFailed) -> bool + 'static,
 ) -> wry::Result<WebView> {
     let built: Rc<std::cell::OnceCell<objc2::rc::Weak<WKWebView>>> = Rc::default();
     let builder = builder.with_drag_drop_handler(watch_drop(nav, built.clone()));
@@ -247,7 +249,7 @@ pub fn build_content(
     #[cfg(feature = "test-hooks")]
     watch_freed(&view);
     hook_link_menu(&view);
-    front_delegates(&view, downloads, trusted, judge);
+    front_delegates(&view, downloads, trusted, judge, on_failed);
     if opener.is_none() {
         add_anchoring(&view)?;
     }
@@ -818,7 +820,10 @@ Each data folder has its own store, at `store_dir`, as on Linux
 the same program given the same folder, shares. It isn't the app's
 default store, which every data folder would share: there one folder's
 sweep of the sets not in force (`store_listed` in main) would remove
-another's (unchecked on a Mac). The store is a main-thread object. `outcome` turns WebKit's answer, a list or
+another's (unchecked on a Mac). So macOS's own store lives in the data
+folder and is swept there (`main.md`'s `store_listed` and `unused_lists`),
+by the same path as on Linux; the browser keeps nothing in the default
+store (D175). The store is a main-thread object. `outcome` turns WebKit's answer, a list or
 an error, into a result.
 
 ```rust
@@ -1910,7 +1915,13 @@ wry 0.57.1 always gives a view a navigation delegate; were there none,
 the view would get no front piece, and run on wry's delegates alone.
 
 ```rust
-fn front_delegates(view: &WebView, downloads: &Downloads, trusted: bool, judge: impl Fn(String) -> bool + 'static) {
+fn front_delegates(
+    view: &WebView,
+    downloads: &Downloads,
+    trusted: bool,
+    judge: impl Fn(String) -> bool + 'static,
+    on_failed: impl Fn(super::LoadFailed) -> bool + 'static,
+) {
     let webview: Retained<WKWebView> = Retained::into_super(view.webview());
     let navigation: Option<Retained<AnyObject>> = unsafe { msg_send![&*webview, navigationDelegate] };
     let Some(navigation) = navigation else { return };
@@ -1924,6 +1935,7 @@ fn front_delegates(view: &WebView, downloads: &Downloads, trusted: bool, judge: 
         download_next: Cell::new(false),
         judge: Box::new(judge),
         trusted,
+        on_failed: Box::new(on_failed),
     };
     let front = FrontDelegate::alloc().set_ivars(ivars);
     let front: Retained<FrontDelegate> = unsafe { msg_send![super(front), init] };
@@ -1997,7 +2009,8 @@ new window WebKit asks for is a download the user chose from the link menu
 (`download_next`), and how such a download is judged (`judge`, given
 when the front piece is made; both under "Downloading from the link
 menu"), and the view's trust, which never changes in a living view
-(D154), for the sign-in passwords ("The sign-in box").
+(D154), for the sign-in passwords ("The sign-in box"), and what to do when
+the main frame's load fails (`on_failed`, from `build_content`).
 
 ```rust
 struct FrontDelegateIvars {
@@ -2009,6 +2022,7 @@ struct FrontDelegateIvars {
     download_next: Cell<bool>,
     judge: Box<dyn Fn(String) -> bool>,
     trusted: bool,
+    on_failed: Box<dyn Fn(super::LoadFailed) -> bool>,
 }
 ```
 
@@ -2124,7 +2138,10 @@ and its loads with it. Each is then passed on to wry's navigation delegate if it
 answers it, which in wry 0.57.1 it does for the commit (where it reports
 the load started and runs its scripts) and the process ending. The three
 load calls other than the commit are logged for the manual check too
-(`log_load`). The UI delegate's request for a new window is answered
+(`log_load`). The two failures are reported to `on_failed`
+(`report_failure`, "What the engine says of a page's loads"), the first
+as before the commit, the second as after it; WebKit draws no error page
+of its own on macOS, so what `on_failed` answers changes nothing here. The UI delegate's request for a new window is answered
 here too: when the link menu's Download item asked for it, it becomes a
 download and no window (`download_instead`); otherwise it is passed on to
 wry's UI delegate, which answers it as before (D126). And the menu's
@@ -2260,6 +2277,7 @@ define_class!(
         fn provisional_failed(&self, webview: &WKWebView, navigation: Option<&AnyObject>, error: &NSError) {
             log_load(webview, "provisional-failed", Some(error));
             end_dialogs_of(webview, Gone::Load);
+            self.report_failure(error, true);
             if let Some(wry) = self.navigation_answering(sel!(webView:didFailProvisionalNavigation:withError:)) {
                 let _: () = unsafe { msg_send![&*wry, webView: webview, didFailProvisionalNavigation: navigation, withError: error] };
             }
@@ -2277,6 +2295,7 @@ define_class!(
         fn navigation_failed(&self, webview: &WKWebView, navigation: Option<&AnyObject>, error: &NSError) {
             log_load(webview, "failed", Some(error));
             end_dialogs_of(webview, Gone::Load);
+            self.report_failure(error, false);
             if let Some(wry) = self.navigation_answering(sel!(webView:didFailNavigation:withError:)) {
                 let _: () = unsafe { msg_send![&*wry, webView: webview, didFailNavigation: navigation, withError: error] };
             }
@@ -2355,6 +2374,46 @@ fn log_load(webview: &WKWebView, call: &str, error: Option<&NSError>) {
     let code = error.map(|e| e.code());
     let loading = unsafe { webview.isLoading() };
     crate::testlog::event!("engine-load", { "call": call, "domain": domain, "code": code, "loading": loading });
+}
+```
+
+`report_failure` tells `on_failed` of a main-frame load that failed, as
+Linux's `load-failed` does (`LoadFailed`, `wrapper/mod.md`; D174): the
+address that failed, the error's domain, code and message as WebKit gave
+them (`NSError`'s `domain`, `code` and `localizedDescription`), and
+whether it failed before the commit. The address is the one the error
+names, under `NSURLErrorFailingURLErrorKey` in its `userInfo`, which
+WebKit fills from the failing request for the errors it makes (the
+content blocker's among them) and the URL loading system for its own;
+the older string key (`NSErrorFailingURLStringKey`, the same key's text
+under its deprecated name) is read if that is missing. The view's own
+`URL` isn't: by the time of a provisional failure it is the old page's
+again (M5's Mac session, step 187: the field went back). With neither,
+the address is empty, and `wrapper/mod.md` then shows no error page.
+Unchecked on a Mac: that the key is filled for a content blocker's
+failure (WebKit's `ResourceError` conversion adds it whenever the error
+has a URL).
+
+```rust
+impl FrontDelegate {
+    fn report_failure(&self, error: &NSError, before_commit: bool) {
+        let info = error.userInfo();
+        let key = unsafe { objc2_foundation::NSURLErrorFailingURLErrorKey };
+        let url = info
+            .objectForKey(key)
+            .and_then(|u| u.downcast::<NSURL>().ok())
+            .and_then(|u| u.absoluteString())
+            .or_else(|| info.objectForKey(ns_string!("NSErrorFailingURLStringKey")).and_then(|u| u.downcast::<NSString>().ok()))
+            .map(|u| u.to_string())
+            .unwrap_or_default();
+        (self.ivars().on_failed)(super::LoadFailed {
+            url,
+            domain: error.domain().to_string(),
+            code: error.code() as i64,
+            message: error.localizedDescription().to_string(),
+            before_commit,
+        });
+    }
 }
 ```
 
