@@ -515,11 +515,11 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
 
   // Called by Rust with the navigator. Only displayed, never trusted back.
   window.mako = {
-    // During a drag the state waits (`pending`); once its drop is sent
-    // (`kept`) the drag is as good as over, and Rust's answer, which may
-    // come before the drag's end, is drawn at once.
+    // During a drag the state waits (`pending`). A drop's own handler
+    // ends its drag (`end`) as it sends the drop, so Rust's answer to it
+    // always finds no drag, and is drawn.
     update(state) {
-      if (drag && !kept) pending = latest = state;
+      if (drag) pending = latest = state;
       else draw(state);
     },
   };
