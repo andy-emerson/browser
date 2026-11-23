@@ -23173,6 +23173,18 @@ def start_server():
     return server
 
 
+def keep_logs():
+    """On a failed check, the browser's event logs of this run (or worker)
+    are copied into the artifacts before the run folder is removed, so a
+    failure can be read afterwards (the logs are the only record of what
+    the browser did)."""
+    if any(not ok for _, ok, _ in results):
+        logs = ART / "logs"
+        for log in WORK.glob("events-*.log"):
+            logs.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(log, logs / log.name)
+
+
 def keep_artifacts(keep):
     """Where the run's artifacts are left: ART if the caller chose it, else
     moved out of the run folder if `keep`, else nowhere (removed)."""
@@ -23325,6 +23337,7 @@ def main():
         for p in procs:
             p.terminate()
         failed = [r for r in results if not r[1]]
+        keep_logs()
         print(f"\nArtifacts: {keep_artifacts(bool(failed) or sys.exc_info()[0] is not None)}")
         shutil.rmtree(WORK, ignore_errors=True)
     summary()
@@ -23560,6 +23573,7 @@ def worker():
         kill_launched()
         for p in procs:
             p.terminate()
+        keep_logs()
         if ART.exists() and not any(ART.iterdir()):
             ART.rmdir()
         shutil.rmtree(WORK, ignore_errors=True)
