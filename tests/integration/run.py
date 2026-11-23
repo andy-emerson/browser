@@ -11717,6 +11717,8 @@ def scenario_fullscreen_restore():
                                     lambda sh: (lambda o: all(w in o for w in ("page", "public.test", "bright")))(ocr(sh)),
                                     "the page's word, the address and the pane on screen")
         seen["ocr_before"] = ocr(seen["shot_before"])
+        seen["outline_before"] = shows(lambda: outline_read(wid, [left]), lambda v: outlined(v, 0),
+                                       "the outline around the left page")
         seen["t_click"] = time.time()
         xdo("click", "1")
         wait_server(lambda p: p.startswith("/report/fs-state?in=1"), "the page in full screen", after=seen["t_click"])
@@ -11735,6 +11737,10 @@ def scenario_fullscreen_restore():
                                    lambda sh: shot_difference(seen["shot_before"], sh) <= SAME_SHOT and "page" in ocr(sh),
                                    "the main window to look as before")
         seen["ocr_after"] = ocr(seen["shot_after"])
+        # The outline is back on the left page, the active viewer: read
+        # where it is drawn, not only as part of the whole window's look.
+        seen["outline_after"] = shows(lambda: outline_read(wid, [left]), lambda v: outlined(v, 0),
+                                      "the outline around the left page again")
 
     reset_server_log()
     with fullscreen_wm():
@@ -11751,6 +11757,10 @@ def scenario_fullscreen_restore():
           "the divider off the middle", ok_before, b)
     # Control: OCR reads the bar (the address) and the pane (the right
     # page's title) before full screen.
+    check("restore: control: before full screen, the outline is read around the left page (D176)",
+          outlined(seen.get("outline_before"), 0), seen.get("outline_before"))
+    check("restore: after Esc, the outline is around the left page again, read where it is drawn (D176)",
+          outlined(seen.get("outline_after"), 0), seen.get("outline_after"))
     check("restore: control: OCR reads the page's word, the address and the pane before full screen",
           all(w in seen.get("ocr_before", "") for w in ("page", "public.test", "bright")), seen.get("ocr_before", "")[:200])
     entered = t_click is not None and any(s[1] for s in states if t_click <= s[0] < t_esc)
