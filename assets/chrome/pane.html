@@ -40,13 +40,15 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .grip:hover { opacity: 1; }
 .grip svg { width: 10px; height: 16px; fill: currentColor; stroke: none; }
 .pill { flex: 1; min-width: 0; align-self: stretch; display: flex; align-items: center; gap: 4px; padding: 4px 0 4px 2px; }
-.pill + .pill { border-left: 1px solid var(--line); padding-left: 6px; }
-/* The active viewer's pill (D176), in a row of two or three: raised, a
-   white pill with a grey border (the row's selection already marks a
-   single row's page). Greys only. */
-.row.several .pill.active { background: var(--raised); border: 1px solid var(--raised-line); border-radius: 7px;
-  margin: 3px 0; padding-top: 1px; padding-bottom: 1px; }
-.row.several .pill.active + .pill, .row.several .pill + .pill.active { border-left-color: transparent; }
+/* In a row of two or three, each pill is a box of its own with a full,
+   even border, 4 px from its neighbour, its close button inside it: a
+   shared edge let one pill's close button sit on the next one's border.
+   The active viewer's pill (D176) is raised, white with a darker grey
+   border (the row's selection already marks a single row's page). Greys
+   only. */
+.row.several { gap: 4px; }
+.row.several .pill { margin: 4px 0; padding: 2px 0 2px 4px; border: 1px solid var(--line); border-radius: 7px; }
+.row.several .pill.active { background: var(--raised); border-color: var(--raised-line); }
 .slot { flex: none; width: 8px; display: flex; justify-content: center; }
 .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--running); }
 .pill .text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
