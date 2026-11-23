@@ -20862,6 +20862,263 @@ def scenario_clear_data():
           bool(r.get("loaded")) and bool(c) and all(cookie_names(x) == ["mkcB"] for x in c), c)
 
 
+
+# M5 part 2 T8 (D170): pages' icons in their pills.
+#
+# The `pane` event's pages each gain
+#   icon     the page's icon as a data: address of a PNG
+#            ("data:image/png;base64,…"), or "" for none, when the
+#            pane draws its placeholder.
+# The pane names each pill's icon "icon PAGE" (its data-mako), the image
+# or the placeholder, for pane-rects.
+
+ICON_BASE = "https://public.test:8443"
+
+
+def icon_page(name, colour):
+    """A page on public.test whose <link rel=icon> names /icon/<name>.png of
+    `colour` (rrggbb), marked mkicon-<name> (server.py's icon_png)."""
+    return f"{ICON_BASE}/icon-page?icon=" + urllib.parse.quote(f"/icon/{name}.png?c={colour}", safe="")
+
+
+def png_pixel(data_url, fx=0.5, fy=0.5):
+    """The colour (r, g, b) of the pixel at (fx, fy) of the PNG a data:
+    address holds: 8-bit RGB or RGBA, not interlaced, as GdkPixbuf writes
+    it. None if it isn't such a PNG."""
+    import base64
+    import struct
+    import zlib
+    prefix = "data:image/png;base64,"
+    if not isinstance(data_url, str) or not data_url.startswith(prefix):
+        return None
+    png = base64.b64decode(data_url[len(prefix):])
+    if png[:8] != b"\x89PNG\r\n\x1a\n":
+        return None
+    at, idat, head = 8, b"", None
+    while at < len(png):
+        n, kind = struct.unpack(">I4s", png[at:at + 8])
+        body = png[at + 8:at + 8 + n]
+        if kind == b"IHDR":
+            head = struct.unpack(">IIBBBBB", body)
+        elif kind == b"IDAT":
+            idat += body
+        at += 12 + n
+    if not head or head[2] != 8 or head[3] not in (2, 6) or head[6] != 0:
+        return None
+    w, h, bpp = head[0], head[1], 3 if head[3] == 2 else 4
+    raw, stride, rows, prev = zlib.decompress(idat), w * bpp, [], bytearray(w * bpp)
+    for y in range(h):
+        f, line = raw[y * (stride + 1)], bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
+        for i in range(stride):
+            a = line[i - bpp] if i >= bpp else 0
+            b, c = prev[i], prev[i - bpp] if i >= bpp else 0
+            if f == 1:
+                line[i] = (line[i] + a) & 255
+            elif f == 2:
+                line[i] = (line[i] + b) & 255
+            elif f == 3:
+                line[i] = (line[i] + (a + b) // 2) & 255
+            elif f == 4:
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                line[i] = (line[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
+        rows.append(line)
+        prev = line
+    x, y = min(w - 1, int(w * fx)), min(h - 1, int(h * fy))
+    return tuple(rows[y][x * bpp:x * bpp + 3])
+
+
+def icon_of(detail, page):
+    """The icon the `pane` event's detail gives `page`, or None if the page
+    isn't in it."""
+    for r in (detail or {}).get("rows", []):
+        for p in row_pages(r):
+            if p.get("id") == page:
+                return p.get("icon")
+    return None
+
+
+def icon_shown(page, after, what):
+    """Waits for a `pane` event at or after `after` giving `page` an icon;
+    returns the event, or None."""
+    return logged(lambda e: e["event"] == "pane" and bool(icon_of(e["detail"], page)), what, after=after)
+
+
+def files_named(folder, word):
+    """The files under `folder` whose names hold `word`, any case."""
+    return sorted(str(f.relative_to(folder)) for f in folder.rglob("*") if f.is_file() and word.lower() in f.name.lower())
+
+
+def files_holding_bytes(folder, needle):
+    """The files under `folder` whose bytes hold `needle` (bytes)."""
+    return sorted(str(f.relative_to(folder)) for f in folder.rglob("*") if f.is_file() and needle in f.read_bytes())
+
+
+def near(rgb, want, slack=8):
+    return bool(rgb) and all(abs(a - b) <= slack for a, b in zip(rgb, want))
+
+
+def scenario_favicons():
+    """D170 (M5 part 2 T8): a page's pill shows its icon, left of its title,
+    in its own colours; a page with none shows a grey placeholder. On Linux
+    the icons are WebKitGTK's favicon database's: for trusted pages kept in
+    the data folder (web-data/icons), for untrusted ones in memory only.
+
+    Run 1, untrusted, the test lists installed (a stand-in EasyList holding
+    /ub-listed-ad.), the pane open. Rows e2 (e1, a page on public.test whose
+    <link rel=icon> is a red /icon/red.png), e4 (e3, a page on other.test
+    with no icon link: other.test's /favicon.ico is blue) and e6 (e5, a page
+    whose icon link, /icon/ub-listed-ad.png, the list blocks), each
+    selected in turn:
+
+    - e1's pill gets the red icon (the pane's state, and on screen: the
+      icon's middle in the pill is red); the server was asked for it;
+    - e3's gets the blue /favicon.ico, which the server was asked for;
+    - e5's icon is never asked for (the block lists apply to icons), and
+      its pill shows the placeholder: no icon in the state, and a grey on
+      screen;
+    - nothing of an icon reaches the disk: no file in the data folder or
+      the run's home holds an icon's bytes (each served icon is marked,
+      mkicon-<name>) or is named for icons, and nothing is written outside
+      the data folder.
+
+    Run 2, a data folder of its own, row e2 (e1, a page whose icon is a
+    magenta /icon/kept.png). Untrusted, e1's pill gets the icon. Flipped
+    to trusted, the pane's next state has no icon for e1 (an untrusted
+    icon goes with its page's view, as untrusted cookies do), and then the
+    trusted view's icon. The data folder then keeps it (web-data/icons
+    holds a file with its bytes: the control that run 1's disk check can
+    see an icon). Run 3, a relaunch on that folder, flipped to trusted
+    with e2 selected: e1's pill shows the icon, and the server is never
+    asked for /icon/kept.png: the trusted icon was kept across the
+    restart."""
+    reset_server_log()
+    label = "favicons"
+    name = f"fav-{time.time_ns()}"
+    write_lists(name)
+    data = WORK / f"favicons-{time.time_ns()}"
+    red, fallback = icon_page("red", "ff0000"), "https://other.test:8443/fav-fallback"
+    blocked = icon_page("ub-listed-ad", "00ff00")
+    write_rows(data, [("e2", ("e1", red, "page"), None), ("e4", ("e3", fallback, "page"), None),
+                      ("e6", ("e5", blocked, "page"), None)])
+    s = {}
+
+    def run1(st):
+        s["installed"] = logged(lambda e: e["event"] == "blocklist-installed", "the block rules to be installed")
+        if not (s["installed"] and bar_ready() and handled(st, "bar", {"type": "toggle-pane"})):
+            return
+        for row, page, url in (("e2", "e1", red), ("e4", "e3", fallback)):
+            sel = handled(st, "pane", {"type": "select", "row": row})
+            if not (sel and finished(url, sel["t"])):
+                return
+            s[page] = icon_shown(page, sel["t"], f"{page}'s icon in the pane's state")
+        sel = handled(st, "pane", {"type": "select", "row": "e6"})
+        if not (sel and finished(blocked, sel["t"])):
+            return
+        # The blocked icon must never be asked for: watched 1.5 s after its
+        # page finished loading (an icon is asked for as the page loads).
+        watch_on(time.time(), 1.5)
+        t = st.send("pane-rects", "icons")
+        hit = logged(lambda e: e["event"] == "pane-rects" and e["detail"]["label"] == "icons", "the pane's icons",
+                     after=t)
+        s["rects"] = {"icons": pane_items([hit], "icons") if hit else None}
+        wid = window_id()
+        points = [pane_point(s["rects"], (0, 0), "icons", f"icon {p}") for p in ("e1", "e3", "e5")]
+        s["points"] = points
+        s["pixels"] = shows(lambda: XCONN.rgb(wid, points) if wid and None not in points else None,
+                            lambda v: bool(v) and None not in v and near(v[0], (255, 0, 0)) and near(v[1], (0, 0, 255)),
+                            "the pane to draw the icons")
+        s["last"] = last_pane(events(CURRENT.get("log")), 0)
+        screenshot("favicons-pane")
+
+    steps_run(None, run1, data_dir=data, extra={"MAKO_TEST_LIST_BASE": list_base(name)})
+    home = LAST_HOME["path"]
+    asked = paths()
+    e1 = s.get("e1") and icon_of(s["e1"]["detail"], "e1")
+    check(f"{label}: control: the test lists are installed", bool(s.get("installed")), s.get("installed"))
+    check(f"{label}: a page's <link rel=icon> is its pill's icon, as a PNG data: address in the pane's state "
+          "(the red icon)", near(png_pixel(e1), (255, 0, 0)), (e1 or "")[:80])
+    check(f"{label}: ... which the server was asked for", any(p.startswith("/icon/red.png") for p in asked), asked[-20:])
+    e3 = s.get("e3") and icon_of(s["e3"]["detail"], "e3")
+    check(f"{label}: a page with no icon link gets its site's /favicon.ico (the blue icon)",
+          near(png_pixel(e3), (0, 0, 255)), (e3 or "")[:80])
+    check(f"{label}: ... which the server was asked for", "/favicon.ico" in asked, asked[-20:])
+    check(f"{label}: an icon the block lists block is never asked for",
+          s.get("last") is not None and not any("ub-listed-ad" in p for p in asked), [p for p in asked if "icon" in p])
+    check(f"{label}: ... and its page has no icon: the pane's state gives it none",
+          s.get("last") is not None and icon_of(s["last"], "e5") == "", icon_of(s.get("last"), "e5"))
+    px = s.get("pixels") or [None, None, None]
+    check(f"{label}: on screen each pill shows its icon in the icon's own colours (red, blue)",
+          near(px[0], (255, 0, 0)) and near(px[1], (0, 0, 255)), (px, s.get("points")))
+    check(f"{label}: ... and the page with none shows the placeholder, in a grey",
+          bool(px[2]) and px[2][0] == px[2][1] == px[2][2], px[2])
+    if s.get("rects") and s["rects"].get("icons"):
+        r1 = s["rects"]["icons"].get("icon e1")
+        t1 = s["rects"]["icons"].get("pill e1")
+        title_left = r1 and t1 and r1[0][0] < t1[0][0] + t1[0][2] / 2
+        check(f"{label}: the icon is at the pill's left, before its title", bool(title_left), (r1, t1))
+    marks = files_holding_bytes(data, b"mkicon-") + files_holding_bytes(home, b"mkicon-")
+    check(f"{label}: untrusted, no file in the data folder or the home folder holds an icon", marks == [], marks)
+    named = files_named(data, "icon") + files_named(home, "icon")
+    check(f"{label}: ... nor is named for icons (WebKit's WebpageIcons.db)", named == [], named)
+    check(f"{label}: ... and nothing is written outside the data folder", written_outside(home) == [],
+          written_outside(home))
+
+    reset_server_log()
+    data2 = WORK / f"favicons-kept-{time.time_ns()}"
+    kept = icon_page("kept", "ff00ff")
+    write_rows(data2, [("e2", ("e1", kept, "page"), None)])
+    r = {}
+
+    def run2(st):
+        if not bar_ready():
+            return
+        sel = handled(st, "pane", {"type": "select", "row": "e2"})
+        if not (sel and finished(kept, sel["t"])):
+            return
+        r["untrusted"] = icon_shown("e1", sel["t"], "e1's untrusted icon")
+        f = r["flip"] = flip(st, True)
+        if not (r["untrusted"] and f):
+            return
+        r["after flip"] = logged(lambda e: e["event"] == "pane", "the pane's state after the flip", after=f["t"])
+        r["trusted"] = icon_shown("e1", f["t"], "e1's trusted icon")
+        r["finished"] = finished(kept, f["t"])
+
+    steps_run(None, run2, data_dir=data2)
+    check(f"{label}: untrusted, the page's pill gets its icon (magenta)",
+          near(png_pixel(r.get("untrusted") and icon_of(r["untrusted"]["detail"], "e1")), (255, 0, 255)),
+          bool(r.get("untrusted")))
+    check(f"{label}: flipped to trusted, the pane's next state has no icon for the page (its untrusted icon went "
+          "with its view)", bool(r.get("after flip")) and icon_of(r["after flip"]["detail"], "e1") == "",
+          r.get("after flip") and icon_of(r["after flip"]["detail"], "e1"))
+    check(f"{label}: ... then the trusted page's icon",
+          near(png_pixel(r.get("trusted") and icon_of(r["trusted"]["detail"], "e1")), (255, 0, 255)),
+          bool(r.get("trusted")))
+    holding = files_holding_bytes(data2, b"mkicon-kept")
+    check(f"{label}: trusted, the icon is kept in the data folder (web-data/icons; the control for run 1's check)",
+          bool(holding) and all(h.startswith("web-data/icons/") for h in holding), holding)
+
+    reset_server_log()
+    q = {}
+
+    def run3(st):
+        if not bar_ready():
+            return
+        f = flip(st, True)
+        sel = f and handled(st, "pane", {"type": "select", "row": "e2"})
+        if not (sel and finished(kept, sel["t"])):
+            return
+        q["icon"] = icon_shown("e1", sel["t"], "e1's kept icon")
+
+    steps_run(None, run3, data_dir=data2)
+    asked = paths()
+    check(f"{label}: after a relaunch, trusted, the page's pill shows its icon",
+          near(png_pixel(q.get("icon") and icon_of(q["icon"]["detail"], "e1")), (255, 0, 255)), bool(q.get("icon")))
+    check(f"{label}: ... and its icon is never asked for again: it was kept across the restart",
+          bool(q.get("icon")) and any(p.startswith("/icon-page") for p in asked)
+          and not any(p.startswith("/icon/kept.png") for p in asked), asked)
+
+
 SCENARIOS = {
     "lifecycle": scenario_lifecycle,
     "logind-wake": scenario_logind_wake,
@@ -20958,6 +21215,7 @@ SCENARIOS = {
     "trust-switch-popups": scenario_trust_switch_popups,
     "trust-switch-loads": scenario_trust_switch_loads,
     "trusted-cookies": scenario_trusted_cookies,
+    "favicons": scenario_favicons,
     "history": scenario_history,
     "clear-data": scenario_clear_data,
     "new-page": scenario_new_page,

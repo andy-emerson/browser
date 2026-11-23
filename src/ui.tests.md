@@ -4378,6 +4378,7 @@ fn the_pane_is_sent_the_rows_and_the_notice() {
         detail: detail.into(),
         running,
         active,
+        icon: String::new(),
     };
     assert_eq!(s.rows[0].pages, [pane_page("p1", "Terminal", false, false)]);
     assert_eq!(s.rows[5].pages, [pane_page("e1", "e1.example", false, true), pane_page("e2", "e2.example", true, false)]);
@@ -4386,7 +4387,14 @@ fn the_pane_is_sent_the_rows_and_the_notice() {
     assert_eq!(s.rows[3].pages, [pane_page("p4", "Local file", false, false)]);
     assert_eq!(
         s.rows[4].pages,
-        [PanePage { id: "p5".into(), title: "New".into(), detail: "Launcher".into(), running: false, active: false }]
+        [PanePage {
+            id: "p5".into(),
+            title: "New".into(),
+            detail: "Launcher".into(),
+            running: false,
+            active: false,
+            icon: String::new()
+        }]
     );
 }
 ```
@@ -4433,6 +4441,76 @@ fn the_pane_marks_the_active_page_alone() {
     assert!(ui.pane(|_| false).rows.iter().all(|r| r.selected == (r.id == "t3")), "its row is the one selected");
     ui.rows.select("t2");
     assert_eq!(active(&ui), ["b1"], "a single row's page");
+}
+```
+
+### The pane's icons
+
+A page's icon (D170, M5 part 2 T8) reaches the pane as a `data:` address
+of a PNG, which the pane's own policy allows as an image and nothing
+else (`wrapper/mod.md`, "The bundled pages"). A page whose view has
+reported no icon is sent none (`icon` empty), and the pane draws its
+placeholder. These tests were written before the code (T8). `PNG` is the
+eight bytes every PNG file begins with, then a byte of what would follow.
+
+```rust
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\x00";
+```
+
+`icon_url` writes PNG bytes as a `data:` address, base64-encoded, with
+the PNG's own type. This fails if the type or the encoding is another.
+
+```rust
+#[test]
+fn an_icon_is_sent_as_a_data_address_of_its_png() {
+    assert_eq!(icon_url(PNG), "data:image/png;base64,iVBORw0KGgoA");
+}
+```
+
+An icon set for a page is sent with that page alone; a page with none is
+sent an empty one; setting the same icon again changes nothing, and
+setting none (the page's view gone, or its page showing none) takes it
+off. Each answer says whether the pane's state changed, so main sends the
+pane its state only then. This fails if an icon reaches another page,
+stays after it is taken off, or a change goes unreported.
+
+```rust
+#[test]
+fn a_pages_icon_is_sent_with_that_page_alone() {
+    let icons = |ui: &Ui| -> Vec<(String, String)> {
+        ui.pane(|_| true).rows.iter().flat_map(|r| &r.pages).map(|p| (p.id.clone(), p.icon.clone())).collect()
+    };
+    let mut ui = Ui::new(three(), String::new());
+    assert!(icons(&ui).iter().all(|(_, i)| i.is_empty()), "no icons at first");
+    assert!(ui.set_icon("a2", Some(PNG)), "a new icon changes the state");
+    let url = icon_url(PNG);
+    for (id, icon) in icons(&ui) {
+        assert_eq!(icon, if id == "a2" { url.clone() } else { String::new() }, "{id}");
+    }
+    assert!(!ui.set_icon("a2", Some(PNG)), "the same icon again changes nothing");
+    assert!(ui.set_icon("a2", None), "taking it off changes the state");
+    assert!(icons(&ui).iter().all(|(_, i)| i.is_empty()), "taken off");
+    assert!(!ui.set_icon("a2", None), "none again changes nothing");
+}
+```
+
+Only a PNG is kept: the wrapper encodes every icon it reports as one, so
+anything else is a mistake, and the pane is sent no icon for it rather
+than an address of the wrong type. A page that isn't in the rows is
+given none. This fails if bytes that aren't a PNG are sent, or an icon is
+kept for a page the rows don't have.
+
+```rust
+#[test]
+fn only_a_png_is_kept_as_an_icon_and_only_for_a_page_in_the_rows() {
+    let mut ui = Ui::new(three(), String::new());
+    assert!(!ui.set_icon("a1", Some(b"GIF89a")), "not a PNG");
+    assert!(!ui.set_icon("a1", Some(b"")), "nothing");
+    assert!(ui.pane(|_| true).rows.iter().flat_map(|r| &r.pages).all(|p| p.icon.is_empty()));
+    assert!(!ui.set_icon("nowhere", Some(PNG)), "a page that isn't in the rows");
+    assert!(ui.set_icon("a1", Some(PNG)));
+    assert!(ui.rows.close("a1"));
+    assert!(ui.pane(|_| true).rows.iter().flat_map(|r| &r.pages).all(|p| p.icon.is_empty()));
 }
 ```
 

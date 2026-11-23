@@ -243,3 +243,31 @@ fn a_button_of_any_number_is_held() {
     assert!(!held.release(40));
 }
 ```
+
+## The bundled pages' policies
+
+The pane shows each page's icon as a `data:` image (D170, M5 part 2 T8),
+so its policy allows images from `data:` addresses, and from nowhere
+else; every other bundled page still allows no image at all, and every
+policy starts from `default-src 'none'`. Written before the code (T8).
+This fails if the pane can't show a `data:` image, if it may load an
+image from anywhere else (`*`, a scheme, a host), or if another page is
+given images too.
+
+```rust
+#[test]
+fn the_pane_alone_may_show_images_and_only_from_data_addresses() {
+    let csp = |path: &str| bundled(path).map(|(_, _, csp)| csp.to_string()).unwrap_or_default();
+    let images = |csp: &str| -> Option<Vec<String>> {
+        csp.split(';').map(str::trim).find_map(|d| d.strip_prefix("img-src ").map(|s| s.split_whitespace().map(str::to_string).collect()))
+    };
+    let pane = csp(PANE_PAGE);
+    assert!(pane.starts_with("default-src 'none';"), "{pane}");
+    assert_eq!(images(&pane), Some(vec!["data:".to_string()]), "{pane}");
+    for page in [BAR_PAGE, LAUNCHER_PAGE, TERMINAL_PAGE, ERROR_PAGE, "/terminal/xterm.js"] {
+        let other = csp(page);
+        assert!(other.starts_with("default-src 'none';"), "{page}: {other}");
+        assert_eq!(images(&other), None, "{page}: {other}");
+    }
+}
+```
