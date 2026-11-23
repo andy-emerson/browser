@@ -4602,7 +4602,10 @@ anywhere, the launcher with or without an error page over it among them.
 fn the_bar_and_the_menu_agree_on_home() {
     let refused = || BarPage { url: "hello".into(), refused: true, ..BarPage::default() };
     let web = || BarPage { url: "https://p2.example/".into(), ..BarPage::default() };
-    let cases: [(&str, Option<(&str, &str)>, bool, fn() -> BarPage, bool); 9] = [
+    // What it is, the page selected (row, page), whether New's launcher is
+    // made, the bar's page, and whether Home applies.
+    type Case = (&'static str, Option<(&'static str, &'static str)>, bool, fn() -> BarPage, bool);
+    let cases: [Case; 9] = [
         ("nothing selected", None, false, BarPage::default, false),
         ("the empty view's error page", None, false, refused, false),
         ("a web page", Some(("r4", "p2")), false, web, true),

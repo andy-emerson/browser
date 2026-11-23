@@ -1863,7 +1863,9 @@ row, D176):
   setting: the launcher in its place (`ui::Navigator::home`): its view is
   dropped (a terminal's shell ends, D42) and `apply` builds the
   launcher's, as choosing Terminal on the launcher does the other way. An
-  error page over it goes. An address as home (the setting, not yet
+  error page over it goes. On the launcher itself Home does nothing,
+  except clear an error page over its slot (a refused address typed in
+  its field) back to the launcher, whose view stays. An address as home (the setting, not yet
   built) is opened as an address typed in the field over the active
   viewer is (`navigate_typed`), with its checks; that path is untested.
 - **Next row** and **Previous row** select the row after or before, in
@@ -1933,6 +1935,8 @@ impl Browser {
                 if self.ui.rows.home(&id) {
                     self.clear_refusal(&id);
                     self.stop(&id);
+                    self.apply();
+                } else if self.clear_refusal(&id) {
                     self.apply();
                 }
             }
