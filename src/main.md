@@ -484,7 +484,8 @@ struct TerminalView {
 
 `launch` gets everything the browser needs before it shows anything, in
 this order: the container for the views, the data folder with the old
-site-data folder deleted, the content rules, the block lists' rules kept
+site-data folder deleted, the old lists in WebKit's default store
+removed (on macOS, without waiting; D175, under "Block lists"), the content rules, the block lists' rules kept
 from before (`Lists::open`), and the navigator from its
 file (`ui::NavigatorFile::read`), logging a damaged file set aside. The
 trust switch starts untrusted, at every launch: it is never stored (D154).
@@ -510,6 +511,7 @@ impl Browser {
         let container = wrapper::Container::new(&window);
         let (data, move_notice) = data_dir();
         delete_old_site_data(&data);
+        wrapper::sweep_default_rule_store(unused_in_default_store);
         let rules = content_rules(&data);
         let lists = Lists::open(&data);
         let (file, rows, aside) = ui::NavigatorFile::read(&data);
@@ -1237,7 +1239,9 @@ page's address. A title
 change is recorded the same way as an address. A refusal is shown in the
 bar, behind its notice icon (D141), only if the page it came from is
 focused: the page went nowhere, so its address stays in the field, and
-the icon says why. An error page's message never comes from a page's own
+the icon says why. A load that failed before it committed, of a kind the
+engine shows a page for, shows our error page in the page's place, saying
+what happened (`show_refusal`, D174; "Refused addresses"). An error page's message never comes from a page's own
 view (`error_view_event` takes those), so here it changes nothing. A change of full screen goes
 to `full_screen_changed`. A page that closed its window goes to
 `page_closed`.
@@ -1269,6 +1273,9 @@ impl Browser {
                 if self.focused().as_deref() == Some(id) {
                     self.push_bar(notice);
                 }
+            }
+            ViewEvent::LoadFailed { url, kind, message } => {
+                self.show_refusal(id.to_string(), ui::load_refusal(&url, kind, &message));
             }
         }
     }
@@ -2034,7 +2041,17 @@ keeps the address, as typed or dropped. The field never holds anything
 but an address. The refusals that do this are a typed address (or one
 dropped on the bar) that isn't an address or that the policy refuses,
 and one a page's link dropped on the bar or the launcher that D147
-refuses.
+refuses. A page's load that the engine refused (the block lists block the
+page itself, a bad certificate) or that failed (no connection, an
+unknown host) is shown the same way (D174): its error page goes in that
+page's place, saying what happened, as the engine reported it
+(`ui::load_refusal`, from `ViewEvent::LoadFailed`), and the field keeps
+the address that failed, where it would otherwise go back to the page
+before. The engine was told the failure was taken, so it loads no error
+page of its own (`wrapper/mod.md`), and the page under ours is the one
+that was there, as for a refused address. This is so for any page's
+load, typed, a link or the page's own, focused or not: a page not shown
+keeps its error page until it is, as a tab does.
 
 The error page goes in front of the page it was asked for, the focused
 page (or the launcher it was dropped on), which is left as it was,
@@ -2095,7 +2112,7 @@ impl Browser {
             }
             Err(e) => {
                 open_failed(&slot, "error page view failed", e);
-                self.push_bar(refusal.reason);
+                self.push_bar(&refusal.reason);
             }
         }
     }
@@ -3745,7 +3762,7 @@ impl Browser {
 `store_listed` removes each list the store holds, by its identifier,
 that is a block list's (`SET_PREFIX`, `set_id`'s: on macOS the store is shared
 with the local-network guard's rules, which are never touched) and isn't
-part of the set in force. The set in force is read when the answer comes,
+part of the set in force (`unused_lists`, below). The set in force is read when the answer comes,
 not when it was asked for. If a round has started since, compiling or
 loading, the set it is making (the next number) is kept too, since the
 helper may be writing it; a round only downloading has no helper yet, and
@@ -3763,10 +3780,40 @@ impl Browser {
         if matches!(self.lists.stage, Stage::Compiling(..) | Stage::Loading(..)) {
             keep.extend(ids(kept.set + 1, &["blocking", "hiding"]));
         }
-        for id in identifiers.iter().filter(|id| id.starts_with(SET_PREFIX) && !keep.contains(id)) {
+        for id in unused_lists(&identifiers, &keep) {
             wrapper::forget_content_rules(&self.lists.dir, id);
         }
     }
+}
+```
+
+`unused_lists` is that decision alone, which every sweep of a store
+makes: of the identifiers a store holds, the block lists' that aren't in
+`keep`. It is the tests' (`main.tests.md`) as well as the sweeps'.
+
+```rust
+fn unused_lists<'a>(identifiers: &'a [String], keep: &[String]) -> Vec<&'a str> {
+    identifiers.iter().filter(|id| id.starts_with(SET_PREFIX) && !keep.contains(id)).map(String::as_str).collect()
+}
+```
+
+WebKit's default store on macOS is the app's own, outside the data
+folder: builds before M5 T21's review kept the block lists and the
+local-network guard's rules there, and nothing removed them once each
+data folder had its own store (F6: about 130 MB of them on the Mac).
+The browser now keeps nothing there, so at launch every list of its own
+in that store is removed (D175), and none is kept: every block list
+(`unused_lists`, with nothing kept), and the guard's under either name it
+has had (`untitled-request-policy`, `mako-request-policy`). A list of any
+other name isn't the browser's, and is left. The platform asks the store
+and removes them (`wrapper::sweep_default_rule_store`); WebKitGTK has no
+default store, so on Linux nothing is done.
+
+```rust
+fn unused_in_default_store(identifiers: &[String]) -> Vec<&str> {
+    let guard = |id: &String| ["untitled-request-policy", "mako-request-policy"].contains(&id.as_str());
+    let lists = unused_lists(identifiers, &[]);
+    identifiers.iter().filter(|id| lists.contains(&id.as_str()) || guard(id)).map(String::as_str).collect()
 }
 ```
 

@@ -19,7 +19,7 @@ platform (D49). Each platform's document takes these in this order:
   sized inside it, the dimming of an unfocused view, and the divider
   between the two pages of a pair;
 - **building a content view**, with the engine's report of the main
-  frame's load where it gives one, a new page's view built for the page
+  frame's failed load (`LoadFailed`), a new page's view built for the page
   that opened it (`created`), and the anchoring script in the engine's
   isolated world (D127);
 - which view was **clicked**, keeping the **focus** on one view, and
@@ -31,7 +31,8 @@ platform (D49). Each platform's document takes these in this order:
   content view; compiling the block lists' rules into a store, loading
   them from it, and attaching them to a content view as it is made, while
   the browser is untrusted, and swapping a newer set into a living view
-  (D154);
+  (D154); and removing from the engine's default store, where it has one
+  (macOS), the lists the browser no longer keeps there (D175);
 - **engine settings** wry doesn't expose, which harden a content view;
 - a page **closing its window** (`window.close()`), reported so that the
   page goes with it (D113);
@@ -76,7 +77,7 @@ its `build`, `dim`, `add_divider`, `set_focusable` and
 (with its `place`), `build_content`, `created`, `on_click`, `guard_drags`, `take_drops`, `LOADS_FOLDERS`,
 `ContentRules` (with its `add_to` and `remove_from`), `RuleStore`, `rule_store`, `compile_content_rules`,
 `load_content_rules`, `load_content_rules_later`, `forget_content_rules`,
-`content_rule_identifiers`,
+`content_rule_identifiers`, `sweep_default_rule_store`,
 `harden_content_view`,
 `on_close` and `CloseWatch`,
 `allow_full_screen`, `FullScreenWatch`, `FULL_SCREEN_OWN_WINDOW`,
@@ -90,7 +91,8 @@ its `build`, `dim`, `add_divider`, `set_focusable` and
 what an item asks, the item does less, and its file says so. What the
 platforms report back of full screen, `FullScreen`, is the same on both,
 so it is defined once, below, and so are `Drops` and `Carried`, what a
-view that takes drops from outside is given.
+view that takes drops from outside is given, and `LoadFailed`, what each
+reports of a page's failed load.
 
 Both platforms compile the content rules by handing them to WebKit and
 waiting for its answer. The browser shows no web content before the rules
@@ -174,6 +176,24 @@ and leaving it.
 pub enum FullScreen {
     Entered,
     Left,
+}
+```
+
+`LoadFailed` is what a platform reports of a page's main-frame load that
+failed (`build_content`): the address that failed, the engine's error as
+it gave it (its domain, as text, its code and its message), and whether
+the load failed before it committed, while the page shown is still the
+old one. A failure before the commit is the one an error page is shown
+for (D174); one after it leaves the page that committed.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadFailed {
+    pub url: String,
+    pub domain: String,
+    pub code: i64,
+    pub message: String,
+    pub before_commit: bool,
 }
 ```
 
@@ -282,6 +302,9 @@ What a page's view or shell reports:
   navigation the user started (`ViewNavigator::commit`).
 - `Refused`: a navigation or pop-up was refused; the notice says
   which.
+- `LoadFailed`: the page's load failed before it committed, of a kind the
+  engine shows a page for (`ui::failure`, D174), with the address that
+  failed and the engine's message.
 - `UrlChanged`: a page's address, its history, or whether it is loading
   changed, including changes made without loading (`history.pushState`, a
   hash change).
@@ -302,6 +325,7 @@ pub enum ViewEvent {
     Clicked,
     PageLoad { started: bool, user: bool, url: String },
     Refused(&'static str),
+    LoadFailed { url: String, kind: ui::Failure, message: String },
     UrlChanged,
     Title(String),
     FullScreen(FullScreen),
@@ -795,10 +819,18 @@ until quit, apart by trust (`macos.md`, "The sign-in box"; `linux.md`,
 (on Linux WebKit starts it without asking the navigation hook, B61; on
 macOS WebKit's own item does nothing, D160): as a navigation is (`allowed`, below),
 and what to
-do when the main frame's load fails, where the platform reports that
-(Linux): the failure is logged, with the address that failed (so a test
-can tell which load it was, since WebKit's loads overlap), and ends the mark of the user's navigation
-that failed, by that address, in the navigator (`ViewNavigator::failed`, `ui.md`). The platform also gives the view the anchoring
+do when the main frame's load fails, which both platforms report
+(`LoadFailed`): the failure is logged, with the address that failed (so a test
+can tell which load it was, since WebKit's loads overlap) and the
+engine's error, its domain and code (D174: the kind is the engine's), and ends the mark of the user's navigation
+that failed, by that address, in the navigator (`ViewNavigator::failed`, `ui.md`). A failure before the
+commit of a kind the engine shows a page for (`ui::failure`) is sent to
+the event loop (`ViewEvent::LoadFailed`), where `main.rs` shows our error
+page in the page's place, and the platform is told it was taken
+(`true`), so that the engine shows no page of its own under it; any other
+failure is left to the engine, as before (`false`). One with no address
+is left to the engine too: there would be no address to keep in the
+field. The platform also gives the view the anchoring
 script, in an isolated world (below). Then clicks on the view are
 reported, and last the platform holds back the presses the click guard
 stops (below, "The guard at the widget"): last, because a press it holds
@@ -836,9 +868,17 @@ pub fn build_content_view(
         marks,
         trusted,
         move |url| allowed(&menu, url),
-        move |url: &str| {
-            testlog::event!("main-load-failed", { "entry": failed.key.page, "url": url });
-            nav.borrow_mut().failed(url);
+        move |f: crate::wrapper::LoadFailed| {
+            testlog::event!(
+                "main-load-failed",
+                { "entry": failed.key.page, "url": f.url, "domain": f.domain, "code": f.code, "before_commit": f.before_commit },
+            );
+            nav.borrow_mut().failed(&f.url);
+            let shown = ui::failure(&f.domain, f.code).filter(|_| f.before_commit && !f.url.is_empty());
+            if let Some(kind) = shown {
+                failed.send(ViewEvent::LoadFailed { url: f.url, kind, message: f.message });
+            }
+            shown.is_some()
         },
     )?;
     report_clicks(&view, to);

@@ -6210,7 +6210,8 @@ def scenario_test_hooks():
 #   navigation     {entry, url, user, redirect, form, decision}
 #   new-window-refused {entry, url}; download-refused {entry, url} (until
 #                                 M4 T2: a download is now saved, see "M4")
-#   main-load-failed {entry, url}   url: the address whose load failed
+#   main-load-failed {entry, url, domain, code, before_commit}   url: the address whose
+#                                 load failed; domain, code: WebKit's error (O7, D174)
 #   screen {entry, text}; paste {entry, accepted, ...}
 #   address        {url, domain, notice, terminal}   for the focused page
 #   layout         {width, height, bar, content}     content: the applied
@@ -15614,8 +15615,10 @@ def page_load_outcome(st, url):
     (None, None).
 
     Only events that belong to this load count. WebKit's loads overlap: a
-    failed load is followed by WebKit's own error page, which the next
-    navigation cancels, and that cancel is a main-frame failure too; and a
+    failed load was followed by WebKit's own error page, which the next
+    navigation cancelled, and that cancel is a main-frame failure too
+    (since O7 the browser shows its own error page instead, over the page,
+    for the failures it knows, and WebKit loads none); and a
     finished load is reported with the view's address when the report is
     made (wry), which may already be the typed one, before its own load has
     done anything (both seen under load, found in T19). So the load starts

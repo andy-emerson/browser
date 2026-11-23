@@ -3141,7 +3141,7 @@ fn a_refusal_has_its_heading_address_and_reason() {
     assert_eq!(r, Refusal {
         heading: "This isn't an address",
         address: "hello".into(),
-        reason: "Not an address. Type a web address, such as example.com",
+        reason: "Not an address. Type a web address, such as example.com".into(),
     });
     let long = format!("example.com/{}", "a".repeat(MAX_URL));
     assert_eq!(refusal(&long, Refused::NotAnAddress).address, long, "an over-long URL: the text as given");
@@ -3149,16 +3149,16 @@ fn a_refusal_has_its_heading_address_and_reason() {
     assert_eq!(r, Refusal {
         heading: "This address was refused",
         address: "http://example.com/".into(),
-        reason: "Refused: plain HTTP is only allowed on your local network",
+        reason: "Refused: plain HTTP is only allowed on your local network".into(),
     });
     let r = refusal("javascript:alert('<b>')", Refused::Policy(Reason::Script));
-    assert_eq!((r.heading, r.reason), ("This address was refused", "Refused: a typed address can't run a script"));
+    assert_eq!((r.heading, r.reason.as_str()), ("This address was refused", "Refused: a typed address can't run a script"));
     assert_eq!(r.address, "javascript:alert('<b>')");
     let r = refusal("file:///etc/passwd", Refused::FromPage);
     assert_eq!(r, Refusal {
         heading: "This link was refused",
         address: "file:///etc/passwd".into(),
-        reason: "Refused: a page's link can't open a file, data or blob address here",
+        reason: "Refused: a page's link can't open a file, data or blob address here".into(),
     });
     for reason in [Reason::Unparseable, Reason::Credentials, Reason::Script, Reason::PlainHttp] {
         assert_eq!(Refused::Policy(reason).reason(), reason.notice());
@@ -3192,7 +3192,7 @@ fn a_folder_is_refused_only_where_the_engine_shows_none() {
     assert!(!refuses_folder("https://example.com/", false), "a web address");
     assert!(!refuses_folder("not a url", false));
     let r = refusal(&dir_url, Refused::Folder);
-    assert_eq!((r.heading, r.reason), ("This can't be opened", "This can't be opened here"));
+    assert_eq!((r.heading, r.reason.as_str()), ("This can't be opened", "This can't be opened here"));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 ```
