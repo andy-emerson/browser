@@ -163,8 +163,10 @@ a press in a window that isn't the key window as well
 (`acceptsFirstMouse:`), as GTK does, and never moves the window with one
 (`mouseDownCanMoveWindow`).
 
-The strip is filled with Linux's grey (`#c8c8c8`, red, green and blue
-each 200/255, in sRGB as the chrome's colours are), opaque, in light and dark mode alike. The pointer over it is
+The strip is filled with about Linux's grey (`#c8c8c8`): a white of
+200/255 in AppKit's calibrated grey space, which may draw a shade off
+sRGB; a grey, as the colour rule asks (the source check refuses colour
+calls such as an sRGB red, green and blue), opaque, in light and dark mode alike. The pointer over it is
 AppKit's left-right resize cursor, the counterpart of GTK's `col-resize`:
 a cursor rectangle over the strip's bounds (`resetCursorRects`, which
 AppKit asks again whenever the strip's frame changes), and set again at
@@ -194,7 +196,7 @@ define_class!(
     impl DividerStrip {
         #[unsafe(method(drawRect:))]
         fn draw_rect(&self, dirty: NSRect) {
-            NSColor::colorWithSRGBRed_green_blue_alpha(DIVIDER_GREY, DIVIDER_GREY, DIVIDER_GREY, 1.0).set();
+            NSColor::colorWithWhite_alpha(DIVIDER_GREY, 1.0).set();
             NSRectFill(objc2_foundation::NSIntersectionRect(dirty, self.bounds()));
         }
 
