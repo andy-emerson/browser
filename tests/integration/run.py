@@ -13999,9 +13999,16 @@ def downloads_panel_keys_and_closing():
     - each item has a progress bar, 4 px tall, in the panel, its fill a
       quarter of its track, as much as has arrived (the approved mockup);
     - Tab moves the keyboard among the panel's buttons and stays in the
-      panel, round from the last to the first; Shift+Tab goes back round;
-    - Escape closes it and leaves the keyboard on the Downloads button: a
-      Space then (real keys) opens it again;
+      panel, round from the last to the first; Shift+Tab goes back round,
+      and back (three downloads, so Shift+Tab from the last's first is told
+      from Tab: round 3);
+    - a dialog from a page in a row not shown (/alert-later, in row e5,
+      let go once the panel is open) leaves it open (round 3);
+    - a right-click inside it (WebKit's own menu) leaves it open, and the
+      window never loses the keyboard for it (round 3);
+    - Escape closes it and leaves the keyboard on the Downloads button,
+      its focus ring drawn (round 3): a Space then (real keys) opens it
+      again;
     - a click on a page closes it and hands that page the keyboard once
       (one `focus`, not two);
     - a press on the divider between the pages closes it;
@@ -14012,7 +14019,8 @@ def downloads_panel_keys_and_closing():
     DL_SEEN.clear()
     home, folder = downloads_home()
     data = WORK / f"dlp2-{time.time_ns()}"
-    write_rows(data, [("e2", ("e1", DL_UNDER, "page"), ("e3", DL_UNDER + "?n=2", "page"))])
+    write_rows(data, [("e2", ("e1", DL_UNDER, "page"), ("e3", DL_UNDER + "?n=2", "page")),
+                      ("e5", ("e4", "https://public.test:8443/alert-later?gate=dlp2-alert", "page"), None)])
     o = {"button": {}}
     out = WORK / f"dlp2-receiver-{time.time_ns()}.out"
 
@@ -14026,33 +14034,63 @@ def downloads_panel_keys_and_closing():
         wid = window_id()
         if not (wid and bar_ready()):
             return
+        # Row e5's page first, waiting on its gate; then the pair, e5 hidden.
+        if not (handled(st, "pane", {"type": "select", "row": "e5"})
+                and wait_server(lambda p: p == "/report/alert-later-waiting", "e4 to wait on its gate")):
+            return
+        t = time.time()
         if not (handled(st, "pane", {"type": "select", "row": "e2"}) and logged(loaded("e1"), "e1 to load")
                 and logged(loaded("e3"), "e3 to load")):
             return
         o["pair"] = logged(lambda e: e["event"] == "arrange" and e["detail"]["shown"] == ["e1", "e3"]
-                           and e["detail"]["focus"] == "e1", "the pair shown, e1 focused")
-        a, b = held(st, "two-a.bin", "dlp2a"), held(st, "two-b.bin", "dlp2b")
-        if not (o["pair"] and a and b):
+                           and e["detail"]["focus"] == "e1", "the pair shown, e1 focused", after=t)
+        a, b, c = held(st, "two-a.bin", "dlp2a"), held(st, "two-b.bin", "dlp2b"), held(st, "two-c.bin", "dlp2c")
+        if not (o["pair"] and a and b and c):
             return
-        o["ids"] = ids = (b["id"], a["id"])  # the list's order: newest first
-        # Progress bars, and Tab.
+        o["ids"] = ids = (c["id"], b["id"], a["id"])  # the list's order: newest first
         o["open"] = panel_open(st, wid, "keys", o)
         if not o["open"]:
             return
+        # A hidden row's dialog: the panel stays open.
+        t = o["t_hidden"] = time.time()
+        direct_get("https://public.test:8443/dl/release?gate=dlp2-alert")
+        o["hidden-asked"] = logged(lambda e: e["event"] == "dialog-asked", "the hidden page's alert", after=t)
+        o["hidden-sync"] = o["hidden-asked"] and our_items(st, "downloads-rects", "after the hidden alert")
+        o["t_hidden_end"] = time.time()
+        # Progress bars, and Tab.
         o["bars"] = {k: v for k, v in ((i.get("mako"), i) for i in our_items(st, "downloads-rects", "bars") or [])
                      if isinstance(k, str) and k.startswith(("progress-", "fill-"))}
         cancels = [f"cancel-{i}" for i in ids]
         o["tabs"] = []
-        for key, want in (("Tab", cancels[0]), ("Tab", cancels[1]), ("Tab", cancels[0]), ("shift+Tab", cancels[1])):
+        for key, want in (("Tab", cancels[0]), ("Tab", cancels[1]), ("Tab", cancels[2]), ("Tab", cancels[0]),
+                          ("shift+Tab", cancels[2]), ("shift+Tab", cancels[1])):
             xdo("key", key)
             o["tabs"].append((key, want, shows(lambda: focused_in(st, "downloads-rects", "tab"), lambda v: v == want,
                                                f"{key} to move the keyboard to {want}")))
-        # Escape: closed, the keyboard on the Downloads button; Space opens it again.
+        # A right-click inside the panel: WebKit's menu, the panel left open.
+        before = set(top_windows())
+        px, py, pw, ph = DL_PANEL
+        t = o["t_right"] = time.time()
+        xdo("mousemove", "--window", wid, str(px + pw // 2), str(py + ph - 20), "click", "3")
+        o["menu"] = wait_until(lambda: set(top_windows()) - before, "the panel's right-click menu on screen", x=True)
+        o["right-sync"] = our_items(st, "downloads-rects", "after the right-click")
+        o["t_right_end"] = time.time()
+        xdo("key", "Escape")  # the menu's: it closes
+        if o["menu"]:
+            wait_until(lambda: not (set(top_windows()) - before), "the menu gone", x=True)
+        xdo("mousemove", "--window", wid, "600", "700")
+        # Escape: closed, the keyboard on the Downloads button, its ring
+        # drawn; Space opens it again.
         t = time.time()
         xdo("key", "Escape")
         o["esc-closed"] = panel_closed(t, "by Escape")
-        o["esc-focus"] = o["esc-closed"] and shows(lambda: focused_in(st, "bar-rects", "after Escape"), lambda v: v == DL_BUTTON,
-                               "the keyboard on the Downloads button")
+
+        def ring():
+            items = our_items(st, "bar-rects", "after Escape") or []
+            b = next((i for i in items if i.get("mako") == DL_BUTTON), {})
+            return (b.get("focused"), b.get("ring"))
+        o["esc-focus"] = o["esc-closed"] and shows(ring, lambda v: v == (True, True),
+                                                   "the keyboard on the Downloads button, its ring drawn")
         t = time.time()
         xdo("key", "space")
         o["space"] = logged(lambda e: e["event"] == "downloads" and e["detail"]["open"] is True,
@@ -14097,7 +14135,7 @@ def downloads_panel_keys_and_closing():
     try:
         log = steps_run(None, drive, data_dir=data, extra={"HOME": str(home)})
     finally:
-        for g in ("dlp2a", "dlp2b"):
+        for g in ("dlp2a", "dlp2b", "dlp2c", "dlp2-alert"):
             try:
                 direct_get(f"https://public.test:8443/dl/release?gate={g}")
             except Exception:
@@ -14118,10 +14156,24 @@ def downloads_panel_keys_and_closing():
               ok, (tr, fr))
     for key, want, got in o.get("tabs") or [("Tab", "?", None)]:
         check(f"{label}: {key} moves the keyboard to {want}, staying in the panel", got == want, got)
-    check(f"{label}: control: four keys were tried", len(o.get("tabs") or []) == 4, o.get("tabs"))
+    check(f"{label}: control: six keys were tried", len(o.get("tabs") or []) == 6, o.get("tabs"))
+    t0, t1 = o.get("t_hidden"), o.get("t_hidden_end")
+    shut = [e for e in ev if e["event"] == "downloads" and e["detail"]["open"] is False and t0 and t1
+            and t0 <= e["t"] <= t1]
+    check(f"{label}: control: the hidden row's page asked its alert", bool(o.get("hidden-asked")))
+    check(f"{label}: a dialog from a row not shown leaves the panel open", bool(o.get("hidden-sync")) and not shut,
+          shut)
+    t0, t1 = o.get("t_right"), o.get("t_right_end")
+    shut = [e for e in ev if e["event"] == "downloads" and e["detail"]["open"] is False and t0 and t1
+            and t0 <= e["t"] <= t1]
+    lost = [e["detail"] for e in ev if e["event"] == "window-focused" and e["detail"]["focused"] is False
+            and t0 and t1 and t0 <= e["t"] <= t1]
+    check(f"{label}: control: a right-click inside the panel showed a menu", bool(o.get("menu")), o.get("menu"))
+    check(f"{label}: a right-click inside the panel leaves it open, the window keeping the keyboard",
+          bool(o.get("right-sync")) and not shut and not lost, (shut, lost))
     check(f"{label}: Escape closes it", bool(o.get("esc-closed")))
-    check(f"{label}: ... and leaves the keyboard on the Downloads button (read once it has closed)",
-          bool(o.get("esc-closed")) and o.get("esc-focus") == DL_BUTTON, o.get("esc-focus"))
+    check(f"{label}: ... and leaves the keyboard on the Downloads button, its focus ring drawn (read once it "
+          f"has closed)", bool(o.get("esc-closed")) and o.get("esc-focus") == (True, True), o.get("esc-focus"))
     check(f"{label}: ... where Space opens it again, the panel taking the keyboard",
           bool(o.get("space")) and bool(o.get("space-focus")))
     t, ts = o.get("t_page"), o.get("t_sync")

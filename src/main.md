@@ -866,6 +866,8 @@ browser ends:
   browser before then (see "The program"), so the event never reaches
   it.
 - A resize rearranges the views (`resized`).
+- The window gaining or losing the keyboard is logged for the tests
+  (`window-focused`); losing it closes the downloads panel (D172).
 - Messages from the bar, the pane and the downloads panel go to their
   handlers, a press on the pane closes the downloads panel
   (`close_downloads`, under "The downloads panel"), what was
@@ -903,7 +905,12 @@ impl Browser {
             Event::UserEvent(AppEvent::Downloads(message)) => self.handle_downloads(message),
             Event::UserEvent(AppEvent::PaneClicked) => self.close_downloads(Handover::Kept),
             Event::UserEvent(AppEvent::DividerPressed) => self.close_downloads(Handover::Page),
-            Event::WindowEvent { event: WindowEvent::Focused(false), .. } => self.close_downloads(Handover::Page),
+            Event::WindowEvent { event: WindowEvent::Focused(focused), .. } => {
+                testlog::event!("window-focused", { "focused": focused });
+                if !focused {
+                    self.close_downloads(Handover::Page);
+                }
+            }
             Event::UserEvent(AppEvent::BarDropped { item, from_view }) => self.bar_dropped(&item, from_view),
             Event::UserEvent(AppEvent::Divider(divider, x)) => self.drag_divider(divider, x),
             Event::UserEvent(AppEvent::Download { id, event }) => self.download_changed(id, event),
@@ -2503,7 +2510,8 @@ panel has the keyboard instead, so Escape closes it and Tab reaches its
 controls (logged as `downloads-focus`); a press anywhere outside it closes
 it, and the next arrangement gives the keyboard back, unless it is told
 not to (`arrange_for`, with `keyboard` false: the press that closed the
-panel was in the bar or the pane, which it gave the keyboard; see
+panel was in the bar or the pane, which it gave the keyboard, or Escape
+closed it, which gives it to the Downloads button; see
 `close_downloads`). The panel's place is logged with the arrangement
 (`downloads`, none while it is closed). The error pages are placed after the pages
 (`place_refusals`), and logged with the arrangement (`errors`: each one
@@ -4665,7 +4673,9 @@ neither it nor what holds it is hidden or fully transparent), its
 `aria-pressed` (the shield's state, D154), its tag, whether it is a
 disabled control (`disabled`, the notice icon's state, D141), whether it
 has the page's keyboard focus (`focused`), and for an element the page
-marks `data-mako-text` (the notice panel's text, its live region) its text.
+marks `data-mako-text` (the notice panel's text, its live region) its text,
+and whether it draws an outline (`ring`: its computed `outline-style`
+isn't `none`), which is how our pages draw the keyboard's focus ring.
 
 ```rust
 #[cfg(feature = "test-hooks")]
@@ -4681,6 +4691,7 @@ fn log_rects(view: &WebView, event: &'static str, label: String, at: Option<Rect
                       rect: [r.x + {dx}, r.y + {dy}, r.width, r.height], visible: seen, \
                       pressed: el.getAttribute('aria-pressed'), tag: el.tagName.toLowerCase(), \
                       disabled: el.disabled === true, focused: el === document.activeElement, \
+                      ring: getComputedStyle(el).outlineStyle !== 'none', \
                       text: el.hasAttribute('data-mako-text') ? el.textContent : null }}; }})"
     );
     let _ = view.evaluate_script_with_callback(&script, move |json| {
