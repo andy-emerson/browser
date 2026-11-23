@@ -45,8 +45,9 @@ new page row (MAKO_START_URL does the same).
 Ids: the navigator gives a new page its id before its row, so in a run that
 starts with no rows the first New (or typed address) makes page e1 in row
 e2, the next page e3 in row e4, and so on. Pane messages name rows by row id
-(`select`, `move`, `unpair`, `pair`'s `row`) and pages by page id (`close`,
-`pair`'s `page`). The test log's `entry` fields hold page ids.
+(`select`, `move`, `move-page`'s `row`) and pages by page id (`close`,
+`move-page`'s and `move-out`'s `page`; M5 part 2's T0b, D179: `pair` and
+`unpair` are gone, though older scenarios still send `pair` steps). The test log's `entry` fields hold page ids.
 
 The test-log events the scenarios read are listed under "M3: test-log
 events" below.
@@ -3173,28 +3174,35 @@ def read_nav(data):
     return parse_nav(f.read_text()) if f.exists() else None
 
 
-# The navigator file's version the browser writes (UB-P1: 3, the launcher's
-# own kind). The scenarios' own files are written in version 2 (write_rows),
-# which the browser reads too; the rows of both have the same shape.
-NAV_VERSION = 3
+# The navigator file's version the browser writes. M5 part 2's T0b (D177,
+# rows of up to three pages) made it 4, a row's pages a list of
+# [[row.page]] tables, in order; before it, UB-P1's version 3 (the
+# launcher's own kind) in version 2's shape, a `left` page and an optional
+# `right` one. D177's text names the new version 3, which UB-P1 had
+# already taken: 4 is the tests' guess, for the Human to confirm. The
+# scenarios' own files are written in version 2 (write_rows), which the
+# browser reads too.
+NAV_VERSION = 4
 
 
 def nav_rows(nav):
-    """A parsed version-2 or version-3 file's rows as (row id, [page, ...]),
-    left first; each page a dict with id, title, url and kind. None if `nav`
-    is neither."""
-    if not nav or nav.get("version") not in (2, NAV_VERSION):
+    """A parsed version-2, -3 or -4 file's rows as (row id, [page, ...]),
+    first on the left; each page a dict with id, title, url and kind. None
+    if `nav` is none of them."""
+    if not nav or nav.get("version") not in (2, 3, NAV_VERSION):
         return None
+    if nav.get("version") == NAV_VERSION:
+        return [(r.get("id"), list(r.get("page") or [])) for r in nav.get("row", [])]
     return [(r.get("id"), [r["left"]] + ([r["right"]] if r.get("right") else [])) for r in nav.get("row", [])]
 
 
 def nav_pages(nav):
-    """Every page in a parsed version-2 or version-3 file, in row order, left first."""
+    """Every page in a parsed version-2, -3 or -4 file, in row order, first on the left."""
     return [p for _, pages in (nav_rows(nav) or []) for p in pages]
 
 
 def nav_shape(nav):
-    """A version-2 or version-3 file's rows as [(row id, [page id, ...])], or None."""
+    """A version-2, -3 or -4 file's rows as [(row id, [page id, ...])], or None."""
     rows = nav_rows(nav)
     return None if rows is None else [(r, [p.get("id") for p in pages]) for r, pages in rows]
 
@@ -3220,9 +3228,18 @@ def write_rows(data, rows):
     (data / "navigator.toml").write_text("\n".join(out))
 
 
+def row_pages(r):
+    """A `pane` event's row's pages, in order: its `pages` (D177, rows of up
+    to three, M5 part 2's T0b), or, as a build before it sends a row, its
+    `left` and `right`."""
+    if "pages" in r:
+        return [p for p in (r.get("pages") or []) if p]
+    return [p for p in [r.get("left"), r.get("right")] if p]
+
+
 def pane_pages(detail):
-    """The pages a `pane` event lists: its rows' left and right pages."""
-    return [p for r in detail.get("rows", []) for p in [r.get("left"), r.get("right")] if p]
+    """The pages a `pane` event lists, row by row, in order."""
+    return [p for r in detail.get("rows", []) for p in row_pages(r)]
 
 
 def scenario_chrome_lock():
@@ -8490,9 +8507,14 @@ def settled(rects, label, p, ok, since, redrawn):
 
 
 def pane_shape(detail):
-    """A `pane` event's rows as [(row id, left id, right id or None)]."""
-    return [(r.get("id"), (r.get("left") or {}).get("id"), (r.get("right") or {}).get("id"))
-            for r in detail.get("rows", [])]
+    """A `pane` event's rows as [(row id, first page's id, second's or None)]
+    (a row's third page, D177, is left out: see pane_rows)."""
+    return [(r.get("id"), *([p.get("id") for p in row_pages(r)] + [None, None])[:2]) for r in detail.get("rows", [])]
+
+
+def pane_rows(detail):
+    """A `pane` event's rows as [(row id, [page id, ...])], every page in order."""
+    return [(r.get("id"), [p.get("id") for p in row_pages(r)]) for r in (detail or {}).get("rows", [])]
 
 
 def last_pane(ev, a, b=None):
@@ -8503,15 +8525,16 @@ def last_pane(ev, a, b=None):
 
 
 def scenario_pane_ui():
-    """T10, D40, D41, D45: the pane's interface, used with the real mouse.
+    """T10, D40, D41, D45, D179: the pane's interface, used with the real mouse.
     Four single rows (e2: e1, e4: e3, e6: e5, e8: e7), e2 selected, the
     pane open. The scenario asks the pane where its elements are (the
     `pane-rects` hook) and then, with xdotool: reads the close buttons
     with the pointer off the pane (VP-P1: every close button is shown, the
     Human's rule that buttons never appear or disappear), hovers a pill
-    (they stay shown), moves off it again (still shown), drags pill e5 onto the right of row e2 (pair, right)
-    and pill e7 onto the left of row e4 (pair, left), clicks e4's unpair
-    button, hovers and clicks e3's close button, drags e4's grip above e2
+    (they stay shown), moves off it again (still shown), drags pill e5 onto the right of row e2 (joining it
+    at place 1, D179) and pill e7 onto the left of row e4 (joining it at
+    place 0), finds no unpair button on the pairs (M5 part 2's T0b: D179
+    removed it), hovers and clicks e3's close button, drags e4's grip above e2
     (move), clicks New, and clicks row e2 (select). Each action must send
     its validated message (`pane-message`, logged only once ui.md's IPC section accepted
     it), and the `pane` state that follows must show it done. M5 T13: New
@@ -8573,7 +8596,7 @@ def scenario_pane_ui():
         # comes no sooner than these spans from it, 54ff932's (its actions
         # followed the answers at 6.5, 11, 15.5, 18.5, 20, 24.5 and 26 s,
         # and the run ended at 29.5 s).
-        SPANS = {"pair-right": 4.5, "pair-left": 4.5, "unpair": 3.0, "close": 1.5, "move": 4.5, "new": 1.5,
+        SPANS = {"pair-right": 4.5, "pair-left": 4.5, "close": 1.5, "move": 4.5, "new": 1.5,
                  "select": 3.5}
 
         def click(p, name):
@@ -8609,9 +8632,10 @@ def scenario_pane_ui():
         drag_from(at("pair-left", "pill e7"), at("pair-left", "row e4", 0.2), "pair-left")
         rects("paired")
         screenshot("t10-paired")
-        click(at("paired", "unpair e4"), "unpair")
-        rects("unpaired")
-        p = at("unpaired", "pill e3")
+        # Off the pane first (the drop left the pointer on row e4, so a hover
+        # of e3 there might draw nothing new to wait for).
+        hover(["--window", wid, "700", "600"], "off-paired", "close e3", True)
+        p = at("paired", "pill e3")
         if p:
             hover(list(map(str, p)), "hover-e3", "close e3", True)
         click(at("hover-e3", "close e3"), "close")
@@ -8674,17 +8698,18 @@ def scenario_pane_ui():
     running = {pg.get("id"): pg.get("running") for pg in pane_pages(p0 or {})}
     check("pane ui: the pane state says which pages run (e1 only, at first)",
           running == {"e1": True, "e3": False, "e5": False, "e7": False}, running)
-    # The pair's unpair buttons.
-    check("pane ui: each pair shows an unpair button",
-          shown_in_pane(paired, "unpair e2") and shown_in_pane(paired, "unpair e4"),
-          sorted(u for u in paired or {} if "unpair" in u))
+    # D179: no unpair button, on a pair either (control: the pairs are shown).
+    check("pane ui: control: the pairs e2 and e4 are shown, two pills each",
+          bool(paired) and all(shown_in_pane(paired, f"pill {p}") for p in ("e1", "e5", "e7", "e3")),
+          sorted(u for u in paired or {} if u and u.startswith("pill ")))
+    check("pane ui: a pair has no unpair button (D179)",
+          bool(paired) and not any(u and u.startswith("unpair ") for u in paired), sorted(u for u in paired or {} if u and "unpair" in u))
 
     # The actions: each sends its message, and only it, and the state follows.
     acts = seen["acts"]
     names = [n for n, _ in acts]
-    want = [("pair-right", 'Pair { page: "e5", row: "e2", side: Right }', [("e2", "e1", "e5"), ("e4", "e3", None), ("e8", "e7", None)]),
-            ("pair-left", 'Pair { page: "e7", row: "e4", side: Left }', [("e2", "e1", "e5"), ("e4", "e7", "e3")]),
-            ("unpair", 'Unpair { row: "e4" }', None),
+    want = [("pair-right", 'MovePage { page: "e5", row: "e2", at: 1 }', [("e2", "e1", "e5"), ("e4", "e3", None), ("e8", "e7", None)]),
+            ("pair-left", 'MovePage { page: "e7", row: "e4", at: 0 }', [("e2", "e1", "e5"), ("e4", "e7", "e3")]),
             ("close", 'Close { page: "e3" }', [("e2", "e1", "e5"), ("e4", "e7", None)]),
             ("move", 'Move { row: "e4", to: 0 }', [("e4", "e7", None), ("e2", "e1", "e5")]),
             ("new", "New", None),
@@ -8709,10 +8734,6 @@ def scenario_pane_ui():
         if shape is not None:
             check(f"pane ui: after {name}, the pane shows the rows as they now are",
                   after and pane_shape(after) == shape, pane_shape(after) if after else None)
-        if name == "unpair":
-            s = pane_shape(after) if after else []
-            check("pane ui: after unpair, e4 holds e7 alone and e3 has a row of its own right after it",
-                  len(s) == 3 and s[0] == ("e2", "e1", "e5") and s[1] == ("e4", "e7", None) and s[2][1:] == ("e3", None), s)
         if name == "new":
             rows = (after or {}).get("rows", [])
             check("pane ui: after New, a launcher row (not a terminal) is added at the end, selected (D118)",
@@ -9100,6 +9121,470 @@ def scenario_pane_folders():
     nav = nav_shape(read_nav(data))
     check("pane folders: navigator.toml holds the rows in the same order", nav and [r for r, _ in nav] == o,
           (nav, o))
+
+
+# M5 part 2, T0b (D177, D178, D179): rows of up to three pages, and where a
+# dragged pill goes. Written before the code. What the scenarios below
+# expect of the build, beyond what the unit tests in ui.tests.md pin:
+#
+#   pane     each row carries its pages as `pages`, a list in order, first
+#            on the left (row_pages reads a build before it too, by its
+#            `left` and `right`).
+#   pane-message  the pane's drop of a pill sends MovePage { page, row, at }
+#            (to place `at` of `row`: its own row, to reorder it, D178, or
+#            another with room, to join it, D179) or MoveOut { page, to }
+#            (into a new row at place `to` of the list, D179). A lone page
+#            dropped into a gap may instead send its row's Move { row, to }:
+#            either is accepted where the scenario says so.
+#   arrange  carries `pages`, the shown pages' rectangles in order, and
+#            `dividers`, the dividers' between them, each [x, y, w, h].
+#   pane-rects  as before; the drag's indicator is still div#marker, the one
+#            mark of where a drop goes: a thin line in the gap where a new
+#            row would go, or a box over the row a page would join (D179).
+#            No element is named "unpair ROW" any more.
+#
+# Where a drop lands, as the scenarios aim: a row's top or bottom edge band
+# is about a quarter of its height each (D179), so they aim at an eighth of
+# the height for an edge band and at the middle for the inner area; and the
+# place a page takes in a row is by the pill it lands on, its left half
+# before it and its right half after it.
+
+def marker_box(items):
+    """The drop marker's rectangle in the answer `items` if it is shown, else None."""
+    m = (items or {}).get("div#marker")
+    return m[0] if m and m[1] and isinstance(m[0], list) and len(m[0]) == 4 else None
+
+
+def line_in_gap(items, above, below):
+    """Whether the answer `items` shows the drop marker as a thin line in the
+    gap between rows `above` and `below` (either None at an end of the list):
+    no more than 4 px tall, its middle no more than 3 px from the gap."""
+    m = marker_box(items)
+    if not m or m[3] > 4:
+        return False
+    mid = m[1] + m[3] / 2
+    a = (items.get(f"row {above}") or (None,))[0] if above else None
+    b = (items.get(f"row {below}") or (None,))[0] if below else None
+    if (above and not a) or (below and not b):
+        return False
+    return (not a or mid >= a[1] + a[3] - 3) and (not b or mid <= b[1] + 3)
+
+
+def row_marked(items, row):
+    """Whether the answer `items` shows the drop marker as a box over row
+    `row`: at least half its height, and inside it (4 px of slack)."""
+    m = marker_box(items)
+    r = ((items or {}).get(f"row {row}") or (None,))[0]
+    if not (m and r):
+        return False
+    return (m[3] >= r[3] / 2 and m[0] >= r[0] - 4 and m[1] >= r[1] - 4
+            and m[0] + m[2] <= r[0] + r[2] + 4 and m[1] + m[3] <= r[1] + r[3] + 4)
+
+
+def scenario_rows_drops():
+    """T0b, D177, D178, D179: where a dragged pill goes, with the real mouse.
+    Rows e2: e1, e4: e3 | e5, e6: e7, e8: e9, e10: e11; e2 selected, the
+    pane open. Each drag is held where it will drop until the pane shows
+    its mark there (settled), and released; then the pane's message and
+    state are read:
+
+    1. gap: pill e5 (from the pair e4) into the gap between e6 and e8: a
+       line in that gap, then MoveOut { page: "e5", to: 3 }, a new row of
+       e5 between them, e4 keeping e3.
+    2. edge band: pill e7 (alone in e6) onto row e10's top edge band: a
+       line above e10, not a mark on it although it has room; e7's row
+       goes just above e10.
+    3. inner area, room: pill e9 (alone in e8) onto the right half of e3's
+       pill, in row e4's inner area: row e4 marked, then MovePage { page:
+       "e9", row: "e4", at: 1 }; e8 goes.
+    4. reorder in a pair: pill e9 onto the left half of e3's pill in its
+       own row: MovePage { page: "e9", row: "e4", at: 0 }, e4 = e9 | e3.
+    5. inner area, room, the middle place: pill e11 (alone in e10) onto
+       the left half of e3's pill: row e4 marked, then MovePage { page:
+       "e11", row: "e4", at: 1 }, e4 = e9 | e11 | e3, a row of three.
+    6. inner area of a full row: pill e1 (alone in the selected e2) onto
+       the lower half of e4's inner area: a line below e4, never a mark on
+       it, and e1's row goes below e4; e4 keeps its three.
+    7. reorder in a row of three: pill e9 onto the right half of e3's pill:
+       MovePage { page: "e9", row: "e4", at: 2 }, e4 = e11 | e3 | e9.
+    8. a lone page next to its own row: pill e1 onto the top edge band of
+       the row right below its own: no mark, and nothing sent.
+    9. the grip: e4's grip onto the lower half of the last row: Move {
+       row: "e4", to: 3 }, e4 last with its three pages.
+
+    No element of the pane is an unpair button, with a pair and with a row
+    of three shown. Screenshots go to $MAKO_ARTIFACTS as t0b-*.png."""
+    reset_server_log()
+    data = WORK / f"t0b-drops-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", "http://localhost:8080/t0b-a", "page"), None),
+                      ("e4", ("e3", "http://localhost:8080/t0b-b", "page"), ("e5", "http://localhost:8080/t0b-c", "page")),
+                      ("e6", ("e7", "http://localhost:8080/t0b-d", "page"), None),
+                      ("e8", ("e9", "http://localhost:8080/t0b-e", "page"), None),
+                      ("e10", ("e11", "http://localhost:8080/t0b-f", "page"), None)])
+    seen = {"rects": {}, "t": {}, "held": {}, "steps": []}
+    PANE_AREA = (PANE_AT[0], PANE_AT[1], 260, 756)  # on the screen (ui::PANE_WIDTH; the window is at 0, 0)
+
+    def drive(st):
+        wid = window_id()
+        if not wid or not logged(lambda e: e["event"] == "pane-message" and e["detail"]["message"] == "Ready",
+                                 "the pane to be ready"):
+            return
+        xdo("mousemove", "--window", wid, "700", "600")  # off the pane
+        bo = window_origin(wid)
+
+        def rects(label):
+            t = st.send("pane-rects", label)
+            hit = logged(lambda e: e["event"] == "pane-rects" and e["detail"]["label"] == label,
+                         f"the pane's answer {label}", after=t)
+            seen["rects"][label] = pane_items([hit], label) if hit else None
+            return seen["rects"][label]
+
+        def at(label, name, fx=0.5, fy=0.5):
+            return pane_point(seen["rects"], bo, label, name, fx, fy)
+
+        def row_of_page(page):
+            # The row a page's pill is in, from the latest pane state.
+            pane = last_pane(events(CURRENT.get("log")), 0)
+            return next((r for r, ps in pane_rows(pane) if page in ps), None)
+
+        def below_row(label, row):
+            # The screen point on the next row's top edge band, or None.
+            ev = events(CURRENT.get("log"))
+            ids = [r for r, _ in pane_rows(last_pane(ev, 0))]
+            nxt = ids[ids.index(row) + 1] if row in ids and ids.index(row) + 1 < len(ids) else None
+            return nxt and at(label, f"row {nxt}", 0.5, 0.125)
+
+        def gap_point(label, above, below):
+            # The screen point midway between two rows, in the gap between them.
+            items = seen["rects"].get(label) or {}
+            a, b = (items.get(f"row {above}") or (None,))[0], (items.get(f"row {below}") or (None,))[0]
+            if not (a and b and bo):
+                return None
+            return (bo[0] + PANE_AT[0] + int(b[0] + b[2] / 2), bo[1] + PANE_AT[1] + int((a[1] + a[3] + b[1]) / 2))
+
+        def glide(p, q, steps=10):
+            for i in range(1, steps + 1):
+                xdo("mousemove", str(p[0] + (q[0] - p[0]) * i // steps), str(p[1] + (q[1] - p[1]) * i // steps))
+
+        def settled_on(label, p, ok):
+            # As in pane-folders: asked again once the pane's area has been
+            # drawn after each pixel's move (the drag's icon follows the pointer).
+            def mark():
+                XCONN.drain()
+                return XCONN.drawn_count
+            return settled(rects, label, p, ok, mark, lambda since: drawn_after(PANE_AREA, f"the pane redrawn for {label}", since))
+
+        def held_drop(name, src, dst, ok):
+            # A drag from `src`, held at `dst` until the pane's answer is `ok`
+            # there, then released; then the pane's message and state, or,
+            # for a drop that must send nothing, the pane's next answer (the
+            # pane answers in order, so a message from the drop comes first).
+            if not (src and dst):
+                return
+            seen["steps"].append(name)
+            seen["t"][name] = time.time()
+            began = press_and_begin(*src, [(src[0], src[1] + 3 * i) for i in range(1, 6)], PANE_DRAG_START)
+            glide((src[0], src[1] + 15), dst)
+            seen["held"][name] = settled_on(f"{name}-held", dst, ok)
+            screenshot(f"t0b-{name}-held")
+            release_and_end(began)
+            seen["t"][name + "-up"] = time.time()
+            msg = None if name == "lone" else logged(
+                lambda e: e["event"] == "pane-message" and e["detail"]["message"] != "Ready",
+                f"the pane's message for {name}", after=seen["t"][name])
+            if msg:
+                logged(lambda e: e["event"] == "pane", f"the pane's state after {name}", after=msg["t"])
+            rects(f"{name}-after")
+
+        none = lambda r: r is not None and marker_box(r) is None  # noqa: E731
+
+        if not rects("start"):
+            return
+        screenshot("t0b-start")
+        # 1. The gap between e6 and e8.
+        held_drop("gap", at("start", "pill e5"), gap_point("start", "e6", "e8"),
+                  lambda r: line_in_gap(r, "e6", "e8"))
+        # 2. Row e10's top edge band.
+        held_drop("edge", at("gap-after", "pill e7"), at("gap-after", "row e10", 0.5, 0.125),
+                  lambda r: line_in_gap(r, "e8", "e10"))
+        # 3. Row e4's inner area, on the right half of e3's pill.
+        held_drop("join", at("edge-after", "pill e9"), at("edge-after", "pill e3", 0.75, 0.5),
+                  lambda r: row_marked(r, "e4"))
+        # 4. Within e4, onto the left half of e3's pill.
+        held_drop("reorder-2", at("join-after", "pill e9"), at("join-after", "pill e3", 0.25, 0.5),
+                  lambda r: marker_box(r) is not None)
+        # 5. e4's inner area again, on the left half of e3's pill (place 1).
+        held_drop("join-middle", at("reorder-2-after", "pill e11"), at("reorder-2-after", "pill e3", 0.25, 0.5),
+                  lambda r: row_marked(r, "e4"))
+        screenshot("t0b-three")
+        # 6. The full row e4's inner area, its lower half.
+        nxt = None
+        pane = last_pane(events(CURRENT.get("log")), 0)
+        ids = [r for r, _ in pane_rows(pane)]
+        if "e4" in ids and ids.index("e4") + 1 < len(ids):
+            nxt = ids[ids.index("e4") + 1]
+        seen["after-e4"] = nxt
+        held_drop("full", at("join-middle-after", "pill e1"), at("join-middle-after", "pill e11", 0.5, 0.62),
+                  lambda r: line_in_gap(r, "e4", nxt) and not row_marked(r, "e4"))
+        # 7. Within the row of three, onto the right half of e3's pill.
+        held_drop("reorder-3", at("full-after", "pill e9"), at("full-after", "pill e3", 0.75, 0.5),
+                  lambda r: marker_box(r) is not None)
+        # 8. e1, alone in its row, onto the top edge band of the row right below it.
+        own = row_of_page("e1")
+        seen["own"] = own
+        held_drop("lone", at("reorder-3-after", "pill e1"), below_row("reorder-3-after", own) if own else None, none)
+        # 9. e4's grip onto the lower half of the last row.
+        last = (pane_rows(last_pane(events(CURRENT.get("log")), 0)) or [(None, [])])[-1][0]
+        seen["last"] = last
+        if last:
+            held_drop("grip", at("lone-after", "grip e4"), at("lone-after", f"row {last}", 0.5, 0.8),
+                      lambda r: line_in_gap(r, last, None))
+        screenshot("t0b-end")
+
+    log = steps_run(None, with_setup([("bar", {"type": "toggle-pane"}), ("pane", {"type": "select", "row": "e2"})], drive),
+                    data_dir=data)
+    ev = events(log)
+    R, T, H = seen["rects"], seen["t"], seen["held"]
+    steps = seen["steps"]
+
+    def window(name):
+        a = T.get(name)
+        i = steps.index(name) if name in steps else None
+        b = T.get(steps[i + 1]) if i is not None and i + 1 < len(steps) else None
+        return a, b
+
+    def msgs(name):
+        a, b = window(name)
+        return [e["detail"]["message"] for e in ev if e["event"] == "pane-message" and a is not None
+                and e["t"] >= a and (b is None or e["t"] < b) and e["detail"]["message"] != "Ready"]
+
+    def rows_after(name):
+        a, b = window(name)
+        return pane_rows(last_pane(ev, a, b)) if a is not None else None
+
+    def pages_after(name):
+        return [ps for _, ps in rows_after(name) or []]
+
+    # Controls.
+    first = next((e["detail"] for e in ev if e["event"] == "pane"), None)
+    check("rows drops: control: the pane answered where its elements are", bool(R.get("start")), sorted(R)[:8])
+    check("rows drops: control: the pane was told the five rows, e4 a pair",
+          pane_rows(first) == [("e2", ["e1"]), ("e4", ["e3", "e5"]), ("e6", ["e7"]), ("e8", ["e9"]), ("e10", ["e11"])],
+          pane_rows(first))
+    check("rows drops: control: every drag was made", steps == ["gap", "edge", "join", "reorder-2", "join-middle",
+                                                                 "full", "reorder-3", "lone", "grip"], steps)
+    # No unpair button, on a pair (at the start) or on a row of three (after 5).
+    for label in ("start", "join-middle-after"):
+        items = R.get(label)
+        check(f"rows drops: no unpair button in the pane ({label}; D179)",
+              bool(items) and not any(u and u.startswith("unpair ") for u in items), sorted(u for u in items or {} if u and "unpair" in u))
+
+    # 1. The gap.
+    check("rows drops: dragging e5 into the gap between e6 and e8 shows a line in that gap", H.get("gap") is True,
+          marker_box(R.get("gap-held")))
+    check('rows drops: dropped there, it sends MoveOut { page: "e5", to: 3 }', msgs("gap") == ['MoveOut { page: "e5", to: 3 }'],
+          msgs("gap"))
+    rows = rows_after("gap") or []
+    check("rows drops: ... and e5 is in a new row of its own between e6 and e8, e4 keeping e3",
+          [ps for _, ps in rows] == [["e1"], ["e3"], ["e7"], ["e5"], ["e9"], ["e11"]]
+          and [r for r, _ in rows][:3] == ["e2", "e4", "e6"] and rows[3][0] not in ("e2", "e4", "e6", "e8", "e10"), rows)
+    # 2. The edge band.
+    check("rows drops: dragging e7 onto row e10's top edge band shows a line above e10, not a mark on e10",
+          H.get("edge") is True and not row_marked(R.get("edge-held"), "e10"), marker_box(R.get("edge-held")))
+    got = msgs("edge")
+    check('rows drops: dropped there, it sends Move { row: "e6", to: 4 } or MoveOut { page: "e7", to: 4 }',
+          got in (['Move { row: "e6", to: 4 }'], ['MoveOut { page: "e7", to: 4 }']), got)
+    check("rows drops: ... and e7's row is just above e10, which still holds e11 alone",
+          pages_after("edge") == [["e1"], ["e3"], ["e5"], ["e9"], ["e7"], ["e11"]], rows_after("edge"))
+    # 3. The inner area of a row with room.
+    check("rows drops: dragging e9 into the inner area of e4 (room for two more) marks row e4", H.get("join") is True,
+          marker_box(R.get("join-held")))
+    check('rows drops: dropped on the right half of e3\'s pill, it sends MovePage { page: "e9", row: "e4", at: 1 }',
+          msgs("join") == ['MovePage { page: "e9", row: "e4", at: 1 }'], msgs("join"))
+    check("rows drops: ... e4 holds e3 | e9, and e9's old row e8 is gone",
+          ("e4", ["e3", "e9"]) in (rows_after("join") or []) and "e8" not in [r for r, _ in rows_after("join") or []],
+          rows_after("join"))
+    # 4. Reorder in a pair.
+    check("rows drops: control: dragging e9 within its own row shows a mark", H.get("reorder-2") is True,
+          marker_box(R.get("reorder-2-held")))
+    check('rows drops: e9 dropped on the left half of e3, in its own row, sends MovePage { page: "e9", row: "e4", at: 0 } (D178)',
+          msgs("reorder-2") == ['MovePage { page: "e9", row: "e4", at: 0 }'], msgs("reorder-2"))
+    check("rows drops: ... e4 holds e9 | e3", ("e4", ["e9", "e3"]) in (rows_after("reorder-2") or []), rows_after("reorder-2"))
+    # 5. Joining at the middle place.
+    check("rows drops: dragging e11 into e4's inner area (room for one) marks row e4", H.get("join-middle") is True,
+          marker_box(R.get("join-middle-held")))
+    check('rows drops: dropped on the left half of e3 (place 1), it sends MovePage { page: "e11", row: "e4", at: 1 }',
+          msgs("join-middle") == ['MovePage { page: "e11", row: "e4", at: 1 }'], msgs("join-middle"))
+    check("rows drops: ... e4 is a row of three, e9 | e11 | e3, shown with three pills (D177)",
+          ("e4", ["e9", "e11", "e3"]) in (rows_after("join-middle") or [])
+          and all(shown_in_pane(R.get("join-middle-after"), f"pill {p}") for p in ("e9", "e11", "e3")),
+          (rows_after("join-middle"), sorted(u for u in R.get("join-middle-after") or {} if u and u.startswith("pill "))))
+    # 6. The inner area of a full row.
+    check("rows drops: dragging e1 into the full row e4's inner area shows a line below e4, never a mark on e4",
+          H.get("full") is True, (seen.get("after-e4"), marker_box(R.get("full-held"))))
+    got = msgs("full")
+    check('rows drops: dropped there, it sends Move { row: "e2", to: 1 } or MoveOut { page: "e1", to: 1 }',
+          got in (['Move { row: "e2", to: 1 }'], ['MoveOut { page: "e1", to: 1 }']), got)
+    check("rows drops: ... e1's row is just below e4, which keeps its three pages",
+          pages_after("full")[:2] == [["e9", "e11", "e3"], ["e1"]], rows_after("full"))
+    # 7. Reorder in a row of three.
+    check("rows drops: control: dragging e9 within its full row shows a mark", H.get("reorder-3") is True,
+          marker_box(R.get("reorder-3-held")))
+    check('rows drops: e9 dropped on the right half of e3, in its full row, sends MovePage { page: "e9", row: "e4", at: 2 } (D178)',
+          msgs("reorder-3") == ['MovePage { page: "e9", row: "e4", at: 2 }'], msgs("reorder-3"))
+    check("rows drops: ... e4 holds e11 | e3 | e9", ("e4", ["e11", "e3", "e9"]) in (rows_after("reorder-3") or []),
+          rows_after("reorder-3"))
+    # 8. A lone page right next to its own row.
+    check("rows drops: control: e1's own row was found, with a row below it", bool(seen.get("own")) and "lone" in steps,
+          seen.get("own"))
+    check("rows drops: e1, alone in its row, held right below its own row, shows no mark",
+          H.get("lone") is True and marker_box(R.get("lone-held")) is None, marker_box(R.get("lone-held")))
+    check("rows drops: ... and dropped there, sends nothing", "lone" in steps and msgs("lone") == [], msgs("lone"))
+    # 9. The grip still moves a whole row.
+    check("rows drops: control: dragging e4's grip below the last row shows a line below it", H.get("grip") is True,
+          (seen.get("last"), marker_box(R.get("grip-held"))))
+    check('rows drops: e4\'s grip dropped below the last row sends Move { row: "e4", to: 3 }',
+          msgs("grip") == ['Move { row: "e4", to: 3 }'], msgs("grip"))
+    check("rows drops: ... e4 is last, with its three pages", (rows_after("grip") or [(None, None)])[-1] == ("e4", ["e11", "e3", "e9"]),
+          rows_after("grip"))
+    nav = nav_shape(read_nav(data))
+    check(f"rows drops: navigator.toml (version {NAV_VERSION}) holds the rows as the pane last showed them",
+          nav is not None and (read_nav(data) or {}).get("version") == NAV_VERSION
+          and [(r, ps) for r, ps in nav] == (rows_after("grip") or []), (nav, rows_after("grip")))
+
+
+def divider_drag(i, xs, y, record):
+    """A real drag of divider `i` of a row of three with the mouse held:
+    presses at window x xs[0], moves to each of xs[1:] in turn, and
+    releases (window coordinates; `record["origin"]` makes them the
+    screen's). After each move it waits for the browser to log the views
+    arranged with that divider centred on the pointer (the arrange event's
+    `dividers`), so every position is a motion of its own. Appends (time,
+    x) for each position reached; returns (time pressed, time released)."""
+    ox, oy = record["origin"]
+    xdo("mousemove", str(ox + xs[0]), str(oy + y))
+    t_down = time.time()
+    xdo("mousedown", "1")
+    for x in xs[1:]:
+        t = time.time()
+        xdo("mousemove", str(ox + x), str(oy + y))
+        record["moves"].append((time.time(), i, x))
+        logged(lambda e: e["event"] == "arrange" and len(arranged_dividers(e["detail"])) > i
+               and arranged_dividers(e["detail"])[i][0] + DIVIDER_WIDTH // 2 == x,
+               f"divider {i} to follow the pointer to x {x}", after=t)
+    t_up = time.time()
+    xdo("mouseup", "1")
+    return t_down, t_up
+
+
+def arranged_pages(detail):
+    """An arrange event's page rectangles, in order: its `pages` (D177), or a
+    build's before it, `left` and `right`."""
+    if "pages" in detail:
+        return [p for p in detail.get("pages") or [] if isinstance(p, list)]
+    return [p for p in (detail.get("left"), detail.get("right")) if isinstance(p, list)]
+
+
+def arranged_dividers(detail):
+    """An arrange event's divider rectangles, in order (D177), or none."""
+    return [d for d in detail.get("dividers") or [] if isinstance(d, list)]
+
+
+def scenario_rows_dividers():
+    """T0b, D177, D39: a row of three pages and its two dividers. Rows e2:
+    e1 (red) | e3 (blue), e4: e5, e6: e7; pane closed, 1200 wide. A pane
+    step moves e5 into e2 at place 2 (MovePage), and selects e2. Then:
+    the three pages are arranged in equal shares, 396 px each, with a
+    divider between each two neighbours; real xdotool drags of divider 1
+    (to x 900) and then of divider 0 (to x 300) each move only that
+    divider, centred on the pointer, the third page and the other divider
+    staying where they were; selecting e6 and e2 again gives equal shares
+    again (D39); and navigator.toml is not rewritten by the drags."""
+    reset_server_log()
+    data = WORK / f"t0b-dividers-{time.time_ns()}"
+    f = data / "navigator.toml"
+    write_rows(data, [("e2", ("e1", "http://localhost:8080/red", "page"), ("e3", "http://localhost:8080/blue", "page")),
+                      ("e4", ("e5", "http://localhost:8080/bright?n=T", "page"), None),
+                      ("e6", ("e7", "http://localhost:8080/bright?n=U", "page"), None)])
+    seen = {"moves": [], "drags": {}}
+    before = set(WORK.glob("events-*.log"))
+    y = 400
+    below = WIN_H - 44
+
+    def three(e):
+        return e["event"] == "arrange" and e["detail"]["shown"] == ["e1", "e3", "e5"] and len(arranged_pages(e["detail"])) == 3
+
+    def drive(st):
+        wid = window_id()
+        arr = wid and wait_for(before, three, "the row of three e1 | e3 | e5 shown")
+        if not arr:
+            return
+        seen["origin"] = window_origin(wid)
+        if not seen["origin"]:
+            return
+        seen["file_before"] = f.read_text() if f.exists() else ""
+        ds = arranged_dividers(arr["detail"])
+        if len(ds) != 2:
+            return
+        screenshot("t0b-dividers-start")
+        c1 = ds[1][0] + DIVIDER_WIDTH // 2
+        seen["drags"]["one"] = divider_drag(1, [c1] + list(range(c1 + 20, 900, 20)) + [900], y, seen)
+        screenshot("t0b-dividers-one")
+        c0 = ds[0][0] + DIVIDER_WIDTH // 2
+        seen["drags"]["zero"] = divider_drag(0, [c0] + list(range(c0 - 20, 300, -20)) + [300], y, seen)
+        screenshot("t0b-dividers-zero")
+        seen["t_done"] = time.time()
+        seen["file_after"] = f.read_text() if f.exists() else ""
+        if handled(st, "pane", {"type": "select", "row": "e6"}) and \
+                logged(lambda e: e["event"] == "arrange" and e["detail"]["shown"] == ["e7"], "row e6 shown"):
+            t = time.time()
+            if handled(st, "pane", {"type": "select", "row": "e2"}):
+                logged(lambda e: three(e) and e["t"] >= t, "the row of three again", after=t)
+
+    log = steps_run(None, with_setup([("pane", {"type": "move-page", "page": "e5", "row": "e2", "at": 2}),
+                                      ("pane", {"type": "select", "row": "e2"})], drive), data_dir=data)
+    ev = events(log)
+    rows3 = [(e["t"], e["detail"]) for e in ev if three(e)]
+    D = seen["drags"]
+
+    def rect(x, w):
+        return [x, 44, w, below]
+
+    def last_before(t):
+        hits = [a for tt, a in rows3 if t is not None and tt <= t]
+        return hits[-1] if hits else None
+
+    check("rows dividers: control: the pane step moved e5 into e2 at place 2 (MovePage handled)",
+          any(e["event"] == "pane-message" and e["detail"]["message"] == 'MovePage { page: "e5", row: "e2", at: 2 }' for e in ev),
+          [e["detail"]["message"] for e in ev if e["event"] == "pane-message"][:4])
+    first = rows3[0][1] if rows3 else {}
+    check("rows dividers: a row of three is arranged in three equal shares (D177)",
+          arranged_pages(first) == [rect(0, 396), rect(402, 396), rect(804, 396)], arranged_pages(first))
+    check("rows dividers: ... with a divider between each two neighbours",
+          arranged_dividers(first) == [rect(396, DIVIDER_WIDTH), rect(798, DIVIDER_WIDTH)], arranged_dividers(first))
+    check("rows dividers: control: both drags were made", set(D) == {"one", "zero"}, sorted(D))
+    a = last_before(D["zero"][0]) if "zero" in D else None
+    check("rows dividers: divider 1 dragged to x 900 moves only it: e3 widens to 495, e5 narrows to 297 from x 903, e1 unchanged",
+          a is not None and arranged_pages(a) == [rect(0, 396), rect(402, 495), rect(903, 297)], a and arranged_pages(a))
+    check("rows dividers: ... and divider 0 stays where it was",
+          a is not None and arranged_dividers(a) == [rect(396, DIVIDER_WIDTH), rect(897, DIVIDER_WIDTH)], a and arranged_dividers(a))
+    a = last_before(seen.get("t_done"))
+    check("rows dividers: divider 0 then dragged to x 300 moves only it: e1 297, e3 594 from x 303, e5 unchanged",
+          a is not None and arranged_pages(a) == [rect(0, 297), rect(303, 594), rect(903, 297)], a and arranged_pages(a))
+    moved = seen["moves"]
+    missed = [(i, x) for t, i, x in moved if not any(
+        tt >= t and len(arranged_dividers(d)) > i and arranged_dividers(d)[i][0] + DIVIDER_WIDTH // 2 == x for tt, d in rows3)]
+    check("rows dividers: every move of a drag was followed (the divider centred on the pointer)",
+          bool(moved) and missed == [], (len(moved), missed[:5]))
+    t_sel6 = first_time(ev, is_pane_msg('Select { row: "e6"'))
+    again = [d for t, d in rows3 if t_sel6 and t > t_sel6]
+    check("rows dividers: selecting another row and this one again gives equal shares again (D39)",
+          bool(again) and arranged_pages(again[0]) == [rect(0, 396), rect(402, 396), rect(804, 396)],
+          again[:1] and arranged_pages(again[0]))
+    fb, fa = seen.get("file_before"), seen.get("file_after")
+    check("rows dividers: control: before the drags the file held the row of three",
+          fb and nav_shape(parse_nav(fb)) == [("e2", ["e1", "e3", "e5"]), ("e6", ["e7"])], fb)
+    check("rows dividers: the drags don't rewrite navigator.toml", fb is not None and fa is not None and fb == fa, (fb, fa))
 
 
 def rgb_at(wid, points):
@@ -18119,6 +18604,8 @@ SCENARIOS = {
     "pane-ui-refresh": scenario_pane_ui_refresh,
     "pane-folders": scenario_pane_folders,
     "divider": scenario_divider,
+    "rows-drops": scenario_rows_drops,
+    "rows-dividers": scenario_rows_dividers,
     "relaunch-rows": scenario_relaunch_rows,
     "old-launcher": scenario_old_launcher,
     "close-last": scenario_close_last,

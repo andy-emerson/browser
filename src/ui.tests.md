@@ -22,11 +22,28 @@ use std::collections::HashSet;
 ## The navigator
 
 These tests check the rules set out in the navigator section of `ui.md`,
-one or a few tests per rule: rows of one or two pages, the selection, the
-focus, New, a typed URL, moving, pairing, unpairing and closing, ids, and
-unknown ids. A test then applies a few thousand random operations and
-checks the model's invariants after each. The last group checks the titles
-and URLs pages report.
+one or a few tests per rule: rows of one, two or three pages (D177), the
+selection, the focus, New, a typed URL, moving rows, moving a page within
+its row (D178), into another row or out into a new one (D179), closing,
+ids, and unknown ids. A test then applies a few thousand random operations
+and checks the model's invariants after each. The last group checks the
+titles and URLs pages report.
+
+M5 part 2's T0b wrote these tests before the code (D177, D178, D179), and
+names in them the model's API as the tests expect it; the code may yet
+name it otherwise, and the tests follow:
+
+- a row holds its pages in order, first on the left, as `pages: Vec<Page>`,
+  one to `MAX_PAGES` (3) of them; `left` and `right` are gone;
+- `Side` is gone: the focus is a place in the row, from 0 at the left.
+  `click(at)` focuses the page at place `at`, and `focus_at` gives the
+  selected row's index and the focused place;
+- `move_page(page, row, at)` puts a page at place `at` of `row`: its own
+  row, to reorder it (D178), or another, to join it (D179). It replaces
+  `pair`;
+- `move_out(page, to)` takes a page out of its row into a new row of its
+  own at place `to` of the list (D179). It replaces `unpair`, which is
+  gone with the pane's unpair button.
 
 ### Fixtures
 
@@ -43,11 +60,18 @@ fn page(id: &str, kind: Kind) -> Page {
 }
 ```
 
-`row` makes a row.
+`row_with` makes a row of the pages given, in order; `row` makes one of one
+page, or two, which most tests need.
+
+```rust
+fn row_with(id: &str, folder: &str, pages: Vec<Page>) -> Row {
+    Row { id: id.to_string(), folder: folder.to_string(), pages }
+}
+```
 
 ```rust
 fn row(id: &str, folder: &str, left: Page, right: Option<Page>) -> Row {
-    Row { id: id.to_string(), folder: folder.to_string(), left, right }
+    row_with(id, folder, std::iter::once(left).chain(right).collect())
 }
 ```
 
@@ -86,6 +110,53 @@ fn sample() -> Navigator {
 }
 ```
 
+The tests of rows of three (D177) start from these, all web pages:
+
+| Row  | Folder  | Pages              |
+|------|---------|--------------------|
+| `t1` |         | `a1`, `a2`, `a3`   |
+| `t2` |         | `b1`               |
+| `t3` |         | `c1`, `c2`         |
+| `t4` | `Local` | `d1`               |
+
+So there is a full row, a row with room for two more, one with room for
+one, and a row in a folder.
+
+```rust
+fn three_rows() -> Vec<Row> {
+    let pages = |ids: &[&str]| ids.iter().map(|id| page(id, Kind::Page)).collect();
+    vec![
+        row_with("t1", "", pages(&["a1", "a2", "a3"])),
+        row_with("t2", "", pages(&["b1"])),
+        row_with("t3", "", pages(&["c1", "c2"])),
+        row_with("t4", "Local", pages(&["d1"])),
+    ]
+}
+```
+
+```rust
+fn three() -> Navigator {
+    Navigator::from_rows(three_rows())
+}
+```
+
+`shape` is the rows as their ids and their pages' ids, in order, which is
+what most of those tests compare.
+
+```rust
+fn shape(n: &Navigator) -> Vec<(String, Vec<String>)> {
+    n.rows().iter().map(|r| (r.id.clone(), page_ids(r))).collect()
+}
+```
+
+`want` writes a shape out by hand.
+
+```rust
+fn want(rows: &[(&str, &[&str])]) -> Vec<(String, Vec<String>)> {
+    rows.iter().map(|(r, ps)| (r.to_string(), ps.iter().map(|p| p.to_string()).collect())).collect()
+}
+```
+
 Small helpers: the row ids in order, a row's page ids, a row by id, and the
 focused page's id.
 
@@ -97,11 +168,7 @@ fn row_ids(n: &Navigator) -> Vec<String> {
 
 ```rust
 fn page_ids(r: &Row) -> Vec<String> {
-    let mut v = vec![r.left.id.clone()];
-    if let Some(p) = &r.right {
-        v.push(p.id.clone());
-    }
-    v
+    r.pages.iter().map(|p| p.id.clone()).collect()
 }
 ```
 
@@ -117,19 +184,20 @@ fn focused(n: &Navigator) -> Option<String> {
 }
 ```
 
-`focus` gives the side that has the focus, or Left with nothing selected.
-The navigator doesn't show the side, only the focused page, and in a single
-row the page is the same on either side; the tests read the side through the
-private `focus_at` so that they can check a single row never keeps Right.
+`focus` gives the place that has the focus, 0 being the row's first page,
+or 0 with nothing selected. The navigator doesn't show the place, only the
+focused page; the tests read the place through the private `focus_at` so
+that they can check it always names a page of the row: a single page is
+the whole row, so a single row's focus is always 0.
 
 ```rust
-fn focus(n: &Navigator) -> Side {
-    n.focus_at().map_or(Side::Left, |(_, side)| side)
+fn focus(n: &Navigator) -> usize {
+    n.focus_at().map_or(0, |(_, at)| at)
 }
 ```
 
 A snapshot of everything observable, for checking that an operation changed
-nothing. The focus side is included only when a row is selected, since it
+nothing. The focused place is included only when a row is selected, since it
 means nothing otherwise.
 
 ```rust
@@ -137,7 +205,7 @@ means nothing otherwise.
 struct Snapshot {
     rows: Vec<Row>,
     selected: Option<String>,
-    focus: Option<Side>,
+    focus: Option<usize>,
     focused: Option<String>,
 }
 ```
@@ -152,39 +220,47 @@ fn snap(n: &Navigator) -> Snapshot {
 }
 ```
 
-### A row holds one or two pages, never more
+### A row holds one, two or three pages, never more (D177)
 
-A row's type holds a left page and an optional right one, so it can't hold
-three or none. What is left to test is that no operation tries: pairing into
-a two-page row, on either side, is refused and changes nothing, with page and
-row in the same folder so that the full row is the only reason. As a
-positive control, pairing into a single row succeeds, and pairing into it
-again once it is a pair is refused. This fails if `pair` stops checking that
-the target row has a free side, which would overwrite a page.
+A row's pages are a list, so its type no longer stops a fourth page or
+none: the operations must. Moving a page into the full row `t1`, at each of
+its places and past them, is refused and changes nothing; so is moving one
+into `t3` once it is full. Page and row are in the same folder, so the full
+row is the only reason. As a positive control, moving a page into the pair
+`t3` succeeds, making a row of three, and the full row still takes a
+reorder of its own pages (D178). This fails if `move_page` stops checking
+that the row it joins has room, or if `MAX_PAGES` isn't 3.
 
 ```rust
 #[test]
-fn a_row_never_holds_three_pages() {
-    let mut n = sample();
+fn a_row_never_holds_more_than_three_pages() {
+    assert_eq!(MAX_PAGES, 3);
+    let mut n = three();
     let before = snap(&n);
-    assert!(!n.pair("e3", "r2", Side::Left));
-    assert!(!n.pair("e3", "r2", Side::Right));
-    assert_eq!(snap(&n), before);
-
-    assert!(n.pair("e2", "r3", Side::Right));
-    assert_eq!(page_ids(get(&n, "r3")), ["e3", "e2"]);
-    let before = snap(&n);
-    for side in [Side::Left, Side::Right] {
-        assert!(!n.pair("e1", "r3", side));
+    for at in 0..=4 {
+        assert!(!n.move_page("b1", "t1", at), "into the full row at {at}");
+        assert!(!n.move_page("c2", "t1", at), "from a pair into the full row at {at}");
     }
     assert_eq!(snap(&n), before);
+
+    assert!(n.move_page("b1", "t3", 2));
+    assert_eq!(page_ids(get(&n, "t3")), ["c1", "c2", "b1"]);
+    let before = snap(&n);
+    for at in 0..=3 {
+        assert!(!n.move_page("a1", "t3", at), "into t3, now full, at {at}");
+    }
+    assert_eq!(snap(&n), before);
+    assert!(n.move_page("a1", "t1", 2), "control: a full row reorders its own pages");
+    for r in n.rows() {
+        assert!((1..=MAX_PAGES).contains(&r.pages.len()), "{} holds {:?}", r.id, page_ids(r));
+    }
 }
 ```
 
 ### At most one row is selected
 
 A new navigator and a loaded one have nothing selected (D54), and a loaded
-one keeps its rows as given. With nothing selected, `focus` is Left.
+one keeps its rows as given. With nothing selected, `focus` is 0.
 `select` of a known row selects it, and selecting another replaces it; an
 unknown row returns false and leaves the selection alone. This fails if a
 navigator starts with a row selected, or if `select` accepts an unknown row
@@ -196,13 +272,13 @@ fn selection_is_one_row_or_none() {
     let n = Navigator::new();
     assert!(n.rows().is_empty());
     assert_eq!(n.selected(), None);
-    assert_eq!(focus(&n), Side::Left);
+    assert_eq!(focus(&n), 0);
     assert!(n.focused_page().is_none());
 
     let mut n = sample();
     assert_eq!(n.rows(), sample_rows().as_slice());
     assert_eq!(n.selected(), None);
-    assert_eq!(focus(&n), Side::Left);
+    assert_eq!(focus(&n), 0);
     assert!(n.focused_page().is_none());
 
     assert!(n.select("r2"));
@@ -216,9 +292,9 @@ fn selection_is_one_row_or_none() {
 
 ### What is shown
 
-`shown` is the selected row's pages, left first: nothing with nothing
-selected, one page for a single row, two for a pair. This fails if `shown`
-gives anything else.
+`shown` is the selected row's pages, in order: nothing with nothing
+selected, one page for a single row, two for a pair, three for a full row.
+This fails if `shown` gives anything else.
 
 ```rust
 #[test]
@@ -229,113 +305,136 @@ fn shown_is_the_selected_rows_pages() {
     assert_eq!(n.shown(), ["e3"]);
     n.select("r2");
     assert_eq!(n.shown(), ["e1", "e2"]);
+    let mut n = three();
+    n.select("t1");
+    assert_eq!(n.shown(), ["a1", "a2", "a3"]);
 }
 ```
 
 ### The focus
 
-A single-page row counts as both sides: whichever half is clicked, its only
-page is focused, and `focus` stays Left. No hidden side is kept for a
-single row, so nothing remembered there can decide the focus later. This
-fails if `click` keeps Right on a single row.
+The focus is a place in the selected row, the page clicked last (D38, made
+a place for rows of three). A single page is the whole row: whichever
+place a click names, its only page is focused, and `focus` stays 0. No
+hidden place is kept for a single row, so nothing remembered there can
+decide the focus later. This fails if `click` keeps a place past the row's
+last page.
 
 ```rust
 #[test]
-fn a_single_row_counts_as_both_sides() {
+fn a_single_page_is_the_whole_row() {
     let mut n = sample();
     assert!(n.select("r1"));
     assert_eq!(focused(&n).as_deref(), Some("p1"));
-    n.click(Side::Right);
-    assert_eq!(focus(&n), Side::Left);
-    assert_eq!(focused(&n).as_deref(), Some("p1"));
-    n.click(Side::Left);
-    assert_eq!(focus(&n), Side::Left);
-    assert_eq!(focused(&n).as_deref(), Some("p1"));
+    for at in [1, 2, 0] {
+        n.click(at);
+        assert_eq!(focus(&n), 0, "clicked {at}");
+        assert_eq!(focused(&n).as_deref(), Some("p1"), "clicked {at}");
+    }
 }
 ```
 
-When one half of the selected pair closes, the row left is a single row, so
-the focus is Left, whichever half was clicked and whichever half closed.
-This fails if closing leaves the focus on Right in a row that is no longer a
-pair.
+When one page of the selected pair closes, the row left is a single row, so
+the focus is 0 and on the page left, whichever page was clicked and
+whichever closed. This fails if closing leaves the focus on a place the row
+no longer has.
 
 ```rust
 #[test]
-fn closing_half_of_the_selected_pair_leaves_the_focus_left() {
+fn closing_half_of_the_selected_pair_leaves_the_focus_on_the_page_left() {
     for (closing, staying) in [("e1", "e2"), ("e2", "e1")] {
-        for clicked in [Side::Left, Side::Right] {
+        for clicked in [0, 1] {
             let mut n = sample();
             assert!(n.select("r2"));
             n.click(clicked);
             assert!(n.close(closing));
-            assert_eq!(focus(&n), Side::Left, "{closing} closed, {clicked:?} clicked");
-            assert_eq!(focused(&n).as_deref(), Some(staying), "{closing} closed, {clicked:?} clicked");
+            assert_eq!(focus(&n), 0, "{closing} closed, {clicked} clicked");
+            assert_eq!(focused(&n).as_deref(), Some(staying), "{closing} closed, {clicked} clicked");
         }
     }
 }
 ```
 
-Pairing a page into the selected row, a single row, focuses the dropped
-page, on whichever side it lands. A click on the single row beforehand makes
-no difference: the click on Right before a drop on Left, and the click on
-Left before a drop on Right, are the cases a remembered side would get
-wrong. This fails if pairing keeps the old focus instead of moving it to the
-dropped page.
+Moving a page into the selected row, single or a pair, focuses the moved
+page, at whichever place it lands, as pairing did. A click beforehand makes
+no difference: each place clicked, before each place dropped, is a case a
+remembered place would get wrong. This fails if joining keeps the old focus
+instead of moving it to the moved page.
 
 ```rust
 #[test]
-fn pairing_into_the_selected_row_focuses_the_dropped_page() {
-    for side in [Side::Left, Side::Right] {
-        for clicked in [Side::Left, Side::Right] {
-            let mut n = sample();
-            assert!(n.select("r1"));
-            n.click(clicked);
-            assert!(n.pair("p2", "r1", side));
-            assert_eq!(n.selected(), Some("r1"), "dropped {side:?}, {clicked:?} clicked");
-            assert_eq!(focus(&n), side, "dropped {side:?}, {clicked:?} clicked");
-            assert_eq!(focused(&n).as_deref(), Some("p2"), "dropped {side:?}, {clicked:?} clicked");
+fn joining_the_selected_row_focuses_the_moved_page() {
+    for (into, size) in [("t2", 1), ("t3", 2)] {
+        for at in 0..=size {
+            for clicked in 0..size {
+                let mut n = three();
+                assert!(n.select(into));
+                n.click(clicked);
+                assert!(n.move_page("a2", into, at));
+                let case = format!("into {into} at {at}, {clicked} clicked");
+                assert_eq!(n.selected(), Some(into), "{case}");
+                assert_eq!(focus(&n), at, "{case}");
+                assert_eq!(focused(&n).as_deref(), Some("a2"), "{case}");
+            }
         }
     }
 }
 ```
 
-In a pair, a click moves the focus to the half clicked, and back. This
-fails if `click` stops moving the focus in a pair.
+In a pair and in a row of three, a click moves the focus to the page
+clicked, and back; a click past the last page focuses the last. This fails
+if `click` stops moving the focus, or a click past the end leaves the focus
+on no page.
 
 ```rust
 #[test]
 fn a_click_moves_the_focus() {
     let mut n = sample();
     assert!(n.select("r2"));
-    assert_eq!(focus(&n), Side::Left);
+    assert_eq!(focus(&n), 0);
     assert_eq!(focused(&n).as_deref(), Some("e1"));
-    n.click(Side::Right);
-    assert_eq!(focus(&n), Side::Right);
+    n.click(1);
+    assert_eq!(focus(&n), 1);
     assert_eq!(focused(&n).as_deref(), Some("e2"));
-    n.click(Side::Left);
-    assert_eq!(focus(&n), Side::Left);
+    n.click(0);
+    assert_eq!(focus(&n), 0);
     assert_eq!(focused(&n).as_deref(), Some("e1"));
+
+    let mut n = three();
+    assert!(n.select("t1"));
+    for (at, page) in [(2, "a3"), (1, "a2"), (0, "a1"), (2, "a3")] {
+        n.click(at);
+        assert_eq!((focus(&n), focused(&n).as_deref()), (at, Some(page)), "clicked {at}");
+    }
+    n.click(7);
+    assert_eq!((focus(&n), focused(&n).as_deref()), (2, Some("a3")), "clicked past the last page");
 }
 ```
 
-Selecting another row puts the focus on its left, including when coming back
-to a pair whose right half had the focus. The control is that the focus was
-on the right before. This fails if a row remembers its focus across a change
-of selection.
+Selecting another row puts the focus on its first page, including when
+coming back to a row whose second or third page had the focus. The control
+is that the focus was elsewhere before. This fails if a row remembers its
+focus across a change of selection.
 
 ```rust
 #[test]
-fn selecting_another_row_focuses_its_left() {
+fn selecting_another_row_focuses_its_first_page() {
     let mut n = sample();
     assert!(n.select("r2"));
-    n.click(Side::Right);
-    assert_eq!(focus(&n), Side::Right);
+    n.click(1);
+    assert_eq!(focus(&n), 1);
     assert!(n.select("r4"));
-    assert_eq!(focus(&n), Side::Left);
+    assert_eq!(focus(&n), 0);
     assert_eq!(focused(&n).as_deref(), Some("p2"));
     assert!(n.select("r2"));
-    assert_eq!(focus(&n), Side::Left);
+    assert_eq!(focus(&n), 0);
     assert_eq!(focused(&n).as_deref(), Some("e1"));
+
+    let mut n = three();
+    assert!(n.select("t1"));
+    n.click(2);
+    assert!(n.select("t3") && n.select("t1"));
+    assert_eq!((focus(&n), focused(&n).as_deref()), (0, Some("a1")));
 }
 ```
 
@@ -353,19 +452,19 @@ folder, or leaves the old selection or focus.
 fn new_makes_a_selected_launcher_row_after_the_last_top_level_row() {
     let mut n = sample();
     assert!(n.select("r2"));
-    n.click(Side::Right);
+    n.click(1);
     let id = n.new_launcher();
     assert_eq!(n.rows().len(), 5);
     assert_eq!(&n.rows()[..2], &sample_rows()[..2]);
     assert_eq!(&n.rows()[3..], &sample_rows()[2..]);
     let last = &n.rows()[2];
-    assert_eq!(last.left.id, id);
-    assert_eq!(last.left, Page { id: id.clone(), title: String::new(), url: String::new(), kind: Kind::Launcher });
-    assert!(last.left.is_launcher());
+    assert_eq!(last.pages[0].id, id);
+    assert_eq!(last.pages[0], Page { id: id.clone(), title: String::new(), url: String::new(), kind: Kind::Launcher });
+    assert!(last.pages[0].is_launcher());
     assert_eq!(last.folder, "");
-    assert!(last.right.is_none());
+    assert!(last.pages.len() == 1);
     assert_eq!(n.selected(), Some(last.id.as_str()));
-    assert_eq!(focus(&n), Side::Left);
+    assert_eq!(focus(&n), 0);
     assert_eq!(focused(&n), Some(id));
 
     let mut empty = Navigator::new();
@@ -417,7 +516,7 @@ fn choosing_terminal_makes_only_the_launcher_a_terminal_in_its_row() {
     assert_eq!(&n.rows()[3..], &before[3..]);
     let last = &n.rows()[2];
     assert_eq!(last.id, row);
-    assert_eq!(last.left, Page { id: id.clone(), title: String::new(), url: String::new(), kind: Kind::Terminal });
+    assert_eq!(last.pages[0], Page { id: id.clone(), title: String::new(), url: String::new(), kind: Kind::Terminal });
     assert_eq!(n.selected(), Some(row.as_str()));
     assert_eq!(focused(&n), Some(id.clone()));
 
@@ -541,7 +640,7 @@ fn a_page_opened_with_no_address_is_not_the_launcher() {
     assert!(!n.dropped(&id, &["file:///a.html".to_string()]));
     assert_eq!(n.rows(), before.as_slice());
     let text = n.to_toml();
-    assert!(text.starts_with("version = 3\n") && text.contains("url = \"\"\nkind = \"page\""), "written as a web page\n{text}");
+    assert!(text.starts_with("version = 4\n") && text.contains("url = \"\"\nkind = \"page\""), "written as a web page\n{text}");
     let again = reload(&n);
     assert_eq!(again.page(&id), Some(&born), "read back as the web page it was");
     assert_eq!(again.to_toml(), text);
@@ -566,30 +665,42 @@ fn a_typed_url_navigates_the_focused_page_even_a_terminal() {
     let mut want = sample_rows();
     assert_eq!(n.typed("https://a.example/"), "p1");
     let r1 = &n.rows()[0];
-    assert_eq!(r1.left.kind, Kind::Page);
-    assert_eq!(r1.left.url, "https://a.example/");
-    assert_eq!(r1.left.title, "");
-    want[0].left.kind = Kind::Page;
-    want[0].left.url = "https://a.example/".to_string();
-    want[0].left.title = String::new();
+    assert_eq!(r1.pages[0].kind, Kind::Page);
+    assert_eq!(r1.pages[0].url, "https://a.example/");
+    assert_eq!(r1.pages[0].title, "");
+    want[0].pages[0].kind = Kind::Page;
+    want[0].pages[0].url = "https://a.example/".to_string();
+    want[0].pages[0].title = String::new();
     assert_eq!(n.rows(), want.as_slice());
     assert_eq!(n.selected(), Some("r1"));
     assert_eq!(focused(&n).as_deref(), Some("p1"));
 
     // In a pair, the focused half is the one navigated.
     assert!(n.select("r2"));
-    n.click(Side::Right);
+    n.click(1);
     assert_eq!(n.typed("https://b.example/"), "e2");
     let r2 = get(&n, "r2");
-    assert_eq!(r2.left, page("e1", Kind::Page));
+    assert_eq!(r2.pages[0], page("e1", Kind::Page));
     let mut e2 = page("e2", Kind::Page);
     e2.url = "https://b.example/".to_string();
     e2.title = String::new();
-    assert_eq!(r2.right.as_ref(), Some(&e2));
+    assert_eq!(r2.pages.get(1), Some(&e2));
     assert_eq!(r2.folder, "Local");
     assert_eq!(n.rows().len(), 4);
-    assert_eq!(focus(&n), Side::Right);
+    assert_eq!(focus(&n), 1);
     assert_eq!(focused(&n).as_deref(), Some("e2"));
+
+    // In a row of three, the focused page, at any place, is the one navigated.
+    for (at, id) in [(2, "a3"), (1, "a2")] {
+        let mut n = three();
+        assert!(n.select("t1"));
+        n.click(at);
+        assert_eq!(n.typed("https://c.example/"), id);
+        let t1 = get(&n, "t1");
+        assert_eq!(page_ids(t1), ["a1", "a2", "a3"]);
+        assert_eq!(t1.pages[at].url, "https://c.example/");
+        assert!(t1.pages.iter().filter(|p| p.id != id).all(|p| p.url != "https://c.example/"));
+    }
 }
 ```
 
@@ -607,11 +718,11 @@ fn a_typed_url_with_nothing_selected_makes_a_new_row() {
     assert_eq!(&n.rows()[..2], &sample_rows()[..2]);
     assert_eq!(&n.rows()[3..], &sample_rows()[2..]);
     let last = &n.rows()[2];
-    assert_eq!(last.left.id, id);
-    assert_eq!(last.left.kind, Kind::Page);
-    assert_eq!(last.left.url, "https://c.example/");
+    assert_eq!(last.pages[0].id, id);
+    assert_eq!(last.pages[0].kind, Kind::Page);
+    assert_eq!(last.pages[0].url, "https://c.example/");
     assert_eq!(last.folder, "");
-    assert!(last.right.is_none());
+    assert!(last.pages.len() == 1);
     assert_eq!(n.selected(), Some(last.id.as_str()));
     assert_eq!(focused(&n), Some(id));
 
@@ -720,7 +831,7 @@ fn rows_that_interleave_folders_are_read_grouped() {
     assert_eq!(again.rows(), n.rows(), "the grouped rows are what is saved");
 
     let n = Navigator::from_toml(VERSION_1).unwrap();
-    assert_eq!(n.rows().iter().map(|r| r.left.id.as_str()).collect::<Vec<_>>(), ["e1", "e5", "e2"]);
+    assert_eq!(n.rows().iter().map(|r| r.pages[0].id.as_str()).collect::<Vec<_>>(), ["e1", "e5", "e2"]);
     assert_grouped(&n, "version 1");
 }
 ```
@@ -750,7 +861,7 @@ fn moving_a_row_reorders_and_clamps() {
 
     let mut n = sample();
     assert!(n.select("r2"));
-    n.click(Side::Right);
+    n.click(1);
     assert!(n.move_row("r4", 0));
     assert_eq!(row_ids(&n), ["r4", "r1", "r2", "r3"]);
     assert!(n.move_row("r2", 3));
@@ -795,178 +906,289 @@ fn a_move_past_its_folders_rows_keeps_the_order() {
 }
 ```
 
-### Pairing
+### Joining a row (D179)
 
-A single page paired into a single row lands on the side given, and its old
-row, now empty, disappears. This fails if the side is ignored or swapped, or
-if the emptied row is left behind.
-
-```rust
-#[test]
-fn pairing_moves_a_page_onto_the_side_given() {
-    let mut n = sample();
-    assert!(n.pair("p2", "r1", Side::Left));
-    assert_eq!(row_ids(&n), ["r1", "r2", "r3"]);
-    assert_eq!(page_ids(get(&n, "r1")), ["p2", "p1"]);
-
-    let mut n = sample();
-    assert!(n.pair("p2", "r1", Side::Right));
-    assert_eq!(page_ids(get(&n, "r1")), ["p1", "p2"]);
-    assert_eq!(get(&n, "r1").right.as_ref().unwrap(), &page("p2", Kind::Page));
-}
-```
-
-A page taken out of a pair leaves a single row in the same place, with the
-remaining page on the left, whichever half was taken. The pages are moved
-whole. This fails if taking the left page leaves the row with only a right
-page, or if the row is removed.
+`move_page(page, row, at)` with another row than the page's own: the page
+joins `row` at place `at`, counted in the row as it ends up, and leaves its
+old row, which disappears if it is left empty. Here every place of a
+single row (0 and 1) and of a pair (0, 1 and 2) is tried, from a single
+row (whose row goes) and from a pair (which keeps its other page). The
+pages are moved whole. This fails if the place is ignored, counted from the
+other end, or off by one, if the emptied row is left behind, or if the
+page left behind in a pair moves.
 
 ```rust
 #[test]
-fn pairing_out_of_a_pair_leaves_a_single_row() {
-    let mut n = sample();
-    assert!(n.pair("e2", "r3", Side::Right));
-    assert_eq!(row_ids(&n), ["r1", "r4", "r2", "r3"]);
-    assert_eq!(page_ids(get(&n, "r2")), ["e1"]);
-    assert_eq!(page_ids(get(&n, "r3")), ["e3", "e2"]);
-
-    let mut n = sample();
-    assert!(n.pair("e1", "r3", Side::Left));
-    assert_eq!(row_ids(&n), ["r1", "r4", "r2", "r3"]);
-    assert_eq!(get(&n, "r2").left, page("e2", Kind::Page));
-    assert!(get(&n, "r2").right.is_none());
-    assert_eq!(page_ids(get(&n, "r3")), ["e1", "e3"]);
-}
-```
-
-When the page was the selected row's only page, that row disappears, the
-row it was paired into becomes selected, and the focus is on the side where
-it was dropped. This fails if the selection is left on the row that went,
-which would leave nothing shown.
-
-```rust
-#[test]
-fn pairing_the_selected_rows_only_page_selects_its_new_row() {
-    for side in [Side::Left, Side::Right] {
-        let mut n = sample();
-        assert!(n.select("r4"));
-        assert!(n.pair("p2", "r1", side));
-        assert_eq!(n.selected(), Some("r1"));
-        assert_eq!(focus(&n), side);
-        assert_eq!(focused(&n).as_deref(), Some("p2"));
+fn joining_puts_the_page_at_the_place_given() {
+    let cases: [(&str, &str, usize, &[(&str, &[&str])]); 5] = [
+        ("b1", "t3", 0, &[("t1", &["a1", "a2", "a3"]), ("t3", &["b1", "c1", "c2"]), ("t4", &["d1"])]),
+        ("b1", "t3", 1, &[("t1", &["a1", "a2", "a3"]), ("t3", &["c1", "b1", "c2"]), ("t4", &["d1"])]),
+        ("b1", "t3", 2, &[("t1", &["a1", "a2", "a3"]), ("t3", &["c1", "c2", "b1"]), ("t4", &["d1"])]),
+        ("c1", "t2", 0, &[("t1", &["a1", "a2", "a3"]), ("t2", &["c1", "b1"]), ("t3", &["c2"]), ("t4", &["d1"])]),
+        ("c2", "t2", 1, &[("t1", &["a1", "a2", "a3"]), ("t2", &["b1", "c2"]), ("t3", &["c1"]), ("t4", &["d1"])]),
+    ];
+    for (p, r, at, rows) in cases {
+        let mut n = three();
+        assert!(n.move_page(p, r, at), "{p} into {r} at {at}");
+        assert_eq!(shape(&n), want(rows), "{p} into {r} at {at}");
+        assert_eq!(n.page(p), Some(&page(p, Kind::Page)), "{p} moved whole");
     }
 }
 ```
 
-When the page left a selected pair, the pair, now a single row, stays
-selected with the focus on Left, whichever half was focused and whichever
-half left. This fails if the selection follows the page out, or the focus
-stays on Right.
+A place past the end of the row is its last place, as `move_row` clamps
+its own. This fails if a large place panics, or puts the page anywhere but
+last.
 
 ```rust
 #[test]
-fn pairing_out_of_the_selected_pair_keeps_it_selected() {
-    for (leaving, staying) in [("e1", "e2"), ("e2", "e1")] {
-        for clicked in [Side::Left, Side::Right] {
-            let mut n = sample();
-            assert!(n.select("r2"));
-            n.click(clicked);
-            assert!(n.pair(leaving, "r3", Side::Right));
-            assert_eq!(n.selected(), Some("r2"), "{leaving} left, {clicked:?} clicked");
-            assert_eq!(focus(&n), Side::Left, "{leaving} left, {clicked:?} clicked");
-            assert_eq!(focused(&n).as_deref(), Some(staying), "{leaving} left, {clicked:?} clicked");
+fn joining_past_the_end_puts_the_page_last() {
+    for at in [3, 4, 99] {
+        let mut n = three();
+        assert!(n.move_page("b1", "t3", at), "at {at}");
+        assert_eq!(page_ids(get(&n, "t3")), ["c1", "c2", "b1"], "at {at}");
+    }
+}
+```
+
+When the moved page was the selected row's only page, that row disappears,
+the row it joined becomes selected, and the focus is on the moved page.
+This fails if the selection is left on the row that went, which would leave
+nothing shown.
+
+```rust
+#[test]
+fn joining_from_the_selected_single_row_selects_its_new_row() {
+    for at in 0..=2 {
+        let mut n = three();
+        assert!(n.select("t2"));
+        assert!(n.move_page("b1", "t3", at));
+        assert_eq!(n.selected(), Some("t3"), "at {at}");
+        assert_eq!((focus(&n), focused(&n).as_deref()), (at, Some("b1")), "at {at}");
+    }
+}
+```
+
+Joining is refused, with nothing changed, into a full row (D179: a full row
+only offers above and below), into a row in another folder (G15), and with
+an unknown page or row. The positive control is that after all of them a
+join still succeeds. This fails if any of these checks is dropped from
+`move_page`, or if a refused move changes something before refusing.
+
+```rust
+#[test]
+fn joining_is_refused_where_it_cannot_apply() {
+    let mut n = three();
+    assert!(n.select("t3"));
+    n.click(1);
+    let before = snap(&n);
+    let refused = [
+        ("b1", "t1", 1), // into the full row
+        ("c2", "t1", 3), // into the full row, at its end
+        ("d1", "t2", 0), // Local into the top level
+        ("b1", "t4", 1), // top level into Local
+        ("x9", "t2", 0), // unknown page
+        ("b1", "x9", 0), // unknown row
+    ];
+    for (p, r, at) in refused {
+        assert!(!n.move_page(p, r, at), "move_page({p}, {r}, {at})");
+        assert_eq!(snap(&n), before, "move_page({p}, {r}, {at})");
+    }
+    assert!(n.move_page("b1", "t3", 0));
+}
+```
+
+### Reordering a row (D178)
+
+`move_page` with the page's own row moves it to place `at` within the row,
+counted in the row as it ends up, as `move_row`'s place is: every page of
+a pair and of a row of three is moved to every place. The row keeps its
+id and its other pages in their order, and nothing else changes. A place
+past the end is the last. This fails if a reorder is refused, as a join
+into a full row is, if it is read as "insert before", or if it touches
+another row.
+
+```rust
+#[test]
+fn a_page_moves_to_any_place_in_its_own_row() {
+    let cases: [(&str, &[&str]); 2] = [("t3", &["c1", "c2"]), ("t1", &["a1", "a2", "a3"])];
+    for (r, ids) in cases {
+        for from in 0..ids.len() {
+            for at in 0..ids.len() + 2 {
+                let mut order: Vec<&str> = ids.to_vec();
+                let p = order.remove(from);
+                order.insert(at.min(order.len()), p);
+                let mut n = three();
+                let mut others = shape(&n);
+                others.retain(|(id, _)| id != r);
+                assert!(n.move_page(p, r, at), "{p} to {at} in {r}");
+                assert_eq!(page_ids(get(&n, r)), order, "{p} to {at} in {r}");
+                let mut rest = shape(&n);
+                rest.retain(|(id, _)| id != r);
+                assert_eq!(rest, others, "{p} to {at} in {r}: other rows");
+                assert_eq!(row_ids(&n), row_ids(&three()), "{p} to {at} in {r}: the rows' order");
+            }
         }
     }
 }
 ```
 
-Pairing is refused, with nothing changed, into a two-page row, into the
-page's own row, into a row in another folder (G15), and with an unknown page
-or row. The positive control is that after all of them a valid pairing still
-succeeds. This fails if any of these checks is dropped from `pair`, or if a
-refused pairing changes something before refusing.
+A single row's page moved within its own row stays where it is: the call
+changes nothing.
 
 ```rust
 #[test]
-fn pairing_is_refused_where_it_cannot_apply() {
-    let mut n = sample();
-    assert!(n.select("r2"));
-    n.click(Side::Right);
+fn a_single_rows_page_moved_within_its_row_changes_nothing() {
+    let mut n = three();
+    assert!(n.select("t2"));
     let before = snap(&n);
-    let refused = [
-        ("p2", "r2", Side::Left),  // into a pair
-        ("p1", "r1", Side::Right), // into its own single row
-        ("e1", "r2", Side::Right), // into its own pair
-        ("e3", "r1", Side::Left),  // Local into the top level
-        ("p2", "r3", Side::Right), // top level into Local
-        ("x9", "r1", Side::Left),  // unknown page
-        ("p2", "x9", Side::Left),  // unknown row
-    ];
-    for (p, r, side) in refused {
-        assert!(!n.pair(p, r, side), "pair({p}, {r}, {side:?})");
-        assert_eq!(snap(&n), before, "pair({p}, {r}, {side:?})");
+    for at in 0..3 {
+        n.move_page("b1", "t2", at);
+        assert_eq!(snap(&n), before, "at {at}");
     }
-    assert!(n.pair("p2", "r1", Side::Right));
 }
 ```
 
-### Unpairing
+### Leaving a row (D179)
 
-A pair becomes two single rows in its place, left page first, both in the
-pair's folder. The left page stays in the original row, which keeps its id;
-the right page goes into a new row, with a new id, right after it. On a
-single row, or an unknown one, it is refused. This fails if the order or the
-folder is wrong, if the new row reuses an id, or if a single row is
-"unpaired".
+`move_out(page, to)` takes a page out of its row into a new row of its own
+at place `to` of the list, counted in the list as it ends up, as
+`move_row`'s place is. The new row has a new id and the old row's folder;
+the old row keeps its other pages, in order, and its id. Here a page leaves
+a pair and a row of three, from each place, into the gaps above, between
+and below other rows, and right next to its own row. This fails if the new
+row goes anywhere else, reuses an id, takes another folder, or if the pages
+left behind change order.
 
 ```rust
 #[test]
-fn unpairing_makes_two_rows_left_first() {
-    let mut n = sample();
-    let before_ids: HashSet<String> = row_ids(&n).into_iter().collect();
-    assert!(n.unpair("r2"));
-    let rows = n.rows();
-    assert_eq!(rows.len(), 5);
-    assert_eq!(&rows[..2], &sample_rows()[..2]);
-    assert_eq!(rows[2].left, page("e1", Kind::Page));
-    assert_eq!(rows[3].left, page("e2", Kind::Page));
-    assert!(rows[2].right.is_none() && rows[3].right.is_none());
-    assert_eq!(rows[2].folder, "Local");
-    assert_eq!(rows[3].folder, "Local");
-    assert_eq!(&rows[4..], &sample_rows()[3..]);
-    assert_eq!(rows[2].id, "r2");
-    assert!(!before_ids.contains(&rows[3].id), "the new row's id {} is new", rows[3].id);
+fn leaving_a_row_makes_a_new_row_at_the_place_given() {
+    let cases: [(&str, usize, &[(&str, &[&str])]); 6] = [
+        ("a1", 0, &[("*", &["a1"]), ("t1", &["a2", "a3"]), ("t2", &["b1"]), ("t3", &["c1", "c2"]), ("t4", &["d1"])]),
+        ("a2", 1, &[("t1", &["a1", "a3"]), ("*", &["a2"]), ("t2", &["b1"]), ("t3", &["c1", "c2"]), ("t4", &["d1"])]),
+        ("a3", 3, &[("t1", &["a1", "a2"]), ("t2", &["b1"]), ("t3", &["c1", "c2"]), ("*", &["a3"]), ("t4", &["d1"])]),
+        ("c1", 0, &[("*", &["c1"]), ("t1", &["a1", "a2", "a3"]), ("t2", &["b1"]), ("t3", &["c2"]), ("t4", &["d1"])]),
+        ("c2", 2, &[("t1", &["a1", "a2", "a3"]), ("t2", &["b1"]), ("*", &["c2"]), ("t3", &["c1"]), ("t4", &["d1"])]),
+        ("c2", 3, &[("t1", &["a1", "a2", "a3"]), ("t2", &["b1"]), ("t3", &["c1"]), ("*", &["c2"]), ("t4", &["d1"])]),
+    ];
+    for (p, to, rows) in cases {
+        let mut n = three();
+        let ids_before: HashSet<String> = row_ids(&n).into_iter().chain(all_page_ids(&n)).collect();
+        assert!(n.move_out(p, to), "{p} out to {to}");
+        let got = shape(&n);
+        let new = &got[rows.iter().position(|(r, _)| *r == "*").unwrap()].0;
+        assert!(!ids_before.contains(new), "{p} out to {to}: the new row's id {new} is new");
+        let rows: Vec<(&str, &[&str])> = rows.iter().map(|(r, ps)| (if *r == "*" { new.as_str() } else { *r }, *ps)).collect();
+        assert_eq!(got, want(&rows), "{p} out to {to}");
+        assert_eq!(get(&n, new).folder, "", "{p} out to {to}: the old row's folder");
+    }
 
+    // In a folder, the new row is in it too.
+    let mut n = Navigator::from_rows(vec![row("t5", "Local", page("e1", Kind::Page), Some(page("e2", Kind::Page)))]);
+    assert!(n.move_out("e2", 1));
+    assert_eq!(n.rows()[1].folder, "Local");
+    assert_eq!(page_ids(&n.rows()[1]), ["e2"]);
+}
+```
+
+A page alone in its row, moved out, moves its row: the row keeps its id,
+and the list is as `move_row` would leave it. A place past the end is the
+last. Unknown pages are refused. This fails if a lone page's row is
+replaced by a new one, or left behind empty.
+
+```rust
+#[test]
+fn a_lone_page_moved_out_moves_its_row() {
+    for to in [0, 2, 3, 99] {
+        let mut n = three();
+        let mut m = three();
+        assert!(n.move_out("b1", to), "to {to}");
+        assert!(m.move_row("t2", to));
+        assert_eq!(shape(&n), shape(&m), "to {to}");
+    }
+    let mut n = three();
     let before = snap(&n);
-    assert!(!n.unpair("r1"));
-    assert!(!n.unpair("x9"));
+    assert!(!n.move_out("x9", 0));
     assert_eq!(snap(&n), before);
 }
 ```
 
-If the pair was selected, the original row stays selected, holding the left
-page, with the focus on Left, whichever half was focused. If another row was
-selected, it stays selected. This fails if unpairing moves the selection, or
-leaves the focus on Right in what is now a single row.
+### The focus follows moves
+
+When a page of the selected row moves within it, the moved page has the
+focus at its new place, as a page moved into the selected row does
+(`joining_the_selected_row_focuses_the_moved_page`): the focus is on a
+page, not a place, so the focused page reordered keeps it, and another page
+reordered takes it, as the page last acted on (D38). This fails if the
+focus stays on a place after its page has moved, or if a reorder of the
+selected row moves the selection.
 
 ```rust
 #[test]
-fn unpairing_the_selected_pair_keeps_its_left_selected() {
-    for clicked in [Side::Left, Side::Right] {
-        let mut n = sample();
-        assert!(n.select("r2"));
-        n.click(clicked);
-        assert!(n.unpair("r2"));
-        assert_eq!(n.selected(), Some("r2"), "{clicked:?} clicked");
-        assert_eq!(focus(&n), Side::Left, "{clicked:?} clicked");
-        assert_eq!(focused(&n).as_deref(), Some("e1"), "{clicked:?} clicked");
+fn the_focus_follows_a_reordered_page() {
+    for clicked in 0..3 {
+        for (from, at) in [(0, 2), (2, 0), (1, 2), (1, 0), (0, 1)] {
+            let mut n = three();
+            assert!(n.select("t1"));
+            n.click(clicked);
+            let moved = get(&n, "t1").pages[from].id.clone();
+            assert!(n.move_page(&moved, "t1", at));
+            let case = format!("{clicked} clicked, {from} to {at}");
+            assert_eq!(n.selected(), Some("t1"), "{case}");
+            assert_eq!(focused(&n), Some(moved.clone()), "{case}: the moved page has the focus");
+            assert_eq!(focus(&n), at, "{case}");
+        }
     }
+}
+```
 
-    let mut n = sample();
-    assert!(n.select("r4"));
-    assert!(n.unpair("r2"));
-    assert_eq!(n.selected(), Some("r4"));
-    assert_eq!(focused(&n).as_deref(), Some("p2"));
+When a page leaves the selected row, into another row or out into a new
+one, and the row still has pages, it stays selected (as pairing out of a
+pair did). The focus stays on its page if that page is still in the row,
+at the page's new place; if the focused page is the one that left, the
+focus is on the page now at its place, or on the last if it was last, as a
+close leaves it. This fails if the selection follows the page out, or the
+focus is left on a place the row no longer has, or on the wrong page.
+
+```rust
+#[test]
+fn leaving_the_selected_row_keeps_it_selected() {
+    // (clicked, leaving, the page focused after)
+    let cases = [(0, "a1", "a2"), (1, "a2", "a3"), (2, "a3", "a2"), (2, "a1", "a3"), (0, "a3", "a1"), (1, "a1", "a2")];
+    for (clicked, leaving, after) in cases {
+        for how in ["into t2", "out"] {
+            let mut n = three();
+            assert!(n.select("t1"));
+            n.click(clicked);
+            assert!(if how == "out" { n.move_out(leaving, 1) } else { n.move_page(leaving, "t2", 1) });
+            let case = format!("{clicked} clicked, {leaving} {how}");
+            assert_eq!(n.selected(), Some("t1"), "{case}");
+            assert_eq!(focused(&n).as_deref(), Some(after), "{case}");
+            assert_eq!(get(&n, "t1").pages[focus(&n)].id, after, "{case}");
+        }
+    }
+}
+```
+
+A selected row whose only page leaves into a new row is the same row,
+moved (`a_lone_page_moved_out_moves_its_row`), so it stays selected,
+focused on its page. Another row selected stays selected through any page
+moving out, with its focus. This fails if moving a page out moves the
+selection of a row it didn't come from.
+
+```rust
+#[test]
+fn moving_out_keeps_the_selection_by_row() {
+    let mut n = three();
+    assert!(n.select("t2"));
+    assert!(n.move_out("b1", 0));
+    assert_eq!((n.selected(), focused(&n).as_deref()), (Some("t2"), Some("b1")));
+
+    let mut n = three();
+    assert!(n.select("t3"));
+    n.click(1);
+    assert!(n.move_out("a2", 3));
+    assert_eq!((n.selected(), focus(&n), focused(&n).as_deref()), (Some("t3"), 1, Some("c2")));
 }
 ```
 
@@ -989,7 +1211,7 @@ fn a_new_page_goes_in_a_row_after_its_opener() {
     assert_eq!(row_ids(&n)[..3], ["r1", "r4", "r2"]);
     assert_eq!(row_ids(&n)[4..], ["r3"]);
     assert_eq!(new.folder, "Local");
-    assert_eq!((new.left.id.as_str(), new.left.url.as_str(), new.right.is_none()), (id.as_str(), "https://new.example/", true));
+    assert_eq!((new.pages[0].id.as_str(), new.pages[0].url.as_str(), new.pages.len() == 1), (id.as_str(), "https://new.example/", true));
     assert_eq!(n.selected(), Some(new.id.as_str()));
     assert_eq!(focused(&n), Some(id));
 
@@ -1016,22 +1238,52 @@ fn closing_removes_the_page_and_an_empty_row() {
     assert_eq!(row_ids(&n), ["r1", "r2", "r3"]);
     assert!(n.close("e1"));
     assert_eq!(row_ids(&n), ["r1", "r2", "r3"]);
-    assert_eq!(get(&n, "r2").left, page("e2", Kind::Page));
-    assert!(get(&n, "r2").right.is_none());
+    assert_eq!(get(&n, "r2").pages[0], page("e2", Kind::Page));
+    assert!(get(&n, "r2").pages.len() == 1);
     assert!(!n.close("p2"), "a closed page is gone");
+}
+```
+
+Closing a page of a row of three, at each place, leaves the other two in
+the row in their order, the row keeping its id and its place. With the row
+selected, the focus stays on its page if that page is still there, and if
+the focused page closed, it goes to the page now at its place, or the last
+if it was last: the neighbour, as tabs do (Q27), within the row. This fails
+if a close from a row of three reorders, loses or moves the pages left, or
+leaves the focus on a place the row no longer has.
+
+```rust
+#[test]
+fn closing_a_page_of_a_row_of_three_keeps_the_other_two() {
+    for (closing, left) in [("a1", ["a2", "a3"]), ("a2", ["a1", "a3"]), ("a3", ["a1", "a2"])] {
+        let mut n = three();
+        assert!(n.close(closing));
+        assert_eq!(row_ids(&n), row_ids(&three()), "{closing}");
+        assert_eq!(page_ids(get(&n, "t1")), left, "{closing}");
+    }
+    // (clicked, closing, the page focused after)
+    let cases = [(0, "a1", "a2"), (1, "a2", "a3"), (2, "a3", "a2"), (0, "a2", "a1"), (2, "a1", "a3"), (1, "a3", "a2")];
+    for (clicked, closing, after) in cases {
+        let mut n = three();
+        assert!(n.select("t1"));
+        n.click(clicked);
+        assert!(n.close(closing));
+        assert_eq!(n.selected(), Some("t1"), "{clicked} clicked, {closing} closed");
+        assert_eq!(focused(&n).as_deref(), Some(after), "{clicked} clicked, {closing} closed");
+    }
 }
 ```
 
 When the selected row disappears, a neighbouring row is selected, as tabs
 do (Q27): the next row, or the previous if it was the last, with the focus
-on its left, even if the right half was clicked before; with no rows left,
+on its first page, even if another was clicked before; with no rows left,
 nothing is (the empty view, D54). The controls: closing a page in another
-row leaves the selection alone, side and all; closing one page of the
+row leaves the selection alone, focus and all; closing one page of the
 selected pair keeps it selected; and with nothing selected (as at launch)
 a close selects nothing. This fails if the selection outlives its row
 (which `focus_at` would then fail to find), goes to nothing while rows
 are left, goes to a row other than the next (or the previous for the
-last), or keeps a stale side.
+last), or keeps a stale place.
 
 ```rust
 #[test]
@@ -1042,15 +1294,15 @@ fn closing_the_selected_row_selects_a_neighbour() {
 
     let mut n = sample();
     assert!(n.select("r2"));
-    n.click(Side::Right);
+    n.click(1);
     assert!(n.close("p2"));
-    assert_eq!((n.selected(), focus(&n)), (Some("r2"), Side::Right), "a close in another row");
+    assert_eq!((n.selected(), focus(&n)), (Some("r2"), 1), "a close in another row");
     assert!(n.close("e1"));
     assert_eq!((n.selected(), focused(&n).as_deref()), (Some("r2"), Some("e2")), "half the selected pair");
     assert!(n.close("e2"));
-    assert_eq!((n.selected(), focus(&n)), (Some("r3"), Side::Left), "the next row");
+    assert_eq!((n.selected(), focus(&n)), (Some("r3"), 0), "the next row");
     assert!(n.close("e3"));
-    assert_eq!((n.selected(), focus(&n)), (Some("r1"), Side::Left), "the previous row, as the last went");
+    assert_eq!((n.selected(), focus(&n)), (Some("r1"), 0), "the previous row, as the last went");
     assert!(n.close("p1"));
     assert_eq!(n.selected(), None, "no rows left: the empty view");
     assert!(n.focused_page().is_none());
@@ -1064,13 +1316,13 @@ fn closing_the_selected_row_selects_a_neighbour() {
 
 A page that closes itself (`close_itself`, `window.close()`) selects its
 opener's row instead, if the page was a new page from a page (D126) whose
-opener is still in the rows, with the focus on the opener's half (Q27).
+opener is still in the rows, with the focus on the opener's page (Q27).
 The opener is in the row before the pop-up's, so the neighbour rule alone
 would pick another row. The controls: an opener that has gone gives the
 neighbour; a user's close of the pop-up (`close`) gives the neighbour,
 not the opener; a pop-up that closes itself while another row is
 selected changes nothing; and a page with no opener closing itself gives
-the neighbour. This fails if the opener is forgotten, the wrong side is
+the neighbour. This fails if the opener is forgotten, the wrong page is
 focused, a gone opener is selected, or a pop-up's close moves a selection
 that wasn't on it.
 
@@ -1093,7 +1345,7 @@ fn a_page_closing_itself_selects_its_openers_row() {
     let popup = opened(&mut n, "p2");
     assert!(n.close("p2"));
     assert!(n.close_itself(&popup));
-    assert_eq!((n.selected(), focus(&n)), (Some("r2"), Side::Left), "the opener gone: the next row");
+    assert_eq!((n.selected(), focus(&n)), (Some("r2"), 0), "the opener gone: the next row");
 
     let mut n = sample();
     let popup = opened(&mut n, "p2");
@@ -1116,11 +1368,11 @@ fn a_page_closing_itself_selects_its_openers_row() {
 
 A page closing, however it closes, is forgotten as a new page from a page:
 `openers` holds only pages still in the rows, so it doesn't grow with
-every pop-up a session opens and closes. A pop-up paired into another row
+every pop-up a session opens and closes. A pop-up moved into another row
 that closes itself leaves the selection on that row, on what is left of it,
 since the row doesn't go. This fails if a close leaves the page's entry
 in `openers` (by the user's close, a close of itself, or from a pair), or
-if a pop-up paired away, closing itself, moves the selection to its
+if a pop-up moved away, closing itself, moves the selection to its
 opener's row.
 
 ```rust
@@ -1137,9 +1389,9 @@ fn a_closed_page_is_forgotten_as_an_opened_one() {
     assert!(n.close(&a));
     assert!(n.close_itself(&b));
     assert!(n.select("r3"));
-    assert!(n.pair(&c, "r3", Side::Right));
+    assert!(n.move_page(&c, "r3", 1));
     assert!(n.close_itself(&c));
-    assert_eq!((n.selected(), focused(&n).as_deref()), (Some("r3"), Some("e3")), "paired away: the row it was in");
+    assert_eq!((n.selected(), focused(&n).as_deref()), (Some("r3"), Some("e3")), "moved away: the row it was in");
     assert!(n.openers.is_empty(), "closed pages still in openers: {:?}", n.openers);
 }
 ```
@@ -1168,7 +1420,7 @@ fn assert_ids_unique(n: &Navigator) {
 ```
 
 The rows here take ids a counter might reach next, so New, a typed URL and
-unpairing are each checked against them, twenty times over. This fails if
+moving a page out of a pair are each checked against them, twenty times over. This fails if
 `from_rows` stops counting some ids when it sets `next`, so a new id repeats
 a present one.
 
@@ -1208,9 +1460,10 @@ fn new_ids_never_repeat_present_ones() {
     }
 
     let rows: HashSet<String> = row_ids(&n).into_iter().collect();
-    assert!(n.unpair("e6"));
+    assert!(n.move_out("x2", 0));
     assert_ids_unique(&n);
     assert_eq!(row_ids(&n).len(), rows.len() + 1);
+    assert!(!rows.contains(&n.rows()[0].id), "the new row reused {}", n.rows()[0].id);
 }
 ```
 
@@ -1229,21 +1482,21 @@ fn unknown_ids_change_nothing() {
     for mut n in [Navigator::new(), sample(), {
         let mut n = sample();
         assert!(n.select("r2"));
-        n.click(Side::Right);
+        n.click(1);
         n
     }] {
         let before = snap(&n);
         if n.selected().is_none() {
-            n.click(Side::Right);
-            n.click(Side::Left);
+            n.click(1);
+            n.click(0);
             assert_eq!(snap(&n), before);
         }
         for id in ["x9", "", "R1", "r1 ", "e1/"] {
             assert!(!n.select(id), "select({id:?})");
             assert!(!n.move_row(id, 0), "move_row({id:?})");
-            assert!(!n.pair(id, "r1", Side::Left), "pair({id:?}, r1)");
-            assert!(!n.pair("p2", id, Side::Left), "pair(p2, {id:?})");
-            assert!(!n.unpair(id), "unpair({id:?})");
+            assert!(!n.move_page(id, "r1", 0), "move_page({id:?}, r1)");
+            assert!(!n.move_page("p2", id, 0), "move_page(p2, {id:?})");
+            assert!(!n.move_out(id, 0), "move_out({id:?})");
             assert!(!n.close(id), "close({id:?})");
             assert_eq!(snap(&n), before, "after {id:?}");
         }
@@ -1258,19 +1511,18 @@ operation above, with ids picked from the current rows or unknown. After each
 operation the model's invariants are checked:
 
 - page ids are unique among pages, and row ids among rows;
-- the selection is a row that exists, or none, and with none `focus` is
-  Left;
-- whenever a row is selected, the focused page is the page on the side
-  `focus` names in that row, so a single row's focus is Left;
+- every row holds one to `MAX_PAGES` pages (D177): a row's pages are a
+  list, so its type no longer ensures it;
+- the selection is a row that exists, or none, and with none `focus` is 0;
+- whenever a row is selected, `focus` is one of its places and the focused
+  page is the page there, so a single row's focus is 0;
 - the rows are in the navigator's one order (PN19, `assert_grouped`).
 
-A move is drawn within its row's folder: a move past the folder's rows is
-decided with folders (G15, M8) and has a test of its own, ignored until
-then (`a_move_past_its_folders_rows_keeps_the_order`). Drawing it here would
+A move of a row, or of a page out into a new row, is drawn within its
+folder's places: a move past the folder's rows is decided with folders
+(G15, M8) and has a test of its own, ignored until then
+(`a_move_past_its_folders_rows_keeps_the_order`). Drawing it here would
 make this test fail at the first such move and check nothing after it.
-
-That no row is empty or holds more than two pages is not checked here: a
-`Row` has one left page and an optional right one, so neither can be built.
 
 The generator is a 64-bit linear congruential generator with Knuth's MMIX
 constants. Its state is the one field.
@@ -1280,7 +1532,8 @@ struct Lcg(u64);
 ```
 
 Its high bits are used, since the low ones of an LCG cycle quickly. `below`
-gives a number below `n`, and `side` a side.
+gives a number below `n`, and `place` a place in a row, one past the
+largest now and then.
 
 ```rust
 impl Lcg {
@@ -1293,8 +1546,8 @@ impl Lcg {
         (self.next() % n as u64) as usize
     }
 
-    fn side(&mut self) -> Side {
-        if self.next().is_multiple_of(2) { Side::Left } else { Side::Right }
+    fn place(&mut self) -> usize {
+        self.below(MAX_PAGES + 1)
     }
 }
 ```
@@ -1326,22 +1579,33 @@ fn place_in_folder(n: &Navigator, rng: &mut Lcg, row: &str) -> usize {
 }
 ```
 
+`gap_in_folder` draws a place for a new row of `folder`, made by a page
+moved out of a row of that folder: from the place of the folder's first
+row to one past its last, so the new row is among them.
+
+```rust
+fn gap_in_folder(n: &Navigator, rng: &mut Lcg, folder: &str) -> usize {
+    let places: Vec<usize> = (0..n.rows().len()).filter(|&i| n.rows()[i].folder == folder).collect();
+    let (first, last) = (places[0], places[places.len() - 1]);
+    first + rng.below(last - first + 2)
+}
+```
+
 `check_invariants` checks the invariants above, naming the step.
 
 ```rust
 fn check_invariants(n: &Navigator, step: usize) {
     assert_ids_unique(n);
     assert_grouped(n, &format!("step {step}"));
+    for r in n.rows() {
+        assert!((1..=MAX_PAGES).contains(&r.pages.len()), "step {step}: row {} holds {:?}", r.id, page_ids(r));
+    }
     match n.selected() {
-        None => assert_eq!(focus(n), Side::Left, "step {step}: nothing selected but the focus is Right"),
+        None => assert_eq!(focus(n), 0, "step {step}: nothing selected but the focus is {}", focus(n)),
         Some(sel) => {
             let r = n.rows().iter().find(|r| r.id == sel).unwrap_or_else(|| panic!("step {step}: selected {sel} is gone"));
             let f = n.focused_page().unwrap_or_else(|| panic!("step {step}: a row is selected but no page is focused"));
-            let on_side = match focus(n) {
-                Side::Left => Some(&r.left),
-                Side::Right => r.right.as_ref(),
-            };
-            assert_eq!(on_side, Some(f), "step {step}: focus {:?} in row {sel} is not the focused page {}", focus(n), f.id);
+            assert_eq!(r.pages.get(focus(n)), Some(f), "step {step}: focus {} in row {sel} is not the focused page {}", focus(n), f.id);
         }
     }
 }
@@ -1357,12 +1621,13 @@ fn row_of<'a>(n: &'a Navigator, page: &str) -> Option<&'a Row> {
 
 Each operation's result is also checked against what the rules say it
 should be, and an operation that returns false must have changed nothing.
-New, a typed URL, pairing and unpairing are checked further, as their tests
-above pin them: new rows are at the top level, a navigated page's title is
-empty, pairing and unpairing move the selection and focus as stated, and an
-unpaired row keeps its id with the right page in a new row after it. This
-fails on any sequence of operations that breaks an invariant or a rule,
-including orders of operations the tests above don't try.
+New, a typed URL, moving a page and moving one out are checked further, as
+their tests above pin them: new rows are at the top level, a navigated
+page's title is empty, a moved page lands at its place and the selection
+and focus move as stated, and a page moved out of a row of several is in a
+new row of its own, the row it left keeping its id and its other pages.
+This fails on any sequence of operations that breaks an invariant or a
+rule, including orders of operations the tests above don't try.
 
 The test is a loop of steps: draw an operation, apply it with the checks of
 its own rule, and check the result and the invariants.
@@ -1371,7 +1636,9 @@ its own rule, and check the result and the invariants.
 #[test]
 fn random_operations_keep_the_invariants() {
     let mut rng = Lcg(0x005e_ed0f_a117_e575);
-    let mut n = sample();
+    // Both samples at once: their ids are distinct, and the navigator puts
+    // their rows in its order.
+    let mut n = Navigator::from_rows(sample_rows().into_iter().chain(three_rows()).collect());
     check_invariants(&n, 0);
     for step in 1..=5000 {
         let before = snap(&n);
@@ -1410,7 +1677,7 @@ fn random_step(
             (n.select(&r), rows.contains(&r))
         }
         1 => {
-            n.click(rng.side());
+            n.click(rng.place());
             (true, true)
         }
         2 => step_new(n, step),
@@ -1420,11 +1687,15 @@ fn random_step(
             let to = place_in_folder(n, rng, &r);
             (n.move_row(&r, to), rows.contains(&r))
         }
-        5 => step_pair(n, rng, before, rows, pages, step),
-        6 => step_unpair(n, rng, before, rows, step),
+        5 => step_move_page(n, rng, before, rows, pages, step),
+        6 => step_move_out(n, rng, before, pages, step),
         7 => {
             // Unknown ids into every operation that takes one.
-            let ok = n.select("nope") | n.move_row("nope", 0) | n.pair("nope", "nope", Side::Left) | n.unpair("nope") | n.close("nope");
+            let ok = n.select("nope")
+                | n.move_row("nope", 0)
+                | n.move_page("nope", "nope", 0)
+                | n.move_out("nope", 0)
+                | n.close("nope");
             (ok, false)
         }
         _ => {
@@ -1474,7 +1745,7 @@ fn step_typed(n: &mut Navigator, before: &Snapshot, step: usize) -> (bool, bool)
         }
         None => {
             let new = last_top_level(n, step);
-            assert_eq!(new.left.id, page, "step {step}");
+            assert_eq!(new.pages[0].id, page, "step {step}");
             assert_eq!(n.selected(), Some(new.id.as_str()), "step {step}");
         }
     }
@@ -1483,77 +1754,76 @@ fn step_typed(n: &mut Navigator, before: &Snapshot, step: usize) -> (bool, bool)
 }
 ```
 
-Pairing: it should succeed exactly when the page and the row exist, are
-different rows, the row has a free side, and both are in the same folder.
-When it succeeds, the page is on the side given, and the selection and
-focus move as the pairing tests pin.
+Moving a page: it should succeed exactly when the page and the row exist,
+are in the same folder, and the row is the page's own (a reorder, D178) or
+has room (a join, D179). When it succeeds, the page is at the place given,
+clamped to the row's last, and the selection and focus move as the tests
+above pin: a page moved within or into the selected row has the focus,
+and a selected single row that a page left by joining another gives the
+selection to the row it joined.
 
 ```rust
-fn step_pair(n: &mut Navigator, rng: &mut Lcg, before: &Snapshot, rows: &[String], pages: &[String], step: usize) -> (bool, bool) {
+fn step_move_page(n: &mut Navigator, rng: &mut Lcg, before: &Snapshot, rows: &[String], pages: &[String], step: usize) -> (bool, bool) {
     let p = pick(rng, pages);
     let r = pick(rng, rows);
-    let side = rng.side();
-    let from = row_of(n, &p).map(|x| (x.id.clone(), x.right.is_some()));
+    let at = rng.place();
+    let from = row_of(n, &p).map(|x| (x.id.clone(), x.pages.len()));
     let expected = match (row_of(n, &p), n.rows().iter().find(|x| x.id == r)) {
-        (Some(from), Some(into)) => from.id != into.id && into.right.is_none() && from.folder == into.folder,
+        (Some(from), Some(into)) => from.folder == into.folder && (from.id == into.id || into.pages.len() < MAX_PAGES),
         _ => false,
     };
-    let ok = n.pair(&p, &r, side);
+    let ok = n.move_page(&p, &r, at);
     if ok {
         let into = get(n, &r);
-        let landed = match side {
-            Side::Left => &into.left.id,
-            Side::Right => &into.right.as_ref().unwrap().id,
-        };
-        assert_eq!(landed, &p, "step {step}");
-        let (from, was_pair) = from.unwrap();
-        if before.selected.as_deref() == Some(r.as_str()) {
+        let landed = at.min(into.pages.len() - 1);
+        assert_eq!(into.pages[landed].id, p, "step {step}: {p} into {r} at {at}");
+        let (from, size) = from.unwrap();
+        let selected = before.selected.as_deref();
+        if selected == Some(r.as_str()) || (selected == Some(from.as_str()) && size == 1) {
             assert_eq!(n.selected(), Some(r.as_str()), "step {step}");
-            assert_eq!(focus(n), side, "step {step}");
+            assert_eq!(focus(n), landed, "step {step}");
             assert_eq!(focused(n), Some(p.clone()), "step {step}");
-        }
-        if before.selected.as_deref() == Some(from.as_str()) {
-            if was_pair {
-                assert_eq!(n.selected(), Some(from.as_str()), "step {step}");
-                assert_eq!(focus(n), Side::Left, "step {step}");
-            } else {
-                assert_eq!(n.selected(), Some(r.as_str()), "step {step}");
-                assert_eq!(focus(n), side, "step {step}");
-                assert_eq!(focused(n), Some(p.clone()), "step {step}");
-            }
+        } else if selected == Some(from.as_str()) {
+            assert_eq!(n.selected(), Some(from.as_str()), "step {step}: the row it left stays selected");
+        } else {
+            assert_eq!(n.selected(), selected, "step {step}");
+            assert_eq!(focused(n), before.focused, "step {step}");
         }
     }
     (ok, expected)
 }
 ```
 
-Unpairing: it should succeed exactly on a pair. When it does, the row keeps
-its id and left page, the right page is in a new single row right after it
-in the same folder, and a selected pair stays selected with the focus on
-Left.
+Moving a page out: it should succeed exactly when the page exists. When it
+does, the page is alone in a row at the place given, clamped to the last;
+from a row of several, that row is new, in the folder of the row it left,
+which keeps its id and its other pages in their order; a lone page's row
+is the same row, moved. The selection stays on the row it was on.
 
 ```rust
-fn step_unpair(n: &mut Navigator, rng: &mut Lcg, before: &Snapshot, rows: &[String], step: usize) -> (bool, bool) {
-    let r = pick(rng, rows);
-    let expected = n.rows().iter().any(|x| x.id == r && x.right.is_some());
-    let ok = n.unpair(&r);
-    if ok {
-        let i = before.rows.iter().position(|x| x.id == r).unwrap();
-        let old = &before.rows[i];
-        let (kept, made) = (&n.rows()[i], &n.rows()[i + 1]);
-        assert_eq!(kept.id, r, "step {step}");
-        assert_eq!(&kept.left, &old.left, "step {step}");
-        assert!(kept.right.is_none(), "step {step}");
-        assert_eq!(Some(&made.left), old.right.as_ref(), "step {step}");
-        assert!(made.right.is_none(), "step {step}");
-        assert_eq!(made.folder, old.folder, "step {step}");
-        assert_eq!(kept.folder, old.folder, "step {step}");
-        if before.selected.as_deref() == Some(r.as_str()) {
-            assert_eq!(n.selected(), Some(r.as_str()), "step {step}");
-            assert_eq!(focus(n), Side::Left, "step {step}");
-        }
+fn step_move_out(n: &mut Navigator, rng: &mut Lcg, before: &Snapshot, pages: &[String], step: usize) -> (bool, bool) {
+    let p = pick(rng, pages);
+    let Some(from) = row_of(n, &p).cloned() else {
+        return (n.move_out(&p, rng.below(4)), false);
+    };
+    // A lone page's row moves as a row does; another page's new row may
+    // also go right after its folder's last row.
+    let to = if from.pages.len() == 1 { place_in_folder(n, rng, &from.id) } else { gap_in_folder(n, rng, &from.folder) };
+    let ok = n.move_out(&p, to);
+    let last = n.rows().len() - 1;
+    let new = &n.rows()[to.min(last)];
+    assert_eq!(page_ids(new), [p.clone()], "step {step}: {p} out to {to}");
+    assert_eq!(new.folder, from.folder, "step {step}");
+    if from.pages.len() == 1 {
+        assert_eq!(new.id, from.id, "step {step}: a lone page's row moves");
+    } else {
+        assert!(!before.rows.iter().any(|r| r.id == new.id), "step {step}: the new row's id {} is new", new.id);
+        let kept = get(n, &from.id);
+        let rest: Vec<String> = page_ids(&from).into_iter().filter(|x| *x != p).collect();
+        assert_eq!(page_ids(kept), rest, "step {step}");
     }
-    (ok, expected)
+    assert_eq!(n.selected(), before.selected.as_deref(), "step {step}");
+    (ok, true)
 }
 ```
 
@@ -2202,6 +2472,12 @@ The tests below pin down `arrange` and `ratio_at`: a row of none, one or two
 pages (D37, D54), the split's divider and its drag (D39, spike T3), and the
 minimum page width. A few helpers first.
 
+M5 part 2's T0b left these as they were: they pin a two-page split. Rows of
+three are checked through `Ui::layout` below ("The layout and the
+divider"), which expects an arrangement's pages and dividers as lists
+(`pages`, `dividers`). If `arrange` changes with that, these are translated
+to it, not changed in what they check.
+
 `split` arranges a split at `ratio`.
 
 ```rust
@@ -2791,13 +3067,16 @@ fn drops_oversized_input() {
 
 ### The menu pane
 
-The pane's messages are the navigator's operations (D37, D40, D41, D43):
-`ready`, `select` a row, `move` a row to a place, `pair` a page into
-a row on a side, `unpair` a row, and `close` a page. Each shape parses into
-its variant, with its fields as given, in any order. A side is `left` or
-`right`, read into the navigator's own `Side`. The longest id `valid_id`
+The pane's messages are the navigator's operations (D37, D40, D41, D43,
+D178, D179): `ready`, `select` a row, `move` a row to a place, `move-page`
+a page to a place in a row (its own, to reorder it, or another, to join
+it), `move-out` a page into a new row at a place in the list, and `close` a
+page. `pair` and `unpair` are gone (D179). Each shape parses into its
+variant, with its fields as given, in any order. The longest id `valid_id`
 takes, nine digits, is accepted. This fails if a message the pane sends no
-longer parses.
+longer parses. (M5 part 2's T0b wrote this before the code: `move-page`
+and `move-out`, with their fields `at` and `to`, are the names the tests
+expect.)
 
 ```rust
 #[test]
@@ -2806,20 +3085,18 @@ fn each_pane_message_parses() {
     assert_eq!(parse_pane(r#"{"type":"select","row":"e2"}"#), Some(PaneMessage::Select { row: "e2".into() }));
     assert_eq!(parse_pane(r#"{"type":"move","row":"e4","to":0}"#), Some(PaneMessage::Move { row: "e4".into(), to: 0 }));
     assert_eq!(parse_pane(r#"{"type":"move","row":"e4","to":7}"#), Some(PaneMessage::Move { row: "e4".into(), to: 7 }));
-    assert_eq!(
-        parse_pane(r#"{"type":"pair","page":"e3","row":"e2","side":"left"}"#),
-        Some(PaneMessage::Pair { page: "e3".into(), row: "e2".into(), side: Side::Left })
-    );
-    assert_eq!(
-        parse_pane(r#"{"type":"pair","page":"e3","row":"e2","side":"right"}"#),
-        Some(PaneMessage::Pair { page: "e3".into(), row: "e2".into(), side: Side::Right })
-    );
-    assert_eq!(parse_pane(r#"{"type":"unpair","row":"e2"}"#), Some(PaneMessage::Unpair { row: "e2".into() }));
+    for at in [0, 1, 2] {
+        assert_eq!(
+            parse_pane(&format!(r#"{{"type":"move-page","page":"e3","row":"e2","at":{at}}}"#)),
+            Some(PaneMessage::MovePage { page: "e3".into(), row: "e2".into(), at })
+        );
+    }
+    assert_eq!(parse_pane(r#"{"type":"move-out","page":"e3","to":4}"#), Some(PaneMessage::MoveOut { page: "e3".into(), to: 4 }));
     assert_eq!(parse_pane(r#"{"type":"close","page":"e1"}"#), Some(PaneMessage::Close { page: "e1".into() }));
     // Fields in another order are the same message.
     assert_eq!(
-        parse_pane(r#"{"side":"right","row":"e2","page":"e3","type":"pair"}"#),
-        Some(PaneMessage::Pair { page: "e3".into(), row: "e2".into(), side: Side::Right })
+        parse_pane(r#"{"at":1,"row":"e2","page":"e3","type":"move-page"}"#),
+        Some(PaneMessage::MovePage { page: "e3".into(), row: "e2".into(), at: 1 })
     );
     // The longest id `valid_id` takes: nine digits.
     assert_eq!(parse_pane(r#"{"type":"close","page":"e999999999"}"#), Some(PaneMessage::Close { page: "e999999999".into() }));
@@ -2850,9 +3127,9 @@ fn every_id_field_is_checked() {
         let messages = [
             format!(r#"{{"type":"select","row":{id}}}"#),
             format!(r#"{{"type":"move","row":{id},"to":0}}"#),
-            format!(r#"{{"type":"pair","page":{id},"row":"e2","side":"left"}}"#),
-            format!(r#"{{"type":"pair","page":"e3","row":{id},"side":"left"}}"#),
-            format!(r#"{{"type":"unpair","row":{id}}}"#),
+            format!(r#"{{"type":"move-page","page":{id},"row":"e2","at":0}}"#),
+            format!(r#"{{"type":"move-page","page":"e3","row":{id},"at":0}}"#),
+            format!(r#"{{"type":"move-out","page":{id},"to":0}}"#),
             format!(r#"{{"type":"close","page":{id}}}"#),
         ];
         for raw in &messages {
@@ -2863,36 +3140,31 @@ fn every_id_field_is_checked() {
     assert_eq!(parse_pane(r#"{"type":"select","row":2}"#), None);
     assert_eq!(parse_pane(r#"{"type":"close","page":null}"#), None);
     assert_eq!(parse_pane(r#"{"type":"close","page":["e1"]}"#), None);
+    assert_eq!(parse_pane(r#"{"type":"move-out","page":3,"to":0}"#), None);
 }
 ```
 
-A side is exactly `left` or `right`; anything else, in another case or of
-another type, is refused, and so is a missing side. This fails if `Side`'s
-names stop being exact.
-
-```rust
-#[test]
-fn a_bad_side_is_refused() {
-    for side in [r#""Left""#, r#""RIGHT""#, r#""middle""#, r#""""#, r#""l""#, "0", "1", "true", "null", r#"["left"]"#] {
-        let raw = format!(r#"{{"type":"pair","page":"e3","row":"e2","side":{side}}}"#);
-        assert_eq!(parse_pane(&raw), None, "{raw}");
-    }
-    assert_eq!(parse_pane(r#"{"type":"pair","page":"e3","row":"e2"}"#), None, "a missing side");
-}
-```
-
-A place to move a row to is a non-negative integer; a negative number, a
-fraction, a number written as a float, a string or a missing place is
-refused. This fails if `to` is read loosely, for instance as a float.
+A place, a row's in the list (`move`'s and `move-out`'s `to`) or a page's
+in a row (`move-page`'s `at`), is a non-negative integer; a negative
+number, a fraction, a number written as a float, a string, a side's name
+or a missing place is refused. This fails if a place is read loosely, for
+instance as a float, or as a side.
 
 ```rust
 #[test]
 fn a_bad_place_is_refused() {
-    for to in ["-1", "-0.5", "1.5", "1.0", "1e2", r#""1""#, "null", "true", "[1]"] {
-        let raw = format!(r#"{{"type":"move","row":"e2","to":{to}}}"#);
-        assert_eq!(parse_pane(&raw), None, "{raw}");
+    for place in ["-1", "-0.5", "1.5", "1.0", "1e2", r#""1""#, r#""left""#, r#""right""#, "null", "true", "[1]"] {
+        for raw in [
+            format!(r#"{{"type":"move","row":"e2","to":{place}}}"#),
+            format!(r#"{{"type":"move-page","page":"e3","row":"e2","at":{place}}}"#),
+            format!(r#"{{"type":"move-out","page":"e3","to":{place}}}"#),
+        ] {
+            assert_eq!(parse_pane(&raw), None, "{raw}");
+        }
     }
     assert_eq!(parse_pane(r#"{"type":"move","row":"e2"}"#), None, "a missing place");
+    assert_eq!(parse_pane(r#"{"type":"move-page","page":"e3","row":"e2"}"#), None, "a missing place");
+    assert_eq!(parse_pane(r#"{"type":"move-out","page":"e3"}"#), None, "a missing place");
 }
 ```
 
@@ -2909,16 +3181,17 @@ fn extra_or_missing_fields_are_refused() {
         r#"{"type":"select","row":"e2","side":"left"}"#,
         r#"{"type":"select","row":"e2","page":"e1"}"#,
         r#"{"type":"move","row":"e2","to":0,"folder":"x"}"#,
-        r#"{"type":"pair","page":"e3","row":"e2","side":"left","to":0}"#,
-        r#"{"type":"unpair","row":"e2","side":"left"}"#,
+        r#"{"type":"move-page","page":"e3","row":"e2","at":0,"side":"left"}"#,
+        r#"{"type":"move-page","page":"e3","row":"e2","at":0,"to":0}"#,
+        r#"{"type":"move-out","page":"e3","to":0,"row":"e2"}"#,
         r#"{"type":"close","page":"e1","row":"e2"}"#,
         r#"{"type":"close","page":"e1","id":"e1"}"#,
         r#"{"type":"select"}"#,
         r#"{"type":"select","page":"e1"}"#,
         r#"{"type":"move","to":0}"#,
-        r#"{"type":"pair","row":"e2","side":"left"}"#,
-        r#"{"type":"pair","page":"e3","side":"left"}"#,
-        r#"{"type":"unpair"}"#,
+        r#"{"type":"move-page","row":"e2","at":0}"#,
+        r#"{"type":"move-page","page":"e3","at":0}"#,
+        r#"{"type":"move-out","to":0}"#,
         r#"{"type":"close"}"#,
         r#"{"type":"close","row":"e2"}"#,
     ] {
@@ -2928,7 +3201,8 @@ fn extra_or_missing_fields_are_refused() {
 ```
 
 The pane's old messages are gone: `show`, `new-page`, `new-terminal`,
-`delete`, and `close` by `id`. Their names in other cases, and the variant
+`delete`, `close` by `id`, and `pair` and `unpair` (D179), in the shapes
+the pane sent them. Their names in other cases, and the variant
 names as Rust spells them, are refused too, as are other views' messages:
 the bar's are not accepted from the pane, nor the pane's from the bar or a
 terminal. This fails if an old message comes back, or the views' message
@@ -2943,6 +3217,11 @@ fn old_and_other_messages_are_refused() {
         r#"{"type":"new-terminal"}"#,
         r#"{"type":"delete","id":"e3"}"#,
         r#"{"type":"close","id":"e3"}"#,
+        r#"{"type":"pair","page":"e3","row":"e2","side":"left"}"#,
+        r#"{"type":"pair","page":"e3","row":"e2","side":"right"}"#,
+        r#"{"type":"unpair","row":"e2"}"#,
+        r#"{"type":"MovePage","page":"e3","row":"e2","at":0}"#,
+        r#"{"type":"move_page","page":"e3","row":"e2","at":0}"#,
         r#"{"type":"New"}"#,
         r#"{"type":"Select","row":"e2"}"#,
         r#"{"type":"SELECT","row":"e2"}"#,
@@ -3068,17 +3347,18 @@ fn pane_drops_messages_that_are_not_objects_with_a_string_type() {
     assert_eq!(parse_pane(r#"{"type":"close","page":"e1"}"#), Some(PaneMessage::Close { page: "e1".into() }));
     assert_eq!(parse_pane(r#"{"type":"move","row":"e2","to":0}"#), Some(PaneMessage::Move { row: "e2".into(), to: 0 }));
     assert_eq!(
-        parse_pane(r#"{"type":"pair","page":"e1","row":"e2","side":"left"}"#),
-        Some(PaneMessage::Pair { page: "e1".into(), row: "e2".into(), side: Side::Left })
+        parse_pane(r#"{"type":"move-page","page":"e1","row":"e2","at":0}"#),
+        Some(PaneMessage::MovePage { page: "e1".into(), row: "e2".into(), at: 0 })
     );
+    assert_eq!(parse_pane(r#"{"type":"move-out","page":"e1","to":0}"#), Some(PaneMessage::MoveOut { page: "e1".into(), to: 0 }));
     for raw in [
         r#"["ready"]"#,
         r#"["new"]"#,
         r#"["select","e2"]"#,
         r#"["close","e1"]"#,
         r#"["move","e2",0]"#,
-        r#"["pair","e1","e2","left"]"#,
-        r#"["unpair","e2"]"#,
+        r#"["move-page","e1","e2",0]"#,
+        r#"["move-out","e1",0]"#,
     ] {
         assert_eq!(parse_pane(raw), None, "array form must be dropped: {raw}");
     }
@@ -3280,30 +3560,89 @@ fn sample_ui() -> Ui {
 
 ### The layout and the divider
 
+M5 part 2's T0b rewrote these for rows of three (D177) before the code:
+they expect an arrangement to give the shown pages' rectangles in order as
+`pages`, and the dividers between them as `dividers`, and
+`drag_divider(window_width, divider, x)` to name the divider dragged, 0
+being the leftmost.
+
+`placed` is a page's or a divider's rectangle in the content area of a
+1200 by 800 window with the pane closed: from x, so wide.
+
+```rust
+fn placed(x: u32, width: u32) -> Rect {
+    Rect { x, y: BAR_HEIGHT, width, height: 800 - BAR_HEIGHT }
+}
+```
+
 With nothing selected there are no views; a single row has one and no
-divider; a pair has both, split 50/50. This fails if the layout arranges a
-row of none or one page as a split.
+divider; a pair has two, 50/50, with a divider between; a row of three has
+three in equal shares, with a divider between each two neighbours (D177).
+The views tile the area, with no pixel lost. This fails if the layout
+arranges a row of none or one page as a split, or a row of three as
+anything but three equal shares.
 
 ```rust
 #[test]
 fn the_layout_arranges_what_is_shown() {
     let mut ui = sample_ui();
     let a = ui.layout(1200, 800);
-    assert_eq!((a.left, a.divider, a.right), (None, None, None));
+    assert!(a.pages.is_empty() && a.dividers.is_empty(), "{a:?}");
     ui.rows.select("r3");
     let a = ui.layout(1200, 800);
-    assert_eq!((a.left, a.divider, a.right), (Some(a.area), None, None));
+    assert_eq!((a.pages, a.dividers), (vec![a.area], vec![]));
     ui.rows.select("r2");
-    assert_eq!(ui.layout(1200, 800), split(1200, 800, false, 0.5));
+    let a = ui.layout(1200, 800);
+    assert_eq!(a.pages, [placed(0, 597), placed(603, 597)]);
+    assert_eq!(a.dividers, [placed(597, DIVIDER_WIDTH)]);
+
+    let mut ui = Ui::new(three(), String::new());
+    ui.rows.select("t1");
+    let a = ui.layout(1200, 800);
+    assert_eq!(a.pages, [placed(0, 396), placed(402, 396), placed(804, 396)]);
+    assert_eq!(a.dividers, [placed(396, DIVIDER_WIDTH), placed(798, DIVIDER_WIDTH)]);
+}
+```
+
+In a row of three at widths that don't divide by three, the shares differ
+by a pixel at most and still tile the area, at every width from the
+minimum to a wide window, with the pane open and closed. This fails if a
+pixel is lost or overlapped, or the shares drift apart.
+
+```rust
+#[test]
+fn three_equal_shares_tile_at_every_width() {
+    for pane_open in [false, true] {
+        for w in MIN_WIDTH..=2000 {
+            let mut ui = Ui::new(three(), String::new());
+            if pane_open {
+                ui.toggle_pane();
+            }
+            ui.rows.select("t1");
+            let a = ui.layout(w, 800);
+            assert_eq!((a.pages.len(), a.dividers.len()), (3, 2), "w {w}");
+            let mut x = a.area.x;
+            for (i, p) in a.pages.iter().enumerate() {
+                assert_eq!((p.x, p.y, p.height), (x, a.area.y, a.area.height), "w {w}, page {i}");
+                x += p.width;
+                if let Some(d) = a.dividers.get(i) {
+                    assert_eq!((d.x, d.width), (x, DIVIDER_WIDTH), "w {w}, divider {i}");
+                    x += DIVIDER_WIDTH;
+                }
+            }
+            assert_eq!(x, a.area.x + a.area.width, "w {w}: the views tile the area");
+            let widths: Vec<u32> = a.pages.iter().map(|p| p.width).collect();
+            assert!(widths.iter().max().unwrap() - widths.iter().min().unwrap() <= 1, "w {w}: {widths:?}");
+        }
+    }
 }
 ```
 
 A drag of a pair's divider moves the split, and says so; the same position
-again moves nothing. Main places the divider only for a pair, so there is
-no drag without one; a ratio set while a single row is shown is reset when
+again moves nothing. A ratio set while a single row is shown is reset when
 a pair is shown. The split is kept while the pair stays shown, and goes
-back to 50/50 once another row was selected in between. This fails if a
-drag reports wrongly, the split isn't kept, or it isn't reset.
+back to 50/50 once another row was selected in between (D39). This fails
+if a drag reports wrongly, the split isn't kept, or it isn't reset.
 
 ```rust
 #[test]
@@ -3311,20 +3650,73 @@ fn the_divider_moves_the_split_until_what_is_shown_changes() {
     let mut ui = sample_ui();
     ui.rows.select("r3");
     ui.layout(1200, 800);
-    ui.drag_divider(1200, 400.0);
+    ui.drag_divider(1200, 0, 400.0);
     ui.rows.select("r2");
     let half = ui.layout(1200, 800);
-    assert_eq!(half, split(1200, 800, false, 0.5), "a ratio set on a single row is reset when a pair shows");
-    assert!(ui.drag_divider(1200, 400.0));
-    assert!(!ui.drag_divider(1200, 400.0), "the same position");
+    assert_eq!(half.pages, [placed(0, 597), placed(603, 597)], "a split set on a single row is reset when a pair shows");
+    assert!(ui.drag_divider(1200, 0, 400.0));
+    assert!(!ui.drag_divider(1200, 0, 400.0), "the same position");
     let dragged = ui.layout(1200, 800);
-    assert_eq!(dragged, split(1200, 800, false, ratio_at(1200, false, 400.0)));
-    assert_ne!(dragged, half);
+    assert_eq!(dragged.pages, [placed(0, 397), placed(403, 797)], "the divider centred on the pointer");
     assert_eq!(ui.layout(1200, 800), dragged, "kept while the pair is shown");
     ui.rows.select("r3");
     ui.layout(1200, 800);
     ui.rows.select("r2");
     assert_eq!(ui.layout(1200, 800), half, "reset after another row");
+}
+```
+
+In a row of three, a drag of one divider moves only that divider, centred
+on the pointer: the two pages beside it change width, and the third page
+and the other divider stay where they are. Each page keeps at least
+`MIN_PAGE_WIDTH`, so a drag past a neighbour's minimum stops there. The
+shares are kept while the row stays shown, and are equal again once
+another row was selected in between, or once the row's pages change (a
+page joined, or left), as D39 resets a pair's. This fails if a drag moves
+the wrong divider, moves both, squeezes a page below the minimum, or isn't
+reset.
+
+```rust
+#[test]
+fn a_divider_of_three_moves_only_its_neighbours() {
+    let mut ui = Ui::new(three(), String::new());
+    ui.rows.select("t1");
+    let equal = ui.layout(1200, 800);
+    assert!(ui.drag_divider(1200, 1, 900.0));
+    let a = ui.layout(1200, 800);
+    assert_eq!(a.pages, [placed(0, 396), placed(402, 495), placed(903, 297)], "divider 1 to x 900");
+    assert_eq!(a.dividers, [placed(396, DIVIDER_WIDTH), placed(897, DIVIDER_WIDTH)]);
+    assert!(ui.drag_divider(1200, 0, 300.0));
+    let a = ui.layout(1200, 800);
+    assert_eq!(a.pages, [placed(0, 297), placed(303, 594), placed(903, 297)], "then divider 0 to x 300");
+    assert_eq!(ui.layout(1200, 800), a, "kept while the row is shown");
+
+    // Past the neighbours' minimum widths.
+    assert!(ui.drag_divider(1200, 1, 1190.0));
+    let a = ui.layout(1200, 800);
+    assert_eq!(a.pages[2].width, MIN_PAGE_WIDTH, "{a:?}");
+    assert_eq!(a.pages[0], placed(0, 297), "{a:?}");
+    assert!(ui.drag_divider(1200, 0, 1190.0));
+    let a = ui.layout(1200, 800);
+    assert_eq!(a.pages[1].width, MIN_PAGE_WIDTH, "{a:?}");
+    assert_eq!(a.pages[2].width, MIN_PAGE_WIDTH, "{a:?}");
+    assert!(ui.drag_divider(1200, 0, 0.0));
+    assert_eq!(ui.layout(1200, 800).pages[0].width, MIN_PAGE_WIDTH);
+
+    // Reset: another row, then this one again.
+    ui.rows.select("t2");
+    ui.layout(1200, 800);
+    ui.rows.select("t1");
+    assert_eq!(ui.layout(1200, 800), equal, "reset after another row");
+
+    // Reset: the row's pages change.
+    assert!(ui.drag_divider(1200, 1, 900.0));
+    assert!(ui.rows.move_page("a3", "t1", 0));
+    assert_eq!(ui.layout(1200, 800).pages, equal.pages, "reset once the row's pages are reordered");
+    assert!(ui.drag_divider(1200, 0, 300.0));
+    assert!(ui.rows.move_out("a1", 1));
+    let a = ui.layout(1200, 800);
+    assert_eq!(a.pages, [placed(0, 597), placed(603, 597)], "a page left: two equal shares");
 }
 ```
 
@@ -3467,13 +3859,28 @@ fn the_pane_is_sent_the_rows_and_the_notice() {
     let rows: Vec<(&str, bool)> = s.rows.iter().map(|r| (r.id.as_str(), r.selected)).collect();
     assert_eq!(rows, [("r1", false), ("r4", false), ("r5", false), ("r6", false), ("r7", false), ("r2", true), ("r3", false)]);
     let pane_page = |id: &str, detail: &str, running| PanePage { id: id.into(), title: id.into(), detail: detail.into(), running };
-    assert_eq!(s.rows[0].left, pane_page("p1", "Terminal", false));
-    assert_eq!(s.rows[5].left, pane_page("e1", "e1.example", false));
-    assert_eq!(s.rows[5].right, Some(pane_page("e2", "e2.example", true)));
+    assert_eq!(s.rows[0].pages, [pane_page("p1", "Terminal", false)]);
+    assert_eq!(s.rows[5].pages, [pane_page("e1", "e1.example", false), pane_page("e2", "e2.example", true)]);
     assert_eq!(s.rows[5].folder, "Local");
-    assert_eq!(s.rows[2].left, pane_page("p3", "Empty", false));
-    assert_eq!(s.rows[3].left, pane_page("p4", "Local file", false));
-    assert_eq!(s.rows[4].left, PanePage { id: "p5".into(), title: "New".into(), detail: "Launcher".into(), running: false });
+    assert_eq!(s.rows[2].pages, [pane_page("p3", "Empty", false)]);
+    assert_eq!(s.rows[3].pages, [pane_page("p4", "Local file", false)]);
+    assert_eq!(s.rows[4].pages, [PanePage { id: "p5".into(), title: "New".into(), detail: "Launcher".into(), running: false }]);
+}
+```
+
+A row of three is sent with its three pages, in order (D177): the pane
+draws each row from its `pages`, one pill per page. This fails if a row's
+third page is left out, or the pages are sent in another order.
+
+```rust
+#[test]
+fn the_pane_is_sent_every_page_of_a_row_in_order() {
+    let mut ui = Ui::new(three(), String::new());
+    ui.rows.select("t1");
+    let s = ui.pane(|_| false);
+    let rows: Vec<(&str, Vec<&str>)> = s.rows.iter().map(|r| (r.id.as_str(), r.pages.iter().map(|p| p.id.as_str()).collect())).collect();
+    assert_eq!(rows, [("t1", vec!["a1", "a2", "a3"]), ("t2", vec!["b1"]), ("t3", vec!["c1", "c2"]), ("t4", vec!["d1"])]);
+    assert!(s.rows[0].selected);
 }
 ```
 
@@ -3618,14 +4025,24 @@ fn the_address_shown_is_the_committed_page_or_its_own_change() {
 
 ## The file
 
-These tests check `navigator.toml` version 3 (D44, UB-P1): the rows survive the
-file, nothing else is written, a version-1 file is converted, a damaged file
-is reported, ids made after loading are new, and the file's text changes
+These tests check `navigator.toml` version 4 (D177; D44 and UB-P1 before
+it): the rows survive the file, nothing else is written, version-1,
+version-2 and version-3 files are converted, a damaged file is reported, ids made after loading are new, and the file's text changes
 exactly when the rows do. Last, `NavigatorFile` reads and saves the file in
 a temporary folder: keeping a damaged file aside, writing only when the
 text changed, and a failed save. The integration scenarios
 `navigator-writes`, `relaunch-rows` and `out-of-range-ids` check the same
 through main.
+
+M5 part 2's T0b rewrote these before the code, for rows of up to three
+pages (D177). D177 says the file "goes to version 3, and version 2 files
+are read and converted"; but version 3 is already taken, by UB-P1's
+launcher kind, in the shape of version 2 (a `left` and an optional `right`
+page). So these tests expect the rows of three as version 4, with
+version 3 read and converted like version 2 and version 1, and a row's
+pages written as a list of `[[row.page]]` tables, in order, first on the
+left. Both the number and the shape are the tests' guess, for the Human to
+confirm.
 
 ### Fixtures
 
@@ -3633,8 +4050,10 @@ The navigator's sample above has ids the file refuses (`r1`, `p1`), so the
 file tests use their own rows, every id of the form `valid_id` accepts: a
 terminal row and a pair with a terminal on the right at the top level,
 then a pair in a folder and a single row in the same folder. The ids are out of order and skip, and
-the highest belongs to a row. The rows are in the order the navigator
-keeps (top level first, PN19), so the file reads them back as written.
+the highest belongs to a row. Last, in the folder, is a row of three: a
+web page, a terminal and a launcher. The rows are in the order the
+navigator keeps (top level first, PN19), so the file reads them back as
+written.
 
 ```rust
 fn file_rows() -> Vec<Row> {
@@ -3643,6 +4062,7 @@ fn file_rows() -> Vec<Row> {
         row("e12", "", page("e8", Kind::Page), Some(page("e7", Kind::Terminal))),
         row("e3", "Local", page("e4", Kind::Page), Some(page("e5", Kind::Page))),
         row("e6", "Local", page("e9", Kind::Page), None),
+        row_with("e20", "Local", vec![page("e17", Kind::Page), page("e18", Kind::Terminal), page("e19", Kind::Launcher)]),
     ]
 }
 ```
@@ -3700,7 +4120,7 @@ fn random_op(n: &mut Navigator, rng: &mut Lcg) {
         0 => {
             n.select(&pick(rng, &rows));
         }
-        1 => n.click(rng.side()),
+        1 => n.click(rng.place()),
         2 => {
             let id = n.new_launcher();
             if rng.below(2) == 0 {
@@ -3718,11 +4138,16 @@ fn random_op(n: &mut Navigator, rng: &mut Lcg) {
         5 => {
             let p = pick(rng, &pages);
             let r = pick(rng, &rows);
-            let side = rng.side();
-            n.pair(&p, &r, side);
+            n.move_page(&p, &r, rng.place());
         }
         6 => {
-            n.unpair(&pick(rng, &rows));
+            let p = pick(rng, &pages);
+            let to = match row_of(n, &p) {
+                Some(r) if r.pages.len() == 1 => place_in_folder(n, rng, &r.id.clone()),
+                Some(r) => gap_in_folder(n, rng, &r.folder.clone()),
+                None => 0,
+            };
+            n.move_out(&p, to);
         }
         _ => {
             n.close(&pick(rng, &pages));
@@ -3735,7 +4160,7 @@ fn random_op(n: &mut Navigator, rng: &mut Lcg) {
 
 The file sample, an empty navigator, a single new launcher and a single
 terminal chosen from one each come back from the file with identical rows:
-ids, folders, sides and pages, in order. Writing what was read gives the
+ids, folders and pages, in order. Writing what was read gives the
 same text again, so a navigator read from the file and not changed is never
 found to differ from it. Nothing is selected after reading (D54). This
 fails if any field is lost or changed on the way through the file.
@@ -3757,10 +4182,10 @@ fn hand_made_rows_survive_the_file() {
 }
 ```
 
-The launcher is written with its own kind (UB-P1): a version-3 row whose
-page is `kind = "launcher"` with an empty `url` and `title`, and it reads
-back as the launcher. This fails if the launcher is written as a web page,
-or with any other key or value.
+The launcher is written with its own kind (UB-P1): a version-4 row whose
+one page is `kind = "launcher"` with an empty `url` and `title`, and it
+reads back as the launcher. This fails if the launcher is written as a web
+page, or with any other key or value, or in any other version or shape.
 
 ```rust
 #[test]
@@ -3770,7 +4195,7 @@ fn the_launcher_is_written_with_its_own_kind() {
     let row = n.selected().unwrap().to_string();
     let text = n.to_toml();
     let want = format!(
-        "version = 3\n\n[[row]]\nid = \"{row}\"\nfolder = \"\"\n\n[row.left]\nid = \"{id}\"\ntitle = \"\"\nurl = \"\"\nkind = \"launcher\"\n"
+        "version = 4\n\n[[row]]\nid = \"{row}\"\nfolder = \"\"\n\n[[row.page]]\nid = \"{id}\"\ntitle = \"\"\nurl = \"\"\nkind = \"launcher\"\n"
     );
     assert_eq!(text, want);
     assert!(reload(&n).page(&id).unwrap().is_launcher());
@@ -3781,7 +4206,7 @@ A file written before the launcher had a kind of its own, version 1 or 2,
 held it as a web page with no address: `kind = "page"` with an empty
 `url`. Such a page still reads as the launcher, on either side of a
 version-2 row and in a version-1 file alike, and is written back, in
-version 3, with the launcher's kind; a page with an address, read beside
+version 4, with the launcher's kind; a page with an address, read beside
 it, stays a web page. This fails if an old file's launcher reads back as a
 web page with no address, if a right-hand page is left out, or if the rule
 takes a page that has an address.
@@ -3806,7 +4231,7 @@ fn an_old_files_page_with_no_address_reads_as_the_launcher() {
     assert!(!n.page("e4").unwrap().is_launcher(), "a page with an address");
     assert!(!n.page("e6").unwrap().is_launcher(), "a page with an address, beside an old launcher");
     let text = n.to_toml();
-    assert!(text.starts_with("version = 3\n"), "{text}");
+    assert!(text.starts_with("version = 4\n"), "{text}");
     assert_eq!(text.matches("kind = \"launcher\"").count(), 2, "written back with their own kind\n{text}");
     let again = Navigator::from_toml(&text).unwrap();
     assert!(again.page("e2").unwrap().is_launcher() && again.page("e7").unwrap().is_launcher());
@@ -3828,13 +4253,15 @@ or not at all.
 ```rust
 #[test]
 fn hostile_text_survives_the_file() {
-    for t in ["\"quoted\" \\ back", "line\nbreak", "[[row]]", "[row.left]", "nul\u{0}esc\u{1b}", "'''", "\u{202e}rtl", "crlf\r\n", "kind = \"page\""] {
+    for t in ["\"quoted\" \\ back", "line\nbreak", "[[row]]", "[row.left]", "[[row.page]]", "nul\u{0}esc\u{1b}", "'''", "\u{202e}rtl", "crlf\r\n", "kind = \"page\""] {
         let mut rows = file_rows();
-        rows[2].folder = t.to_string();
-        rows[3].folder = t.to_string();
-        rows[2].left.title = t.to_string();
-        rows[2].right.as_mut().unwrap().url = format!("https://x/{t}");
-        rows[1].right.as_mut().unwrap().title = t.to_string();
+        for r in &mut rows[2..] {
+            r.folder = t.to_string();
+        }
+        rows[2].pages[0].title = t.to_string();
+        rows[2].pages[1].url = format!("https://x/{t}");
+        rows[1].pages[1].title = t.to_string();
+        rows[4].pages[2].title = t.to_string();
         let n = Navigator::from_rows(rows);
         assert_eq!(reload(&n).rows(), n.rows(), "{t:?}");
     }
@@ -3864,25 +4291,25 @@ fn rows_made_by_random_operations_survive_the_file() {
 }
 ```
 
-In version 3 a web page with no address is a web page. Pop-ups' rows
-saved before their first commit (`window.open()`), one on a row's left and
-one on a row's right beside a page with an address, read back as written,
-kind and all, and write the same text again; so does a hand-written
-version-3 row holding one. This fails if the old files' rule
-(`old_launchers`) is applied to version 3.
+From version 3 on, a web page with no address is a web page. Pop-ups'
+pages saved before their first commit (`window.open()`), one alone in a
+row and one beside a page with an address, read back as written, kind and
+all, and write the same text again; so does a hand-written version-3 row
+holding one, and a version-4 one. This fails if the old files' rule
+(`old_launchers`) is applied to version 3 or 4.
 
 ```rust
 #[test]
-fn a_version_3_page_with_no_address_stays_a_page() {
+fn a_page_with_no_address_stays_a_page_from_version_3_on() {
     let mut n = Navigator::new();
     let opener = n.typed("https://a.example/");
     let opener_row = n.selected().unwrap().to_string();
     let (left, right) = (n.ids().take(), n.ids().take());
     assert!(n.open_after(&opener, left.clone(), ""));
     assert!(n.open_after(&opener, right.clone(), ""));
-    assert!(n.pair(&right, &opener_row, Side::Right));
+    assert!(n.move_page(&right, &opener_row, 1));
     let text = n.to_toml();
-    assert!(text.starts_with("version = 3\n"), "{text}");
+    assert!(text.starts_with("version = 4\n"), "{text}");
     assert_eq!(text.matches("url = \"\"\nkind = \"page\"").count(), 2, "control: both written as web pages\n{text}");
     let again = reload(&n);
     assert_eq!(again.rows(), n.rows(), "read back as written");
@@ -3898,21 +4325,30 @@ fn a_version_3_page_with_no_address_stays_a_page() {
     );
     let n = Navigator::from_toml(&by_hand).unwrap_or_else(|d| panic!("{d:?}\n{by_hand}"));
     assert_eq!(n.page("e2").map(|p| (p.kind, p.url.as_str())), Some((Kind::Page, "")));
+
+    let by_hand = format!(
+        "version = 4\n{}{}",
+        row_toml("e1"),
+        page_toml("[row.page]", "e2", "page").replace("url = \"https://e2.example/\"", "url = \"\""),
+    );
+    let n = Navigator::from_toml(&by_hand).unwrap_or_else(|d| panic!("{d:?}\n{by_hand}"));
+    assert_eq!(n.page("e2").map(|p| (p.kind, p.url.as_str())), Some((Kind::Page, "")));
 }
 ```
 
 
 ### Nothing else is written
 
-`assert_only_rows` checks that a file's text is version 3, first, and holds
-only the keys D44 names: `version` and `row` at the top, `id`, `folder`,
-`left` and `right` in a row, and `id`, `title`, `url` and `kind` in a page.
-It reads the text as TOML, so it doesn't depend on how the writer lays it
+`assert_only_rows` checks that a file's text is version 4, first, and holds
+only the keys D44 named, with a row's pages now a list (D177): `version`
+and `row` at the top, `id`, `folder` and `page` in a row, `page` a list of
+one to three pages, and `id`, `title`, `url` and `kind` in a page. It
+reads the text as TOML, so it doesn't depend on how the writer lays it
 out. The conversion tests below use it.
 
 ```rust
 fn assert_only_rows(text: &str) {
-    assert!(text.starts_with("version = 3\n"), "{text}");
+    assert!(text.starts_with("version = 4\n"), "{text}");
     let file: toml::Table = toml::from_str(text).unwrap();
     let only = |t: &toml::Table, allowed: &[&str], required: &[&str], what: &str| {
         for k in t.keys() {
@@ -3923,15 +4359,15 @@ fn assert_only_rows(text: &str) {
         }
     };
     only(&file, &["version", "row"], &["version"], "the file");
-    assert_eq!(file["version"].as_integer(), Some(3));
+    assert_eq!(file["version"].as_integer(), Some(4));
     let Some(rows) = file.get("row") else { return };
     for r in rows.as_array().expect("row is an array") {
         let r = r.as_table().expect("a row is a table");
-        only(r, &["id", "folder", "left", "right"], &["id", "left"], "a row");
-        for side in ["left", "right"] {
-            if let Some(p) = r.get(side) {
-                only(p.as_table().expect("a page is a table"), &["id", "title", "url", "kind"], &["id", "kind"], "a page");
-            }
+        only(r, &["id", "folder", "page"], &["id", "page"], "a row");
+        let pages = r["page"].as_array().expect("a row's pages are a list");
+        assert!((1..=3).contains(&pages.len()), "a row of {} pages:\n{text}", pages.len());
+        for p in pages {
+            only(p.as_table().expect("a page is a table"), &["id", "title", "url", "kind"], &["id", "kind"], "a page");
         }
     }
 }
@@ -3987,8 +4423,7 @@ fn a_version_1_file_reads_as_one_row_per_entry() {
     ];
     assert_eq!(n.rows().len(), expected.len());
     for (r, (id, title, url, kind, folder)) in n.rows().iter().zip(expected) {
-        assert_eq!(r.left, Page { id: id.into(), title: title.into(), url: url.into(), kind });
-        assert_eq!(r.right, None);
+        assert_eq!(r.pages, [Page { id: id.into(), title: title.into(), url: url.into(), kind }]);
         assert_eq!(r.folder, folder);
     }
 }
@@ -4013,19 +4448,21 @@ fn converted_rows_get_fresh_ids() {
 }
 ```
 
-Saving a converted file writes version 3, which reads back to the same rows,
-row ids included, and writes the same text again. This fails if a converted
-navigator is written in any other form.
+Saving a converted file, version 1, 2 or 3, writes version 4, which reads
+back to the same rows, row ids included, and writes the same text again.
+This fails if a converted navigator is written in any other form.
 
 ```rust
 #[test]
-fn a_converted_file_is_saved_as_version_3() {
-    let n = Navigator::from_toml(VERSION_1).unwrap();
-    let text = n.to_toml();
-    assert_only_rows(&text);
-    let again = Navigator::from_toml(&text).unwrap();
-    assert_eq!(again.rows(), n.rows());
-    assert_eq!(again.to_toml(), text);
+fn a_converted_file_is_saved_as_version_4() {
+    for old in [VERSION_1, VERSION_2, VERSION_3] {
+        let n = Navigator::from_toml(old).unwrap();
+        let text = n.to_toml();
+        assert_only_rows(&text);
+        let again = Navigator::from_toml(&text).unwrap();
+        assert_eq!(again.rows(), n.rows());
+        assert_eq!(again.to_toml(), text);
+    }
 }
 ```
 
@@ -4081,7 +4518,9 @@ kind = "page"
 
 It reads to the rows it describes, and so does a file built from the pieces
 above, so each damaged variant below differs from a good file only by its
-damage. This fails if the format drifts from D44's shape, and it is the
+damage. A version-2 row's `left` page is the row's first, and its `right`
+page its second (D177's conversion). This fails if the format drifts from
+D44's shape, or the conversion swaps or loses a page, and it is the
 positive control for the next test.
 
 ```rust
@@ -4108,13 +4547,158 @@ fn a_hand_written_version_2_file_reads() {
 }
 ```
 
+`VERSION_3` is a version-3 file, as the browser wrote one before rows of
+three (UB-P1): version 2's shape, with the launcher's own kind. It holds a
+pair whose right page is the launcher, and a terminal alone.
+
+```rust
+const VERSION_3: &str = r#"version = 3
+
+[[row]]
+id = "e1"
+folder = ""
+
+[row.left]
+id = "e2"
+title = "Docs"
+url = "https://docs.example/"
+kind = "page"
+
+[row.right]
+id = "e3"
+title = ""
+url = ""
+kind = "launcher"
+
+[[row]]
+id = "e5"
+folder = "Local"
+
+[row.left]
+id = "e4"
+title = "Terminal"
+url = ""
+kind = "terminal"
+"#;
+```
+
+It reads as the rows it describes (D177's conversion): each row keeps its
+id and folder, its `left` page first and its `right` page second, kinds as
+written, and nothing selected. Saved, it is written as version 4, in
+exactly this text: each row's pages as `[[row.page]]` tables, in order.
+This fails if a version-3 file is refused, its pages are swapped or lost,
+or it is written back in the old shape.
+
+```rust
+#[test]
+fn a_version_3_file_is_converted_to_version_4() {
+    let n = Navigator::from_toml(VERSION_3).unwrap_or_else(|d| panic!("{d:?}"));
+    assert_eq!(n.selected(), None);
+    let p = |id: &str, title: &str, url: &str, kind| Page { id: id.into(), title: title.into(), url: url.into(), kind };
+    assert_eq!(
+        n.rows(),
+        [
+            row("e1", "", p("e2", "Docs", "https://docs.example/", Kind::Page), Some(p("e3", "", "", Kind::Launcher))),
+            row("e5", "Local", p("e4", "Terminal", "", Kind::Terminal), None),
+        ]
+    );
+    let page = |id: &str, title: &str, url: &str, kind: &str| {
+        format!("\n[[row.page]]\nid = \"{id}\"\ntitle = \"{title}\"\nurl = \"{url}\"\nkind = \"{kind}\"\n")
+    };
+    let want = format!(
+        "version = 4\n\n[[row]]\nid = \"e1\"\nfolder = \"\"\n{}{}\n[[row]]\nid = \"e5\"\nfolder = \"Local\"\n{}",
+        page("e2", "Docs", "https://docs.example/", "page"),
+        page("e3", "", "", "launcher"),
+        page("e4", "Terminal", "", "terminal"),
+    );
+    assert_eq!(n.to_toml(), want);
+}
+```
+
+`VERSION_4` is a version-4 file written by hand: a row of three, in a
+folder, then a single row.
+
+```rust
+const VERSION_4: &str = r#"version = 4
+
+[[row]]
+id = "e1"
+folder = "Local"
+
+[[row.page]]
+id = "e2"
+title = "Notes app"
+url = "http://localhost:5173/"
+kind = "page"
+
+[[row.page]]
+id = "e3"
+title = "Docs"
+url = "https://docs.example/"
+kind = "page"
+
+[[row.page]]
+id = "e4"
+title = "Terminal"
+url = ""
+kind = "terminal"
+
+[[row]]
+id = "e5"
+folder = ""
+
+[[row.page]]
+id = "e6"
+title = ""
+url = ""
+kind = "launcher"
+"#;
+```
+
+It reads as the rows it describes, the pages in the file's order, the
+top-level row first (PN19); and it is written back as it was, but for that
+order. This fails if a row of three is refused, reordered or cut short, or
+written in another shape.
+
+```rust
+#[test]
+fn a_hand_written_version_4_file_reads_rows_of_three() {
+    let n = Navigator::from_toml(VERSION_4).unwrap_or_else(|d| panic!("{d:?}"));
+    let p = |id: &str, title: &str, url: &str, kind| Page { id: id.into(), title: title.into(), url: url.into(), kind };
+    assert_eq!(
+        n.rows(),
+        [
+            row("e5", "", p("e6", "", "", Kind::Launcher), None),
+            row_with(
+                "e1",
+                "Local",
+                vec![
+                    p("e2", "Notes app", "http://localhost:5173/", Kind::Page),
+                    p("e3", "Docs", "https://docs.example/", Kind::Page),
+                    p("e4", "Terminal", "", Kind::Terminal),
+                ]
+            ),
+        ]
+    );
+    let text = n.to_toml();
+    assert_only_rows(&text);
+    let at = VERSION_4.find("[[row]]\nid = \"e5\"").unwrap();
+    let (local, top) = (&VERSION_4["version = 4\n\n".len()..at], &VERSION_4[at..]);
+    assert_eq!(text, format!("version = 4\n\n{top}\n{local}").trim_end().to_string() + "\n");
+}
+```
+
 Each of these is reported as damaged, with a reason: text that isn't TOML;
 an unknown, missing or mistyped version; an unknown key at the top, in a row
 or in a page, the selection, focus and divider among them; a bad kind; a
 repeated page or row id; an id `valid_id` refuses, for a row or a page; a
 row with a right page and no left, or with none; a third page, as another
-key or as a list of pages; a page that isn't a table; and version-1 text
-that is itself damaged or holds rows. The "left as a list" case writes
+key or as a list of pages; a page that isn't a table; version-1 text
+that is itself damaged or holds rows; and, in version 4 (D177), a row of
+no pages or of four, a row's pages as one table instead of a list, a
+`left` or `right` page in it, the focus or the dividers saved, and the
+version-2 checks again (keys, kinds, repeated and bad ids) on rows of
+three; and version 4's list of pages in a version-2 or version-3 file. The "left as a list" case writes
 `[[row.left]]` twice, an array of two pages where one table is expected; it
 is valid TOML, so only the format refuses it. This fails if any of these is
 read as rows, or refused with no reason.
@@ -4123,13 +4707,17 @@ read as rows, or refused with no reason.
 #[test]
 fn damaged_files_are_reported() {
     let v2 = |body: String| format!("version = 2\n{body}");
+    let v4 = |body: String| format!("version = 4\n{body}");
+    let row3 = |row: &str, a: &str, b: &str, c: &str| {
+        format!("{}{}{}{}", row_toml(row), page_toml("[row.page]", a, "page"), page_toml("[row.page]", b, "terminal"), page_toml("[row.page]", c, "page"))
+    };
     let one = |row: &str, left: &str, kind: &str| format!("{}{}", row_toml(row), page_toml("row.left", left, kind));
     let pair = |row: &str, left: &str, right: &str| format!("{}{}", one(row, left, "page"), page_toml("row.right", right, "page"));
     let mut cases: Vec<(&str, String)> = vec![
         ("not TOML", "not toml at all [".into()),
         ("broken table", v2("[[row]\nid = \"e1\"\n".into())),
         ("empty text", String::new()),
-        ("version 4", v2(String::new()).replace("version = 2", "version = 4")),
+        ("version 5", v2(String::new()).replace("version = 2", "version = 5")),
         ("version 0", "version = 0".into()),
         ("version -1", "version = -1".into()),
         ("version as text", "version = \"2\"".into()),
@@ -4159,11 +4747,30 @@ fn damaged_files_are_reported() {
         ("v1 repeated id", "version = 1\n[[entry]]\nid = \"e1\"\ntitle = \"a\"\nkind = \"page\"\n[[entry]]\nid = \"e1\"\ntitle = \"b\"\nkind = \"page\"".into()),
         ("v1 bad id", "version = 1\n[[entry]]\nid = \"../x\"\ntitle = \"a\"\nkind = \"page\"".into()),
         ("v1 id of too many digits", edge_v1("e9999999999")),
+        // Version 4 (D177): a row of one to three pages, as a list.
+        ("v4 no pages", v4(row_toml("e1"))),
+        ("v4 four pages", v4(format!("{}{}", row3("e1", "e2", "e3", "e4"), page_toml("[row.page]", "e5", "page")))),
+        ("v4 page as one table", v4(format!("{}{}", row_toml("e1"), page_toml("row.page", "e2", "page")))),
+        ("v4 left page", v4(format!("{}{}", row_toml("e1"), page_toml("row.left", "e2", "page")))),
+        ("v4 right beside pages", v4(format!("{}{}", row3("e1", "e2", "e3", "e4"), page_toml("row.right", "e5", "page")))),
+        ("v4 unknown row key", v4(format!("{}colour = 1\n{}", row_toml("e1"), page_toml("[row.page]", "e2", "page")))),
+        ("v4 focus in a row", v4(format!("{}focus = 2\n{}", row_toml("e1"), page_toml("[row.page]", "e2", "page")))),
+        ("v4 divider", format!("divider = [0.3, 0.6]\n{}", v4(row3("e1", "e2", "e3", "e4")))),
+        ("v4 unknown page key", v4(format!("{}surprise = 1\n", row3("e1", "e2", "e3", "e4")))),
+        ("v4 bad kind", v4(format!("{}{}", row_toml("e1"), page_toml("[row.page]", "e2", "spaceship")))),
+        ("v4 page id repeated in a row", v4(row3("e1", "e2", "e3", "e2"))),
+        ("v4 page id repeated across rows", v4(format!("{}{}", row3("e1", "e2", "e3", "e4"), row3("e5", "e6", "e7", "e4")))),
+        ("v4 row id repeated", v4(format!("{}{}", row3("e1", "e2", "e3", "e4"), row3("e1", "e6", "e7", "e8")))),
+        ("v4 a page as text", v4(format!("{}page = [\"e2\"]\n", row_toml("e1")))),
+        ("v3 pages as a list", format!("version = 3\n{}{}", row_toml("e1"), page_toml("[row.page]", "e2", "page"))),
+        ("v2 pages as a list", v2(format!("{}{}", row_toml("e1"), page_toml("[row.page]", "e2", "page")))),
     ];
     for bad in ["r1", "p1", "../x", "e01", "e0", "e", "", "e1/", "E1", "e1234567890", " e1"] {
         cases.push(("bad row id", v2(one(bad, "e2", "page"))));
         cases.push(("bad left id", v2(one("e1", bad, "page"))));
         cases.push(("bad right id", v2(pair("e1", "e2", bad))));
+        cases.push(("v4 bad row id", v4(row3(bad, "e2", "e3", "e4"))));
+        cases.push(("v4 bad third page id", v4(row3("e1", "e2", "e3", bad))));
     }
     for (what, text) in cases {
         match Navigator::from_toml(&text) {
@@ -4177,7 +4784,8 @@ fn damaged_files_are_reported() {
 ### Ids made after loading are new
 
 A typed URL with nothing selected (as at launch), then New and a new page
-from a page, repeated, and unpairing never give an id the file held, for a page or a row, nor one given before. This holds
+from a page, repeated, and moving pages out of their rows never give an id
+the file held, for a page or a row, nor one given before. This holds
 for the file sample, whose highest id is a row's, for a converted version-1
 file, and for a file whose ids are sparse and large. This fails if `next` is
 set from some of the ids only, such as the pages'.
@@ -4221,10 +4829,10 @@ fn ids_made_after_loading_are_new() {
             let r = n.selected().unwrap().to_string();
             fresh(&n, r, &mut seen);
         }
-        let pairs: Vec<String> = n.rows().iter().filter(|r| r.right.is_some()).map(|r| r.id.clone()).collect();
-        for r in pairs {
+        let shared: Vec<String> = n.rows().iter().filter(|r| r.pages.len() > 1).map(|r| r.pages[1].id.clone()).collect();
+        for p in shared {
             let before: HashSet<String> = row_ids(&n).into_iter().collect();
-            assert!(n.unpair(&r));
+            assert!(n.move_out(&p, 0));
             let made: Vec<String> = row_ids(&n).into_iter().filter(|x| !before.contains(x)).collect();
             assert_eq!(made.len(), 1);
             fresh(&n, made[0].clone(), &mut seen);
@@ -4354,7 +4962,7 @@ fn every_file_that_loads_can_save_its_first_new_row() {
         let row = n.selected().unwrap().to_string();
         assert!(valid_id(&page) && valid_id(&row), "new row {row:?} with page {page:?} from\n{text}");
         let saved = n.to_toml();
-        assert!(saved.starts_with("version = 3"), "the navigator saves:\n{saved}");
+        assert!(saved.starts_with("version = 4"), "the navigator saves:\n{saved}");
         // The accepted limit: a row that takes the last valid id leaves a
         // file with no room for another row.
         if row == "e999999999" || page == "e999999999" {
@@ -4381,11 +4989,12 @@ fn selecting_and_clicking_change_nothing_written() {
     let text = n.to_toml();
     for r in ["e1", "e3", "e9"] {
         n.select(r);
-        n.click(Side::Right);
-        n.click(Side::Left);
-        assert!(!n.pair("e2", "e3", Side::Right), "into a full row");
-        assert!(!n.unpair("e1"), "a single row");
-        assert!(!n.close("e9") && !n.move_row("e9", 0) && !n.pair("e2", "e2", Side::Left));
+        n.click(1);
+        n.click(2);
+        n.click(0);
+        assert!(!n.move_page("e2", "e3", 1), "into another folder");
+        assert!(!n.move_out("e9", 0), "an unknown page");
+        assert!(!n.close("e9") && !n.move_row("e9", 0) && !n.move_page("e9", "e1", 0));
         assert_eq!(n.to_toml(), text, "with {r} selected");
     }
 }
@@ -4393,10 +5002,12 @@ fn selecting_and_clicking_change_nothing_written() {
 
 Every structural operation that succeeds changes the text: New, a typed
 URL over a page, over a terminal and with nothing selected, a move to
-another place, pairing on either side, unpairing, and closing either a
-single row's page or one half of a pair. Each starts from the file sample,
-read from its file. Pairing is within the `Local` folder, from the pair
-`e3` into the single row `e6`. This fails if a change to the rows isn't
+another place, a page joining a row at its start and at its end, a
+reorder of a pair and of a row of three, a page moved out of a pair and
+out of a row of three, and closing a single row's page, one page of a
+pair, and one of a row of three. Each starts from the file sample, read
+from its file. The moves are within the `Local` folder: the pair `e3`, the
+single row `e6` and the row of three `e20`. This fails if a change to the rows isn't
 written, so main would never save it.
 
 ```rust
@@ -4405,17 +5016,21 @@ fn every_change_to_the_rows_changes_what_is_written() {
     let fresh = || Navigator::from_toml(&file_sample().to_toml()).unwrap();
     let text = fresh().to_toml();
     type Change = fn(&mut Navigator) -> bool;
-    let cases: [(&str, Change); 10] = [
+    let cases: [(&str, Change); 14] = [
         ("new", |n| !n.new_launcher().is_empty()),
         ("typed, nothing selected", |n| !n.typed("https://t.example/").is_empty()),
         ("typed over a page", |n| n.select("e6") && !n.typed("https://t.example/").is_empty()),
         ("typed over a terminal", |n| n.select("e1") && !n.typed("https://t.example/").is_empty()),
         ("move", |n| n.move_row("e1", 1)),
-        ("pair left", |n| n.pair("e4", "e6", Side::Left)),
-        ("pair right", |n| n.pair("e5", "e6", Side::Right)),
-        ("unpair", |n| n.unpair("e3")),
+        ("join at the start", |n| n.move_page("e4", "e6", 0)),
+        ("join at the end", |n| n.move_page("e5", "e6", 1)),
+        ("reorder a pair", |n| n.move_page("e4", "e3", 1)),
+        ("reorder a row of three", |n| n.move_page("e17", "e20", 2)),
+        ("out of a pair", |n| n.move_out("e5", 3)),
+        ("out of a row of three", |n| n.move_out("e18", 5)),
         ("close a single row", |n| n.close("e2")),
         ("close half a pair", |n| n.close("e5")),
+        ("close one of three", |n| n.close("e18")),
     ];
     for (what, op) in cases {
         let mut n = fresh();
@@ -4513,6 +5128,47 @@ fn an_unreadable_file_is_set_aside() {
     assert!(aside.kept.is_dir() && !dir.join("navigator.toml").exists());
     assert!(aside.notice.contains(aside.kept.file_name().unwrap().to_str().unwrap()), "{}", aside.notice);
     assert!(matches!(file.save(&file_sample()), Saved::Written));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+```
+
+A damaged file of rows of three (D177) is handled as any damaged file is
+(D31): a version-4 row of four pages is set aside whole, under the
+timestamped name the notice gives, with its text as it was; the navigator
+starts empty, saving goes on, and the first save writes version 4. A
+version-3 file on disk is not damaged: it reads, and is written as version
+4 at the next save that has something to write, and not before. This fails
+if a damaged version-4 file is read in part or lost, or if a version-3
+file is set aside or rewritten before the rows change.
+
+```rust
+#[test]
+fn a_damaged_rows_file_is_set_aside_and_an_old_one_converted() {
+    let dir = folder("damaged-v4");
+    let page = |id: &str| page_toml("[row.page]", id, "page");
+    let four = format!("version = 4\n{}{}{}{}{}", row_toml("e1"), page("e2"), page("e3"), page("e4"), page("e5"));
+    std::fs::write(dir.join("navigator.toml"), &four).unwrap();
+    let (mut file, rows, aside) = NavigatorFile::read(&dir);
+    let aside = aside.expect("set aside");
+    assert!(rows.rows().is_empty() && aside.saving);
+    assert_eq!(std::fs::read_to_string(&aside.kept).unwrap(), four, "kept whole");
+    assert!(aside.notice.contains(aside.kept.file_name().unwrap().to_str().unwrap()), "{}", aside.notice);
+    assert!(matches!(file.save(&file_sample()), Saved::Written));
+    assert!(nav_text(&dir).unwrap().starts_with("version = 4\n"));
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    let dir = folder("v3");
+    std::fs::write(dir.join("navigator.toml"), VERSION_3).unwrap();
+    let (mut file, mut rows, aside) = NavigatorFile::read(&dir);
+    assert!(aside.is_none(), "a version-3 file is not damaged");
+    assert_eq!(rows.rows().len(), 2);
+    assert_eq!(nav_text(&dir).unwrap(), VERSION_3, "read, not rewritten");
+    assert!(matches!(file.save(&rows), Saved::Unchanged), "nothing to write yet");
+    assert!(rows.move_page("e3", "e1", 0));
+    assert!(matches!(file.save(&rows), Saved::Written));
+    let text = nav_text(&dir).unwrap();
+    assert!(text.starts_with("version = 4\n"), "{text}");
+    assert_eq!(Navigator::from_toml(&text).unwrap().rows(), rows.rows());
     std::fs::remove_dir_all(&dir).unwrap();
 }
 ```
