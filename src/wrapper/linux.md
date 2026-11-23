@@ -53,7 +53,7 @@ use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 use tao::platform::unix::WindowExtUnix;
 use tao::window::Window;
-use mako::ui::{DownloadEvent, DownloadState, Outline, Rect};
+use mako::ui::{Chord, Command, DownloadEvent, DownloadState, Holder, Key, Mods, Outline, Rect, Route, System};
 use webkit2gtk::{DownloadExt, SettingsExt, URIResponseExt, WebContextExt, WebViewExt};
 use wry::{WebView, WebViewBuilder, WebViewBuilderExtUnix, WebViewExtUnix};
 
@@ -69,7 +69,8 @@ view its own rectangle and they never overlap. Every view, trusted or
 content, is built into this one container.
 
 Besides the views, the container holds the active viewer's outline
-(below) and the view that holds the focus (under "Keeping the focus").
+(below), the view that holds the focus (under "Keeping the focus"), and
+the browser's keys (under "The keys").
 
 ```rust
 pub struct Container {
@@ -77,12 +78,13 @@ pub struct Container {
     outline: Painted<Outline>,
     clear: Painted<Rect>,
     focused: Focused,
+    keys: Rc<Keys>,
 }
 ```
 
 Making the container puts the `Fixed` in the window, then adds the outline's
-painting to it, and connects the window's handler that keeps the keyboard in the
-focused page. Every view is then built into the `Fixed` (`build`).
+painting to it, and connects the window's handlers that keep the keyboard in the
+focused page and that take the browser's keys. Every view is then built into the `Fixed` (`build`).
 
 ```rust
 impl Container {
@@ -93,7 +95,9 @@ impl Container {
         fixed.show_all();
         let (outline, clear) = new_outline(&fixed);
         let focused = hold_focus(window);
-        Container { fixed, outline, clear, focused }
+        let keys = Rc::new(Keys::default());
+        take_keys(window, keys.clone());
+        Container { fixed, outline, clear, focused, keys }
     }
 
     pub fn build(&self, builder: WebViewBuilder) -> wry::Result<WebView> {
@@ -354,15 +358,17 @@ impl Divider {
 
 ## Building a content view
 
-`wrapper/mod.md` hands over a content view's builder, which already carries wry's
-navigation handler (every navigation is checked there, the same on every
-platform), the downloads to follow, `opener`, given for a new page a page
+`wrapper/mod.md` hands over a content view's builder, the downloads to follow, `opener`, given for a new page a page
 opened, `nav`, the view's navigator, `trusted`, the trust switch as the
 view is made (for the sign-in passwords kept until quit, apart by trust,
-under "Dialogs"), `judge`, how a download chosen from
+under "Dialogs"), `navigate`, which judges every navigation,
+`behind`, which opens a link in the background, and `on_link`, which
+logs a link's action (all under "Navigations"), `judge`, how a download chosen from
 the link menu is judged (under "Downloading from the link menu"), and `on_failed`, what to do when the main frame's load fails, given the
 address that failed.
-The view is built, then its downloads followed (`Downloads::watch`, under
+The view is built, its navigations judged (`judge_navigations`, under
+"Navigations"), and the browser's keys that the page doesn't take heard
+(`keys_after_page`, under "The keys"); then its downloads followed (`Downloads::watch`, under
 "Downloads"; a new page's are its opener's, below, and a trusted page's
 the saved store's, which are followed once, as the store is made, under
 "The saved store"), given the failure
@@ -425,7 +431,7 @@ handler is connected after the dialogs' (`watch_dialogs`, under
 "Dialogs"), whose own handler, which ends a sign-in box with its load
 (D159) and returns `false`, must run for every failure.
 
-The boundary's one function takes all eight things a platform needs to
+The boundary's one function takes all eleven things a platform needs to
 build the view.
 
 ```rust
@@ -437,6 +443,9 @@ pub fn build_content(
     opener: Option<&wry::NewWindowFeatures>,
     nav: Rc<RefCell<mako::ui::ViewNavigator>>,
     trusted: bool,
+    navigate: impl Fn(String) -> bool + 'static,
+    behind: impl Fn(String) + 'static,
+    on_link: impl Fn(i64, &str) + 'static,
     judge: impl Fn(String) -> bool + 'static,
     on_failed: impl Fn(super::LoadFailed) -> bool + 'static,
 ) -> wry::Result<WebView> {
@@ -445,6 +454,9 @@ pub fn build_content(
         None => builder,
     };
     let view = container.build(builder)?;
+    judge_navigations(&view, navigate, behind, on_link);
+    keys_after_page(&view, container.keys.clone());
+    container.mark_keyboard(&view, Holder::Page);
     if opener.is_none() && !trusted {
         downloads.watch(&view);
     }
@@ -473,6 +485,88 @@ error's own struct.
 fn error_code(error: &glib::Error) -> i64 {
     let raw: *const glib::ffi::GError = error.to_glib_none().0;
     i64::from(unsafe { (*raw).code })
+}
+```
+
+### Navigations
+
+Every navigation of a content view, of the page and of its frames, is
+judged here, on WebKitGTK's `decide-policy` signal for a navigation
+action, in place of wry's navigation handler (`wrapper/mod.md`): wry's
+own handler on that signal decides every navigation and stops the signal
+there, so a handler connected after it would never see one, and the
+click that made the navigation, which the browser's open-behind needs, is
+only in WebKit's navigation action. The decision is as wry's was: the
+action's address is judged by `navigate`, and the navigation goes ahead
+(`use`) or not (`ignore`). An action with no request or no address is
+left to WebKit's default, which allows it, as wry left it.
+
+A link the user clicked with the middle button, or with Ctrl
+(`ui::opens_behind`, D166), is opened behind instead: only one the user
+made, as the engine says (`is_user_gesture`), so a click a page
+dispatches itself, with `ctrlKey` set, navigates as the page's own
+navigation would (review round 3; `open-behind`'s synthetic page). That
+holds whether WebKit asks about the click as a navigation or, for a link that names a new window (`target=_blank`), as
+a new window: judged by `navigate` like any navigation of the page, and,
+if allowed, handed to `behind`; either way the page doesn't navigate and
+no window is made. WebKit's mouse buttons are GDK's: 1 the left, 2 the
+middle, and 0 for none. Ctrl+Return on a link that has the keyboard
+opens it behind too, as in Chrome: WebKitGTK reports it as a left click
+with Ctrl (seen in `open-behind`'s log: button 1, `CONTROL_MASK`), and 0
+is taken as a key all the same, should it come. Each
+link's action is logged (`on_link`) with its button and its modifiers. MiniBrowser, WebKitGTK's own, opens a middle-clicked link in a
+new window the same way, from the action's mouse button; the engine left
+alone navigates the page itself (seen: before T4, a middle click left
+the page where it was, and a Ctrl-click navigated it). Any other new
+window is left to WebKit, which asks for it with `create` (wry's new
+window handler, D126), as before.
+
+```rust
+fn judge_navigations(
+    view: &WebView,
+    navigate: impl Fn(String) -> bool + 'static,
+    behind: impl Fn(String) + 'static,
+    on_link: impl Fn(i64, &str) + 'static,
+) {
+    use webkit2gtk::{NavigationPolicyDecision, NavigationPolicyDecisionExt, NavigationType, PolicyDecisionExt, PolicyDecisionType, URIRequestExt};
+    view.webview().connect_decide_policy(move |_, decision, kind| {
+        let new_window = match kind {
+            PolicyDecisionType::NavigationAction => false,
+            PolicyDecisionType::NewWindowAction => true,
+            _ => return false,
+        };
+        let Some(action) = decision.dynamic_cast_ref::<NavigationPolicyDecision>().and_then(|d| d.navigation_action()) else {
+            return false;
+        };
+        let Some(url) = action.request().and_then(|r| r.uri()).map(|u| u.to_string()) else { return false };
+        let button = match action.mouse_button() {
+            0 => mako::ui::Button::Keyboard,
+            1 => mako::ui::Button::Left,
+            2 => mako::ui::Button::Middle,
+            _ => mako::ui::Button::Other,
+        };
+        let state = gdk::ModifierType::from_bits_truncate(action.modifiers());
+        let link = action.navigation_type() == NavigationType::LinkClicked && action.is_user_gesture();
+        if link {
+            on_link(i64::from(action.mouse_button()), &format!("{state:?}"));
+        }
+        if link && mako::ui::opens_behind(System::Linux, button, mods_of(state)) {
+            if navigate(url.clone()) {
+                behind(url);
+            }
+            decision.ignore();
+            return true;
+        }
+        if new_window {
+            return false;
+        }
+        if navigate(url) {
+            decision.use_();
+        } else {
+            decision.ignore();
+        }
+        true
+    });
 }
 ```
 
@@ -1122,6 +1216,202 @@ fn hold_focus(window: &Window) -> Focused {
         }
     });
     focused
+}
+```
+
+## The keys
+
+The browser's keys (D166) are read here, from GTK's key presses: each
+press is made a `Chord` (`chord_of`), which the UI says is a command or
+not (`ui::command`), and where the command's key goes is the UI's too
+(`ui::route`), by what holds the keyboard. A command is handed to the
+container's `on_command`, which `main.rs` gives (`Container::on_command`),
+and acted on there.
+
+What holds the keyboard is read from GTK's own focus, at each key: the
+view with GTK's focus is a web page's or a terminal's if it was marked so
+as it was made (`mark_keyboard`: `build_content` marks each content view,
+and `main.rs` each terminal); anything else (the bar, the pane, the
+launcher, an error page, a dialog's panel over the page) is one of the
+browser's own (`Holder::Ours`). It isn't what `main.rs` last arranged: a
+click moves GTK's focus at once, before the browser hears of the click
+and arranges the views for it, so a key pressed in between (a click on a
+terminal and Ctrl+W at once) goes where the keyboard really is (review
+round 2; the `keys-click-terminal` scenario). The marks are held weakly,
+and views gone are dropped from them at the next mark.
+
+`OnCommand` is what `main.rs` gives to act on a command.
+
+```rust
+type OnCommand = Rc<dyn Fn(Command)>;
+```
+
+```rust
+#[derive(Default)]
+struct Keys {
+    marked: RefCell<Vec<(glib::WeakRef<gtk::Widget>, Holder)>>,
+    on: RefCell<Option<OnCommand>>,
+}
+
+impl Keys {
+    fn send(&self, command: Command) {
+        let on = self.on.borrow().clone();
+        if let Some(on) = on {
+            on(command);
+        }
+    }
+
+    fn holder_of(&self, widget: Option<&gtk::Widget>) -> Holder {
+        let Some(widget) = widget else { return Holder::Ours };
+        self.marked
+            .borrow()
+            .iter()
+            .find(|(w, _)| w.upgrade().as_ref() == Some(widget))
+            .map_or(Holder::Ours, |(_, h)| *h)
+    }
+}
+
+impl Container {
+    pub fn on_command(&self, on: impl Fn(Command) + 'static) {
+        *self.keys.on.borrow_mut() = Some(Rc::new(on));
+    }
+
+    pub fn mark_keyboard(&self, view: &WebView, holder: Holder) {
+        let widget: gtk::Widget = view.webview().upcast();
+        let mut marked = self.keys.marked.borrow_mut();
+        marked.retain(|(w, _)| w.upgrade().is_some());
+        marked.push((widget.downgrade(), holder));
+    }
+}
+```
+
+GTK gives a key press to the window first, before the widget with the
+focus, and the window's handler connected here runs before GTK's own
+(which passes the key on to that widget): so a command whose key goes to
+it at once (`Route::Now`) is taken here, and the press stops, so the view
+never sees it. A web page can't take a reserved key that way: WebKit,
+and the page in it, never hear of it. Every other press goes on as
+before: to the page first (`Route::AfterPage`), or to the view
+(`Route::Pass`, a terminal's every key).
+
+```rust
+fn take_keys(window: &Window, keys: Rc<Keys>) {
+    window.gtk_window().connect_key_press_event(move |w, event| {
+        let chord = chord_of(event.keyval(), event.hardware_keycode(), event.state());
+        let Some(command) = chord.and_then(|c| mako::ui::command(System::Linux, c)) else {
+            return glib::Propagation::Proceed;
+        };
+        let holder = keys.holder_of(w.focused_widget().as_ref());
+        if mako::ui::route(System::Linux, holder, command) == Route::Now {
+            keys.send(command);
+            glib::Propagation::Stop
+        } else {
+            glib::Propagation::Proceed
+        }
+    });
+}
+```
+
+A key that goes to the page first is the browser's only if the page
+doesn't take it (`preventDefault`), as in Chrome. WebKitGTK sends each
+key to the page's web process and stops the press; when the page didn't
+take it, WebKit sends the same press through GTK again
+(`PageClientImpl::doneWithKeyEvent`), and the view's own handler then
+lets it go by, to GTK's default handling, which leaves it unhandled. So
+a handler run after the view's own (`connect_local`'s `after`) hears a
+press only when the page didn't take it, and only then is the command
+the browser's. The window's handler above sees that second press too,
+and passes it on again, as the first time. This is how a page's Escape
+that a page doesn't use stops a load, while a page's own use of Escape
+(closing its own dialog, say) keeps it.
+
+```rust
+fn keys_after_page(view: &WebView, keys: Rc<Keys>) {
+    view.webview().connect_local("key-press-event", true, move |args| {
+        let command = args
+            .get(1)
+            .and_then(|a| a.get::<gdk::Event>().ok())
+            .and_then(|e| e.downcast_ref::<gdk::EventKey>().and_then(|k| chord_of(k.keyval(), k.hardware_keycode(), k.state())))
+            .and_then(|c| mako::ui::command(System::Linux, c))
+            .filter(|&c| mako::ui::route(System::Linux, Holder::Page, c) == Route::AfterPage);
+        if let Some(command) = command {
+            keys.send(command);
+        }
+        Some(command.is_some().to_value())
+    });
+}
+```
+
+`chord_of` is the chord of the key GTK reports: the named keys the
+commands use (X reports Shift+Tab as `ISO_Left_Tab`, which is Tab with
+Shift here), or the key's character, with the modifiers (`mods_of`):
+Ctrl, Shift, Alt (GDK's Mod1) and Super (GDK's Super, or Mod4, where X
+puts it), and none of the others (Num Lock, Caps Lock, the pointer's
+buttons), which don't change what a key is. A key that types nothing the
+commands name (a modifier alone, a function key) is none.
+
+The character is chosen so the keys work on every layout (review rounds
+2 and 3):
+
+- an ASCII character the layout gives (a Latin letter, in its lower
+  case, a digit, punctuation) is that character, by its keysym, wherever
+  its key is, as GTK's own accelerators match: Dvorak's T is T, and
+  Dvorak's `,`, at the US W, is `,`, never Close row; Shift+`[` is `{`
+  with Shift, which no command uses;
+- a character that isn't ASCII (a Cyrillic or Greek letter) is the one
+  at its key's place on a US keyboard without Shift, by its hardware
+  keycode (`us_key`), so Ctrl and the key where T is are New row on a
+  Cyrillic layout. Chromium's X11 key conversion falls back to the US
+  layout in a like way when a keysym gives no ASCII character; that is
+  from memory of its code, not checked here;
+- a non-ASCII character with no US place known here keeps itself.
+
+```rust
+fn chord_of(keyval: gdk::keys::Key, keycode: u16, state: gdk::ModifierType) -> Option<Chord> {
+    use gdk::keys::constants as k;
+    let key = if keyval == k::Tab || keyval == k::ISO_Left_Tab || keyval == k::KP_Tab {
+        Key::Tab
+    } else if keyval == k::Escape {
+        Key::Escape
+    } else if keyval == k::Left || keyval == k::KP_Left {
+        Key::Left
+    } else if keyval == k::Right || keyval == k::KP_Right {
+        Key::Right
+    } else if keyval == k::Home || keyval == k::KP_Home {
+        Key::Home
+    } else {
+        let typed = keyval.to_lower().to_unicode().filter(|c| !c.is_control() && !c.is_whitespace())?;
+        Key::Char(if typed.is_ascii() { typed } else { us_key(keycode).unwrap_or(typed) })
+    };
+    Some(Chord { key, mods: mods_of(state) })
+}
+```
+
+`us_key` is the character a key types on a US keyboard without Shift, by
+its X keycode (the Linux evdev code plus 8), for the letters, the digits
+and the punctuation keys of the main block.
+
+```rust
+fn us_key(keycode: u16) -> Option<char> {
+    const ROWS: [(u16, &str); 4] = [(10, "1234567890-="), (24, "qwertyuiop[]"), (38, "asdfghjkl;'`"), (52, "zxcvbnm,./")];
+    if keycode == 51 {
+        return Some('\\');
+    }
+    ROWS.iter().find_map(|&(first, keys)| keycode.checked_sub(first).and_then(|i| keys.chars().nth(usize::from(i))))
+}
+```
+
+`mods_of` is the four modifiers the commands use.
+
+```rust
+fn mods_of(state: gdk::ModifierType) -> Mods {
+    use gdk::ModifierType as M;
+    Mods {
+        ctrl: state.contains(M::CONTROL_MASK),
+        shift: state.contains(M::SHIFT_MASK),
+        alt: state.contains(M::MOD1_MASK),
+        command: state.intersects(M::SUPER_MASK | M::MOD4_MASK),
+    }
 }
 ```
 
@@ -4097,18 +4387,23 @@ pub fn watch_wake(woke: impl Fn() + Send + 'static, listening: impl FnOnce(&'sta
 
 ## The menu bar
 
-Linux has no menu bar yet (M5 adds only macOS's; a way into settings
-comes with the settings themselves). The keyboard's copy, paste and
-select-all don't need one here: WebKitGTK takes Ctrl+C, Ctrl+V and the
-rest itself. So `menu_bar` makes nothing, and
-`muda` is not in the Linux build (`Cargo.toml` names it for macOS only).
-It exists so that `main.rs` makes the same call on every platform
-(`macos.md`, "The menu bar").
+Linux has no menu bar (D180: its ☰ menu at the bar's right end is T9's).
+The browser's keys are taken by the container itself (under "The keys"),
+and the keyboard's copy, paste and select-all need no menu here:
+WebKitGTK takes Ctrl+C, Ctrl+V and the rest itself. So `menu_bar` makes
+nothing, `show` shows nothing, and `muda` is not in the Linux build
+(`Cargo.toml` names it for macOS only). They exist so that `main.rs`
+makes the same calls on every platform (`macos.md`, "The menu bar").
 
 ```rust
+#[derive(Clone)]
 pub struct MenuBar;
 
-pub fn menu_bar(_name: &str) -> MenuBar {
+pub fn menu_bar(_name: &str, _proxy: tao::event_loop::EventLoopProxy<super::AppEvent>) -> MenuBar {
     MenuBar
+}
+
+impl MenuBar {
+    pub fn show(&self, _items: &[mako::ui::MenuItemState]) {}
 }
 ```

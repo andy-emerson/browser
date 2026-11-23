@@ -1499,6 +1499,244 @@ fn a_closed_page_is_forgotten_as_an_opened_one() {
 }
 ```
 
+### The keys' operations (D166, M5 part 2 T4)
+
+The browser's keys act on the rows through four operations of their own,
+written here before their code, against this shape:
+
+- `select_next(forward)` is Next row (`true`) and Previous row
+  (`false`): the row after or before the selected one in the list's one
+  order, wrapping round at either end, as tabs do; with nothing selected,
+  the first row or the last. Its focus is on its first page, as `select`
+  puts it. It says whether the selection changed.
+- `reopen()` is Reopen closed row: the last web page the user closed
+  (`close`), back with its address and title, under a new id. It goes
+  back into the row it left, at its old place (clamped), if that row is
+  still there with room; into a new row of its own right after that row
+  if it is there but full; and if it has gone, into a new row of its own
+  at the row's old place in the list, kept within its folder's rows (the
+  one order, PN19). Either way it is selected and focused. A
+  page that closed itself (`close_itself`), a terminal and a launcher
+  aren't kept: a terminal's shell can't come back, and a launcher holds
+  nothing. Only the last `REOPEN_DEPTH` closes are kept, in memory only;
+  `can_reopen` says whether any is. It gives the reopened page's id.
+- `home(id)` is Home (D169, before T7 builds its button and its
+  setting): the page `id`, a web page or a terminal, becomes the
+  launcher in its place, keeping its id; a launcher stays as it is
+  (false).
+- `open_behind(opener, url)` is a middle-click or a Ctrl/⌘-click on a
+  link (D126): a new web page of `url` in a single row after the opener's
+  row, and after the rows the opener has already opened, so the order of
+  the clicks is kept, in the opener's folder; nothing else changes, the
+  selection and the focus included, so the row waits, unloaded, until the
+  user selects it. Its page is recorded as opened by the opener
+  (`openers`), as a page's new page is. It gives the new page's id, page
+  id first, or none if the opener is gone.
+
+Next and Previous go round the rows in their order and wrap at the ends,
+each putting the focus on the row's first page; with nothing selected,
+Next is the first row and Previous the last; with one row selected there
+is nowhere to go, and with none there is nothing at all. This fails if
+the rows are walked in another order, the ends don't wrap, the focus
+keeps the old row's place, or a no-op reports a change.
+
+```rust
+#[test]
+fn next_and_previous_row_go_round_the_rows() {
+    let mut n = sample();
+    assert!(n.select_next(true), "nothing selected: Next is the first row");
+    assert_eq!(n.selected(), Some("r1"));
+    let mut seen = vec![];
+    for _ in 0..4 {
+        assert!(n.select_next(true));
+        seen.push(n.selected().unwrap().to_string());
+    }
+    assert_eq!(seen, ["r4", "r2", "r3", "r1"], "Next walks the one order and wraps");
+    let mut seen = vec![];
+    for _ in 0..4 {
+        assert!(n.select_next(false));
+        seen.push(n.selected().unwrap().to_string());
+    }
+    assert_eq!(seen, ["r3", "r2", "r4", "r1"], "Previous walks back and wraps");
+
+    let mut n = sample();
+    assert!(n.select_next(false), "nothing selected: Previous is the last row");
+    assert_eq!(n.selected(), Some("r3"));
+
+    let mut n = sample();
+    assert!(n.select("r4"));
+    assert!(n.select_next(true));
+    n.click(1);
+    assert_eq!(focused(&n).as_deref(), Some("e2"));
+    assert!(n.select_next(false) && n.select_next(true));
+    assert_eq!((n.selected(), focus(&n)), (Some("r2"), 0), "the focus is on the row's first page");
+
+    let mut n = Navigator::from_rows(vec![row("x1", "", page("x2", Kind::Page), None)]);
+    assert!(n.select("x1"));
+    let before = snap(&n);
+    assert!(!n.select_next(true) && !n.select_next(false), "one row selected: nowhere to go");
+    assert_eq!(snap(&n), before);
+    let mut n = Navigator::new();
+    assert!(!n.select_next(true) && !n.select_next(false), "no rows");
+}
+```
+
+A web page the user closed comes back with its address and title, as a
+new page, into the row it left at its old place while that row is still
+there with room, selected and focused there. This fails if it comes back
+elsewhere, under its old id (which the stack, not the rows, still holds),
+unselected, or without its address.
+
+```rust
+#[test]
+fn a_closed_page_reopens_in_its_row() {
+    let mut n = three();
+    assert!(n.select("t2"));
+    assert!(!n.can_reopen(), "nothing closed yet");
+    assert!(n.close("a2"));
+    assert!(n.can_reopen());
+    let id = n.reopen().expect("a2 reopens");
+    assert_ne!(id, "a2", "a new id");
+    assert_eq!(page_ids(get(&n, "t1")), ["a1", id.as_str(), "a3"], "back at its place in t1");
+    assert_eq!((n.selected(), focused(&n)), (Some("t1"), Some(id.clone())), "selected and focused");
+    let p = n.page(&id).unwrap();
+    assert_eq!((p.url.as_str(), p.title.as_str(), p.kind), ("https://a2.example/", "a2", Kind::Page));
+    assert!(!n.can_reopen(), "reopened: the stack is empty");
+    assert_eq!(n.reopen(), None);
+}
+```
+
+A page whose row has gone with it (it was alone there) comes back as a
+row of its own at the row's old place in the list, clamped to its
+folder's rows so the one order holds; one whose row is full again comes
+back in a new row right after it. This fails if a reopened page is
+pushed into a full row, put at the end, or put among another folder's
+rows.
+
+```rust
+#[test]
+fn a_closed_page_whose_row_is_gone_or_full_reopens_as_a_row_of_its_own() {
+    let mut n = three();
+    assert!(n.close("b1"));
+    let id = n.reopen().unwrap();
+    let rows = row_ids(&n);
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[0], "t1");
+    assert_eq!(page_ids(&n.rows()[1]), [id.as_str()], "a row of its own at t2's old place");
+    assert_ne!(rows[1], "t2", "a new row, with a new id");
+    assert_eq!(n.selected(), Some(rows[1].as_str()));
+
+    let mut n = three();
+    assert!(n.close("a1"));
+    assert!(n.move_page("c1", "t1", 0), "t1 is full again");
+    let id = n.reopen().unwrap();
+    assert_eq!(page_ids(&n.rows()[0]), ["c1", "a2", "a3"], "the full row is left as it is");
+    assert_eq!(page_ids(&n.rows()[1]), [id.as_str()], "a new row right after t1");
+
+    let mut n = three();
+    assert!(n.close("d1"));
+    assert!(n.close("c1") && n.close("c2") && n.close("b1"));
+    while n.can_reopen() {
+        n.reopen();
+    }
+    let folders: Vec<&str> = n.rows().iter().map(|r| r.folder.as_str()).collect();
+    assert_eq!(folders.last(), Some(&"Local"), "the folder's row is back among its folder's: {folders:?}");
+    assert!(folders.windows(2).all(|w| !(w[0] == "Local" && w[1].is_empty())), "the one order: {folders:?}");
+}
+```
+
+The last closes come back last first; only `REOPEN_DEPTH` are kept, and
+pages that closed themselves, terminals and launchers aren't kept at all.
+This fails if the order is first closed first, the stack grows without
+bound, or a page that closed itself or a terminal can be reopened.
+
+```rust
+#[test]
+fn only_the_users_last_closed_web_pages_reopen_last_first() {
+    let mut n = three();
+    assert!(n.close("a1") && n.close("b1"));
+    let second = n.reopen().unwrap();
+    let first = n.reopen().unwrap();
+    assert_eq!(n.page(&second).unwrap().url, "https://b1.example/", "the last closed comes back first");
+    assert_eq!(n.page(&first).unwrap().url, "https://a1.example/");
+
+    let mut n = sample();
+    assert!(n.close("p1"), "a terminal");
+    let launcher = n.new_launcher();
+    assert!(n.close(&launcher), "a launcher");
+    assert!(n.close_itself("e3"), "a page closing itself");
+    assert!(!n.can_reopen(), "none of them is kept");
+
+    let pages: Vec<Page> = (1..=REOPEN_DEPTH + 3).map(|i| page(&format!("q{i}"), Kind::Page)).collect();
+    let rows = pages.into_iter().enumerate().map(|(i, p)| row(&format!("s{i}"), "", p, None)).collect();
+    let mut n = Navigator::from_rows(rows);
+    for i in 1..=REOPEN_DEPTH + 3 {
+        assert!(n.close(&format!("q{i}")));
+    }
+    let mut back = vec![];
+    while let Some(id) = n.reopen() {
+        back.push(n.page(&id).unwrap().title.clone());
+    }
+    assert_eq!(back.len(), REOPEN_DEPTH, "only the last {REOPEN_DEPTH}");
+    assert_eq!(back.first().map(String::as_str), Some(format!("q{}", REOPEN_DEPTH + 3).as_str()));
+}
+```
+
+Home makes the page the launcher in its place, keeping its id and its
+row, for a web page and for a terminal, at any place of a row; the
+launcher itself is left as it is, and so is an unknown id. This fails if
+Home makes a new row, moves the page, keeps its old address, or reports
+a change for the launcher.
+
+```rust
+#[test]
+fn home_makes_the_page_the_launcher_in_its_place() {
+    let mut n = sample();
+    assert!(n.select("r2"));
+    n.click(1);
+    assert!(n.home("e2"));
+    let p = &get(&n, "r2").pages[1];
+    assert_eq!((p.id.as_str(), p.kind, p.url.as_str()), ("e2", Kind::Launcher, ""));
+    assert_eq!((n.selected(), focused(&n).as_deref()), (Some("r2"), Some("e2")));
+    assert!(n.home("p1"), "a terminal");
+    assert_eq!(get(&n, "r1").pages[0].kind, Kind::Launcher);
+    let before = snap(&n);
+    assert!(!n.home("e2"), "already the launcher");
+    assert!(!n.home("nope"));
+    assert_eq!(snap(&n), before);
+}
+```
+
+A link opened behind goes in a single row right after its opener's row,
+in the opener's folder, and a second after the first, so they keep the
+order of the clicks; the selection and the focus don't move, so the new
+rows wait (D126). Its opener is recorded. An unknown opener opens
+nothing. This fails if the row is selected, put elsewhere, put before an
+earlier one from the same opener, or put in another folder.
+
+```rust
+#[test]
+fn a_link_opened_behind_waits_in_a_row_after_its_opener() {
+    let mut n = sample();
+    assert!(n.select("r2"));
+    n.click(1);
+    let before = (n.selected().map(str::to_string), focused(&n));
+    let a = n.open_behind("e2", "https://a.example/").expect("opened");
+    let b = n.open_behind("e2", "https://b.example/").expect("opened");
+    let rows = n.rows();
+    let at = rows.iter().position(|r| r.id == "r2").unwrap();
+    assert_eq!(page_ids(&rows[at + 1]), [a.as_str()]);
+    assert_eq!(page_ids(&rows[at + 2]), [b.as_str()], "in the order of the clicks");
+    assert_eq!((rows[at + 1].folder.as_str(), rows[at + 2].folder.as_str()), ("Local", "Local"));
+    assert_eq!(rows[at + 3].id, "r3");
+    assert_eq!((n.selected().map(str::to_string), focused(&n)), before, "the selection and focus stay");
+    let p = n.page(&a).unwrap();
+    assert_eq!((p.kind, p.url.as_str()), (Kind::Page, "https://a.example/"));
+    assert_eq!(n.openers.get(&a).map(String::as_str), Some("e2"));
+    assert_eq!(n.open_behind("nope", "https://c.example/"), None);
+}
+```
+
 ### Ids
 
 Every page id is unique among the pages, every row id among the rows, and a
@@ -6774,5 +7012,374 @@ fn only_a_space_or_a_slash_ends_a_dialogs_line_early() {
         let first: usize = lines[0].chars().count();
         assert_eq!(first, 100, "{unit:?} is not a break point");
     }
+}
+```
+
+## The keys (D166, D180; M5 part 2 T4)
+
+These tests check the browser's keys (`ui.md`, "The keys"), written
+before their code (M5 part 2, T4), against this shape:
+
+- `Command` is each of the browser's commands that has a key: New row,
+  Reopen closed row, Open address, Close row, Show or hide the rows pane,
+  Show downloads, Reload, Stop, Back, Forward, Home, Next row and
+  Previous row (find, zoom and print are T5's). `Command::ALL` lists
+  them; each has a `name`, read back by `Command::from_name`, the menu
+  item's id on the Mac.
+- `System` is Linux or the Mac. A key is a `Chord`: a `Key` (a letter
+  or the character a key types without Shift, `Key::Char`, or a named
+  key) with its modifiers (`Mods`: Ctrl, Shift, Alt or Option, and
+  `command`, which is ⌘ on the Mac and Super on Linux).
+- `chord(system, command)` is the command's key, D180's on the Mac and
+  the browsers' own on Linux (G16); `command(system, chord)` is the
+  command a key is, if any.
+- `Command::reserved` says whether a web page may never take the key:
+  the set Chrome reserves for itself, of the commands Mako has.
+- `route(system, holder, command)` says where the key goes, by what
+  holds the keyboard (`Holder`: a web page, a terminal, or one of the
+  browser's own views): to the command at once (`Route::Now`), to the
+  page first and to the command only if the page doesn't take it
+  (`Route::AfterPage`), or to the view and never to the command
+  (`Route::Pass`).
+- `opens_behind(system, button, mods)` says whether a click on a link
+  opens it in a new row in the background (D126, D166).
+- `MENUS` is the Mac's menus that hold these commands, by name, each with
+  its items in order (`None` a separator); `Ui::menu_items(system)` is
+  each command's item as it is now: its title and whether it is enabled,
+  greyed where it doesn't apply to the active viewer (D180).
+
+`k` writes a chord: the key and the modifiers by name.
+
+```rust
+fn k(key: Key, mods: &str) -> Chord {
+    let has = |m: &str| mods.split('+').any(|x| x == m);
+    Chord { key, mods: Mods { ctrl: has("ctrl"), shift: has("shift"), alt: has("alt"), command: has("cmd") } }
+}
+```
+
+### Each command's key
+
+Each command has the key D180 lists on the Mac, and on Linux the key
+Chrome and Firefox give it there (G16): Ctrl for ⌘, Ctrl+Tab for the
+next row on both, Escape for Stop and Alt with the arrows for Back and
+Forward, Ctrl+J for the downloads as Chrome. This fails if any key is
+other than these.
+
+```rust
+#[test]
+fn each_command_has_its_key_on_each_system() {
+    use Command::*;
+    let c = Key::Char;
+    let linux = [
+        (NewRow, k(c('t'), "ctrl")),
+        (ReopenClosedRow, k(c('t'), "ctrl+shift")),
+        (OpenAddress, k(c('l'), "ctrl")),
+        (CloseRow, k(c('w'), "ctrl")),
+        (ToggleRows, k(c('l'), "ctrl+shift")),
+        (ShowDownloads, k(c('j'), "ctrl")),
+        (Reload, k(c('r'), "ctrl")),
+        (Stop, k(Key::Escape, "")),
+        (Back, k(Key::Left, "alt")),
+        (Forward, k(Key::Right, "alt")),
+        (Home, k(Key::Home, "alt")),
+        (NextRow, k(Key::Tab, "ctrl")),
+        (PreviousRow, k(Key::Tab, "ctrl+shift")),
+    ];
+    let mac = [
+        (NewRow, k(c('t'), "cmd")),
+        (ReopenClosedRow, k(c('t'), "cmd+shift")),
+        (OpenAddress, k(c('l'), "cmd")),
+        (CloseRow, k(c('w'), "cmd")),
+        (ToggleRows, k(c('l'), "cmd+shift")),
+        (ShowDownloads, k(c('l'), "cmd+alt")),
+        (Reload, k(c('r'), "cmd")),
+        (Stop, k(c('.'), "cmd")),
+        (Back, k(c('['), "cmd")),
+        (Forward, k(c(']'), "cmd")),
+        (Home, k(c('h'), "cmd+shift")),
+        (NextRow, k(Key::Tab, "ctrl")),
+        (PreviousRow, k(Key::Tab, "ctrl+shift")),
+    ];
+    for (system, table) in [(System::Linux, linux), (System::Mac, mac)] {
+        assert_eq!(table.len(), Command::ALL.len());
+        for (command, key) in table {
+            assert_eq!(chord(system, command), key, "{system:?} {command:?}");
+        }
+    }
+}
+```
+
+A key is the command it is the key of, and nothing else is a command:
+the other system's modifier, an extra modifier, the bare letter, and the
+keys that are T5's or the engine's own (find, copy) are none. This fails
+if a key is matched loosely (ignoring a modifier), or on the wrong
+system's modifier.
+
+```rust
+#[test]
+fn a_key_is_its_command_and_nothing_else_is_one() {
+    for system in [System::Linux, System::Mac] {
+        for command in Command::ALL {
+            assert_eq!(super::command(system, chord(system, command)), Some(command), "{system:?} {command:?}");
+        }
+    }
+    let c = Key::Char;
+    let none = [
+        (System::Mac, k(c('t'), "ctrl")),
+        (System::Linux, k(c('t'), "cmd")),
+        (System::Linux, k(c('t'), "ctrl+alt")),
+        (System::Linux, k(c('w'), "ctrl+shift")),
+        (System::Linux, k(c('t'), "")),
+        (System::Linux, k(c('f'), "ctrl")),
+        (System::Linux, k(c('c'), "ctrl")),
+        (System::Linux, k(Key::Escape, "shift")),
+        (System::Linux, k(Key::Tab, "")),
+        (System::Mac, k(Key::Escape, "")),
+        (System::Mac, k(Key::Left, "alt")),
+        (System::Mac, k(c('w'), "cmd+alt")),
+    ];
+    for (system, key) in none {
+        assert_eq!(super::command(system, key), None, "{system:?} {key:?}");
+    }
+}
+```
+
+Every command has a name of its own, which reads back as that command,
+and an unknown name is none. This fails if two commands share a name, a
+name doesn't read back, or `ALL` misses one.
+
+```rust
+#[test]
+fn each_command_has_a_name_of_its_own() {
+    let names: HashSet<&str> = Command::ALL.iter().map(|c| c.name()).collect();
+    assert_eq!(names.len(), Command::ALL.len());
+    for command in Command::ALL {
+        assert_eq!(Command::from_name(command.name()), Some(command));
+    }
+    assert_eq!(Command::from_name("quit"), None);
+    assert_eq!(Command::from_name(""), None);
+}
+```
+
+### The reserved set
+
+A web page may take any key but the ones browsers keep for themselves
+(D166). Chrome's list (`IsReservedCommandOrKey`, in Chromium's
+`browser_command_controller.cc`) is new tab, close tab, reopen closed
+tab, next and previous tab, new window, new private window, close window
+and quit; Mako has the first five (it has no windows, and Quit is the
+Mac's menu's). Reload, Back, Forward, Stop and the address field aren't
+reserved in Chrome, and a page takes them first there. This fails if the
+set is wider or narrower than that.
+
+```rust
+#[test]
+fn the_reserved_keys_are_chromes() {
+    use Command::*;
+    let reserved: Vec<Command> = Command::ALL.into_iter().filter(|c| c.reserved()).collect();
+    assert_eq!(reserved, [NewRow, ReopenClosedRow, CloseRow, NextRow, PreviousRow]);
+}
+```
+
+### Where a key goes
+
+On Linux: with a web page holding the keyboard, a reserved key is the
+browser's at once, so the page never sees it and can't take it, and so
+are Back, Forward and Home (Alt with an arrow or Home, which WebKitGTK
+itself takes from every page that leaves them, so they'd never come
+back; found by the `keys` scenario); any other goes to the page first
+and is the browser's only if the page doesn't take it. With a terminal holding it, every key is the terminal's, the
+reserved ones included (Ctrl+W deletes a word, D166). With one of the
+browser's own views holding it (the bar, the pane, the launcher, an error
+page, a dialog), every key is the browser's at once, but Escape, which is
+the view's own (it closes the field's edit or a dialog). On the Mac every
+command is the menu's, which takes its key before the view (wry's web
+view hands every ⌘ key to the menu, `macos.md`, "The menu bar"), except
+that in a terminal Next and Previous row, on Ctrl+Tab, are the
+terminal's: Ctrl keys are the terminal's there, and ⌘ keys the app's, so
+nothing else clashes. This fails if a page can take a reserved key, the
+terminal loses one, or the bar loses Escape.
+
+```rust
+#[test]
+fn a_key_goes_where_what_holds_the_keyboard_says() {
+    use Command::*;
+    for command in Command::ALL {
+        let linux = |holder| route(System::Linux, holder, command);
+        let mac = |holder| route(System::Mac, holder, command);
+        let first = command.reserved() || matches!(command, Back | Forward | Home);
+        let page = if first { Route::Now } else { Route::AfterPage };
+        assert_eq!(linux(Holder::Page), page, "{command:?} in a page");
+        assert_eq!(linux(Holder::Terminal), Route::Pass, "{command:?} in a terminal");
+        assert_eq!(linux(Holder::Ours), if command == Stop { Route::Pass } else { Route::Now }, "{command:?} in ours");
+        assert_eq!(mac(Holder::Page), Route::Now, "{command:?} in a page, Mac");
+        assert_eq!(mac(Holder::Ours), Route::Now, "{command:?} in ours, Mac");
+        let in_terminal = if matches!(command, NextRow | PreviousRow) { Route::Pass } else { Route::Now };
+        assert_eq!(mac(Holder::Terminal), in_terminal, "{command:?} in a terminal, Mac");
+    }
+}
+```
+
+### Opening a link behind
+
+A middle click on a link, or a click with Ctrl (Linux) or ⌘ (the Mac),
+opens it in a new row in the background (D126, D166), and so does Return
+with Ctrl (⌘ on the Mac) on a link that has the keyboard, as in Chrome
+(the engine says no button then, `Button::Keyboard`). With Shift as
+well, the browsers open it in front instead, which Mako leaves to the
+engine for now, so it isn't opened behind; and a plain click, a right
+click, and the other system's modifier aren't either (Ctrl-click is the
+Mac's right click). This fails if a plain click opens behind, or the
+modifier is the wrong system's.
+
+```rust
+#[test]
+fn a_middle_click_or_a_ctrl_or_cmd_click_opens_behind() {
+    let none = Mods::default();
+    let with = |m: &str| k(Key::Tab, m).mods;
+    let cases = [
+        (System::Linux, Button::Middle, none, true),
+        (System::Linux, Button::Left, with("ctrl"), true),
+        (System::Linux, Button::Left, none, false),
+        (System::Linux, Button::Left, with("ctrl+shift"), false),
+        (System::Linux, Button::Middle, with("shift"), false),
+        (System::Linux, Button::Left, with("cmd"), false),
+        (System::Linux, Button::Other, with("ctrl"), false),
+        (System::Linux, Button::Keyboard, with("ctrl"), true),
+        (System::Linux, Button::Keyboard, none, false),
+        (System::Linux, Button::Keyboard, with("ctrl+shift"), false),
+        (System::Mac, Button::Keyboard, with("cmd"), true),
+        (System::Mac, Button::Keyboard, none, false),
+        (System::Mac, Button::Left, with("cmd"), true),
+        (System::Mac, Button::Middle, none, true),
+        (System::Mac, Button::Left, with("ctrl"), false),
+        (System::Mac, Button::Left, none, false),
+        (System::Mac, Button::Left, with("cmd+shift"), false),
+    ];
+    for (system, button, mods, behind) in cases {
+        assert_eq!(opens_behind(system, button, mods), behind, "{system:?} {button:?} {mods:?}");
+    }
+}
+```
+
+### The menus (the Mac)
+
+Every command with a key has one menu item (D180), in the menus D180
+lists it in: File (New row, Reopen closed row, Open address, Close row),
+View (the rows pane, Downloads, Reload, Stop), History (Back, Forward,
+Home) and Window (Next and Previous row). This fails if a command has no
+item, two, or one in another menu.
+
+```rust
+#[test]
+fn every_command_has_one_menu_item_in_its_menu() {
+    use Command::*;
+    let menus: Vec<(&str, Vec<Command>)> = MENUS.iter().map(|(name, items)| (*name, items.iter().flatten().copied().collect())).collect();
+    assert_eq!(
+        menus,
+        [
+            ("File", vec![NewRow, ReopenClosedRow, OpenAddress, CloseRow]),
+            ("View", vec![ToggleRows, ShowDownloads, Reload, Stop]),
+            ("History", vec![Back, Forward, Home]),
+            ("Window", vec![NextRow, PreviousRow]),
+        ]
+    );
+}
+```
+
+`items` is the menu items as `Ui::menu_items` gives them, by command.
+
+```rust
+fn items(ui: &Ui, system: System) -> std::collections::HashMap<Command, MenuItemState> {
+    let all = ui.menu_items(system);
+    assert_eq!(all.len(), Command::ALL.len(), "one item per command");
+    all.into_iter().map(|i| (i.command, i)).collect()
+}
+```
+
+`enabled` is the commands whose items are enabled.
+
+```rust
+fn enabled(ui: &Ui, system: System) -> HashSet<Command> {
+    items(ui, system).into_values().filter(|i| i.enabled).map(|i| i.command).collect()
+}
+```
+
+An item is greyed where it doesn't apply to the active viewer (D180),
+judged from the bar's state last sent, which says what the active viewer
+is: Reload for a web page (or a failed load's error page), Back and
+Forward where the page can go, Stop while it loads; none of the four for
+a terminal or the launcher, or with nothing shown; Close row and Home
+only with something shown, and Home not on the launcher; Reopen only
+with a page to reopen; Next and Previous only with a row to go to, and,
+on the Mac, not in a terminal (whose key they are then); New row, Open
+address, the rows pane and the downloads always. This fails if an item
+is enabled where it does nothing, or greyed where it acts.
+
+```rust
+#[test]
+fn an_item_is_greyed_where_it_does_not_apply() {
+    use Command::*;
+    let always: HashSet<Command> = [NewRow, OpenAddress, ToggleRows, ShowDownloads].into();
+    let mut ui = sample_ui();
+    assert_eq!(enabled(&ui, System::Mac), always.iter().copied().chain([NextRow, PreviousRow]).collect(), "nothing shown");
+
+    assert!(ui.rows.select("r4"));
+    ui.bar(BarPage { url: "https://p2.example/".into(), can_go_back: true, ..BarPage::default() }, false, "");
+    let on = enabled(&ui, System::Linux);
+    assert_eq!(on, always.iter().copied().chain([CloseRow, Home, Reload, Back, NextRow, PreviousRow]).collect(), "a web page");
+    ui.bar(BarPage { url: "https://p2.example/".into(), loading: true, can_go_forward: true, ..BarPage::default() }, false, "");
+    let on = enabled(&ui, System::Linux);
+    assert!(on.contains(&Stop) && on.contains(&Forward) && !on.contains(&Back), "{on:?}");
+    ui.bar(BarPage { url: "https://p2.example/".into(), refused: true, can_reload: true, can_go_back: true, ..BarPage::default() }, false, "");
+    let on = enabled(&ui, System::Linux);
+    assert!(on.contains(&Reload) && on.contains(&Back) && !on.contains(&Stop), "a failed load's error page: {on:?}");
+    ui.bar(BarPage { url: "https://p2.example/".into(), refused: true, ..BarPage::default() }, false, "");
+    assert!(!enabled(&ui, System::Linux).contains(&Reload), "a refused address's error page");
+
+    assert!(ui.rows.select("r1"));
+    ui.bar(BarPage { folder: "~".into(), ..BarPage::default() }, false, "");
+    let linux = enabled(&ui, System::Linux);
+    assert_eq!(linux, always.iter().copied().chain([CloseRow, Home, NextRow, PreviousRow]).collect(), "a terminal");
+    let mac = enabled(&ui, System::Mac);
+    assert_eq!(mac, always.iter().copied().chain([CloseRow, Home]).collect(), "a terminal, on the Mac: Ctrl+Tab is its own");
+
+    let launcher = ui.rows.new_launcher();
+    ui.bar(BarPage::default(), false, "");
+    assert!(!enabled(&ui, System::Linux).contains(&Home), "the launcher is home already");
+    assert!(!ui.rows.can_reopen());
+    assert!(ui.rows.close(&launcher) && ui.rows.close("p2"));
+    ui.bar(BarPage::default(), false, "");
+    assert!(enabled(&ui, System::Linux).contains(&ReopenClosedRow), "a closed web page to reopen");
+
+    let mut one = Ui::new(Navigator::from_rows(vec![row("x1", "", page("x2", Kind::Page), None)]), String::new());
+    assert!(enabled(&one, System::Linux).contains(&NextRow), "one row, not selected: Next selects it");
+    assert!(one.rows.select("x1"));
+    one.bar(BarPage { url: "https://x2.example/".into(), ..BarPage::default() }, false, "");
+    let on = enabled(&one, System::Linux);
+    assert!(!on.contains(&NextRow) && !on.contains(&PreviousRow), "one row, selected: nowhere to go");
+}
+```
+
+The rows pane's and the downloads' items say what they will do: Show
+while closed, Hide while open, as the Mac's own items do. The others
+have one title each. This fails if the title doesn't follow the pane or
+the list.
+
+```rust
+#[test]
+fn the_panes_and_the_downloads_items_say_what_they_will_do() {
+    let mut ui = sample_ui();
+    let title = |ui: &Ui, c| items(ui, System::Mac)[&c].title;
+    assert_eq!(title(&ui, Command::ToggleRows), "Show Rows");
+    assert_eq!(title(&ui, Command::ShowDownloads), "Show Downloads");
+    ui.toggle_pane();
+    ui.downloads.toggle();
+    assert_eq!(title(&ui, Command::ToggleRows), "Hide Rows");
+    assert_eq!(title(&ui, Command::ShowDownloads), "Hide Downloads");
+    assert_eq!(title(&ui, Command::NewRow), "New Row");
+    assert_eq!(title(&ui, Command::ReopenClosedRow), "Reopen Closed Row");
+    assert_eq!(title(&ui, Command::OpenAddress), "Open Address");
+    assert_eq!(title(&ui, Command::NextRow), "Next Row");
 }
 ```

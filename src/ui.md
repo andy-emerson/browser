@@ -38,8 +38,12 @@ what it means:
    launch, sets aside when damaged, and writes when the rows change.
 8. **The history** is `history.toml`, where trusted visits are appended
    (`History`, D168).
-9. **The clock** is the one place the browser reads the time: the
-   wall-clock stamps for file names, visits and the test log (`Clock`).
+9. **The keys** (D166, D180) are which command each key is on each
+   system, which a page may never take, where a key goes by what holds
+   the keyboard, and the Mac's menus that carry them (`Command`, `route`,
+   `MENUS`).
+10. **The clock** is the one place the browser reads the time: the
+    wall-clock stamps for file names, visits and the test log (`Clock`).
 
 Trust is one switch for the whole open web (D154), which main holds and
 flips; the UI only shows it, in the bar's shield (`ChromeState`).
@@ -222,7 +226,9 @@ check. The selection and the focus are one
 `Option`, so with nothing selected there is no focus to go stale.
 `openers` names, for each new page from a page (`open_after`), the page
 that opened it, so that its row can be selected when it closes itself
-(`close_itself`); like the focus, it is runtime state only, never saved.
+(`close_itself`); like the focus, it is runtime state only, never saved,
+and so is `reopenable`, the pages the user closed that Reopen closed row
+can bring back (under "The keys' operations").
 The fields are private, so every change goes through the operations below
 and their rules.
 
@@ -232,6 +238,7 @@ pub struct Navigator {
     rows: Vec<Row>,
     selected: Option<(String, usize)>,
     openers: std::collections::HashMap<String, String>,
+    reopenable: Vec<ClosedPage>,
     next: Ids,
 }
 ```
@@ -284,6 +291,7 @@ impl Navigator {
             rows: grouped(rows),
             selected: None,
             openers: std::collections::HashMap::new(),
+            reopenable: Vec::new(),
             next: Ids(std::rc::Rc::new(std::cell::Cell::new(next))),
         }
     }
@@ -604,7 +612,9 @@ pop-up closing itself in the background takes nothing from the row the
 user is on; and a pop-up moved into another row that closes itself
 leaves the selection on that row, on a page left in it, since the row
 doesn't go. However a page closes, its entry in `openers` goes with it,
-so the map holds only pages still in the rows.
+so the map holds only pages still in the rows. A user's close keeps a web
+page for Reopen closed row first (`keep_closed`, under "The keys'
+operations"); a page closing itself isn't kept.
 
 `take` takes a page out of row `i`, for moving and closing: the pages after
 it move up a place, and from a single-page row the row goes. If the row is
@@ -617,6 +627,9 @@ and whether the row went; nothing else works that out.
 ```rust
 impl Navigator {
     pub fn close(&mut self, page: &str) -> bool {
+        if let Some(i) = self.row_of(page) {
+            self.keep_closed(i, page);
+        }
         self.closed(page, None)
     }
 
@@ -655,6 +668,172 @@ impl Navigator {
             self.rows.remove(i);
         }
         (p, gone)
+    }
+}
+```
+
+### The keys' operations
+
+The browser's keys (D166, "The keys" below) act on the rows through four
+operations of their own.
+
+`select_next` is Next row (`forward`) and Previous row: the row after or
+before the selected one, in the list's one order, wrapping round at either
+end, as tabs do; with nothing selected, the first row or the last. The
+focus goes to the row's first page, as `select` puts it. It says whether
+the selection changed: with one row selected, or none at all, there is
+nowhere to go.
+
+```rust
+impl Navigator {
+    pub fn select_next(&mut self, forward: bool) -> bool {
+        let n = self.rows.len();
+        if n == 0 {
+            return false;
+        }
+        let to = match self.selected().and_then(|s| self.index(s)) {
+            Some(i) if forward => (i + 1) % n,
+            Some(i) => (i + n - 1) % n,
+            None if forward => 0,
+            None => n - 1,
+        };
+        if self.selected() == Some(self.rows[to].id.as_str()) {
+            return false;
+        }
+        self.selected = Some((self.rows[to].id.clone(), 0));
+        true
+    }
+}
+```
+
+Reopen closed row brings back the last web page the user closed. Each
+user's close of a web page with an address (`close`, never `close_itself`:
+a page that closed itself wasn't closed by the user) is kept in `reopenable`:
+the page, the row it was in, its place there, and that row's place in the
+list and its folder. Terminals and launchers aren't kept: a terminal's
+shell can't come back, and a launcher holds nothing. Only the last
+`REOPEN_DEPTH` are kept, in memory only, as browsers keep a short list of
+closed tabs; like the focus, they are never saved.
+
+```rust
+pub const REOPEN_DEPTH: usize = 10;
+
+#[derive(Debug, Clone)]
+struct ClosedPage {
+    page: Page,
+    row: String,
+    at: usize,
+    index: usize,
+    folder: String,
+}
+```
+
+`reopen` takes the last one kept. It comes back as a new page with a new
+id (its old id may be named still by a view's late events), with its
+address and title: into the row it left, at its old place (clamped), if
+that row is still there with room; into a new row right after that row if
+it is there but full; and if it has gone, into a new row at the row's old
+place in the list, kept within its folder's rows so the one order holds
+(PN19), or where a new row of its folder goes if none is left. It is
+selected and focused, as a reopened tab is shown. The page's id is taken
+first, then a new row's. `can_reopen` says whether any is kept.
+
+```rust
+impl Navigator {
+    pub fn can_reopen(&self) -> bool {
+        !self.reopenable.is_empty()
+    }
+
+    pub fn reopen(&mut self) -> Option<String> {
+        let c = self.reopenable.pop()?;
+        let id = self.new_id();
+        let page = Page { id: id.clone(), ..c.page };
+        match self.index(&c.row) {
+            Some(i) if self.rows[i].pages.len() < MAX_PAGES => {
+                let at = c.at.min(self.rows[i].pages.len());
+                self.rows[i].pages.insert(at, page);
+                self.selected = Some((c.row, at));
+            }
+            there => {
+                let to = match there {
+                    Some(i) => i + 1,
+                    None => {
+                        let first = self.rows.iter().position(|r| r.folder == c.folder);
+                        let after = place(&self.rows, &c.folder);
+                        c.index.clamp(first.unwrap_or(after), after)
+                    }
+                };
+                let row = self.new_id();
+                self.rows.insert(to, Row { id: row.clone(), folder: c.folder, pages: vec![page] });
+                self.selected = Some((row, 0));
+            }
+        }
+        Some(id)
+    }
+
+    fn keep_closed(&mut self, i: usize, page: &str) {
+        let row = &self.rows[i];
+        let Some(at) = row.place_of(page) else { return };
+        let p = &row.pages[at];
+        if p.kind != Kind::Page || p.url.is_empty() {
+            return;
+        }
+        let kept = ClosedPage { page: p.clone(), row: row.id.clone(), at, index: i, folder: row.folder.clone() };
+        if self.reopenable.len() == REOPEN_DEPTH {
+            self.reopenable.remove(0);
+        }
+        self.reopenable.push(kept);
+    }
+}
+```
+
+`home` is Home (D169): the page `id`, a web page or a terminal, becomes
+the launcher in its place, keeping its id and its row, as the launcher's
+Terminal button keeps it the other way. The launcher is left as it is, and
+the call reports false. A set home address is T7's (with its setting), and
+will make the page that address instead.
+
+```rust
+impl Navigator {
+    pub fn home(&mut self, id: &str) -> bool {
+        match self.page_mut(id) {
+            Some(p) if !p.is_launcher() => {
+                *p = Page { id: p.id.clone(), title: String::new(), url: String::new(), kind: Kind::Launcher };
+                true
+            }
+            _ => false,
+        }
+    }
+}
+```
+
+`open_behind` is a link opened in the background, by a middle click or a
+Ctrl/⌘-click (D166, D126): a new web page of `url` in a single row after
+the opener's row, in its folder, and after the rows the opener has already
+opened right after it, so a run of such clicks keeps their order, as
+tabs opened in the background do. Nothing else changes, the selection and
+the focus included, so the row waits, with no view, until the user
+selects it (D126). The page is recorded as opened by its opener
+(`openers`), as a page's new page is. It gives the new page's id, taken
+before the row's, or none if the opener is gone.
+
+```rust
+impl Navigator {
+    pub fn open_behind(&mut self, opener: &str, url: &str) -> Option<String> {
+        let i = self.row_of(opener)?;
+        let folder = self.rows[i].folder.clone();
+        let mut to = i + 1;
+        while self.rows.get(to).is_some_and(|r| {
+            r.folder == folder && r.pages.iter().any(|p| self.openers.get(&p.id).is_some_and(|o| o == opener))
+        }) {
+            to += 1;
+        }
+        let page = self.new_id();
+        let row = self.new_id();
+        self.openers.insert(page.clone(), opener.to_string());
+        let pages = vec![Page { id: page.clone(), title: String::new(), url: url.to_string(), kind: Kind::Page }];
+        self.rows.insert(to, Row { id: row, folder, pages });
+        Some(page)
     }
 }
 ```
@@ -3595,6 +3774,376 @@ impl History {
             }
         }
         result
+    }
+}
+```
+
+## The keys
+
+The browser's keys (D166) and, on the Mac, the menu items that carry them
+(D180). This section is the pure part: which command a key is on each
+system, which keys a web page may never take, where a key goes by what
+holds the keyboard, which clicks open a link behind, and the Mac's menus
+with what each item says and whether it applies. Main acts on a command
+(`main.md`, "The browser's commands"); the platform reads the keys
+(`linux.md`, "The keys") or builds the menus (`macos.md`, "The menu bar").
+
+Find, zoom and print are T5's, and the rest of D180's menus T9's: each is
+one more `Command`, its key and its item, the same way.
+
+### The commands
+
+Each of the browser's commands that has a key. Its `name` is how the test
+log names it and the Mac's menu item's id, which `from_name` reads back;
+`ALL` lists them, in the menus' order.
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Command {
+    NewRow,
+    ReopenClosedRow,
+    OpenAddress,
+    CloseRow,
+    ToggleRows,
+    ShowDownloads,
+    Reload,
+    Stop,
+    Back,
+    Forward,
+    Home,
+    NextRow,
+    PreviousRow,
+}
+
+impl Command {
+    pub const ALL: [Command; 13] = [
+        Command::NewRow,
+        Command::ReopenClosedRow,
+        Command::OpenAddress,
+        Command::CloseRow,
+        Command::ToggleRows,
+        Command::ShowDownloads,
+        Command::Reload,
+        Command::Stop,
+        Command::Back,
+        Command::Forward,
+        Command::Home,
+        Command::NextRow,
+        Command::PreviousRow,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Command::NewRow => "new-row",
+            Command::ReopenClosedRow => "reopen-closed-row",
+            Command::OpenAddress => "open-address",
+            Command::CloseRow => "close-row",
+            Command::ToggleRows => "toggle-rows",
+            Command::ShowDownloads => "show-downloads",
+            Command::Reload => "reload",
+            Command::Stop => "stop",
+            Command::Back => "back",
+            Command::Forward => "forward",
+            Command::Home => "home",
+            Command::NextRow => "next-row",
+            Command::PreviousRow => "previous-row",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Command> {
+        Command::ALL.into_iter().find(|c| c.name() == name)
+    }
+}
+```
+
+A web page may take any key but the ones browsers keep for themselves
+(D166). The set is Chrome's: its `IsReservedCommandOrKey`
+(`chrome/browser/ui/browser_command_controller.cc` in Chromium, checked
+2026-11-23 at revision 029c2f4 and against its unit tests on `main`)
+reserves new tab, close tab, reopen closed tab, next and previous tab,
+new window, new private window, close window and quit, and nothing else:
+not reload, back, forward, find or the address bar, which a page takes
+first. Mako has no windows, and Quit is the Mac's own menu item, so its
+set is the first five. Safari publishes no such list; WebKit's discussion
+of it (bug 13031) has pages overriding most ⌘ keys but ⌘W and ⌘Q. On
+the Mac the question doesn't arise as built: the menu takes every one of
+these keys before the page (below).
+
+```rust
+impl Command {
+    pub fn reserved(self) -> bool {
+        matches!(
+            self,
+            Command::NewRow | Command::CloseRow | Command::ReopenClosedRow | Command::NextRow | Command::PreviousRow
+        )
+    }
+}
+```
+
+### Keys
+
+A key is a `Key` with its modifiers (`Mods`), a `Chord`. A `Key::Char` is
+a lower-case letter, or the character a key types without Shift (`[`,
+`]`, `.`), so Shift is a modifier like the others; the named keys are the
+ones the commands use. `command` in `Mods` is ⌘ on the Mac and Super on
+Linux; `alt` is Alt, or Option on the Mac.
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum System {
+    Linux,
+    Mac,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Key {
+    Char(char),
+    Tab,
+    Escape,
+    Left,
+    Right,
+    Home,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Mods {
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+    pub command: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Chord {
+    pub key: Key,
+    pub mods: Mods,
+}
+```
+
+`SYSTEM` is the system this build is for.
+
+```rust
+pub const SYSTEM: System = if cfg!(target_os = "macos") { System::Mac } else { System::Linux };
+```
+
+`chord` is a command's key. On the Mac, D180's: ⌘ with the letter, as
+Safari has them (⌘T, ⇧⌘T, ⌘L, ⌘W, ⌘R, ⌘. for Stop, ⌘[ and ⌘] for Back
+and Forward), ⇧⌘L for the rows pane (Safari's sidebar), ⌥⌘L for the
+downloads (Safari's), ⇧⌘H for Home (Safari's), and ⌃Tab and ⌃⇧Tab for
+the next and previous row (Safari's tabs). On Linux, the browsers' own
+there (G16): Ctrl for ⌘ (Ctrl+T, Ctrl+Shift+T, Ctrl+L, Ctrl+W, Ctrl+R,
+Ctrl+Shift+L), Ctrl+Tab and Ctrl+Shift+Tab, Escape for Stop, Alt+Left and
+Alt+Right for Back and Forward, Alt+Home for Home (Firefox's), and
+Ctrl+J for the downloads (Chrome's). `command` is the command a key is,
+if any: exactly that key and those modifiers.
+
+```rust
+pub fn chord(system: System, command: Command) -> Chord {
+    let mods = |ctrl, shift, alt, cmd| Mods { ctrl, shift, alt, command: cmd };
+    let (mac, linux) = (system == System::Mac, system == System::Linux);
+    let accel = |shift| mods(linux, shift, false, mac);
+    let (key, mods) = match command {
+        Command::NewRow => (Key::Char('t'), accel(false)),
+        Command::ReopenClosedRow => (Key::Char('t'), accel(true)),
+        Command::OpenAddress => (Key::Char('l'), accel(false)),
+        Command::CloseRow => (Key::Char('w'), accel(false)),
+        Command::ToggleRows => (Key::Char('l'), accel(true)),
+        Command::ShowDownloads if mac => (Key::Char('l'), mods(false, false, true, true)),
+        Command::ShowDownloads => (Key::Char('j'), accel(false)),
+        Command::Reload => (Key::Char('r'), accel(false)),
+        Command::Stop if mac => (Key::Char('.'), accel(false)),
+        Command::Stop => (Key::Escape, Mods::default()),
+        Command::Back if mac => (Key::Char('['), accel(false)),
+        Command::Back => (Key::Left, mods(false, false, true, false)),
+        Command::Forward if mac => (Key::Char(']'), accel(false)),
+        Command::Forward => (Key::Right, mods(false, false, true, false)),
+        Command::Home if mac => (Key::Char('h'), accel(true)),
+        Command::Home => (Key::Home, mods(false, false, true, false)),
+        Command::NextRow => (Key::Tab, mods(true, false, false, false)),
+        Command::PreviousRow => (Key::Tab, mods(true, true, false, false)),
+    };
+    Chord { key, mods }
+}
+
+pub fn command(system: System, key: Chord) -> Option<Command> {
+    Command::ALL.into_iter().find(|&c| chord(system, c) == key)
+}
+```
+
+### Where a key goes
+
+What holds the keyboard decides where a command's key goes (D166):
+
+- `Holder::Page`, a web page's view (a PDF is one too): a reserved key is
+  the browser's at once (`Route::Now`), before the page sees it, so the
+  page can't take it; any other goes to the page first, and is the
+  browser's only if the page doesn't take it (`Route::AfterPage`), as in
+  Chrome. Except Back, Forward and Home on Linux, whose keys are Alt with
+  an arrow or Home: WebKitGTK's own handling of those keys (scrolling)
+  takes every one the page leaves, so none would ever come back to the
+  browser (seen in the `keys` scenario: a page that took no key saw
+  Alt+Left, and the browser never heard it). So they are the browser's at
+  once, as Epiphany, WebKitGTK's own browser, makes them accelerators of
+  its window, before the page; a page can't take them, as it can in
+  Chrome.
+- `Holder::Terminal`: every key is the terminal's (`Route::Pass`), the
+  reserved ones included (Ctrl+W deletes a word).
+- `Holder::Ours`, one of the browser's own views (the bar, which holds the
+  keyboard for the launcher, D118; the pane; an error page; a page's
+  dialog): every key is the browser's at once, but Escape, which is the
+  view's own (it ends the field's edit, or answers a dialog).
+
+That is Linux. On the Mac every command is a menu item, and the menu
+takes its key before any view does (wry's web view hands every ⌘ key to
+the menu, `macos.md`, "The menu bar"), so a page can take none of them
+there, reserved or not: a known difference, until the menus give the page
+the first look. In a terminal ⌘ keys are the app's and Ctrl keys the
+terminal's, as in every Mac terminal, so the only clash is Next and
+Previous row on ⌃Tab: they go to the terminal, their items greyed while
+it is active (`menu_items`), so the key falls through to it.
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Holder {
+    Page,
+    Terminal,
+    Ours,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Route {
+    Now,
+    AfterPage,
+    Pass,
+}
+
+pub fn route(system: System, holder: Holder, command: Command) -> Route {
+    match (system, holder) {
+        (System::Linux, Holder::Terminal) => Route::Pass,
+        (System::Linux, Holder::Page) if command.reserved() || matches!(command, Command::Back | Command::Forward | Command::Home) => {
+            Route::Now
+        }
+        (System::Linux, Holder::Page) => Route::AfterPage,
+        (System::Linux, Holder::Ours) if command == Command::Stop => Route::Pass,
+        (System::Mac, Holder::Terminal) if matches!(command, Command::NextRow | Command::PreviousRow) => Route::Pass,
+        _ => Route::Now,
+    }
+}
+```
+
+### Opening a link behind
+
+A middle click on a link, or a click with Ctrl (Linux) or ⌘ (the Mac),
+opens it in a new row in the background (D166, D126), as browsers open a
+background tab; and so does Return with Ctrl or ⌘ on a link that has the
+keyboard, as in Chrome, which the engine reports with no button
+(`Button::Keyboard`; WebKitGTK may report the left, as for a click). With Shift too, browsers open it in front instead; Mako
+leaves that click to the engine for now, as a plain click (unchanged
+from before). A Ctrl-click on the Mac is a right click, and gets the
+link menu. The platform says which button it was (`Button`).
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Button {
+    Left,
+    Middle,
+    Keyboard,
+    Other,
+}
+
+pub fn opens_behind(system: System, button: Button, mods: Mods) -> bool {
+    let modifier = match system {
+        System::Linux => mods.ctrl && !mods.command,
+        System::Mac => mods.command && !mods.ctrl,
+    };
+    let pressed = button == Button::Middle || (matches!(button, Button::Left | Button::Keyboard) && modifier);
+    !mods.shift && !mods.alt && pressed
+}
+```
+
+### The Mac's menus
+
+The menus holding the commands, in D180's menus and order (`None` a
+separator); the Mac's wrapper builds each, beside the app menu and the
+Edit menu (`macos.md`, "The menu bar"). Every command has one item there
+(D180). T9 adds D180's other items.
+
+```rust
+pub const MENUS: &[(&str, &[Option<Command>])] = &[
+    ("File", &[Some(Command::NewRow), Some(Command::ReopenClosedRow), None, Some(Command::OpenAddress), None, Some(Command::CloseRow)]),
+    ("View", &[Some(Command::ToggleRows), Some(Command::ShowDownloads), None, Some(Command::Reload), Some(Command::Stop)]),
+    ("History", &[Some(Command::Back), Some(Command::Forward), Some(Command::Home)]),
+    ("Window", &[Some(Command::NextRow), Some(Command::PreviousRow)]),
+];
+```
+
+`menu_items` is each command's item as it is now: its title, and whether
+it applies to the active viewer, greyed where it doesn't (D180). What the
+active viewer is and can do is read from the bar's state last sent
+(`last_bar`), which says it: a web page (with an address shown, not a
+terminal, the launcher, the empty view or an error page) can reload, and
+a failed load's error page too (`can_reload`); Back and Forward as the bar
+shows them; Stop while a page loads. Before the bar's first state, none
+of those four applies. Close row and Home need something shown, and Home
+not the launcher (it is home already). Reopen needs a page kept
+(`can_reopen`). Next and Previous need a row to go to, and on the Mac
+aren't the terminal's (above). The others always apply. The rows pane's
+and the downloads' items say what they will do, Show while closed and
+Hide while open, as the Mac's own Show and Hide items do.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MenuItemState {
+    pub command: Command,
+    pub title: &'static str,
+    pub enabled: bool,
+}
+
+impl Ui {
+    pub fn menu_items(&self, system: System) -> Vec<MenuItemState> {
+        let bar = self.last_bar.as_ref();
+        let web = bar.is_some_and(|b| !b.refused && !b.terminal && !b.empty_page && !b.nothing_shown && !b.url.is_empty());
+        let focused = self.rows.focused_page();
+        let terminal = focused.is_some_and(|p| p.kind == Kind::Terminal);
+        let rows = self.rows.rows().len();
+        let can_move = rows > 1 || (rows == 1 && self.rows.selected().is_none());
+        Command::ALL
+            .into_iter()
+            .map(|command| {
+                let enabled = match command {
+                    Command::NewRow | Command::OpenAddress | Command::ToggleRows | Command::ShowDownloads => true,
+                    Command::ReopenClosedRow => self.rows.can_reopen(),
+                    Command::CloseRow => focused.is_some(),
+                    Command::Home => focused.is_some_and(|p| !p.is_launcher()),
+                    Command::Reload => web || bar.is_some_and(|b| b.refused && b.can_reload),
+                    Command::Stop => bar.is_some_and(|b| b.loading && !b.refused),
+                    Command::Back => bar.is_some_and(|b| b.can_go_back),
+                    Command::Forward => bar.is_some_and(|b| b.can_go_forward),
+                    Command::NextRow | Command::PreviousRow => can_move && !(system == System::Mac && terminal),
+                };
+                MenuItemState { command, title: self.title(command), enabled }
+            })
+            .collect()
+    }
+
+    fn title(&self, command: Command) -> &'static str {
+        match command {
+            Command::NewRow => "New Row",
+            Command::ReopenClosedRow => "Reopen Closed Row",
+            Command::OpenAddress => "Open Address",
+            Command::CloseRow => "Close Row",
+            Command::ToggleRows if self.pane_open => "Hide Rows",
+            Command::ToggleRows => "Show Rows",
+            Command::ShowDownloads if self.downloads.is_open() => "Hide Downloads",
+            Command::ShowDownloads => "Show Downloads",
+            Command::Reload => "Reload Page",
+            Command::Stop => "Stop",
+            Command::Back => "Back",
+            Command::Forward => "Forward",
+            Command::Home => "Home",
+            Command::NextRow => "Next Row",
+            Command::PreviousRow => "Previous Row",
+        }
     }
 }
 ```

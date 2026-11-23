@@ -425,6 +425,22 @@ addEventListener('drop', () => { told = false; });
     # what WebKitGTK paints under it).
     "/dark-scheme": """<!doctype html><meta name="color-scheme" content="dark"><title>dark scheme</title>""",
     # A plain white page with nothing on it, for reading brightness.
+    # Three links, each a block 200 px tall, for the keys' middle and
+    # Ctrl-clicks (D126, D166: open-behind): to /keys?name=BG1, BG2 and
+    # BG3, each a page the server sees only when it is loaded.
+    "/behind": """<!doctype html><title>behind</title><style>body { margin: 0 }
+a { display: block; height: 200px; }</style>
+<a id=first href="/keys?name=BG1">first</a><a id=second href="/keys?name=BG2">second</a>
+<a id=third href="/keys?name=BG3">third</a>""",
+    # A Ctrl-click the page makes itself, as it loads (no user's gesture):
+    # it must not open the link behind (D166, T4 review round 3).
+    "/behind-synthetic": """<!doctype html><title>behind synthetic</title>
+<a id=l href="/keys?name=SYN">link</a><script>
+addEventListener('load', () => {
+  fetch('/report/synthetic-clicked');
+  document.getElementById('l').dispatchEvent(new MouseEvent('click', { ctrlKey: true, metaKey: true, bubbles: true, cancelable: true }));
+});
+</script>""",
     "/bright": """<!doctype html><title>bright</title>
 <style>html, body { margin: 0; height: 100%; background: #fff; }</style>""",
     # Reports any text dropped on it.
@@ -2448,13 +2464,19 @@ def make_handler(port):
                 # a link, so Tab has somewhere to go inside the page. The
                 # reports are separate fetches, which can reach the server
                 # out of order; the number gives the order the page saw.
+                # With prevent=1 the page also takes every key it sees, once
+                # it has reported it (preventDefault): the keys scenario's
+                # page that tries to take the browser's keys (D166).
                 from urllib.parse import parse_qs, urlsplit
-                name = parse_qs(urlsplit(self.path).query).get("name", ["?"])[0]
+                query = parse_qs(urlsplit(self.path).query)
+                name = query.get("name", ["?"])[0]
+                take = ("document.addEventListener('keydown', (e) => e.preventDefault());"
+                        if query.get("prevent") == ["1"] else "")
                 body = (
                     f"<!doctype html><title>keys {name}</title><input id=a><input id=b><a href=#x>link</a><script>"
                     f"let n = 0; document.addEventListener('keydown', (e) => fetch('/key?name={name}&n=' + (++n) + '&k=' + "
                     "encodeURIComponent(e.key), { keepalive: true }));"
-                    "</script>"
+                    f"{take}</script>"
                 )
                 self._send(200, "text/html", body.encode())
             elif path == "/anchor-src":
