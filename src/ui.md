@@ -1231,20 +1231,22 @@ pub fn bar_height(window_height: u32, downloads_open: bool, notice_open: bool) -
 
 When open, the menu pane is a fixed-width column on the left, below the bar.
 Its width is fixed: it doesn't grow with the window, so a wider window gives
-all its extra width to the content.
+all its extra width to the content. It is 300 pixels (D181), so the pills
+of a row of three have room.
 
 ```rust
-pub const PANE_WIDTH: u32 = 260;
+pub const PANE_WIDTH: u32 = 300;
 ```
 
-The layout is designed for windows no smaller than 480 by 320. Main gives
+The layout is designed for windows no smaller than 500 by 320: with the
+pane open (300 wide, D181) the content keeps at least 200 pixels. Main gives
 the window this as its minimum size, but a minimum size is only a request
 to the window system (on X11 a hint a window manager may ignore), so
 `arrange` lays out any smaller window as described above rather than rely
 on it.
 
 ```rust
-pub const MIN_WIDTH: u32 = 480;
+pub const MIN_WIDTH: u32 = 500;
 pub const MIN_HEIGHT: u32 = 320;
 ```
 

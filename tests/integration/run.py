@@ -8878,7 +8878,7 @@ def scenario_pane_ui():
                       ("e6", ("e5", "http://localhost:8080/t10-c", "page"), None),
                       ("e8", ("e7", "http://localhost:8080/t10-d", "page"), None)])
     seen = {"acts": [], "rects": {}}
-    PANE_AREA = (PANE_AT[0], PANE_AT[1], 260, 756)  # on the screen (ui::PANE_WIDTH; the window is at 0, 0)
+    PANE_AREA = (PANE_AT[0], PANE_AT[1], 300, 756)  # on the screen (ui::PANE_WIDTH; the window is at 0, 0)
 
     def drive(st):
         # Each step follows what it needs: an answer to the pane's last
@@ -9340,7 +9340,7 @@ def scenario_pane_folders():
                 'kind = "page"', ""]
     (data / "navigator.toml").write_text("\n".join(out))
     seen = {"rects": {}, "t": {}}
-    PANE_AREA = (PANE_AT[0], PANE_AT[1], 260, 756)  # on the screen (ui::PANE_WIDTH; the window is at 0, 0)
+    PANE_AREA = (PANE_AT[0], PANE_AT[1], 300, 756)  # on the screen (ui::PANE_WIDTH; the window is at 0, 0)
 
     def drive(st):
         wid = window_id()
@@ -9567,7 +9567,7 @@ def scenario_rows_drops():
                       ("e8", ("e9", "http://localhost:8080/t0b-e", "page"), None),
                       ("e10", ("e11", "http://localhost:8080/t0b-f", "page"), None)])
     seen = {"rects": {}, "t": {}, "held": {}, "steps": []}
-    PANE_AREA = (PANE_AT[0], PANE_AT[1], 260, 756)  # on the screen (ui::PANE_WIDTH; the window is at 0, 0)
+    PANE_AREA = (PANE_AT[0], PANE_AT[1], 300, 756)  # on the screen (ui::PANE_WIDTH; the window is at 0, 0)
 
     def drive(st):
         wid = window_id()
@@ -9915,7 +9915,7 @@ def scenario_insert_line():
                       ("e6", ("e5", "http://localhost:8080/bright?n=5", "page"), ("e7", "http://localhost:8080/bright?n=7", "page"))]
                + singles)
     seen = {"rects": {}, "t": {}, "held": {}, "steps": []}
-    PANE_AREA = (PANE_AT[0], PANE_AT[1], 260, 756)  # on the screen (ui::PANE_WIDTH; the window is at 0, 0)
+    PANE_AREA = (PANE_AT[0], PANE_AT[1], 300, 756)  # on the screen (ui::PANE_WIDTH; the window is at 0, 0)
     DROPS = [("one-0", "e9", "e4", "e3", 0.25, 0), ("one-1", "e11", "e2", "e1", 0.75, 1),
              ("two-0", "e13", "e6", "e5", 0.25, 0), ("two-1", "e15", "e4", "e9", 0.75, 1),
              ("two-2", "e17", "e2", "e11", 0.75, 2)]

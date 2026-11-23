@@ -2794,7 +2794,8 @@ fn divider_centre(a: &Arrangement) -> f64 {
 
 The same x is a different ratio with the pane open, since the area then
 starts at the pane's edge: at x = 700 in a 1200-pixel window, the left page
-is 697 pixels with the pane closed and 437 with it open. This fails if
+is 697 pixels with the pane closed and 397 with it open (the pane 300
+wide, D181). This fails if
 `ratio_at` ignores the pane, or centres the divider's edge rather than its
 middle.
 
@@ -2806,7 +2807,7 @@ fn dragging_centres_the_divider_on_the_pointer() {
     assert!((divider_centre(&closed) - 700.0).abs() <= 1.0, "{closed:?}");
     assert!((divider_centre(&open) - 700.0).abs() <= 1.0, "{open:?}");
     assert!(closed.pages[0].width.abs_diff(697) <= 1, "{closed:?}");
-    assert!(open.pages[0].width.abs_diff(437) <= 1, "{open:?}");
+    assert!(open.pages[0].width.abs_diff(397) <= 1, "{open:?}");
     assert_ne!(ratio_at(1200, false, 700.0), ratio_at(1200, true, 700.0));
 }
 ```
@@ -2924,7 +2925,9 @@ place. This fails on any x where the divider wouldn't follow the pointer.
 fn every_drag_centres_the_divider_once_clamped() {
     let half = DIVIDER_WIDTH as f64 / 2.0;
     for pane_open in [false, true] {
-        for w in [700, 1000, 1200, 1679, 2560] {
+        // 720: narrow, with room for two minimum pages beside the open pane
+        // (300 wide since D181; it was 700 beside a 260 pane).
+        for w in [720, 1000, 1200, 1679, 2560] {
             let area = arrange(w, 800, pane_open, Content::None).area;
             assert!(available(area) >= 2 * MIN_PAGE_WIDTH);
             let lo = area.x as f64 + MIN_PAGE_WIDTH as f64 + half;
