@@ -32,8 +32,8 @@ whether it is loading (`is_loading`), and when the main frame's load fails
 (`build_content`).
 
 GTK also reports what wry doesn't: which view was clicked (spike T2), and
-drags with the widget they started in (spike T1). Focus is GTK's, and the
-dimming of an unfocused view is painted by GTK, and each divider between
+drags with the widget they started in (spike T1). Focus is GTK's, the
+active viewer's outline is painted by GTK (D176), and each divider between
 a row's pages is a GTK widget (spike T3).
 
 Everything here runs on the GTK main thread, the one tao's event loop runs
@@ -53,7 +53,7 @@ use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 use tao::platform::unix::WindowExtUnix;
 use tao::window::Window;
-use mako::ui::{DownloadEvent, DownloadState, Rect};
+use mako::ui::{DownloadEvent, DownloadState, Outline, Rect};
 use webkit2gtk::{DownloadExt, SettingsExt, URIResponseExt, WebContextExt, WebViewExt};
 use wry::{WebView, WebViewBuilder, WebViewBuilderExtUnix, WebViewExtUnix};
 
@@ -68,19 +68,19 @@ position, which is what the layout (`ui.md`) needs, since it gives every
 view its own rectangle and they never overlap. Every view, trusted or
 content, is built into this one container.
 
-Besides the views, the container holds the dimming (below) and the view
-that holds the focus (under "Keeping the focus").
+Besides the views, the container holds the active viewer's outline
+(below) and the view that holds the focus (under "Keeping the focus").
 
 ```rust
 pub struct Container {
     fixed: gtk::Fixed,
-    dim: Rc<RefCell<Vec<Rect>>>,
+    outline: Rc<Cell<Option<Outline>>>,
     focused: Focused,
 }
 ```
 
-Making the container puts the `Fixed` in the window, then adds the dimming
-to it, and connects the window's handler that keeps the keyboard in the
+Making the container puts the `Fixed` in the window, then adds the outline's
+painting to it, and connects the window's handler that keeps the keyboard in the
 focused page. Every view is then built into the `Fixed` (`build`).
 
 ```rust
@@ -90,9 +90,9 @@ impl Container {
         let vbox = window.default_vbox().expect("tao provides a default vbox");
         vbox.pack_start(&fixed, true, true, 0);
         fixed.show_all();
-        let dim = new_dim(&fixed);
+        let outline = new_outline(&fixed);
         let focused = hold_focus(window);
-        Container { fixed, dim, focused }
+        Container { fixed, outline, focused }
     }
 
     pub fn build(&self, builder: WebViewBuilder) -> wry::Result<WebView> {
@@ -101,47 +101,60 @@ impl Container {
 }
 ```
 
-### Dimming
+### The outline
 
-The dimming (D56) is a rectangle painted 50% black over each unfocused view
-of a row of two or three. It is not a widget: the `Fixed`'s own drawing paints it, after
-the views have drawn, so it lies over them, and there is nothing under the
-pointer but the view. A widget there (until D148 it was a `gtk::Box`)
-lets clicks through, having no window of its own (spike T3), but not
-drops: GTK finds a drop's widget as the topmost widget under the pointer,
-which was the box, and then looks only up its parents, which don't
-include the view, so a drop on the dimmed half reached nothing (B42). Now
-a drop on any page of the row reaches that page (D148).
+The active viewer's outline (D176, `ui::Ui::outline`) is four grey bands,
+`ui::OUTLINE_WIDTH` pixels wide, just inside the edges of the active
+view's place, in the grey the UI chose from the view's background. It is not a widget: the `Fixed`'s own drawing paints it, after
+the views have drawn, so it lies over the view's edge, and there is
+nothing under the pointer but the view. A widget there would take the
+drops meant for the view: GTK finds a drop's widget as the topmost widget
+under the pointer and then looks only up its parents (B42, found with the
+dimming that was here before, D148). No other view is dimmed (D176).
 
-`new_dim` connects the painting, after the `Fixed`'s own `draw` handler,
-which draws the views, and returns the rectangles it paints, which start
-as none.
+`new_outline` connects the painting, after the `Fixed`'s own `draw`
+handler, which draws the views, and returns the outline it paints, which
+starts as none.
 
 ```rust
-fn new_dim(fixed: &gtk::Fixed) -> Rc<RefCell<Vec<Rect>>> {
-    let dim: Rc<RefCell<Vec<Rect>>> = Rc::default();
-    let over = dim.clone();
+fn new_outline(fixed: &gtk::Fixed) -> Rc<Cell<Option<Outline>>> {
+    let outline: Rc<Cell<Option<Outline>>> = Rc::default();
+    let shown = outline.clone();
     fixed.connect_local("draw", true, move |args| {
         let cr = args[1].get::<gtk::cairo::Context>().expect("draw is given a cairo context");
-        cr.set_source_rgba(0.0, 0.0, 0.0, 0.5);
-        for r in over.borrow().iter() {
-            cr.rectangle(r.x as f64, r.y as f64, r.width as f64, r.height as f64);
+        if let Some(o) = shown.get() {
+            cr.set_source_rgb(o.grey, o.grey, o.grey);
+            for (x, y, w, h) in bands(o.rect, mako::ui::OUTLINE_WIDTH as f64) {
+                cr.rectangle(x, y, w, h);
+            }
+            let _ = cr.fill();
         }
-        let _ = cr.fill();
         Some(false.to_value())
     });
-    dim
+    outline
 }
 ```
 
-`dim` sets the rectangles to paint, none for none, and has the `Fixed`
-drawn again where they changed.
+`bands` are the outline's four bands, `b` pixels wide, as `(x, y, width,
+height)`: the top and the bottom across the whole place, the left and the
+right between them. A place too small for two bands across is all band.
+
+```rust
+fn bands(r: Rect, b: f64) -> [(f64, f64, f64, f64); 4] {
+    let (x, y, w, h) = (r.x as f64, r.y as f64, r.width as f64, r.height as f64);
+    let b = b.min(w / 2.0).min(h / 2.0);
+    [(x, y, w, b), (x, y + h - b, w, b), (x, y + b, b, h - 2.0 * b), (x + w - b, y + b, b, h - 2.0 * b)]
+}
+```
+
+`outline` sets the outline to paint, none for none, and has the `Fixed`
+drawn again where it changed.
 
 ```rust
 impl Container {
-    pub fn dim(&self, over: &[Rect]) {
-        if *self.dim.borrow() != over {
-            *self.dim.borrow_mut() = over.to_vec();
+    pub fn outline(&self, outline: Option<Outline>) {
+        if self.outline.get() != outline {
+            self.outline.set(outline);
             self.fixed.queue_draw();
         }
     }
@@ -262,7 +275,7 @@ The strip is shown before it is sized, because GTK doesn't pass on a size
 request changed while a widget is hidden: the `Fixed` keeps the old
 request, and a strip shown at a new place with an old, larger size makes
 the window grow. (Checked with a small GTK program, 2026-11-14, for the
-dimming when it was a widget: sized while hidden, a box kept its old
+dimming of D56 when it was a widget: sized while hidden, a box kept its old
 900-pixel width and the window grew from 1,200 to 1,800 pixels.)
 
 ```rust
@@ -1743,6 +1756,119 @@ fn exit_full_screen(view: &webkit2gtk::WebView) {
 }
 ```
 
+## A view's background
+
+The outline's grey is chosen from the background of the view it outlines
+(`ui.md`, "The active viewer's outline"). `read_background` asks the
+view's page for it, with a script (`BACKGROUND`) in a world of the
+browser's own, `mako-background`, whose `getComputedStyle`, canvas and
+`matchMedia` a page's script can't replace:
+
+- the root element's background colour, as the canvas takes it, else the
+  body's, painted to a one-pixel canvas and read back, so a colour
+  written in any space the engine knows (`oklch()`, `lab()`, `color()`)
+  comes back as sRGB, with its alpha; a colour the canvas doesn't take
+  leaves the pixel transparent;
+- whether the page asks for a dark scheme: its root's computed
+  `color-scheme`, or, where that is `normal` (the page's style sets none),
+  its `<meta name="color-scheme">`, holds `dark`, and either not `light`
+  or the system prefers dark. What WebKitGTK paints under such a page
+  with no background of its own is `ui::DARK_CANVAS`, #1e1e1e: read from
+  the screen under Xvfb (dimming prints it; T1 round 4, the meta tag
+  alone: (30, 30, 30)). Not checked for a page whose style alone sets
+  the scheme.
+
+`ui::page_background` lays that colour over the view's own background
+(WebKitGTK's `background-color`, white for a web view), or over the
+engine's dark ground for a dark-scheme page, and `then` is given the
+result; with no answer, the view's own background.
+
+The page's answer can change while it stays loaded. The one change
+caught is the system's light or dark preference: the script listens for
+`prefers-color-scheme` changing (once per document, in its world) and
+then posts to a handler of the browser's in that world
+(`makoBackground`), which reads the background again and gives it to the
+last `then` given for that view (`READERS`, forgotten with the view).
+Not caught: a page changing its own background later (a single-page app
+switching its theme by script or class, an animation), which is read
+again only at the next load.
+
+```rust
+const BACKGROUND_WORLD: &str = "mako-background";
+const BACKGROUND_HANDLER: &str = "makoBackground";
+
+const BACKGROUND: &str = "(() => { \
+    if (!window.makoWatching) { window.makoWatching = true; \
+      matchMedia('(prefers-color-scheme: dark)').addEventListener('change', \
+        () => window.webkit.messageHandlers.makoBackground.postMessage('')); } \
+    const root = document.documentElement; \
+    const style = root ? getComputedStyle(root).colorScheme || '' : ''; \
+    const meta = document.querySelector('meta[name=\"color-scheme\"]'); \
+    const scheme = style && style !== 'normal' ? style : (meta ? meta.content || '' : ''); \
+    const dark = /\\bdark\\b/.test(scheme) \
+      && (!/\\blight\\b/.test(scheme) || matchMedia('(prefers-color-scheme: dark)').matches); \
+    const canvas = document.createElement('canvas'); canvas.width = canvas.height = 1; \
+    const g = canvas.getContext('2d', { willReadFrequently: true }); \
+    for (const el of [root, document.body]) { \
+      if (!el) continue; \
+      g.clearRect(0, 0, 1, 1); g.fillStyle = 'rgba(0, 0, 0, 0)'; \
+      g.fillStyle = getComputedStyle(el).backgroundColor; g.fillRect(0, 0, 1, 1); \
+      const p = g.getImageData(0, 0, 1, 1).data; \
+      if (p[3] > 0) return JSON.stringify({ rgba: [p[0], p[1], p[2], p[3]], dark }); } \
+    return JSON.stringify({ rgba: null, dark }); })()";
+
+type Reader = Rc<dyn Fn([u8; 3])>;
+
+thread_local! {
+    static READERS: RefCell<HashMap<usize, Reader>> = RefCell::default();
+}
+
+#[derive(serde::Deserialize)]
+struct Answer {
+    rgba: Option<[u8; 4]>,
+    dark: bool,
+}
+
+pub fn read_background(view: &WebView, then: impl Fn([u8; 3]) + 'static) {
+    let webview = view.webview();
+    let key = webview.as_ptr() as usize;
+    let first = READERS.with(|r| r.borrow_mut().insert(key, Rc::new(then)).is_none());
+    if first {
+        watch_scheme(&webview, key);
+    }
+    ask_background(&webview, key);
+}
+
+fn ask_background(webview: &webkit2gtk::WebView, key: usize) {
+    use javascriptcore::ValueExt;
+    let c = webview.background_color();
+    let own = [c.red(), c.green(), c.blue()].map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8);
+    webview.evaluate_javascript(BACKGROUND, Some(BACKGROUND_WORLD), None, None::<&gio::Cancellable>, move |answer| {
+        let answer = answer.ok().and_then(|v| serde_json::from_str::<Answer>(&v.to_str()).ok());
+        let rgb = answer.map_or(own, |a| mako::ui::page_background(a.rgba, a.dark, own));
+        if let Some(then) = READERS.with(|r| r.borrow().get(&key).cloned()) {
+            then(rgb);
+        }
+    });
+}
+
+fn watch_scheme(webview: &webkit2gtk::WebView, key: usize) {
+    use webkit2gtk::UserContentManagerExt;
+    if let Some(manager) = webview.user_content_manager() {
+        manager.register_script_message_handler_in_world(BACKGROUND_HANDLER, BACKGROUND_WORLD);
+        let weak = webview.downgrade();
+        manager.connect_script_message_received(Some(BACKGROUND_HANDLER), move |_, _| {
+            if let Some(w) = weak.upgrade() {
+                ask_background(&w, key);
+            }
+        });
+    }
+    webview.connect_destroy(move |_| {
+        READERS.with(|r| r.borrow_mut().remove(&key));
+    });
+}
+```
+
 ## Watching the address, history and loading
 
 The navigation bar shows the focused page's address, whether back and
@@ -3185,6 +3311,23 @@ pub fn focus(view: &WebView) {
             let _ = view.focus();
         }
     }
+}
+```
+
+In a test-hooks build, `has_keyboard` says whether a view has the
+keyboard, for the tests' focus probe (`main.md`, "Live steps"): whether
+the view, or a dialog's box over it, is its window's focus widget. That
+is GTK's record of where keys go, whether or not the window itself is
+active on the display.
+
+```rust
+#[cfg(feature = "test-hooks")]
+pub fn has_keyboard(view: &WebView) -> bool {
+    let webview = view.webview();
+    let window = webview.toplevel().and_then(|t| t.downcast::<gtk::Window>().ok());
+    let focus = window.and_then(|w| w.focused_widget());
+    let panel = dialogs_of(&webview).and_then(|d| d.panel.borrow().clone());
+    focus.is_some_and(|f| f == webview.clone().upcast::<gtk::Widget>() || panel.is_some_and(|p| f.is_ancestor(&p)))
 }
 ```
 

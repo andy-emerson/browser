@@ -352,7 +352,10 @@ impl Navigator {
 ### Selecting and clicking
 
 `select` shows a row, with the focus on its first page, and says whether
-the row exists. `click` moves the focus to the place clicked; `refocus`
+the row exists. `select_page` shows a row with the focus on one of its
+pages, the page whose pill was clicked (D176, F14), and says whether that
+page is in that row: a pill drawn from a row that has changed since asks
+for nothing. `click` moves the focus to the place clicked; `refocus`
 then brings a place past the row's last page back to the last, so a click
 the row has no page for leaves nothing behind to decide the focus later.
 
@@ -364,6 +367,14 @@ impl Navigator {
             self.selected = Some((row.to_string(), 0));
         }
         known
+    }
+
+    pub fn select_page(&mut self, row: &str, page: &str) -> bool {
+        let Some(at) = self.index(row).and_then(|i| self.rows[i].pages.iter().position(|p| p.id == page)) else {
+            return false;
+        };
+        self.selected = Some((row.to_string(), at));
+        true
     }
 
     pub fn click(&mut self, at: usize) {
@@ -1222,20 +1233,22 @@ pub fn bar_height(window_height: u32, downloads_open: bool, notice_open: bool) -
 
 When open, the menu pane is a fixed-width column on the left, below the bar.
 Its width is fixed: it doesn't grow with the window, so a wider window gives
-all its extra width to the content.
+all its extra width to the content. It is 300 pixels (D181), so the pills
+of a row of three have room.
 
 ```rust
-pub const PANE_WIDTH: u32 = 260;
+pub const PANE_WIDTH: u32 = 300;
 ```
 
-The layout is designed for windows no smaller than 480 by 320. Main gives
+The layout is designed for windows no smaller than 500 by 320: with the
+pane open (300 wide, D181) the content keeps at least 200 pixels. Main gives
 the window this as its minimum size, but a minimum size is only a request
 to the window system (on X11 a hint a window manager may ignore), so
 `arrange` lays out any smaller window as described above rather than rely
 on it.
 
 ```rust
-pub const MIN_WIDTH: u32 = 480;
+pub const MIN_WIDTH: u32 = 500;
 pub const MIN_HEIGHT: u32 = 320;
 ```
 
@@ -1419,7 +1432,8 @@ pub enum ChromeMessage {
 ```
 
 The menu pane's messages are the navigator's operations: it may say it is
-ready, `select` a row, `move` a row to a place in the list, move a page to
+ready, `select` a row (from a click on one of its pages' pills, naming
+that `page` too, which then takes the focus: D176, F14), `move` a row to a place in the list, move a page to
 a place in a row (`move-page`: its own row, to reorder it, D178, or
 another, to join it, D179), move a page out of its row into a new row at a
 place in the list (`move-out`, D179), or `close` a page. Rows and pages are
@@ -1435,7 +1449,11 @@ unknown message is.
 #[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum PaneMessage {
     Ready {},
-    Select { row: String },
+    Select {
+        row: String,
+        #[serde(default)]
+        page: Option<String>,
+    },
     Move { row: String, to: usize },
     MovePage { page: String, row: String, at: usize },
     MoveOut { page: String, to: usize },
@@ -1504,7 +1522,8 @@ pub fn parse_pane(raw: &str) -> Option<PaneMessage> {
     let message: PaneMessage = parse_within(raw, MAX_MESSAGE_BYTES)?;
     let ids: &[&String] = match &message {
         PaneMessage::Ready {} => &[],
-        PaneMessage::Select { row } | PaneMessage::Move { row, .. } => &[row],
+        PaneMessage::Select { row, page: Some(page) } => &[row, page],
+        PaneMessage::Select { row, page: None } | PaneMessage::Move { row, .. } => &[row],
         PaneMessage::MovePage { page, row, .. } => &[page, row],
         PaneMessage::MoveOut { page, .. } | PaneMessage::Close { page } => &[page],
     };
@@ -1575,7 +1594,14 @@ page reads (`assets/chrome/index.html`).
   address field (D141).
 - `pane_open` is whether the menu pane is open.
 - `terminal` is set when the focused page is a terminal, so there is no
-  address to display.
+  address to display: the field shows the terminal's icon, "Terminal" and
+  `folder`, the folder its shell started in (D176), as `folder_shown`
+  writes it. `folder` is empty for any other kind. The bar's kind icon
+  (D176) is the terminal's when `terminal` is set, the launcher's when
+  `empty_page` is, and the globe otherwise: so with nothing selected
+  (`nothing_shown`) the bar shows the globe, and so it does while an error
+  page shows (`refused`), even over a terminal or the launcher, since
+  neither flag is set then.
 - `empty_page` is set when the focused page is the launcher (D118), so the
   address field asks for an address.
 - `nothing_shown` is set when no row is selected, the empty view (D54): the
@@ -1606,6 +1632,7 @@ pub struct ChromeState {
     pub notice: String,
     pub pane_open: bool,
     pub terminal: bool,
+    pub folder: String,
     pub empty_page: bool,
     pub nothing_shown: bool,
     pub trusted: bool,
@@ -1641,8 +1668,10 @@ pub struct PaneRow {
 
 A page has its id, its title, a `detail` line (the page's host, "Local
 file" for a `file:` page, "Empty" for any other page with no host,
-"Launcher" for a launcher, or "Terminal" for a terminal), and whether it is
-running, which the pane shows as a dot.
+"Launcher" for a launcher, or "Terminal" for a terminal), whether it is
+running, which the pane shows as a dot, and whether it is the active
+viewer (`active`, D176: the selected row's focused page), whose pill the
+pane marks in a row of two or three.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1651,6 +1680,7 @@ pub struct PanePage {
     pub title: String,
     pub detail: String,
     pub running: bool,
+    pub active: bool,
 }
 ```
 
@@ -2136,10 +2166,104 @@ fn equal_edges(n: usize) -> Vec<f64> {
 }
 ```
 
+### The active viewer's outline
+
+The active viewer, the focused page of the selected row (D38, D176), is
+shown by a grey outline around its place, `OUTLINE_WIDTH` pixels wide,
+drawn just inside the place's edges and over the view (the wrapper draws
+it, `Container::outline`): in a row of one, two or three alike, so it is
+always where the keys go. The others are not dimmed and have no name strip
+(D176). `outline` is the outline for an arrangement, or none when nothing
+is shown.
+
+It is one grey, chosen from the background of what it outlines (the
+Human, T1 round 2): dark grey (`OUTLINE_ON_LIGHT`) on a light background,
+light grey (`OUTLINE_ON_DARK`) on a dark one; greys only. Every view has a
+background main can name, so there is no case where it is unknown:
+
+- our terminal, its own dark ground (`TERMINAL_BACKGROUND`, the terminal
+  page's `--bg`);
+- a web page, and our own pages (the launcher, an error page), the colour
+  the engine reports for it (`wrapper::read_background`): on macOS
+  WebKit's colour for under the page, which it takes from the page; on
+  Linux the page's own background colour, whatever space it is written
+  in, laid over what is under it by its alpha (`page_background`): the
+  view's own background, white for a web view (`VIEW_BACKGROUND`, also
+  taken until the engine has answered), or, for a page that asks for a
+  dark scheme (`color-scheme`), the engine's dark ground (`DARK_CANVAS`).
+  A page whose background is an image or a gradient is outlined for the
+  colour the engine reports for it, whatever is drawn over that.
+
+```rust
+pub const OUTLINE_WIDTH: u32 = 2;
+pub const OUTLINE_ON_LIGHT: f64 = 0.35;
+pub const OUTLINE_ON_DARK: f64 = 0.80;
+pub const TERMINAL_BACKGROUND: [u8; 3] = [0x18, 0x18, 0x18];
+pub const VIEW_BACKGROUND: [u8; 3] = [0xff, 0xff, 0xff];
+pub const DARK_CANVAS: [u8; 3] = [0x1e, 0x1e, 0x1e];
+```
+
+```rust
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Outline {
+    pub rect: Rect,
+    pub grey: f64,
+}
+```
+
+```rust
+impl Ui {
+    pub fn outline(&self, a: &Arrangement, background: [u8; 3]) -> Option<Outline> {
+        let (_, at) = self.rows.focus_at()?;
+        Some(Outline { rect: *a.pages.get(at)?, grey: outline_grey(background) })
+    }
+}
+```
+
+A background is light when its relative luminance, as WCAG reckons it
+from sRGB (`luminance`), is at least `LIGHT_FROM`, about a mid grey's: the
+dark grey outline shows on it; below that, the light grey does.
+
+```rust
+pub const LIGHT_FROM: f64 = 0.2;
+
+pub fn outline_grey(background: [u8; 3]) -> f64 {
+    if luminance(background) >= LIGHT_FROM { OUTLINE_ON_LIGHT } else { OUTLINE_ON_DARK }
+}
+
+pub fn luminance(rgb: [u8; 3]) -> f64 {
+    let linear = |c: u8| {
+        let c = c as f64 / 255.0;
+        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * linear(rgb[0]) + 0.7152 * linear(rgb[1]) + 0.0722 * linear(rgb[2])
+}
+```
+
+`page_background` is a page's background from what its script answered
+(`wrapper/linux.md`, "A view's background"): `rgba`, its colour painted to
+one pixel, with its alpha, or none; and `dark`, whether the page asks for
+a dark scheme. What is under the page is the view's own background
+(`view`), or the engine's dark ground for a dark-scheme page; the
+page's colour is laid over it, weighted by its alpha, so an opaque colour
+is itself and a transparent one leaves what is under it.
+
+```rust
+pub fn page_background(rgba: Option<[u8; 4]>, dark: bool, view: [u8; 3]) -> [u8; 3] {
+    let under = if dark { DARK_CANVAS } else { view };
+    let Some([r, g, b, a]) = rgba else { return under };
+    let a = a as f64 / 255.0;
+    let mix = |c: u8, u: u8| (c as f64 * a + u as f64 * (1.0 - a)).round() as u8;
+    [mix(r, under[0]), mix(g, under[1]), mix(b, under[2])]
+}
+```
+
 What main reads of the focused page's view for the bar: the address to
 show (`ViewNavigator::shown`), whether it is loading, and whether back and
 forward are possible. With no web page focused, it is the default:
-nothing. While the error page shows (`refused`), main gives the refused
+nothing; for a focused terminal, main gives the folder its shell started
+in (`folder`, shown as `folder_shown` writes it), which the bar shows only
+for a terminal. While the error page shows (`refused`), main gives the refused
 address instead, with nothing loading, Back possible where something was
 there before the error page, and, for a failed load's, Reload
 (`can_reload`).
@@ -2148,11 +2272,25 @@ there before the error page, and, for a failed load's, Reload
 #[derive(Default)]
 pub struct BarPage {
     pub url: String,
+    pub folder: String,
     pub loading: bool,
     pub can_go_back: bool,
     pub can_go_forward: bool,
     pub refused: bool,
     pub can_reload: bool,
+}
+```
+
+A terminal's folder is shown as shells show it (`folder_shown`): the home
+folder as `~`, a folder inside it from `~/`, any other in full.
+
+```rust
+pub fn folder_shown(folder: &std::path::Path, home: Option<&std::path::Path>) -> String {
+    match home.and_then(|h| folder.strip_prefix(h).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_string(),
+        Some(rest) => format!("~/{}", rest.display()),
+        None => folder.display().to_string(),
+    }
 }
 ```
 
@@ -2181,7 +2319,8 @@ selected, and its pages; and the pane's notice. Each page has its title,
 a detail line (the page's host; "Local file" for any `file:` page, whatever
 its host, so that it doesn't read as a page with nothing loaded (D90);
 "Empty" for any other page with no host; or "Terminal") and whether it
-has a running view, which only main knows (`running`). A launcher is
+has a running view, which only main knows (`running`), and whether it is
+the active viewer (`active`, the focused page). A launcher is
 titled "New", the name of the button that opened it and of its page, and
 its detail, the second line, where a web page shows its host, says what
 kind of thing it is, "Launcher", as "Terminal" and "Local file" do (D90;
@@ -2204,6 +2343,7 @@ impl Ui {
             notice: notice.to_string(),
             pane_open: self.pane_open,
             terminal,
+            folder: if terminal { page.folder } else { String::new() },
             nothing_shown,
             trusted,
             refused: page.refused,
@@ -2217,6 +2357,7 @@ impl Ui {
     }
 
     pub fn pane(&self, running: impl Fn(&str) -> bool) -> PaneState {
+        let active = self.rows.focused_page().map(|p| p.id.clone());
         let page = |p: &Page| PanePage {
             id: p.id.clone(),
             title: match p.kind {
@@ -2233,6 +2374,7 @@ impl Ui {
                 },
             },
             running: running(&p.id),
+            active: active.as_deref() == Some(p.id.as_str()),
         };
         let rows = self
             .rows

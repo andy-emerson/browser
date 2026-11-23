@@ -37,7 +37,13 @@ button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
    Never greyed out; no colour. */
 #shield .outline { fill: currentColor; }
 #shield[aria-pressed="true"] .outline { fill: none; }
-.field #display, .field #input { padding-right: 32px; }
+.field #display, .field #input { padding-left: 32px; padding-right: 32px; }
+/* The active viewer's kind (D176), at the field's left end: a web page's
+   globe, a terminal's prompt, or the launcher's empty square, dashed and
+   rounded (the Human's choice: nothing chosen there yet), whichever the
+   active viewer is, one at a time. Greys only, in the muted text grey. */
+.kind { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); z-index: 1; width: 16px; height: 16px;
+  color: var(--muted); pointer-events: none; }
 /* The notice icon (D141), at the right end of the address field: a notice
    never goes in the field, which holds only the address. It is always
    there (D121's rule: buttons don't appear or disappear), greyed out while
@@ -67,6 +73,8 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 #display .muted { color: var(--muted); }
 #display .domain { color: var(--text); font-weight: 600; }
 #display .tail { color: var(--muted); }
+/* A terminal's folder, set apart from "Terminal" (D176). */
+#display.terminal .tail { margin-left: 8px; }
 #input { outline: none; user-select: text; }
 /* The focused field's ring is a grey of the page's own in each scheme,
    not the engine's accent (no colour). */
@@ -113,8 +121,11 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
   </button>
   <div class="field">
-    <div id="display" role="button" tabindex="0" aria-label="Address"><span class="muted"></span><span class="domain"></span><span class="tail"></span></div>
+    <div id="display" role="button" tabindex="0" aria-label="Address" data-mako-text><span class="muted"></span><span class="domain"></span><span class="tail"></span></div>
     <input id="input" type="text" aria-label="Address" spellcheck="false" autocomplete="off" autocapitalize="off" hidden>
+    <svg id="kind-page" class="kind" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/></svg>
+    <svg id="kind-launcher" class="kind" viewBox="0 0 24 24" aria-hidden="true" hidden><rect x="4" y="4" width="16" height="16" rx="4" stroke-dasharray="3 3"/></svg>
+    <svg id="kind-terminal" class="kind" viewBox="0 0 24 24" aria-hidden="true" hidden><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M12 15h5"/></svg>
     <!-- Last in the field, after the address, as it is seen at the
          field's right end: the keyboard reaches it before the shield. -->
     <button id="notice" type="button" aria-label="No notice" title="No notice" aria-expanded="false" disabled>
@@ -147,8 +158,8 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   const display = $("display"), input = $("input"), notice = $("notice"), panel = $("notice-panel");
   const [before, domain, after] = display.children;
   let state = { url: "", before: "", domain: "", after: "", loading: false, canGoBack: false, canGoForward: false,
-    notice: "", paneOpen: false, terminal: false, emptyPage: false, nothingShown: false, trusted: false, refused: false,
-    canReload: false };
+    notice: "", paneOpen: false, terminal: false, folder: "", emptyPage: false, nothingShown: false, trusted: false,
+    refused: false, canReload: false };
   // Shown when no row is selected, the empty view (D54). Provisional, pending the owner's choice.
   const NOTHING_SHOWN_HINT = "Type an address, or click New";
 
@@ -159,8 +170,16 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   // before it from its start, so a long look-alike subdomain is cut where it
   // meets the real domain's left, and the domain stays in view (D35).
   function fit() {
-    // A terminal is focused: an address typed here replaces it with a web page (D42).
-    const hint = state.terminal ? "Type an address to open a page" : state.nothingShown ? NOTHING_SHOWN_HINT : "";
+    // A terminal is the active viewer (D176): the field shows "Terminal"
+    // and the folder its shell started in, by the terminal's icon.
+    display.classList.toggle("terminal", state.terminal);
+    if (state.terminal) {
+      before.textContent = "";
+      domain.textContent = "Terminal";
+      after.textContent = state.folder;
+      return;
+    }
+    const hint = state.nothingShown ? NOTHING_SHOWN_HINT : "";
     before.textContent = hint || state.before;
     domain.textContent = hint ? "" : state.domain;
     after.textContent = hint ? "" : state.after;
@@ -184,7 +203,14 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 
   function render() {
     fit();
-    input.placeholder = state.nothingShown ? NOTHING_SHOWN_HINT : "";
+    // An address typed over a terminal replaces it with a web page (D42).
+    input.placeholder = state.nothingShown ? NOTHING_SHOWN_HINT : state.terminal ? "Type an address to open a page" : "";
+    // The active viewer's kind (D176): SVG elements have no `hidden`
+    // property, so the attribute itself is set. The globe otherwise: a web
+    // page, the empty view (nothingShown), and an error page (refused),
+    // whatever it is over.
+    const kind = state.terminal ? "terminal" : state.emptyPage ? "launcher" : "page";
+    for (const k of ["page", "terminal", "launcher"]) $("kind-" + k).toggleAttribute("hidden", k !== kind);
     $("rows").setAttribute("aria-expanded", String(state.paneOpen));
     $("back").disabled = !state.canGoBack;
     $("forward").disabled = !state.canGoForward;

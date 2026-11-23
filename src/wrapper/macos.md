@@ -23,7 +23,10 @@ dropped views' probe) and M5 T27 renamed the browser (the Objective-C
 classes' names, the full-screen content world, the `mako::` paths), and
 M5's F16 made the dividers ("The divider"). F16 was built on the Mac on
 2026-11-22 (`5cbbdd6`, clean, `cargo test` and Clippy passed), with the
-rename, and the Human checked the dividers by hand there.
+rename, and the Human checked the dividers by hand there. M5 part 2's T1
+then added the active viewer's outline (`OutlineView`), reading a view's
+background (`read_background`) and the tests' `has_keyboard`: none of
+that has been built on a Mac yet.
 
 The browser needs macOS 13 (Ventura) or later (D155): this file uses
 what macOS 13 has without asking whether it is there (the full-screen
@@ -67,7 +70,7 @@ use objc2_app_kit::{
 use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore, WKDownload, WKWebView};
 use tao::platform::macos::WindowExtMacOS;
 use tao::window::Window;
-use mako::ui::{DownloadEvent, DownloadState, Rect};
+use mako::ui::{DownloadEvent, DownloadState, Outline, Rect};
 use wry::{WebView, WebViewBuilder, WebViewBuilderExtMacos, WebViewExtMacOS};
 
 use super::FullScreen;
@@ -76,36 +79,165 @@ use super::FullScreen;
 ## The container
 
 The container is the window itself: every view is built as a child of it.
+It also holds the active viewer's outline (below).
+
+### The outline
+
+The active viewer's outline (D176, `ui::Ui::outline`) is a view of our
+own, `OutlineView`, laid over the window's views: a frame
+`ui::OUTLINE_WIDTH` points wide just inside the edges of the active
+view's place, in the grey the UI chose from the view's background
+(`colorWithWhite`, greys only).
+It takes nothing: `hitTest:` answers none, so presses, the wheel and the
+pointer go to the view under it, and it is registered for no dragged
+type, so AppKit's drag lookup, which goes by the views' frames and
+registered types, passes over it (as for `Over`, below; unchecked on a
+Mac). No other view is dimmed (D176); the dimming D56 described was never
+built on macOS.
+
+One outline view is made, the first time there is an outline, in the
+window's content view (tao's `ns_view`, the view wry builds every web
+view into). Each time the outline is set it is put above every other
+subview again, since a view built later (a new row's) goes on top, and
+its frame is set from the place: the layout's coordinates are from the
+top left, so where the content view isn't flipped (AppKit's default) y
+is counted up from its bottom. With no outline it is hidden. While the window is resized live, AppKit
+moves it with the content view's top edge until the next arrangement
+places it again, so it doesn't lag behind the views it outlines: the
+margin that flexes is the one away from the top, which is the one below
+it (`ViewMinYMargin`) in an unflipped content view, AppKit's default, and
+the one above it in numbers (`ViewMaxYMargin`) in a flipped one; the mask
+is chosen with y, by the same `isFlipped`. Unchecked on
+a Mac: all of this; that a `WKWebView` (layer-backed) is drawn under a
+sibling of ours above it, which the outline asks for by being
+layer-backed itself (`setWantsLayer`).
 
 ```rust
 pub struct Container {
     window: Rc<Window>,
+    outline: RefCell<Option<Retained<OutlineView>>>,
 }
 ```
 
 ```rust
 impl Container {
     pub fn new(window: &Rc<Window>) -> Container {
-        Container { window: window.clone() }
+        Container { window: window.clone(), outline: RefCell::new(None) }
     }
 
     pub fn build(&self, builder: WebViewBuilder) -> wry::Result<WebView> {
         builder.build_as_child(&*self.window)
     }
+
+    pub fn outline(&self, outline: Option<Outline>) {
+        use tao::platform::macos::WindowExtMacOS;
+        let Some(mtm) = MainThreadMarker::new() else { return };
+        let parent: Option<Retained<NSView>> = unsafe { Retained::retain(self.window.ns_view() as *mut NSView) };
+        let Some(parent) = parent else { return };
+        let mut held = self.outline.borrow_mut();
+        let Some(o) = outline else {
+            if let Some(view) = held.as_ref() {
+                view.setHidden(true);
+            }
+            return;
+        };
+        let view = held.get_or_insert_with(|| OutlineView::new(mtm)).clone();
+        let height = parent.bounds().size.height;
+        let r = o.rect;
+        let flipped = parent.isFlipped();
+        let y = if flipped { r.y as f64 } else { height - r.y as f64 - r.height as f64 };
+        view.setAutoresizingMask(if flipped {
+            NSAutoresizingMaskOptions::ViewMaxYMargin
+        } else {
+            NSAutoresizingMaskOptions::ViewMinYMargin
+        });
+        view.setFrame(NSRect::new(NSPoint::new(r.x as f64, y), NSSize::new(r.width as f64, r.height as f64)));
+        view.ivars().grey.set(o.grey);
+        let ours: &NSView = &view;
+        let on_top = parent.subviews().lastObject().is_some_and(|top| std::ptr::eq(&*top, ours));
+        if !on_top {
+            view.removeFromSuperview();
+            parent.addSubview_positioned_relativeTo(&view, objc2_app_kit::NSWindowOrderingMode::Above, None);
+        }
+        view.setHidden(false);
+        view.setNeedsDisplay(true);
+    }
 }
 ```
 
-### Dimming
-
-Dimming (D56) is not done on macOS: `dim` does nothing, so the unfocused
-views of a row look like the focused one. An overlay that lets clicks
-through to the view below needs an `NSView` subclass of our own whose
-`hitTest:` returns nil, made as the dialogs' panel is ("Dialogs"), with
-AppKit's bindings (`objc2-app-kit`, a dependency); not built yet.
+`OutlineView` draws its frame in its grey within its own bounds, and
+answers no hit.
 
 ```rust
-impl Container {
-    pub fn dim(&self, _over: &[Rect]) {}
+pub struct OutlineIvars {
+    grey: Cell<f64>,
+}
+
+define_class!(
+    #[unsafe(super(NSView))]
+    #[name = "MakoOutline"]
+    #[ivars = OutlineIvars]
+    pub struct OutlineView;
+
+    impl OutlineView {
+        #[unsafe(method(drawRect:))]
+        fn draw_rect(&self, _dirty: NSRect) {
+            let b = self.bounds();
+            let w = (mako::ui::OUTLINE_WIDTH as f64).min(b.size.width / 2.0).min(b.size.height / 2.0);
+            NSColor::colorWithWhite_alpha(self.ivars().grey.get(), 1.0).set();
+            NSFrameRectWithWidth(b, w);
+        }
+
+        #[unsafe(method(hitTest:))]
+        fn hit_test(&self, _point: NSPoint) -> *mut NSView {
+            std::ptr::null_mut()
+        }
+    }
+);
+```
+
+```rust
+impl OutlineView {
+    fn new(mtm: MainThreadMarker) -> Retained<OutlineView> {
+        let view = mtm.alloc::<OutlineView>().set_ivars(OutlineIvars { grey: Cell::new(mako::ui::OUTLINE_ON_LIGHT) });
+        let view: Retained<OutlineView> = unsafe { msg_send![super(view), initWithFrame: NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0))] };
+        view.setWantsLayer(true);
+        view
+    }
+}
+```
+
+### A view's background
+
+The outline's grey is chosen from the background of the view it outlines
+(`ui.md`, "The active viewer's outline"). On macOS that is WebKit's
+`underPageBackgroundColor` (public since macOS 12), which by default WebKit
+takes from the page's own background, and which always gives a colour.
+`read_background` reads it in sRGB and gives it to `then` at once. It is
+read at each load (`main.md`) and not watched: a change of the system's
+light or dark preference, or a page changing its background later, is
+seen at the next load. Unchecked on a Mac whether WebKit's colour follows
+those.
+Unchecked on a Mac: that it follows the page's colour (a dark page, a
+page whose background changes on a new load), and the conversion. A
+colour that can't be put in sRGB is taken as white, the web view's own.
+
+```rust
+pub fn read_background(view: &WebView, then: impl Fn([u8; 3]) + 'static) {
+    let webview: Retained<WKWebView> = Retained::into_super(view.webview());
+    let colour: Option<Retained<NSColor>> = unsafe { msg_send![&*webview, underPageBackgroundColor] };
+    let space: Option<Retained<AnyObject>> = unsafe { msg_send![objc2::class!(NSColorSpace), sRGBColorSpace] };
+    let srgb: Option<Retained<NSColor>> = match (colour, space) {
+        (Some(c), Some(space)) => unsafe { msg_send![&*c, colorUsingColorSpace: &*space] },
+        _ => None,
+    };
+    let rgb = srgb.map(|c| {
+        let part = |v: f64| (v * 255.0).round().clamp(0.0, 255.0) as u8;
+        let (r, g, b): (f64, f64, f64) =
+            unsafe { (msg_send![&*c, redComponent], msg_send![&*c, greenComponent], msg_send![&*c, blueComponent]) };
+        [part(r), part(g), part(b)]
+    });
+    then(rgb.unwrap_or(mako::ui::VIEW_BACKGROUND));
 }
 ```
 
@@ -4111,6 +4243,19 @@ pub fn focus(view: &WebView) {
         return;
     };
     panel.take_focus();
+}
+```
+
+In a test-hooks build, `has_keyboard` says whether a view has the
+keyboard, for the tests' focus probe (`main.md`, "Live steps"): whether
+the window's first responder is the view or inside it, a dialog's panel
+included (`holds_focus`). Unchecked on a Mac.
+
+```rust
+#[cfg(feature = "test-hooks")]
+pub fn has_keyboard(view: &WebView) -> bool {
+    let webview: Retained<WKWebView> = Retained::into_super(view.webview());
+    holds_focus(&webview)
 }
 ```
 

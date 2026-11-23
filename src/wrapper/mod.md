@@ -16,7 +16,7 @@ the same way everywhere lives behind this boundary, in one module per
 platform (D49). Each platform's document takes these in this order:
 
 - the **container** the views are placed in, how a view is moved and
-  sized inside it, the dimming of an unfocused view, and the dividers
+  sized inside it, the active viewer's outline (D176), and the dividers
   between a row's pages;
 - **building a content view**, with the engine's report of the main
   frame's failed load (`LoadFailed`), a new page's view built for the page
@@ -75,7 +75,7 @@ library's viewer is built on, so it is compiled into the library as
 can't depend on the binary, and so its tests run as unit tests.
 
 Both modules offer the same items, in the order above: `Container` (with
-its `build`, `dim`, `add_divider`, `set_focusable` and
+its `build`, `outline`, `add_divider`, `set_focusable` and
 `watch_full_screen`), `place`, `Divider`
 (with its `place`), `build_content`, `created`, `on_click`, `guard_drags`, `take_drops`, `LOADS_FOLDERS`,
 `SavedContext` (with its `wry` and `clear`), `saved_context`, `on_store_freed`,
@@ -88,9 +88,9 @@ its `build`, `dim`, `add_divider`, `set_focusable` and
 `allow_full_screen`, `FullScreenWatch`, `FULL_SCREEN_OWN_WINDOW`,
 `in_own_full_screen_window`,
 `install_url_watch` and
-`UrlWatch`, `current_url`, `load_url`, `Downloads` (with its `new`,
-`cancel`, `pause` and `resume`), `download_hooks`, `CAN_PAUSE`, `is_loading`, `focus`, `end_page_dialogs`, `fetch`, `stop`, only when the `test-hooks` feature is on `wake_at` and
-`mock_capture`, and
+`UrlWatch`, `current_url`, `load_url`, `read_background`, `Downloads` (with its `new`,
+`cancel`, `pause` and `resume`), `download_hooks`, `CAN_PAUSE`, `is_loading`, `focus`, `end_page_dialogs`, `fetch`, `stop`, only when the `test-hooks` feature is on `wake_at`,
+`mock_capture` and `has_keyboard`, and
 `catch_termination` (with its `Termination`), `watch_wake`, and `menu_bar`
 (with its `MenuBar`). Where a platform can't do
 what an item asks, the item does less, and its file says so. What the
@@ -326,6 +326,8 @@ What a page's view or shell reports:
   engine allowed (D113).
 - `PtyOutput`: a shell wrote output.
 - `PtyExited`: a shell ended, or couldn't start.
+- `Background`: the engine's answer to `read_background`, the colour behind
+  the view's page, for the active viewer's outline (D176).
 
 ```rust
 #[derive(Debug)]
@@ -344,6 +346,7 @@ pub enum ViewEvent {
     Closed,
     PtyOutput(Vec<u8>),
     PtyExited(Ended),
+    Background([u8; 3]),
 }
 ```
 
