@@ -14329,7 +14329,20 @@ def scenario_menu():
                 t = time.time()
                 xdo("key", "Escape")
                 popup_closed(t, "by Escape, terminal")
-
+        # The popup's web process ends while the menu is open (the test
+        # hooks' end-popup step, WebKit's own termination of the view's
+        # process): the menu closes, the ☰ button shows it closed and has
+        # the keyboard back, and the next open works, on a page loaded afresh.
+        arr, _ = open_menu(st, wid, "before its process ends")
+        if arr:
+            t = st.send("end-popup", "")
+            seen["ended closed"] = popup_closed(t, "by its web process ending")
+            seen["ended ready"] = logged(lambda e: e["event"] == "popup-message" and e["detail"]["message"] == "Ready",
+                                         "the popup's page loaded again", after=t)
+            fb = our_items(st, "bar-rects", "the bar after the popup's process ended")
+            seen["ended focus"] = next((i.get("mako") for i in fb or [] if i.get("focused") is True), None)
+            arr, items = open_menu(st, wid, "after its process ended")
+            seen["ended again"] = arr and items
     log = steps_run(None, drive)
     label = "T9a menu"
     bar = seen.get("bar") or {}
@@ -14411,6 +14424,15 @@ def scenario_menu():
     check(f"{label}: on a terminal, Reload, Print, Find and Zoom In are greyed; Close row, Home and Next row apply",
           bool(term) and {"reload", "print", "find", "zoom-in"} <= g and not ({"close-row", "home", "next-row"} & g),
           sorted(g))
+    pressed = [e["detail"] for e in events(log) if e["event"] == "popup" and seen.get("ended closed")
+               and e["t"] >= seen["ended closed"]["t"]]
+    check(f"{label}: the popup's web process ending closes the open menu (none left open off the window)",
+          bool(seen.get("ended closed")), pressed[:2])
+    check(f"{label}: ... the keyboard goes back to the ☰ button", seen.get("ended focus") == MENU_BUTTON,
+          seen.get("ended focus"))
+    check(f"{label}: ... its page is loaded again, and the next open shows the menu",
+          bool(seen.get("ended ready")) and bool(seen.get("ended again"))
+          and "item-new-row" in (seen.get("ended again") or {}), bool(seen.get("ended again")))
 
 
 def clear_choose(st, wid, keep, what):
