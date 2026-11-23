@@ -1716,7 +1716,12 @@ addEventListener('load', () => setTimeout(() => {
 # /reshow?run=<run> (M5 T10, the click after a row is shown again): the
 # whole view is one link (#l, fixed over the viewport) to
 # /report/anc-nav?run=<run>&on=l, which the engine follows itself. Every
-# mouseover and mousemove the window sees is anc-pmove (px, py, k); every
+# mouseover and mousemove the window sees is anc-pmove (px, py, and sx, sy
+# on the screen, k, on: its target's id), and every mouseout anc-out (sx,
+# sy: on the screen, since a view moved off the window has its client
+# coordinates moved with it; rel: 1 if it has a relatedTarget), each
+# numbered in the order the page saw them (q, which
+# anc-swapped has too); every
 # mousedown, pointerdown, mouseup and contextmenu is counted, and each
 # click is anc-click (on, n, downs, pdowns, ups, ctx, cx, cy) before the
 # engine follows it. On the release of /hold/<run>-act the link is
@@ -1742,16 +1747,20 @@ let n = 0;
 for (const [t, k] of [['mousedown', 'downs'], ['pointerdown', 'pdowns'], ['mouseup', 'ups'], ['contextmenu', 'ctx']]) {
   addEventListener(t, (e) => { c[k]++; if (t === 'contextmenu') e.preventDefault(); });
 }
+let seq = 0;
 for (const t of ['mouseover', 'mousemove']) {
-  addEventListener(t, (e) => report('pmove', { px: e.clientX, py: e.clientY, k: t }));
+  addEventListener(t, (e) => report('pmove', { px: e.clientX, py: e.clientY, sx: e.screenX, sy: e.screenY, k: t,
+    on: e.target.id, q: ++seq }));
 }
+addEventListener('mouseout', (e) => report('out', { sx: e.screenX, sy: e.screenY, rel: e.relatedTarget ? 1 : 0,
+  q: ++seq }));
 addEventListener('click', (e) => report('click', Object.assign({ on: e.target.id, n: ++n, cx: e.clientX, cy: e.clientY }, c)));
 document.body.appendChild(link('l'));
 addEventListener('load', () => {
   report('ready');
   fetch('/hold/' + run + '-act').then((r) => r.text()).then(() => {
     document.getElementById('l').replaceWith(link('swap'));
-    report('swapped');
+    report('swapped', { q: ++seq });
     requestAnimationFrame(() => requestAnimationFrame(() => report('settled')));
   });
 });
@@ -1812,7 +1821,13 @@ const env = () => {
     createElement: () => ({ showPicker() { throw new Error('no activation'); } }), elementFromPoint: () => at,
     elementsFromPoint: () => (at ? [at, body, html] : [body, html]), addEventListener() {} };
   const style = (el) => ({ overflowY: el.style.overflowY || 'visible', overflowX: el.style.overflowX || 'visible' });
-  class Observer { observe() {} unobserve() {} }
+  const observers = [];
+  class Observer {
+    constructor(cb) { this.cb = cb; observers.push(this); }
+    observe(target, opts) { this.target = target; this.opts = opts; }
+    unobserve() {}
+    disconnect() { this.target = null; }
+  }
   new Function('window', 'document', 'getComputedStyle', 'Element', 'HTMLIFrameElement', 'HTMLFrameElement',
     'HTMLObjectElement', 'HTMLEmbedElement', 'MutationObserver', 'ResizeObserver', src)(
     win, doc, style, El, Other, Other, Other, Other, Observer, Observer);
@@ -1834,7 +1849,15 @@ const env = () => {
   const press = (el, x) => !['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']
     .some((type) => fire(type, { target: el, screenX: x || 900, clientX: x || 900 }).stopped);
   const scrolled = (el, y) => { at = el; win.scrollY = y; fire('scroll', {}); };
-  return { body, win, fire, point, press, scrolled, el: (tag, parent, st) => new El(tag, parent || body, st),
+  // document.open() with the new document built by DOM calls (the copy
+  // goes on): what the engine's MutationObserver on the document's own
+  // children would report.
+  const rewrite = () => {
+    for (const o of observers.slice()) {
+      if (o.target === doc && o.opts && o.opts.childList && !o.opts.subtree) o.cb([{ removedNodes: [html] }]);
+    }
+  };
+  return { body, win, fire, point, press, scrolled, rewrite, el: (tag, parent, st) => new El(tag, parent || body, st),
     set at(v) { at = v; } };
 };
 const results = {};
@@ -1926,6 +1949,52 @@ scenario('locked_page_turn_then_page_scroll', () => {
   s.fire('wheel', { target: A, deltaY: 100 });
   pageScroll(s, C);
   return s.press(C);
+});
+// M5 T10: the pointer leaves the document (a mouseout with no
+// relatedTarget, as WebKit gives when the view is moved off the window
+// under a still pointer) and comes back (a mouseover, as when the view is
+// put back), then a press. The pointer rested on A at 900 first.
+const away = (s, A) => {
+  s.at = A; s.point(A);
+  s.fire('mouseout', { target: A, relatedTarget: null });
+};
+scenario('back_same_pixel_same_element', () => {
+  const s = env(), A = s.el('div');
+  away(s, A);
+  s.fire('mouseover', { target: A });
+  return s.press(A);
+});
+scenario('back_other_pixel_same_element', () => {
+  const s = env(), A = s.el('div');
+  away(s, A);
+  s.fire('mouseover', { target: A, screenX: 950, clientX: 950 });
+  return s.press(A, 950);
+});
+for (const tag of ['a', 'form']) {
+  scenario('back_same_pixel_newly_in_' + tag, () => {
+    const s = env(), A = s.el('div');
+    away(s, A);
+    A.parentElement = s.el(tag);
+    s.fire('mouseover', { target: A });
+    return s.press(A);
+  });
+}
+scenario('back_same_pixel_after_rewrite', () => {
+  const s = env(), A = s.el('div');
+  away(s, A);
+  s.rewrite();
+  s.fire('mouseover', { target: A });
+  return s.press(A);
+});
+// An event in between: the pointer comes back at another pixel onto an
+// embedded frame (which keeps the document away), then out of the frame
+// onto A at the pixel it first left from.
+scenario('back_same_pixel_after_event_elsewhere', () => {
+  const s = env(), A = s.el('div');
+  away(s, A);
+  s.fire('mouseover', { target: new Other(), screenX: 950, clientX: 950 });
+  s.fire('mouseover', { target: A });
+  return s.press(A);
 });
 fetch('/report/anc-sim?' + new URLSearchParams({ run, seen: JSON.stringify(results) }));
 })();
