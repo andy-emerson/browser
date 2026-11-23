@@ -71,7 +71,7 @@ use tao::event_loop::{ControlFlow, EventLoop, EventLoopBuilder, EventLoopProxy};
 use tao::window::{Window, WindowBuilder};
 use wry::{NewWindowFeatures, NewWindowResponse, WebView};
 
-use mako::ui::{ChromeMessage, Kind, LauncherMessage, PaneMessage, Rect, Side, ViewNavigator};
+use mako::ui::{ChromeMessage, Kind, LauncherMessage, PaneMessage, Rect, ViewNavigator};
 use mako::viewer::{Ended, Pty, TerminalMessage, ToPage};
 use mako::{ui, viewer};
 use wrapper::{AppEvent, ListsEvent, ViewEvent};
@@ -249,9 +249,11 @@ once the loop has ended, when there is no one left to tell.
 
 - the window, and the platform container the views are placed in;
 - the event loop proxy, which every view and shell is given to send events;
-- the bar and pane views, and the divider between a pair's pages;
+- the bar and pane views, and the dividers between the shown pages, one
+  fewer than a row holds at most (`ui::MAX_PAGES`), each placed or hidden
+  as the layout says;
 - `ui`, what the UI holds (`ui::Ui`): the navigator's rows, the pane's
-  state, the divider's split and what the bar was last sent;
+  state, the dividers' split and what the bar was last sent;
 - `running`, the running view of each page that has one, by page id;
 - `refusals`, the error page shown in a page's place, by page id, or in
   the empty view's, under the empty id (D141; "Refused addresses");
@@ -281,7 +283,7 @@ struct Browser {
     proxy: EventLoopProxy<AppEvent>,
     bar: WebView,
     pane: WebView,
-    divider: wrapper::Divider,
+    dividers: Vec<wrapper::Divider>,
     ui: ui::Ui,
     running: HashMap<String, Running>,
     refusals: HashMap<String, ErrorPage>,
@@ -489,8 +491,8 @@ from before (`Lists::open`), and the navigator from its
 file (`ui::NavigatorFile::read`), logging a damaged file set aside. The
 trust switch starts untrusted, at every launch: it is never stored (D154).
 Then
-it builds the bar, the pane and the divider, which sends each motion of a
-drag to the event loop, and the downloads, which send what the engine
+it builds the bar, the pane and the dividers, each of which sends each
+motion of a drag of it to the event loop with its place, and the downloads, which send what the engine
 reports of each to the event loop. Generations start at 1.
 
 At launch nothing is selected and nothing runs: the empty view (D54). If
@@ -519,10 +521,14 @@ impl Browser {
         let notice = [move_notice, aside.map(|a| a.notice)].into_iter().flatten().collect::<Vec<_>>().join(" ");
         let bar = wrapper::build_bar(&container, proxy.clone()).expect("navigation bar");
         let pane = wrapper::build_pane(&container, proxy.clone()).expect("menu pane");
-        let drag = proxy.clone();
-        let divider = container.add_divider(move |x| {
-            let _ = drag.send_event(AppEvent::Divider(x));
-        });
+        let dividers = (0..ui::MAX_PAGES - 1)
+            .map(|i| {
+                let drag = proxy.clone();
+                container.add_divider(move |x| {
+                    let _ = drag.send_event(AppEvent::Divider(i, x));
+                })
+            })
+            .collect();
         let report = proxy.clone();
         let downloads = wrapper::Downloads::new(move |id, event| {
             let _ = report.send_event(AppEvent::Download { id, event });
@@ -549,7 +555,7 @@ impl Browser {
             proxy,
             bar,
             pane,
-            divider,
+            dividers,
             ui,
             running: HashMap::new(),
             refusals: HashMap::new(),
@@ -844,7 +850,7 @@ browser ends:
 - A resize rearranges the views (`resized`).
 - Messages from the bar and the pane go to their handlers, what was
   dropped on the bar to `bar_dropped` (under "Messages from the bar"), a motion
-  of the divider to `drag_divider`, a download's event to the downloads
+  of a divider to `drag_divider`, a download's event to the downloads
   list (`download_changed`), a new page's view built to `adopt`
   (under "New pages"), and the block lists' progress to `handle_lists`.
 - An event from an error page's view (D141) is handled for the place it
@@ -875,7 +881,7 @@ impl Browser {
             Event::UserEvent(AppEvent::Chrome(message)) => self.handle_chrome(message),
             Event::UserEvent(AppEvent::Pane(message)) => self.handle_pane(message),
             Event::UserEvent(AppEvent::BarDropped { item, from_view }) => self.bar_dropped(&item, from_view),
-            Event::UserEvent(AppEvent::Divider(x)) => self.drag_divider(x),
+            Event::UserEvent(AppEvent::Divider(divider, x)) => self.drag_divider(divider, x),
             Event::UserEvent(AppEvent::Download { id, event }) => self.download_changed(id, event),
             Event::UserEvent(AppEvent::Born) => self.adopt(),
             Event::UserEvent(AppEvent::Lists(event)) => self.handle_lists(event),
@@ -903,8 +909,8 @@ impl Browser {
 ```
 
 A resize arranges the views for the window's new size. For the tests, it
-also logs that size with the bounds the bar and the selected row's left (or
-only) view actually got; that is worked out only when logging is on, so a
+also logs that size with the bounds the bar and the selected row's first
+(leftmost, or only) view actually got; that is worked out only when logging is on, so a
 plain build, where it never is, does none of it. A page in a full-screen
 window of WebKit's own (`wrapper::in_own_full_screen_window`) has no bounds
 in this window, so none are logged for it.
@@ -1217,8 +1223,8 @@ impl Browser {
             }
             PaneMessage::Select { row } => self.ui.rows.select(&row),
             PaneMessage::Move { row, to } => self.ui.rows.move_row(&row, to),
-            PaneMessage::Pair { page, row, side } => self.ui.rows.pair(&page, &row, side),
-            PaneMessage::Unpair { row } => self.ui.rows.unpair(&row),
+            PaneMessage::MovePage { page, row, at } => self.ui.rows.move_page(&page, &row, at),
+            PaneMessage::MoveOut { page, to } => self.ui.rows.move_out(&page, to),
             PaneMessage::Close { page } => self.ui.rows.close(&page),
         };
         if changed {
@@ -1275,13 +1281,13 @@ impl Browser {
 }
 ```
 
-A click on one of the selected row's views focuses that side (D38), and the
-views are arranged again for it. A click on a view that isn't shown
+A click on one of the selected row's views focuses that page, by its place
+in the row (D38), and the views are arranged again for it. A click on a view that isn't shown
 changes nothing more. When a shell ends, its terminal closes as its
 close button would close it, removing the page (D41, D53); if it ended in
 an error, the bar says so. A web page that closes its window goes the same
-way (D113): alone in its row it takes the row with it, and from a pair it
-leaves the other page in the row, unpaired. Both close the page as the
+way (D113): alone in its row it takes the row with it, and from a row of
+several it leaves the others in the row, in their order. Both close the page as the
 pane's close button does, and then `apply`: a shell's end with the
 navigator's `close` (`close_page`), and a page closing its window with
 `close_itself`, which, if its row was the selected one, selects its
@@ -1292,12 +1298,8 @@ another still open (Q27, `ui::Navigator::close_itself`).
 impl Browser {
     fn clicked(&mut self, id: &str) {
         testlog::event!("view-clicked", { "page": id });
-        let side = match self.ui.rows.shown().iter().position(|s| s == id) {
-            Some(0) => Side::Left,
-            Some(_) => Side::Right,
-            None => return,
-        };
-        self.ui.rows.click(side);
+        let Some(at) = self.ui.rows.shown().iter().position(|s| s == id) else { return };
+        self.ui.rows.click(at);
         self.arrange();
         self.push_bar("");
     }
@@ -2176,7 +2178,7 @@ impl Browser {
 ## Arranging the views
 
 What is on screen is the navigator's `shown`: the pages of the selected
-row, left first, none, one or two. `focused` names
+row, in order, none to three. `focused` names
 the page the user's keys and the bar's buttons act on. The navigator
 decides which page that is; this file only asks it. `focused_view` is the
 focused page's running web page view, if the focused page is a web page
@@ -2202,8 +2204,8 @@ pane is open, and the selected row: the layout first (`ui::Ui::layout`), then th
 bar and the pane, then every page's view. Then the focus (D38), which is
 always a page of the selected row, so shown (`ui::Navigator::focused_page`): the
 focused page is the only one that may go full screen (`may_full_screen`,
-D20), unless it is under an error page (D141); in a pair, the other page is
-dimmed (D56), and otherwise nothing is; and the focused page is given the
+D20), unless it is under an error page (D141); in a row of two or three,
+every other shown page is dimmed (D56), and otherwise nothing is; and the focused page is given the
 keyboard (or, for the launcher, the bar: `Running::focus`), or its error
 page is, when it shows one. The error pages are placed after the pages
 (`place_refusals`), and logged with the arrangement (`errors`: each one
@@ -2229,20 +2231,21 @@ impl Browser {
         let (w, h) = size(&self.window);
         let a = self.ui.layout(w, h);
         self.place_bar_and_pane(&a);
-        let places = [a.left, a.right];
         let focus = self.focused();
-        self.place_pages(&shown, places, a.area, focus.as_ref());
-        let errors = self.place_refusals(&shown, places, a.area, shown.is_empty().then_some(a.area));
+        self.place_pages(&shown, &a.pages, a.area, focus.as_ref());
+        let errors = self.place_refusals(&shown, &a.pages, a.area, shown.is_empty().then_some(a.area));
         self.allow_full_screen(focus.clone().filter(|f| !self.refusals.contains_key(f)));
-        let dimmed = shown.iter().position(|s| shown.len() == 2 && Some(s) != focus.as_ref());
-        self.container.dim(dimmed.and_then(|i| places[i]));
-        let dimmed = dimmed.map(|i| shown[i].clone());
+        let dimmed: Vec<usize> = (0..shown.len()).filter(|&i| shown.len() > 1 && Some(&shown[i]) != focus.as_ref()).collect();
+        self.container.dim(&dimmed.iter().map(|&i| a.pages[i]).collect::<Vec<_>>());
+        let dimmed: Vec<&String> = dimmed.iter().map(|&i| &shown[i]).collect();
         testlog::event!(
             "arrange",
             {
                 "pane": self.ui.pane_open(), "selected": self.ui.rows.selected(), "shown": shown, "focus": focus,
                 "dimmed": dimmed, "running": self.running.keys().collect::<Vec<_>>(),
-                "area": rect_json(Some(a.area)), "left": rect_json(a.left), "right": rect_json(a.right),
+                "area": rect_json(Some(a.area)),
+                "pages": a.pages.iter().map(|&r| rect_json(Some(r))).collect::<Vec<_>>(),
+                "dividers": a.dividers.iter().map(|&r| rect_json(Some(r))).collect::<Vec<_>>(),
                 "errors": errors,
             },
         );
@@ -2260,10 +2263,11 @@ impl Browser {
 }
 ```
 
-The bar is always shown, the divider is placed where the layout puts it
-(or hidden), and the pane is shown where the layout puts it, or hidden if
+The bar is always shown, each divider is placed where the layout puts it,
+the first between the first two pages, and one the layout has no place
+for is hidden; and the pane is shown where the layout puts it, or hidden if
 the layout has none (`place_bar_and_pane`). Then `place_pages` puts the
-selected row's pages in their places, left then right. Every other running
+selected row's pages in their places, in order. Every other running
 view is moved off the window to the left rather than hidden: WebKit
 throttles a hidden page until it all but stops, and hidden pages must keep
 running (D30). A position left of the window doesn't make GTK's container
@@ -2285,7 +2289,9 @@ impl Browser {
     fn place_bar_and_pane(&self, a: &ui::Arrangement) {
         wrapper::set_bounds(&self.bar, a.bar);
         let _ = self.bar.set_visible(true);
-        self.divider.place(a.divider);
+        for (i, divider) in self.dividers.iter().enumerate() {
+            divider.place(a.dividers.get(i).copied());
+        }
         match a.pane {
             Some(r) => {
                 wrapper::set_bounds(&self.pane, r);
@@ -2297,14 +2303,14 @@ impl Browser {
         }
     }
 
-    fn place_pages(&self, shown: &[String], places: [Option<Rect>; 2], area: Rect, focus: Option<&String>) {
+    fn place_pages(&self, shown: &[String], places: &[Rect], area: Rect, focus: Option<&String>) {
         for (id, running) in &self.running {
             if wrapper::in_own_full_screen_window(running.view()) {
                 continue;
             }
             let covered = self.refusals.contains_key(id);
-            match shown.iter().position(|s| s == id).and_then(|i| places[i]).filter(|_| !covered) {
-                Some(r) => wrapper::set_bounds(running.view(), r),
+            match shown.iter().position(|s| s == id).and_then(|i| places.get(i)).filter(|_| !covered) {
+                Some(&r) => wrapper::set_bounds(running.view(), r),
                 None => wrapper::set_bounds_offscreen(running.view(), area),
             }
             self.container.set_focusable(running.view(), Some(id) == focus && !covered);
@@ -2314,7 +2320,7 @@ impl Browser {
     fn place_refusals(
         &self,
         shown: &[String],
-        places: [Option<Rect>; 2],
+        places: &[Rect],
         area: Rect,
         empty: Option<Rect>,
     ) -> serde_json::Map<String, serde_json::Value> {
@@ -2324,7 +2330,7 @@ impl Browser {
             let place = if slot.is_empty() {
                 empty
             } else {
-                shown.iter().position(|s| s == slot).and_then(|i| places[i])
+                shown.iter().position(|s| s == slot).and_then(|i| places.get(i).copied())
             };
             match place {
                 Some(r) => {
@@ -2358,17 +2364,18 @@ fn rect_json(r: Option<Rect>) -> serde_json::Value {
 }
 ```
 
-### Dragging the divider
+### Dragging a divider
 
-Each motion of a drag moves the split (`ui::Ui::drag_divider`), and if it
-moved, the views are arranged again, which logs `arrange`. The split is not
-saved, so nothing is written (D39).
+Each motion of a drag moves that divider's place in the split
+(`ui::Ui::drag_divider`, the divider named by its place, 0 the leftmost),
+and if it moved, the views are arranged again, which logs `arrange`. The
+split is not saved, so nothing is written (D39).
 
 ```rust
 impl Browser {
-    fn drag_divider(&mut self, x: f64) {
+    fn drag_divider(&mut self, divider: usize, x: f64) {
         let (w, _) = size(&self.window);
-        if self.ui.drag_divider(w, x) {
+        if self.ui.drag_divider(w, divider, x) {
             self.arrange();
         }
     }
@@ -2381,8 +2388,8 @@ A page may go full screen (D20, D66). On macOS the engine moves it to a
 window of its own and the main window is left as it is (under "Arranging
 the views"). On Linux it stays in the main window, and while it is full
 screen it has the whole window and nothing else of the browser's is on
-screen: the bar, the pane, the divider and the dimming are hidden, and
-every other view, the other page of a pair included, is moved off the
+screen: the bar, the pane, the dividers and the dimming are hidden, and
+every other view, the other pages of its row included, is moved off the
 window as hidden pages are (`place_pages`, with the page as the only one
 shown and the whole window as its place), and so is every error page
 (`place_refusals`, with none shown). The page keeps the keyboard and stays the one page that may be full screen.
@@ -2406,10 +2413,12 @@ impl Browser {
         let whole = Rect { x: 0, y: 0, width: w, height: h };
         let _ = self.bar.set_visible(false);
         let _ = self.pane.set_visible(false);
-        self.divider.place(None);
-        self.container.dim(None);
-        self.place_pages(std::slice::from_ref(&page), [Some(whole), None], whole, Some(&page));
-        self.place_refusals(&[], [None, None], whole, None);
+        for divider in &self.dividers {
+            divider.place(None);
+        }
+        self.container.dim(&[]);
+        self.place_pages(std::slice::from_ref(&page), &[whole], whole, Some(&page));
+        self.place_refusals(&[], &[], whole, None);
         self.allow_full_screen(Some(page.clone()));
         testlog::event!("arrange-full-screen", { "page": page, "area": rect_json(Some(whole)) });
         if let Some(running) = self.running.get(&page) {
@@ -4362,8 +4371,8 @@ fn log_ui_rects(browser: &mut Browser, label: String) {
     if let Some(r) = a.pane.filter(|_| browser.pane_ready) {
         asked.push(("pane", &browser.pane, r));
     }
-    for (id, place) in browser.ui.rows.shown().iter().zip([a.left, a.right]) {
-        if let (Some(Running::Launcher(l)), Some(r)) = (browser.running.get(id), place) {
+    for (id, &r) in browser.ui.rows.shown().iter().zip(&a.pages) {
+        if let Some(Running::Launcher(l)) = browser.running.get(id) {
             if l.ready {
                 asked.push(("launcher", &l.view, r));
             }

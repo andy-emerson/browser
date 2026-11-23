@@ -10,23 +10,23 @@ What the user does arrives in main as an event, and main asks this part
 what it means:
 
 1. **The navigator** is the list of rows in the menu pane and the rules for
-   changing it: which row is selected, which half has the focus, and how
-   rows are made, rearranged and closed. Main calls its operations and
+   changing it: which row is selected, which of its pages has the focus,
+   and how rows are made, rearranged and closed. Main calls its operations and
    builds and places the views from what it then holds.
 2. **The address field** goes both ways. Text the user typed is shaped
    into a URL to load (`normalize_input`), and the URL the engine reports is
    split for display, with its registrable domain emphasized (`display`).
 3. **The layout** turns the window's size, whether the pane is open, and
    what the selected row holds into a rectangle for each view
-   (`arrange`), and turns a drag of the divider into the split's new ratio
-   (`ratio_at`).
+   (`arrange`), and turns a drag of a divider into its new place
+   (`edge_at`).
 4. **The messages** from the navigation bar and the menu pane are parsed
    into a closed set before main acts on them (`parse`, `parse_pane`,
    `parse_launcher`). A
    terminal's messages are the viewer's (`viewer.md`), read the same way.
 5. **The state sent back** to the bar and the pane is what they display
    (`ChromeState`, `PaneState`). `Ui` holds the rows with the rest of what
-   the user controls (the pane, the divider's split, the pane's notice, the
+   the user controls (the pane, the dividers' split, the pane's notice, the
    downloads list) and computes the layout and that state from it.
    **The downloads list** (`DownloadList`) is this run's downloads, as the
    engine reports them, kept in memory only (D104).
@@ -47,23 +47,26 @@ The sections below follow that order.
 ## The navigator
 
 The navigator is the list in the menu pane: rows, in the user's order, each
-holding one or two pages, a page being a web page or a terminal (D37). This
-section is that list as data, together with the rules for which row is
-selected, which half of it has the focus, and how the user rearranges it.
-It holds no views.
+holding one, two or three pages, a page being a web page, a terminal or the
+launcher (D37, D177). This section is that list as data, together with the
+rules for which row is selected, which of its pages has the focus, and how
+the user rearranges it. It holds no views.
 
 The rules it implements:
 
-- **Rows.** A row holds one or two pages, never more. Its left page is
-  always there; its right page is optional, so a row can't be empty either.
-  Left in the row is left on screen (D37).
+- **Rows.** A row holds one to three pages (`MAX_PAGES`), never none and
+  never more. Its pages are in order, and first in the row is leftmost on
+  screen (D37, D177).
 - **Selection.** At most one row is selected and shown. A new navigator, and
   one loaded from the file, has none selected: the empty view (D54).
-- **Focus.** The focus is the left or right half of the selected row, the
-  half clicked last. A single-page row counts as both sides, and its focus
-  is Left. Selecting another row puts the focus on its left; pairing a page
-  into the selected row puts it on the dropped page. The focus is runtime
-  state only and is never saved (D38).
+- **Focus.** The focus is a place in the selected row, the page clicked
+  last; a click past the row's last page focuses the last, so a single
+  page is the whole row and its focus is the first place. Selecting
+  another row puts the focus on its first page; a page moved within the
+  selected row, or into it, takes the focus (D179). A page leaving the
+  selected row, by a move or a close, leaves the focus on its page if
+  that is still there, and otherwise on the page now at its place, or on
+  the last. The focus is runtime state only and is never saved (D38).
 - **New.** New makes a launcher in a new row after the last top-level row,
   selects it, and focuses it (D118). The launcher is a page of the
   launcher's kind, with no address; from it the user makes the row a terminal, or types an address in
@@ -72,9 +75,11 @@ The rules it implements:
   page, even a terminal, which then becomes a web page (D42). With none
   selected, it makes a new page row as New does, selected and focused.
 - **Rearranging.** A row can be moved to another place in the list. A page
-  can be paired into a single-page row on either side, leaving its old row;
-  a pair can be unpaired into two rows, left first (D40). Pairing works only
-  within a folder until folders are managed (G15).
+  can be moved to another place in its own row (D178), into another row
+  with room, at a place in it, or out of its row into a new row of its own
+  at a place in the list, leaving its old row either way (D179). Moving a
+  page into a row works only within a folder until folders are managed
+  (G15).
 - **Closing.** Closing removes a page. A row left empty disappears (D41).
   If it was the selected row, a neighbouring row is selected, as tabs do:
   the next row, or the previous if it was the last; the empty view shows
@@ -113,10 +118,10 @@ This changed the file's format, to version 3 (see "The file"): a launcher
 is written `kind = "launcher"`. Before, in versions 1 and 2, a launcher
 was written as a web page with no address (`kind = "page"`, `url = ""`),
 so a file written then still reads its launchers back as launchers
-(`old_launchers`, under "Checks beyond the format"). In version 3 a web
-page with no address stays a web page. A browser built before the change
-refuses a version-3 file as a format version it doesn't know, and keeps
-the file aside (D31).
+(`old_launchers`, under "Checks beyond the format"). From version 3 on, a
+web page with no address stays a web page. A browser built before the
+change refuses a version-3 file as a format version it doesn't know, and
+keeps the file aside (D31).
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,16 +133,13 @@ pub enum Kind {
 }
 ```
 
-The two halves of a row, which the focus and pairing name. The pane names a
-side in lower case (`PaneMessage::Pair`, under the messages below).
+A row holds at most three pages (D177): three fit a page, its docs and a
+terminal side by side, and more would make every page narrower than most
+sites' phone layout on a laptop. A place in a row, which the focus and the
+moves of a page name, is counted from 0, the leftmost.
 
 ```rust
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Side {
-    Left,
-    Right,
-}
+pub const MAX_PAGES: usize = 3;
 ```
 
 A page has an id, a title, a URL and its kind. Every field is required in
@@ -166,9 +168,12 @@ impl Page {
 ```
 
 A row has an id, its folder (a folder's name, or empty for the top level),
-and one or two pages. The left page is a field, not an option, which is what
-makes an empty row impossible; the right page is the only field the file
-may leave out.
+and its pages, in order, the first leftmost. The pages are a list, so the
+type no longer keeps a row from being empty or holding more than three:
+the operations below keep it, by never adding a page to a full row and
+by removing a row its last page leaves, and a file whose row holds none or
+more than three is refused (`check_rows`, under "The file"). In the file
+the list is written as one `[[row.page]]` table per page, in order.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -176,42 +181,42 @@ may leave out.
 pub struct Row {
     pub id: String,
     pub folder: String,
-    pub left: Page,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub right: Option<Page>,
+    #[serde(rename = "page")]
+    pub pages: Vec<Page>,
 }
 ```
 
-`pages` gives a row's pages, left first, and `ids` every id a row holds, its
-own first. The searches that read a page by id (`page`, `row_of`) and the
-id count in `from_rows` go through them, so those can't forget the right
-half.
+`ids` gives every id a row holds, its own first, which the id count in
+`from_rows` and the file's id check go through, so neither can forget a
+page; `place_of` is a page's place in the row, if it is there.
 
 ```rust
 impl Row {
-    pub fn pages(&self) -> impl Iterator<Item = &Page> {
-        std::iter::once(&self.left).chain(&self.right)
+    fn ids(&self) -> impl Iterator<Item = &String> {
+        std::iter::once(&self.id).chain(self.pages.iter().map(|p| &p.id))
     }
 
-    fn ids(&self) -> impl Iterator<Item = &String> {
-        std::iter::once(&self.id).chain(self.pages().map(|p| &p.id))
+    fn place_of(&self, page: &str) -> Option<usize> {
+        self.pages.iter().position(|p| p.id == page)
     }
 }
 ```
 
 ### The navigator itself
 
-The navigator holds the rows, the selected row's id with the side that has
+The navigator holds the rows, the selected row's id with the place that has
 the focus, and where new ids come from (`Ids`). The rows are kept in the
 one order the pane shows them (PN19): the top-level rows first, then each
 folder's rows together, the folders in the order each first appears. The
 pane draws the list in that order and works out where a drag drops from
 it, so the two can't disagree. The operations that add rows keep it: a new
 top-level row goes after the last top-level row, and a new row beside
-another (opened by a page, dropped on the launcher, unpaired) is in that
-row's folder. A move keeps it when its place is among its own folder's
-rows, which is the only place the pane offers (`target`, in `pane.html`);
-`move_row` itself doesn't check. The selection and the focus are one
+another (opened by a page, dropped on the launcher) is in that row's
+folder, and so is a page's new row when it leaves a row (`move_out`). A
+move of a row, or of a page out into a new row, keeps it when its place
+is among its own folder's rows, which is the only place the pane offers
+(`target`, in `pane.html`); `move_row` and `move_out` themselves don't
+check. The selection and the focus are one
 `Option`, so with nothing selected there is no focus to go stale.
 `openers` names, for each new page from a page (`open_after`), the page
 that opened it, so that its row can be selected when it closes itself
@@ -223,7 +228,7 @@ and their rules.
 #[derive(Debug)]
 pub struct Navigator {
     rows: Vec<Row>,
-    selected: Option<(String, Side)>,
+    selected: Option<(String, usize)>,
     openers: std::collections::HashMap<String, String>,
     next: Ids,
 }
@@ -313,8 +318,8 @@ fn place(rows: &[Row], folder: &str) -> usize {
 
 What is shown: the rows in order, the selected row, the focused page, a
 page by id, and `shown`, the ids of the pages on screen: the selected row's,
-left first, none, one or two. Arranging, routing a click to a side and
-dragging the divider all go by `shown`, so they agree on what the user sees.
+in order, none to three. Arranging, routing a click to a page and dragging
+a divider all go by `shown`, so they agree on what the user sees.
 
 ```rust
 impl Navigator {
@@ -327,42 +332,41 @@ impl Navigator {
     }
 
     pub fn focused_page(&self) -> Option<&Page> {
-        let (i, side) = self.focus_at()?;
-        let r = &self.rows[i];
-        Some(half(side, &r.left, r.right.as_ref()))
+        let (i, at) = self.focus_at()?;
+        Some(&self.rows[i].pages[at])
     }
 
     pub fn page(&self, id: &str) -> Option<&Page> {
-        self.rows.iter().flat_map(Row::pages).find(|p| p.id == id)
+        self.rows.iter().flat_map(|r| &r.pages).find(|p| p.id == id)
     }
 
     pub fn shown(&self) -> Vec<String> {
         let row = self.selected().and_then(|s| self.index(s));
-        row.map_or(Vec::new(), |i| self.rows[i].pages().map(|p| p.id.clone()).collect())
+        row.map_or(Vec::new(), |i| self.rows[i].pages.iter().map(|p| p.id.clone()).collect())
     }
 }
 ```
 
 ### Selecting and clicking
 
-`select` shows a row, with the focus on its left, and says whether the row
-exists. `click` moves the focus to the half clicked; `refocus` then puts a
-single row's focus back on Left, so a click on the right of a single row
-leaves nothing behind to decide the focus later.
+`select` shows a row, with the focus on its first page, and says whether
+the row exists. `click` moves the focus to the place clicked; `refocus`
+then brings a place past the row's last page back to the last, so a click
+the row has no page for leaves nothing behind to decide the focus later.
 
 ```rust
 impl Navigator {
     pub fn select(&mut self, row: &str) -> bool {
         let known = self.index(row).is_some();
         if known {
-            self.selected = Some((row.to_string(), Side::Left));
+            self.selected = Some((row.to_string(), 0));
         }
         known
     }
 
-    pub fn click(&mut self, side: Side) {
+    pub fn click(&mut self, at: usize) {
         if let Some((_, focus)) = &mut self.selected {
-            *focus = side;
+            *focus = at;
         }
         self.refocus();
     }
@@ -373,8 +377,7 @@ impl Navigator {
 
 New adds a launcher row (D118). A typed URL with a row selected replaces the
 focused page with a web page of that URL, keeping its id so its view and its
-place stay, and with an empty title until the engine reports one; `half`
-picks the page, as in `focused_page`. Typed over the launcher, that makes the
+place stay, and with an empty title until the engine reports one. Typed over the launcher, that makes the
 launcher's row the page typed. With nothing selected it adds a page
 row. Both add a single row the same way (`push`): at the top level, after its
 last row (`place`), selected and focused, and return its page's id. `typed` returns the id of
@@ -404,9 +407,8 @@ impl Navigator {
     }
 
     pub fn typed(&mut self, url: &str) -> String {
-        let Some((i, side)) = self.focus_at() else { return self.push(Kind::Page, url) };
-        let r = &mut self.rows[i];
-        let p = half(side, &mut r.left, r.right.as_mut());
+        let Some((i, at)) = self.focus_at() else { return self.push(Kind::Page, url) };
+        let p = &mut self.rows[i].pages[at];
         *p = Page { id: p.id.clone(), title: String::new(), url: url.to_string(), kind: Kind::Page };
         p.id.clone()
     }
@@ -414,9 +416,9 @@ impl Navigator {
     fn push(&mut self, kind: Kind, url: &str) -> String {
         let page = self.new_id();
         let id = self.new_id();
-        let left = Page { id: page.clone(), title: String::new(), url: url.to_string(), kind };
-        self.rows.insert(place(&self.rows, ""), Row { id: id.clone(), folder: String::new(), left, right: None });
-        self.selected = Some((id, Side::Left));
+        let pages = vec![Page { id: page.clone(), title: String::new(), url: url.to_string(), kind }];
+        self.rows.insert(place(&self.rows, ""), Row { id: id.clone(), folder: String::new(), pages });
+        self.selected = Some((id, 0));
         page
     }
 }
@@ -442,10 +444,10 @@ impl Navigator {
         let Some(i) = self.row_of(opener) else { return false };
         let id = self.new_id();
         self.openers.insert(page.clone(), opener.to_string());
-        let left = Page { id: page, title: String::new(), url: url.to_string(), kind: Kind::Page };
+        let pages = vec![Page { id: page, title: String::new(), url: url.to_string(), kind: Kind::Page }];
         let folder = self.rows[i].folder.clone();
-        self.rows.insert(i + 1, Row { id: id.clone(), folder, left, right: None });
-        self.selected = Some((id, Side::Left));
+        self.rows.insert(i + 1, Row { id: id.clone(), folder, pages });
+        self.selected = Some((id, 0));
         true
     }
 }
@@ -474,8 +476,8 @@ impl Navigator {
         }
         let at = self.row_of(id).expect("the launcher's row exists");
         for (n, url) in rest.iter().enumerate() {
-            let left = Page { id: self.new_id(), title: String::new(), url: url.clone(), kind: Kind::Page };
-            let row = Row { id: self.new_id(), folder: self.rows[at].folder.clone(), left, right: None };
+            let pages = vec![Page { id: self.new_id(), title: String::new(), url: url.clone(), kind: Kind::Page }];
+            let row = Row { id: self.new_id(), folder: self.rows[at].folder.clone(), pages };
             self.rows.insert(at + 1 + n, row);
         }
         true
@@ -499,43 +501,61 @@ impl Navigator {
 }
 ```
 
-Pairing drops a page into a single-page row, on the side given, and is
-refused into a pair, into the page's own row, and across folders (G15). If
-the target row is selected, or the page's old row was selected and
-disappears, the selection is the target, focused on the dropped page. If
-the old row was a selected pair, the selection stays on it, now a single
-row. Removing the old row moves the target up by one if it came after.
-Unpairing splits a pair into two rows in its place, left first. The left
-page stays in the original row, which keeps its id, so a selected pair
-stays selected; the right page goes into a new row, with a new id, in the
-same folder.
+`move_page` puts a page at place `at` of `row`, counted in the row as it
+ends up and clamped to its last place, as `move_row`'s place is. In its
+own row that reorders the row (D178), and a full row may reorder; a single
+row's page is already at every place its row has, so it stays where it is,
+and the call changes nothing. Into another row it joins it (D179), and is
+refused into a full row (a full row only offers the gaps above and below
+it, as a new row), across folders (G15), and with an unknown page or row.
+The page leaves its old row, and a row it leaves empty goes; removing it
+moves the row joined up by one if it came after, so the row joined is
+found again by its id. The page moved takes the focus when it lands in the
+selected row, and also when it leaves the selected row empty, which then
+selects the row it joined; a page leaving the selected row otherwise
+leaves the row selected, its focus as `take` leaves it.
+
+`move_out` takes a page out of its row into a new row of its own at place
+`to` of the list, counted as it ends up and clamped, in the old row's
+folder, with a new id (D179). The old row keeps its other pages, in order,
+and its id. A page alone in its row is already a row of its own, so its row
+moves as `move_row` would move it, keeping its id: a lone page dropped
+beside its own row changes nothing. The selection stays on the row it was
+on either way, since a row is selected by its id.
 
 ```rust
 impl Navigator {
-    pub fn pair(&mut self, page: &str, into_row: &str, side: Side) -> bool {
+    pub fn move_page(&mut self, page: &str, into_row: &str, at: usize) -> bool {
         let (Some(from), Some(into)) = (self.row_of(page), self.index(into_row)) else { return false };
-        if from == into || self.rows[into].right.is_some() || self.rows[from].folder != self.rows[into].folder {
+        if self.rows[from].folder != self.rows[into].folder || (from != into && self.rows[into].pages.len() >= MAX_PAGES) {
             return false;
         }
-        let from_id = self.rows[from].id.clone();
-        let (p, gone) = self.take(from, page);
-        let t = &mut self.rows[into - usize::from(gone && from < into)];
-        t.right = Some(match side {
-            Side::Left => std::mem::replace(&mut t.left, p),
-            Side::Right => p,
-        });
-        if self.is_selected(into_row) || (gone && self.is_selected(&from_id)) {
-            self.selected = Some((into_row.to_string(), side));
+        if from == into && self.rows[into].pages.len() == 1 {
+            return true;
+        }
+        let selected = self.is_selected(into_row) || (self.is_selected(&self.rows[from].id) && self.rows[from].pages.len() == 1);
+        let (p, _) = self.take(from, page);
+        let into = self.index(into_row).expect("the row joined is still there");
+        let pages = &mut self.rows[into].pages;
+        let at = at.min(pages.len());
+        pages.insert(at, p);
+        if selected {
+            self.selected = Some((into_row.to_string(), at));
         }
         self.refocus();
         true
     }
 
-    pub fn unpair(&mut self, row: &str) -> bool {
-        let Some(i) = self.index(row) else { return false };
-        let Some(right) = self.rows[i].right.take() else { return false };
-        let new = Row { id: self.new_id(), folder: self.rows[i].folder.clone(), left: right, right: None };
-        self.rows.insert(i + 1, new);
+    pub fn move_out(&mut self, page: &str, to: usize) -> bool {
+        let Some(from) = self.row_of(page) else { return false };
+        if self.rows[from].pages.len() == 1 {
+            let row = self.rows[from].id.clone();
+            return self.move_row(&row, to);
+        }
+        let folder = self.rows[from].folder.clone();
+        let (p, _) = self.take(from, page);
+        let row = Row { id: self.new_id(), folder, pages: vec![p] };
+        self.rows.insert(to.min(self.rows.len()), row);
         self.refocus();
         true
     }
@@ -547,19 +567,23 @@ the selected one, `close` selects its neighbour (Q27): the row that took
 its place, the next, or, if it was the last, the one before it; with no
 rows left, nothing. `close_itself` is a page closing itself
 (`window.close()`, main's `page_closed`): the same, except that a new
-page from a page selects its opener's row, on the opener's half, if the
+page from a page selects its opener's row, focused on the opener, if the
 opener is still in the rows. A user's close (`close`) and a shell's end
 go to the neighbour: what the user closed isn't where they came from. A
 close of a row that wasn't selected leaves the selection alone, so a
 pop-up closing itself in the background takes nothing from the row the
-user is on; and a pop-up paired into another row that closes itself
-leaves the selection on that row, on the page left in it, since the row
+user is on; and a pop-up moved into another row that closes itself
+leaves the selection on that row, on a page left in it, since the row
 doesn't go. However a page closes, its entry in `openers` goes with it,
-so the map holds only pages still in the rows. `refocus` then puts a single row's focus on Left. `take`
-takes a page out of row `i`, for pairing and closing: from a pair, the
-page left behind ends up on the left; from a single-page row, the row
-goes. It returns the page and whether the row went; nothing else works
-that out.
+so the map holds only pages still in the rows.
+
+`take` takes a page out of row `i`, for moving and closing: the pages after
+it move up a place, and from a single-page row the row goes. If the row is
+selected, the focus keeps to its page: on a page after the one taken it
+moves up with it, and on the page taken it stays at that place, which is
+now the next page's, or past the last, which `refocus` then brings back to
+the last (as a close leaves it, Q27, within the row). It returns the page
+and whether the row went; nothing else works that out.
 
 ```rust
 impl Navigator {
@@ -580,10 +604,9 @@ impl Navigator {
         if was_selected && gone {
             let to_opener = opener.and_then(|o| {
                 let r = &self.rows[self.row_of(o)?];
-                let side = if r.right.as_ref().is_some_and(|p| p.id == o) { Side::Right } else { Side::Left };
-                Some((r.id.clone(), side))
+                Some((r.id.clone(), r.place_of(o)?))
             });
-            let neighbour = self.rows.get(i).or(self.rows.last()).map(|r| (r.id.clone(), Side::Left));
+            let neighbour = self.rows.get(i).or(self.rows.last()).map(|r| (r.id.clone(), 0));
             self.selected = to_opener.or(neighbour);
         }
         self.refocus();
@@ -591,12 +614,18 @@ impl Navigator {
     }
 
     fn take(&mut self, i: usize, page: &str) -> (Page, bool) {
-        let row = &mut self.rows[i];
-        match row.right.take() {
-            Some(p) if p.id == page => (p, false),
-            Some(p) => (std::mem::replace(&mut row.left, p), false),
-            None => (self.rows.remove(i).left, true),
+        let k = self.rows[i].place_of(page).expect("the page is in its row");
+        if let Some((row, at)) = &mut self.selected {
+            if *row == self.rows[i].id && *at > k {
+                *at -= 1;
+            }
         }
+        let p = self.rows[i].pages.remove(k);
+        let gone = self.rows[i].pages.is_empty();
+        if gone {
+            self.rows.remove(i);
+        }
+        (p, gone)
     }
 }
 ```
@@ -606,35 +635,24 @@ impl Navigator {
 After any change to the rows or the focus, `refocus` applies the focus rule
 in one place: a selected row that has gone leaves nothing selected (the
 operations that remove a row choose another first, as `close` does), and a
-selected single row is focused on Left. So the selected row always exists,
-which `focus_at` relies on, and Right is focused only in a pair.
+focus past the selected row's last page is on its last. So the selected row
+always exists and the focus always names one of its pages, which
+`focus_at` relies on; a single row's focus is its first place.
 `focus_at` gives the selected row's place in the list and the focused
-side, for the operations that act on the focused page.
+place in the row, for the operations that act on the focused page.
 
 ```rust
 impl Navigator {
     fn refocus(&mut self) {
-        self.selected = self.selected.take().and_then(|(row, side)| {
-            let pair = self.rows[self.index(&row)?].right.is_some();
-            Some((row, if pair { side } else { Side::Left }))
+        self.selected = self.selected.take().and_then(|(row, at)| {
+            let last = self.rows[self.index(&row)?].pages.len() - 1;
+            Some((row, at.min(last)))
         });
     }
 
-    fn focus_at(&self) -> Option<(usize, Side)> {
-        let (row, side) = self.selected.as_ref()?;
-        Some((self.index(row).expect("the selected row exists"), *side))
-    }
-}
-```
-
-`half` picks a row's page on a side, for reading and for writing alike, so
-both agree that a single row's only page is on either side.
-
-```rust
-fn half<T>(side: Side, left: T, right: Option<T>) -> T {
-    match (side, right) {
-        (Side::Right, Some(p)) => p,
-        _ => left,
+    fn focus_at(&self) -> Option<(usize, usize)> {
+        let (row, at) = self.selected.as_ref()?;
+        Some((self.index(row).expect("the selected row exists"), *at))
     }
 }
 ```
@@ -672,7 +690,7 @@ impl Navigator {
     }
 
     fn row_of(&self, page: &str) -> Option<usize> {
-        self.rows.iter().position(|r| r.pages().any(|p| p.id == page))
+        self.rows.iter().position(|r| r.place_of(page).is_some())
     }
 
     fn is_selected(&self, row: &str) -> bool {
@@ -704,7 +722,7 @@ refused whole, not cut, and the page keeps its old one. So is an empty URL:
 a page that has an address keeps it. A title is trimmed
 and cut before it is compared, so a long title that keeps arriving counts as
 changed only once, and one that is empty after trimming is ignored. Both
-find the page with an id, on either side of any row, with `page_mut`.
+find the page with an id, at any place of any row, with `page_mut`.
 
 ```rust
 impl Navigator {
@@ -730,7 +748,7 @@ impl Navigator {
     }
 
     fn page_mut(&mut self, id: &str) -> Option<&mut Page> {
-        self.rows.iter_mut().flat_map(|r| std::iter::once(&mut r.left).chain(&mut r.right)).find(|p| p.id == id)
+        self.rows.iter_mut().flat_map(|r| &mut r.pages).find(|p| p.id == id)
     }
 }
 ```
@@ -1026,7 +1044,7 @@ The window holds several views: the navigation bar across the top, and
 below it the menu pane and the selected row's pages, side by side. This
 section decides the rectangle each of them gets. Main asks for an
 arrangement whenever the window is resized, the pane opens or closes, or
-the selection or its divider changes, and moves the views to match.
+the selection or one of its dividers changes, and moves the views to match.
 
 The layout is a pure function of its inputs. Nothing here touches a window
 or a view, so the geometry is tested without starting one.
@@ -1055,20 +1073,24 @@ pub struct Rect {
 
 ### Arranging the window
 
-What the content area holds: no row, a single page, or a split of two. A
-selected row shows one page full width, or two pages side by side with left
-on the left (D37). With no row selected there are no content views, and the
-empty view shows (D54). A split's `ratio` is the left page's share of the
-width the two pages have between them (the area less the divider). It
-starts at 0.5 (D39), and any value, even NaN, is accepted and clamped when
-laid out.
+What the content area holds: no row, a single page, or a split of two or
+three. A selected row shows one page full width, or its pages side by side
+in their order, the first on the left (D37, D177). With no row selected
+there are no content views, and the empty view shows (D54). A split's
+`edges` are where its dividers are, left to right, one fewer than its
+pages: each the share, from the left, of the width the pages have between
+them (the area less the dividers) that lies left of it. So a pair's one
+edge is its left page's share, and dragging one divider changes only its
+own edge, leaving the others' pages where they are. A row's edges start in
+equal shares (D39, D177: `equal_edges`, under "The UI's state"), and any
+values, even NaN, are accepted and clamped when laid out.
 
 ```rust
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Content {
     None,
     Single,
-    Split { ratio: f64 },
+    Split { edges: Vec<f64> },
 }
 ```
 
@@ -1080,19 +1102,19 @@ An arrangement is a rectangle for every view on screen:
   rectangle to give it; main hides the pane's view instead.
 - `area`: the whole content area, where the empty view shows when nothing
   is selected.
-- `left`, `divider` and `right`: the views placed in the area, `left` alone
-  for a single page, all three for a split, and none for no row. Pages not
+- `pages` and `dividers`: the views placed in the area, the shown pages in
+  their order, and the dividers between them, left to right, one fewer: one
+  page and no divider for a single page, and none for no row. Pages not
   shown are not laid out here; main moves them off the window.
 
 ```rust
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Arrangement {
     pub bar: Rect,
     pub pane: Option<Rect>,
     pub area: Rect,
-    pub left: Option<Rect>,
-    pub divider: Option<Rect>,
-    pub right: Option<Rect>,
+    pub pages: Vec<Rect>,
+    pub dividers: Vec<Rect>,
 }
 ```
 
@@ -1131,17 +1153,14 @@ fn arrange_under(bar: u32, window_width: u32, window_height: u32, pane_open: boo
     let below = height - bar;
     let pane_width = if pane_open { PANE_WIDTH } else { 0 };
     let area = Rect { x: pane_width, y: bar, width: width - pane_width, height: below };
-    let (left, divider, right) = match content {
-        Content::None => (None, None, None),
-        Content::Single => (Some(area), None, None),
-        Content::Split { ratio } => {
-            let (left, divider, right) = split_area(area, ratio);
-            (Some(left), Some(divider), Some(right))
-        }
+    let (pages, dividers) = match content {
+        Content::None => (Vec::new(), Vec::new()),
+        Content::Single => (vec![area], Vec::new()),
+        Content::Split { edges } => split_area(area, &edges),
     };
     let pane = pane_open.then_some(Rect { x: 0, y: bar, width: PANE_WIDTH, height: below });
     let bar = Rect { x: 0, y: 0, width, height: bar };
-    Arrangement { bar, pane, area, left, divider, right }
+    Arrangement { bar, pane, area, pages, dividers }
 }
 ```
 
@@ -1202,66 +1221,103 @@ pub const MIN_WIDTH: u32 = 480;
 pub const MIN_HEIGHT: u32 = 320;
 ```
 
-### A split and its divider
+### A split and its dividers
 
-Between the two pages of a split is the divider, a thin native strip that
-the user drags (D39; spike T3).
+Between each two neighbouring pages of a split is a divider, a thin native
+strip that the user drags (D39, D177; spike T3).
 
 ```rust
 pub const DIVIDER_WIDTH: u32 = 6;
 ```
 
 Each page of a split keeps at least this width wherever the area has room
-for two, so a drag can't squeeze a page to nothing.
+for all of them, so a drag can't squeeze a page to nothing.
 
 ```rust
 pub const MIN_PAGE_WIDTH: u32 = 200;
 ```
 
-`split_area` divides the area into the left page, the divider and the right
-page. It rounds the left page's share to whole pixels and gives the right
-page the rest, so the views tile the area with no pixel lost, and neither
-page narrows as the window widens. The left page is clamped so both pages
-keep `MIN_PAGE_WIDTH`; the float-to-integer cast saturates (NaN becomes 0,
-infinities the ends), so every ratio lands somewhere in range. An area too
-narrow for two minimum pages is split equally instead.
+`split_area` divides the area into the pages and the dividers between
+them: each page, then the divider after it, left to right, from where
+`page_edges` puts the pages' edges in the width they share. The pages tile
+the area with the dividers, with no pixel lost. The area always has room for
+the dividers, since the minimum width leaves at least 220 pixels beside the
+pane.
 
 ```rust
-fn split_area(area: Rect, ratio: f64) -> (Rect, Rect, Rect) {
-    let page = |x, width| Rect { x, width, ..area };
-    let available = area.width - DIVIDER_WIDTH;
-    let left = if available < 2 * MIN_PAGE_WIDTH {
-        available / 2
-    } else {
-        ((ratio * available as f64).round() as u32).clamp(MIN_PAGE_WIDTH, available - MIN_PAGE_WIDTH)
-    };
-    let divider_x = area.x + left;
-    (page(area.x, left), page(divider_x, DIVIDER_WIDTH), page(divider_x + DIVIDER_WIDTH, available - left))
+fn split_area(area: Rect, edges: &[f64]) -> (Vec<Rect>, Vec<Rect>) {
+    let n = edges.len() as u32 + 1;
+    let at = page_edges(area.width - (n - 1) * DIVIDER_WIDTH, edges);
+    let (mut pages, mut dividers) = (Vec::new(), Vec::new());
+    for (k, ends) in (0..).zip(at.windows(2)) {
+        let x = area.x + ends[0] + k * DIVIDER_WIDTH;
+        let width = ends[1] - ends[0];
+        pages.push(Rect { x, width, ..area });
+        if k + 1 < n {
+            dividers.push(Rect { x: x + width, width: DIVIDER_WIDTH, ..area });
+        }
+    }
+    (pages, dividers)
 }
 ```
 
-`ratio_at` turns a drag into a ratio: given the pointer's x in window
-coordinates, the ratio whose split centres the divider on it. The left page
-would end half a divider left of x, and its share of the available width is
-the ratio. That share is clamped to the range the minimum widths allow here,
-from a minimum left page to a minimum right page, so the ratio kept is the
-one on screen; an infinite or huge x gives an end of the range. An area too
-narrow for two minimum pages has no range and is split equally whatever the
-ratio, so it gets 0.5. Only on a NaN x, an input the wrapper never gives,
-is the ratio NaN; `split_area` casts it to 0 and clamps, so the left page
-is at its minimum width. The height and the content play no part, so any
-are passed to `arrange`.
+`page_edges` gives, in the width `available` the pages share, where each
+page starts, then where the last ends (`available`): one more than the
+pages. Each edge between two pages is its share of the width rounded to
+whole pixels, so each page ends where the next starts and none narrows as
+the window widens; it is then clamped so that the page before it and every
+page after it keep `MIN_PAGE_WIDTH`, from the edge before it, which was
+clamped the same way, so a page can never be squeezed below the minimum
+however the edges came, and a drag that would squeeze one stops there. The
+float-to-integer cast saturates (NaN becomes 0, infinities the ends), so
+every edge lands somewhere in range. An area too narrow for every page's
+minimum is split equally instead, to within the odd pixel.
 
 ```rust
-pub fn ratio_at(window_width: u32, pane_open: bool, x: f64) -> f64 {
-    let area = arrange(window_width, 0, pane_open, Content::None).area;
-    let available = area.width - DIVIDER_WIDTH;
-    if available < 2 * MIN_PAGE_WIDTH {
-        return 0.5;
+fn page_edges(available: u32, edges: &[f64]) -> Vec<u32> {
+    let n = edges.len() as u32 + 1;
+    let mut at = vec![0];
+    for (k, edge) in (1..).zip(edges) {
+        let x = if available < n * MIN_PAGE_WIDTH {
+            (u64::from(available) * u64::from(k) / u64::from(n)) as u32
+        } else {
+            let (lo, hi) = (at[k as usize - 1] + MIN_PAGE_WIDTH, available - (n - k) * MIN_PAGE_WIDTH);
+            ((edge * available as f64).round() as u32).clamp(lo, hi)
+        };
+        at.push(x);
     }
-    let (available, min) = (available as f64, MIN_PAGE_WIDTH as f64);
-    let left = x - area.x as f64 - DIVIDER_WIDTH as f64 / 2.0;
-    (left / available).clamp(min / available, (available - min) / available)
+    at.push(available);
+    at
+}
+```
+
+`edge_at` turns a drag of a divider into its new edge: given the split's
+`edges`, the divider dragged (0 the leftmost) and the pointer's x in window
+coordinates, the edge that centres that divider on x. The page left of it
+would end half a divider left of x, less the dividers before it, and that
+end's share of the available width is the edge. It is clamped to where the
+divider's two neighbours keep their minimum widths, from the page edges as
+laid out now (`page_edges`), so the edge kept is the one on screen, the
+other dividers stay where they are, and an infinite or huge x gives an end
+of the range. An area too narrow for every page's minimum has no range and
+is split equally whatever the edges, so it gets the divider's equal share.
+Only on a NaN x, an input the wrapper never gives, is the edge NaN;
+`page_edges` casts it to 0 and clamps, so the page left of the divider is
+at its minimum width. The height plays no part, so any is passed to
+`arrange`, and the content none.
+
+```rust
+pub fn edge_at(window_width: u32, pane_open: bool, edges: &[f64], divider: usize, x: f64) -> f64 {
+    let area = arrange(window_width, 0, pane_open, Content::None).area;
+    let n = edges.len() as u32 + 1;
+    let available = area.width - (n - 1) * DIVIDER_WIDTH;
+    if available < n * MIN_PAGE_WIDTH {
+        return (divider + 1) as f64 / n as f64;
+    }
+    let at = page_edges(available, edges);
+    let (lo, hi) = (at[divider] + MIN_PAGE_WIDTH, at[divider + 2] - MIN_PAGE_WIDTH);
+    let end = x - area.x as f64 - DIVIDER_WIDTH as f64 / 2.0 - (divider as u32 * DIVIDER_WIDTH) as f64;
+    end.clamp(lo as f64, hi as f64) / available as f64
 }
 ```
 
@@ -1345,10 +1401,16 @@ pub enum ChromeMessage {
 ```
 
 The menu pane's messages are the navigator's operations: it may say it is
-ready, `select` a row, `move` a row to a place,
-`pair` a page into a row on a side, `unpair` a row, or `close` a page. Rows
-and pages are named by id. Here an id is only checked for its form; whether
-it names a row or a page is the navigator's to say.
+ready, `select` a row, `move` a row to a place in the list, move a page to
+a place in a row (`move-page`: its own row, to reorder it, D178, or
+another, to join it, D179), move a page out of its row into a new row at a
+place in the list (`move-out`, D179), or `close` a page. Rows and pages are
+named by id, and places by number, a row's in the list (`to`) or a page's
+in a row (`at`), each counted as the list or the row ends up. Here an id is
+only checked for its form; whether it names a row or a page is the
+navigator's to say. The pane had `pair` and `unpair` messages before
+(D40); they are gone with the unpair button (D179), and are refused as any
+unknown message is.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -1357,8 +1419,8 @@ pub enum PaneMessage {
     Ready {},
     Select { row: String },
     Move { row: String, to: usize },
-    Pair { page: String, row: String, side: Side },
-    Unpair { row: String },
+    MovePage { page: String, row: String, at: usize },
+    MoveOut { page: String, to: usize },
     Close { page: String },
 }
 ```
@@ -1424,9 +1486,9 @@ pub fn parse_pane(raw: &str) -> Option<PaneMessage> {
     let message: PaneMessage = parse_within(raw, MAX_MESSAGE_BYTES)?;
     let ids: &[&String] = match &message {
         PaneMessage::Ready {} => &[],
-        PaneMessage::Select { row } | PaneMessage::Move { row, .. } | PaneMessage::Unpair { row } => &[row],
-        PaneMessage::Pair { page, row, .. } => &[page, row],
-        PaneMessage::Close { page } => &[page],
+        PaneMessage::Select { row } | PaneMessage::Move { row, .. } => &[row],
+        PaneMessage::MovePage { page, row, .. } => &[page, row],
+        PaneMessage::MoveOut { page, .. } | PaneMessage::Close { page } => &[page],
     };
     ids.iter().all(|id| valid_id(id)).then_some(message)
 }
@@ -1540,7 +1602,8 @@ pub struct PaneState {
 ```
 
 A row has its id, its folder (empty for the top level), whether it is
-selected, and its left page and right page (`null` for a single row).
+selected, and its pages, in order, one to three (D177): the pane draws a
+pill for each, the first on the left.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1548,8 +1611,7 @@ pub struct PaneRow {
     pub id: String,
     pub folder: String,
     pub selected: bool,
-    pub left: PanePage,
-    pub right: Option<PanePage>,
+    pub pages: Vec<PanePage>,
 }
 ```
 
@@ -1770,10 +1832,10 @@ pane is open, the pane's notice (a damaged navigator file, or a save that
 failed), kept until the user acts in the pane, and what the layout and the
 bar's state are computed with:
 
-- `ratio`, the split a pair's divider was dragged to, and `split_of`, the
-  pair that split belongs to: the selected row's id followed by its shown
-  pages' ids, left first. The split is not part of the navigator, and is
-  never saved (D39);
+- `edges`, the split the shown row's dividers were dragged to
+  (`Content::Split`), and `split_of`, the row that split belongs to: the
+  selected row's id followed by its shown pages' ids, in order. The split
+  is not part of the navigator, and is never saved (D39);
 - `last_bar`, the last state sent to the bar, so an unchanged state isn't
   sent again;
 - `notice_open`, whether the bar's notice panel is open (D141), which makes
@@ -1800,7 +1862,7 @@ pub struct Ui {
     pub downloads: DownloadList,
     pane_open: bool,
     pane_notice: String,
-    ratio: f64,
+    edges: Vec<f64>,
     split_of: Vec<String>,
     last_bar: Option<ChromeState>,
     notice_open: bool,
@@ -1813,7 +1875,7 @@ impl Ui {
             downloads: DownloadList::default(),
             pane_open: !notice.is_empty(),
             pane_notice: notice,
-            ratio: 0.5,
+            edges: Vec::new(),
             split_of: Vec::new(),
             last_bar: None,
             notice_open: false,
@@ -1851,44 +1913,63 @@ impl Ui {
 
 `layout` is the arrangement (`arrange`) for a window of this size: the bar,
 taller while the downloads list or the notice panel is open (`bar_height`),
-the pane if open, and the selected row's page, full width, or its two pages
-side by side at `ratio`, with the divider between them (D37, D39). The
-split starts at 50/50, and goes back to it whenever what is shown changes:
-the selected row, or its pages or their order. So selecting another row and
-this one again resets it, as does a pair formed again in the same row, or a
+the pane if open, and the selected row's page, full width, or its pages
+side by side at `edges`, with a divider between each two (D37, D39, D177).
+The split starts in equal shares (`equal_edges`), and goes back to them
+whenever what is shown changes (`follow_shown`): the selected row, or its
+pages or their order. So selecting another row and this one again resets
+it, as does a page joining the row, leaving it or moving within it, or a
 restart.
 
-Each motion of a drag of the divider (`drag_divider`) moves the split so
-the divider is centred on the pointer, as far as both pages keep their
-minimum width (`ratio_at`), and says whether the split moved, so that main
-arranges the views again. Main places the divider only for a pair, so
-there is no drag without one; a ratio set while a single page is shown
-would be reset when a pair is shown, as above.
+Each motion of a drag of a divider (`drag_divider`, the divider named by
+its place, 0 the leftmost) moves that divider alone so it is centred on
+the pointer, as far as its two neighbours keep their minimum width
+(`edge_at`), and says whether the split moved, so that main arranges the
+views again. It first catches the split up with what is shown, as `layout`
+does, so a drag always moves the split of the row on screen. Main places
+dividers only between shown pages, so there is no drag of a divider the
+row hasn't; one that comes anyway, from a divider just hidden, changes
+nothing.
 
 ```rust
 impl Ui {
     pub fn layout(&mut self, window_width: u32, window_height: u32) -> Arrangement {
-        let shown = self.rows.shown();
-        let split_of: Vec<String> = self.rows.selected().map(str::to_string).into_iter().chain(shown.iter().cloned()).collect();
-        if split_of != self.split_of {
-            self.ratio = 0.5;
-            self.split_of = split_of;
-        }
-        let content = match shown.len() {
+        let shown = self.follow_shown();
+        let content = match shown {
             0 => Content::None,
             1 => Content::Single,
-            _ => Content::Split { ratio: self.ratio },
+            _ => Content::Split { edges: self.edges.clone() },
         };
         let bar = bar_height(window_height, self.downloads.is_open(), self.notice_open);
         arrange_under(bar, window_width, window_height, self.pane_open, content)
     }
 
-    pub fn drag_divider(&mut self, window_width: u32, x: f64) -> bool {
-        let ratio = ratio_at(window_width, self.pane_open, x);
-        let moved = ratio != self.ratio;
-        self.ratio = ratio;
-        moved
+    pub fn drag_divider(&mut self, window_width: u32, divider: usize, x: f64) -> bool {
+        self.follow_shown();
+        let Some(&old) = self.edges.get(divider) else { return false };
+        let edge = edge_at(window_width, self.pane_open, &self.edges, divider, x);
+        self.edges[divider] = edge;
+        edge != old
     }
+
+    fn follow_shown(&mut self) -> usize {
+        let shown = self.rows.shown();
+        let split_of: Vec<String> = self.rows.selected().map(str::to_string).into_iter().chain(shown.iter().cloned()).collect();
+        if split_of != self.split_of {
+            self.edges = equal_edges(shown.len());
+            self.split_of = split_of;
+        }
+        shown.len()
+    }
+}
+```
+
+`equal_edges` is the split of `n` pages in equal shares (D177): the edge
+after the k-th page at k/n. A single page, or none, has no edge.
+
+```rust
+fn equal_edges(n: usize) -> Vec<f64> {
+    (1..n).map(|k| k as f64 / n as f64).collect()
 }
 ```
 
@@ -1994,8 +2075,7 @@ impl Ui {
                 id: r.id.clone(),
                 folder: r.folder.clone(),
                 selected: Some(r.id.as_str()) == self.rows.selected(),
-                left: page(&r.left),
-                right: r.right.as_ref().map(page),
+                pages: r.pages.iter().map(page).collect(),
             })
             .collect();
         PaneState { rows, notice: self.pane_notice.clone() }
@@ -2364,20 +2444,30 @@ impl ViewNavigator {
 
 ## The file
 
-The rows are saved as `navigator.toml`, version 3: a `version`, then one
-`[[row]]` table per row, in order, each with an `id`, a `folder`, a `left`
-page and an optional `right` page, a page being an `id`, a `title`, a
-`url` and a `kind` (`page`, `terminal` or `launcher`). Version 3 is
-version 2 (D44) with the launcher's own kind (UB-P1): a version-2 file,
-which held a launcher as a web page with no address, is read as such
-(`old_launchers`, below), and a browser built before version 3 refuses a
-version-3 file as a format version it doesn't know. The selection, the focus and the
-divider are not saved, so the file changes only when the rows do.
+The rows are saved as `navigator.toml`, version 4 (D177): a `version`,
+then one `[[row]]` table per row, in order, each with an `id`, a `folder`
+and its pages, one to three, as one `[[row.page]]` table each, in order,
+the first on the left; a page being an `id`, a `title`, a `url` and a
+`kind` (`page`, `terminal` or `launcher`). The selection, the focus and
+the dividers are not saved, so the file changes only when the rows do.
 
-A version-1 file (D31), from before M3, is read as one row per entry, the
-entry becoming the row's left page, with the entry's folder as the row's,
-and the rows put in the navigator's order (`from_rows`), as a version-2 or
-version-3 file's are. Each converted row gets a fresh id. Nothing writes version 1 any more.
+The versions before it are read and converted, and the next save that
+writes anything writes version 4; a browser built before version 4 refuses
+a version-4 file as a format version it doesn't know, and keeps it aside
+(D31).
+
+- Version 3 is version 2's shape with the launcher's own kind (UB-P1):
+  each row a `left` page and an optional `right` one. Its `left` page is
+  the row's first and its `right` page its second, kinds as written.
+- Version 2 (D44) is the same shape, from before the launcher's kind: it
+  held a launcher as a web page with no address, and is read as such
+  (`old_launchers`, below).
+- Version 1 (D31), from before M3, is read as one row per entry, the
+  entry becoming the row's one page, with the entry's folder as the row's,
+  and the rows put in the navigator's order (`from_rows`), as every
+  version's are. Each converted row gets a fresh id.
+
+Nothing writes versions 1 to 3 any more.
 
 A file's rows may be in another order than the navigator's: one written by
 hand (G15), or by a build from before that order, may interleave folders.
@@ -2392,13 +2482,13 @@ below, keeps it aside (D31).
 pub struct Damaged(pub String);
 ```
 
-The version written. Versions 1 and 2 are read too.
+The version written. Versions 1 to 3 are read too.
 
 ```rust
-pub const FORMAT_VERSION: u32 = 3;
+pub const FORMAT_VERSION: u32 = 4;
 ```
 
-`to_toml` writes version 3, version first, and only the rows. The data is
+`to_toml` writes version 4, version first, and only the rows. The data is
 only strings and an enum, so the `expect` treats a failure as a bug.
 
 ```rust
@@ -2410,31 +2500,34 @@ impl Navigator {
 ```
 
 `from_toml` reads the version first, ignoring the rest, to choose the
-format, and refuses any version it doesn't know. A version-2 or version-3
-file has every id checked, row or page. `from_rows` leaves nothing selected, and
+format, and refuses any version it doesn't know. A version-4 file's rows
+are read as written, and a version-2 or version-3 file's converted to them
+(`converted`); then every id is checked, row or page, and every row's
+number of pages (`check_rows`). `from_rows` leaves nothing selected, and
 `continues` checks last that the navigator can make new ids. A version-1
 file has its page ids checked, and gives the converted rows their ids only
 after `from_rows` has counted the page ids, so a row's new id is no
 page's. `continues` checks the navigator last, so the converted rows' ids
 count too. A version-1 or version-2 file's rows have an old launcher read
 as the launcher (`old_launchers`) before `from_rows` takes them; a
-version-3 file's are read as written.
+version-3 or version-4 file's are read as written.
 
 ```rust
 impl Navigator {
     pub fn from_toml(text: &str) -> Result<Navigator, Damaged> {
         match toml::from_str::<Version>(text).map_err(damaged)?.version {
             1 => Navigator::from_version_1(text),
-            2 => Navigator::from_rows_file(text, old_launchers),
-            FORMAT_VERSION => Navigator::from_rows_file(text, |rows| rows),
+            2 => Navigator::from_rows_read(converted(text)?, old_launchers),
+            3 => Navigator::from_rows_read(converted(text)?, |rows| rows),
+            FORMAT_VERSION => Navigator::from_rows_read(toml::from_str::<File>(text).map_err(damaged)?.rows, |rows| rows),
             v => Err(Damaged(format!("unknown format version {v}"))),
         }
     }
 
-    fn from_rows_file(text: &str, read: fn(Vec<Row>) -> Vec<Row>) -> Result<Navigator, Damaged> {
-        let file: File = toml::from_str(text).map_err(damaged)?;
-        check_ids(file.rows.iter().flat_map(Row::ids))?;
-        continues(Navigator::from_rows(read(file.rows)))
+    fn from_rows_read(rows: Vec<Row>, read: fn(Vec<Row>) -> Vec<Row>) -> Result<Navigator, Damaged> {
+        check_ids(rows.iter().flat_map(Row::ids))?;
+        check_rows(&rows)?;
+        continues(Navigator::from_rows(read(rows)))
     }
 
     fn from_version_1(text: &str) -> Result<Navigator, Damaged> {
@@ -2443,11 +2536,11 @@ impl Navigator {
             .entries
             .into_iter()
             .map(|e| {
-                let left = Page { id: e.id, title: e.title, url: e.url, kind: e.kind };
-                Row { id: String::new(), folder: e.folder, left, right: None }
+                let pages = vec![Page { id: e.id, title: e.title, url: e.url, kind: e.kind }];
+                Row { id: String::new(), folder: e.folder, pages }
             })
             .collect();
-        check_ids(rows.iter().map(|r| &r.left.id))?;
+        check_ids(rows.iter().map(|r| &r.pages[0].id))?;
         let mut n = Navigator::from_rows(old_launchers(rows));
         for i in 0..n.rows.len() {
             n.rows[i].id = n.new_id();
@@ -2468,9 +2561,9 @@ struct Version {
 }
 ```
 
-A version-2 or version-3 file is the version and the rows, each written as
-a `[[row]]` table; unknown top-level keys are refused. The two differ only
-in how a launcher is held (`old_launchers`).
+A version-4 file is the version and the rows, each written as a `[[row]]`
+table with its pages as `[[row.page]]` tables (`Row`); unknown keys are
+refused, at the top and in a row or a page.
 
 ```rust
 #[derive(Serialize, Deserialize)]
@@ -2479,6 +2572,44 @@ struct File {
     version: u32,
     #[serde(default, rename = "row")]
     rows: Vec<Row>,
+}
+```
+
+A version-2 or version-3 file is the version and the rows in the shape
+before rows of three: each `[[row]]` table holds a `left` page and an
+optional `right` one. Unknown keys are refused here too, a version-4
+row's `page` list among them. The two versions differ only in how a
+launcher is held (`old_launchers`). The version is already known when this
+is read, so its field is not kept.
+
+```rust
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PairsFile {
+    #[serde(rename = "version")]
+    _version: u32,
+    #[serde(default, rename = "row")]
+    rows: Vec<PairRow>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PairRow {
+    id: String,
+    folder: String,
+    left: Page,
+    right: Option<Page>,
+}
+```
+
+`converted` reads such a file into rows as version 4 holds them: the
+`left` page first, then the `right` page if there is one.
+
+```rust
+fn converted(text: &str) -> Result<Vec<Row>, Damaged> {
+    let file: PairsFile = toml::from_str(text).map_err(damaged)?;
+    let row = |r: PairRow| Row { id: r.id, folder: r.folder, pages: std::iter::once(r.left).chain(r.right).collect() };
+    Ok(file.rows.into_iter().map(row).collect())
 }
 ```
 
@@ -2545,6 +2676,19 @@ The number of the last id `valid_id` accepts: nine digits.
 const LAST_ID: u64 = 999_999_999;
 ```
 
+Every row read holds one to `MAX_PAGES` pages (D177), as every row the
+operations make does: the file's list of pages could hold none or more, and
+such a row is refused, with the file, as damaged.
+
+```rust
+fn check_rows(rows: &[Row]) -> Result<(), Damaged> {
+    match rows.iter().find(|r| !(1..=MAX_PAGES).contains(&r.pages.len())) {
+        Some(r) => Err(Damaged(format!("row {:?} holds {} pages, not 1 to {MAX_PAGES}", r.id, r.pages.len()))),
+        None => Ok(()),
+    }
+}
+```
+
 A navigator must be able to go on from what it read: a new row takes two
 ids, its page's and its own, and both must be ones `valid_id` accepts, or
 the saved file would not read again (B12). `continues` refuses a navigator
@@ -2564,17 +2708,17 @@ fn continues(n: Navigator) -> Result<Navigator, Damaged> {
 
 `old_launchers` reads a launcher written before the launcher had a kind of
 its own (see "Pages and rows"): in a version-1 or version-2 file, a web
-page with no address, either side of a row, is read as the launcher, so a
+page with no address, anywhere in a row, is read as the launcher, so a
 file written then keeps its launchers, and the next save that writes
-anything writes them with their kind, in version 3. It is never applied to
-version 3, where a web page with no address is one a page opened with
+anything writes them with their kind, in version 4. It is never applied to
+version 3 or 4, where a web page with no address is one a page opened with
 none (`window.open()`), saved before its first commit (main saves when its
 row is made), and stays a web page.
 
 ```rust
 fn old_launchers(mut rows: Vec<Row>) -> Vec<Row> {
     for r in &mut rows {
-        for p in std::iter::once(&mut r.left).chain(r.right.as_mut()) {
+        for p in &mut r.pages {
             if p.kind == Kind::Page && p.url.is_empty() {
                 p.kind = Kind::Launcher;
             }
@@ -2620,7 +2764,9 @@ pub struct SetAside {
 ```
 
 `read` reads the navigator from `navigator.toml` (`from_toml`, which also
-reads version 1). No file is an empty navigator, and nothing saved yet. A
+reads versions 1 to 3). A file of an older version is read, not rewritten:
+the text kept as saved is the rows as version 4 writes them, so the file
+is written, in version 4, at the first save after the rows change. No file is an empty navigator, and nothing saved yet. A
 file that can't be read, or can't be parsed, is damaged, and `set_aside`
 keeps it aside, not lost (D31): it is renamed with a timestamp, the
 navigator starts empty, and the pane says so. If it can't even be moved

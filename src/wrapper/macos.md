@@ -95,14 +95,14 @@ impl Container {
 ### Dimming
 
 Dimming (D56) is not done on macOS: `dim` does nothing, so the unfocused
-view of a pair looks like the focused one. An overlay that lets clicks
+views of a row look like the focused one. An overlay that lets clicks
 through to the view below needs an `NSView` subclass of our own whose
 `hitTest:` returns nil, made as the dialogs' panel is ("Dialogs"), with
 AppKit's bindings (`objc2-app-kit`, a dependency); not built yet.
 
 ```rust
 impl Container {
-    pub fn dim(&self, _over: Option<Rect>) {}
+    pub fn dim(&self, _over: &[Rect]) {}
 }
 ```
 
@@ -117,8 +117,8 @@ pub fn place(_view: &WebView, _x: i32, _y: i32, _width: i32, _height: i32, _seen
 
 ### The divider
 
-Not done on macOS: the divider of a pair (D39) isn't shown and can't be
-dragged, so a pair stays split 50/50. `add_divider` never calls `on_drag`,
+Not done on macOS: the dividers of a row (D39, D177) aren't shown and
+can't be dragged, so a row stays split in equal shares. `add_divider` never calls `on_drag`,
 and `place` does nothing. Doing it needs an `NSView` subclass of our own
 with `mouseDown:`, `mouseDragged:` and `mouseUp:`, as for dimming, above;
 not built yet. Unchecked on a Mac.

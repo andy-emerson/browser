@@ -16,8 +16,8 @@ the same way everywhere lives behind this boundary, in one module per
 platform (D49). Each platform's document takes these in this order:
 
 - the **container** the views are placed in, how a view is moved and
-  sized inside it, the dimming of an unfocused view, and the divider
-  between the two pages of a pair;
+  sized inside it, the dimming of an unfocused view, and the dividers
+  between a row's pages;
 - **building a content view**, with the engine's report of the main
   frame's load where it gives one, a new page's view built for the page
   that opened it (`created`), and the anchoring script in the engine's
@@ -211,7 +211,8 @@ outside dropped on the bar is `BarDropped`: the one item the bar took
 whether it came from one of our views (D147; M5 T12).
 
 Besides the views' own, six events come from outside them: `Divider`, sent on every
-motion of a drag of the divider, with the pointer's x in the window;
+motion of a drag of a divider, with the divider's place among the row's
+dividers (0 the leftmost) and the pointer's x in the window;
 `Download`, what the engine reports of a download, by the number
 `Downloads` gave it (`ui::DownloadEvent`), which is not a view's event
 because a download outlives the page that started it;
@@ -232,7 +233,7 @@ pub enum AppEvent {
     Pane(PaneMessage),
     BarDropped { item: String, from_view: bool },
     View { key: ViewKey, event: ViewEvent },
-    Divider(f64),
+    Divider(usize, f64),
     Download { id: u64, event: DownloadEvent },
     Born,
     Quit,

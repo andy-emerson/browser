@@ -149,10 +149,15 @@ fn shape(n: &Navigator) -> Vec<(String, Vec<String>)> {
 }
 ```
 
-`want` writes a shape out by hand.
+`want` writes a shape out by hand, given as `Shape`: each row's id and
+its pages' ids.
 
 ```rust
-fn want(rows: &[(&str, &[&str])]) -> Vec<(String, Vec<String>)> {
+type Shape<'a> = &'a [(&'a str, &'a [&'a str])];
+```
+
+```rust
+fn want(rows: Shape) -> Vec<(String, Vec<String>)> {
     rows.iter().map(|(r, ps)| (r.to_string(), ps.iter().map(|p| p.to_string()).collect())).collect()
 }
 ```
@@ -920,7 +925,7 @@ page left behind in a pair moves.
 ```rust
 #[test]
 fn joining_puts_the_page_at_the_place_given() {
-    let cases: [(&str, &str, usize, &[(&str, &[&str])]); 5] = [
+    let cases: [(&str, &str, usize, Shape); 5] = [
         ("b1", "t3", 0, &[("t1", &["a1", "a2", "a3"]), ("t3", &["b1", "c1", "c2"]), ("t4", &["d1"])]),
         ("b1", "t3", 1, &[("t1", &["a1", "a2", "a3"]), ("t3", &["c1", "b1", "c2"]), ("t4", &["d1"])]),
         ("b1", "t3", 2, &[("t1", &["a1", "a2", "a3"]), ("t3", &["c1", "c2", "b1"]), ("t4", &["d1"])]),
@@ -1063,7 +1068,7 @@ left behind change order.
 ```rust
 #[test]
 fn leaving_a_row_makes_a_new_row_at_the_place_given() {
-    let cases: [(&str, usize, &[(&str, &[&str])]); 6] = [
+    let cases: [(&str, usize, Shape); 6] = [
         ("a1", 0, &[("*", &["a1"]), ("t1", &["a2", "a3"]), ("t2", &["b1"]), ("t3", &["c1", "c2"]), ("t4", &["d1"])]),
         ("a2", 1, &[("t1", &["a1", "a3"]), ("*", &["a2"]), ("t2", &["b1"]), ("t3", &["c1", "c2"]), ("t4", &["d1"])]),
         ("a3", 3, &[("t1", &["a1", "a2"]), ("t2", &["b1"]), ("t3", &["c1", "c2"]), ("*", &["a3"]), ("t4", &["d1"])]),
@@ -1812,7 +1817,7 @@ fn step_move_out(n: &mut Navigator, rng: &mut Lcg, before: &Snapshot, pages: &[S
     let ok = n.move_out(&p, to);
     let last = n.rows().len() - 1;
     let new = &n.rows()[to.min(last)];
-    assert_eq!(page_ids(new), [p.clone()], "step {step}: {p} out to {to}");
+    assert_eq!(page_ids(new), std::slice::from_ref(&p), "step {step}: {p} out to {to}");
     assert_eq!(new.folder, from.folder, "step {step}");
     if from.pages.len() == 1 {
         assert_eq!(new.id, from.id, "step {step}: a lone page's row moves");
@@ -2468,21 +2473,34 @@ fn tiny_windows_are_clamped_to_the_minimum() {
 
 ### Arranging a row
 
-The tests below pin down `arrange` and `ratio_at`: a row of none, one or two
-pages (D37, D54), the split's divider and its drag (D39, spike T3), and the
-minimum page width. A few helpers first.
+The tests below pin down `arrange` and `edge_at` for a row of none, one or
+two pages (D37, D54), the split's divider and its drag (D39, spike T3), and
+the minimum page width. Rows of three are checked through `Ui::layout`
+below ("The layout and the divider"). A few helpers first.
 
-M5 part 2's T0b left these as they were: they pin a two-page split. Rows of
-three are checked through `Ui::layout` below ("The layout and the
-divider"), which expects an arrangement's pages and dividers as lists
-(`pages`, `dividers`). If `arrange` changes with that, these are translated
-to it, not changed in what they check.
+M5 part 2's T0b wrote these for a pair, as `left`, `divider` and `right`
+and a split's `ratio`; with rows of three (D177) an arrangement's pages and
+dividers are lists (`pages`, `dividers`) and a split is its dividers'
+`edges`, and the tests read them so, checking what they checked before: a
+pair's left page is `pages[0]`, its right page `pages[1]`, its divider
+`dividers[0]`, and its ratio its one edge.
 
-`split` arranges a split at `ratio`.
+`split` arranges a split of two at `ratio`.
 
 ```rust
 fn split(w: u32, h: u32, pane_open: bool, ratio: f64) -> Arrangement {
-    arrange(w, h, pane_open, Content::Split { ratio })
+    arrange(w, h, pane_open, Content::Split { edges: vec![ratio] })
+}
+```
+
+`ratio_at` is a drag of a pair's divider, as `Ui::drag_divider` makes it:
+`edge_at` for divider 0 of a split of two. Its edge is the left page's
+share, the ratio, and its neighbours are the area's ends whatever the
+split, so the split given is any.
+
+```rust
+fn ratio_at(w: u32, pane_open: bool, x: f64) -> f64 {
+    edge_at(w, pane_open, &[0.5], 0, x)
 }
 ```
 
@@ -2498,11 +2516,12 @@ fn available(area: Rect) -> u32 {
 exactly tile its area, in that order from the left: each starts where the
 one before ends, the last ends at the area's right edge, and all three have
 the area's top and height. Their widths then sum to the area's, with no gap
-and no overlap.
+and no overlap. A split of two has those three views and no others.
 
 ```rust
 fn assert_tiles(a: &Arrangement) {
-    let (l, d, r) = (a.left.expect("left"), a.divider.expect("divider"), a.right.expect("right"));
+    assert_eq!((a.pages.len(), a.dividers.len()), (2, 1), "{a:?}");
+    let (l, d, r) = (a.pages[0], a.dividers[0], a.pages[1]);
     let area = a.area;
     for v in [l, d, r] {
         assert_eq!((v.y, v.height), (area.y, area.height), "{a:?}");
@@ -2521,7 +2540,7 @@ two pages split what there is equally, to within the odd pixel.
 
 ```rust
 fn assert_minimums(a: &Arrangement) {
-    let (l, r) = (a.left.unwrap().width, a.right.unwrap().width);
+    let (l, r) = (a.pages[0].width, a.pages[1].width);
     if available(a.area) >= 2 * MIN_PAGE_WIDTH {
         assert!(l >= MIN_PAGE_WIDTH && r >= MIN_PAGE_WIDTH, "{a:?}");
     } else {
@@ -2539,7 +2558,7 @@ fn assert_share(a: &Arrangement, ratio: f64) {
     let avail = available(a.area) as f64;
     let min = MIN_PAGE_WIDTH as f64;
     let want = (ratio * avail).clamp(min, avail - min);
-    let got = a.left.unwrap().width as f64;
+    let got = a.pages[0].width as f64;
     assert!((got - want).abs() <= 1.0, "ratio {ratio}: left {got}, want {want}: {a:?}");
 }
 ```
@@ -2563,8 +2582,8 @@ fn arranging_keeps_the_bar_pane_and_area_whatever_the_row() {
     for (w, h) in [(1200, 800), (MIN_WIDTH, MIN_HEIGHT), (2560, 1440), (0, 0)] {
         for pane_open in [false, true] {
             let l = arrange(w, h, pane_open, Content::None);
-            for content in [Content::None, Content::Single, Content::Split { ratio: 0.5 }, Content::Split { ratio: 0.8 }] {
-                let a = arrange(w, h, pane_open, content);
+            for content in [Content::None, Content::Single, Content::Split { edges: vec![0.5] }, Content::Split { edges: vec![0.8] }] {
+                let a = arrange(w, h, pane_open, content.clone());
                 assert_eq!((a.bar, a.pane, a.area), (l.bar, l.pane, l.area), "{content:?}");
             }
         }
@@ -2585,7 +2604,7 @@ fn fifty_fifty_is_even_at_every_width() {
         for w in 300..=3000 {
             let a = split(w, 800, pane_open, 0.5);
             assert_tiles(&a);
-            assert!(a.left.unwrap().width.abs_diff(a.right.unwrap().width) <= 1, "{a:?}");
+            assert!(a.pages[0].width.abs_diff(a.pages[1].width) <= 1, "{a:?}");
         }
     }
 }
@@ -2601,8 +2620,8 @@ fn a_ratio_is_the_left_pages_share() {
     let a = split(1206, 800, false, 0.25);
     assert_tiles(&a);
     // 1200 pixels between the two pages: 300 on the left, 900 on the right.
-    assert!(a.left.unwrap().width.abs_diff(300) <= 1, "{a:?}");
-    assert!(a.right.unwrap().width.abs_diff(900) <= 1, "{a:?}");
+    assert!(a.pages[0].width.abs_diff(300) <= 1, "{a:?}");
+    assert!(a.pages[1].width.abs_diff(900) <= 1, "{a:?}");
 }
 ```
 
@@ -2619,12 +2638,12 @@ fn extreme_ratios_leave_both_pages_the_minimum() {
     for ratio in [0.0, -0.25, -1e9, f64::NEG_INFINITY] {
         let a = split(1200, 800, false, ratio);
         assert_tiles(&a);
-        assert_eq!(a.left.unwrap().width, MIN_PAGE_WIDTH, "ratio {ratio}");
+        assert_eq!(a.pages[0].width, MIN_PAGE_WIDTH, "ratio {ratio}");
     }
     for ratio in [1.0, 1.75, 1e9, f64::INFINITY] {
         let a = split(1200, 800, false, ratio);
         assert_tiles(&a);
-        assert_eq!(a.right.unwrap().width, MIN_PAGE_WIDTH, "ratio {ratio}");
+        assert_eq!(a.pages[1].width, MIN_PAGE_WIDTH, "ratio {ratio}");
     }
 }
 ```
@@ -2673,7 +2692,7 @@ The divider's drag reports the pointer's x in window coordinates (spike T3).
 
 ```rust
 fn divider_centre(a: &Arrangement) -> f64 {
-    let d = a.divider.unwrap();
+    let d = a.dividers[0];
     d.x as f64 + d.width as f64 / 2.0
 }
 ```
@@ -2691,8 +2710,8 @@ fn dragging_centres_the_divider_on_the_pointer() {
     let open = split(1200, 800, true, ratio_at(1200, true, 700.0));
     assert!((divider_centre(&closed) - 700.0).abs() <= 1.0, "{closed:?}");
     assert!((divider_centre(&open) - 700.0).abs() <= 1.0, "{open:?}");
-    assert!(closed.left.unwrap().width.abs_diff(697) <= 1, "{closed:?}");
-    assert!(open.left.unwrap().width.abs_diff(437) <= 1, "{open:?}");
+    assert!(closed.pages[0].width.abs_diff(697) <= 1, "{closed:?}");
+    assert!(open.pages[0].width.abs_diff(437) <= 1, "{open:?}");
     assert_ne!(ratio_at(1200, false, 700.0), ratio_at(1200, true, 700.0));
 }
 ```
@@ -2707,7 +2726,7 @@ fn dragging_to_the_middle_is_fifty_fifty() {
         let area = arrange(w, 800, pane_open, Content::None).area;
         let middle = area.x as f64 + area.width as f64 / 2.0;
         let a = split(w, 800, pane_open, ratio_at(w, pane_open, middle));
-        assert!(a.left.unwrap().width.abs_diff(a.right.unwrap().width) <= 1, "{a:?}");
+        assert!(a.pages[0].width.abs_diff(a.pages[1].width) <= 1, "{a:?}");
     }
 }
 ```
@@ -2760,12 +2779,12 @@ fn dragging_past_the_ends_gives_the_ends_of_the_range() {
         for x in [-1e9, -1e300, f64::NEG_INFINITY, -1.0, 0.0] {
             let ratio = ratio_at(1200, pane_open, x);
             assert!((ratio - lo).abs() < 1e-9, "x {x}: ratio {ratio}, want {lo}");
-            assert_eq!(split(1200, 800, pane_open, ratio).left.unwrap().width, MIN_PAGE_WIDTH, "x {x}");
+            assert_eq!(split(1200, 800, pane_open, ratio).pages[0].width, MIN_PAGE_WIDTH, "x {x}");
         }
         for x in [1e9, 1e300, f64::INFINITY, 1200.0, 5000.0] {
             let ratio = ratio_at(1200, pane_open, x);
             assert!((ratio - hi).abs() < 1e-9, "x {x}: ratio {ratio}, want {hi}");
-            assert_eq!(split(1200, 800, pane_open, ratio).left.unwrap().width, avail - MIN_PAGE_WIDTH, "x {x}");
+            assert_eq!(split(1200, 800, pane_open, ratio).pages[0].width, avail - MIN_PAGE_WIDTH, "x {x}");
         }
     }
 }
@@ -2773,7 +2792,7 @@ fn dragging_past_the_ends_gives_the_ends_of_the_range() {
 
 A NaN x, which the wrapper never gives, is laid out as follows: where
 two minimum pages don't fit it gives 0.5, like any x, and elsewhere it
-gives a NaN ratio, which `split_area` casts to 0 and clamps, so the left
+gives a NaN ratio, which `page_edges` casts to 0 and clamps, so the left
 page is at its minimum width and the views still tile the area. This
 fails if a NaN x panics, or lays out anything but that.
 
@@ -2790,7 +2809,7 @@ fn a_nan_drag_still_lays_out() {
                     let a = split(w, 800, pane_open, ratio);
                     assert_tiles(&a);
                     assert_minimums(&a);
-                    assert_eq!(a.left.map(|r| r.width), Some(MIN_PAGE_WIDTH), "w {w}, pane {pane_open}");
+                    assert_eq!(a.pages.first().map(|r| r.width), Some(MIN_PAGE_WIDTH), "w {w}, pane {pane_open}");
                 }
             }
         }
@@ -2842,7 +2861,7 @@ fn dragging_in_a_narrow_area_stays_equal() {
         assert_eq!(ratio, 0.5, "x {x}");
         let a = split(MIN_WIDTH, MIN_HEIGHT, true, ratio);
         assert_tiles(&a);
-        assert!(a.left.unwrap().width.abs_diff(a.right.unwrap().width) <= 1, "{a:?}");
+        assert!(a.pages[0].width.abs_diff(a.pages[1].width) <= 1, "{a:?}");
     }
 }
 ```
@@ -2887,7 +2906,7 @@ fn whole_pixels_never_drift_over_window_widths() {
                         narrow += 1;
                     }
                     let laid_out = w.max(MIN_WIDTH);
-                    let (l, r) = (a.left.unwrap(), a.right.unwrap());
+                    let (l, r) = (a.pages[0], a.pages[1]);
                     assert!(r.x + r.width <= laid_out && r.y + r.height <= h.max(MIN_HEIGHT), "{a:?}");
                     if let Some((lw, rw, area_w)) = before {
                         assert!(l.width >= lw && r.width >= rw, "w {w}, ratio {ratio}: {a:?}");
@@ -2913,9 +2932,9 @@ fn single_and_none_hold_at_every_width() {
         for w in 300..=3000 {
             let area = arrange(w, 800, pane_open, Content::None).area;
             let a = arrange(w, 800, pane_open, Content::Single);
-            assert_eq!((a.left, a.divider, a.right), (Some(area), None, None));
+            assert_eq!((&a.pages, &a.dividers), (&vec![area], &vec![]));
             let a = arrange(w, 800, pane_open, Content::None);
-            assert_eq!((a.area, a.left, a.divider, a.right), (area, None, None, None));
+            assert_eq!((a.area, &a.pages, &a.dividers), (area, &vec![], &vec![]));
         }
     }
 }
@@ -2937,7 +2956,7 @@ fn very_wide_windows_still_tile() {
     for w in widths {
         for pane_open in [false, true] {
             let area = arrange(w, 800, pane_open, Content::None).area;
-            assert_eq!(arrange(w, 800, pane_open, Content::Single).left, Some(area));
+            assert_eq!(arrange(w, 800, pane_open, Content::Single).pages, [area]);
             for ratio in RATIOS.into_iter().chain([f64::NAN]) {
                 let a = split(w, 800, pane_open, ratio);
                 assert_tiles(&a);
