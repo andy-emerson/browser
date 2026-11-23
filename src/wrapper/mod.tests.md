@@ -89,7 +89,7 @@ struct Folder(PathBuf);
 
 impl Folder {
     fn with(test: &str, files: &[&str]) -> Folder {
-        let path = std::env::temp_dir().join(format!("ub-wrapper-{}-{test}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("mako-wrapper-{}-{test}", std::process::id()));
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).unwrap();
         for f in files {
@@ -136,14 +136,19 @@ fn the_third_of_the_same_name_is_numbered_2() {
 ## What the bar takes from a drop
 
 What the bar does with a drop (`bar_drops`), with the events it would
-send collected: it takes the first item of any drop that carries one, a
-file from outside included (M5 Q10, the Human), and sends exactly that
-item as `BarDropped`, with where it came from; a drop that carries nothing
-is not taken and sends nothing. A file from outside (before a link), links
-from outside, a URL as text and a `file:` link from one of our pages
-(D147, refused later by main) are each taken. This fails if the bar
-refuses a file, takes an empty drop or sends anything for it, or takes or
-sends the wrong item.
+send collected: it takes the first item of any drop that carries one,
+whatever it is, a file from outside included (M5 Q10, the Human), and
+sends exactly that item as `BarDropped`, with where it came from; a drop
+that carries nothing is not taken and sends nothing. A file from outside
+(in any case of its scheme, before a link), links from outside (the
+first of two, also before a file), a URL as text, text that only looks
+like a scheme (`file`, `fil`) and a `file:` link from one of our pages
+(D147, refused later by main) are each taken. Where an item came from
+and whether it came as text are not the bar's to ask: main checks the
+item as typed (D20), after D147's refusals for a page's links. This
+fails if the bar refuses a file, or anything else, takes an empty drop or
+sends anything for it, or takes or sends an item other than the
+first.
 
 ```rust
 #[test]
@@ -159,8 +164,14 @@ fn the_bar_sends_the_first_item_of_any_drop_files_included() {
     assert!(sent.borrow().is_empty(), "nothing is sent for an empty drop");
     for (c, item, from_view) in [
         (carried(&["file:///home/u/a.html", "https://b.example/"], false), "file:///home/u/a.html", false),
+        (carried(&["FILE:///home/u/a.html"], false), "FILE:///home/u/a.html", false),
+        (carried(&["File:///home/u/a.html", "https://b.example/"], false), "File:///home/u/a.html", false),
         (carried(&["https://a.example/", "https://b.example/"], false), "https://a.example/", false),
+        (carried(&["https://a.example/1", "file:///x"], false), "https://a.example/1", false),
+        (carried(&["http://localhost:8080/red"], false), "http://localhost:8080/red", false),
         (carried(&["localhost:8080/red"], false), "localhost:8080/red", false),
+        (carried(&["file"], false), "file", false),
+        (carried(&["fil"], false), "fil", false),
         (carried(&["file:///etc/passwd"], true), "file:///etc/passwd", true),
     ] {
         sent.borrow_mut().clear();

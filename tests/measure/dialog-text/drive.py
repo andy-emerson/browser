@@ -7,7 +7,7 @@ import os, signal, subprocess, sys, time, shutil
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-BIN = HERE / "bin" / "untitled-browser"
+BIN = HERE / "bin" / "mako-browser"
 out = Path(sys.argv[1]); label = sys.argv[2]
 kinds = sys.argv[3].split(","); lengths = [int(x) for x in sys.argv[4].split(",")]
 runs = int(sys.argv[5]) if len(sys.argv) > 5 else 5
@@ -37,8 +37,8 @@ for kind in kinds:
         env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": str(home), "DISPLAY": DISPLAY,
                "XDG_RUNTIME_DIR": str(work / "run"), "LANG": "C.UTF-8", "NO_AT_BRIDGE": "1",
                "DBUS_SYSTEM_BUS_ADDRESS": "unix:path=" + str(work / "no-system-bus"),
-               "UB_DATA_DIR": str(home / "data"),
-               "UB_START_URL": f"http://127.0.0.1:{PORT}/p.html?kind={kind}&n={n}&runs={runs}&how={how}",
+               "MAKO_DATA_DIR": str(home / "data"),
+               "MAKO_START_URL": f"http://127.0.0.1:{PORT}/p.html?kind={kind}&n={n}&runs={runs}&how={how}",
                "DM_N": os.environ.get("DM_N", "0"), "DM_OUT": str(rec), "DM_RUNS": str(runs + 1), "DM_RESIZE": resize}
         before = load(); t = time.time()
         proc = subprocess.Popen(["dbus-run-session", "--", str(BIN)], env=env, stdout=subprocess.DEVNULL,

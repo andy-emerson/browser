@@ -8,7 +8,7 @@ events to a file the tests read.
 Logging exists only in a build with the `test-hooks` feature, which the
 integration tests build; in a plain build it is always off, and the browser
 doesn't read the variable that would turn it on. In a test-hooks build,
-logging is off unless the environment variable `UB_TEST_LOG` names a file.
+logging is off unless the environment variable `MAKO_TEST_LOG` names a file.
 When it does, each event is appended to that file as one JSON object per
 line. When it doesn't, nothing is written, and the `event!` macro below
 doesn't even build the event's detail, so the logging calls left throughout
@@ -44,8 +44,8 @@ fn file() -> Option<&'static File> {
 fn file() -> Option<&'static File> {
     static FILE: OnceLock<Option<File>> = OnceLock::new();
     FILE.get_or_init(|| {
-        let path = std::env::var("UB_TEST_LOG").ok()?;
-        Some(std::fs::OpenOptions::new().create(true).append(true).open(path).expect("UB_TEST_LOG can't be opened"))
+        let path = std::env::var("MAKO_TEST_LOG").ok()?;
+        Some(std::fs::OpenOptions::new().create(true).append(true).open(path).expect("MAKO_TEST_LOG can't be opened"))
     })
     .as_ref()
 }
@@ -74,7 +74,7 @@ is needed.
 ```rust
 pub fn write(name: &str, detail: serde_json::Value) {
     let Some(mut f) = file() else { return };
-    let t = untitled::ui::Clock::unix_secs();
+    let t = mako::ui::Clock::unix_secs();
     let line = serde_json::json!({ "event": name, "detail": detail, "t": t });
     let _ = writeln!(f, "{line}");
 }

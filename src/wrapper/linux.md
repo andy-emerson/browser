@@ -51,7 +51,7 @@ use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 use tao::platform::unix::WindowExtUnix;
 use tao::window::Window;
-use untitled::ui::{DownloadEvent, DownloadState, Rect};
+use mako::ui::{DownloadEvent, DownloadState, Rect};
 use webkit2gtk::{DownloadExt, SettingsExt, URIResponseExt, WebContextExt, WebViewExt};
 use wry::{WebView, WebViewBuilder, WebViewBuilderExtUnix, WebViewExtUnix};
 
@@ -340,7 +340,7 @@ pub fn build_content(
     builder: WebViewBuilder,
     downloads: &Downloads,
     opener: Option<&wry::NewWindowFeatures>,
-    nav: Rc<RefCell<untitled::ui::ViewNavigator>>,
+    nav: Rc<RefCell<mako::ui::ViewNavigator>>,
     trusted: bool,
     judge: impl Fn(String) -> bool + 'static,
     on_failed: impl Fn(&str) + 'static,
@@ -480,7 +480,7 @@ fn replace_downloads(
             continue;
         }
         if let (Some(address), Some(label)) = (address_of(action), stock_label(&item)) {
-            let action = gio::SimpleAction::new(&format!("untitled-download-{index}"), None);
+            let action = gio::SimpleAction::new(&format!("mako-download-{index}"), None);
             let download = download.clone();
             action.connect_activate(move |_, _| download(address.clone()));
             let position = index - removed;
@@ -569,7 +569,7 @@ pub fn on_click(view: &WebView, on: impl Fn() + 'static) {
 
 The click guard's presses held back before WebKit sees them
 (`wrapper/mod.md`, "The guard at the widget", Q37). The script's messages
-come through `untitledGuard`, a script message handler of the view's user
+come through `makoGuard`, a script message handler of the view's user
 content manager (wry gives each view its own) registered in the
 anchoring script's world only
 (`webkit_user_content_manager_register_script_message_handler_in_world`),
@@ -612,7 +612,7 @@ after every other press handler of the view (`wrapper/mod.md`), so a
 press held back still reaches those.
 
 ```rust
-const GUARD_HANDLER: &str = "untitledGuard";
+const GUARD_HANDLER: &str = "makoGuard";
 
 pub fn guard_presses(view: &WebView) {
     use javascriptcore::ValueExt;
@@ -980,7 +980,7 @@ these handlers stops the signal, so WebKit and the page see the drag as
 before.
 
 ```rust
-fn watch_drops(view: &WebView, nav: Rc<RefCell<untitled::ui::ViewNavigator>>) {
+fn watch_drops(view: &WebView, nav: Rc<RefCell<mako::ui::ViewNavigator>>) {
     let webview = view.webview();
     let me: gtk::Widget = webview.clone().upcast();
     let seen: Rc<RefCell<Option<(gdk::DragContext, String)>>> = Rc::default();
@@ -1331,10 +1331,11 @@ pub fn load_content_rules_later(
 
 `forget_content_rules` removes one compiled list from the store: each the
 store holds that isn't part of the set in force, once a set goes in force
-(`main.md`, "Putting a set in force"). Nothing waits for it: its callback
-only releases what the removal held. A filter already
-loaded stays as it is, since WebKit maps the file and the mapping outlives
-the file's name.
+(`main.md`, "Putting a set in force"), and the local-network guard's list
+from before the name, at launch (`main.md`, "Starting the browser").
+Nothing waits for it: its callback only releases what the removal held. A
+filter already loaded stays as it is, since WebKit maps the file and the
+mapping outlives the file's name.
 
 ```rust
 pub fn forget_content_rules(store_dir: &Path, identifier: &str) {
@@ -1572,7 +1573,7 @@ impl Container {
 ```
 
 A page leaves full screen when its document is asked to, by a script in a
-world of the browser's own, `untitled-full-screen`, whose
+world of the browser's own, `mako-full-screen`, whose
 `document.exitFullscreen` a page's script can't replace. With nothing
 full screen, `exitFullscreen()` rejects, which the script's `catch` takes.
 It is run with
@@ -1582,7 +1583,7 @@ It is run with
 ```rust
 fn exit_full_screen(view: &webkit2gtk::WebView) {
     let exit = "void document.exitFullscreen().catch(() => {})";
-    view.evaluate_javascript(exit, Some("untitled-full-screen"), None, None::<&gio::Cancellable>, |_| {});
+    view.evaluate_javascript(exit, Some("mako-full-screen"), None, None::<&gio::Cancellable>, |_| {});
 }
 ```
 
@@ -3021,7 +3022,7 @@ const BORDER: i32 = 1;
 ```rust
 fn lay_out(me: &Rc<Dialogs>, asked: &Asked) -> Shown {
     let dialog = gtk::Box::new(gtk::Orientation::Vertical, GAP);
-    dialog.set_widget_name("untitled-dialog");
+    dialog.set_widget_name("mako-dialog");
     let heading = wrapped_label(&asked.heading);
     heading.style_context().add_class("heading");
     dialog.pack_start(&heading, false, false, 0);
@@ -3205,7 +3206,7 @@ fn button(me: &Rc<Dialogs>, title: &str, ok: bool) -> gtk::Button {
 ```
 
 `style_dialogs` adds the boxes' style sheet to the screen, once: every
-rule is under the box's name, `#untitled-dialog`, so nothing else is
+rule is under the box's name, `#mako-dialog`, so nothing else is
 touched. Every colour in it is a grey.
 
 ```rust
@@ -3225,21 +3226,21 @@ fn style_dialogs() {
 
 ```rust
 const DIALOG_CSS: &str = "
-#untitled-dialog { background-color: #f0f0f0; color: #202020; border: 1px solid #a0a0a0; padding: 16px; }
-#untitled-dialog .heading { font-weight: bold; }
-#untitled-dialog entry { background-color: #ffffff; background-image: none; color: #202020; caret-color: #202020;
+#mako-dialog { background-color: #f0f0f0; color: #202020; border: 1px solid #a0a0a0; padding: 16px; }
+#mako-dialog .heading { font-weight: bold; }
+#mako-dialog entry { background-color: #ffffff; background-image: none; color: #202020; caret-color: #202020;
   border: 1px solid #a0a0a0; box-shadow: none; outline-color: #808080; }
-#untitled-dialog entry:focus { border-color: #404040; box-shadow: inset 0 0 0 1px #404040; }
-#untitled-dialog entry selection { background-color: #c0c0c0; color: #202020; }
-#untitled-dialog button { background-color: #e0e0e0; background-image: none; color: #202020;
+#mako-dialog entry:focus { border-color: #404040; box-shadow: inset 0 0 0 1px #404040; }
+#mako-dialog entry selection { background-color: #c0c0c0; color: #202020; }
+#mako-dialog button { background-color: #e0e0e0; background-image: none; color: #202020;
   border: 1px solid #a0a0a0; box-shadow: none; text-shadow: none; -gtk-icon-shadow: none; }
-#untitled-dialog button:hover { background-color: #d4d4d4; }
-#untitled-dialog button:active { background-color: #c0c0c0; }
-#untitled-dialog scrolledwindow, #untitled-dialog textview, #untitled-dialog textview text { background-color: #f0f0f0;
+#mako-dialog button:hover { background-color: #d4d4d4; }
+#mako-dialog button:active { background-color: #c0c0c0; }
+#mako-dialog scrolledwindow, #mako-dialog textview, #mako-dialog textview text { background-color: #f0f0f0;
   background-image: none; color: #202020; border: none; }
-#untitled-dialog textview text selection { background-color: #c0c0c0; color: #202020; }
-#untitled-dialog scrollbar { background-color: #e8e8e8; border: none; }
-#untitled-dialog scrollbar slider { background-color: #a0a0a0; border: none; }
+#mako-dialog textview text selection { background-color: #c0c0c0; color: #202020; }
+#mako-dialog scrollbar { background-color: #e8e8e8; border: none; }
+#mako-dialog scrollbar slider { background-color: #a0a0a0; border: none; }
 ";
 ```
 
@@ -3458,26 +3459,11 @@ pub fn mock_capture(view: &WebView) {
 
 ## Freed views
 
-`DropProbe` is macOS's probe of whether a dropped page's view is freed
-(`macos.md`, "Taking drops on the launcher and the bar", after
-`watch_freed`). On Linux the trust flip's page ends with its web process
-(`end_page`, measured by `trust-switch-loads`), and nothing is probed:
-`dropped` logs nothing. It exists, as `mock_capture` does, only in a
-test-hooks build.
-
-```rust
-#[cfg(feature = "test-hooks")]
-pub struct DropProbe;
-
-#[cfg(feature = "test-hooks")]
-impl DropProbe {
-    pub fn new(_view: &WebView, _entry: &str, _navigator: &Rc<RefCell<untitled::ui::ViewNavigator>>) -> DropProbe {
-        DropProbe
-    }
-
-    pub fn dropped(self) {}
-}
-```
+In a test-hooks build macOS logs each content view's `view-built` and
+`view-freed`, so the manual check can see that an ended page's view is
+freed (`macos.md`, "Freed views"). On Linux the trust flip's page ends
+with its web process (`end_page`, measured by `trust-switch-loads`), and
+nothing is logged.
 
 ## Termination signals
 

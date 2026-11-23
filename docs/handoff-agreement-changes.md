@@ -1,5 +1,7 @@
 # Handoff: proposed changes to the working agreement (AGENTS.md)
 
+The project was renamed Mako on 2026-11-22.
+
 Collected from the Untitled Browser project, sessions of 2026-11-08 and 2026-11-09, for the Human to work into the shared instruction set. Written to be project-agnostic. Nothing here has been applied to AGENTS.md; the Agent never edits it.
 
 ## Process: the build phase

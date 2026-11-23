@@ -1,5 +1,7 @@
 # Study: browser shortcuts vs terminal keys
 
+The project was renamed Mako on 2026-11-22.
+
 Scope: Untitled Browser (wry/tao, WebKit; macOS + Linux). Views are web pages or xterm.js terminals. This is a research record for a decision the Human has not yet made. Key names: `C-x` = Ctrl+x, `M-x` = Meta/Alt/Option+x, `Cmd` = ⌘.
 
 Legend: **U** = near-universal (Chrome, Firefox, Safari agree on the platform), **2/3** = two of three, **1** = one browser. "–" = not listed in that browser's official doc.

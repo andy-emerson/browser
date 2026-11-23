@@ -8,7 +8,7 @@ This is the browser program itself. It opens the window, builds the web
 views, and runs tao's event loop, which every click, message and shell
 output passes through.
 
-Most decisions are made elsewhere. The navigator (`untitled::ui::Navigator`)
+Most decisions are made elsewhere. The navigator (`mako::ui::Navigator`)
 holds the rows, which row is selected and which of its pages has the focus;
 this file turns that into views. A page gets a view when the user first
 selects its row, or makes it with New: a content view for a web page, a
@@ -55,7 +55,7 @@ mod testlog;
 mod wrapper;
 ```
 
-The rest of the browser comes from the library crate, `untitled`.
+The rest of the browser comes from the library crate, `mako`.
 
 ```rust
 use std::cell::RefCell;
@@ -71,9 +71,9 @@ use tao::event_loop::{ControlFlow, EventLoop, EventLoopBuilder, EventLoopProxy};
 use tao::window::{Window, WindowBuilder};
 use wry::{NewWindowFeatures, NewWindowResponse, WebView};
 
-use untitled::ui::{ChromeMessage, Kind, LauncherMessage, PaneMessage, Rect, Side, ViewNavigator};
-use untitled::viewer::{Ended, Pty, TerminalMessage, ToPage};
-use untitled::{ui, viewer};
+use mako::ui::{ChromeMessage, Kind, LauncherMessage, PaneMessage, Rect, Side, ViewNavigator};
+use mako::viewer::{Ended, Pty, TerminalMessage, ToPage};
+use mako::{ui, viewer};
 use wrapper::{AppEvent, ListsEvent, ViewEvent};
 ```
 
@@ -190,7 +190,7 @@ The browser's name, as the window's title and in the menu bar's About and
 Quit.
 
 ```rust
-const NAME: &str = "Untitled Browser";
+const NAME: &str = "Mako";
 ```
 
 The window opens at 1200 by 800, and can't be made smaller than the
@@ -420,7 +420,7 @@ A web page's running view holds:
 
 - `gen`, the view's generation;
 - the web view;
-- its `ViewNavigator` (`untitled::ui`), which holds the committed page
+- its `ViewNavigator` (`mako::ui`), which holds the committed page
   and the mark of a navigation the user started;
 - `_watch`, which reports the view's address, history and loading changes
   for as long as it is kept, `_full_screen`, which reports the page going full
@@ -508,7 +508,7 @@ living untrusted page is blocked by them from its next request
 impl Browser {
     fn launch(window: Rc<Window>, proxy: EventLoopProxy<AppEvent>) -> Browser {
         let container = wrapper::Container::new(&window);
-        let data = data_dir();
+        let (data, move_notice) = data_dir();
         delete_old_site_data(&data);
         let rules = content_rules(&data);
         let lists = Lists::open(&data);
@@ -516,7 +516,7 @@ impl Browser {
         if let Some(a) = &aside {
             testlog::event!("navigator-damaged", { "kept": a.kept, "saving": a.saving });
         }
-        let notice = aside.map(|a| a.notice).unwrap_or_default();
+        let notice = [move_notice, aside.map(|a| a.notice)].into_iter().flatten().collect::<Vec<_>>().join(" ");
         let bar = wrapper::build_bar(&container, proxy.clone()).expect("navigation bar");
         let pane = wrapper::build_pane(&container, proxy.clone()).expect("menu pane");
         let drag = proxy.clone();
@@ -572,17 +572,93 @@ impl Browser {
 ```
 
 The browser keeps its files (the navigator, the compiled content rules and
-the block lists)
-in the platform's data folder, under `untitled-browser`, or in the folder
-`UB_DATA_DIR` names. The integration tests set it so that each run starts
+the block lists) in the folder `MAKO_DATA_DIR` names, or else in its own
+folder in the platform's data folder: `org.makobrowser.mako` in
+Application Support on macOS, the bundle identifier of `Mako.app`, since a
+plain `Mako` could be another product's (G29 lists three) and APFS ignores
+case; and `mako-browser` in `~/.local/share` (or `XDG_DATA_HOME`) on Linux,
+lower case as XDG's are, and named as the package is, since `mako` there is
+already a notification daemon's. The browser can't tell which bundle it
+runs in, so `Mako Debug.app` (`org.makobrowser.mako.debug`) uses the same
+folder. If the system gives no data folder (`dirs::data_dir`, which fails
+only without a home folder), the folder is the same name in the current
+folder, and nothing is moved: an old folder there isn't known to be the
+user's. The integration tests set `MAKO_DATA_DIR` so that each run starts
 from a folder of its own. Pages keep nothing there (D46).
 
+`data_dir` gives the folder, and the notice for the pane if the folder
+from before the name couldn't be moved (below).
+
 ```rust
-fn data_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("UB_DATA_DIR") {
-        return PathBuf::from(dir);
+#[cfg(target_os = "macos")]
+const DATA_FOLDER: &str = "org.makobrowser.mako";
+#[cfg(not(target_os = "macos"))]
+const DATA_FOLDER: &str = "mako-browser";
+
+fn data_dir() -> (PathBuf, Option<String>) {
+    if let Ok(dir) = std::env::var("MAKO_DATA_DIR") {
+        return (PathBuf::from(dir), None);
     }
-    dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("untitled-browser")
+    default_data_dir(dirs::data_dir())
+}
+
+fn default_data_dir(base: Option<PathBuf>) -> (PathBuf, Option<String>) {
+    match base {
+        Some(base) => carry_over(&base.join(OLD_DATA_FOLDER), base.join(DATA_FOLDER)),
+        None => (PathBuf::from(".").join(DATA_FOLDER), None),
+    }
+}
+```
+
+Before the browser was named Mako, its folder was `untitled-browser` on
+both systems. So that a user's rows, block lists and compiled rules carry
+over, the default folder is moved once: at launch, if the old folder
+exists and the new one doesn't, the old one is renamed to the new (both
+are in the same data folder, so nothing is copied). Anything at the new
+path, even a link to nothing, counts as there, and then nothing is moved
+and the old folder is left as it is.
+
+A rename that fails is looked at again. If the new folder is there by
+now, another instance started at the same moment has just moved it (this
+one's rename found the old folder gone), and the new folder is used, with
+nothing to say. Otherwise the browser uses the old folder for this run, so
+nothing the user had is lost, and says so: on standard error, and in the
+pane's notice, as for a navigator file it can't read (`ui.md`), since a
+user who starts the app from Finder sees no standard error. The next
+launch tries again. A folder named by `MAKO_DATA_DIR` is never moved.
+Once no installation from before the name is left, this can go.
+
+```rust
+const OLD_DATA_FOLDER: &str = "untitled-browser";
+
+fn carry_over(old: &Path, new: PathBuf) -> (PathBuf, Option<String>) {
+    if std::fs::symlink_metadata(&new).is_ok() || std::fs::symlink_metadata(old).is_err() {
+        return (new, None);
+    }
+    match std::fs::rename(old, &new) {
+        Ok(()) => {
+            testlog::event!("data-folder-moved", {});
+            (new, None)
+        }
+        Err(e) => not_moved(old, new, &e),
+    }
+}
+```
+
+```rust
+fn not_moved(old: &Path, new: PathBuf, e: &std::io::Error) -> (PathBuf, Option<String>) {
+    if std::fs::symlink_metadata(&new).is_ok() {
+        return (new, None);
+    }
+    eprintln!("the data folder couldn't be moved from {} to {}: {e}", old.display(), new.display());
+    testlog::event!("data-folder-not-moved", { "error": e.to_string() });
+    let notice = format!(
+        "Your data from before the name Mako couldn't be moved from {} to {} ({e}). \
+         The browser uses the old folder this time, and tries again at the next launch.",
+        old.display(),
+        new.display()
+    );
+    (old.to_path_buf(), Some(notice))
 }
 ```
 
@@ -615,10 +691,21 @@ The content rules are compiled once, into the data folder. Without them the
 local-network guard can't hold for what pages load (D60), so the browser
 refuses to show web content rather than run without them: it exits.
 
+They are compiled under the identifier `mako-request-policy`. Before the
+browser was named Mako it was `untitled-request-policy`, and a store
+carried over from then (above) still holds that list, which nothing would
+load again. The rules are compiled afresh at every launch, so nothing is
+lost by the new name: once they are in, the old list is removed from the
+store, without waiting (`forget_content_rules`; removing a list the store
+doesn't hold does nothing). This too can go once no installation from
+before the name is left.
+
 ```rust
 fn content_rules(data: &Path) -> wrapper::ContentRules {
-    match wrapper::compile_content_rules(&viewer::rules_json(), &data.join("content-rules"), "untitled-request-policy") {
+    let store = data.join("content-rules");
+    match wrapper::compile_content_rules(&viewer::rules_json(), &store, "mako-request-policy") {
         Ok(rules) => {
+            wrapper::forget_content_rules(&store, "untitled-request-policy");
             testlog::event!("content-rules-installed", {});
             rules
         }
@@ -967,7 +1054,7 @@ impl Browser {
     fn push_notice_panel(&self) {
         let open = self.ui.notice_open();
         testlog::event!("notice-panel", { "open": open });
-        let _ = self.bar.evaluate_script(&format!("window.ub && window.ub.noticePanel({open});"));
+        let _ = self.bar.evaluate_script(&format!("window.mako && window.mako.noticePanel({open});"));
     }
 }
 ```
@@ -1053,7 +1140,7 @@ goes to `navigate_user` (as dropped), with the same checks and the same
 place, the focused row. As other browsers do: a link dropped on Chrome's
 or Firefox's address bar opens in the current tab, and Chrome opens a
 dropped local file. The bar took only one item, a drop's first
-(`ui::bar_drop`). A `file:`, `data:` or
+(`bar_drops`, `wrapper/mod.md`). A `file:`, `data:` or
 `blob:` address dragged from one of our web pages is refused first, as
 on the launcher (`refused_from_page`, D147), and the error page shows
 where a typed address's would. Text that isn't an address goes behind the
@@ -1063,7 +1150,7 @@ notice goes.
 ```rust
 impl Browser {
     fn bar_dropped(&mut self, item: &str, from_view: bool) {
-        let _ = self.bar.evaluate_script("window.ub && window.ub.clearNotice();");
+        let _ = self.bar.evaluate_script("window.mako && window.mako.clearNotice();");
         match self.refused_from_page(item, from_view) {
             Some(why) => {
                 let slot = self.focused().unwrap_or_default();
@@ -1108,7 +1195,7 @@ doesn't know changes nothing. The pane's page saying it is ready is sent the
 pane's state, and in a test-hooks build the first time given the test
 hooks' navigation, as the bar is. Any action other than the pane saying it is
 ready is the user acting, so it clears the pane's notice and the bar's: the
-bar is told to hide its notice (`window.ub.clearNotice`) before the action
+bar is told to hide its notice (`window.mako.clearNotice`) before the action
 is applied, so a notice the action itself brings (a page that couldn't be
 opened) still shows. This adds no message from the bar: the pane's message
 was validated by the UI (`ui.md`) like every other.
@@ -1119,7 +1206,7 @@ impl Browser {
         testlog::event!("pane-message", { "message": format!("{message:?}") });
         if !matches!(message, PaneMessage::Ready {}) {
             self.ui.set_pane_notice(String::new());
-            let _ = self.bar.evaluate_script("window.ub && window.ub.clearNotice();");
+            let _ = self.bar.evaluate_script("window.mako && window.mako.clearNotice();");
         }
         let changed = match message {
             PaneMessage::Ready {} => {
@@ -1330,7 +1417,7 @@ impl Browser {
             LauncherMessage::Terminal {} => {
                 testlog::event!("launcher-message", { "entry": id, "message": "Terminal" });
                 if self.ui.rows.choose_terminal(id) {
-                    let _ = self.bar.evaluate_script("window.ub && window.ub.clearNotice();");
+                    let _ = self.bar.evaluate_script("window.mako && window.mako.clearNotice();");
                     self.stop(id);
                     self.apply();
                 }
@@ -1376,7 +1463,7 @@ bar's old notice goes.
 ```rust
 impl Browser {
     fn dropped(&mut self, id: &str, items: &[String], from_view: bool) {
-        let _ = self.bar.evaluate_script("window.ub && window.ub.clearNotice();");
+        let _ = self.bar.evaluate_script("window.mako && window.mako.clearNotice();");
         let mut urls = Vec::new();
         let mut refused = None;
         for item in items {
@@ -1487,8 +1574,6 @@ that is the window the page made full screen (on macOS it may be one the
 user chose, B30). The tests are told of each page or terminal stopped
 (`entry-stopped`). A launcher's view is dropped without that: it runs
 nothing, and its page goes on as what the user chose or typed there (D118).
-In a test-hooks build a page's view is probed as it is dropped
-(`wrapper::DropProbe`; on macOS it logs `view-dropped`, for M5's F8).
 
 ```rust
 impl Browser {
@@ -1521,17 +1606,8 @@ impl Browser {
 
     fn stop(&mut self, id: &str) {
         self.maker.governing.borrow_mut().remove(id);
-        #[cfg(feature = "test-hooks")]
-        let probe = match self.running.get(id) {
-            Some(Running::Page(p)) => Some(wrapper::DropProbe::new(&p.view, id, &p.nav)),
-            _ => None,
-        };
         if self.running.remove(id).is_some_and(|r| !matches!(r, Running::Launcher(_))) {
             testlog::event!("entry-stopped", { "entry": id });
-        }
-        #[cfg(feature = "test-hooks")]
-        if let Some(probe) = probe {
-            probe.dropped();
         }
         if self.full_screen.as_deref() == Some(id) {
             self.full_screen = None;
@@ -2426,7 +2502,7 @@ impl Browser {
                 "trust": if state.trusted { "trusted" } else { "untrusted" },
             },
         );
-        update_bar(&self.bar, &format!("window.ub && window.ub.update({json});"), seq);
+        update_bar(&self.bar, &format!("window.mako && window.mako.update({json});"), seq);
     }
 }
 ```
@@ -2483,7 +2559,7 @@ impl Browser {
         let state = self.ui.downloads.state(wrapper::CAN_PAUSE);
         testlog::event!("downloads", state);
         let json = serde_json::to_string(&state).expect("the downloads' state serializes");
-        let _ = self.bar.evaluate_script(&format!("window.ub && window.ub.downloads({json});"));
+        let _ = self.bar.evaluate_script(&format!("window.mako && window.mako.downloads({json});"));
     }
 }
 ```
@@ -2497,7 +2573,7 @@ impl Browser {
         let state = self.ui.pane(|id| self.running.contains_key(id));
         testlog::event!("pane", state);
         let json = serde_json::to_string(&state).expect("the pane's state serializes");
-        let _ = self.pane.evaluate_script(&format!("window.ub && window.ub.update({json});"));
+        let _ = self.pane.evaluate_script(&format!("window.mako && window.mako.update({json});"));
     }
 }
 ```
@@ -2552,10 +2628,13 @@ see `macos.md`), its view is dropped (`stop`), and from then on the page
 asks for nothing. That holds on Linux (the `trust-switch-loads` scenario:
 no listed request a running page asks for after its view is dropped
 reaches the server, and a page mid-load at the flip sends none); on macOS
-it is open, since `end_page` does nothing there, so a page may still ask
-for requests for a moment after the flip (Q33, measured at the Mac
-session). Then the event loop's `apply` gives each page on screen a new
-view at once, loading the page's address as the navigator holds it; every
+`end_page` does nothing, and a page ends when its view is freed, so it
+may still ask for requests for a moment after the flip. At M5's Mac
+session of 2026-11-22 (`docs/plans/M5-mac-sessions.md`) the flood page's
+requests stopped when its row closed, and flipped views were freed within
+about 60 ms. Q33 still open: how many requests a page asks for in that
+moment wasn't counted. Then the event loop's `apply` gives each
+page on screen a new view at once, loading the page's address as the navigator holds it; every
 other row waits unloaded until it is selected, as any row without a view
 does. Every web view goes together, so a pop-up and its opener, which
 share a web process, both go. A new page's view built and not yet given a
@@ -2891,7 +2970,7 @@ fn write_checks(folder: &Path, checks: &[Option<ListCheck>]) -> std::io::Result<
 ```
 
 The lists are fetched from EasyList's own site. In a test-hooks build,
-`UB_TEST_LIST_BASE` names another base, the test server standing in for
+`MAKO_TEST_LIST_BASE` names another base, the test server standing in for
 it; a plain build always fetches from easylist.to.
 
 ```rust
@@ -2902,7 +2981,7 @@ const LIST_NAMES: [&str; 2] = ["easylist.txt", "easyprivacy.txt"];
 ```rust
 fn list_base() -> String {
     #[cfg(feature = "test-hooks")]
-    if let Ok(base) = std::env::var("UB_TEST_LIST_BASE") {
+    if let Ok(base) = std::env::var("MAKO_TEST_LIST_BASE") {
         return base;
     }
     LIST_BASE.to_string()
@@ -3160,7 +3239,7 @@ The lists' expiry is judged by the wall clock, since it must span a
 relaunch, read through the browser's one clock (`ui::Clock`, D138);
 `lists_now` is the time on it, in seconds since the Unix epoch, the same
 clock for recording a check and for judging an expiry. In a test-hooks
-build it is moved on by `offset`: `UB_TEST_LISTS_CLOCK` seconds from
+build it is moved on by `offset`: `MAKO_TEST_LISTS_CLOCK` seconds from
 launch (`lists_clock_start`), and the `lists-clock` step's from then on,
 so a test can stand for days passing, or a relaunch days later. A plain
 build reads no hook, and `offset` stays 0.
@@ -3176,7 +3255,7 @@ impl Lists {
 ```rust
 fn lists_clock_start() -> f64 {
     #[cfg(feature = "test-hooks")]
-    if let Some(offset) = std::env::var("UB_TEST_LISTS_CLOCK").ok().and_then(|s| s.parse::<f64>().ok()) {
+    if let Some(offset) = std::env::var("MAKO_TEST_LISTS_CLOCK").ok().and_then(|s| s.parse::<f64>().ok()) {
         return offset;
     }
     0.0
@@ -3853,10 +3932,10 @@ fn compile_lists(texts: &[String], store: &Path, identifier: &str) -> Outcome {
 ```
 
 In a test-hooks build three hooks stand in for lists the tests can't
-write, and a fourth for a store that can't load a list. With `UB_TEST_HELPER_CRASH_ON`, a helper whose lists hold that text
+write, and a fourth for a store that can't load a list. With `MAKO_TEST_HELPER_CRASH_ON`, a helper whose lists hold that text
 aborts (SIGABRT), as one whose compile crashed or ran out of memory would
-end. With `UB_TEST_HELPER_HANG_ON`, it never ends by itself, as one whose
-compile hangs. With `UB_TEST_RULES_REFUSE_ON`, a helper whose lists hold that
+end. With `MAKO_TEST_HELPER_HANG_ON`, it never ends by itself, as one whose
+compile hangs. With `MAKO_TEST_RULES_REFUSE_ON`, a helper whose lists hold that
 text adds one rule WebKit can't compile to the set's first list: a `url-filter` of
 `(`, an unbalanced group, which WebKitGTK refuses with the whole set, as
 it would a hostile line the converter let through. A plain build has
@@ -3865,7 +3944,7 @@ none of them.
 ```rust
 fn crash_hook(texts: &[String]) {
     #[cfg(feature = "test-hooks")]
-    if let Ok(mark) = std::env::var("UB_TEST_HELPER_CRASH_ON") {
+    if let Ok(mark) = std::env::var("MAKO_TEST_HELPER_CRASH_ON") {
         if !mark.is_empty() && texts.iter().any(|t| t.contains(&mark)) {
             std::process::abort();
         }
@@ -3878,7 +3957,7 @@ fn crash_hook(texts: &[String]) {
 ```rust
 fn hang_hook(texts: &[String]) {
     #[cfg(feature = "test-hooks")]
-    if let Ok(mark) = std::env::var("UB_TEST_HELPER_HANG_ON") {
+    if let Ok(mark) = std::env::var("MAKO_TEST_HELPER_HANG_ON") {
         if !mark.is_empty() && texts.iter().any(|t| t.contains(&mark)) {
             loop {
                 std::thread::park();
@@ -3890,7 +3969,7 @@ fn hang_hook(texts: &[String]) {
 }
 ```
 
-With `UB_TEST_LOAD_FAIL_ON`, the browser's load of a new set's second
+With `MAKO_TEST_LOAD_FAIL_ON`, the browser's load of a new set's second
 list (`load_set`) fails, without asking WebKit, when a list the round
 downloaded (in the `block-lists` folder until the set is in force) holds
 that text: as a store that compiled a set but can't load one of its lists
@@ -3899,7 +3978,7 @@ would answer, so that the round's end with one list failed can be tested.
 ```rust
 fn load_fail_hook(dir: &Path) -> bool {
     #[cfg(feature = "test-hooks")]
-    if let Ok(mark) = std::env::var("UB_TEST_LOAD_FAIL_ON") {
+    if let Ok(mark) = std::env::var("MAKO_TEST_LOAD_FAIL_ON") {
         return !mark.is_empty()
             && LIST_NAMES.iter().any(|name| std::fs::read_to_string(dir.join(name)).is_ok_and(|t| t.contains(&mark)));
     }
@@ -3912,7 +3991,7 @@ fn load_fail_hook(dir: &Path) -> bool {
 ```rust
 fn refuse_hook(texts: &[String], rules: &mut serde_json::Value) {
     #[cfg(feature = "test-hooks")]
-    if let (Ok(mark), Some(rules)) = (std::env::var("UB_TEST_RULES_REFUSE_ON"), rules.as_array_mut()) {
+    if let (Ok(mark), Some(rules)) = (std::env::var("MAKO_TEST_RULES_REFUSE_ON"), rules.as_array_mut()) {
         if !mark.is_empty() && texts.iter().any(|t| t.contains(&mark)) {
             rules.push(serde_json::json!({ "trigger": { "url-filter": "(" }, "action": { "type": "block" } }));
         }
@@ -3937,7 +4016,7 @@ plain stand-in that does nothing, and each other hook the rest of this file
 calls is one function whose statements under
 `#[cfg(feature = "test-hooks")]` are left out of a plain build, where it
 does nothing. The callers are the same in both builds. (The data folder's
-variable, `UB_DATA_DIR`, is not a hook: it is read in normal use too.)
+variable, `MAKO_DATA_DIR`, is not a hook: it is read in normal use too.)
 
 ### The hooks at start and on the clock
 
@@ -3955,13 +4034,13 @@ struct Hooks {
 `Hooks::start` is called once the browser has launched, and runs the hooks
 that act at start:
 
-- `UB_START_URL`: an address loaded at start, as if typed into the bar.
-- `UB_TEST_CHROME_NAV` is not read here: each of our views is told to load
+- `MAKO_START_URL`: an address loaded at start, as if typed into the bar.
+- `MAKO_TEST_CHROME_NAV` is not read here: each of our views is told to load
   it as its page is ready, or a terminal's as it is built (`chrome_nav`,
   under "Our views' navigation").
-- `UB_EXIT_AFTER_MS`: the browser exits this many milliseconds after start,
+- `MAKO_EXIT_AFTER_MS`: the browser exits this many milliseconds after start,
   saving first, so a test run ends by itself.
-- `UB_TEST_STEPS`: a FIFO the tests send live steps through, each run as
+- `MAKO_TEST_STEPS`: a FIFO the tests send live steps through, each run as
   it arrives (`listen_for_steps`, under "Live steps").
 
 `pass` is called at the start of every pass of the event loop, and says how
@@ -3977,11 +4056,11 @@ because tao's GTK loop doesn't honour the deadline by itself (see
 #[cfg(feature = "test-hooks")]
 impl Hooks {
     fn start(browser: &mut Browser) -> Hooks {
-        if let Ok(start) = std::env::var("UB_START_URL") {
+        if let Ok(start) = std::env::var("MAKO_START_URL") {
             browser.handle_chrome(ChromeMessage::Navigate { input: start });
         }
         listen_for_steps(browser.proxy.clone());
-        let exit_at = std::env::var("UB_EXIT_AFTER_MS")
+        let exit_at = std::env::var("MAKO_EXIT_AFTER_MS")
             .ok()
             .and_then(|ms| ms.parse::<u64>().ok())
             .map(|ms| Instant::now() + std::time::Duration::from_millis(ms));
@@ -3992,7 +4071,7 @@ impl Hooks {
         for (target, message) in self.script.due() {
             run_script_step(browser, &target, message);
         }
-        if self.exit_at.map_or(false, |t| Instant::now() >= t) {
+        if self.exit_at.is_some_and(|t| Instant::now() >= t) {
             exit_now(browser);
             return ControlFlow::Exit;
         }
@@ -4046,7 +4125,7 @@ impl Hooks {
 
 ### The script
 
-`UB_TEST_SCRIPT` is a JSON list of `[ms, target, message]` steps. Each step
+`MAKO_TEST_SCRIPT` is a JSON list of `[ms, target, message]` steps. Each step
 is run `ms` milliseconds after start. The script is used only by `Hooks`,
 so it has no plain stand-in.
 
@@ -4066,7 +4145,7 @@ next one is.
 #[cfg(feature = "test-hooks")]
 impl Script {
     fn from_env() -> Script {
-        let steps = std::env::var("UB_TEST_SCRIPT")
+        let steps = std::env::var("MAKO_TEST_SCRIPT")
             .ok()
             .and_then(|s| serde_json::from_str::<Vec<(u64, String, serde_json::Value)>>(&s).ok())
             .unwrap_or_default();
@@ -4117,12 +4196,12 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
     let raw = message.to_string();
     match target {
         "bar" => {
-            if let Some(m) = untitled::ui::parse(&raw) {
+            if let Some(m) = mako::ui::parse(&raw) {
                 browser.handle_chrome(m);
             }
         }
         "pane" => {
-            if let Some(m) = untitled::ui::parse_pane(&raw) {
+            if let Some(m) = mako::ui::parse_pane(&raw) {
                 browser.handle_pane(m);
             }
         }
@@ -4159,7 +4238,7 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
 A step at a fixed time suits a test whose subject is time; most tests
 only need a step to come after something has happened (a terminal is
 ready, a page has loaded). So the tests may also send steps as they go:
-when `UB_TEST_STEPS` names a FIFO, a thread reads it, one JSON
+when `MAKO_TEST_STEPS` names a FIFO, a thread reads it, one JSON
 `[target, message]` per line, and sends each step to the event loop as an
 `AppEvent::Step`, which runs it as soon as the loop gets to it: no timer,
 just the line arriving. The tests send a step once they have seen in the
@@ -4170,7 +4249,7 @@ the end of the FIFO's input, or at a read error.
 ```rust
 #[cfg(feature = "test-hooks")]
 fn listen_for_steps(proxy: EventLoopProxy<AppEvent>) {
-    let Ok(path) = std::env::var("UB_TEST_STEPS") else { return };
+    let Ok(path) = std::env::var("MAKO_TEST_STEPS") else { return };
     std::thread::spawn(move || {
         use std::io::BufRead;
         let Ok(fifo) = std::fs::File::open(path) else { return };
@@ -4207,31 +4286,31 @@ fn run_live_step(browser: &mut Browser, target: &str, message: serde_json::Value
 the message as a label the tests can wait for. A script of the browser's
 own, not the view's page's, lists each element the page names: by its id,
 or, for an element the page makes many of and gives no id (the pane's rows
-and what is in them, the downloads list's controls), by a `data-ub`
+and what is in them, the downloads list's controls), by a `data-mako`
 attribute; for the bar every button too, so the tests can check that none
 sits right of the address field (D131). For each it gives its name (the
-`data-ub`, or `<tag>#<id>`, as `button#shield`), its rectangle as
+`data-mako`, or `<tag>#<id>`, as `button#shield`), its rectangle as
 `[x, y, width, height]`, whether it can be seen (it has a size, and
 neither it nor what holds it is hidden or fully transparent), its
 `aria-pressed` (the shield's state, D154), its tag, whether it is a
 disabled control (`disabled`, the notice icon's state, D141), whether it
 has the page's keyboard focus (`focused`), and for an element the page
-marks `data-ub-text` (the notice panel's text, its live region) its text.
+marks `data-mako-text` (the notice panel's text, its live region) its text.
 
 ```rust
 #[cfg(feature = "test-hooks")]
 fn log_rects(view: &WebView, event: &'static str, label: String) {
-    let selector = if event == "bar-rects" { "[data-ub], [id], button" } else { "[data-ub], [id]" };
+    let selector = if event == "bar-rects" { "[data-mako], [id], button" } else { "[data-mako], [id]" };
     let script = format!(
         "[...document.querySelectorAll('{selector}')].map((el) => {{ \
             const r = el.getBoundingClientRect(); \
             const seen = r.width > 0 && r.height > 0 \
                 && el.checkVisibility({{ opacityProperty: true, visibilityProperty: true }}); \
-            return {{ ub: el.dataset.ub || el.tagName.toLowerCase() + '#' + el.id, \
+            return {{ mako: el.dataset.mako || el.tagName.toLowerCase() + '#' + el.id, \
                       rect: [r.x, r.y, r.width, r.height], visible: seen, \
                       pressed: el.getAttribute('aria-pressed'), tag: el.tagName.toLowerCase(), \
                       disabled: el.disabled === true, focused: el === document.activeElement, \
-                      text: el.hasAttribute('data-ub-text') ? el.textContent : null }}; }})"
+                      text: el.hasAttribute('data-mako-text') ? el.textContent : null }}; }})"
     );
     let _ = view.evaluate_script_with_callback(&script, move |json| {
         let items: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
@@ -4242,17 +4321,17 @@ fn log_rects(view: &WebView, event: &'static str, label: String) {
 
 The `ui-rects` step (below) reads each view's elements with a script of
 the browser's own, not the view's page's (`RECTS`): each element the page
-names, by its `data-ub` or as `<tag>#<id>`, its rectangle as
+names, by its `data-mako` or as `<tag>#<id>`, its rectangle as
 `[x, y, width, height]`, and whether it can be seen, as `log_rects` reads
 them.
 
 ```rust
 #[cfg(feature = "test-hooks")]
-const RECTS: &str = "[...document.querySelectorAll('[data-ub], [id]')].map((el) => { \
+const RECTS: &str = "[...document.querySelectorAll('[data-mako], [id]')].map((el) => { \
     const r = el.getBoundingClientRect(); \
     const seen = r.width > 0 && r.height > 0 \
         && el.checkVisibility({ opacityProperty: true, visibilityProperty: true }); \
-    return { ub: el.dataset.ub || el.tagName.toLowerCase() + '#' + el.id, rect: [r.x, r.y, r.width, r.height], \
+    return { mako: el.dataset.mako || el.tagName.toLowerCase() + '#' + el.id, rect: [r.x, r.y, r.width, r.height], \
              visible: seen }; })";
 ```
 
@@ -4351,7 +4430,7 @@ fn drive_terminal(browser: &Browser, target: &str, text: &str) {
             ));
         }
         _ => {
-            let _ = t.view.evaluate_script_with_callback("window.ub.screen()", move |screen| {
+            let _ = t.view.evaluate_script_with_callback("window.mako.screen()", move |screen| {
                 let text: String = serde_json::from_str(&screen).unwrap_or(screen);
                 testlog::event!("screen", { "entry": id, "text": text });
             });
@@ -4362,14 +4441,14 @@ fn drive_terminal(browser: &Browser, target: &str, text: &str) {
 
 ### The test shell
 
-When `UB_TEST_SHELL` names a program, every terminal runs it instead of the
+When `MAKO_TEST_SHELL` names a program, every terminal runs it instead of the
 user's shell, split on spaces into its arguments. Without the hook, every
 terminal runs the user's shell.
 
 ```rust
 fn test_shell() -> Option<String> {
     #[cfg(feature = "test-hooks")]
-    return std::env::var("UB_TEST_SHELL").ok();
+    return std::env::var("MAKO_TEST_SHELL").ok();
     #[cfg(not(feature = "test-hooks"))]
     return None;
 }
@@ -4377,7 +4456,7 @@ fn test_shell() -> Option<String> {
 
 ### Test checks
 
-When `UB_TEST_LIFECYCLE` is a comma-separated list of names, a test check
+When `MAKO_TEST_LIFECYCLE` is a comma-separated list of names, a test check
 is registered with the lifecycle triggers for each name, in the list's
 order. Each time one runs it logs `lifecycle` with the trigger and its
 name, so the order of the log is the order the checks ran. Unset or empty,
@@ -4387,7 +4466,7 @@ and the same loop runs over no names.
 ```rust
 fn register_test_checks(lifecycle: &mut Lifecycle<Browser>) {
     #[cfg(feature = "test-hooks")]
-    let names = std::env::var("UB_TEST_LIFECYCLE").unwrap_or_default();
+    let names = std::env::var("MAKO_TEST_LIFECYCLE").unwrap_or_default();
     #[cfg(not(feature = "test-hooks"))]
     let names = String::new();
     for name in names.split(',').filter(|n| !n.is_empty()).map(str::to_string) {
@@ -4400,7 +4479,7 @@ fn register_test_checks(lifecycle: &mut Lifecycle<Browser>) {
 
 ### Our views' navigation
 
-When `UB_TEST_CHROME_NAV` names a URL, `chrome_nav` tells one of our own
+When `MAKO_TEST_CHROME_NAV` names a URL, `chrome_nav` tells one of our own
 views (the bar, the pane, a launcher, or a terminal as it is built) to load
 it, which the view must refuse (D7), so the tests can check that each
 refuses to leave its page. Without the hook, nothing is loaded.
@@ -4429,7 +4508,7 @@ fn ready_once(ready: &mut bool, view: &WebView) {
 ```rust
 fn chrome_nav(view: &WebView) {
     #[cfg(feature = "test-hooks")]
-    if let Ok(url) = std::env::var("UB_TEST_CHROME_NAV") {
+    if let Ok(url) = std::env::var("MAKO_TEST_CHROME_NAV") {
         let _ = wrapper::load_url(view, &url);
     }
     #[cfg(not(feature = "test-hooks"))]
@@ -4439,7 +4518,7 @@ fn chrome_nav(view: &WebView) {
 
 ### Fake capture devices
 
-When `UB_TEST_MOCK_CAPTURE` is `1`, each content view is given the
+When `MAKO_TEST_MOCK_CAPTURE` is `1`, each content view is given the
 engine's fake camera and microphone as it is built
 (`wrapper::mock_capture`; only on Linux), so the tests can check that a
 page asking for a device that exists is refused, rather than failing for
@@ -4448,7 +4527,7 @@ want of one. Without the hook, content views get no fake devices.
 ```rust
 fn mock_capture(view: &WebView) {
     #[cfg(feature = "test-hooks")]
-    if std::env::var("UB_TEST_MOCK_CAPTURE").as_deref() == Ok("1") {
+    if std::env::var("MAKO_TEST_MOCK_CAPTURE").as_deref() == Ok("1") {
         wrapper::mock_capture(view);
     }
     #[cfg(not(feature = "test-hooks"))]
@@ -4458,7 +4537,7 @@ fn mock_capture(view: &WebView) {
 
 ### The cookie probe
 
-When `UB_TEST_COOKIE_PROBE` names a URL, each finished page load logs the
+When `MAKO_TEST_COOKIE_PROBE` names a URL, each finished page load logs the
 names of the cookies the page's view, the bar and the pane would send to it.
 The bar must never see a page's cookies (D28), and this lets the tests check
 that it doesn't. Without the hook, nothing is probed.
@@ -4466,7 +4545,7 @@ that it doesn't. Without the hook, nothing is probed.
 ```rust
 fn probe_cookies(browser: &Browser, id: &str) {
     #[cfg(feature = "test-hooks")]
-    if let (Ok(url), Some(running)) = (std::env::var("UB_TEST_COOKIE_PROBE"), browser.running.get(id)) {
+    if let (Ok(url), Some(running)) = (std::env::var("MAKO_TEST_COOKIE_PROBE"), browser.running.get(id)) {
         let names = |v: &WebView| -> Vec<String> {
             v.cookies_for_url(&url).map(|c| c.iter().map(|c| c.name().to_string()).collect()).unwrap_or_default()
         };

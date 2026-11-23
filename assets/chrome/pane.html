@@ -103,16 +103,16 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
   // has no title), its detail, and a close button, always shown (buttons
   // never appear or disappear). Titles are a page's own text, so they are
   // set as text, never as markup. The rows' elements have no ids of their
-  // own, so each carries a data-ub naming it and its page or row ("pill
+  // own, so each carries a data-mako naming it and its page or row ("pill
   // e3"), by which the tests find it; the rest of the page is found by its
   // ids.
   function pill(page) {
     const el = make("pill");
-    el.dataset.ub = "pill " + page.id;
+    el.dataset.mako = "pill " + page.id;
     if (page.running) {
       const dot = document.createElement("span");
       dot.className = "dot";
-      dot.dataset.ub = "dot " + page.id;
+      dot.dataset.mako = "dot " + page.id;
       dot.title = "Running";
       el.querySelector(".slot").appendChild(dot);
     }
@@ -120,7 +120,7 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
     el.querySelector(".title").textContent = name;
     el.querySelector(".detail").textContent = page.detail;
     const close = el.querySelector(".close");
-    close.dataset.ub = "close " + page.id;
+    close.dataset.mako = "close " + page.id;
     close.setAttribute("aria-label", "Close " + name);
     button(close, { type: "close", page: page.id });
     el.addEventListener("dragstart", (e) => {
@@ -135,12 +135,12 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
   // pair the unpair button. A click anywhere else on it selects it.
   function row(r) {
     const el = make("row");
-    el.dataset.ub = "row " + r.id;
+    el.dataset.mako = "row " + r.id;
     el.classList.toggle("selected", r.selected);
     el.setAttribute("aria-current", r.selected ? "page" : "false");
     rowOf.set(el, r);
     const grip = el.querySelector(".grip");
-    grip.dataset.ub = "grip " + r.id;
+    grip.dataset.mako = "grip " + r.id;
     grip.addEventListener("dragstart", (e) => {
       e.dataTransfer.setDragImage(el, e.offsetX, e.offsetY);
       start(e, el, { kind: "row", id: r.id });
@@ -149,7 +149,7 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
     if (r.right) {
       el.appendChild(pill(r.right));
       const unpair = make("unpair");
-      unpair.dataset.ub = "unpair " + r.id;
+      unpair.dataset.mako = "unpair " + r.id;
       button(unpair, { type: "unpair", row: r.id });
       el.appendChild(unpair);
     }
@@ -256,7 +256,7 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
   }
 
   // Called by Rust with the navigator. Only displayed, never trusted back.
-  window.ub = {
+  window.mako = {
     update(state) {
       if (drag) pending = latest = state;
       else draw(state);

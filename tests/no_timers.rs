@@ -317,7 +317,7 @@ const DISGUISED_WAITS: &[(&str, &str)] = &[
     ("take_while, by Clock", "fn f(t: f64) { std::iter::repeat(()).take_while(|_| Clock::unix_secs() < t).count(); }"),
     ("recursion, by Clock", "fn f(t: f64) { if Clock::unix_secs() < t { f(t) } }"),
     ("an event sent again, by Clock", "impl Browser { fn handle(&mut self, t: f64) { if Clock::unix_secs() < t { let _ = self.proxy.send_event(AppEvent::Tick(t)); } } }"),
-    ("Clock renamed", "use untitled::ui::Clock as C; fn f(t: f64) { loop { if C::unix_secs() >= t { break; } } }"),
+    ("Clock renamed", "use mako::ui::Clock as C; fn f(t: f64) { loop { if C::unix_secs() >= t { break; } } }"),
 ];
 
 /// The same, in a listed reader (`set_aside`, in `src/ui.md`): a reader may

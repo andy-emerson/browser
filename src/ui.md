@@ -813,24 +813,6 @@ pub fn page_may_hand(url: &str) -> bool {
 }
 ```
 
-A drop on the address field opens one address in the focused row, as
-typed (M5 T12): `bar_drop` says which item of a drop the bar takes, the
-first, or none if it carried nothing. Anything with an address opens as
-if typed, files included (M5 Q10, the Human, replacing T12's "files
-dropped there do nothing"), as Chrome opens a dropped local file: a file
-from a file manager is its `file:` address, and is taken like a link or a
-URL as text, so it no longer matters whether a `file:` address arrives as
-a list of addresses or as text. Of several items dropped at once only the
-first is taken, as for links. Main then checks the item as a typed address
-(D20, `viewer::check`), and refuses a `file:`, `data:` or `blob:` link
-dragged from one of our web pages first (D147).
-
-```rust
-pub fn bar_drop(items: Vec<String>) -> Option<String> {
-    items.into_iter().next()
-}
-```
-
 The typed authority is the text up to the first `/`, `\`, `?` or `#`: the
 part that can hold credentials and the host. An `@` after one of those is in
 the path, query or fragment, and is part of the address, as in

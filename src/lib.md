@@ -1,8 +1,8 @@
-# Lib: the library crate, `untitled`
+# Lib: the library crate, `mako`
 
-The browser is two crates in one package. The binary, `untitled-browser`
+The browser is two crates in one package. The binary, `mako-browser`
 (`main.md`), opens the window, builds the web views and runs the event loop.
-This library, `untitled`, holds the parts that don't need a window: what the
+This library, `mako`, holds the parts that don't need a window: what the
 browser decides, as opposed to what it shows.
 
 Everything here is plain Rust with unit tests. `main.md` and the wrapper

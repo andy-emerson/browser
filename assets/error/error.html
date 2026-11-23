@@ -6,7 +6,7 @@
 <style>
 /* The error page (D141): ours, never a website's. Greys only, no colour
    (tests/no_colour.rs reads this page). What it says comes from the
-   browser as data (window.ubRefusal, set by its setup script) and is set
+   browser as data (window.makoRefusal, set by its setup script) and is set
    as text, never as markup. */
 :root { --bg: #f4f4f4; --text: #1e1e1e; --muted: #5e5e5e; --icon: #5e5e5e; }
 @media (prefers-color-scheme: dark) {
@@ -33,7 +33,7 @@ h1 { margin: 20px 0 12px; font-size: 24px; font-weight: 600; line-height: 1.25; 
 <script>
 "use strict";
 (() => {
-  const refusal = window.ubRefusal || {};
+  const refusal = window.makoRefusal || {};
   const text = (id, value) => { document.getElementById(id).textContent = typeof value === "string" ? value : ""; };
   text("heading", refusal.heading);
   text("address", refusal.address);

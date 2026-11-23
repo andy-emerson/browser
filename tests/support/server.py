@@ -1,4 +1,4 @@
-"""Test web server for Untitled Browser's integration checks.
+"""Test web server for Mako's integration checks.
 
 Serves plain HTTP on 8080 and HTTPS on 8443 (certificate for public.test and
 other.test). Every request is appended to the log file named by the first
@@ -9,7 +9,7 @@ argument as one JSON object per line: {"port", "host", "path", "cookie",
 public.test and other.test resolve to 127.0.0.1 in the test environment but
 are not local addresses to the browser, so they stand in for public sites.
 
-It listens on 127.0.0.1, or on the address in UB_TEST_BIND: the
+It listens on 127.0.0.1, or on the address in MAKO_TEST_BIND: the
 local-network scenario runs a second copy on a local-network address
 (192.168.77.1), with a certificate for that address and its test names, and
 both copies append to the same log.
@@ -56,7 +56,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 LOG = sys.argv[1]
 LISTS = os.path.join(os.path.dirname(os.path.abspath(LOG)), "lists")
 HOLD_LIMIT = 300
-BIND = os.environ.get("UB_TEST_BIND", "127.0.0.1")
+BIND = os.environ.get("MAKO_TEST_BIND", "127.0.0.1")
 CERT = sys.argv[2] if len(sys.argv) > 2 else None
 KEY = sys.argv[3] if len(sys.argv) > 3 else None
 lock = threading.Lock()

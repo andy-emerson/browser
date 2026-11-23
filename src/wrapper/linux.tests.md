@@ -28,11 +28,12 @@ that thread is handed back to the test, which fails with it.
 
 ```rust
 type Job = Box<dyn FnOnce() + Send>;
+type Done = mpsc::Sender<std::thread::Result<()>>;
 
 fn on_gtk_thread(job: impl FnOnce() + Send + 'static) {
-    static JOBS: OnceLock<Mutex<mpsc::Sender<(Job, mpsc::Sender<std::thread::Result<()>>)>>> = OnceLock::new();
+    static JOBS: OnceLock<Mutex<mpsc::Sender<(Job, Done)>>> = OnceLock::new();
     let jobs = JOBS.get_or_init(|| {
-        let (send, receive) = mpsc::channel::<(Job, mpsc::Sender<std::thread::Result<()>>)>();
+        let (send, receive) = mpsc::channel::<(Job, Done)>();
         std::thread::spawn(move || {
             if gtk::init().is_err() {
                 unsafe { gtk::set_initialized() };
@@ -80,7 +81,9 @@ fn addresses(given: &'static [(ContextMenuAction, &'static str)]) -> impl Fn(Con
     move |action| given.iter().find(|(a, _)| *a == action).map(|(_, s)| s.to_string())
 }
 
-fn chosen() -> (Rc<RefCell<Vec<String>>>, Rc<dyn Fn(String)>) {
+type Chosen = Rc<RefCell<Vec<String>>>;
+
+fn chosen() -> (Chosen, Rc<dyn Fn(String)>) {
     let got = Rc::new(RefCell::new(Vec::new()));
     let to = got.clone();
     (got, Rc::new(move |a| to.borrow_mut().push(a)))

@@ -54,8 +54,8 @@ sub(L, _ind + _line, "\n".join(_ind + l for l in [
     "let b2 = dialog_measure::now_ms();",
     'dialog_measure::marks(&[("brk_start", b0), ("brk_done", b1), ("set_done", b2)]);']))
 # The first draw of the box.
-sub(L, """    dialog.set_widget_name("untitled-dialog");""",
-"""    dialog.set_widget_name("untitled-dialog");
+sub(L, """    dialog.set_widget_name("mako-dialog");""",
+"""    dialog.set_widget_name("mako-dialog");
     dialog_measure::watch_draw(&dialog);""")
 # The fitting.
 sub(L, "        let (w, h) = fit(shown, width, height);",

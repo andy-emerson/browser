@@ -476,7 +476,7 @@ pub enum TerminalMessage {
 A terminal sends two kinds of text, typed (keystrokes) and pasted, with
 one limit: at most 1 MiB. The limit is also given to the terminal
 page itself (`wrapper::build_terminal` puts it in
-`window.ubLimits.maxPaste`), so the page knows the largest paste Rust will
+`window.makoLimits.maxPaste`), so the page knows the largest paste Rust will
 take.
 
 ```rust
@@ -734,7 +734,7 @@ pub struct Terminal {
 What the session tells the page: output to write, to give the keyboard to
 the terminal inside it, or that a paste went to the shell. `script` is
 each as the page's own call: output goes as base64 text to
-`window.ub.write`, since base64 has no character that could end the
+`window.mako.write`, since base64 has no character that could end the
 script's string, whatever bytes the shell writes. `Pasted` carries how
 many bytes went to the shell, markers included, for the tests' log
 (`main.md`, "Terminal messages").
@@ -751,9 +751,9 @@ pub enum ToPage {
 impl ToPage {
     pub fn script(&self) -> String {
         match self {
-            ToPage::Write(bytes) => format!("window.ub.write('{}');", base64::engine::general_purpose::STANDARD.encode(bytes)),
-            ToPage::Focus => "window.ub && window.ub.focus();".to_string(),
-            ToPage::Pasted { .. } => "window.ub.pasted();".to_string(),
+            ToPage::Write(bytes) => format!("window.mako.write('{}');", base64::engine::general_purpose::STANDARD.encode(bytes)),
+            ToPage::Focus => "window.mako && window.mako.focus();".to_string(),
+            ToPage::Pasted { .. } => "window.mako.pasted();".to_string(),
         }
     }
 }
@@ -882,7 +882,7 @@ pub struct Pty {
 `spawn` starts a shell in a new terminal of `cols` by `rows`. `program` is
 `None` for the user's default shell, which portable-pty starts as a login
 shell, or a program and its arguments, which the tests use (and `main.md`
-too, when a test run names a shell in `UB_TEST_SHELL`).
+too, when a test run names a shell in `MAKO_TEST_SHELL`).
 
 `on_output` receives everything the shell writes while the terminal is open,
 in chunks; each chunk counts as in flight until it is acknowledged with

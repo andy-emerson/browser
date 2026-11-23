@@ -2666,8 +2666,8 @@ fn a_session_holds_output_until_its_page_is_ready() {
     let mut t = Terminal::new(None);
     assert!(t.output(b"ab".to_vec()).is_none());
     assert!(t.output(b"c".to_vec()).is_none());
-    assert_eq!(scripts(t.message(TerminalMessage::Ready {})), ["window.ub.write('YWJj');"]);
-    assert_eq!(t.output(b"d".to_vec()).map(|p| p.script()).as_deref(), Some("window.ub.write('ZA==');"));
+    assert_eq!(scripts(t.message(TerminalMessage::Ready {})), ["window.mako.write('YWJj');"]);
+    assert_eq!(t.output(b"d".to_vec()).map(|p| p.script()).as_deref(), Some("window.mako.write('ZA==');"));
     assert!(Terminal::new(None).message(TerminalMessage::Ready {}).is_empty());
 }
 ```
@@ -2713,7 +2713,7 @@ fn a_session_carries_the_pages_messages_to_the_shell() {
     let mut t = Terminal::new(Some(pty));
     let mut send = |m| t.message(m).iter().map(ToPage::script).collect::<Vec<_>>();
     assert!(send(TerminalMessage::Resize { cols: 101, rows: 37 }).is_empty());
-    assert_eq!(send(TerminalMessage::Paste { data: "pasted ".into(), bracketed: false }), ["window.ub.pasted();"]);
+    assert_eq!(send(TerminalMessage::Paste { data: "pasted ".into(), bracketed: false }), ["window.mako.pasted();"]);
     assert!(send(TerminalMessage::Input { data: "typed\r".into() }).is_empty());
     let mut out = collect(&rx, "37 101");
     assert!(out.contains("got:pasted typed") && out.contains("37 101"), "{out}");
@@ -2753,7 +2753,7 @@ fn a_session_writes_the_guarded_paste() {
     let mut t = Terminal::new(Some(pty));
     assert!(collect(&rx, "READY").contains("READY"));
     let pasted = t.message(TerminalMessage::Paste { data: "a\nb\u{1B}x\u{A0}y".into(), bracketed: true });
-    assert_eq!(pasted.iter().map(ToPage::script).collect::<Vec<_>>(), ["window.ub.pasted();"]);
+    assert_eq!(pasted.iter().map(ToPage::script).collect::<Vec<_>>(), ["window.mako.pasted();"]);
     let want = prepare_paste("a\nb\u{1B}x\u{A0}y", true);
     assert_eq!(want, "\u{1B}[200~a\rbx y\u{1B}[201~", "control: 18 bytes, as the program reads");
     let hex: String = want.bytes().map(|b| format!("{b:02x}")).collect();
