@@ -177,3 +177,34 @@ fn a_dialogs_words_go_into_its_view_broken_and_whole() {
     });
 }
 ```
+
+## Home's key
+
+Home's key on Linux is Alt+Home (D169; Chrome's and Firefox's there; M5
+part 2 T7, written before its code): the Home key, or the keypad's, with
+Alt and no other modifier, whatever the lock keys (Caps Lock, Num Lock,
+which X reports as modifiers too) say. Home alone (a page's scrolling,
+the field's line start), and Home with Ctrl, Shift or Super as well, is
+not Home's key. Key values are plain numbers, so this needs no GTK. This
+fails if Home alone, or another chord, goes home, or if Num Lock or Caps
+Lock being on stops Alt+Home.
+
+```rust
+#[test]
+fn homes_key_is_alt_and_home_alone() {
+    use gdk::keys::constants as key;
+    use gdk::ModifierType as M;
+    for k in [key::Home, key::KP_Home] {
+        for locks in [M::empty(), M::LOCK_MASK, M::MOD2_MASK, M::LOCK_MASK | M::MOD2_MASK] {
+            assert!(is_home_key(&k, M::MOD1_MASK | locks), "Alt+{k:?} with {locks:?}");
+            assert!(!is_home_key(&k, locks), "{k:?} alone with {locks:?}");
+            for other in [M::CONTROL_MASK, M::SHIFT_MASK, M::SUPER_MASK, M::MOD4_MASK] {
+                assert!(!is_home_key(&k, M::MOD1_MASK | other | locks), "Alt+{other:?}+{k:?}");
+            }
+        }
+    }
+    for k in [key::End, key::Left, key::h, key::H] {
+        assert!(!is_home_key(&k, M::MOD1_MASK), "Alt+{k:?}");
+    }
+}
+```

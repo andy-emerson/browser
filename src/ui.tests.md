@@ -605,6 +605,69 @@ fn a_page_goes_back_to_the_launcher_in_its_place() {
 }
 ```
 
+### Home
+
+Home (D169; M5 part 2 T7, written before its code) makes the page `id`
+home in its place: while home is the launcher (`home_address`, until
+T9's setting), the page becomes the launcher, as New's is, keeping its id
+and its row's place, with no address and no title. A web page, a
+terminal, and one page of a row of two or three each become the
+launcher there, and the row's other pages are left as they were; the
+selection and the focus stay where they were. The launcher is home
+already, and an unknown id has no page: each is refused and changes
+nothing. This fails if Home makes a new row or id, changes another page
+(the other half of a pair, say), moves the focus, or turns a launcher
+into anything.
+
+```rust
+#[test]
+fn home_makes_the_page_the_launcher_in_its_place() {
+    let launcher = |id: &str| Page { id: id.to_string(), title: String::new(), url: String::new(), kind: Kind::Launcher };
+    for (row, id) in [("r4", "p2"), ("r1", "p1"), ("r2", "e2"), ("r2", "e1")] {
+        let mut n = sample();
+        assert!(n.select_page(row, id), "{id}");
+        let before = n.rows().to_vec();
+        let written = n.to_toml();
+        assert!(n.home(id), "{id}");
+        assert_ne!(n.to_toml(), written, "{id}: the change is written, so main saves it");
+        let i = before.iter().position(|r| r.id == row).unwrap();
+        let mut want = before.clone();
+        let at = want[i].pages.iter().position(|p| p.id == id).unwrap();
+        want[i].pages[at] = launcher(id);
+        assert_eq!(n.rows(), want.as_slice(), "{id}: only the page itself changes");
+        assert_eq!(n.selected(), Some(row), "{id}");
+        assert_eq!(focused(&n), Some(id.to_string()), "{id}");
+        let after = n.rows().to_vec();
+        assert!(!n.home(id), "{id}: the launcher is home already");
+        assert_eq!(n.rows(), after.as_slice(), "{id}");
+    }
+    let mut n = three();
+    assert!(n.select_page("t1", "a2"));
+    assert!(n.home("a2"), "the middle third of a full row");
+    let pages: Vec<_> = n.rows()[0].pages.iter().map(|p| (p.id.as_str(), p.kind)).collect();
+    assert_eq!(pages, [("a1", Kind::Page), ("a2", Kind::Launcher), ("a3", Kind::Page)]);
+    let before = n.rows().to_vec();
+    assert!(!n.home("nope"));
+    assert_eq!(n.rows(), before.as_slice());
+    let mut n = sample();
+    let id = n.new_launcher();
+    let before = n.rows().to_vec();
+    assert!(!n.home(&id), "New's launcher is home already");
+    assert_eq!(n.rows(), before.as_slice());
+}
+```
+
+Home is the launcher until the setting comes (D169: "home defaults to the
+launcher"; the setting, `settings.toml`'s home address, is T9's). This
+fails if anything else is made home before the setting exists.
+
+```rust
+#[test]
+fn home_is_the_launcher_until_the_setting() {
+    assert_eq!(home_address(), Home::Launcher);
+}
+```
+
 ### What is dropped on the launcher
 
 A page may hand the launcher a web address, but not a `file:`, `data:` or
@@ -3138,6 +3201,20 @@ fn new_is_the_bars_not_the_panes() {
 }
 ```
 
+Home is the bar's too (D169, M5 part 2 T7): its Home button sends
+`home`, which names nothing (Home acts on the active viewer), so a field
+is dropped like any unknown one; the pane can't send it. This fails if
+the bar's `home` is dropped, takes a field, or parses from the pane.
+
+```rust
+#[test]
+fn home_is_the_bars() {
+    assert_eq!(parse(r#"{"type":"home"}"#), Some(ChromeMessage::Home {}));
+    assert_eq!(parse(r#"{"type":"home","page":"e1"}"#), None);
+    assert_eq!(parse_pane(r#"{"type":"home"}"#), None);
+}
+```
+
 Malformed JSON, and JSON that isn't an object, are dropped. This fails if
 `parse` panics on, or accepts, text that isn't a message.
 
@@ -4265,6 +4342,36 @@ fn a_failed_loads_error_page_state_can_reload() {
     let refused = BarPage { url: "hello".into(), can_go_back: true, refused: true, ..BarPage::default() };
     assert!(!bar_of(Some("r1"), refused).can_reload);
     assert!(!bar_of(Some("r4"), BarPage { url: "https://p2.example/".into(), ..BarPage::default() }).can_reload);
+}
+```
+
+The bar's Home button (D169, M5 part 2 T7, written before its code) can
+be pressed while there is an active viewer that isn't home already: a
+web page (running or not), a terminal, either half of a pair, and an
+error page over any of them (Home replaces what is under it). It is
+greyed on the launcher, which is home while home is the launcher
+(`home_address`), and with nothing selected, where there is no viewer to
+turn into home. Buttons never appear or disappear (D121): greyed, it is
+still there. This fails if `can_go_home` is set on the launcher or the
+empty view, or not set for any other viewer.
+
+```rust
+#[test]
+fn the_bar_can_go_home_from_any_viewer_but_home() {
+    let page = BarPage { url: "https://p2.example/".into(), ..BarPage::default() };
+    assert!(bar_of(Some("r4"), page).can_go_home, "a web page");
+    assert!(bar_of(Some("r4"), BarPage::default()).can_go_home, "a web page with no view");
+    assert!(bar_of(Some("r1"), BarPage::default()).can_go_home, "a terminal");
+    let mut ui = sample_ui();
+    assert!(ui.rows.select_page("r2", "e2"));
+    assert!(ui.bar(BarPage::default(), false, "").unwrap().can_go_home, "a pair's second half");
+    let refused = BarPage { url: "hello".into(), refused: true, ..BarPage::default() };
+    assert!(bar_of(Some("r4"), refused).can_go_home, "an error page over a web page");
+    assert!(!bar_of(None, BarPage::default()).can_go_home, "nothing selected");
+    let mut ui = sample_ui();
+    ui.rows.new_launcher();
+    let s = ui.bar(BarPage::default(), false, "").unwrap();
+    assert!(s.empty_page && !s.can_go_home, "the launcher is home: {s:?}");
 }
 ```
 

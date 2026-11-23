@@ -12772,11 +12772,12 @@ def shield_shown(items):
 
 # M5 T2 (D171, which changes D131): the bar's controls, left to right, are
 # the rows-pane button, Back, Forward, Reload (Stop while a page loads),
-# New, the address field, the shield, Downloads. The shield is a button of
+# Home (M5 part 2 T7, D169: right after Reload, Chrome's place; D171
+# didn't place it), New, the address field, the shield, Downloads. The shield is a button of
 # the bar outside the field, right of it, first; the notice icon stays
 # inside the field at its right end (D141; D171 doesn't move it). The
 # rows-pane button is button#rows; its icon is a sidebar (D180), not ☰.
-BAR_ORDER = ["button#rows", "button#back", "button#forward", "button#reload", "button#new", "field",
+BAR_ORDER = ["button#rows", "button#back", "button#forward", "button#reload", "button#home", "button#new", "field",
              "shield", "button#downloads"]
 
 
@@ -12893,14 +12894,15 @@ BO_PAGE = "http://localhost:8080/bb-one"
 def scenario_bar_order():
     """M5 T2 (D171, D180, D121): the bar's layout. In every state the run
     passes through, the bar's visible controls, left to right, are the
-    rows-pane button, Back, Forward, Reload, New, the address field, the
-    shield, Downloads (bar_order), none overlapping the next; the shield is
+    rows-pane button, Back, Forward, Reload, Home (M5 part 2 T7), New, the
+    address field, the shield, Downloads (bar_order), none overlapping the
+    next; the shield is
     outside the field, right of it, first (shield_placed); and the notice
     icon is inside the field at its right end, as D141 put it (D171
     doesn't move it). The states: the empty view at launch; a web page
     loaded; the pane opened by a real click on the rows-pane button (it
     keeps its job); a terminal focused; the launcher (its field open for
-    typing). Buttons don't appear or disappear (D121), so the same eight
+    typing). Buttons don't appear or disappear (D121), so the same nine
     are there in each. The rows-pane button, as the bar's page ships it,
     is named "Rows" (not "Menu": D180 gives Linux a ☰ menu of its own) and
     its icon is a sidebar, not ☰ (rows_button_icon).
@@ -12908,7 +12910,8 @@ def scenario_bar_order():
     What fails on the code before T2: the first button is button#menu,
     Downloads sits left of the field between Reload and New, and the
     shield is inside the field at its left end; the button is named
-    "Menu", its icon three lines (☰)."""
+    "Menu", its icon three lines (☰). Before T7: no Home between Reload
+    and New."""
     seen = {}
 
     def drive(st):
@@ -12942,7 +12945,7 @@ def scenario_bar_order():
     for state in ("empty", "page", "pane open", "terminal", "launcher"):
         items = seen.get(state)
         ok, what = bar_order(items)
-        check(f"{label}: left to right: rows pane, Back, Forward, Reload, New, the field, the shield, Downloads "
+        check(f"{label}: left to right: rows pane, Back, Forward, Reload, Home, New, the field, the shield, Downloads "
               f"(D171) ({state})", ok, what)
         ok, what = shield_placed(items)
         check(f"{label}: the shield is outside the field, right of it, first (D171) ({state})", ok, what)
@@ -15798,6 +15801,368 @@ def scenario_new_on_bar():
     arr = (seen.get("arrange") or {}).get("detail") or {}
     check(f"{label}: from the empty view, the bar's New opens a launcher (e1 in a new row e2), selected and focused",
           seen.get("entry") == "e1" and arr.get("selected") == "e2" and arr.get("focus") == "e1", (seen.get("entry"), arr))
+
+
+# ------------------------------------------------------------- Home (D169)
+#
+# M5 part 2 T7, written before its code. Home turns the active viewer into
+# home, which is the launcher until T9's setting gives it an address: the
+# same launcher New opens (D118), in the active viewer's place (a web page,
+# a terminal, or one page of a row of two or three), keeping its id and
+# its row. The bar's Home button is right after Reload (Chrome's place;
+# BAR_ORDER), button#home, aria-label "Home", greyed (disabled) where
+# there is nothing to turn into home: on the launcher, and in the empty
+# view. Its message is the bar's `home`, logged as chrome-message "Home".
+# Home's key on Linux is Alt+Home (Chrome's and Firefox's), the browser's
+# before the page, but a terminal's own while it holds the keyboard
+# (D166); the browser logs a command a key gives it as
+#   command {command}   "home" (T4's event, the same name)
+# and acts on it.
+
+HOME_A = "http://localhost:8080/home-a"
+HOME_B = "http://localhost:8080/home-b"
+HOME_C = "http://localhost:8080/home-c"
+HOME_TYPED = "http://localhost:8080/home-typed"
+BAR_HOME = "button#home"
+
+
+def home_button():
+    """The Home button as the bar's page ships it
+    (assets/chrome/index.html, the bytes the browser embeds): its
+    aria-label, and its icon's shapes (tag, attributes). None for the
+    label if there is no button#home."""
+    from html.parser import HTMLParser
+
+    class Find(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.depth, self.label, self.shapes = 0, None, []
+
+        def handle_starttag(self, tag, attrs):
+            a = dict(attrs)
+            if tag == "button" and a.get("id") == "home":
+                self.depth, self.label = 1, a.get("aria-label")
+            elif self.depth:
+                self.depth += 1
+                self.shapes.append((tag, a))
+
+        def handle_endtag(self, tag):
+            if self.depth:
+                self.depth -= 1
+
+        def handle_startendtag(self, tag, attrs):
+            self.handle_starttag(tag, attrs)
+            self.handle_endtag(tag)
+    f = Find()
+    f.feed((ROOT / "assets/chrome/index.html").read_text())
+    return f.label, f.shapes
+
+
+def bar_raw(st, label):
+    """Sends ["bar-rects", label] and waits for its answer: the raw items,
+    by name ({name: item}, with its `disabled`), or None."""
+    t = st.send("bar-rects", label)
+    e = logged(lambda e: e["event"] == "bar-rects" and e["detail"]["label"] == label, f"the bar's elements ({label})",
+               after=t)
+    items = e and e["detail"]["items"]
+    return {bar_item_name(i): i for i in items if isinstance(i, dict)} if isinstance(items, list) else None
+
+
+def home_state(raw):
+    """What a bar_raw answer shows of the Home button: "enabled",
+    "disabled", "hidden" (there but not visible) or "missing"."""
+    item = (raw or {}).get(BAR_HOME)
+    if not item:
+        return "missing"
+    if item.get("visible") is not True:
+        return "hidden"
+    return "disabled" if item.get("disabled") else "enabled"
+
+
+def click_bar_home(st, wid, label):
+    """A real click on the bar's Home, where the bar's page says it is (read
+    with bar-rects, labelled `label`), then the pointer moved into the
+    content area. Returns (the click's time or None, the raw items)."""
+    raw = bar_raw(st, label)
+    item = (raw or {}).get(BAR_HOME) or {}
+    r = item.get("rect")
+    if not (item.get("visible") is True and isinstance(r, list) and len(r) == 4):
+        return None, raw
+    t = time.time()
+    xdo("mousemove", "--window", wid, str(int(r[0] + r[2] / 2)), str(int(r[1] + r[3] / 2)), "click", "1")
+    xdo("mousemove", "--window", wid, "700", "500")
+    return t, raw
+
+
+def made_home(entry, after, what):
+    """Waits for `entry`'s launcher view to be made and ready (Home's
+    launcher in its place). Returns the launcher-ready event, or None."""
+    opened = logged(is_event("entry-opened", entry=entry, kind="launcher"), f"{entry} made the launcher ({what})",
+                    after=after)
+    return opened and logged(is_event("launcher-ready", entry=entry), f"{entry}'s launcher ready ({what})",
+                             after=opened["t"])
+
+
+def pane_row_pages(detail, row):
+    """A `pane` event's row `row` as [(page id, title, detail)], or None."""
+    for r in (detail or {}).get("rows", []):
+        if r.get("id") == row:
+            return [(p.get("id"), p.get("title"), p.get("detail")) for p in row_pages(r)]
+    return None
+
+
+def scenario_home():
+    """M5 part 2 T7 (D169): the bar's Home, by real clicks.
+
+    1. Rows from a file: e2 (e1, /home-a) and a pair e5 (e3 /home-b, e4
+       /home-c). e2 selected and loaded: Home is on the bar right after
+       Reload (bar_order), enabled. A click on it sends the bar's Home
+       (and nothing else), ends e1's web view and makes e1 the launcher in
+       its place (row e2, selected, e1 focused and shown alone); the pane
+       shows e1 as New's launcher ("New", "Launcher"); Home is greyed
+       there, and the bar's `home` sent again changes nothing; an address
+       typed with no click opens in e1, as on New's launcher.
+    2. The pair: e4, its second half, focused; Home makes e4 the launcher
+       in its half: e3 keeps its view (not stopped), the row shows e3 then
+       e4, e4 focused; the pane shows the row as e3, then the launcher.
+       navigator.toml keeps it: row e5's pages e3 (a page) and e4 (the
+       launcher), and row e2's e1 the page typed.
+    3. From the empty view, a terminal (e1 in row e2, by New and the
+       launcher's Terminal button): Home is enabled; a click ends the
+       terminal and makes e1 the launcher in its place; the bar no longer
+       shows a terminal and opens its field (the launcher's state); the
+       launcher's Terminal button then makes a terminal there again. In
+       the empty view itself, before, Home is greyed.
+
+    What fails on the code before T7: there is no Home button (every click
+    and every bar-order check with Home fails)."""
+    reset_server_log()
+    label = "Home"
+    name, shapes = home_button()
+    check(f"{label}: the bar's page has a Home button, aria-label \"Home\"", name == "Home", name)
+    svgs = [a for t, a in shapes if t == "svg"]
+    marks = [(t, a) for t, a in shapes if t in ("path", "rect", "circle", "line", "polyline", "polygon")]
+    check(f"{label}: its icon is a stroke icon as the others' (an svg of shapes, no fill or colour of its own)",
+          len(svgs) == 1 and marks and not any(k in a for _, a in marks for k in ("fill", "stroke", "style"))
+          and not any(k in svgs[0] for k in ("fill", "stroke", "style")), shapes)
+
+    data = WORK / f"home-page-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", HOME_A, "page"), None), ("e5", ("e3", HOME_B, "page"), ("e4", HOME_C, "page"))])
+    seen = {}
+
+    def page_run(st):
+        wid = window_id()
+        t = time.time()
+        if not (wid and bar_ready() and handled(st, "pane", {"type": "select", "row": "e2"})
+                and logged(loaded("e1"), "e1 to load", after=t) and bar_shows(HOME_A, after=t)):
+            return
+        seen["page"] = bar_raw(st, "home page")
+        seen["page order"] = bar_rects(st, "home page order")
+        t, _ = click_bar_home(st, wid, "home page click")
+        seen["t_home"] = t
+        if t is None or not made_home("e1", t, "from a page"):
+            return
+        seen["arrange"] = logged(lambda e: e["event"] == "arrange" and e["detail"]["focus"] == "e1"
+                                 and "e1" in e["detail"]["running"], "e1's launcher arranged", after=t)
+        sent = logged(lambda e: e["event"] == "address" and e["detail"]["empty"] is True, "the bar told the launcher",
+                      after=t)
+        if not (sent and bar_ran(sent)):
+            return
+        seen["launcher"] = bar_raw(st, "home launcher")
+        seen["launcher order"] = bar_rects(st, "home launcher order")
+        seen["t_again"] = t = time.time()
+        if handled(st, "bar", {"type": "home"}):
+            watch_on(t, 1.0)  # the subject: nothing is stopped or made in that span
+        seen["t_type"] = time.time()
+        xdo("type", "--delay", "15", "localhost:8080/home-typed")  # --delay: input pacing, not a wait
+        xdo("key", "Return")
+        if not logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"] and e["detail"]["entry"] == "e1"
+                      and e["detail"]["url"] == HOME_TYPED, "the typed address to load in e1", after=seen["t_type"]):
+            return
+        # 2. The pair's second half.
+        # The pane's select of one page (D176's pill click): its Debug form
+        # names the page as Some("e4"), which handled() doesn't match, so
+        # the focus it gives is waited for instead.
+        t = st.send("pane", {"type": "select", "row": "e5", "page": "e4"})
+        if not (logged(loaded("e4"), "e4 to load", after=t) and logged(loaded("e3"), "e3 to load", after=t)
+                and logged(lambda e: e["event"] == "arrange" and e["detail"]["focus"] == "e4", "e4 focused", after=t)
+                and bar_shows(HOME_C, after=t)):
+            return
+        seen["t_pair"] = t = time.time()
+        seen["pair"] = bar_raw(st, "home pair")
+        t, _ = click_bar_home(st, wid, "home pair click")
+        seen["t_pair_home"] = t
+        if t is None or not made_home("e4", t, "from a pair's half"):
+            return
+        seen["pair arrange"] = logged(lambda e: e["event"] == "arrange" and e["detail"]["focus"] == "e4"
+                                      and "e4" in e["detail"]["running"], "e4's launcher arranged", after=t)
+        seen["t_end"] = time.time()
+
+    log = steps_run(None, page_run, data_dir=data)
+    ev = events(log)
+    t_home, t_again, t_type = seen.get("t_home"), seen.get("t_again"), seen.get("t_type")
+    for state in ("page order", "launcher order"):
+        ok, what = bar_order(seen.get(state))
+        check(f"{label}: the bar's order with Home after Reload (D171, Chrome's place) ({state})", ok, what)
+    check(f"{label}: Home is enabled on a web page", home_state(seen.get("page")) == "enabled", home_state(seen.get("page")))
+    check(f"{label}: control: Home was clicked on the page", t_home is not None)
+    msgs = [e["detail"]["message"] for e in ev if e["event"] == "chrome-message" and t_home is not None
+            and t_home <= e["t"] < (t_again or float("inf"))]
+    check(f"{label}: the click sends the bar's Home, and only it", msgs == ["Home"], msgs)
+    stopped = [e["detail"]["entry"] for e in ev if e["event"] == "entry-stopped" and t_home is not None
+               and t_home <= e["t"] < (t_again or float("inf"))]
+    check(f"{label}: from a page: e1's web view ends", stopped == ["e1"], stopped)
+    arr = (seen.get("arrange") or {}).get("detail") or {}
+    check(f"{label}: from a page: e1 is the launcher in its place, row e2 selected, e1 shown alone and focused",
+          arr.get("selected") == "e2" and arr.get("shown") == ["e1"] and arr.get("focus") == "e1", arr)
+    pane = last_pane(ev, t_home, t_again)
+    check(f"{label}: from a page: the pane shows row e2 as New's launcher (\"New\", \"Launcher\")",
+          pane_row_pages(pane, "e2") == [("e1", "New", "Launcher")], pane_row_pages(pane, "e2"))
+    check(f"{label}: Home is greyed on the launcher (it is home already), and still there (D121)",
+          home_state(seen.get("launcher")) == "disabled", home_state(seen.get("launcher")))
+    again = [e for e in ev if t_again is not None and t_again <= e["t"] < (t_type or float("inf"))
+             and e["event"] in ("entry-stopped", "entry-opened")]
+    check(f"{label}: the bar's home on the launcher changes nothing", t_again is not None and again == [],
+          [(e["event"], e["detail"]) for e in again])
+    typed = [e["detail"].get("entry") for e in ev if e["event"] == "page-load" and e["detail"]["started"]
+             and t_type is not None and e["t"] >= t_type and e["detail"]["url"] == HOME_TYPED]
+    check(f"{label}: Home's launcher is New's: an address typed with no click opens in e1", typed[:1] == ["e1"], typed)
+    t_ph = seen.get("t_pair_home")
+    check(f"{label}: Home is enabled on a pair's half", home_state(seen.get("pair")) == "enabled",
+          home_state(seen.get("pair")))
+    stopped = [e["detail"]["entry"] for e in ev if e["event"] == "entry-stopped" and t_ph is not None and e["t"] >= t_ph]
+    check(f"{label}: from a pair's half: only e4's view ends (e3 keeps its)", t_ph is not None and stopped == ["e4"],
+          stopped)
+    arr = (seen.get("pair arrange") or {}).get("detail") or {}
+    check(f"{label}: from a pair's half: the row shows e3 then e4, e4 the launcher, focused",
+          arr.get("selected") == "e5" and arr.get("shown") == ["e3", "e4"] and arr.get("focus") == "e4"
+          and "e3" in (arr.get("running") or []), arr)
+    pane = last_pane(ev, t_ph) if t_ph is not None else None
+    rows = pane_row_pages(pane, "e5")
+    check(f"{label}: from a pair's half: the pane shows e3 as it was, then the launcher",
+          bool(rows) and len(rows) == 2 and rows[0][0] == "e3" and rows[0][1:] != ("New", "Launcher")
+          and rows[1] == ("e4", "New", "Launcher"), rows)
+    nav = read_nav(data) or {}
+    saved = {r.get("id"): [(p.get("id"), p.get("kind"), p.get("url", "")) for p in
+                           [saved_page(r, i) for i in range(3)] if p] for r in nav.get("row", []) if isinstance(r, dict)}
+    check(f"{label}: navigator.toml keeps it: e5 holds e3 (a page) and e4 (the launcher), e2 the page typed",
+          saved.get("e5") == [("e3", "page", HOME_B), ("e4", "launcher", "")]
+          and saved.get("e2") == [("e1", "page", HOME_TYPED)], saved)
+
+    # 3. A terminal.
+    data = WORK / f"home-terminal-{time.time_ns()}"
+    data.mkdir(parents=True, exist_ok=True)
+    seen = {}
+
+    def terminal_run(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        seen["empty"] = bar_raw(st, "home empty")
+        if not new_terminal(st, "e1"):
+            return
+        sent = logged(lambda e: e["event"] == "address" and e["detail"]["terminal"] is True, "the bar told the terminal")
+        if not (sent and bar_ran(sent)):
+            return
+        seen["terminal"] = bar_raw(st, "home terminal")
+        t, _ = click_bar_home(st, wid, "home terminal click")
+        seen["t_home"] = t
+        if t is None or not made_home("e1", t, "from a terminal"):
+            return
+        seen["address"] = logged(lambda e: e["event"] == "address" and e["detail"]["empty"] is True,
+                                 "the bar told the launcher", after=t)
+        seen["t_again"] = t = press_terminal_button(st, "home terminal again")
+        seen["again"] = t and logged(is_event("entry-opened", entry="e1", kind="terminal"),
+                                     "the Terminal button to make e1 a terminal again", after=t)
+
+    log = steps_run(None, terminal_run, data_dir=data, extra={"MAKO_TEST_SHELL": BASH})
+    ev = events(log)
+    t_home, t_again = seen.get("t_home"), seen.get("t_again")
+    check(f"{label}: Home is greyed in the empty view (nothing to turn into home), and still there (D121)",
+          home_state(seen.get("empty")) == "disabled", home_state(seen.get("empty")))
+    check(f"{label}: Home is enabled on a terminal", home_state(seen.get("terminal")) == "enabled",
+          home_state(seen.get("terminal")))
+    stopped = [e["detail"]["entry"] for e in ev if e["event"] == "entry-stopped" and t_home is not None
+               and t_home <= e["t"] < (t_again or float("inf"))]
+    check(f"{label}: from a terminal: its view and shell end", stopped == ["e1"], stopped)
+    addr = (seen.get("address") or {}).get("detail") or {}
+    check(f"{label}: from a terminal: the bar shows the launcher in its place (no terminal, its field open)",
+          addr.get("empty") is True and addr.get("terminal") is False, addr)
+    pane = last_pane(ev, t_home, t_again) if t_home is not None else None
+    check(f"{label}: from a terminal: the pane shows row e2 as New's launcher",
+          pane_row_pages(pane, "e2") == [("e1", "New", "Launcher")], pane_row_pages(pane, "e2"))
+    check(f"{label}: from a terminal: Home's launcher is New's: its Terminal button makes a terminal there again",
+          bool(seen.get("again")), t_again)
+
+
+def scenario_home_key():
+    """M5 part 2 T7 (D169, D166): Home's key on Linux, Alt+Home (Chrome's
+    and Firefox's), by real key presses. A page (e1, /home-a, row e2) with
+    the keyboard (clicked): Home alone is the page's (no command, nothing
+    made); Alt+Home is the browser's: it logs the command home and makes
+    e1 the launcher in its place. Then the launcher's Terminal button makes
+    e1 a terminal; with the terminal holding the keyboard, Alt+Home is the
+    terminal's (D166: the terminal gets every key while it is active): its
+    page sends the shell the key's bytes (terminal-input), no command is
+    logged, and the terminal stays.
+
+    What fails on the code before T7: Alt+Home does nothing in the page."""
+    reset_server_log()
+    data = WORK / f"home-key-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", HOME_A, "page"), None)])
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        t = time.time()
+        if not (wid and bar_ready() and handled(st, "pane", {"type": "select", "row": "e2"})
+                and logged(loaded("e1"), "e1 to load", after=t)):
+            return
+        t = time.time()
+        xdo("mousemove", "--window", wid, "600", "450", "click", "1")
+        if not logged(is_event("view-clicked", page="e1"), "the click on the page", after=t):
+            return
+        seen["t_plain"] = t = time.time()
+        xdo("key", "Home")
+        watch_on(t, 1.0)  # the subject: Home alone gives no command in that span
+        seen["t_alt"] = t = time.time()
+        xdo("key", "alt+Home")
+        seen["command"] = logged(lambda e: e["event"] == "command" and e["detail"]["command"] == "home",
+                                 "Alt+Home's command", after=t)
+        if not (seen["command"] and made_home("e1", t, "Alt+Home in a page")):
+            return
+        t = press_terminal_button(st, "home key terminal")
+        made = t and logged(is_event("entry-opened", entry="e1", kind="terminal"), "e1 a terminal", after=t)
+        if not (made and logged(is_event("terminal-ready", entry="e1"), "the terminal ready", after=made["t"])
+                and logged(lambda e: e["event"] == "arrange" and e["detail"]["focus"] == "e1", "the terminal focused",
+                           after=made["t"])):
+            return
+        seen["t_term"] = t = time.time()
+        xdo("key", "alt+Home")
+        seen["input"] = logged(is_event("terminal-input", entry="e1"), "Alt+Home's bytes to the shell", after=t)
+        watch_on(t, 1.0)  # the subject: no command, nothing stopped in that span
+        seen["t_end"] = time.time()
+
+    log = steps_run(None, drive, data_dir=data, extra={"MAKO_TEST_SHELL": BASH})
+    ev = events(log)
+    label = "Home's key"
+    a, b = seen.get("t_plain"), seen.get("t_alt")
+    plain = [e for e in ev if a is not None and b is not None and a <= e["t"] < b
+             and e["event"] in ("command", "entry-opened", "entry-stopped")]
+    check(f"{label}: Home alone in a page is the page's: no command, nothing made", a is not None and b is not None
+          and plain == [], [(e["event"], e["detail"]) for e in plain])
+    check(f"{label}: Alt+Home in a page is Home: the command home", bool(seen.get("command")))
+    stopped = [e["detail"]["entry"] for e in ev if e["event"] == "entry-stopped" and b is not None
+               and b <= e["t"] < (seen.get("t_term") or float("inf"))]
+    check(f"{label}: ... e1's web view ends and e1 is the launcher in its place",
+          stopped[:1] == ["e1"] and any(e["event"] == "entry-opened" and e["detail"] == {"entry": "e1", "kind": "launcher"}
+                                         for e in ev if b is not None and e["t"] >= b), stopped)
+    t0, t1 = seen.get("t_term"), seen.get("t_end")
+    during = [e for e in ev if t0 is not None and t1 is not None and t0 <= e["t"] <= t1]
+    check(f"{label}: control: the terminal step was reached", t1 is not None)
+    check(f"{label}: Alt+Home in a terminal is the terminal's: its bytes go to the shell", bool(seen.get("input")))
+    taken = [(e["event"], e["detail"]) for e in during if e["event"] in ("command", "entry-stopped", "entry-opened")]
+    check(f"{label}: ... no command, and the terminal stays", t1 is not None and taken == [], taken)
 
 
 # ------------------------------------------------------------ anchoring (D127)
@@ -21529,6 +21894,8 @@ SCENARIOS = {
     "new-page": scenario_new_page,
     "bar-drops": scenario_bar_drops,
     "new-on-bar": scenario_new_on_bar,
+    "home": scenario_home,
+    "home-key": scenario_home_key,
     "blocklists": scenario_blocklists,
     "blocklists-document": scenario_blocklists_document,
     "blocklists-popups": scenario_blocklists_popups,
