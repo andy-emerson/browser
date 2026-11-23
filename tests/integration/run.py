@@ -7043,8 +7043,13 @@ def scenario_dimming():
             dark = places("e9")
             seen["dark-scheme"] = shows(lambda: outline_read(wid, dark), lambda v: outlined(v, 0, grey=OUTLINE_ON_DARK),
                                         "the dark-scheme page outlined in light grey")
+            # Read once the page has painted: before that the view shows
+            # GTK's window colour (seen: (246, 245, 244)), neither the
+            # page's dark ground nor white.
             mid = dark and outline_points(dark[0])[1]
-            seen["dark-ground"] = mid and XCONN.rgb(wid, [mid])
+            seen["dark-ground"] = mid and shows(lambda: XCONN.rgb(wid, [mid]),
+                                                lambda v: bool(v) and v[0] is not None and (max(v[0]) <= 60 or min(v[0]) >= 250),
+                                                "the dark-scheme page painted")
     log = steps_run(None, with_setup([("pane", {"type": "move-page", "page": "e3", "row": "e2", "at": 1}),
                                       ("pane", {"type": "select", "row": "e2"})], drive), data_dir=data, stop_after=True)
     ev = events(log)
