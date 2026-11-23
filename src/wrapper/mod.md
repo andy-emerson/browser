@@ -277,8 +277,8 @@ because a download outlives the page that started it;
 key (Linux: the container's keys, `linux.md`, "The keys") or its menu
 item (the Mac: `macos.md`, "The menu bar");
 `FolderChosen`, the system's folder chooser answered (`Container::choose_folder`,
-for the settings' Downloads folder, D180): the folder chosen, or none
-when the user cancelled;
+for the settings' Downloads folder, D180): the folder chosen, a place
+with no local path, or a cancel (`ui::FolderChoice`);
 `Quit`, sent when the operating system asks the browser to end (a
 termination signal; see "The program" in `main.md`); `Wake`, sent when
 the system has woken from sleep (`watch_wake`; see "Lifecycle triggers" in
@@ -304,7 +304,7 @@ pub enum AppEvent {
     Download { id: u64, event: DownloadEvent },
     Born,
     Command(ui::Command),
-    FolderChosen(Option<PathBuf>),
+    FolderChosen(ui::FolderChoice),
     Quit,
     Wake,
     Lists(ListsEvent),

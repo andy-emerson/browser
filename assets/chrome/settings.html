@@ -103,10 +103,13 @@ button:focus-visible, input[type="checkbox"]:focus-visible { outline: 2px solid 
   // Called by Rust. Only displayed, never trusted back.
   window.mako = {
     update(next) {
+      const was = state && state.home;
       state = next;
-      // A field being edited keeps what the user typed; otherwise it shows
-      // the setting.
-      if (document.activeElement !== home || next.noticeFor !== "home") home.value = next.home;
+      // The Home field keeps what the user is typing while it has the
+      // keyboard, whatever else the state brings (the block lists' answers,
+      // a folder chosen), until the setting itself changes, when it shows
+      // the address as kept (review round 1).
+      if (document.activeElement !== home || next.home !== was) home.value = next.home;
       showNotice($("home-notice"), next.noticeFor === "home" ? next.notice : "");
       $("downloads-folder").textContent = next.downloads || "The system's Downloads folder";
       showNotice($("downloads-notice"), next.noticeFor === "downloads" ? next.notice : "");

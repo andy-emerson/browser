@@ -1019,7 +1019,9 @@ panel (`NSOpenPanel`), choosing folders only, one, with New Folder, run
 as a sheet on the browser's window (`beginSheetModalForWindow:completionHandler:`),
 as Safari asks for its downloads folder. A sheet doesn't block the event
 loop. Its answer comes to the completion handler: the folder's URL for
-`NSModalResponseOK` (1), none otherwise; its path is handed on (`done`).
+`NSModalResponseOK` (1), a cancel otherwise; its path is handed on
+(`done`), or, for a URL that isn't a file's (`isFileURL`) or has no path,
+that it isn't local, which main refuses with a notice.
 One sheet at a time on the window (`attachedSheet`, as Print's): a second
 Choose… while one is up does nothing, logged as skipped. Public API only
 (D160): `NSOpenPanel`'s documented calls. The test log has
@@ -1031,7 +1033,8 @@ built.
 
 ```rust
 impl Container {
-    pub fn choose_folder(&self, title: &str, start: Option<&Path>, done: impl Fn(Option<PathBuf>) + 'static) {
+    pub fn choose_folder(&self, title: &str, start: Option<&Path>, done: impl Fn(mako::ui::FolderChoice) + 'static) {
+        use mako::ui::FolderChoice;
         let window = self.window.ns_window() as *mut AnyObject;
         let sheet: *mut AnyObject = unsafe { msg_send![window, attachedSheet] };
         if !sheet.is_null() {
@@ -1053,11 +1056,15 @@ impl Container {
             let handler = RcBlock::new(move |response: isize| {
                 let folder = if response == 1 {
                     let url: *mut NSURL = msg_send![&*answered, URL];
-                    url.as_ref().and_then(|u| u.path()).map(|p| PathBuf::from(p.to_string()))
+                    let local = url.as_ref().filter(|u| u.isFileURL());
+                    match local.and_then(|u| u.path()) {
+                        Some(p) => FolderChoice::Folder(PathBuf::from(p.to_string())),
+                        None => FolderChoice::NotLocal,
+                    }
                 } else {
-                    None
+                    FolderChoice::Cancelled
                 };
-                crate::testlog::event!("folder-chooser", { "state": "closed", "path": folder.as_ref().map(|p| p.display().to_string()) });
+                crate::testlog::event!("folder-chooser", { "state": "closed", "answer": format!("{folder:?}") });
                 done(folder);
             });
             let _: () = msg_send![&*panel, beginSheetModalForWindow: window, completionHandler: &*handler];

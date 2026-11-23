@@ -1055,7 +1055,7 @@ impl Browser {
             Event::UserEvent(AppEvent::Download { id, event }) => self.download_changed(id, event),
             Event::UserEvent(AppEvent::Born) => self.adopt(),
             Event::UserEvent(AppEvent::Command(command)) => self.command(command),
-            Event::UserEvent(AppEvent::FolderChosen(folder)) => self.folder_chosen(folder),
+            Event::UserEvent(AppEvent::FolderChosen(choice)) => self.folder_chosen(choice),
             Event::UserEvent(AppEvent::Lists(event)) => self.handle_lists(event),
             #[cfg(feature = "test-hooks")]
             Event::UserEvent(AppEvent::Step(target, message)) => return run_live_step(self, &target, message),
@@ -2525,7 +2525,8 @@ over the window that doesn't block the event loop), starting at the
 folder downloads go to now. Its answer comes to the event loop as
 `AppEvent::FolderChosen` (`folder_chosen`). In a test-hooks build,
 `MAKO_TEST_FOLDER_CHOICE` names, as a JSON list, the folders the chooser
-answers in turn (an empty one for a cancel), as if chosen, sent through
+answers in turn (an empty one for a cancel, and an address, `smb://…`,
+for a place with no local path), as if chosen, sent through
 the event loop as the real chooser's answer is, and logged as
 `folder-chooser` with the state `hook`; once they run out, the real
 chooser shows (the system's dialog can't be scripted through its file
@@ -2539,7 +2540,7 @@ impl Browser {
         let send = move |folder| drop(proxy.send_event(AppEvent::FolderChosen(folder)));
         #[cfg(feature = "test-hooks")]
         if let Some(answer) = test_folder_choice() {
-            testlog::event!("folder-chooser", { "state": "hook", "path": answer.as_ref().map(|p| p.display().to_string()) });
+            testlog::event!("folder-chooser", { "state": "hook", "answer": format!("{answer:?}") });
             send(answer);
             return;
         }
@@ -2550,7 +2551,7 @@ impl Browser {
 
 ```rust
 #[cfg(feature = "test-hooks")]
-fn test_folder_choice() -> Option<Option<PathBuf>> {
+fn test_folder_choice() -> Option<ui::FolderChoice> {
     use std::collections::VecDeque;
     static LEFT: std::sync::Mutex<Option<VecDeque<String>>> = std::sync::Mutex::new(None);
     let mut left = LEFT.lock().ok()?;
@@ -2561,29 +2562,38 @@ fn test_folder_choice() -> Option<Option<PathBuf>> {
             .unwrap_or_default()
             .into()
     });
-    queue.pop_front().map(|p| (!p.is_empty()).then(|| PathBuf::from(p)))
+    queue.pop_front().map(|p| match p {
+        p if p.is_empty() => ui::FolderChoice::Cancelled,
+        p if p.contains("://") => ui::FolderChoice::NotLocal,
+        p => ui::FolderChoice::Folder(PathBuf::from(p)),
+    })
 }
 ```
 
 The chooser's answer: a cancel changes nothing. A folder chosen is taken
-only if downloads can be written to it (`ui::writable_folder`: a folder
-the user can't write to, or a read-only disk, is refused) and its path
-can be kept in `settings.toml`'s text (valid UTF-8); otherwise the page
-says why, and the folder stays as it was. The page's notice is set only
+only if downloads can be written to it and its path can be kept in
+`settings.toml`'s text (`ui::downloads_choice`: a folder the user can't
+write to, a read-only disk, a path not valid UTF-8 are refused), and a
+place with no local path (a network share) is refused; otherwise the
+page says why, and the folder stays as it was. The page's notice is set only
 while the page is open; the chooser may answer after it was closed, and
 then a good folder is still taken, as the user chose it.
 
 ```rust
 impl Browser {
-    fn folder_chosen(&mut self, folder: Option<PathBuf>) {
-        let Some(folder) = folder else { return };
-        let checked = match folder.to_str() {
-            None => Err("its name can't be written in settings.toml".to_string()),
-            Some(_) => ui::writable_folder(&folder),
+    fn folder_chosen(&mut self, choice: ui::FolderChoice) {
+        let (folder, checked) = match choice {
+            ui::FolderChoice::Cancelled => return,
+            ui::FolderChoice::NotLocal => (None, Err("it isn't a folder on this computer".to_string())),
+            ui::FolderChoice::Folder(folder) => {
+                let checked = ui::downloads_choice(&folder);
+                (Some(folder), checked)
+            }
         };
-        match checked {
-            Ok(()) => self.change_settings(ui::Settings { downloads: Some(folder), ..self.ui.settings.clone() }),
-            Err(why) => {
+        match (folder, checked) {
+            (Some(folder), Ok(())) => self.change_settings(ui::Settings { downloads: Some(folder), ..self.ui.settings.clone() }),
+            (_, checked) => {
+                let why = checked.err().unwrap_or_default();
                 let open = self.settings_page().map(|(id, _)| id.to_string());
                 if let Some(Running::Settings(page)) = open.and_then(|id| self.running.get_mut(&id)) {
                     page.notice = ("downloads".to_string(), format!("This folder can't take downloads: {why}."));
@@ -2601,7 +2611,11 @@ impl Browser {
 is shown (the Mac only), when the block lists last updated (the older of
 the two lists' last good checks, a download or a 304, so the time both
 were known current; none until both have one) and whether a round is
-under way, and the page's notice. It is logged as `settings`.
+under way, and the page's notice. While the folder chosen isn't there
+(a drive unplugged since), and nothing else is to be said, the notice
+says so, and where downloads go meanwhile (review round 1): the page
+doesn't only show the system's folder as if it were the choice. It is
+logged as `settings`.
 
 ```rust
 impl Browser {
@@ -2622,6 +2636,15 @@ impl Browser {
             notice_for: page.notice.0.clone(),
             notice: page.notice.1.clone(),
         };
+        let mut state = state;
+        if let Some(chosen) = s.downloads.as_ref().filter(|d| !d.is_dir() && page.notice.1.is_empty()) {
+            state.notice_for = "downloads".to_string();
+            state.notice = format!(
+                "The folder chosen, {}, isn't there: downloads go to {} until it is.",
+                chosen.display(),
+                if state.downloads.is_empty() { "the system's Downloads folder" } else { &state.downloads }
+            );
+        }
         testlog::event!(
             "settings",
             {

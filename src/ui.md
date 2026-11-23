@@ -4056,15 +4056,19 @@ found, one line each, naming its key:
 - Otherwise each key is read on its own, and a value that can't be used
   is its default, with the reason: a Home address the address field would
   refuse (with the field's own reason, `Refused::reason`), a downloads
-  folder that isn't a full path, a zoom that isn't one of the levels, or
-  a value of the wrong type. A key missing is its default, unreported (a
+  folder Choose… would refuse (`downloads_choice`: not there, not
+  writable, not a full path), a zoom that isn't one of the levels, or a
+  value of the wrong type. A key missing is its default, unreported (a
   file from before a setting existed). A key the format doesn't have is
   reported, and changes nothing.
 
-Whether the downloads folder is there is not read here: a folder on a
-drive not plugged in at launch is still the user's choice, and a download
-made while it is missing goes to the system's folder
-(`wrapper/mod.md`, `in_downloads_folder`).
+A downloads folder edited by hand is checked as one chosen is (review
+round 1): one that isn't there at launch (a drive not plugged in) falls
+back to the system's, with the pane's notice, as any bad value does, and
+the file is left as it is, so plugging the drive in and relaunching gets
+it back. One that goes while the browser runs is passed over by each
+download for the system's (`wrapper/mod.md`, `in_downloads_folder`), and
+the settings page says so (`main.md`, `push_settings`).
 
 ```rust
 impl Settings {
@@ -4091,11 +4095,13 @@ impl Settings {
                     Err(refused) => Some(refused.reason().to_string()),
                 },
                 ("downloads", toml::Value::String(d)) if d.is_empty() => None,
-                ("downloads", toml::Value::String(d)) if Path::new(d).is_absolute() => {
-                    s.downloads = Some(PathBuf::from(d));
-                    None
-                }
-                ("downloads", toml::Value::String(_)) => Some("not a full path".to_string()),
+                ("downloads", toml::Value::String(d)) => match downloads_choice(Path::new(d)) {
+                    Ok(()) => {
+                        s.downloads = Some(PathBuf::from(d));
+                        None
+                    }
+                    Err(why) => Some(why),
+                },
                 ("zoom", v) => match zoom_level(v) {
                     Some(level) => {
                         s.zoom = level;
@@ -4184,6 +4190,36 @@ pub fn writable_folder(path: &Path) -> Result<(), String> {
         }
         Err(e) => Err(format!("it can't be written to ({e})")),
     }
+}
+```
+
+`downloads_choice` is whether a folder can be the downloads folder: one
+`settings.toml` can hold as text (its path valid UTF-8) that downloads
+can be written to (`writable_folder`). Choose… and the file are checked
+by it alike.
+
+```rust
+pub fn downloads_choice(path: &Path) -> Result<(), String> {
+    if path.to_str().is_none() {
+        return Err("its name can't be written in settings.toml".to_string());
+    }
+    writable_folder(path)
+}
+```
+
+What the system's folder chooser answered (`Container::choose_folder`):
+nothing, the user having cancelled; a folder on this computer; or a place
+with no local path (a network share GTK's chooser shows by its address,
+or a URL AppKit's panel gives with no path), which downloads can't be
+written to by a path, so it is refused, said, not taken for a cancel
+(review round 1).
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FolderChoice {
+    Cancelled,
+    Folder(PathBuf),
+    NotLocal,
 }
 ```
 
