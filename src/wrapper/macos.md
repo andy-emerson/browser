@@ -2549,7 +2549,14 @@ names, under `NSURLErrorFailingURLErrorKey` in its `userInfo`, which
 WebKit fills from the failing request for the errors it makes (the
 content blocker's among them) and the URL loading system for its own;
 the older string key (`NSErrorFailingURLStringKey`, the same key's text
-under its deprecated name) is read if that is missing. The view's own
+under its deprecated name) is read if that is missing. Whether the error
+carries the server's trust that failed, under
+`NSURLErrorFailingURLPeerTrustErrorKey` (a `SecTrust`, only looked for,
+never read), is passed on as `peer_trust`: with -1200 it is what tells a
+refused certificate from another TLS failure (F10, `ui.md`'s `failure`).
+Seen on a Mac (2026-11-23, M5's F10): self-signed, expired and
+wrong-host certificates each came as -1200 with the key, and showed the
+bad-certificate page. The view's own
 `URL` isn't: by the time of a provisional failure it is the old page's
 again (M5's Mac session, step 187: the field went back). With neither,
 the address is empty, and `wrapper/mod.md` then shows no error page.
@@ -2574,6 +2581,7 @@ impl FrontDelegate {
             domain: error.domain().to_string(),
             code: error.code() as i64,
             message: error.localizedDescription().to_string(),
+            peer_trust: info.objectForKey(unsafe { objc2_foundation::NSURLErrorFailingURLPeerTrustErrorKey }).is_some(),
             before_commit,
         });
     }

@@ -3568,7 +3568,7 @@ fn a_failed_load_is_told_by_the_engines_own_error() {
         ("NSURLErrorDomain", -1006, Failure::HostNotFound),
     ];
     for (domain, code, kind) in told {
-        assert_eq!(failure(domain, code), Some(kind), "{domain} {code}");
+        assert_eq!(failure(domain, code, false), Some(kind), "{domain} {code}");
     }
     let no_page = [
         ("WebKitNetworkError", 302),
@@ -3579,7 +3579,7 @@ fn a_failed_load_is_told_by_the_engines_own_error() {
         ("WebKitErrorDomain", 204),
     ];
     for (domain, code) in no_page {
-        assert_eq!(failure(domain, code), None, "{domain} {code}");
+        assert_eq!(failure(domain, code, false), None, "{domain} {code}");
     }
     let other = [
         ("WebKitNetworkError", 399),
@@ -3589,14 +3589,47 @@ fn a_failed_load_is_told_by_the_engines_own_error() {
         ("g-resolver-error-quark", 2),
         ("NSURLErrorDomain", -1001),
         ("NSURLErrorDomain", -1200),
+        ("NSURLErrorDomain", -1205),
+        ("NSURLErrorDomain", -1206),
         ("NSURLErrorDomain", -1009),
         ("WebKitErrorDomain", 101),
         ("SomeOtherDomain", 104),
         ("", 0),
     ];
     for (domain, code) in other {
-        assert_eq!(failure(domain, code), Some(Failure::Other), "{domain} {code}");
+        assert_eq!(failure(domain, code, false), Some(Failure::Other), "{domain} {code}");
     }
+}
+```
+
+On macOS a certificate WebKit's network process refuses (self-signed,
+expired) comes as `NSURLErrorSecureConnectionFailed`, -1200, the generic
+TLS failure, not as one of the certificate codes (F10, the Mac session of
+2026-11-22: self-signed.badssl.com and expired.badssl.com). What tells it
+is the error itself: it carries the server's trust that failed, under
+`NSURLErrorFailingURLPeerTrustErrorKey` (`peer_trust`). So -1200 with the
+peer's trust is a bad certificate, and -1200 without it (a handshake that
+failed before any certificate) is still `Other`. The certificate codes
+are a bad certificate either way. The client certificate's codes (-1205,
+rejected; -1206, required) are about the user's certificate, not the
+site's, so they stay `Other` with or without the trust. Linux never
+reports the peer's trust (its TLS code says it), and nothing else reads
+it. This fails if a refused certificate on macOS shows the generic page,
+or a TLS failure with no certificate is called a bad one.
+
+```rust
+#[test]
+fn a_tls_failure_carrying_the_peers_trust_is_a_bad_certificate() {
+    assert_eq!(failure("NSURLErrorDomain", -1200, true), Some(Failure::BadCertificate));
+    assert_eq!(failure("NSURLErrorDomain", -1200, false), Some(Failure::Other));
+    for code in -1204..=-1201 {
+        assert_eq!(failure("NSURLErrorDomain", code, true), Some(Failure::BadCertificate), "{code}");
+    }
+    for code in [-1205, -1206, -1004, -1003] {
+        assert_eq!(failure("NSURLErrorDomain", code, true), failure("NSURLErrorDomain", code, false), "{code}");
+    }
+    assert_eq!(failure("NSURLErrorDomain", -999, true), None);
+    assert_eq!(failure("g-tls-error-quark", 5, true), Some(Failure::Other));
 }
 ```
 
