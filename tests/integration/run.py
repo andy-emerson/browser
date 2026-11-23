@@ -6996,7 +6996,8 @@ def scenario_dimming():
     write_rows(data, [("e2", ("e1", "http://localhost:8080/bright?n=L", "page"), None),
                       ("e4", ("e3", "http://localhost:8080/bright?n=R", "page"), None),
                       ("e6", ("e5", "http://localhost:8080/bright?n=S", "page"), None),
-                      ("e8", ("e7", "https://public.test:8443/blue", "page"), None)])
+                      ("e8", ("e7", "https://public.test:8443/blue", "page"), None),
+                      ("e10", ("e9", "http://localhost:8080/dark-scheme", "page"), None)])
     seen = {}
     before = set(WORK.glob("events-*.log"))
 
@@ -7034,6 +7035,16 @@ def scenario_dimming():
                      and e["detail"]["url"] == "http://localhost:8080/bright?n=W", "e7 to load a white page", after=t)
             seen["white-again"] = shows(lambda: outline_read(wid, blue), lambda v: outlined(v, 0, grey=OUTLINE_ON_LIGHT),
                                         "the outline dark grey again on the white page")
+        # A page asking for a dark scheme by its meta tag alone, with no
+        # background of its own: taken as dark (T1 round 4); what the
+        # engine paints under it is read and reported.
+        if handled(st, "pane", {"type": "select", "row": "e10"}):
+            wait_for(before, loaded("e9"), "e9 (dark scheme) to load")
+            dark = places("e9")
+            seen["dark-scheme"] = shows(lambda: outline_read(wid, dark), lambda v: outlined(v, 0, grey=OUTLINE_ON_DARK),
+                                        "the dark-scheme page outlined in light grey")
+            mid = dark and outline_points(dark[0])[1]
+            seen["dark-ground"] = mid and XCONN.rgb(wid, [mid])
     log = steps_run(None, with_setup([("pane", {"type": "move-page", "page": "e3", "row": "e2", "at": 1}),
                                       ("pane", {"type": "select", "row": "e2"})], drive), data_dir=data, stop_after=True)
     ev = events(log)
@@ -7052,11 +7063,15 @@ def scenario_dimming():
     blue, white = seen.get("blue"), seen.get("white-again")
     check("on a blue page (dark), the outline is light grey", bool(blue) and outline_is(blue[0][0], OUTLINE_ON_DARK), blue)
     check("... and once that view loads a white page, dark grey again", bool(white) and outline_is(white[0][0]), white)
+    ds = seen.get("dark-scheme")
+    print(f"     dimming: what WebKitGTK paints under a page with <meta name=color-scheme content=dark>: {seen.get('dark-ground')}")
+    check("a page asking for a dark scheme by its meta tag, with no background of its own, is outlined in light grey",
+          bool(ds) and outline_is(ds[0][0], OUTLINE_ON_DARK), ds)
     arr = [(e["detail"]["focus"], e["detail"].get("outline"), arranged_pages(e["detail"]), e["detail"]["shown"])
            for e in ev if e["event"] == "arrange" and e["detail"]["focus"]]
     check("dimming: the log agrees: each arrangement's outline is the focused page's place, and nothing is dimmed",
           bool(arr) and all(o is not None and o == pages[shown.index(f)] for f, o, pages, shown in arr)
-          and [f for f, *_ in arr if f in ("e1", "e3", "e5", "e7")][-1:] == ["e7"]
+          and [f for f, *_ in arr if f in ("e1", "e3", "e5", "e7", "e9")][-1:] == ["e9"]
           and not any("dimmed" in e["detail"] for e in ev if e["event"] in ("arrange", "focus")), arr[-3:])
 
 
@@ -9787,7 +9802,7 @@ def scenario_rows_drops():
                       ("e6", ("e7", "http://localhost:8080/t0b-d", "page"), None),
                       ("e8", ("e9", "http://localhost:8080/t0b-e", "page"), None),
                       ("e10", ("e11", "http://localhost:8080/t0b-f", "page"), None)])
-    seen = {"rects": {}, "t": {}, "held": {}, "steps": []}
+    seen = {"rects": {}, "t": {}, "held": {}, "steps": [], "raw": {}}
     PANE_AREA = (PANE_AT[0], PANE_AT[1], 300, 756)  # on the screen (ui::PANE_WIDTH; the window is at 0, 0)
 
     def drive(st):
@@ -10115,6 +10130,43 @@ def scenario_drop_preview():
     place = {"one-0": ("e4", 0), "one-1": ("e2", 1), "two-0": ("e6", 0), "two-1": ("e4", 1), "two-2": ("e2", 2)}
     page_of = {d[0]: d[1] for d in drops}
 
+    def busy(st, rects, bo, seen):
+        # 8. (T1 round 4) A drag started before Rust's answer to a drop:
+        # Rust holds the pane's state back (the hold-pane hook), e1 is
+        # dropped below the last row (a new row), and while that drop is
+        # unanswered a drag of e11 to the same place is tried. It must not
+        # start (the pane works out places against the state it has), so
+        # nothing more is sent; once the answer is let through, the list
+        # shows e1's new row and e11 still in e2, and isn't busy.
+        t = st.send("hold-pane", True)
+        if not logged(is_event("pane-held", held=True), "the pane's state held back", after=t):
+            return
+        rects("busy-start")
+        src = pane_point(seen["rects"], bo, "busy-start", "pill e1")
+        dst = pane_point(seen["rects"], bo, "busy-start", "row e6", 0.5, 0.9)
+        if not (src and dst):
+            return
+        seen["t"]["busy"] = time.time()
+        drag(*src, *dst, start=PANE_DRAG_START)
+        if not logged(lambda e: e["event"] == "pane-message" and e["detail"]["message"].startswith("MoveOut"),
+                      "the drop of e1 below the last row", after=seen["t"]["busy"]):
+            return
+        rects("busy-held")
+        src2 = pane_point(seen["rects"], bo, "busy-held", "pill e11")
+        if src2:
+            seen["t"]["busy-try"] = time.time()
+            xdo("mousemove", *map(str, src2))
+            xdo("mousedown", "1")
+            for i in range(1, 11):
+                xdo("mousemove", str(src2[0] + (dst[0] - src2[0]) * i // 10), str(src2[1] + (dst[1] - src2[1]) * i // 10))
+            xdo("mouseup", "1")
+            # The pane answers in order, after any message the try sent.
+            rects("busy-tried")
+        seen["t"]["busy-release"] = time.time()
+        st.send("hold-pane", False)
+        logged(lambda e: e["event"] == "pane", "the held state let through", after=seen["t"]["busy-release"])
+        rects("busy-after")
+
     def held(name, r):
         if name == "no-change":
             return r is not None and not preview_shown(r)
@@ -10122,7 +10174,7 @@ def scenario_drop_preview():
             return "preview-row" in preview_shown(r) and "preview e7" in preview_shown(r)
         row, at = place[name]
         return preview_at(r, row, page_of[name], at)
-    ev, seen = held_drops("drop-preview", rows, drops, held)
+    ev, seen = held_drops("drop-preview", rows, drops, held, busy)
     R = seen["rects"]
     check("drop preview: control: every drag was made", seen["steps"] == [d[0] for d in drops], seen["steps"])
     start = R.get("start") or {}
@@ -10137,9 +10189,13 @@ def scenario_drop_preview():
               (preview_shown(after), (after or {}).get(f"pill {page}")))
         if name in place:
             row, at = place[name]
+            # With where the pane last saw the drag's motion (nav#list's
+            # data-over) and where it was held, in the pane's coordinates.
+            held_at = ((seen["raw"].get(f"{name}-held") or {}).get("nav#list") or {}).get("over")
             known(f"drop preview, {name}: held on the {'left' if d[3] < 0.5 else 'right'} half of {d[2]}'s pill, the "
                   f"pane shows {page} at place {at} of row {row}", seen["held"].get(name) is True,
-                  preview_shown(R.get(f"{name}-held")))
+                  (preview_shown(R.get(f"{name}-held")), "last motion seen at", held_at, "held at",
+                   held_point(R, name, d)))
             check(f"drop preview, {name}: ... and dropped there, it sends MovePage {{ page: {page}, row: {row}, at: {at} }}",
                   seen["msgs"].get(name) == [f'MovePage {{ page: "{page}", row: "{row}", at: {at} }}'], seen["msgs"].get(name))
     known("drop preview, escape: held on the full row e2's inner area, the pane shows e7 in a new row (D179)",
@@ -10154,13 +10210,39 @@ def scenario_drop_preview():
         check(f"drop preview, {name}: nothing is sent, and the pills stand as before the drag",
               name in steps and seen["msgs"].get(name) == [] and before is not None
               and pills_of(after) == pills_of(before), (seen["msgs"].get(name), pills_of(before), pills_of(after)))
+    raw, T = seen["raw"], seen["t"]
+    busy_of = lambda name: ((raw.get(name) or {}).get("nav#list") or {}).get("busy")  # noqa: E731
+    check("drop preview, busy: control: the drop of e1 below the last row was sent while the answer was held",
+          "busy" in T and any(e["event"] == "pane-message" and e["detail"]["message"].startswith('MoveOut { page: "e1"')
+                              and e["t"] >= T["busy"] for e in ev), T.get("busy"))
+    check("drop preview, busy: while the drop is unanswered, the list is marked busy (aria-busy)",
+          busy_of("busy-held") == "true", busy_of("busy-held"))
+    tried = [e["detail"]["message"] for e in ev if e["event"] == "pane-message" and "busy-try" in T
+             and e["t"] >= T["busy-try"] and e["detail"]["message"] != "Ready"]
+    check("drop preview, busy: a drag of e11 tried before the answer doesn't start: nothing is sent", "busy-try" in T
+          and tried == [], tried)
     final = pane_rows(last_pane(ev, 0))
-    check("drop preview: the rows end as the drops put them (e2: e1 | e11 | e17, e4: e9 | e15 | e3, e6: e13 | e5 | e7)",
-          ("e2", ["e1", "e11", "e17"]) in final and ("e4", ["e9", "e15", "e3"]) in final
+    check("drop preview, busy: once the answer comes, e1 is in a new last row, e11 still in e2, and the list isn't busy",
+          bool(final) and final[-1] == (final[-1][0], ["e1"]) and ("e2", ["e11", "e17"]) in final
+          and busy_of("busy-after") is None and not preview_shown(R.get("busy-after")), (final, busy_of("busy-after")))
+    check("drop preview: the rows end as the drops put them (e2: e11 | e17 once e1 left, e4: e9 | e15 | e3, "
+          "e6: e13 | e5 | e7)",
+          ("e2", ["e11", "e17"]) in final and ("e4", ["e9", "e15", "e3"]) in final
           and ("e6", ["e13", "e5", "e7"]) in final, final)
 
 
-def held_drops(label, rows, drops, held_ok=None):
+def held_point(R, name, drop):
+    """Where held_drops held drag `drop` ((name, page, onto, fx, ...)), in
+    the pane's coordinates: (fx, 0.5) of `onto`'s pill as the pane drew it
+    before the drag (its answer before `name`), as "x,y"."""
+    names = list(R)
+    i = names.index(f"{name}-held") if f"{name}-held" in names else -1
+    before = R.get(names[i - 1]) if i > 0 else None
+    r = ((before or {}).get(f"pill {drop[2]}") or (None,))[0]
+    return f"{round(r[0] + r[2] * drop[3])},{round(r[1] + r[3] / 2)}" if r else None
+
+
+def held_drops(label, rows, drops, held_ok=None, tail=None):
     """Real held drags of pills in the pane (as rows-drops makes them):
     rows from the file `rows`, e2 selected, the pane open. Each drop is
     (name, page, onto, fx): the pill of `page` dragged onto the point at
@@ -10170,7 +10252,9 @@ def held_drops(label, rows, drops, held_ok=None):
     `held_ok`, not waited for), then released. Returns (events, seen):
     seen["msgs"][name] the pane's messages from that drag until the next,
     seen["held"][name] whether the held pane was seen right, and
-    seen["rects"] every pane answer."""
+    seen["rects"] every pane answer, and seen["raw"] its items as the hook
+    gave them. `tail(st, rects, bo, seen)`, if given, runs after the
+    drops, in the same run."""
     reset_server_log()
     data = WORK / f"{label}-{time.time_ns()}"
     write_rows(data, rows)
@@ -10190,6 +10274,8 @@ def held_drops(label, rows, drops, held_ok=None):
             hit = logged(lambda e: e["event"] == "pane-rects" and e["detail"]["label"] == name,
                          f"the pane's answer {name}", after=t)
             seen["rects"][name] = pane_items([hit], name) if hit else None
+            items = hit["detail"]["items"] if hit else None
+            seen["raw"][name] = {i.get("mako"): i for i in items if isinstance(i, dict)} if isinstance(items, list) else None
             return seen["rects"][name]
 
         def mark():
@@ -10234,6 +10320,8 @@ def held_drops(label, rows, drops, held_ok=None):
                 logged(lambda e: e["event"] == "pane", f"the pane's state after {name}", after=msg["t"])
             now = f"{name}-after"
             rects(now)
+        if tail:
+            tail(st, rects, bo, seen)
 
     log = steps_run(None, with_setup([("bar", {"type": "toggle-pane"}), ("pane", {"type": "select", "row": "e2"})], drive),
                     data_dir=data)

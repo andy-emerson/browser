@@ -279,8 +279,10 @@ once the loop has ended, when there is no one left to tell.
   (`ui.downloads`); and
 - in a test-hooks build only, what only the test hooks read (D59):
   whether the bar's and the pane's pages have said they are ready
-  (`bar_ready`, `pane_ready`; see "Our views' navigation"), and the number
-  of the last state sent to the bar (`bar_seq`, `bar_number`).
+  (`bar_ready`, `pane_ready`; see "Our views' navigation"), the number
+  of the last state sent to the bar (`bar_seq`, `bar_number`), and
+  whether the pane's state is being held back (`pane_held`, and
+  `pane_waiting` when one was; the `hold-pane` step, under "Live steps").
 
 ```rust
 struct Browser {
@@ -307,6 +309,10 @@ struct Browser {
     pane_ready: bool,
     #[cfg(feature = "test-hooks")]
     bar_seq: u64,
+    #[cfg(feature = "test-hooks")]
+    pane_held: std::cell::Cell<bool>,
+    #[cfg(feature = "test-hooks")]
+    pane_waiting: std::cell::Cell<bool>,
 }
 ```
 
@@ -580,6 +586,10 @@ impl Browser {
             pane_ready: false,
             #[cfg(feature = "test-hooks")]
             bar_seq: 0,
+            #[cfg(feature = "test-hooks")]
+            pane_held: std::cell::Cell::new(false),
+            #[cfg(feature = "test-hooks")]
+            pane_waiting: std::cell::Cell::new(false),
         };
         browser.arrange();
         browser
@@ -2876,11 +2886,19 @@ impl Browser {
 ```
 
 `push_pane` sends the pane its state (`ui::Ui::pane`), telling the UI which
-pages have a running view. It too is strings and flags.
+pages have a running view. It too is strings and flags. In a test-hooks
+build a test may hold the pane's state back (`hold-pane`, under "Live
+steps"): it is then neither logged nor sent, only noted, and the latest
+is sent when the hold ends.
 
 ```rust
 impl Browser {
     fn push_pane(&self) {
+        #[cfg(feature = "test-hooks")]
+        if self.pane_held.get() {
+            self.pane_waiting.set(true);
+            return;
+        }
         let state = self.ui.pane(|id| self.running.contains_key(id));
         testlog::event!("pane", state);
         let json = serde_json::to_string(&state).expect("the pane's state serializes");
@@ -4502,6 +4520,10 @@ message goes through. The targets are:
   nothing), as the list's own cancel control does.
 - `ui-rects`: logs where the elements of each of our views on screen are
   (`log_ui_rects`).
+- `hold-pane`: with `true`, holds the pane's state back from then on
+  (`push_pane`), so a test can act in the pane before Rust's answer to
+  its last message reaches it; with `false`, ends the hold and sends the
+  latest state, if one was held. Logged as `pane-held` with the value.
 - `focus-probe`: logs which view has the keyboard, and what each view's
   page says of its own focus (`log_focus_probe`), so the tests can check
   that only the active viewer has the keyboard and a live caret (D176).
@@ -4543,6 +4565,14 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
         }
         "ui-rects" => log_ui_rects(browser, message.as_str().unwrap_or("").to_string()),
         "focus-probe" => log_focus_probe(browser, message.as_str().unwrap_or("").to_string()),
+        "hold-pane" => {
+            let hold = message.as_bool().unwrap_or(false);
+            browser.pane_held.set(hold);
+            testlog::event!("pane-held", { "held": hold });
+            if !hold && browser.pane_waiting.replace(false) {
+                browser.push_pane();
+            }
+        }
         "paste" if message.is_array() => {
             let units: Vec<u16> = serde_json::from_value(message).unwrap_or_default();
             drive_terminal(browser, target, &format!("String.fromCharCode(...{})", serde_json::json!(units)));
@@ -4623,7 +4653,9 @@ of controls (D171). For each it gives its name (the
 `[x, y, width, height]`, whether it can be seen (it has a size, and
 neither it nor what holds it is hidden or fully transparent), its
 `aria-pressed` (the shield's state, D154), its `aria-current` (the pane's
-marks of the active row and page, D176), its tag, whether it is a
+marks of the active row and page, D176), its `aria-busy` (the pane's list
+while a drop it sent is unanswered), its `data-over` (where the pane's
+list last saw a drag's motion, as "x,y"), its tag, whether it is a
 disabled control (`disabled`, the notice icon's state, D141), whether it
 has the page's keyboard focus (`focused`), and for an element the page
 marks `data-mako-text` (the notice panel's text, its live region) its text.
@@ -4640,6 +4672,7 @@ fn log_rects(view: &WebView, event: &'static str, label: String) {
             return {{ mako: el.dataset.mako || el.tagName.toLowerCase() + '#' + el.id, \
                       rect: [r.x, r.y, r.width, r.height], visible: seen, \
                       pressed: el.getAttribute('aria-pressed'), current: el.getAttribute('aria-current'), \
+                      busy: el.getAttribute('aria-busy'), over: el.dataset.over || null, \
                       tag: el.tagName.toLowerCase(), \
                       disabled: el.disabled === true, focused: el === document.activeElement, \
                       text: el.hasAttribute('data-mako-text') ? el.textContent : null }}; }})"

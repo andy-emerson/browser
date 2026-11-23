@@ -420,6 +420,10 @@ for (const type of ['dragenter', 'dragover']) addEventListener(type, () => {
 addEventListener('dragleave', () => { told = false; });
 addEventListener('drop', () => { told = false; });
 </script>""",
+    # A page that asks for a dark scheme by its meta tag alone, with no
+    # background of its own (T1 round 4: the outline's grey for it, and
+    # what WebKitGTK paints under it).
+    "/dark-scheme": """<!doctype html><meta name="color-scheme" content="dark"><title>dark scheme</title>""",
     # A plain white page with nothing on it, for reading brightness.
     "/bright": """<!doctype html><title>bright</title>
 <style>html, body { margin: 0; height: 100%; background: #fff; }</style>""",
