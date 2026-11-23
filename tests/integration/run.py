@@ -20998,7 +20998,9 @@ def scenario_favicons():
     Runs 4 to 6: Clear history deletes the kept trusted icons (the
     coordinator's ruling, 2026-11-23), whether or not a trusted page has
     opened WebKit's database in the run: no file in the data folder holds
-    the icon after either clear, and a trusted load asks for it again."""
+    the icon after either clear, and a trusted load asks for it again. The
+    icons the pane shows stay after the clear (in memory, the pane's state:
+    T8 review round 2's F8)."""
     reset_server_log()
     label = "favicons"
     name = f"fav-{time.time_ns()}"
@@ -21161,6 +21163,12 @@ def scenario_favicons():
         c["icon 5"] = icon_shown("e1", sel["t"], "e1's icon, fetched again")
         c["kept 5"] = files_holding_bytes(data2, b"mkicon-kept")
         c["cleared 5"] = c["icon 5"] and clear_history(st)
+        # The icons the pane shows stay after the clear: they are in
+        # memory, the pane's state, and only the kept ones go. The pane's
+        # next state (a select of the row it is on) still has e1's.
+        sel = c["cleared 5"] and handled(st, "pane", {"type": "select", "row": "e2"})
+        c["pane after clear"] = sel and logged(lambda e: e["event"] == "pane", "the pane's state after the clear",
+                                               after=sel["t"])
 
     steps_run(None, run5, data_dir=data2)
     asked = paths()
@@ -21170,6 +21178,11 @@ def scenario_favicons():
     check(f"{label}: Clear history with trusted pages open deletes the kept icons (WebKit's favicon database "
           "included)", bool(c.get("cleared 5")) and c["cleared 5"]["detail"]["ok"] is True and held == [],
           (c.get("kept 5"), c.get("cleared 5"), held))
+
+    after = c.get("pane after clear")
+    check(f"{label}: ... and the icons the pane shows stay: its next state still gives the page its icon",
+          bool(after) and near(png_pixel(icon_of(after["detail"], "e1")), (255, 0, 255)),
+          after and (icon_of(after["detail"], "e1") or "")[:40])
 
     reset_server_log()
 
