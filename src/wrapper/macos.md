@@ -20,8 +20,10 @@ file last built on a Mac at M5's merge `50852f8`, with no warnings, and
 `cargo test` passed there (2026-11-22, the record's request 25). Since
 then M5 T26 removed two test-hooks probes (the anchoring trace and the
 dropped views' probe) and M5 T27 renamed the browser (the Objective-C
-classes' names, the full-screen content world, the `mako::` paths): none
-of that has been built on a Mac yet.
+classes' names, the full-screen content world, the `mako::` paths), and
+M5's F16 made the dividers ("The divider"). F16 was built on the Mac on
+2026-11-22 (`5cbbdd6`, clean, `cargo test` and Clippy passed), with the
+rename, and the Human checked the dividers by hand there.
 
 The browser needs macOS 13 (Ventura) or later (D155): this file uses
 what macOS 13 has without asking whether it is there (the full-screen
@@ -58,11 +60,12 @@ use objc2_foundation::{
     NSURLAuthenticationMethodNTLM, NSURLCredential, NSURLCredentialPersistence, NSURLProtectionSpace, NSURLSessionAuthChallengeDisposition,
 };
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSButton, NSColor, NSCompositingOperation, NSDragOperation, NSEvent, NSFocusRingType, NSFont,
+    NSAutoresizingMaskOptions, NSButton, NSColor, NSCompositingOperation, NSCursor, NSDragOperation, NSEvent, NSFocusRingType, NSFont,
     NSFrameRect, NSFrameRectWithWidth, NSGestureRecognizer, NSPasteboard, NSPasteboardTypeFileURL, NSPasteboardTypeString,
     NSPasteboardTypeURL, NSRectFill, NSRectFillUsingOperation, NSResponder, NSSecureTextField, NSTextField, NSView,
 };
 use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore, WKDownload, WKWebView};
+use tao::platform::macos::WindowExtMacOS;
 use tao::window::Window;
 use mako::ui::{DownloadEvent, DownloadState, Rect};
 use wry::{WebView, WebViewBuilder, WebViewBuilderExtMacos, WebViewExtMacOS};
@@ -117,27 +120,187 @@ pub fn place(_view: &WebView, _x: i32, _y: i32, _width: i32, _height: i32, _seen
 
 ### The divider
 
-Not done on macOS: the dividers of a row (D39, D177) aren't shown and
-can't be dragged, so a row stays split in equal shares. `add_divider` never calls `on_drag`,
-and `place` does nothing. Doing it needs an `NSView` subclass of our own
-with `mouseDown:`, `mouseDragged:` and `mouseUp:`, as for dimming, above;
-not built yet. Unchecked on a Mac.
+A divider between two neighbouring pages of a row (D39, D177) is a strip
+in the window's content view, the view the web views are children of
+(`build_as_child`): an `NSView` of our own (`DividerStrip`) rather than a
+web view, which `place` puts over a rectangle, or hides. Main makes one
+for each place a divider can be, two for rows of three. Built and
+checked on a Mac (2026-11-22, the Human): the resize cursor shows over the
+strip and dragging it resizes the pages. Unchecked: rows of three (two
+dividers), full screen, a press in a window that isn't the key window, a
+live window resize, and the cursor while the pointer runs ahead of the
+strip over a web view.
 
 ```rust
-pub struct Divider;
+pub struct Divider {
+    parent: Retained<NSView>,
+    strip: Retained<DividerStrip>,
+}
 ```
 
+The strip holds `on_drag`, which it calls with the pointer's x in the
+content view's coordinates on every move of a drag (`mouseDragged:`), as
+Linux does with the container's: the layout's logical pixels, which are
+AppKit's points, from the window's left edge. The x is read from the
+event's place in the window (`locationInWindow`) converted to the
+content view's (`convertPoint:fromView:`), not from its place in the
+strip, because the strip itself moves under the pointer as the split
+follows it. A flipped view or not, x runs left to right, so only y needs
+turning over, and the strip doesn't use y.
+
+AppKit sends a drag's moves, and its release, to the view the press went
+to (`mouseDown:`), wherever the pointer goes, even over a web view or
+out of the window, so the strip keeps the drag as GTK's implicit grab
+does on Linux. Only the left button drags: `mouseDragged:` is the left
+button's alone (the others have `rightMouseDragged:` and
+`otherMouseDragged:`, which the strip leaves to AppKit). The press and
+the release call nothing, as on Linux, where only motion moves the
+divider: a press alone would move the divider up to half its width, to
+centre it on the pointer (`ui::Ui::drag_divider`). Both are kept from the
+content view all the same, which would otherwise hear them (a view
+passes an event it doesn't handle on to its superview). The strip takes
+a press in a window that isn't the key window as well
+(`acceptsFirstMouse:`), as GTK does, and never moves the window with one
+(`mouseDownCanMoveWindow`).
+
+The strip is filled with about Linux's grey (`#c8c8c8`): a white of
+200/255 in AppKit's calibrated grey space, which may draw a shade off
+sRGB; a grey, as the colour rule asks (the source check refuses colour
+calls such as an sRGB red, green and blue), opaque, in light and dark mode alike. The pointer over it is
+AppKit's left-right resize cursor, the counterpart of GTK's `col-resize`:
+a cursor rectangle over the strip's bounds (`resetCursorRects`, which
+AppKit asks again whenever the strip's frame changes), and set again at
+the press and at each move of a drag, so it stays while the pointer runs
+ahead of the strip over a web view. The cursor is
+`resizeLeftRightCursor`, deprecated since macOS 15 for
+`columnResizeCursor`, which macOS 13 and 14 lack (D155), so the
+deprecated one is used (`resize_cursor`). Unchecked on a Mac: that the
+strip's cursor rectangle wins over the content view's own (tao's view
+covers its whole bounds with one), and that WebKit's pointer tracking
+doesn't set its own cursor over the strip, which lies beside the web
+views rather than over them.
+
 ```rust
-impl Container {
-    pub fn add_divider(&self, _on_drag: impl Fn(f64) + 'static) -> Divider {
-        Divider
-    }
+struct StripIvars {
+    on_drag: Box<dyn Fn(f64)>,
 }
 ```
 
 ```rust
+define_class!(
+    #[unsafe(super(NSView))]
+    #[name = "MakoDivider"]
+    #[ivars = StripIvars]
+    struct DividerStrip;
+
+    impl DividerStrip {
+        #[unsafe(method(drawRect:))]
+        fn draw_rect(&self, dirty: NSRect) {
+            NSColor::colorWithWhite_alpha(DIVIDER_GREY, 1.0).set();
+            NSRectFill(objc2_foundation::NSIntersectionRect(dirty, self.bounds()));
+        }
+
+        #[unsafe(method(isOpaque))]
+        fn is_opaque(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(resetCursorRects))]
+        fn reset_cursor_rects(&self) {
+            self.addCursorRect_cursor(self.bounds(), &resize_cursor());
+        }
+
+        #[unsafe(method(acceptsFirstMouse:))]
+        fn accepts_first_mouse(&self, _event: Option<&NSEvent>) -> bool {
+            true
+        }
+
+        #[unsafe(method(mouseDownCanMoveWindow))]
+        fn mouse_down_can_move_window(&self) -> bool {
+            false
+        }
+
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, _event: &NSEvent) {
+            resize_cursor().set();
+        }
+
+        #[unsafe(method(mouseDragged:))]
+        fn mouse_dragged(&self, event: &NSEvent) {
+            resize_cursor().set();
+            let Some(parent) = (unsafe { self.superview() }) else { return };
+            let at = parent.convertPoint_fromView(event.locationInWindow(), None);
+            (self.ivars().on_drag)(at.x);
+        }
+
+        #[unsafe(method(mouseUp:))]
+        fn mouse_up(&self, _event: &NSEvent) {}
+    }
+);
+```
+
+The strip's grey, Linux's `#c8c8c8`.
+
+```rust
+const DIVIDER_GREY: f64 = 200.0 / 255.0;
+```
+
+```rust
+#[allow(deprecated)]
+fn resize_cursor() -> Retained<NSCursor> {
+    NSCursor::resizeLeftRightCursor()
+}
+```
+
+`add_divider` makes a strip, hidden until it is placed, and adds it to
+the content view. Views added later (the web views built after it) lie
+above it in the content view's order, but no view is over a divider's
+place (the pages and the dividers tile the area, D30, and hidden rows are
+moved off the window), so a press there finds the strip. The strip isn't
+moved to the front at each `place`, since taking a view out of its
+superview during its own drag could end the drag.
+
+The strip keeps its distance from the top of the content view while the
+window is resized (`ViewMinYMargin`), as wry's web views do, so it
+doesn't drift until the next `place`.
+
+```rust
+impl Container {
+    pub fn add_divider(&self, on_drag: impl Fn(f64) + 'static) -> Divider {
+        let mtm = MainThreadMarker::new().expect("the dividers are made on the main thread");
+        let parent = unsafe { Retained::retain(self.window.ns_view().cast::<NSView>()) }
+            .expect("the window has a content view");
+        let strip = mtm.alloc::<DividerStrip>().set_ivars(StripIvars { on_drag: Box::new(on_drag) });
+        let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0));
+        let strip: Retained<DividerStrip> = unsafe { msg_send![super(strip), initWithFrame: frame] };
+        strip.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinYMargin);
+        strip.setHidden(true);
+        parent.addSubview(&strip);
+        Divider { parent, strip }
+    }
+}
+```
+
+`place` sets the strip's frame from the layout's rectangle, whose y runs
+down from the top, as wry's `set_bounds` places the web views
+(`window_position` in its `wkwebview/mod.rs`): in a view that isn't
+flipped, as tao's content view isn't, the frame's y is the content
+view's height less the rectangle's bottom. Then the strip is shown and
+drawn again; `None` hides it.
+
+```rust
 impl Divider {
-    pub fn place(&self, _at: Option<Rect>) {}
+    pub fn place(&self, at: Option<Rect>) {
+        let Some(r) = at else {
+            self.strip.setHidden(true);
+            return;
+        };
+        let (x, y, width, height) = (r.x as f64, r.y as f64, r.width as f64, r.height as f64);
+        let y = if self.parent.isFlipped() { y } else { self.parent.frame().size.height - y - height };
+        self.strip.setFrame(NSRect::new(NSPoint::new(x, y), NSSize::new(width, height)));
+        self.strip.setHidden(false);
+        self.strip.setNeedsDisplay(true);
+    }
 }
 ```
 
