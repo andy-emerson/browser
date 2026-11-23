@@ -54,6 +54,7 @@ const PAGES: &[(&str, usize, bool)] = &[
     ("assets/chrome/pane.html", 20, true),
     ("assets/error/error.html", 8, true),
     ("assets/chrome/index.html", 22, true),
+    ("assets/chrome/downloads.html", 10, true),
     ("assets/launcher/launcher.html", 10, true),
     ("assets/terminal/terminal.html", 4, false),
 ];

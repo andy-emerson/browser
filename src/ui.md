@@ -1314,6 +1314,10 @@ An arrangement is a rectangle for every view on screen:
   their order, and the dividers between them, left to right, one fewer: one
   page and no divider for a single page, and none for no row. Pages not
   shown are not laid out here; main moves them off the window.
+- `downloads`: the downloads panel (D172), a trusted view of its own, or
+  `None` while it is closed. It is the one view that lies over others: it
+  drops from the bar's Downloads button over the pages (and the pane),
+  which keep their places (`downloads_panel`).
 
 ```rust
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1323,6 +1327,7 @@ pub struct Arrangement {
     pub area: Rect,
     pub pages: Vec<Rect>,
     pub dividers: Vec<Rect>,
+    pub downloads: Option<Rect>,
 }
 ```
 
@@ -1332,7 +1337,9 @@ content area, which takes all that remains. So the views never overlap, and
 together they cover the window exactly: the bar's height plus the area's
 height is the window's height, and the pane's width plus the area's width
 is the window's width. Then the views are placed in the area: a single page
-fills it, and a split is divided by `split_area`.
+fills it, and a split is divided by `split_area`. The downloads panel is
+the exception, over the others, and `arrange` gives it no place: the UI's
+`layout` does, while it is open.
 
 A window smaller than the minimum is laid out as if it were the minimum. The
 views then extend past the window's edge and are clipped, which is better
@@ -1348,8 +1355,8 @@ pub fn arrange(window_width: u32, window_height: u32, pane_open: bool, content: 
 }
 ```
 
-While the downloads list is open, it shows in the bar's own view, under
-the bar's buttons, so the bar's view is taller (`bar_height`) and
+While the notice panel is open (D141), it shows in the bar's own view,
+under the bar's buttons, so the bar's view is taller (`bar_height`) and
 everything else starts below it, as `arrange_under` lays it out: the same
 rules, with the bar `bar` pixels tall. It is never taller than half of what
 is below the bar at the minimum height, so `MIN_HEIGHT` still exceeds it.
@@ -1368,7 +1375,7 @@ fn arrange_under(bar: u32, window_width: u32, window_height: u32, pane_open: boo
     };
     let pane = pane_open.then_some(Rect { x: 0, y: bar, width: PANE_WIDTH, height: below });
     let bar = Rect { x: 0, y: 0, width, height: bar };
-    Arrangement { bar, pane, area, pages, dividers }
+    Arrangement { bar, pane, area, pages, dividers, downloads: None }
 }
 ```
 
@@ -1383,30 +1390,43 @@ bar's view either clips the bar or shows a strip of empty view below it.
 pub const BAR_HEIGHT: u32 = 44;
 ```
 
-The open downloads list adds up to `DOWNLOADS_HEIGHT` to the bar's view,
-and never more than half the height below the bar, so a short window keeps
-half of it for the pages. The bar's page fills whatever is below its
-buttons with the list (`assets/chrome/index.html`), so the two can't
-disagree.
-
-The open notice panel (D141) adds `NOTICE_HEIGHT` the same way, room for
-a notice of a few lines. Only one of the two is open at a time (main
-closes the other), and the downloads list wins if both are asked for.
+The open notice panel (D141) adds `NOTICE_HEIGHT` to the bar's view,
+room for a notice of a few lines, and never more than half the height
+below the bar, so a short window keeps half of it for the pages. The
+bar's page fills whatever is below its buttons with the panel
+(`assets/chrome/index.html`), so the two can't disagree.
 
 ```rust
-pub const DOWNLOADS_HEIGHT: u32 = 240;
 pub const NOTICE_HEIGHT: u32 = 96;
 
-pub fn bar_height(window_height: u32, downloads_open: bool, notice_open: bool) -> u32 {
+pub fn bar_height(window_height: u32, notice_open: bool) -> u32 {
     let below = window_height.max(MIN_HEIGHT) - BAR_HEIGHT;
-    let extra = if downloads_open {
-        DOWNLOADS_HEIGHT
-    } else if notice_open {
-        NOTICE_HEIGHT
-    } else {
-        0
-    };
+    let extra = if notice_open { NOTICE_HEIGHT } else { 0 };
     BAR_HEIGHT + extra.min(below / 2)
+}
+```
+
+The downloads panel (D172) drops from the bar's Downloads button, over
+the page rather than pushing it down, as other browsers' downloads
+panels do: a view of its own (`assets/chrome/downloads.html`), its top
+at the bar's bottom, `DOWNLOADS_WIDTH` wide and `DOWNLOADS_HEIGHT` tall,
+its right edge under the button's, which is the bar's last control
+(D171), `DOWNLOADS_INSET` (the bar's own padding, the `nav` rule in
+`index.html`) from the window's right edge. Nothing else moves while it is
+open. It is placed by the window's width alone, laid out as the minimum
+for a smaller window, like everything else; it fits below the bar at the
+minimum size, so it is never cut. Its height is fixed, not its list's:
+a view can't be shorter than what it would grow to without a message
+from its page first, and a list longer than it scrolls inside it.
+
+```rust
+pub const DOWNLOADS_WIDTH: u32 = 380;
+pub const DOWNLOADS_HEIGHT: u32 = 240;
+pub const DOWNLOADS_INSET: u32 = 8;
+
+pub fn downloads_panel(window_width: u32) -> Rect {
+    let width = window_width.max(MIN_WIDTH);
+    Rect { x: width - DOWNLOADS_INSET - DOWNLOADS_WIDTH, y: BAR_HEIGHT, width: DOWNLOADS_WIDTH, height: DOWNLOADS_HEIGHT }
 }
 ```
 
@@ -1570,15 +1590,14 @@ New is the bar's, left of the address field, D171), ask to navigate to what the 
 (`toggle-trust`, from the shield, D154), which names nothing. What the user
 typed is not yet a URL; turning it into one is `normalize_input`'s job.
 It may also open or close the
-downloads list (`toggle-downloads`), and cancel, pause or resume a
-download by its id in the list (`cancel-download`, `pause-download`,
-`resume-download`, D101; pausing is macOS's). Such a message holds the
-id's number, read as it is parsed (`download_number`, below), so main
-gets only a number the list could have given.
+downloads panel with its button (`toggle-downloads`), and close it
+(`close-downloads`), which a press anywhere in the bar but on that
+button does while it is open (D172). The panel's own controls are the
+panel's messages, below.
 The notice icon at the field's right end (D141) asks for its panel, which
 shows the notice, to open or close (`notice-panel`, with `open`); main
-decides, makes the bar's view tall enough for it, as for the downloads
-list, and tells the bar's page.
+decides, makes the bar's view tall enough for it, and tells the bar's
+page.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -1594,7 +1613,24 @@ pub enum ChromeMessage {
     Navigate { input: String },
     ToggleTrust {},
     ToggleDownloads {},
+    CloseDownloads {},
     NoticePanel { open: bool },
+}
+```
+
+The downloads panel (D172, `assets/chrome/downloads.html`) may say it has
+loaded (`ready`), ask to close (`close`, its Escape), and cancel, pause or
+resume a download by its id in the list (`cancel-download`,
+`pause-download`, `resume-download`, D101; pausing is macOS's). Such a
+message holds the id's number, read as it is parsed (`download_number`,
+below), so main gets only a number the list could have given.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum DownloadsMessage {
+    Ready {},
+    Close {},
     CancelDownload {
         #[serde(deserialize_with = "download_number")]
         id: u64,
@@ -1681,13 +1717,21 @@ Each view has its own parser, which reads the message with `parse_within`
 and then adds the checks its fields need. The bar's fields each have one
 check, so its parser adds none: a `navigate`'s input is an address or not
 by `user_address` (below, called by main's) alone, which bounds the URL it makes (`MAX_URL`)
-and answers blank or oversized text with its notice; a download's id is
-read as its number while the message is parsed (`download_number`), so a
-message naming a download was refused by `parse_within` unless its id has
-the form the list gives ids.
+and answers blank or oversized text with its notice.
 
 ```rust
 pub fn parse(raw: &str) -> Option<ChromeMessage> {
+    parse_within(raw, MAX_MESSAGE_BYTES)
+}
+```
+
+The downloads panel's one field, a download's id, is read as its number
+while the message is parsed (`download_number`), so a message naming a
+download was refused by `parse_within` unless its id has the form the
+list gives ids; its parser adds no check.
+
+```rust
+pub fn parse_downloads(raw: &str) -> Option<DownloadsMessage> {
     parse_within(raw, MAX_MESSAGE_BYTES)
 }
 ```
@@ -2212,7 +2256,8 @@ bar's state are computed with:
   sent again;
 - `notice_open`, whether the bar's notice panel is open (D141), which makes
   the bar's view taller (`bar_height`);
-- `downloads`, the downloads list (below), which main changes directly.
+- `downloads`, the downloads list (below), which main changes directly;
+  while it is open, the downloads panel shows it (`downloads_panel`).
 
 A `Ui` starts from the navigator as read, with the notice reading it left;
 if there is one, the pane opens so that the user sees it. Main changes the
@@ -2284,8 +2329,11 @@ impl Ui {
 ```
 
 `layout` is the arrangement (`arrange`) for a window of this size: the bar,
-taller while the downloads list or the notice panel is open (`bar_height`),
-the pane if open, and the selected row's page, full width, or its pages
+taller while the notice panel is open (`bar_height`), the downloads panel
+over the rest while it is open (`downloads_panel`; it wins if both are
+asked for, and the notice panel's room is then not given, since main
+closes one when the other opens), the pane if open, and the selected
+row's page, full width, or its pages
 side by side at `edges`, with a divider between each two (D37, D39, D177).
 The split starts in equal shares (`equal_edges`), and goes back to them
 whenever what is shown changes (`follow_shown`): the selected row, or its
@@ -2312,8 +2360,10 @@ impl Ui {
             1 => Content::Single,
             _ => Content::Split { edges: self.edges.clone() },
         };
-        let bar = bar_height(window_height, self.downloads.is_open(), self.notice_open);
-        arrange_under(bar, window_width, window_height, self.pane_open, content)
+        let open = self.downloads.is_open();
+        let bar = bar_height(window_height, self.notice_open && !open);
+        let downloads = open.then(|| downloads_panel(window_width));
+        Arrangement { downloads, ..arrange_under(bar, window_width, window_height, self.pane_open, content) }
     }
 
     pub fn drag_divider(&mut self, window_width: u32, divider: usize, x: f64) -> bool {
@@ -2577,8 +2627,8 @@ The downloads list is this run's downloads, newest first, each as the
 engine last reported it: where it is saved, how much has arrived of how
 much, and whether it is running, finished, failed or cancelled (D101,
 D104). The engine decides all of that; the list only keeps what it was
-told, and is shown on the bar (`assets/chrome/index.html`) behind a button
-that never hides. It is kept in memory only, so quitting clears it, and
+told, and is shown in the downloads panel (`assets/chrome/downloads.html`,
+D172), which drops from a button on the bar that never hides. It is kept in memory only, so quitting clears it, and
 nothing of it is saved (D50: no history).
 
 The wrapper reports each download by a number it gives it, unique in the
@@ -2640,15 +2690,16 @@ pub struct DownloadItem {
 }
 ```
 
-What the bar is sent: whether the list is open, whether a download can be
+What the downloads panel is sent: whether a download can be
 paused and resumed here (`pause`), which the platform says, and the
 items, newest first. A download can be cancelled on every platform, so
-that isn't sent.
+that isn't sent; nor is whether the panel is open, which is the
+browser's to act on (main shows or hides the panel) and the bar's
+button's to show, and which the panel's page has no use for.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DownloadsState {
-    pub open: bool,
     pub pause: bool,
     pub items: Vec<DownloadItem>,
 }
@@ -2706,8 +2757,10 @@ impl DownloadList {
 ```
 
 The list opens and closes with the bar's button (`toggle`, which says
-whether it is now open). `state` is what the bar is sent, with whether the
-platform can pause and resume a download.
+whether it is now open), and closes on its own (`close`, which says
+whether it was open, so only a change is acted on): Escape in the panel,
+or a press outside it (D172). `state` is what the panel is sent, with
+whether the platform can pause and resume a download.
 
 ```rust
 impl DownloadList {
@@ -2720,13 +2773,17 @@ impl DownloadList {
         self.open
     }
 
+    pub fn close(&mut self) -> bool {
+        std::mem::replace(&mut self.open, false)
+    }
+
     pub fn state(&self, pause: bool) -> DownloadsState {
-        DownloadsState { open: self.open, pause, items: self.items.clone() }
+        DownloadsState { pause, items: self.items.clone() }
     }
 }
 ```
 
-A download's id in a message from the bar is `d` followed by 1 to 19
+A download's id in a message from the panel is `d` followed by 1 to 19
 decimal digits, without a leading zero, the form `apply` gives ids;
 `download_id` gives its number, or `None` for any other text, so a message
 can't name anything else.
@@ -2739,7 +2796,7 @@ pub fn download_id(id: &str) -> Option<u64> {
 }
 ```
 
-`download_number` reads a bar message's download id as its number
+`download_number` reads a panel message's download id as its number
 (`download_id`); any other text makes the message fail to parse.
 
 ```rust

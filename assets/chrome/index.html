@@ -27,7 +27,7 @@ button:disabled { opacity: 0.35; cursor: default; }
 /* The keyboard's focus rings are greys of our own, never the engine's,
    which is drawn in the system's accent colour (blue on a Mac; B56):
    no colour in our interface. */
-button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+button:focus-visible, #downloads.keyboard:focus { outline: 2px solid var(--focus); outline-offset: -2px; }
 #rows[aria-expanded="true"] { background: var(--hover); }
 /* The shield (D130, D154, D171), a button of the bar right of the address
    field, the first there: the trust switch for the whole open web, not a
@@ -79,18 +79,11 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 /* The focused field's ring is a grey of the page's own in each scheme,
    not the engine's accent (no colour). */
 #input:focus { border-color: var(--focus); box-shadow: 0 0 0 2px var(--focus-ring); }
+/* Downloads (D104, D172): the bar's last control. The list it opens is a
+   panel of its own, a view that drops from it over the page
+   (assets/chrome/downloads.html; ui.md, downloads_panel), not part of
+   this page. */
 #downloads[aria-expanded="true"] { background: var(--hover); }
-/* The downloads list fills the bar's view below its buttons: the view is
-   taller while the list is open (ui.md, bar_height). */
-#list { height: calc(100% - 44px); overflow-y: auto; border-bottom: 1px solid var(--line); padding: 4px 8px; }
-#list ol { list-style: none; margin: 0; padding: 0; }
-#list li { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 4px 4px; border-bottom: 1px solid var(--line); }
-#list li:last-child { border-bottom: 0; }
-#list .what { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
-#list .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.2; }
-#list .status { color: var(--muted); font-size: 12px; line-height: 1.2; }
-#list li button { width: auto; height: 28px; padding: 0 10px; font: inherit; font-size: 12px; }
-#list .empty { color: var(--muted); padding: 12px 4px; line-height: 1.2; }
 [hidden] { display: none !important; }
 </style>
 </head>
@@ -146,10 +139,6 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     <p id="notice-text" data-mako-text></p>
   </div>
 </section>
-<section id="list" aria-label="Downloads" hidden>
-  <ol></ol>
-  <div class="empty" hidden>No downloads yet</div>
-</section>
 <script>
 "use strict";
 (() => {
@@ -160,6 +149,8 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   let state = { url: "", before: "", domain: "", after: "", loading: false, canGoBack: false, canGoForward: false,
     notice: "", paneOpen: false, terminal: false, folder: "", emptyPage: false, nothingShown: false, trusted: false,
     refused: false, canReload: false };
+  // Whether the downloads panel is open (`window.mako.downloadsOpen`).
+  let downloadsOpen = false;
   // Shown when no row is selected, the empty view (D54). Provisional, pending the owner's choice.
   const NOTHING_SHOWN_HINT = "Type an address, or click New";
 
@@ -248,76 +239,26 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     fit();
   }
 
-  // A size in bytes, for the list.
-  const size = (n) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(0)} KB`
-    : `${(n / 1048576).toFixed(1)} MB`;
-  const STATES = { finished: "Finished", failed: "Failed", cancelled: "Cancelled" };
-  // A control on an item: a small button sending `type` for its id, named
-  // for the tests by its data-mako ("cancel-d3"), since it has no id of its
-  // own; the rest of the bar is found by its ids.
-  const control = (label, type, id) => {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.textContent = label;
-    b.dataset.mako = `${type.replace("-download", "")}-${id}`;
-    b.addEventListener("click", () => send({ type, id }));
-    return b;
-  };
-
-  // Each download's row, by id, made once and then only updated: the list
-  // is sent again at every bit of progress, and a row made afresh each time
-  // would replace a button between the press and the release of a click on
-  // it, and the click would be lost. Its buttons never appear or disappear
-  // (D121's rule): each is made with the row and stays, disabled while it
-  // doesn't apply, so a click on it sends nothing. A button the platform
-  // never has (Pause and Resume on Linux) is never made.
-  const rows = new Map();
-  function row(id, list) {
-    if (rows.has(id)) return rows.get(id);
-    const li = document.createElement("li");
-    const what = document.createElement("div");
-    what.className = "what";
-    const name = document.createElement("span");
-    name.className = "name";
-    const status = document.createElement("span");
-    status.className = "status";
-    what.append(name, status);
-    const pause = list.pause ? control("Pause", "pause-download", id) : null;
-    const resume = list.pause ? control("Resume", "resume-download", id) : null;
-    const cancel = control("Cancel", "cancel-download", id);
-    li.append(what, ...[pause, resume].filter(Boolean), cancel);
-    const r = { li, name, status, pause, resume, cancel };
-    rows.set(id, r);
-    return r;
-  }
-
-  // The downloads list (`ui::DownloadsState`), newest first. A name comes
-  // from the page that started the download, so it is only ever set as
-  // text. Rows are kept in the list's order; a row already in its place
-  // isn't moved, and only what changed in it is set.
-  function renderDownloads(list) {
-    $("downloads").setAttribute("aria-expanded", String(list.open));
-    $("list").hidden = !list.open;
-    const ol = $("list").querySelector("ol");
-    list.items.forEach((item, i) => {
-      const r = row(item.id, list);
-      const set = (el, key, value) => { if (el[key] !== value) el[key] = value; };
-      set(r.name, "textContent", item.name ?? "Starting…");
-      set(r.name, "title", item.path ?? "");
-      const got = item.total ? `${size(item.received)} of ${size(item.total)}` : size(item.received);
-      set(r.status, "textContent", STATES[item.state] ?? (item.state === "paused" ? `Paused, ${got}` : got));
-      if (r.pause) set(r.pause, "disabled", item.state !== "running");
-      if (r.resume) set(r.resume, "disabled", item.state !== "paused");
-      set(r.cancel, "disabled", !(item.state === "running" || item.state === "paused"));
-      if (ol.children[i] !== r.li) ol.insertBefore(r.li, ol.children[i] ?? null);
-    });
-    $("list").querySelector(".empty").hidden = list.items.length > 0;
-  }
-
   // Called by Rust. Only displayed, never trusted back.
   window.mako = {
-    // The downloads list's state (`ui::DownloadsState`).
-    downloads(list) { renderDownloads(list); },
+    // Whether the downloads panel is open (D172), as Rust holds it: the
+    // button shows it, and a press elsewhere in the bar closes it.
+    downloadsOpen(open) {
+      downloadsOpen = open;
+      $("downloads").setAttribute("aria-expanded", String(open));
+    },
+    // The panel closed on Escape (D172): the keyboard comes back to its
+    // button, with its focus ring, as a keyboard user expects. The last
+    // press in this page was the mouse's (on the button), after which
+    // focus() draws no ring, and WebKitGTK 2.52 doesn't take focus()'s
+    // `focusVisible` (T3's review, round 3: the ring stayed undrawn), so
+    // the button is marked (`keyboard`) and draws the ring itself until it
+    // loses the keyboard.
+    focusDownloads() {
+      const b = $("downloads");
+      b.classList.add("keyboard");
+      b.focus();
+    },
     // The user acted elsewhere (in the side pane, or by a drop on the bar, M5 T12): the notice goes.
     clearNotice() { setNotice(""); },
     // Whether the notice panel is open, as Rust holds it (D141).
@@ -395,8 +336,16 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   document.addEventListener("pointerdown", hideNotice, true);
   document.addEventListener("keydown", hideNotice, true);
 
+  // A press in the bar outside the Downloads button closes the open
+  // downloads panel (D172), as a press anywhere outside it does: on the
+  // button, the button's own click opens or closes it instead.
+  document.addEventListener("pointerdown", (e) => {
+    if (downloadsOpen && !$("downloads").contains(e.target)) send({ type: "close-downloads" });
+  }, true);
+
   $("rows").addEventListener("click", () => send({ type: "toggle-pane" }));
   $("downloads").addEventListener("click", () => send({ type: "toggle-downloads" }));
+  $("downloads").addEventListener("blur", () => $("downloads").classList.remove("keyboard"));
   $("new").addEventListener("click", () => send({ type: "new" }));
   $("back").addEventListener("click", () => send({ type: "back" }));
   $("forward").addEventListener("click", () => send({ type: "forward" }));
