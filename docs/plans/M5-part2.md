@@ -28,12 +28,13 @@
 
 **Named stops:**
 - **The menus and settings table:** every menu and its items, and every setting (ours and the usual ones), for the Human to mark keep, drop or move. It also covers where settings are stored and the Option-as-Meta setting. T9 waits for it, and so does T7's Home address setting.
-- **The favicon probe on the Mac** (T8): if WebKit's download of the icon escapes the block lists or the trust switch, stop: B1 or C goes to the Human.
+- **The favicon probe on the Mac** (T0, run first, at the next Mac session): if WebKit's download of the icon escapes the block lists or the trust switch, stop: B1 or C goes to the Human, well before T8 is built.
 
 ## Tasks
 
 | # | Task | Claim | Evidence | Depends on |
 |---|---|---|---|---|
+| T0 | The favicon probe (D170) | On macOS, WebKit's public icon download from a page's own view is blocked by that view's block lists and kept out of the saved store when untrusted, or it isn't. Probe only: nothing built. | A throwaway probe run on the Mac: a blocked icon address, an allowed one, untrusted and trusted; result recorded in the Mac sessions file. | — |
 | T1 | The active viewer shown (D176) | A grey outline around the active viewer; the bar's field shows its kind (page or terminal icon); the pane marks the active row or half; a live caret only in the active viewer (the terminal's block hollow when inactive). No dimming of others. Both systems. | Tests first: the outline, the bar's kind and the pane's mark follow focus through clicks, keys and pairs (integration). Mac: the manual check's new steps. | — |
 | T2 | The bar's layout (D171) | The shield and Downloads right of the field, the shield first; New, back, forward and reload left. The shield out of the field. | Tests first: the bar's order; the shield works from its new place (trust-switch scenarios). Mac. | — |
 | T3 | The downloads panel (D172) | The list drops from its button as a panel about 380 px wide over the page; the page isn't pushed down; the button never goes away; Pause, Resume and Cancel as now. | Tests first: the panel's place and size, the page's area unchanged while it is open, closing it. Mac: steps 90–95 again. | T2 |
@@ -41,7 +42,7 @@
 | T5 | Find, zoom and printing (D139) | WebKit's own find in page (next, previous, a count where the engine gives one), zoom (in, out, reset, per row) and printing (the system's dialog), on T4's keys and in the menu. | Tests first: find highlights and moves; zoom changes and resets; print opens the dialog (by hook on Linux). Mac. | T4 |
 | T6 | Trusted mode's cookies and history (D167, D168) | Trusted pages use WebKit's saved website-data store; untrusted pages keep D46's in-memory store, and their new cookies are cleared at the first of row close, quit and a flip to trusted. Trusted visits are appended to a TOML history as `[[visit]]` tables; untrusted visits never are. Clear cookies and Clear history in the menu. | Tests first: a trusted login survives a restart, an untrusted one doesn't; each of the three clearing events; history gets trusted visits only, appended; the clear items. | — |
 | T7 | Home (D169) | A Home button turns the active viewer into home; home is the launcher unless set to a valid address in settings. | Tests first: Home from a page, a terminal and a pair half; a set home address; an invalid one refused. | T9 for the setting |
-| T8 | Favicons (D170) | Pills show the page's icon. Linux: WebKitGTK's favicon database, kept out of untrusted pages. macOS: WebKit's public download call on the page's own view, into our cache. Untrusted icons in memory only, cleared with untrusted cookies. | Stop first: the Mac probe (the block lists and trust apply to that download). Then tests first: icons appear; an untrusted icon never reaches disk; a blocked icon isn't fetched. | — |
+| T8 | Favicons (D170) | Pills show the page's icon. Linux: WebKitGTK's favicon database, kept out of untrusted pages. macOS: WebKit's public download call on the page's own view, into our cache. Untrusted icons in memory only, cleared with untrusted cookies. | T0's result (if it failed, the Human's ruling on B1 or C). Then tests first: icons appear; an untrusted icon never reaches disk; a blocked icon isn't fetched. | — |
 | T9 | Menus and settings | As the Human's table settles it: the menus and their items on all three systems (macOS's app, Edit and others; a way in on Linux), Settings…, and where settings are stored. | Stop: the table. Then tests first per item. Mac. | the table |
 | T10 | Known bugs found on the way | O11 if it's ours (the page under a dialog not redrawn on resize: check Safari first); O12 (one click on New opening two launchers, if it reproduces). | A probe each; a test where it's ours. | — |
 
