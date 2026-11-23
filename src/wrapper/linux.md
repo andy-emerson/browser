@@ -1649,8 +1649,14 @@ browser's own, `mako-background`, whose `getComputedStyle`, canvas and
   written in any space the engine knows (`oklch()`, `lab()`, `color()`)
   comes back as sRGB, with its alpha; a colour the canvas doesn't take
   leaves the pixel transparent;
-- whether the page asks for a dark scheme: its root's `color-scheme`
-  holds `dark`, and either not `light` or the system prefers dark.
+- whether the page asks for a dark scheme: its root's computed
+  `color-scheme`, or, where that is `normal` (the page's style sets none),
+  its `<meta name="color-scheme">`, holds `dark`, and either not `light`
+  or the system prefers dark. What WebKitGTK paints under such a page
+  with no background of its own is `ui::DARK_CANVAS`, #1e1e1e: read from
+  the screen under Xvfb (dimming prints it; T1 round 4, the meta tag
+  alone: (30, 30, 30)). Not checked for a page whose style alone sets
+  the scheme.
 
 `ui::page_background` lays that colour over the view's own background
 (WebKitGTK's `background-color`, white for a web view), or over the
@@ -1676,7 +1682,9 @@ const BACKGROUND: &str = "(() => { \
       matchMedia('(prefers-color-scheme: dark)').addEventListener('change', \
         () => window.webkit.messageHandlers.makoBackground.postMessage('')); } \
     const root = document.documentElement; \
-    const scheme = root ? getComputedStyle(root).colorScheme || '' : ''; \
+    const style = root ? getComputedStyle(root).colorScheme || '' : ''; \
+    const meta = document.querySelector('meta[name=\"color-scheme\"]'); \
+    const scheme = style && style !== 'normal' ? style : (meta ? meta.content || '' : ''); \
     const dark = /\\bdark\\b/.test(scheme) \
       && (!/\\blight\\b/.test(scheme) || matchMedia('(prefers-color-scheme: dark)').matches); \
     const canvas = document.createElement('canvas'); canvas.width = canvas.height = 1; \
