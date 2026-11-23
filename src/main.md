@@ -2908,17 +2908,25 @@ web page's view keeps its site data in a store of its own, in memory
 view that holds it, so an untrusted page's cookies go at the first of
 three: its row closes (its view is dropped, `stop`), the browser quits
 (memory is all it had), or the switch is flipped (every web page's view
-is ended and dropped, above). Nothing else holds such a store: a view
-whose page is ended at a flip is dropped at once, and one built and not
-yet given a row is given its row first, so it is ended with the rest. A
-download under way when its page goes is the engine's, and may keep what
-it needs of the store until it ends. A test-hooks build logs each
+is ended and dropped, above). A store a page and the pages it opened
+share lives until the last row using it closes: a pop-up whose opener's
+row has closed keeps the store, and its cookies, until its own row
+closes (the coordinator's ruling, 2026-11-23). Nothing else holds such a
+store: a view whose page is ended at a flip is dropped at once, and one
+built and not yet given a row is given its row first, so it is ended
+with the rest. A download under way when its page goes is the engine's,
+and keeps what it needs of the store until it ends (ruled fine, the same
+day). A test-hooks build logs each
 untrusted store's end (`watch_store`, under "Test hooks").
 
 Trusted, every web page's view keeps its site data in one store that is
 saved: WebKit's own (`wrapper::SavedStore`), in the data folder on Linux
 and where WebKit keeps an app's on macOS. So trusted logins survive a
-restart, and nothing of the untrusted stores ever reaches it.
+restart, and nothing of the untrusted stores ever reaches it. Being one
+store, it is shared by every trusted page, as a browser's normal pages
+share theirs: a sign-in one trusted page answers is kept for the session,
+and is there for other trusted pages of the same site (ruled fine, the
+coordinator, 2026-11-23: that is the trusted store's meaning).
 
 While trusted, each visit is appended to the history (`ui::History`,
 D168): main tells it of every commit of a web page's view with the
@@ -2961,10 +2969,13 @@ fn visit_time() -> u64 {
 ### Clearing what trusted mode keeps
 
 Clear Browsing Data… (D180) clears any of three things, each on its own:
-the history, the cookies or the cache. Untrusted pages keep nothing on
-disk, so each clears what trusted pages kept. `clear_history` removes the
+the history, the cookies and site data (together, as Chrome and Firefox
+clear them: the coordinator's ruling, 2026-11-23), or the cache.
+Untrusted pages keep nothing on disk, so each clears what trusted pages
+kept. `clear_history` removes the
 history's file (`ui::History::clear`); `clear_web_data` asks the engine to
-clear the saved store's cookies or its cache (`wrapper::SavedStore::clear`),
+clear the saved store's cookies and site data, or its cache
+(`wrapper::SavedStore::clear`),
 and the engine answers when it is done. Each logs `cleared` with whether
 it worked, and a failure on standard error too. The menu item that will
 call them is T9's (D180); until then only the test hooks' `clear` step
@@ -4530,8 +4541,8 @@ message goes through. The targets are:
 - `wake`: a wake from sleep, sent to the event loop exactly as the
   system's wake is (`AppEvent::Wake`, see "Lifecycle triggers"), so every
   registered check runs once. Its message is ignored.
-- `clear`: clears what its message names, `history`, `cookies` or
-  `cache`, as Clear Browsing Data… will (D180, under "Trust"); any other
+- `clear`: clears what its message names, `history`, `cookies` (with
+  site data) or `cache`, as Clear Browsing Data… will (D180, under "Trust"); any other
   message does nothing.
 
 Any other target does nothing.

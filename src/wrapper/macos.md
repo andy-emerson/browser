@@ -886,8 +886,10 @@ pub fn saved_context(_dir: &Path, _downloads: &Downloads) -> wry::Result<SavedCo
 ```
 
 `wry` lends wry's context, for a trusted view to be built on. `clear`
-asks the default store to remove all its cookies, or its cache (the disk
-cache and the memory cache), modified since the distant past (all of it),
+asks the default store to remove, modified since the distant past (all of
+it), either its cookies and site data (every type WebKit names,
+`allWebsiteDataTypes`, but the two caches) or its cache (the disk cache
+and the memory cache),
 and calls `done` when WebKit's completion handler runs; WebKit reports no
 failure. Unbuilt and unchecked here: written on Linux, built on the Mac.
 
@@ -899,15 +901,18 @@ impl SavedContext {
 
     pub fn clear(&self, what: super::WebData, done: impl FnOnce(Result<(), String>) + Send + 'static) {
         use objc2_foundation::NSSet;
-        use objc2_web_kit::{WKWebsiteDataStore, WKWebsiteDataTypeCookies, WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache};
+        use objc2_web_kit::{WKWebsiteDataStore, WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache};
         let Some(mtm) = MainThreadMarker::new() else {
             return done(Err("the saved store is cleared on the main thread only".to_string()));
         };
-        let types: Retained<NSSet<NSString>> = unsafe {
-            match what {
-                super::WebData::Cookies => NSSet::from_slice(&[WKWebsiteDataTypeCookies]),
-                super::WebData::Cache => NSSet::from_slice(&[WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache]),
+        let caches: [&NSString; 2] = unsafe { [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache] };
+        let types: Retained<NSSet<NSString>> = match what {
+            super::WebData::Cookies => {
+                let all = unsafe { WKWebsiteDataStore::allWebsiteDataTypes(mtm) };
+                let kept: Vec<Retained<NSString>> = all.iter().filter(|t| !caches.iter().any(|c| **c == **t)).collect();
+                NSSet::from_retained_slice(&kept)
             }
+            super::WebData::Cache => NSSet::from_slice(&caches),
         };
         let done = Cell::new(Some(done));
         let block = RcBlock::new(move || {

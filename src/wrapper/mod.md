@@ -935,8 +935,12 @@ pub struct SavedStore {
 
 What can be cleared of it (D180's Clear Browsing Data…, whose third
 choice, the history, is the browser's own file, `ui::History`): its
-cookies, or its cache, each by the engine's own call, which answers when
-it is done. Until T9's menu item names them (D180), only the test hooks'
+cookies and site data together, as Chrome and Firefox clear them (the
+coordinator's ruling, 2026-11-23, by Familiarity): cookies, local and
+session storage, IndexedDB, service workers and every other kind of
+website data the engine keeps, but the cache; or its cache, the other
+choice. Each is cleared by the engine's own call, which answers when it is
+done. Until T9's menu item names them (D180), only the test hooks'
 `clear` step does (`main.md`), so a plain build never makes either.
 
 ```rust

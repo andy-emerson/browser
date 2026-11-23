@@ -633,9 +633,11 @@ pub fn saved_context(dir: &Path, downloads: &Downloads) -> wry::Result<SavedCont
 ```
 
 `wry` lends wry's context, for a trusted view to be built on. `clear`
-asks the manager to clear all its cookies, or its cache (the disk cache
-and the web processes' memory caches), of any age (a time span of 0, all
-of it), and calls `done` with the engine's answer.
+asks the manager to clear, of any age (a time span of 0, all of it),
+either its cookies and site data (every kind of website data WebKitGTK
+names, `ALL`, but the two caches) or its cache (the disk cache and the
+web processes' memory caches), and calls `done` with the engine's
+answer.
 
 ```rust
 impl SavedContext {
@@ -645,9 +647,10 @@ impl SavedContext {
 
     pub fn clear(&self, what: super::WebData, done: impl FnOnce(Result<(), String>) + Send + 'static) {
         use webkit2gtk::{WebsiteDataManagerExtManual, WebsiteDataTypes};
+        const CACHES: WebsiteDataTypes = WebsiteDataTypes::DISK_CACHE.union(WebsiteDataTypes::MEMORY_CACHE);
         let types = match what {
-            super::WebData::Cookies => WebsiteDataTypes::COOKIES,
-            super::WebData::Cache => WebsiteDataTypes::DISK_CACHE | WebsiteDataTypes::MEMORY_CACHE,
+            super::WebData::Cookies => WebsiteDataTypes::ALL - CACHES,
+            super::WebData::Cache => CACHES,
         };
         match self.engine.website_data_manager() {
             Some(manager) => {
