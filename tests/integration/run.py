@@ -17296,7 +17296,7 @@ def scenario_anchoring():
     # Round 4: the user's action is one thing (a move during the user's
     # own scroll ends nothing of it). WebKit gives the page no pointer
     # motion while a wheel scroll it is running goes on (the move arrives
-    # after its scrollend), so that is checked in the simulation below.
+    # after its scrollend), so that is checked in the simulation (scenario_anchor_sim).
     # A wheel turn the page cancels scrolls nothing and starts nothing; nor
     # does a sideways turn over a panel that can't scroll sideways. A key
     # held while the page scrolls itself is typing: its release learns
@@ -17324,51 +17324,6 @@ def scenario_anchoring():
     check("click guard, a key held through the page's scroll (CA-P8 B): after the key's release, a still click "
           "lands, as after typing (the page's next click report is that click's, at the unmoved spot, its second "
           "click)", clicked is not None and num(clicked, "cx") == ANCHOR_POINT[0] and clicked.get("n") == "2", clicked)
-    # The simulation (server.py's /anchor-sim): the browser's script, run
-    # by the page in its own world against a stand-in window and document,
-    # driven by stand-in events, for what real input can't make happen.
-    reset_server_log()
-    run = f"sim-{time.time_ns()}"
-    sim = {}
-
-    def read_sim():
-        r = anchor_report(run, "sim")
-        try:
-            sim.update(json.loads(r["seen"]) if r else {})
-        except (KeyError, ValueError):
-            pass
-    run_browser(f"https://public.test:8443/anchor-sim?run={run}", during=read_sim, stop_after=True)
-    print("     (reported) simulation: " + json.dumps(sim))
-    for name, want, what in [
-        ("wheel_relearns", True, "control: after the user's wheel scroll, a press lands on what is now under the pointer"),
-        ("sideways_can", True, "control: after a sideways wheel scroll of a panel that scrolls sideways, a press lands "
-                                "on what is now under the pointer"),
-        ("move_during_scroll_relearns", True, "a move during the user's wheel scroll ends nothing: at its scrollend "
-                                              "what is now under the pointer is learned, and a press on it lands"),
-        ("move_during_scroll_then_key_then_page_scroll", False,
-         "after a move during the user's scroll and then a key, the page's own scroll is learned from nothing: "
-         "a press on what it scrolled under the pointer is stopped"),
-        ("cancelled_wheel_then_page_scroll", False, "a wheel the page cancels starts nothing: a press on what the "
-                                                    "page's own scroll then put under the pointer is stopped"),
-        ("key_held_through_page_scroll", True, "a key held while the page scrolls itself is typing (CA-P8 B): at "
-                                               "the key's release what is now under the pointer is learned, and a "
-                                               "press on it lands"),
-        ("sideways_cannot", False, "a sideways wheel over a panel that can't scroll sideways starts nothing: a press "
-                                   "on what the page's own scroll then put under the pointer is stopped"),
-        ("mid_scroll_turn_then_page_scroll", False, "a turn during the user's scroll leaves nothing open after its "
-                                                    "scrollend: a press on what the page's own scroll then put under "
-                                                    "the pointer is stopped"),
-        ("hidden_cancel_stopPropagation_then_page_scroll", False,
-         "a turn the page cancels and hides from the window (stopPropagation) starts nothing: a press on what the "
-         "page's own scroll then put under the pointer is stopped"),
-        ("hidden_cancel_stopImmediatePropagation_then_page_scroll", False,
-         "a turn the page cancels and hides from the window (stopImmediatePropagation) starts nothing: a press on "
-         "what the page's own scroll then put under the pointer is stopped"),
-        ("locked_page_turn_then_page_scroll", False, "a turn on a page whose scrolling is locked (overflow hidden) "
-                                                     "starts nothing: a press on what the page's own scroll then put "
-                                                     "under the pointer is stopped"),
-    ]:
-        check(f"click guard, simulated: {what}", sim.get(name) is want, sim.get(name))
     swap_checks("document.open() under a never-moving pointer, with a link in the button's place",
                 anchor_swap_run("ask-reopen", then="ask-none", still=True, ad=True))
 
@@ -17743,6 +17698,252 @@ def grab_guard_run(grab):
         out["w"] = anchor_reports(run, "w")[n:]
         return out
     return page_run("/anchor-grab", "", drive, f"grab-{int(grab)}")
+
+
+RESHOW_AT = DR_MID  # (600, 420), in the window: inside the page's view when its row is shown alone
+
+
+def reshow_run(case):
+    """M5 T10: a click on a link right after its row is shown again.
+    Rows: e2 (e1, server.py's /reshow, one link over the whole view) and
+    e4 (e3, /blue). e2 is shown and the pointer comes from the bar onto
+    the link at RESHOW_AT in two motions, each seen by the page, so the
+    page has the pointer resting on the link. Then, by `case`:
+    - "moved": e4 is shown, the pointer goes to the bar (as a hand going
+      to the pane would), e2 is shown again, and the pointer comes back
+      onto the link 10 px from where it rested, in two motions 1 px apart
+      (as arrive: a real move into a page is more than one motion), each
+      seen by the page; a real click.
+    - "still": e4 is shown and then e2 again, the pointer resting where
+      it was all along; a real click there.
+    - "still-swap": as "still", then the page replaces the link with
+      another under the still pointer (#swap); a real click and a real
+      right click there, then a 1 px move and a click.
+    - "hidden-swap": e4 is shown, the page replaces its link while its
+      row isn't shown (anc-swapped), and e2 is shown again under the
+      still pointer; a real click and a real right click there, then a
+      1 px move and a click.
+    Returns {ready, origin, click (the page's first click report), clicks,
+    nav (the links followed), mx (the moved click's page x, the swaps)}."""
+    reset_server_log()
+    run = f"reshow-{case}-{time.time_ns()}"
+    data = WORK / f"reshow-{case}-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", f"https://public.test:8443/reshow?run={run}", "page"), None),
+                      ("e4", ("e3", "https://public.test:8443/blue?n=4", "page"), None)])
+    got = {}
+
+    def moveto(wid, x, y, origin):
+        since = len(anchor_reports(run, "pmove"))
+        xdo("mousemove", "--window", wid, "--sync", str(x), str(y))
+        px, py = x - origin[0], y - origin[1]
+        return wait_until(lambda: any(num(q, "px") == px and num(q, "py") == py
+                                      for q in anchor_reports(run, "pmove")[since:]),
+                          f"the page's report of the pointer at {x}, {y}", alive=CURRENT.get("proc"))
+
+    def drive(st):
+        def shown(row, page):
+            t = time.time()
+            return handled(st, "pane", {"type": "select", "row": row}) and logged(
+                lambda e: e["event"] == "arrange" and e["detail"]["shown"] == [page], f"{row} shown", after=t)
+        t = time.time()
+        wid = select_e2(st)
+        if not wid or not anchor_report(run, "ready"):
+            return
+        got["ready"] = True
+        arr = logged(lambda e: e["event"] == "arrange" and e["detail"]["shown"] == ["e1"], "e2 shown", after=t)
+        if not arr:
+            return
+        origin = got["origin"] = arr["detail"]["pages"][0][:2]
+        x, y = RESHOW_AT
+        xdo("mousemove", "--window", wid, "--sync", *map(str, ANCHOR_AWAY))
+        if not moveto(wid, x - 1, y, origin) or not moveto(wid, x, y, origin):
+            return
+        if not shown("e4", "e3"):
+            return
+        if case == "moved":
+            xdo("mousemove", "--window", wid, "--sync", *map(str, ANCHOR_AWAY))
+        if case == "hidden-swap":
+            if not release(run, "act") or not anchor_report(run, "swapped"):
+                return
+            got["settled"] = True
+        if not shown("e2", "e1"):
+            return
+        if case == "moved":
+            x += 10
+            if not moveto(wid, x - 1, y, origin) or not moveto(wid, x, y, origin):
+                return
+        if case == "still-swap":
+            if not release(run, "act") or not anchor_report(run, "settled"):
+                return
+            got["settled"] = True
+        if case in ("still-swap", "hidden-swap"):
+            xdo("click", "1")
+            xdo("click", "3")
+            x += 1
+            got["mx"] = x - origin[0]
+            xdo("mousemove", "--window", wid, "--sync", str(x), str(y))
+        xdo("click", "1")
+        got["click"] = anchor_report(run, "click")
+        got["nav"] = wait_until(lambda: anchor_reports(run, "nav"), "a link followed", alive=CURRENT.get("proc"))
+        got["clicks"] = anchor_reports(run, "click")
+        # The crossing the view's move off the window and back gives the
+        # page, if it reached WebKit: a mouseout with no relatedTarget at
+        # the resting point on the screen (the window is at the screen's
+        # corner), then a mouseover there (before the swap, in still-swap;
+        # on #swap, in hidden-swap).
+        rx, ry = RESHOW_AT
+        outs = [num(q, "q") for q in anchor_reports(run, "out")
+                if q.get("rel") == "0" and num(q, "sx") == rx and num(q, "sy") == ry]
+        swapped = [num(q, "q") for q in anchor_reports(run, "swapped")]
+        overs = [num(q, "q") for q in anchor_reports(run, "pmove")
+                 if q.get("k") == "mouseover" and num(q, "sx") == rx and num(q, "sy") == ry
+                 and q.get("on") == ("swap" if case == "hidden-swap" else "l")
+                 and (case != "still-swap" or (swapped and num(q, "q") < swapped[0]))]
+        got["crossing"] = bool(outs) and any(o > min(outs) for o in overs)
+    steps_run(None, drive, data_dir=data)
+    print(f"     (reported) reshow {case}: " + json.dumps(got))
+    return got
+
+
+RESHOW_TRIES = 4  # runs of a resting case, for one in which the crossing reached the page
+
+
+def reshow_outcome(case, label, got):
+    """The checks of a reshow_run's clicks: in moved and still the click
+    lands on the link and follows it; in the swaps the still click and
+    right click reach nothing and only the 1 px moved click's link
+    (#swap) is followed."""
+    c, nav = got.get("click"), got.get("nav") or []
+    if case in ("moved", "still"):
+        check(f"{label}: the click lands on the link (the page's first click report is on #l)",
+              c is not None and c.get("on") == "l" and c.get("n") == "1" and c.get("downs") == "1", c)
+        check(f"{label}: ... and the link is followed", [q.get("on") for q in nav] == ["l"], nav)
+        return
+    moved = c is not None and num(c, "cx") == got.get("mx")
+    check(f"{label}: the still click and right click reach none of the page's handlers "
+          "(its first click report is the moved click's, counting one mousedown, one pointerdown, "
+          "one mouseup, no contextmenu)",
+          moved and c.get("on") == "swap" and c.get("n") == "1" and c.get("downs") == "1"
+          and c.get("pdowns") == "1" and c.get("ups") == "1" and c.get("ctx") == "0", c)
+    check(f"{label}: no link is followed but the moved click's (#swap)", [q.get("on") for q in nav] == ["swap"], nav)
+
+
+def reshow_crossed(case, label):
+    """reshow_run(case), again until the page saw the crossing (its
+    mouseout and mouseover, reshow_run's `crossing`), at most RESHOW_TRIES
+    times: sometimes the whole crossing doesn't reach WebKit, and a run
+    without it shows nothing of the take-back. Each run without it is
+    said, and its clicks are still checked (reshow_outcome), so that a run
+    again can't hide another fault; the control fails if none had it."""
+    for i in range(RESHOW_TRIES):
+        got = reshow_run(case)
+        if got.get("crossing") or not got.get("ready"):
+            break
+        print(f"     (no crossing) {label}: run {i + 1} of {RESHOW_TRIES}: the page saw no mouseout and mouseover "
+              "at the resting point; this run shows nothing of the take-back")
+        reshow_outcome(case, f"{label}, run {i + 1} without the crossing", got)
+    check(f"{label}: control: the page saw the crossing (a mouseout with no relatedTarget at the resting point, "
+          f"then a mouseover there), in one of at most {RESHOW_TRIES} runs", got.get("crossing") is True,
+          got.get("crossing"))
+    return got
+
+
+def scenario_anchor_sim():
+    """The simulation (server.py's /anchor-sim): the browser's script, run
+    by the page in its own world against a stand-in window and document,
+    driven by stand-in events, for what real input can't make happen.
+    One page load; each scenario's result is checked against what it
+    must be."""
+    reset_server_log()
+    run = f"sim-{time.time_ns()}"
+    sim = {}
+
+    def read_sim():
+        r = anchor_report(run, "sim")
+        try:
+            sim.update(json.loads(r["seen"]) if r else {})
+        except (KeyError, ValueError):
+            pass
+    run_browser(f"https://public.test:8443/anchor-sim?run={run}", during=read_sim, stop_after=True)
+    print("     (reported) simulation: " + json.dumps(sim))
+    for name, want, what in [
+        ("wheel_relearns", True, "control: after the user's wheel scroll, a press lands on what is now under the pointer"),
+        ("sideways_can", True, "control: after a sideways wheel scroll of a panel that scrolls sideways, a press lands "
+                                "on what is now under the pointer"),
+        ("move_during_scroll_relearns", True, "a move during the user's wheel scroll ends nothing: at its scrollend "
+                                              "what is now under the pointer is learned, and a press on it lands"),
+        ("move_during_scroll_then_key_then_page_scroll", False,
+         "after a move during the user's scroll and then a key, the page's own scroll is learned from nothing: "
+         "a press on what it scrolled under the pointer is stopped"),
+        ("cancelled_wheel_then_page_scroll", False, "a wheel the page cancels starts nothing: a press on what the "
+                                                    "page's own scroll then put under the pointer is stopped"),
+        ("key_held_through_page_scroll", True, "a key held while the page scrolls itself is typing (CA-P8 B): at "
+                                               "the key's release what is now under the pointer is learned, and a "
+                                               "press on it lands"),
+        ("sideways_cannot", False, "a sideways wheel over a panel that can't scroll sideways starts nothing: a press "
+                                   "on what the page's own scroll then put under the pointer is stopped"),
+        ("mid_scroll_turn_then_page_scroll", False, "a turn during the user's scroll leaves nothing open after its "
+                                                    "scrollend: a press on what the page's own scroll then put under "
+                                                    "the pointer is stopped"),
+        ("hidden_cancel_stopPropagation_then_page_scroll", False,
+         "a turn the page cancels and hides from the window (stopPropagation) starts nothing: a press on what the "
+         "page's own scroll then put under the pointer is stopped"),
+        ("hidden_cancel_stopImmediatePropagation_then_page_scroll", False,
+         "a turn the page cancels and hides from the window (stopImmediatePropagation) starts nothing: a press on "
+         "what the page's own scroll then put under the pointer is stopped"),
+        ("locked_page_turn_then_page_scroll", False, "a turn on a page whose scrolling is locked (overflow hidden) "
+                                                     "starts nothing: a press on what the page's own scroll then put "
+                                                     "under the pointer is stopped"),
+        # M5 T10: the pointer resting on an element leaves the document (a
+        # mouseout with no relatedTarget) and comes back (a mouseover).
+        ("back_same_pixel_same_element", True, "the pointer back at the very pixel it left from, on the same "
+                                               "element in the same links, buttons and forms (a row shown again "
+                                               "under a still pointer): a press on it lands"),
+        ("back_other_pixel_same_element", False, "the pointer back on the same element at another pixel: only the "
+                                                 "place is learned, and a press there is stopped"),
+        ("back_same_pixel_newly_in_a", False, "the pointer back at the same pixel on the same element, which the "
+                                              "page put in a link while the pointer was out: a press is stopped"),
+        ("back_same_pixel_newly_in_form", False, "the pointer back at the same pixel on the same element, which the "
+                                                 "page put in a form while the pointer was out: a press is stopped"),
+        ("back_same_pixel_other_element", False, "the pointer back at the same pixel on another element (the same "
+                                                 "parent, the same links): a press is stopped"),
+        ("back_same_pixel_out_of_its_link", False, "the pointer back at the same pixel on the same element, which the "
+                                                   "page took out of its link while the pointer was out: a press is "
+                                                   "stopped"),
+        ("back_same_pixel_after_rewrite", False, "the document rewritten (document.open(), the copy going on) while "
+                                                 "the pointer was out: what was kept is dropped, and a press back at "
+                                                 "the same pixel on the same element is stopped"),
+        ("back_same_pixel_after_event_elsewhere", False, "an event elsewhere in between (the pointer back at "
+                                                         "another pixel, onto an embedded frame) drops what was "
+                                                         "kept: a press back at the first pixel on the same element, "
+                                                         "out of the frame, is stopped"),
+    ]:
+        check(f"click guard, simulated: {what}", sim.get(name) is want, sim.get(name))
+
+
+def scenario_reshow_click():
+    """M5 T10: the click guard (D135, D140) and a row shown again. A
+    pointer that moves onto a link in a row shown again, and clicks,
+    follows it (moved); so does one that rested on the link through the
+    switch, since the link is the element that was under it when it last
+    stopped, in the same links, buttons and forms (still). The guard
+    still holds: the page replacing the link under the still pointer
+    after the switch (still-swap), or while its row wasn't shown
+    (hidden-swap), gets no click, and a 1 px move then lets a click
+    through. The resting cases are run until the page saw the crossing
+    (reshow_crossed)."""
+    for case in ("moved", "still"):
+        label = f"click guard, row shown again ({case})"
+        got = reshow_run(case) if case == "moved" else reshow_crossed(case, label)
+        check(f"{label}: control: the page loaded and saw the pointer on its link", bool(got.get("ready")),
+              got.get("ready"))
+        reshow_outcome(case, label, got)
+    for case, when in (("still-swap", "after the switch"), ("hidden-swap", "while its row wasn't shown")):
+        label = f"click guard, row shown again, the link replaced under the still pointer {when}"
+        got = reshow_crossed(case, label)
+        check(f"{label}: control: the page loaded, saw the pointer and made its swap",
+              bool(got.get("ready")) and bool(got.get("settled")), got)
+        reshow_outcome(case, label, got)
 
 
 def scenario_own_anchoring():
@@ -22659,6 +22860,8 @@ SCENARIOS = {
     "downloads-panel": scenario_downloads_panel,
     "anchoring": scenario_anchoring,
     "own-anchoring": scenario_own_anchoring,
+    "anchor-sim": scenario_anchor_sim,
+    "reshow-click": scenario_reshow_click,
     "upload": scenario_upload,
     "clipboard": scenario_clipboard,
     "permissions": scenario_permissions,

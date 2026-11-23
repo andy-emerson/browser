@@ -1713,7 +1713,17 @@ through.
   `mouseout` with no `relatedTarget`, which also forgets what it had) or
   goes into a frame of it, since it may be moved or put under the pointer
   after the pointer stopped (a frame moved over the thing by CSS, a frame
-  swapped in). A frame starts that way. So does a document rewritten with
+  swapped in). Except where the pointer left it: an event at the very
+  place on the screen it left from, on the same element in the same
+  links, buttons and forms, has the pointer over the element that was
+  under it when it last stopped, and teaches it again. That is a row
+  shown again under a still pointer: a hidden page's view is moved off
+  the window, and WebKit gives the page a `mouseout` with no
+  `relatedTarget` then and a `mouseover` when it is back, though
+  sometimes the whole crossing doesn't reach WebKit, and the page sees
+  neither. An event anywhere else in between, or a rewrite, drops what
+  was kept.
+  A frame starts that way. So does a document rewritten with
   `document.open()`, whether a fresh copy of the script runs in it or the
   old one goes on (the anchoring scenario's run under a never-moving
   pointer fails without it). A top-level page that has just loaded can't
