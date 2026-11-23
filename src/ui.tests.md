@@ -4074,25 +4074,29 @@ fn the_outlines_grey_is_chosen_from_the_background() {
 }
 ```
 
-A page's background as the engine's style gives it (`css_colour`): an
-opaque `rgb()`, or an `rgba()` with any alpha but 0, as its red, green and
-blue; a transparent one (`rgba(…, 0)`, `transparent`), and anything else
-(a colour in another space), is none, and main then takes the view's own
-background. This fails if a transparent background is taken as black, or
-a colour with its components spaced or rounded otherwise is refused.
+A page's background as main takes it (`page_background`), from what the
+page's own script answers (`wrapper/linux.md`, "A view's background"):
+its root's or body's background colour painted to one pixel, with its
+alpha, and whether the page asks for a dark scheme. An opaque colour is
+taken as it is; a partly transparent one is laid over what is under it,
+weighted by its alpha; a transparent page shows what is under it. Under
+it is the view's own background, or, for a page whose `color-scheme` is
+dark, the engine's dark ground (`DARK_CANVAS`). This fails if a partial
+alpha is ignored or taken as opaque, a transparent page is taken as
+black, or a dark-scheme page with no background of its own is taken as
+light.
 
 ```rust
 #[test]
-fn a_pages_background_is_read_from_its_style() {
-    assert_eq!(css_colour("rgb(255, 255, 255)"), Some([255, 255, 255]));
-    assert_eq!(css_colour("rgb(24,24,24)"), Some([24, 24, 24]));
-    assert_eq!(css_colour("rgba(0, 0, 255, 0.5)"), Some([0, 0, 255]));
-    assert_eq!(css_colour("rgb(12.6, 0, 254.4)"), Some([13, 0, 254]));
-    assert_eq!(css_colour("rgba(0, 0, 0, 0)"), None);
-    assert_eq!(css_colour("transparent"), None);
-    assert_eq!(css_colour("color(display-p3 1 0 0)"), None);
-    assert_eq!(css_colour(""), None);
-    assert_eq!(css_colour("rgb(300, 0, 0)"), None);
+fn a_pages_background_is_composited_over_what_is_under_it() {
+    let white = [255, 255, 255];
+    assert_eq!(page_background(Some([10, 20, 30, 255]), false, white), [10, 20, 30], "opaque");
+    assert_eq!(page_background(Some([0, 0, 0, 128]), false, white), [127, 127, 127], "half black over white");
+    assert_eq!(page_background(Some([0, 0, 0, 0]), false, white), white, "transparent: the view's");
+    assert_eq!(page_background(None, false, white), white, "no answer: the view's");
+    assert_eq!(page_background(None, true, white), DARK_CANVAS, "transparent, dark scheme");
+    assert_eq!(page_background(Some([255, 255, 255, 51]), true, white), [75, 75, 75], "a fifth white over the dark ground");
+    assert_eq!(outline_grey(page_background(None, true, white)), OUTLINE_ON_DARK);
 }
 ```
 

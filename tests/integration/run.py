@@ -8945,6 +8945,17 @@ def shown_in_pane(items, name):
     return bool(items) and name in items and items[name][1] is True
 
 
+def folder_top(items, folder, first):
+    """Whether the answer `items` previews a row (preview-row) at the top of
+    folder `folder`: below the folder's heading ("heading FOLDER") and above
+    its first row `first`, as they are drawn with it (3 px of slack)."""
+    r = items or {}
+    h = (r.get(f"heading {folder}") or (None,))[0]
+    f = (r.get(f"row {first}") or (None,))[0]
+    m = preview_shown(r).get("preview-row")
+    return bool(h and f and m) and m[1] >= h[1] + h[3] - 3 and m[1] + m[3] <= f[1] + 3
+
+
 def marker_at(items, row, below):
     """Whether the pane's answer `items` previews a row (preview-row) just
     below `row` (`below`) or just above it, as they are drawn with it
@@ -9075,15 +9086,19 @@ def scenario_pane_ui():
         # followed the answers at 6.5, 11, 15.5, 18.5, 20, 24.5 and 26 s,
         # and the run ended at 29.5 s).
         SPANS = {"pair-right": 4.5, "pair-left": 4.5, "close": 1.5, "move": 4.5, "new": 1.5,
-                 "select": 3.5, "select-grip": 1.5}
+                 "select": 3.5}
 
         def click(p, name):
+            # An action with no span of 54ff932's (select-grip, the last)
+            # isn't waited on: its "nothing else" runs to the end of the
+            # run, past the pane's answer to the next pane-rects.
             if p:
                 t = time.time()
                 seen["acts"].append((name, t))
                 xdo("mousemove", *map(str, p), "click", "1")
                 done(name, t)
-                watch_on(t, SPANS[name])
+                if name in SPANS:
+                    watch_on(t, SPANS[name])
 
         def drag_from(src, dst, name):
             if src and dst:
@@ -9131,7 +9146,8 @@ def scenario_pane_ui():
         rects("select")
         click(at("select", "pill e1", 0.25), "select")
         # A click on a row off its pills (its grip, which only drags when
-        # moved) selects the row with no page named (T1 review).
+        # moved) selects the row with no page named (T1 review). It sends
+        # nothing else to the end of the run.
         rects("select-grip")
         click(at("select-grip", "grip e4"), "select-grip")
         rects("final")
@@ -9486,14 +9502,20 @@ def scenario_pane_folders():
     C. Control: a fresh drag of e6's grip onto e2's upper half sends
        Move { row: "e6", to: 0 }, and the pane shows e6, e2, e4.
     D. New (a pane step) adds its row after the last top-level row, before
-       the folder's: e6, e2, the new row, e4 (today: at the very end).
-    Then navigator.toml holds the rows in that order."""
+       the folder's: e6, e2, the new row, e4, e8 (today: at the very end).
+    E. (T1 round 3) A real drag of e8's grip, the folder's second row, held
+       on the top band of e4, the folder's first: the preview's new place
+       for the row is at the top of the folder, below its heading and
+       above e4, not above the heading. Then Escape: nothing is sent.
+    Then navigator.toml holds the rows in that order. Work holds e4 and
+    e8, so the folder has a top gap of its own."""
     reset_server_log()
     data = WORK / f"pn19-{time.time_ns()}"
     data.mkdir(parents=True, exist_ok=True)
     q = json.dumps
     out = ["version = 2", ""]
-    for row, folder, page, path in [("e2", "", "e1", "pn19-a"), ("e4", "Work", "e3", "pn19-b"), ("e6", "", "e5", "pn19-c")]:
+    for row, folder, page, path in [("e2", "", "e1", "pn19-a"), ("e4", "Work", "e3", "pn19-b"), ("e6", "", "e5", "pn19-c"),
+                                    ("e8", "Work", "e7", "pn19-d")]:
         out += ["[[row]]", f"id = {q(row)}", f"folder = {q(folder)}", "",
                 "[row.left]", f"id = {q(page)}", 'title = ""', f"url = {q('http://localhost:8080/' + path)}",
                 'kind = "page"', ""]
@@ -9567,6 +9589,18 @@ def scenario_pane_folders():
         seen["t"]["d"] = time.time()
         if handled(st, "bar", {"type": "new"}):
             logged(lambda e: e["event"] == "pane", "the pane's state after New", after=seen["t"]["d"])
+        # E.
+        rects("e-start")
+        g, top = at("e-start", "grip e8"), at("e-start", "row e4", 0.5, 0.125)
+        if g and top:
+            seen["t"]["e"] = time.time()
+            began = press_and_begin(*g, [(g[0], g[1] + 4 * i) for i in range(1, 6)], PANE_DRAG_START)
+            glide((g[0], g[1] + 20), top)
+            settled_on("e-held", top, lambda r: folder_top(r, "Work", "e4"))
+            screenshot("pn19-e-held")
+            xdo("key", "Escape")
+            release_and_end(began)
+            rects("e-after")
         seen["t"]["end"] = time.time()
 
     log = steps_run(None, with_setup([("bar", {"type": "toggle-pane"})], drive), data_dir=data)
@@ -9583,11 +9617,12 @@ def scenario_pane_folders():
     # A.
     first = next((e["detail"] for e in ev if e["event"] == "pane"), None)
     check("pane folders: control: the pane answered where its elements are", bool(R.get("start")), sorted(R))
-    check("pane folders: control: the pane was told the three rows, e4 in folder Work",
-          first and sorted(order(first)) == ["e2", "e4", "e6"]
-          and {r.get("id"): r.get("folder") for r in first.get("rows", [])} == {"e2": "", "e4": "Work", "e6": ""}, first)
-    check("pane folders: the rows of a file that interleaves a folder are kept top level first: e2, e6, e4",
-          order(first) == ["e2", "e6", "e4"], order(first))
+    check("pane folders: control: the pane was told the four rows, e4 and e8 in folder Work",
+          first and sorted(order(first)) == ["e2", "e4", "e6", "e8"]
+          and {r.get("id"): r.get("folder") for r in first.get("rows", [])} == {"e2": "", "e4": "Work", "e6": "", "e8": "Work"},
+          first)
+    check("pane folders: the rows of a file that interleaves a folder are kept top level first: e2, e6, e4, e8",
+          order(first) == ["e2", "e6", "e4", "e8"], order(first))
     # B.
     check("pane folders: control: dragging e2 over e6's lower half marks a drop",
           bool(preview_shown(R.get("b-low"))), (R.get("b-low") or {}).get("preview-row"))
@@ -9601,13 +9636,20 @@ def scenario_pane_folders():
     check('pane folders: control: dragging e6 onto e2\'s upper half sends Move { row: "e6", to: 0 }',
           T.get("c") and got == ['Move { row: "e6", to: 0 }'], got)
     after_c = last_pane(ev, T.get("c") or 0, T.get("d"))
-    check("pane folders: control: after it, the pane shows e6, e2, e4", order(after_c) == ["e6", "e2", "e4"],
+    check("pane folders: control: after it, the pane shows e6, e2, e4, e8", order(after_c) == ["e6", "e2", "e4", "e8"],
           order(after_c))
     # D.
     after_d = last_pane(ev, T.get("d") or 0)
     o = order(after_d) or []
-    check("pane folders: New adds its row after the last top-level row, before the folder's: e6, e2, new, e4",
-          len(o) == 4 and o[:2] == ["e6", "e2"] and o[3] == "e4", o)
+    check("pane folders: New adds its row after the last top-level row, before the folder's: e6, e2, new, e4, e8",
+          len(o) == 5 and o[:2] == ["e6", "e2"] and o[3:] == ["e4", "e8"], o)
+    # E.
+    check("pane folders: e8 held on the top band of e4, the folder's first row, previews the row at the folder's top: "
+          "below the folder's heading and above e4 (T1 round 3)", folder_top(R.get("e-held"), "Work", "e4"),
+          ((R.get("e-held") or {}).get("heading Work"), preview_shown(R.get("e-held")), (R.get("e-held") or {}).get("row e4")))
+    check("pane folders: ... and after Escape nothing is sent, and no preview is left",
+          T.get("e") is not None and msgs(T.get("e"), None) == [] and R.get("e-after") is not None
+          and not preview_shown(R.get("e-after")), (msgs(T.get("e"), None), preview_shown(R.get("e-after"))))
     nav = nav_shape(read_nav(data))
     check("pane folders: navigator.toml holds the rows in the same order", nav and [r for r, _ in nav] == o,
           (nav, o))
@@ -10054,7 +10096,9 @@ def scenario_drop_preview():
     4. two-1: e15 onto e9's right half (e4 is e9 | e3): place 1; at 1.
     5. two-2: e17 onto e11's right half (e2 is e1 | e11): place 2; at 2.
     6. escape: e7 onto e1's left half, then Escape: nothing sent, and the
-       list as it was, no preview left.
+       list as it was, no preview left. e2 is full by then (e1 | e11 |
+       e17), so the held drop is a new row (D179: a full row offers only
+       the gaps beside it), previewed as one (preview-row).
     7. no change: e1 dropped on its own place (onto e11's left half: before
        e11, where it is): nothing sent, no preview left.
 
@@ -10068,13 +10112,14 @@ def scenario_drop_preview():
     drops = [("one-0", "e9", "e3", 0.25), ("one-1", "e11", "e1", 0.75), ("two-0", "e13", "e5", 0.25),
              ("two-1", "e15", "e9", 0.75), ("two-2", "e17", "e11", 0.75),
              ("escape", "e7", "e1", 0.25, "escape"), ("no-change", "e1", "e11", 0.25, "none")]
-    place = {"one-0": ("e4", 0), "one-1": ("e2", 1), "two-0": ("e6", 0), "two-1": ("e4", 1), "two-2": ("e2", 2),
-             "escape": ("e2", 0)}
+    place = {"one-0": ("e4", 0), "one-1": ("e2", 1), "two-0": ("e6", 0), "two-1": ("e4", 1), "two-2": ("e2", 2)}
     page_of = {d[0]: d[1] for d in drops}
 
     def held(name, r):
         if name == "no-change":
             return r is not None and not preview_shown(r)
+        if name == "escape":
+            return "preview-row" in preview_shown(r) and "preview e7" in preview_shown(r)
         row, at = place[name]
         return preview_at(r, row, page_of[name], at)
     ev, seen = held_drops("drop-preview", rows, drops, held)
@@ -10090,14 +10135,14 @@ def scenario_drop_preview():
         check(f"drop preview, {name}: once the drag has ended, no preview is left, and {page}'s pill is shown",
               after is not None and not preview_shown(after) and shown_in_pane(after, f"pill {page}"),
               (preview_shown(after), (after or {}).get(f"pill {page}")))
-        if name in place and name != "escape":
+        if name in place:
             row, at = place[name]
             known(f"drop preview, {name}: held on the {'left' if d[3] < 0.5 else 'right'} half of {d[2]}'s pill, the "
                   f"pane shows {page} at place {at} of row {row}", seen["held"].get(name) is True,
                   preview_shown(R.get(f"{name}-held")))
             check(f"drop preview, {name}: ... and dropped there, it sends MovePage {{ page: {page}, row: {row}, at: {at} }}",
                   seen["msgs"].get(name) == [f'MovePage {{ page: "{page}", row: "{row}", at: {at} }}'], seen["msgs"].get(name))
-    known("drop preview, escape: held on e1's left half, the pane shows e7 at place 0 of row e2",
+    known("drop preview, escape: held on the full row e2's inner area, the pane shows e7 in a new row (D179)",
           seen["held"].get("escape") is True, preview_shown(R.get("escape-held")))
 
     def pills_of(r):
@@ -10166,6 +10211,11 @@ def held_drops(label, rows, drops, held_ok=None):
             p = (src[0], src[1] + 15)
             for i in range(1, 11):
                 xdo("mousemove", str(p[0] + (dst[0] - p[0]) * i // 10), str(p[1] + (dst[1] - p[1]) * i // 10))
+            # The last step again, a pixel off and back, so the pane is
+            # sent a motion at the target itself after the path's: a held
+            # check then tells a motion lagging behind from a wrong drop.
+            xdo("mousemove", str(dst[0]), str(dst[1] + 1))
+            xdo("mousemove", str(dst[0]), str(dst[1]))
             if held_ok:
                 seen["held"][name] = settled(rects, f"{name}-held", dst, lambda r, name=name: held_ok(name, r), mark,
                                              lambda since: drawn_after(PANE_AREA, f"the pane redrawn for {name}", since))
