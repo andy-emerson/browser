@@ -2121,7 +2121,10 @@ the user types replaces it; only Find selects it, and an arrangement
 that gives the bar the keyboard again leaves the field as it is (review
 round 1, D). It closes the downloads panel, which would hold the
 keyboard. The text of the last search is kept, and searched again in
-the page as the bar opens, as in Chrome. Every change of the field's
+the page as the bar opens, as in Chrome: after the bar has the keyboard,
+since a page losing the keyboard just after the engine selected a match
+collapses that selection to its end (seen in review round 1: the next
+match was then found from there). Every change of the field's
 text is a search (the bar's `search`), from the top of the page, as the
 user types (`wrapper::Finder::search`); an empty field ends the find,
 its highlights with it. **Find next** and **previous** (their keys, the
@@ -2179,10 +2182,10 @@ impl Browser {
         let Some(gen) = self.running.get(id).map(Running::gen) else { return };
         self.ui.find.open(id, gen);
         self.close_downloads(Handover::Kept);
-        let text = self.ui.find.state.text().to_string();
-        self.search(&text);
         self.arrange();
         let _ = self.finder.evaluate_script("window.mako && window.mako.focus();");
+        let text = self.ui.find.state.text().to_string();
+        self.search(&text);
     }
 
     fn focus_find(&self) {

@@ -1289,6 +1289,16 @@ and the bar moves only as the engine moved. Each controller and its
 queues are the view's own, so a page's answers never reach another's
 bar, and a view replaced takes its unanswered finds with it.
 
+The page's selection is followed too, so the bar can tell when it was
+moved off the match it shows (`ui::FindAnswer::Selected`; seen in round
+1, after a relayout WebKit put back a caret the page had had before the
+find, and the next move started from there): a listener in the
+browser's script world (`mako-find`, whose `document` events a page's
+script can't stop), installed with each search, posts the selected text
+to a handler of the browser's in that world (`makoFind`) at each change,
+sent on as the view's `Found`. Like the background's handler, it is
+registered once for the view's own user content manager.
+
 `search` searches for a text afresh, from the top of the page. WebKit
 starts a search at the page's selection (`Page::findString` asks
 `StartInSelection`), and a search for the text the selection already is
@@ -1328,6 +1338,17 @@ impl Finder {
         let counting: Rc<RefCell<std::collections::VecDeque<String>>> = Rc::default();
         if let Some(controller) = view.webview().find_controller() {
             let on: Rc<dyn Fn(FindAnswer)> = Rc::new(on);
+            if let Some(manager) = view.webview().user_content_manager() {
+                use javascriptcore::ValueExt;
+                use webkit2gtk::UserContentManagerExt;
+                manager.register_script_message_handler_in_world(FIND_HANDLER, FIND_WORLD);
+                let selected = on.clone();
+                manager.connect_script_message_received(Some(FIND_HANDLER), move |_, value| {
+                    if let Some(value) = value.js_value() {
+                        selected(FindAnswer::Selected { text: value.to_str().to_string() });
+                    }
+                });
+            }
             let answered = {
                 let asked = asked.clone();
                 move |found: bool| asked.borrow_mut().pop_front().map(|(text, op)| FindAnswer::Found { text, op, found })
@@ -1359,6 +1380,7 @@ impl Finder {
         use webkit2gtk::{FindControllerExt, FindOptions};
         let webview = view.webview();
         let Some(controller) = webview.find_controller() else { return };
+        webview.evaluate_javascript(FOLLOW_SELECTION, Some(FIND_WORLD), None, None::<&gio::Cancellable>, |_| {});
         webview.execute_editing_command("Unselect");
         let options = (FindOptions::CASE_INSENSITIVE | FindOptions::WRAP_AROUND).bits();
         self.counting.borrow_mut().push_back(text.to_string());
@@ -1389,13 +1411,24 @@ impl Finder {
     pub fn selected_text(&self, view: &WebView) {
         use javascriptcore::ValueExt;
         let on = self.on_text.clone();
-        view.webview().evaluate_javascript("getSelection().toString()", Some("mako-find"), None, None::<&gio::Cancellable>, move |answer| {
+        view.webview().evaluate_javascript("getSelection().toString()", Some(FIND_WORLD), None, None::<&gio::Cancellable>, move |answer| {
             if let Ok(value) = answer {
                 on(value.to_str().to_string());
             }
         });
     }
 }
+```
+
+The world, the handler, and the listener's script, which adds itself
+once per document.
+
+```rust
+const FIND_WORLD: &str = "mako-find";
+const FIND_HANDLER: &str = "makoFind";
+const FOLLOW_SELECTION: &str = "(() => { if (!window.makoFinding) { window.makoFinding = true; \
+    document.addEventListener('selectionchange', \
+      () => window.webkit.messageHandlers.makoFind.postMessage(getSelection().toString())); } })()";
 ```
 
 **Printing** is the view's `WebKitPrintOperation`, run with GTK's print

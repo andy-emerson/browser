@@ -4531,7 +4531,8 @@ matches there are, where the engine counts (WebKitGTK does, up to
 `MAX_FIND_MATCHES`; past it WebKit answers `kWKMoreThanMaximumMatchCount`,
 `u32::MAX`; WKWebView's public find gives no count). Each names the text
 it was for, and an answer for a text since replaced (the user typed on)
-is dropped.
+is dropped. `Selected` is the page's selected text, whenever it changes
+(on Linux; below).
 
 ```rust
 pub const MAX_FIND_MATCHES: u32 = 1000;
@@ -4547,6 +4548,7 @@ pub enum FindOp {
 pub enum FindAnswer {
     Found { text: String, op: FindOp, found: bool },
     Counted { text: String, count: u32 },
+    Selected { text: String },
 }
 ```
 
@@ -4558,11 +4560,19 @@ match, true because every search starts at the page's top (`main.md`,
 "Find, zoom and printing"); a found Next or Previous moves it on or
 back, wrapping round at either end as the engine's search wraps
 (`WRAP_AROUND`). A Next after the user clicked further down the page
-moves from the click, which the count can't know; Epiphany has the same.
-Past the count's limit there is no place, as WebKit then keeps none
+moves from the click, which the count can't know. So the page's
+selection is followed (`Selected`): the engine selects each match it
+moves to, and a selection that isn't the text searched (compared without
+case, as the engine searches) means it was moved off the match, by the
+user or by WebKit itself (seen in review round 1: a caret the page had
+before, put back after a relayout), and the place is no longer known
+(`at` 0) until the next search. A click that selects another match of
+the same text isn't told apart, and keeps the old place. Past the
+count's limit there is no place, as WebKit then keeps none
 (its index is -1). `status` is what the bar says: nothing with no text,
 before the engine has answered, or with a match and no count (the Mac);
-"No matches"; "n of m"; "More than 1000 matches".
+"No matches"; "n of m"; "m matches" with no place known; "More than
+1000 matches".
 
 ```rust
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -4585,6 +4595,11 @@ impl FindState {
     pub fn answer(&mut self, answer: FindAnswer) {
         match answer {
             FindAnswer::Counted { text, count } if text == self.text => self.count = Some(count),
+            FindAnswer::Selected { text } => {
+                if text.to_lowercase() != self.text.to_lowercase() {
+                    self.at = 0;
+                }
+            }
             FindAnswer::Found { text, op, found } if text == self.text => {
                 self.found = Some(found);
                 self.at = match (found, op, self.count) {
@@ -4609,6 +4624,8 @@ impl FindState {
             (Some(false), _) | (_, Some(0)) => "No matches".to_string(),
             (Some(true), Some(n)) if n > MAX_FIND_MATCHES => format!("More than {MAX_FIND_MATCHES} matches"),
             (Some(true), Some(n)) if self.at > 0 => format!("{} of {n}", self.at),
+            (Some(true), Some(1)) => "1 match".to_string(),
+            (Some(true), Some(n)) => format!("{n} matches"),
             _ => String::new(),
         }
     }
