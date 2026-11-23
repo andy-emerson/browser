@@ -216,15 +216,20 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
     return c;
   }
 
-  // The row element a new row put in gap `g` of `latest` goes before, or
-  // null for the end of the list.
-  function gapAnchor(g) {
+  // Puts `node`, a new or moved row's copy, in gap `g` of `latest`: just
+  // after the row above that gap, as drawn, or, at the top, just before
+  // the first row. Placed by its neighbour rather than by counting the
+  // drawn rows, since the list isn't redrawn during a drag and may be in
+  // an older order than `latest` (pane-ui-refresh's A).
+  function putInGap(node, g) {
     const rows = latest.rows;
-    for (let i = g; i < rows.length; i++) {
-      const el = elementOf(rows[i].id);
-      if (el) return el;
+    const above = g > 0 ? elementOf(rows[g - 1].id) : null;
+    if (above) {
+      list.insertBefore(node, above.nextSibling);
+      return;
     }
-    return null;
+    const first = rows.length ? elementOf(rows[0].id) : null;
+    list.insertBefore(node, first);
   }
 
   // Shows the drop `t` would make (D179, as `target` works it out) in the
@@ -252,7 +257,7 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
     if (m.type === "move") {
       const el = elementOf(m.row);
       if (!el) return;
-      list.insertBefore(copyOf(el, "preview-row"), gapAnchor(t.gap));
+      putInGap(copyOf(el, "preview-row"), t.gap);
       el.classList.add("away");
       return;
     }
@@ -268,7 +273,7 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
       holder.classList.add("preview");
       holder.dataset.mako = "preview-row";
       holder.appendChild(copy);
-      list.insertBefore(holder, gapAnchor(t.gap));
+      putInGap(holder, t.gap);
     } else {
       const into = elementOf(m.row);
       if (!into) return;
