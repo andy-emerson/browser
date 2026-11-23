@@ -290,7 +290,9 @@ under "Dialogs"), `judge`, how a download chosen from
 the link menu is judged (under "Downloading from the link menu"), and `on_failed`, what to do when the main frame's load fails, given the
 address that failed.
 The view is built, then its downloads followed (`Downloads::watch`, under
-"Downloads"; a new page's are its opener's, below), given the failure
+"Downloads"; a new page's are its opener's, below, and a trusted page's
+the saved store's, which are followed once, as the store is made, under
+"The saved store"), given the failure
 hook, its drops watched (`watch_drops`, under "Watching drops on a
 page"), its dialogs (`watch_dialogs`, under "Dialogs") and its link menu
 (`watch_link_menu`), before it loads anything,
@@ -370,7 +372,7 @@ pub fn build_content(
         None => builder,
     };
     let view = container.build(builder)?;
-    if opener.is_none() {
+    if opener.is_none() && !trusted {
         downloads.watch(&view);
     }
     add_anchoring(&view)?;
@@ -578,6 +580,124 @@ fn add_anchoring(view: &WebView) -> wry::Result<()> {
     manager.add_script(&script);
     Ok(())
 }
+```
+
+## The saved store
+
+Trusted pages share one WebKit context, whose website-data manager saves
+what pages keep in the store's folder (D167): wry's `WebContext` made with
+that folder, which gives its manager the folder for both its data and its
+cache, and which every trusted view is built on (`wrapper/mod.md`). wry
+keeps the context's WebKit object to itself (its `WebContextExt` is
+private in wry 0.57.1), and the store needs it: to follow its downloads,
+to choose how its cookies are kept, and to clear it, a clear perhaps
+coming before any trusted page. So the store makes a view of its own on
+the context at once, the anchor, whose WebKit object gives the context's.
+The anchor is placed in a container of its own that is in no window, is
+never given an address, and so loads nothing and starts no web process; it
+has no handlers but wry's download hook (`download_hooks`), and its
+developer tools are off, as every view's are. It and its container are
+kept with the context to the end.
+
+WebKit keeps a manager's cookies in memory unless told where to save them;
+wry tells it, in a text file (`cookies`). The store tells it again, before
+any page has loaded: in `cookies.sqlite`, SQLite, WebKit's own default
+where it has one (the GTK 4 API's network session). The context announces
+every download a trusted page starts, so the store follows them here,
+once (`Downloads::watch_context`), and `build_content` doesn't follow a
+trusted page's again. wry adds a view's download hook to its context, not
+to the view, so the hook is given once too, to the anchor, and not to the
+trusted views built on the context (`DOWNLOAD_HOOKS_ON_CONTEXT`,
+`wrapper/mod.md`): it answers every download of the context, whichever
+view started it.
+
+```rust
+pub struct SavedContext {
+    wry: wry::WebContext,
+    engine: webkit2gtk::WebContext,
+    _anchor: WebView,
+    _home: gtk::Fixed,
+}
+
+pub fn saved_context(dir: &Path, downloads: &Downloads) -> wry::Result<SavedContext> {
+    use webkit2gtk::{CookieManagerExt, CookiePersistentStorage, WebsiteDataManagerExt};
+    let mut wry = wry::WebContext::new(Some(dir.to_path_buf()));
+    let home = gtk::Fixed::new();
+    let anchor = WebViewBuilder::new_with_web_context(&mut wry).with_devtools(false);
+    let anchor = download_hooks(anchor, downloads).build_gtk(&home)?;
+    let engine = anchor.webview().context().ok_or(wry::Error::InitScriptError)?;
+    if let Some(cookies) = engine.website_data_manager().and_then(|m| m.cookie_manager()) {
+        cookies.set_persistent_storage(&dir.join("cookies.sqlite").to_string_lossy(), CookiePersistentStorage::Sqlite);
+    }
+    downloads.watch_context(&engine);
+    Ok(SavedContext { wry, engine, _anchor: anchor, _home: home })
+}
+```
+
+`wry` lends wry's context, for a trusted view to be built on. `clear`
+asks the manager to clear, of any age (a time span of 0, all of it),
+either its cookies and site data (every kind of website data WebKitGTK
+names, `ALL`, but the two caches and HSTS, `wrapper/mod.md`) or its cache
+(the disk cache and the web processes' memory caches), and calls `done`
+with the engine's answer. Clearing cookies also forgets the trusted
+pages' kept sign-ins (`forget_sign_ins`, under "Dialogs"), first: that
+happens before the engine is asked, and stands even if the clear then
+fails. It doesn't make WebKit forget its own copy of a sign-in for the
+session (ForSession, "Dialogs"): WebKitGTK 2.52's public API has no call
+or website-data type for it, and it is kept as WebKit does it (option C,
+under "Dialogs"). The copy is the shared trusted context's, not a
+view's, so until quit every trusted page that meets the same protection
+space (host, port and realm) is
+still sent the credentials after the clear, with no box, views made
+after the clear included (`clear-data` checks both).
+
+```rust
+impl SavedContext {
+    pub fn wry(&mut self) -> &mut wry::WebContext {
+        &mut self.wry
+    }
+
+    pub fn clear(&self, what: super::WebData, done: impl FnOnce(Result<(), String>) + Send + 'static) {
+        use webkit2gtk::{WebsiteDataManagerExtManual, WebsiteDataTypes};
+        const CACHES: WebsiteDataTypes = WebsiteDataTypes::DISK_CACHE.union(WebsiteDataTypes::MEMORY_CACHE);
+        let types = match what {
+            super::WebData::Cookies => {
+                forget_sign_ins(true);
+                WebsiteDataTypes::ALL - CACHES - WebsiteDataTypes::HSTS_CACHE
+            }
+            super::WebData::Cache => CACHES,
+        };
+        match self.engine.website_data_manager() {
+            Some(manager) => {
+                manager.clear(types, glib::TimeSpan(0), None::<&gio::Cancellable>, move |r| done(r.map_err(|e| e.to_string())))
+            }
+            None => done(Err("the saved store has no website-data manager".to_string())),
+        }
+    }
+}
+```
+
+In a test-hooks build, `on_store_freed` calls `freed` when an untrusted
+page's own store is freed: its view's context's website-data manager,
+which holds the page's site data (D46), is watched with a weak reference,
+which GLib calls as the object is finalized. Main calls it for a view
+with a store of its own only (an untrusted page not opened by another).
+
+```rust
+#[cfg(feature = "test-hooks")]
+pub fn on_store_freed(view: &WebView, freed: impl FnOnce() + 'static) {
+    if let Some(manager) = view.webview().context().and_then(|c| c.website_data_manager()) {
+        let _ = manager.add_weak_ref_notify_local(freed);
+    }
+}
+```
+
+`DOWNLOAD_HOOKS_ON_CONTEXT` says that wry's download hook belongs to
+the context here (wry 0.57.1's `register_download_handler`), so the
+trusted views on the saved store's context aren't given it again.
+
+```rust
+pub const DOWNLOAD_HOOKS_ON_CONTEXT: bool = true;
 ```
 
 ## Which view was clicked
@@ -1757,10 +1877,13 @@ pub struct Downloads {
 }
 ```
 
-`watch` follows a content view's downloads: each view has a WebKit context
-of its own (it is incognito, D46), but a new page, which shares its
-opener's ("Building a content view"), and the context announces every
-download it starts, from the page or from an address loaded in it.
+`watch` follows a content view's downloads: each untrusted view has a
+WebKit context of its own (it is incognito, D46), but a new page, which
+shares its opener's ("Building a content view"), and the context
+announces every download it starts, from the page or from an address
+loaded in it. `watch_context` follows a context's, given the context:
+the saved store's, which every trusted view shares, is followed so, once
+("The saved store").
 
 ```rust
 impl Downloads {
@@ -1770,7 +1893,12 @@ impl Downloads {
     }
 
     fn watch(&self, view: &WebView) {
-        let Some(context) = view.webview().context() else { return };
+        if let Some(context) = view.webview().context() {
+            self.watch_context(&context);
+        }
+    }
+
+    fn watch_context(&self, context: &webkit2gtk::WebContext) {
         let me = self.clone();
         context.connect_download_started(move |_, download| me.follow(download));
     }
@@ -1995,9 +2123,14 @@ enum Reply {
 The `ScriptDialog` is released when the reply goes; WebKit holds no
 reference of its own once its signal has returned. A sign-in's credential
 has persistence ForSession: WebKit keeps it in memory, in the view's
-site-data store, which goes with its view (D46, D126), so the page's own
-requests don't each ask again; the browser keeps it beyond the view,
-until quit (M5 T18, G28; "Kept until quit", below).
+site-data store, so the page's own requests don't each ask again. An
+untrusted view's store is its own and goes with it (D46, D126); a
+trusted view's is the saved store all trusted views share (D167, "The
+saved store"), so WebKit's copy of a trusted sign-in reaches every
+trusted page until quit, and a clear of cookies doesn't end it. The
+browser keeps it beyond the view too, until quit, or for a trusted
+sign-in until such a clear (M5
+T18, G28; "Kept until quit", below).
 
 ```rust
 impl Reply {
@@ -2189,9 +2322,12 @@ fn is_sign_in(request: &webkit2gtk::AuthenticationRequest) -> bool {
 
 **Kept until quit** (M5 T18, as on macOS). A name and password entered in
 a sign-in box are used again for the same server and realm until the
-browser quits, in any view, and are never written anywhere. Each view's
-site-data store is its own and goes with it (D46), so WebKit's own
-keeping (ForSession) ends with the view; this is the browser's.
+browser quits, in any view, and are never written anywhere, except that
+clearing cookies forgets the trusted ones (`forget_sign_ins`, below). An
+untrusted view's site-data store is its own and goes with it (D46), so
+WebKit's own keeping (ForSession) ends with the view; a trusted view's
+is the shared saved store's (D167), so WebKit's keeping lasts until quit
+for every trusted view. Mako's own keeping covers both kinds of view.
 `SignInKey` is what a password is for, as a protection space is on
 macOS: the server's protocol, host and port, its realm, the sign-in
 scheme, and whether it is a proxy, read from WebKit's request; and the
@@ -2276,6 +2412,28 @@ impl SignInKey {
     fn forget(&self) {
         KEPT_SIGN_INS.with_borrow_mut(|all| all.retain(|k| k.key != *self));
     }
+}
+```
+
+`forget_sign_ins` forgets every kept sign-in of one trust: the trusted
+ones when the saved store's cookies are cleared (D180, "The saved
+store"). It logs how many it forgot and how many of that trust are left
+(`sign-ins-forgotten`), for the `clear-data` scenario. WebKit's own copy
+of a sign-in for the session is not ours to forget, and stays until quit
+(the coordinator's option C, 2026-11-23, following F5: kept as WebKit
+does it), so every trusted page meeting the same protection space, a
+view made after
+the clear included, is still sent the credentials, with no box: a
+documented limit on Linux, which `clear-data` checks as it is.
+
+```rust
+pub fn forget_sign_ins(trusted: bool) {
+    let (forgotten, left) = KEPT_SIGN_INS.with_borrow_mut(|all| {
+        let before = all.len();
+        all.retain(|k| k.key.trusted != trusted);
+        (before - all.len(), all.iter().filter(|k| k.key.trusted == trusted).count())
+    });
+    crate::testlog::event!("sign-ins-forgotten", { "trusted": trusted, "forgotten": forgotten, "left": left });
 }
 ```
 
@@ -3500,7 +3658,8 @@ In a test-hooks build macOS logs each content view's `view-built` and
 `view-freed`, so the manual check can see that an ended page's view is
 freed (`macos.md`, "Freed views"). On Linux the trust flip's page ends
 with its web process (`end_page`, measured by `trust-switch-loads`), and
-nothing is logged.
+no view's end is logged; an untrusted page's own store's end is
+(`on_store_freed`, under "The saved store").
 
 ## Termination signals
 
