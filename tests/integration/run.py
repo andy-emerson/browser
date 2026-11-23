@@ -20993,7 +20993,12 @@ def scenario_favicons():
     see an icon). Run 3, a relaunch on that folder, flipped to trusted
     with e2 selected: e1's pill shows the icon, and the server is never
     asked for /icon/kept.png: the trusted icon was kept across the
-    restart."""
+    restart.
+
+    Runs 4 to 6: Clear history deletes the kept trusted icons (the
+    coordinator's ruling, 2026-11-23), whether or not a trusted page has
+    opened WebKit's database in the run: no file in the data folder holds
+    the icon after either clear, and a trusted load asks for it again."""
     reset_server_log()
     label = "favicons"
     name = f"fav-{time.time_ns()}"
@@ -21120,6 +21125,66 @@ def scenario_favicons():
     check(f"{label}: ... and its icon is never asked for again: it was kept across the restart",
           bool(q.get("icon")) and any(p.startswith("/icon-page") for p in asked)
           and not any(p.startswith("/icon/kept.png") for p in asked), asked)
+
+    # Clear history deletes the kept trusted icons (the coordinator's
+    # ruling, 2026-11-23: they reveal which sites were visited; Chrome drops
+    # favicons with history). Run 4: cleared at once, untrusted, before any
+    # trusted page has made the trusted store's context. Run 5: trusted,
+    # the icon fetched and kept again (it wasn't kept), then cleared while
+    # that context has its database open. Run 6: trusted again, the icon
+    # is asked for again.
+    def clear_history(st):
+        t = st.send("clear", "history")
+        return logged(lambda e: e["event"] == "cleared" and e["detail"]["what"] == "history", "the history cleared",
+                      after=t)
+
+    c = {}
+
+    def run4(st):
+        if bar_ready():
+            c["cleared 4"] = clear_history(st)
+
+    steps_run(None, run4, data_dir=data2)
+    held = files_holding_bytes(data2, b"mkicon-kept")
+    check(f"{label}: Clear history, before any trusted page this run, deletes the kept trusted icons",
+          bool(c.get("cleared 4")) and c["cleared 4"]["detail"]["ok"] is True and held == [], (c.get("cleared 4"), held))
+
+    reset_server_log()
+
+    def run5(st):
+        if not bar_ready():
+            return
+        f = flip(st, True)
+        sel = f and handled(st, "pane", {"type": "select", "row": "e2"})
+        if not (sel and finished(kept, sel["t"])):
+            return
+        c["icon 5"] = icon_shown("e1", sel["t"], "e1's icon, fetched again")
+        c["kept 5"] = files_holding_bytes(data2, b"mkicon-kept")
+        c["cleared 5"] = c["icon 5"] and clear_history(st)
+
+    steps_run(None, run5, data_dir=data2)
+    asked = paths()
+    check(f"{label}: after the clear, the trusted page's icon is asked for again (it wasn't kept) and shown",
+          bool(c.get("icon 5")) and any(p.startswith("/icon/kept.png") for p in asked), asked)
+    held = files_holding_bytes(data2, b"mkicon-kept")
+    check(f"{label}: Clear history with trusted pages open deletes the kept icons (WebKit's favicon database "
+          "included)", bool(c.get("cleared 5")) and c["cleared 5"]["detail"]["ok"] is True and held == [],
+          (c.get("kept 5"), c.get("cleared 5"), held))
+
+    reset_server_log()
+
+    def run6(st):
+        if not bar_ready():
+            return
+        f = flip(st, True)
+        sel = f and handled(st, "pane", {"type": "select", "row": "e2"})
+        if sel and finished(kept, sel["t"]):
+            c["icon 6"] = icon_shown("e1", sel["t"], "e1's icon after the second clear")
+
+    steps_run(None, run6, data_dir=data2)
+    asked = paths()
+    check(f"{label}: ... and after a relaunch the icon is asked for again: nothing of it was kept",
+          bool(c.get("icon 6")) and any(p.startswith("/icon/kept.png") for p in asked), asked)
 
 
 SCENARIOS = {
