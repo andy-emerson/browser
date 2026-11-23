@@ -3542,6 +3542,42 @@ fn each_pane_message_parses() {
 }
 ```
 
+A pane message may carry its number, `seq` (the pane numbers its drops,
+so it can tell Rust's answer to one): read with it, as a whole number of
+0 or more, and the message's own fields still read as before. An unknown
+field beside it is still refused, as is a `seq` that isn't such a number,
+and the number changes nothing in the message (`parse_pane` gives the
+same message, without it). The pane's state says the last number handled
+(`handled`), 0 before any.
+
+```rust
+#[test]
+fn a_pane_message_carries_its_number() {
+    let m = PaneMessage::MovePage { page: "e3".into(), row: "e2".into(), at: 1 };
+    let raw = r#"{"type":"move-page","page":"e3","row":"e2","at":1,"seq":7}"#;
+    assert_eq!(parse_pane_numbered(raw), Some((m.clone(), Some(7))));
+    assert_eq!(parse_pane(raw), Some(m.clone()));
+    assert_eq!(parse_pane_numbered(r#"{"seq":0,"type":"move-out","page":"e3","to":4}"#),
+               Some((PaneMessage::MoveOut { page: "e3".into(), to: 4 }, Some(0))));
+    assert_eq!(parse_pane_numbered(r#"{"type":"move-page","page":"e3","row":"e2","at":1}"#), Some((m, None)));
+    assert_eq!(parse_pane_numbered(r#"{"type":"ready"}"#), Some((PaneMessage::Ready {}, None)));
+    for bad in [
+        r#"{"type":"move-page","page":"e3","row":"e2","at":1,"seq":7,"extra":1}"#,
+        r#"{"type":"move-page","page":"e3","row":"e2","at":1,"seq":-1}"#,
+        r#"{"type":"move-page","page":"e3","row":"e2","at":1,"seq":"7"}"#,
+        r#"{"type":"move-page","page":"e3","row":"e2","at":1,"seq":1.5}"#,
+        r#"{"type":"ready","extra":1}"#,
+        r#"{"type":"move-page","page":"x3","row":"e2","at":1,"seq":7}"#,
+    ] {
+        assert_eq!(parse_pane_numbered(bad), None, "{bad}");
+    }
+    let mut ui = Ui::new(sample(), String::new());
+    assert_eq!(ui.pane(|_| false).handled, 0);
+    ui.set_pane_handled(7);
+    assert_eq!(ui.pane(|_| false).handled, 7);
+}
+```
+
 Every id a pane message carries, a row's or a page's, is checked by
 `valid_id`: `e` and one to nine digits, not starting with 0. `BAD_IDS` are
 ids it refuses.

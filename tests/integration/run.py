@@ -11885,6 +11885,9 @@ def scenario_pane_drag():
     after = (seen.get("after-live") or {}).get("detail")
     check("pane drag, I3: ... Rust applies it, and the pane is told e8: e1 | e9 | e11",
           ("e8", ["e1", "e9", "e11"]) in pane_rows(after), pane_rows(after))
+    num = (lr[4].get("seq") or [None])[0] if len(lr) == 5 else None
+    check("pane drag, I3: the drop carries its number (seq), and Rust's answer says it handled it (handled)",
+          isinstance(num, int) and num > 0 and (after or {}).get("handled") == num, (num, (after or {}).get("handled")))
     da = seen.get("rest-live") or {}
     e8 = next((r for r in da.get("rows", []) if r["name"] == "row e8"), None)
     check("pane drag, I3: ... and draws e8 as e1 | e9 | e11, with no preview left",

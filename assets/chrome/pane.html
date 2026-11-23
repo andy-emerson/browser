@@ -131,13 +131,14 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
   //     would be worked out from rows about to be replaced). The list is
   //     marked busy (aria-busy) meanwhile. Rust answers every pane message
   //     with the pane's state (`main.md`), so this lasts only until Rust
-  //     has applied the drop. A state Rust sent before it handled the drop
-  //     (a title changed, say) waits in `pending` too, so the old rows
-  //     don't flash back: it is told from the answer by its rows, which
-  //     are still the rows as drawn (each row's id, folder and pages, in
-  //     order), where the answer's are the drop's. The pane never sends a
-  //     drop that would leave the rows as they are (`target`, `inState`),
-  //     so an answer always differs from them.
+  //     has handled the drop, whatever it made of it (a drop it refused is
+  //     answered too). Each drop is numbered (`seq`, counted from 1 by
+  //     each page of the pane: Rust counts again when the page says it is
+  //     ready), and every state says the number of the last drop Rust has
+  //     handled (`handled`): the answer is the first state whose `handled`
+  //     is the drop's number or more. A state Rust sent before it handled
+  //     the drop (a title changed, say) waits in `pending` too, so the old
+  //     rows don't flash back; the answer, newer, is drawn in its place.
   // Drags from anywhere else never reach the page on Linux ("Refusing
   // drags from outside", wrapper/linux.md; not on macOS); with no drag of
   // ours, a drop is ignored all the same.
@@ -145,6 +146,7 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
   let drag = null;
   let shown = null;
   let pending = null;
+  let seq = 0;
 
   // A page's pill: a dot while it runs, its icon (D170), its title (or its
   // detail, while it has no title), its detail, and a close button, always
@@ -539,7 +541,8 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
     drag = null;
     pending = null;
     list.setAttribute("aria-busy", "true");
-    send(msg);
+    seq += 1;
+    send({ ...msg, seq });
   });
   // WebKit gives dragleave no relatedTarget, so leaving the pane is told by
   // where the pointer went: the list then shows no drop, and the drag goes
@@ -554,9 +557,6 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
     delete list.dataset.over;
     if (phase === "dragging") finish();
   });
-
-  // The rows of `state` as their ids, folders and pages, in order.
-  const shape = (state) => JSON.stringify(state.rows.map((r) => [r.id, r.folder, r.pages.map((p) => p.id)]));
 
   // Draws the rows and the notice, and ends a drop that was sent: Rust's
   // answer. The rows come in the order they are shown, top-level rows
@@ -589,10 +589,10 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
   // Called by Rust with the navigator. Only displayed, never trusted back.
   window.mako = {
     // During a drag the state waits (`pending`), and after a drop was sent
-    // until Rust's answer, the first state whose rows aren't the ones as
-    // drawn; otherwise it is drawn.
+    // until Rust's answer, the first state that says it has handled the
+    // drop (`handled`); otherwise it is drawn.
     update(state) {
-      if (phase === "dragging" || (phase === "sent" && shape(state) === shape(drawnState))) pending = state;
+      if (phase === "dragging" || (phase === "sent" && !(state.handled >= seq))) pending = state;
       else draw(state);
     },
   };

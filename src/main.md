@@ -1047,7 +1047,7 @@ impl Browser {
                 return true;
             }
             Event::UserEvent(AppEvent::Chrome(message)) => self.handle_chrome(message),
-            Event::UserEvent(AppEvent::Pane(message)) => self.handle_pane(message),
+            Event::UserEvent(AppEvent::Pane(message, seq)) => self.handle_pane(message, seq),
             Event::UserEvent(AppEvent::Downloads(message)) => self.handle_downloads(message),
             Event::UserEvent(AppEvent::Popup(message)) => self.handle_popup(message),
             Event::UserEvent(AppEvent::PopupEnded) => self.popup_ended(),
@@ -1708,12 +1708,22 @@ is applied, so a notice the action itself brings (a page that couldn't be
 opened) still shows. This adds no message from the bar: the pane's message
 was validated by the UI (`ui.md`) like every other. An action that changes
 nothing is still answered with the pane's state, unchanged: the pane keeps
-the preview of a drop it sent until that answer redraws it (T1).
+the preview of a drop it sent until that answer redraws it (T1). A
+message's number (`seq`, the pane numbers its drops) is recorded as
+handled before the answer is sent, so the answer says it is one
+(`PaneState::handled`); the pane's page saying it is ready starts the
+numbers again, as its new page counts from 1.
 
 ```rust
 impl Browser {
-    fn handle_pane(&mut self, message: PaneMessage) {
+    fn handle_pane(&mut self, message: PaneMessage, seq: Option<u64>) {
         testlog::event!("pane-message", { "message": format!("{message:?}") });
+        if matches!(message, PaneMessage::Ready {}) {
+            self.ui.set_pane_handled(0);
+        }
+        if let Some(n) = seq {
+            self.ui.set_pane_handled(n);
+        }
         if !matches!(message, PaneMessage::Ready {}) {
             self.ui.set_pane_notice(String::new());
             let _ = self.bar.evaluate_script("window.mako && window.mako.clearNotice();");
@@ -6155,8 +6165,8 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
             }
         }
         "pane" => {
-            if let Some(m) = mako::ui::parse_pane(&raw) {
-                browser.handle_pane(m);
+            if let Some((m, seq)) = mako::ui::parse_pane_numbered(&raw) {
+                browser.handle_pane(m, seq);
             }
         }
         "pane-rects" => log_rects(&browser.pane, "pane-rects", message.as_str().unwrap_or("").to_string(), None),

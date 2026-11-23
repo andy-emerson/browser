@@ -34,7 +34,8 @@
 // answer comes after the step).
 //
 // What is logged for each op: `shown`, the preview as drawn (`shownNow`),
-// and `sent`, the messages the op made the pane send. A sweep
+// `sent`, the messages the op made the pane send, each without its number
+// (the pane numbers its drops, `seq`), and `seq`, their numbers. A sweep
 // { sweep: { start, hold, nx, ny } } holds the drag at `hold`, notes what
 // is shown and its box (a page's copy less its edge bands), and then for
 // each of an nx by ny grid of points inside that box makes the same drag
@@ -49,12 +50,19 @@
   const ipc = handlers && handlers.ipc;
   const real = ipc && ipc.postMessage;
   let live = false;
+  // What the pane sent, each message without its number, and the numbers.
   let sent = [];
+  const seqs = [];
   let kept = false;
   try {
     Object.defineProperty(ipc, "postMessage", {
       configurable: true, writable: true,
-      value(m) { sent.push(JSON.parse(String(m))); if (live) real.call(ipc, m); },
+      value(m) {
+        const { seq, ...message } = JSON.parse(String(m));
+        sent.push(message);
+        seqs.push(seq ?? null);
+        if (live) real.call(ipc, m);
+      },
     });
     kept = ipc.postMessage !== real;
   } catch (e) {
@@ -157,7 +165,7 @@
       window.mako.update(arg);
     }
     const e = errors.splice(0);
-    return { op: kind, at, shown: shownNow(), sent: sent.slice(n), ...(e.length ? { errors: e } : {}),
+    return { op: kind, at, shown: shownNow(), sent: sent.slice(n), seq: seqs.slice(n), ...(e.length ? { errors: e } : {}),
              ...(o[2] === "drawn" ? { drawn: drawn() } : {}) };
   }
   function ops(r) {
