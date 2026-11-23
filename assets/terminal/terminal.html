@@ -112,6 +112,9 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
     },
     pasted() { term.scrollToBottom(); },
     focus() { term.focus(); },
+    // The setting Terminal: Option as Meta (D180, D166): xterm.js reads it
+    // on the Mac only, where Option otherwise types characters.
+    optionAsMeta(on) { term.options.macOptionIsMeta = on === true; },
   };
 
   new ResizeObserver(fitSize).observe(document.getElementById("term"));

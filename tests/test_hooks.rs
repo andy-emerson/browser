@@ -171,6 +171,8 @@ const HOOKS: &[&str] = &[
     "MAKO_TEST_LISTS_CLOCK",
     // T21 part C review: a new set's second list failing to load.
     "MAKO_TEST_LOAD_FAIL_ON",
+    // M5 part 2 T9b: the folder chooser's answers (main.md, "The settings").
+    "MAKO_TEST_FOLDER_CHOICE",
 ];
 
 fn contains(hay: &[u8], needle: &str) -> bool {

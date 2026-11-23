@@ -38,14 +38,16 @@ what it means:
    launch, sets aside when damaged, and writes when the rows change.
 8. **The history** is `history.toml`, where trusted visits are appended
    (`History`, D168).
-9. **The keys** (D166, D180) are which command each key is on each
+9. **The settings** are `settings.toml`, what the user set on the
+   settings page (`Settings`, `SettingsFile`, D180).
+10. **The keys** (D166, D180) are which command each key is on each
    system, which a page may never take, where a key goes by what holds
    the keyboard, and the Mac's menus that carry them (`Command`, `route`,
    `MENUS`).
-10. **Find, zoom and printing** (D139) are the zoom's steps and each
+11. **Find, zoom and printing** (D139) are the zoom's steps and each
     page's level, and the find bar's state, place and messages
     (`ZOOM_LEVELS`, `FindBar`, `FindAnswer`, `find_bar`, `FindMessage`).
-11. **The clock** is the one place the browser reads the time: the
+12. **The clock** is the one place the browser reads the time: the
     wall-clock stamps for file names, visits and the test log (`Clock`).
 
 Trust is one switch for the whole open web (D154), which main holds and
@@ -111,8 +113,17 @@ traits.
 use serde::{Deserialize, Serialize};
 ```
 
-A page is a web page, a terminal or a launcher. In the file, the kind is
-written in lower case.
+A page is a web page, a terminal, a launcher or the settings page. In the
+file, the kind is written in lower case.
+
+The settings page (D180, M5 part 2 T9b) is one of the browser's own pages,
+shown as a viewer in a row of its own, as Chrome and Firefox show their
+settings in a tab (Safari's Settings window isn't Mako's one-window way).
+It is never written to the file: it is kept only while open, as the
+pages' zoom is, so a relaunch doesn't bring it back, and a file that holds
+one anyway (written by hand) has it left out as it is read
+(`without_settings`, under "The file"). So the kind adds no format
+version: no file ever holds it.
 
 The launcher New opens (D118) is a kind of its own, as a terminal is, and
 nothing else is the launcher: a launcher is a page with no address, but a
@@ -139,6 +150,7 @@ pub enum Kind {
     Page,
     Terminal,
     Launcher,
+    Settings,
 }
 ```
 
@@ -466,16 +478,15 @@ impl Navigator {
 
 ### Home
 
-What home is (D169): the launcher, or an address the user set. Setting
-one is T9's (M5 part 2: Settings…, D180's Home address, kept in
-`settings.toml`, a valid address taken and an invalid one refused), and
-isn't built yet, so `home_address` is the seam it fills: the one place
-main asks what home is, which today always answers the launcher. When the
-setting comes, this function reads it and gives `Address` for a set,
-valid one; nothing else changes its callers. An address as home is
-opened as one typed in the field is, over the active viewer
-(`main.md`, "The browser's commands", `go_home`); that path is unused
-until the setting exists, so it is untested.
+What home is (D169): the launcher, or an address the user set, D180's
+Home address (`Settings::home`, under "The settings"), which the settings
+page takes only once it passes the address field's checks
+(`home_setting`). `home_address` is the one place main asks what home is,
+given the setting: the launcher while it is empty, and the address
+otherwise. An address as home is opened as one typed in the field is,
+over the active viewer, with its checks again (`main.md`, "The browser's
+commands", `go_home`): from a page, a terminal, the launcher or the
+settings page alike; New is still the launcher (D169: Home isn't New).
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -484,8 +495,8 @@ pub enum Home {
     Address(String),
 }
 
-pub fn home_address() -> Home {
-    Home::Launcher
+pub fn home_address(home: &str) -> Home {
+    if home.is_empty() { Home::Launcher } else { Home::Address(home.to_string()) }
 }
 ```
 
@@ -495,13 +506,15 @@ active viewer, and it isn't home already. While home is the launcher
 that is any focused page but the launcher, and the launcher too while an
 error page shows over its slot (`refused`, a refused address typed in
 its field): that isn't home, and Home clears it back to the launcher.
-With nothing selected there is nothing to turn into home, error page or
+While home is an address, it is any focused page: Home opens the address
+there, as typed, which a browser's Home does even on its home page. With
+nothing selected there is nothing to turn into home, error page or
 not.
 
 ```rust
 impl Ui {
     pub fn can_go_home(&self, refused: bool) -> bool {
-        self.rows.focused_page().is_some_and(|p| refused || !p.is_launcher() || home_address() != Home::Launcher)
+        self.rows.focused_page().is_some_and(|p| refused || !p.is_launcher() || home_address(&self.settings.home) != Home::Launcher)
     }
 }
 ```
@@ -847,6 +860,35 @@ impl Navigator {
                 true
             }
             _ => false,
+        }
+    }
+}
+```
+
+`open_settings` shows the settings page (D180, T9b): the one open, if
+there is one, selected with the focus on it, wherever it is; otherwise a
+new one in a new row, as New makes a launcher's, selected and focused.
+There is only ever one, as Chrome's Settings item goes to the settings tab
+already open. It says whether anything changed: asked for while it is
+already the active viewer, nothing does.
+
+```rust
+impl Navigator {
+    pub fn open_settings(&mut self) -> bool {
+        let open = self.rows.iter().find_map(|r| {
+            let at = r.pages.iter().position(|p| p.kind == Kind::Settings)?;
+            Some((r.id.clone(), at))
+        });
+        match open {
+            Some(place) if self.selected.as_ref() == Some(&place) => false,
+            Some(place) => {
+                self.selected = Some(place);
+                true
+            }
+            None => {
+                self.push(Kind::Settings, "");
+                true
+            }
         }
     }
 }
@@ -1921,6 +1963,7 @@ pub struct ChromeState {
     pub refused: bool,
     pub can_go_home: bool,
     pub can_reload: bool,
+    pub settings: bool,
 }
 ```
 
@@ -2339,6 +2382,9 @@ bar's state are computed with:
   while it is open, the downloads panel shows it (`downloads_panel`).
 - `icons`, each page's icon (D170) as the pane is sent it, by page id: in
   memory only, for as long as the page's view keeps it (`set_icon`).
+- `settings`, what the user set on the settings page (D180, under "The
+  settings"), which main reads from `settings.toml` at launch
+  (`start_with`) and changes there (`set_settings`).
 
 A `Ui` starts from the navigator as read, with the notice reading it left;
 if there is one, the pane opens so that the user sees it. Main changes the
@@ -2368,6 +2414,7 @@ pub struct Ui {
     pub default_zoom: f64,
     pub find: FindBar,
     icons: std::collections::HashMap<String, String>,
+    pub settings: Settings,
 }
 
 impl Ui {
@@ -2385,6 +2432,7 @@ impl Ui {
             default_zoom: DEFAULT_ZOOM,
             find: FindBar::default(),
             icons: std::collections::HashMap::new(),
+            settings: Settings::default(),
         }
     }
 
@@ -2631,6 +2679,10 @@ the same notice twice still shows. The address is split for display by
   needs no click.
 - `nothing_shown`: no row is selected, the empty view (D54). The bar then
   shows a hint instead of an address.
+- `settings`: the focused page is the settings page (T9b), as its kind
+  says. The bar shows "Settings" in its field, as it shows "Terminal"
+  for a terminal (D176), with the settings page's icon; an address typed
+  there replaces it with a web page, as over a terminal.
 
 While the error page shows (`BarPage::refused`), the field holds the
 refused address, whatever the page under it is: neither of these is set,
@@ -2647,7 +2699,8 @@ titled "New", the name of the button that opened it and of its page, and
 its detail, the second line, where a web page shows its host, says what
 kind of thing it is, "Launcher", as "Terminal" and "Local file" do (D90;
 M5's Q17, as the Human ruled it). Both follow its kind, not its page's
-title. Each page's icon is the one `set_icon` last kept for it, or none.
+title. The settings page is titled "Settings", with "Mako" as its detail,
+whose settings they are (T9b). Each page's icon is the one `set_icon` last kept for it, or none.
 
 `set_icon` keeps a page's icon, as its view reported it (D170), or with
 none (`None`: the view reported none, or the view is gone) takes it off,
@@ -2696,6 +2749,7 @@ impl Ui {
             refused: page.refused,
             can_go_home: self.can_go_home(page.refused),
             can_reload: page.can_reload,
+            settings: ours && self.rows.focused_page().is_some_and(|p| p.kind == Kind::Settings),
         };
         if notice.is_empty() && self.last_bar.as_ref() == Some(&state) {
             return None;
@@ -2710,11 +2764,13 @@ impl Ui {
             id: p.id.clone(),
             title: match p.kind {
                 Kind::Launcher => "New".to_string(),
+                Kind::Settings => "Settings".to_string(),
                 Kind::Terminal | Kind::Page => p.title.clone(),
             },
             detail: match p.kind {
                 Kind::Terminal => "Terminal".to_string(),
                 Kind::Launcher => "Launcher".to_string(),
+                Kind::Settings => "Mako".to_string(),
                 Kind::Page => match Url::parse(&p.url) {
                     Ok(u) if u.scheme() == "file" => "Local file".to_string(),
                     Ok(u) => u.host_str().map_or_else(|| "Empty".to_string(), str::to_string),
@@ -3153,14 +3209,31 @@ The version written. Versions 1 to 3 are read too.
 pub const FORMAT_VERSION: u32 = 4;
 ```
 
-`to_toml` writes version 4, version first, and only the rows. The data is
-only strings and an enum, so the `expect` treats a failure as a bug.
+`to_toml` writes version 4, version first, and only the rows, without
+the settings page (`without_settings`). The data is only strings and an
+enum, so the `expect` treats a failure as a bug.
 
 ```rust
 impl Navigator {
     pub fn to_toml(&self) -> String {
-        toml::to_string(&File { version: FORMAT_VERSION, rows: self.rows.clone() }).expect("navigator serializes")
+        toml::to_string(&File { version: FORMAT_VERSION, rows: without_settings(self.rows.clone()) }).expect("navigator serializes")
     }
+}
+```
+
+`without_settings` leaves the settings page (T9b) out of rows, and a row
+it leaves empty: it is the browser's own, kept only while open, never in
+the file. Rows read have it left out the same way, before they are
+checked, so a hand-written file that holds one reads as if it didn't.
+
+```rust
+fn without_settings(rows: Vec<Row>) -> Vec<Row> {
+    rows.into_iter()
+        .filter_map(|mut r| {
+            r.pages.retain(|p| p.kind != Kind::Settings);
+            (!r.pages.is_empty()).then_some(r)
+        })
+        .collect()
 }
 ```
 
@@ -3190,6 +3263,7 @@ impl Navigator {
     }
 
     fn from_rows_read(rows: Vec<Row>, read: fn(Vec<Row>) -> Vec<Row>) -> Result<Navigator, Damaged> {
+        let rows = without_settings(rows);
         check_ids(rows.iter().flat_map(Row::ids))?;
         check_rows(&rows)?;
         continues(Navigator::from_rows(read(rows)))
@@ -3898,6 +3972,458 @@ impl History {
 }
 ```
 
+## The settings
+
+What the user sets on the settings page (D180, M5 part 2 T9b), kept in
+`settings.toml` in the data folder, beside `navigator.toml`:
+
+- **Home address** (`home`, D169): empty for the launcher, or an address,
+  as the address field writes it once it has passed the field's checks
+  (`home_setting`).
+- **Downloads folder** (`downloads`): `None` for the system's Downloads
+  folder (D94), or a folder the user chose, which downloads can be written
+  to (`writable_folder`).
+- **Default zoom** (`zoom`): one of the zoom's levels (`ZOOM_LEVELS`), the
+  level a new page starts at; a page that exists keeps its own
+  (`Ui::set_settings`).
+- **Terminal: Option as Meta** (`option_as_meta`): whether the Mac's
+  Option key is the terminal's Meta, off by default, so Option types
+  characters as Mac terminals' convention has it (D166). It is the Mac's
+  only: read and kept on Linux too, so one file means the same anywhere,
+  but shown and applied only on the Mac.
+
+The block lists' "Check for updates now", and when they last updated, are
+on the page too, but are the lists' own state (`main.md`, "Block lists"),
+not settings: nothing of them is kept here.
+
+```rust
+#[derive(Debug, Clone, PartialEq)]
+pub struct Settings {
+    pub home: String,
+    pub downloads: Option<PathBuf>,
+    pub zoom: f64,
+    pub option_as_meta: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings { home: String::new(), downloads: None, zoom: DEFAULT_ZOOM, option_as_meta: false }
+    }
+}
+```
+
+### The file's text
+
+The file is TOML, as `navigator.toml` is, with its format's version first
+(D31's way), then every setting, each as one line a user can read and
+edit by hand: `home` and `downloads` as text (empty for the default),
+`zoom` as a number, `option-as-meta` as `true` or `false`. A folder is
+written as its path's text; one whose path isn't valid UTF-8 is never
+chosen (`main.md`, "The settings"), so none is lost here.
+
+```rust
+pub const SETTINGS_VERSION: u32 = 1;
+
+#[derive(Serialize)]
+struct SettingsText<'a> {
+    version: u32,
+    home: &'a str,
+    downloads: String,
+    zoom: f64,
+    #[serde(rename = "option-as-meta")]
+    option_as_meta: bool,
+}
+
+impl Settings {
+    pub fn to_toml(&self) -> String {
+        let downloads = self.downloads.as_deref().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+        let text = SettingsText { version: SETTINGS_VERSION, home: &self.home, downloads, zoom: self.zoom, option_as_meta: self.option_as_meta };
+        toml::to_string(&text).expect("the settings are strings, a number and a flag")
+    }
+}
+```
+
+### Reading it, value by value
+
+`from_toml` reads the file value by value, unlike the navigator's file,
+which is one structure and stands or falls whole: one setting that can't
+be used doesn't cost the others. It gives the settings and the problems
+found, one line each, naming its key:
+
+- A file that isn't TOML, has no version, or has one this browser doesn't
+  know (one a later browser wrote) can't be read at all: every setting is
+  its default, and nothing of it is taken.
+- Otherwise each key is read on its own, and a value that can't be used
+  is its default, with the reason: a Home address the address field would
+  refuse (with the field's own reason, `Refused::reason`), a downloads
+  folder that isn't a full path, or that isn't simply not found and
+  Choose… would refuse (`downloads_choice`: not a folder, not writable,
+  or an I/O error reaching it, such as a path through a file or one the
+  user may not look in), a zoom that isn't one of the levels, or a value
+  of the wrong type. A key missing is its default, unreported (a
+  file from before a setting existed). A key the format doesn't have is
+  reported, and changes nothing.
+
+A downloads folder edited by hand is checked as one chosen is (review
+round 1), unless it is not found: only that, the system's own "not
+found", following links (`metadata`), is a missing folder (review round
+4), so a link to a drive not plugged in is kept, and any other error
+reaching it is refused with that error by `downloads_choice`. One not
+found at launch (a drive not plugged in) is no bad value but the user's
+choice, kept as read (review round 3):
+nothing is reported, and a change of another setting writes it back as
+it was, so the file is never set aside for it. While it is missing, at
+launch or since, each download passes it over for the system's folder
+(`wrapper/mod.md`, `in_downloads_folder`), and the settings page says so
+(`main.md`, `push_settings`). A path not valid UTF-8 can't be in the
+file's text at all.
+
+```rust
+impl Settings {
+    pub fn from_toml(text: &str, loads_folders: bool) -> (Settings, Vec<String>) {
+        let mut s = Settings::default();
+        let table = match text.parse::<toml::Table>() {
+            Ok(table) => table,
+            Err(e) => return (s, vec![format!("the file isn't TOML ({})", e.message())]),
+        };
+        match table.get("version") {
+            Some(toml::Value::Integer(v)) if *v == i64::from(SETTINGS_VERSION) => {}
+            Some(toml::Value::Integer(v)) => return (s, vec![format!("format version {v} isn't one this browser knows")]),
+            _ => return (s, vec!["the file has no format version".to_string()]),
+        }
+        let mut problems = Vec::new();
+        for (key, value) in &table {
+            let why = match (key.as_str(), value) {
+                ("version", _) => None,
+                ("home", toml::Value::String(h)) => match home_setting(h, loads_folders) {
+                    Ok(h) => {
+                        s.home = h;
+                        None
+                    }
+                    Err(refused) => Some(refused.reason().to_string()),
+                },
+                ("downloads", toml::Value::String(d)) if d.is_empty() => None,
+                ("downloads", toml::Value::String(d)) if !Path::new(d).is_absolute() => Some("not a full path".to_string()),
+                ("downloads", toml::Value::String(d))
+                    if matches!(std::fs::metadata(d), Err(e) if e.kind() == std::io::ErrorKind::NotFound) =>
+                {
+                    s.downloads = Some(PathBuf::from(d));
+                    None
+                }
+                ("downloads", toml::Value::String(d)) => match downloads_choice(Path::new(d)) {
+                    Ok(()) => {
+                        s.downloads = Some(PathBuf::from(d));
+                        None
+                    }
+                    Err(why) => Some(why),
+                },
+                ("zoom", v) => match zoom_level(v) {
+                    Some(level) => {
+                        s.zoom = level;
+                        None
+                    }
+                    None => Some(format!("{v} isn't one of the zoom levels")),
+                },
+                ("option-as-meta", toml::Value::Boolean(on)) => {
+                    s.option_as_meta = *on;
+                    None
+                }
+                ("home" | "downloads", _) => Some("not text".to_string()),
+                ("option-as-meta", _) => Some("not true or false".to_string()),
+                _ => Some("not a setting this browser has".to_string()),
+            };
+            if let Some(why) = why {
+                problems.push(format!("{key} ({why})"));
+            }
+        }
+        (s, problems)
+    }
+}
+```
+
+A zoom read is one of the levels, as a number: an integer is its level (2
+is 2.0), and a number within a hair of a level is that level, so a level
+written by hand as `0.67` is the step it names. `zoom_step` is the same
+for the settings page's number.
+
+```rust
+fn zoom_level(value: &toml::Value) -> Option<f64> {
+    match value {
+        toml::Value::Float(f) => zoom_step(*f),
+        toml::Value::Integer(i) => zoom_step(*i as f64),
+        _ => None,
+    }
+}
+
+fn zoom_step(level: f64) -> Option<f64> {
+    ZOOM_LEVELS.into_iter().find(|l| (l - level).abs() < 1e-9)
+}
+```
+
+### Checking what the user sets
+
+`home_setting` is a Home address as the user typed it, checked as the
+address field checks a typed address (`user_address`), so the setting
+takes what the field would open and refuses what it would refuse, with
+its reason: blank is the launcher, and a valid address is kept as the
+field writes it (`example.com` as `https://example.com/`).
+
+```rust
+pub fn home_setting(input: &str, loads_folders: bool) -> Result<String, Refused> {
+    let input = input.trim();
+    if input.is_empty() {
+        return Ok(String::new());
+    }
+    user_address(input, loads_folders)
+}
+```
+
+`writable_folder` says whether downloads can be written to a folder, or
+why not: a full path to a folder, in which a file can be made. That is
+tried, not guessed from the folder's permissions, which say nothing of a
+read-only file system or of root (Linux's `/proc` refuses a new file to
+root too): an empty file of a name of its own (the process's id and a
+count, so no two checks share one) is made, and removed at once.
+
+```rust
+pub fn writable_folder(path: &Path) -> Result<(), String> {
+    if !path.is_absolute() {
+        return Err("it isn't a full path".to_string());
+    }
+    match std::fs::metadata(path) {
+        Ok(m) if m.is_dir() => {}
+        Ok(_) => return Err("it isn't a folder".to_string()),
+        Err(e) => return Err(e.to_string()),
+    }
+    static PROBES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = PROBES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let probe = path.join(format!(".mako-writable-{}-{n}", std::process::id()));
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(&probe) {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&probe);
+            Ok(())
+        }
+        Err(e) => Err(format!("it can't be written to ({e})")),
+    }
+}
+```
+
+`downloads_choice` is whether a folder can be the downloads folder: one
+`settings.toml` can hold as text (its path valid UTF-8) that downloads
+can be written to (`writable_folder`). Choose… and the file are checked
+by it alike.
+
+```rust
+pub fn downloads_choice(path: &Path) -> Result<(), String> {
+    if path.to_str().is_none() {
+        return Err("its name can't be written in settings.toml".to_string());
+    }
+    writable_folder(path)
+}
+```
+
+What the system's folder chooser answered (`Container::choose_folder`):
+nothing, the user having cancelled; a folder on this computer; or a place
+with no local path (a network share GTK's chooser shows by its address,
+or a URL AppKit's panel gives with no path), which downloads can't be
+written to by a path, so it is refused, said, not taken for a cancel
+(review round 1).
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FolderChoice {
+    Cancelled,
+    Folder(PathBuf),
+    NotLocal,
+}
+```
+
+### Reading and saving the file
+
+`SettingsFile` is `settings.toml` in the data folder. It holds the folder;
+`saved`, the settings' text as the file holds them, so an unchanged
+setting is never written; whether a damaged file is still there to be
+set aside before the first write (`aside`); and whether a failed save has
+been reported yet.
+
+```rust
+pub struct SettingsFile {
+    dir: PathBuf,
+    saved: Option<String>,
+    aside: bool,
+    failure_reported: bool,
+}
+
+const SETTINGS_FILE: &str = "settings.toml";
+```
+
+`read` reads the file at launch. No file is every default, as written:
+nothing is written until a setting changes. A file read with no problem
+is its settings. A file with problems (or one that can't be read) is
+handled as the navigator's damaged file is, so nothing the user had is
+lost (D31), but value by value: the settings are what could be read,
+each other at its default, and the pane's notice names what couldn't
+be. The file itself is left as it is, for the user to see or mend by
+hand: nothing is written at launch, and a relaunch reads it the same way.
+Only the first change of a setting sets it aside, renamed
+`settings.toml.damaged-<stamp>` (`set_aside`), before writing the
+settings in its place, so it is never written over. The notice says so.
+
+```rust
+impl SettingsFile {
+    pub fn read(dir: &Path, loads_folders: bool) -> (SettingsFile, Settings, Option<String>) {
+        let file = |s: &Settings, aside| SettingsFile { dir: dir.to_path_buf(), saved: Some(s.to_toml()), aside, failure_reported: false };
+        let (settings, problems) = match std::fs::read_to_string(dir.join(SETTINGS_FILE)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Settings::default(), Vec::new()),
+            Err(e) => (Settings::default(), vec![format!("the file couldn't be read ({e})")]),
+            Ok(text) => Settings::from_toml(&text, loads_folders),
+        };
+        if problems.is_empty() {
+            return (file(&settings, false), settings, None);
+        }
+        let notice = format!(
+            "Some settings couldn't be read: {}. They are at their defaults. {SETTINGS_FILE} is left as it is \
+             until a setting is changed, and then kept beside it as {SETTINGS_FILE}.damaged-….",
+            problems.join("; ")
+        );
+        (file(&settings, true), settings, Some(notice))
+    }
+}
+```
+
+`save` writes the settings when they changed (their text compared with
+`saved`), atomically, as the navigator's file is written (`write_file`: a
+temporary file synced and renamed over the old). A damaged file still
+there is set aside first, once; if that fails the settings aren't
+written, so the damaged file is never lost, and the next save tries
+again. A failure leaves the change in memory, for this run, and is
+reported once in the pane.
+
+```rust
+impl SettingsFile {
+    pub fn save(&mut self, settings: &Settings) -> Saved {
+        let text = settings.to_toml();
+        if self.saved.as_ref() == Some(&text) {
+            return Saved::Unchanged;
+        }
+        match self.set_aside().and_then(|()| write_file(&self.dir, SETTINGS_FILE, &text)) {
+            Ok(()) => {
+                self.saved = Some(text);
+                Saved::Written
+            }
+            Err(error) => {
+                let notice = (!self.failure_reported).then(|| format!("The settings couldn't be saved ({error})."));
+                self.failure_reported = true;
+                Saved::Failed { error, notice }
+            }
+        }
+    }
+
+    fn set_aside(&mut self) -> std::io::Result<()> {
+        if !self.aside {
+            return Ok(());
+        }
+        let kept = self.dir.join(format!("{SETTINGS_FILE}.damaged-{}", Clock::unix_nanos()));
+        match std::fs::rename(self.dir.join(SETTINGS_FILE), kept) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+        self.aside = false;
+        Ok(())
+    }
+}
+```
+
+### The settings in the UI
+
+`Ui::settings` holds them. `start_with` takes the settings read at launch,
+before any page has a level: every page starts at the default read.
+`set_settings` takes a change. A new default zoom applies to new pages
+only (the brief: "existing pages keep their own"): each web page the
+navigator holds that is at the old default, and so holds no level of its
+own (`zooms`), is given the old default as its own first, so it stays at
+it; a page zoomed keeps its level. A page made after, or a launcher or a
+terminal turned into a web page, starts at the new default, and Actual
+Size goes to it. Home follows `settings.home` (`can_go_home`).
+
+```rust
+impl Ui {
+    pub fn start_with(&mut self, settings: Settings) {
+        self.default_zoom = settings.zoom;
+        self.settings = settings;
+    }
+
+    pub fn set_settings(&mut self, settings: Settings) {
+        if settings.zoom != self.default_zoom {
+            let old = self.default_zoom;
+            for p in self.rows.rows().iter().flat_map(|r| &r.pages).filter(|p| p.kind == Kind::Page) {
+                self.zooms.entry(p.id.clone()).or_insert(old);
+            }
+            self.default_zoom = settings.zoom;
+        }
+        self.settings = settings;
+    }
+}
+```
+
+### The settings page's messages and state
+
+The settings page (`assets/chrome/settings.html`) may say it is ready, a
+Home address typed (any text: main checks it, `home_setting`), a default
+zoom chosen (one of the levels only: another is dropped as the message
+is read, `zoom_step`), Option as Meta turned on or off, Choose… pressed
+for the downloads folder (the folder comes from the system's chooser,
+never from the page), and Check for updates now. It names no page:
+there is one settings page, and main knows it by the view the message
+came through.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum SettingsMessage {
+    Ready {},
+    Home { address: String },
+    Zoom { level: f64 },
+    OptionAsMeta { on: bool },
+    ChooseDownloads {},
+    CheckLists {},
+}
+
+pub fn parse_settings(raw: &str) -> Option<SettingsMessage> {
+    match parse_within(raw, MAX_MESSAGE_BYTES)? {
+        SettingsMessage::Zoom { level } => zoom_step(level).map(|level| SettingsMessage::Zoom { level }),
+        message => Some(message),
+    }
+}
+```
+
+What the settings page is sent and shows: the settings (the downloads
+folder as the folder downloads go to now, the system's when none is
+chosen), the zoom's levels for its list, whether Option as Meta is shown
+(the Mac only), when the block lists last updated (milliseconds since
+the Unix epoch, which the page writes in the user's own way, or none
+before a first download) and whether a check is under way, and a notice,
+with the setting it is about (`home` or `downloads`): why what the user
+set was refused. Every field is a string, a number or a flag, so it
+always serializes.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsState {
+    pub home: String,
+    pub downloads: String,
+    pub zoom: f64,
+    pub zooms: Vec<f64>,
+    pub option_as_meta: bool,
+    pub shows_option_as_meta: bool,
+    pub lists_updated: Option<f64>,
+    pub checking: bool,
+    pub notice: String,
+    pub notice_for: String,
+}
+```
+
 ## The keys
 
 The browser's keys (D166) and, on the Mac, the menu items that carry them
@@ -3943,10 +4469,12 @@ pub enum Command {
     ZoomIn,
     ZoomOut,
     ActualSize,
+    Settings,
 }
 
 impl Command {
-    pub const ALL: [Command; 21] = [
+    pub const ALL: [Command; 22] = [
+        Command::Settings,
         Command::NewRow,
         Command::ReopenClosedRow,
         Command::OpenAddress,
@@ -3993,6 +4521,7 @@ impl Command {
             Command::ZoomIn => "zoom-in",
             Command::ZoomOut => "zoom-out",
             Command::ActualSize => "actual-size",
+            Command::Settings => "settings",
         }
     }
 
@@ -4086,7 +4615,9 @@ Ctrl+J for the downloads (Chrome's). T5's are Safari's on the Mac (⌘P,
 Safari's menu shows as ⌘+, ⌘- and ⌘0) and Chrome's and Firefox's on
 Linux (Ctrl+P, Ctrl+F, Ctrl+G and Ctrl+Shift+G, Ctrl+=, Ctrl+- and
 Ctrl+0). No Linux browser has a key for Use selection for find, so it
-has none there (`None`). `command` is the command a key is, if any:
+has none there (`None`). Settings… (T9b) is ⌘, on the Mac, every Mac
+app's, and Ctrl+, on Linux, where browsers agree on none (Chrome has no
+key for it; Firefox none either), so the Mac's is carried over. `command` is the command a key is, if any:
 exactly that key and those modifiers; and on Linux Ctrl with `+` too,
 with or without Shift, as Zoom In: Chrome and Firefox take Ctrl++ there,
 which is Ctrl+Shift+= on a US keyboard, the keypad's `+`, or a key of
@@ -4125,6 +4656,7 @@ pub fn chord(system: System, command: Command) -> Option<Chord> {
         Command::ZoomIn => (Key::Char('='), accel(false)),
         Command::ZoomOut => (Key::Char('-'), accel(false)),
         Command::ActualSize => (Key::Char('0'), accel(false)),
+        Command::Settings => (Key::Char(','), accel(false)),
     };
     Some(Chord { key, mods })
 }
@@ -4234,10 +4766,14 @@ pub fn opens_behind(system: System, button: Button, mods: Mods) -> bool {
 The menus holding the commands, in D180's menus and order (`None` a
 separator), in the menu bar's order; the Mac's wrapper builds each after
 the app menu, the Edit menu's items after the Mac's own editing items
-(`macos.md`, "The menu bar"). Every command has one item there (D180).
-T9 adds D180's other items.
+(`macos.md`, "The menu bar"). The app menu's own command, Settings…
+(D180: About, Settings…, then the Mac's own), is `APP_MENU`, which the
+wrapper puts after About. Every command has one item, in one of these
+(D180). T9 adds D180's other items.
 
 ```rust
+pub const APP_MENU: &[Command] = &[Command::Settings];
+
 pub const MENUS: &[(&str, &[Option<Command>])] = &[
     (
         "File",
@@ -4285,7 +4821,8 @@ button is (`can_go_home`, below). Reopen needs a page kept
 aren't the terminal's (above). Find, zoom and print apply to a web page
 only (D139: with an address shown, not its error page), as Reload does;
 Zoom In not at the last zoom level, Zoom Out not at the first, and Actual
-Size not at the default, as Safari greys them. The others always apply. The rows pane's
+Size not at the default, as Safari greys them. The others always apply,
+Settings… among them. The rows pane's
 and the downloads' items say what they will do, Show while closed and
 Hide while open, as the Mac's own Show and Hide items do.
 
@@ -4309,7 +4846,7 @@ impl Ui {
             .into_iter()
             .map(|command| {
                 let enabled = match command {
-                    Command::NewRow | Command::OpenAddress | Command::ToggleRows | Command::ShowDownloads => true,
+                    Command::NewRow | Command::OpenAddress | Command::ToggleRows | Command::ShowDownloads | Command::Settings => true,
                     Command::ReopenClosedRow => self.rows.can_reopen(),
                     Command::CloseRow => focused.is_some(),
                     Command::Home => self.can_go_home(bar.is_some_and(|b| b.refused)),
@@ -4353,6 +4890,7 @@ impl Ui {
             Command::ZoomIn => "Zoom In",
             Command::ZoomOut => "Zoom Out",
             Command::ActualSize => "Actual Size",
+            Command::Settings => "Settings…",
         }
     }
 }
@@ -4372,9 +4910,9 @@ engine (`linux.md` and `macos.md`, "Find, zoom and printing").
 The zoom steps through the levels Chrome and Safari step through, from
 half to three times (Chrome goes further, to a quarter and five times;
 Safari stops at three), and stops at either end. Actual Size goes back to
-the default: `DEFAULT_ZOOM`, actual size, until T9's Default zoom setting
-(D180) sets `Ui::default_zoom`, the seam it is for. A page not zoomed is
-at the default. `next_zoom` is the level a zoom command gives from a
+the default, `Ui::default_zoom`: `DEFAULT_ZOOM`, actual size, unless the
+user's Default zoom setting (D180, T9b; "The settings") sets another of
+the levels. A page not zoomed is at the default. `next_zoom` is the level a zoom command gives from a
 level: the first level above it, or below it, or the default; any other
 command leaves it.
 
@@ -4396,7 +4934,8 @@ pub fn next_zoom(level: f64, command: Command, default: f64) -> f64 {
 
 Each page has its own level (per page view, as T5's plan says "per
 row"), held only while the page lives: zoom isn't saved across restarts
-(D180's Default zoom is T9's). `zoom` steps a page's level and gives the
+(D180's Default zoom, under "The settings", is the level a new page
+starts at). `zoom` steps a page's level and gives the
 new level if it changed; `zoom_of` is a page's level; `forget_closed`
 drops the levels of pages the navigator no longer holds, which main calls
 as it applies a change to the rows. A page at the default holds no level,
