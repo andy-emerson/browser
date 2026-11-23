@@ -4528,9 +4528,12 @@ Each answer here names the text the engine was finding (`FindAnswer`):
 `Found`, for a search or a move to the next or the previous match,
 whether a match was found; `Counted`, how many matches there are, where the engine counts (WebKitGTK does, up to
 `MAX_FIND_MATCHES`; past it WebKit answers `kWKMoreThanMaximumMatchCount`,
-`u32::MAX`; WKWebView's public find gives no count). Each names the text
-it was for, and an answer for a text since replaced (the user typed on)
-is dropped.
+`u32::MAX`; WKWebView's public find gives no count). An answer
+naming a text since replaced (the user typed on) is dropped. On macOS
+each answer names the text it was for; on Linux it names the engine's
+current text (WebKitGTK's answers say nothing of which search they
+answer), so a late answer for an earlier text can show briefly, until
+the newest search's own answers (which come last) replace it.
 
 ```rust
 pub const MAX_FIND_MATCHES: u32 = 1000;
