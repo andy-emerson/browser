@@ -23569,6 +23569,25 @@ def scenario_settings():
         seen["taken"] = settings_state(t, lambda d: d.get("home") == SETTINGS_HOME, "the home address taken")
         seen["saved home"] = logged(is_event("settings-saved"), "settings.toml written", after=t)
         seen["file home"] = settings_file(data)
+        # Review round 1: what the user is typing in the Home field stays
+        # there while the page is sent its state (here, Check for updates
+        # now's answers).
+        items = settings_items(st, "settings home field")
+        r = (items or {}).get("input#home", {}).get("rect")
+        at = seen["arrange"]["detail"]["pages"][0] if seen.get("arrange") else None
+        if not (r and at):
+            return
+        xdo("mousemove", "--window", wid, str(int(at[0] + r[0] + r[2] / 2)), str(int(at[1] + r[1] + r[3] / 2)), "click", "1")
+        xdo("key", "ctrl+a")
+        xdo("type", "--delay", "30", "half-typ")  # --delay: input pacing, not a wait
+        t = time.time()
+        if not settings_step(st, {"type": "check-lists"}):
+            return
+        settings_state(t, what="a state sent while typing")
+        watch_on(time.time(), 0.5)  # the subject: more states may follow; none may take the text
+        seen["typing"] = ((settings_items(st, "settings typing") or {}).get("input#home") or {}).get("value")
+        xdo("key", "ctrl+a")
+        xdo("type", "--delay", "15", SETTINGS_HOME)  # the setting as it is: nothing to send
         t = time.time()
         if not handled(st, "bar", {"type": "home"}):
             return
@@ -23622,6 +23641,10 @@ def scenario_settings():
         t = time.time()
         if not settings_step(st, {"type": "choose-downloads"}):
             return
+        seen["not local"] = settings_state(t, lambda d: d.get("notice"), "a network place refused")
+        t = time.time()
+        if not settings_step(st, {"type": "choose-downloads"}):
+            return
         seen["proc"] = settings_state(t, lambda d: d.get("notice"), "/proc refused")
         t = time.time()
         if not settings_step(st, {"type": "choose-downloads"}):
@@ -23650,10 +23673,22 @@ def scenario_settings():
         seen["chooser gone"] = wait_until(lambda: not choosers(), "the chooser off the display", x=True)
         watch_on(time.time(), 0.5)  # the subject: no change of folder after a cancel
         seen["after cancel"] = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "settings" and e["t"] >= t]
+        # Review round 1: the chosen folder gone (a drive unplugged): the
+        # page says so, rather than only showing the system's folder.
+        away = chosen.with_name(chosen.name + "-away")
+        chosen.rename(away)
+        try:
+            t = time.time()
+            if settings_step(st, {"type": "check-lists"}):
+                seen["missing"] = settings_state(t, lambda d: "isn't there" in (d.get("notice") or ""),
+                                                 "the page saying the chosen folder is missing")
+        finally:
+            away.rename(chosen)
         seen["end1"] = time.time()
 
     log = steps_run(None, run1, data_dir=data, extra={"HOME": str(home_dir),
-                                                      "MAKO_TEST_FOLDER_CHOICE": json.dumps(["/proc", str(chosen)])})
+                                                      "MAKO_TEST_FOLDER_CHOICE": json.dumps(
+                                                          ["smb://server/share", "/proc", str(chosen)])})
     ev = events(log)
     entry = seen.get("entry")
     check(f"{label}: control: every step of the first run was reached", seen.get("end1") is not None, sorted(seen))
@@ -23694,6 +23729,14 @@ def scenario_settings():
              and seen.get("t_zoom") and e["t"] >= seen["t_zoom"]]
     check(f"{label}: the page already open keeps its zoom (no new width, its view not set again)",
           seen.get("a after") == [] and a_set == [], (seen.get("a after"), a_set))
+    check(f"{label}: what the user is typing in the Home field stays while the page is sent its state",
+          seen.get("typing") == "half-typ", seen.get("typing"))
+    nl = seen.get("not local") or {}
+    check(f"{label}: a folder with no local path (a network place) is refused with a notice, the folder kept",
+          "on this computer" in (nl.get("notice") or "") and nl.get("downloads") == str(system_folder), nl)
+    miss = seen.get("missing") or {}
+    check(f"{label}: with the chosen folder gone, the page says it is missing",
+          str(chosen) in (miss.get("notice") or ""), miss)
     proc = seen.get("proc") or {}
     check(f"{label}: a folder that can't be written to is refused, the folder kept",
           bool(proc.get("notice")) and proc.get("downloads") == str(system_folder), proc)

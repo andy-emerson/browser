@@ -301,9 +301,8 @@ fn a_download_goes_to_the_folder_the_user_chose() {
     let gone = chosen.0.join("unplugged");
     set_downloads_folder(Some(gone.clone()));
     let mut path = wry.join("report.pdf");
-    if in_downloads_folder(&mut path) {
-        assert!(!path.starts_with(&gone), "a folder that is gone is passed over: {path:?}");
-    }
+    assert!(in_downloads_folder(&mut path), "a download still goes somewhere");
+    assert!(!path.starts_with(&gone), "a folder that is gone is passed over: {path:?}");
     set_downloads_folder(None);
     assert_ne!(downloads_folder().as_deref(), Some(gone.as_path()));
 }

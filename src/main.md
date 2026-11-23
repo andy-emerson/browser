@@ -5964,6 +5964,8 @@ list last saw a drag's motion, as "x,y"), its tag, whether it is a
 disabled control (`disabled`, the notice icon's state, D141), whether it
 has the page's keyboard focus (`focused`), and for an element the page
 marks `data-mako-text` (the notice panel's text, its live region) its text,
+for a text field its text (`value`, the settings page's Home field as
+the user types, T9b review round 1),
 and its computed `outline-style` (`ring`), which is `solid` where our
 pages draw the keyboard's focus ring (the engine's own ring is `auto`).
 
@@ -5983,6 +5985,7 @@ fn log_rects(view: &WebView, event: &'static str, label: String, at: Option<Rect
                       busy: el.getAttribute('aria-busy'), over: el.dataset.over || null, \
                       tag: el.tagName.toLowerCase(), \
                       disabled: el.disabled === true, focused: el === document.activeElement, \
+                      value: el.tagName === 'INPUT' ? el.value : null, \
                       ring: getComputedStyle(el).outlineStyle, \
                       text: el.hasAttribute('data-mako-text') ? el.textContent : null }}; }})"
     );

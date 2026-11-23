@@ -7985,9 +7985,10 @@ fn the_settings_default_and_survive_their_file() {
     assert!(text.starts_with("version = 1\n"), "{text}");
     assert_eq!(Settings::from_toml(&text, false), (d.clone(), vec![]));
 
+    let somewhere = settings_folder("somewhere else");
     let set = Settings {
         home: "https://example.com/".into(),
-        downloads: Some("/tmp/somewhere else".into()),
+        downloads: Some(somewhere.clone()),
         zoom: 1.25,
         option_as_meta: true,
     };
@@ -7999,7 +8000,9 @@ fn the_settings_default_and_survive_their_file() {
     assert_eq!(problems, Vec::<String>::new());
     assert_eq!(read.home, set.home);
     assert_eq!(read.zoom, set.zoom);
+    assert_eq!(read.downloads, set.downloads);
     assert!(read.option_as_meta);
+    let _ = std::fs::remove_dir_all(&somewhere);
 }
 ```
 
@@ -8008,9 +8011,10 @@ fn the_settings_default_and_survive_their_file() {
 Each value that can't be used (of the wrong type, a home that isn't an
 address, a downloads folder that isn't one, a zoom that isn't one of the
 steps) falls back to its default, and only it: the others are kept as
-read, and the problem names its key. A folder that isn't there isn't one
-of these: it may be on a drive not plugged in yet, and a download then
-goes to the system's folder (`wrapper/mod.md`). A key the format doesn't have is
+read, and the problem names its key. A downloads folder is checked as
+Choose… checks one (`downloads_choice`): one that isn't there, or can't be
+written to, falls back to the system's, with a notice, as any other bad
+value (review round 1). A key the format doesn't have is
 reported too, and changes nothing. An integer zoom is a level (1 is
 1.0), and a home address is kept as the field writes it. This fails if
 one bad value takes the others with it, a bad value is kept, or a
@@ -8026,12 +8030,14 @@ fn each_damaged_value_falls_back_to_its_default_alone() {
     assert_eq!(s.zoom, 1.5);
     assert!(s.option_as_meta);
 
-    let cases: [(&str, &str, &str); 9] = [
+    let cases: [(&str, &str, &str); 11] = [
         ("home", "home = 7", "home"),
         ("home", "home = \"hello\"", "home"),
         ("home", "home = \"javascript:alert(1)\"", "home"),
         ("downloads", "downloads = \"relative/folder\"", "downloads"),
         ("downloads", "downloads = 5", "downloads"),
+        ("downloads", "downloads = \"/no/such/folder/for/mako\"", "downloads"),
+        ("downloads", "downloads = \"/proc\"", "downloads"),
         ("zoom", "zoom = 1.3", "zoom"),
         ("zoom", "zoom = \"1.0\"", "zoom"),
         ("option-as-meta", "option-as-meta = \"yes\"", "option-as-meta"),
@@ -8209,6 +8215,72 @@ A folder downloads can be written to is accepted; a file, a folder that
 isn't there, and one that can't be written to (Linux's `/proc`, which no
 one can write a file in, root included) are refused, with why. This fails
 if an unwritable folder is taken, or the check leaves a file behind.
+
+A folder chosen must also be one `settings.toml` can hold, its path
+valid UTF-8 (`downloads_choice`), and a folder the chooser gave no local
+path for (a network place) is none. This fails if a folder that can't be
+written in the file, or written to, is taken.
+
+```rust
+#[test]
+fn a_chosen_folder_must_be_writable_and_written_as_text() {
+    let dir = settings_folder("choice");
+    assert_eq!(downloads_choice(&dir), Ok(()));
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let odd = dir.join(std::ffi::OsStr::from_bytes(b"caf\xe9"));
+        std::fs::create_dir(&odd).unwrap();
+        assert_eq!(writable_folder(&odd), Ok(()), "control: writable");
+        assert!(downloads_choice(&odd).is_err(), "not UTF-8: can't be kept in settings.toml");
+        assert!(downloads_choice(std::path::Path::new("/proc")).is_err());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+```
+
+A navigator file written by hand that holds the settings page has it
+left out as it is read, and a row of it alone with it; the file still
+reads. This fails if the settings page is read back, or the file is
+taken as damaged for it.
+
+```rust
+#[test]
+fn a_hand_written_settings_page_is_read_without_it() {
+    let text = r#"version = 4
+
+[[row]]
+id = "e2"
+folder = ""
+
+[[row.page]]
+id = "e1"
+title = ""
+url = "https://a.example/"
+kind = "page"
+
+[[row.page]]
+id = "e3"
+title = ""
+url = ""
+kind = "settings"
+
+[[row]]
+id = "e5"
+folder = ""
+
+[[row.page]]
+id = "e4"
+title = ""
+url = ""
+kind = "settings"
+"#;
+    let n = Navigator::from_toml(text).expect("reads");
+    assert_eq!(n.rows().len(), 1, "the row of the settings page alone is left out");
+    let ids: Vec<&str> = n.rows()[0].pages.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(ids, ["e1"]);
+}
+```
 
 ```rust
 #[test]
