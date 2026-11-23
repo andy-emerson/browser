@@ -8960,7 +8960,7 @@ def scenario_pane_ui():
         # followed the answers at 6.5, 11, 15.5, 18.5, 20, 24.5 and 26 s,
         # and the run ended at 29.5 s).
         SPANS = {"pair-right": 4.5, "pair-left": 4.5, "close": 1.5, "move": 4.5, "new": 1.5,
-                 "select": 3.5}
+                 "select": 3.5, "select-grip": 1.5}
 
         def click(p, name):
             if p:
@@ -9015,6 +9015,10 @@ def scenario_pane_ui():
             watch_on(t_new, SPANS["new"])
         rects("select")
         click(at("select", "pill e1", 0.25), "select")
+        # A click on a row off its pills (its grip, which only drags when
+        # moved) selects the row with no page named (T1 review).
+        rects("select-grip")
+        click(at("select-grip", "grip e4"), "select-grip")
         rects("final")
         screenshot("t10-final")
 
@@ -9078,7 +9082,9 @@ def scenario_pane_ui():
             ("new", "New", None),
             # A pill's click selects its row with the focus on its page
             # (D176, F14: M5 part 2's T1), so the message names the page.
-            ("select", 'Select { row: "e2", page: Some("e1") }', None)]
+            ("select", 'Select { row: "e2", page: Some("e1") }', None),
+            # Off the pills, the row's own click names no page.
+            ("select-grip", 'Select { row: "e4", page: None }', None)]
     check("pane ui: control: every action was made (its positions were found)", names == [w[0] for w in want], names)
     times = dict(acts)
     order = [w[0] for w in want]
@@ -9111,6 +9117,10 @@ def scenario_pane_ui():
             rows = (after or {}).get("rows", [])
             check("pane ui: after the click on row e2, it is selected",
                   [r.get("id") for r in rows if r.get("selected")] == ["e2"], [(r.get("id"), r.get("selected")) for r in rows])
+        if name == "select-grip":
+            rows = (after or {}).get("rows", [])
+            check("pane ui: after the click on row e4's grip, e4 is selected",
+                  [r.get("id") for r in rows if r.get("selected")] == ["e4"], [(r.get("id"), r.get("selected")) for r in rows])
 
 
 def scenario_pane_ui_refresh():
