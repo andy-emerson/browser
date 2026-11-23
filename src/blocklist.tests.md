@@ -1806,19 +1806,24 @@ too: nothing names a host, so it is any address, in its types' schemes,
 like `^$image`. Written as a host anchor, `^[^:]+:(//)?([^/]+\.)?`, it
 would match any address with a colon, `blob:` loads among them, which
 D125's option C keeps out. A host anchor followed only by a separator
-(`||^$image`) names no host either, and is the same. This fails if
-`||$image` or `||^$image` blocks a `blob:` image, misses an `https:` one,
-or gives other rules than `^$image`'s (`||` alone: "A filter that is only
-its anchors", above).
+(`||^`, `||^$image`) names no host either, and is the same. Nor does one
+followed by a wildcard (`||*^$image`): it starts as any address, and its
+wildcard and separator follow. This fails if any of them blocks a `blob:`
+image or misses an `https:` one, or if the first three give other rules
+than `^$image`'s (`||` alone: "A filter that is only its anchors",
+above).
 
 ```rust
 #[test]
 fn a_host_anchor_with_nothing_after_it_means_any_address() {
     let image = |url: &str| from(BLOG, WkType::Image, url);
-    for filter in ["||$image", "||^$image"] {
+    for filter in ["||$image", "||^$image", "||*^$image"] {
         judge(filter, &[(image("https://cdn.test/a.png"), true), (image("blob:https://blog.test/0b6f9c2e"), false)]);
+    }
+    for filter in ["||$image", "||^$image"] {
         assert_eq!(ours(&[filter]), ours(&["^$image"]), "{filter} is any address");
     }
+    assert_eq!(ours(&["||^"]), ours(&["^"]), "||^ is any address");
 }
 ```
 

@@ -4525,8 +4525,8 @@ warnings (2026-11-22, the Agent's record, `docs/plans/M5-mac-sessions.md`, reque
 menu's Quit saves and quits, with no crash report (M5's session of
 2026-11-21, step 164: the hop row's changed address was kept); ⌘A, ⌘C,
 ⌘X, ⌘V and ⌘Z work in a prompt's field, and in a sign-in box's password
-field ⌘C copied nothing (2026-11-22, step 162); and ⌘V works in the
-address field (2026-11-21, step 106). The menu's name, "Mako", is M5
+field ⌘C copied nothing (2026-11-22, step 162); and ⌘A and ⌘V work in
+the address field (2026-11-21, step 106). The menu's name, "Mako", is M5
 T27's, not yet built on a Mac. Unchecked on a
 Mac: the keys in a page and in the terminal (steps 159 and 161, not
 run), and the ⌘Q key itself, which step 164 couldn't press (the session
