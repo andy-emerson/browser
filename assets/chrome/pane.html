@@ -62,6 +62,9 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
 #marker { position: fixed; pointer-events: none; }
 #marker.line { border-radius: 1px; background: var(--accent); }
 #marker.box { border: 2px dashed var(--accent); border-radius: 7px; }
+/* Inside the box, the place the page would take (D179): a thin upright
+   line between the pills, in the gap line's grey. */
+#insert { position: fixed; pointer-events: none; border-radius: 1px; background: var(--accent); }
 #notice { margin: 8px; padding: 8px 10px; border-radius: 8px; background: var(--notice-bg); color: var(--notice-text); font-size: 13px; }
 </style>
 </head>
@@ -69,6 +72,7 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
 <div id="notice" role="status" hidden></div>
 <nav id="list" aria-label="Page navigator"></nav>
 <div id="marker" hidden></div>
+<div id="insert" hidden></div>
 <template id="row">
   <div class="row">
     <span class="grip" draggable="true" title="Drag to move"><svg viewBox="0 0 10 16" aria-hidden="true"><circle cx="3" cy="3" r="1.4"/><circle cx="7" cy="3" r="1.4"/><circle cx="3" cy="8" r="1.4"/><circle cx="7" cy="8" r="1.4"/><circle cx="3" cy="13" r="1.4"/><circle cx="7" cy="13" r="1.4"/></svg></span>
@@ -88,6 +92,7 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
   const list = document.getElementById("list");
   const notice = document.getElementById("notice");
   const marker = document.getElementById("marker");
+  const insert = document.getElementById("insert");
   const make = (id) => document.getElementById(id).content.firstElementChild.cloneNode(true);
   // A button sends its own message and nothing else: not the row's select.
   const button = (el, msg) => el.addEventListener("click", (e) => { e.stopPropagation(); send(msg); });
@@ -177,14 +182,32 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
   }
 
   // Shows where a drop would go: a line in a gap between rows, or a box
-  // around the row a page would join or move within. With no box, nothing
-  // is shown.
-  function show(box, cls) {
+  // around the row a page would join or move within, with the upright
+  // line inside it at the place the page would take (`at`). With no box,
+  // nothing is shown.
+  function show(box, cls, at) {
+    const place = (el, b) => Object.assign(el.style, { left: b.left + "px", top: b.top + "px", width: b.width + "px",
+      height: b.height + "px" });
     marker.hidden = !box;
+    insert.hidden = !(box && at);
     if (!box) return;
     marker.className = cls;
-    Object.assign(marker.style, { left: box.left + "px", top: box.top + "px", width: box.width + "px",
-      height: box.height + "px" });
+    place(marker, box);
+    if (at) place(insert, at);
+  }
+
+  // The upright line for place `at` in the row drawn as `el`: at the left
+  // edge of the pill now at that place, or past the last pill at its right
+  // edge, counting the row's pills as `placeIn` does, the dragged pill left
+  // out. Two pixels wide, centred on that edge, a little shorter than the
+  // row. Null for a row with no other pill.
+  function insertAt(el, at) {
+    const pills = [...el.querySelectorAll(".pill")].filter((p) => p.dataset.mako !== "pill " + drag.id)
+      .map((p) => p.getBoundingClientRect());
+    if (!pills.length) return null;
+    const x = at < pills.length ? pills[at].left : pills[pills.length - 1].right;
+    const row = el.getBoundingClientRect();
+    return { left: x - 1, top: row.top + 6, width: 2, height: row.height - 12 };
   }
 
   function end() {
@@ -300,11 +323,12 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
         // row may have changed under the drag; a place it no longer has is
         // no page.)
         if (own.pages.length === 1 || (at < own.pages.length && own.pages[at].id === drag.id)) return null;
-        return { box, cls: "box", msg: { type: "move-page", page: drag.id, row: t.id, at } };
+        return { box, cls: "box", at: insertAt(s.el, at), msg: { type: "move-page", page: drag.id, row: t.id, at } };
       }
       if (t.folder !== own.folder) return null;
       if (t.pages.length < MAX_PAGES) {
-        return { box, cls: "box", msg: { type: "move-page", page: drag.id, row: t.id, at: placeIn(s.el, e.clientX) } };
+        const at = placeIn(s.el, e.clientX);
+        return { box, cls: "box", at: insertAt(s.el, at), msg: { type: "move-page", page: drag.id, row: t.id, at } };
       }
       g = s.at + (e.clientY >= s.box.top + s.box.height / 2 ? 1 : 0);
     }
@@ -321,7 +345,7 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
   list.addEventListener("dragover", (e) => {
     const t = target(e);
     e.dataTransfer.dropEffect = t ? "move" : "none";
-    show(t && t.box, t && t.cls);
+    show(t && t.box, t && t.cls, t && t.at);
   });
   list.addEventListener("drop", (e) => {
     const t = target(e);
