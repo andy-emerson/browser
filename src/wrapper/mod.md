@@ -43,6 +43,13 @@ platform (D49). Each platform's document takes these in this order:
 - a page going **full screen** (only the shown, focused page, D20) and
   leaving it, the engine's own way (D66);
 - following a view's **address and history**;
+- a page's **icon** (D170): the engine's own, fetched as the page's
+  images are, with its block lists and its trust's store, reported as a
+  PNG whenever it changes (`watch_icon`, with `IconWatch` and `Icons`):
+  on Linux WebKitGTK's favicon database, kept in the saved store's folder
+  for trusted pages and in memory only for untrusted ones; on macOS,
+  where WebKit fetches no icon by itself, a hidden view that loads the
+  icon as an image and whose snapshot is the icon (D170's B3);
 - **downloads**: following each one the engine makes, for the downloads
   list, and cancelling, pausing and resuming one where the engine can
   (D94, D101);
@@ -85,7 +92,7 @@ Both modules offer the same items, in the order above: `Container` (with
 its `build`, `outline`, `add_divider`, `set_focusable`, `on_command`,
 `mark_keyboard` and `watch_full_screen`), `place`, `raise`, `Divider`
 (with its `place`), `build_content`, `created`, `on_click`, `watch_menus`, `on_dialog`, `guard_drags`, `take_drops`, `LOADS_FOLDERS`,
-`SavedContext` (with its `wry` and `clear`), `saved_context`, `on_store_freed`,
+`SavedContext` (with its `wry` and `clear`), `saved_context`, `forget_kept_icons`, `on_store_freed`,
 `ContentRules` (with its `add_to` and `remove_from`), `RuleStore`, `rule_store`, `compile_content_rules`,
 `load_content_rules`, `load_content_rules_later`, `forget_content_rules`,
 `content_rule_identifiers`,
@@ -95,7 +102,8 @@ its `build`, `outline`, `add_divider`, `set_focusable`, `on_command`,
 `allow_full_screen`, `FullScreenWatch`, `FULL_SCREEN_OWN_WINDOW`,
 `in_own_full_screen_window`,
 `install_url_watch` and
-`UrlWatch`, `current_url`, `load_url`, `read_background`, `Downloads` (with its `new`,
+`UrlWatch`, `current_url`, `load_url`, `read_background`, `Icons` (with its `new`), `IconWatch`,
+`watch_icon`, `Downloads` (with its `new`,
 `cancel`, `pause` and `resume`), `download_hooks`, `CAN_PAUSE`, `is_loading`, `focus`, `end_page_dialogs`, `fetch`, `stop`, only when the `test-hooks` feature is on `wake_at`,
 `mock_capture` and `has_keyboard`, and
 `catch_termination` (with its `Termination`), `watch_wake`, and `menu_bar`
@@ -352,6 +360,8 @@ What a page's view or shell reports:
   a middle click or a Ctrl/⌘-click (D166, D126), with its address, which
   the navigation policy has already allowed; the page itself didn't
   navigate.
+- `Icon`: the page's icon changed (D170, `watch_icon`): the bytes of a
+  PNG, or none when the page shows none.
 
 ```rust
 #[derive(Debug)]
@@ -373,6 +383,7 @@ pub enum ViewEvent {
     PtyExited(Ended),
     Background([u8; 3]),
     OpenBehind(String),
+    Icon(Option<Vec<u8>>),
 }
 ```
 
@@ -815,6 +826,11 @@ served with:
   the error page's `assets/error/error.html`). Their policy,
   `PAGE_CSP`, allows nothing to load (`default-src 'none'`) except the
   styles and scripts written inline in the page itself.
+- The pane shows each page's icon (D170), which main sends it in its
+  state as a `data:` address of a PNG (`ui::icon_url`), so its policy,
+  `PANE_CSP`, is `PAGE_CSP` with images from `data:` addresses allowed,
+  and from nowhere else: the pane still loads nothing, and no site is
+  asked for anything by it.
 - The terminal page loads the vendored xterm.js, its fit add-on and its
   stylesheet (`assets/terminal/vendor/`) from the same origin, so its
   policy, `TERMINAL_CSP`, also allows scripts and styles from
@@ -828,12 +844,13 @@ relative to the file the macro is in. The generated file is
 ```rust
 fn bundled(path: &str) -> Option<(&'static [u8], &'static str, &'static str)> {
     const PAGE_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'";
+    const PANE_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:";
     const TERMINAL_CSP: &str =
         concat!("default-src 'none'; style-src ", origin!(), " 'unsafe-inline'; script-src ", origin!(), " 'unsafe-inline'");
     const HTML: &str = "text/html; charset=utf-8";
     Some(match path {
         BAR_PAGE => (include_bytes!("../../assets/chrome/index.html"), HTML, PAGE_CSP),
-        PANE_PAGE => (include_bytes!("../../assets/chrome/pane.html"), HTML, PAGE_CSP),
+        PANE_PAGE => (include_bytes!("../../assets/chrome/pane.html"), HTML, PANE_CSP),
         DOWNLOADS_PAGE => (include_bytes!("../../assets/chrome/downloads.html"), HTML, PAGE_CSP),
         LAUNCHER_PAGE => (include_bytes!("../../assets/launcher/launcher.html"), HTML, PAGE_CSP),
         ERROR_PAGE => (include_bytes!("../../assets/error/error.html"), HTML, PAGE_CSP),
@@ -1022,8 +1039,13 @@ every content view's), and the platform's context for it
 and kept to the end, so a run that is never trusted makes nothing on
 disk.
 
+Trusted pages' icons are kept in its folder's `icons` (`ICONS_FOLDER`,
+D170): WebKitGTK's favicon database on Linux, the browser's own files on
+macOS.
+
 ```rust
 const SAVED_FOLDER: &str = "web-data";
+const ICONS_FOLDER: &str = "icons";
 
 pub struct SavedStore {
     dir: PathBuf,
@@ -1107,6 +1129,21 @@ impl SavedStore {
             Ok(context) => context.clear(what, done),
             Err(e) => done(Err(e.to_string())),
         }
+    }
+}
+```
+
+`forget_icons` deletes the trusted pages' kept icons, for Clear history
+(`main.md`, "Clearing what trusted mode keeps"): the platform's
+`forget_kept_icons`, given the icons' folder and the store's context if
+it has been made this run, without making it (a run that was never
+trusted needn't start one to delete files).
+
+```rust
+impl SavedStore {
+    pub fn forget_icons(&self) -> Result<(), String> {
+        let context = self.context.borrow();
+        crate::wrapper::forget_kept_icons(&self.dir.join(ICONS_FOLDER), context.as_ref())
     }
 }
 ```

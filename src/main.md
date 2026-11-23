@@ -284,7 +284,11 @@ once the loop has ended, when there is no one left to tell.
   "Block lists");
 - `downloads`, which follows every content view's downloads and cancels
   one (`wrapper::Downloads`); the list the bar shows of them is the UI's
-  (`ui.downloads`); and
+  (`ui.downloads`);
+- `icons`, what the platform needs to find pages' icons
+  (`wrapper::Icons`, D170: on macOS the trusted icons' folder in the data
+  folder; nothing on Linux, where each view's context keeps its own), for
+  each web page's icon watch (`icon_watch`, under "A web page"); and
 - in a test-hooks build only, what only the test hooks read (D59):
   whether the bar's, the pane's and the downloads panel's pages have said
   they are ready (`bar_ready`, `pane_ready`, `panel_ready`; see "Our
@@ -316,6 +320,7 @@ struct Browser {
     history: ui::History,
     lists: Lists,
     downloads: wrapper::Downloads,
+    icons: wrapper::Icons,
     #[cfg(feature = "test-hooks")]
     bar_ready: bool,
     #[cfg(feature = "test-hooks")]
@@ -458,8 +463,8 @@ A web page's running view holds:
   and the mark of a navigation the user started;
 - `_watch`, which reports the view's address, history and loading changes
   for as long as it is kept, `_full_screen`, which reports the page going full
-  screen and leaving it (D20), and `_close`, which reports the page closing
-  its window (D113);
+  screen and leaving it (D20), `_close`, which reports the page closing
+  its window (D113), and `_icon`, which reports the page's icon (D170);
 - `_store`, the rule store that governs the view, which the page keeps
   for as long as it lives ("Block lists").
 
@@ -471,6 +476,7 @@ struct PageView {
     _watch: wrapper::UrlWatch,
     _full_screen: wrapper::FullScreenWatch,
     _close: wrapper::CloseWatch,
+    _icon: wrapper::IconWatch,
     _store: Rc<Store>,
 }
 ```
@@ -593,6 +599,7 @@ impl Browser {
             let _ = report.send_event(AppEvent::Download { id, event });
         });
         let container = Rc::new(container);
+        let icons = wrapper::Icons::new(&data, &container);
         let ui = ui::Ui::new(rows, notice);
         let maker = Maker {
             container: container.clone(),
@@ -630,6 +637,7 @@ impl Browser {
             file,
             history,
             downloads,
+            icons,
             #[cfg(feature = "test-hooks")]
             bar_ready: false,
             #[cfg(feature = "test-hooks")]
@@ -1441,7 +1449,10 @@ focused: the page went nowhere, so its address stays in the field, and
 the icon says why. A load that failed before it committed, of a kind the
 engine shows a page for, shows our error page in the page's place, saying
 what happened (`load_failed`, D174; "Refused addresses"). An error page's message never comes from a page's own
-view (`error_view_event` takes those), so here it changes nothing. A change of full screen goes
+view (`error_view_event` takes those), so here it changes nothing. A
+page's icon (D170) is logged (`page-icon`, its size in bytes, 0 for none)
+and kept for the pane (`ui::Ui::set_icon`), which is sent its state if
+that changed it. A change of full screen goes
 to `full_screen_changed`. A page that closed its window goes to
 `page_closed`. A link the user opened behind goes to `open_behind` (under
 "The browser's commands").
@@ -1484,6 +1495,12 @@ impl Browser {
             ViewEvent::LoadFailed { url, kind, message } => self.load_failed(id, url, kind, &message),
             ViewEvent::Background(rgb) => self.background_read(id.to_string(), rgb),
             ViewEvent::OpenBehind(url) => self.open_behind(id, &url),
+            ViewEvent::Icon(png) => {
+                testlog::event!("page-icon", { "entry": id, "bytes": png.as_ref().map_or(0, Vec::len) });
+                if self.ui.set_icon(id, png.as_deref()) {
+                    self.push_pane();
+                }
+            }
         }
     }
 }
@@ -2018,7 +2035,10 @@ told what changed. So every user action is saved at once. Dropping a
 page's view destroys it, and with it an untrusted page's store, which is
 the view's own (D46, D167: a closed row's cookies go with it), unless a
 page it opened, which shares it, still lives; a visit of the page still
-waiting for its title is written (`ui::History::end`). Dropping a
+waiting for its title is written (`ui::History::end`), and its icon is
+taken off the pane's state (`ui::Ui::set_icon`, D170): an untrusted
+page's icon goes as its cookies do, and a trusted page's is shown again
+once its new view reports it. Dropping a
 terminal's ends its shell. A page that
 was full screen when its view is dropped leaves full screen with it, and
 the main window is taken out of full screen on every platform; on Linux
@@ -2067,6 +2087,7 @@ impl Browser {
         self.appended(id, appended);
         self.maker.governing.borrow_mut().remove(id);
         self.backgrounds.remove(id);
+        self.ui.set_icon(id, None);
         let was = self.running.remove(id);
         let typed_on_launcher = matches!(was, Some(Running::Launcher(_)))
             && self.ui.rows.page(id).is_some_and(|p| p.kind == Kind::Page);
@@ -2159,6 +2180,7 @@ impl Browser {
             _watch: url_watch(&view, to),
             _full_screen: self.full_screen_watch(&view, id, to),
             _close: close_watch(&view, to),
+            _icon: self.icon_watch(&view, to),
             _store: store,
             gen,
             view,
@@ -2231,6 +2253,24 @@ fn url_watch(view: &WebView, to: &wrapper::ViewSender) -> wrapper::UrlWatch {
 The close watch sends `Closed` with the view's key when the page closes its
 window (`wrapper::on_close`). It is made after the view is hardened, which
 takes off wry's own answer to a close.
+
+The icon watch (`wrapper::watch_icon`, D170) sends `Icon` with the view's
+key whenever the page's icon changes, as the bytes of a PNG or none. The
+view is given its trust, which the switch had as it was made (a flip ends
+every web page, so it is still the switch's), and the browser's `icons`.
+The engine fetches the icon as one of the page's images, with the page's
+block lists and its trust's store; an untrusted page's icon is kept only
+in memory, in the pane's state (`ui::Ui::set_icon`), until the page's view
+ends (`stop`).
+
+```rust
+impl Browser {
+    fn icon_watch(&self, view: &WebView, to: &wrapper::ViewSender) -> wrapper::IconWatch {
+        let to = to.clone();
+        wrapper::watch_icon(view, self.maker.trusted.get(), &self.icons, move |png| to.send(ViewEvent::Icon(png)))
+    }
+}
+```
 
 ```rust
 fn close_watch(view: &WebView, to: &wrapper::ViewSender) -> wrapper::CloseWatch {
@@ -2411,6 +2451,7 @@ impl Browser {
                 _watch: url_watch(&b.view, &b.to),
                 _full_screen: self.full_screen_watch(&b.view, &b.page, &b.to),
                 _close: close_watch(&b.view, &b.to),
+                _icon: self.icon_watch(&b.view, &b.to),
                 _store: b.store,
                 gen: b.gen,
                 view: b.view,
@@ -3527,7 +3568,11 @@ remembered for the session but not HSTS: the coordinator's rulings,
 2026-11-23; `wrapper::WebData`), or the cache.
 Untrusted pages keep nothing on disk, so each clears what trusted pages
 kept. `clear_history` removes the
-history's file (`ui::History::clear`); `clear_web_data` asks the engine to
+history's file (`ui::History::clear`), and the trusted pages' kept icons
+with it (`wrapper::SavedStore::forget_icons`, D170): they too say which
+sites were visited, and Chrome drops favicons with the history (the
+coordinator's ruling, 2026-11-23); the icons the pane shows now stay, in
+memory. It logs `cleared` as working only if both did. `clear_web_data` asks the engine to
 clear the saved store's cookies and site data, or its cache
 (`wrapper::SavedStore::clear`),
 and the engine answers when it is done. Each logs `cleared` with whether
@@ -3543,7 +3588,11 @@ impl Browser {
         if let Err(e) = &cleared {
             eprintln!("the history couldn't be cleared: {e}");
         }
-        testlog::event!("cleared", { "what": "history", "ok": cleared.is_ok() });
+        let icons = self.maker.saved.forget_icons();
+        if let Err(e) = &icons {
+            eprintln!("the kept icons couldn't be cleared: {e}");
+        }
+        testlog::event!("cleared", { "what": "history", "ok": cleared.is_ok() && icons.is_ok() });
     }
 
     #[allow(dead_code)]
