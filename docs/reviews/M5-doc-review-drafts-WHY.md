@@ -156,3 +156,16 @@ Nothing here is in WHY.md until the Human approves it at the review.
 ### D176. Showing the active viewer (part of D166)
 - **Decision** (the Human, 2026-11-22, the mockup "Active viewer"): a grey outline around the active viewer; the bar's field shows the active viewer's kind (a terminal or page icon); the pane marks the active row or half; a live caret only in the active viewer (the terminal's block hollow when not active). Not dimming the others; not name strips. Built first in M5 part 2.
 - **Principles:** Familiarity, No surprises.
+
+### D177. Rows of up to three pages (changes D37, D39, D40; moved from M8 to M5)
+- **Question:** How many pages can a row hold?
+- **Options:** Two, as now; up to three; up to four, as Arc allows.
+- **Decision** (the Human, 2026-11-22): up to three, built in M5 part 2, looking and working as rows do now with three places instead of two. A pill dropped into a row of one or two joins it where it lands; a full row takes no more. The row's width starts in equal shares, with a divider between each pair of neighbours, reset as D39 says. The unpair button stays for now and splits the row into one row per page, left first (the Human: "until I know what is actually better"). `navigator.toml` goes to version 3, and version 2 files are read and converted.
+- **Why:** Three fits the five viewers (a page, its docs and a terminal side by side) and, done now, the active viewer, the keys and M6's features are built for it once instead of reworked. More than three makes every page narrower than most sites' phone layout on a laptop.
+- **Principles:** Familiarity; Optimization (being better at the one thing).
+- **Reopen trigger:** A better way for a page to leave a row is found (the Agent's option A, dragging a pill out, is not decided).
+
+### D178. Reordering the pages in a row
+- **Question:** How does the user change a page's place within its row?
+- **Decision** (the Human, 2026-11-22; part of the original design, missing from D40): dragging a pill sideways within its row moves it to the place where it's dropped. Built with D177.
+- **Principles:** Familiarity.
