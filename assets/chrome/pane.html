@@ -184,7 +184,9 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
     // A drag whose end never came (WebKit can lose it) leaves its preview:
     // it goes first. The list isn't redrawn here, which would take this
     // drag's element away; the state waiting is drawn when this drag ends.
-    if (drag) {
+    // A drop sent and not yet answered (`kept`) leaves its preview too, and
+    // its copies would be taken for rows.
+    if (drag || kept) {
       kept = false;
       preview(null);
     }
@@ -195,7 +197,7 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
   // `rows` each row's element and box, in order, and `pills` each row
   // element's pills, each with its data-mako and box.
   function snapshot() {
-    const rows = [...list.querySelectorAll(".row")].map((el) => ({ el, box: el.getBoundingClientRect() }));
+    const rows = [...list.querySelectorAll(".row:not(.preview)")].map((el) => ({ el, box: el.getBoundingClientRect() }));
     const pills = new Map(rows.map(({ el }) => [el, [...el.querySelectorAll(".pill")]
       .map((p) => ({ mako: p.dataset.mako, box: p.getBoundingClientRect() }))]));
     return { rows, pills };
