@@ -533,6 +533,44 @@ fn choosing_terminal_makes_only_the_launcher_a_terminal_in_its_row() {
 }
 ```
 
+A page typed on the launcher whose first load fails goes back to being
+the launcher when the user leaves its error page with Back (O7 round 1,
+D174: Back returns to what was there before). `back_to_launcher` makes the
+web page `id` a launcher again, in its place, with its id, no address and
+no title; it is refused for anything that isn't a web page (a launcher, a
+terminal, an unknown id), which it leaves as it was. This fails if it
+makes a new row or id, changes another page, or turns a terminal or a
+launcher into anything.
+
+```rust
+#[test]
+fn a_page_goes_back_to_the_launcher_in_its_place() {
+    let mut n = sample();
+    let id = n.new_launcher();
+    let row = n.selected().unwrap().to_string();
+    assert_eq!(n.typed("https://example.com/"), id, "typed on the launcher, the launcher's page");
+    let before = n.rows().to_vec();
+    let written = n.to_toml();
+    assert!(n.back_to_launcher(&id));
+    assert_ne!(n.to_toml(), written, "the change is written, so main saves it");
+    assert_eq!(n.rows().len(), before.len());
+    assert_eq!(&n.rows()[..2], &before[..2]);
+    assert_eq!(n.rows()[2].id, row);
+    assert_eq!(n.rows()[2].left, Page { id: id.clone(), title: String::new(), url: String::new(), kind: Kind::Launcher });
+    assert_eq!(focused(&n), Some(id.clone()));
+    let after = n.rows().to_vec();
+    assert!(!n.back_to_launcher(&id), "already a launcher");
+    assert_eq!(n.rows(), after.as_slice());
+    let terminal = n.new_launcher();
+    assert!(n.choose_terminal(&terminal));
+    let after_terminal = n.rows().to_vec();
+    for other in [terminal.as_str(), "nope"] {
+        assert!(!n.back_to_launcher(other), "{other}");
+        assert_eq!(n.rows(), after_terminal.as_slice(), "{other}");
+    }
+}
+```
+
 ### What is dropped on the launcher
 
 A page may hand the launcher a web address, but not a `file:`, `data:` or
@@ -3440,7 +3478,7 @@ fn a_refusal_has_its_heading_address_and_reason() {
     assert_eq!(r, Refusal {
         heading: "This isn't an address",
         address: "hello".into(),
-        reason: "Not an address. Type a web address, such as example.com",
+        reason: "Not an address. Type a web address, such as example.com".into(),
     });
     let long = format!("example.com/{}", "a".repeat(MAX_URL));
     assert_eq!(refusal(&long, Refused::NotAnAddress).address, long, "an over-long URL: the text as given");
@@ -3448,16 +3486,16 @@ fn a_refusal_has_its_heading_address_and_reason() {
     assert_eq!(r, Refusal {
         heading: "This address was refused",
         address: "http://example.com/".into(),
-        reason: "Refused: plain HTTP is only allowed on your local network",
+        reason: "Refused: plain HTTP is only allowed on your local network".into(),
     });
     let r = refusal("javascript:alert('<b>')", Refused::Policy(Reason::Script));
-    assert_eq!((r.heading, r.reason), ("This address was refused", "Refused: a typed address can't run a script"));
+    assert_eq!((r.heading, r.reason.as_str()), ("This address was refused", "Refused: a typed address can't run a script"));
     assert_eq!(r.address, "javascript:alert('<b>')");
     let r = refusal("file:///etc/passwd", Refused::FromPage);
     assert_eq!(r, Refusal {
         heading: "This link was refused",
         address: "file:///etc/passwd".into(),
-        reason: "Refused: a page's link can't open a file, data or blob address here",
+        reason: "Refused: a page's link can't open a file, data or blob address here".into(),
     });
     for reason in [Reason::Unparseable, Reason::Credentials, Reason::Script, Reason::PlainHttp] {
         assert_eq!(Refused::Policy(reason).reason(), reason.notice());
@@ -3491,8 +3529,109 @@ fn a_folder_is_refused_only_where_the_engine_shows_none() {
     assert!(!refuses_folder("https://example.com/", false), "a web address");
     assert!(!refuses_folder("not a url", false));
     let r = refusal(&dir_url, Refused::Folder);
-    assert_eq!((r.heading, r.reason), ("This can't be opened", "This can't be opened here"));
+    assert_eq!((r.heading, r.reason.as_str()), ("This can't be opened", "This can't be opened here"));
     std::fs::remove_dir_all(&dir).unwrap();
+}
+```
+
+A failed load is told by the engine's own error (O7, D174): its domain and
+code, as each engine reports them, decide the kind, and nothing else is
+guessed. WebKitGTK's, as 2.52.6 reported them in O7's probe: a page the
+block lists block is `WebKitPolicyError` 104, a bad certificate
+`g-tls-error-quark` 2, a refused connection `g-io-error-quark` 39, an
+unknown host `g-resolver-error-quark` 0 (not found) or 1 (no name server
+to ask). WKWebView's, from Apple's and WebKit's headers (unprobed): 104 in
+`WebKitErrorDomain`, `NSURLErrorDomain`'s certificate errors -1201 to
+-1204, -1004 (can't connect), and -1003 and -1006 (no such host). The
+failures each engine shows no page for, by its own rule (a cancelled load,
+a load a policy decision ended, one a plug-in takes), show none here
+either. Any other error is shown as the engine's own. This fails if a kind
+is read from the wrong code, a cancelled load shows a page, or an error
+nobody listed is dropped.
+
+```rust
+#[test]
+fn a_failed_load_is_told_by_the_engines_own_error() {
+    let told = [
+        ("WebKitPolicyError", 104, Failure::Blocked),
+        ("g-tls-error-quark", 2, Failure::BadCertificate),
+        ("g-io-error-quark", 39, Failure::CantConnect),
+        ("g-resolver-error-quark", 0, Failure::HostNotFound),
+        ("g-resolver-error-quark", 1, Failure::HostNotFound),
+        ("WebKitErrorDomain", 104, Failure::Blocked),
+        ("NSURLErrorDomain", -1201, Failure::BadCertificate),
+        ("NSURLErrorDomain", -1202, Failure::BadCertificate),
+        ("NSURLErrorDomain", -1203, Failure::BadCertificate),
+        ("NSURLErrorDomain", -1204, Failure::BadCertificate),
+        ("NSURLErrorDomain", -1004, Failure::CantConnect),
+        ("NSURLErrorDomain", -1003, Failure::HostNotFound),
+        ("NSURLErrorDomain", -1006, Failure::HostNotFound),
+    ];
+    for (domain, code, kind) in told {
+        assert_eq!(failure(domain, code), Some(kind), "{domain} {code}");
+    }
+    let no_page = [
+        ("WebKitNetworkError", 302),
+        ("WebKitPolicyError", 102),
+        ("WebKitPluginError", 204),
+        ("NSURLErrorDomain", -999),
+        ("WebKitErrorDomain", 102),
+        ("WebKitErrorDomain", 204),
+    ];
+    for (domain, code) in no_page {
+        assert_eq!(failure(domain, code), None, "{domain} {code}");
+    }
+    let other = [
+        ("WebKitNetworkError", 399),
+        ("WebKitPolicyError", 103),
+        ("g-tls-error-quark", 5),
+        ("g-io-error-quark", 24),
+        ("g-resolver-error-quark", 2),
+        ("NSURLErrorDomain", -1001),
+        ("NSURLErrorDomain", -1200),
+        ("NSURLErrorDomain", -1009),
+        ("WebKitErrorDomain", 101),
+        ("SomeOtherDomain", 104),
+        ("", 0),
+    ];
+    for (domain, code) in other {
+        assert_eq!(failure(domain, code), Some(Failure::Other), "{domain} {code}");
+    }
+}
+```
+
+Each kind has its heading and its sentence on the error page; the address
+is the one that failed, as WebKit gives it, made safe to show as a refused
+address is. A failure of no kind of ours says what the engine said, made
+safe the same way, or, if the engine said nothing, that the page couldn't
+be loaded. This fails if a heading or a sentence is lost or swapped, the
+engine's message is dropped or shown unsafely, or the address isn't the
+one that failed.
+
+```rust
+#[test]
+fn a_failed_loads_page_says_what_happened() {
+    let page = |url: &str, kind, message: &str| load_refusal(url, kind, message);
+    let said = "what the engine said";
+    let cases = [
+        (Failure::Blocked, "This page was blocked", "Blocked: the block lists block this page"),
+        (Failure::BadCertificate, "This connection isn't private", "Refused: the site's certificate isn't valid"),
+        (Failure::CantConnect, "This site can't be reached", "Couldn't connect to the server"),
+        (Failure::HostNotFound, "This site can't be reached", "The site's server couldn't be found"),
+        (Failure::Other, "This page couldn't be loaded", said),
+    ];
+    for (kind, heading, reason) in cases {
+        assert_eq!(page("https://example.com/a?b=<c>", kind, said), Refusal {
+            heading,
+            address: "https://example.com/a?b=<c>".into(),
+            reason: reason.into(),
+        }, "{kind:?}");
+    }
+    let r = page("https://example.com/\u{202e}x", Failure::Other, "Error resolving \u{202e}moc.elpmaxe");
+    assert_eq!(r.address, "https://example.com/%E2%80%AEx");
+    assert_eq!(r.reason, "Error resolving %E2%80%AEmoc.elpmaxe");
+    assert_eq!(page("https://example.com/", Failure::Other, "").reason, "The page couldn't be loaded");
+    assert_eq!(page("https://example.com/", Failure::Other, " \n").reason, "The page couldn't be loaded");
 }
 ```
 
@@ -3832,6 +3971,25 @@ fn the_error_page_state_holds_the_refused_address() {
     let s = ui.bar(refused(), false, "").expect("the first state is sent");
     assert!(s.refused && !s.empty_page, "over the launcher: {s:?}");
     assert!(!bar_of(Some("r4"), BarPage::default()).refused);
+}
+```
+
+A failed load's error page (O7 round 1, D174) can retry: its state says
+so (`can_reload`), and Back is possible only where something was there
+before (`can_go_back` as main gives it). A refused address's error page
+can't reload, and no page's state but an error page's says it can. This
+fails if `can_reload` is lost on the way to the bar, or set where it
+wasn't given.
+
+```rust
+#[test]
+fn a_failed_loads_error_page_state_can_reload() {
+    let failed = BarPage { url: "https://example.com/".into(), refused: true, can_reload: true, ..BarPage::default() };
+    let s = bar_of(Some("r1"), failed);
+    assert!(s.refused && s.can_reload && !s.can_go_back, "{s:?}");
+    let refused = BarPage { url: "hello".into(), can_go_back: true, refused: true, ..BarPage::default() };
+    assert!(!bar_of(Some("r1"), refused).can_reload);
+    assert!(!bar_of(Some("r4"), BarPage { url: "https://p2.example/".into(), ..BarPage::default() }).can_reload);
 }
 ```
 

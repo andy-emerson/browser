@@ -130,3 +130,12 @@
 - Mako.app (`org.makobrowser.mako`) and Mako Debug.app (`org.makobrowser.mako.debug`) made, ad-hoc signed, `codesign -v` ok. App menu: "About Mako", "Quit Mako", "Quit and Keep Windows"; menu bar title is the bundle's name.
 - Smoke: Mako Debug with a fresh data folder, `MAKO_START_URL=https://example.com/`: block lists compiled and installed (135,422 rules), page loaded, title "Example Domain", clean exit.
 - Background computer-use input (app_click/app_type) doesn't reach the window's web views; full-screen tools are needed for manual steps.
+
+## 2026-11-22 evening: F6 (request 31–32)
+- `~/Library/WebKit` held the old default stores: `untitled-browser` 85 MB, `local.untitled-browser.checklist` 43 MB, `local.untitled-browser.debug` 40 KB, plus the favicon probe's `probe`, `probe2`. Deleted on the Human's yes; `~/Library/WebKit` is 23 MB, none of it ours.
+
+## 2026-11-22 evening: O7 on the Mac (requests 33–35), `m5/o7-f6` at a87e649
+- Builds, `cargo test`, Clippy: clean.
+- MAKO_START_URL checks with a fresh data folder: `https://no-such-host.invalid/` → error page "This site can't be reached / The site's server couldn't be found"; `http://127.0.0.1:59999/` → NSURLErrorDomain -1004, error page "Couldn't connect to the server".
+- F10: `https://self-signed.badssl.com/` and `https://expired.badssl.com/` → "This page couldn't be loaded / A TLS error caused the secure connection to fail." (-1200), not "This connection isn't private".
+- O13: `http://127.0.0.1:9/` → WebKit loads about:blank, no failure callback, nothing shown.

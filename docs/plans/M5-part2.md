@@ -27,7 +27,7 @@
 **Closed and used here:** D177, D178, D179, D166 (G16), D167 (G28's cookies), D168 (history), D169 (Home), D170 (favicons), D171 (the bar), D172 (the downloads panel), D173 (G30), D176 (the active viewer); with D139, D154, D126, D160, D46 (changed), D50 (changed).
 
 **Named stops:**
-- **The menus and settings table:** every menu and its items, and every setting (ours and the usual ones), for the Human to mark keep, drop or move. It also covers where settings are stored and the Option-as-Meta setting. T9 waits for it, and so does T7's Home address setting.
+- **The menus and settings table:** closed by the Human, 2026-11-22 (D180). Bookmarks stay open as a new gate, in M6.
 - **The favicon probe on the Mac** (T0, run first, at the next Mac session): if WebKit's download of the icon escapes the block lists or the trust switch, stop: B1 or C goes to the Human, well before T8 is built.
 
 ## Tasks
@@ -44,7 +44,7 @@
 | T6 | Trusted mode's cookies and history (D167, D168) | Trusted pages use WebKit's saved website-data store; untrusted pages keep D46's in-memory store, and their new cookies are cleared at the first of row close, quit and a flip to trusted. Trusted visits are appended to a TOML history as `[[visit]]` tables; untrusted visits never are. Clear cookies and Clear history in the menu. | Tests first: a trusted login survives a restart, an untrusted one doesn't; each of the three clearing events; history gets trusted visits only, appended; the clear items. | — |
 | T7 | Home (D169) | A Home button turns the active viewer into home; home is the launcher unless set to a valid address in settings. | Tests first: Home from a page, a terminal and a pair half; a set home address; an invalid one refused. | T9 for the setting |
 | T8 | Favicons (D170) | Pills show the page's icon. Linux: WebKitGTK's favicon database, kept out of untrusted pages. macOS: a hidden view per trust mode with the page's store and block lists loads the icon as an image, and its snapshot is the icon (D170, B3); the icon's address from the page's `<link rel=icon>`, else `/favicon.ico`. Untrusted icons in memory only, cleared with untrusted cookies. | Tests first: icons appear; an untrusted icon never reaches disk; a blocked icon isn't fetched. | T0 |
-| T9 | Menus and settings | As the Human's table settles it: the menus and their items on all three systems (macOS's app, Edit and others; a way in on Linux), Settings…, and where settings are stored. | Stop: the table. Then tests first per item. Mac. | the table |
+| T9 | Menus and settings (D180) | macOS: the menu bar as D180 lists it; Linux: a ☰ menu at the bar's right end with the same items, and the rows-pane button's icon a sidebar; every Mako key has its item, greyed where it doesn't apply; Settings… with D180's settings in `settings.toml`; Clear Browsing Data… (history, cookies, cache); block lists' Check for updates now; a Keyboard Shortcuts window. | Tests first per item (Linux scenarios; the menu bar on the Mac). | T4, T5, T6 |
 | T10 | Known bugs found on the way | O11 if it's ours (the page under a dialog not redrawn on resize: check Safari first); O12 (one click on New opening two launchers, if it reproduces). | A probe each; a test where it's ours. | — |
 
 ## How each task is run

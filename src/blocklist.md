@@ -202,7 +202,8 @@ The blocking list:
    this one replaces, spared those frames).
 5. **Page blocks and pop-up blocks** (`$document`, D156; `$popup`, Q6),
    after those exceptions, so that they don't undo them: opening a listed
-   site shows WebKit's blocked page.
+   site fails as WebKit's content blocker blocks it, and the browser shows
+   its error page for that (D174, `ui.md`'s `Failure::Blocked`).
 6. **Exceptions naming documents, and pop-up exceptions**, after the page
    and pop-up blocks they undo (Q5: an exception goes after what it
    undoes), each for the page and pop-ups only (`pages_or_rest`): an

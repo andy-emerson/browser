@@ -15,9 +15,11 @@ larger of the platform modules:
   binding in the `webkit2gtk` crate, so a small, contained amount of FFI is
   used here (under "Content rules": `ContentRules`, the store's `start`,
   its callbacks and `finish`, `forget_content_rules` and
-  `content_rule_identifiers`). The two other
-  `unsafe` blocks are in `harden_content_view` and in answering a sign-in
-  box (`authenticate`, under "Dialogs"), which the crate doesn't bind.
+  `content_rule_identifiers`). The other
+  `unsafe` blocks are in `harden_content_view`, in answering a sign-in
+  box (`authenticate`, under "Dialogs"), which the crate doesn't bind, and
+  in reading a failed load's error code (`error_code`), which glib-rs
+  doesn't give.
 - The page's dialogs are drawn by the browser (under "Dialogs"), on a
   panel of its own over the page's view.
 
@@ -328,9 +330,25 @@ wry reports a load only when it commits and when it finishes, not when it
 fails (which includes a load the user stopped, and one a newer
 navigation ended); then the mark of the user's navigation that failed
 ends (`ui.md`). WebKitGTK's `load-failed` signal reports
-it, for the main frame only, so there is no frame load to filter out. The
-handler returns `false`, which leaves the failure to WebKit's own handling
-(its error page) as before.
+it, for the main frame only, so there is no frame load to filter out,
+with the failing address and the engine's `GError`: its domain (a quark,
+reported as its text), its code and its message (`LoadFailed`). The load
+failed before it committed unless the signal's load event is
+`Committed` (it is `Started` or `Redirected` before). The handler
+returns what `on_failed` answers: `true` when the browser shows its own
+error page for the failure (D174, `wrapper/mod.md`), which stops the
+signal there, so WebKit's default handler, which would load WebKit's own
+error page into the view at the failed address
+(`webkitWebViewLoadFail`), doesn't run, and the page under our error page
+stays the one that was there; `false` leaves the failure to WebKit as
+before. A bad certificate reaches this signal too: WebKitGTK first
+emits `load-failed-with-tls-errors`, which nothing answers, and then
+`load-failed` with GLib's TLS error.
+
+`load-failed` stops at the first handler that returns `true`, so this
+handler is connected after the dialogs' (`watch_dialogs`, under
+"Dialogs"), whose own handler, which ends a sign-in box with its load
+(D159) and returns `false`, must run for every failure.
 
 The boundary's one function takes all eight things a platform needs to
 build the view.
@@ -345,7 +363,7 @@ pub fn build_content(
     nav: Rc<RefCell<mako::ui::ViewNavigator>>,
     trusted: bool,
     judge: impl Fn(String) -> bool + 'static,
-    on_failed: impl Fn(&str) + 'static,
+    on_failed: impl Fn(super::LoadFailed) -> bool + 'static,
 ) -> wry::Result<WebView> {
     let builder = match opener {
         Some(o) => builder.with_related_view(o.opener.webview.clone()),
@@ -355,15 +373,30 @@ pub fn build_content(
     if opener.is_none() {
         downloads.watch(&view);
     }
-    view.webview().connect_load_failed(move |_webview, _event, uri, _error| {
-        on_failed(uri);
-        false
-    });
     add_anchoring(&view)?;
     watch_drops(&view, nav);
     watch_dialogs(&view, &container.fixed, trusted);
+    view.webview().connect_load_failed(move |_webview, event, uri, error| {
+        on_failed(super::LoadFailed {
+            url: uri.to_string(),
+            domain: error.domain().as_str().to_string(),
+            code: error_code(error),
+            message: error.message().to_string(),
+            before_commit: event != webkit2gtk::LoadEvent::Committed,
+        })
+    });
     watch_link_menu(&view, judge);
     Ok(view)
+}
+```
+
+`error_code` is a `GError`'s code, which glib-rs gives only through the
+error's own struct.
+
+```rust
+fn error_code(error: &glib::Error) -> i64 {
+    let raw: *const glib::ffi::GError = error.to_glib_none().0;
+    i64::from(unsafe { (*raw).code })
 }
 ```
 
@@ -2360,7 +2393,8 @@ the view's `Dialogs` and connects:
   (`withdraw`);
 - the endings of D159 (`Gone`, below): the start of a main-frame load and
   its commit (`load-changed`, where the committed page's host is kept too), a failed load (`load-failed`, which returns
-  `false`, leaving the failure to WebKit as before), and the end of the
+  `false`, so the failure goes on to the handler `build_content` connects
+  after this one, and from there to our error page or WebKit's own), and the end of the
   page's process (`web-process-terminated`);
 - the view's `destroy`, which takes the entry out and the panel off.
 

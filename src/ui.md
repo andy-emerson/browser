@@ -390,6 +390,12 @@ chosen from; any other page, a web page that has an address or a terminal,
 is left as it is and the call reports false, so nothing turns a page into a
 terminal (D118).
 
+`back_to_launcher` is the way back: a web page typed on the launcher whose
+first load failed is the launcher again when the user leaves its error
+page with Back (D174, `main.md`, "Refused addresses"), keeping its id and
+its place, with no address. Only a web page can go back; anything else is
+left as it is and the call reports false.
+
 ```rust
 impl Navigator {
     pub fn new_launcher(&mut self) -> String {
@@ -400,6 +406,16 @@ impl Navigator {
         match self.page_mut(id) {
             Some(p) if p.is_launcher() => {
                 *p = Page { id: p.id.clone(), title: String::new(), url: String::new(), kind: Kind::Terminal };
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn back_to_launcher(&mut self, id: &str) -> bool {
+        match self.page_mut(id) {
+            Some(p) if p.kind == Kind::Page => {
+                *p = Page { id: p.id.clone(), title: String::new(), url: String::new(), kind: Kind::Launcher };
                 true
             }
             _ => false,
@@ -1567,8 +1583,13 @@ page reads (`assets/chrome/index.html`).
   hides and is never greyed out (D121, D154).
 - `refused` is set when the focused page, or the empty view, shows the
   error page (D141): `url` is then the address that was refused, which the
-  field keeps, Back goes back from it, and there is nothing to reload or
-  go forward to.
+  field keeps, Back goes back from it where something was there before
+  (`can_go_back`), and there is nothing to go forward to.
+- `can_reload` is set when that error page is a failed load's (D174),
+  which Reload tries again, as other browsers' Reload does on their error
+  pages; a refused address's has nothing to reload. Main sets it only for
+  a failed load's error page, and the bar's page reads it only while
+  `refused` is set: a page's own Reload it judges by its address.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1587,6 +1608,7 @@ pub struct ChromeState {
     pub nothing_shown: bool,
     pub trusted: bool,
     pub refused: bool,
+    pub can_reload: bool,
 }
 ```
 
@@ -1669,7 +1691,8 @@ this way, each with its own heading (`Refused`):
 
 The sentences are the ones the bar's notice gave before (`Reason::notice`
 for the policy's), so what the user reads is unchanged; the heading is
-new.
+new. A load the engine refused or that failed is shown on the same page
+(`Failure`, below; O7, D174).
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1704,14 +1727,16 @@ impl Refused {
 What the error page is given: the heading, the address as the user gave
 it (`address`, below), and the reason. It is handed to the page as JSON
 data and set as text (`assets/error/error.html`), never as markup, so an
-address holding `<` shows as typed.
+address holding `<` shows as typed. The reason is owned text, since a
+failed load of no kind of ours says what the engine said (`load_refusal`,
+below).
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Refusal {
     pub heading: &'static str,
     pub address: String,
-    pub reason: &'static str,
+    pub reason: String,
 }
 ```
 
@@ -1736,7 +1761,130 @@ pub fn refusal(input: &str, why: Refused) -> Refusal {
         Refused::NotAnAddress => given(),
         Refused::Policy(_) | Refused::FromPage | Refused::Folder => normalize_input(input).unwrap_or_else(given),
     };
-    Refusal { heading: why.heading(), address: shown_safely(&address), reason: why.reason() }
+    Refusal { heading: why.heading(), address: shown_safely(&address), reason: why.reason().into() }
+}
+```
+
+### A load that failed
+
+A page's load the engine refused, or that failed, before the page
+committed, is shown on the same error page (O7, D174), in that page's
+place, with the address that failed kept in the field (`main.md`,
+"Refused addresses"). The kind of failure is the engine's: it is read
+from the error WebKit reports, its domain and code, and nothing is
+guessed from the address or the page (`failure`). Four kinds have a
+sentence of their own (`Failure`):
+
+- `Blocked`: the block lists block the page itself (a `$document`
+  filter, D156). WebKit reports a page its content rules block as
+  "blocked by a content blocker", code 104 of its policy errors, on both
+  systems (`WebKitPolicyError` on Linux, `WebKitErrorDomain` on macOS).
+  The local-network guard's rules never block a page itself, only what a
+  page loads (`viewer.md`, `block`), so on a page this is always the
+  block lists.
+- `BadCertificate`: the site's certificate isn't one the system trusts
+  for it (expired, not yet valid, for another name, or from an unknown
+  authority): on Linux GLib's `G_TLS_ERROR_BAD_CERTIFICATE`
+  (`g-tls-error-quark` 2), which WebKitGTK reports once its own
+  `load-failed-with-tls-errors` goes unanswered; on macOS
+  `NSURLErrorDomain`'s certificate errors, -1201 to -1204 (bad date,
+  untrusted, unknown root, not yet valid).
+- `CantConnect`: no connection to the server: on Linux GIO's
+  `G_IO_ERROR_CONNECTION_REFUSED` (`g-io-error-quark` 39); on macOS
+  `NSURLErrorCannotConnectToHost` (-1004).
+- `HostNotFound`: the site's name couldn't be looked up: on Linux GIO's
+  resolver errors `NOT_FOUND` (0) and `TEMPORARY_FAILURE` (1, no name
+  server answered); on macOS `NSURLErrorCannotFindHost` (-1003) and
+  `NSURLErrorDNSLookupFailed` (-1006).
+
+Any other error is `Other`, and its page says what the engine said (the
+error's own message). The failures the engine shows no page for, by its
+own rule, show none here either (`failure` is `None`): a cancelled load
+(the user's Stop, or a newer navigation; `WebKitNetworkError` 302 on
+Linux, `NSURLErrorCancelled` -999 on macOS), a load a policy decision
+ended (a navigation that became a download, or one the request policy
+refused, which the bar's notice icon tells; 102 of WebKit's policy
+errors), and a load a plug-in takes over (204 of WebKit's plug-in
+errors). Those three are the ones WebKitGTK's own default handler for a
+failed load leaves without its error page (`webkitWebViewLoadFail`).
+
+The Linux codes are the ones WebKitGTK 2.52.6 reported in O7's probe (a
+`$document` filter, a certificate for other names, a closed port, an
+unknown host), and the integration suite checks them (`load-failures`);
+the macOS codes are Apple's documented constants and WebKit's own
+(`WebKitErrorFrameLoadBlockedByContentBlocker` is 104), not yet seen on a
+Mac. The domains of the two engines differ, so one table holds both.
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Failure {
+    Blocked,
+    BadCertificate,
+    CantConnect,
+    HostNotFound,
+    Other,
+}
+
+pub fn failure(domain: &str, code: i64) -> Option<Failure> {
+    let kind = match (domain, code) {
+        ("WebKitNetworkError", 302) | ("NSURLErrorDomain", -999) => return None,
+        ("WebKitPolicyError" | "WebKitErrorDomain", 102) => return None,
+        ("WebKitPluginError" | "WebKitErrorDomain", 204) => return None,
+        ("WebKitPolicyError" | "WebKitErrorDomain", 104) => Failure::Blocked,
+        ("g-tls-error-quark", 2) | ("NSURLErrorDomain", -1204..=-1201) => Failure::BadCertificate,
+        ("g-io-error-quark", 39) | ("NSURLErrorDomain", -1004) => Failure::CantConnect,
+        ("g-resolver-error-quark", 0 | 1) | ("NSURLErrorDomain", -1003 | -1006) => Failure::HostNotFound,
+        _ => Failure::Other,
+    };
+    Some(kind)
+}
+```
+
+Each kind's heading and sentence. The headings are the ones other
+browsers give the same failures (Safari's and Chrome's "This connection
+is not private" and "This site can't be reached"); a bad certificate's
+sentence says "Refused", as a refused address's does, since the browser
+chose not to load it. `Other` has no sentence of its own: the engine's
+message is its reason.
+
+```rust
+impl Failure {
+    pub fn heading(self) -> &'static str {
+        match self {
+            Failure::Blocked => "This page was blocked",
+            Failure::BadCertificate => "This connection isn't private",
+            Failure::CantConnect | Failure::HostNotFound => "This site can't be reached",
+            Failure::Other => "This page couldn't be loaded",
+        }
+    }
+
+    pub fn reason(self) -> Option<&'static str> {
+        match self {
+            Failure::Blocked => Some("Blocked: the block lists block this page"),
+            Failure::BadCertificate => Some("Refused: the site's certificate isn't valid"),
+            Failure::CantConnect => Some("Couldn't connect to the server"),
+            Failure::HostNotFound => Some("The site's server couldn't be found"),
+            Failure::Other => None,
+        }
+    }
+}
+```
+
+`load_refusal` makes the error page's data for a failed load: the kind's
+heading, the address that failed (`url`, as the engine gives it), and the
+kind's sentence, or for `Other` the engine's `message`, or, if the engine
+said nothing, that the page couldn't be loaded. The address and the
+message are made safe to show (`shown_safely`, below), as a refused
+address is: the engine's message can hold the address's host.
+
+```rust
+pub fn load_refusal(url: &str, kind: Failure, message: &str) -> Refusal {
+    let reason = match kind.reason() {
+        Some(reason) => reason.to_string(),
+        None if message.trim().is_empty() => "The page couldn't be loaded".to_string(),
+        None => shown_safely(message),
+    };
+    Refusal { heading: kind.heading(), address: shown_safely(url), reason }
 }
 ```
 
@@ -1977,7 +2125,9 @@ What main reads of the focused page's view for the bar: the address to
 show (`ViewNavigator::shown`), whether it is loading, and whether back and
 forward are possible. With no web page focused, it is the default:
 nothing. While the error page shows (`refused`), main gives the refused
-address instead, with Back possible and nothing loading.
+address instead, with nothing loading, Back possible where something was
+there before the error page, and, for a failed load's, Reload
+(`can_reload`).
 
 ```rust
 #[derive(Default)]
@@ -1987,6 +2137,7 @@ pub struct BarPage {
     pub can_go_back: bool,
     pub can_go_forward: bool,
     pub refused: bool,
+    pub can_reload: bool,
 }
 ```
 
@@ -2041,6 +2192,7 @@ impl Ui {
             nothing_shown,
             trusted,
             refused: page.refused,
+            can_reload: page.can_reload,
         };
         if notice.is_empty() && self.last_bar.as_ref() == Some(&state) {
             return None;

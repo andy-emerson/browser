@@ -341,7 +341,7 @@ fn types_webkit_names() {
 that site (EasyList's scam and pop-under sites, 565 such blocks today).
 Ours writes it for documents, `"resource-type":["document"]`, placed after
 the exception that spares the page, so that the page itself is blocked:
-while untrusted, opening a listed site shows WebKit's blocked page (D156).
+while untrusted, opening a listed site is blocked by WebKit (D156), which the browser shows on its error page (D174).
 (The converter before T24, Brave's, wrote it with an empty type list,
 which in WebKit means every type, so it blocked everything the site loads
 except the page, which its first-party document exception at the end
