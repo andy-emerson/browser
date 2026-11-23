@@ -103,7 +103,7 @@ its `build`, `outline`, `add_divider`, `set_focusable`, `on_command`,
 `content_rule_identifiers`,
 `harden_content_view`,
 `forget_sign_ins`, `DOWNLOAD_HOOKS_ON_CONTEXT`,
-`on_close` and `CloseWatch`,
+`on_close` and `CloseWatch`, `on_process_ended`,
 `allow_full_screen`, `FullScreenWatch`, `FULL_SCREEN_OWN_WINDOW`,
 `in_own_full_screen_window`,
 `install_url_watch` and
@@ -257,7 +257,8 @@ them, so the wrapper never names anything of `main`'s. An event from a
 page's view or shell carries its view key (under "View keys").
 
 The bar's messages are `Chrome`, the pane's `Pane`, the downloads
-panel's `Downloads` (D172), the find bar's `Find` (D139), a press in the
+panel's `Downloads` (D172), the popup's `Popup` (the ☰ menu and the
+panels it opens, D180) and the end of its web process `PopupEnded`, the find bar's `Find` (D139), a press in the
 find bar `FindPressed`, a press in the bar `BarPressed`, a press in the pane `PaneClicked`, and what a drag from
 outside dropped on the bar is `BarDropped`: the one item the bar took
 (`bar_drops`, below), a file's address included (M5 Q10), unchecked, and
@@ -293,6 +294,8 @@ pub enum AppEvent {
     Chrome(ChromeMessage),
     Pane(PaneMessage),
     Downloads(DownloadsMessage),
+    Popup(PopupMessage),
+    PopupEnded,
     Find(FindMessage),
     FindPressed,
     BarPressed,
@@ -477,7 +480,8 @@ use wry::{NewWindowFeatures, NewWindowResponse, PageLoadEvent, WebView, WebViewB
 
 use crate::testlog;
 use mako::ui::{
-    ChromeMessage, DownloadEvent, DownloadsMessage, ErrorPageMessage, FindMessage, LauncherMessage, PaneMessage, SettingsMessage, ViewNavigator,
+    ChromeMessage, DownloadEvent, DownloadsMessage, ErrorPageMessage, FindMessage, LauncherMessage, PaneMessage, PopupMessage, SettingsMessage,
+    ViewNavigator,
 };
 use mako::viewer::{Ended, TerminalMessage};
 use mako::{ui, viewer};
@@ -676,6 +680,26 @@ pub fn build_downloads(container: &Container, proxy: EventLoopProxy<AppEvent>) -
 }
 ```
 
+The popup (D180) is Linux's ☰ menu, and Clear Browsing Data… and
+Keyboard Shortcuts on both systems, in a view of its own that main places
+over the pages while one is open (`ui::popup_panel`), as the downloads
+panel is. Its messages are its own (`ui::parse_popup`): it can't send the
+bar's or the panel's.
+
+Its web process ending is reported (`on_process_ended`) as `PopupEnded`,
+so main can close what it shows and load its page again (T9a's review,
+round 3).
+
+```rust
+pub fn build_popup(container: &Container, proxy: EventLoopProxy<AppEvent>) -> wry::Result<WebView> {
+    let to = proxy.clone();
+    let view = build_trusted_view(container, POPUP_PAGE, "popup", proxy, None, None, |raw| ui::parse_popup(raw).map(AppEvent::Popup))?;
+    // Fails only once the event loop has ended; nothing to do then.
+    crate::wrapper::on_process_ended(&view, move || drop(to.send_event(AppEvent::PopupEnded)));
+    Ok(view)
+}
+```
+
 The find bar (D139) is the browsers' find bar, in a view of its own that
 main places over the top right of the page it finds in while it is open
 (`ui::find_bar`). Its messages are its own (`ui::parse_find`). A press
@@ -854,6 +878,7 @@ const BAR_PAGE: &str = "/index.html";
 const PANE_PAGE: &str = "/pane.html";
 const DOWNLOADS_PAGE: &str = "/downloads.html";
 const FIND_PAGE: &str = "/find.html";
+const POPUP_PAGE: &str = "/popup.html";
 const LAUNCHER_PAGE: &str = "/launcher.html";
 const TERMINAL_PAGE: &str = "/terminal.html";
 const ERROR_PAGE: &str = "/error.html";
@@ -887,7 +912,7 @@ the browser with `include_bytes!`, so nothing is read from disk at run time.
 Each file comes with its content type and the Content-Security-Policy it is
 served with:
 
-- The bar, the pane, the downloads panel, the find bar, the launcher, the error page and the
+- The bar, the pane, the downloads panel, the popup (D180), the find bar, the launcher, the error page and the
   settings page (`assets/chrome/settings.html`) are single,
   self-contained pages (the launcher's is `assets/launcher/launcher.html`,
   the error page's `assets/error/error.html`). Their policy,
@@ -920,6 +945,7 @@ fn bundled(path: &str) -> Option<(&'static [u8], &'static str, &'static str)> {
         PANE_PAGE => (include_bytes!("../../assets/chrome/pane.html"), HTML, PANE_CSP),
         DOWNLOADS_PAGE => (include_bytes!("../../assets/chrome/downloads.html"), HTML, PAGE_CSP),
         FIND_PAGE => (include_bytes!("../../assets/chrome/find.html"), HTML, PAGE_CSP),
+        POPUP_PAGE => (include_bytes!("../../assets/chrome/popup.html"), HTML, PAGE_CSP),
         LAUNCHER_PAGE => (include_bytes!("../../assets/launcher/launcher.html"), HTML, PAGE_CSP),
         ERROR_PAGE => (include_bytes!("../../assets/error/error.html"), HTML, PAGE_CSP),
         SETTINGS_PAGE => (include_bytes!("../../assets/chrome/settings.html"), HTML, PAGE_CSP),
@@ -1151,12 +1177,11 @@ both, unconfirmed). Keeping it costs little, since public sites are reached over
 HTTPS only anyway (D9). That HSTS survives a clear is unchecked: the test
 server sends no HSTS header on a host whose certificate WebKit trusts,
 and D9 refuses the plain-HTTP address that would show an upgrade. Each is cleared by the engine's own call,
-which answers when it is done. Until T9's menu item names them (D180), only the test hooks'
-`clear` step does (`main.md`), so a plain build never makes either.
+which answers when it is done. Clear Browsing Data… names them (D180,
+`main.md`, "The popup"), as the test hooks' `clear` step does.
 
 ```rust
 #[derive(Clone, Copy, Debug)]
-#[allow(dead_code)]
 pub enum WebData {
     Cookies,
     Cache,

@@ -1,0 +1,291 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Menu</title>
+<style>
+/* The popup (D180, M5 part 2 T9a): a view of the browser's own over the
+   page that shows one of three things at a time, as Rust says
+   (`ui::PopupState`): the ☰ menu on Linux, dropping from its button at
+   the bar's right end; Clear Browsing Data…; or Keyboard Shortcuts. The
+   view is the panel: its frame is the page's edge. Greys only, in both
+   schemes, as the bar's. The menu's sizes are ui.md's (MENU_PADDING above
+   and below, MENU_ROW an item, MENU_SEPARATOR between sections), which
+   place the view exactly as tall as the menu. */
+:root {
+  --bg: #f4f4f4; --line: #dcdcdc; --text: #1e1e1e; --muted: #5f5f5f; --button: #3e3e3e;
+  --hover: #e2e2e2; --focus: #5e5e5e; --field: #ffffff;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #242424; --line: #3c3c3c; --text: #ededed; --muted: #a4a4a4; --button: #d6d6d6;
+    --hover: #363636; --focus: #a4a4a4; --field: #1b1b1b;
+  }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+  font: 14px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, system-ui, sans-serif; user-select: none; }
+/* The frame is drawn inside the view, so it takes no room of the menu's. */
+html, body { overflow: hidden; }
+body { box-shadow: inset 0 0 0 1px var(--line); }
+section { height: 100%; overflow-y: auto; }
+[hidden] { display: none !important; }
+
+/* The menu. */
+#menu { padding: 6px 0; }
+.item { display: flex; align-items: center; width: 100%; height: 28px; padding: 0 14px; gap: 16px;
+  border: 0; background: transparent; color: var(--text); font: inherit; text-align: left; cursor: default; outline: none; }
+.item .title { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.item .key { color: var(--muted); font-size: 13px; white-space: nowrap; }
+.item:focus { background: var(--hover); }
+.item:disabled { color: var(--muted); opacity: 0.55; }
+.separator { height: 9px; padding: 4px 0; }
+.separator::after { content: ""; display: block; height: 1px; background: var(--line); }
+
+/* Clear Browsing Data… and Keyboard Shortcuts. */
+h1 { margin: 0 0 10px; font-size: 15px; font-weight: 600; line-height: 1.2; }
+h2 { margin: 16px 0 6px; font-size: 13px; font-weight: 600; line-height: 1.2; }
+p { margin: 0 0 8px; color: var(--muted); font-size: 13px; line-height: 1.4; }
+#clear, #shortcuts { padding: 16px 18px; }
+#clear label { display: flex; align-items: center; gap: 8px; height: 28px; line-height: 1.2; }
+/* The checkbox drawn in our greys, not the engine's accent (no colour). */
+input[type="checkbox"] { appearance: none; width: 16px; height: 16px; margin: 0; border: 1px solid var(--focus);
+  border-radius: 4px; background: var(--field); display: grid; place-content: center; }
+input[type="checkbox"]:checked::after { content: ""; width: 8px; height: 4px; margin-top: -2px;
+  border-left: 2px solid var(--text); border-bottom: 2px solid var(--text); transform: rotate(-45deg); }
+.buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+button.push { height: 28px; padding: 0 14px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg);
+  color: var(--button); font: inherit; font-size: 13px; cursor: pointer; }
+button.push:hover:not(:disabled) { background: var(--hover); }
+button.push:disabled { opacity: 0.35; cursor: default; }
+/* The keyboard's rings are greys of our own, never the engine's accent (B56). */
+button.push:focus-visible, input:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+#shortcuts .top { display: flex; justify-content: space-between; align-items: flex-start; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+td { padding: 5px 0; border-bottom: 1px solid var(--line); line-height: 1.2; }
+td.key { text-align: right; white-space: nowrap; color: var(--muted); padding-left: 16px; }
+td .first { color: var(--muted); font-size: 12px; margin-left: 6px; }
+</style>
+</head>
+<body>
+<section id="menu" role="menu" aria-label="Menu" hidden></section>
+<section id="clear" role="dialog" aria-label="Clear Browsing Data" hidden>
+  <h1>Clear Browsing Data</h1>
+  <p>What trusted pages kept. Untrusted pages keep nothing on disk.</p>
+  <label><input id="clear-history" type="checkbox" checked> History</label>
+  <label><input id="clear-cookies" type="checkbox" checked> Cookies and other site data</label>
+  <label><input id="clear-cache" type="checkbox" checked> Cached images and files</label>
+  <div class="buttons">
+    <button id="clear-cancel" class="push" type="button">Cancel</button>
+    <button id="clear-go" class="push" type="button">Clear</button>
+  </div>
+</section>
+<section id="shortcuts" role="dialog" aria-label="Keyboard Shortcuts" hidden>
+  <div class="top">
+    <h1>Keyboard Shortcuts</h1>
+    <button id="shortcuts-close" class="push" type="button">Close</button>
+  </div>
+  <div id="shortcuts-viewers"></div>
+  <h2 id="shell-title" data-mako-text>The shell's own keys, in a terminal (not Mako's)</h2>
+  <table id="shell"></table>
+</section>
+<script>
+"use strict";
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const send = (msg) => window.ipc.postMessage(JSON.stringify(msg));
+  const sections = { menu: $("menu"), "clear-data": $("clear"), shortcuts: $("shortcuts") };
+  let kind = null;
+
+  // The menu (`PopupState::Menu`): its sections, each item a button
+  // naming its command (data-mako "item-<command>"), with its title and its
+  // key (data-mako "key-<command>"), disabled where it doesn't apply. The
+  // item with the keyboard is kept across a new state (the greying follows
+  // the active viewer while the menu is open).
+  function renderMenu(state) {
+    const menu = $("menu");
+    const had = document.activeElement && document.activeElement.dataset.command;
+    menu.textContent = "";
+    state.sections.forEach((section, i) => {
+      if (i > 0) {
+        const sep = document.createElement("div");
+        sep.className = "separator";
+        sep.setAttribute("role", "separator");
+        sep.dataset.mako = "separator";
+        menu.append(sep);
+      }
+      for (const entry of section) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "item";
+        b.setAttribute("role", "menuitem");
+        b.dataset.mako = `item-${entry.command}`;
+        b.dataset.command = entry.command;
+        b.disabled = !entry.enabled;
+        const title = document.createElement("span");
+        title.className = "title";
+        title.textContent = entry.title;
+        const key = document.createElement("span");
+        key.className = "key";
+        key.dataset.mako = `key-${entry.command}`;
+        key.toggleAttribute("data-mako-text", true);
+        key.textContent = entry.key;
+        b.append(title, key);
+        b.addEventListener("click", () => { if (!b.disabled) send({ type: "command", command: entry.command }); });
+        // The pointer over an item gives it the keyboard, as in a menu.
+        b.addEventListener("pointermove", () => { if (!b.disabled && document.activeElement !== b) b.focus(); });
+        menu.append(b);
+      }
+    });
+    if (had) {
+      const again = menu.querySelector(`[data-command="${had}"]`);
+      if (again && !again.disabled) again.focus();
+    }
+  }
+
+  const items = () => [...$("menu").querySelectorAll(".item")].filter((b) => !b.disabled);
+
+  // A menu's keys: Down and Up move among the items that apply (wrapping
+  // round), Home and End to the first and the last; Return or Space
+  // chooses the one with the keyboard; Escape closes (main.md).
+  function menuKey(e) {
+    const list = items();
+    const at = list.indexOf(document.activeElement);
+    const go = (i) => { if (list.length) list[(i + list.length) % list.length].focus(); };
+    switch (e.key) {
+      case "ArrowDown": go(at < 0 ? 0 : at + 1); break;
+      case "ArrowUp": go(at < 0 ? list.length - 1 : at - 1); break;
+      case "Home": go(0); break;
+      case "End": go(list.length - 1); break;
+      case "Enter": case " ": if (at >= 0) list[at].click(); break;
+      case "Tab": break;
+      default: return;
+    }
+    e.preventDefault();
+  }
+
+  // Clear Browsing Data… (`PopupState::ClearData`): which choices start
+  // checked; Clear is greyed while none is.
+  const boxes = ["history", "cookies", "cache"].map((n) => $(`clear-${n}`));
+  const follow = () => { $("clear-go").disabled = !boxes.some((b) => b.checked); };
+  function renderClear(state) {
+    $("clear-history").checked = state.history;
+    $("clear-cookies").checked = state.cookies;
+    $("clear-cache").checked = state.cache;
+    follow();
+  }
+  for (const b of boxes) b.addEventListener("change", follow);
+  $("clear-go").addEventListener("click", () => send({ type: "clear", history: boxes[0].checked,
+    cookies: boxes[1].checked, cache: boxes[2].checked }));
+  $("clear-cancel").addEventListener("click", () => send({ type: "close" }));
+
+  // Keyboard Shortcuts (`PopupState::Shortcuts`): each viewer's keys, as
+  // Rust gives them from the bindings, then the shell's.
+  function row(table, name, title, key, first) {
+    const tr = document.createElement("tr");
+    tr.dataset.mako = name;
+    const what = document.createElement("td");
+    what.textContent = title;
+    if (first) {
+      const f = document.createElement("span");
+      f.className = "first";
+      f.textContent = "a page may use it first";
+      what.append(f);
+    }
+    const k = document.createElement("td");
+    k.className = "key";
+    k.dataset.mako = name.replace(/^(shortcut|shell)-/, "$1-key-");
+    k.toggleAttribute("data-mako-text", true);
+    k.textContent = key;
+    tr.append(what, k);
+    table.append(tr);
+  }
+  function renderShortcuts(state) {
+    const holder = $("shortcuts-viewers");
+    holder.textContent = "";
+    for (const group of state.viewers) {
+      const h = document.createElement("h2");
+      h.textContent = group.title;
+      holder.append(h);
+      if (group.note) {
+        const p = document.createElement("p");
+        p.id = `shortcuts-${group.viewer}-note`;
+        p.toggleAttribute("data-mako-text", true);
+        p.textContent = group.note;
+        holder.append(p);
+      }
+      const table = document.createElement("table");
+      for (const k of group.keys) row(table, `shortcut-${group.viewer}-${k.command}`, k.title, k.key, k.pageFirst);
+      holder.append(table);
+    }
+    const shell = $("shell");
+    shell.textContent = "";
+    state.shell.forEach((k, i) => row(shell, `shell-${i}`, k.what, k.key, false));
+    $("shortcuts").scrollTop = 0;
+  }
+  $("shortcuts-close").addEventListener("click", () => send({ type: "close" }));
+
+  // Rust shows the view only once this page has what it was sent laid out
+  // at the size the view will have (main.md, "The popup"). The page is
+  // laid out at that size itself, the body given it, not at the
+  // viewport's: WebKitGTK takes the view's new size only at its next
+  // drawn frame, and a view off the window, or not yet shown, draws none,
+  // so the viewport keeps its old size until then and no resize comes
+  // (T9a's review, round 1: the viewport stayed 300 px wide, the menu's,
+  // after the view was given the shortcuts' 640). So the page says so as
+  // soon as it has drawn its state into the body, whatever the viewport.
+  function size(w, h) {
+    document.body.style.width = `${w}px`;
+    document.body.style.height = `${h}px`;
+  }
+
+  // Called by Rust. Only displayed, never trusted back.
+  window.mako = {
+    show(state, w, h, seq) {
+      const changed = state.kind !== kind;
+      kind = state.kind;
+      for (const [k, el] of Object.entries(sections)) el.hidden = k !== kind;
+      if (kind === "menu") renderMenu(state);
+      else if (kind === "clear-data" && changed) renderClear(state);
+      else if (kind === "shortcuts" && changed) renderShortcuts(state);
+      if (changed) {
+        if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
+        if (kind === "clear-data") $("clear-go").focus();
+      }
+      size(w, h);
+      send({ type: "laid-out", seq });
+    },
+    hide() {
+      kind = null;
+      for (const el of Object.values(sections)) el.hidden = true;
+    },
+  };
+
+  // Escape closes whichever is shown. In the panels Tab and Shift+Tab go
+  // round their controls and stay inside, as in a popover.
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      send({ type: "close" });
+      return;
+    }
+    if (kind === "menu") return menuKey(e);
+    if (e.key === "Tab" || e.code === "Tab" || e.keyCode === 9) {
+      e.preventDefault();
+      const all = [...sections[kind]?.querySelectorAll("button, input") ?? []].filter((b) => !b.disabled);
+      if (!all.length) return;
+      const at = all.indexOf(document.activeElement);
+      all[e.shiftKey ? (at <= 0 ? all.length - 1 : at - 1) : (at + 1) % all.length].focus();
+    }
+  });
+  // No right-click menu of the engine's here: its grab would read as the
+  // window losing the keyboard, which closes the popup (main.md).
+  document.addEventListener("contextmenu", (e) => e.preventDefault());
+  // The popup never takes a drop (D7, D45).
+  for (const ev of ["dragover", "drop"]) document.addEventListener(ev, (e) => e.preventDefault());
+
+  send({ type: "ready" });
+})();
+</script>
+</body>
+</html>

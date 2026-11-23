@@ -5157,7 +5157,7 @@ def notice_pixel_run(label, point, trigger, notice_seen, action, hold, setup=(),
 # middle, x 1096) starts at x 1090, so x 1086 at the bar's middle is on
 # the grey, clear of the glyph. The terminal's notice ends 12 px from the
 # content view's right and bottom.
-BAR_NOTICE_POINT = (1086, 22)
+BAR_NOTICE_POINT = (1086 - 38, 22)  # M5 part 2 T9a: the ☰ button (34 px and a 4 px gap) after Downloads
 # The first row in the open pane, as the pane is laid out today: the pane
 # starts below the bar (44 px); the list's padding takes 8 px, and a row is
 # at least 44 px tall, with 2 px below it (pane.html), so y 72 is inside the
@@ -13866,12 +13866,14 @@ def shield_shown(items):
 # M5 T2 (D171, which changes D131): the bar's controls, left to right, are
 # the rows-pane button, Back, Forward, Reload (Stop while a page loads),
 # Home (M5 part 2 T7, D169: right after Reload, Chrome's place; D171
-# didn't place it), New, the address field, the shield, Downloads. The shield is a button of
+# didn't place it), New, the address field, the shield, Downloads, and on
+# Linux the ☰ menu (M5 part 2 T9a, D180: at the bar's right end, after
+# Downloads). The shield is a button of
 # the bar outside the field, right of it, first; the notice icon stays
 # inside the field at its right end (D141; D171 doesn't move it). The
 # rows-pane button is button#rows; its icon is a sidebar (D180), not ☰.
 BAR_ORDER = ["button#rows", "button#back", "button#forward", "button#reload", "button#home", "button#new", "field",
-             "shield", "button#downloads"]
+             "shield", "button#downloads", "button#menu"]
 
 
 def bar_field(items):
@@ -14053,6 +14055,631 @@ def scenario_bar_order():
     check(f"{label}: the rows-pane button is named \"Rows\" (aria-label)", name == "Rows", name)
     check(f"{label}: its icon is a sidebar (a window outline with a panel down its left side), not ☰ (D180)",
           sidebar, shapes)
+
+
+# ------------------------------------------------------------- M5 part 2, T9a
+#
+# D180's menus on Linux: a ☰ menu button at the bar's right end, after
+# Downloads (button#menu), opening the menu in a view of the browser's own
+# over the page (the popup view, as the downloads panel is one, D172):
+# section#menu, its items button[data-mako=item-<command>], each with its
+# key in span[data-mako=key-<command>] (data-mako-text), greyed (disabled)
+# where it doesn't apply to the active viewer. The same view shows Clear
+# Browsing Data… (section#clear: input#clear-history, #clear-cookies,
+# #clear-cache, button#clear-go and #clear-cancel) and Keyboard Shortcuts
+# (section#shortcuts: a row data-mako=shortcut-<viewer>-<command> per key,
+# its key in shortcut-key-<viewer>-<command>; the shell's keys as
+# shell-<n>, their keys in shell-key-<n>, under h2#shell-title). The
+# popup-rects step reads its elements in the window's coordinates.
+
+MENU_BUTTON = "button#menu"
+# The ☰ menu's sections on Linux (D180, the Mac's menus in order; T9a:
+# sections of one menu, as GNOME's and Firefox's and Chrome's menus there).
+MENU_SECTIONS = [
+    ["new-row", "reopen-closed-row", "open-address", "close-row", "print"],
+    ["find", "find-next", "find-previous"],
+    ["toggle-rows", "show-downloads", "reload", "stop", "zoom-in", "zoom-out", "actual-size"],
+    ["back", "forward", "home", "clear-browsing-data"],
+    ["next-row", "previous-row"],
+    ["settings", "keyboard-shortcuts"],
+]
+# Each item's key on Linux, as the menu writes it (G16's keys, D166; none
+# for the two items that open a panel).
+MENU_KEYS = {
+    "new-row": "Ctrl+T", "reopen-closed-row": "Ctrl+Shift+T", "open-address": "Ctrl+L", "close-row": "Ctrl+W",
+    "print": "Ctrl+P", "find": "Ctrl+F", "find-next": "Ctrl+G", "find-previous": "Ctrl+Shift+G",
+    "toggle-rows": "Ctrl+Shift+L", "show-downloads": "Ctrl+J", "reload": "Ctrl+R", "stop": "Esc",
+    "zoom-in": "Ctrl++", "zoom-out": "Ctrl+-", "actual-size": "Ctrl+0", "back": "Alt+Left", "forward": "Alt+Right",
+    "home": "Alt+Home", "clear-browsing-data": "", "next-row": "Ctrl+Tab", "previous-row": "Ctrl+Shift+Tab",
+    "settings": "Ctrl+,", "keyboard-shortcuts": "",
+}
+# 300 px wide under the ☰ button, as tall as its 23 items (28 px), 5
+# separators (9 px) and 6 px above and below: 701 (ui.md, menu_height).
+MENU_PANEL = [1200 - 8 - 300, 44, 300, 701]
+CLEAR_PANEL = [(1200 - 360) // 2, 44 + 12, 360, 240]
+SHORTCUTS_PANEL = [(1200 - 640) // 2, 44 + 12, 640, 720]
+# Greyed with nothing shown (the empty view): what acts on a viewer.
+MENU_EMPTY_GREYED = {"reopen-closed-row", "close-row", "print", "find", "find-next", "find-previous", "reload", "stop",
+                     "zoom-in", "zoom-out", "actual-size", "back", "forward", "home", "next-row", "previous-row"}
+
+POPUP_READS = {"n": 0}
+
+
+def popup_rects(st, label):
+    """Sends ["popup-rects", label] and waits for its answer: {mako: item}
+    (the last of a name, for the separators), or None."""
+    POPUP_READS["n"] += 1
+    label = f"{label} #{POPUP_READS['n']}"
+    t = st.send("popup-rects", label)
+    e = logged(lambda e: e["event"] == "popup-rects" and e["detail"]["label"] == label, f"the popup's elements ({label})",
+               after=t)
+    items = e and e["detail"]["items"]
+    return {i.get("mako"): i for i in items if isinstance(i, dict)} if isinstance(items, list) else None
+
+
+def popup_opened(kind, after, what):
+    """Waits for the popup to be told it shows `kind` (menu, clear-data,
+    shortcuts) and arranged for it, and to have the keyboard; returns the
+    arrangement's detail, or None."""
+    told = logged(lambda e: e["event"] == "popup" and e["detail"]["open"] == kind, f"the popup told {kind} ({what})",
+                  after=after)
+    arr = told and logged(lambda e: e["event"] == "arrange" and e["detail"].get("popup") is not None,
+                          f"the views arranged with the popup open ({what})", after=after)
+    focus = arr and logged(lambda e: e["event"] == "popup-focus", f"the popup to have the keyboard ({what})", after=after)
+    return arr["detail"] if arr and focus else None
+
+
+def popup_closed(after, what):
+    return logged(lambda e: e["event"] == "popup" and e["detail"]["open"] is None, f"the popup closed {what}", after=after)
+
+
+def click_at(wid, r):
+    """A real click at the middle of rect r; returns the time just before."""
+    t = time.time()
+    xdo("mousemove", "--window", wid, str(int(r[0] + r[2] / 2)), str(int(r[1] + r[3] / 2)), "click", "1")
+    xdo("mousemove", "--window", wid, "600", "780")
+    return t
+
+
+def open_menu(st, wid, what):
+    """Opens the ☰ menu by a real click on its button. Returns (the
+    arrangement's detail, the popup's items), or (None, None)."""
+    r, v = (bar_rects(st, f"menu button, {what}") or {}).get(MENU_BUTTON, (None, None))
+    if not (v is True and isinstance(r, list)):
+        return None, None
+    arr = popup_opened("menu", click_at(wid, r), what)
+    return (arr, popup_rects(st, what)) if arr else (None, None)
+
+
+def laid_out_for(items, section, place):
+    """Whether a popup-rects answer has the page laid out for its place:
+    `section` (section#menu, #clear or #shortcuts) at the place's left and
+    as wide, its first read after the popup came on screen. Returns (ok,
+    the section's rect)."""
+    r = (items or {}).get(section, {}).get("rect")
+    ok = isinstance(r, list) and abs(r[0] - place[0]) <= 0.5 and abs(r[2] - place[2]) <= 0.5
+    return ok, r
+
+
+def menu_greyed(items):
+    """The menu's items greyed (disabled) in a popup-rects answer, by command."""
+    return {k[5:] for k, i in (items or {}).items() if isinstance(k, str) and k.startswith("item-") and i.get("disabled")}
+
+
+def menu_button_icon():
+    """The ☰ button (button#menu) as the bar's page ships it: its
+    aria-label, and whether its icon is three horizontal lines (D180: the
+    one ☰ on Linux, a stroke icon like the others'). Returns (label, ok,
+    the shapes)."""
+    from html.parser import HTMLParser
+
+    class Find(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.depth, self.label, self.shapes = 0, None, []
+
+        def handle_starttag(self, tag, attrs):
+            a = dict(attrs)
+            if tag == "button" and a.get("id") == "menu":
+                self.depth, self.label = 1, a.get("aria-label")
+            elif self.depth:
+                self.depth += 1
+                if tag in ("rect", "path", "line", "circle"):
+                    self.shapes.append((tag, a))
+
+        def handle_endtag(self, tag):
+            if self.depth:
+                self.depth -= 1
+
+        def handle_startendtag(self, tag, attrs):
+            self.handle_starttag(tag, attrs)
+            self.handle_endtag(tag)
+
+    f = Find()
+    f.feed((ROOT / "assets" / "chrome" / "index.html").read_text())
+    ds = " ".join(a.get("d", "") for t, a in f.shapes if t == "path")
+    lines = re.findall(r"M\s*[\d.]+\s+[\d.]+\s*h\s*1[2-9]", ds)
+    only_paths = all(t == "path" for t, _ in f.shapes)
+    return f.label, len(lines) == 3 and only_paths, f.shapes
+
+
+def scenario_menu():
+    """M5 part 2 T9a (D180, D166, D121), on Linux: the ☰ menu.
+
+    The bar's last control is the ☰ button, right of Downloads, named
+    "Menu", its icon three lines drawn as the other icons are. A real click
+    on it opens the menu under it, over the page (the popup view, placed
+    MENU_PANEL), with the keyboard; its items are D180's, in the Mac's
+    menus' groups as sections (MENU_SECTIONS, top to bottom), each showing
+    its key (MENU_KEYS), and greyed where it doesn't apply to the active
+    viewer: with nothing shown everything acting on a viewer is greyed
+    (MENU_EMPTY_GREYED); on a web page Reload, Close row, Print, Find,
+    Zoom In and Home apply, Back doesn't (nothing before it); on a terminal
+    Reload, Print, Find and Zoom In are greyed, Close row and Home apply,
+    and Next and Previous row too (two rows). The downloads panel's right
+    edge stays under the Downloads button (no longer the last control).
+
+    The menu's keys are a menu's: Down from the button's open moves to the
+    first item that applies, and on past greyed ones; Up moves back;
+    Return chooses the item that has the keyboard (New row: a launcher in
+    a new row, its `command` logged); Escape closes it, and the keyboard
+    goes back to the ☰ button. A real click on an item runs its command
+    (Show Rows opens the pane) and closes the menu; a click outside it
+    (on the page) closes it; and the button again closes it.
+
+    Fails on the code before T9a: there is no ☰ button, no popup view and
+    no popup-rects step."""
+    seen = {"greyed": {}, "keys": {}}
+    out = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        seen["bar"] = bar_rects(st, "menu bar")
+        arr, items = open_menu(st, wid, "empty")
+        if not arr:
+            return
+        seen["arr"], seen["empty"] = arr, items
+        # The keys: Down, Down, Up from the open menu, reading what has the keyboard.
+        for name, key in (("down", "Down"), ("down 2", "Down"), ("up", "Up"), ("end", "End"), ("home", "Home")):
+            xdo("key", key)
+            seen["keys"][name] = next((k for k, i in (popup_rects(st, f"key {name}") or {}).items()
+                                       if i.get("focused") is True), None)
+        # A popup message naming a greyed item (the test hooks' popup
+        # step, as if the page sent it): nothing runs, and the menu stays.
+        for c, variant in (("reload", "Reload"), ("close-row", "CloseRow")):
+            t = st.send("popup", {"type": "command", "command": c})
+            seen[f"direct {c}"] = logged(lambda e: e["event"] == "popup-message"
+                                         and f"command: {variant}" in e["detail"]["message"],
+                                         f"the popup's {c} handled", after=t)
+        t = time.time()
+        xdo("key", "Escape")
+        seen["escape"] = popup_closed(t, "by Escape")
+        fb = our_items(st, "bar-rects", "the bar's focus after Escape")
+        seen["focus after escape"] = next((i.get("mako") for i in fb or [] if i.get("focused") is True), None)
+        # Return chooses: New row.
+        arr, items = open_menu(st, wid, "for Return")
+        if arr:
+            xdo("key", "Down")
+            focused = next((k for k, i in (popup_rects(st, "Return's item") or {}).items() if i.get("focused") is True),
+                           None)
+            seen["return item"] = focused
+            t = time.time()
+            xdo("key", "Return")
+            seen["return command"] = logged(is_event("command", command="new-row"), "Return's New row", after=t)
+            seen["return closed"] = popup_closed(t, "by Return")
+            seen["launcher"] = logged(lambda e: e["event"] == "launcher-ready", "the launcher to be ready", after=t)
+        # A web page.
+        t = time.time()
+        if not (handled(st, "bar", {"type": "navigate", "input": "localhost:8080/bb-one"})
+                and finished(BO_PAGE, after=t) and bar_shows(BO_PAGE, after=t)):
+            return
+        arr, items = open_menu(st, wid, "page")
+        seen["page"] = items
+        if not arr:
+            return
+        # Use Selection for Find isn't in Linux's menu: sent anyway, it doesn't run.
+        t = st.send("popup", {"type": "command", "command": "use-selection-for-find"})
+        seen["direct find"] = logged(lambda e: e["event"] == "popup-message"
+                                     and "command: UseSelectionForFind" in e["detail"]["message"],
+                                     "the popup's use-selection-for-find handled", after=t)
+        # Live: a second page typed while the menu is open (the bar's step;
+        # a click would close the menu): Back applies now, unopened again.
+        t = time.time()
+        if handled(st, "bar", {"type": "navigate", "input": "localhost:8080/bb-two"}) and finished(BB_TWO, after=t) \
+                and logged(lambda e: e["event"] == "menus" and any(i["command"] == "back" and i["enabled"]
+                                                                  for i in e["detail"]["items"]),
+                           "the menus with Back enabled", after=t):
+            seen["live"] = popup_rects(st, "live, after bb-two")
+            seen["live open"] = not any(e["event"] == "popup" and e["detail"]["open"] is None and e["t"] >= t
+                                        for e in events(CURRENT.get("log")))
+        # A click outside, on the page.
+        t = click_at(wid, [200, 300, 10, 10])
+        seen["outside"] = popup_closed(t, "by a click on the page")
+        # The button again.
+        arr, items = open_menu(st, wid, "for the button")
+        if arr:
+            r, v = (bar_rects(st, "the button, open") or {}).get(MENU_BUTTON, (None, None))
+            if v is True:
+                seen["button again"] = popup_closed(click_at(wid, r), "by the button")
+        # A real click on Show Rows runs it.
+        arr, items = open_menu(st, wid, "for a click")
+        r = (items or {}).get("item-toggle-rows", {}).get("rect")
+        if arr and r:
+            t = click_at(wid, r)
+            seen["click command"] = logged(is_event("command", command="toggle-rows"), "the click's Show Rows", after=t)
+            seen["click pane"] = logged(lambda e: e["event"] == "arrange" and e["detail"]["pane"] is True,
+                                        "the pane open", after=t)
+            seen["click closed"] = popup_closed(t, "by the click on an item")
+        # The downloads panel's place, under its button, no longer the last control.
+        if handled(st, "bar", {"type": "toggle-pane"}):
+            t = time.time()
+            dl = handled(st, "bar", {"type": "toggle-downloads"})
+            a = dl and logged(lambda e: e["event"] == "arrange" and e["detail"].get("downloads") is not None,
+                              "the downloads panel arranged", after=t)
+            seen["downloads"] = a and a["detail"]["downloads"]
+            seen["dl button"] = (bar_rects(st, "Downloads, open") or {}).get("button#downloads", (None, None))[0]
+            handled(st, "bar", {"type": "toggle-downloads"})
+        # A terminal, in a second row.
+        if new_terminal(st, "e3"):
+            arr, items = open_menu(st, wid, "terminal")
+            seen["terminal"] = items
+            if arr:
+                t = time.time()
+                xdo("key", "Escape")
+                popup_closed(t, "by Escape, terminal")
+        # The popup's web process ends while the menu is open (the test
+        # hooks' end-popup step, WebKit's own termination of the view's
+        # process): the menu closes, the ☰ button shows it closed and has
+        # the keyboard back, and the next open works, on a page loaded afresh.
+        arr, _ = open_menu(st, wid, "before its process ends")
+        if arr:
+            t = st.send("end-popup", "")
+            seen["ended closed"] = popup_closed(t, "by its web process ending")
+            fb = our_items(st, "bar-rects", "the bar after the popup's process ended")
+            seen["ended focus"] = next((i.get("mako") for i in fb or [] if i.get("focused") is True), None)
+            # Not loaded again at the end (a page that keeps dying would
+            # loop), but at the next open.
+            seen["t end"] = t
+            t = seen["t reopen"] = time.time()
+            arr, items = open_menu(st, wid, "after its process ended")
+            seen["ended ready"] = logged(lambda e: e["event"] == "popup-message" and e["detail"]["message"] == "Ready",
+                                         "the popup's page loaded again at the next open", after=t)
+            seen["ended again"] = arr and items
+        # With no popup open, the Downloads panel open: the popup's process
+        # ending leaves the Downloads panel as it is.
+        t = time.time()
+        if handled(st, "bar", {"type": "toggle-downloads"}) and logged(
+                lambda e: e["event"] == "downloads" and e["detail"]["open"] is True, "the downloads panel open", after=t):
+            t = st.send("end-popup", "")
+            seen["dl ended"] = logged(lambda e: e["event"] == "popup-ended", "the popup's process ended, Downloads open",
+                                      after=t)
+            seen["dl after"] = seen["dl ended"] and (bar_rects(st, "after the popup ended, Downloads open") or {})
+            seen["dl closed"] = any(e["event"] == "downloads" and e["detail"]["open"] is False and e["t"] >= t
+                                    for e in events(CURRENT.get("log")))
+    log = steps_run(None, drive)
+    label = "T9a menu"
+    bar = seen.get("bar") or {}
+    ok, what = bar_order(bar)
+    check(f"{label}: the bar's controls, left to right, end with Downloads then ☰ (D180)", ok, what)
+    m, d = bar.get(MENU_BUTTON, (None, None))[0], bar.get("button#downloads", (None, None))[0]
+    check(f"{label}: the ☰ button is the bar's last control, right of Downloads, 8 px from the window's right",
+          isinstance(m, list) and isinstance(d, list) and m[0] >= d[0] + d[2] and abs(m[0] + m[2] - (1200 - 8)) <= 1,
+          (m, d))
+    name, icon, shapes = menu_button_icon()
+    check(f"{label}: it is named \"Menu\", its icon three lines (☰), strokes as the other icons",
+          name == "Menu" and icon, (name, shapes))
+    arr = seen.get("arr") or {}
+    ok, r = laid_out_for(seen.get("empty"), "section#menu", MENU_PANEL)
+    check(f"{label}: once on screen the menu is already laid out for its place (no stale or blank frame first)",
+          ok, r)
+    check(f"{label}: a real click on ☰ opens the menu under it, over the page (MENU_PANEL), the page unmoved",
+          arr.get("popup") == MENU_PANEL and arr.get("area") == [0, 44, 1200, 756], (arr.get("popup"), arr.get("area")))
+    items = seen.get("empty") or {}
+    ys = []
+    for section in MENU_SECTIONS:
+        for c in section:
+            i = items.get(f"item-{c}") or {}
+            ys.append((c, (i.get("rect") or [0, 0])[1], i.get("visible")))
+    check(f"{label}: its items are D180's, in the Mac's menus' groups, top to bottom, each shown",
+          bool(items) and all(v is True for _, _, v in ys) and [y for _, y, _ in ys] == sorted(y for _, y, _ in ys)
+          and len({y for _, y, _ in ys}) == len(ys), ys)
+    extra = sorted(k for k in items if isinstance(k, str) and k.startswith("item-")
+                   and k[5:] not in {c for s in MENU_SECTIONS for c in s})
+    check(f"{label}: and no other item", bool(items) and extra == [], extra)
+    inside = [c for c, *_ in ys if not inside_rect((items.get(f"item-{c}") or {}).get("rect"), MENU_PANEL)]
+    check(f"{label}: the items are inside the menu's place", bool(items) and inside == [], inside)
+    keys = {c: (items.get(f"key-{c}") or {}).get("text") for s in MENU_SECTIONS for c in s}
+    check(f"{label}: each item shows its key (Linux's, as G16; none for the two that open a panel)",
+          keys == {c: MENU_KEYS[c] for c in keys}, keys)
+    check(f"{label}: nothing shown: what acts on a viewer is greyed, the rest applies",
+          menu_greyed(items) == MENU_EMPTY_GREYED, sorted(menu_greyed(items) ^ MENU_EMPTY_GREYED))
+    k = seen["keys"]
+    check(f"{label}: Down moves to the first item that applies (New row), and on past a greyed one (Open address)",
+          k.get("down") == "item-new-row" and k.get("down 2") == "item-open-address", k)
+    check(f"{label}: Up moves back", k.get("up") == "item-new-row", k)
+    check(f"{label}: End moves to the last item, Home to the first",
+          k.get("end") == "item-keyboard-shortcuts" and k.get("home") == "item-new-row", k)
+    ev = events(log)
+    ran = [e["detail"]["command"] for e in ev if e["event"] == "command"]
+    for c in ("reload", "close-row"):
+        d = seen.get(f"direct {c}")
+        after = [e["detail"]["command"] for e in ev if e["event"] == "command" and d and d["t"] <= e["t"] < d["t"] + 0.5]
+        check(f"{label}: a popup message naming a greyed item ({c}) runs nothing", bool(d) and c not in after
+              and c not in ran, (d and d["detail"], after))
+    d = seen.get("direct find")
+    check(f"{label}: nor one naming what Linux's menu doesn't hold (Use Selection for Find), on a web page",
+          bool(d) and "use-selection-for-find" not in ran, ran)
+    live = seen.get("live") or {}
+    check(f"{label}: the greying follows live while the menu is open: Back applies once there is a page before",
+          bool(live) and seen.get("live open") is True and "back" not in menu_greyed(live), sorted(menu_greyed(live)))
+    check(f"{label}: Escape closes it", bool(seen.get("escape")))
+    check(f"{label}: ... and the keyboard is back on the ☰ button", seen.get("focus after escape") == MENU_BUTTON,
+          seen.get("focus after escape"))
+    check(f"{label}: Return chooses the item with the keyboard: New row runs, a launcher in a new row",
+          seen.get("return item") == "item-new-row" and bool(seen.get("return command")) and bool(seen.get("launcher")),
+          seen.get("return item"))
+    check(f"{label}: ... and the menu closes", bool(seen.get("return closed")))
+    page = seen.get("page") or {}
+    g = menu_greyed(page)
+    applies = {"reload", "close-row", "print", "find", "zoom-in", "home", "new-row", "clear-browsing-data"}
+    check(f"{label}: on a web page, Reload, Close row, Print, Find, Zoom In and Home apply; Back is greyed",
+          bool(page) and not (applies & g) and "back" in g and "actual-size" in g, sorted(g))
+    check(f"{label}: a click outside it, on the page, closes it", bool(seen.get("outside")))
+    check(f"{label}: the button again closes it", bool(seen.get("button again")))
+    check(f"{label}: a real click on an item runs its command (Show Rows opens the pane)",
+          bool(seen.get("click command")) and bool(seen.get("click pane")))
+    check(f"{label}: ... and closes the menu", bool(seen.get("click closed")))
+    dl, b = seen.get("downloads"), seen.get("dl button")
+    check(f"{label}: the downloads panel's right edge stays under the Downloads button's (DL_PANEL)",
+          dl == DL_PANEL and isinstance(b, list) and abs(dl[0] + dl[2] - (b[0] + b[2])) <= 1, (dl, b))
+    term = seen.get("terminal") or {}
+    g = menu_greyed(term)
+    check(f"{label}: on a terminal, Reload, Print, Find and Zoom In are greyed; Close row, Home and Next row apply",
+          bool(term) and {"reload", "print", "find", "zoom-in"} <= g and not ({"close-row", "home", "next-row"} & g),
+          sorted(g))
+    pressed = [e["detail"] for e in events(log) if e["event"] == "popup" and seen.get("ended closed")
+               and e["t"] >= seen["ended closed"]["t"]]
+    check(f"{label}: with no popup open, its web process ending leaves the Downloads panel open",
+          bool(seen.get("dl ended")) and seen.get("dl closed") is False, seen.get("dl closed"))
+    check(f"{label}: the popup's web process ending closes the open menu (none left open off the window)",
+          bool(seen.get("ended closed")), pressed[:2])
+    check(f"{label}: ... the keyboard goes back to the ☰ button", seen.get("ended focus") == MENU_BUTTON,
+          seen.get("ended focus"))
+    te, to = seen.get("t end"), seen.get("t reopen")
+    early = [e["t"] for e in events(log) if te and to and e["event"] == "popup-message"
+             and e["detail"]["message"] == "Ready" and te <= e["t"] < to]
+    check(f"{label}: ... its page isn't loaded again at once (so a page that keeps dying can't loop)",
+          bool(te and to) and early == [], early)
+    check(f"{label}: ... it is loaded again at the next open, which shows the menu",
+          bool(seen.get("ended ready")) and bool(seen.get("ended again"))
+          and "item-new-row" in (seen.get("ended again") or {}), bool(seen.get("ended again")))
+
+
+def clear_choose(st, wid, keep, what):
+    """In the open Clear Browsing Data… panel, unchecks by real clicks
+    every choice not in `keep` (they all start checked), and reads it back:
+    returns the panel's items, or None."""
+    items = popup_rects(st, f"clear, {what}") or {}
+    want = {}
+    for name in ("history", "cookies", "cache"):
+        i = items.get(f"input#clear-{name}") or {}
+        want[name] = i.get("checked") is True and name in keep
+        if name not in keep and i.get("checked") is True and i.get("rect"):
+            click_at(wid, i["rect"])
+    # The clicks reach the page a little after xdotool returns: read until
+    # it shows them (each read waits for the last one's answer).
+    chosen = None
+    for n in range(40):
+        chosen = popup_rects(st, f"clear, chosen, {what}, {n}") or {}
+        if all((chosen.get(f"input#clear-{k}") or {}).get("checked") is v for k, v in want.items()):
+            break
+    return chosen
+
+
+def scenario_clear_browsing_data():
+    """M5 part 2 T9a (D180, D167, D168): Clear Browsing Data…, one item of
+    the ☰ menu, opening a panel over the page (CLEAR_PANEL) with three
+    choices, history, cookies and cache, all checked to start with (as
+    Chrome's dialog starts), and Clear and Cancel. It clears what is checked,
+    and only that, with T6's clearing (cleared events: clear_history,
+    clear_web_data): a trusted visit is in history.toml; first only cookies
+    and cache are chosen: both are cleared, the history isn't and its file
+    stays; then only history: it is cleared and its file goes, and neither
+    cookies nor the cache are cleared. With nothing checked Clear is greyed;
+    Cancel closes the panel and clears nothing; so does Escape.
+
+    Fails on the code before T9a: no ☰ menu, no such item or panel."""
+    label = "T9a clear browsing data"
+    b = T6_BASE
+    data = WORK / f"t9a-clear-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", f"{b}/cookie-named?n=mkcA", "page"), None)])
+    hist = data / "history.toml"
+    s = {}
+
+    def open_clear(st, wid, what):
+        arr, items = open_menu(st, wid, f"clear, {what}")
+        r = (items or {}).get("item-clear-browsing-data", {}).get("rect")
+        if not (arr and r):
+            return None
+        return popup_opened("clear-data", click_at(wid, r), f"clear, {what}")
+
+    def run(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        f = flip(st, True)
+        sel = f and handled(st, "pane", {"type": "select", "row": "e2"})
+        if not (sel and finished(f"{b}/cookie-named?n=mkcA", sel["t"])):
+            return
+        s["visit"] = logged(lambda e: e["event"] == "history-visit", "the trusted visit written", after=sel["t"])
+        s["arr"] = open_clear(st, wid, "first")
+        if not s["arr"]:
+            return
+        s["start"] = popup_rects(st, "clear, as it opens")
+        s["chosen 1"] = clear_choose(st, wid, {"cookies", "cache"}, "cookies and cache")
+        go = (s["chosen 1"] or {}).get("button#clear-go", {}).get("rect")
+        if not go:
+            return
+        t1 = s["t1"] = click_at(wid, go)
+        s["c1 cookies"] = logged(is_event("cleared", what="cookies"), "the cookies cleared", after=t1)
+        s["c1 cache"] = logged(is_event("cleared", what="cache"), "the cache cleared", after=t1)
+        s["c1 closed"] = popup_closed(t1, "by Clear")
+        s["hist 1"] = hist.exists()
+        s["t1 end"] = time.time()
+        if not open_clear(st, wid, "second"):
+            return
+        s["chosen 2"] = clear_choose(st, wid, {"history"}, "history")
+        go = (s["chosen 2"] or {}).get("button#clear-go", {}).get("rect")
+        if not go:
+            return
+        t2 = s["t2"] = click_at(wid, go)
+        s["c2 history"] = logged(is_event("cleared", what="history"), "the history cleared", after=t2)
+        s["c2 closed"] = popup_closed(t2, "by Clear, second")
+        s["hist 2"] = hist.exists()
+        if not open_clear(st, wid, "third"):
+            return
+        s["chosen 3"] = clear_choose(st, wid, set(), "none")
+        cancel = (s["chosen 3"] or {}).get("button#clear-cancel", {}).get("rect")
+        if cancel:
+            t3 = s["t3"] = click_at(wid, cancel)
+            s["c3 closed"] = popup_closed(t3, "by Cancel")
+        if open_clear(st, wid, "fourth"):
+            t4 = time.time()
+            xdo("key", "Escape")
+            s["c4 closed"] = popup_closed(t4, "by Escape")
+        # The panel's web process ends while it is open (the end-popup
+        # step): it closes, and the keyboard goes to the page, e1.
+        if open_clear(st, wid, "fifth"):
+            t5 = time.time()
+            st.send("end-popup", "")
+            s["c5 closed"] = popup_closed(t5, "by its web process ending")
+            s["c5 probe"] = s["c5 closed"] and focus_probe(st, "after the panel's process ended")
+            s["c5 again"] = open_clear(st, wid, "after its process ended")
+        # Nothing may be cleared after the second Clear (a late answer
+        # would show here): the run goes on 1 s.
+        watch_on(time.time(), 1.0)
+
+    log = steps_run(None, run, data_dir=data)
+    ev = events(log)
+    cleared = [(e["t"], e["detail"]["what"]) for e in ev if e["event"] == "cleared"]
+    check(f"{label}: control: a trusted visit was written to the history", bool(s.get("visit")))
+    arr = s.get("arr") or {}
+    check(f"{label}: the item opens a panel over the page (CLEAR_PANEL), the page unmoved",
+          arr.get("popup") == CLEAR_PANEL and arr.get("area") == [0, 44, 1200, 756], (arr.get("popup"), arr.get("area")))
+    st0 = s.get("start") or {}
+    ok, r = laid_out_for(st0, "section#clear", CLEAR_PANEL)
+    check(f"{label}: once on screen the panel is already laid out for its place", ok, r)
+    boxes = {n: (st0.get(f"input#clear-{n}") or {}).get("checked") for n in ("history", "cookies", "cache")}
+    check(f"{label}: three choices, history, cookies and cache, all checked to start with (Chrome's)",
+          boxes == {"history": True, "cookies": True, "cache": True}, boxes)
+    btn = {n: (st0.get(f"button#clear-{n}") or {}).get("visible") for n in ("go", "cancel")}
+    check(f"{label}: with Clear and Cancel", btn == {"go": True, "cancel": True}, btn)
+    c1 = s.get("chosen 1") or {}
+    check(f"{label}: control: a real click unchecks a choice (history)",
+          (c1.get("input#clear-history") or {}).get("checked") is False
+          and (c1.get("input#clear-cookies") or {}).get("checked") is True, c1.get("input#clear-history"))
+    t1, t2 = s.get("t1"), s.get("t2")
+    first = [w for t, w in cleared if t1 and t >= t1 and (t2 is None or t < t2)]
+    check(f"{label}: Clear with cookies and cache clears both, and both worked (ok)",
+          bool(s.get("c1 cookies")) and bool(s.get("c1 cache")) and s["c1 cookies"]["detail"]["ok"] is True
+          and s["c1 cache"]["detail"]["ok"] is True, (s.get("c1 cookies"), s.get("c1 cache")))
+    check(f"{label}: ... and only those: the history isn't cleared, its file stays",
+          "history" not in first and s.get("hist 1") is True, (first, s.get("hist 1")))
+    check(f"{label}: ... and the panel closes", bool(s.get("c1 closed")))
+    second = [w for t, w in cleared if t2 and t >= t2]
+    check(f"{label}: Clear with history alone clears it (ok), and its file goes",
+          bool(s.get("c2 history")) and s["c2 history"]["detail"]["ok"] is True and s.get("hist 2") is False,
+          (s.get("c2 history"), s.get("hist 2")))
+    check(f"{label}: ... and only it: neither the cookies nor the cache", second == ["history"], second)
+    c3 = s.get("chosen 3") or {}
+    check(f"{label}: with nothing checked, Clear is greyed", (c3.get("button#clear-go") or {}).get("disabled") is True,
+          c3.get("button#clear-go"))
+    check(f"{label}: Cancel closes the panel", bool(s.get("c3 closed")))
+    check(f"{label}: Escape closes it", bool(s.get("c4 closed")))
+    check(f"{label}: its web process ending closes the open panel", bool(s.get("c5 closed")))
+    check(f"{label}: ... and the keyboard goes to the page", (s.get("c5 probe") or {}).get("keyboard") == "e1",
+          (s.get("c5 probe") or {}).get("keyboard"))
+    check(f"{label}: ... and the next open shows the panel, its page loaded again", bool(s.get("c5 again")))
+
+
+# Every Mako key on Linux in a web page, as the Keyboard Shortcuts window
+# lists them, in the commands' order (D166, G16): the bindings' own keys,
+# checked here against the keys the D166 table gives.
+SHORTCUT_PAGE_KEYS = [
+    ("settings", "Ctrl+,"), ("new-row", "Ctrl+T"), ("reopen-closed-row", "Ctrl+Shift+T"), ("open-address", "Ctrl+L"), ("close-row", "Ctrl+W"),
+    ("print", "Ctrl+P"), ("find", "Ctrl+F"), ("find-next", "Ctrl+G"), ("find-previous", "Ctrl+Shift+G"),
+    ("toggle-rows", "Ctrl+Shift+L"), ("show-downloads", "Ctrl+J"), ("reload", "Ctrl+R"), ("stop", "Esc"),
+    ("zoom-in", "Ctrl++"), ("zoom-out", "Ctrl+-"), ("actual-size", "Ctrl+0"), ("back", "Alt+Left"),
+    ("forward", "Alt+Right"), ("home", "Alt+Home"), ("next-row", "Ctrl+Tab"), ("previous-row", "Ctrl+Shift+Tab"),
+]
+SHORTCUT_LAUNCHER = ["settings", "new-row", "reopen-closed-row", "open-address", "close-row", "toggle-rows", "show-downloads",
+                     "next-row", "previous-row"]
+
+
+def scenario_shortcuts():
+    """M5 part 2 T9a (D180, D166): Keyboard Shortcuts, the ☰ menu's last
+    item, opens a panel over the page (SHORTCUTS_PANEL; a panel, not a row:
+    T9a's choice, so no viewer kind joins navigator.toml) listing Mako's
+    keys per viewer, from the bindings: for web pages and PDFs every bound
+    key, in order, as SHORTCUT_PAGE_KEYS (each row's key read from the
+    page); for the launcher the keys that act there (SHORTCUT_LAUNCHER);
+    for a terminal none on Linux (every key is the terminal's, D166), said
+    in words; and the shell's common keys (Ctrl+C, Ctrl+D, Ctrl+Z, Ctrl+L,
+    Ctrl+R, Tab) under a heading marking them as the shell's. Escape closes
+    it.
+
+    Fails on the code before T9a: no ☰ menu, no such item or panel."""
+    label = "T9a shortcuts"
+    s = {}
+
+    def run(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        arr, items = open_menu(st, wid, "shortcuts")
+        r = (items or {}).get("item-keyboard-shortcuts", {}).get("rect")
+        if not (arr and r):
+            return
+        s["arr"] = popup_opened("shortcuts", click_at(wid, r), "shortcuts")
+        if not s["arr"]:
+            return
+        s["items"] = popup_rects(st, "the shortcuts")
+        t = time.time()
+        xdo("key", "Escape")
+        s["closed"] = popup_closed(t, "by Escape")
+
+    steps_run(None, run)
+    arr = s.get("arr") or {}
+    check(f"{label}: Keyboard Shortcuts opens a panel over the page (SHORTCUTS_PANEL), the page unmoved",
+          arr.get("popup") == SHORTCUTS_PANEL and arr.get("area") == [0, 44, 1200, 756],
+          (arr.get("popup"), arr.get("area")))
+    items = s.get("items") or {}
+    ok, r = laid_out_for(items, "section#shortcuts", SHORTCUTS_PANEL)
+    check(f"{label}: once on screen the panel is already laid out for its place", ok, r)
+
+    def listed(viewer):
+        rows = [(k[len(f"shortcut-{viewer}-"):], (i.get("rect") or [0, 0])[1]) for k, i in items.items()
+                if isinstance(k, str) and k.startswith(f"shortcut-{viewer}-") and i.get("visible") is True]
+        return [c for c, _ in sorted(rows, key=lambda r: r[1])]
+
+    page = [(c, (items.get(f"shortcut-key-page-{c}") or {}).get("text")) for c in listed("page")]
+    check(f"{label}: web pages and PDFs: every bound key, in order, each with its key", page == SHORTCUT_PAGE_KEYS,
+          page)
+    check(f"{label}: the launcher: the keys that act there", listed("launcher") == SHORTCUT_LAUNCHER,
+          listed("launcher"))
+    note = (items.get("p#shortcuts-terminal-note") or {}).get("text") or ""
+    check(f"{label}: a terminal: none on Linux, said in words (every key is the terminal's)",
+          listed("terminal") == [] and "terminal" in note.lower(), (listed("terminal"), note))
+    shell = [(items.get(k) or {}).get("text") for k in sorted((k for k in items if isinstance(k, str)
+                                                                and k.startswith("shell-key-")),
+                                                               key=lambda k: int(k.rsplit("-", 1)[1]))]
+    need = ["Ctrl+C", "Ctrl+D", "Ctrl+Z", "Ctrl+L", "Ctrl+R", "Tab"]
+    check(f"{label}: the shell's common keys are listed", all(k in shell for k in need), shell)
+    title = (items.get("h2#shell-title") or {}).get("text") or ""
+    check(f"{label}: ... marked as the shell's, not Mako's", "shell" in title.lower(), title)
+    check(f"{label}: Escape closes it", bool(s.get("closed")))
 
 
 # The bar's buttons that carry a data-mako of their own (the rest are listed
@@ -15631,7 +16258,10 @@ def scenario_download_buttons():
 #            each time the views are arranged while it is open.
 
 DL_UNDER = "http://localhost:8080/dl-under"
-DL_PANEL = [1200 - 8 - 380, 44, 380, 240]  # where the panel is in a 1200-wide window (ui.md)
+# Where the panel is in a 1200-wide window (ui.md): its right edge under
+# the Downloads button's, one button (34 px and the 4 px gap) in from the
+# bar's end, where the ☰ menu's is on Linux (M5 part 2 T9a, D180).
+DL_PANEL = [1200 - 8 - 38 - 380, 44, 380, 240]
 
 
 def panel_items_live(st, label):
@@ -23948,6 +24578,9 @@ SCENARIOS = {
     "drag-out": scenario_drag_out,
     "bar-buttons": scenario_bar_buttons,
     "bar-order": scenario_bar_order,
+    "menu": scenario_menu,
+    "clear-browsing-data": scenario_clear_browsing_data,
+    "shortcuts": scenario_shortcuts,
     "focused-page": scenario_focused_page,
     "focused-history": scenario_focused_history,
     "pane-ui": scenario_pane_ui,

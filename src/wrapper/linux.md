@@ -76,7 +76,7 @@ the browser's keys (under "The keys").
 pub struct Container {
     fixed: gtk::Fixed,
     outline: Painted<Outline>,
-    clear: Painted<[Option<Rect>; 2]>,
+    clear: Painted<[Option<Rect>; 3]>,
     focused: Focused,
     keys: Rc<Keys>,
 }
@@ -137,9 +137,9 @@ or the place left out, or none.
 ```rust
 type Painted<T> = Rc<Cell<Option<T>>>;
 
-fn new_outline(fixed: &gtk::Fixed) -> (Painted<Outline>, Painted<[Option<Rect>; 2]>) {
+fn new_outline(fixed: &gtk::Fixed) -> (Painted<Outline>, Painted<[Option<Rect>; 3]>) {
     let outline: Painted<Outline> = Rc::default();
-    let clear: Painted<[Option<Rect>; 2]> = Rc::default();
+    let clear: Painted<[Option<Rect>; 3]> = Rc::default();
     let (shown, kept) = (outline.clone(), clear.clone());
     fixed.connect_local("draw", true, move |args| {
         let cr = args[1].get::<gtk::cairo::Context>().expect("draw is given a cairo context");
@@ -183,12 +183,12 @@ fn bands(r: Rect, b: f64) -> [(f64, f64, f64, f64); 4] {
 ```
 
 `outline` sets the outline to paint, none for none, and `keep_clear` the
-places it leaves out, the shown find bar's and downloads panel's, each or
+places it leaves out, the shown find bar's, downloads panel's and popup's, each or
 none; each has the `Fixed` drawn again where it changed.
 
 ```rust
 impl Container {
-    pub fn keep_clear(&self, clear: [Option<Rect>; 2]) {
+    pub fn keep_clear(&self, clear: [Option<Rect>; 3]) {
         let clear = clear.iter().any(Option::is_some).then_some(clear);
         if self.clear.get() != clear {
             self.clear.set(clear);
@@ -4492,12 +4492,26 @@ view is gone. A pop-up shares its opener's process (related views,
 at once: closing one page must not end another. A request the page asked
 for before, with keepalive, may still reach its server: it was asked for
 under the old setting, and is the network process's, not the page's.
-Nothing listens for the process's end (`web-process-terminated`), so
-nothing else follows; the view is dropped next.
+Nothing listens for a content view's process's end
+(`web-process-terminated`) but its dialogs (`watch_dialogs`), so nothing
+else follows; the view is dropped next. (The popup's view, one of ours,
+is listened to: `on_process_ended`, below.)
 
 ```rust
 pub fn end_page(view: &WebView) {
     view.webview().terminate_web_process();
+}
+```
+
+`on_process_ended` calls `ended` when a view's web process ends
+(`web-process-terminated`: it crashed, ran out of memory or was ended,
+`end_page`), which the popup's view needs (`main.md`, "The popup"): a
+view whose process has gone shows nothing and answers nothing until its
+page is loaded again.
+
+```rust
+pub fn on_process_ended(view: &WebView, ended: impl Fn() + 'static) {
+    view.webview().connect_web_process_terminated(move |_, _| ended());
 }
 ```
 
@@ -4757,7 +4771,7 @@ pub fn watch_wake(woke: impl Fn() + Send + 'static, listening: impl FnOnce(&'sta
 
 ## The menu bar
 
-Linux has no menu bar (D180: its ☰ menu at the bar's right end is T9's).
+Linux has no menu bar (D180): its ☰ menu, at the bar's right end, is a view of the browser's own (`main.md`, "The popup"), which the bar's state's `menu_button` puts there.
 The browser's keys are taken by the container itself (under "The keys"),
 and the keyboard's copy, paste and select-all need no menu here:
 WebKitGTK takes Ctrl+C, Ctrl+V and the rest itself. So `menu_bar` makes

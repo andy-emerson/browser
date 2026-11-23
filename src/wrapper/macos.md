@@ -144,7 +144,7 @@ impl Container {
         builder.build_as_child(&*self.window)
     }
 
-    pub fn keep_clear(&self, _clear: [Option<Rect>; 2]) {}
+    pub fn keep_clear(&self, _clear: [Option<Rect>; 3]) {}
 
     pub fn outline(&self, outline: Option<Outline>) {
         use tao::platform::macos::WindowExtMacOS;
@@ -5882,6 +5882,19 @@ it asks for after a flip, before its view goes, wasn't counted.
 pub fn end_page(_view: &WebView) {}
 ```
 
+`on_process_ended` hears nothing on macOS, as built: WebKit tells a
+view's navigation delegate when its web content process ends
+(`webViewWebContentProcessDidTerminate:`), and a trusted view's delegate
+is wry's own, which the browser doesn't take over (a content view's is
+ours, "Building a content view"). So on the Mac a popup whose process
+ends stays as Linux's did before T9a's review, round 3: open and
+unanswering until the window loses the keyboard or a press outside it
+closes it. Known limit; it needs the trusted views' delegate to be ours.
+
+```rust
+pub fn on_process_ended(_view: &WebView, _ended: impl Fn() + 'static) {}
+```
+
 ## Waking the event loop
 
 Nothing to do on macOS: tao's loop wakes itself for
@@ -6096,9 +6109,15 @@ muda would otherwise take the running program's name, which for a binary
 outside an app bundle is its file's name. The app menu's own title is
 never shown: macOS puts the application's name there.
 
+The app menu is D180's (T9 part a): About, then Services (AppKit's own
+submenu, `services`), Hide Mako, Hide Others and Show All, and Quit, each
+muda's predefined item, AppKit's own action. AppKit adds Quit and Keep
+Windows itself, as the alternate of Quit shown with Option (unchecked on
+a Mac). Settings… goes after About (T9 part b, below).
+
 The browser's own commands (D166, D180) are items too, in the menus
-D180 lists them in, after the app menu: File, Edit, View, History and
-Window, as `ui::MENUS` lists them, in the menu bar's order (T5: before
+D180 lists them in, after the app menu: File, Edit, View, History,
+Window and Help, as `ui::menus` lists them for the Mac, in the menu bar's order (T5: before
 it, the Edit menu came before File); the Edit menu's (Find… and the
 rest, T5) after the Mac's own editing items and a separator, each item titled as the UI says and with its
 command's key (`ui::chord`, as muda's accelerator, `accelerator`), and
@@ -6116,19 +6135,40 @@ terminal (`ui::route`; unchecked on a Mac). The Window menu is also
 AppKit's windows menu (`set_as_windows_menu_for_nsapp`), so AppKit adds
 its own items (the window list, and Minimize and the rest where it puts
 them, unchecked); Minimize and Zoom are muda's predefined items before
-Next and Previous row. T5 added Print…, Find… with Find Next, Find
-Previous and Use Selection for Find, and Zoom In, Zoom Out and Actual
-Size; T9 adds D180's other items (Settings…, Clear Browsing Data…, Help)
-the same way.
+Next and Previous row, and Bring All to Front after them. T5 added
+Print…, Find… with Find Next, Find Previous and Use Selection for Find,
+and Zoom In, Zoom Out and Actual Size. T9 part a added the rest of D180's:
+Paste and Match Style in Edit (muda's predefined, AppKit's
+`pasteAsPlainText:`, which WebKit takes), Enter Full Screen at the end of
+View (muda's predefined, AppKit's `toggleFullScreen:`; if AppKit adds its
+own as well, one goes: unchecked on a Mac), Clear Browsing Data… in
+History, and the Help menu, which is AppKit's help menu
+(`set_as_help_menu_for_nsapp`), so AppKit puts its menu search first in
+it, with Keyboard Shortcuts below. The two items without a key open
+their panels in the popup view (`main.md`, "The popup"), as on Linux.
+Open file…, Web Inspector and Show History are later (D180), and absent.
 
 Settings… (T9b, D180) is the app menu's own item (`ui::APP_MENU`), after
 About and a separator, with ⌘, (`ui::chord`), titled and greyed as the
-others are (`show`); the rest of the app menu is AppKit's. T9's other
-part adds Clear Browsing Data… and Help.
+others are (`show`); then a separator and AppKit's own items (above).
 
 `muda` is in `Cargo.toml` for macOS only, with none of its features: its
 one default feature is its GTK backend, for Linux, and its AppKit backend
-is always on, on macOS. Linux has no menu bar yet (`linux.md`).
+is always on, on macOS. Linux has no menu bar: its ☰ menu is a view of
+the browser's own (D180; `main.md`, "The popup").
+
+The Window and Help menus are made AppKit's windows menu and help menu
+only once the menu bar is the application's (`init_for_nsapp`): muda
+finds the submenu's menu through the application's main menu
+(`resolve_ns_menu_for_nsapp`, in muda's AppKit backend), and before
+then does nothing, silently (T9a's review, round 1: T4 and T9a had set
+them before, so neither took). The window's automatic tabs are off
+(`NSWindow`'s `allowsAutomaticWindowTabbing`, public API, set before the
+window is made): with them on AppKit adds Show Tab Bar, Show All Tabs,
+Merge All Windows and the rest to the View and Window menus, items D180
+doesn't list, for windows Mako doesn't have (its rows are its tabs).
+tao offers the same switch on its window builder; set here, it sits with
+the menus it is for.
 
 `menu_bar` is called once, from `main` on the main thread, after the
 event loop and its proxy are made (so tao has set up the application),
@@ -6163,6 +6203,7 @@ pub struct MenuBar {
 }
 
 pub fn menu_bar(name: &str, proxy: tao::event_loop::EventLoopProxy<super::AppEvent>) -> MenuBar {
+    use mako::ui::System;
     use muda::{AboutMetadataBuilder, Menu, MenuItem, PredefinedMenuItem, Submenu};
     let about = AboutMetadataBuilder::new()
         .name(Some(name))
@@ -6180,8 +6221,18 @@ pub fn menu_bar(name: &str, proxy: tao::event_loop::EventLoopProxy<super::AppEve
         app.append(&item).expect("menu item");
         items.push((*command, item));
     }
-    app.append(&PredefinedMenuItem::separator()).expect("separator");
-    app.append(&PredefinedMenuItem::quit(Some(&format!("Quit {name}")))).expect("Quit");
+    for item in [
+        PredefinedMenuItem::separator(),
+        PredefinedMenuItem::services(None),
+        PredefinedMenuItem::separator(),
+        PredefinedMenuItem::hide(Some(&format!("Hide {name}"))),
+        PredefinedMenuItem::hide_others(None),
+        PredefinedMenuItem::show_all(None),
+        PredefinedMenuItem::separator(),
+        PredefinedMenuItem::quit(Some(&format!("Quit {name}"))),
+    ] {
+        app.append(&item).expect("app menu item");
+    }
     let edit = Submenu::with_items(
         "Edit",
         true,
@@ -6192,12 +6243,14 @@ pub fn menu_bar(name: &str, proxy: tao::event_loop::EventLoopProxy<super::AppEve
             &PredefinedMenuItem::cut(None),
             &PredefinedMenuItem::copy(None),
             &PredefinedMenuItem::paste(None),
+            &PredefinedMenuItem::paste_and_match_style(None),
             &PredefinedMenuItem::select_all(None),
         ],
     )
     .expect("Edit menu");
     let menu = Menu::with_items(&[&app]).expect("menu bar");
-    for (title, entries) in mako::ui::MENUS {
+    let (mut windows, mut help) = (None, None);
+    for (title, entries) in mako::ui::menus(System::Mac) {
         let submenu = if *title == "Edit" { edit.clone() } else { Submenu::new(*title, true) };
         if *title == "Edit" {
             submenu.append(&PredefinedMenuItem::separator()).expect("separator");
@@ -6217,9 +6270,19 @@ pub fn menu_bar(name: &str, proxy: tao::event_loop::EventLoopProxy<super::AppEve
                 }
             }
         }
-        menu.append(&submenu).expect("menu");
+        if *title == "View" {
+            submenu.append(&PredefinedMenuItem::separator()).expect("separator");
+            submenu.append(&PredefinedMenuItem::fullscreen(None)).expect("Enter Full Screen");
+        }
         if *title == "Window" {
-            submenu.set_as_windows_menu_for_nsapp();
+            submenu.append(&PredefinedMenuItem::separator()).expect("separator");
+            submenu.append(&PredefinedMenuItem::bring_all_to_front(None)).expect("Bring All to Front");
+        }
+        menu.append(&submenu).expect("menu");
+        match *title {
+            "Window" => windows = Some(submenu),
+            "Help" => help = Some(submenu),
+            _ => {}
         }
     }
     let proxy = std::sync::Mutex::new(proxy);
@@ -6231,6 +6294,15 @@ pub fn menu_bar(name: &str, proxy: tao::event_loop::EventLoopProxy<super::AppEve
         }
     }));
     menu.init_for_nsapp();
+    if let Some(windows) = windows {
+        windows.set_as_windows_menu_for_nsapp();
+    }
+    if let Some(help) = help {
+        help.set_as_help_menu_for_nsapp();
+    }
+    if let Some(mtm) = MainThreadMarker::new() {
+        objc2_app_kit::NSWindow::setAllowsAutomaticWindowTabbing(false, mtm);
+    }
     MenuBar { _menu: menu, items }
 }
 
@@ -6251,7 +6323,8 @@ impl MenuBar {
 ```
 
 `accelerator` is a command's key as muda's accelerator, if it has one
-(every command has one on the Mac): the UI's chord
+(every command has one on the Mac but Clear Browsing Data… and Keyboard
+Shortcuts, as in Safari): the UI's chord
 (`ui::chord`, the Mac's), its modifiers as muda's (⌘ is `META`, muda's
 name for it), its key as the physical key that types it on a US layout
 (muda's `Code`; muda gives AppKit the character, so AppKit matches it on

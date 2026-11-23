@@ -27,7 +27,7 @@ button:disabled { opacity: 0.35; cursor: default; }
 /* The keyboard's focus rings are greys of our own, never the engine's,
    which is drawn in the system's accent colour (blue on a Mac; B56):
    no colour in our interface. */
-button:focus-visible, #downloads.keyboard:focus { outline: 2px solid var(--focus); outline-offset: -2px; }
+button:focus-visible, #downloads.keyboard:focus, #menu.keyboard:focus { outline: 2px solid var(--focus); outline-offset: -2px; }
 #rows[aria-expanded="true"] { background: var(--hover); }
 /* The shield (D130, D154, D171), a button of the bar right of the address
    field, the first there: the trust switch for the whole open web, not a
@@ -84,12 +84,19 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
    (assets/chrome/downloads.html; ui.md, downloads_panel), not part of
    this page. */
 #downloads[aria-expanded="true"] { background: var(--hover); }
+/* The ☰ menu (D180): the bar's last control on Linux, which has no menu
+   bar; the menu it opens is a view of its own over the page
+   (assets/chrome/popup.html; ui.md, popup_panel). The Mac's bar has none:
+   its menus are the menu bar's. Whether it is there is the system's
+   (menuButton), so it never comes or goes in a run. */
+#menu[aria-expanded="true"] { background: var(--hover); }
 [hidden] { display: none !important; }
 </style>
 </head>
 <body>
 <!-- The bar, left to right (D171): the rows-pane button, Back, Forward,
-     Reload, Home, New, the address field, the shield, Downloads. The document's
+     Reload, Home, New, the address field, the shield, Downloads, and on
+     Linux the ☰ menu (D180). The document's
      order is the bar's, so the keyboard reaches them in the order seen. -->
 <nav aria-label="Navigation bar">
   <!-- The rows pane's button (D180): a sidebar, a window outline with a
@@ -138,6 +145,9 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   <button id="downloads" type="button" aria-label="Downloads" aria-expanded="false">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>
   </button>
+  <button id="menu" type="button" aria-label="Menu" title="Menu" aria-haspopup="menu" aria-expanded="false" hidden>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14"/><path d="M5 12h14"/><path d="M5 17h14"/></svg>
+  </button>
 </nav>
 <div id="notice-live" role="status" aria-live="polite" data-mako-text></div>
 <section id="notice-panel" aria-label="Notice" hidden>
@@ -155,9 +165,12 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   const [before, domain, after] = display.children;
   let state = { url: "", before: "", domain: "", after: "", loading: false, canGoBack: false, canGoForward: false,
     notice: "", paneOpen: false, terminal: false, folder: "", emptyPage: false, nothingShown: false, trusted: false,
-    refused: false, canReload: false, canGoHome: false, settings: false };
+    refused: false, canReload: false, canGoHome: false, settings: false, menuButton: false };
   // Whether the downloads panel is open (`window.mako.downloadsOpen`).
   let downloadsOpen = false;
+  // What the popup shows, if anything (`window.mako.popupOpen`): "menu",
+  // "clear-data" or "shortcuts", or null.
+  let popupOpen = null;
   // Shown when no row is selected, the empty view (D54). Provisional, pending the owner's choice.
   const NOTHING_SHOWN_HINT = "Type an address, or click New";
 
@@ -218,6 +231,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     const kind = state.terminal ? "terminal" : state.settings ? "settings" : state.emptyPage ? "launcher" : "page";
     for (const k of ["page", "terminal", "launcher", "settings"]) $("kind-" + k).toggleAttribute("hidden", k !== kind);
     $("rows").setAttribute("aria-expanded", String(state.paneOpen));
+    $("menu").hidden = !state.menuButton;
     $("back").disabled = !state.canGoBack;
     $("forward").disabled = !state.canGoForward;
     $("home").disabled = !state.canGoHome;
@@ -272,6 +286,19 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     // loses the keyboard.
     focusDownloads() {
       const b = $("downloads");
+      b.classList.add("keyboard");
+      b.focus();
+    },
+    // What the popup shows (D180), as Rust holds it: the ☰ button shows
+    // whether its menu is open, and a press elsewhere in the bar closes it.
+    popupOpen(open) {
+      popupOpen = open;
+      $("menu").setAttribute("aria-expanded", String(open === "menu"));
+    },
+    // The menu closed on Escape: the keyboard comes back to its button,
+    // with its ring, as for the downloads panel (focusDownloads).
+    focusMenu() {
+      const b = $("menu");
       b.classList.add("keyboard");
       b.focus();
     },
@@ -357,11 +384,16 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   // button, the button's own click opens or closes it instead.
   document.addEventListener("pointerdown", (e) => {
     if (downloadsOpen && !$("downloads").contains(e.target)) send({ type: "close-downloads" });
+    // And so the open popup: the ☰ menu on a press anywhere but its
+    // button, whose click closes it itself, and a panel it opened on any.
+    if (popupOpen && !(popupOpen === "menu" && $("menu").contains(e.target))) send({ type: "close-popup" });
   }, true);
 
   $("rows").addEventListener("click", () => send({ type: "toggle-pane" }));
   $("downloads").addEventListener("click", () => send({ type: "toggle-downloads" }));
   $("downloads").addEventListener("blur", () => $("downloads").classList.remove("keyboard"));
+  $("menu").addEventListener("click", () => send({ type: "toggle-menu" }));
+  $("menu").addEventListener("blur", () => $("menu").classList.remove("keyboard"));
   $("new").addEventListener("click", () => send({ type: "new" }));
   $("home").addEventListener("click", () => send({ type: "home" }));
   $("back").addEventListener("click", () => send({ type: "back" }));
