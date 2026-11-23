@@ -144,7 +144,7 @@ impl Container {
         builder.build_as_child(&*self.window)
     }
 
-    pub fn keep_clear(&self, _clear: Option<Rect>) {}
+    pub fn keep_clear(&self, _clear: [Option<Rect>; 2]) {}
 
     pub fn outline(&self, outline: Option<Outline>) {
         use tao::platform::macos::WindowExtMacOS;
@@ -784,6 +784,232 @@ other pages of its row or to the bar.
 impl Container {
     pub fn set_focusable(&self, _view: &WebView, _on: bool) {}
 }
+```
+
+## Find, zoom and printing
+
+WKWebView's own find, zoom and printing (D139), by public API only
+(D160). The zoom is wry's (`WebView::zoom`, which sets WKWebView's
+`pageZoom`, macOS 11), so nothing of it is here.
+
+**Find.** WKWebView has no public find bar of its own on macOS: its find
+interaction (`findInteractionEnabled`, `findInteraction`, which shows
+UIKit's find navigator) is iOS's and iPadOS's only, and the NSTextFinder
+support Safari's find bar is built on is WebKit's private interface
+(`_usePlatformFindUI`, the text finder client's asynchronous find). So
+the bar is the browser's own, as on Linux (`ui::FindBar`,
+`assets/chrome/find.html`), and the engine finds by its public
+`findString:withConfiguration:completionHandler:` (macOS 11), with a
+`WKFindConfiguration`: case-insensitive, wrapping round, forwards or
+backwards. The engine moves to the match and selects it, and answers
+whether it found one (`WKFindResult`'s `matchFound`), sent as the
+view's `Found` naming the text it was asked for (`ui::FindAnswer`; each
+call has its own completion handler); it doesn't count
+matches, so the bar says "No matches" or nothing (`ui::FindState`).
+`search` and `step` are the same search, `step` backwards for Previous:
+each looks from the current selection, which a search leaves on the
+match. `end` has nothing to take off the page: the public find draws no
+highlights but the selection, which stays, as Safari leaves its last
+match selected. `selected_text` reads the page's selection in a content
+world of the browser's own (`mako-find`), whose `getSelection` a page's
+script can't replace, as the full-screen exit's script runs (macOS 11),
+and sends it as the view's `Selection`.
+
+Unchecked on a Mac: all of this; the selectors are WebKit's public ones,
+by Apple's documentation.
+
+```rust
+pub struct Finder {
+    on: Rc<dyn Fn(mako::ui::FindAnswer)>,
+    on_text: Rc<dyn Fn(String)>,
+}
+
+impl Finder {
+    pub fn new(_view: &WebView, on: impl Fn(mako::ui::FindAnswer) + 'static, on_text: impl Fn(String) + 'static) -> Finder {
+        Finder { on: Rc::new(on), on_text: Rc::new(on_text) }
+    }
+
+    pub fn search(&self, view: &WebView, text: &str) {
+        self.find(view, text, false);
+    }
+
+    pub fn step(&self, view: &WebView, text: &str, forward: bool) {
+        self.find(view, text, !forward);
+    }
+
+    pub fn end(&self, _view: &WebView) {}
+
+    fn find(&self, view: &WebView, text: &str, backwards: bool) {
+        let webview: Retained<WKWebView> = Retained::into_super(view.webview());
+        let (on, asked) = (self.on.clone(), text.to_string());
+        let done = RcBlock::new(move |result: *mut AnyObject| {
+            let found: bool = !result.is_null() && unsafe { msg_send![result, matchFound] };
+            on(mako::ui::FindAnswer::Found { text: asked.clone(), found });
+        });
+        unsafe {
+            let config: Retained<AnyObject> = msg_send![objc2::class!(WKFindConfiguration), new];
+            let _: () = msg_send![&*config, setCaseSensitive: false];
+            let _: () = msg_send![&*config, setWraps: true];
+            let _: () = msg_send![&*config, setBackwards: backwards];
+            let _: () = msg_send![
+                &*webview,
+                findString: &*NSString::from_str(text),
+                withConfiguration: &*config,
+                completionHandler: &*done
+            ];
+        }
+    }
+
+    pub fn selected_text(&self, view: &WebView) {
+        let webview: Retained<WKWebView> = Retained::into_super(view.webview());
+        let on = self.on_text.clone();
+        let done = RcBlock::new(move |value: *mut AnyObject, _error: *mut NSError| {
+            if value.is_null() {
+                return;
+            }
+            let text: bool = unsafe { msg_send![value, isKindOfClass: objc2::class!(NSString)] };
+            if text {
+                let value = unsafe { &*(value as *const NSString) };
+                on(value.to_string());
+            }
+        });
+        unsafe {
+            let world: *mut AnyObject = msg_send![objc2::class!(WKContentWorld), worldWithName: &*NSString::from_str("mako-find")];
+            let script = NSString::from_str("getSelection().toString()");
+            let _: () = msg_send![
+                &*webview,
+                evaluateJavaScript: &*script,
+                inFrame: std::ptr::null::<AnyObject>(),
+                inContentWorld: world,
+                completionHandler: &*done
+            ];
+        }
+    }
+}
+```
+
+**Printing** is WKWebView's print operation (`printOperationWithPrintInfo:`,
+macOS 11) with the shared print info, run as a sheet on the page's window
+(`runOperationModalForWindow:delegate:didRunSelector:contextInfo:`),
+AppKit's print panel, as Safari prints. The sheet doesn't block: the
+browser goes on while it is up, and its menus with it, so ⌘P could come
+again, and the page's row could close (⌘W, or the page closing itself),
+while it is up (review round 1). So:
+
+- Print does nothing while the window has a sheet attached
+  (`attachedSheet`): one print sheet at a time, as Safari, whose Print
+  item is greyed then (`printing`, which main's menus could read; T5
+  logs the press as `skipped` instead).
+- The sheet's delegate (`PrintDone`) holds the page's web view until the
+  sheet and the printing it starts are done (`printOperationDidRun:…`),
+  so a page closed while its sheet is up is still there to print; the
+  operation keeps its own printing view of it besides, by AppKit's rule
+  that an operation keeps its view, but whether WebKit's printing view
+  keeps the web view is not public. The delegate is held by the view
+  itself, as an associated object, until the sheet ends (AppKit doesn't
+  keep a sheet's delegate).
+- The operation's view is given the web view's size before it runs
+  (`setFrame:`): a WKWebView's print operation run as it comes has been
+  reported (wry's and Tauri's users, on the web; not checked here) to
+  print blank pages, and giving its view a frame is the fix those
+  reports give. wry's own `print` sets the margins to zero and doesn't
+  set the frame; here the shared print info's margins are left as the
+  user last set them.
+
+The test log has `print-dialog` as it is run (`open`), as it is not run
+(`skipped`), and as it ends (`closed`, with whether it printed).
+Unchecked on a Mac: all of it.
+
+```rust
+pub fn printing(view: &WebView) -> bool {
+    let window: *mut AnyObject = unsafe { msg_send![&*view.webview(), window] };
+    !window.is_null() && {
+        let sheet: *mut AnyObject = unsafe { msg_send![window, attachedSheet] };
+        !sheet.is_null()
+    }
+}
+
+pub fn print(view: &WebView, id: &str) {
+    let webview: Retained<WKWebView> = Retained::into_super(view.webview());
+    if printing(view) {
+        crate::testlog::event!("print-dialog", { "entry": id, "state": "skipped" });
+        return;
+    }
+    unsafe {
+        let info: *mut AnyObject = msg_send![objc2::class!(NSPrintInfo), sharedPrintInfo];
+        let operation: *mut AnyObject = msg_send![&*webview, printOperationWithPrintInfo: info];
+        let window: *mut AnyObject = msg_send![&*webview, window];
+        if operation.is_null() || window.is_null() {
+            crate::testlog::event!("print-dialog", { "entry": id, "state": "skipped" });
+            return;
+        }
+        let printed: *mut AnyObject = msg_send![operation, view];
+        if !printed.is_null() {
+            let bounds: NSRect = msg_send![&*webview, bounds];
+            let _: () = msg_send![printed, setFrame: bounds];
+        }
+        let done = PrintDone::alloc().set_ivars(PrintIvars { id: id.to_string(), view: RefCell::new(Some(webview.clone())) });
+        let done: Retained<PrintDone> = msg_send![super(done), init];
+        objc2::ffi::objc_setAssociatedObject(
+            Retained::as_ptr(&webview) as *mut AnyObject,
+            PRINT_KEY.as_ptr().cast(),
+            Retained::as_ptr(&done) as *mut AnyObject,
+            objc2::ffi::OBJC_ASSOCIATION_RETAIN,
+        );
+        crate::testlog::event!("print-dialog", { "entry": id, "state": "open" });
+        let _: () = msg_send![
+            operation,
+            runOperationModalForWindow: window,
+            delegate: &*done,
+            didRunSelector: sel!(printOperationDidRun:success:contextInfo:),
+            contextInfo: std::ptr::null_mut::<c_void>()
+        ];
+    }
+}
+```
+
+`PrintDone` is the sheet's delegate: it holds the page's web view, and
+when the sheet and its printing are done, logs it and lets the view go,
+and itself with it (the association is cleared). Clearing the
+association may release the delegate's last other hold on itself, in
+the middle of its own method: so it holds itself (`_keep`) until the
+method returns, and takes the view out of its cell in a statement of its
+own, so no borrow of its fields is alive when it may go (review round
+2).
+
+```rust
+struct PrintIvars {
+    id: String,
+    view: RefCell<Option<Retained<WKWebView>>>,
+}
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[name = "MakoPrintDone"]
+    #[ivars = PrintIvars]
+    struct PrintDone;
+
+    impl PrintDone {
+        #[unsafe(method(printOperationDidRun:success:contextInfo:))]
+        fn did_run(&self, _operation: *mut AnyObject, success: objc2::runtime::Bool, _context: *mut c_void) {
+            crate::testlog::event!("print-dialog", { "entry": self.ivars().id, "state": "closed", "response": if success.as_bool() { "print" } else { "cancel" } });
+            let _keep: Retained<PrintDone> = self.retain();
+            let view = self.ivars().view.borrow_mut().take();
+            if let Some(view) = view {
+                unsafe {
+                    objc2::ffi::objc_setAssociatedObject(
+                        Retained::as_ptr(&view) as *mut AnyObject,
+                        PRINT_KEY.as_ptr().cast(),
+                        std::ptr::null_mut(),
+                        objc2::ffi::OBJC_ASSOCIATION_RETAIN,
+                    );
+                }
+            }
+        }
+    }
+);
+
+static PRINT_KEY: [u8; 1] = [0];
 ```
 
 ## The keys
@@ -5809,8 +6035,10 @@ outside an app bundle is its file's name. The app menu's own title is
 never shown: macOS puts the application's name there.
 
 The browser's own commands (D166, D180) are items too, in the menus
-D180 lists them in, after the Edit menu: File, View, History and Window,
-as `ui::MENUS` lists them, each item titled as the UI says and with its
+D180 lists them in, after the app menu: File, Edit, View, History and
+Window, as `ui::MENUS` lists them, in the menu bar's order (T5: before
+it, the Edit menu came before File); the Edit menu's (Find… and the
+rest, T5) after the Mac's own editing items and a separator, each item titled as the UI says and with its
 command's key (`ui::chord`, as muda's accelerator, `accelerator`), and
 its menu id the command's name (`ui::Command::name`). Choosing one, by
 its key or the pointer, sends muda's menu event, which the handler set
@@ -5826,8 +6054,10 @@ terminal (`ui::route`; unchecked on a Mac). The Window menu is also
 AppKit's windows menu (`set_as_windows_menu_for_nsapp`), so AppKit adds
 its own items (the window list, and Minimize and the rest where it puts
 them, unchecked); Minimize and Zoom are muda's predefined items before
-Next and Previous row. T9 adds D180's other items (Settings…, Print…,
-Find, zoom, Clear Browsing Data…, Help) the same way.
+Next and Previous row. T5 added Print…, Find… with Find Next, Find
+Previous and Use Selection for Find, and Zoom In, Zoom Out and Actual
+Size; T9 adds D180's other items (Settings…, Clear Browsing Data…, Help)
+the same way.
 
 Settings… (and the Home address it would hold) are T9's.
 
@@ -5897,10 +6127,13 @@ pub fn menu_bar(name: &str, proxy: tao::event_loop::EventLoopProxy<super::AppEve
         ],
     )
     .expect("Edit menu");
-    let menu = Menu::with_items(&[&app, &edit]).expect("menu bar");
+    let menu = Menu::with_items(&[&app]).expect("menu bar");
     let mut items = Vec::new();
     for (title, entries) in mako::ui::MENUS {
-        let submenu = Submenu::new(*title, true);
+        let submenu = if *title == "Edit" { edit.clone() } else { Submenu::new(*title, true) };
+        if *title == "Edit" {
+            submenu.append(&PredefinedMenuItem::separator()).expect("separator");
+        }
         if *title == "Window" {
             submenu.append(&PredefinedMenuItem::minimize(None)).expect("Minimize");
             submenu.append(&PredefinedMenuItem::maximize(None)).expect("Zoom");
@@ -5910,7 +6143,7 @@ pub fn menu_bar(name: &str, proxy: tao::event_loop::EventLoopProxy<super::AppEve
             match entry {
                 None => submenu.append(&PredefinedMenuItem::separator()).expect("separator"),
                 Some(command) => {
-                    let item = MenuItem::with_id(command.name(), command.name(), false, Some(accelerator(*command)));
+                    let item = MenuItem::with_id(command.name(), command.name(), false, accelerator(*command));
                     submenu.append(&item).expect("menu item");
                     items.push((*command, item));
                 }
@@ -5949,17 +6182,18 @@ impl MenuBar {
 }
 ```
 
-`accelerator` is a command's key as muda's accelerator: the UI's chord
+`accelerator` is a command's key as muda's accelerator, if it has one
+(every command has one on the Mac): the UI's chord
 (`ui::chord`, the Mac's), its modifiers as muda's (⌘ is `META`, muda's
 name for it), its key as the physical key that types it on a US layout
 (muda's `Code`; muda gives AppKit the character, so AppKit matches it on
 the user's layout).
 
 ```rust
-fn accelerator(command: mako::ui::Command) -> muda::accelerator::Accelerator {
+fn accelerator(command: mako::ui::Command) -> Option<muda::accelerator::Accelerator> {
     use mako::ui::Key;
     use muda::accelerator::{Accelerator, Code, Modifiers};
-    let chord = mako::ui::chord(mako::ui::System::Mac, command);
+    let chord = mako::ui::chord(mako::ui::System::Mac, command)?;
     let mut mods = Modifiers::empty();
     for (on, m) in [
         (chord.mods.ctrl, Modifiers::CONTROL),
@@ -5982,11 +6216,18 @@ fn accelerator(command: mako::ui::Command) -> muda::accelerator::Accelerator {
         Key::Char('w') => Code::KeyW,
         Key::Char('r') => Code::KeyR,
         Key::Char('h') => Code::KeyH,
+        Key::Char('p') => Code::KeyP,
+        Key::Char('f') => Code::KeyF,
+        Key::Char('g') => Code::KeyG,
+        Key::Char('e') => Code::KeyE,
+        Key::Char('=') => Code::Equal,
+        Key::Char('-') => Code::Minus,
+        Key::Char('0') => Code::Digit0,
         Key::Char('.') => Code::Period,
         Key::Char('[') => Code::BracketLeft,
         Key::Char(']') => Code::BracketRight,
         Key::Char(other) => unreachable!("no Mac key is {other:?} (ui::chord)"),
     };
-    Accelerator::new(mods, code)
+    Some(Accelerator::new(mods, code))
 }
 ```

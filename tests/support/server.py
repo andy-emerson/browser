@@ -2649,6 +2649,36 @@ def make_handler(port):
                     f"{take}</script>"
                 )
                 self._send(200, "text/html", body.encode())
+            elif path == "/find":
+                # /find?name=N (M5 part 2 T5, D139): three "apple"s in one
+                # paragraph, at 0, 11 and 22, on a white page. It reports
+                # to the server, as /find-report?name=N&…, what the
+                # scenarios watch from outside the browser: its width in
+                # CSS pixels when it loads and on every resize (`w`, which
+                # the engine's zoom changes), where the selection starts in
+                # the paragraph whenever it changes (`at`, -1 elsewhere,
+                # with its text, `sel`: the engine's find selects the
+                # match), and each key pressed in it (`key`). A double
+                # click asks for full screen with &fs=1 (`fs`, 1 granted, 0 refused).
+                from urllib.parse import parse_qs, urlsplit
+                query = parse_qs(urlsplit(self.path).query)
+                name, full = query.get("name", ["?"])[0], query.get("fs") == ["1"]
+                body = (
+                    f"<!doctype html><title>find {name}</title>"
+                    "<style>html, body { margin: 0; background: #fff; color: #000; font: 20px sans-serif; }"
+                    " p { margin: 8px; }</style><p id=t>apple one. apple two. apple three.</p><script>"
+                    f"const report = (q) => fetch('/find-report?name={name}&' + q, {{ keepalive: true }});"
+                    "const t = document.getElementById('t').firstChild;"
+                    "document.addEventListener('selectionchange', () => { const s = getSelection();"
+                    " const at = s.anchorNode === t ? Math.min(s.anchorOffset, s.focusOffset) : -1;"
+                    " report('at=' + at + '&sel=' + encodeURIComponent(s.toString())); });"
+                    "document.addEventListener('keydown', (e) => report('key=' + encodeURIComponent(e.key)));"
+                    "addEventListener('resize', () => report('w=' + innerWidth));"
+                    + ("document.addEventListener('dblclick', () => document.documentElement.requestFullscreen()"
+                       ".then(() => report('fs=1'), () => report('fs=0')));" if full else "") +
+                    "report('loaded=1&w=' + innerWidth);</script>"
+                )
+                self._send(200, "text/html", body.encode())
             elif path == "/anchor-src":
                 # The browser's anchoring script, for /anchor-sim.
                 root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
