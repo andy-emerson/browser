@@ -5413,11 +5413,11 @@ before the code (M5 part 2, T6), against this shape:
   the history of each commit, `commit(page, url, trusted, at)`, with the
   page's id, the address, the trust switch and the time in Unix seconds; of
   each title the page reports, `title(page, title)`; and of the end of the
-  page's load or of its view, `end(page)`. Each answers what it appended
+  page's view, `end(page)`. Each answers what it appended
   (`Appended`).
 - A trusted commit's visit waits for its title: it is appended at the
   first of its page's first title that isn't empty (with that title), the
-  load finishing or the view ending (`end`), the page's next commit, and
+  view ending (`end`), the page's next commit, and
   the history being dropped (the browser's end), each without a title.
 - Only `http`, `https` and `file` addresses are recorded.
 - The time is written as a TOML offset date-time, which is RFC 3339, in
@@ -5537,7 +5537,7 @@ fn the_file_is_only_appended() {
 ### Untrusted visits are never written
 
 An untrusted commit is never written, whatever follows it: its title, the
-end of its load, the next commit, the history's end. No file is made. A
+end of its view, the next commit, the history's end. No file is made. A
 trusted visit after it is the only one written. This fails if any
 untrusted visit reaches the file.
 
@@ -5569,7 +5569,7 @@ fn untrusted_visits_are_never_written() {
 
 A visit is written once: at its first title that isn't empty; a later
 title doesn't write it again. Without a title it is written, with no
-`title` key, at the first of the end of its load or view (`end`), the
+`title` key, at the first of the end of its view (`end`), the
 page's next commit, and the history's end; `end` with nothing waiting
 writes nothing. Visits of two pages wait apart. This fails if a visit is
 written twice, lost, or given another page's title.
@@ -5595,7 +5595,7 @@ fn each_visit_is_written_once_at_its_title_or_its_end() {
         assert!(matches!(history.title("e3", "C"), Appended::Written(_)), "e3's visit waits apart from e1's");
         match history.end("e1") {
             Appended::Written(v) => assert_eq!(v.url, "https://d.test/"),
-            _ => panic!("the load's end writes it"),
+            _ => panic!("the view's end writes it"),
         }
         history.commit("e5", "https://e.test/", true, 5);
     }

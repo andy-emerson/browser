@@ -269,6 +269,8 @@ once the loop has ended, when there is no one left to tell.
   next view gets;
 - `file`, the navigator's file (`ui::NavigatorFile`), described under
   "Saving the navigator";
+- `history`, the history of trusted visits (`ui::History`, D168),
+  described under "Trust";
 - `lists`, the block lists' rules and their progress (`Lists`, under
   "Block lists");
 - `downloads`, which follows every content view's downloads and cancels
@@ -295,6 +297,7 @@ struct Browser {
     may_full_screen: Rc<RefCell<Option<String>>>,
     maker: Maker,
     file: ui::NavigatorFile,
+    history: ui::History,
     lists: Lists,
     downloads: wrapper::Downloads,
     #[cfg(feature = "test-hooks")]
@@ -322,6 +325,8 @@ can't be reached. So what building a content view takes is kept apart, in
 - `next_gen`, the generation the next view gets, for every view;
 - `born`, the new pages' views built and not yet given a row, which
   `Browser::adopt` takes;
+- `saved`, the store trusted pages keep their site data in, saved in the
+  data folder (`wrapper::SavedStore`, D167, under "Trust");
 - `trusted`, the trust switch (D154, under "Trust"), and `lists`, the
   block lists' rules in force (under "Block lists"), shared with the
   browser's own, so that every content view, a new page's too, takes its
@@ -343,6 +348,7 @@ struct Maker {
     ids: ui::Ids,
     next_gen: Rc<std::cell::Cell<u64>>,
     born: Rc<RefCell<Vec<Born>>>,
+    saved: Rc<wrapper::SavedStore>,
     trusted: Rc<std::cell::Cell<bool>>,
     lists: Rc<RefCell<Option<Rc<RuleSet>>>>,
     stores: Rc<RefCell<Vec<std::rc::Weak<Store>>>>,
@@ -491,8 +497,14 @@ struct TerminalView {
 `launch` gets everything the browser needs before it shows anything, in
 this order: the container for the views, the data folder with the old
 site-data folder deleted, the content rules, the block lists' rules kept
-from before (`Lists::open`), and the navigator from its
-file (`ui::NavigatorFile::read`), logging a damaged file set aside. The
+from before (`Lists::open`), the navigator from its
+file (`ui::NavigatorFile::read`), logging a damaged file set aside, and
+the history of trusted visits (`ui::History::open`), logging a damaged
+file set aside too; the pane's notice says what each set aside. The
+store trusted pages keep their site data in (`wrapper::SavedStore`) is
+named here, in the data folder, and made only when a trusted page or a
+clear first needs it, so a run that is never trusted writes nothing of
+it. The
 trust switch starts untrusted, at every launch: it is never stored (D154).
 Then
 it builds the bar, the pane and the dividers, each of which sends each
@@ -522,7 +534,15 @@ impl Browser {
         if let Some(a) = &aside {
             testlog::event!("navigator-damaged", { "kept": a.kept, "saving": a.saving });
         }
-        let notice = [move_notice, aside.map(|a| a.notice)].into_iter().flatten().collect::<Vec<_>>().join(" ");
+        let (history, history_aside) = ui::History::open(&data);
+        if let Some(a) = &history_aside {
+            testlog::event!("history-damaged", { "kept": a.kept, "recording": a.saving });
+        }
+        let notice = [move_notice, aside.map(|a| a.notice), history_aside.map(|a| a.notice)]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" ");
         let bar = wrapper::build_bar(&container, proxy.clone()).expect("navigation bar");
         let pane = wrapper::build_pane(&container, proxy.clone()).expect("menu pane");
         let dividers = (0..ui::MAX_PAGES - 1)
@@ -547,6 +567,7 @@ impl Browser {
             ids: ui.rows.ids(),
             next_gen: Rc::new(std::cell::Cell::new(1)),
             born: Rc::default(),
+            saved: Rc::new(wrapper::SavedStore::new(&data, &downloads)),
             trusted: Rc::new(std::cell::Cell::new(false)),
             lists: lists.installed.clone(),
             stores: Rc::default(),
@@ -568,6 +589,7 @@ impl Browser {
             may_full_screen: Rc::default(),
             maker,
             file,
+            history,
             downloads,
             #[cfg(feature = "test-hooks")]
             bar_ready: false,
@@ -595,7 +617,9 @@ folder. If the system gives no data folder (`dirs::data_dir`, which fails
 only without a home folder), the folder is the same name in the current
 folder, and nothing is moved: an old folder there isn't known to be the
 user's. The integration tests set `MAKO_DATA_DIR` so that each run starts
-from a folder of its own. Pages keep nothing there (D46).
+from a folder of its own. Untrusted pages keep nothing there (D46);
+trusted pages keep their site data there on Linux (`web-data`, D167), and
+their visits (`history.toml`, D168).
 
 `data_dir` gives the folder, and the notice for the pane if the folder
 from before the name couldn't be moved (below).
@@ -1259,7 +1283,9 @@ impl Browser {
 the page's running one. The larger cases have steps of their own, below. A
 change of address, history or loading updates the bar, and records the
 page's address. A title
-change is recorded the same way as an address. A refusal is shown in the
+change is recorded the same way as an address, and given to the history,
+which a visit waiting for its title takes (`ui::History`, under "Trust").
+A refusal is shown in the
 bar, behind its notice icon (D141), only if the page it came from is
 focused: the page went nowhere, so its address stays in the field, and
 the icon says why. A load that failed before it committed, of a kind the
@@ -1288,6 +1314,8 @@ impl Browser {
             ViewEvent::FullScreen(change) => self.full_screen_changed(id, change),
             ViewEvent::Closed => self.page_closed(id),
             ViewEvent::Title(title) => {
+                let appended = self.history.title(id, &title);
+                self.appended(id, appended);
                 if self.ui.rows.set_title(id, &title) {
                     self.push_pane();
                 }
@@ -1366,6 +1394,8 @@ nothing. An address the page changed while it loaded is shown only once
 the load finishes (see `shown_url`), so `finished` records it then. The
 cookie probe, a test hook, runs when a load finishes. Each commit is a
 page load, and a trigger of the block lists' check (D150, `check_lists`).
+Each commit is told to the history, with the switch and the time (under
+"Trust").
 
 ```rust
 impl Browser {
@@ -1381,6 +1411,8 @@ impl Browser {
     }
 
     fn committed(&mut self, id: &str, user: bool, url: &str) {
+        let appended = self.history.commit(id, url, self.maker.trusted.get(), visit_time());
+        self.appended(id, appended);
         self.from_launcher.remove(id);
         if self.commit_clears(id) {
             self.arrange();
@@ -1597,7 +1629,11 @@ shows the page tries again.
 
 Then the views are arranged, the navigator saved, and the bar and the pane
 told what changed. So every user action is saved at once. Dropping a
-page's view destroys it; dropping a terminal's ends its shell. A page that
+page's view destroys it, and with it an untrusted page's store, which is
+the view's own (D46, D167: a closed row's cookies go with it), unless a
+page it opened, which shares it, still lives; a visit of the page still
+waiting for its title is written (`ui::History::end`). Dropping a
+terminal's ends its shell. A page that
 was full screen when its view is dropped leaves full screen with it, and
 the main window is taken out of full screen on every platform; on Linux
 that is the window the page made full screen (on macOS it may be one the
@@ -1641,6 +1677,8 @@ impl Browser {
     }
 
     fn stop(&mut self, id: &str) {
+        let appended = self.history.end(id);
+        self.appended(id, appended);
         self.maker.governing.borrow_mut().remove(id);
         let was = self.running.remove(id);
         let typed_on_launcher = matches!(was, Some(Running::Launcher(_)))
@@ -1719,7 +1757,11 @@ switch as it is made, which it keeps for its life (its sign-in
 passwords are kept apart by it; `wrapper::build_content_view`). `content_view` returns the
 view with the rule store that governs it (`Maker::store_for`). Content views are built by
 `Maker` (above), a new page's too (`opener`, under "New pages"), and
-`maker.gen` hands out the generations.
+`maker.gen` hands out the generations. The view's site data is kept as
+the switch says (D167, `wrapper::build_content_view`): trusted, in the
+saved store all trusted pages share (`saved`); untrusted, in a store of
+its own in memory (D46), whose end a test-hooks build logs
+(`watch_store`, under "Test hooks"); a new page's, in its opener's.
 
 ```rust
 impl Browser {
@@ -1758,7 +1800,8 @@ impl Maker {
         opener: Option<(&str, &NewWindowFeatures)>,
     ) -> Option<(WebView, Rc<Store>)> {
         let features = opener.map(|(_, f)| f);
-        let view = match wrapper::build_content_view(&self.container, to, nav.clone(), &self.downloads, features, self.new_window(id), self.trusted.get()) {
+        let trusted = self.trusted.get();
+        let view = match wrapper::build_content_view(&self.container, to, nav.clone(), &self.downloads, &self.saved, features, self.new_window(id), trusted) {
             Ok(v) => v,
             Err(e) => {
                 open_failed(id, "content view failed", e);
@@ -1767,6 +1810,9 @@ impl Maker {
         };
         wrapper::harden_content_view(&view);
         mock_capture(&view);
+        if !trusted && opener.is_none() {
+            watch_store(&view, id);
+        }
         let own = match wrapper::rule_store(&view) {
             Ok(own) => own,
             Err(e) => {
@@ -2850,6 +2896,100 @@ impl Browser {
             self.stop(&id);
         }
         self.apply();
+    }
+}
+```
+
+### What trusted mode keeps
+
+The switch also decides what a page keeps (D167, D168). Untrusted, each
+web page's view keeps its site data in a store of its own, in memory
+(D46), and a page it opens shares it (D126). The store goes with the last
+view that holds it, so an untrusted page's cookies go at the first of
+three: its row closes (its view is dropped, `stop`), the browser quits
+(memory is all it had), or the switch is flipped (every web page's view
+is ended and dropped, above). Nothing else holds such a store: a view
+whose page is ended at a flip is dropped at once, and one built and not
+yet given a row is given its row first, so it is ended with the rest. A
+download under way when its page goes is the engine's, and may keep what
+it needs of the store until it ends. A test-hooks build logs each
+untrusted store's end (`watch_store`, under "Test hooks").
+
+Trusted, every web page's view keeps its site data in one store that is
+saved: WebKit's own (`wrapper::SavedStore`), in the data folder on Linux
+and where WebKit keeps an app's on macOS. So trusted logins survive a
+restart, and nothing of the untrusted stores ever reaches it.
+
+While trusted, each visit is appended to the history (`ui::History`,
+D168): main tells it of every commit of a web page's view with the
+switch and the time (`visit_time`), of every title, and of the end of
+every view; untrusted visits are never written. What it wrote
+is logged (`history-visit`), and an append that failed is reported on
+standard error and in the test log, and the first failure of a run in the
+pane, as a failed save of the navigator is.
+
+```rust
+impl Browser {
+    fn appended(&mut self, id: &str, appended: ui::Appended) {
+        match appended {
+            ui::Appended::Nothing => {}
+            ui::Appended::Written(v) => {
+                testlog::event!("history-visit", { "entry": id, "url": v.url, "title": v.title });
+            }
+            ui::Appended::Failed { error, notice } => {
+                eprintln!("a visit couldn't be added to the history: {error}");
+                testlog::event!("history-failed", { "entry": id, "error": error.to_string() });
+                if let Some(notice) = notice {
+                    self.ui.set_pane_notice(notice);
+                    self.push_pane();
+                }
+            }
+        }
+    }
+}
+```
+
+A visit's time is the wall clock's, in whole seconds since the Unix
+epoch, read through the browser's one clock (`ui::Clock`, D138).
+
+```rust
+fn visit_time() -> u64 {
+    ui::Clock::unix_secs() as u64
+}
+```
+
+### Clearing what trusted mode keeps
+
+Clear Browsing Data… (D180) clears any of three things, each on its own:
+the history, the cookies or the cache. Untrusted pages keep nothing on
+disk, so each clears what trusted pages kept. `clear_history` removes the
+history's file (`ui::History::clear`); `clear_web_data` asks the engine to
+clear the saved store's cookies or its cache (`wrapper::SavedStore::clear`),
+and the engine answers when it is done. Each logs `cleared` with whether
+it worked, and a failure on standard error too. The menu item that will
+call them is T9's (D180); until then only the test hooks' `clear` step
+does (under "Test hooks"), so a plain build doesn't call them.
+
+```rust
+impl Browser {
+    #[allow(dead_code)]
+    fn clear_history(&mut self) {
+        let cleared = self.history.clear();
+        if let Err(e) = &cleared {
+            eprintln!("the history couldn't be cleared: {e}");
+        }
+        testlog::event!("cleared", { "what": "history", "ok": cleared.is_ok() });
+    }
+
+    #[allow(dead_code)]
+    fn clear_web_data(&self, what: wrapper::WebData) {
+        let name = what.name();
+        self.maker.saved.clear(what, move |cleared: Result<(), String>| {
+            if let Err(e) = &cleared {
+                eprintln!("the {name} couldn't be cleared: {e}");
+            }
+            testlog::event!("cleared", { "what": name, "ok": cleared.is_ok() });
+        });
     }
 }
 ```
@@ -4390,6 +4530,9 @@ message goes through. The targets are:
 - `wake`: a wake from sleep, sent to the event loop exactly as the
   system's wake is (`AppEvent::Wake`, see "Lifecycle triggers"), so every
   registered check runs once. Its message is ignored.
+- `clear`: clears what its message names, `history`, `cookies` or
+  `cache`, as Clear Browsing Data… will (D180, under "Trust"); any other
+  message does nothing.
 
 Any other target does nothing.
 
@@ -4431,6 +4574,12 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
         "wake" => {
             let _ = browser.proxy.send_event(AppEvent::Wake);
         }
+        "clear" => match message.as_str() {
+            Some("history") => browser.clear_history(),
+            Some("cookies") => browser.clear_web_data(wrapper::WebData::Cookies),
+            Some("cache") => browser.clear_web_data(wrapper::WebData::Cache),
+            _ => {}
+        },
         _ => {}
     }
 }
@@ -4735,6 +4884,33 @@ fn mock_capture(view: &WebView) {
     }
     #[cfg(not(feature = "test-hooks"))]
     let _ = view;
+}
+```
+
+### An untrusted store's end
+
+`watch_store` logs, in a test-hooks build, an untrusted page's own store
+as its view is made (`untrusted-store`, with the page and the store's
+number in the run) and again when the engine has freed it
+(`untrusted-store-freed`, with the same number), so the tests can see that
+a closed row's or a flipped page's cookies are gone with their store, not
+only out of sight (D167). The platform watches the store
+(`wrapper::on_store_freed`); on macOS it watches nothing, and the view's
+own end is logged instead (`view-freed`, `macos.md`), the store being the
+view's configuration's. A plain build watches nothing.
+
+```rust
+fn watch_store(view: &WebView, id: &str) {
+    #[cfg(feature = "test-hooks")]
+    {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let store = NEXT.fetch_add(1, Ordering::Relaxed);
+        testlog::event!("untrusted-store", { "entry": id, "store": store });
+        wrapper::on_store_freed(view, move || testlog::event!("untrusted-store-freed", { "store": store }));
+    }
+    #[cfg(not(feature = "test-hooks"))]
+    let _ = (view, id);
 }
 ```
 

@@ -290,7 +290,9 @@ under "Dialogs"), `judge`, how a download chosen from
 the link menu is judged (under "Downloading from the link menu"), and `on_failed`, what to do when the main frame's load fails, given the
 address that failed.
 The view is built, then its downloads followed (`Downloads::watch`, under
-"Downloads"; a new page's are its opener's, below), given the failure
+"Downloads"; a new page's are its opener's, below, and a trusted page's
+the saved store's, which are followed once, as the store is made, under
+"The saved store"), given the failure
 hook, its drops watched (`watch_drops`, under "Watching drops on a
 page"), its dialogs (`watch_dialogs`, under "Dialogs") and its link menu
 (`watch_link_menu`), before it loads anything,
@@ -370,7 +372,7 @@ pub fn build_content(
         None => builder,
     };
     let view = container.build(builder)?;
-    if opener.is_none() {
+    if opener.is_none() && !trusted {
         downloads.watch(&view);
     }
     add_anchoring(&view)?;
@@ -576,6 +578,99 @@ fn add_anchoring(view: &WebView) -> wry::Result<()> {
     );
     manager.add_script(&script);
     Ok(())
+}
+```
+
+## The saved store
+
+Trusted pages share one WebKit context, whose website-data manager saves
+what pages keep in the store's folder (D167): wry's `WebContext` made with
+that folder, which gives its manager the folder for both its data and its
+cache, and which every trusted view is built on (`wrapper/mod.md`). wry
+keeps the context's WebKit object to itself (its `WebContextExt` is
+private in wry 0.57.1), and the store needs it: to follow its downloads,
+to choose how its cookies are kept, and to clear it, a clear perhaps
+coming before any trusted page. So the store makes a view of its own on
+the context at once, the anchor, whose WebKit object gives the context's.
+The anchor is placed in a container of its own that is in no window, is
+never given an address, and so loads nothing and starts no web process; it
+has no handlers, and its developer tools are off, as every view's are. It
+and its container are kept with the context to the end.
+
+WebKit keeps a manager's cookies in memory unless told where to save them;
+wry tells it, in a text file (`cookies`). The store tells it again, before
+any page has loaded: in `cookies.sqlite`, SQLite, WebKit's own default
+where it has one (the GTK 4 API's network session). The context announces
+every download a trusted page starts, so the store follows them here,
+once (`Downloads::watch_context`), and `build_content` doesn't follow a
+trusted page's again. wry's own download hook is still given to each
+trusted view, and wry adds it to the shared context each time, so a
+download there asks each hook added; the first answers, with the same
+answer each would give (`in_downloads_folder`), and the rest aren't
+asked. The hooks stay until the browser ends, one for every trusted page
+built.
+
+```rust
+pub struct SavedContext {
+    wry: wry::WebContext,
+    engine: webkit2gtk::WebContext,
+    _anchor: WebView,
+    _home: gtk::Fixed,
+}
+
+pub fn saved_context(dir: &Path, downloads: &Downloads) -> wry::Result<SavedContext> {
+    use webkit2gtk::{CookieManagerExt, CookiePersistentStorage, WebsiteDataManagerExt};
+    let mut wry = wry::WebContext::new(Some(dir.to_path_buf()));
+    let home = gtk::Fixed::new();
+    let anchor = WebViewBuilder::new_with_web_context(&mut wry).with_devtools(false).build_gtk(&home)?;
+    let engine = anchor.webview().context().ok_or(wry::Error::InitScriptError)?;
+    if let Some(cookies) = engine.website_data_manager().and_then(|m| m.cookie_manager()) {
+        cookies.set_persistent_storage(&dir.join("cookies.sqlite").to_string_lossy(), CookiePersistentStorage::Sqlite);
+    }
+    downloads.watch_context(&engine);
+    Ok(SavedContext { wry, engine, _anchor: anchor, _home: home })
+}
+```
+
+`wry` lends wry's context, for a trusted view to be built on. `clear`
+asks the manager to clear all its cookies, or its cache (the disk cache
+and the web processes' memory caches), of any age (a time span of 0, all
+of it), and calls `done` with the engine's answer.
+
+```rust
+impl SavedContext {
+    pub fn wry(&mut self) -> &mut wry::WebContext {
+        &mut self.wry
+    }
+
+    pub fn clear(&self, what: super::WebData, done: impl FnOnce(Result<(), String>) + Send + 'static) {
+        use webkit2gtk::{WebsiteDataManagerExtManual, WebsiteDataTypes};
+        let types = match what {
+            super::WebData::Cookies => WebsiteDataTypes::COOKIES,
+            super::WebData::Cache => WebsiteDataTypes::DISK_CACHE | WebsiteDataTypes::MEMORY_CACHE,
+        };
+        match self.engine.website_data_manager() {
+            Some(manager) => {
+                manager.clear(types, glib::TimeSpan(0), None::<&gio::Cancellable>, move |r| done(r.map_err(|e| e.to_string())))
+            }
+            None => done(Err("the saved store has no website-data manager".to_string())),
+        }
+    }
+}
+```
+
+In a test-hooks build, `on_store_freed` calls `freed` when an untrusted
+page's own store is freed: its view's context's website-data manager,
+which holds the page's site data (D46), is watched with a weak reference,
+which GLib calls as the object is finalized. Main calls it for a view
+with a store of its own only (an untrusted page not opened by another).
+
+```rust
+#[cfg(feature = "test-hooks")]
+pub fn on_store_freed(view: &WebView, freed: impl FnOnce() + 'static) {
+    if let Some(manager) = view.webview().context().and_then(|c| c.website_data_manager()) {
+        let _ = manager.add_weak_ref_notify_local(freed);
+    }
 }
 ```
 
@@ -1756,10 +1851,13 @@ pub struct Downloads {
 }
 ```
 
-`watch` follows a content view's downloads: each view has a WebKit context
-of its own (it is incognito, D46), but a new page, which shares its
-opener's ("Building a content view"), and the context announces every
-download it starts, from the page or from an address loaded in it.
+`watch` follows a content view's downloads: each untrusted view has a
+WebKit context of its own (it is incognito, D46), but a new page, which
+shares its opener's ("Building a content view"), and the context
+announces every download it starts, from the page or from an address
+loaded in it. `watch_context` follows a context's, given the context:
+the saved store's, which every trusted view shares, is followed so, once
+("The saved store").
 
 ```rust
 impl Downloads {
@@ -1769,7 +1867,12 @@ impl Downloads {
     }
 
     fn watch(&self, view: &WebView) {
-        let Some(context) = view.webview().context() else { return };
+        if let Some(context) = view.webview().context() {
+            self.watch_context(&context);
+        }
+    }
+
+    fn watch_context(&self, context: &webkit2gtk::WebContext) {
         let me = self.clone();
         context.connect_download_started(move |_, download| me.follow(download));
     }
@@ -3499,7 +3602,8 @@ In a test-hooks build macOS logs each content view's `view-built` and
 `view-freed`, so the manual check can see that an ended page's view is
 freed (`macos.md`, "Freed views"). On Linux the trust flip's page ends
 with its web process (`end_page`, measured by `trust-switch-loads`), and
-nothing is logged.
+no view's end is logged; an untrusted page's own store's end is
+(`on_store_freed`, under "The saved store").
 
 ## Termination signals
 

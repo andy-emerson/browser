@@ -860,6 +860,76 @@ provisional).
 pub const LOADS_FOLDERS: bool = false;
 ```
 
+## The saved store
+
+Trusted pages share WebKit's default website-data store
+(`WKWebsiteDataStore.defaultDataStore`, D167), which WebKit saves where it
+keeps an app's site data, under `~/Library/WebKit`, in its own format.
+wry 0.57.1 gives a view that store when it is built neither incognito nor
+with a store identifier, as every trusted view is (on wry's context,
+`wrapper/mod.md`). A store of Mako's own by identifier
+(`dataStoreForIdentifier:`) needs macOS 14, and Mako supports 13 (D155),
+so the default store is the one. The context is wry's own, holding
+nothing the store needs: wry's macOS code reads nothing of it but the
+schemes registered on it, and none are. Downloads are followed per view
+(`front_delegates`), as for every content view, so nothing is added for
+them. The folder is not used.
+
+```rust
+pub struct SavedContext {
+    wry: wry::WebContext,
+}
+
+pub fn saved_context(_dir: &Path, _downloads: &Downloads) -> wry::Result<SavedContext> {
+    Ok(SavedContext { wry: wry::WebContext::new(None) })
+}
+```
+
+`wry` lends wry's context, for a trusted view to be built on. `clear`
+asks the default store to remove all its cookies, or its cache (the disk
+cache and the memory cache), modified since the distant past (all of it),
+and calls `done` when WebKit's completion handler runs; WebKit reports no
+failure. Unbuilt and unchecked here: written on Linux, built on the Mac.
+
+```rust
+impl SavedContext {
+    pub fn wry(&mut self) -> &mut wry::WebContext {
+        &mut self.wry
+    }
+
+    pub fn clear(&self, what: super::WebData, done: impl FnOnce(Result<(), String>) + Send + 'static) {
+        use objc2_foundation::NSSet;
+        use objc2_web_kit::{WKWebsiteDataStore, WKWebsiteDataTypeCookies, WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache};
+        let Some(mtm) = MainThreadMarker::new() else {
+            return done(Err("the saved store is cleared on the main thread only".to_string()));
+        };
+        let types: Retained<NSSet<NSString>> = unsafe {
+            match what {
+                super::WebData::Cookies => NSSet::from_slice(&[WKWebsiteDataTypeCookies]),
+                super::WebData::Cache => NSSet::from_slice(&[WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache]),
+            }
+        };
+        let done = Cell::new(Some(done));
+        let block = RcBlock::new(move || {
+            if let Some(done) = done.take() {
+                done(Ok(()));
+            }
+        });
+        let store = unsafe { WKWebsiteDataStore::defaultDataStore(mtm) };
+        unsafe { store.removeDataOfTypes_modifiedSince_completionHandler(&types, &NSDate::distantPast(), &block) };
+    }
+}
+```
+
+In a test-hooks build, `on_store_freed` watches nothing on macOS: an
+untrusted page's own store is its view's configuration's, and the view's
+own end is logged (`view-freed`, below).
+
+```rust
+#[cfg(feature = "test-hooks")]
+pub fn on_store_freed(_view: &WebView, _freed: impl FnOnce() + 'static) {}
+```
+
 ## Freed views
 
 In a test-hooks build with a test log, each content view logs
