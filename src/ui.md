@@ -4056,15 +4056,21 @@ found, one line each, naming its key:
 - Otherwise each key is read on its own, and a value that can't be used
   is its default, with the reason: a Home address the address field would
   refuse (with the field's own reason, `Refused::reason`), a downloads
-  folder that isn't a full path, or that is there and Choose… would
-  refuse (`downloads_choice`: not writable, not a folder), a zoom that
-  isn't one of the levels, or a value of the wrong type. A key missing is its default, unreported (a
+  folder that isn't a full path, or that isn't simply not found and
+  Choose… would refuse (`downloads_choice`: not a folder, not writable,
+  or an I/O error reaching it, such as a path through a file or one the
+  user may not look in), a zoom that isn't one of the levels, or a value
+  of the wrong type. A key missing is its default, unreported (a
   file from before a setting existed). A key the format doesn't have is
   reported, and changes nothing.
 
-A downloads folder edited by hand that is there is checked as one chosen
-is (review round 1). One that isn't there at launch (a drive not plugged
-in) is no bad value but the user's choice, kept as read (review round 3):
+A downloads folder edited by hand is checked as one chosen is (review
+round 1), unless it is not found: only that, the system's own "not
+found", following links (`metadata`), is a missing folder (review round
+4), so a link to a drive not plugged in is kept, and any other error
+reaching it is refused with that error by `downloads_choice`. One not
+found at launch (a drive not plugged in) is no bad value but the user's
+choice, kept as read (review round 3):
 nothing is reported, and a change of another setting writes it back as
 it was, so the file is never set aside for it. While it is missing, at
 launch or since, each download passes it over for the system's folder
@@ -4098,7 +4104,9 @@ impl Settings {
                 },
                 ("downloads", toml::Value::String(d)) if d.is_empty() => None,
                 ("downloads", toml::Value::String(d)) if !Path::new(d).is_absolute() => Some("not a full path".to_string()),
-                ("downloads", toml::Value::String(d)) if std::fs::symlink_metadata(d).is_err() => {
+                ("downloads", toml::Value::String(d))
+                    if matches!(std::fs::metadata(d), Err(e) if e.kind() == std::io::ErrorKind::NotFound) =>
+                {
                     s.downloads = Some(PathBuf::from(d));
                     None
                 }
