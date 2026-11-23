@@ -27,7 +27,7 @@ button:disabled { opacity: 0.35; cursor: default; }
 /* The keyboard's focus rings are greys of our own, never the engine's,
    which is drawn in the system's accent colour (blue on a Mac; B56):
    no colour in our interface. */
-button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+button:focus-visible, #downloads.keyboard:focus { outline: 2px solid var(--focus); outline-offset: -2px; }
 #rows[aria-expanded="true"] { background: var(--hover); }
 /* The shield (D130, D154, D171), a button of the bar right of the address
    field, the first there: the trust switch for the whole open web, not a
@@ -221,8 +221,18 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
       downloadsOpen = open;
       $("downloads").setAttribute("aria-expanded", String(open));
     },
-    // The panel closed on Escape (D172): the keyboard comes back to its button.
-    focusDownloads() { $("downloads").focus(); },
+    // The panel closed on Escape (D172): the keyboard comes back to its
+    // button, with its focus ring, as a keyboard user expects. The last
+    // press in this page was the mouse's (on the button), after which
+    // focus() draws no ring, and WebKitGTK 2.52 doesn't take focus()'s
+    // `focusVisible` (T3's review, round 3: the ring stayed undrawn), so
+    // the button is marked (`keyboard`) and draws the ring itself until it
+    // loses the keyboard.
+    focusDownloads() {
+      const b = $("downloads");
+      b.classList.add("keyboard");
+      b.focus();
+    },
     // The user acted elsewhere (in the side pane, or by a drop on the bar, M5 T12): the notice goes.
     clearNotice() { setNotice(""); },
     // Whether the notice panel is open, as Rust holds it (D141).
@@ -306,6 +316,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 
   $("rows").addEventListener("click", () => send({ type: "toggle-pane" }));
   $("downloads").addEventListener("click", () => send({ type: "toggle-downloads" }));
+  $("downloads").addEventListener("blur", () => $("downloads").classList.remove("keyboard"));
   $("new").addEventListener("click", () => send({ type: "new" }));
   $("back").addEventListener("click", () => send({ type: "back" }));
   $("forward").addEventListener("click", () => send({ type: "forward" }));

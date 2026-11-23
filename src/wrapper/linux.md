@@ -647,9 +647,33 @@ pub fn on_click(view: &WebView, on: impl Fn() + 'static) {
 }
 ```
 
+`watch_menus` follows a view's own right-click menu (WebKit's, for our
+views): whether one is up, from WebKit's `context-menu` (as it is about
+to show; returning `false` lets it show) to `context-menu-dismissed`.
+The menu takes GTK's grab, and the window is then reported as having
+lost the keyboard (tao's `Focused(false)`; seen in T3's review, round 3,
+on a right-click in the downloads panel), so main asks this before it
+takes a focus loss for the user leaving the window.
+
+```rust
+pub fn watch_menus(view: &WebView) -> Rc<Cell<bool>> {
+    let up: Rc<Cell<bool>> = Rc::default();
+    let (shown, gone) = (up.clone(), up.clone());
+    let webview = view.webview();
+    webview.connect_context_menu(move |_, _, _, _| {
+        shown.set(true);
+        false
+    });
+    webview.connect_context_menu_dismissed(move |_| gone.set(false));
+    up
+}
+```
+
 `on_dialog` gives a content view's dialogs what to call each time the
-page asks one (`push`), once it is queued and the panel settled; a view
-with no dialogs (a trusted view) is never asked one.
+page asks one (`push`), once it is queued and the panel settled. Every
+content view has its dialogs (`watch_dialogs`, which `build_content`
+runs for each, trusted or not); our own views have none, so for one of
+them `on_dialog` sets nothing, and none is ever asked.
 
 ```rust
 pub fn on_dialog(view: &WebView, on: impl Fn() + 'static) {

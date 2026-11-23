@@ -14004,8 +14004,9 @@ def downloads_panel_keys_and_closing():
       from Tab: round 3);
     - a dialog from a page in a row not shown (/alert-later, in row e5,
       let go once the panel is open) leaves it open (round 3);
-    - a right-click inside it (WebKit's own menu) leaves it open, and the
-      window never loses the keyboard for it (round 3);
+    - a right-click inside it (WebKit's own menu) leaves it open, though
+      the menu's grab is reported as the window losing the keyboard
+      (round 3);
     - Escape closes it and leaves the keyboard on the Downloads button,
       its focus ring drawn (round 3): a Space then (real keys) opens it
       again;
@@ -14169,8 +14170,9 @@ def downloads_panel_keys_and_closing():
     lost = [e["detail"] for e in ev if e["event"] == "window-focused" and e["detail"]["focused"] is False
             and t0 and t1 and t0 <= e["t"] <= t1]
     check(f"{label}: control: a right-click inside the panel showed a menu", bool(o.get("menu")), o.get("menu"))
-    check(f"{label}: a right-click inside the panel leaves it open, the window keeping the keyboard",
-          bool(o.get("right-sync")) and not shut and not lost, (shut, lost))
+    check(f"{label}: control: the right-click's menu took the window's keyboard (GTK's grab, reported as "
+          f"a focus loss): the case the panel must ride out", bool(lost), lost)
+    check(f"{label}: a right-click inside the panel leaves it open", bool(o.get("right-sync")) and not shut, shut)
     check(f"{label}: Escape closes it", bool(o.get("esc-closed")))
     check(f"{label}: ... and leaves the keyboard on the Downloads button, its focus ring drawn (read once it "
           f"has closed)", bool(o.get("esc-closed")) and o.get("esc-focus") == (True, True), o.get("esc-focus"))

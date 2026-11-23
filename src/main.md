@@ -249,7 +249,8 @@ once the loop has ended, when there is no one left to tell.
 
 - the window, and the platform container the views are placed in;
 - the event loop proxy, which every view and shell is given to send events;
-- the bar and pane views, the downloads panel's view (`panel`, D172), and
+- the bar and pane views, the downloads panel's view (`panel`, D172) and
+  whether its right-click menu is up (`panel_menu`, `wrapper::watch_menus`), and
   the dividers between the shown pages, one fewer than a row holds at
   most (`ui::MAX_PAGES`), each placed or hidden as the layout says;
 - `ui`, what the UI holds (`ui::Ui`): the navigator's rows, the pane's
@@ -288,6 +289,7 @@ struct Browser {
     bar: WebView,
     pane: WebView,
     panel: WebView,
+    panel_menu: Rc<std::cell::Cell<bool>>,
     dividers: Vec<wrapper::Divider>,
     ui: ui::Ui,
     running: HashMap<String, Running>,
@@ -569,6 +571,7 @@ impl Browser {
             proxy,
             bar,
             pane,
+            panel_menu: wrapper::watch_menus(&panel),
             panel,
             dividers,
             ui,
@@ -867,7 +870,10 @@ browser ends:
   it.
 - A resize rearranges the views (`resized`).
 - The window gaining or losing the keyboard is logged for the tests
-  (`window-focused`); losing it closes the downloads panel (D172).
+  (`window-focused`); losing it closes the downloads panel (D172), unless
+  the panel's own right-click menu is up (`panel_menu`): on Linux its
+  grab is reported as the window losing the keyboard, and a right-click
+  in the panel isn't the user leaving.
 - Messages from the bar, the pane and the downloads panel go to their
   handlers, a press on the pane closes the downloads panel
   (`close_downloads`, under "The downloads panel"), what was
@@ -907,7 +913,7 @@ impl Browser {
             Event::UserEvent(AppEvent::DividerPressed) => self.close_downloads(Handover::Page),
             Event::WindowEvent { event: WindowEvent::Focused(focused), .. } => {
                 testlog::event!("window-focused", { "focused": focused });
-                if !focused {
+                if !focused && !self.panel_menu.get() {
                     self.close_downloads(Handover::Page);
                 }
             }

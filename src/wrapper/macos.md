@@ -181,8 +181,11 @@ button's alone (the others have `rightMouseDragged:` and
 `otherMouseDragged:`, which the strip leaves to AppKit). The press and
 the release move nothing, as on Linux, where only motion moves the
 divider: a press alone would move the divider up to half its width, to
-centre it on the pointer (`ui::Ui::drag_divider`). The press calls
-`on_press`, as on Linux, which closes the downloads panel (D172). Both are kept from the
+centre it on the pointer (`ui::Ui::drag_divider`). A press of any button
+calls `on_press`, as on Linux, which closes the downloads panel (D172):
+the left's (`mouseDown:`), the right's (`rightMouseDown:`) and the
+others' (`otherMouseDown:`), which call nothing else, so they never
+drag; the strip keeps them from the content view too. Both are kept from the
 content view all the same, which would otherwise hear them (a view
 passes an event it doesn't handle on to its superview). The strip takes
 a press in a window that isn't the key window as well
@@ -263,6 +266,16 @@ define_class!(
 
         #[unsafe(method(mouseUp:))]
         fn mouse_up(&self, _event: &NSEvent) {}
+
+        #[unsafe(method(rightMouseDown:))]
+        fn right_mouse_down(&self, _event: &NSEvent) {
+            (self.ivars().on_press)();
+        }
+
+        #[unsafe(method(otherMouseDown:))]
+        fn other_mouse_down(&self, _event: &NSEvent) {
+            (self.ivars().on_press)();
+        }
     }
 );
 ```
@@ -497,6 +510,19 @@ fn add_anchoring(view: &WebView) -> wry::Result<()> {
 
 ## Which view was clicked
 
+`watch_menus` says whether one of a view's own menus is up, which on
+Linux matters because its grab is reported as the window losing the
+keyboard. On macOS a context menu leaves the window key, so a menu's
+being up is never asked about here: it answers "none", always.
+Unchecked on a Mac (T3's review, round 3): that a right-click in the
+downloads panel leaves it open.
+
+```rust
+pub fn watch_menus(_view: &WebView) -> Rc<Cell<bool>> {
+    Rc::default()
+}
+```
+
 A local event monitor sees every mouse press in the browser's windows
 before AppKit handles it, and reports the ones that land on this view:
 AppKit's own hit-test of the window's content view at the press
@@ -510,12 +536,14 @@ unchanged. The monitor holds the view weakly, so a view
 that is gone is never reported. The first press after the view is gone
 removes the monitor, which then releases its handler; until then the
 monitor costs one check per press. `monitor` holds the monitor for its own
-handler to remove. Seen on a Mac (M5's sessions of 2026-11-21 and 22):
-clicks in a page were reported (`view-clicked` in the test log), and a
-click into the other half of a pair moved the focus to it (step 116).
-Unchecked on a Mac: the monitor's removal after its view goes, and the
-hit-test (the review of T3, round 2): that a press on the downloads panel
-over a page is not reported as the page's (manual check, step 90).
+handler to remove. Seen on a Mac (M5's sessions of 2026-11-21 and 22),
+with the code before the hit-test: clicks in a page were reported
+(`view-clicked` in the test log), and a click into the other half of a
+pair moved the focus to it (step 116). Unchecked on a Mac under the
+hit-test (the review of T3, round 2): that clicks in a page are still
+reported, that step 116's focus move still happens, that a press on the
+downloads panel over a page is not reported as the page's (manual
+check, step 90), and the monitor's removal after its view goes.
 
 ```rust
 pub fn on_click(view: &WebView, on: impl Fn() + 'static) {
@@ -3135,9 +3163,14 @@ later view's own entry replaces it as that view is built. Entries are not
 taken out when their view goes: one small entry per content view built
 in the run. Unbuilt and unchecked on a Mac (T3's review, round 2).
 
+`Asking` is the map: what to call when a view's page asks a dialog, by
+the view's address, with the view held weakly.
+
 ```rust
+type Asking = std::collections::HashMap<usize, (objc2::rc::Weak<WKWebView>, Rc<dyn Fn()>)>;
+
 thread_local! {
-    static ASKED: RefCell<std::collections::HashMap<usize, (objc2::rc::Weak<WKWebView>, Rc<dyn Fn()>)>> = RefCell::default();
+    static ASKED: RefCell<Asking> = RefCell::default();
 }
 
 pub fn on_dialog(view: &WebView, on: impl Fn() + 'static) {
