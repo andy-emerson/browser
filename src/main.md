@@ -258,8 +258,9 @@ once the loop has ended, when there is no one left to tell.
   whether its right-click menu is up (`panel_menu`, `wrapper::watch_menus`),
   the popup's view (`popup`, D180: Linux's ☰ menu, Clear Browsing Data…
   and Keyboard Shortcuts; "The popup"), the state and size it was last
-  sent (`popup_sent`), that state's number (`popup_seq`), and whether its
-  page has drawn it, so it is on screen (`popup_shown`),
+  sent (`popup_sent`), that state's number (`popup_seq`), whether its
+  page has applied it, so it is on screen (`popup_shown`), and whether
+  its web process has ended since its page last loaded (`popup_dead`),
   the find bar's view (`finder`, D139; "Find, zoom and printing"), and
   the dividers between the shown pages, one fewer than a row holds at
   most (`ui::MAX_PAGES`), each placed or hidden as the layout says;
@@ -320,6 +321,7 @@ struct Browser {
     popup_sent: RefCell<Option<(Option<ui::PopupState>, Option<Rect>)>>,
     popup_seq: std::cell::Cell<u64>,
     popup_shown: std::cell::Cell<bool>,
+    popup_dead: std::cell::Cell<bool>,
     finder: WebView,
     dividers: Vec<wrapper::Divider>,
     ui: ui::Ui,
@@ -684,6 +686,7 @@ impl Browser {
             popup_sent: RefCell::new(None),
             popup_seq: std::cell::Cell::new(0),
             popup_shown: std::cell::Cell::new(false),
+            popup_dead: std::cell::Cell::new(false),
             finder,
             dividers,
             ui,
@@ -1543,10 +1546,15 @@ it is logged as `popup-message`.
   show the last frame it drew until it draws again.
 - **Its web process ends** (`AppEvent::PopupEnded`, from the engine,
   `wrapper::on_process_ended`; Linux only, `macos.md` says why): whatever
-  it showed is closed (`popup_ended`), as by its Escape (the keyboard
-  back to the ☰ button for the menu, to the page for a panel), so nothing
-  is left open off the window, or on it unanswering, and its page is
-  loaded again, which says it is ready as at launch. Nothing else tells
+  it showed, if anything, is closed (`popup_ended`), as by its Escape
+  (the keyboard back to the ☰ button for the menu, to the page for a
+  panel), so nothing is left open off the window, or on it unanswering;
+  with nothing open, nothing else is touched (an open downloads panel
+  stays). Its page is marked as gone (`popup_dead`) and loaded again at
+  the next open (`open_popup`), which it then shows once it says it is
+  ready and has laid the state out, as at launch: not at once, so a page
+  that keeps ending costs one load for each time the user opens it, never
+  a loop. Nothing else tells
   of a page that never answers (no Ready, no laid-out), and no timer
   waits for one: such a popup stays open off the window until something
   closes it (a press outside, the window losing the keyboard).
@@ -1617,15 +1625,17 @@ impl Browser {
     }
 
     fn popup_ended(&mut self) {
-        testlog::event!("popup-ended", { "open": self.ui.popup().map(ui::Popup::name) });
+        let open = self.ui.popup();
+        testlog::event!("popup-ended", { "open": open.map(ui::Popup::name) });
         #[cfg(feature = "test-hooks")]
         {
             self.popup_ready = false;
         }
         *self.popup_sent.borrow_mut() = None;
-        let to = if self.ui.popup() == Some(ui::Popup::Menu) { Handover::Button } else { Handover::Page };
-        self.close_panels(to);
-        let _ = self.popup.reload();
+        self.popup_dead.set(true);
+        if let Some(open) = open {
+            self.close_panels(if open == ui::Popup::Menu { Handover::Button } else { Handover::Page });
+        }
     }
 
     fn toggle_menu(&mut self) {
@@ -1640,6 +1650,9 @@ impl Browser {
         let (downloads, notice) = (self.ui.downloads.is_open(), self.ui.notice_open());
         if !self.ui.open_popup(popup) {
             return;
+        }
+        if self.popup_dead.replace(false) {
+            let _ = self.popup.reload();
         }
         self.popup_shown.set(false);
         self.arrange();

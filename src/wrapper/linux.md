@@ -4492,8 +4492,10 @@ view is gone. A pop-up shares its opener's process (related views,
 at once: closing one page must not end another. A request the page asked
 for before, with keepalive, may still reach its server: it was asked for
 under the old setting, and is the network process's, not the page's.
-Nothing listens for the process's end (`web-process-terminated`), so
-nothing else follows; the view is dropped next.
+Nothing listens for a content view's process's end
+(`web-process-terminated`) but its dialogs (`watch_dialogs`), so nothing
+else follows; the view is dropped next. (The popup's view, one of ours,
+is listened to: `on_process_ended`, below.)
 
 ```rust
 pub fn end_page(view: &WebView) {
