@@ -6096,6 +6096,8 @@ message goes through. The targets are:
 - `bar` and `pane`: a message as if from the bar or the pane.
 - `pane-rects` and `bar-rects`: log where the pane's or the bar's elements
   are (`log_rects`).
+- `pane-drag`: makes drags in the pane of the page's own drag events and
+  logs what the pane showed and sent (`pane_drag`).
 - `downloads-rects`: logs where the downloads panel's elements are, in the
   window's coordinates (`log_rects`, the panel's place added; D172). While
   the panel is closed it has no place, and its elements are logged where
@@ -6158,6 +6160,7 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
             }
         }
         "pane-rects" => log_rects(&browser.pane, "pane-rects", message.as_str().unwrap_or("").to_string(), None),
+        "pane-drag" => pane_drag(browser, message),
         "bar-rects" => log_rects(&browser.bar, "bar-rects", message.as_str().unwrap_or("").to_string(), None),
         "downloads-rects" => {
             let (w, h) = size(&browser.window);
@@ -6327,6 +6330,28 @@ fn log_rects(view: &WebView, event: &'static str, label: String, at: Option<Rect
     let _ = view.evaluate_script_with_callback(&script, move |json| {
         let items: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
         testlog::event!(event, { "label": label, "items": items });
+    });
+}
+```
+
+`pane_drag` runs the test hooks' drag script in the pane
+(`assets/chrome/pane-drag.js`, which says what it does), given the pane's
+state as it is now and the step's message, its program of drags, and logs
+its answer as a `pane-drag` event with the message's `label`. The pane is
+the real one and its messages go through the real IPC; the script keeps
+them from Rust except in a run it marks live. The script is the
+browser's, in a test-hooks build only, not the pane's page's.
+
+```rust
+#[cfg(feature = "test-hooks")]
+fn pane_drag(browser: &Browser, message: serde_json::Value) {
+    let label = message.get("label").and_then(|l| l.as_str()).unwrap_or("").to_string();
+    let state = browser.ui.pane(|id| browser.running.contains_key(id));
+    let state = serde_json::to_string(&state).expect("the pane's state serializes");
+    let script = format!("{}({state}, {message})", include_str!("../assets/chrome/pane-drag.js"));
+    let _ = browser.pane.evaluate_script_with_callback(&script, move |json| {
+        let answer: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
+        testlog::event!("pane-drag", { "label": label, "answer": answer });
     });
 }
 ```
