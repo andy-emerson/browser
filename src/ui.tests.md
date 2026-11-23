@@ -7691,6 +7691,82 @@ fn the_shortcuts_list_every_key_from_the_bindings() {
 }
 ```
 
+One rule says which commands can act on each kind of viewer at all
+(`Command::acts_on`), and both the menus' greying and the Keyboard
+Shortcuts window's lists come from it (T9a's review, round 1: the
+shortcuts had filters of their own): a command that can't act on the
+launcher or a terminal is greyed while it is active, whatever else holds,
+and a viewer's shortcuts are exactly the commands with a key that reaches
+the browser there (`route`) and that can act on it. On the launcher,
+neither what acts on a web page only nor Home; on a terminal, nothing
+acting on a web page only, and on the Mac not Next or Previous row
+either (⌃Tab is the terminal's). This fails if the two drift apart, or
+the rule changes.
+
+```rust
+#[test]
+fn the_greying_and_the_shortcuts_follow_one_rule() {
+    use Command::*;
+    let web = [Reload, Stop, Back, Forward, Print, Find, FindNext, FindPrevious, UseSelectionForFind, ZoomIn, ZoomOut, ActualSize];
+    for system in [System::Linux, System::Mac] {
+        for c in Command::ALL {
+            assert!(c.acts_on(system, Viewer::Page), "{system:?} {c:?}: everything can act on a web page");
+            assert_eq!(c.acts_on(system, Viewer::Launcher), !web.contains(&c) && c != Home, "{system:?} {c:?} on the launcher");
+            let terminal = !web.contains(&c) && !(system == System::Mac && matches!(c, NextRow | PreviousRow));
+            assert_eq!(c.acts_on(system, Viewer::Terminal), terminal, "{system:?} {c:?} on a terminal");
+        }
+        let s = shortcuts(system);
+        for (group, viewer, holder) in [(1, Viewer::Launcher, Holder::Ours), (2, Viewer::Terminal, Holder::Terminal)] {
+            let got: Vec<Command> = s.viewers[group].keys.iter().map(|k| k.command).collect();
+            let want: Vec<Command> = Command::ALL
+                .into_iter()
+                .filter(|&c| chord(system, c).is_some() && route(system, holder, c) != Route::Pass && c.acts_on(system, viewer))
+                .collect();
+            assert_eq!(got, want, "{system:?} {viewer:?}");
+        }
+        let mut ui = sample_ui();
+        assert!(ui.rows.select("r1"));
+        ui.bar(BarPage { folder: "~".into(), ..BarPage::default() }, false, "");
+        for item in ui.menu_items(system) {
+            if !item.command.acts_on(system, Viewer::Terminal) {
+                assert!(!item.enabled, "{system:?} {:?} greyed on a terminal", item.command);
+            }
+        }
+        ui.rows.new_launcher();
+        ui.bar(BarPage::default(), false, "");
+        for item in ui.menu_items(system) {
+            if !item.command.acts_on(system, Viewer::Launcher) {
+                assert!(!item.enabled, "{system:?} {:?} greyed on the launcher", item.command);
+            }
+        }
+    }
+}
+```
+
+A menu item runs only if it is in this system's menus and applies now
+(`Ui::menu_applies`, which main asks before it acts on the popup's
+`command`): a greyed item doesn't, nor does a command the system's menus
+don't hold, such as Use Selection for Find from Linux's ☰ menu, even on
+a web page, where the Mac's runs it. This fails if a message can run
+what the menu greys or doesn't show.
+
+```rust
+#[test]
+fn a_menu_item_runs_only_where_the_menu_shows_it_enabled() {
+    use Command::*;
+    let mut ui = sample_ui();
+    assert!(!ui.menu_applies(System::Linux, Reload), "nothing shown: Reload is greyed");
+    assert!(ui.menu_applies(System::Linux, NewRow));
+    assert!(ui.rows.select("r4"));
+    ui.bar(BarPage { url: "https://p2.example/".into(), ..BarPage::default() }, false, "");
+    assert!(ui.menu_applies(System::Linux, Reload), "a web page: Reload applies");
+    assert!(!ui.menu_applies(System::Linux, UseSelectionForFind), "not in Linux's menu, so never from it");
+    assert!(ui.menu_applies(System::Mac, UseSelectionForFind), "the Mac's Edit menu holds it");
+    assert!(ui.menu_applies(System::Mac, Settings), "the Mac's app menu holds Settings…");
+    assert!(ui.menu_applies(System::Linux, Settings), "Linux's ☰ menu holds it");
+}
+```
+
 ### The ☰ menu and the panels (D180; M5 part 2 T9a)
 
 The ☰ menu, Clear Browsing Data… and Keyboard Shortcuts show in one view
@@ -7826,8 +7902,10 @@ fn the_popup_is_sent_the_items_with_their_keys_and_greying() {
 
 The view's messages are its own (`parse_popup`, `PopupMessage`): it may
 say it is `ready`, ask to `close` (its Escape), choose a menu item
-(`command`, naming a command by its name, which must be one), and ask to
-`clear` what is checked (`history`, `cookies` and `cache`, each given).
+(`command`, naming a command by its name, which must be one), ask to
+`clear` what is checked (`history`, `cookies` and `cache`, each given),
+and say it is laid out for the state it was sent (`laid-out`, with that
+state's number, `seq`; T9a's review, round 1).
 This fails if an unknown command, a missing or extra field, or another
 view's message is read.
 
@@ -7836,6 +7914,9 @@ view's message is read.
 fn the_popups_messages_are_a_closed_set() {
     assert_eq!(parse_popup(r#"{"type":"ready"}"#), Some(PopupMessage::Ready {}));
     assert_eq!(parse_popup(r#"{"type":"close"}"#), Some(PopupMessage::Close {}));
+    assert_eq!(parse_popup(r#"{"type":"laid-out","seq":3}"#), Some(PopupMessage::LaidOut { seq: 3 }));
+    assert_eq!(parse_popup(r#"{"type":"laid-out"}"#), None, "it names the state it was laid out for");
+    assert_eq!(parse_popup(r#"{"type":"laid-out","seq":-1}"#), None);
     assert_eq!(parse_popup(r#"{"type":"command","command":"new-row"}"#), Some(PopupMessage::Command { command: Command::NewRow }));
     assert_eq!(
         parse_popup(r#"{"type":"command","command":"clear-browsing-data"}"#),

@@ -14117,24 +14117,6 @@ def popup_rects(st, label):
     return {i.get("mako"): i for i in items if isinstance(i, dict)} if isinstance(items, list) else None
 
 
-def popup_settled(st, section, place, what, reads=40):
-    """Reads the popup's elements until its page is laid out for its place:
-    section (section#menu, #clear or #shortcuts) as wide as place, at its
-    left. The view is moved and sized at once, and WebKit lays its page out
-    for the new size a little later (seen: the menu's items read as 1200
-    px wide, the window's, just after it opened), so a click placed by a
-    read before then misses. Each read waits for the last one's answer; no
-    timer. Returns the items, or the last read with a failed check."""
-    items = None
-    for n in range(reads):
-        items = popup_rects(st, f"{what}, settling {n}")
-        r = (items or {}).get(section, {}).get("rect")
-        if isinstance(r, list) and abs(r[0] - place[0]) <= 0.5 and abs(r[2] - place[2]) <= 0.5:
-            return items
-    check(f"the popup laid out for its place ({what})", False, (items or {}).get(section))
-    return items
-
-
 def popup_opened(kind, after, what):
     """Waits for the popup to be told it shows `kind` (menu, clear-data,
     shortcuts) and arranged for it, and to have the keyboard; returns the
@@ -14166,7 +14148,17 @@ def open_menu(st, wid, what):
     if not (v is True and isinstance(r, list)):
         return None, None
     arr = popup_opened("menu", click_at(wid, r), what)
-    return (arr, popup_settled(st, "section#menu", MENU_PANEL, what)) if arr else (None, None)
+    return (arr, popup_rects(st, what)) if arr else (None, None)
+
+
+def laid_out_for(items, section, place):
+    """Whether a popup-rects answer has the page laid out for its place:
+    `section` (section#menu, #clear or #shortcuts) at the place's left and
+    as wide, its first read after the popup came on screen. Returns (ok,
+    the section's rect)."""
+    r = (items or {}).get(section, {}).get("rect")
+    ok = isinstance(r, list) and abs(r[0] - place[0]) <= 0.5 and abs(r[2] - place[2]) <= 0.5
+    return ok, r
 
 
 def menu_greyed(items):
@@ -14250,10 +14242,17 @@ def scenario_menu():
             return
         seen["arr"], seen["empty"] = arr, items
         # The keys: Down, Down, Up from the open menu, reading what has the keyboard.
-        for name, key in (("down", "Down"), ("down 2", "Down"), ("up", "Up")):
+        for name, key in (("down", "Down"), ("down 2", "Down"), ("up", "Up"), ("end", "End"), ("home", "Home")):
             xdo("key", key)
             seen["keys"][name] = next((k for k, i in (popup_rects(st, f"key {name}") or {}).items()
                                        if i.get("focused") is True), None)
+        # A popup message naming a greyed item (the test hooks' popup
+        # step, as if the page sent it): nothing runs, and the menu stays.
+        for c, variant in (("reload", "Reload"), ("close-row", "CloseRow")):
+            t = st.send("popup", {"type": "command", "command": c})
+            seen[f"direct {c}"] = logged(lambda e: e["event"] == "popup-message"
+                                         and f"command: {variant}" in e["detail"]["message"],
+                                         f"the popup's {c} handled", after=t)
         t = time.time()
         xdo("key", "Escape")
         seen["escape"] = popup_closed(t, "by Escape")
@@ -14280,6 +14279,21 @@ def scenario_menu():
         seen["page"] = items
         if not arr:
             return
+        # Use Selection for Find isn't in Linux's menu: sent anyway, it doesn't run.
+        t = st.send("popup", {"type": "command", "command": "use-selection-for-find"})
+        seen["direct find"] = logged(lambda e: e["event"] == "popup-message"
+                                     and "command: UseSelectionForFind" in e["detail"]["message"],
+                                     "the popup's use-selection-for-find handled", after=t)
+        # Live: a second page typed while the menu is open (the bar's step;
+        # a click would close the menu): Back applies now, unopened again.
+        t = time.time()
+        if handled(st, "bar", {"type": "navigate", "input": "localhost:8080/bb-two"}) and finished(BB_TWO, after=t) \
+                and logged(lambda e: e["event"] == "menus" and any(i["command"] == "back" and i["enabled"]
+                                                                  for i in e["detail"]["items"]),
+                           "the menus with Back enabled", after=t):
+            seen["live"] = popup_rects(st, "live, after bb-two")
+            seen["live open"] = not any(e["event"] == "popup" and e["detail"]["open"] is None and e["t"] >= t
+                                        for e in events(CURRENT.get("log")))
         # A click outside, on the page.
         t = click_at(wid, [200, 300, 10, 10])
         seen["outside"] = popup_closed(t, "by a click on the page")
@@ -14316,7 +14330,7 @@ def scenario_menu():
                 xdo("key", "Escape")
                 popup_closed(t, "by Escape, terminal")
 
-    steps_run(None, drive)
+    log = steps_run(None, drive)
     label = "T9a menu"
     bar = seen.get("bar") or {}
     ok, what = bar_order(bar)
@@ -14329,6 +14343,9 @@ def scenario_menu():
     check(f"{label}: it is named \"Menu\", its icon three lines (☰), strokes as the other icons",
           name == "Menu" and icon, (name, shapes))
     arr = seen.get("arr") or {}
+    ok, r = laid_out_for(seen.get("empty"), "section#menu", MENU_PANEL)
+    check(f"{label}: once on screen the menu is already laid out for its place (no stale or blank frame first)",
+          ok, r)
     check(f"{label}: a real click on ☰ opens the menu under it, over the page (MENU_PANEL), the page unmoved",
           arr.get("popup") == MENU_PANEL and arr.get("area") == [0, 44, 1200, 756], (arr.get("popup"), arr.get("area")))
     items = seen.get("empty") or {}
@@ -14354,6 +14371,21 @@ def scenario_menu():
     check(f"{label}: Down moves to the first item that applies (New row), and on past a greyed one (Open address)",
           k.get("down") == "item-new-row" and k.get("down 2") == "item-open-address", k)
     check(f"{label}: Up moves back", k.get("up") == "item-new-row", k)
+    check(f"{label}: End moves to the last item, Home to the first",
+          k.get("end") == "item-keyboard-shortcuts" and k.get("home") == "item-new-row", k)
+    ev = events(log)
+    ran = [e["detail"]["command"] for e in ev if e["event"] == "command"]
+    for c in ("reload", "close-row"):
+        d = seen.get(f"direct {c}")
+        after = [e["detail"]["command"] for e in ev if e["event"] == "command" and d and d["t"] <= e["t"] < d["t"] + 0.5]
+        check(f"{label}: a popup message naming a greyed item ({c}) runs nothing", bool(d) and c not in after
+              and c not in ran, (d and d["detail"], after))
+    d = seen.get("direct find")
+    check(f"{label}: nor one naming what Linux's menu doesn't hold (Use Selection for Find), on a web page",
+          bool(d) and "use-selection-for-find" not in ran, ran)
+    live = seen.get("live") or {}
+    check(f"{label}: the greying follows live while the menu is open: Back applies once there is a page before",
+          bool(live) and seen.get("live open") is True and "back" not in menu_greyed(live), sorted(menu_greyed(live)))
     check(f"{label}: Escape closes it", bool(seen.get("escape")))
     check(f"{label}: ... and the keyboard is back on the ☰ button", seen.get("focus after escape") == MENU_BUTTON,
           seen.get("focus after escape"))
@@ -14385,7 +14417,7 @@ def clear_choose(st, wid, keep, what):
     """In the open Clear Browsing Data… panel, unchecks by real clicks
     every choice not in `keep` (they all start checked), and reads it back:
     returns the panel's items, or None."""
-    items = popup_settled(st, "section#clear", CLEAR_PANEL, f"clear, {what}") or {}
+    items = popup_rects(st, f"clear, {what}") or {}
     want = {}
     for name in ("history", "cookies", "cache"):
         i = items.get(f"input#clear-{name}") or {}
@@ -14485,6 +14517,8 @@ def scenario_clear_browsing_data():
     check(f"{label}: the item opens a panel over the page (CLEAR_PANEL), the page unmoved",
           arr.get("popup") == CLEAR_PANEL and arr.get("area") == [0, 44, 1200, 756], (arr.get("popup"), arr.get("area")))
     st0 = s.get("start") or {}
+    ok, r = laid_out_for(st0, "section#clear", CLEAR_PANEL)
+    check(f"{label}: once on screen the panel is already laid out for its place", ok, r)
     boxes = {n: (st0.get(f"input#clear-{n}") or {}).get("checked") for n in ("history", "cookies", "cache")}
     check(f"{label}: three choices, history, cookies and cache, all checked to start with (Chrome's)",
           boxes == {"history": True, "cookies": True, "cache": True}, boxes)
@@ -14496,14 +14530,16 @@ def scenario_clear_browsing_data():
           and (c1.get("input#clear-cookies") or {}).get("checked") is True, c1.get("input#clear-history"))
     t1, t2 = s.get("t1"), s.get("t2")
     first = [w for t, w in cleared if t1 and t >= t1 and (t2 is None or t < t2)]
-    check(f"{label}: Clear with cookies and cache clears both", bool(s.get("c1 cookies")) and bool(s.get("c1 cache")),
-          first)
+    check(f"{label}: Clear with cookies and cache clears both, and both worked (ok)",
+          bool(s.get("c1 cookies")) and bool(s.get("c1 cache")) and s["c1 cookies"]["detail"]["ok"] is True
+          and s["c1 cache"]["detail"]["ok"] is True, (s.get("c1 cookies"), s.get("c1 cache")))
     check(f"{label}: ... and only those: the history isn't cleared, its file stays",
           "history" not in first and s.get("hist 1") is True, (first, s.get("hist 1")))
     check(f"{label}: ... and the panel closes", bool(s.get("c1 closed")))
     second = [w for t, w in cleared if t2 and t >= t2]
-    check(f"{label}: Clear with history alone clears it, and its file goes",
-          bool(s.get("c2 history")) and s.get("hist 2") is False, (second, s.get("hist 2")))
+    check(f"{label}: Clear with history alone clears it (ok), and its file goes",
+          bool(s.get("c2 history")) and s["c2 history"]["detail"]["ok"] is True and s.get("hist 2") is False,
+          (s.get("c2 history"), s.get("hist 2")))
     check(f"{label}: ... and only it: neither the cookies nor the cache", second == ["history"], second)
     c3 = s.get("chosen 3") or {}
     check(f"{label}: with nothing checked, Clear is greyed", (c3.get("button#clear-go") or {}).get("disabled") is True,
@@ -14553,7 +14589,7 @@ def scenario_shortcuts():
         s["arr"] = popup_opened("shortcuts", click_at(wid, r), "shortcuts")
         if not s["arr"]:
             return
-        s["items"] = popup_settled(st, "section#shortcuts", SHORTCUTS_PANEL, "the shortcuts")
+        s["items"] = popup_rects(st, "the shortcuts")
         t = time.time()
         xdo("key", "Escape")
         s["closed"] = popup_closed(t, "by Escape")
@@ -14564,6 +14600,8 @@ def scenario_shortcuts():
           arr.get("popup") == SHORTCUTS_PANEL and arr.get("area") == [0, 44, 1200, 756],
           (arr.get("popup"), arr.get("area")))
     items = s.get("items") or {}
+    ok, r = laid_out_for(items, "section#shortcuts", SHORTCUTS_PANEL)
+    check(f"{label}: once on screen the panel is already laid out for its place", ok, r)
 
     def listed(viewer):
         rows = [(k[len(f"shortcut-{viewer}-"):], (i.get("rect") or [0, 0])[1]) for k, i in items.items()
