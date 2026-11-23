@@ -2157,35 +2157,91 @@ The active viewer, the focused page of the selected row (D38, D176), is
 shown by a grey outline around its place, `OUTLINE_WIDTH` pixels wide,
 drawn just inside the place's edges and over the view (the wrapper draws
 it, `Container::outline`): in a row of one, two or three alike, so it is
-always where the keys go. It is two-toned so it shows on any ground,
-light or dark (the Human, on the Mac, where one mid grey showed only on
-dark views): a 1 px dark grey line outside (`outer`, `OUTLINE_DARK`) and
-a 1 px light grey line just inside it (`inner`, `OUTLINE_LIGHT`), the
-same on every kind of viewer; greys only. The others are
-not dimmed and have no name strip (D176). `outline` is the outline for an
-arrangement, or none when nothing is shown.
+always where the keys go. The others are not dimmed and have no name strip
+(D176). `outline` is the outline for an arrangement, or none when nothing
+is shown.
+
+It is one grey, chosen from the background of what it outlines (the
+Human, T1 round 2): dark grey (`OUTLINE_ON_LIGHT`) on a light background,
+light grey (`OUTLINE_ON_DARK`) on a dark one; greys only. Every view has a
+background main can name, so there is no case where it is unknown:
+
+- our terminal, its own dark ground (`TERMINAL_BACKGROUND`, the terminal
+  page's `--bg`);
+- a web page, and our own pages (the launcher, an error page), the colour
+  the engine reports for it (`wrapper::read_background`): on macOS
+  WebKit's colour for under the page, which it takes from the page; on
+  Linux the page's own background as its style gives it (`css_colour`),
+  or, where the page leaves it transparent, the view's own background,
+  white for a web view (`VIEW_BACKGROUND`, also taken until the engine
+  has answered). A page whose background is an image or a gradient is
+  outlined for the colour the engine reports for it, whatever is drawn
+  over that.
 
 ```rust
 pub const OUTLINE_WIDTH: u32 = 2;
-pub const OUTLINE_DARK: f64 = 0.35;
-pub const OUTLINE_LIGHT: f64 = 0.85;
+pub const OUTLINE_ON_LIGHT: f64 = 0.35;
+pub const OUTLINE_ON_DARK: f64 = 0.80;
+pub const TERMINAL_BACKGROUND: [u8; 3] = [0x18, 0x18, 0x18];
+pub const VIEW_BACKGROUND: [u8; 3] = [0xff, 0xff, 0xff];
 ```
 
 ```rust
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Outline {
     pub rect: Rect,
-    pub outer: f64,
-    pub inner: f64,
+    pub grey: f64,
 }
 ```
 
 ```rust
 impl Ui {
-    pub fn outline(&self, a: &Arrangement) -> Option<Outline> {
+    pub fn outline(&self, a: &Arrangement, background: [u8; 3]) -> Option<Outline> {
         let (_, at) = self.rows.focus_at()?;
-        Some(Outline { rect: *a.pages.get(at)?, outer: OUTLINE_DARK, inner: OUTLINE_LIGHT })
+        Some(Outline { rect: *a.pages.get(at)?, grey: outline_grey(background) })
     }
+}
+```
+
+A background is light when its relative luminance, as WCAG reckons it
+from sRGB (`luminance`), is at least `LIGHT_FROM`, about a mid grey's: the
+dark grey outline shows on it; below that, the light grey does.
+
+```rust
+pub const LIGHT_FROM: f64 = 0.2;
+
+pub fn outline_grey(background: [u8; 3]) -> f64 {
+    if luminance(background) >= LIGHT_FROM { OUTLINE_ON_LIGHT } else { OUTLINE_ON_DARK }
+}
+
+pub fn luminance(rgb: [u8; 3]) -> f64 {
+    let linear = |c: u8| {
+        let c = c as f64 / 255.0;
+        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * linear(rgb[0]) + 0.7152 * linear(rgb[1]) + 0.0722 * linear(rgb[2])
+}
+```
+
+`css_colour` reads a colour as an engine's computed style writes it,
+`rgb(r, g, b)` or `rgba(r, g, b, a)`, components rounded, each 0 to 255.
+A transparent one (alpha 0, or `transparent`) is none, so main takes the
+view's own background; so is anything else, such as a colour in another
+space, which this doesn't read.
+
+```rust
+pub fn css_colour(text: &str) -> Option<[u8; 3]> {
+    let inner = text.trim().strip_prefix("rgba(").or_else(|| text.trim().strip_prefix("rgb("))?.strip_suffix(')')?;
+    let parts: Vec<f64> = inner.split(',').map(|p| p.trim().parse::<f64>()).collect::<Result<_, _>>().ok()?;
+    let (rgb, alpha) = match parts.as_slice() {
+        [r, g, b] => ([*r, *g, *b], 1.0),
+        [r, g, b, a] => ([*r, *g, *b], *a),
+        _ => return None,
+    };
+    if alpha <= 0.0 || rgb.iter().any(|c| !(0.0..=255.0).contains(c)) {
+        return None;
+    }
+    Some(rgb.map(|c| c.round() as u8))
 }
 ```
 

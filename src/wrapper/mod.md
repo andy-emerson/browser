@@ -82,7 +82,7 @@ its `build`, `outline`, `add_divider`, `set_focusable` and
 `allow_full_screen`, `FullScreenWatch`, `FULL_SCREEN_OWN_WINDOW`,
 `in_own_full_screen_window`,
 `install_url_watch` and
-`UrlWatch`, `current_url`, `load_url`, `Downloads` (with its `new`,
+`UrlWatch`, `current_url`, `load_url`, `read_background`, `Downloads` (with its `new`,
 `cancel`, `pause` and `resume`), `download_hooks`, `CAN_PAUSE`, `is_loading`, `focus`, `end_page_dialogs`, `fetch`, `stop`, only when the `test-hooks` feature is on `wake_at`,
 `mock_capture` and `has_keyboard`, and
 `catch_termination` (with its `Termination`), `watch_wake`, and `menu_bar`
@@ -314,6 +314,8 @@ What a page's view or shell reports:
   engine allowed (D113).
 - `PtyOutput`: a shell wrote output.
 - `PtyExited`: a shell ended, or couldn't start.
+- `Background`: the engine's answer to `read_background`, the colour behind
+  the view's page, for the active viewer's outline (D176).
 
 ```rust
 #[derive(Debug)]
@@ -332,6 +334,7 @@ pub enum ViewEvent {
     Closed,
     PtyOutput(Vec<u8>),
     PtyExited(Ended),
+    Background([u8; 3]),
 }
 ```
 

@@ -260,6 +260,9 @@ once the loop has ended, when there is no one left to tell.
   `from_launcher`, the web pages typed on a launcher that haven't
   committed a page yet, which Back from a failed load's error page makes
   launchers again (D174, there);
+- `backgrounds`, the background the engine last reported for each view
+  that has one read, by page id, or `error ` and the page id for an error
+  page, for the outline's grey (D176; "The outline's grey");
 - `full_screen`, the page that is full screen, if one is (D20), and
   `may_full_screen`, the one page that may go full screen now: the shown,
   focused page, kept by `arrange`. It is shared with each page's
@@ -290,6 +293,7 @@ struct Browser {
     ui: ui::Ui,
     running: HashMap<String, Running>,
     refusals: HashMap<String, ErrorPage>,
+    backgrounds: HashMap<String, [u8; 3]>,
     from_launcher: std::collections::HashSet<String>,
     full_screen: Option<String>,
     may_full_screen: Rc<RefCell<Option<String>>>,
@@ -563,6 +567,7 @@ impl Browser {
             ui,
             running: HashMap::new(),
             refusals: HashMap::new(),
+            backgrounds: HashMap::new(),
             from_launcher: Default::default(),
             full_screen: None,
             may_full_screen: Rc::default(),
@@ -1303,6 +1308,7 @@ impl Browser {
                 }
             }
             ViewEvent::LoadFailed { url, kind, message } => self.load_failed(id, url, kind, &message),
+            ViewEvent::Background(rgb) => self.background_read(id.to_string(), rgb),
         }
     }
 }
@@ -1381,6 +1387,7 @@ page load, and a trigger of the block lists' check (D150, `check_lists`).
 impl Browser {
     fn page_load(&mut self, id: &str, started: bool, user: bool, url: &str) {
         testlog::event!("page-load", { "entry": id, "started": started, "user": user, "url": url });
+        self.read_background(id);
         if started {
             self.committed(id, user, url);
             self.check_lists("page-load");
@@ -1453,6 +1460,7 @@ impl Browser {
                 #[cfg(not(feature = "test-hooks"))]
                 let _ = l;
                 testlog::event!("launcher-ready", { "entry": id });
+                self.read_background(id);
             }
             LauncherMessage::Terminal {} => {
                 testlog::event!("launcher-message", { "entry": id, "message": "Terminal" });
@@ -1671,6 +1679,7 @@ impl Browser {
 
     fn stop(&mut self, id: &str) {
         self.maker.governing.borrow_mut().remove(id);
+        self.backgrounds.remove(id);
         let was = self.running.remove(id);
         let typed_on_launcher = matches!(was, Some(Running::Launcher(_)))
             && self.ui.rows.page(id).is_some_and(|p| p.kind == Kind::Page);
@@ -2269,6 +2278,7 @@ does nothing.
 ```rust
 impl Browser {
     fn clear_refusal(&mut self, slot: &str) -> bool {
+        self.backgrounds.remove(&format!("error {slot}"));
         let had = self.refusals.remove(slot).is_some();
         if had {
             testlog::event!("error-page-gone", { "entry": slot });
@@ -2364,6 +2374,7 @@ impl Browser {
         match event {
             ViewEvent::ErrorPage(ui::ErrorPageMessage::Ready {}) => {
                 testlog::event!("error-page-ready", { "entry": slot });
+                self.read_error_background(slot);
                 #[cfg(feature = "test-hooks")]
                 if let Some(e) = self.refusals.get(slot) {
                     let slot = slot.to_string();
@@ -2374,6 +2385,7 @@ impl Browser {
                 }
             }
             ViewEvent::Clicked if !slot.is_empty() => self.clicked(slot),
+            ViewEvent::Background(rgb) => self.background_read(format!("error {slot}"), rgb),
             _ => {}
         }
     }
@@ -2442,13 +2454,14 @@ impl Browser {
         self.place_pages(&shown, &a.pages, a.area, focus.as_ref());
         let errors = self.place_refusals(&shown, &a.pages, a.area, shown.is_empty().then_some(a.area));
         self.allow_full_screen(focus.clone().filter(|f| !self.refusals.contains_key(f)));
-        let outline = self.ui.outline(&a);
+        let outline = self.ui.outline(&a, self.active_background());
         self.container.outline(outline);
         testlog::event!(
             "arrange",
             {
                 "pane": self.ui.pane_open(), "selected": self.ui.rows.selected(), "shown": shown, "focus": focus,
-                "outline": rect_json(outline.map(|o| o.rect)), "running": self.running.keys().collect::<Vec<_>>(),
+                "outline": rect_json(outline.map(|o| o.rect)), "outline_grey": outline.map(|o| o.grey),
+                "running": self.running.keys().collect::<Vec<_>>(),
                 "area": rect_json(Some(a.area)),
                 "pages": a.pages.iter().map(|&r| rect_json(Some(r))).collect::<Vec<_>>(),
                 "dividers": a.dividers.iter().map(|&r| rect_json(Some(r))).collect::<Vec<_>>(),
@@ -2567,6 +2580,72 @@ The test log writes a rectangle as `[x, y, width, height]`, or `null`.
 ```rust
 fn rect_json(r: Option<Rect>) -> serde_json::Value {
     serde_json::json!(r.map(|r| [r.x, r.y, r.width, r.height]))
+}
+```
+
+### The outline's grey
+
+The outline's grey is chosen from the background of what it outlines
+(`ui::Ui::outline`). `active_background` is that background for the
+active viewer: its error page's, while it shows one; the terminal's own
+dark ground for a terminal; and for a web page or a launcher the colour the
+engine last reported for its view, or, before it has, a web view's own
+white (`ui::VIEW_BACKGROUND`).
+
+The engine is asked (`read_background`) when a page's load commits and
+again when it finishes, since the page's style may come between, and when
+a launcher's or an error page's page says it is ready. The answer comes
+back through the event loop as the view's `Background`, with the view's
+key, so an answer from a view since replaced is dropped as any of its
+events is; it is kept (`backgrounds`), and if it is the active viewer's the
+outline is drawn again in the new grey (`show_outline`), logged as
+`outline`, without arranging the views again.
+
+```rust
+impl Browser {
+    fn active_background(&self) -> [u8; 3] {
+        let Some(id) = self.focused() else { return ui::VIEW_BACKGROUND };
+        if self.refusals.contains_key(&id) {
+            return self.backgrounds.get(&format!("error {id}")).copied().unwrap_or(ui::VIEW_BACKGROUND);
+        }
+        match self.running.get(&id) {
+            Some(Running::Terminal(_)) => ui::TERMINAL_BACKGROUND,
+            _ => self.backgrounds.get(&id).copied().unwrap_or(ui::VIEW_BACKGROUND),
+        }
+    }
+
+    fn read_background(&self, id: &str) {
+        let (view, gen) = match self.running.get(id) {
+            Some(Running::Page(p)) => (&p.view, p.gen),
+            Some(Running::Launcher(l)) => (&l.view, l.gen),
+            _ => return,
+        };
+        let to = wrapper::ViewSender::new(id, gen, self.proxy.clone());
+        wrapper::read_background(view, move |rgb| to.send(ViewEvent::Background(rgb)));
+    }
+
+    fn read_error_background(&self, slot: &str) {
+        let Some(e) = self.refusals.get(slot) else { return };
+        let to = wrapper::ViewSender::new(slot, e.gen, self.proxy.clone());
+        wrapper::read_background(&e.view, move |rgb| to.send(ViewEvent::Background(rgb)));
+    }
+
+    fn background_read(&mut self, key: String, rgb: [u8; 3]) {
+        if self.backgrounds.insert(key, rgb) != Some(rgb) {
+            self.show_outline();
+        }
+    }
+
+    fn show_outline(&mut self) {
+        if self.full_screen.is_some() && !wrapper::FULL_SCREEN_OWN_WINDOW {
+            return;
+        }
+        let (w, h) = size(&self.window);
+        let a = self.ui.layout(w, h);
+        let outline = self.ui.outline(&a, self.active_background());
+        self.container.outline(outline);
+        testlog::event!("outline", { "rect": rect_json(outline.map(|o| o.rect)), "grey": outline.map(|o| o.grey) });
+    }
 }
 ```
 

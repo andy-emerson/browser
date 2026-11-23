@@ -103,10 +103,9 @@ impl Container {
 
 ### The outline
 
-The active viewer's outline (D176, `ui::Ui::outline`) is four bands,
+The active viewer's outline (D176, `ui::Ui::outline`) is four grey bands,
 `ui::OUTLINE_WIDTH` pixels wide, just inside the edges of the active
-view's place, each two-toned as the UI gives: its outer pixel dark grey
-and its inner pixel light grey, so it shows on light and dark pages. It is not a widget: the `Fixed`'s own drawing paints it, after
+view's place, in the grey the UI chose from the view's background. It is not a widget: the `Fixed`'s own drawing paints it, after
 the views have drawn, so it lies over the view's edge, and there is
 nothing under the pointer but the view. A widget there would take the
 drops meant for the view: GTK finds a drop's widget as the topmost widget
@@ -124,14 +123,11 @@ fn new_outline(fixed: &gtk::Fixed) -> Rc<Cell<Option<Outline>>> {
     fixed.connect_local("draw", true, move |args| {
         let cr = args[1].get::<gtk::cairo::Context>().expect("draw is given a cairo context");
         if let Some(o) = shown.get() {
-            let inside = Rect { x: o.rect.x + 1, y: o.rect.y + 1, width: o.rect.width.saturating_sub(2), height: o.rect.height.saturating_sub(2) };
-            for (r, grey, width) in [(o.rect, o.outer, 1.0), (inside, o.inner, 1.0)] {
-                cr.set_source_rgb(grey, grey, grey);
-                for (x, y, w, h) in bands(r, width) {
-                    cr.rectangle(x, y, w, h);
-                }
-                let _ = cr.fill();
+            cr.set_source_rgb(o.grey, o.grey, o.grey);
+            for (x, y, w, h) in bands(o.rect, mako::ui::OUTLINE_WIDTH as f64) {
+                cr.rectangle(x, y, w, h);
             }
+            let _ = cr.fill();
         }
         Some(false.to_value())
     });
@@ -139,12 +135,9 @@ fn new_outline(fixed: &gtk::Fixed) -> Rc<Cell<Option<Outline>>> {
 }
 ```
 
-`bands` are the four bands of one tone, `b` pixels wide, as `(x, y,
-width, height)`: the top and the bottom across the whole rectangle, the
-left and the right between them. The outer tone's are the place's own
-edge, the inner tone's the place shrunk by that pixel, so the two
-together are `ui::OUTLINE_WIDTH` (2) wide. A rectangle too small for two
-bands across is all band.
+`bands` are the outline's four bands, `b` pixels wide, as `(x, y, width,
+height)`: the top and the bottom across the whole place, the left and the
+right between them. A place too small for two bands across is all band.
 
 ```rust
 fn bands(r: Rect, b: f64) -> [(f64, f64, f64, f64); 4] {
@@ -1639,6 +1632,35 @@ It is run with
 fn exit_full_screen(view: &webkit2gtk::WebView) {
     let exit = "void document.exitFullscreen().catch(() => {})";
     view.evaluate_javascript(exit, Some("mako-full-screen"), None, None::<&gio::Cancellable>, |_| {});
+}
+```
+
+## A view's background
+
+The outline's grey is chosen from the background of the view it outlines
+(`ui.md`, "The active viewer's outline"). `read_background` asks the
+view's page for it, with a script in a world of the browser's own,
+`mako-background`, whose `getComputedStyle` a page's script can't replace:
+the root element's background, as the canvas takes it, else the body's;
+an empty answer when both are transparent. `ui::css_colour` reads it, and
+where it gives none (transparent, or a colour it doesn't read, or no
+answer) the view's own background is taken, WebKitGTK's
+`background-color`, white for a web view. `then` is given the colour.
+
+```rust
+const BACKGROUND: &str = "(() => { for (const el of [document.documentElement, document.body]) { \
+    if (!el) continue; const c = getComputedStyle(el).backgroundColor; \
+    if (c && c !== 'transparent' && !/^rgba\\(.*,\\s*0\\)$/.test(c)) return c; } return ''; })()";
+
+pub fn read_background(view: &WebView, then: impl FnOnce([u8; 3]) + 'static) {
+    use javascriptcore::ValueExt;
+    let webview = view.webview();
+    let c = webview.background_color();
+    let own = [c.red(), c.green(), c.blue()].map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8);
+    webview.evaluate_javascript(BACKGROUND, Some("mako-background"), None, None::<&gio::Cancellable>, move |answer| {
+        let read = answer.ok().and_then(|v| mako::ui::css_colour(&v.to_str()));
+        then(read.unwrap_or(own));
+    });
 }
 ```
 

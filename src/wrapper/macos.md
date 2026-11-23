@@ -81,8 +81,7 @@ It also holds the active viewer's outline (below).
 The active viewer's outline (D176, `ui::Ui::outline`) is a view of our
 own, `OutlineView`, laid over the window's views: a frame
 `ui::OUTLINE_WIDTH` points wide just inside the edges of the active
-view's place, two-toned as the UI gives, its outer point dark grey and
-its inner point light grey, so it shows on light and dark pages
+view's place, in the grey the UI chose from the view's background
 (`colorWithWhite`, greys only).
 It takes nothing: `hitTest:` answers none, so presses, the wheel and the
 pointer go to the view under it, and it is registered for no dragged
@@ -139,7 +138,7 @@ impl Container {
         let r = o.rect;
         let y = if parent.isFlipped() { r.y as f64 } else { height - r.y as f64 - r.height as f64 };
         view.setFrame(NSRect::new(NSPoint::new(r.x as f64, y), NSSize::new(r.width as f64, r.height as f64)));
-        view.ivars().tones.set((o.outer, o.inner));
+        view.ivars().grey.set(o.grey);
         let ours: &NSView = &view;
         let on_top = parent.subviews().lastObject().is_some_and(|top| std::ptr::eq(&*top, ours));
         if !on_top {
@@ -152,13 +151,12 @@ impl Container {
 }
 ```
 
-`OutlineView` draws its two tones within its own bounds, the outer a
-1-point frame of the bounds and the inner a 1-point frame of the bounds
-inset by a point, and answers no hit.
+`OutlineView` draws its frame in its grey within its own bounds, and
+answers no hit.
 
 ```rust
 pub struct OutlineIvars {
-    tones: Cell<(f64, f64)>,
+    grey: Cell<f64>,
 }
 
 define_class!(
@@ -171,15 +169,9 @@ define_class!(
         #[unsafe(method(drawRect:))]
         fn draw_rect(&self, _dirty: NSRect) {
             let b = self.bounds();
-            let (outer, inner) = self.ivars().tones.get();
-            NSColor::colorWithWhite_alpha(outer, 1.0).set();
-            NSFrameRectWithWidth(b, 1.0);
-            NSColor::colorWithWhite_alpha(inner, 1.0).set();
-            let inside = NSRect::new(
-                NSPoint::new(b.origin.x + 1.0, b.origin.y + 1.0),
-                NSSize::new((b.size.width - 2.0).max(0.0), (b.size.height - 2.0).max(0.0)),
-            );
-            NSFrameRectWithWidth(inside, 1.0);
+            let w = (mako::ui::OUTLINE_WIDTH as f64).min(b.size.width / 2.0).min(b.size.height / 2.0);
+            NSColor::colorWithWhite_alpha(self.ivars().grey.get(), 1.0).set();
+            NSFrameRectWithWidth(b, w);
         }
 
         #[unsafe(method(hitTest:))]
@@ -193,14 +185,42 @@ define_class!(
 ```rust
 impl OutlineView {
     fn new(mtm: MainThreadMarker) -> Retained<OutlineView> {
-        let view = mtm.alloc::<OutlineView>().set_ivars(OutlineIvars {
-            tones: Cell::new((mako::ui::OUTLINE_DARK, mako::ui::OUTLINE_LIGHT)),
-        });
+        let view = mtm.alloc::<OutlineView>().set_ivars(OutlineIvars { grey: Cell::new(mako::ui::OUTLINE_ON_LIGHT) });
         let view: Retained<OutlineView> = unsafe { msg_send![super(view), initWithFrame: NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0))] };
         view.setWantsLayer(true);
         view.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinYMargin);
         view
     }
+}
+```
+
+### A view's background
+
+The outline's grey is chosen from the background of the view it outlines
+(`ui.md`, "The active viewer's outline"). On macOS that is WebKit's
+`underPageBackgroundColor` (public since macOS 12), which by default WebKit
+takes from the page's own background, and which always gives a colour.
+`read_background` reads it in sRGB and gives it to `then` at once.
+Unchecked on a Mac: that it follows the page's colour (a dark page, a
+page whose background changes on a new load), and the conversion. A
+colour that can't be put in sRGB is taken as white, the web view's own.
+
+```rust
+pub fn read_background(view: &WebView, then: impl FnOnce([u8; 3]) + 'static) {
+    let webview: Retained<WKWebView> = Retained::into_super(view.webview());
+    let colour: Option<Retained<NSColor>> = unsafe { msg_send![&*webview, underPageBackgroundColor] };
+    let space: Option<Retained<AnyObject>> = unsafe { msg_send![objc2::class!(NSColorSpace), sRGBColorSpace] };
+    let srgb: Option<Retained<NSColor>> = match (colour, space) {
+        (Some(c), Some(space)) => unsafe { msg_send![&*c, colorUsingColorSpace: &*space] },
+        _ => None,
+    };
+    let rgb = srgb.map(|c| {
+        let part = |v: f64| (v * 255.0).round().clamp(0.0, 255.0) as u8;
+        let (r, g, b): (f64, f64, f64) =
+            unsafe { (msg_send![&*c, redComponent], msg_send![&*c, greenComponent], msg_send![&*c, blueComponent]) };
+        [part(r), part(g), part(b)]
+    });
+    then(rgb.unwrap_or(mako::ui::VIEW_BACKGROUND));
 }
 ```
 
