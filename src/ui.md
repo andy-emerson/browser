@@ -4893,6 +4893,52 @@ pub fn menus(system: System) -> Menus {
 }
 ```
 
+Which commands can act on a kind of viewer at all, whatever its state
+(`Command::acts_on`), is one rule, which both the menus' greying
+(`menu_items`, below) and the Keyboard Shortcuts window's lists
+(`shortcuts`) follow, so the two can't drift apart (T9a's review, round
+1): every command on a web page (its state then decides, below); on the
+launcher, not those acting on a web page only (Reload, Stop, Back,
+Forward, Print, find and zoom), nor Home, which does nothing there; on a
+terminal, not those acting on a web page only, and on the Mac not Next
+or Previous row, whose ⌃Tab is the terminal's (`route`). An error page
+over a viewer (D141) is judged as a page's place, by its own state.
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Viewer {
+    Page,
+    Launcher,
+    Terminal,
+}
+
+impl Command {
+    pub fn acts_on(self, system: System, viewer: Viewer) -> bool {
+        use Command as C;
+        let web_only = matches!(
+            self,
+            C::Reload
+                | C::Stop
+                | C::Back
+                | C::Forward
+                | C::Print
+                | C::Find
+                | C::FindNext
+                | C::FindPrevious
+                | C::UseSelectionForFind
+                | C::ZoomIn
+                | C::ZoomOut
+                | C::ActualSize
+        );
+        match viewer {
+            Viewer::Page => true,
+            Viewer::Launcher => !web_only && self != C::Home,
+            Viewer::Terminal => !web_only && !(system == System::Mac && matches!(self, C::NextRow | C::PreviousRow)),
+        }
+    }
+}
+```
+
 `menu_items` is each command's item as it is now: its title, and whether
 it applies to the active viewer, greyed where it doesn't (D180). What the
 active viewer is and can do is read from the bar's state last sent
@@ -4903,13 +4949,20 @@ shows them; Stop while a page loads. Before the bar's first state, none
 of those four applies. Close row needs something shown; Home is enabled where the bar's Home
 button is (`can_go_home`, below). Reopen needs a page kept
 (`can_reopen`). Next and Previous need a row to go to, and on the Mac
-aren't the terminal's (above). Find, zoom and print apply to a web page
+aren't the terminal's (`acts_on`). Find, zoom and print apply to a web page
 only (D139: with an address shown, not its error page), as Reload does;
 Zoom In not at the last zoom level, Zoom Out not at the first, and Actual
-Size not at the default, as Safari greys them. The others always apply,
+Size not at the default, as Safari greys them; and none applies where it
+can't act on the active viewer's kind (`acts_on`, above). The others always apply,
 Clear Browsing Data…, Keyboard Shortcuts and Settings… among them. The rows pane's
 and the downloads' items say what they will do, Show while closed and
 Hide while open, as the Mac's own Show and Hide items do.
+
+`menu_applies` says whether a command's item is in this system's menus
+(the Mac's app menu's included) and applies now: what main asks before
+it runs an item the ☰ menu's page names (`main.md`, "The popup"), so a
+message can't run what the menu greys or doesn't hold (Use Selection for
+Find isn't in Linux's).
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -4924,7 +4977,12 @@ impl Ui {
         let bar = self.last_bar.as_ref();
         let web = bar.is_some_and(|b| !b.refused && !b.terminal && !b.empty_page && !b.nothing_shown && !b.url.is_empty());
         let focused = self.rows.focused_page();
-        let terminal = focused.is_some_and(|p| p.kind == Kind::Terminal);
+        let viewer = match focused {
+            _ if bar.is_some_and(|b| b.refused) => None,
+            Some(p) if p.kind == Kind::Terminal => Some(Viewer::Terminal),
+            Some(p) if p.is_launcher() => Some(Viewer::Launcher),
+            _ => None,
+        };
         let rows = self.rows.rows().len();
         let can_move = rows > 1 || (rows == 1 && self.rows.selected().is_none());
         Command::ALL
@@ -4945,15 +5003,22 @@ impl Ui {
                     Command::Stop => bar.is_some_and(|b| b.loading && !b.refused),
                     Command::Back => bar.is_some_and(|b| b.can_go_back),
                     Command::Forward => bar.is_some_and(|b| b.can_go_forward),
-                    Command::NextRow | Command::PreviousRow => can_move && !(system == System::Mac && terminal),
+                    Command::NextRow | Command::PreviousRow => can_move,
                     Command::Print | Command::Find | Command::FindNext | Command::FindPrevious | Command::UseSelectionForFind => web,
                     Command::ZoomIn | Command::ZoomOut | Command::ActualSize => {
                         web && focused.is_some_and(|p| next_zoom(self.zoom_of(&p.id), command, self.default_zoom) != self.zoom_of(&p.id))
                     }
                 };
+                let enabled = enabled && viewer.is_none_or(|v| command.acts_on(system, v));
                 MenuItemState { command, title: self.title(command), enabled }
             })
             .collect()
+    }
+
+    pub fn menu_applies(&self, system: System, command: Command) -> bool {
+        let app = system == System::Mac && APP_MENU.contains(&command);
+        let shown = app || menus(system).iter().any(|(_, items)| items.contains(&Some(command)));
+        shown && self.menu_items(system).iter().any(|i| i.command == command && i.enabled)
     }
 
     fn title(&self, command: Command) -> &'static str {
@@ -5057,11 +5122,12 @@ items (D180).
   order, each marked where a page may use the key first (`page_first`:
   `Route::AfterPage`, as in Chrome).
 - **The launcher**: the keys that reach the browser there
-  (`Holder::Ours`), but those that act on a web page only (`web_only`:
-  Reload, Stop, Back, Forward, Print, find and zoom) and Home, which does
-  nothing on the launcher.
+  (`Holder::Ours`) and can act on it (`Command::acts_on`, the rule the
+  menus grey by, under "The menus"): not those that act on a web page
+  only (Reload, Stop, Back, Forward, Print, find and zoom), nor Home,
+  which does nothing on the launcher.
 - **A terminal**: the keys that reach the browser while it is active
-  (`Holder::Terminal`), but those acting on a web page only. On Linux
+  (`Holder::Terminal`) and can act on it (`acts_on`). On Linux
   that is none (every key is the terminal's, D166), and the group says
   so in words; on the Mac every ⌘ key is Mako's there, and ⌃Tab the
   terminal's.
@@ -5103,27 +5169,6 @@ pub struct Shortcuts {
 fn command_name<S: serde::Serializer>(command: &Command, s: S) -> Result<S::Ok, S::Error> {
     s.serialize_str(command.name())
 }
-
-impl Command {
-    fn web_only(self) -> bool {
-        use Command as C;
-        matches!(
-            self,
-            C::Reload
-                | C::Stop
-                | C::Back
-                | C::Forward
-                | C::Print
-                | C::Find
-                | C::FindNext
-                | C::FindPrevious
-                | C::UseSelectionForFind
-                | C::ZoomIn
-                | C::ZoomOut
-                | C::ActualSize
-        )
-    }
-}
 ```
 
 The shell's keys are the common ones of the shells and terminals of
@@ -5145,10 +5190,10 @@ const SHELL_KEYS: [(Key, &str); 10] = [
 ];
 
 pub fn shortcuts(system: System) -> Shortcuts {
-    let keys = |holder: Holder, keep: &dyn Fn(Command) -> bool| -> Vec<Shortcut> {
+    let keys = |holder: Holder, viewer: Viewer| -> Vec<Shortcut> {
         Command::ALL
             .into_iter()
-            .filter(|&c| keep(c) && route(system, holder, c) != Route::Pass)
+            .filter(|&c| c.acts_on(system, viewer) && route(system, holder, c) != Route::Pass)
             .filter_map(|c| {
                 chord(system, c).map(|k| Shortcut {
                     command: c,
@@ -5172,19 +5217,19 @@ pub fn shortcuts(system: System) -> Shortcuts {
             viewer: "page",
             title: "Web pages and PDFs",
             note: "",
-            keys: keys(Holder::Page, &|_| true).into_iter().map(|k| Shortcut { page_first: k.page_first, ..k }).collect(),
+            keys: keys(Holder::Page, Viewer::Page),
         },
         ShortcutGroup {
             viewer: "launcher",
             title: "The launcher",
             note: "",
-            keys: keys(Holder::Ours, &|c| !c.web_only() && c != Command::Home).into_iter().map(|k| Shortcut { page_first: false, ..k }).collect(),
+            keys: keys(Holder::Ours, Viewer::Launcher).into_iter().map(|k| Shortcut { page_first: false, ..k }).collect(),
         },
         ShortcutGroup {
             viewer: "terminal",
             title: "A terminal",
             note: terminal_note,
-            keys: keys(Holder::Terminal, &|c| !c.web_only()).into_iter().map(|k| Shortcut { page_first: false, ..k }).collect(),
+            keys: keys(Holder::Terminal, Viewer::Terminal).into_iter().map(|k| Shortcut { page_first: false, ..k }).collect(),
         },
     ];
     let shell = SHELL_KEYS
@@ -5382,8 +5427,11 @@ trusted view's are (D7): it may say its page is `ready`, ask to `close`
 naming a command by its name, read back as the command while the
 message is parsed, so main gets only a command there is), or ask to
 `clear` the choices checked (`history`, `cookies` and `cache`, each
-given). Main acts on a `command` only where its item applies
-(`menu_items`), so a message can't do what the menu greys.
+given), or say it is laid out for the state it was sent last, at the
+size it was told (`laid-out`, with that state's number, `seq`), so main
+shows the view only then (`main.md`, "The popup"). Main acts on a
+`command` only where its item is in the menu and applies
+(`menu_applies`), so a message can't do what the menu greys.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -5396,6 +5444,7 @@ pub enum PopupMessage {
         command: Command,
     },
     Clear { history: bool, cookies: bool, cache: bool },
+    LaidOut { seq: u64 },
 }
 
 fn command_by_name<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Command, D::Error> {

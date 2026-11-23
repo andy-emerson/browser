@@ -6144,6 +6144,19 @@ one default feature is its GTK backend, for Linux, and its AppKit backend
 is always on, on macOS. Linux has no menu bar: its ☰ menu is a view of
 the browser's own (D180; `main.md`, "The popup").
 
+The Window and Help menus are made AppKit's windows menu and help menu
+only once the menu bar is the application's (`init_for_nsapp`): muda
+finds the submenu's menu through the application's main menu
+(`resolve_ns_menu_for_nsapp`, in muda's AppKit backend), and before
+then does nothing, silently (T9a's review, round 1: T4 and T9a had set
+them before, so neither took). The window's automatic tabs are off
+(`NSWindow`'s `allowsAutomaticWindowTabbing`, public API, set before the
+window is made): with them on AppKit adds Show Tab Bar, Show All Tabs,
+Merge All Windows and the rest to the View and Window menus, items D180
+doesn't list, for windows Mako doesn't have (its rows are its tabs).
+tao offers the same switch on its window builder; set here, it sits with
+the menus it is for.
+
 `menu_bar` is called once, from `main` on the main thread, after the
 event loop and its proxy are made (so tao has set up the application),
 and before it runs. The menu bar lasts as long as the `MenuBar` it
@@ -6223,6 +6236,7 @@ pub fn menu_bar(name: &str, proxy: tao::event_loop::EventLoopProxy<super::AppEve
     )
     .expect("Edit menu");
     let menu = Menu::with_items(&[&app]).expect("menu bar");
+    let (mut windows, mut help) = (None, None);
     for (title, entries) in mako::ui::menus(System::Mac) {
         let submenu = if *title == "Edit" { edit.clone() } else { Submenu::new(*title, true) };
         if *title == "Edit" {
@@ -6252,11 +6266,10 @@ pub fn menu_bar(name: &str, proxy: tao::event_loop::EventLoopProxy<super::AppEve
             submenu.append(&PredefinedMenuItem::bring_all_to_front(None)).expect("Bring All to Front");
         }
         menu.append(&submenu).expect("menu");
-        if *title == "Window" {
-            submenu.set_as_windows_menu_for_nsapp();
-        }
-        if *title == "Help" {
-            submenu.set_as_help_menu_for_nsapp();
+        match *title {
+            "Window" => windows = Some(submenu),
+            "Help" => help = Some(submenu),
+            _ => {}
         }
     }
     let proxy = std::sync::Mutex::new(proxy);
@@ -6268,6 +6281,15 @@ pub fn menu_bar(name: &str, proxy: tao::event_loop::EventLoopProxy<super::AppEve
         }
     }));
     menu.init_for_nsapp();
+    if let Some(windows) = windows {
+        windows.set_as_windows_menu_for_nsapp();
+    }
+    if let Some(help) = help {
+        help.set_as_help_menu_for_nsapp();
+    }
+    if let Some(mtm) = MainThreadMarker::new() {
+        objc2_app_kit::NSWindow::setAllowsAutomaticWindowTabbing(false, mtm);
+    }
     MenuBar { _menu: menu, items }
 }
 

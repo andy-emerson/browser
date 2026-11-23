@@ -257,8 +257,9 @@ once the loop has ended, when there is no one left to tell.
 - the bar and pane views, the downloads panel's view (`panel`, D172) and
   whether its right-click menu is up (`panel_menu`, `wrapper::watch_menus`),
   the popup's view (`popup`, D180: Linux's ☰ menu, Clear Browsing Data…
-  and Keyboard Shortcuts; "The popup") and the state it was last sent
-  (`popup_sent`),
+  and Keyboard Shortcuts; "The popup"), the state and size it was last
+  sent (`popup_sent`), that state's number (`popup_seq`), and whether its
+  page has drawn it, so it is on screen (`popup_shown`),
   the find bar's view (`finder`, D139; "Find, zoom and printing"), and
   the dividers between the shown pages, one fewer than a row holds at
   most (`ui::MAX_PAGES`), each placed or hidden as the layout says;
@@ -316,7 +317,9 @@ struct Browser {
     panel: WebView,
     panel_menu: Rc<std::cell::Cell<bool>>,
     popup: WebView,
-    popup_sent: RefCell<Option<Option<ui::PopupState>>>,
+    popup_sent: RefCell<Option<(Option<ui::PopupState>, Option<Rect>)>>,
+    popup_seq: std::cell::Cell<u64>,
+    popup_shown: std::cell::Cell<bool>,
     finder: WebView,
     dividers: Vec<wrapper::Divider>,
     ui: ui::Ui,
@@ -679,6 +682,8 @@ impl Browser {
             panel,
             popup,
             popup_sent: RefCell::new(None),
+            popup_seq: std::cell::Cell::new(0),
+            popup_shown: std::cell::Cell::new(false),
             finder,
             dividers,
             ui,
@@ -1094,7 +1099,8 @@ impl Browser {
 }
 ```
 
-A resize arranges the views for the window's new size. For the tests, it
+A resize arranges the views for the window's new size, and tells the
+popup its new size, if one is open ("The popup"). For the tests, it
 also logs that size with the bounds the bar and the selected row's first
 (leftmost, or only) view actually got; that is worked out only when logging is on, so a
 plain build, where it never is, does none of it. A page in a full-screen
@@ -1105,6 +1111,7 @@ in this window, so none are logged for it.
 impl Browser {
     fn resized(&mut self, physical: PhysicalSize<u32>) {
         self.arrange();
+        self.push_popup();
         if testlog::enabled() {
             let logical: LogicalSize<u32> = physical.to_logical(self.window.scale_factor());
             let left = self
@@ -1502,8 +1509,9 @@ it is logged as `popup-message`.
   the page, as a closed dialog does.
 - **A menu item** runs its command (`command`, logged as from a key),
   once the menu has closed, as a menu closes before its item acts; but
-  only while the menu is open and only if the item applies now
-  (`ui::Ui::menu_items`), so the page can't run what the menu greys. Clear
+  only while the menu is open and only if the item is in this system's
+  menu and applies now (`ui::Ui::menu_applies`), so the page can't run
+  what the menu greys or doesn't hold. Clear
   Browsing Data… and Keyboard Shortcuts then open their panels in its
   place (`act`).
 - **Clear** clears what was checked, each with T6's clearing (D167,
@@ -1512,18 +1520,38 @@ it is logged as `popup-message`.
   (`clear_web_data`), and nothing else; only while Clear Browsing Data…
   is open. It closes the panel first.
 
+- **Laid out**: its page has the state last sent drawn into it, laid
+  out at the size it was told (`laid-out`, with that state's number).
+  Only then does the popup come on screen (`popup_shown`, and an
+  arrangement, which places it, raises it and gives it the keyboard),
+  logged as `popup-shown`. Until then it is open but off the window, at
+  its new size (`arrange`). So the popup never shows a frame of what it
+  showed before, or of its old size, before its own (T9a's review, round
+  1: shown at once, it showed the menu laid out 1200 px wide for a
+  moment). The page lays itself out at the size it is told, not its
+  viewport's: WebKitGTK takes a view's new size only at a frame it
+  draws, and a view off the window draws none, so its viewport can keep
+  the old size until it is on screen (seen: 300 px, the menu's, after the
+  view was given the shortcuts' 640, with no resize event). A report for
+  an older state, or once it is on screen, changes nothing.
+
 `toggle_menu` is the ☰ button: it opens the menu, or closes it if it is
 open, as the Downloads button does its panel (the keyboard then back to
 the page, as an arrangement gives it). `open_popup` opens one, arranges
-the views for it (the popup is placed and given the keyboard, `arrange`)
-and tells the popup, the bar, and whichever panel it closed. `push_popup`
-sends the popup what it shows (`ui::Ui::popup_state`), or that it shows
-nothing, and the bar which is open, for the ☰ button and its presses, if
-that differs from what it was last sent (`popup_sent`): the menu is sent
-its items again only when they change, so it isn't redrawn under a click
-(as the downloads list's rows aren't, `assets/chrome/downloads.html`).
-It logs `popup` with which is open (`open`, none when closed). Like the
-others, the state is strings and flags, and can't fail to serialize.
+the views for it (the popup placed off the window, waiting for its
+page, above) and tells the popup, the bar, and whichever panel it
+closed. `push_popup` sends the popup what it shows
+(`ui::Ui::popup_state`) with the size it is placed at
+(`ui::popup_panel`) and the state's number (`popup_seq`), or that it
+shows nothing, and the bar which is open, for the ☰ button and its
+presses, if that differs from what it was last sent (`popup_sent`): the
+menu is sent its items again only when they or its size change, so it
+isn't redrawn under a click (as the downloads list's rows aren't,
+`assets/chrome/downloads.html`). It logs `popup` with which is open
+(`open`, none when closed). Closed, the popup is off screen until its
+next page reports again. A resize sends it again, so a popup waiting for
+its page is told the size it will now have. Like the others, the state
+is strings and flags, and can't fail to serialize.
 
 ```rust
 impl Browser {
@@ -1542,8 +1570,7 @@ impl Browser {
                 self.close_panels(to);
             }
             ui::PopupMessage::Command { command } => {
-                let applies = self.ui.menu_items(ui::SYSTEM).iter().any(|i| i.command == command && i.enabled);
-                if open == Some(ui::Popup::Menu) && applies {
+                if open == Some(ui::Popup::Menu) && self.ui.menu_applies(ui::SYSTEM, command) {
                     self.close_panels(Handover::Page);
                     self.command(command);
                 }
@@ -1563,6 +1590,13 @@ impl Browser {
                     self.clear_web_data(wrapper::WebData::Cache);
                 }
             }
+            ui::PopupMessage::LaidOut { seq } => {
+                if open.is_some() && !self.popup_shown.get() && seq == self.popup_seq.get() {
+                    self.popup_shown.set(true);
+                    testlog::event!("popup-shown", { "open": open.map(ui::Popup::name) });
+                    self.arrange();
+                }
+            }
         }
     }
 
@@ -1579,6 +1613,7 @@ impl Browser {
         if !self.ui.open_popup(popup) {
             return;
         }
+        self.popup_shown.set(false);
         self.arrange();
         self.push_popup();
         if downloads {
@@ -1591,17 +1626,28 @@ impl Browser {
     }
 
     fn push_popup(&self) {
+        let (w, h) = size(&self.window);
+        let place = self.ui.popup().map(|p| ui::popup_panel(ui::SYSTEM, p, w, h));
         let state = self.ui.popup_state(ui::SYSTEM);
-        if self.popup_sent.borrow().as_ref() == Some(&state) {
+        let sent = (state, place);
+        if self.popup_sent.borrow().as_ref() == Some(&sent) {
             return;
         }
         let open = self.ui.popup().map(ui::Popup::name);
         testlog::event!("popup", { "open": open });
-        let script = match &state {
-            Some(s) => format!("window.mako && window.mako.show({});", serde_json::to_string(s).expect("the popup's state serializes")),
-            None => "window.mako && window.mako.hide();".to_string(),
+        let script = match &sent {
+            (Some(s), Some(r)) => {
+                let seq = self.popup_seq.get() + 1;
+                self.popup_seq.set(seq);
+                let json = serde_json::to_string(s).expect("the popup's state serializes");
+                format!("window.mako && window.mako.show({json}, {}, {}, {seq});", r.width, r.height)
+            }
+            _ => {
+                self.popup_shown.set(false);
+                "window.mako && window.mako.hide();".to_string()
+            }
         };
-        *self.popup_sent.borrow_mut() = Some(state);
+        *self.popup_sent.borrow_mut() = Some(sent);
         let _ = self.popup.evaluate_script(&script);
         let _ = self.bar.evaluate_script(&format!("window.mako && window.mako.popupOpen({});", serde_json::json!(open)));
     }
@@ -3734,10 +3780,10 @@ impl Browser {
                 "pages": a.pages.iter().map(|&r| rect_json(Some(r))).collect::<Vec<_>>(),
                 "dividers": a.dividers.iter().map(|&r| rect_json(Some(r))).collect::<Vec<_>>(),
                 "errors": errors, "downloads": rect_json(a.downloads), "find": rect_json(a.find),
-                "popup": rect_json(a.popup),
+                "popup": rect_json(self.shown_popup(&a)),
             },
         );
-        if a.popup.is_some() {
+        if self.shown_popup(&a).is_some() {
             wrapper::focus(&self.popup);
             testlog::event!("popup-focus", {});
             return;
@@ -3786,6 +3832,12 @@ bar or the pane (`wrapper/linux.md`, 'Keeping the focus'). On macOS neither
 is done (B31). A page under an error page (D141) is placed as a hidden
 page is, and can't take the keyboard.
 
+The popup (D180) is placed where the layout puts it only once its page
+has drawn what it was sent at that size (`shown_popup`, "The popup");
+until then it is open but off the window, at its size, and the rest of
+the arrangement (the keyboard, the outline's clear places, the log's
+`popup`) goes as if it were closed.
+
 `place_refusals` then puts each error page where its page is, or for the
 empty view's, in the content area while nothing is shown (`empty`); an
 error page whose page isn't shown is moved off the window too. Only the
@@ -3794,6 +3846,10 @@ was placed, for the log.
 
 ```rust
 impl Browser {
+    fn shown_popup(&self, a: &ui::Arrangement) -> Option<Rect> {
+        a.popup.filter(|_| self.popup_shown.get())
+    }
+
     fn place_bar_and_pane(&self, a: &ui::Arrangement) {
         wrapper::set_bounds(&self.bar, a.bar);
         let _ = self.bar.set_visible(true);
@@ -3830,10 +3886,14 @@ impl Browser {
             }
         }
         match a.popup {
-            Some(r) => {
+            Some(r) if self.popup_shown.get() => {
                 wrapper::set_bounds(&self.popup, r);
                 let _ = self.popup.set_visible(true);
                 wrapper::raise(&self.popup);
+            }
+            Some(r) => {
+                wrapper::set_bounds_offscreen(&self.popup, r);
+                let _ = self.popup.set_visible(true);
             }
             None => {
                 let _ = self.popup.set_visible(false);
@@ -3995,10 +4055,11 @@ impl Browser {
     fn draw_outline(&self, a: &ui::Arrangement) -> Option<ui::Outline> {
         let outline = self.ui.outline(a, self.active_background());
         self.container.outline(outline);
-        self.container.keep_clear([a.find, a.downloads, a.popup]);
+        let popup = self.shown_popup(a);
+        self.container.keep_clear([a.find, a.downloads, popup]);
         if a.find.is_some() {
             wrapper::raise(&self.finder);
-            if a.downloads.is_none() && a.popup.is_none() && self.ui.find.keyboard() {
+            if a.downloads.is_none() && popup.is_none() && self.ui.find.keyboard() {
                 wrapper::focus(&self.finder);
             }
         }
@@ -4006,7 +4067,7 @@ impl Browser {
             wrapper::raise(&self.panel);
             wrapper::focus(&self.panel);
         }
-        if a.popup.is_some() {
+        if popup.is_some() {
             wrapper::raise(&self.popup);
             wrapper::focus(&self.popup);
         }
@@ -5998,6 +6059,9 @@ message goes through. The targets are:
   window's coordinates (`log_rects`, the panel's place added; D172). While
   the panel is closed it has no place, and its elements are logged where
   its page has them.
+- `popup`: a message as if from the popup's page (D180), through its
+  parser, so a test can send what its page wouldn't (a greyed item's
+  command).
 - `popup-rects`: logs where the popup's elements are (the ☰ menu's or a
   panel's, D180), in the window's coordinates, as `downloads-rects` does
   the downloads panel's.
@@ -6056,6 +6120,11 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
             let (w, h) = size(&browser.window);
             let at = browser.ui.layout(w, h).downloads;
             log_rects(&browser.panel, "downloads-rects", message.as_str().unwrap_or("").to_string(), at);
+        }
+        "popup" => {
+            if let Some(m) = mako::ui::parse_popup(&raw) {
+                browser.handle_popup(m);
+            }
         }
         "popup-rects" => {
             let (w, h) = size(&browser.window);
@@ -6265,7 +6334,7 @@ fn log_ui_rects(browser: &mut Browser, label: String) {
     if let Some(r) = a.downloads.filter(|_| browser.panel_ready) {
         asked.push(("downloads", &browser.panel, r));
     }
-    if let Some(r) = a.popup.filter(|_| browser.popup_ready) {
+    if let Some(r) = browser.shown_popup(&a).filter(|_| browser.popup_ready) {
         asked.push(("popup", &browser.popup, r));
     }
     for (id, &r) in browser.ui.rows.shown().iter().zip(&a.pages) {

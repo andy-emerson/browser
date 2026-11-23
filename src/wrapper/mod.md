@@ -1168,12 +1168,11 @@ both, unconfirmed). Keeping it costs little, since public sites are reached over
 HTTPS only anyway (D9). That HSTS survives a clear is unchecked: the test
 server sends no HSTS header on a host whose certificate WebKit trusts,
 and D9 refuses the plain-HTTP address that would show an upgrade. Each is cleared by the engine's own call,
-which answers when it is done. Until T9's menu item names them (D180), only the test hooks'
-`clear` step does (`main.md`), so a plain build never makes either.
+which answers when it is done. Clear Browsing Data… names them (D180,
+`main.md`, "The popup"), as the test hooks' `clear` step does.
 
 ```rust
 #[derive(Clone, Copy, Debug)]
-#[allow(dead_code)]
 pub enum WebData {
     Cookies,
     Cache,
