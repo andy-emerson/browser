@@ -14008,8 +14008,8 @@ def downloads_panel_keys_and_closing():
       the menu's grab is reported as the window losing the keyboard
       (round 3);
     - Escape closes it and leaves the keyboard on the Downloads button,
-      its focus ring drawn (round 3): a Space then (real keys) opens it
-      again;
+      its focus ring drawn, our grey solid outline (rounds 3 and 4): a
+      Space then (real keys) opens it again;
     - a click on a page closes it and hands that page the keyboard once
       (one `focus`, not two);
     - a press on the divider between the pages closes it;
@@ -14090,7 +14090,7 @@ def downloads_panel_keys_and_closing():
             items = our_items(st, "bar-rects", "after Escape") or []
             b = next((i for i in items if i.get("mako") == DL_BUTTON), {})
             return (b.get("focused"), b.get("ring"))
-        o["esc-focus"] = o["esc-closed"] and shows(ring, lambda v: v == (True, True),
+        o["esc-focus"] = o["esc-closed"] and shows(ring, lambda v: v == (True, "solid"),
                                                    "the keyboard on the Downloads button, its ring drawn")
         t = time.time()
         xdo("key", "space")
@@ -14173,9 +14173,11 @@ def downloads_panel_keys_and_closing():
     check(f"{label}: control: the right-click's menu took the window's keyboard (GTK's grab, reported as "
           f"a focus loss): the case the panel must ride out", bool(lost), lost)
     check(f"{label}: a right-click inside the panel leaves it open", bool(o.get("right-sync")) and not shut, shut)
+    gone = [e["detail"] for e in ev if e["event"] == "menu-dismissed" and t0 and e["t"] >= t0]
+    print(f"     (reported, not checked) the menu's dismissal, the window active then or not: {gone[:2]}")
     check(f"{label}: Escape closes it", bool(o.get("esc-closed")))
     check(f"{label}: ... and leaves the keyboard on the Downloads button, its focus ring drawn (read once it "
-          f"has closed)", bool(o.get("esc-closed")) and o.get("esc-focus") == (True, True), o.get("esc-focus"))
+          f"has closed)", bool(o.get("esc-closed")) and o.get("esc-focus") == (True, "solid"), o.get("esc-focus"))
     check(f"{label}: ... where Space opens it again, the panel taking the keyboard",
           bool(o.get("space")) and bool(o.get("space-focus")))
     t, ts = o.get("t_page"), o.get("t_sync")

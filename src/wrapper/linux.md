@@ -653,7 +653,14 @@ to show; returning `false` lets it show) to `context-menu-dismissed`.
 The menu takes GTK's grab, and the window is then reported as having
 lost the keyboard (tao's `Focused(false)`; seen in T3's review, round 3,
 on a right-click in the downloads panel), so main asks this before it
-takes a focus loss for the user leaving the window.
+takes a focus loss for the user leaving the window. The dismissal is
+logged (`menu-dismissed`) with whether the window is active then
+(`gtk::Window::is_active`). That can't tell the user leaving for another
+app while the menu was up from the user staying: on X11 (Xvfb, T3's
+review, round 4) the window is still inactive when the menu's dismissal
+comes even when the user stays, the focus coming back only after the
+grab ends, so closing the panel on it would close it after every
+right-click. It is logged, not acted on.
 
 ```rust
 pub fn watch_menus(view: &WebView) -> Rc<Cell<bool>> {
@@ -664,7 +671,11 @@ pub fn watch_menus(view: &WebView) -> Rc<Cell<bool>> {
         shown.set(true);
         false
     });
-    webview.connect_context_menu_dismissed(move |_| gone.set(false));
+    webview.connect_context_menu_dismissed(move |webview| {
+        gone.set(false);
+        let active = webview.toplevel().and_then(|t| t.downcast::<gtk::Window>().ok()).is_some_and(|w| w.is_active());
+        crate::testlog::event!("menu-dismissed", { "active": active });
+    });
     up
 }
 ```

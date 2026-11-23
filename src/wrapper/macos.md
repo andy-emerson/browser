@@ -185,9 +185,10 @@ centre it on the pointer (`ui::Ui::drag_divider`). A press of any button
 calls `on_press`, as on Linux, which closes the downloads panel (D172):
 the left's (`mouseDown:`), the right's (`rightMouseDown:`) and the
 others' (`otherMouseDown:`), which call nothing else, so they never
-drag; the strip keeps them from the content view too. Both are kept from the
-content view all the same, which would otherwise hear them (a view
-passes an event it doesn't handle on to its superview). The strip takes
+drag. Every press and its release (`mouseUp:`, `rightMouseUp:`,
+`otherMouseUp:`, which do nothing) are kept from the content view, which
+would otherwise hear them (a view passes an event it doesn't handle on
+to its superview). The strip takes
 a press in a window that isn't the key window as well
 (`acceptsFirstMouse:`), as GTK does, and never moves the window with one
 (`mouseDownCanMoveWindow`).
@@ -276,6 +277,12 @@ define_class!(
         fn other_mouse_down(&self, _event: &NSEvent) {
             (self.ivars().on_press)();
         }
+
+        #[unsafe(method(rightMouseUp:))]
+        fn right_mouse_up(&self, _event: &NSEvent) {}
+
+        #[unsafe(method(otherMouseUp:))]
+        fn other_mouse_up(&self, _event: &NSEvent) {}
     }
 );
 ```
@@ -510,19 +517,6 @@ fn add_anchoring(view: &WebView) -> wry::Result<()> {
 
 ## Which view was clicked
 
-`watch_menus` says whether one of a view's own menus is up, which on
-Linux matters because its grab is reported as the window losing the
-keyboard. On macOS a context menu leaves the window key, so a menu's
-being up is never asked about here: it answers "none", always.
-Unchecked on a Mac (T3's review, round 3): that a right-click in the
-downloads panel leaves it open.
-
-```rust
-pub fn watch_menus(_view: &WebView) -> Rc<Cell<bool>> {
-    Rc::default()
-}
-```
-
 A local event monitor sees every mouse press in the browser's windows
 before AppKit handles it, and reports the ones that land on this view:
 AppKit's own hit-test of the window's content view at the press
@@ -589,6 +583,21 @@ pub fn on_click(view: &WebView, on: impl Fn() + 'static) {
     });
     let presses: u64 = (1 << 1) | (1 << 3) | (1 << 25);
     monitor.set(unsafe { msg_send![objc2::class!(NSEvent), addLocalMonitorForEventsMatchingMask: presses, handler: &*block] });
+}
+```
+
+`watch_menus` says whether one of a view's own menus is up, which on
+Linux matters because its grab is reported as the window losing the
+keyboard. On macOS a context menu leaves the window key, so a menu's
+being up is never asked about here: it answers "none", always (the
+window losing key status while a menu is up is an ordinary focus loss
+there).
+Unchecked on a Mac (T3's review, round 3): that a right-click in the
+downloads panel leaves it open.
+
+```rust
+pub fn watch_menus(_view: &WebView) -> Rc<Cell<bool>> {
+    Rc::default()
 }
 ```
 

@@ -532,6 +532,7 @@ impl Browser {
         let bar = wrapper::build_bar(&container, proxy.clone()).expect("navigation bar");
         let pane = wrapper::build_pane(&container, proxy.clone()).expect("menu pane");
         let panel = wrapper::build_downloads(&container, proxy.clone()).expect("downloads panel");
+        let panel_menu = wrapper::watch_menus(&panel);
         let dividers = (0..ui::MAX_PAGES - 1)
             .map(|i| {
                 let (drag, press) = (proxy.clone(), proxy.clone());
@@ -571,7 +572,7 @@ impl Browser {
             proxy,
             bar,
             pane,
-            panel_menu: wrapper::watch_menus(&panel),
+            panel_menu,
             panel,
             dividers,
             ui,
@@ -873,7 +874,17 @@ browser ends:
   (`window-focused`); losing it closes the downloads panel (D172), unless
   the panel's own right-click menu is up (`panel_menu`): on Linux its
   grab is reported as the window losing the keyboard, and a right-click
-  in the panel isn't the user leaving.
+  in the panel isn't the user leaving. The window getting the keyboard
+  again clears that mark too, as the menu's dismissal does, so it can't
+  stay set. Not handled: the user leaving for another app while the
+  menu is up. The panel then stays open while the window is inactive,
+  until it is closed another way ("The downloads panel"): the menu's dismissal can't tell leaving
+  from staying on X11, where the window is still inactive when it comes
+  either way (`wrapper::watch_menus`), and a grab makes leaving with the
+  menu up unlikely there. Unchecked: the order of these on Wayland
+  (whether the window is active again when the dismissal comes, and
+  whether a menu's grab is reported as a focus loss at all); seen only
+  on X11 (Xvfb).
 - Messages from the bar, the pane and the downloads panel go to their
   handlers, a press on the pane closes the downloads panel
   (`close_downloads`, under "The downloads panel"), what was
@@ -913,7 +924,9 @@ impl Browser {
             Event::UserEvent(AppEvent::DividerPressed) => self.close_downloads(Handover::Page),
             Event::WindowEvent { event: WindowEvent::Focused(focused), .. } => {
                 testlog::event!("window-focused", { "focused": focused });
-                if !focused && !self.panel_menu.get() {
+                if focused {
+                    self.panel_menu.set(false);
+                } else if !self.panel_menu.get() {
                     self.close_downloads(Handover::Page);
                 }
             }
@@ -4680,8 +4693,8 @@ neither it nor what holds it is hidden or fully transparent), its
 disabled control (`disabled`, the notice icon's state, D141), whether it
 has the page's keyboard focus (`focused`), and for an element the page
 marks `data-mako-text` (the notice panel's text, its live region) its text,
-and whether it draws an outline (`ring`: its computed `outline-style`
-isn't `none`), which is how our pages draw the keyboard's focus ring.
+and its computed `outline-style` (`ring`), which is `solid` where our
+pages draw the keyboard's focus ring (the engine's own ring is `auto`).
 
 ```rust
 #[cfg(feature = "test-hooks")]
@@ -4697,7 +4710,7 @@ fn log_rects(view: &WebView, event: &'static str, label: String, at: Option<Rect
                       rect: [r.x + {dx}, r.y + {dy}, r.width, r.height], visible: seen, \
                       pressed: el.getAttribute('aria-pressed'), tag: el.tagName.toLowerCase(), \
                       disabled: el.disabled === true, focused: el === document.activeElement, \
-                      ring: getComputedStyle(el).outlineStyle !== 'none', \
+                      ring: getComputedStyle(el).outlineStyle, \
                       text: el.hasAttribute('data-mako-text') ? el.textContent : null }}; }})"
     );
     let _ = view.evaluate_script_with_callback(&script, move |json| {
