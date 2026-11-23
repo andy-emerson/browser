@@ -1235,51 +1235,100 @@ browser, uses them. The zoom is wry's (`WebView::zoom`, which is
 
 **Find** is the view's `WebKitFindController`. `Finder::new` connects
 its three answers: `found-text` (the text was found, and the engine has
-moved to the match, selected it and highlights every match),
-`failed-to-find-text` and `counted-matches` (how many there are), each
-sent as the view's `Found`. `search` asks the engine to find the text
-from where the page's selection is, as its search goes, case-insensitive and wrapping round at the
-page's end, as browsers' find bars do (`CASE_INSENSITIVE`,
-`WRAP_AROUND`), and to count its matches, up to `ui::MAX_FIND_MATCHES`
-(past which WebKit answers with a count over it). `step` moves to the next or
+moved to the match and selected it), `failed-to-find-text` and
+`counted-matches` (how many there are). WebKit answers each find once,
+and in the order asked (`FindController::findString`), and each count
+once, so the finder keeps what it asked, in order (`asked`, `counting`),
+and sends each answer as the view's `Found` naming what it answers
+(`ui::FindAnswer`: the text, and whether a search, a Next or a Previous;
+review round 1, A), so main can tell an answer for a text since replaced,
+and the bar moves only as the engine moved. Each controller and its
+queues are the view's own, so a page's answers never reach another's
+bar, and a view replaced takes its unanswered finds with it.
+
+`search` searches for a text afresh, from the top of the page. WebKit
+starts a search at the page's selection (`Page::findString` asks
+`StartInSelection`), and a search for the text the selection already is
+moves on to the next match: so a search typed after a Next, or the bar
+opened again on its last match, would land past the first match while the
+bar said "1 of 3" (review round 1, E). The page's selection is cleared
+first (WebKit's `Unselect` editing command, which goes to the page's web
+process in order with the find), and the search then finds the first
+match from the top. Then the engine is asked to count the text's matches,
+up to `ui::MAX_FIND_MATCHES` (WebKit answers `u32::MAX` past it), and
+then to find it, case-insensitive and wrapping round at the page's end,
+as browsers' find bars do (`CASE_INSENSITIVE`, `WRAP_AROUND`). The count
+comes first, as Epiphany asks: counting takes WebKit's highlights of the
+matches off the page (`countStringMatches` unmarks them), and the search
+then marks them again (review round 1, J). `step` moves to the next or
 the previous match of the text being searched (`search_next`,
-`search_previous`, which keep the search's options). `end` ends the
-find: the engine takes its highlights off the page (`search_finish`); the
-match it moved to stays selected, as in Epiphany. `selected_text` reads
-the page's selection in a script world of the browser's own
-(`mako-find`), whose `getSelection` a page's script can't replace, and
-sends its text as the view's `Selection`. Each controller is the view's
-own, so a page's answers never reach another's bar.
+`search_previous`, which keep the search's options), from the page's
+selection, where the last answer left it. `end` ends the find: the
+engine takes its highlights off the page (`search_finish`); the match it
+moved to stays selected, as in Epiphany. `selected_text` reads the page's
+selection in a script world of the browser's own (`mako-find`), whose
+`getSelection` a page's script can't replace, and sends its text as the
+view's `Selection`.
 
 ```rust
 pub struct Finder {
+    asked: Rc<RefCell<std::collections::VecDeque<(String, mako::ui::FindOp)>>>,
+    counting: Rc<RefCell<std::collections::VecDeque<String>>>,
     on_text: Rc<dyn Fn(String)>,
 }
 
 impl Finder {
-    pub fn new(view: &WebView, on: impl Fn(super::Found) + 'static, on_text: impl Fn(String) + 'static) -> Finder {
+    pub fn new(view: &WebView, on: impl Fn(mako::ui::FindAnswer) + 'static, on_text: impl Fn(String) + 'static) -> Finder {
+        use mako::ui::FindAnswer;
         use webkit2gtk::FindControllerExt;
+        let asked: Rc<RefCell<std::collections::VecDeque<(String, mako::ui::FindOp)>>> = Rc::default();
+        let counting: Rc<RefCell<std::collections::VecDeque<String>>> = Rc::default();
         if let Some(controller) = view.webview().find_controller() {
-            let on: Rc<dyn Fn(super::Found)> = Rc::new(on);
-            let (found, failed, counted) = (on.clone(), on.clone(), on);
-            controller.connect_found_text(move |_, _| found(super::Found::Matched));
-            controller.connect_failed_to_find_text(move |_| failed(super::Found::NoMatch));
-            controller.connect_counted_matches(move |_, n| counted(super::Found::Counted(n)));
+            let on: Rc<dyn Fn(FindAnswer)> = Rc::new(on);
+            let answered = {
+                let asked = asked.clone();
+                move |found: bool| asked.borrow_mut().pop_front().map(|(text, op)| FindAnswer::Found { text, op, found })
+            };
+            let (found, failed) = (Rc::new(answered), on.clone());
+            let (on_found, missed) = (on.clone(), found.clone());
+            controller.connect_found_text(move |_, _| {
+                if let Some(a) = found(true) {
+                    on_found(a);
+                }
+            });
+            controller.connect_failed_to_find_text(move |_| {
+                if let Some(a) = missed(false) {
+                    failed(a);
+                }
+            });
+            let counts = counting.clone();
+            controller.connect_counted_matches(move |_, count| {
+                let text = counts.borrow_mut().pop_front();
+                if let Some(text) = text {
+                    on(FindAnswer::Counted { text, count });
+                }
+            });
         }
-        Finder { on_text: Rc::new(on_text) }
+        Finder { asked, counting, on_text: Rc::new(on_text) }
     }
 
     pub fn search(&self, view: &WebView, text: &str) {
         use webkit2gtk::{FindControllerExt, FindOptions};
-        let Some(controller) = view.webview().find_controller() else { return };
+        let webview = view.webview();
+        let Some(controller) = webview.find_controller() else { return };
+        webview.execute_editing_command("Unselect");
         let options = (FindOptions::CASE_INSENSITIVE | FindOptions::WRAP_AROUND).bits();
-        controller.search(text, options, mako::ui::MAX_FIND_MATCHES);
+        self.counting.borrow_mut().push_back(text.to_string());
         controller.count_matches(text, options, mako::ui::MAX_FIND_MATCHES);
+        self.asked.borrow_mut().push_back((text.to_string(), mako::ui::FindOp::Search));
+        controller.search(text, options, mako::ui::MAX_FIND_MATCHES);
     }
 
-    pub fn step(&self, view: &WebView, _text: &str, forward: bool) {
+    pub fn step(&self, view: &WebView, text: &str, forward: bool) {
+        use mako::ui::FindOp;
         use webkit2gtk::FindControllerExt;
         let Some(controller) = view.webview().find_controller() else { return };
+        self.asked.borrow_mut().push_back((text.to_string(), if forward { FindOp::Next } else { FindOp::Previous }));
         if forward {
             controller.search_next();
         } else {
@@ -1312,19 +1361,33 @@ dialog chooses the printer and the pages, and the engine then prints the
 page as it lays it out for paper. `run_dialog` runs the dialog modally,
 in a main loop of its own, and returns once it is answered. It is started
 from an idle callback, after the event the command came in has been
-handled, rather than inside tao's handling of that event, whose state is
-held while it runs; the browser's other events go on being handled
-while the dialog is up. The test log has `print-dialog` as it is run
-(`open`) and as it returns (`closed`, with the engine's answer).
+handled, rather than inside tao's handling of that event. While the
+dialog is up only GTK's and WebKit's own work runs (the dialog, the
+pages' drawing and loading); tao's events, the browser's commands among
+them, wait in tao's queue, and are handled once the dialog returns, so a
+second Print can't start a second dialog over the first (review round 1,
+C).
+
+The callback holds the page's view only weakly, and builds the print
+operation only then: a row closed between the command and the callback
+(Ctrl+P and Ctrl+W pressed together: GTK takes the second key before an
+idle callback runs) has had its view destroyed, unparented, perhaps
+freed, and its page is not printed (review round 1, C). The test log has
+`print-dialog` as it is run (`open`), as it returns (`closed`, with the
+engine's answer), or as it is not run (`skipped`).
 
 ```rust
 pub fn print(view: &WebView, id: &str) {
     use webkit2gtk::PrintOperationExt;
-    let webview = view.webview();
-    let parent = webview.toplevel().and_then(|w| w.downcast::<gtk::Window>().ok());
-    let operation = webkit2gtk::PrintOperation::new(&webview);
+    let weak = view.webview().downgrade();
     let id = id.to_string();
     glib::idle_add_local_once(move || {
+        let Some(webview) = weak.upgrade().filter(|w| w.parent().is_some()) else {
+            crate::testlog::event!("print-dialog", { "entry": id, "state": "skipped" });
+            return;
+        };
+        let parent = webview.toplevel().and_then(|w| w.downcast::<gtk::Window>().ok());
+        let operation = webkit2gtk::PrintOperation::new(&webview);
         crate::testlog::event!("print-dialog", { "entry": id, "state": "open" });
         let response = operation.run_dialog(parent.as_ref());
         let response = match response {

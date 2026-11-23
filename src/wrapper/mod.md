@@ -61,7 +61,8 @@ platform (D49). Each platform's document takes these in this order:
   event loop hears about, for the lifecycle triggers (D108).
 - **find, zoom and printing** (D139), the engine's own: a page's find
   (`Finder`, with its `new`, `search`, `step`, `end` and
-  `selected_text`) and the print dialog (`print`); the zoom is wry's
+  `selected_text`) and the print dialog (`print`, and on the Mac
+  `printing`, whether a print sheet is up); the zoom is wry's
   own (`WebView::zoom`), the same on both;
 - the **browser's keys** (D166): on Linux read by the container itself,
   ahead of the page for the keys a page may not take, and after it for
@@ -249,7 +250,7 @@ page's view or shell carries its view key (under "View keys").
 
 The bar's messages are `Chrome`, the pane's `Pane`, the downloads
 panel's `Downloads` (D172), the find bar's `Find` (D139), a press in the
-find bar `FindPressed`, a press in the pane `PaneClicked`, and what a drag from
+find bar `FindPressed`, a press in the bar `BarPressed`, a press in the pane `PaneClicked`, and what a drag from
 outside dropped on the bar is `BarDropped`: the one item the bar took
 (`bar_drops`, below), a file's address included (M5 Q10), unchecked, and
 whether it came from one of our views (D147; M5 T12).
@@ -283,6 +284,7 @@ pub enum AppEvent {
     Downloads(DownloadsMessage),
     Find(FindMessage),
     FindPressed,
+    BarPressed,
     PaneClicked,
     DividerPressed,
     BarDropped { item: String, from_view: bool },
@@ -359,8 +361,9 @@ What a page's view or shell reports:
   a middle click or a Ctrl/⌘-click (D166, D126), with its address, which
   the navigation policy has already allowed; the page itself didn't
   navigate.
-- `Found`: the engine's answer to a search in the page (`Found`, below;
-  D139).
+- `Found`: the engine's answer to a find or a count in the page, naming
+  what it answers (`ui::FindAnswer`, D139; past `ui::MAX_FIND_MATCHES`
+  WebKit counts `u32::MAX`, its `kWKMoreThanMaximumMatchCount`).
 - `Selection`: the page's selected text, as the engine read it for Use
   selection for find (`Finder::selected_text`).
 
@@ -384,22 +387,8 @@ pub enum ViewEvent {
     PtyExited(Ended),
     Background([u8; 3]),
     OpenBehind(String),
-    Found(Found),
+    Found(ui::FindAnswer),
     Selection(String),
-}
-```
-
-What the engine answered a search in the page (D139, `Finder`):
-`Matched`, it found the text (and moved to it); `NoMatch`, it found none;
-`Counted`, how many matches there are, where the engine counts them
-(WebKitGTK; more than `ui::MAX_FIND_MATCHES` is that number and one).
-
-```rust
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Found {
-    Matched,
-    NoMatch,
-    Counted(u32),
 }
 ```
 
@@ -599,12 +588,14 @@ the launcher has (`drag_test_hooks`, below).
 
 ```rust
 pub fn build_bar(container: &Container, proxy: EventLoopProxy<AppEvent>) -> wry::Result<WebView> {
-    let to = proxy.clone();
+    let (to, pressed) = (proxy.clone(), proxy.clone());
     // Fails only once the event loop has ended; nothing to do then.
     let takes = bar_drops(move |event| drop(to.send_event(event)));
-    build_trusted_view(container, BAR_PAGE, "bar", proxy, drag_test_hooks(), Some(takes), |raw| {
+    let view = build_trusted_view(container, BAR_PAGE, "bar", proxy, drag_test_hooks(), Some(takes), |raw| {
         ui::parse(raw).map(AppEvent::Chrome)
-    })
+    })?;
+    crate::wrapper::on_click(&view, move || drop(pressed.send_event(AppEvent::BarPressed)));
+    Ok(view)
 }
 ```
 
@@ -670,7 +661,8 @@ The find bar (D139) is the browsers' find bar, in a view of its own that
 main places over the top right of the page it finds in while it is open
 (`ui::find_bar`). Its messages are its own (`ui::parse_find`). A press
 on it is reported (`wrapper::on_click`) as `FindPressed`: the bar then
-has the keyboard again, which an arrangement leaves with it.
+has the keyboard again, which an arrangement leaves with it, and the
+downloads panel closes, as for a press in a page.
 
 ```rust
 pub fn build_find(container: &Container, proxy: EventLoopProxy<AppEvent>) -> wry::Result<WebView> {

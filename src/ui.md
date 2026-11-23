@@ -44,7 +44,7 @@ what it means:
    `MENUS`).
 10. **Find, zoom and printing** (D139) are the zoom's steps and each
     page's level, and the find bar's state, place and messages
-    (`ZOOM_LEVELS`, `FindBar`, `find_bar`, `FindMessage`).
+    (`ZOOM_LEVELS`, `FindBar`, `FindAnswer`, `find_bar`, `FindMessage`).
 11. **The clock** is the one place the browser reads the time: the
     wall-clock stamps for file names, visits and the test log (`Clock`).
 
@@ -4334,7 +4334,8 @@ trusted view of its own (`assets/chrome/find.html`), over the top right
 of the page it finds in, hanging from the bar as the downloads panel
 does, so the page isn't moved. It is `FIND_WIDTH` wide, less on a page
 too narrow for it, keeping `FIND_INSET` from the page's right edge (and
-its left), and `FIND_HEIGHT` tall. `find_bar` is its place over a page's.
+its left), and `FIND_HEIGHT` tall; on a page too narrow for any, it has
+no width, at the page's left edge or the window's. `find_bar` is its place over a page's.
 
 ```rust
 pub const FIND_WIDTH: u32 = 360;
@@ -4343,14 +4344,17 @@ pub const FIND_INSET: u32 = 8;
 
 pub fn find_bar(page: Rect) -> Rect {
     let width = FIND_WIDTH.min(page.width.saturating_sub(2 * FIND_INSET));
-    Rect { x: page.x + page.width - FIND_INSET - width, y: page.y, width, height: FIND_HEIGHT }
+    let x = (page.x + page.width).saturating_sub(FIND_INSET + width);
+    Rect { x, y: page.y, width, height: FIND_HEIGHT }
 }
 ```
 
 It is open for one page, the active viewer, as a browser's find bar
-belongs to its tab: `open` opens it for a page (true if that changed
-anything); `close` closes it, giving the page it was for, whose find the
-engine then ends; `page` is that page while it is open. It has the
+belongs to its tab, and for that page's view, whose engine finds
+(`view`, the view's generation; review round 1, F): `open` opens it for
+a page's view (true if that changed anything); `close` closes it, giving
+the page it was for, whose find the engine then ends; `page` is that
+page while it is open. It has the
 keyboard when it opens, and keeps it through arrangements, until a press
 elsewhere takes it (`set_keyboard`), as the field of a browser's find bar
 does. Its `state` is what was searched and what the engine answered; the
@@ -4360,26 +4364,30 @@ Chrome.
 ```rust
 #[derive(Debug, Default)]
 pub struct FindBar {
-    page: Option<String>,
+    page: Option<(String, u64)>,
     keyboard: bool,
     pub state: FindState,
 }
 
 impl FindBar {
-    pub fn open(&mut self, page: &str) -> bool {
+    pub fn open(&mut self, page: &str, view: u64) -> bool {
         self.keyboard = true;
-        let changed = self.page.as_deref() != Some(page);
-        self.page = Some(page.to_string());
+        let changed = self.page.as_ref() != Some(&(page.to_string(), view));
+        self.page = Some((page.to_string(), view));
         changed
     }
 
     pub fn close(&mut self) -> Option<String> {
         self.keyboard = false;
-        self.page.take()
+        self.page.take().map(|(page, _)| page)
     }
 
     pub fn page(&self) -> Option<&str> {
-        self.page.as_deref()
+        self.page.as_ref().map(|(page, _)| page.as_str())
+    }
+
+    pub fn view(&self) -> Option<u64> {
+        self.page.as_ref().map(|&(_, view)| view)
     }
 
     pub fn keyboard(&self) -> bool {
@@ -4408,22 +4416,52 @@ impl Ui {
 }
 ```
 
-What the engine answered for the text searched: whether it `found` it,
-and how many matches it `counted`, where the engine counts (WebKitGTK
-does, up to `MAX_FIND_MATCHES`, the most WebKit counts on the Mac too;
-WKWebView's public find gives no count). WebKitGTK doesn't say which
-match is current, so `at` is counted here, as Epiphany's find bar counts
-it: 1 for a new search, moved by Next and Previous (`step`), wrapping
-round at either end as the engine's search does (`WRAP_AROUND`). A
-search the user starts elsewhere in the page (a click, then Next) can
-leave it off by the matches skipped; Epiphany has the same. `status` is
-what the bar says: nothing before the engine has answered, with no text,
-or with a match found and no count; "No matches"; "n of m", or "n of
-more than 1000" past the count's limit.
+What the engine answered (T5 review, round 1: the bar had counted its
+own steps, and said "2 of 3" before, or without, the engine moving).
+WebKit answers each find it is asked for once, in the order asked
+(`FindController::findString`: one `DidFindString` or
+`DidFailToFindString`), and each count once (`DidCountStringMatches`).
+Each answer here names what it answers (`FindAnswer`): `Found`, for a
+search (`FindOp::Search`) or a move to the next or the previous match
+(`Next`, `Previous`), whether a match was found; `Counted`, how many
+matches there are, where the engine counts (WebKitGTK does, up to
+`MAX_FIND_MATCHES`; past it WebKit answers `kWKMoreThanMaximumMatchCount`,
+`u32::MAX`; WKWebView's public find gives no count). Each names the text
+it was for, and an answer for a text since replaced (the user typed on)
+is dropped.
 
 ```rust
 pub const MAX_FIND_MATCHES: u32 = 1000;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FindOp {
+    Search,
+    Next,
+    Previous,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FindAnswer {
+    Found { text: String, op: FindOp, found: bool },
+    Counted { text: String, count: u32 },
+}
+```
+
+The bar's state is the text searched and what the engine answered for
+it. WebKitGTK doesn't say which match is current, so `at` (0 while not
+known) is counted here from the engine's answers, as WebKit counts it
+itself (`m_foundStringMatchIndex`): a search's answer is the first
+match, true because every search starts at the page's top (`main.md`,
+"Find, zoom and printing"); a found Next or Previous moves it on or
+back, wrapping round at either end as the engine's search wraps
+(`WRAP_AROUND`). A Next after the user clicked further down the page
+moves from the click, which the count can't know; Epiphany has the same.
+Past the count's limit there is no place, as WebKit then keeps none
+(its index is -1). `status` is what the bar says: nothing with no text,
+before the engine has answered, or with a match and no count (the Mac);
+"No matches"; "n of m"; "More than 1000 matches".
+
+```rust
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct FindState {
     text: String,
@@ -4434,29 +4472,30 @@ pub struct FindState {
 
 impl FindState {
     pub fn search(&mut self, text: &str) {
-        *self = FindState { text: text.to_string(), found: None, count: None, at: 1 };
+        *self = FindState { text: text.to_string(), found: None, count: None, at: 0 };
     }
 
     pub fn text(&self) -> &str {
         &self.text
     }
 
-    pub fn found(&mut self, found: bool) {
-        self.found = Some(found);
-    }
-
-    pub fn counted(&mut self, count: u32) {
-        self.count = Some(count);
-    }
-
-    pub fn step(&mut self, forward: bool) {
-        let Some(count) = self.count.filter(|&c| c > 0).map(|c| c.min(MAX_FIND_MATCHES)) else { return };
-        self.at = match forward {
-            true if self.at >= count => 1,
-            true => self.at + 1,
-            false if self.at <= 1 => count,
-            false => self.at - 1,
-        };
+    pub fn answer(&mut self, answer: FindAnswer) {
+        match answer {
+            FindAnswer::Counted { text, count } if text == self.text => self.count = Some(count),
+            FindAnswer::Found { text, op, found } if text == self.text => {
+                self.found = Some(found);
+                self.at = match (found, op, self.count) {
+                    (false, _, _) => 0,
+                    (true, FindOp::Search, _) => 1,
+                    (true, _, Some(n)) if n == 0 || n > MAX_FIND_MATCHES || self.at == 0 => 0,
+                    (true, FindOp::Next, Some(n)) => self.at % n + 1,
+                    (true, FindOp::Previous, Some(n)) if self.at <= 1 => n,
+                    (true, FindOp::Previous, Some(_)) => self.at - 1,
+                    (true, _, None) => 0,
+                };
+            }
+            _ => {}
+        }
     }
 
     pub fn status(&self) -> String {
@@ -4465,8 +4504,8 @@ impl FindState {
         }
         match (self.found, self.count) {
             (Some(false), _) | (_, Some(0)) => "No matches".to_string(),
-            (Some(true), Some(n)) if n > MAX_FIND_MATCHES => format!("{} of more than {MAX_FIND_MATCHES}", self.at),
-            (Some(true), Some(n)) => format!("{} of {n}", self.at),
+            (Some(true), Some(n)) if n > MAX_FIND_MATCHES => format!("More than {MAX_FIND_MATCHES} matches"),
+            (Some(true), Some(n)) if self.at > 0 => format!("{} of {n}", self.at),
             _ => String::new(),
         }
     }

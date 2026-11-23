@@ -796,7 +796,10 @@ the bar is the browser's own, as on Linux (`ui::FindBar`,
 `findString:withConfiguration:completionHandler:` (macOS 11), with a
 `WKFindConfiguration`: case-insensitive, wrapping round, forwards or
 backwards. The engine moves to the match and selects it, and answers
-whether it found one (`WKFindResult`'s `matchFound`); it doesn't count
+whether it found one (`WKFindResult`'s `matchFound`), sent as the
+view's `Found` naming the text and whether a search, a Next or a
+Previous it answers (`ui::FindAnswer`; each call has its own completion
+handler, so no queue is needed here as on Linux); it doesn't count
 matches, so the bar says "No matches" or nothing (`ui::FindState`).
 `search` and `step` are the same search, `step` backwards for Previous:
 each looks from the current selection, which a search leaves on the
@@ -812,31 +815,32 @@ by Apple's documentation.
 
 ```rust
 pub struct Finder {
-    on: Rc<dyn Fn(super::Found)>,
+    on: Rc<dyn Fn(mako::ui::FindAnswer)>,
     on_text: Rc<dyn Fn(String)>,
 }
 
 impl Finder {
-    pub fn new(_view: &WebView, on: impl Fn(super::Found) + 'static, on_text: impl Fn(String) + 'static) -> Finder {
+    pub fn new(_view: &WebView, on: impl Fn(mako::ui::FindAnswer) + 'static, on_text: impl Fn(String) + 'static) -> Finder {
         Finder { on: Rc::new(on), on_text: Rc::new(on_text) }
     }
 
     pub fn search(&self, view: &WebView, text: &str) {
-        self.find(view, text, false);
+        self.find(view, text, mako::ui::FindOp::Search);
     }
 
     pub fn step(&self, view: &WebView, text: &str, forward: bool) {
-        self.find(view, text, !forward);
+        self.find(view, text, if forward { mako::ui::FindOp::Next } else { mako::ui::FindOp::Previous });
     }
 
     pub fn end(&self, _view: &WebView) {}
 
-    fn find(&self, view: &WebView, text: &str, backwards: bool) {
+    fn find(&self, view: &WebView, text: &str, op: mako::ui::FindOp) {
         let webview: Retained<WKWebView> = Retained::into_super(view.webview());
-        let on = self.on.clone();
+        let backwards = op == mako::ui::FindOp::Previous;
+        let (on, asked) = (self.on.clone(), text.to_string());
         let done = RcBlock::new(move |result: *mut AnyObject| {
             let found: bool = !result.is_null() && unsafe { msg_send![result, matchFound] };
-            on(if found { super::Found::Matched } else { super::Found::NoMatch });
+            on(mako::ui::FindAnswer::Found { text: asked.clone(), op, found });
         });
         unsafe {
             let config: Retained<AnyObject> = msg_send![objc2::class!(WKFindConfiguration), new];
@@ -884,34 +888,117 @@ impl Finder {
 macOS 11) with the shared print info, run as a sheet on the page's window
 (`runOperationModalForWindow:delegate:didRunSelector:contextInfo:`),
 AppKit's print panel, as Safari prints. The sheet doesn't block: the
-browser goes on while it is up. wry's own `print` sets the margins to
-its options' (zero) first; here the shared print info's are left as the
-user last set them. The test log has `print-dialog` as it is run
-(`open`); AppKit tells no one when the sheet ends without a delegate, so
-there is no `closed`. Unchecked on a Mac; a print operation of a
-WKWebView run without a sheet has been reported to print blank pages,
-which the sheet is said not to.
+browser goes on while it is up, and its menus with it, so ⌘P could come
+again, and the page's row could close (⌘W, or the page closing itself),
+while it is up (review round 1). So:
+
+- Print does nothing while the window has a sheet attached
+  (`attachedSheet`): one print sheet at a time, as Safari, whose Print
+  item is greyed then (`printing`, which main's menus could read; T5
+  logs the press as `skipped` instead).
+- The sheet's delegate (`PrintDone`) holds the page's web view until the
+  sheet and the printing it starts are done (`printOperationDidRun:…`),
+  so a page closed while its sheet is up is still there to print; the
+  operation keeps its own printing view of it besides, by AppKit's rule
+  that an operation keeps its view, but whether WebKit's printing view
+  keeps the web view is not public. The delegate is held by the view
+  itself, as an associated object, until the sheet ends (AppKit doesn't
+  keep a sheet's delegate).
+- The operation's view is given the web view's size before it runs
+  (`setFrame:`): a WKWebView's print operation run as it comes has been
+  reported (wry's and Tauri's users, on the web; not checked here) to
+  print blank pages, and giving its view a frame is the fix those
+  reports give. wry's own `print` sets the margins to zero and doesn't
+  set the frame; here the shared print info's margins are left as the
+  user last set them.
+
+The test log has `print-dialog` as it is run (`open`), as it is not run
+(`skipped`), and as it ends (`closed`, with whether it printed).
+Unchecked on a Mac: all of it.
 
 ```rust
+pub fn printing(view: &WebView) -> bool {
+    let window: *mut AnyObject = unsafe { msg_send![&*view.webview(), window] };
+    !window.is_null() && {
+        let sheet: *mut AnyObject = unsafe { msg_send![window, attachedSheet] };
+        !sheet.is_null()
+    }
+}
+
 pub fn print(view: &WebView, id: &str) {
     let webview: Retained<WKWebView> = Retained::into_super(view.webview());
-    crate::testlog::event!("print-dialog", { "entry": id, "state": "open" });
+    if printing(view) {
+        crate::testlog::event!("print-dialog", { "entry": id, "state": "skipped" });
+        return;
+    }
     unsafe {
         let info: *mut AnyObject = msg_send![objc2::class!(NSPrintInfo), sharedPrintInfo];
         let operation: *mut AnyObject = msg_send![&*webview, printOperationWithPrintInfo: info];
         let window: *mut AnyObject = msg_send![&*webview, window];
         if operation.is_null() || window.is_null() {
+            crate::testlog::event!("print-dialog", { "entry": id, "state": "skipped" });
             return;
         }
+        let printed: *mut AnyObject = msg_send![operation, view];
+        if !printed.is_null() {
+            let bounds: NSRect = msg_send![&*webview, bounds];
+            let _: () = msg_send![printed, setFrame: bounds];
+        }
+        let done = PrintDone::alloc().set_ivars(PrintIvars { id: id.to_string(), view: RefCell::new(Some(webview.clone())) });
+        let done: Retained<PrintDone> = msg_send![super(done), init];
+        objc2::ffi::objc_setAssociatedObject(
+            Retained::as_ptr(&webview) as *mut AnyObject,
+            PRINT_KEY.as_ptr().cast(),
+            Retained::as_ptr(&done) as *mut AnyObject,
+            objc2::ffi::OBJC_ASSOCIATION_RETAIN,
+        );
+        crate::testlog::event!("print-dialog", { "entry": id, "state": "open" });
         let _: () = msg_send![
             operation,
             runOperationModalForWindow: window,
-            delegate: std::ptr::null::<AnyObject>(),
-            didRunSelector: None::<Sel>,
+            delegate: &*done,
+            didRunSelector: sel!(printOperationDidRun:success:contextInfo:),
             contextInfo: std::ptr::null_mut::<c_void>()
         ];
     }
 }
+```
+
+`PrintDone` is the sheet's delegate: it holds the page's web view, and
+when the sheet and its printing are done, logs it and lets the view go,
+and itself with it (the association is cleared).
+
+```rust
+struct PrintIvars {
+    id: String,
+    view: RefCell<Option<Retained<WKWebView>>>,
+}
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[name = "MakoPrintDone"]
+    #[ivars = PrintIvars]
+    struct PrintDone;
+
+    impl PrintDone {
+        #[unsafe(method(printOperationDidRun:success:contextInfo:))]
+        fn did_run(&self, _operation: *mut AnyObject, success: objc2::runtime::Bool, _context: *mut c_void) {
+            crate::testlog::event!("print-dialog", { "entry": self.ivars().id, "state": "closed", "response": if success.as_bool() { "print" } else { "cancel" } });
+            if let Some(view) = self.ivars().view.borrow_mut().take() {
+                unsafe {
+                    objc2::ffi::objc_setAssociatedObject(
+                        Retained::as_ptr(&view) as *mut AnyObject,
+                        PRINT_KEY.as_ptr().cast(),
+                        std::ptr::null_mut(),
+                        objc2::ffi::OBJC_ASSOCIATION_RETAIN,
+                    );
+                }
+            }
+        }
+    }
+);
+
+static PRINT_KEY: [u8; 1] = [0];
 ```
 
 ## The keys

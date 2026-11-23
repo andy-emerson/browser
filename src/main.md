@@ -982,7 +982,11 @@ impl Browser {
             Event::UserEvent(AppEvent::Pane(message)) => self.handle_pane(message),
             Event::UserEvent(AppEvent::Downloads(message)) => self.handle_downloads(message),
             Event::UserEvent(AppEvent::Find(message)) => self.handle_find(message),
-            Event::UserEvent(AppEvent::FindPressed) => self.ui.find.set_keyboard(true),
+            Event::UserEvent(AppEvent::FindPressed) => {
+                self.ui.find.set_keyboard(true);
+                self.close_downloads(Handover::Kept);
+            }
+            Event::UserEvent(AppEvent::BarPressed) => self.ui.find.set_keyboard(false),
             Event::UserEvent(AppEvent::PaneClicked) => {
                 self.ui.find.set_keyboard(false);
                 self.close_downloads(Handover::Kept);
@@ -2078,36 +2082,48 @@ impl Browser {
 }
 ```
 
-**Find** opens the find bar for the focused page (`ui::FindBar`, D139),
-over the page's top right, and gives it the keyboard, its text selected
-(`window.mako.focus`, in `assets/chrome/find.html`), so what the user
-types replaces it; it closes the downloads panel, which would hold the
+**Find** opens the find bar for the focused page's view (`ui::FindBar`,
+D139), over the page's top right, and gives it the keyboard, its text
+selected (`window.mako.focus`, in `assets/chrome/find.html`), so what
+the user types replaces it; only Find selects it, and an arrangement
+that gives the bar the keyboard again leaves the field as it is (review
+round 1, D). It closes the downloads panel, which would hold the
 keyboard. The text of the last search is kept, and searched again in
 the page as the bar opens, as in Chrome. Every change of the field's
-text is a search (the bar's `search`), from the start of the page, as
-the user types; an empty field ends the find, its highlights with it.
-**Find next** and **previous** (their keys, the bar's Return and
-Shift+Return, its buttons) ask the engine for the next or the previous
-match, wrapping round; with the bar closed they open it, as Find does.
+text is a search (the bar's `search`), from the top of the page, as the
+user types (`wrapper::Finder::search`); an empty field ends the find,
+its highlights with it. **Find next** and **previous** (their keys, the
+bar's Return and Shift+Return, its buttons) ask the engine for the next
+or the previous match, wrapping round; with the bar closed they open it,
+as Find does.
 **Use selection for find** reads the page's selected text from the
 engine (`wrapper::selected_text`) and makes it the text to find, as
 Safari's ⌘E does; if the bar is open for the page, it is searched.
 
-The engine answers each search: found or not, and on Linux how many
-matches (`wrapper::Found`, through the view's `Found`), which the bar's
-state takes (`ui::FindState`) and the bar is sent (`push_find`, logged as
-`find`). An answer from a page the bar isn't open for (closed since, or
-another page) changes nothing.
+The engine answers each search and each move: found or not, and on
+Linux how many matches, each answer naming what it answers
+(`ui::FindAnswer`, through the view's `Found`). The bar's state takes
+them (`ui::FindState`), and only them: what the bar says, "2 of 3", is
+what the engine did, never ahead of it (review round 1, A). The bar is
+sent its state as each answer comes (`push_find`, logged as `find`). An
+answer from a page the bar isn't open for (closed since, or another
+page) changes nothing.
 
 **Escape** in the bar, or its Close, closes it (`close_find`): the
 engine ends the page's find, which takes its highlights off the page
 (`wrapper::Finder::end`, logged as `find-cleared`), and the keyboard goes
-back to the page. The bar also closes when the active viewer is no longer
-its page (`follow_find`, at every arrangement: another page or row
-focused, its page closed). A press elsewhere (a page, the pane, a divider,
-Open address) leaves the bar open but takes the keyboard from it, so an
-arrangement doesn't give it back; a press in the bar gives it back
-(`AppEvent::FindPressed`).
+back to the page. The bar also closes when it no longer has the view it
+was opened on to find in (`follow_find`, at every arrangement): the
+active viewer is another page or row, its page closed, or its page's view
+replaced (a flip of the trust switch, a relaunch: the find was the old
+view's, and the new one is loading the page anew; review round 1, F), or
+an error page shown in its page's place, which would leave its searches
+going to the page hidden under it (G). Full screen hides it, as it hides
+the bar and the pane (B). A press elsewhere (a page, the pane, a
+divider, the bar, Open address) leaves the bar open but takes the
+keyboard from it, so an arrangement doesn't give it back; a press in the
+bar gives it back (`AppEvent::FindPressed`), and closes the downloads
+panel, as a press in a page does (H).
 
 ```rust
 impl Browser {
@@ -2128,17 +2144,17 @@ impl Browser {
     }
 
     fn open_find(&mut self, id: &str) {
-        self.ui.find.open(id);
+        let Some(gen) = self.running.get(id).map(Running::gen) else { return };
+        self.ui.find.open(id, gen);
         self.close_downloads(Handover::Kept);
         let text = self.ui.find.state.text().to_string();
         self.search(&text);
         self.arrange();
-        self.focus_find();
+        let _ = self.finder.evaluate_script("window.mako && window.mako.focus();");
     }
 
     fn focus_find(&self) {
         wrapper::focus(&self.finder);
-        let _ = self.finder.evaluate_script("window.mako && window.mako.focus();");
         testlog::event!("find-focus", {});
     }
 
@@ -2158,11 +2174,9 @@ impl Browser {
         if self.ui.find.state.text().is_empty() {
             return;
         }
-        self.ui.find.state.step(forward);
         if let Some(page) = self.find_view() {
             page.finder.step(&page.view, self.ui.find.state.text(), forward);
         }
-        self.push_find();
     }
 
     fn find_view(&self) -> Option<&PageView> {
@@ -2183,15 +2197,11 @@ impl Browser {
         }
     }
 
-    fn found(&mut self, id: &str, found: wrapper::Found) {
+    fn found(&mut self, id: &str, answer: ui::FindAnswer) {
         if self.ui.find.page() != Some(id) {
             return;
         }
-        match found {
-            wrapper::Found::Matched => self.ui.find.state.found(true),
-            wrapper::Found::NoMatch => self.ui.find.state.found(false),
-            wrapper::Found::Counted(n) => self.ui.find.state.counted(n),
-        }
+        self.ui.find.state.answer(answer);
         self.push_find();
     }
 
@@ -2215,7 +2225,15 @@ impl Browser {
     }
 
     fn follow_find(&mut self) {
-        if let Some(page) = self.ui.follow_find() {
+        let view = self.ui.find.page().and_then(|p| match self.running.get(p) {
+            Some(Running::Page(v)) if !self.refusals.contains_key(p) => Some(v.gen),
+            _ => None,
+        });
+        let page = match view {
+            Some(gen) if Some(gen) == self.ui.find.view() => self.ui.follow_find(),
+            _ => self.ui.find.close(),
+        };
+        if let Some(page) = page {
             self.end_find(&page);
             self.push_find();
         }
@@ -3415,7 +3433,7 @@ A page may go full screen (D20, D66). On macOS the engine moves it to a
 window of its own and the main window is left as it is (under "Arranging
 the views"). On Linux it stays in the main window, and while it is full
 screen it has the whole window and nothing else of the browser's is on
-screen: the bar, the pane, the downloads panel, the dividers and the outline are hidden, and
+screen: the bar, the pane, the downloads panel, the find bar (left open, T5 review round 1), the dividers and the outline are hidden, and
 every other view, the other pages of its row included, is moved off the
 window as hidden pages are (`place_pages`, with the page as the only one
 shown and the whole window as its place), and so is every error page
@@ -3441,6 +3459,7 @@ impl Browser {
         let _ = self.bar.set_visible(false);
         let _ = self.pane.set_visible(false);
         let _ = self.panel.set_visible(false);
+        let _ = self.finder.set_visible(false);
         for divider in &self.dividers {
             divider.place(None);
         }
