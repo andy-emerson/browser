@@ -26,7 +26,16 @@ M5's F16 made the dividers ("The divider"). F16 was built on the Mac on
 rename, and the Human checked the dividers by hand there. M5 part 2's T1
 then added the active viewer's outline (`OutlineView`), reading a view's
 background (`read_background`) and the tests' `has_keyboard`: none of
-that has been built on a Mac yet.
+that has been built on a Mac yet. Nor has T4's: the browser's commands
+in the menu bar ("The menu bar"), wry's navigation handler given here
+(`build_content`), and the front piece's answer to a navigation's action
+for a link opened behind (`behind_link`). T8's page icon ("A page's icon") was
+built on the Mac at `a8c9204`, with the coordinator's two fixes, and
+with its review round 2's fixes at `9e03a4a` (2026-11-23: built, `cargo
+test` passed, Clippy clean), though the icons haven't been seen on screen
+since round 2. Round 3's fixes (the icon cell held weakly, a failure
+leaving the shown icon and the kept file) are written on Linux and
+unbuilt.
 
 The browser needs macOS 13 (Ventura) or later (D155): this file uses
 what macOS 13 has without asking whether it is there (the full-screen
@@ -497,9 +506,11 @@ impl Divider {
 
 ## Building a content view
 
-The builder `wrapper/mod.md` hands over already carries wry's navigation handler,
-through which every navigation is checked, and wry's download hooks
-(`download_hooks`, under "Downloads"). The view is built, and our piece put
+The builder `wrapper/mod.md` hands over carries wry's download hooks
+(`download_hooks`, under "Downloads"). It is given wry's navigation
+handler here, `navigate`, through which every navigation is checked, and
+which the front piece also judges a link opened behind with (D166,
+D126; "In front of wry's delegates"), handing it to `behind`. The view is built, and our piece put
 in front of wry's delegates (`front_delegates`, under "In front of wry's
 delegates"), so that its downloads are followed and a page closing its
 window is heard (`on_close`), a new page's view as well. The first view
@@ -580,11 +591,18 @@ pub fn build_content(
     opener: Option<&wry::NewWindowFeatures>,
     nav: Rc<RefCell<mako::ui::ViewNavigator>>,
     trusted: bool,
+    navigate: impl Fn(String) -> bool + 'static,
+    behind: impl Fn(String) + 'static,
+    on_link: impl Fn(i64, &str) + 'static,
     judge: impl Fn(String) -> bool + 'static,
     on_failed: impl Fn(super::LoadFailed) -> bool + 'static,
 ) -> wry::Result<WebView> {
+    let navigate: Rc<dyn Fn(String) -> bool> = Rc::new(navigate);
     let built: Rc<std::cell::OnceCell<objc2::rc::Weak<WKWebView>>> = Rc::default();
-    let builder = builder.with_drag_drop_handler(watch_drop(nav, built.clone()));
+    let wry_judges = navigate.clone();
+    let builder = builder
+        .with_navigation_handler(move |url| wry_judges(url))
+        .with_drag_drop_handler(watch_drop(nav, built.clone()));
     let builder = match opener {
         None => builder,
         Some(o) => {
@@ -603,7 +621,7 @@ pub fn build_content(
     #[cfg(feature = "test-hooks")]
     watch_freed(&view);
     hook_link_menu(&view);
-    front_delegates(&view, downloads, trusted, judge, on_failed);
+    front_delegates(&view, downloads, trusted, judge, Behind { navigate, open: Box::new(behind), log: Box::new(on_link) }, on_failed);
     if opener.is_none() {
         add_anchoring(&view)?;
     }
@@ -765,6 +783,24 @@ other pages of its row or to the bar.
 ```rust
 impl Container {
     pub fn set_focusable(&self, _view: &WebView, _on: bool) {}
+}
+```
+
+## The keys
+
+The browser's keys are its menu items' key equivalents here (under "The
+menu bar"), which AppKit hands the menu before any view, so the container
+reads no keys: `on_command` and `mark_keyboard` do nothing, and a command
+comes from the menu instead. A page can't take any of them first, as
+Linux lets it take the unreserved ones (`ui::route`; `linux.md`, "The
+keys"); and in a terminal, Next and Previous row are greyed (`ui::Ui::menu_items`),
+so AppKit gives ⌃Tab to the terminal, which is unchecked on a Mac.
+
+```rust
+impl Container {
+    pub fn on_command(&self, _on: impl Fn(mako::ui::Command) + 'static) {}
+
+    pub fn mark_keyboard(&self, _view: &WebView, _holder: mako::ui::Holder) {}
 }
 ```
 
@@ -1157,6 +1193,22 @@ impl SavedContext {
         });
         let store = unsafe { WKWebsiteDataStore::defaultDataStore(mtm) };
         unsafe { store.removeDataOfTypes_modifiedSince_completionHandler(&types, &NSDate::distantPast(), &block) };
+    }
+}
+```
+
+`forget_kept_icons` deletes the trusted pages' kept icons (Clear history,
+D170): the folder `Icons` keeps them in ("A page's icon"), the browser's
+own files, which nothing holds open. WebKit's own cache of the icons'
+responses is the trusted store's cache, cleared with the cache. An icon
+being fetched as the history is cleared may still be written once it
+arrives. Built on the Mac at `a8c9204`; unchecked there.
+
+```rust
+pub fn forget_kept_icons(folder: &Path, _context: Option<&SavedContext>) -> Result<(), String> {
+    match std::fs::remove_dir_all(folder) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+        _ => Ok(()),
     }
 }
 ```
@@ -1794,6 +1846,535 @@ pub fn is_loading(view: &WebView) -> bool {
 }
 ```
 
+## A page's icon
+
+WebKit on macOS fetches no icon by itself (M5 part 2's T0 probe, on the
+Human's Mac: a page's `<link rel=icon>` was never asked for), and its
+public download call, B2, escapes the view's block lists and always
+writes a file. So the browser finds and fetches the icon itself, as D170
+decided (B3): once a page has loaded, the icon's address is read from the
+page; a hidden web view built on the page's own configuration loads a
+document holding only that icon as an image, with the page's address as
+its base; and that view's snapshot is the icon. The probe, with a rule
+list and a non-persistent store shared with the page, found the blocked
+icon never asked for, the allowed one asked for with the page's cookie,
+and the snapshot in memory, 16 by 16. Built on the Mac at `a8c9204` (the
+coordinator, 2026-11-23): in untrusted runs Wikipedia's and GitHub's
+icons arrived as PNG (648 and 716 bytes), example.com, which has none,
+got none, and no icon file was written. Unchecked on a Mac: trusted
+icons kept and shown after a restart, Clear history deleting them, a
+blocked icon, the hidden views' release, the dark scheme. T8 review
+round 2's changes below (`IconFetch`'s `Drop` and id, JavaScript off in
+the hidden view, the kept icon's rules) were built on the Mac at
+`9e03a4a` (build, `cargo test`, Clippy clean), and their icons not yet
+seen on screen. Round 3's (`Found`, the cell held weakly) are written on
+Linux and unbuilt.
+
+The hidden view is built on a copy of the page's own configuration, so it
+shares the page's website-data store (its cookies, and for an untrusted
+page its in-memory store, D167) and its user content controller, which
+holds the page's content rules: the local-network guard's and, while
+untrusted, the block lists' in force, a newer set swapped in included
+(`main.md`, "Block lists"). WebKit judges the icon as it judges the
+page's own images (D170's Trust). The brief for T8 said one hidden view
+per trust mode; that would share one store among every untrusted page,
+whose stores are each their own (D167), so one untrusted page's icon
+requests could carry cookies another set: here the view is per page, made
+for one icon and released once it is read (accepted, the coordinator's
+ruling of 2026-11-23, logged for the Human; below, after `IconFetch`).
+
+The copy's own web-page preferences turn the content's JavaScript off
+(`allowsContentJavaScript`, public since macOS 11): the document holds
+no script, and an icon address can run none. A configuration's copy
+shares its preferences objects with the original, as `build_content`
+found of `preferences`, so the hidden view is given new web-page
+preferences of its own (`WKWebpagePreferences` can't be copied: on the
+Mac, `copy` threw "unrecognized selector", 2026-11-23), and the page's
+own JavaScript is left on. Scripts the browser itself
+runs in its own world, as `ICON_READ` is, are not content JavaScript, and
+still run. The page's user content controller, shared, also brings the
+anchoring script (D127), which WebKit runs as the browser's own; it is
+inert there: nothing in the hidden document can be clicked or dragged,
+and no input reaches a view off the window.
+
+`Icons` holds what this needs across pages: the window, whose content
+view the hidden views are placed in (off the window's edge, as a page
+out of sight is: a view in no window may not be drawn, unchecked), and
+`kept`, the folder trusted pages' icons are kept in on disk (D170):
+`web-data/icons` in the data folder, beside the trusted store's place on
+Linux. An untrusted page's icon is never written: it is handed to main,
+which keeps it in memory for as long as the page's view lives
+(`ui::Ui::set_icon`).
+
+```rust
+#[derive(Clone)]
+pub struct Icons {
+    window: Rc<Window>,
+    kept: PathBuf,
+}
+
+impl Icons {
+    pub fn new(data: &Path, container: &Container) -> Icons {
+        Icons { window: container.window.clone(), kept: data.join(super::SAVED_FOLDER).join(super::ICONS_FOLDER) }
+    }
+}
+```
+
+A kept icon is a file in `kept`, named by its address (`viewer::icon_file`).
+It is read for a trusted page only, and shown at once, a restart
+included; the icon is still fetched each time, as the page's images are:
+WebKit's own cache in the trusted store decides by the response's
+headers whether that asks the site again (no clock of ours,
+`tests/no_timers.rs`). An icon the fetch finds replaces the kept one; a
+fetch that finds no icon (the image didn't load) removes it; a fetch
+that failed (its check of the image answered with an error, its snapshot
+failed, or the PNG did) leaves it as it was. `kept_icon` reads one, and
+`keep_icon` writes one or, given none, removes one, each quietly doing
+nothing if it can't (an icon not kept is fetched all the same).
+
+```rust
+impl Icons {
+    fn kept_icon(&self, address: &str) -> Option<Vec<u8>> {
+        std::fs::read(self.kept.join(mako::viewer::icon_file(address))).ok()
+    }
+
+    fn keep_icon(&self, address: &str, png: Option<&[u8]>) {
+        let file = self.kept.join(mako::viewer::icon_file(address));
+        match png {
+            Some(png) if std::fs::create_dir_all(&self.kept).is_ok() => {
+                let _ = std::fs::write(file, png);
+            }
+            Some(_) => {}
+            None => {
+                let _ = std::fs::remove_file(file);
+            }
+        }
+    }
+}
+```
+
+`watch_icon` follows the page's view's `loading` (key-value observation,
+as `install_url_watch` does, with the same observer class): each time a
+load ends, the icon is looked for again (`find_icon`), and whatever fetch
+was under way for the page's last load is ended first: taken out of the
+watch's cell, then dropped, which ends it (`IconFetch`'s `Drop`), so
+nothing holds the cell while it ends. The watch keeps
+the observer and the fetch under way; dropping it, with the page's view,
+unregisters the observer and ends the fetch the same way, so no hidden view outlives
+its page for long (an untrusted store is freed with the last view that
+holds it, the hidden one included).
+
+The watch is the cell's only owner: everything else that reaches it (the
+observers' closures, the blocks WebKit answers) holds it weakly
+(`std::rc::Weak`), and does nothing once it is gone. So an answer that
+comes after the watch was dropped, while the page's view lives on, can't
+start a fetch into a cell nobody owns: a fetch holds its observer, whose
+closure would hold the cell, which would hold the fetch, a cycle freed
+only when that fetch finished, and never if its snapshot never answered
+(T8 review round 3).
+
+Each look for an icon ends in what it found (`Found`): an icon, with its
+address; none, for a page that has none (no icon address, or an image
+that didn't load); or a failure, when it couldn't tell (a script or a
+snapshot WebKit answered with an error, or none, as when a web process
+died; a snapshot AppKit can't write as PNG). A failure is not "no icon":
+it leaves the kept file as it was and, for the icon address the pane
+already shows, the pane's icon too, a trusted page's kept icon included.
+The watch remembers which address the shown icon is for (`shown`), since
+on macOS nothing takes a page's icon off when it moves on: a failure for
+another address than the shown one takes the icon off, as it is an
+earlier page's. A failure whose address wasn't found (Mako's own script
+in the page's view, `ICON_LINKS`, failed, as when the web process died)
+leaves the icon: the page is most likely still the one whose icon is
+shown. Known limit: an icon that doesn't load because the network is
+down counts as no icon (the image can't tell a missing icon from an
+unreachable one), so a trusted page opened offline loses its kept icon.
+
+```rust
+type FetchCell = RefCell<Option<IconFetch>>;
+
+enum Found {
+    Icon(String, Vec<u8>),
+    NoIcon,
+    Failed(Option<String>),
+}
+
+pub struct IconWatch {
+    observer: Retained<UrlObserver>,
+    fetch: Rc<FetchCell>,
+}
+
+impl Drop for IconWatch {
+    fn drop(&mut self) {
+        unsafe { self.observer.ivars().webview.removeObserver_forKeyPath(&self.observer, ns_string!("loading")) };
+        let old = self.fetch.borrow_mut().take();
+        drop(old);
+    }
+}
+
+pub fn watch_icon(view: &WebView, trusted: bool, icons: &Icons, on_icon: impl Fn(Option<Vec<u8>>) + 'static) -> IconWatch {
+    let webview: Retained<WKWebView> = Retained::into_super(view.webview());
+    let fetch: Rc<FetchCell> = Rc::default();
+    let shown: RefCell<Option<String>> = RefCell::new(None);
+    let report: Rc<dyn Fn(Found)> = Rc::new(move |found: Found| {
+        let png = match found {
+            Found::Icon(address, png) => {
+                *shown.borrow_mut() = Some(address);
+                Some(png)
+            }
+            Found::NoIcon => {
+                *shown.borrow_mut() = None;
+                None
+            }
+            Found::Failed(address) => {
+                if address.is_none() || *shown.borrow() == address {
+                    return;
+                }
+                *shown.borrow_mut() = None;
+                None
+            }
+        };
+        on_icon(png);
+    });
+    let (weak, icons, pending) = (objc2::rc::Weak::from_retained(&webview), icons.clone(), Rc::downgrade(&fetch));
+    let on_change = move || {
+        let Some(webview) = weak.load() else { return };
+        let Some(pending) = pending.upgrade() else { return };
+        if unsafe { webview.isLoading() } {
+            return;
+        }
+        let old = pending.borrow_mut().take();
+        drop(old);
+        find_icon(&webview, trusted, &icons, &pending, report.clone());
+    };
+    let observer = UrlObserver::alloc().set_ivars(UrlObserverIvars { webview: webview.clone(), on_change: Box::new(on_change) });
+    let observer: Retained<UrlObserver> = unsafe { msg_send![super(observer), init] };
+    unsafe {
+        webview.addObserver_forKeyPath_options_context(
+            &observer,
+            ns_string!("loading"),
+            NSKeyValueObservingOptions::New,
+            std::ptr::null_mut(),
+        );
+    }
+    IconWatch { observer, fetch }
+}
+```
+
+`find_icon` reads the page's address and its `<link>` elements, each as
+its `rel` and its `href` resolved by the page (`ICON_LINKS`), with a
+script run in a content world of the browser's own (`ICON_WORLD`), which
+the page's scripts can't reach or change, and chooses the icon's address
+(`viewer::icon_address`: the first icon link, else `/favicon.ico`; a page
+not on the web has none). With no address the page has no icon; a
+script that failed, or whose answer can't be read, is a failure, not no
+icon (`Found`). A trusted
+page's icon kept on disk is shown at once; either way the icon is then
+fetched (`IconFetch::start`), and the new fetch takes the old one's place
+in the watch's cell (`replace`), the old one, if any, dropped (and so
+ended) once the cell is no longer borrowed. If the watch is gone by the
+time the script answers, nothing is shown or fetched.
+
+```rust
+const ICON_WORLD: &str = "mako-icons";
+const ICON_LINKS: &str = "JSON.stringify({ page: location.href, \
+    links: Array.from(document.querySelectorAll('link[rel][href]'), (l) => [String(l.rel), String(l.href)]) })";
+
+#[derive(serde::Deserialize)]
+struct IconLinks {
+    page: String,
+    links: Vec<(String, String)>,
+}
+
+fn find_icon(
+    webview: &WKWebView,
+    trusted: bool,
+    icons: &Icons,
+    pending: &Rc<FetchCell>,
+    report: Rc<dyn Fn(Found)>,
+) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let (weak, icons, pending) = (objc2::rc::Weak::from_retained(&webview.retain()), icons.clone(), Rc::downgrade(pending));
+    let block = RcBlock::new(move |result: *mut AnyObject, error: *mut NSError| {
+        let Some(pending) = pending.upgrade() else { return };
+        let text = unsafe { result.as_ref() }
+            .filter(|_| error.is_null())
+            .and_then(|r| r.downcast_ref::<NSString>())
+            .map(|s| s.to_string());
+        let Some(found) = text.and_then(|t| serde_json::from_str::<IconLinks>(&t).ok()) else {
+            return report(Found::Failed(None));
+        };
+        let Some(address) = mako::viewer::icon_address(&found.page, &found.links) else {
+            return report(Found::NoIcon);
+        };
+        if trusted {
+            if let Some(png) = icons.kept_icon(&address) {
+                report(Found::Icon(address.clone(), png));
+            }
+        }
+        let Some(webview) = weak.load() else { return };
+        let fetch = IconFetch::start(&webview, &icons, &found.page, &address, trusted, report.clone(), &pending);
+        let old = pending.replace(fetch);
+        drop(old);
+    });
+    unsafe {
+        let world = objc2_web_kit::WKContentWorld::worldWithName(&NSString::from_str(ICON_WORLD), mtm);
+        let _: () = msg_send![
+            webview,
+            evaluateJavaScript: &*NSString::from_str(ICON_LINKS),
+            inFrame: std::ptr::null::<AnyObject>(),
+            inContentWorld: &*world,
+            completionHandler: &*block
+        ];
+    }
+}
+```
+
+A fetch is the hidden view and its observer. `start` builds the view, 16
+points square, on a copy of the page's configuration, places it in the
+window's content view off the window's edge, and loads a document holding
+only the icon (`icon_document`), with the page's address as its base, so
+the icon is asked for as the page's own image would be. When that load
+ends (the view's `loading`, observed as above, the first time it is
+false), the image is checked (`ICON_READ`): one that loaded, the icon;
+one that didn't (blocked, missing, not an image), none, without a
+snapshot. A loaded one is snapshotted (`takeSnapshotWithConfiguration:`,
+the view as drawn), the snapshot turned into PNG bytes (`png_of`), kept
+on disk for a trusted page (as above), and handed over. Either way the
+fetch ends (`finish`): the watch's cell lets it go, and dropping it
+unregisters its observer, stops its load and takes its view out of the
+window (`Drop`). However a fetch goes (finished, replaced by the next
+load's, or with its page's watch) it is ended the same way, so no path
+leaves a hidden view in the window or an observer registered on a view
+that is gone.
+
+Each fetch has an id (`NEXT_FETCH`, counting up), which its blocks carry:
+WebKit may answer a fetch's script or snapshot after it was replaced or
+ended, and `finish` then does nothing, neither ending the fetch now in
+the cell nor reporting an icon of an older load. Only the fetch in the
+cell, the latest, reports.
+
+A hidden view is released as soon as it has done its one job (the
+coordinator's ruling, 2026-11-23, which also accepted the view per page):
+once its snapshot is taken, or once its load ended with no image (blocked,
+missing, failed), `finish` takes the fetch out of the page's watch and
+ends it, and the last strong reference to the view, the fetch's own (its
+observer's included), goes with it; the blocks WebKit still holds keep
+only weak ones. So no hidden view, and no WebContent process WebKit may
+have started for it, outlives its icon: at most one per page while an
+icon is being fetched, and none once it has been. A fetch also ends when
+the page's next load ends (a new fetch takes its place) and when the
+page's view goes (the watch is dropped). Only a snapshot WebKit never
+answers would keep a view until one of those; none is expected.
+Unchecked on a Mac.
+
+The document's background is the pane's own (its `--bg` in each scheme),
+so an icon with transparent parts reads on the pane as it would on the
+page: a snapshot has no transparency, and a view's own background is
+WebKit's white unless a private setting turns it off (D160). On a
+selected or hovered row, whose grey is darker, those parts show the
+pane's ground. The ground is the scheme's at the moment of the snapshot,
+baked into the PNG: an icon fetched in the light scheme keeps the light
+ground after a switch to dark, until its page loads again and the icon
+is fetched again (a kept trusted icon is shown with its old ground until
+then too). The snapshot of a view off the window's edge worked on the
+Mac (above); its size at the screen's scale and the colour scheme the
+hidden view follows are unchecked.
+
+```rust
+struct IconFetch {
+    id: u64,
+    view: Retained<WKWebView>,
+    observer: Retained<UrlObserver>,
+}
+
+static NEXT_FETCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+impl IconFetch {
+    fn start(
+        page: &WKWebView,
+        icons: &Icons,
+        page_url: &str,
+        address: &str,
+        trusted: bool,
+        report: Rc<dyn Fn(Found)>,
+        pending: &Rc<FetchCell>,
+    ) -> Option<IconFetch> {
+        let mtm = MainThreadMarker::new()?;
+        let parent: Retained<NSView> = unsafe { Retained::retain(icons.window.ns_view().cast::<NSView>()) }?;
+        let configuration: Retained<objc2_web_kit::WKWebViewConfiguration> =
+            unsafe { msg_send![&*page.configuration(), copy] };
+        unsafe {
+            let own: Retained<AnyObject> = msg_send![objc2::class!(WKWebpagePreferences), new];
+            let _: () = msg_send![&*own, setAllowsContentJavaScript: false];
+            let _: () = msg_send![&*configuration, setDefaultWebpagePreferences: &*own];
+        }
+        let id = NEXT_FETCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let frame = NSRect::new(NSPoint::new(-1000.0, -1000.0), NSSize::new(16.0, 16.0));
+        let view = unsafe { WKWebView::initWithFrame_configuration(mtm.alloc::<WKWebView>(), frame, &configuration) };
+        parent.addSubview(&view);
+        let document = icon_document(address);
+        let (weak, icons, address, pending, done) =
+            (objc2::rc::Weak::from_retained(&view), icons.clone(), address.to_string(), Rc::downgrade(pending), Rc::new(Cell::new(false)));
+        let on_change = move || {
+            let Some(view) = weak.load() else { return };
+            if unsafe { view.isLoading() } || done.replace(true) {
+                return;
+            }
+            read_icon(&view, id, &icons, &address, trusted, report.clone(), &pending);
+        };
+        let observer = UrlObserver::alloc().set_ivars(UrlObserverIvars { webview: view.clone(), on_change: Box::new(on_change) });
+        let observer: Retained<UrlObserver> = unsafe { msg_send![super(observer), init] };
+        unsafe {
+            view.addObserver_forKeyPath_options_context(&observer, ns_string!("loading"), NSKeyValueObservingOptions::New, std::ptr::null_mut());
+            let base = NSURL::URLWithString(&NSString::from_str(page_url));
+            let _ = view.loadHTMLString_baseURL(&NSString::from_str(&document), base.as_deref());
+        }
+        Some(IconFetch { id, view, observer })
+    }
+}
+
+impl Drop for IconFetch {
+    fn drop(&mut self) {
+        unsafe {
+            self.view.removeObserver_forKeyPath(&self.observer, ns_string!("loading"));
+            let _: () = msg_send![&*self.view, stopLoading];
+        }
+        self.view.removeFromSuperview();
+    }
+}
+```
+
+The document is the icon alone, filling the view, with the address
+escaped for the attribute (it is a URL the `url` crate wrote, which
+already escapes quotes and angle brackets; `&` is escaped too). It runs
+no script of its own.
+
+```rust
+fn icon_document(address: &str) -> String {
+    let address = address.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;").replace('>', "&gt;");
+    format!(
+        "<!doctype html><meta charset=utf-8><meta name=color-scheme content=\"light dark\"><style>\
+         html,body{{margin:0;background:#f4f4f4}}@media (prefers-color-scheme: dark){{html,body{{background:#242424}}}}\
+         img{{display:block;width:16px;height:16px}}</style><img alt=\"\" src=\"{address}\">"
+    )
+}
+```
+
+`read_icon` asks the hidden document whether its image loaded
+(`ICON_READ`, in the browser's world), then snapshots the view, and ends
+the fetch with what it found (`finish`). Each answer is first checked to
+be its fetch's, the one in the watch's cell (`is_current`): a stale one
+does nothing, not even to the kept file. An image that didn't load is no
+icon, and a trusted page's kept file goes. A script WebKit answered with
+an error or with nothing (the hidden view's web process died), a
+snapshot that failed, or one AppKit can't write as PNG, is a failure
+(`Found::Failed`): the kept file stays, and the watch leaves the shown
+icon as it is.
+
+```rust
+const ICON_READ: &str = "(() => { const i = document.images[0]; return !!(i && i.complete && i.naturalWidth > 0); })()";
+
+fn read_icon(
+    view: &WKWebView,
+    id: u64,
+    icons: &Icons,
+    address: &str,
+    trusted: bool,
+    report: Rc<dyn Fn(Found)>,
+    pending: &std::rc::Weak<FetchCell>,
+) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let (weak, icons, address, pending) = (objc2::rc::Weak::from_retained(&view.retain()), icons.clone(), address.to_string(), pending.clone());
+    let block = RcBlock::new(move |result: *mut AnyObject, error: *mut NSError| {
+        let Some(view) = weak.load().filter(|_| is_current(&pending, id)) else { return };
+        let loaded: Option<bool> = match unsafe { result.as_ref() } {
+            Some(r) if error.is_null() => {
+                let loaded: bool = unsafe { msg_send![r, boolValue] };
+                Some(loaded)
+            }
+            _ => None,
+        };
+        match loaded {
+            None => return finish(&pending, id, &report, Found::Failed(Some(address.clone()))),
+            Some(false) => {
+                if trusted {
+                    icons.keep_icon(&address, None);
+                }
+                return finish(&pending, id, &report, Found::NoIcon);
+            }
+            Some(true) => {}
+        }
+        let (icons, address, pending, report) = (icons.clone(), address.clone(), pending.clone(), report.clone());
+        let shot = RcBlock::new(move |image: *mut AnyObject, _error: *mut NSError| {
+            if !is_current(&pending, id) {
+                return;
+            }
+            let found = match unsafe { image.as_ref() }.and_then(png_of) {
+                Some(png) => {
+                    if trusted {
+                        icons.keep_icon(&address, Some(png.as_slice()));
+                    }
+                    Found::Icon(address.clone(), png)
+                }
+                None => Found::Failed(Some(address.clone())),
+            };
+            finish(&pending, id, &report, found);
+        });
+        unsafe {
+            let _: () = msg_send![
+                &*view,
+                takeSnapshotWithConfiguration: std::ptr::null::<AnyObject>(),
+                completionHandler: &*shot
+            ];
+        }
+    });
+    unsafe {
+        let world = objc2_web_kit::WKContentWorld::worldWithName(&NSString::from_str(ICON_WORLD), mtm);
+        let _: () = msg_send![
+            view,
+            evaluateJavaScript: &*NSString::from_str(ICON_READ),
+            inFrame: std::ptr::null::<AnyObject>(),
+            inContentWorld: &*world,
+            completionHandler: &*block
+        ];
+    }
+}
+
+fn is_current(pending: &std::rc::Weak<FetchCell>, id: u64) -> bool {
+    let Some(cell) = pending.upgrade() else { return false };
+    let now = cell.borrow().as_ref().map(|f| f.id);
+    now == Some(id)
+}
+
+fn finish(pending: &std::rc::Weak<FetchCell>, id: u64, report: &Rc<dyn Fn(Found)>, found: Found) {
+    let Some(cell) = pending.upgrade() else { return };
+    if !is_current(pending, id) {
+        return;
+    }
+    let fetch = cell.borrow_mut().take();
+    drop(fetch);
+    drop(cell);
+    report(found);
+}
+```
+
+`png_of` writes the snapshot, an `NSImage`, as PNG bytes: its TIFF form
+read as a bitmap (`NSBitmapImageRep`), written as PNG
+(`NSBitmapImageFileTypePNG`, 4). An image AppKit can't write is none.
+
+```rust
+fn png_of(image: &AnyObject) -> Option<Vec<u8>> {
+    unsafe {
+        let tiff: Option<Retained<NSData>> = msg_send![image, TIFFRepresentation];
+        let rep: Option<Retained<AnyObject>> = msg_send![objc2::class!(NSBitmapImageRep), imageRepWithData: &*tiff?];
+        let none = NSDictionary::<NSString, AnyObject>::new();
+        let png: Option<Retained<NSData>> = msg_send![&*rep?, representationUsingType: 4usize, properties: &*none];
+        Some(png?.to_vec())
+    }
+}
+```
+
 ## Downloads
 
 Written to mirror the Linux code, and not compiled where the rest is
@@ -2402,6 +2983,7 @@ fn front_delegates(
     downloads: &Downloads,
     trusted: bool,
     judge: impl Fn(String) -> bool + 'static,
+    behind: Behind,
     on_failed: impl Fn(super::LoadFailed) -> bool + 'static,
 ) {
     let webview: Retained<WKWebView> = Retained::into_super(view.webview());
@@ -2417,6 +2999,7 @@ fn front_delegates(
         download_next: Cell::new(false),
         judge: Box::new(judge),
         trusted,
+        behind,
         on_failed: Box::new(on_failed),
     };
     let front = FrontDelegate::alloc().set_ivars(ivars);
@@ -2492,7 +3075,8 @@ new window WebKit asks for is a download the user chose from the link menu
 when the front piece is made; both under "Downloading from the link
 menu"), and the view's trust, which never changes in a living view
 (D154), for the sign-in passwords ("The sign-in box"), and what to do when
-the main frame's load fails (`on_failed`, from `build_content`).
+the main frame's load fails (`on_failed`, from `build_content`), and how a link opened in the
+background is judged and opened (`behind`, below).
 
 ```rust
 struct FrontDelegateIvars {
@@ -2504,7 +3088,22 @@ struct FrontDelegateIvars {
     download_next: Cell<bool>,
     judge: Box<dyn Fn(String) -> bool>,
     trusted: bool,
+    behind: Behind,
     on_failed: Box<dyn Fn(super::LoadFailed) -> bool>,
+}
+```
+
+`Behind` is how a link opened in the background is judged and opened
+(D166, D126): the view's navigation judge, the same one wry's handler
+calls, what opens it, and what logs each link's action for the tests
+(`link-action`, with WebKit's `buttonNumber` and `modifierFlags`), all
+from `build_content`.
+
+```rust
+struct Behind {
+    navigate: Rc<dyn Fn(String) -> bool>,
+    open: Box<dyn Fn(String)>,
+    log: Box<dyn Fn(i64, &str)>,
 }
 ```
 
@@ -2629,7 +3228,16 @@ download and no window (`download_instead`); otherwise it is passed on to
 wry's UI delegate, which answers it as before (D126). And the menu's
 Download items, ours since `hook_link_menu`, send their action,
 `downloadFromMenu:`, to the front piece (both under "Downloading from the
-link menu", below). Every other call, the navigation's response among them,
+link menu", below). The navigation's action
+(`webView:decidePolicyForNavigationAction:decisionHandler:`) is heard
+here first: a link opened behind (`behind_link`, below) is judged with
+the view's own navigation judge and, if allowed, opened behind, and the
+page's navigation cancelled; every other action is passed on to wry's,
+which judges it as before (wry 0.57.1 answers it, its navigation
+handler). Were wry's delegate gone, or not answering, the action is
+judged here with the same judge, and cancelled if it has no address or
+is refused: never allowed unjudged (review round 2).
+Every other call, the navigation's response among them,
 goes straight to wry's (`forwardingTargetForSelector:`).
 
 ```rust
@@ -2682,6 +3290,27 @@ define_class!(
                 let none = NSData::new();
                 let data: &NSData = data.unwrap_or(&*none);
                 let _: () = unsafe { msg_send![&*wry, download: download, didFailWithError: error, resumeData: data] };
+            }
+        }
+
+        #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
+        fn decide_navigation(&self, webview: &AnyObject, action: &AnyObject, decide: &block2::DynBlock<dyn Fn(isize)>) {
+            let behind = &self.ivars().behind;
+            if let Some(url) = behind_link(action, &*behind.log) {
+                if (behind.navigate)(url.clone()) {
+                    (behind.open)(url);
+                }
+                return decide.call((WK_NAVIGATION_ACTION_POLICY_CANCEL,));
+            }
+            match self.navigation_answering(sel!(webView:decidePolicyForNavigationAction:decisionHandler:)) {
+                Some(wry) => {
+                    let _: () = unsafe { msg_send![&*wry, webView: webview, decidePolicyForNavigationAction: action, decisionHandler: decide] };
+                }
+                None => {
+                    let allowed = action_url(action).is_some_and(|url| (behind.navigate)(url));
+                    let policy = if allowed { WK_NAVIGATION_ACTION_POLICY_ALLOW } else { WK_NAVIGATION_ACTION_POLICY_CANCEL };
+                    decide.call((policy,));
+                }
             }
         }
 
@@ -2837,6 +3466,64 @@ define_class!(
 
     unsafe impl NSObjectProtocol for FrontDelegate {}
 );
+```
+
+`behind_link` is the address of a link the user opened in the background
+(D166, D126), if the action is one: a link activated (`navigationType`
+0, `WKNavigationTypeLinkActivated`) by a middle click, or a click or
+Return with ⌘ (`modifierFlags`), as `ui::opens_behind` says. WebKit's
+`buttonNumber` here is a mask of the buttons, not AppKit's event number
+(`WebEventFactory::toNSButtonNumber`, as the review read it): 0 for none
+(a key), 1 the left, 2 the right, 4 the middle. Each link's action is
+logged (`log`) with the mask and the flags, so a Mac run shows what
+WebKit gives. `action_url` is an action's address. WebKit on macOS has no
+public word for whether the user made the action (`WKNavigationAction`
+publishes none; WebKitGTK's `is_user_gesture` has no public counterpart
+here), so a ⌘-click a page dispatches itself is taken as the user's if
+WebKit gives it ⌘ in `modifierFlags`: whether it does is unchecked on a
+Mac (review round 3). It reads the action by
+its selectors, without the `WKNavigationAction` feature. A ⌘-click on a
+link that names a new window comes here too, before WebKit asks the UI
+delegate for a window (WebKit's order, unchecked on a Mac). Unchecked on a Mac
+altogether: built only from Apple's documentation of the class.
+
+```rust
+const WK_NAVIGATION_TYPE_LINK_ACTIVATED: isize = 0;
+const WK_NAVIGATION_ACTION_POLICY_CANCEL: isize = 0;
+const WK_NAVIGATION_ACTION_POLICY_ALLOW: isize = 1;
+
+fn behind_link(action: &AnyObject, log: &dyn Fn(i64, &str)) -> Option<String> {
+    use objc2_app_kit::NSEventModifierFlags as F;
+    let kind: isize = unsafe { msg_send![action, navigationType] };
+    if kind != WK_NAVIGATION_TYPE_LINK_ACTIVATED {
+        return None;
+    }
+    let number: isize = unsafe { msg_send![action, buttonNumber] };
+    let flags: F = unsafe { msg_send![action, modifierFlags] };
+    log(number as i64, &format!("{flags:?}"));
+    let button = match number {
+        0 => mako::ui::Button::Keyboard,
+        1 => mako::ui::Button::Left,
+        4 => mako::ui::Button::Middle,
+        _ => mako::ui::Button::Other,
+    };
+    let mods = mako::ui::Mods {
+        ctrl: flags.contains(F::Control),
+        shift: flags.contains(F::Shift),
+        alt: flags.contains(F::Option),
+        command: flags.contains(F::Command),
+    };
+    if !mako::ui::opens_behind(mako::ui::System::Mac, button, mods) {
+        return None;
+    }
+    action_url(action)
+}
+
+fn action_url(action: &AnyObject) -> Option<String> {
+    let request: Option<Retained<AnyObject>> = unsafe { msg_send![action, request] };
+    let url: Option<Retained<NSURL>> = request.and_then(|r| unsafe { msg_send![&*r, URL] });
+    url.and_then(|u| u.absoluteString()).map(|s| s.to_string())
+}
 ```
 
 ### What the engine says of a page's loads
@@ -5102,14 +5789,14 @@ the first responder, under the standard keys (⌘Z, ⇧⌘Z, ⌘X, ⌘C, ⌘V,
 terminal's, or a dialog's text field, and each does what the action asks
 the way it does in any Mac app; WebKit turns `copy:` and `paste:` into
 the page's own `copy` and `paste` events, so the terminal's paste still
-goes through its check (D11, D36). The items are always enabled: muda
+goes through its check (D11, D36). These items are always enabled: muda
 turns AppKit's automatic enabling off (`setAutoenablesItems(false)`), so
-nothing is ever greyed. An item with nothing to act on (Copy with
+AppKit greys nothing itself. An item with nothing to act on (Copy with
 nothing selected, say) does nothing, and AppKit beeps where no view in
 the chain takes the action.
-Nothing here handles an action
-itself, so no menu event ever reaches the browser, and nothing listens
-for one.
+These predefined items handle their actions
+themselves, so no menu event of theirs reaches the browser; the
+browser's own items, below, send theirs.
 
 Quit sends `terminate:` to the application (⌘Q). AppKit then asks tao's
 application delegate, which ends tao's loop: the browser hears that as
@@ -5121,21 +5808,42 @@ muda would otherwise take the running program's name, which for a binary
 outside an app bundle is its file's name. The app menu's own title is
 never shown: macOS puts the application's name there.
 
-Settings… (and the Home address it would hold) are left out until where
-settings are stored is decided.
+The browser's own commands (D166, D180) are items too, in the menus
+D180 lists them in, after the Edit menu: File, View, History and Window,
+as `ui::MENUS` lists them, each item titled as the UI says and with its
+command's key (`ui::chord`, as muda's accelerator, `accelerator`), and
+its menu id the command's name (`ui::Command::name`). Choosing one, by
+its key or the pointer, sends muda's menu event, which the handler set
+here turns into the command (`Command::from_name`) and sends to the
+event loop (`AppEvent::Command`), through the loop's proxy (muda wants a
+handler it can call from any thread, so the proxy is held in a mutex,
+though AppKit calls it on the main thread). `show` sets each item's title
+and whether it is enabled, from `ui::Ui::menu_items`, which `main.rs`
+calls after every change: greyed where it doesn't apply to the active
+viewer (D180). A greyed item takes no key: AppKit passes a key whose item
+is disabled on to the window's views, which is how ⌃Tab reaches a
+terminal (`ui::route`; unchecked on a Mac). The Window menu is also
+AppKit's windows menu (`set_as_windows_menu_for_nsapp`), so AppKit adds
+its own items (the window list, and Minimize and the rest where it puts
+them, unchecked); Minimize and Zoom are muda's predefined items before
+Next and Previous row. T9 adds D180's other items (Settings…, Print…,
+Find, zoom, Clear Browsing Data…, Help) the same way.
+
+Settings… (and the Home address it would hold) are T9's.
 
 `muda` is in `Cargo.toml` for macOS only, with none of its features: its
 one default feature is its GTK backend, for Linux, and its AppKit backend
 is always on, on macOS. Linux has no menu bar yet (`linux.md`).
 
 `menu_bar` is called once, from `main` on the main thread, after the
-event loop is made (so tao has set up the application), and before it
-runs. The menu bar lasts as long as the `MenuBar` it returns: muda takes
-the menu off the application when its last handle goes, and About's
-panel reads the item's details through a weak reference. `main` keeps it
-until the process ends. A failure to build the menus is the browser
-failing to start, as for the window: muda fails only on a key it can't
-parse, and these items' keys are its own.
+event loop and its proxy are made (so tao has set up the application),
+and before it runs. The menu bar lasts as long as the `MenuBar` it
+returns, and its clones (the browser holds one, to grey its items): muda
+takes the menu off the application when its last handle goes, and
+About's panel reads the item's details through a weak reference. `main`
+keeps it until the process ends. A failure to build the menus is the
+browser failing to start, as for the window: muda fails only on a key it
+can't parse, and every key here is one its table maps (`accelerator`).
 
 It built on a Mac against muda 0.21.2 at M5's merge `50852f8` with no
 warnings (2026-11-22, the Agent's record, `docs/plans/M5-mac-sessions.md`, request 25). Seen on a Mac: the
@@ -5148,14 +5856,19 @@ T27's, not yet built on a Mac. Unchecked on a
 Mac: the keys in a page and in the terminal (steps 159 and 161, not
 run), and the ⌘Q key itself, which step 164 couldn't press (the session
 had no grant for system keys); by reading muda, it is the Quit item's key equivalent.
+The browser's own items (M5 part 2 T4) have not been built on a Mac at
+all: their accelerators, their greying, their events reaching the loop,
+and a greyed item's key going on to the view are all unchecked.
 
 ```rust
+#[derive(Clone)]
 pub struct MenuBar {
     _menu: muda::Menu,
+    items: Vec<(mako::ui::Command, muda::MenuItem)>,
 }
 
-pub fn menu_bar(name: &str) -> MenuBar {
-    use muda::{AboutMetadataBuilder, Menu, PredefinedMenuItem, Submenu};
+pub fn menu_bar(name: &str, proxy: tao::event_loop::EventLoopProxy<super::AppEvent>) -> MenuBar {
+    use muda::{AboutMetadataBuilder, Menu, MenuItem, PredefinedMenuItem, Submenu};
     let about = AboutMetadataBuilder::new()
         .name(Some(name))
         .version(Some(env!("CARGO_PKG_VERSION")))
@@ -5185,7 +5898,95 @@ pub fn menu_bar(name: &str) -> MenuBar {
     )
     .expect("Edit menu");
     let menu = Menu::with_items(&[&app, &edit]).expect("menu bar");
+    let mut items = Vec::new();
+    for (title, entries) in mako::ui::MENUS {
+        let submenu = Submenu::new(*title, true);
+        if *title == "Window" {
+            submenu.append(&PredefinedMenuItem::minimize(None)).expect("Minimize");
+            submenu.append(&PredefinedMenuItem::maximize(None)).expect("Zoom");
+            submenu.append(&PredefinedMenuItem::separator()).expect("separator");
+        }
+        for entry in *entries {
+            match entry {
+                None => submenu.append(&PredefinedMenuItem::separator()).expect("separator"),
+                Some(command) => {
+                    let item = MenuItem::with_id(command.name(), command.name(), false, Some(accelerator(*command)));
+                    submenu.append(&item).expect("menu item");
+                    items.push((*command, item));
+                }
+            }
+        }
+        menu.append(&submenu).expect("menu");
+        if *title == "Window" {
+            submenu.set_as_windows_menu_for_nsapp();
+        }
+    }
+    let proxy = std::sync::Mutex::new(proxy);
+    muda::MenuEvent::set_event_handler(Some(move |event: muda::MenuEvent| {
+        if let Some(command) = mako::ui::Command::from_name(event.id().as_ref()) {
+            if let Ok(proxy) = proxy.lock() {
+                let _ = proxy.send_event(super::AppEvent::Command(command));
+            }
+        }
+    }));
     menu.init_for_nsapp();
-    MenuBar { _menu: menu }
+    MenuBar { _menu: menu, items }
+}
+
+impl MenuBar {
+    pub fn show(&self, states: &[mako::ui::MenuItemState]) {
+        for state in states {
+            if let Some((_, item)) = self.items.iter().find(|(c, _)| *c == state.command) {
+                if item.text() != state.title {
+                    item.set_text(state.title);
+                }
+                if item.is_enabled() != state.enabled {
+                    item.set_enabled(state.enabled);
+                }
+            }
+        }
+    }
+}
+```
+
+`accelerator` is a command's key as muda's accelerator: the UI's chord
+(`ui::chord`, the Mac's), its modifiers as muda's (⌘ is `META`, muda's
+name for it), its key as the physical key that types it on a US layout
+(muda's `Code`; muda gives AppKit the character, so AppKit matches it on
+the user's layout).
+
+```rust
+fn accelerator(command: mako::ui::Command) -> muda::accelerator::Accelerator {
+    use mako::ui::Key;
+    use muda::accelerator::{Accelerator, Code, Modifiers};
+    let chord = mako::ui::chord(mako::ui::System::Mac, command);
+    let mut mods = Modifiers::empty();
+    for (on, m) in [
+        (chord.mods.ctrl, Modifiers::CONTROL),
+        (chord.mods.shift, Modifiers::SHIFT),
+        (chord.mods.alt, Modifiers::ALT),
+        (chord.mods.command, Modifiers::META),
+    ] {
+        if on {
+            mods |= m;
+        }
+    }
+    let code = match chord.key {
+        Key::Tab => Code::Tab,
+        Key::Escape => Code::Escape,
+        Key::Left => Code::ArrowLeft,
+        Key::Right => Code::ArrowRight,
+        Key::Home => Code::Home,
+        Key::Char('t') => Code::KeyT,
+        Key::Char('l') => Code::KeyL,
+        Key::Char('w') => Code::KeyW,
+        Key::Char('r') => Code::KeyR,
+        Key::Char('h') => Code::KeyH,
+        Key::Char('.') => Code::Period,
+        Key::Char('[') => Code::BracketLeft,
+        Key::Char(']') => Code::BracketRight,
+        Key::Char(other) => unreachable!("no Mac key is {other:?} (ui::chord)"),
+    };
+    Accelerator::new(mods, code)
 }
 ```

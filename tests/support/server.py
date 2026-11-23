@@ -425,6 +425,22 @@ addEventListener('drop', () => { told = false; });
     # what WebKitGTK paints under it).
     "/dark-scheme": """<!doctype html><meta name="color-scheme" content="dark"><title>dark scheme</title>""",
     # A plain white page with nothing on it, for reading brightness.
+    # Three links, each a block 200 px tall, for the keys' middle and
+    # Ctrl-clicks (D126, D166: open-behind): to /keys?name=BG1, BG2 and
+    # BG3, each a page the server sees only when it is loaded.
+    "/behind": """<!doctype html><title>behind</title><style>body { margin: 0 }
+a { display: block; height: 200px; }</style>
+<a id=first href="/keys?name=BG1">first</a><a id=second href="/keys?name=BG2">second</a>
+<a id=third href="/keys?name=BG3">third</a>""",
+    # A Ctrl-click the page makes itself, as it loads (no user's gesture):
+    # it must not open the link behind (D166, T4 review round 3).
+    "/behind-synthetic": """<!doctype html><title>behind synthetic</title>
+<a id=l href="/keys?name=SYN">link</a><script>
+addEventListener('load', () => {
+  fetch('/report/synthetic-clicked');
+  document.getElementById('l').dispatchEvent(new MouseEvent('click', { ctrlKey: true, metaKey: true, bubbles: true, cancelable: true }));
+});
+</script>""",
     "/bright": """<!doctype html><title>bright</title>
 <style>html, body { margin: 0; height: 100%; background: #fff; }</style>""",
     # Reports any text dropped on it.
@@ -1713,6 +1729,61 @@ addEventListener('load', () => setTimeout(() => {
 </script>"""
 
 
+# /reshow?run=<run> (M5 T10, the click after a row is shown again): the
+# whole view is one link (#l, fixed over the viewport) to
+# /report/anc-nav?run=<run>&on=l, which the engine follows itself. Every
+# mouseover and mousemove the window sees is anc-pmove (px, py, and sx, sy
+# on the screen, k, on: its target's id), and every mouseout anc-out (sx,
+# sy: on the screen, since a view moved off the window has its client
+# coordinates moved with it; rel: 1 if it has a relatedTarget), each
+# numbered in the order the page saw them (q, which
+# anc-swapped has too); every
+# mousedown, pointerdown, mouseup and contextmenu is counted, and each
+# click is anc-click (on, n, downs, pdowns, ups, ctx, cx, cy) before the
+# engine follows it. On the release of /hold/<run>-act the link is
+# replaced by another of the same size in the same place (#swap, to
+# anc-nav with on=swap), under the still pointer: anc-swapped at once
+# (the view may be off the window, its row not shown, where it draws no
+# frames), anc-settled two frames later.
+PAGES["/reshow"] = """<!doctype html><title>reshow</title>
+<body style="margin: 0"><script>
+(() => {
+const run = new URLSearchParams(location.search).get('run') || '';
+const report = (what, o) => fetch('/report/anc-' + what + '?' + new URLSearchParams(Object.assign({ run }, o || {})),
+  { keepalive: true }).catch(() => {});
+const css = 'position: fixed; top: 0; left: 0; right: 0; bottom: 0; display: block; background: #cfc';
+const link = (id) => {
+  const a = document.createElement('a');
+  a.id = id; a.textContent = id; a.style.cssText = css;
+  a.href = '/report/anc-nav?' + new URLSearchParams({ run, on: id });
+  return a;
+};
+const c = { downs: 0, pdowns: 0, ups: 0, ctx: 0 };
+let n = 0;
+for (const [t, k] of [['mousedown', 'downs'], ['pointerdown', 'pdowns'], ['mouseup', 'ups'], ['contextmenu', 'ctx']]) {
+  addEventListener(t, (e) => { c[k]++; if (t === 'contextmenu') e.preventDefault(); });
+}
+let seq = 0;
+for (const t of ['mouseover', 'mousemove']) {
+  addEventListener(t, (e) => report('pmove', { px: e.clientX, py: e.clientY, sx: e.screenX, sy: e.screenY, k: t,
+    on: e.target.id, q: ++seq }));
+}
+addEventListener('mouseout', (e) => report('out', { sx: e.screenX, sy: e.screenY, rel: e.relatedTarget ? 1 : 0,
+  q: ++seq }));
+addEventListener('click', (e) => report('click', Object.assign({ on: e.target.id, n: ++n, cx: e.clientX, cy: e.clientY }, c)));
+document.body.appendChild(link('l'));
+addEventListener('load', () => {
+  report('ready');
+  fetch('/hold/' + run + '-act').then((r) => r.text()).then(() => {
+    document.getElementById('l').replaceWith(link('swap'));
+    report('swapped', { q: ++seq });
+    requestAnimationFrame(() => requestAnimationFrame(() => report('settled')));
+  });
+});
+})();
+</script>"""
+
+
 # The anchoring simulation (M4 T15, round 4): /anchor-sim?run=<run>. The
 # page fetches the browser's own script (/anchor-src, served from
 # assets/content/anchoring.js) and runs it, in the page's world, against a
@@ -1751,7 +1822,12 @@ class El {
     return i > 0 ? c[i - 1] : null;
   }
 }
-class Other {}
+// An embedded frame's element, as the script sees one (its instanceof
+// tests), outside every link.
+class Other {
+  constructor() { this.parentElement = null; this.isConnected = true; }
+  closest() { return null; }
+}
 const env = () => {
   const listeners = [];
   const html = new El('html'), body = new El('body', html);
@@ -1766,7 +1842,13 @@ const env = () => {
     createElement: () => ({ showPicker() { throw new Error('no activation'); } }), elementFromPoint: () => at,
     elementsFromPoint: () => (at ? [at, body, html] : [body, html]), addEventListener() {} };
   const style = (el) => ({ overflowY: el.style.overflowY || 'visible', overflowX: el.style.overflowX || 'visible' });
-  class Observer { observe() {} unobserve() {} }
+  const observers = [];
+  class Observer {
+    constructor(cb) { this.cb = cb; observers.push(this); }
+    observe(target, opts) { this.target = target; this.opts = opts; }
+    unobserve() {}
+    disconnect() { this.target = null; }
+  }
   new Function('window', 'document', 'getComputedStyle', 'Element', 'HTMLIFrameElement', 'HTMLFrameElement',
     'HTMLObjectElement', 'HTMLEmbedElement', 'MutationObserver', 'ResizeObserver', src)(
     win, doc, style, El, Other, Other, Other, Other, Observer, Observer);
@@ -1788,7 +1870,15 @@ const env = () => {
   const press = (el, x) => !['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']
     .some((type) => fire(type, { target: el, screenX: x || 900, clientX: x || 900 }).stopped);
   const scrolled = (el, y) => { at = el; win.scrollY = y; fire('scroll', {}); };
-  return { body, win, fire, point, press, scrolled, el: (tag, parent, st) => new El(tag, parent || body, st),
+  // document.open() with the new document built by DOM calls (the copy
+  // goes on): what the engine's MutationObserver on the document's own
+  // children would report.
+  const rewrite = () => {
+    for (const o of observers.slice()) {
+      if (o.target === doc && o.opts && o.opts.childList && !o.opts.subtree) o.cb([{ removedNodes: [html] }]);
+    }
+  };
+  return { body, win, fire, point, press, scrolled, rewrite, el: (tag, parent, st) => new El(tag, parent || body, st),
     set at(v) { at = v; } };
 };
 const results = {};
@@ -1880,6 +1970,65 @@ scenario('locked_page_turn_then_page_scroll', () => {
   s.fire('wheel', { target: A, deltaY: 100 });
   pageScroll(s, C);
   return s.press(C);
+});
+// M5 T10: the pointer leaves the document (a mouseout with no
+// relatedTarget, as WebKit gives when the view is moved off the window
+// under a still pointer) and comes back (a mouseover, as when the view is
+// put back), then a press. The pointer rested on A at 900 first.
+const away = (s, A) => {
+  s.at = A; s.point(A);
+  s.fire('mouseout', { target: A, relatedTarget: null });
+};
+scenario('back_same_pixel_same_element', () => {
+  const s = env(), A = s.el('div');
+  away(s, A);
+  s.fire('mouseover', { target: A });
+  return s.press(A);
+});
+scenario('back_other_pixel_same_element', () => {
+  const s = env(), A = s.el('div');
+  away(s, A);
+  s.fire('mouseover', { target: A, screenX: 950, clientX: 950 });
+  return s.press(A, 950);
+});
+for (const tag of ['a', 'form']) {
+  scenario('back_same_pixel_newly_in_' + tag, () => {
+    const s = env(), A = s.el('div');
+    away(s, A);
+    A.parentElement = s.el(tag);
+    s.fire('mouseover', { target: A });
+    return s.press(A);
+  });
+}
+scenario('back_same_pixel_other_element', () => {
+  const s = env(), A = s.el('div'), B = s.el('div');
+  away(s, A);
+  s.fire('mouseover', { target: B });
+  return s.press(B);
+});
+scenario('back_same_pixel_out_of_its_link', () => {
+  const s = env(), L = s.el('a'), A = s.el('div', L);
+  away(s, A);
+  A.parentElement = s.body;
+  s.fire('mouseover', { target: A });
+  return s.press(A);
+});
+scenario('back_same_pixel_after_rewrite', () => {
+  const s = env(), A = s.el('div');
+  away(s, A);
+  s.rewrite();
+  s.fire('mouseover', { target: A });
+  return s.press(A);
+});
+// An event in between: the pointer comes back at another pixel onto an
+// embedded frame (which keeps the document away), then out of the frame
+// onto A at the pixel it first left from.
+scenario('back_same_pixel_after_event_elsewhere', () => {
+  const s = env(), A = s.el('div');
+  away(s, A);
+  s.fire('mouseover', { target: new Other(), screenX: 950, clientX: 950 });
+  s.fire('mouseover', { target: A });
+  return s.press(A);
 });
 fetch('/report/anc-sim?' + new URLSearchParams({ run, seen: JSON.stringify(results) }));
 })();
@@ -2213,6 +2362,18 @@ def download_gate(name):
         return _gates.setdefault(name, threading.Event())
 
 
+def icon_png(rgb, marker):
+    """A 16 x 16 PNG of the one colour `rgb` (three bytes), with the text
+    `marker` in a tEXt chunk, so a file that keeps the icon's bytes can be
+    found by it (the favicons scenario, M5 part 2 T8)."""
+    png = solid_png(16, rgb)
+    text = b"Comment\x00" + marker.encode()
+    import struct
+    import zlib
+    chunk = struct.pack(">I", len(text)) + b"tEXt" + text + struct.pack(">I", zlib.crc32(b"tEXt" + text))
+    return png[:33] + chunk + png[33:]
+
+
 def make_handler(port):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -2326,6 +2487,31 @@ def make_handler(port):
                                f'<!doctype html><title>cache {safe}</title><img src="/cached-res">'.encode())
                 else:
                     self._send(200, "image/png", PIXEL, {"Cache-Control": "max-age=86400"})
+                return
+            # M5 part 2 T8 (D170), the favicons scenario: /icon-page?icon=<address>
+            # is a page whose <link rel="icon"> names that address;
+            # /icon/<name>.png?c=<rrggbb> is a 16 x 16 PNG of that colour,
+            # marked "mkicon-<name>" (icon_png); /favicon.ico is a blue one,
+            # marked "mkicon-fallback", on other.test only, and nowhere else
+            # (404), so a page on other.test with no icon link shows it.
+            if path == "/icon-page":
+                from html import escape
+                from urllib.parse import parse_qs, urlsplit
+                icon = parse_qs(urlsplit(self.path).query).get("icon", [""])[0]
+                self._send(200, "text/html", f'<!doctype html><title>icon page</title>'
+                           f'<link rel="icon" href="{escape(icon)}">icon page'.encode())
+                return
+            if path.startswith("/icon/"):
+                from urllib.parse import parse_qs, urlsplit
+                colour = parse_qs(urlsplit(self.path).query).get("c", ["808080"])[0]
+                name = "".join(c for c in path[len("/icon/"):].rsplit(".", 1)[0] if c.isalnum() or c in "-_")
+                self._send(200, "image/png", icon_png(bytes.fromhex(colour), f"mkicon-{name}"))
+                return
+            if path == "/favicon.ico":
+                if self.headers.get("Host", "").startswith("other.test"):
+                    self._send(200, "image/png", icon_png(b"\x00\x00\xff", "mkicon-fallback"))
+                else:
+                    self._send(404, "text/plain", b"no icon")
                 return
             if path == "/blocklist-page":
                 from urllib.parse import parse_qs, urlsplit
@@ -2448,13 +2634,19 @@ def make_handler(port):
                 # a link, so Tab has somewhere to go inside the page. The
                 # reports are separate fetches, which can reach the server
                 # out of order; the number gives the order the page saw.
+                # With prevent=1 the page also takes every key it sees, once
+                # it has reported it (preventDefault): the keys scenario's
+                # page that tries to take the browser's keys (D166).
                 from urllib.parse import parse_qs, urlsplit
-                name = parse_qs(urlsplit(self.path).query).get("name", ["?"])[0]
+                query = parse_qs(urlsplit(self.path).query)
+                name = query.get("name", ["?"])[0]
+                take = ("document.addEventListener('keydown', (e) => e.preventDefault());"
+                        if query.get("prevent") == ["1"] else "")
                 body = (
                     f"<!doctype html><title>keys {name}</title><input id=a><input id=b><a href=#x>link</a><script>"
                     f"let n = 0; document.addEventListener('keydown', (e) => fetch('/key?name={name}&n=' + (++n) + '&k=' + "
                     "encodeURIComponent(e.key), { keepalive: true }));"
-                    "</script>"
+                    f"{take}</script>"
                 )
                 self._send(200, "text/html", body.encode())
             elif path == "/anchor-src":
