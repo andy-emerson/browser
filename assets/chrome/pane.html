@@ -108,7 +108,11 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
   // changes what is under the pointer, and the place must not follow it.
   // `shown` is the drop the preview shows now (its message as text), and
   // `kept` that a drop was sent, so its preview stays until Rust's answer
-  // redraws the list.
+  // redraws the list (`draw` clears it). Until then the list is marked
+  // busy (aria-busy), and no new drag starts: its places would be worked
+  // out from the preview's rows against `latest`, the rows before the
+  // drop, which the answer is about to replace. The answer comes as soon
+  // as Rust has applied the drop, so the next press drags as usual.
   let drag = null;
   let latest = { rows: [] };
   let pending = null;
@@ -147,6 +151,10 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
     close.setAttribute("aria-label", "Close " + name);
     button(close, { type: "close", page: page.id });
     el.addEventListener("dragstart", (e) => {
+      if (kept) {
+        e.preventDefault();
+        return;
+      }
       // The page's name, beside the pointer, so the place it would go stays in view.
       e.dataTransfer.setDragImage(el.querySelector(".text"), -16, -12);
       start(e, el, { kind: "page", id: page.id });
@@ -168,6 +176,10 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
     const grip = el.querySelector(".grip");
     grip.dataset.mako = "grip " + r.id;
     grip.addEventListener("dragstart", (e) => {
+      if (kept) {
+        e.preventDefault();
+        return;
+      }
       e.dataTransfer.setDragImage(el, e.offsetX, e.offsetY);
       start(e, el, { kind: "row", id: r.id });
     });
@@ -184,12 +196,9 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
     // A drag whose end never came (WebKit can lose it) leaves its preview:
     // it goes first. The list isn't redrawn here, which would take this
     // drag's element away; the state waiting is drawn when this drag ends.
-    // A drop sent and not yet answered (`kept`) leaves its preview too, and
-    // its copies would be taken for rows.
-    if (drag || kept) {
-      kept = false;
-      preview(null);
-    }
+    // (A drop sent and not yet answered starts no drag: the dragstart
+    // handlers refuse it.)
+    if (drag) preview(null);
     drag = { ...what, el, snap: snapshot() };
   }
 
@@ -306,10 +315,10 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
   // go. Otherwise (Escape, or a release where nothing would change) the
   // list is put back as it was, and the state that waited is drawn.
   function end() {
+    delete list.dataset.over;
     if (!drag) return;
     drag = null;
     if (kept) {
-      kept = false;
       pending = null;
       return;
     }
@@ -454,6 +463,9 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
   // Mac's "moving right doesn't work"). The drop itself sends nothing
   // where nothing would change.
   list.addEventListener("dragover", (e) => {
+    // Where the list last saw a motion, for the tests' answer (pane-rects):
+    // it tells a motion that lagged behind the pointer from a wrong place.
+    list.dataset.over = `${Math.round(e.clientX)},${Math.round(e.clientY)}`;
     const t = target(e);
     e.dataTransfer.dropEffect = drag ? "move" : "none";
     preview(t);
@@ -463,6 +475,7 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
     preview(t);
     if (t) {
       kept = true;
+      list.setAttribute("aria-busy", "true");
       send(t.msg);
     }
     end();
@@ -481,6 +494,8 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
   function draw(state) {
     latest = state;
     shown = null;
+    kept = false;
+    list.removeAttribute("aria-busy");
     list.replaceChildren();
     let folder = "";
     for (const r of state.rows) {
@@ -500,8 +515,11 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
 
   // Called by Rust with the navigator. Only displayed, never trusted back.
   window.mako = {
+    // During a drag the state waits (`pending`); once its drop is sent
+    // (`kept`) the drag is as good as over, and Rust's answer, which may
+    // come before the drag's end, is drawn at once.
     update(state) {
-      if (drag) pending = latest = state;
+      if (drag && !kept) pending = latest = state;
       else draw(state);
     },
   };
