@@ -274,6 +274,9 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
       panel.hidden = !open;
       notice.setAttribute("aria-expanded", String(open));
     },
+    // Open address (⌘L/Ctrl+L, D166): Rust has given this view the keyboard;
+    // the field opens with its address selected, so what is typed replaces it.
+    openAddress() { activate(); },
     // The bar's state (`ui::ChromeState`).
     update(next) {
       state = next;

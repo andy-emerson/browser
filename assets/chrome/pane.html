@@ -8,7 +8,9 @@
    grey than a hovered one, the drop marker is drawn in the text's grey, the
    running dot in a middle grey (in the light scheme a dark dot ran into
    the title beside it when the title was read), and the notice is a grey
-   box. */
+   box. A page's icon (D170) is the site's own picture, the page's content
+   as the page itself is, and is drawn in its own colours; the placeholder
+   where a page has none is ours, in grey. */
 :root {
   --bg: #f4f4f4; --line: #dcdcdc; --text: #1e1e1e; --muted: #5f5f5f; --hover: #e6e6e6;
   --shown: #d2d2d2; --accent: #1e1e1e; --running: #7a7a7a; --notice-bg: #e2e2e2; --notice-text: #1e1e1e;
@@ -50,6 +52,11 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .row.several .pill { margin: 4px 0; padding: 2px 0 2px 4px; border: 1px solid var(--line); border-radius: 7px; }
 .row.several .pill.active { background: var(--raised); border-color: var(--raised-line); }
 .slot { flex: none; width: 8px; display: flex; justify-content: center; }
+/* The page's icon, left of its title (D170), 16 px square; with none, a
+   placeholder: an empty rounded square in the muted grey. */
+.icon { flex: none; width: 16px; height: 16px; margin-right: 4px; }
+.icon img { display: block; width: 16px; height: 16px; }
+.icon.none { border: 1.5px solid var(--muted); border-radius: 4px; opacity: 0.6; }
 .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--running); }
 .pill .text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .pill .title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -79,6 +86,7 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
 <template id="pill">
   <div class="pill" draggable="true">
     <span class="slot"></span>
+    <span class="icon"></span>
     <span class="text"><span class="title"></span><span class="detail"></span></span>
     <button class="close" type="button" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
   </div>
@@ -119,8 +127,9 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
   let shown = null;
   let kept = false;
 
-  // A page's pill: a dot while it runs, its title (or its detail, while it
-  // has no title), its detail, and a close button, always shown (buttons
+  // A page's pill: a dot while it runs, its icon (D170), its title (or its
+  // detail, while it has no title), its detail, and a close button, always
+  // shown (buttons
   // never appear or disappear). Titles are a page's own text, so they are
   // set as text, never as markup. The rows' elements have no ids of their
   // own, so each carries a data-mako naming it and its page or row ("pill
@@ -142,6 +151,19 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
       dot.dataset.mako = "dot " + page.id;
       dot.title = "Running";
       el.querySelector(".slot").appendChild(dot);
+    }
+    // The icon comes from Rust as a data: address of a PNG, the one kind of
+    // image the pane's policy allows; anything else (none, "") is drawn as
+    // the placeholder. It is set as the image's source, never as markup.
+    const icon = el.querySelector(".icon");
+    icon.dataset.mako = "icon " + page.id;
+    if (typeof page.icon === "string" && page.icon.startsWith("data:image/png;base64,")) {
+      const img = document.createElement("img");
+      img.alt = "";
+      img.src = page.icon;
+      icon.appendChild(img);
+    } else {
+      icon.classList.add("none");
     }
     const name = page.title || page.detail;
     el.querySelector(".title").textContent = name;

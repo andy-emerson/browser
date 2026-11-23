@@ -53,7 +53,7 @@ use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 use tao::platform::unix::WindowExtUnix;
 use tao::window::Window;
-use mako::ui::{DownloadEvent, DownloadState, Outline, Rect};
+use mako::ui::{Chord, Command, DownloadEvent, DownloadState, Holder, Key, Mods, Outline, Rect, Route, System};
 use webkit2gtk::{DownloadExt, SettingsExt, URIResponseExt, WebContextExt, WebViewExt};
 use wry::{WebView, WebViewBuilder, WebViewBuilderExtUnix, WebViewExtUnix};
 
@@ -70,7 +70,7 @@ content, is built into this one container.
 
 Besides the views, the container holds the active viewer's outline
 (below), the view that holds the focus (under "Keeping the focus"), and
-Home's key (under "Home's key").
+the browser's keys (under "The keys").
 
 ```rust
 pub struct Container {
@@ -78,13 +78,13 @@ pub struct Container {
     outline: Painted<Outline>,
     clear: Painted<Rect>,
     focused: Focused,
-    home: Rc<HomeKey>,
+    keys: Rc<Keys>,
 }
 ```
 
 Making the container puts the `Fixed` in the window, then adds the outline's
 painting to it, and connects the window's handlers that keep the keyboard in the
-focused page and that take Home's key. Every view is then built into the `Fixed` (`build`).
+focused page and that take the browser's keys. Every view is then built into the `Fixed` (`build`).
 
 ```rust
 impl Container {
@@ -95,9 +95,9 @@ impl Container {
         fixed.show_all();
         let (outline, clear) = new_outline(&fixed);
         let focused = hold_focus(window);
-        let home = Rc::new(HomeKey::default());
-        take_home_key(window, home.clone());
-        Container { fixed, outline, clear, focused, home }
+        let keys = Rc::new(Keys::default());
+        take_keys(window, keys.clone());
+        Container { fixed, outline, clear, focused, keys }
     }
 
     pub fn build(&self, builder: WebViewBuilder) -> wry::Result<WebView> {
@@ -358,15 +358,17 @@ impl Divider {
 
 ## Building a content view
 
-`wrapper/mod.md` hands over a content view's builder, which already carries wry's
-navigation handler (every navigation is checked there, the same on every
-platform), the downloads to follow, `opener`, given for a new page a page
+`wrapper/mod.md` hands over a content view's builder, the downloads to follow, `opener`, given for a new page a page
 opened, `nav`, the view's navigator, `trusted`, the trust switch as the
 view is made (for the sign-in passwords kept until quit, apart by trust,
-under "Dialogs"), `judge`, how a download chosen from
+under "Dialogs"), `navigate`, which judges every navigation,
+`behind`, which opens a link in the background, and `on_link`, which
+logs a link's action (all under "Navigations"), `judge`, how a download chosen from
 the link menu is judged (under "Downloading from the link menu"), and `on_failed`, what to do when the main frame's load fails, given the
 address that failed.
-The view is built, then its downloads followed (`Downloads::watch`, under
+The view is built, its navigations judged (`judge_navigations`, under
+"Navigations"), and the browser's keys that the page doesn't take heard
+(`keys_after_page`, under "The keys"); then its downloads followed (`Downloads::watch`, under
 "Downloads"; a new page's are its opener's, below, and a trusted page's
 the saved store's, which are followed once, as the store is made, under
 "The saved store"), given the failure
@@ -429,7 +431,13 @@ handler is connected after the dialogs' (`watch_dialogs`, under
 "Dialogs"), whose own handler, which ends a sign-in box with its load
 (D159) and returns `false`, must run for every failure.
 
-The boundary's one function takes all eight things a platform needs to
+An untrusted view not opened by another has a context of its own, which
+wry makes ephemeral (incognito): its icons are kept in memory only
+(`keep_icons_in_memory`, under "A page's icon"), before it loads
+anything. A trusted view's context is the saved store's, whose icons are
+kept in its folder ("The saved store"), and a new page's is its opener's.
+
+The boundary's one function takes all eleven things a platform needs to
 build the view.
 
 ```rust
@@ -441,6 +449,9 @@ pub fn build_content(
     opener: Option<&wry::NewWindowFeatures>,
     nav: Rc<RefCell<mako::ui::ViewNavigator>>,
     trusted: bool,
+    navigate: impl Fn(String) -> bool + 'static,
+    behind: impl Fn(String) + 'static,
+    on_link: impl Fn(i64, &str) + 'static,
     judge: impl Fn(String) -> bool + 'static,
     on_failed: impl Fn(super::LoadFailed) -> bool + 'static,
 ) -> wry::Result<WebView> {
@@ -449,8 +460,12 @@ pub fn build_content(
         None => builder,
     };
     let view = container.build(builder)?;
+    judge_navigations(&view, navigate, behind, on_link);
+    keys_after_page(&view, container.keys.clone());
+    container.mark_keyboard(&view, Holder::Page);
     if opener.is_none() && !trusted {
         downloads.watch(&view);
+        keep_icons_in_memory(&view);
     }
     add_anchoring(&view)?;
     watch_drops(&view, nav);
@@ -477,6 +492,88 @@ error's own struct.
 fn error_code(error: &glib::Error) -> i64 {
     let raw: *const glib::ffi::GError = error.to_glib_none().0;
     i64::from(unsafe { (*raw).code })
+}
+```
+
+### Navigations
+
+Every navigation of a content view, of the page and of its frames, is
+judged here, on WebKitGTK's `decide-policy` signal for a navigation
+action, in place of wry's navigation handler (`wrapper/mod.md`): wry's
+own handler on that signal decides every navigation and stops the signal
+there, so a handler connected after it would never see one, and the
+click that made the navigation, which the browser's open-behind needs, is
+only in WebKit's navigation action. The decision is as wry's was: the
+action's address is judged by `navigate`, and the navigation goes ahead
+(`use`) or not (`ignore`). An action with no request or no address is
+left to WebKit's default, which allows it, as wry left it.
+
+A link the user clicked with the middle button, or with Ctrl
+(`ui::opens_behind`, D166), is opened behind instead: only one the user
+made, as the engine says (`is_user_gesture`), so a click a page
+dispatches itself, with `ctrlKey` set, navigates as the page's own
+navigation would (review round 3; `open-behind`'s synthetic page). That
+holds whether WebKit asks about the click as a navigation or, for a link that names a new window (`target=_blank`), as
+a new window: judged by `navigate` like any navigation of the page, and,
+if allowed, handed to `behind`; either way the page doesn't navigate and
+no window is made. WebKit's mouse buttons are GDK's: 1 the left, 2 the
+middle, and 0 for none. Ctrl+Return on a link that has the keyboard
+opens it behind too, as in Chrome: WebKitGTK reports it as a left click
+with Ctrl (seen in `open-behind`'s log: button 1, `CONTROL_MASK`), and 0
+is taken as a key all the same, should it come. Each
+link's action is logged (`on_link`) with its button and its modifiers. MiniBrowser, WebKitGTK's own, opens a middle-clicked link in a
+new window the same way, from the action's mouse button; the engine left
+alone navigates the page itself (seen: before T4, a middle click left
+the page where it was, and a Ctrl-click navigated it). Any other new
+window is left to WebKit, which asks for it with `create` (wry's new
+window handler, D126), as before.
+
+```rust
+fn judge_navigations(
+    view: &WebView,
+    navigate: impl Fn(String) -> bool + 'static,
+    behind: impl Fn(String) + 'static,
+    on_link: impl Fn(i64, &str) + 'static,
+) {
+    use webkit2gtk::{NavigationPolicyDecision, NavigationPolicyDecisionExt, NavigationType, PolicyDecisionExt, PolicyDecisionType, URIRequestExt};
+    view.webview().connect_decide_policy(move |_, decision, kind| {
+        let new_window = match kind {
+            PolicyDecisionType::NavigationAction => false,
+            PolicyDecisionType::NewWindowAction => true,
+            _ => return false,
+        };
+        let Some(action) = decision.dynamic_cast_ref::<NavigationPolicyDecision>().and_then(|d| d.navigation_action()) else {
+            return false;
+        };
+        let Some(url) = action.request().and_then(|r| r.uri()).map(|u| u.to_string()) else { return false };
+        let button = match action.mouse_button() {
+            0 => mako::ui::Button::Keyboard,
+            1 => mako::ui::Button::Left,
+            2 => mako::ui::Button::Middle,
+            _ => mako::ui::Button::Other,
+        };
+        let state = gdk::ModifierType::from_bits_truncate(action.modifiers());
+        let link = action.navigation_type() == NavigationType::LinkClicked && action.is_user_gesture();
+        if link {
+            on_link(i64::from(action.mouse_button()), &format!("{state:?}"));
+        }
+        if link && mako::ui::opens_behind(System::Linux, button, mods_of(state)) {
+            if navigate(url.clone()) {
+                behind(url);
+            }
+            decision.ignore();
+            return true;
+        }
+        if new_window {
+            return false;
+        }
+        if navigate(url) {
+            decision.use_();
+        } else {
+            decision.ignore();
+        }
+        true
+    });
 }
 ```
 
@@ -676,6 +773,12 @@ has no handlers but wry's download hook (`download_hooks`), and its
 developer tools are off, as every view's are. It and its container are
 kept with the context to the end.
 
+The context keeps trusted pages' icons too (D170): its favicon database
+is in the folder's `icons` (WebKit's `WebpageIcons.db` there), set as the
+context is made, before any page loads, so a trusted page's icon is kept
+across a restart and shown without being fetched again while WebKit
+holds it fresh ("A page's icon").
+
 WebKit keeps a manager's cookies in memory unless told where to save them;
 wry tells it, in a text file (`cookies`). The store tells it again, before
 any page has loaded: in `cookies.sqlite`, SQLite, WebKit's own default
@@ -703,6 +806,7 @@ pub fn saved_context(dir: &Path, downloads: &Downloads) -> wry::Result<SavedCont
     let anchor = WebViewBuilder::new_with_web_context(&mut wry).with_devtools(false);
     let anchor = download_hooks(anchor, downloads).build_gtk(&home)?;
     let engine = anchor.webview().context().ok_or(wry::Error::InitScriptError)?;
+    engine.set_favicon_database_directory(Some(&dir.join(super::ICONS_FOLDER).to_string_lossy()));
     if let Some(cookies) = engine.website_data_manager().and_then(|m| m.cookie_manager()) {
         cookies.set_persistent_storage(&dir.join("cookies.sqlite").to_string_lossy(), CookiePersistentStorage::Sqlite);
     }
@@ -750,6 +854,35 @@ impl SavedContext {
             }
             None => done(Err("the saved store has no website-data manager".to_string())),
         }
+    }
+}
+```
+
+`forget_kept_icons` deletes the trusted pages' kept icons (Clear history,
+D170): the folder, WebKit's database file and its journal, from the disk
+at once. With the saved store's context made this run, the database is
+open, and WebKit is first asked to clear it
+(`webkit_favicon_database_clear`), so it forgets them in memory too.
+That alone isn't enough: SQLite keeps the deleted rows' bytes in the
+database's journal (`WebpageIcons.db-wal`) and free pages, where the
+`favicons` scenario found the icon after the clear. Deleting the files
+while SQLite holds them open is safe on Linux: they go from the folder at
+once, and SQLite goes on writing to the open, unnamed files, which the
+system frees when the browser quits. The cost: an icon a trusted page
+shows after the clear, in the same run, is kept only until quit, and
+fetched again in the next run. Without the context nothing has the
+database open, and the folder is simply deleted; one that isn't there is
+already clear.
+
+```rust
+pub fn forget_kept_icons(folder: &Path, context: Option<&SavedContext>) -> Result<(), String> {
+    use webkit2gtk::FaviconDatabaseExt;
+    if let Some(database) = context.and_then(|c| c.engine.favicon_database()) {
+        database.clear();
+    }
+    match std::fs::remove_dir_all(folder) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+        _ => Ok(()),
     }
 }
 ```
@@ -1129,88 +1262,199 @@ fn hold_focus(window: &Window) -> Focused {
 }
 ```
 
-## Home's key
+## The keys
 
-Home's key on Linux is Alt+Home (D169), Chrome's and Firefox's there.
-Until the browser's keys (D166, M5 part 2 T4) are built on this branch,
-it is the only browser key read here, the smallest way in: a handler on
-the window's key presses that hands Home to the browser through
-`on_home`, which `main.rs` gives (it sends `AppEvent::Home`).
+The browser's keys (D166) are read here, from GTK's key presses: each
+press is made a `Chord` (`chord_of`), which the UI says is a command or
+not (`ui::command`), and where the command's key goes is the UI's too
+(`ui::route`), by what holds the keyboard. A command is handed to the
+container's `on_command`, which `main.rs` gives (`Container::on_command`),
+and acted on there.
 
-GTK gives a key press to the window first, before the widget with the
-focus, and the handler connected here runs before GTK's own (which passes
-the key on to that widget): so Home's key is taken here, and the press
-stops, so the view never sees it. It goes to the browser before the page
-because WebKitGTK's own handling of a page's Home (scrolling to the top)
-would take it otherwise, as Epiphany, WebKitGTK's own browser, finds; and
-because Alt+Home is the browser's in every browser here, not a page's.
+What holds the keyboard is read from GTK's own focus, at each key: the
+view with GTK's focus is a web page's or a terminal's if it was marked so
+as it was made (`mark_keyboard`: `build_content` marks each content view,
+and `main.rs` each terminal); anything else (the bar, the pane, the
+launcher, an error page, a dialog's panel over the page) is one of the
+browser's own (`Holder::Ours`). It isn't what `main.rs` last arranged: a
+click moves GTK's focus at once, before the browser hears of the click
+and arranges the views for it, so a key pressed in between (a click on a
+terminal and Ctrl+W at once) goes where the keyboard really is (review
+round 2; the `keys-click-terminal` scenario). The marks are held weakly,
+and views gone are dropped from them at the next mark.
 
-The terminal is the exception (D166: the terminal gets every key while
-it is active): while the view with GTK's focus is a terminal's, the key
-goes on to it, and its page sends the shell the key's bytes. What holds
-the keyboard is read from GTK's own focus at the key, not from what
-`main.rs` last arranged: a click moves GTK's focus at once, before the
-browser hears of it. A terminal's view is marked so as it is made
-(`mark_terminal`, by `wrapper::build_terminal`); the marks are held
-weakly, and views gone are dropped from them at the next mark. Anything
-else with the keyboard (a web page, the bar's field, the pane, the
-launcher, a dialog's box) gives the key to Home, which acts on the
-active viewer.
+`OnCommand` is what `main.rs` gives to act on a command.
+
+```rust
+type OnCommand = Rc<dyn Fn(Command)>;
+```
 
 ```rust
 #[derive(Default)]
-struct HomeKey {
-    terminals: RefCell<Vec<glib::WeakRef<gtk::Widget>>>,
-    on: RefCell<Option<Rc<dyn Fn()>>>,
+struct Keys {
+    marked: RefCell<Vec<(glib::WeakRef<gtk::Widget>, Holder)>>,
+    on: RefCell<Option<OnCommand>>,
+}
+
+impl Keys {
+    fn send(&self, command: Command) {
+        let on = self.on.borrow().clone();
+        if let Some(on) = on {
+            on(command);
+        }
+    }
+
+    fn holder_of(&self, widget: Option<&gtk::Widget>) -> Holder {
+        let Some(widget) = widget else { return Holder::Ours };
+        self.marked
+            .borrow()
+            .iter()
+            .find(|(w, _)| w.upgrade().as_ref() == Some(widget))
+            .map_or(Holder::Ours, |(_, h)| *h)
+    }
 }
 
 impl Container {
-    pub fn on_home(&self, on: impl Fn() + 'static) {
-        *self.home.on.borrow_mut() = Some(Rc::new(on));
+    pub fn on_command(&self, on: impl Fn(Command) + 'static) {
+        *self.keys.on.borrow_mut() = Some(Rc::new(on));
     }
 
-    pub fn mark_terminal(&self, view: &WebView) {
+    pub fn mark_keyboard(&self, view: &WebView, holder: Holder) {
         let widget: gtk::Widget = view.webview().upcast();
-        let mut terminals = self.home.terminals.borrow_mut();
-        terminals.retain(|w| w.upgrade().is_some());
-        terminals.push(widget.downgrade());
+        let mut marked = self.keys.marked.borrow_mut();
+        marked.retain(|(w, _)| w.upgrade().is_some());
+        marked.push((widget.downgrade(), holder));
     }
 }
+```
 
-fn take_home_key(window: &Window, home: Rc<HomeKey>) {
+GTK gives a key press to the window first, before the widget with the
+focus, and the window's handler connected here runs before GTK's own
+(which passes the key on to that widget): so a command whose key goes to
+it at once (`Route::Now`) is taken here, and the press stops, so the view
+never sees it. A web page can't take a reserved key that way: WebKit,
+and the page in it, never hear of it. Every other press goes on as
+before: to the page first (`Route::AfterPage`), or to the view
+(`Route::Pass`, a terminal's every key).
+
+```rust
+fn take_keys(window: &Window, keys: Rc<Keys>) {
     window.gtk_window().connect_key_press_event(move |w, event| {
-        if !is_home_key(&event.keyval(), event.state()) {
+        let chord = chord_of(event.keyval(), event.hardware_keycode(), event.state());
+        let Some(command) = chord.and_then(|c| mako::ui::command(System::Linux, c)) else {
             return glib::Propagation::Proceed;
+        };
+        let holder = keys.holder_of(w.focused_widget().as_ref());
+        if mako::ui::route(System::Linux, holder, command) == Route::Now {
+            keys.send(command);
+            glib::Propagation::Stop
+        } else {
+            glib::Propagation::Proceed
         }
-        let focused = w.focused_widget();
-        let terminal = focused.is_some_and(|f| home.terminals.borrow().iter().any(|t| t.upgrade().as_ref() == Some(&f)));
-        if terminal {
-            return glib::Propagation::Proceed;
-        }
-        let on = home.on.borrow().clone();
-        if let Some(on) = on {
-            on();
-        }
-        glib::Propagation::Stop
     });
 }
 ```
 
-`is_home_key` is whether a press is Alt+Home: the Home key or the
-keypad's, with Alt (X's first modifier, `MOD1`) and no other modifier
-that changes a key's meaning (Ctrl, Shift, Super, Hyper, and X's
-`MOD3`–`MOD5`, where AltGr and Super usually sit); the lock keys, which X
-reports as modifiers too (Caps Lock; Num Lock, `MOD2`), and the mouse
-buttons, are left out of it, and so is GDK's Meta, which on a PC keyboard
-is the Alt key itself where GDK reports it at all.
+A key that goes to the page first is the browser's only if the page
+doesn't take it (`preventDefault`), as in Chrome. WebKitGTK sends each
+key to the page's web process and stops the press; when the page didn't
+take it, WebKit sends the same press through GTK again
+(`PageClientImpl::doneWithKeyEvent`), and the view's own handler then
+lets it go by, to GTK's default handling, which leaves it unhandled. So
+a handler run after the view's own (`connect_local`'s `after`) hears a
+press only when the page didn't take it, and only then is the command
+the browser's. The window's handler above sees that second press too,
+and passes it on again, as the first time. This is how a page's Escape
+that a page doesn't use stops a load, while a page's own use of Escape
+(closing its own dialog, say) keeps it.
 
 ```rust
-fn is_home_key(key: &gdk::keys::Key, state: gdk::ModifierType) -> bool {
+fn keys_after_page(view: &WebView, keys: Rc<Keys>) {
+    view.webview().connect_local("key-press-event", true, move |args| {
+        let command = args
+            .get(1)
+            .and_then(|a| a.get::<gdk::Event>().ok())
+            .and_then(|e| e.downcast_ref::<gdk::EventKey>().and_then(|k| chord_of(k.keyval(), k.hardware_keycode(), k.state())))
+            .and_then(|c| mako::ui::command(System::Linux, c))
+            .filter(|&c| mako::ui::route(System::Linux, Holder::Page, c) == Route::AfterPage);
+        if let Some(command) = command {
+            keys.send(command);
+        }
+        Some(command.is_some().to_value())
+    });
+}
+```
+
+`chord_of` is the chord of the key GTK reports: the named keys the
+commands use (X reports Shift+Tab as `ISO_Left_Tab`, which is Tab with
+Shift here), or the key's character, with the modifiers (`mods_of`):
+Ctrl, Shift, Alt (GDK's Mod1) and Super (GDK's Super, or Mod4, where X
+puts it), and none of the others (Num Lock, Caps Lock, the pointer's
+buttons), which don't change what a key is. A key that types nothing the
+commands name (a modifier alone, a function key) is none.
+
+The character is chosen so the keys work on every layout (review rounds
+2 and 3):
+
+- an ASCII character the layout gives (a Latin letter, in its lower
+  case, a digit, punctuation) is that character, by its keysym, wherever
+  its key is, as GTK's own accelerators match: Dvorak's T is T, and
+  Dvorak's `,`, at the US W, is `,`, never Close row; Shift+`[` is `{`
+  with Shift, which no command uses;
+- a character that isn't ASCII (a Cyrillic or Greek letter) is the one
+  at its key's place on a US keyboard without Shift, by its hardware
+  keycode (`us_key`), so Ctrl and the key where T is are New row on a
+  Cyrillic layout. Chromium's X11 key conversion falls back to the US
+  layout in a like way when a keysym gives no ASCII character; that is
+  from memory of its code, not checked here;
+- a non-ASCII character with no US place known here keeps itself.
+
+```rust
+fn chord_of(keyval: gdk::keys::Key, keycode: u16, state: gdk::ModifierType) -> Option<Chord> {
     use gdk::keys::constants as k;
+    let key = if keyval == k::Tab || keyval == k::ISO_Left_Tab || keyval == k::KP_Tab {
+        Key::Tab
+    } else if keyval == k::Escape {
+        Key::Escape
+    } else if keyval == k::Left || keyval == k::KP_Left {
+        Key::Left
+    } else if keyval == k::Right || keyval == k::KP_Right {
+        Key::Right
+    } else if keyval == k::Home || keyval == k::KP_Home {
+        Key::Home
+    } else {
+        let typed = keyval.to_lower().to_unicode().filter(|c| !c.is_control() && !c.is_whitespace())?;
+        Key::Char(if typed.is_ascii() { typed } else { us_key(keycode).unwrap_or(typed) })
+    };
+    Some(Chord { key, mods: mods_of(state) })
+}
+```
+
+`us_key` is the character a key types on a US keyboard without Shift, by
+its X keycode (the Linux evdev code plus 8), for the letters, the digits
+and the punctuation keys of the main block.
+
+```rust
+fn us_key(keycode: u16) -> Option<char> {
+    const ROWS: [(u16, &str); 4] = [(10, "1234567890-="), (24, "qwertyuiop[]"), (38, "asdfghjkl;'`"), (52, "zxcvbnm,./")];
+    if keycode == 51 {
+        return Some('\\');
+    }
+    ROWS.iter().find_map(|&(first, keys)| keycode.checked_sub(first).and_then(|i| keys.chars().nth(usize::from(i))))
+}
+```
+
+`mods_of` is the four modifiers the commands use.
+
+```rust
+fn mods_of(state: gdk::ModifierType) -> Mods {
     use gdk::ModifierType as M;
-    let meaning = M::CONTROL_MASK | M::SHIFT_MASK | M::MOD1_MASK | M::MOD3_MASK | M::MOD4_MASK | M::MOD5_MASK
-        | M::SUPER_MASK | M::HYPER_MASK;
-    (*key == k::Home || *key == k::KP_Home) && state & meaning == M::MOD1_MASK
+    Mods {
+        ctrl: state.contains(M::CONTROL_MASK),
+        shift: state.contains(M::SHIFT_MASK),
+        alt: state.contains(M::MOD1_MASK),
+        command: state.intersects(M::SUPER_MASK | M::MOD4_MASK),
+    }
 }
 ```
 
@@ -2147,6 +2391,100 @@ it whenever it shows the page.
 ```rust
 pub fn is_loading(view: &WebView) -> bool {
     view.webview().is_loading()
+}
+```
+
+## A page's icon
+
+WebKitGTK finds a page's icon by itself (D170): the page's `<link
+rel=icon>`, or else `/favicon.ico` at its origin, as WebKit chooses. It
+fetches it as one of the page's own loads, through the page's web
+process, with the page's content rules (its block lists and the
+local-network guard's, so a blocked icon is never asked for: the
+`favicons` scenario) and its context's store, and keeps it in the
+context's favicon database, which WebKitGTK only has once it is given a
+folder. Each context is given one before it loads anything:
+
+- trusted pages' context, the saved store's, its folder's `icons`, on
+  disk ("The saved store");
+- each untrusted page's own context, ephemeral, a folder that can never
+  exist (`NO_ICONS`, under `/dev/null`, which is no folder). For an
+  ephemeral context WebKitGTK opens its database without writing to it
+  (`IconDatabase`'s `AllowDatabaseWrite::No`), and with no file there it
+  doesn't touch the disk at all: the icons it fetches are kept in its
+  memory, and go with the context, which goes with the page's view. So
+  an untrusted page's icon is never written, nor any trace of which
+  icons it fetched (the favicon-cache tracking D170 names), and it can't
+  read the trusted pages' database either. The `favicons` scenario
+  checks the disk: no file in the data folder or the home folder holds
+  an icon after an untrusted run, and the trusted run's database does.
+
+```rust
+const NO_ICONS: &str = "/dev/null/mako-icons";
+
+fn keep_icons_in_memory(view: &WebView) {
+    if let Some(context) = view.webview().context() {
+        context.set_favicon_database_directory(Some(NO_ICONS));
+    }
+}
+```
+
+The view's `favicon` property is the icon its database gives for the
+page showing, or none, and GTK notifies each change: a new page's icon
+once WebKit has it, none when a page with no icon commits. `watch_icon`
+reports each, and the icon already there as the watch is made (a new
+page's view is watched only once it is given its row, after its load
+began): as the bytes of a PNG (`icon_png`), or none. Like the address's
+watch, the handler lives as long as the view, so the watch is `()`, and
+`Icons`, what the platform needs to fetch icons, is nothing here: the
+trust (`trusted`) and the folders are the contexts' own, set above.
+
+```rust
+#[derive(Clone)]
+pub struct Icons;
+
+impl Icons {
+    pub fn new(_data: &Path, _container: &Container) -> Icons {
+        Icons
+    }
+}
+
+pub type IconWatch = ();
+
+pub fn watch_icon(view: &WebView, _trusted: bool, _icons: &Icons, on_icon: impl Fn(Option<Vec<u8>>) + 'static) -> IconWatch {
+    let webview = view.webview();
+    let report = Rc::new(move |v: &webkit2gtk::WebView| on_icon(v.favicon().and_then(|s| icon_png(&s))));
+    if webview.favicon().is_some() {
+        report(&webview);
+    }
+    webview.connect_favicon_notify(move |v| report(v));
+}
+```
+
+`icon_png` turns the icon WebKitGTK gives, a cairo image surface, into
+PNG bytes, through a GdkPixbuf. The pane draws an icon 16 px square, so
+one larger than twice that (`ICON_PX`, for a display at twice the
+density) is scaled down to fit it, keeping its shape: a site's 256 px
+icon would otherwise be sent to the pane in every state. An icon that
+isn't an image surface, or that GdkPixbuf can't read or write, is none.
+
+```rust
+const ICON_PX: i32 = 32;
+
+fn icon_png(surface: &gtk::cairo::Surface) -> Option<Vec<u8>> {
+    let image = gtk::cairo::ImageSurface::try_from(surface.clone()).ok()?;
+    let (w, h) = (image.width(), image.height());
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    let pixbuf = gdk::pixbuf_get_from_surface(surface, 0, 0, w, h)?;
+    let pixbuf = if w.max(h) > ICON_PX {
+        let fit = |n: i32| (n * ICON_PX / w.max(h)).max(1);
+        pixbuf.scale_simple(fit(w), fit(h), gtk::gdk_pixbuf::InterpType::Bilinear)?
+    } else {
+        pixbuf
+    };
+    pixbuf.save_to_bufferv("png", &[]).ok()
 }
 ```
 
@@ -4186,20 +4524,23 @@ pub fn watch_wake(woke: impl Fn() + Send + 'static, listening: impl FnOnce(&'sta
 
 ## The menu bar
 
-Linux has no menu bar yet (M5 adds only macOS's; a way into settings
-comes with the settings themselves). The keyboard's copy, paste and
-select-all don't need one here: WebKitGTK takes Ctrl+C, Ctrl+V and the
-rest itself. So `menu_bar` makes nothing, and
-`muda` is not in the Linux build (`Cargo.toml` names it for macOS only).
-It exists so that `main.rs` makes the same call on every platform
-(`macos.md`, "The menu bar"); the proxy, which the Mac's Home item sends
-through, isn't needed here, where Home's key is the container's ("Home's
-key").
+Linux has no menu bar (D180: its ☰ menu at the bar's right end is T9's).
+The browser's keys are taken by the container itself (under "The keys"),
+and the keyboard's copy, paste and select-all need no menu here:
+WebKitGTK takes Ctrl+C, Ctrl+V and the rest itself. So `menu_bar` makes
+nothing, `show` shows nothing, and `muda` is not in the Linux build
+(`Cargo.toml` names it for macOS only). They exist so that `main.rs`
+makes the same calls on every platform (`macos.md`, "The menu bar").
 
 ```rust
+#[derive(Clone)]
 pub struct MenuBar;
 
 pub fn menu_bar(_name: &str, _proxy: tao::event_loop::EventLoopProxy<super::AppEvent>) -> MenuBar {
     MenuBar
+}
+
+impl MenuBar {
+    pub fn show(&self, _items: &[mako::ui::MenuItemState]) {}
 }
 ```

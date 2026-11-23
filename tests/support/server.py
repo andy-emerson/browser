@@ -425,6 +425,22 @@ addEventListener('drop', () => { told = false; });
     # what WebKitGTK paints under it).
     "/dark-scheme": """<!doctype html><meta name="color-scheme" content="dark"><title>dark scheme</title>""",
     # A plain white page with nothing on it, for reading brightness.
+    # Three links, each a block 200 px tall, for the keys' middle and
+    # Ctrl-clicks (D126, D166: open-behind): to /keys?name=BG1, BG2 and
+    # BG3, each a page the server sees only when it is loaded.
+    "/behind": """<!doctype html><title>behind</title><style>body { margin: 0 }
+a { display: block; height: 200px; }</style>
+<a id=first href="/keys?name=BG1">first</a><a id=second href="/keys?name=BG2">second</a>
+<a id=third href="/keys?name=BG3">third</a>""",
+    # A Ctrl-click the page makes itself, as it loads (no user's gesture):
+    # it must not open the link behind (D166, T4 review round 3).
+    "/behind-synthetic": """<!doctype html><title>behind synthetic</title>
+<a id=l href="/keys?name=SYN">link</a><script>
+addEventListener('load', () => {
+  fetch('/report/synthetic-clicked');
+  document.getElementById('l').dispatchEvent(new MouseEvent('click', { ctrlKey: true, metaKey: true, bubbles: true, cancelable: true }));
+});
+</script>""",
     "/bright": """<!doctype html><title>bright</title>
 <style>html, body { margin: 0; height: 100%; background: #fff; }</style>""",
     # Reports any text dropped on it.
@@ -2213,6 +2229,18 @@ def download_gate(name):
         return _gates.setdefault(name, threading.Event())
 
 
+def icon_png(rgb, marker):
+    """A 16 x 16 PNG of the one colour `rgb` (three bytes), with the text
+    `marker` in a tEXt chunk, so a file that keeps the icon's bytes can be
+    found by it (the favicons scenario, M5 part 2 T8)."""
+    png = solid_png(16, rgb)
+    text = b"Comment\x00" + marker.encode()
+    import struct
+    import zlib
+    chunk = struct.pack(">I", len(text)) + b"tEXt" + text + struct.pack(">I", zlib.crc32(b"tEXt" + text))
+    return png[:33] + chunk + png[33:]
+
+
 def make_handler(port):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -2326,6 +2354,31 @@ def make_handler(port):
                                f'<!doctype html><title>cache {safe}</title><img src="/cached-res">'.encode())
                 else:
                     self._send(200, "image/png", PIXEL, {"Cache-Control": "max-age=86400"})
+                return
+            # M5 part 2 T8 (D170), the favicons scenario: /icon-page?icon=<address>
+            # is a page whose <link rel="icon"> names that address;
+            # /icon/<name>.png?c=<rrggbb> is a 16 x 16 PNG of that colour,
+            # marked "mkicon-<name>" (icon_png); /favicon.ico is a blue one,
+            # marked "mkicon-fallback", on other.test only, and nowhere else
+            # (404), so a page on other.test with no icon link shows it.
+            if path == "/icon-page":
+                from html import escape
+                from urllib.parse import parse_qs, urlsplit
+                icon = parse_qs(urlsplit(self.path).query).get("icon", [""])[0]
+                self._send(200, "text/html", f'<!doctype html><title>icon page</title>'
+                           f'<link rel="icon" href="{escape(icon)}">icon page'.encode())
+                return
+            if path.startswith("/icon/"):
+                from urllib.parse import parse_qs, urlsplit
+                colour = parse_qs(urlsplit(self.path).query).get("c", ["808080"])[0]
+                name = "".join(c for c in path[len("/icon/"):].rsplit(".", 1)[0] if c.isalnum() or c in "-_")
+                self._send(200, "image/png", icon_png(bytes.fromhex(colour), f"mkicon-{name}"))
+                return
+            if path == "/favicon.ico":
+                if self.headers.get("Host", "").startswith("other.test"):
+                    self._send(200, "image/png", icon_png(b"\x00\x00\xff", "mkicon-fallback"))
+                else:
+                    self._send(404, "text/plain", b"no icon")
                 return
             if path == "/blocklist-page":
                 from urllib.parse import parse_qs, urlsplit
@@ -2448,13 +2501,19 @@ def make_handler(port):
                 # a link, so Tab has somewhere to go inside the page. The
                 # reports are separate fetches, which can reach the server
                 # out of order; the number gives the order the page saw.
+                # With prevent=1 the page also takes every key it sees, once
+                # it has reported it (preventDefault): the keys scenario's
+                # page that tries to take the browser's keys (D166).
                 from urllib.parse import parse_qs, urlsplit
-                name = parse_qs(urlsplit(self.path).query).get("name", ["?"])[0]
+                query = parse_qs(urlsplit(self.path).query)
+                name = query.get("name", ["?"])[0]
+                take = ("document.addEventListener('keydown', (e) => e.preventDefault());"
+                        if query.get("prevent") == ["1"] else "")
                 body = (
                     f"<!doctype html><title>keys {name}</title><input id=a><input id=b><a href=#x>link</a><script>"
                     f"let n = 0; document.addEventListener('keydown', (e) => fetch('/key?name={name}&n=' + (++n) + '&k=' + "
                     "encodeURIComponent(e.key), { keepalive: true }));"
-                    "</script>"
+                    f"{take}</script>"
                 )
                 self._send(200, "text/html", body.encode())
             elif path == "/anchor-src":

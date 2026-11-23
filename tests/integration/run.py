@@ -6741,6 +6741,550 @@ def scenario_pane_select_keys():
           keys("P") == ["a", "b", "c"], keys("P"))
 
 
+# ------------------------------------------------------ M5 part 2, T4: the keys
+#
+# The browser's keys (D166; D180's list), pressed as the user presses them
+# (xdotool, real X key events), in a web page, a terminal and the launcher;
+# and links opened behind by a middle click or a Ctrl-click (D126). Written
+# before the code. The browser logs each command a key (or, on the Mac, a
+# menu item) gives it:
+#
+#   command {command}   the command's name (`ui::Command::name`: new-row,
+#                       reopen-closed-row, open-address, close-row,
+#                       toggle-rows, show-downloads, reload, stop, back,
+#                       forward, home, next-row, previous-row), logged as
+#                       the browser takes it, before it acts on it.
+#   open-address {}     the bar's page has run Open address's script: its
+#                       field holds the keyboard, its text selected.
+#   menus {items}       the menus' state as shown (ui::Ui::menu_items):
+#                       each item's command, title and whether enabled.
+#   open-behind {entry, url, page}
+#                       page `entry` had a link opened behind (D126): `page`
+#                       the new page's id, waiting in its row, unloaded.
+
+KEYS_P = "http://localhost:8080/keys?name=P&prevent=1"  # takes every key it sees
+KEYS_Q = "http://localhost:8080/keys?name=Q"
+KEYS_R = "http://localhost:8080/keys?name=R"
+
+
+def menu_title(event, command):
+    """The title a `menus` event gives the item of `command` (the menus'
+    state, ui::Ui::menu_items, logged each time it is shown), or None."""
+    items = (event or {}).get("detail", {}).get("items") or []
+    return next((i.get("title") for i in items if i.get("command") == command), None)
+
+
+def is_command(name):
+    return lambda e: e["event"] == "command" and e["detail"]["command"] == name
+
+
+def scenario_keys():
+    """M5 part 2 T4 (D166, D180): the browser's keys on Linux, by real key
+    presses, in web pages and the launcher. Page P takes every key it sees
+    (preventDefault); page Q (later R) takes none. Back, Forward and Home
+    (Alt with an arrow or Home) are the browser's before the page on Linux,
+    as WebKitGTK itself takes those keys (ui.md, "Where a key goes"). Each
+    key, then its effect:
+
+    - Ctrl+R in P: P takes it (it isn't reserved): no reload.
+    - Ctrl+Tab in P: Next row, though P takes every key (reserved: P never
+      sees it).
+    - Ctrl+R in Q: Q sees it first and doesn't take it, so it reloads.
+    - Ctrl+L: the address field holds the keyboard with its text
+      selected: an address typed replaces it, and loads (R).
+    - Alt+Left, Alt+Right: Back to Q, Forward to R.
+    - Escape while a slow page loads: Stop; it never commits.
+    - Ctrl+Shift+Tab: Previous row, back to P, which never sees it.
+    - Ctrl+T in P: New row, a launcher (P never sees the T).
+    - In the launcher (the keyboard in the bar's field): Ctrl+Tab and
+      Ctrl+Shift+Tab move between rows, wrapping round; Ctrl+W closes it;
+      Ctrl+Shift+T then reopens nothing (a launcher isn't kept).
+    - Ctrl+W in P: its row closes, though P takes every key; Ctrl+Shift+T
+      brings it back as a new page in a row at its old place, loaded.
+    - Ctrl+L in P: P takes it (not reserved): the field isn't opened.
+    - Ctrl+Tab to R; there Ctrl+Shift+L opens the rows pane, Ctrl+J the
+      downloads list, and Alt+Home makes R the launcher in its place.
+    """
+    reset_server_log()
+    data = WORK / f"keys-commands-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", KEYS_P, "page"), None), ("e4", ("e3", KEYS_Q, "page"), None)])
+    seen = {"marks": {}}
+
+    def press(label, keys):
+        t = time.time()
+        seen["marks"][label] = t
+        xdo("key", keys)
+        return t
+
+    def arranged(pred, what, after):
+        return logged(lambda e: e["event"] == "arrange" and pred(e["detail"]), what, after=after)
+
+    def shows(row, page, what, after):
+        return arranged(lambda a: a["selected"] == row and a["focus"] == page, what, after)
+
+    def commit(entry, url, after):
+        return logged(lambda e: e["event"] == "page-load" and e["detail"]["started"] and e["detail"]["entry"] == entry
+                      and e["detail"]["url"] == url, f"{entry} to commit {url}", after=after)
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(loaded("e1"), "e1 to load")):
+            return
+        t = time.time()
+        xdo("mousemove", "--window", wid, "600", "450", "click", "1")
+        if not logged(is_event("view-clicked", page="e1"), "the click on P", after=t):
+            return
+        # Ctrl+R in P, which takes it: P reports it, and nothing reloads.
+        t = press("p ctrl+r", "ctrl+r")
+        seen["p_took_r"] = bool(keys_reported("P", ["r"], t))
+        watch_on(t, 1.0)
+        seen["p_r_end"] = time.time()
+        # Ctrl+Tab in P: Next row, e4 (Q).
+        t = press("p ctrl+Tab", "ctrl+Tab")
+        seen["next"] = bool(logged(is_command("next-row"), "Next row from P", after=t)
+                            and shows("e4", "e3", "row e4 shown", t))
+        if not (seen["next"] and logged(loaded("e3"), "Q to load", after=t)):
+            return
+        # Ctrl+R in Q, which doesn't take it: Q sees it first, then it reloads.
+        t = press("q ctrl+r", "ctrl+r")
+        seen["q_saw_r"] = bool(keys_reported("Q", ["r"], t))
+        seen["reload"] = bool(logged(is_command("reload"), "Reload", after=t) and commit("e3", KEYS_Q, t))
+        if not (seen["reload"] and finished(KEYS_Q, after=t)):
+            return
+        # Ctrl+L: the field takes the keyboard, its text selected; what is
+        # typed replaces it.
+        t = press("q ctrl+l", "ctrl+l")
+        seen["open_address"] = bool(logged(is_command("open-address"), "Open address", after=t)
+                                    and logged(is_event("open-address"), "the field opened", after=t))
+        if not seen["open_address"]:
+            return
+        t = time.time()
+        xdo("type", "--delay", "40", "localhost:8080/keys?name=R")  # --delay: input pacing, not a wait
+        xdo("key", "Return")
+        typed = logged(lambda e: e["event"] == "chrome-message" and e["detail"]["message"].startswith("Navigate"),
+                       "the typed address sent", after=t)
+        seen["typed"] = typed and typed["detail"]["message"]
+        if not (typed and finished(KEYS_R, after=t)):
+            return
+        # Alt+Left, Alt+Right: Back and Forward.
+        t = press("r alt+Left", "alt+Left")
+        seen["back"] = bool(logged(is_command("back"), "Back", after=t) and commit("e3", KEYS_Q, t))
+        if not (seen["back"] and finished(KEYS_Q, after=t)):
+            return
+        t = press("q alt+Right", "alt+Right")
+        seen["forward"] = bool(logged(is_command("forward"), "Forward", after=t) and commit("e3", KEYS_R, t))
+        if not (seen["forward"] and finished(KEYS_R, after=t)):
+            return
+        # Escape while the slow page (2 s) loads: Stop.
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": "localhost:8080/slow"}):
+            return
+        if not logged(lambda e: e["event"] == "address" and e["detail"]["loading"] is True, "the slow page loading", after=t):
+            return
+        seen["slow_typed"] = t
+        t = press("r Escape", "Escape")
+        seen["stop"] = bool(logged(is_command("stop"), "Stop", after=t)
+                            and logged(lambda e: e["event"] == "address" and e["detail"]["loading"] is False,
+                                       "the stopped load over", after=t))
+        watch_on(seen["slow_typed"], 3.0)  # past /slow's answer, 2 s after it was asked for
+        # Ctrl+Shift+Tab: Previous row, back to P.
+        t = press("r ctrl+shift+Tab", "ctrl+shift+Tab")
+        seen["previous"] = bool(logged(is_command("previous-row"), "Previous row", after=t)
+                                and shows("e2", "e1", "row e2 shown", t))
+        if not seen["previous"]:
+            return
+        # Ctrl+T in P: a launcher in a new row.
+        t = press("p ctrl+t", "ctrl+t")
+        made = logged(is_command("new-row"), "New row", after=t) and \
+            logged(lambda e: e["event"] == "entry-opened" and e["detail"]["kind"] == "launcher", "the launcher", after=t)
+        launcher = made and made["detail"]["entry"]
+        shown = launcher and arranged(lambda a: a["shown"] == [launcher] and a["focus"] == launcher, "the launcher shown", t)
+        seen["new"] = bool(shown)
+        if not shown:
+            return
+        launcher_row = shown["detail"]["selected"]
+        seen["launcher"] = (launcher, launcher_row)
+        if not logged(is_event("launcher-ready", entry=launcher), "the launcher ready", after=t):
+            return
+        # In the launcher: Next wraps round to the first row, Previous back.
+        t = press("launcher ctrl+Tab", "ctrl+Tab")
+        seen["launcher_next"] = bool(logged(is_command("next-row"), "Next row from the launcher", after=t)
+                                     and shows("e2", "e1", "row e2 shown, wrapping round", t))
+        t = press("p ctrl+shift+Tab again", "ctrl+shift+Tab")
+        seen["launcher_previous"] = bool(logged(is_command("previous-row"), "Previous row, wrapping round", after=t)
+                                         and shows(launcher_row, launcher, "the launcher's row shown again", t))
+        if not seen["launcher_previous"]:
+            return
+        # Ctrl+W closes the launcher; Ctrl+Shift+T has nothing to reopen.
+        t = press("launcher ctrl+w", "ctrl+w")
+        seen["launcher_close"] = bool(logged(is_command("close-row"), "Close row in the launcher", after=t)
+                                      and shows("e4", "e3", "row e4 shown after the launcher closed", t))
+        t = press("ctrl+shift+t, nothing to reopen", "ctrl+shift+t")
+        seen["reopen_nothing"] = bool(logged(is_command("reopen-closed-row"), "Reopen with nothing kept", after=t))
+        watch_on(t, 1.0)
+        seen["reopen_nothing_end"] = time.time()
+        # Ctrl+W in P, which takes every key: its row closes all the same.
+        t = press("r ctrl+shift+Tab to P", "ctrl+shift+Tab")
+        if not shows("e2", "e1", "row e2 shown for the close", t):
+            return
+        t = press("p ctrl+w", "ctrl+w")
+        seen["close"] = bool(logged(is_command("close-row"), "Close row in P", after=t)
+                             and logged(is_event("entry-stopped", entry="e1"), "P stopped", after=t)
+                             and shows("e4", "e3", "row e4 shown after P closed", t))
+        if not seen["close"]:
+            return
+        # Ctrl+Shift+T: P back, as a new page in a new row at its old place.
+        t = press("ctrl+shift+t", "ctrl+shift+t")
+        made = logged(is_command("reopen-closed-row"), "Reopen closed row", after=t) and \
+            logged(lambda e: e["event"] == "entry-opened" and e["detail"]["kind"] == "page", "P reopened", after=t)
+        again = made and made["detail"]["entry"]
+        seen["reopened"] = again
+        shown = again and arranged(lambda a: a["shown"] == [again] and a["focus"] == again, "P's new row shown", t)
+        seen["reopened_shown"] = shown and shown["detail"]
+        seen["reopened_pane"] = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "pane" and e["t"] >= t][-1:]
+        if not (shown and logged(loaded(again), "P to load again", after=t)):
+            return
+        seen["reopened_fetched"] = bool(wait_server(lambda p: p == "/keys?name=P&prevent=1", "P fetched again", after=t))
+        # Ctrl+L in P, which takes it: the field isn't opened.
+        t = press("p ctrl+l", "ctrl+l")
+        seen["p_took_l"] = bool(keys_reported("P", ["l"], t))
+        watch_on(t, 1.0)
+        seen["p_l_end"] = time.time()
+        # Ctrl+Tab to R, which takes no key; there Ctrl+Shift+L, the rows
+        # pane, and Ctrl+J, the downloads list (P would take both).
+        t = press("p ctrl+Tab to R", "ctrl+Tab")
+        if not shows("e4", "e3", "row e4 shown for Home", t):
+            return
+        t = press("ctrl+shift+l", "ctrl+shift+l")
+        seen["rows"] = bool(logged(is_command("toggle-rows"), "Show rows", after=t)
+                            and arranged(lambda a: a["pane"] is True, "the pane open", t))
+        t = press("ctrl+j", "ctrl+j")
+        seen["downloads"] = bool(logged(is_command("show-downloads"), "Show downloads", after=t)
+                                 and logged(lambda e: e["event"] == "downloads" and e["detail"]["open"] is True,
+                                            "the downloads list open", after=t))
+        seen["menus_open"] = menu_title(logged(lambda e: e["event"] == "menus" and menu_title(e, "show-downloads") == "Hide Downloads",
+                                               "the menus to say Hide Downloads", after=t), "show-downloads")
+        # The notice panel opening closes the downloads panel: the menus
+        # follow (review round 3: they stayed at Hide Downloads).
+        t = time.time()
+        if handled(st, "bar", {"type": "notice-panel", "open": True}):
+            seen["menus_closed"] = menu_title(logged(
+                lambda e: e["event"] == "menus" and menu_title(e, "show-downloads") == "Show Downloads",
+                "the menus to say Show Downloads once the notice panel closed the downloads", after=t), "show-downloads")
+            handled(st, "bar", {"type": "notice-panel", "open": False})
+        # Alt+Home: R becomes the launcher in its place.
+        t = press("r alt+Home", "alt+Home")
+        seen["home"] = bool(logged(is_command("home"), "Home", after=t)
+                            and logged(is_event("entry-opened", entry="e3", kind="launcher"), "R the launcher", after=t))
+        seen["end"] = time.time()
+
+    log = steps_run(None, with_setup([("pane", {"type": "select", "row": "e2"})], drive), data_dir=data)
+    ev = events(log)
+    srv = server_log()
+    m = seen["marks"]
+    start, end = m.get("p ctrl+r"), seen.get("end")
+
+    def keys(name, a, b):
+        return key_reports(srv, name, a, b)
+    commands = [e for e in ev if e["event"] == "command"]
+    check("keys: control: every step was reached", end is not None, sorted(m))
+    check("keys: a page takes a key that isn't reserved (Ctrl+R): it sees it, and nothing reloads",
+          seen.get("p_took_r") and not [e for e in ev if e["event"] == "page-load" and e["detail"]["entry"] == "e1"
+                                         and start and seen.get("p_r_end") and start <= e["t"] <= seen["p_r_end"]]
+          and not [c for c in commands if c["detail"]["command"] == "reload" and c["t"] <= seen.get("p_r_end", 0)],
+          [c["detail"] for c in commands][:3])
+    check("keys: Ctrl+Tab in a page that takes every key is Next row (reserved)", seen.get("next"), seen)
+    check("keys: Ctrl+R in a page that doesn't take it reloads, the page seeing it first",
+          seen.get("reload") and seen.get("q_saw_r"), seen)
+    check("keys: Ctrl+L gives the address field the keyboard, its text selected: what is typed replaces it",
+          seen.get("open_address") and seen.get("typed") == 'Navigate { input: "localhost:8080/keys?name=R" }', seen.get("typed"))
+    check("keys: Alt+Left is Back and Alt+Right Forward", seen.get("back") and seen.get("forward"), seen)
+    slow = [e["detail"]["url"] for e in ev if e["event"] == "page-load" and e["detail"]["started"]
+            and e["detail"]["url"].endswith("/slow")]
+    check("keys: Escape while a page loads is Stop: the stopped page never commits", seen.get("stop") and not slow, slow)
+    check("keys: Ctrl+Shift+Tab is Previous row", seen.get("previous"), seen)
+    check("keys: Ctrl+T in a page that takes every key makes a launcher in a new row (reserved)", seen.get("new"), seen)
+    check("keys: in the launcher, Ctrl+Tab and Ctrl+Shift+Tab move between rows, wrapping round",
+          seen.get("launcher_next") and seen.get("launcher_previous"), seen)
+    check("keys: Ctrl+W in the launcher closes its row", seen.get("launcher_close"), seen)
+    a, b = m.get("ctrl+shift+t, nothing to reopen"), seen.get("reopen_nothing_end")
+    opened_then = [e for e in ev if e["event"] == "entry-opened" and a and b and a <= e["t"] <= b]
+    check("keys: a closed launcher isn't kept to reopen (Ctrl+Shift+T opens nothing)",
+          seen.get("reopen_nothing") and a is not None and b is not None and not opened_then, opened_then)
+    check("keys: Ctrl+W in a page that takes every key closes its row (reserved)", seen.get("close"), seen)
+    rs = seen.get("reopened_shown") or {}
+    pane = (seen.get("reopened_pane") or [{}])[0]
+    first = (pane.get("rows") or [{}])[0]
+    check("keys: Ctrl+Shift+T reopens the closed page as a new page, in a row at its old place, shown and loaded",
+          bool(seen.get("reopened")) and seen.get("reopened") != "e1" and seen.get("reopened_fetched")
+          and [p.get("id") for p in row_pages(first)] == [seen.get("reopened")], (rs, first))
+    a, b = m.get("p ctrl+l"), seen.get("p_l_end")
+    check("keys: a page takes Ctrl+L (not reserved): the field isn't opened",
+          seen.get("p_took_l") and a is not None and b is not None
+          and not [c for c in commands if c["detail"]["command"] == "open-address" and a <= c["t"] <= b], seen.get("p_took_l"))
+    check("keys: Ctrl+Shift+L opens the rows pane", seen.get("rows"), seen)
+    check("keys: Ctrl+J opens the downloads list", seen.get("downloads"), seen)
+    check("keys: the menus' item says Hide Downloads while the panel is open, and Show Downloads once the notice "
+          "panel has closed it", seen.get("menus_open") == "Hide Downloads" and seen.get("menus_closed") == "Show Downloads",
+          (seen.get("menus_open"), seen.get("menus_closed")))
+    check("keys: Alt+Home makes the active page the launcher in its place", seen.get("home"), seen)
+    p_keys = keys("P", start, end)
+    check("keys: the page that takes every key never saw a reserved key (Tab, T or W with Ctrl)",
+          start is not None and end is not None and not {"Tab", "t", "T", "w", "W"} & set(p_keys), p_keys)
+    check("keys: control: that page saw the keys that aren't reserved (R and L)",
+          {"r", "l"} <= set(p_keys), p_keys)
+
+
+def scenario_keys_click_terminal():
+    """M5 part 2 T4, review round 2: the terminal gets its keys from the
+    moment a click gives it the keyboard, before the browser has arranged
+    the views for that click. Row e2 is a page beside a terminal; the page
+    has the keyboard; one xdotool call clicks the terminal and presses
+    Ctrl+W at once, then "X" and Return: the shell deleted a word ("abc X"
+    shows), no Close row is taken, and the row keeps both its pages."""
+    reset_server_log()
+    data = WORK / f"keys-click-terminal-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", "http://localhost:8080/keys?name=CT", "page"), ("e3", "", "terminal"))])
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(loaded("e1"), "the page to load")
+                and logged(is_event("terminal-ready", entry="e3"), "the terminal ready")):
+            return
+        t = time.time()
+        xdo("mousemove", "--window", wid, *map(str, R_PAIR), "click", "1")
+        if not logged(lambda e: e["event"] == "arrange" and e["detail"]["focus"] == "e3", "the terminal focused", after=t):
+            return
+        xdo("type", "--delay", "40", "echo abc def")  # --delay: input pacing, not a wait
+        t = time.time()
+        xdo("mousemove", "--window", wid, *map(str, L_PAIR), "click", "1")
+        if not logged(lambda e: e["event"] == "arrange" and e["detail"]["focus"] == "e1", "the page focused", after=t):
+            return
+        seen["start"] = time.time()
+        xdo("mousemove", "--window", wid, *map(str, R_PAIR), "click", "1", "key", "ctrl+w")
+        xdo("type", "--delay", "40", "X")
+        xdo("key", "Return")
+        seen["word"] = screen_until(st, lambda s: "abc X" in s.replace("echo abc X", ""), "Ctrl+W's word deleted")
+        seen["end"] = time.time()
+
+    log = steps_run(None, with_setup([("pane", {"type": "select", "row": "e2"})], drive), data_dir=data,
+                    extra={"MAKO_TEST_SHELL": BASH})
+    ev = events(log)
+    a, b = seen.get("start"), seen.get("end")
+    during = [e for e in ev if a is not None and b is not None and a <= e["t"] <= b]
+    check("keys, a click on the terminal: control: every step was reached", b is not None, seen)
+    check("keys, a click on the terminal: Ctrl+W pressed at once reaches the shell, which deletes a word",
+          "abc X" in (seen.get("word") or "").replace("echo abc X", ""), (seen.get("word") or "")[-200:])
+    commands = [e["detail"] for e in during if e["event"] == "command"]
+    stopped = [e["detail"] for e in during if e["event"] == "entry-stopped"]
+    shown = [e["detail"]["shown"] for e in during if e["event"] == "arrange"]
+    check("keys, a click on the terminal: no Close row, and the row keeps both its pages",
+          a is not None and not commands and not stopped and all(s == ["e1", "e3"] for s in shown), (commands, stopped, shown))
+
+
+TERMINAL_KEYS = [
+    # (key, whether xterm.js sends the shell bytes for it, so its input is logged)
+    ("ctrl+t", True), ("ctrl+Tab", True), ("ctrl+shift+Tab", True), ("ctrl+shift+t", False),
+    ("ctrl+l", True), ("ctrl+r", True), ("ctrl+g", True), ("alt+Left", True), ("alt+Right", True),
+    ("alt+Home", True), ("ctrl+shift+l", False), ("ctrl+j", True), ("Escape", True), ("ctrl+c", True),
+]
+
+
+def scenario_keys_terminal():
+    """M5 part 2 T4 (D166): the terminal gets every key while it holds the
+    keyboard, the browser's reserved ones included. Ctrl+W deletes a word
+    in the shell (bash): "echo abc def", Ctrl+W, "X" prints "abc X". Then
+    each of the browser's keys pressed in the terminal reaches it (its
+    page sends the shell their bytes, logged as terminal-input, where
+    xterm.js has bytes for the key), and none acts as the browser's
+    command: no command is logged, the row shown stays the terminal's, no
+    launcher is made, the pane and the downloads list stay closed. The
+    terminal still has the keyboard after them: a command typed then runs.
+    """
+    reset_server_log()
+    data = WORK / f"keys-terminal-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", "http://localhost:8080/keys?name=T1", "page"), None)])
+    seen = {"inputs": {}}
+
+    def drive(st):
+        if not (window_id() and bar_ready()):
+            return
+        if not new_terminal(st, "e3"):
+            return
+        seen["start"] = time.time()
+        xdo("type", "--delay", "40", "echo abc def")  # --delay: input pacing, not a wait
+        xdo("key", "ctrl+w")
+        xdo("type", "--delay", "40", "X")
+        xdo("key", "Return")
+        seen["word"] = screen_until(st, lambda s: "abc X" in s.replace("echo abc X", ""), "Ctrl+W's word deleted")
+        xdo("type", "--delay", "40", "echo zq9")
+        for key, sends in TERMINAL_KEYS:
+            t = time.time()
+            xdo("key", key)
+            if sends:
+                got = logged(is_event("terminal-input", entry="e3"), f"{key} to reach the terminal", after=t)
+                seen["inputs"][key] = bool(got)
+        xdo("type", "--delay", "40", "echo done-$((1+1))")
+        xdo("key", "Return")
+        seen["done"] = screen_until(st, lambda s: "done-2" in s.replace("echo done-$((1+1))", ""), "the command after the keys")
+        seen["end"] = time.time()
+
+    log = steps_run(None, drive, data_dir=data, extra={"MAKO_TEST_SHELL": BASH})
+    ev = events(log)
+    a, b = seen.get("start"), seen.get("end")
+    during = [e for e in ev if a is not None and b is not None and a <= e["t"] <= b]
+    check("keys in the terminal: control: every step was reached", b is not None, seen)
+    check("keys in the terminal: Ctrl+W reaches the shell, which deletes a word", "abc X" in (seen.get("word") or "")
+          .replace("echo abc X", ""), (seen.get("word") or "")[-200:])
+    for key, sends in TERMINAL_KEYS:
+        if sends:
+            check(f"keys in the terminal: {key} reaches the terminal (its input logged)", seen["inputs"].get(key), seen["inputs"])
+    commands = [e["detail"] for e in during if e["event"] == "command"]
+    check("keys in the terminal: none of the browser's keys acts as its command there", a is not None and not commands, commands)
+    moved = [e["detail"]["selected"] for e in during if e["event"] == "arrange" and e["detail"]["selected"] != "e4"]
+    opened = [e["detail"] for e in during if e["event"] == "entry-opened"]
+    panes = [e["detail"]["pane"] for e in during if e["event"] == "arrange" and e["detail"]["pane"]]
+    lists = [e for e in during if e["event"] == "downloads" and e["detail"].get("open")]
+    check("keys in the terminal: the row shown stays the terminal's, nothing is opened, the pane and the downloads stay closed",
+          a is not None and not moved and not opened and not panes and not lists, (moved, opened, panes, len(lists)))
+    check("keys in the terminal: the terminal still has the keyboard after them (a command typed runs)",
+          "done-2" in (seen.get("done") or "").replace("echo done-$((1+1))", ""), (seen.get("done") or "")[-200:])
+
+
+BEHIND = "http://localhost:8080/behind"
+
+
+def scenario_open_behind():
+    """M5 part 2 T4 (D166, D126): a middle click on a link, then a
+    Ctrl-click on another, by the real pointer, each open the link in a new
+    row in the background: after the page's row, the second after the
+    first, neither selected, and Ctrl+Return on a link that has the
+    keyboard does the same; the active viewer doesn't change (the row
+    shown and its focus stay, the page doesn't navigate); and neither page
+    is loaded (the server never sees it, and it has no view) until its row
+    is selected, when it loads. Control: a plain click on a third link
+    navigates the page itself, as before."""
+    reset_server_log()
+    data = WORK / f"behind-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", BEHIND, "page"), None), ("e4", ("e3", "http://localhost:8080/keys?name=B4", "page"), None)])
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(loaded("e1"), "the links page to load")):
+            return
+        a = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "arrange"][-1]
+        r = arranged_pages(a)[0]
+        first = (str(r[0] + 100), str(r[1] + 100))
+        second = (str(r[0] + 100), str(r[1] + 300))
+        third = (str(r[0] + 100), str(r[1] + 500))
+        t = time.time()
+        seen["t_middle"] = t
+        xdo("mousemove", "--window", wid, *first, "click", "2")
+        one = logged(lambda e: e["event"] == "open-behind" and e["detail"]["entry"] == "e1", "the middle click opened behind", after=t)
+        seen["one"] = one and one["detail"]
+        t = time.time()
+        seen["t_ctrl"] = t
+        xdo("mousemove", "--window", wid, *second)
+        xdo("keydown", "ctrl")
+        xdo("click", "1")
+        xdo("keyup", "ctrl")
+        two = logged(lambda e: e["event"] == "open-behind" and e["detail"]["entry"] == "e1" and e["t"] >= t,
+                     "the Ctrl-click opened behind", after=t)
+        seen["two"] = two and two["detail"]
+        if not (one and two):
+            return
+        # Ctrl+Return on the third link, which Tab gives the keyboard to
+        # (the Ctrl-click focused the second): opened behind too, as in
+        # Chrome (review round 2).
+        t = time.time()
+        seen["t_return"] = t
+        xdo("key", "Tab")
+        xdo("key", "ctrl+Return")
+        three = logged(lambda e: e["event"] == "open-behind" and e["detail"]["entry"] == "e1" and e["t"] >= t,
+                       "Ctrl+Return opened behind", after=t)
+        seen["three"] = three and three["detail"]
+        if not three:
+            return
+        # Nothing of any is asked for while their rows wait.
+        watch_on(t, 1.5)
+        seen["waited"] = time.time()
+        seen["pane"] = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "pane"][-1]
+        # Control: a plain click on the third link navigates the page itself.
+        t = time.time()
+        xdo("mousemove", "--window", wid, *third, "click", "1")
+        seen["plain"] = bool(logged(lambda e: e["event"] == "page-load" and e["detail"]["started"] and e["detail"]["entry"] == "e1"
+                                    and e["detail"]["url"].endswith("/keys?name=BG3"), "the plain click to navigate the page", after=t))
+        rows = seen["pane"]["rows"]
+        row_of = {p.get("id"): r["id"] for r in rows for p in row_pages(r)}
+        behind_row = row_of.get(one["detail"]["page"])
+        t = time.time()
+        if behind_row and handled(st, "pane", {"type": "select", "row": behind_row}):
+            seen["selected_loaded"] = bool(logged(loaded(one["detail"]["page"]), "the first link's page to load once selected", after=t))
+
+    log = steps_run(None, with_setup([("pane", {"type": "select", "row": "e2"})], drive), data_dir=data)
+    ev = events(log)
+    srv = server_log()
+    one, two = seen.get("one") or {}, seen.get("two") or {}
+    tm, waited = seen.get("t_middle"), seen.get("waited")
+    check("open behind: a middle click on a link opens it behind, as a new page of its address",
+          one.get("url") == "http://localhost:8080/keys?name=BG1" and bool(one.get("page")), one)
+    check("open behind: a Ctrl-click on a link opens it behind too",
+          two.get("url") == "http://localhost:8080/keys?name=BG2" and bool(two.get("page")), two)
+    three = seen.get("three") or {}
+    check("open behind: Ctrl+Return on a link that has the keyboard opens it behind too",
+          three.get("url") == "http://localhost:8080/keys?name=BG3" and bool(three.get("page")), three)
+    pane = seen.get("pane") or {}
+    order = [[p.get("id") for p in row_pages(r)] for r in pane.get("rows") or []]
+    check("open behind: each in a row of its own right after the page's row, in the order of the clicks",
+          order == [["e1"], [one.get("page")], [two.get("page")], [three.get("page")], ["e3"]], order)
+    actions = [e["detail"] for e in ev if e["event"] == "link-action" and e["detail"].get("entry") == "e1"]
+    check("open behind: each link's action is logged with its button and modifiers (the middle click's button 2, "
+          "the Ctrl-click's and Ctrl+Return's Ctrl)",
+          any(a.get("button") == 2 for a in actions)
+          and sum(1 for a in actions if "CONTROL" in a.get("modifiers", "")) >= 2, actions)
+    print(f"     (reported, not checked) the link actions: {actions}")
+    check("open behind: the page's row stays selected (the pane marks no other)",
+          [r["id"] for r in pane.get("rows") or [] if r.get("selected")] == ["e2"], pane)
+    during = [e for e in ev if tm is not None and waited is not None and tm <= e["t"] <= waited]
+    off = [e["detail"] for e in during if e["event"] == "arrange" and (e["detail"]["selected"] != "e2" or e["detail"]["focus"] != "e1")]
+    navigated = [e["detail"] for e in during if e["event"] == "page-load" and e["detail"]["entry"] == "e1"]
+    check("open behind: the active viewer doesn't change, and the page doesn't navigate",
+          tm is not None and not off and not navigated, (off, navigated))
+    opened = [e["detail"]["entry"] for e in during if e["event"] == "entry-opened"]
+    fetched = [e["path"] for e in srv if tm is not None and waited is not None and tm <= e["t"] <= waited
+               and e["path"].startswith("/keys?name=BG")]
+    check("open behind: neither page is loaded while its row waits (no view, nothing asked of the server)",
+          tm is not None and not opened and not fetched, (opened, fetched))
+    check("open behind: the first loads once its row is selected", seen.get("selected_loaded")
+          and any(e["path"] == "/keys?name=BG1" for e in srv), seen.get("selected_loaded"))
+    check("open behind: control: a plain click on a link navigates the page itself", seen.get("plain"), seen.get("plain"))
+    clicks = [e["detail"]["page"] for e in ev if e["event"] == "view-clicked"]
+    check("open behind: control: the clicks reached the page's view", clicks.count("e1") >= 3, clicks)
+    # Review round 3: a click the page makes itself, with Ctrl, opens
+    # nothing behind: /behind-synthetic dispatches a Ctrl-click on its link
+    # as it loads, with no user's gesture.
+    reset_server_log()
+    data = WORK / f"behind-synthetic-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", "http://localhost:8080/behind-synthetic", "page"), None)])
+    synth = {}
+
+    def drive_synthetic(st):
+        if not (window_id() and bar_ready() and logged(loaded("e1"), "the synthetic page to load")):
+            return
+        synth["dispatched"] = bool(wait_server(lambda p: p == "/report/synthetic-clicked", "the page's own Ctrl-click"))
+        synth["navigated"] = bool(logged(lambda e: e["event"] == "navigation" and e["detail"].get("url", "").endswith("/keys?name=SYN"),
+                                         "the page's link judged"))
+        watch_on(time.time(), 1.0)
+    log = steps_run(None, with_setup([("pane", {"type": "select", "row": "e2"})], drive_synthetic), data_dir=data)
+    ev = events(log)
+    behind = [e["detail"] for e in ev if e["event"] == "open-behind"]
+    check("open behind: control: the page dispatched its own Ctrl-click, and its link was asked for",
+          synth.get("dispatched") and synth.get("navigated"), synth)
+    check("open behind: a Ctrl-click the page makes itself (no user's gesture) opens no row behind", not behind, behind)
+
+
 def scenario_hidden_timer():
     """T8, D41: a hidden page keeps running, and closing it stops it. A page
     whose timer changes its title every 300 ms (and reports each change) is
@@ -21792,6 +22336,344 @@ def scenario_clear_data():
           bool(r.get("loaded")) and bool(c) and all(cookie_names(x) == ["mkcB"] for x in c), c)
 
 
+
+# M5 part 2 T8 (D170): pages' icons in their pills.
+#
+# The `pane` event's pages each gain
+#   icon     the page's icon as a data: address of a PNG
+#            ("data:image/png;base64,…"), or "" for none, when the
+#            pane draws its placeholder.
+# The pane names each pill's icon "icon PAGE" (its data-mako), the image
+# or the placeholder, for pane-rects. And
+#   page-icon  {entry, bytes}: a page's view reported its icon, a PNG of
+#              that many bytes, or none (0).
+
+ICON_BASE = "https://public.test:8443"
+
+
+def icon_page(name, colour):
+    """A page on public.test whose <link rel=icon> names /icon/<name>.png of
+    `colour` (rrggbb), marked mkicon-<name> (server.py's icon_png)."""
+    return f"{ICON_BASE}/icon-page?icon=" + urllib.parse.quote(f"/icon/{name}.png?c={colour}", safe="")
+
+
+def png_pixel(data_url, fx=0.5, fy=0.5):
+    """The colour (r, g, b) of the pixel at (fx, fy) of the PNG a data:
+    address holds: 8-bit RGB or RGBA, not interlaced, as GdkPixbuf writes
+    it. None if it isn't such a PNG."""
+    import base64
+    import struct
+    import zlib
+    prefix = "data:image/png;base64,"
+    if not isinstance(data_url, str) or not data_url.startswith(prefix):
+        return None
+    png = base64.b64decode(data_url[len(prefix):])
+    if png[:8] != b"\x89PNG\r\n\x1a\n":
+        return None
+    at, idat, head = 8, b"", None
+    while at < len(png):
+        n, kind = struct.unpack(">I4s", png[at:at + 8])
+        body = png[at + 8:at + 8 + n]
+        if kind == b"IHDR":
+            head = struct.unpack(">IIBBBBB", body)
+        elif kind == b"IDAT":
+            idat += body
+        at += 12 + n
+    if not head or head[2] != 8 or head[3] not in (2, 6) or head[6] != 0:
+        return None
+    w, h, bpp = head[0], head[1], 3 if head[3] == 2 else 4
+    raw, stride, rows, prev = zlib.decompress(idat), w * bpp, [], bytearray(w * bpp)
+    for y in range(h):
+        f, line = raw[y * (stride + 1)], bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
+        for i in range(stride):
+            a = line[i - bpp] if i >= bpp else 0
+            b, c = prev[i], prev[i - bpp] if i >= bpp else 0
+            if f == 1:
+                line[i] = (line[i] + a) & 255
+            elif f == 2:
+                line[i] = (line[i] + b) & 255
+            elif f == 3:
+                line[i] = (line[i] + (a + b) // 2) & 255
+            elif f == 4:
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                line[i] = (line[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
+        rows.append(line)
+        prev = line
+    x, y = min(w - 1, int(w * fx)), min(h - 1, int(h * fy))
+    return tuple(rows[y][x * bpp:x * bpp + 3])
+
+
+def icon_of(detail, page):
+    """The icon the `pane` event's detail gives `page`, or None if the page
+    isn't in it."""
+    for r in (detail or {}).get("rows", []):
+        for p in row_pages(r):
+            if p.get("id") == page:
+                return p.get("icon")
+    return None
+
+
+def icon_shown(page, after, what):
+    """Waits for a `pane` event at or after `after` giving `page` an icon;
+    returns the event, or None."""
+    return logged(lambda e: e["event"] == "pane" and bool(icon_of(e["detail"], page)), what, after=after)
+
+
+def files_named(folder, word):
+    """The files under `folder` whose names hold `word`, any case."""
+    return sorted(str(f.relative_to(folder)) for f in folder.rglob("*") if f.is_file() and word.lower() in f.name.lower())
+
+
+def files_holding_bytes(folder, needle):
+    """The files under `folder` whose bytes hold `needle` (bytes)."""
+    return sorted(str(f.relative_to(folder)) for f in folder.rglob("*") if f.is_file() and needle in f.read_bytes())
+
+
+def near(rgb, want, slack=8):
+    return bool(rgb) and all(abs(a - b) <= slack for a, b in zip(rgb, want))
+
+
+def scenario_favicons():
+    """D170 (M5 part 2 T8): a page's pill shows its icon, left of its title,
+    in its own colours; a page with none shows a grey placeholder. On Linux
+    the icons are WebKitGTK's favicon database's: for trusted pages kept in
+    the data folder (web-data/icons), for untrusted ones in memory only.
+
+    Run 1, untrusted, the test lists installed (a stand-in EasyList holding
+    /ub-listed-ad.), the pane open. Rows e2 (e1, a page on public.test whose
+    <link rel=icon> is a red /icon/red.png), e4 (e3, a page on other.test
+    with no icon link: other.test's /favicon.ico is blue) and e6 (e5, a page
+    whose icon link, /icon/ub-listed-ad.png, the list blocks), each
+    selected in turn:
+
+    - e1's pill gets the red icon (the pane's state, and on screen: the
+      icon's middle in the pill is red); the server was asked for it;
+    - e3's gets the blue /favicon.ico, which the server was asked for;
+    - e5's icon is never asked for (the block lists apply to icons), and
+      its pill shows the placeholder: no icon in the state, and a grey on
+      screen;
+    - nothing of an icon reaches the disk: no file in the data folder or
+      the run's home holds an icon's bytes (each served icon is marked,
+      mkicon-<name>) or is named for icons, and nothing is written outside
+      the data folder.
+
+    Run 2, a data folder of its own, row e2 (e1, a page whose icon is a
+    magenta /icon/kept.png). Untrusted, e1's pill gets the icon. Flipped
+    to trusted, the pane's next state has no icon for e1 (an untrusted
+    icon goes with its page's view, as untrusted cookies do), and then the
+    trusted view's icon. The data folder then keeps it (web-data/icons
+    holds a file with its bytes: the control that run 1's disk check can
+    see an icon). Run 3, a relaunch on that folder, flipped to trusted
+    with e2 selected: e1's pill shows the icon, and the server is never
+    asked for /icon/kept.png: the trusted icon was kept across the
+    restart.
+
+    Runs 4 to 6: Clear history deletes the kept trusted icons (the
+    coordinator's ruling, 2026-11-23), whether or not a trusted page has
+    opened WebKit's database in the run: no file in the data folder holds
+    the icon after either clear, and a trusted load asks for it again. The
+    icons the pane shows stay after the clear (in memory, the pane's state:
+    T8 review round 2's F8)."""
+    reset_server_log()
+    label = "favicons"
+    name = f"fav-{time.time_ns()}"
+    write_lists(name)
+    data = WORK / f"favicons-{time.time_ns()}"
+    red, fallback = icon_page("red", "ff0000"), "https://other.test:8443/fav-fallback"
+    blocked = icon_page("ub-listed-ad", "00ff00")
+    write_rows(data, [("e2", ("e1", red, "page"), None), ("e4", ("e3", fallback, "page"), None),
+                      ("e6", ("e5", blocked, "page"), None)])
+    s = {}
+
+    def run1(st):
+        s["installed"] = logged(lambda e: e["event"] == "blocklist-installed", "the block rules to be installed")
+        if not (s["installed"] and bar_ready() and handled(st, "bar", {"type": "toggle-pane"})):
+            return
+        for row, page, url in (("e2", "e1", red), ("e4", "e3", fallback)):
+            sel = handled(st, "pane", {"type": "select", "row": row})
+            if not (sel and finished(url, sel["t"])):
+                return
+            s[page] = icon_shown(page, sel["t"], f"{page}'s icon in the pane's state")
+        sel = handled(st, "pane", {"type": "select", "row": "e6"})
+        if not (sel and finished(blocked, sel["t"])):
+            return
+        # The blocked icon must never be asked for: watched 1.5 s after its
+        # page finished loading (an icon is asked for as the page loads).
+        watch_on(time.time(), 1.5)
+        t = st.send("pane-rects", "icons")
+        hit = logged(lambda e: e["event"] == "pane-rects" and e["detail"]["label"] == "icons", "the pane's icons",
+                     after=t)
+        s["rects"] = {"icons": pane_items([hit], "icons") if hit else None}
+        wid = window_id()
+        points = [pane_point(s["rects"], (0, 0), "icons", f"icon {p}") for p in ("e1", "e3", "e5")]
+        s["points"] = points
+        s["pixels"] = shows(lambda: XCONN.rgb(wid, points) if wid and None not in points else None,
+                            lambda v: bool(v) and None not in v and near(v[0], (255, 0, 0)) and near(v[1], (0, 0, 255)),
+                            "the pane to draw the icons")
+        s["last"] = last_pane(events(CURRENT.get("log")), 0)
+        screenshot("favicons-pane")
+
+    steps_run(None, run1, data_dir=data, extra={"MAKO_TEST_LIST_BASE": list_base(name)})
+    home = LAST_HOME["path"]
+    asked = paths()
+    e1 = s.get("e1") and icon_of(s["e1"]["detail"], "e1")
+    check(f"{label}: control: the test lists are installed", bool(s.get("installed")), s.get("installed"))
+    check(f"{label}: a page's <link rel=icon> is its pill's icon, as a PNG data: address in the pane's state "
+          "(the red icon)", near(png_pixel(e1), (255, 0, 0)), (e1 or "")[:80])
+    check(f"{label}: ... which the server was asked for", any(p.startswith("/icon/red.png") for p in asked), asked[-20:])
+    e3 = s.get("e3") and icon_of(s["e3"]["detail"], "e3")
+    check(f"{label}: a page with no icon link gets its site's /favicon.ico (the blue icon)",
+          near(png_pixel(e3), (0, 0, 255)), (e3 or "")[:80])
+    check(f"{label}: ... which the server was asked for", "/favicon.ico" in asked, asked[-20:])
+    check(f"{label}: an icon the block lists block is never asked for (its page is)",
+          s.get("last") is not None and any(p.startswith("/icon-page?icon=%2Ficon%2Fub-listed-ad") for p in asked)
+          and not any(p.startswith("/icon/ub-listed-ad") for p in asked), [p for p in asked if "icon" in p])
+    check(f"{label}: ... and its page has no icon: the pane's state gives it none",
+          s.get("last") is not None and icon_of(s["last"], "e5") == "", icon_of(s.get("last"), "e5"))
+    px = s.get("pixels") or [None, None, None]
+    check(f"{label}: on screen each pill shows its icon in the icon's own colours (red, blue)",
+          near(px[0], (255, 0, 0)) and near(px[1], (0, 0, 255)), (px, s.get("points")))
+    check(f"{label}: ... and the page with none shows the placeholder, in a grey",
+          bool(px[2]) and px[2][0] == px[2][1] == px[2][2], px[2])
+    if s.get("rects") and s["rects"].get("icons"):
+        r1 = s["rects"]["icons"].get("icon e1")
+        t1 = s["rects"]["icons"].get("pill e1")
+        title_left = r1 and t1 and r1[0][0] < t1[0][0] + t1[0][2] / 2
+        check(f"{label}: the icon is at the pill's left, before its title", bool(title_left), (r1, t1))
+    marks = files_holding_bytes(data, b"mkicon-") + files_holding_bytes(home, b"mkicon-")
+    check(f"{label}: untrusted, no file in the data folder or the home folder holds an icon", marks == [], marks)
+    named = files_named(data, "icon") + files_named(home, "icon")
+    check(f"{label}: ... nor is named for icons (WebKit's WebpageIcons.db)", named == [], named)
+    check(f"{label}: ... and nothing is written outside the data folder", written_outside(home) == [],
+          written_outside(home))
+
+    reset_server_log()
+    data2 = WORK / f"favicons-kept-{time.time_ns()}"
+    kept = icon_page("kept", "ff00ff")
+    write_rows(data2, [("e2", ("e1", kept, "page"), None)])
+    r = {}
+
+    def run2(st):
+        if not bar_ready():
+            return
+        sel = handled(st, "pane", {"type": "select", "row": "e2"})
+        if not (sel and finished(kept, sel["t"])):
+            return
+        r["untrusted"] = icon_shown("e1", sel["t"], "e1's untrusted icon")
+        f = r["flip"] = flip(st, True)
+        if not (r["untrusted"] and f):
+            return
+        r["after flip"] = logged(lambda e: e["event"] == "pane", "the pane's state after the flip", after=f["t"])
+        r["trusted"] = icon_shown("e1", f["t"], "e1's trusted icon")
+        r["finished"] = finished(kept, f["t"])
+
+    steps_run(None, run2, data_dir=data2)
+    check(f"{label}: untrusted, the page's pill gets its icon (magenta)",
+          near(png_pixel(r.get("untrusted") and icon_of(r["untrusted"]["detail"], "e1")), (255, 0, 255)),
+          bool(r.get("untrusted")))
+    check(f"{label}: flipped to trusted, the pane's next state has no icon for the page (its untrusted icon went "
+          "with its view)", bool(r.get("after flip")) and icon_of(r["after flip"]["detail"], "e1") == "",
+          r.get("after flip") and icon_of(r["after flip"]["detail"], "e1"))
+    check(f"{label}: ... then the trusted page's icon",
+          near(png_pixel(r.get("trusted") and icon_of(r["trusted"]["detail"], "e1")), (255, 0, 255)),
+          bool(r.get("trusted")))
+    holding = files_holding_bytes(data2, b"mkicon-kept")
+    check(f"{label}: trusted, the icon is kept in the data folder (web-data/icons; the control for run 1's check)",
+          bool(holding) and all(h.startswith("web-data/icons/") for h in holding), holding)
+
+    reset_server_log()
+    q = {}
+
+    def run3(st):
+        if not bar_ready():
+            return
+        f = flip(st, True)
+        sel = f and handled(st, "pane", {"type": "select", "row": "e2"})
+        if not (sel and finished(kept, sel["t"])):
+            return
+        q["icon"] = icon_shown("e1", sel["t"], "e1's kept icon")
+
+    steps_run(None, run3, data_dir=data2)
+    asked = paths()
+    check(f"{label}: after a relaunch, trusted, the page's pill shows its icon",
+          near(png_pixel(q.get("icon") and icon_of(q["icon"]["detail"], "e1")), (255, 0, 255)), bool(q.get("icon")))
+    check(f"{label}: ... and its icon is never asked for again: it was kept across the restart",
+          bool(q.get("icon")) and any(p.startswith("/icon-page") for p in asked)
+          and not any(p.startswith("/icon/kept.png") for p in asked), asked)
+
+    # Clear history deletes the kept trusted icons (the coordinator's
+    # ruling, 2026-11-23: they reveal which sites were visited; Chrome drops
+    # favicons with history). Run 4: cleared at once, untrusted, before any
+    # trusted page has made the trusted store's context. Run 5: trusted,
+    # the icon fetched and kept again (it wasn't kept), then cleared while
+    # that context has its database open. Run 6: trusted again, the icon
+    # is asked for again.
+    def clear_history(st):
+        t = st.send("clear", "history")
+        return logged(lambda e: e["event"] == "cleared" and e["detail"]["what"] == "history", "the history cleared",
+                      after=t)
+
+    c = {}
+
+    def run4(st):
+        if bar_ready():
+            c["cleared 4"] = clear_history(st)
+
+    steps_run(None, run4, data_dir=data2)
+    held = files_holding_bytes(data2, b"mkicon-kept")
+    check(f"{label}: Clear history, before any trusted page this run, deletes the kept trusted icons",
+          bool(c.get("cleared 4")) and c["cleared 4"]["detail"]["ok"] is True and held == [], (c.get("cleared 4"), held))
+
+    reset_server_log()
+
+    def run5(st):
+        if not bar_ready():
+            return
+        f = flip(st, True)
+        sel = f and handled(st, "pane", {"type": "select", "row": "e2"})
+        if not (sel and finished(kept, sel["t"])):
+            return
+        c["icon 5"] = icon_shown("e1", sel["t"], "e1's icon, fetched again")
+        c["kept 5"] = files_holding_bytes(data2, b"mkicon-kept")
+        c["cleared 5"] = c["icon 5"] and clear_history(st)
+        # The icons the pane shows stay after the clear: they are in
+        # memory, the pane's state, and only the kept ones go. The pane's
+        # next state (a select of the row it is on) still has e1's.
+        sel = c["cleared 5"] and handled(st, "pane", {"type": "select", "row": "e2"})
+        c["pane after clear"] = sel and logged(lambda e: e["event"] == "pane", "the pane's state after the clear",
+                                               after=sel["t"])
+
+    steps_run(None, run5, data_dir=data2)
+    asked = paths()
+    check(f"{label}: after the clear, the trusted page's icon is asked for again (it wasn't kept) and shown",
+          bool(c.get("icon 5")) and any(p.startswith("/icon/kept.png") for p in asked), asked)
+    held = files_holding_bytes(data2, b"mkicon-kept")
+    check(f"{label}: Clear history with trusted pages open deletes the kept icons (WebKit's favicon database "
+          "included)", bool(c.get("cleared 5")) and c["cleared 5"]["detail"]["ok"] is True and held == [],
+          (c.get("kept 5"), c.get("cleared 5"), held))
+
+    after = c.get("pane after clear")
+    check(f"{label}: ... and the icons the pane shows stay: its next state still gives the page its icon",
+          bool(after) and near(png_pixel(icon_of(after["detail"], "e1")), (255, 0, 255)),
+          after and (icon_of(after["detail"], "e1") or "")[:40])
+
+    reset_server_log()
+
+    def run6(st):
+        if not bar_ready():
+            return
+        f = flip(st, True)
+        sel = f and handled(st, "pane", {"type": "select", "row": "e2"})
+        if sel and finished(kept, sel["t"]):
+            c["icon 6"] = icon_shown("e1", sel["t"], "e1's icon after the second clear")
+
+    steps_run(None, run6, data_dir=data2)
+    asked = paths()
+    check(f"{label}: ... and after a relaunch the icon is asked for again: nothing of it was kept",
+          bool(c.get("icon 6")) and any(p.startswith("/icon/kept.png") for p in asked), asked)
+
+
 SCENARIOS = {
     "lifecycle": scenario_lifecycle,
     "logind-wake": scenario_logind_wake,
@@ -21864,6 +22746,10 @@ SCENARIOS = {
     "ui": scenario_ui,
     "focus-keys": scenario_focus_keys,
     "pane-select-keys": scenario_pane_select_keys,
+    "keys": scenario_keys,
+    "keys-terminal": scenario_keys_terminal,
+    "keys-click-terminal": scenario_keys_click_terminal,
+    "open-behind": scenario_open_behind,
     "hidden-timer": scenario_hidden_timer,
     "page-stores": scenario_page_stores,
     "dimming": scenario_dimming,
@@ -21889,6 +22775,7 @@ SCENARIOS = {
     "trust-switch-popups": scenario_trust_switch_popups,
     "trust-switch-loads": scenario_trust_switch_loads,
     "trusted-cookies": scenario_trusted_cookies,
+    "favicons": scenario_favicons,
     "history": scenario_history,
     "clear-data": scenario_clear_data,
     "new-page": scenario_new_page,

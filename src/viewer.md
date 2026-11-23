@@ -429,6 +429,61 @@ version of it from the repository's history, alone, to compare with.
 pub mod blocklist;
 ```
 
+### A page's icon
+
+A page's icon is shown in its pill (D170). On Linux WebKitGTK finds it
+and fetches it by itself, into its favicon database (`wrapper/linux.md`).
+WebKit on macOS fetches no icon by itself (M5 part 2's T0 probe), so the
+browser chooses its address there from the page's `<link>` elements, as
+the page has them once it has loaded, each as its `rel` and its `href` as
+the page resolved it (`wrapper/macos.md`, "A page's icon"), and WebKit
+then fetches it as an image of the page (D170's B3).
+
+`icon_address` chooses, for a page at `page`: the first link whose `rel`
+holds the word `icon` (its words are split at whitespace and compared
+without regard to case, as HTML compares them), which covers both
+`icon` and the old `shortcut icon`; and with none, `/favicon.ico` at the
+page's own origin, the address every browser tries. Only a web address
+(`http` or `https`) is an icon: a link to anything else (a `data:` or
+`javascript:` address, or one that doesn't parse) is passed over, so the
+next icon link, or `/favicon.ico`, is tried; an `href` the page left
+relative is resolved against the page. A page that isn't on the web (a
+local file, `about:blank`, our own `app:` pages) has no icon: it has no
+origin to ask, and a local file's folder is the user's, not a site's.
+
+The choice is the browser's own, and kept simple: `apple-touch-icon` and
+the `sizes` attribute are not read, so a site's first icon link wins
+whatever its size (WebKit on Linux has its own rules, which may differ).
+
+```rust
+pub fn icon_address(page: &str, links: &[(String, String)]) -> Option<String> {
+    let page = Url::parse(page).ok().filter(|u| matches!(u.scheme(), "http" | "https"))?;
+    let web = |u: &Url| matches!(u.scheme(), "http" | "https");
+    let chosen = links
+        .iter()
+        .filter(|(rel, _)| rel.split_ascii_whitespace().any(|w| w.eq_ignore_ascii_case("icon")))
+        .filter(|(_, href)| !href.is_empty())
+        .filter_map(|(_, href)| page.join(href).ok())
+        .find(web);
+    chosen.or_else(|| page.join("/favicon.ico").ok()).map(String::from)
+}
+```
+
+On macOS a trusted page's icon is kept on disk, by its address (D170;
+`wrapper/macos.md`). `icon_file` is the name of the file it is kept in:
+the address's 64-bit FNV-1a hash, in hex, then `.png`. It is the same in
+every run and on every system, as a kept file must be found again; it is
+a plain file name whatever the address holds, so it can't leave its
+folder; and two addresses share one only by a collision of the hash, when
+one icon shows for the other's page until it is fetched again.
+
+```rust
+pub fn icon_file(icon: &str) -> String {
+    let hash = icon.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    format!("{hash:016x}.png")
+}
+```
+
 ## The terminal
 
 A terminal entry runs a real shell (D11), and two things stand between it

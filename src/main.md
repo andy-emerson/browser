@@ -137,12 +137,14 @@ aren't run again, so a test run's end is saved and logged once.
 The menu bar (`wrapper::menu_bar`) is made once the event loop and its
 proxy are, since on macOS the loop sets up the application whose menu bar
 it is; on Linux there is none yet, and the call makes nothing. Its
-AppKit items (About, Quit, Edit's) need nothing from the browser, and
-Quit ends the loop (see "The event loop"); its History menu's Home (D169)
-sends `AppEvent::Home` through the proxy.
+AppKit items (About, Quit, Edit's) need nothing from the browser; Quit
+ends the loop (see "The event loop"). Its items for the browser's
+commands (D180) send each command through the proxy (`AppEvent::Command`,
+"The browser's commands"), and the browser tells the menu bar which apply
+(`MenuBar::show`).
 
 `main` keeps its own handles to the window, the menu bar and the proxy,
-and gives the browser clones of the window and the proxy. The loop never
+and gives the browser clones of the window, the proxy and the menu bar. The loop never
 returns, so these handles are never dropped: the browser is dropped when
 the loop ends, and the window and the menu bar still live until the
 process exits, after the views and shells have gone.
@@ -156,13 +158,13 @@ fn main() {
     testlog::event!("termination-caught", {});
     let event_loop = EventLoopBuilder::<AppEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
-    let _menu_bar = wrapper::menu_bar(NAME, proxy.clone());
+    let menu_bar = wrapper::menu_bar(NAME, proxy.clone());
     let quit = proxy.clone();
     termination.on(move || {
         let _ = quit.send_event(AppEvent::Quit);
     });
     let window = open_window(&event_loop);
-    let mut launched = Browser::launch(window.clone(), proxy.clone());
+    let mut launched = Browser::launch(window.clone(), proxy.clone(), menu_bar.clone());
     let mut lifecycle = start_lifecycle(&proxy);
     lifecycle.announce(&mut launched, Trigger::Launch);
     let mut hooks = Hooks::start(&mut launched);
@@ -250,6 +252,8 @@ once the loop has ended, when there is no one left to tell.
 
 - the window, and the platform container the views are placed in;
 - the event loop proxy, which every view and shell is given to send events;
+- the menu bar (`wrapper::MenuBar`; none on Linux), whose items the
+  browser greys where they don't apply (D180, "The browser's commands");
 - the bar and pane views, the downloads panel's view (`panel`, D172) and
   whether its right-click menu is up (`panel_menu`, `wrapper::watch_menus`), and
   the dividers between the shown pages, one fewer than a row holds at
@@ -280,7 +284,11 @@ once the loop has ended, when there is no one left to tell.
   "Block lists");
 - `downloads`, which follows every content view's downloads and cancels
   one (`wrapper::Downloads`); the list the bar shows of them is the UI's
-  (`ui.downloads`); and
+  (`ui.downloads`);
+- `icons`, what the platform needs to find pages' icons
+  (`wrapper::Icons`, D170: on macOS the trusted icons' folder in the data
+  folder; nothing on Linux, where each view's context keeps its own), for
+  each web page's icon watch (`icon_watch`, under "A web page"); and
 - in a test-hooks build only, what only the test hooks read (D59):
   whether the bar's, the pane's and the downloads panel's pages have said
   they are ready (`bar_ready`, `pane_ready`, `panel_ready`; see "Our
@@ -294,6 +302,7 @@ struct Browser {
     window: Rc<Window>,
     container: Rc<wrapper::Container>,
     proxy: EventLoopProxy<AppEvent>,
+    menus: wrapper::MenuBar,
     bar: WebView,
     pane: WebView,
     panel: WebView,
@@ -311,6 +320,7 @@ struct Browser {
     history: ui::History,
     lists: Lists,
     downloads: wrapper::Downloads,
+    icons: wrapper::Icons,
     #[cfg(feature = "test-hooks")]
     bar_ready: bool,
     #[cfg(feature = "test-hooks")]
@@ -453,8 +463,8 @@ A web page's running view holds:
   and the mark of a navigation the user started;
 - `_watch`, which reports the view's address, history and loading changes
   for as long as it is kept, `_full_screen`, which reports the page going full
-  screen and leaving it (D20), and `_close`, which reports the page closing
-  its window (D113);
+  screen and leaving it (D20), `_close`, which reports the page closing
+  its window (D113), and `_icon`, which reports the page's icon (D170);
 - `_store`, the rule store that governs the view, which the page keeps
   for as long as it lives ("Block lists").
 
@@ -466,6 +476,7 @@ struct PageView {
     _watch: wrapper::UrlWatch,
     _full_screen: wrapper::FullScreenWatch,
     _close: wrapper::CloseWatch,
+    _icon: wrapper::IconWatch,
     _store: Rc<Store>,
 }
 ```
@@ -512,8 +523,7 @@ struct TerminalView {
 ## Starting the browser
 
 `launch` gets everything the browser needs before it shows anything, in
-this order: the container for the views, given what Home's key does (on
-Linux the container reads it, D169: it sends `AppEvent::Home`), the data folder with the old
+this order: the container for the views, the data folder with the old
 site-data folder deleted, the content rules, the block lists' rules kept
 from before (`Lists::open`), the navigator from its
 file (`ui::NavigatorFile::read`), logging a damaged file set aside, and
@@ -524,7 +534,9 @@ named here, in the data folder, and made only when a trusted page or a
 clear first needs it, so a run that is never trusted writes nothing of
 it. The
 trust switch starts untrusted, at every launch: it is never stored (D154).
-Then
+The container is told to send the browser's
+commands from their keys to the event loop (`Container::on_command`; on
+Linux, "The browser's commands"). Then
 it builds the bar, the pane, the downloads panel (D172) and the dividers, each of which sends each
 motion of a drag of it to the event loop with its place, and a press on it, and the downloads, which send what the engine
 reports of each to the event loop. Generations start at 1.
@@ -542,11 +554,11 @@ living untrusted page is blocked by them from its next request
 
 ```rust
 impl Browser {
-    fn launch(window: Rc<Window>, proxy: EventLoopProxy<AppEvent>) -> Browser {
+    fn launch(window: Rc<Window>, proxy: EventLoopProxy<AppEvent>, menus: wrapper::MenuBar) -> Browser {
         let container = wrapper::Container::new(&window);
-        let home = proxy.clone();
-        container.on_home(move || {
-            let _ = home.send_event(AppEvent::Home);
+        let commands = proxy.clone();
+        container.on_command(move |command| {
+            let _ = commands.send_event(AppEvent::Command(command));
         });
         let (data, move_notice) = data_dir();
         delete_old_site_data(&data);
@@ -587,6 +599,7 @@ impl Browser {
             let _ = report.send_event(AppEvent::Download { id, event });
         });
         let container = Rc::new(container);
+        let icons = wrapper::Icons::new(&data, &container);
         let ui = ui::Ui::new(rows, notice);
         let maker = Maker {
             container: container.clone(),
@@ -607,6 +620,7 @@ impl Browser {
             container,
             lists,
             proxy,
+            menus,
             bar,
             pane,
             panel_menu,
@@ -623,6 +637,7 @@ impl Browser {
             file,
             history,
             downloads,
+            icons,
             #[cfg(feature = "test-hooks")]
             bar_ready: false,
             #[cfg(feature = "test-hooks")]
@@ -936,10 +951,8 @@ browser ends:
   dropped on the bar to `bar_dropped` (under "Messages from the bar"), a motion
   of a divider to `drag_divider`, a download's event to the downloads
   list (`download_changed`), a new page's view built to `adopt`
-  (under "New pages"), and the block lists' progress to `handle_lists`.
-- Home's key or menu item (`Home`, D169) goes to `go_home` (under
-  "Messages from the bar"), as the bar's Home button does; the tests are
-  told of it as a command (`command`, `home`).
+  (under "New pages"), a command from a key or a menu item to `command`
+  (under "The browser's commands"), and the block lists' progress to `handle_lists`.
 - An event from an error page's view (D141) is handled for the place it
   shows in, if that view is still the one shown there (`is_error_view`).
 - An event from a page's view or shell is handled for the page its key
@@ -982,10 +995,7 @@ impl Browser {
             Event::UserEvent(AppEvent::Divider(divider, x)) => self.drag_divider(divider, x),
             Event::UserEvent(AppEvent::Download { id, event }) => self.download_changed(id, event),
             Event::UserEvent(AppEvent::Born) => self.adopt(),
-            Event::UserEvent(AppEvent::Home) => {
-                testlog::event!("command", { "command": "home" });
-                self.go_home();
-            }
+            Event::UserEvent(AppEvent::Command(command)) => self.command(command),
             Event::UserEvent(AppEvent::Lists(event)) => self.handle_lists(event),
             #[cfg(feature = "test-hooks")]
             Event::UserEvent(AppEvent::Step(target, message)) => return run_live_step(self, &target, message),
@@ -1065,10 +1075,11 @@ has its notice panel closed (`ui::Ui::forget_bar`), so the views are
 arranged again for the bar's own height; in a test-hooks
 build, the first time, it is also given the test hooks' navigation
 (`ready_once`, under "Our views' navigation"). An address typed in the bar goes to
-`navigate_typed`; back, forward, reload and stop act on the focused page.
-New makes a launcher in a new row (`ui::Navigator::new_launcher`, D118),
-which `apply` builds and shows. Home (D169) makes the active viewer home
-(`go_home`, below). `toggle_pane` opens or closes the pane, which changes the layout, so the
+`navigate_typed`. The bar's buttons are the browser's commands, and do
+what their keys do (`act`, under "The browser's commands"): back,
+forward, reload and stop act on the focused page; New makes a launcher in a new row (`ui::Navigator::new_launcher`, D118),
+which `apply` builds and shows; Home (D169, right after Reload) makes the
+active viewer home (`go_home`). `toggle_pane` opens or closes the pane, which changes the layout, so the
 views are arranged again, and the bar shows the pane's new state. The pane
 is sent its state whichever way it went: that keeps it current without
 depending on whether a hidden page runs the scripts it is sent, which is
@@ -1084,24 +1095,6 @@ tries a failed load's address again (`retry_refusal`, D174), and Forward
 and Stop, greyed in the bar, change nothing, nor does Reload on a refused
 address's error page: the page they would act on is hidden under it.
 
-`go_home` is Home (D169), from the bar's Home button, its key on Linux
-(Alt+Home, `wrapper/linux.md`, "Home's key") and its menu item on the Mac
-(History, ⇧⌘H, `wrapper/macos.md`, "The menu bar"). It acts on the
-active viewer, the focused page, whatever it is: a web page, a terminal,
-or one page of a row of two or three. What home is comes from one place,
-`ui::home_address`, which answers the launcher until T9's setting. Then
-the navigator makes the page the launcher in its place
-(`ui::Navigator::home`), and its view is dropped, as the Terminal
-button drops the launcher's the other way: a web page's ends, with its
-error page if it showed one, and a terminal's ends its shell. `apply`
-builds the launcher's view in its place, the same as New's, and saves,
-and the bar, told the launcher's state, opens its field for an address.
-The launcher is home already, and with nothing selected there is no
-viewer, so Home does nothing there; the bar greys its button then
-(`ui::ChromeState::can_go_home`). An address as home (the setting, not
-yet built) is opened as an address typed in the field over the active
-viewer is (`navigate_typed`), with its checks.
-
 ```rust
 impl Browser {
     fn handle_chrome(&mut self, message: ChromeMessage) {
@@ -1115,41 +1108,18 @@ impl Browser {
                 self.push_bar("");
                 self.push_downloads();
             }
-            ChromeMessage::TogglePane {} => self.toggle_pane(),
-            ChromeMessage::New {} => {
-                self.ui.rows.new_launcher();
-                self.apply();
-            }
-            ChromeMessage::Home {} => self.go_home(),
-            ChromeMessage::ToggleDownloads {} => self.toggle_downloads(),
+            ChromeMessage::TogglePane {} => self.act(ui::Command::ToggleRows),
+            ChromeMessage::New {} => self.act(ui::Command::NewRow),
+            ChromeMessage::Home {} => self.act(ui::Command::Home),
+            ChromeMessage::ToggleDownloads {} => self.act(ui::Command::ShowDownloads),
             ChromeMessage::CloseDownloads {} => self.close_downloads(Handover::Kept),
             ChromeMessage::NoticePanel { open } => self.notice_panel(open),
             ChromeMessage::Navigate { input } => self.navigate_typed(&input),
-            ChromeMessage::Back {} => {
-                if !self.leave_refusal() {
-                    self.user_load(WebView::go_back);
-                }
-            }
-            ChromeMessage::Reload {} if self.shows_refusal() => self.retry_refusal(),
-            ChromeMessage::Forward {} | ChromeMessage::Stop {} if self.shows_refusal() => {}
-            ChromeMessage::Forward {} => self.user_load(WebView::go_forward),
-            ChromeMessage::Reload {} => self.user_load(WebView::reload),
-            ChromeMessage::Stop {} => self.stop_load(),
+            ChromeMessage::Back {} => self.act(ui::Command::Back),
+            ChromeMessage::Forward {} => self.act(ui::Command::Forward),
+            ChromeMessage::Reload {} => self.act(ui::Command::Reload),
+            ChromeMessage::Stop {} => self.act(ui::Command::Stop),
             ChromeMessage::ToggleTrust {} => self.toggle_trust(),
-        }
-    }
-
-    fn go_home(&mut self) {
-        let Some(id) = self.focused() else { return };
-        match ui::home_address() {
-            ui::Home::Launcher => {
-                if self.ui.rows.home(&id) {
-                    self.clear_refusal(&id);
-                    self.stop(&id);
-                    self.apply();
-                }
-            }
-            ui::Home::Address(address) => self.navigate_typed(&address),
         }
     }
 
@@ -1167,6 +1137,7 @@ impl Browser {
         if panel_closed {
             self.push_notice_panel();
         }
+        self.show_menus();
     }
 }
 ```
@@ -1185,10 +1156,11 @@ impl Browser {
         if !self.ui.set_notice_open(open) {
             return;
         }
-        if open && self.ui.downloads.close() {
-            self.push_downloads();
-        }
+        let closed = open && self.ui.downloads.close();
         self.arrange();
+        if closed {
+            self.downloads_closed();
+        }
         self.push_notice_panel();
     }
 
@@ -1378,7 +1350,7 @@ impl Browser {
             return;
         }
         self.arrange_for(matches!(to, Handover::Page));
-        self.push_downloads();
+        self.downloads_closed();
         if let Handover::Button = to {
             let _ = self.bar.focus();
             let _ = self.bar.evaluate_script("window.mako && window.mako.focusDownloads();");
@@ -1479,9 +1451,13 @@ focused: the page went nowhere, so its address stays in the field, and
 the icon says why. A load that failed before it committed, of a kind the
 engine shows a page for, shows our error page in the page's place, saying
 what happened (`load_failed`, D174; "Refused addresses"). An error page's message never comes from a page's own
-view (`error_view_event` takes those), so here it changes nothing. A change of full screen goes
+view (`error_view_event` takes those), so here it changes nothing. A
+page's icon (D170) is logged (`page-icon`, its size in bytes, 0 for none)
+and kept for the pane (`ui::Ui::set_icon`), which is sent its state if
+that changed it. A change of full screen goes
 to `full_screen_changed`. A page that closed its window goes to
-`page_closed`.
+`page_closed`. A link the user opened behind goes to `open_behind` (under
+"The browser's commands").
 
 ```rust
 impl Browser {
@@ -1520,6 +1496,13 @@ impl Browser {
             }
             ViewEvent::LoadFailed { url, kind, message } => self.load_failed(id, url, kind, &message),
             ViewEvent::Background(rgb) => self.background_read(id.to_string(), rgb),
+            ViewEvent::OpenBehind(url) => self.open_behind(id, &url),
+            ViewEvent::Icon(png) => {
+                testlog::event!("page-icon", { "entry": id, "bytes": png.as_ref().map_or(0, Vec::len) });
+                if self.ui.set_icon(id, png.as_deref()) {
+                    self.push_pane();
+                }
+            }
         }
     }
 }
@@ -1549,7 +1532,7 @@ impl Browser {
         let Some(at) = self.ui.rows.shown().iter().position(|s| s == id) else {
             if closed {
                 self.arrange();
-                self.push_downloads();
+                self.downloads_closed();
             }
             return;
         };
@@ -1558,7 +1541,7 @@ impl Browser {
         self.arrange();
         self.push_bar("");
         if closed {
-            self.push_downloads();
+            self.downloads_closed();
         }
         if self.focused() != was {
             self.push_pane();
@@ -1849,6 +1832,205 @@ impl Browser {
 }
 ```
 
+## The browser's commands
+
+The browser's commands (D166, `ui::Command`) come from their keys and,
+on the Mac, their menu items (D180), as `AppEvent::Command`, and from the
+bar's buttons, which are the same commands. `command` logs one from a key
+or an item (`command`, for the tests) and acts on it (`act`); the bar's
+messages go straight to `act`, logged as the bar's.
+
+What each does, on the active viewer (the focused page of the selected
+row, D176):
+
+- **New row** makes a launcher in a new row (D118), as the bar's New.
+- **Reopen closed row** brings back the last web page the user closed
+  (`ui::Navigator::reopen`), which `apply` opens, since it is shown.
+- **Open address** gives the bar's address field the keyboard with its
+  text selected (`open_address`, below).
+- **Close row** closes the active page, as the pane's close button does:
+  a page alone takes its row with it (D41); an untrusted page's cookies
+  go with its view (D167).
+- **Show/hide rows** and **Show downloads** open or close the pane and
+  the downloads list, as the bar's buttons do.
+- **Reload**, **Stop**, **Back** and **Forward** act on the focused web
+  page, as the bar's buttons do; while it shows the error page (D141),
+  Back leaves it where there is something before it, Reload tries a
+  failed load again (D174), and Forward and Stop change nothing.
+- **Home** makes the active viewer home (D169): a web page, a terminal,
+  or one page of a row of two or three. What home is comes from one
+  place, `ui::home_address`, which answers the launcher until T9's
+  setting: the launcher in its place (`ui::Navigator::home`): its view is
+  dropped (a terminal's shell ends, D42) and `apply` builds the
+  launcher's, as choosing Terminal on the launcher does the other way. An
+  error page over it goes. An address as home (the setting, not yet
+  built) is opened as an address typed in the field over the active
+  viewer is (`navigate_typed`), with its checks; that path is untested.
+- **Next row** and **Previous row** select the row after or before, in
+  the pane's order, wrapping round (`ui::Navigator::select_next`); a row
+  never shown is opened then, as on its selection in the pane (D126).
+
+While a page is full screen in the main window (Linux, D20), the
+commands that would change what is shown (New, Reopen, Open address, the
+pane, the downloads, Home, Next and Previous) do nothing: the page has
+the whole window. Close row ends full screen with the page, and Reload,
+Stop, Back and Forward act on it.
+
+```rust
+impl Browser {
+    fn command(&mut self, command: ui::Command) {
+        testlog::event!("command", { "command": command.name() });
+        self.act(command);
+    }
+
+    fn act(&mut self, command: ui::Command) {
+        use ui::Command as C;
+        let full = self.full_screen.as_ref().is_some_and(|p| self.ui.rows.shown().contains(p)) && !wrapper::FULL_SCREEN_OWN_WINDOW;
+        if full && !matches!(command, C::CloseRow | C::Reload | C::Stop | C::Back | C::Forward) {
+            return;
+        }
+        match command {
+            C::NewRow => {
+                self.ui.rows.new_launcher();
+                self.apply();
+            }
+            C::ReopenClosedRow => {
+                if self.ui.rows.reopen().is_some() {
+                    self.apply();
+                }
+            }
+            C::OpenAddress => self.open_address(),
+            C::CloseRow => {
+                if let Some(id) = self.focused() {
+                    self.close_page(&id);
+                }
+            }
+            C::ToggleRows => self.toggle_pane(),
+            C::ShowDownloads => self.toggle_downloads(),
+            C::Back => {
+                if !self.leave_refusal() {
+                    self.user_load(WebView::go_back);
+                }
+            }
+            C::Reload if self.shows_refusal() => self.retry_refusal(),
+            C::Forward | C::Stop if self.shows_refusal() => {}
+            C::Forward => self.user_load(WebView::go_forward),
+            C::Reload => self.user_load(WebView::reload),
+            C::Stop => self.stop_load(),
+            C::Home => self.go_home(),
+            C::NextRow | C::PreviousRow => {
+                if self.ui.rows.select_next(command == C::NextRow) {
+                    self.apply();
+                }
+            }
+        }
+    }
+
+    fn go_home(&mut self) {
+        let Some(id) = self.focused() else { return };
+        match ui::home_address() {
+            ui::Home::Launcher => {
+                if self.ui.rows.home(&id) {
+                    self.clear_refusal(&id);
+                    self.stop(&id);
+                    self.apply();
+                }
+            }
+            ui::Home::Address(address) => self.navigate_typed(&address),
+        }
+    }
+}
+```
+
+`open_address` gives the bar's view the keyboard and has its page open
+the address field with its text selected (`window.mako.openAddress`, in
+`assets/chrome/index.html`), so what the user types replaces it, as
+⌘L/Ctrl+L does in every browser. On the launcher the field is open
+already, and is selected again. The next arrangement gives the keyboard
+back to the active viewer, as a click in the bar's field and a typed
+address do. In a test-hooks build with logging on, the script is run with
+a callback that logs `open-address` once the bar's page has run it, so a
+test types only once the field holds the keyboard.
+
+```rust
+impl Browser {
+    fn open_address(&self) {
+        let _ = self.bar.focus();
+        let script = "window.mako && window.mako.openAddress();";
+        #[cfg(feature = "test-hooks")]
+        if testlog::enabled() {
+            let _ = self.bar.evaluate_script_with_callback(script, |_| testlog::event!("open-address", {}));
+            return;
+        }
+        let _ = self.bar.evaluate_script(script);
+    }
+}
+```
+
+`show_menus` tells the menu bar each item's title and whether it applies
+now (`ui::Ui::menu_items`, D180), from the bar's state last sent and the
+rows; it is called whenever the bar is told its state (`push_bar`), which
+every change of the rows and of the active viewer does, and when the
+downloads list opens or closes. On Linux the menu bar shows nothing.
+
+Whatever closed the downloads panel (its own close, a press on a page,
+the notice panel opening, a page going full screen), `downloads_closed`
+then tells the bar's page and the panel the list's state and the menus
+theirs, so the Mac's Show/Hide Downloads item follows (review round 3).
+The menus' state shown is logged for the tests (`menus`, each item's
+command, title and whether it is enabled).
+
+```rust
+impl Browser {
+    fn show_menus(&self) {
+        let items = self.ui.menu_items(ui::SYSTEM);
+        testlog::event!(
+            "menus",
+            { "items": items.iter().map(|i| serde_json::json!({ "command": i.command.name(), "title": i.title, "enabled": i.enabled })).collect::<Vec<_>>() },
+        );
+        self.menus.show(&items);
+    }
+
+    fn downloads_closed(&self) {
+        self.push_downloads();
+        self.show_menus();
+    }
+}
+```
+
+A link the user opened behind (D166, D126), by a middle click or a
+Ctrl/⌘-click, comes from the page's view with its address, which the
+navigation policy has allowed (`wrapper/mod.md`, "Content views"). Its
+address comes from the page, so it may not be one a page can't hand the
+browser (D147, `ui::page_may_hand`: `file:`, `data:`, `blob:`), nor a
+`javascript:` one: in a row of its own it would be loaded as the user's,
+with no page to stop it, and WebKit keeps a page from opening those
+itself, but not a row the browser makes. Such a link is refused, logged
+as a page's refused navigation is (`navigation`, with the page's
+`entry`), and said behind the bar's notice icon if
+its page is the active one. Otherwise the navigator gives it a new row
+after the page's (`ui::Navigator::open_behind`), which `apply` saves and
+shows in the pane; it isn't shown, so it gets no view, and loads only
+when the user selects it (D126). The active viewer doesn't change. It is
+logged (`open-behind`) with the new page's id.
+
+```rust
+impl Browser {
+    fn open_behind(&mut self, id: &str, url: &str) {
+        if !ui::page_may_hand(url) || url.starts_with("javascript:") {
+            testlog::event!("navigation", { "entry": id, "url": url, "decision": "Refuse(FromPage)" });
+            if self.focused().as_deref() == Some(id) {
+                self.push_bar(ui::Refused::FromPage.reason());
+            }
+            return;
+        }
+        let Some(page) = self.ui.rows.open_behind(id, url) else { return };
+        testlog::event!("open-behind", { "entry": id, "url": url, "page": page });
+        self.apply();
+    }
+}
+```
+
 ## Applying a change to the rows
 
 Every user action on the rows comes through `apply`, after the navigator
@@ -1864,7 +2046,10 @@ told what changed. So every user action is saved at once. Dropping a
 page's view destroys it, and with it an untrusted page's store, which is
 the view's own (D46, D167: a closed row's cookies go with it), unless a
 page it opened, which shares it, still lives; a visit of the page still
-waiting for its title is written (`ui::History::end`). Dropping a
+waiting for its title is written (`ui::History::end`), and its icon is
+taken off the pane's state (`ui::Ui::set_icon`, D170): an untrusted
+page's icon goes as its cookies do, and a trusted page's is shown again
+once its new view reports it. Dropping a
 terminal's ends its shell. A page that
 was full screen when its view is dropped leaves full screen with it, and
 the main window is taken out of full screen on every platform; on Linux
@@ -1913,6 +2098,7 @@ impl Browser {
         self.appended(id, appended);
         self.maker.governing.borrow_mut().remove(id);
         self.backgrounds.remove(id);
+        self.ui.set_icon(id, None);
         let was = self.running.remove(id);
         let typed_on_launcher = matches!(was, Some(Running::Launcher(_)))
             && self.ui.rows.page(id).is_some_and(|p| p.kind == Kind::Page);
@@ -2005,6 +2191,7 @@ impl Browser {
             _watch: url_watch(&view, to),
             _full_screen: self.full_screen_watch(&view, id, to),
             _close: close_watch(&view, to),
+            _icon: self.icon_watch(&view, to),
             _store: store,
             gen,
             view,
@@ -2077,6 +2264,24 @@ fn url_watch(view: &WebView, to: &wrapper::ViewSender) -> wrapper::UrlWatch {
 The close watch sends `Closed` with the view's key when the page closes its
 window (`wrapper::on_close`). It is made after the view is hardened, which
 takes off wry's own answer to a close.
+
+The icon watch (`wrapper::watch_icon`, D170) sends `Icon` with the view's
+key whenever the page's icon changes, as the bytes of a PNG or none. The
+view is given its trust, which the switch had as it was made (a flip ends
+every web page, so it is still the switch's), and the browser's `icons`.
+The engine fetches the icon as one of the page's images, with the page's
+block lists and its trust's store; an untrusted page's icon is kept only
+in memory, in the pane's state (`ui::Ui::set_icon`), until the page's view
+ends (`stop`).
+
+```rust
+impl Browser {
+    fn icon_watch(&self, view: &WebView, to: &wrapper::ViewSender) -> wrapper::IconWatch {
+        let to = to.clone();
+        wrapper::watch_icon(view, self.maker.trusted.get(), &self.icons, move |png| to.send(ViewEvent::Icon(png)))
+    }
+}
+```
 
 ```rust
 fn close_watch(view: &WebView, to: &wrapper::ViewSender) -> wrapper::CloseWatch {
@@ -2156,6 +2361,7 @@ impl Browser {
             }
         };
         chrome_nav(&view);
+        self.container.mark_keyboard(&view, ui::Holder::Terminal);
         let pty = spawn_shell(id, to);
         self.running
             .insert(id.to_string(), Running::Terminal(TerminalView { gen, view, session: viewer::Terminal::new(pty) }));
@@ -2256,6 +2462,7 @@ impl Browser {
                 _watch: url_watch(&b.view, &b.to),
                 _full_screen: self.full_screen_watch(&b.view, &b.page, &b.to),
                 _close: close_watch(&b.view, &b.to),
+                _icon: self.icon_watch(&b.view, &b.to),
                 _store: b.store,
                 gen: b.gen,
                 view: b.view,
@@ -3049,7 +3256,7 @@ impl Browser {
                 let closed = self.ui.downloads.close();
                 self.arrange();
                 if closed {
-                    self.push_downloads();
+                    self.downloads_closed();
                 }
             }
             wrapper::FullScreen::Left => {
@@ -3109,7 +3316,9 @@ impl Browser {
             let folder = viewer::start_folder().filter(|_| terminal)?;
             Some(ui::BarPage { folder: ui::folder_shown(&folder, dirs::home_dir().as_deref()), ..ui::BarPage::default() })
         });
-        let Some(state) = self.ui.bar(page.unwrap_or_default(), self.maker.trusted.get(), notice) else { return };
+        let state = self.ui.bar(page.unwrap_or_default(), self.maker.trusted.get(), notice);
+        self.show_menus();
+        let Some(state) = state else { return };
         let seq = self.bar_number();
         let json = serde_json::to_string(&state).expect("the bar's state serializes");
         testlog::event!(
@@ -3370,7 +3579,11 @@ remembered for the session but not HSTS: the coordinator's rulings,
 2026-11-23; `wrapper::WebData`), or the cache.
 Untrusted pages keep nothing on disk, so each clears what trusted pages
 kept. `clear_history` removes the
-history's file (`ui::History::clear`); `clear_web_data` asks the engine to
+history's file (`ui::History::clear`), and the trusted pages' kept icons
+with it (`wrapper::SavedStore::forget_icons`, D170): they too say which
+sites were visited, and Chrome drops favicons with the history (the
+coordinator's ruling, 2026-11-23); the icons the pane shows now stay, in
+memory. It logs `cleared` as working only if both did. `clear_web_data` asks the engine to
 clear the saved store's cookies and site data, or its cache
 (`wrapper::SavedStore::clear`),
 and the engine answers when it is done. Each logs `cleared` with whether
@@ -3386,7 +3599,11 @@ impl Browser {
         if let Err(e) = &cleared {
             eprintln!("the history couldn't be cleared: {e}");
         }
-        testlog::event!("cleared", { "what": "history", "ok": cleared.is_ok() });
+        let icons = self.maker.saved.forget_icons();
+        if let Err(e) = &icons {
+            eprintln!("the kept icons couldn't be cleared: {e}");
+        }
+        testlog::event!("cleared", { "what": "history", "ok": cleared.is_ok() && icons.is_ok() });
     }
 
     #[allow(dead_code)]

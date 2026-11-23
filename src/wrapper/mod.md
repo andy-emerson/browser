@@ -43,6 +43,13 @@ platform (D49). Each platform's document takes these in this order:
 - a page going **full screen** (only the shown, focused page, D20) and
   leaving it, the engine's own way (D66);
 - following a view's **address and history**;
+- a page's **icon** (D170): the engine's own, fetched as the page's
+  images are, with its block lists and its trust's store, reported as a
+  PNG whenever it changes (`watch_icon`, with `IconWatch` and `Icons`):
+  on Linux WebKitGTK's favicon database, kept in the saved store's folder
+  for trusted pages and in memory only for untrusted ones; on macOS,
+  where WebKit fetches no icon by itself, a hidden view that loads the
+  icon as an image and whose snapshot is the icon (D170's B3);
 - **downloads**: following each one the engine makes, for the downloads
   list, and cancelling, pausing and resuming one where the engine can
   (D94, D101);
@@ -59,12 +66,15 @@ platform (D49). Each platform's document takes these in this order:
   event loop hears about, so the browser can save and exit cleanly;
 - **waking from sleep**, the system's word for it turned into a call the
   event loop hears about, for the lifecycle triggers (D108).
-- **Home's key** (D169): on Linux read by the container itself, Alt+Home,
-  ahead of the page, but left to a terminal (`on_home`, `mark_terminal`);
-  on macOS the menu bar's item;
-- the **menu bar**: on macOS an app menu (About, Quit), an Edit menu,
+- the **browser's keys** (D166): on Linux read by the container itself,
+  ahead of the page for the keys a page may not take, and after it for
+  the others, by what has GTK's focus (`on_command`, `mark_keyboard`); on
+  macOS the menu bar's;
+- the **menu bar**: on macOS an app menu (About, Quit) and an Edit menu,
   AppKit's own items, so the standard ⌘ keys work in every view (B40),
-  and a History menu holding Home (⇧⌘H, D180); on Linux none yet.
+  and the browser's commands in File, View, History and Window (D180),
+  greyed where they don't apply (`show`); on Linux none yet (D180's ☰
+  menu is T9's).
 
 On Linux (`linux.md`) the engine is WebKitGTK; on macOS (`macos.md`) it is
 WKWebView. Windows is designed for but not built (D49): a Windows module
@@ -79,10 +89,10 @@ library's viewer is built on, so it is compiled into the library as
 can't depend on the binary, and so its tests run as unit tests.
 
 Both modules offer the same items, in the order above: `Container` (with
-its `build`, `outline`, `add_divider`, `set_focusable`, `on_home`,
-`mark_terminal` and `watch_full_screen`), `place`, `raise`, `Divider`
+its `build`, `outline`, `add_divider`, `set_focusable`, `on_command`,
+`mark_keyboard` and `watch_full_screen`), `place`, `raise`, `Divider`
 (with its `place`), `build_content`, `created`, `on_click`, `watch_menus`, `on_dialog`, `guard_drags`, `take_drops`, `LOADS_FOLDERS`,
-`SavedContext` (with its `wry` and `clear`), `saved_context`, `on_store_freed`,
+`SavedContext` (with its `wry` and `clear`), `saved_context`, `forget_kept_icons`, `on_store_freed`,
 `ContentRules` (with its `add_to` and `remove_from`), `RuleStore`, `rule_store`, `compile_content_rules`,
 `load_content_rules`, `load_content_rules_later`, `forget_content_rules`,
 `content_rule_identifiers`,
@@ -92,11 +102,12 @@ its `build`, `outline`, `add_divider`, `set_focusable`, `on_home`,
 `allow_full_screen`, `FullScreenWatch`, `FULL_SCREEN_OWN_WINDOW`,
 `in_own_full_screen_window`,
 `install_url_watch` and
-`UrlWatch`, `current_url`, `load_url`, `read_background`, `Downloads` (with its `new`,
+`UrlWatch`, `current_url`, `load_url`, `read_background`, `Icons` (with its `new`), `IconWatch`,
+`watch_icon`, `Downloads` (with its `new`,
 `cancel`, `pause` and `resume`), `download_hooks`, `CAN_PAUSE`, `is_loading`, `focus`, `end_page_dialogs`, `fetch`, `stop`, only when the `test-hooks` feature is on `wake_at`,
 `mock_capture` and `has_keyboard`, and
 `catch_termination` (with its `Termination`), `watch_wake`, and `menu_bar`
-(with its `MenuBar`). Where a platform can't do
+(with its `MenuBar` and its `show`). Where a platform can't do
 what an item asks, the item does less, and its file says so. What the
 platforms report back of full screen, `FullScreen`, is the same on both,
 so it is defined once, below, and so are `Drops` and `Carried`, what a
@@ -256,9 +267,9 @@ panel (D172);
 because a download outlives the page that started it;
 `Born`, sent when a page has opened a new page and its view has been built
 (`build_content_view`, below), for main to give it a row;
-`Home`, Home's key (D169: Alt+Home on Linux, the container's,
-`linux.md`, "Home's key") or its menu item (the Mac's History menu,
-⇧⌘H, `macos.md`, "The menu bar");
+`Command`, one of the browser's commands (`ui::Command`, D166), from its
+key (Linux: the container's keys, `linux.md`, "The keys") or its menu
+item (the Mac: `macos.md`, "The menu bar");
 `Quit`, sent when the operating system asks the browser to end (a
 termination signal; see "The program" in `main.md`); `Wake`, sent when
 the system has woken from sleep (`watch_wake`; see "Lifecycle triggers" in
@@ -280,7 +291,7 @@ pub enum AppEvent {
     Divider(usize, f64),
     Download { id: u64, event: DownloadEvent },
     Born,
-    Home,
+    Command(ui::Command),
     Quit,
     Wake,
     Lists(ListsEvent),
@@ -345,6 +356,12 @@ What a page's view or shell reports:
 - `PtyExited`: a shell ended, or couldn't start.
 - `Background`: the engine's answer to `read_background`, the colour behind
   the view's page, for the active viewer's outline (D176).
+- `OpenBehind`: the user opened a link of the page in the background, by
+  a middle click or a Ctrl/⌘-click (D166, D126), with its address, which
+  the navigation policy has already allowed; the page itself didn't
+  navigate.
+- `Icon`: the page's icon changed (D170, `watch_icon`): the bytes of a
+  PNG, or none when the page shows none.
 
 ```rust
 #[derive(Debug)]
@@ -365,6 +382,8 @@ pub enum ViewEvent {
     PtyOutput(Vec<u8>),
     PtyExited(Ended),
     Background([u8; 3]),
+    OpenBehind(String),
+    Icon(Option<Vec<u8>>),
 }
 ```
 
@@ -708,10 +727,7 @@ fn drag_test_hooks() -> Option<String> {
 
 There can be several terminals, so a terminal's messages carry its view key
 (below), through `to`, to tell `main.rs` which terminal sent them. Clicks
-on it are reported like a content view's. The container is told the
-view is a terminal's (`mark_terminal`), so Home's key (D169) is left to
-it while it holds the keyboard (D166: the terminal gets every key; on
-the Mac the menus have ⌘ keys first, and this marks nothing).
+on it are reported like a content view's.
 
 The terminal page is told the paste size limit by its setup script, which
 defines a frozen `window.makoLimits` before the page runs. The page then
@@ -727,7 +743,6 @@ pub fn build_terminal(container: &Container, to: &ViewSender) -> wry::Result<Web
         viewer::parse_terminal(raw).map(|message| me.event(ViewEvent::Terminal(message)))
     })?;
     report_clicks(&view, to);
-    container.mark_terminal(&view);
     Ok(view)
 }
 ```
@@ -811,6 +826,11 @@ served with:
   the error page's `assets/error/error.html`). Their policy,
   `PAGE_CSP`, allows nothing to load (`default-src 'none'`) except the
   styles and scripts written inline in the page itself.
+- The pane shows each page's icon (D170), which main sends it in its
+  state as a `data:` address of a PNG (`ui::icon_url`), so its policy,
+  `PANE_CSP`, is `PAGE_CSP` with images from `data:` addresses allowed,
+  and from nowhere else: the pane still loads nothing, and no site is
+  asked for anything by it.
 - The terminal page loads the vendored xterm.js, its fit add-on and its
   stylesheet (`assets/terminal/vendor/`) from the same origin, so its
   policy, `TERMINAL_CSP`, also allows scripts and styles from
@@ -824,12 +844,13 @@ relative to the file the macro is in. The generated file is
 ```rust
 fn bundled(path: &str) -> Option<(&'static [u8], &'static str, &'static str)> {
     const PAGE_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'";
+    const PANE_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:";
     const TERMINAL_CSP: &str =
         concat!("default-src 'none'; style-src ", origin!(), " 'unsafe-inline'; script-src ", origin!(), " 'unsafe-inline'");
     const HTML: &str = "text/html; charset=utf-8";
     Some(match path {
         BAR_PAGE => (include_bytes!("../../assets/chrome/index.html"), HTML, PAGE_CSP),
-        PANE_PAGE => (include_bytes!("../../assets/chrome/pane.html"), HTML, PAGE_CSP),
+        PANE_PAGE => (include_bytes!("../../assets/chrome/pane.html"), HTML, PANE_CSP),
         DOWNLOADS_PAGE => (include_bytes!("../../assets/chrome/downloads.html"), HTML, PAGE_CSP),
         LAUNCHER_PAGE => (include_bytes!("../../assets/launcher/launcher.html"), HTML, PAGE_CSP),
         ERROR_PAGE => (include_bytes!("../../assets/error/error.html"), HTML, PAGE_CSP),
@@ -877,20 +898,39 @@ view is handed back, after `main.rs` has hardened it and attached the
 rules (`NewWindow`, below).
 
 The builder is given, in order, the handlers below: new windows handed to
-`open`, titles passed on, page loads recorded, and every
-navigation judged. Last it is given wry's download hooks, by the platform
+`open`, titles passed on, and page loads recorded. Last it is given wry's download hooks, by the platform
 (`wrapper::download_hooks`), with `downloads`, which follows every
 download of every content view (D94, D101), except a trusted view built
 on the saved store where the platform's hooks belong to the context
 (`DOWNLOAD_HOOKS_ON_CONTEXT`, Linux): there the store's own view was given
 them once, as the store was made (`linux.md`, "The saved store"), and a
 second hook on the same context would only be one more asked for every
-download (T6 review, round 2). Every navigation, of the page and of its frames (the
-engine doesn't tell them apart), goes through wry's navigation handler to
-`judge`, except one WebKit reports with no request or no URL: wry 0.57.1
-then leaves the decision to WebKit's default, which allows it.
+download (T6 review, round 2).
 
-Then the platform builds the view (`wrapper::build_content`), with the
+Then the platform builds the view (`wrapper::build_content`), with
+`navigate`, which judges every navigation, of the page and of its frames
+(the engine doesn't tell them apart): `judge`, below. The platform hooks
+it where it can first see a navigation with the click that made it, so
+that a link opened behind (D166, D126) is told apart before anything
+judges it as the page's own: on the Mac through wry's navigation handler,
+in front of which its own delegate answers (`macos.md`, "In front of
+wry's delegates"); on Linux on the engine's own policy signal, in place
+of wry's handler (`linux.md`, "Navigations"), since wry's, connected
+first, decides every navigation itself and lets no later handler see
+one. A navigation WebKit reports with no request or no URL is left to
+WebKit's default, which allows it, as wry 0.57.1 left it. A link the user
+opens behind is judged by `navigate` as a navigation of the page is,
+since its address comes from the page; if it is allowed, the page doesn't
+navigate, and the address goes to the event loop (`ViewEvent::OpenBehind`),
+where `main.rs` gives it a row of its own that
+waits (`open_behind`); if not, the refusal is told as any refused
+navigation's is. Each link's action is logged for the tests
+(`link-action`), with the button and the modifiers as the engine gives
+them (WebKitGTK's GDK button and modifier mask; WebKit's `buttonNumber`
+mask and `modifierFlags` on the Mac), so what each engine reports can be
+read on each system.
+
+The platform builds the view with the
 downloads to follow it for, `opener` for a new page a page opened (D126,
 below), the navigator, in which the platform marks an address dropped on
 the page (below), the view's trust, for the sign-in passwords kept
@@ -940,17 +980,17 @@ pub fn build_content_view(
         .with_devtools(false)
         .with_new_window_req_handler(open_new_window(to, open))
         .with_document_title_changed_handler(pass_title(to))
-        .with_on_page_load_handler(record_page_load(to, &nav))
-        .with_navigation_handler({
-            let nav = nav.clone();
-            move |url| judge(&judged, &nav, url)
-        });
+        .with_on_page_load_handler(record_page_load(to, &nav));
     let builder = if on_saved && crate::wrapper::DOWNLOAD_HOOKS_ON_CONTEXT {
         builder
     } else {
         crate::wrapper::download_hooks(builder, downloads)
     };
-    let (menu, failed, marks) = (to.clone(), to.clone(), nav.clone());
+    let (menu, failed, marks, behind, link) = (to.clone(), to.clone(), nav.clone(), to.clone(), to.clone());
+    let navigate = {
+        let nav = nav.clone();
+        move |url| judge(&judged, &nav, url)
+    };
     let view = crate::wrapper::build_content(
         container,
         builder,
@@ -958,6 +998,11 @@ pub fn build_content_view(
         opener,
         marks,
         trusted,
+        navigate,
+        move |url: String| behind.send(ViewEvent::OpenBehind(url)),
+        move |button: i64, modifiers: &str| {
+            testlog::event!("link-action", { "entry": link.key.page, "button": button, "modifiers": modifiers });
+        },
         move |url| allowed(&menu, url),
         move |f: crate::wrapper::LoadFailed| {
             testlog::event!(
@@ -994,8 +1039,13 @@ every content view's), and the platform's context for it
 and kept to the end, so a run that is never trusted makes nothing on
 disk.
 
+Trusted pages' icons are kept in its folder's `icons` (`ICONS_FOLDER`,
+D170): WebKitGTK's favicon database on Linux, the browser's own files on
+macOS.
+
 ```rust
 const SAVED_FOLDER: &str = "web-data";
+const ICONS_FOLDER: &str = "icons";
 
 pub struct SavedStore {
     dir: PathBuf,
@@ -1079,6 +1129,21 @@ impl SavedStore {
             Ok(context) => context.clear(what, done),
             Err(e) => done(Err(e.to_string())),
         }
+    }
+}
+```
+
+`forget_icons` deletes the trusted pages' kept icons, for Clear history
+(`main.md`, "Clearing what trusted mode keeps"): the platform's
+`forget_kept_icons`, given the icons' folder and the store's context if
+it has been made this run, without making it (a run that was never
+trusted needn't start one to delete files).
+
+```rust
+impl SavedStore {
+    pub fn forget_icons(&self) -> Result<(), String> {
+        let context = self.context.borrow();
+        crate::wrapper::forget_kept_icons(&self.dir.join(ICONS_FOLDER), context.as_ref())
     }
 }
 ```

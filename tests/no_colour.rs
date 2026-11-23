@@ -28,8 +28,12 @@
 //! doesn't name (a scroll bar, a focus ring on an element the page gives
 //! none), the vendored xterm.js and its style sheet
 //! (`assets/terminal/vendor`, not read), with its ANSI palette, which the
-//! terminal page doesn't set, so programs' output keeps its colours, and
-//! the system's own drawing (GTK's theme, macOS's menus).
+//! terminal page doesn't set, so programs' output keeps its colours, a
+//! page's icon in its pill (D170, M5 part 2 T8: the site's own image, the
+//! page's content as much as the page is, shown in its own colours; the
+//! pane names no colour for it, and the placeholder drawn where a page has
+//! none is the pane's, in its greys, read here with the rest), and the
+//! system's own drawing (GTK's theme, macOS's menus).
 //!
 //! The native code's colours are read from the Rust blocks of
 //! `src/wrapper/*.md`: the CSS strings it loads into GTK (a string literal
