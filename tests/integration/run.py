@@ -23196,9 +23196,11 @@ def keep_artifacts(keep):
 # functions it names) through run.py to a launch with a fixed `ms`, a
 # run_browser with neither `steps` nor `stop_after`, or a time.sleep; the
 # list is what that search gave, and agrees with the docstring's. The
-# sleep in watch_on doesn't count: a watch checks that something never
-# happens (or nothing changes) in a span, and a loaded machine only makes
-# the span quieter, so it can't fail a check that passes alone. Every
+# sleep in watch_on doesn't count, by reasoning (unchecked): a watch checks
+# that something never happens (or nothing changes) in a span, and load
+# doesn't make our browser do more (it has no timers), so it can't fail a
+# check that passes alone; it can make a watch less sensitive (an event
+# pushed past the span passes when it should fail). Every
 # other resource a scenario uses is the worker's own, as it is a run's:
 # its network namespace (so its ports, 8080 and 8443 and the local-network
 # and catcher ones, and /etc/hosts), its Xvfb (so the clipboard, focus,
@@ -23207,8 +23209,12 @@ def keep_artifacts(keep):
 # system buses of logind-wake), and its own paths to the binaries (hard
 # links to the parent's copies, or copies; browser_pid and helper_state
 # compare a process's executable path with BIN, and only search a
-# launch's own descendants). Signals go to a launch's own process or
-# session.
+# launch's own descendants). One thing is shared: hard links share an
+# inode, and inotify watches inodes, so an IN_OPEN watch on BIN
+# (browser_pid's and signal_during_startup's) also sees other workers'
+# launches. browser_pid only wakes more often; signal-at-startup would
+# signal too early, which is one reason it is run alone here. Signals go
+# to a launch's own process or session.
 RUN_ALONE = {
     "navigation", "redirects-frames", "popups", "local-network", "bridge-stores", "navigation-state",
     "relaunch-rows", "test-hooks", "notices", "signal-at-startup",
@@ -23502,7 +23508,7 @@ def run_jobs(names, jobs):
 
 def worker():
     """One worker of a --jobs run: a run of its own (its run folder, its
-    copies of the binaries the parent built, its namespaces, Xvfb and test
+    links to (or copies of) the binaries the parent built, its namespaces, Xvfb and test
     server) that runs the scenarios the parent sends on its input, one
     line each ("<index> <name>") on MAKO_WORKER_TASKS, until it ends. Each scenario's
     output goes to <index>.txt and its checks' names and results to
