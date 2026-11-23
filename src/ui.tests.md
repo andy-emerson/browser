@@ -5584,11 +5584,17 @@ fn downloads_are_listed_newest_first_and_stay_as_they_ended() {
 }
 ```
 
-A download's id in a bar message is only ever `d` and a number the list
-could have given, so `cancel-download`, `pause-download` and
-`resume-download` carry nothing else into Rust.
-This fails if the id check is loosened or dropped from `parse`, or the
-message stops carrying the id's number.
+A download's id in a message from the downloads panel (D172) is only
+ever `d` and a number the list could have given, so `cancel-download`,
+`pause-download` and `resume-download` carry nothing else into Rust. The
+panel is a view of its own, with a message set of its own: it may also
+say it is ready, and ask to close (`close`, its Escape). The bar has
+none of a download's controls now, so it can't send them; it may open
+and close the panel with its button (`toggle-downloads`) and close it
+(`close-downloads`, a click in the bar outside the button). This fails if
+the id check is loosened or dropped from `parse_downloads`, a message
+stops carrying the id's number, the bar still takes a download's
+controls, or either view takes a field it shouldn't.
 
 ```rust
 #[test]
@@ -5598,51 +5604,95 @@ fn cancel_download_takes_only_a_download_id() {
     for bad in ["", "d", "d0", "d01", "e1", "e2", "../x", "d1x", "d-1", "D1", " d1", "d99999999999999999999"] {
         assert_eq!(download_id(bad), None, "{bad:?}");
     }
-    assert_eq!(parse(r#"{"type":"cancel-download","id":"d7"}"#), Some(ChromeMessage::CancelDownload { id: 7 }));
-    assert_eq!(parse(r#"{"type":"cancel-download","id":"../x"}"#), None);
-    assert_eq!(parse(r#"{"type":"pause-download","id":"d2"}"#), Some(ChromeMessage::PauseDownload { id: 2 }));
-    assert_eq!(parse(r#"{"type":"resume-download","id":"e2"}"#), None);
+    let cancel = r#"{"type":"cancel-download","id":"d7"}"#;
+    assert_eq!(parse_downloads(cancel), Some(DownloadsMessage::CancelDownload { id: 7 }));
+    assert_eq!(parse_downloads(r#"{"type":"cancel-download","id":"../x"}"#), None);
+    assert_eq!(parse_downloads(r#"{"type":"pause-download","id":"d2"}"#), Some(DownloadsMessage::PauseDownload { id: 2 }));
+    assert_eq!(parse_downloads(r#"{"type":"resume-download","id":"d3"}"#), Some(DownloadsMessage::ResumeDownload { id: 3 }));
+    assert_eq!(parse_downloads(r#"{"type":"resume-download","id":"e2"}"#), None);
+    assert_eq!(parse_downloads(r#"{"type":"ready"}"#), Some(DownloadsMessage::Ready {}));
+    assert_eq!(parse_downloads(r#"{"type":"close"}"#), Some(DownloadsMessage::Close {}));
+    assert_eq!(parse_downloads(r#"{"type":"close","id":"d1"}"#), None);
+    assert_eq!(parse_downloads(r#"{"type":"toggle-downloads"}"#), None, "the panel has no button of the bar's");
+    assert_eq!(parse_downloads(r#"{"type":"navigate","input":"x"}"#), None, "nor the bar's other messages");
+    assert_eq!(parse(cancel), None, "the bar has no download's controls");
+    assert_eq!(parse(r#"{"type":"pause-download","id":"d2"}"#), None);
     assert_eq!(parse(r#"{"type":"toggle-downloads"}"#), Some(ChromeMessage::ToggleDownloads {}));
     assert_eq!(parse(r#"{"type":"toggle-downloads","id":"d1"}"#), None);
+    assert_eq!(parse(r#"{"type":"close-downloads"}"#), Some(ChromeMessage::CloseDownloads {}));
+    assert_eq!(parse(r#"{"type":"close-downloads","x":1}"#), None);
 }
 ```
 
-While the list is open the bar's view is taller, by at most
-`DOWNLOADS_HEIGHT` and at most half of what is below the bar, and the
-pane and the pages start below it; closed, the layout is as before. This
-fails if the list's height isn't given to the bar, or can squeeze the
-pages to nothing in a short window.
+The open downloads panel (D172) drops from its button over the page: the
+bar's view keeps its own height, the pane and the pages keep exactly the
+places they have with the panel closed (the page isn't pushed down), and
+the panel is `DOWNLOADS_WIDTH` (about 380 px) wide and `DOWNLOADS_HEIGHT`
+tall, its top at the bar's bottom, its right edge under the Downloads
+button's, the bar's last control, `DOWNLOADS_INSET` (the bar's padding)
+from the window's right edge. It is placed the same with the pane open,
+with a row of pages shown, and at the minimum size, where it still fits
+below the bar; a window smaller than that is laid out as the minimum.
+Closed, it has no place at all; closing it (`close`) says whether it was
+open. This fails if the panel's room is still given to the bar, any other
+view moves while it is open, the panel is placed anywhere but under the
+button, or a close misreports a change.
 
 ```rust
 #[test]
-fn the_open_downloads_list_makes_the_bar_taller() {
-    assert_eq!(bar_height(800, false, false), BAR_HEIGHT);
-    assert_eq!(bar_height(800, true, false), BAR_HEIGHT + DOWNLOADS_HEIGHT);
-    assert_eq!(bar_height(MIN_HEIGHT, true, false), BAR_HEIGHT + (MIN_HEIGHT - BAR_HEIGHT) / 2);
-    assert_eq!(bar_height(0, true, false), bar_height(MIN_HEIGHT, true, false));
+fn the_downloads_panel_drops_over_the_page() {
+    assert_eq!(DOWNLOADS_WIDTH, 380);
+    assert_eq!(DOWNLOADS_INSET, 8, "the bar's own padding at its right end (index.html's nav)");
+    assert!(DOWNLOADS_HEIGHT <= MIN_HEIGHT - BAR_HEIGHT, "it fits below the bar at the minimum height");
+    let panel = |w: u32| Rect { x: w - DOWNLOADS_INSET - DOWNLOADS_WIDTH, y: BAR_HEIGHT, width: DOWNLOADS_WIDTH, height: DOWNLOADS_HEIGHT };
+    let rows = vec![row("r1", "", page("p1", Kind::Page), Some(page("p2", Kind::Page)))];
+    for (w, h, pane, nav) in [
+        (1200, 800, false, Navigator::from_rows(Vec::new())),
+        (1200, 800, true, Navigator::from_rows(Vec::new())),
+        (1600, 900, false, Navigator::from_rows(rows.clone())),
+        (MIN_WIDTH, MIN_HEIGHT, true, Navigator::from_rows(rows.clone())),
+    ] {
+        let mut ui = Ui::new(nav, String::new());
+        let _ = ui.rows.select("r1");
+        if pane {
+            ui.toggle_pane();
+        }
+        let closed = ui.layout(w, h);
+        assert_eq!(closed.downloads, None, "closed, the panel has no place ({w}x{h})");
+        assert!(ui.downloads.toggle());
+        let open = ui.layout(w, h);
+        assert_eq!(open.downloads, Some(panel(w)), "under the button, at the bar's right end ({w}x{h})");
+        assert_eq!(open.bar, closed.bar, "the bar's view keeps its own height ({w}x{h})");
+        assert_eq!(open.bar.height, BAR_HEIGHT);
+        assert_eq!((open.pane, open.area, &open.pages, &open.dividers), (closed.pane, closed.area, &closed.pages, &closed.dividers),
+            "nothing else moves: the page isn't pushed down ({w}x{h})");
+        assert!(!ui.downloads.toggle());
+        assert_eq!(ui.layout(w, h), closed, "closed again, as before ({w}x{h})");
+    }
     let mut ui = Ui::new(Navigator::from_rows(Vec::new()), String::new());
-    let closed = ui.layout(1200, 800);
-    assert_eq!(closed, arrange(1200, 800, false, Content::None));
     ui.downloads.toggle();
-    let open = ui.layout(1200, 800);
-    let bar = BAR_HEIGHT + DOWNLOADS_HEIGHT;
-    assert_eq!(open.bar, Rect { x: 0, y: 0, width: 1200, height: bar });
-    assert_eq!(open.area, Rect { x: 0, y: bar, width: 1200, height: 800 - bar });
+    assert_eq!(ui.layout(10, 10).downloads, Some(panel(MIN_WIDTH)), "a tiny window is laid out as the minimum");
+    assert!(ui.downloads.close(), "closing the open panel (Escape, a press outside it) is a change");
+    assert!(!ui.downloads.close(), "closing it again is none");
+    assert_eq!(ui.layout(1200, 800).downloads, None);
+    assert_eq!(arrange(1200, 800, false, Content::None).downloads, None);
 }
 ```
 
-The open notice panel (D141) makes the bar's view taller the same way, by
-`NOTICE_HEIGHT`, at most half of what is below the bar; the downloads list
-wins when both are asked for; closed again, the layout is as before. This
-fails if the panel's height isn't given to the bar, or if `set_notice_open`
+The open notice panel (D141) still shows in the bar's own view, which is
+taller for it by `NOTICE_HEIGHT`, at most half of what is below the bar;
+only one of the two panels is open at a time (main closes the other), and
+the downloads panel wins when both are asked for: the bar then keeps its
+own height. Closed again, the layout is as before. This fails if the
+panel's height isn't given to the bar, or if `set_notice_open`
 misreports a change.
 
 ```rust
 #[test]
 fn the_open_notice_panel_makes_the_bar_taller() {
-    assert_eq!(bar_height(800, false, true), BAR_HEIGHT + NOTICE_HEIGHT);
-    assert_eq!(bar_height(800, true, true), BAR_HEIGHT + DOWNLOADS_HEIGHT);
-    assert_eq!(bar_height(100, false, true), BAR_HEIGHT + NOTICE_HEIGHT.min((MIN_HEIGHT - BAR_HEIGHT) / 2));
+    assert_eq!(bar_height(800, false), BAR_HEIGHT);
+    assert_eq!(bar_height(800, true), BAR_HEIGHT + NOTICE_HEIGHT);
+    assert_eq!(bar_height(100, true), BAR_HEIGHT + NOTICE_HEIGHT.min((MIN_HEIGHT - BAR_HEIGHT) / 2));
     let mut ui = Ui::new(Navigator::from_rows(Vec::new()), String::new());
     let closed = ui.layout(1200, 800);
     assert!(ui.set_notice_open(true), "opening is a change");
@@ -5651,6 +5701,10 @@ fn the_open_notice_panel_makes_the_bar_taller() {
     let bar = BAR_HEIGHT + NOTICE_HEIGHT;
     assert_eq!(open.bar, Rect { x: 0, y: 0, width: 1200, height: bar });
     assert_eq!(open.area, Rect { x: 0, y: bar, width: 1200, height: 800 - bar });
+    ui.downloads.toggle();
+    let both = ui.layout(1200, 800);
+    assert_eq!((both.bar, both.area), (closed.bar, closed.area), "the downloads panel wins");
+    ui.downloads.toggle();
     assert!(ui.set_notice_open(false), "closing is a change");
     assert_eq!(ui.layout(1200, 800), closed);
 }
