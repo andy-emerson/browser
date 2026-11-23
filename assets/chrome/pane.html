@@ -44,14 +44,16 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .pill .text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .pill .title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pill .detail { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.close, .unpair { width: 26px; height: 26px; border-radius: 6px; }
-.close:hover, .unpair:hover { background: var(--line); color: var(--text); }
+.close { width: 26px; height: 26px; border-radius: 6px; }
+.close:hover { background: var(--line); color: var(--text); }
 svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-/* While dragging: what is dragged fades, and where it would go is marked. */
+/* While dragging: what is dragged fades, and where it would go is marked:
+   a line in the gap a new row would take, or a dashed box around the row
+   a page would join (D179), its pills left in view. */
 .dragging { opacity: 0.4; }
 #marker { position: fixed; pointer-events: none; }
 #marker.line { border-radius: 1px; background: var(--accent); }
-#marker.half { border: 2px dashed var(--accent); border-radius: 6px; background: var(--shown); opacity: 0.85; }
+#marker.box { border: 2px dashed var(--accent); border-radius: 7px; }
 #notice { margin: 8px; padding: 8px 10px; border-radius: 8px; background: var(--notice-bg); color: var(--notice-text); font-size: 13px; }
 </style>
 </head>
@@ -70,9 +72,6 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
     <span class="text"><span class="title"></span><span class="detail"></span></span>
     <button class="close" type="button" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
   </div>
-</template>
-<template id="unpair">
-  <button class="unpair" type="button" aria-label="Unpair" title="Unpair"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 12H3m3-3-3 3 3 3M14 12h7m-3-3 3 3-3 3"/></svg></button>
 </template>
 <script>
 "use strict";
@@ -131,8 +130,10 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
     return el;
   }
 
-  // A row: its grip, one pill or two side by side (left first), and for a
-  // pair the unpair button. A click anywhere else on it selects it.
+  // A row: its grip, and a pill for each of its pages, one to three, side
+  // by side in their order (D177). A click anywhere else on it selects it.
+  // There is no unpair button: a page leaves its row by being dragged out
+  // of it (D179).
   function row(r) {
     const el = make("row");
     el.dataset.mako = "row " + r.id;
@@ -145,14 +146,7 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
       e.dataTransfer.setDragImage(el, e.offsetX, e.offsetY);
       start(e, el, { kind: "row", id: r.id });
     });
-    el.appendChild(pill(r.left));
-    if (r.right) {
-      el.appendChild(pill(r.right));
-      const unpair = make("unpair");
-      unpair.dataset.mako = "unpair " + r.id;
-      button(unpair, { type: "unpair", row: r.id });
-      el.appendChild(unpair);
-    }
+    for (const page of r.pages) el.appendChild(pill(page));
     el.addEventListener("click", () => send({ type: "select", row: r.id }));
     return el;
   }
@@ -165,8 +159,9 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
     el.classList.add("dragging");
   }
 
-  // Shows where a drop would go: a line above or below a row, or the half of
-  // a row a page would take. With no box, nothing is shown.
+  // Shows where a drop would go: a line in a gap between rows, or a box
+  // around the row a page would join or move within. With no box, nothing
+  // is shown.
   function show(box, cls) {
     marker.hidden = !box;
     if (!box) return;
@@ -183,37 +178,124 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
     pending = null;
   }
 
-  // Where the drag would drop, and the message the drop sends, or null.
-  // A row dropped on the top half of a row goes above it, on the bottom half
-  // below it. A page dropped on a single-page row other than its own pairs
-  // into it, on the side of the row's pill it lands on. Either stays within
-  // its folder: pairing as the navigator requires (G15), and moving by this
-  // page's own choice.
-  function target(e) {
-    const el = drag ? e.target.closest(".row") : null;
-    const over = el && rowOf.get(el);
+  // The most pages a row holds (D177; ui::MAX_PAGES).
+  const MAX_PAGES = 3;
+
+  // Where the pointer is in the list: over a row, with the row's element,
+  // its box and its index in `latest`, and which band of it, the top or
+  // bottom quarter or the inner area between (D179); or in a gap between
+  // rows (or above the first or below the last), by the index a row put
+  // there would take. A row drawn but no longer in `latest` is passed
+  // over. With no rows at all, nowhere.
+  function spot(e) {
     const rows = latest.rows;
-    const at = over ? rows.findIndex((r) => r.id === over.id) : -1;
-    if (at < 0) return null;
-    const t = rows[at];
-    const box = el.getBoundingClientRect();
+    const drawn = [...list.querySelectorAll(".row")]
+      .map((el) => ({ el, box: el.getBoundingClientRect(), at: rows.findIndex((r) => r.id === rowOf.get(el).id) }))
+      .filter((d) => d.at >= 0);
+    if (!drawn.length) return null;
+    const y = e.clientY;
+    const over = drawn.find((d) => y >= d.box.top && y < d.box.bottom);
+    if (over) {
+      const band = over.box.height / 4;
+      const where = y < over.box.top + band ? "top" : y >= over.box.bottom - band ? "bottom" : "inner";
+      return { ...over, where };
+    }
+    const next = drawn.find((d) => d.box.top > y);
+    return { gap: next ? next.at : drawn[drawn.length - 1].at + 1, drawn };
+  }
+
+  // A gap `g` offered to a drag of folder `folder`: by the row the pointer
+  // is over (`by`, its top or bottom band or half), which must be of that
+  // folder, or, in a gap between rows, by a row beside it of that folder;
+  // with its line, at that row's upper edge for the gap above it and its
+  // lower edge for the gap below. Null where no row of the folder offers it:
+  // a drag stays within its folder, as the navigator requires of a page's
+  // move (G15) and the pane of a row's.
+  function gapFor(s, g, folder) {
+    const rows = latest.rows;
+    let by = s.drawn ? null : s;
+    if (!by) {
+      const beside = (at) => s.drawn.find((d) => d.at === at && rows[at].folder === folder);
+      by = beside(g) || beside(g - 1);
+    }
+    if (!by || rows[by.at].folder !== folder) return null;
+    const below = by.at < g;
+    const line = { left: by.box.left + 4, top: (below ? by.box.bottom : by.box.top) - 1, width: by.box.width - 8, height: 2 };
+    return { g, line };
+  }
+
+  // The place a page dropped at x takes in the row drawn as `el`: one past
+  // each of the row's other pills whose middle is left of x. So a drop on a
+  // pill's left half goes before it and on its right half after it (D179),
+  // counted in the row as it ends up, the dragged pill left out.
+  function placeIn(el, x) {
+    const pills = [...el.querySelectorAll(".pill")].filter((p) => p.dataset.mako !== "pill " + drag.id);
+    return pills.filter((p) => { const b = p.getBoundingClientRect(); return b.left + b.width / 2 < x; }).length;
+  }
+
+  // Where the drag would drop, and the message the drop sends, or null for
+  // a drop that would change nothing or isn't allowed.
+  //
+  // A row, by its grip, goes above a row dropped on its top half and below
+  // one dropped on its bottom half, or into the gap it is dropped in.
+  //
+  // A page, by its pill (D178, D179), joins the row it is dropped on, at
+  // the place the pill it lands on sets (`placeIn`), when the drop is in the
+  // row's inner area and the row has room; in its own row the same moves it
+  // within the row, full or not. Anywhere else it makes a new row of its
+  // own, in the gap nearest the drop: a row's top band means above it and
+  // its bottom band below it, a full row's inner area its nearer half's
+  // gap, and a gap itself. A page alone in its row is already a row of its
+  // own, so a new row next to its own changes nothing, as does a move to
+  // the place it is at.
+  //
+  // Either stays within its folder (`gapFor`). Places are counted in the
+  // list or the row as it ends up, as the navigator counts them.
+  function target(e) {
+    if (!drag) return null;
+    const s = spot(e);
+    if (!s) return null;
+    const rows = latest.rows;
     if (drag.kind === "row") {
       const from = rows.findIndex((r) => r.id === drag.id);
-      if (from < 0 || rows[from].folder !== t.folder) return null;
-      const below = e.clientY >= box.top + box.height / 2;
-      const gap = at + (below ? 1 : 0);
-      const to = gap > from ? gap - 1 : gap;
+      if (from < 0) return null;
+      const g = s.drawn ? s.gap : s.at + (e.clientY >= s.box.top + s.box.height / 2 ? 1 : 0);
+      const gap = gapFor(s, g, rows[from].folder);
+      if (!gap) return null;
+      const to = g > from ? g - 1 : g;
       if (to === from) return null;
-      const line = { left: box.left + 4, top: (below ? box.bottom : box.top) - 1, width: box.width - 8, height: 2 };
-      return { box: line, cls: "line", msg: { type: "move", row: drag.id, to } };
+      return { box: gap.line, cls: "line", msg: { type: "move", row: drag.id, to } };
     }
-    const from = rows.find((r) => r.left.id === drag.id || (r.right && r.right.id === drag.id));
-    if (!from || from === t || t.right || from.folder !== t.folder) return null;
-    const p = el.querySelector(".pill").getBoundingClientRect();
-    const side = e.clientX < p.left + p.width / 2 ? "left" : "right";
-    const half = { left: side === "left" ? box.left + 18 : box.left + box.width / 2 + 8, top: box.top + 4,
-      width: box.width / 2 - 12, height: box.height - 8 };
-    return { box: half, cls: "half", msg: { type: "pair", page: drag.id, row: t.id, side } };
+    const from = rows.findIndex((r) => r.pages.some((p) => p.id === drag.id));
+    if (from < 0) return null;
+    const own = rows[from];
+    let g;
+    if (s.drawn) {
+      g = s.gap;
+    } else if (s.where !== "inner") {
+      g = s.at + (s.where === "bottom" ? 1 : 0);
+    } else {
+      const t = rows[s.at];
+      const box = { left: s.box.left + 2, top: s.box.top + 2, width: s.box.width - 4, height: s.box.height - 4 };
+      if (t === own) {
+        const at = placeIn(s.el, e.clientX);
+        if (own.pages.length === 1 || own.pages[at].id === drag.id) return null;
+        return { box, cls: "box", msg: { type: "move-page", page: drag.id, row: t.id, at } };
+      }
+      if (t.folder !== own.folder) return null;
+      if (t.pages.length < MAX_PAGES) {
+        return { box, cls: "box", msg: { type: "move-page", page: drag.id, row: t.id, at: placeIn(s.el, e.clientX) } };
+      }
+      g = s.at + (e.clientY >= s.box.top + s.box.height / 2 ? 1 : 0);
+    }
+    const gap = gapFor(s, g, own.folder);
+    if (!gap) return null;
+    let to = g;
+    if (own.pages.length === 1) {
+      if (g === from || g === from + 1) return null;
+      to = g > from ? g - 1 : g;
+    }
+    return { box: gap.line, cls: "line", msg: { type: "move-out", page: drag.id, to } };
   }
 
   list.addEventListener("dragover", (e) => {
