@@ -26,7 +26,10 @@ M5's F16 made the dividers ("The divider"). F16 was built on the Mac on
 rename, and the Human checked the dividers by hand there. M5 part 2's T1
 then added the active viewer's outline (`OutlineView`), reading a view's
 background (`read_background`) and the tests' `has_keyboard`: none of
-that has been built on a Mac yet.
+that has been built on a Mac yet. Nor has T4's: the browser's commands
+in the menu bar ("The menu bar"), wry's navigation handler given here
+(`build_content`), and the front piece's answer to a navigation's action
+for a link opened behind (`behind_link`).
 
 The browser needs macOS 13 (Ventura) or later (D155): this file uses
 what macOS 13 has without asking whether it is there (the full-screen
@@ -5118,6 +5121,35 @@ Next and Previous row. T9 adds D180's other items (Settings…, Print…,
 Find, zoom, Clear Browsing Data…, Help) the same way.
 
 Settings… (and the Home address it would hold) are T9's.
+
+`muda` is in `Cargo.toml` for macOS only, with none of its features: its
+one default feature is its GTK backend, for Linux, and its AppKit backend
+is always on, on macOS. Linux has no menu bar yet (`linux.md`).
+
+`menu_bar` is called once, from `main` on the main thread, after the
+event loop and its proxy are made (so tao has set up the application),
+and before it runs. The menu bar lasts as long as the `MenuBar` it
+returns, and its clones (the browser holds one, to grey its items): muda
+takes the menu off the application when its last handle goes, and
+About's panel reads the item's details through a weak reference. `main`
+keeps it until the process ends. A failure to build the menus is the
+browser failing to start, as for the window: muda fails only on a key it
+can't parse, and every key here is one its table maps (`accelerator`).
+
+It built on a Mac against muda 0.21.2 at M5's merge `50852f8` with no
+warnings (2026-11-22, the Agent's record, `docs/plans/M5-mac-sessions.md`, request 25). Seen on a Mac: the
+menu's Quit saves and quits, with no crash report (M5's session of
+2026-11-21, step 164: the hop row's changed address was kept); ⌘A, ⌘C,
+⌘X, ⌘V and ⌘Z work in a prompt's field, and in a sign-in box's password
+field ⌘C copied nothing (2026-11-22, step 162); and ⌘A and ⌘V work in
+the address field (2026-11-21, step 106). The menu's name, "Mako", is M5
+T27's, not yet built on a Mac. Unchecked on a
+Mac: the keys in a page and in the terminal (steps 159 and 161, not
+run), and the ⌘Q key itself, which step 164 couldn't press (the session
+had no grant for system keys); by reading muda, it is the Quit item's key equivalent.
+The browser's own items (M5 part 2 T4) have not been built on a Mac at
+all: their accelerators, their greying, their events reaching the loop,
+and a greyed item's key going on to the view are all unchecked.
 
 ```rust
 #[derive(Clone)]
