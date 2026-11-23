@@ -326,9 +326,11 @@ def launch(extra, binary=None, data_dir=None, ms=None, cwd=None, err=None):
         **extra,
     })
     env = {k: v for k, v in env.items() if v is not None}  # an extra of None unsets a variable
+    # stdin from /dev/null: the browser reads nothing from the harness's
+    # input (a --jobs worker's scenario lines, a terminal's keys).
     proc = subprocess.Popen(["dbus-run-session", "--", str(binary or BIN)], env=env, cwd=cwd or str(WORK),
-                            stdout=subprocess.DEVNULL, stderr=open(err, "w") if err else subprocess.DEVNULL,
-                            start_new_session=True)
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=open(err, "w") if err else subprocess.DEVNULL, start_new_session=True)
     CURRENT.update(log=log, proc=proc)
     LAUNCHED.append(proc)
     return proc, log
@@ -23193,15 +23195,20 @@ def keep_artifacts(keep):
 # two cores is one. Found by following each scenario's calls (and the
 # functions it names) through run.py to a launch with a fixed `ms`, a
 # run_browser with neither `steps` nor `stop_after`, or a time.sleep; the
-# list is what that search gave, and agrees with the docstring's. Every
+# list is what that search gave, and agrees with the docstring's. The
+# sleep in watch_on doesn't count: a watch checks that something never
+# happens (or nothing changes) in a span, and a loaded machine only makes
+# the span quieter, so it can't fail a check that passes alone. Every
 # other resource a scenario uses is the worker's own, as it is a run's:
 # its network namespace (so its ports, 8080 and 8443 and the local-network
 # and catcher ones, and /etc/hosts), its Xvfb (so the clipboard, focus,
 # the pointer and every other X state), its run folder (so each launch's
 # HOME, and in it the Downloads folder, the data folders and the private
-# system buses of logind-wake), and its own copies of the binaries (so
-# browser_pid's and signal-at-startup's search for BIN finds only its own
-# processes). Signals go to a launch's own process or session.
+# system buses of logind-wake), and its own paths to the binaries (hard
+# links to the parent's copies, or copies; browser_pid and helper_state
+# compare a process's executable path with BIN, and only search a
+# launch's own descendants). Signals go to a launch's own process or
+# session.
 RUN_ALONE = {
     "navigation", "redirects-frames", "popups", "local-network", "bridge-stores", "navigation-state",
     "relaunch-rows", "test-hooks", "notices", "signal-at-startup",
@@ -23239,6 +23246,7 @@ def kill_launched():
     """A browser still running (the harness itself ended, by SIGTERM or an
     error, during a run) is killed with its session, so it can't outlive
     the harness and hold the display's slot."""
+    here = None
     for p in LAUNCHED:
         # By process group, whether or not dbus-run-session (the group's
         # leader) is still there: the browser may outlive it. A leader
@@ -23246,27 +23254,33 @@ def kill_launched():
         # (or another worker's) new session may have it, so its group is
         # killed only if one of its processes has this run's folder in its
         # environment, as every launch's has.
-        if p.poll() is None or launched_here(p.pid):
+        if p.poll() is None:
+            ours = True
+        else:
+            if here is None:
+                here = groups_here()
+            ours = p.pid in here
+        if ours:
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(p.pid, 9)
         p.poll()
 
 
-def launched_here(pgid):
-    """Whether a process in group `pgid` has this run's folder in its
-    environment (MAKO_TEST_LOG, HOME and the rest name it)."""
-    mark = os.fsencode(f"={WORK}/")
+def groups_here():
+    """The process groups with a process that has this run's folder in its
+    environment (MAKO_TEST_LOG, HOME and the rest name it): one read of
+    /proc."""
+    mark, groups = os.fsencode(f"={WORK}/"), set()
     for d in os.listdir("/proc"):
         if not d.isdigit():
             continue
         try:
-            if int(Path(f"/proc/{d}/stat").read_text().rsplit(")", 1)[1].split()[2]) != pgid:
-                continue
-            if mark in Path(f"/proc/{d}/environ").read_bytes():
-                return True
+            pgid = int(Path(f"/proc/{d}/stat").read_text().rsplit(")", 1)[1].split()[2])
+            if pgid not in groups and mark in Path(f"/proc/{d}/environ").read_bytes():
+                groups.add(pgid)
         except (OSError, ValueError, IndexError):
             continue
-    return False
+    return groups
 
 
 def summary():
@@ -23314,32 +23328,45 @@ def main():
 #
 # A --jobs N run builds once, takes both slots, and starts N workers: each
 # is this file run again (MAKO_WORKER set) as a run of its own, with its own
-# run folder, copies of the binaries this run built, namespaces, Xvfb and
-# test server, as a one-process run has (isolate, start_display,
-# start_server). The parent hands each idle worker the next scenario that
-# can run alongside others; once those are all done, one worker runs the
-# RUN_ALONE ones, one after another, the others having ended. A worker
+# run folder, links to (or copies of) the binaries this run built,
+# namespaces, Xvfb and test server, as a one-process run has (isolate,
+# start_display, start_server). The parent hands each idle worker the next
+# scenario that can run alongside others; once those are all done and every
+# other worker has ended, one worker runs the RUN_ALONE ones, one after
+# another. A worker
 # writes each scenario's output and its checks' names and results to the
 # parent's run folder, and the parent prints the outputs in the order the
 # scenarios were named, each once all before it have printed, and counts
 # the results: the same lines and the same summary as a one-process run.
-# Two differences: a scenario that raises is a failed check of its own
+# The differences: a scenario that raises is a failed check of its own
 # ("... ended with an exception", its traceback in its output), and the
-# runs after it still run; and a worker's own setup failing (no Xvfb, no
-# server) is printed from its log, its scenario failing.
+# runs after it still run. A worker that ends during a scenario fails it
+# with one check ("... ran to its end in a worker", with the end of the
+# worker's log), its output so far printed but its checks not counted (they
+# reach the parent only when the scenario ends). A worker that ends before
+# it is ready (no Xvfb, no server), or between scenarios when it wasn't
+# told to, is a failed check of its own, printed when it happens; its
+# scenarios go to the others, and any no worker is left to run fail.
 
 
 class Worker:
+    """A worker process, with two pipes: the scenarios it is given go down
+    one (MAKO_WORKER_TASKS, a line each), its "ready" and "done <index>"
+    come up the other (MAKO_WORKER). Its input is /dev/null and its output
+    its log, so nothing it starts can read or write either pipe."""
     def __init__(self, k, out):
         r, w = os.pipe()
+        tr, tw = os.pipe()
         self.k, self.log = k, WORK / f"worker-{k}.log"
-        env = {**os.environ, "MAKO_WORKER": str(w), "MAKO_WORKER_FROM": str(WORK), "MAKO_WORKER_OUT": str(out),
-               "MAKO_WORKER_ART": str(ART / f"worker-{k}")}
+        env = {**os.environ, "MAKO_WORKER": str(w), "MAKO_WORKER_TASKS": str(tr), "MAKO_WORKER_FROM": str(WORK),
+               "MAKO_WORKER_OUT": str(out), "MAKO_WORKER_ART": str(ART / f"worker-{k}")}
         env.pop("MAKO_ARTIFACTS", None)
         with open(self.log, "w") as log:
-            self.proc = subprocess.Popen([sys.executable, str(Path(__file__).resolve())], stdin=subprocess.PIPE,
-                                         stdout=log, stderr=subprocess.STDOUT, pass_fds=(w,), env=env, text=True)
+            self.proc = subprocess.Popen([sys.executable, str(Path(__file__).resolve())], stdin=subprocess.DEVNULL,
+                                         stdout=log, stderr=subprocess.STDOUT, pass_fds=(w, tr), env=env)
         os.close(w)
+        os.close(tr)
+        self.tasks = tw
         self.ctl, self.buf = r, b""
         self.ready, self.busy, self.closed = False, None, False
 
@@ -23357,15 +23384,17 @@ class Worker:
         return [g.decode() for g in got]
 
     def give(self, i, name):
+        """Hands it scenario i. If it has already ended (after its last
+        "done"), the write fails; the scenario is still its own, and fails
+        when its control pipe's end is read, as any it was running."""
         self.busy = i
-        self.proc.stdin.write(f"{i} {name}\n")
-        self.proc.stdin.flush()
+        with contextlib.suppress(BrokenPipeError):
+            os.write(self.tasks, f"{i} {name}\n".encode())
 
     def close(self):
         if not self.closed:
             self.closed = True
-            with contextlib.suppress(BrokenPipeError):
-                self.proc.stdin.close()
+            os.close(self.tasks)
 
     def log_tail(self):
         try:
@@ -23392,7 +23421,9 @@ def run_jobs(names, jobs):
         it, a failed check of its own."""
         res, txt = out / f"{i}.json", out / f"{i}.txt"
         got = json.loads(res.read_text()) if res.exists() else {"results": [], "known": []}
-        text = txt.read_text(errors="replace") if txt.exists() else f"== {names[i]}\n"
+        text = txt.read_text(errors="replace") if txt.exists() else ""
+        if not text.startswith(f"== {names[i]}\n"):
+            text = f"== {names[i]}\n" + text
         if lost:
             name = f"the scenario {names[i]} ran to its end in a worker"
             text += ("" if text.endswith("\n") else "\n") + f"FAIL {name}  [{lost}]\n"
@@ -23410,6 +23441,7 @@ def run_jobs(names, jobs):
     sel = selectors.DefaultSelector()
     for w in workers:
         sel.register(w, selectors.EVENT_READ)
+    keeper = None  # the worker kept for the scenarios run alone
     try:
         while len(gone) < len(workers):
             live = [w for w in workers if w not in gone]
@@ -23418,13 +23450,16 @@ def run_jobs(names, jobs):
                     w.give(*together.pop(0))
             if not together:
                 idle = [w for w in live if w.ready and w.busy is None and not w.closed]
-                running = [w for w in live if w.busy is not None]
-                # One worker is kept for the scenarios run alone, given the
-                # next once no other is running; every other idle one ends.
-                for w in idle[1:] if alone else idle:
-                    w.close()
-                if alone and idle and not running:
-                    idle[0].give(*alone.pop(0))
+                # One worker is kept for the scenarios run alone; every
+                # other idle one is told to end, and the kept one is given
+                # the next only once every other has ended.
+                if alone and keeper not in live:
+                    keeper = idle[0] if idle else None
+                for w in idle:
+                    if w is not keeper or not alone:
+                        w.close()
+                if alone and keeper in idle and live == [keeper]:
+                    keeper.give(*alone.pop(0))
             for key, _ in sel.select():
                 w = key.fileobj
                 got = w.lines()
@@ -23442,13 +23477,19 @@ def run_jobs(names, jobs):
                         finish(w.busy, f"worker {w.k} ended (exit {code}); its log ends: {w.log_tail()!r}")
                         w.busy = None
                     elif not w.ready:
-                        print(f"worker {w.k} ended before it was ready (exit {code}); its log:\n{w.log_tail()}",
-                              flush=True)
+                        check(f"worker {w.k} set up its run (its own namespaces, Xvfb and test server)", False,
+                              f"it ended first (exit {code}); its log ends: {w.log_tail()!r}")
+                    elif not w.closed or code != 0:
+                        check(f"worker {w.k} ended only when told to, between scenarios", False,
+                              f"exit {code}, {'told' if w.closed else 'not told'}; its log ends: {w.log_tail()!r}")
         for i, _ in together + alone:
             finish(i, "not run: every worker had ended")
     finally:
         for w in workers:
             w.close()
+            if w not in gone:
+                with contextlib.suppress(OSError):
+                    os.close(w.ctl)
             if w.proc.poll() is None:
                 w.proc.terminate()
         for w in workers:
@@ -23463,12 +23504,13 @@ def worker():
     """One worker of a --jobs run: a run of its own (its run folder, its
     copies of the binaries the parent built, its namespaces, Xvfb and test
     server) that runs the scenarios the parent sends on its input, one
-    line each ("<index> <name>"), until the input ends. Each scenario's
+    line each ("<index> <name>") on MAKO_WORKER_TASKS, until it ends. Each scenario's
     output goes to <index>.txt and its checks' names and results to
     <index>.json in MAKO_WORKER_OUT; then "done <index>" on the control pipe,
     which opens with "ready" once the run is set up."""
     import traceback
     ctl = os.fdopen(int(os.environ["MAKO_WORKER"]), "w", buffering=1)
+    tasks = os.fdopen(int(os.environ["MAKO_WORKER_TASKS"]), "r")
     out = Path(os.environ["MAKO_WORKER_OUT"])
     built = Path(os.environ["MAKO_WORKER_FROM"])
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # so the run folder is removed
@@ -23477,17 +23519,20 @@ def worker():
     try:
         for b in (BIN, PLAIN_BIN, DRAG_SOURCE, DROP_RECEIVER):
             if (built / b.name).exists():
-                shutil.copy2(built / b.name, b)
+                try:  # a link where it can be, so N workers don't take N copies' room
+                    os.link(built / b.name, b)
+                except OSError:
+                    shutil.copy2(built / b.name, b)
         isolate()
         procs = [start_display(), start_server()]
         ctl.write("ready\n")
         while True:
-            line = sys.stdin.readline()
+            line = tasks.readline()
             if not line.strip():
                 break
             i, name = line.split()
             r0, k0 = len(results), len(known_results)
-            with open(out / f"{i}.txt", "w") as f:
+            with open(out / f"{i}.txt", "w", buffering=1) as f:
                 sys.stdout = f
                 try:
                     print(f"== {name}")
