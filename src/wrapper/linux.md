@@ -395,6 +395,7 @@ pub fn build_content(
             domain: error.domain().as_str().to_string(),
             code: error_code(error),
             message: error.message().to_string(),
+            peer_trust: false,
             before_commit: event != webkit2gtk::LoadEvent::Committed,
         })
     });

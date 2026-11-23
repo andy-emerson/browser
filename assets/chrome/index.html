@@ -28,22 +28,21 @@ button:disabled { opacity: 0.35; cursor: default; }
    which is drawn in the system's accent colour (blue on a Mac; B56):
    no colour in our interface. */
 button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
-#menu[aria-expanded="true"] { background: var(--hover); }
-/* The shield (D130, D131, D154), at the left end of the address field: the
-   trust switch, filled while blocking is on (untrusted, the default), empty
-   when the user has trusted the open web. Never greyed out; no colour. */
-#shield { position: absolute; left: 3px; top: 50%; transform: translateY(-50%); z-index: 1;
-  width: 26px; height: 26px; border-radius: 6px; }
-#shield svg { width: 16px; height: 16px; }
+#rows[aria-expanded="true"] { background: var(--hover); }
+/* The shield (D130, D154, D171), a button of the bar right of the address
+   field, the first there: the trust switch for the whole open web, not a
+   setting of the address in the field, so it sits outside it, where other
+   browsers keep their browser-wide toggles. Filled while blocking is on
+   (untrusted, the default), empty when the user has trusted the open web.
+   Never greyed out; no colour. */
 #shield .outline { fill: currentColor; }
 #shield[aria-pressed="true"] .outline { fill: none; }
-.field #display, .field #input { padding-left: 54px; padding-right: 32px; }
-/* The active viewer's kind (D176), right of the shield: a web page's globe,
-   a terminal's prompt, or the launcher's empty square, dashed and rounded
-   (the Human's choice: nothing chosen there yet), whichever the active
-   viewer is, one at a time. Greys
-   only, in the muted text grey. */
-.kind { position: absolute; left: 32px; top: 50%; transform: translateY(-50%); z-index: 1; width: 16px; height: 16px;
+.field #display, .field #input { padding-left: 32px; padding-right: 32px; }
+/* The active viewer's kind (D176), at the field's left end: a web page's
+   globe, a terminal's prompt, or the launcher's empty square, dashed and
+   rounded (the Human's choice: nothing chosen there yet), whichever the
+   active viewer is, one at a time. Greys only, in the muted text grey. */
+.kind { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); z-index: 1; width: 16px; height: 16px;
   color: var(--muted); pointer-events: none; }
 /* The notice icon (D141), at the right end of the address field: a notice
    never goes in the field, which holds only the address. It is always
@@ -65,7 +64,7 @@ button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 #notice-live { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 #notice-text { margin: 0; font-size: 13px; line-height: 1.4; user-select: text; overflow-wrap: anywhere; }
 svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-.field { position: relative; flex: 1; min-width: 0; height: 32px; margin-left: 4px; }
+.field { position: relative; flex: 1; min-width: 0; height: 32px; margin: 0 4px; }
 #display, #input { position: absolute; inset: 0; width: 100%; height: 100%; border: 1px solid var(--field-line);
   border-radius: 8px; background: var(--field); color: var(--text); padding: 0 12px; font: inherit; }
 #display { display: flex; align-items: center; white-space: nowrap; overflow: hidden; cursor: text; }
@@ -96,9 +95,15 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 </style>
 </head>
 <body>
+<!-- The bar, left to right (D171): the rows-pane button, Back, Forward,
+     Reload, New, the address field, the shield, Downloads. The document's
+     order is the bar's, so the keyboard reaches them in the order seen. -->
 <nav aria-label="Navigation bar">
-  <button id="menu" type="button" aria-label="Menu" aria-expanded="false">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+  <!-- The rows pane's button (D180): a sidebar, a window outline with a
+       panel down its left side (as Safari's sidebar button), not ☰, which
+       is the menu's on Linux. -->
+  <button id="rows" type="button" aria-label="Rows" title="Rows" aria-expanded="false">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
   </button>
   <button id="back" type="button" aria-label="Back" disabled>
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>
@@ -110,10 +115,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     <svg id="reload-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 4v5h-5"/></svg>
     <svg id="stop-icon" viewBox="0 0 24 24" aria-hidden="true" hidden><path d="M6 6l12 12M18 6L6 18"/></svg>
   </button>
-  <button id="downloads" type="button" aria-label="Downloads" aria-expanded="false">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>
-  </button>
-  <!-- New (D118, D131): always here, left of the field, where the address
+  <!-- New (D118, D171): always here, left of the field, where the address
        it asks for is typed next. -->
   <button id="new" type="button" aria-label="New" title="New">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
@@ -124,15 +126,18 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     <svg id="kind-page" class="kind" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/></svg>
     <svg id="kind-launcher" class="kind" viewBox="0 0 24 24" aria-hidden="true" hidden><rect x="4" y="4" width="16" height="16" rx="4" stroke-dasharray="3 3"/></svg>
     <svg id="kind-terminal" class="kind" viewBox="0 0 24 24" aria-hidden="true" hidden><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M12 15h5"/></svg>
-    <button id="shield" type="button" aria-label="Blocking: click to trust the web" title="Blocking: click to trust the web" aria-pressed="false">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path class="outline" d="M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6z"/></svg>
-    </button>
-    <!-- Last in the field, after the address and the shield, as it is
-         seen at the field's right end: the keyboard reaches it last. -->
+    <!-- Last in the field, after the address, as it is seen at the
+         field's right end: the keyboard reaches it before the shield. -->
     <button id="notice" type="button" aria-label="No notice" title="No notice" aria-expanded="false" disabled>
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5v.01"/></svg>
     </button>
   </div>
+  <button id="shield" type="button" aria-label="Blocking: click to trust the web" title="Blocking: click to trust the web" aria-pressed="false">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path class="outline" d="M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6z"/></svg>
+  </button>
+  <button id="downloads" type="button" aria-label="Downloads" aria-expanded="false">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>
+  </button>
 </nav>
 <div id="notice-live" role="status" aria-live="polite" data-mako-text></div>
 <section id="notice-panel" aria-label="Notice" hidden>
@@ -201,12 +206,12 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     // An address typed over a terminal replaces it with a web page (D42).
     input.placeholder = state.nothingShown ? NOTHING_SHOWN_HINT : state.terminal ? "Type an address to open a page" : "";
     // The active viewer's kind (D176): SVG elements have no `hidden`
-    // property, so the attribute itself is set.
-    // The globe otherwise: a web page, the empty view (nothingShown), and
-    // an error page (refused), whatever it is over.
+    // property, so the attribute itself is set. The globe otherwise: a web
+    // page, the empty view (nothingShown), and an error page (refused),
+    // whatever it is over.
     const kind = state.terminal ? "terminal" : state.emptyPage ? "launcher" : "page";
     for (const k of ["page", "terminal", "launcher"]) $("kind-" + k).toggleAttribute("hidden", k !== kind);
-    $("menu").setAttribute("aria-expanded", String(state.paneOpen));
+    $("rows").setAttribute("aria-expanded", String(state.paneOpen));
     $("back").disabled = !state.canGoBack;
     $("forward").disabled = !state.canGoForward;
     // A terminal's state has no address and is never loading, so this covers it.
@@ -387,7 +392,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   document.addEventListener("pointerdown", hideNotice, true);
   document.addEventListener("keydown", hideNotice, true);
 
-  $("menu").addEventListener("click", () => send({ type: "toggle-pane" }));
+  $("rows").addEventListener("click", () => send({ type: "toggle-pane" }));
   $("downloads").addEventListener("click", () => send({ type: "toggle-downloads" }));
   $("new").addEventListener("click", () => send({ type: "new" }));
   $("back").addEventListener("click", () => send({ type: "back" }));

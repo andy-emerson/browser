@@ -2915,8 +2915,8 @@ impl Browser {
 ## Trust
 
 Trust is one switch for the whole open web, levels 2 and 3 (D154), shown
-by the shield at the left end of the address field, whose click sends
-`toggle-trust` (D131). The browser starts untrusted at every launch, and
+by the shield, a button of the bar right of the address field (D171),
+whose click sends `toggle-trust`. The browser starts untrusted at every launch, and
 the switch is never stored. Each web page's view takes its rules from the
 switch once, when it is made (`Maker::content_view`): untrusted, the block
 lists' rules in force alongside the local-network guard's; trusted, the
@@ -4610,8 +4610,8 @@ the message as a label the tests can wait for. A script of the browser's
 own, not the view's page's, lists each element the page names: by its id,
 or, for an element the page makes many of and gives no id (the pane's rows
 and what is in them, the downloads list's controls), by a `data-mako`
-attribute; for the bar every button too, so the tests can check that none
-sits right of the address field (D131). For each it gives its name (the
+attribute; for the bar every button too, so the tests can check the bar's order
+of controls (D171). For each it gives its name (the
 `data-mako`, or `<tag>#<id>`, as `button#shield`), its rectangle as
 `[x, y, width, height]`, whether it can be seen (it has a size, and
 neither it nor what holds it is hidden or fully transparent), its

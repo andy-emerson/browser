@@ -180,7 +180,11 @@ pub enum FullScreen {
 
 `LoadFailed` is what a platform reports of a page's main-frame load that
 failed (`build_content`): the address that failed, the engine's error as
-it gave it (its domain, as text, its code and its message), and whether
+it gave it (its domain, as text, its code and its message), whether the
+error carries the server's trust that failed (`peer_trust`: macOS's
+`NSURLErrorFailingURLPeerTrustErrorKey`, which tells a refused
+certificate within a generic TLS failure, F10; always false on Linux,
+whose TLS error's code says it), and whether
 the load failed before it committed, while the page shown is still the
 old one. A failure before the commit is the one an error page is shown
 for (D174); one after it leaves the page that committed.
@@ -192,6 +196,7 @@ pub struct LoadFailed {
     pub domain: String,
     pub code: i64,
     pub message: String,
+    pub peer_trust: bool,
     pub before_commit: bool,
 }
 ```
@@ -874,10 +879,10 @@ pub fn build_content_view(
         move |f: crate::wrapper::LoadFailed| {
             testlog::event!(
                 "main-load-failed",
-                { "entry": failed.key.page, "url": f.url, "domain": f.domain, "code": f.code, "before_commit": f.before_commit },
+                { "entry": failed.key.page, "url": f.url, "domain": f.domain, "code": f.code, "peer_trust": f.peer_trust, "before_commit": f.before_commit },
             );
             nav.borrow_mut().failed(&f.url);
-            let shown = ui::failure(&f.domain, f.code).filter(|_| f.before_commit && !f.url.is_empty());
+            let shown = ui::failure(&f.domain, f.code, f.peer_trust).filter(|_| f.before_commit && !f.url.is_empty());
             if let Some(kind) = shown {
                 failed.send(ViewEvent::LoadFailed { url: f.url, kind, message: f.message });
             }

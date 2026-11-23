@@ -190,3 +190,11 @@ Nothing here is in WHY.md until the Human approves it at the review.
   - **Bookmarks:** not dropped. How they'd live in the rows pane is open: a new gate, moved to M6 (the Human, 2026-11-22); no Bookmarks menu until then.
 - **Why:** Familiarity per system; one place to find every command and its key.
 - **Principles:** Familiarity, Simplicity.
+
+### D181. The rows pane's width
+- **Question:** With rows of up to three pages, how wide is the rows pane?
+- **Options:** (A) wider and fixed, about 300 px; (B) resizable by dragging its edge, remembered; (C) 240 px with compact pills (favicon and short title).
+- **Decision** (the Human, 2026-11-22): A, 300 px, fixed, for now.
+- **Why:** The simplest change that gives a row of three room; B is familiar (Safari, Edge, Arc) but adds a handle and a saved setting.
+- **Principles:** Simplicity.
+- **Reopen trigger:** A doesn't work as well as hoped in use; B is the next option.
