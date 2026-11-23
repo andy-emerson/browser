@@ -16086,6 +16086,190 @@ def scenario_load_failure_reload():
     check(f"{label}: the server was asked for it", up.get("paths") == ["/lf-reload"], up.get("paths"))
 
 
+
+def launcher_shown_again(st, after, what):
+    """Waits for e1's launcher view to be opened again and the bar to be in
+    the launcher's state, after `after`; returns (opened, bar state)."""
+    opened = logged(lambda e: e["event"] == "entry-opened" and e["detail"] == {"entry": "e1", "kind": "launcher"},
+                    f"e1's launcher view again ({what})", after=after)
+    empty = opened and logged(lambda e: e["event"] == "address" and e["detail"]["empty"] is True
+                              and e["detail"]["refused"] is False, f"the bar in the launcher's state ({what})",
+                              after=opened["t"])
+    return opened, empty
+
+
+def failed_page(st, url, what):
+    """Types `url` (whose connection is refused) and waits for its error
+    page for e1 and the bar to have run the state holding it; returns the
+    error-page event, or None."""
+    t = st.send("bar", {"type": "navigate", "input": url})
+    shown = logged(is_error_page("e1", url), f"the error page for {what}", after=t)
+    held = shown and logged(field_holds(url), f"the bar to hold {url} ({what})", after=shown["t"])
+    return shown if held and bar_ran(held) else None
+
+
+def refused_over(st, what):
+    """Types "hello" (not an address) over e1 and waits for its refusal's
+    error page and the bar to have run the state holding it; returns the
+    error-page event, or None."""
+    t = st.send("bar", {"type": "navigate", "input": "hello"})
+    shown = logged(is_error_page("e1", "hello"), f"the refusal's error page ({what})", after=t)
+    held = shown and logged(field_holds("hello"), f"the bar to hold hello ({what})", after=shown["t"])
+    return shown if held and bar_ran(held) else None
+
+
+def scenario_error_page_back():
+    """O7 round 3 (D174; Familiarity): where Back goes from an error page is
+    decided when Back is pressed, from what is under the error page then:
+    the page it committed, if it has committed one; else the launcher, if
+    the page was typed on one; else nothing, and Back is greyed. Three runs:
+
+    1. A refused address over a failed new row: nothing selected, an
+       address whose connection is refused makes e1 in a new row, and its
+       load fails; then "hello" typed over its error page. Back is greyed
+       on the refusal's error page too, and a Back message changes nothing
+       (the refusal's page stays; nothing is committed under it).
+    2. A refused address over a failed page from the launcher: New's
+       launcher e1, the address typed there fails, then "hello" over it.
+       Back is not greyed, and goes back to the launcher (e1's launcher view
+       opened again, the bar in the launcher's state, the file holds e1 as a
+       launcher).
+    3. A trust flip over a failed page from the launcher: as 2, but the
+       switch flipped instead of "hello": the page's view is rebuilt and
+       its load fails again (a new error page). Back is still not greyed,
+       and goes back to the launcher.
+
+    Fails on the code before round 3: in 1 Back is enabled on the refusal's
+    page and leaves a blank view; in 2 Back leaves a blank view, not the
+    launcher; in 3 Back is greyed after the flip."""
+    label = "error-page-back"
+    s = {}
+
+    # 1.
+    url1 = REFUSED_PORT_URL.format(what="back-new-row")
+    data1 = WORK / f"epb-1-{time.time_ns()}"
+
+    def drive1(st):
+        if not bar_ready() or not failed_page(st, url1, "the new row's failed load"):
+            return
+        if not refused_over(st, "over the new row"):
+            return
+        bar_rects(st, "epb1 refused")
+        s["back1"] = time.time()
+        handled(st, "bar", {"type": "back"})
+        bar_rects(st, "epb1 after back")
+        s["end1"] = time.time()
+
+    ev = events(steps_run(None, drive1, data_dir=data1))
+    check(f"{label}, 1: on the refusal's error page over a failed new row, Back is greyed (Reload too: a refused "
+          "address has nothing to reload)", buttons_on_error_page(ev, "epb1 refused") == (True, True),
+          buttons_on_error_page(ev, "epb1 refused"))
+    gone = [e for e in ev if s.get("back1") and e["t"] >= s["back1"] and e["event"] == "error-page-gone"]
+    check(f"{label}, 1: a Back message changes nothing: the refusal's error page stays",
+          bool(s.get("end1")) and gone == [] and buttons_on_error_page(ev, "epb1 after back")[0] is True,
+          (gone, buttons_on_error_page(ev, "epb1 after back")))
+
+    # 2. and 3.
+    for n, flip in ((2, False), (3, True)):
+        url = REFUSED_PORT_URL.format(what=f"back-launcher-{n}")
+        data = WORK / f"epb-{n}-{time.time_ns()}"
+        c = s[n] = {}
+
+        def drive(st, url=url, flip=flip, c=c):
+            if not (bar_ready() and handled(st, "bar", {"type": "new"})):
+                return
+            if not logged(lambda e: e["event"] == "entry-opened" and e["detail"] == {"entry": "e1", "kind": "launcher"},
+                          "the launcher's view"):
+                return
+            if not failed_page(st, url, "the launcher's failed load"):
+                return
+            if flip:
+                t = time.time()
+                handled(st, "bar", TOGGLE)
+                again = logged(is_error_page("e1", url), "the error page again, the page's load failing again after "
+                               "the flip", after=t)
+                held = again and logged(field_holds(url), "the bar to hold the address after the flip",
+                                        after=again["t"])
+                if not (held and bar_ran(held)):
+                    return
+                c["again"] = again
+            elif not refused_over(st, "over the launcher's page"):
+                return
+            bar_rects(st, f"epb{n} before back")
+            c["back"], c["gone"] = back_from_refusal(st, "e1", f"run {n}")
+            c["opened"], c["empty"] = launcher_shown_again(st, c["back"], f"run {n}")
+            c["data"] = data
+
+        ev = events(steps_run(None, drive, data_dir=data))
+        what = "a trust flip" if flip else "a refused address"
+        if flip:
+            check(f"{label}, {n}: control: after the flip the page's load fails again, its error page shown anew",
+                  bool(c.get("again")), c.get("again") and c["again"]["detail"])
+        check(f"{label}, {n}: after {what} over a failed page from the launcher, Back is not greyed",
+              buttons_on_error_page(ev, f"epb{n} before back")[0] is False,
+              buttons_on_error_page(ev, f"epb{n} before back"))
+        check(f"{label}, {n}: Back goes back to the launcher (the error page goes, e1's launcher view opens, the bar "
+              "is the launcher's)", bool(c.get("gone")) and bool(c.get("opened")) and bool(c.get("empty")),
+              (c.get("gone"), c.get("opened"), c.get("empty")))
+        nav = read_nav(data)
+        check(f"{label}, {n}: the file holds e1 as a launcher at the end",
+              nav is not None and [(p.get("id"), p.get("kind")) for p in nav_pages(nav)] == [("e1", "launcher")], nav)
+
+
+def scenario_error_page_commit():
+    """O7 round 3 (D174, as WebKit's own error page did): a failed load's
+    error page goes when the page under it commits a page. WebKit loaded
+    its own error page into the view, so the view's next commit replaced
+    it; ours is over the view, so it goes at that commit. e2 (e1, /bright)
+    selected; an address whose connection is refused is typed, and its
+    error page shows over /bright. Then the trust switch is flipped: e1's
+    view is rebuilt and loads its address, /bright (the navigator kept it),
+    which commits. At that commit the error page goes, the bar shows /bright
+    (not refused), and Back is the page's own again: Back from it doesn't
+    throw /bright away. The file holds /bright throughout.
+
+    Fails on the code before round 3: the error page stays over the newly
+    loaded /bright, the field holding the failed address."""
+    reset_server_log()
+    label = "error-page-commit"
+    url = REFUSED_PORT_URL.format(what="commit")
+    data = WORK / f"epc-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", T9_PAGE, "page"), None)])
+    s = {}
+
+    def drive(st):
+        if not bar_ready():
+            return
+        t = time.time()
+        if not (handled(st, "pane", {"type": "select", "row": "e2"}) and finished(T9_PAGE, after=t)
+                and bar_shows(T9_PAGE, after=t)):
+            return
+        if not failed_page(st, url, "the refused connection over /bright"):
+            return
+        s["flip"] = time.time()
+        handled(st, "bar", TOGGLE)
+        s["commit"] = logged(lambda e: e["event"] == "page-load" and e["detail"]["entry"] == "e1"
+                             and e["detail"]["started"] and e["detail"]["url"] == T9_PAGE,
+                             "/bright to commit again in e1's new view", after=s["flip"])
+        s["gone"] = s["commit"] and logged(is_event("error-page-gone", entry="e1"),
+                                           "the error page to go at the commit", after=s["flip"])
+        s["bar"] = s["commit"] and logged(lambda e: e["event"] == "address" and e["detail"]["url"] == T9_PAGE
+                                          and e["detail"]["refused"] is False and e["detail"]["loading"] is False,
+                                          "the bar to show /bright, loaded, not refused", after=s["commit"]["t"])
+
+    log = steps_run(None, drive, data_dir=data)
+    ev = events(log)
+    check(f"{label}: control: after the flip /bright commits again in e1's new view", bool(s.get("commit")),
+          s.get("commit"))
+    check(f"{label}: the error page goes when the page under it commits, and the bar shows /bright, not refused",
+          bool(s.get("gone")) and bool(s.get("bar")), (s.get("gone"), s.get("bar")))
+    errors = [e["detail"]["errors"] for e in ev if e["event"] == "arrange" and s.get("bar") and e["t"] >= s["bar"]["t"]]
+    check(f"{label}: no error page is placed after that", bool(s.get("bar")) and all(not x for x in errors),
+          errors[-1:])
+    nav = read_nav(data)
+    check(f"{label}: the file holds e2 (e1, {T9_PAGE}) at the end",
+          nav is not None and [(p.get("id"), p.get("url")) for p in nav_pages(nav)] == [("e1", T9_PAGE)], nav)
+
 def scenario_no_error_pages():
     """O7 round 1 (D174's evidence gap): the failures the engine shows no
     page for show none here either. e2 (e1, /bright) selected, in turn:
@@ -18527,6 +18711,8 @@ SCENARIOS = {
     "load-failure-launcher": scenario_load_failure_launcher,
     "load-failure-reload": scenario_load_failure_reload,
     "no-error-pages": scenario_no_error_pages,
+    "error-page-back": scenario_error_page_back,
+    "error-page-commit": scenario_error_page_commit,
     "notice-icon": scenario_notice_icon,
     "notice-keyboard": scenario_notice_keyboard,
     "icon-notices": scenario_icon_notices,
