@@ -279,7 +279,10 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
       const box = { left: s.box.left + 2, top: s.box.top + 2, width: s.box.width - 4, height: s.box.height - 4 };
       if (t === own) {
         const at = placeIn(s.el, e.clientX);
-        if (own.pages.length === 1 || own.pages[at].id === drag.id) return null;
+        // The place the page is at now: a move there changes nothing. (Its
+        // row may have changed under the drag; a place it no longer has is
+        // no page.)
+        if (own.pages.length === 1 || (at < own.pages.length && own.pages[at].id === drag.id)) return null;
         return { box, cls: "box", msg: { type: "move-page", page: drag.id, row: t.id, at } };
       }
       if (t.folder !== own.folder) return null;

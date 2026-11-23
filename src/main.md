@@ -2146,7 +2146,7 @@ left may still have events queued, and they are dropped, as a stale view's
 are. Its page saying it is ready is logged (`error-page-ready`), and in a
 test-hooks build the text it shows is read then, with a script of the
 browser's own, not the page's, and logged (`error-page-text`), so the tests
-see what the user reads. A click on it puts the focus on its side, as a
+see what the user reads. A click on it puts the focus on its place in the row, as a
 click on the page under it would (D38).
 
 ```rust

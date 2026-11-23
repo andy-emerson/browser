@@ -552,7 +552,7 @@ user picks what the row becomes. Like a terminal there can be several, one
 in each row New made and the user hasn't chosen for yet, so its messages
 carry its view key (below), through `to`, and become `ViewEvent::Launcher`.
 Its parser is the UI's (`ui::parse_launcher`). Clicks on it are reported
-like a content view's, so a click puts the focus on its side (D38). It
+like a content view's, so a click puts the focus on its place in the row (D38). It
 has the drag listener below as its setup script in a test-hooks build. It takes drops from outside (D118, D143): what one
 carried becomes `ViewEvent::Dropped`, with the same key, and is checked
 in `main.rs`.
@@ -582,7 +582,7 @@ setup script, as the terminal's limits are: `refusal`, the JSON of a
 (`assets/error/error.html`). Its messages carry its key, through `to`,
 and become `ViewEvent::ErrorPage`; its parser is the UI's
 (`ui::parse_error_page`). Clicks on it are reported with the same key, so
-main can put the focus on its side (D38). It takes no drops.
+main can put the focus on its place in the row (D38). It takes no drops.
 
 ```rust
 pub fn build_error_page(container: &Container, to: &ViewSender, refusal: &ui::Refusal) -> wry::Result<WebView> {

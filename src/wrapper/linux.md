@@ -1495,7 +1495,7 @@ pub fn on_close(view: &WebView, on: impl Fn() + 'static) -> CloseWatch {
 ## Full screen
 
 A page may go full screen (D20), but only the page that is shown and has
-the focus: a page out of sight, or the other page of a pair, can't take the
+the focus: a page out of sight, or another page of its row, can't take the
 whole window from the one the user is looking at. WebKit grants a request
 made within about a second and a half of a click or key in the page, so
 without this a page could ask just after the user moved on.
@@ -1880,7 +1880,7 @@ at the page's edge, never drawn over the next page or the bar. `place`,
 the one way a view is moved or sized, moves and sizes its panel with it,
 so the box follows the view when the layout changes, and goes off the
 window with it when its row isn't shown (`wrapper/mod.md`, D30), seen
-again when the row is. The other rows, the other page of a pair, the bar
+again when the row is. The other rows, the other pages of its row, the bar
 and the pane are not under the panel, and stay usable; only that page is
 held.
 
@@ -2597,7 +2597,7 @@ impl Dialogs {
 
 `push` queues a dialog (telling the test log its kind) and settles the
 panel, which shows it if none is showing. The keyboard goes into it only if it was in its page already: a
-dialog from a row that isn't shown, or from the other page of a pair,
+dialog from a row that isn't shown, or from another page of the row,
 doesn't take the keyboard from the page the user is in. It gets the
 keyboard when its page is focused (`focus`).
 

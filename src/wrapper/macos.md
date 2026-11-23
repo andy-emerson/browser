@@ -366,7 +366,7 @@ pub fn guard_presses(_view: &WebView) {}
 Not done on macOS: `set_focusable` does nothing. Whether a `WKWebView` may
 take the keyboard is its `acceptsFirstResponder`, which wry's view class
 decides, so Tab may still move the keyboard out of the focused page, to the
-other page of a pair or to the bar.
+other pages of its row or to the bar.
 
 ```rust
 impl Container {
@@ -2638,7 +2638,7 @@ a sign-in, and OK and Cancel (an alert has OK only).
 The panel belongs to its view, as a subview of it. A row that isn't shown
 has its views moved off the window (`wrapper/mod.md`, D30), so its dialog
 goes with it, unseen, and is seen when the row is shown again; the other
-rows, and the other page of a pair, stay usable meanwhile. Nothing in the
+rows, and the other pages of its row, stay usable meanwhile. Nothing in the
 panel is modal: WebKit's answer, its completion handler, is kept (a copy
 of the block) until the user answers.
 
@@ -3285,7 +3285,7 @@ impl DialogPanel {
 
 `push` queues a dialog and settles the panel, which shows it if none is
 showing. The keyboard goes into it only if it was in its page already: a
-dialog from a row that isn't shown, or from the other page of a pair,
+dialog from a row that isn't shown, or from another page of the row,
 doesn't take the keyboard from the page the user is in. It gets the
 keyboard when its page is focused (`focus`).
 
