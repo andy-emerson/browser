@@ -9042,7 +9042,9 @@ def scenario_pane_ui():
             ("close", 'Close { page: "e3" }', [("e2", "e1", "e5"), ("e4", "e7", None)]),
             ("move", 'Move { row: "e4", to: 0 }', [("e4", "e7", None), ("e2", "e1", "e5")]),
             ("new", "New", None),
-            ("select", 'Select { row: "e2" }', None)]
+            # A pill's click selects its row with the focus on its page
+            # (D176, F14: M5 part 2's T1), so the message names the page.
+            ("select", 'Select { row: "e2", page: Some("e1") }', None)]
     check("pane ui: control: every action was made (its positions were found)", names == [w[0] for w in want], names)
     times = dict(acts)
     order = [w[0] for w in want]
