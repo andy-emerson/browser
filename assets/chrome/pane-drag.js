@@ -9,7 +9,8 @@
 // Called as (state, program), `state` the pane's state as Rust has it now
 // and `program` the step's message: { runs: [run, ...] }, each run one drag
 // from a pane drawn afresh from `state` (any drag left over is ended
-// first). A run is { ops: [op, ...], live: bool } or a sweep or a chase
+// first), or with `fresh: false` from the pane as it is. A run is
+// { ops: [op, ...], live: bool, fresh: bool } or a sweep or a chase
 // (below). Ops:
 //   ["start", name]   dragstart at the centre of the element named (its
 //                     data-mako: "pill e3", "grip e4"), the drag's source.
@@ -124,12 +125,13 @@
   }
   let source = null;
   // The pane drawn afresh from STATE. A drop kept from Rust leaves the
-  // pane waiting for an answer, which holds back a state with the rows as
-  // drawn (STATE's): a state with other rows (none) ends the wait first.
+  // pane waiting for Rust's answer, which holds back STATE (Rust handled
+  // no such drop): a state that says it answers every message, with no
+  // rows, ends the wait first.
   function reset() {
     if (source) fire("dragend", 0, 0, source);
     source = null;
-    window.mako.update({ ...STATE, rows: [] });
+    window.mako.update({ ...STATE, rows: [], handled: Number.MAX_SAFE_INTEGER });
     window.mako.update(STATE);
   }
   function op(o) {
@@ -159,7 +161,7 @@
              ...(o[2] === "drawn" ? { drawn: drawn() } : {}) };
   }
   function ops(r) {
-    reset();
+    if (r.fresh !== false) reset();
     live = r.live === true;
     const out = r.ops.map(op);
     live = false;

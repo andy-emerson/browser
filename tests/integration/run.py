@@ -11681,6 +11681,7 @@ def scenario_pane_drag():
                 if pg["id"] == "e9":
                     pg["title"] = "Changed before the answer"
         answer = rows_now(pane0, [("e4", ["e3", "e5", "e7"]), ("e8", ["e1", "e9", "e11"]), ("e10", ["e13"])])
+        answer["handled"] = 10 ** 9  # Rust's answer: it has handled every message the pane sent
         seen["sent"] = pane_drag(st, "sent", [{"ops": [["start", "pill e1"], ["over", on("pill e9", 0.25)], ["drop", "here"],
                                                        ["update", stale, "drawn"], ["update", answer, "drawn"]]}])
         seen["changed"] = pane_drag(st, "changed", [{"ops": [["start", src], ["over", p], ["update", rows_now(pane0, shape)],
@@ -11699,6 +11700,25 @@ def scenario_pane_drag():
                                           after=t)["detail"])
         seen["rest-b"] = drawn_at_rest("rest-b")
         tests(st, "b", B)
+        # A drop Rust refuses, its answer's rows those drawn: Rust's
+        # state held back from the pane (hold-pane), e7 joins e8 (full),
+        # e1 is dropped onto e8 as the pane draws it (with room: refused),
+        # and e7 goes back to e4 before the answer is let through.
+        t = st.send("hold-pane", True)
+        if logged(is_event("pane-held", held=True), "the pane's state held back", after=t) \
+                and handled(st, "pane", move_page("e7", "e8", 2)):
+            seen["t-refused"] = time.time()
+            seen["refused"] = pane_drag(st, "refused", [{"live": True, "fresh": False, "ops": [
+                ["start", "pill e1"], ["over", on("pill e9", 0.25)], ["drop", "here"]]}])
+            seen["refused-msg"] = logged(lambda e: e["event"] == "pane-message" and e["detail"]["message"].startswith(
+                'MovePage { page: "e1"'), "Rust's handling of the refused drop", after=seen["t-refused"])
+            handled(st, "pane", move_page("e7", "e4", 2))
+            t = time.time()
+            st.send("hold-pane", False)
+            seen["refused-answer"] = logged(lambda e: e["event"] == "pane", "the held answer let through", after=t)
+            t = st.send("pane-rects", "refused-after")
+            seen["refused-after"] = logged(lambda e: e["event"] == "pane-rects" and e["detail"]["label"] == "refused-after",
+                                           "the pane's answer refused-after", after=t)
         # I3, live: e1 held over e9's left quarter, an update of the pane's
         # state given mid-drag (the same rows, e9's title changed), held
         # again and dropped where it was held.
@@ -11723,7 +11743,7 @@ def scenario_pane_drag():
 
     def runs(name):
         return ((seen.get(name) or {}).get("runs") or []) if isinstance(seen.get(name), dict) else []
-    for name in ("rule", "changed", "leave", "sent", "sweep-a", "chase-a", "repeat-a", "still-a", "sweep-b", "chase-b", "repeat-b", "still-b", "live"):
+    for name in ("rule", "changed", "leave", "sent", "refused", "sweep-a", "chase-a", "repeat-a", "still-a", "sweep-b", "chase-b", "repeat-b", "still-b", "live"):
         a = seen.get(name)
         check(f"pane drag: control: the step answered ({name})", bool(runs(name)) and "error" not in a,
               a.get("error") if isinstance(a, dict) else "no answer")
@@ -11768,6 +11788,22 @@ def scenario_pane_drag():
         check(f"pane drag, leaving a join shown, straight {way}: the new row {way == 'up' and 'above' or 'below'} e8 "
               f"shows from the edge band's inner edge on (a quarter of the pill, y {band and round(band, 1)})", ok,
               (ops[1].get("shown") if len(ops) > 1 else None, y, path[first][1] if first is not None else None))
+
+    # A drop Rust refuses: its answer ends the wait, rows unchanged or not.
+    rops = ((runs("refused") or [{}])[0].get("ops")) or []
+    check("pane drag, refused: control: e1 dropped onto e8 (full in Rust's rows, not in the pane's) sends MovePage { e1, e8, 0 }",
+          len(rops) == 3 and rops[2]["sent"] == [move_page("e1", "e8", 0)] and bool(seen.get("refused-msg")),
+          [o.get("sent") for o in rops])
+    ans = (seen.get("refused-answer") or {}).get("detail")
+    check("pane drag, refused: control: Rust's answer has the rows the pane drew (e7 back in e4, e8 e9 | e11)",
+          pane_rows(ans) == [("e4", ["e3", "e5", "e7"]), ("e2", ["e1"]), ("e8", ["e9", "e11"]), ("e10", ["e13"])],
+          pane_rows(ans))
+    items = {i.get("mako"): i for i in ((seen.get("refused-after") or {}).get("detail") or {}).get("items") or []
+             if isinstance(i, dict)}
+    shown_after = [k for k, v in items.items() if k and k.startswith("preview") and v.get("visible")]
+    check("pane drag, refused: Rust's answer ends the wait: the list isn't busy and no preview is left",
+          bool(items) and (items.get("nav#list") or {}).get("busy") is None and not shown_after,
+          ((items.get("nav#list") or {}).get("busy"), shown_after))
 
     # A state before the answer to a drop sent is held, the preview kept;
     # the answer is drawn.
