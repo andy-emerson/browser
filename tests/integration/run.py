@@ -3275,17 +3275,18 @@ def pane_pages(detail):
 
 
 def scenario_chrome_lock():
-    """D7: our own views (the bar, the pane, the launcher New opens (D118),
-    and a terminal made by its Terminal button) each refuse to leave their
-    bundled page. The launcher's page is the build's to name: its refusal is
-    the one from a page other than the other three's."""
+    """D7: our own views (the bar, the pane, the downloads panel (D172), the
+    launcher New opens (D118), and a terminal made by its Terminal button)
+    each refuse to leave their bundled page. The launcher's page is the
+    build's to name: its refusal is the one from a page other than the
+    other four's."""
     reset_server_log()
     made = {}
 
     def three_refusals(st):
         # The exit once each of the three views has refused the navigation.
         made["terminal"] = make_terminal(st)  # D118: New, then the launcher's Terminal button
-        for page in ["/index.html", "/pane.html", "/terminal.html"]:
+        for page in ["/index.html", "/pane.html", "/downloads.html", "/terminal.html"]:
             logged(lambda e: e["event"] == "trusted-navigation-refused" and "chrome-hijack" in e["detail"]["url"]
                    and e["detail"].get("page") == page, f"the {page} view to refuse the navigation")
         logged(lambda e: e["event"] == "trusted-navigation-refused" and "chrome-hijack" in e["detail"]["url"]
@@ -3293,7 +3294,7 @@ def scenario_chrome_lock():
         # The target must never be requested: watched 3 s after the
         # refusals (54ff932: the whole 3 s run, from launch).
         watch_on(time.time(), 3.0)
-    OTHER_VIEWS = ("/index.html", "/pane.html", "/terminal.html")
+    OTHER_VIEWS = ("/index.html", "/pane.html", "/downloads.html", "/terminal.html")
     log = steps_run(None, three_refusals, extra={"MAKO_TEST_CHROME_NAV": "https://public.test:8443/chrome-hijack"})
     ev = events(log)
     check("control: New, then the launcher's Terminal button, made a terminal (D118)",
@@ -3301,7 +3302,8 @@ def scenario_chrome_lock():
     check("the hijack target was never requested", "/chrome-hijack" not in paths(), paths())
     refused = {e["detail"].get("page") for e in ev
                if e["event"] == "trusted-navigation-refused" and "chrome-hijack" in e["detail"]["url"]}
-    for name, page in [("bar", "/index.html"), ("pane", "/pane.html"), ("terminal", "/terminal.html")]:
+    for name, page in [("bar", "/index.html"), ("pane", "/pane.html"), ("downloads panel", "/downloads.html"),
+                       ("terminal", "/terminal.html")]:
         check(f"the {name}'s view refused the navigation", page in refused, sorted(refused))
     check("the launcher's view refused the navigation (D118: it is one of our own views)",
           any(r not in OTHER_VIEWS for r in refused), sorted(refused))
