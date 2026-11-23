@@ -179,9 +179,10 @@ out of the window, so the strip keeps the drag as GTK's implicit grab
 does on Linux. Only the left button drags: `mouseDragged:` is the left
 button's alone (the others have `rightMouseDragged:` and
 `otherMouseDragged:`, which the strip leaves to AppKit). The press and
-the release call nothing, as on Linux, where only motion moves the
+the release move nothing, as on Linux, where only motion moves the
 divider: a press alone would move the divider up to half its width, to
-centre it on the pointer (`ui::Ui::drag_divider`). Both are kept from the
+centre it on the pointer (`ui::Ui::drag_divider`). The press calls
+`on_press`, as on Linux, which closes the downloads panel (D172). Both are kept from the
 content view all the same, which would otherwise hear them (a view
 passes an event it doesn't handle on to its superview). The strip takes
 a press in a window that isn't the key window as well
@@ -208,6 +209,7 @@ views rather than over them.
 ```rust
 struct StripIvars {
     on_drag: Box<dyn Fn(f64)>,
+    on_press: Box<dyn Fn()>,
 }
 ```
 
@@ -248,6 +250,7 @@ define_class!(
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, _event: &NSEvent) {
             resize_cursor().set();
+            (self.ivars().on_press)();
         }
 
         #[unsafe(method(mouseDragged:))]
@@ -291,11 +294,11 @@ doesn't drift until the next `place`.
 
 ```rust
 impl Container {
-    pub fn add_divider(&self, on_drag: impl Fn(f64) + 'static) -> Divider {
+    pub fn add_divider(&self, on_drag: impl Fn(f64) + 'static, on_press: impl Fn() + 'static) -> Divider {
         let mtm = MainThreadMarker::new().expect("the dividers are made on the main thread");
         let parent = unsafe { Retained::retain(self.window.ns_view().cast::<NSView>()) }
             .expect("the window has a content view");
-        let strip = mtm.alloc::<DividerStrip>().set_ivars(StripIvars { on_drag: Box::new(on_drag) });
+        let strip = mtm.alloc::<DividerStrip>().set_ivars(StripIvars { on_drag: Box::new(on_drag), on_press: Box::new(on_press) });
         let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0));
         let strip: Retained<DividerStrip> = unsafe { msg_send![super(strip), initWithFrame: frame] };
         strip.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinYMargin);
@@ -495,15 +498,24 @@ fn add_anchoring(view: &WebView) -> wry::Result<()> {
 ## Which view was clicked
 
 A local event monitor sees every mouse press in the browser's windows
-before AppKit handles it, and reports the ones inside this view's bounds;
-the event goes on unchanged. The monitor holds the view weakly, so a view
+before AppKit handles it, and reports the ones that land on this view:
+AppKit's own hit-test of the window's content view at the press
+(`hitTest:`, given the point in the content view's superview's
+coordinates) finds this view or a view inside it (a dialog's panel). A
+press inside the view's bounds that lands on a view over it (the
+downloads panel, D172, or a divider) is that view's, not the page's; the
+drop targets over a launcher and the bar answer no hit (`Over`), so a
+press there still finds the view under them. The event goes on
+unchanged. The monitor holds the view weakly, so a view
 that is gone is never reported. The first press after the view is gone
 removes the monitor, which then releases its handler; until then the
 monitor costs one check per press. `monitor` holds the monitor for its own
 handler to remove. Seen on a Mac (M5's sessions of 2026-11-21 and 22):
 clicks in a page were reported (`view-clicked` in the test log), and a
 click into the other half of a pair moved the focus to it (step 116).
-Unchecked on a Mac: the monitor's removal after its view goes.
+Unchecked on a Mac: the monitor's removal after its view goes, and the
+hit-test (the review of T3, round 2): that a press on the downloads panel
+over a page is not reported as the page's (manual check, step 96).
 
 ```rust
 pub fn on_click(view: &WebView, on: impl Fn() + 'static) {
@@ -522,14 +534,26 @@ pub fn on_click(view: &WebView, on: impl Fn() + 'static) {
         unsafe {
             let event_window: *mut AnyObject = msg_send![event.as_ref(), window];
             let view_window: *mut AnyObject = msg_send![&*webview, window];
+            if event_window.is_null() || event_window != view_window {
+                return event.as_ptr();
+            }
+            let content: *mut AnyObject = msg_send![event_window, contentView];
+            if content.is_null() {
+                return event.as_ptr();
+            }
             let at: NSPoint = msg_send![event.as_ref(), locationInWindow];
-            let at: NSPoint = msg_send![&*webview, convertPoint: at, fromView: std::ptr::null::<AnyObject>()];
-            let b: NSRect = msg_send![&*webview, bounds];
-            let inside = at.x >= b.origin.x
-                && at.x < b.origin.x + b.size.width
-                && at.y >= b.origin.y
-                && at.y < b.origin.y + b.size.height;
-            if !event_window.is_null() && event_window == view_window && inside {
+            let above: *mut AnyObject = msg_send![content, superview];
+            let at: NSPoint = if above.is_null() {
+                at
+            } else {
+                msg_send![above, convertPoint: at, fromView: std::ptr::null::<AnyObject>()]
+            };
+            let hit: *mut AnyObject = msg_send![content, hitTest: at];
+            let ours = !hit.is_null() && {
+                let within: bool = msg_send![hit, isDescendantOf: &*webview];
+                within
+            };
+            if ours {
                 on();
             }
         }
@@ -3086,10 +3110,41 @@ impl Drop for Asked {
 none showing. A view is an AppKit object of the main thread, so the
 main thread's marker, which AppKit's calls need, is taken from it.
 
+Then it says a dialog was asked, if `on_dialog` gave the view something
+to call (`ASKED`).
+
 ```rust
 fn ask(webview: &WKWebView, asked: Asked) {
     let panel = panel_of(webview).unwrap_or_else(|| DialogPanel::new(webview.mtm(), webview));
     panel.push(asked);
+    let key = webview as *const WKWebView as usize;
+    let on = ASKED.with(|a| {
+        a.borrow().get(&key).filter(|(view, _)| view.load().is_some_and(|v| std::ptr::eq(&*v, webview))).map(|(_, on)| on.clone())
+    });
+    if let Some(on) = on {
+        on();
+    }
+}
+```
+
+`on_dialog` gives a content view what to call each time its page asks a
+dialog (`ask`), as Linux's does. What to call is kept by the view's
+address with the view held weakly, so an entry left by a view that is
+gone, whose address a later view may take, is never called for it; the
+later view's own entry replaces it as that view is built. Entries are not
+taken out when their view goes: one small entry per content view built
+in the run. Unbuilt and unchecked on a Mac (T3's review, round 2).
+
+```rust
+thread_local! {
+    static ASKED: RefCell<std::collections::HashMap<usize, (objc2::rc::Weak<WKWebView>, Rc<dyn Fn()>)>> = RefCell::default();
+}
+
+pub fn on_dialog(view: &WebView, on: impl Fn() + 'static) {
+    let webview: Retained<WKWebView> = Retained::into_super(view.webview());
+    let key = &*webview as *const WKWebView as usize;
+    let entry = (objc2::rc::Weak::from_retained(&webview), Rc::new(on) as Rc<dyn Fn()>);
+    ASKED.with(|a| a.borrow_mut().insert(key, entry));
 }
 ```
 

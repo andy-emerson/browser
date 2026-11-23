@@ -2367,16 +2367,16 @@ pub struct DownloadItem {
 }
 ```
 
-What the downloads panel is sent (and the bar, for its button's state):
-whether the list is open, whether a download can be
+What the downloads panel is sent: whether a download can be
 paused and resumed here (`pause`), which the platform says, and the
 items, newest first. A download can be cancelled on every platform, so
-that isn't sent.
+that isn't sent; nor is whether the panel is open, which is the
+browser's to act on (main shows or hides the panel) and the bar's
+button's to show, and which the panel's page has no use for.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DownloadsState {
-    pub open: bool,
     pub pause: bool,
     pub items: Vec<DownloadItem>,
 }
@@ -2455,7 +2455,7 @@ impl DownloadList {
     }
 
     pub fn state(&self, pause: bool) -> DownloadsState {
-        DownloadsState { open: self.open, pause, items: self.items.clone() }
+        DownloadsState { pause, items: self.items.clone() }
     }
 }
 ```

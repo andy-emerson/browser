@@ -500,7 +500,7 @@ file (`ui::NavigatorFile::read`), logging a damaged file set aside. The
 trust switch starts untrusted, at every launch: it is never stored (D154).
 Then
 it builds the bar, the pane, the downloads panel (D172) and the dividers, each of which sends each
-motion of a drag of it to the event loop with its place, and the downloads, which send what the engine
+motion of a drag of it to the event loop with its place, and a press on it, and the downloads, which send what the engine
 reports of each to the event loop. Generations start at 1.
 
 At launch nothing is selected and nothing runs: the empty view (D54). If
@@ -532,10 +532,15 @@ impl Browser {
         let panel = wrapper::build_downloads(&container, proxy.clone()).expect("downloads panel");
         let dividers = (0..ui::MAX_PAGES - 1)
             .map(|i| {
-                let drag = proxy.clone();
-                container.add_divider(move |x| {
-                    let _ = drag.send_event(AppEvent::Divider(i, x));
-                })
+                let (drag, press) = (proxy.clone(), proxy.clone());
+                container.add_divider(
+                    move |x| {
+                        let _ = drag.send_event(AppEvent::Divider(i, x));
+                    },
+                    move || {
+                        let _ = press.send_event(AppEvent::DividerPressed);
+                    },
+                )
             })
             .collect();
         let report = proxy.clone();
@@ -896,7 +901,9 @@ impl Browser {
             Event::UserEvent(AppEvent::Chrome(message)) => self.handle_chrome(message),
             Event::UserEvent(AppEvent::Pane(message)) => self.handle_pane(message),
             Event::UserEvent(AppEvent::Downloads(message)) => self.handle_downloads(message),
-            Event::UserEvent(AppEvent::PaneClicked) => self.close_downloads(false),
+            Event::UserEvent(AppEvent::PaneClicked) => self.close_downloads(Handover::Kept),
+            Event::UserEvent(AppEvent::DividerPressed) => self.close_downloads(Handover::Page),
+            Event::WindowEvent { event: WindowEvent::Focused(false), .. } => self.close_downloads(Handover::Page),
             Event::UserEvent(AppEvent::BarDropped { item, from_view }) => self.bar_dropped(&item, from_view),
             Event::UserEvent(AppEvent::Divider(divider, x)) => self.drag_divider(divider, x),
             Event::UserEvent(AppEvent::Download { id, event }) => self.download_changed(id, event),
@@ -1017,7 +1024,7 @@ impl Browser {
                 self.apply();
             }
             ChromeMessage::ToggleDownloads {} => self.toggle_downloads(),
-            ChromeMessage::CloseDownloads {} => self.close_downloads(false),
+            ChromeMessage::CloseDownloads {} => self.close_downloads(Handover::Kept),
             ChromeMessage::NoticePanel { open } => self.notice_panel(open),
             ChromeMessage::Navigate { input } => self.navigate_typed(&input),
             ChromeMessage::Back {} => {
@@ -1219,14 +1226,23 @@ it (`wrapper::Downloads`). A message from it is logged as
 
 `close_downloads` closes the panel, if it is open: on Escape, on a press
 in the bar outside the button, and on a press on anything else outside
-it: a page, a terminal, a launcher or an error page (`clicked`), or the
-pane (`AppEvent::PaneClicked`). A press in the panel itself closes
-nothing. Only a change is acted on: the views are arranged and the panel
-and the bar told. The panel had the keyboard (`arrange`), and closing it
-on Escape gives it back to the focused page (`keyboard`), as the
-arrangement does. A press in the bar or the pane has already given that
-view the keyboard, and the arrangement leaves it there: given back to
-the page, it would be taken from the address field just clicked into.
+it: a page, a terminal, a launcher or an error page (`clicked`, which
+closes it itself, under "Events from a page's view"), the pane
+(`AppEvent::PaneClicked`) or a divider (`AppEvent::DividerPressed`); and
+when the window loses the keyboard (as a popover closes when its app is
+left), when a page shown goes full screen (`full_screen_changed`) and
+when a page shown asks a dialog (`ViewEvent::Dialog`), which needs the
+user's attention. A press in the panel itself closes nothing. Only a
+change is acted on: the views are arranged and the panel and the bar
+told. The panel had the keyboard (`arrange`), and where it goes next
+(`Handover`) depends on what closed it. Escape gives it to the Downloads
+button, where it was before the panel opened, for a keyboard user
+(Space or Return opens the panel again). A press in the bar or the pane
+has already given that view the keyboard, and the arrangement leaves it
+there: given back to the page, it would be taken from the address field
+just clicked into. Anything else gives it back to the focused page, as
+an arrangement does (or to the page's dialog, which takes it from
+there).
 
 ```rust
 impl Browser {
@@ -1238,19 +1254,38 @@ impl Browser {
                 ready_once(&mut self.panel_ready, &self.panel);
                 self.push_downloads();
             }
-            ui::DownloadsMessage::Close {} => self.close_downloads(true),
+            ui::DownloadsMessage::Close {} => self.close_downloads(Handover::Button),
             ui::DownloadsMessage::CancelDownload { id } => self.downloads.cancel(id),
             ui::DownloadsMessage::PauseDownload { id } => self.downloads.pause(id),
             ui::DownloadsMessage::ResumeDownload { id } => self.downloads.resume(id),
         }
     }
 
-    fn close_downloads(&mut self, keyboard: bool) {
-        if self.ui.downloads.close() {
-            self.arrange_for(keyboard);
-            self.push_downloads();
+    fn close_downloads(&mut self, to: Handover) {
+        if !self.ui.downloads.close() {
+            return;
+        }
+        self.arrange_for(matches!(to, Handover::Page));
+        self.push_downloads();
+        if let Handover::Button = to {
+            let _ = self.bar.focus();
+            let _ = self.bar.evaluate_script("window.mako && window.mako.focusDownloads();");
         }
     }
+}
+```
+
+Where the keyboard goes as the panel closes, which had it: to the focused
+page, as an arrangement gives it (`Page`); left where the press that
+closed the panel put it (`Kept`); or to the Downloads button
+(`Button`).
+
+```rust
+#[derive(Clone, Copy)]
+enum Handover {
+    Page,
+    Kept,
+    Button,
 }
 ```
 
@@ -1316,7 +1351,10 @@ impl Browser {
 the page's running one. The larger cases have steps of their own, below. A
 change of address, history or loading updates the bar, and records the
 page's address. A title
-change is recorded the same way as an address. A refusal is shown in the
+change is recorded the same way as an address. A dialog asked by a page
+shown closes the downloads panel (D172), the page needing the user's
+attention; one asked by a page in a row not shown waits there, as its
+dialog does, and closes nothing. A refusal is shown in the
 bar, behind its notice icon (D141), only if the page it came from is
 focused: the page went nowhere, so its address stays in the field, and
 the icon says why. A load that failed before it committed, of a kind the
@@ -1337,6 +1375,11 @@ impl Browser {
             ViewEvent::PtyOutput(bytes) => self.handle_output(id, bytes),
             ViewEvent::PtyExited(how) => self.shell_ended(id, how),
             ViewEvent::Clicked => self.clicked(id),
+            ViewEvent::Dialog => {
+                if self.ui.rows.shown().iter().any(|s| s == id) {
+                    self.close_downloads(Handover::Page);
+                }
+            }
             ViewEvent::PageLoad { started, user, url } => self.page_load(id, started, user, &url),
             ViewEvent::UrlChanged => {
                 self.push_bar("");
@@ -1362,7 +1405,8 @@ impl Browser {
 
 A click on one of the selected row's views focuses that page, by its place
 in the row (D38), and the views are arranged again for it; a press on any
-of them closes the downloads panel (`close_downloads`, D172). A click on a view that isn't shown
+of them closes the downloads panel too (D172), in the same arrangement,
+so the page clicked is handed the keyboard once. A click on a view that isn't shown
 changes nothing more. When a shell ends, its terminal closes as its
 close button would close it, removing the page (D41, D53); if it ended in
 an error, the bar says so. A web page that closes its window goes the same
@@ -1378,11 +1422,20 @@ another still open (Q27, `ui::Navigator::close_itself`).
 impl Browser {
     fn clicked(&mut self, id: &str) {
         testlog::event!("view-clicked", { "page": id });
-        self.close_downloads(true);
-        let Some(at) = self.ui.rows.shown().iter().position(|s| s == id) else { return };
+        let closed = self.ui.downloads.close();
+        let Some(at) = self.ui.rows.shown().iter().position(|s| s == id) else {
+            if closed {
+                self.arrange();
+                self.push_downloads();
+            }
+            return;
+        };
         self.ui.rows.click(at);
         self.arrange();
         self.push_bar("");
+        if closed {
+            self.push_downloads();
+        }
     }
 
     fn shell_ended(&mut self, id: &str, how: Ended) {
@@ -2405,7 +2458,7 @@ impl Browser {
                 }
             }
             ViewEvent::Clicked if !slot.is_empty() => self.clicked(slot),
-            ViewEvent::Clicked => self.close_downloads(true),
+            ViewEvent::Clicked => self.close_downloads(Handover::Page),
             _ => {}
         }
     }
@@ -2710,8 +2763,9 @@ impl Browser {
 
 `full_screen_changed` acts on what the page's view reported. Only the page
 `may_full_screen` names gets as far as `Entered`: the platform refuses any
-other's request. Going full screen records the page and arranges the
-views for it; leaving it arranges the views as before. Leaving is the
+other's request. Going full screen records the page, closes the
+downloads panel (D172; the review of T3) and arranges the views for it;
+leaving it arranges the views as before, the panel still closed. Leaving is the
 engine's (`Container::watch_full_screen`).
 
 ```rust
@@ -2720,7 +2774,11 @@ impl Browser {
         match change {
             wrapper::FullScreen::Entered => {
                 self.full_screen = Some(id.to_string());
+                let closed = self.ui.downloads.close();
                 self.arrange();
+                if closed {
+                    self.push_downloads();
+                }
             }
             wrapper::FullScreen::Left => {
                 if self.full_screen.as_deref() == Some(id) {
@@ -2832,18 +2890,18 @@ impl Browser {
 `push_downloads` sends the downloads panel the list's state
 (`ui::DownloadList::state`), with whether the platform can pause and
 resume a download (`wrapper::CAN_PAUSE`; every platform can cancel one),
-and the bar whether it is open, for its button; and logs the state as
-`downloads`. Like the bar's, the state is strings, numbers and flags, and
-can't fail to serialize.
+and the bar whether it is open, for its button; and logs both as
+`downloads` (`open`, with the state's fields). Like the bar's, the state
+is strings, numbers and flags, and can't fail to serialize.
 
 ```rust
 impl Browser {
     fn push_downloads(&self) {
         let state = self.ui.downloads.state(wrapper::CAN_PAUSE);
-        testlog::event!("downloads", state);
+        let open = self.ui.downloads.is_open();
+        testlog::event!("downloads", { "open": open, "pause": state.pause, "items": state.items });
         let json = serde_json::to_string(&state).expect("the downloads' state serializes");
         let _ = self.panel.evaluate_script(&format!("window.mako && window.mako.downloads({json});"));
-        let open = state.open;
         let _ = self.bar.evaluate_script(&format!("window.mako && window.mako.downloadsOpen({open});"));
     }
 }

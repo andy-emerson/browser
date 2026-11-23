@@ -221,6 +221,8 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
       downloadsOpen = open;
       $("downloads").setAttribute("aria-expanded", String(open));
     },
+    // The panel closed on Escape (D172): the keyboard comes back to its button.
+    focusDownloads() { $("downloads").focus(); },
     // The user acted elsewhere (in the side pane, or by a drop on the bar, M5 T12): the notice goes.
     clearNotice() { setNotice(""); },
     // Whether the notice panel is open, as Rust holds it (D141).

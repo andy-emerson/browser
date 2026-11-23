@@ -74,7 +74,7 @@ can't depend on the binary, and so its tests run as unit tests.
 Both modules offer the same items, in the order above: `Container` (with
 its `build`, `dim`, `add_divider`, `set_focusable` and
 `watch_full_screen`), `place`, `raise`, `Divider`
-(with its `place`), `build_content`, `created`, `on_click`, `guard_drags`, `take_drops`, `LOADS_FOLDERS`,
+(with its `place`), `build_content`, `created`, `on_click`, `on_dialog`, `guard_drags`, `take_drops`, `LOADS_FOLDERS`,
 `ContentRules` (with its `add_to` and `remove_from`), `RuleStore`, `rule_store`, `compile_content_rules`,
 `load_content_rules`, `load_content_rules_later`, `forget_content_rules`,
 `content_rule_identifiers`,
@@ -236,9 +236,11 @@ outside dropped on the bar is `BarDropped`: the one item the bar took
 (`bar_drops`, below), a file's address included (M5 Q10), unchecked, and
 whether it came from one of our views (D147; M5 T12).
 
-Besides the views' own, six events come from outside them: `Divider`, sent on every
+Besides the views' own, seven events come from outside them: `Divider`, sent on every
 motion of a drag of a divider, with the divider's place among the row's
 dividers (0 the leftmost) and the pointer's x in the window;
+`DividerPressed`, a press on a divider, which closes the downloads
+panel (D172);
 `Download`, what the engine reports of a download, by the number
 `Downloads` gave it (`ui::DownloadEvent`), which is not a view's event
 because a download outlives the page that started it;
@@ -259,6 +261,7 @@ pub enum AppEvent {
     Pane(PaneMessage),
     Downloads(DownloadsMessage),
     PaneClicked,
+    DividerPressed,
     BarDropped { item: String, from_view: bool },
     View { key: ViewKey, event: ViewEvent },
     Divider(usize, f64),
@@ -306,6 +309,9 @@ What a page's view or shell reports:
 - `Dropped`: what a drag from outside dropped on a launcher (`Drops`,
   D143), unchecked, and whether it came from one of our views (D147).
 - `Clicked`: the user pressed a mouse button on the view.
+- `Dialog`: the page asked a dialog (an alert, a confirm, a prompt or a
+  sign-in box), which the browser now shows over it
+  (`wrapper::on_dialog`).
 - `PageLoad`: a page's load committed (`started`) or finished. For a
   commit, `user` says whether the navigator took it for the commit of a
   navigation the user started (`ViewNavigator::commit`).
@@ -332,6 +338,7 @@ pub enum ViewEvent {
     ErrorPage(ErrorPageMessage),
     Dropped { items: Vec<String>, from_view: bool },
     Clicked,
+    Dialog,
     PageLoad { started: bool, user: bool, url: String },
     Refused(&'static str),
     LoadFailed { url: String, kind: ui::Failure, message: String },
@@ -919,6 +926,7 @@ pub fn build_content_view(
         },
     )?;
     report_clicks(&view, to);
+    report_dialogs(&view, to);
     crate::wrapper::guard_presses(&view);
     Ok(view)
 }
@@ -1630,6 +1638,18 @@ closes the downloads panel (D172).
 fn report_clicks(view: &WebView, to: &ViewSender) {
     let to = to.clone();
     crate::wrapper::on_click(view, move || to.send(ViewEvent::Clicked));
+}
+```
+
+A content view's dialogs are drawn by the platform (`wrapper::on_dialog`
+says when one is asked), and each is sent to the event loop as `Dialog`,
+so a page needing the user's attention closes the downloads panel
+(D172).
+
+```rust
+fn report_dialogs(view: &WebView, to: &ViewSender) {
+    let to = to.clone();
+    crate::wrapper::on_dialog(view, move || to.send(ViewEvent::Dialog));
 }
 ```
 

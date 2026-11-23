@@ -10,12 +10,12 @@
    Greys only, in both schemes, as the bar's. */
 :root {
   --bg: #f4f4f4; --line: #dcdcdc; --text: #1e1e1e; --muted: #5f5f5f; --button: #3e3e3e;
-  --hover: #e6e6e6; --focus: #5e5e5e;
+  --hover: #e6e6e6; --focus: #5e5e5e; --track: #dcdcdc; --fill: #6e6e6e;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #242424; --line: #3c3c3c; --text: #ededed; --muted: #a4a4a4; --button: #d6d6d6;
-    --hover: #333333; --focus: #a4a4a4;
+    --hover: #333333; --focus: #a4a4a4; --track: #3c3c3c; --fill: #b4b4b4;
   }
 }
 * { box-sizing: border-box; }
@@ -30,6 +30,10 @@ li:last-child { border-bottom: 0; }
 .what { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.2; }
 .status { color: var(--muted); font-size: 12px; line-height: 1.2; }
+/* Each download's progress bar (the approved mockup): a 4 px rounded
+   track, filled darker as the bytes arrive. Greys only. */
+.track { height: 4px; border-radius: 2px; background: var(--track); overflow: hidden; }
+.fill { height: 100%; width: 0; border-radius: 2px; background: var(--fill); }
 button { height: 28px; padding: 0 8px; border: 0; border-radius: 6px; background: transparent; color: var(--button);
   font: inherit; font-size: 12px; cursor: pointer; }
 button:hover:not(:disabled) { background: var(--hover); }
@@ -85,12 +89,19 @@ button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
     name.className = "name";
     const status = document.createElement("span");
     status.className = "status";
-    what.append(name, status);
+    const track = document.createElement("div");
+    track.className = "track";
+    track.dataset.mako = `progress-${id}`;
+    const fill = document.createElement("div");
+    fill.className = "fill";
+    fill.dataset.mako = `fill-${id}`;
+    track.append(fill);
+    what.append(name, track, status);
     const pause = list.pause ? control("Pause", "pause-download", id) : null;
     const resume = list.pause ? control("Resume", "resume-download", id) : null;
     const cancel = control("Cancel", "cancel-download", id);
     li.append(what, ...[pause, resume].filter(Boolean), cancel);
-    const r = { li, name, status, pause, resume, cancel };
+    const r = { li, name, status, fill, pause, resume, cancel };
     rows.set(id, r);
     return r;
   }
@@ -108,6 +119,10 @@ button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
       set(r.name, "title", item.path ?? "");
       const got = item.total ? `${size(item.received)} of ${size(item.total)}` : size(item.received);
       set(r.status, "textContent", STATES[item.state] ?? (item.state === "paused" ? `Paused, ${got}` : got));
+      // How much has arrived of the whole; full once finished; empty while
+      // the whole isn't known.
+      const part = item.state === "finished" ? 1 : item.total ? Math.min(1, item.received / item.total) : 0;
+      set(r.fill.style, "width", `${(part * 100).toFixed(2)}%`);
       if (r.pause) set(r.pause, "disabled", item.state !== "running");
       if (r.resume) set(r.resume, "disabled", item.state !== "paused");
       set(r.cancel, "disabled", !(item.state === "running" || item.state === "paused"));
@@ -123,11 +138,21 @@ button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
   };
 
   // Escape closes the panel (D172). The panel has the keyboard while it is
-  // open (main.md, arrange), so Escape comes here.
+  // open (main.md, arrange), so Escape comes here. Tab and Shift+Tab go
+  // round its buttons that can be pressed and stay in the panel, as in a
+  // popover: from the last, Tab goes to the first, and from the first (or
+  // from none) Shift+Tab to the last.
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       e.preventDefault();
       send({ type: "close" });
+    } else if (e.key === "Tab" || e.code === "Tab" || e.keyCode === 9) {
+      e.preventDefault();
+      const buttons = [...document.querySelectorAll("button")].filter((b) => !b.disabled);
+      if (!buttons.length) return;
+      const at = buttons.indexOf(document.activeElement);
+      const next = e.shiftKey ? (at <= 0 ? buttons.length - 1 : at - 1) : (at + 1) % buttons.length;
+      buttons[next].focus();
     }
   });
   // The panel never takes a drop (D7, D45).

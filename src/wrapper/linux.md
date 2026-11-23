@@ -235,6 +235,10 @@ acts on a motion or a leave only while that button is held, as the event's
 state says, so a pointer passing over it, or a drag with another button,
 does nothing.
 
+`on_press` is called for a press of any button on the strip, which moves
+nothing (a press alone isn't a drag); main closes the downloads panel on
+it (D172).
+
 The x is taken from the pointer's position on the screen, less the
 container's, rather than from the event's position in the strip, because
 the strip itself moves. The container has no window of its own, so its
@@ -243,8 +247,12 @@ position.
 
 ```rust
 impl Container {
-    pub fn add_divider(&self, on_drag: impl Fn(f64) + 'static) -> Divider {
+    pub fn add_divider(&self, on_drag: impl Fn(f64) + 'static, on_press: impl Fn() + 'static) -> Divider {
         let strip = new_strip();
+        strip.connect_button_press_event(move |_, _| {
+            on_press();
+            glib::Propagation::Stop
+        });
         let fixed = self.fixed.clone();
         let moved = Rc::new(move |state: gdk::ModifierType, root_x: f64| {
             if !state.contains(gdk::ModifierType::BUTTON1_MASK) {
@@ -275,7 +283,8 @@ The strip is a `gtk::EventBox`, with a GDK window of its own, so it gets
 the pointer's events, and a `col-resize` cursor. A press of any button on
 it starts GTK's implicit grab, so the strip keeps getting the pointer's
 events until the button is released, even while the pointer is over a
-content view (spike T3).
+content view (spike T3). The press itself is kept from what is under the
+strip (`add_divider` stops it there).
 
 ```rust
 fn new_strip() -> gtk::EventBox {
@@ -291,7 +300,6 @@ fn new_strip() -> gtk::EventBox {
             window.set_cursor(gdk::Cursor::from_name(&window.display(), "col-resize").as_ref());
         }
     });
-    strip.connect_button_press_event(|_, _| glib::Propagation::Stop);
     strip
 }
 ```
@@ -636,6 +644,18 @@ pub fn on_click(view: &WebView, on: impl Fn() + 'static) {
         on();
         glib::Propagation::Proceed
     });
+}
+```
+
+`on_dialog` gives a content view's dialogs what to call each time the
+page asks one (`push`), once it is queued and the panel settled; a view
+with no dialogs (a trusted view) is never asked one.
+
+```rust
+pub fn on_dialog(view: &WebView, on: impl Fn() + 'static) {
+    if let Some(dialogs) = dialogs_of(&view.webview()) {
+        *dialogs.asked.borrow_mut() = Some(Rc::new(on));
+    }
 }
 ```
 
@@ -2359,7 +2379,8 @@ placed (`at`, the `Fixed`'s coordinates and the view's size) and whether
 on the window (`seen`: its row is shown), the dialogs
 in the order they were asked, the panel while any is queued, the shown
 dialog's widgets, the view's click handler (`on_click`), which a press
-on the panel calls as a press on the page would, and whether `main.rs`
+on the panel calls as a press on the page would, what to call when a
+dialog is asked (`on_dialog`), and whether `main.rs`
 wants the view able to take the keyboard (`focusable`; it can only while
 no panel is over it), the committed page's host (`page_host`), and the
 view's trust (`trusted`, under which its sign-in passwords are kept). The first dialog is
@@ -2377,6 +2398,7 @@ struct Dialogs {
     panel: RefCell<Option<gtk::Layout>>,
     shown: RefCell<Option<Shown>>,
     clicked: RefCell<Option<Rc<dyn Fn()>>>,
+    asked: RefCell<Option<Rc<dyn Fn()>>>,
     focusable: Cell<bool>,
     page_host: RefCell<Option<String>>,
     trusted: bool,
@@ -2452,6 +2474,7 @@ fn watch_dialogs(view: &WebView, fixed: &gtk::Fixed, trusted: bool) {
         panel: RefCell::new(None),
         shown: RefCell::new(None),
         clicked: RefCell::new(None),
+        asked: RefCell::new(None),
         focusable: Cell::new(webview.can_focus()),
         page_host: RefCell::new(None),
         trusted,
@@ -2669,7 +2692,8 @@ impl Dialogs {
 ```
 
 `push` queues a dialog (telling the test log its kind) and settles the
-panel, which shows it if none is showing. The keyboard goes into it only if it was in its page already: a
+panel, which shows it if none is showing, and then says a dialog was
+asked (`on_dialog`). The keyboard goes into it only if it was in its page already: a
 dialog from a row that isn't shown, or from another page of the row,
 doesn't take the keyboard from the page the user is in. It gets the
 keyboard when its page is focused (`focus`).
@@ -2686,6 +2710,10 @@ impl Dialogs {
         self.queue.borrow_mut().push_back(asked);
         let focused = self.webview.upgrade().is_some_and(|w| w.is_focus()) || self.holds_focus();
         self.settle(focused);
+        let asked = self.asked.borrow().clone();
+        if let Some(asked) = asked {
+            asked();
+        }
     }
 }
 ```
