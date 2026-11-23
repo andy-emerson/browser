@@ -95,14 +95,14 @@ impl Container {
 ### Dimming
 
 Dimming (D56) is not done on macOS: `dim` does nothing, so the unfocused
-view of a pair looks like the focused one. An overlay that lets clicks
+views of a row look like the focused one. An overlay that lets clicks
 through to the view below needs an `NSView` subclass of our own whose
 `hitTest:` returns nil, made as the dialogs' panel is ("Dialogs"), with
 AppKit's bindings (`objc2-app-kit`, a dependency); not built yet.
 
 ```rust
 impl Container {
-    pub fn dim(&self, _over: Option<Rect>) {}
+    pub fn dim(&self, _over: &[Rect]) {}
 }
 ```
 
@@ -117,8 +117,8 @@ pub fn place(_view: &WebView, _x: i32, _y: i32, _width: i32, _height: i32, _seen
 
 ### The divider
 
-Not done on macOS: the divider of a pair (D39) isn't shown and can't be
-dragged, so a pair stays split 50/50. `add_divider` never calls `on_drag`,
+Not done on macOS: the dividers of a row (D39, D177) aren't shown and
+can't be dragged, so a row stays split in equal shares. `add_divider` never calls `on_drag`,
 and `place` does nothing. Doing it needs an `NSView` subclass of our own
 with `mouseDown:`, `mouseDragged:` and `mouseUp:`, as for dimming, above;
 not built yet. Unchecked on a Mac.
@@ -368,7 +368,7 @@ pub fn guard_presses(_view: &WebView) {}
 Not done on macOS: `set_focusable` does nothing. Whether a `WKWebView` may
 take the keyboard is its `acceptsFirstResponder`, which wry's view class
 decides, so Tab may still move the keyboard out of the focused page, to the
-other page of a pair or to the bar.
+other pages of its row or to the bar.
 
 ```rust
 impl Container {
@@ -2697,7 +2697,7 @@ a sign-in, and OK and Cancel (an alert has OK only).
 The panel belongs to its view, as a subview of it. A row that isn't shown
 has its views moved off the window (`wrapper/mod.md`, D30), so its dialog
 goes with it, unseen, and is seen when the row is shown again; the other
-rows, and the other page of a pair, stay usable meanwhile. Nothing in the
+rows, and the other pages of its row, stay usable meanwhile. Nothing in the
 panel is modal: WebKit's answer, its completion handler, is kept (a copy
 of the block) until the user answers.
 
@@ -3344,7 +3344,7 @@ impl DialogPanel {
 
 `push` queues a dialog and settles the panel, which shows it if none is
 showing. The keyboard goes into it only if it was in its page already: a
-dialog from a row that isn't shown, or from the other page of a pair,
+dialog from a row that isn't shown, or from another page of the row,
 doesn't take the keyboard from the page the user is in. It gets the
 keyboard when its page is focused (`focus`).
 

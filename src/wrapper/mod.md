@@ -16,8 +16,8 @@ the same way everywhere lives behind this boundary, in one module per
 platform (D49). Each platform's document takes these in this order:
 
 - the **container** the views are placed in, how a view is moved and
-  sized inside it, the dimming of an unfocused view, and the divider
-  between the two pages of a pair;
+  sized inside it, the dimming of an unfocused view, and the dividers
+  between a row's pages;
 - **building a content view**, with the engine's report of the main
   frame's failed load (`LoadFailed`), a new page's view built for the page
   that opened it (`created`), and the anchoring script in the engine's
@@ -230,7 +230,8 @@ outside dropped on the bar is `BarDropped`: the one item the bar took
 whether it came from one of our views (D147; M5 T12).
 
 Besides the views' own, six events come from outside them: `Divider`, sent on every
-motion of a drag of the divider, with the pointer's x in the window;
+motion of a drag of a divider, with the divider's place among the row's
+dividers (0 the leftmost) and the pointer's x in the window;
 `Download`, what the engine reports of a download, by the number
 `Downloads` gave it (`ui::DownloadEvent`), which is not a view's event
 because a download outlives the page that started it;
@@ -251,7 +252,7 @@ pub enum AppEvent {
     Pane(PaneMessage),
     BarDropped { item: String, from_view: bool },
     View { key: ViewKey, event: ViewEvent },
-    Divider(f64),
+    Divider(usize, f64),
     Download { id: u64, event: DownloadEvent },
     Born,
     Quit,
@@ -574,7 +575,7 @@ user picks what the row becomes. Like a terminal there can be several, one
 in each row New made and the user hasn't chosen for yet, so its messages
 carry its view key (below), through `to`, and become `ViewEvent::Launcher`.
 Its parser is the UI's (`ui::parse_launcher`). Clicks on it are reported
-like a content view's, so a click puts the focus on its side (D38). It
+like a content view's, so a click puts the focus on its place in the row (D38). It
 has the drag listener below as its setup script in a test-hooks build. It takes drops from outside (D118, D143): what one
 carried becomes `ViewEvent::Dropped`, with the same key, and is checked
 in `main.rs`.
@@ -604,7 +605,7 @@ setup script, as the terminal's limits are: `refusal`, the JSON of a
 (`assets/error/error.html`). Its messages carry its key, through `to`,
 and become `ViewEvent::ErrorPage`; its parser is the UI's
 (`ui::parse_error_page`). Clicks on it are reported with the same key, so
-main can put the focus on its side (D38). It takes no drops.
+main can put the focus on its place in the row (D38). It takes no drops.
 
 ```rust
 pub fn build_error_page(container: &Container, to: &ViewSender, refusal: &ui::Refusal) -> wry::Result<WebView> {

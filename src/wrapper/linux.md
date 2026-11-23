@@ -33,8 +33,8 @@ whether it is loading (`is_loading`), and when the main frame's load fails
 
 GTK also reports what wry doesn't: which view was clicked (spike T2), and
 drags with the widget they started in (spike T1). Focus is GTK's, and the
-dimming of an unfocused view is painted by GTK, and the divider of a pair
-is a GTK widget (spike T3).
+dimming of an unfocused view is painted by GTK, and each divider between
+a row's pages is a GTK widget (spike T3).
 
 Everything here runs on the GTK main thread, the one tao's event loop runs
 on.
@@ -74,7 +74,7 @@ that holds the focus (under "Keeping the focus").
 ```rust
 pub struct Container {
     fixed: gtk::Fixed,
-    dim: Rc<Cell<Option<Rect>>>,
+    dim: Rc<RefCell<Vec<Rect>>>,
     focused: Focused,
 }
 ```
@@ -103,44 +103,45 @@ impl Container {
 
 ### Dimming
 
-The dimming (D56) is a rectangle painted 50% black over the unfocused view
-of a pair. It is not a widget: the `Fixed`'s own drawing paints it, after
+The dimming (D56) is a rectangle painted 50% black over each unfocused view
+of a row of two or three. It is not a widget: the `Fixed`'s own drawing paints it, after
 the views have drawn, so it lies over them, and there is nothing under the
 pointer but the view. A widget there (until D148 it was a `gtk::Box`)
 lets clicks through, having no window of its own (spike T3), but not
 drops: GTK finds a drop's widget as the topmost widget under the pointer,
 which was the box, and then looks only up its parents, which don't
 include the view, so a drop on the dimmed half reached nothing (B42). Now
-a drop on either half reaches that half (D148).
+a drop on any page of the row reaches that page (D148).
 
 `new_dim` connects the painting, after the `Fixed`'s own `draw` handler,
-which draws the views, and returns the rectangle it paints, which starts
-empty.
+which draws the views, and returns the rectangles it paints, which start
+as none.
 
 ```rust
-fn new_dim(fixed: &gtk::Fixed) -> Rc<Cell<Option<Rect>>> {
-    let dim: Rc<Cell<Option<Rect>>> = Rc::default();
+fn new_dim(fixed: &gtk::Fixed) -> Rc<RefCell<Vec<Rect>>> {
+    let dim: Rc<RefCell<Vec<Rect>>> = Rc::default();
     let over = dim.clone();
     fixed.connect_local("draw", true, move |args| {
         let cr = args[1].get::<gtk::cairo::Context>().expect("draw is given a cairo context");
-        if let Some(r) = over.get() {
-            cr.set_source_rgba(0.0, 0.0, 0.0, 0.5);
+        cr.set_source_rgba(0.0, 0.0, 0.0, 0.5);
+        for r in over.borrow().iter() {
             cr.rectangle(r.x as f64, r.y as f64, r.width as f64, r.height as f64);
-            let _ = cr.fill();
         }
+        let _ = cr.fill();
         Some(false.to_value())
     });
     dim
 }
 ```
 
-`dim` sets the rectangle to paint, or none, and has the `Fixed` drawn
-again where it changed.
+`dim` sets the rectangles to paint, none for none, and has the `Fixed`
+drawn again where they changed.
 
 ```rust
 impl Container {
-    pub fn dim(&self, over: Option<Rect>) {
-        if self.dim.replace(over) != over {
+    pub fn dim(&self, over: &[Rect]) {
+        if *self.dim.borrow() != over {
+            *self.dim.borrow_mut() = over.to_vec();
             self.fixed.queue_draw();
         }
     }
@@ -174,9 +175,10 @@ pub fn place(view: &WebView, x: i32, y: i32, width: i32, height: i32, seen: bool
 
 ### The divider
 
-The divider between the two pages of a pair (D39) is a strip in the
-container: a GTK widget rather than a web view, which `place` puts over a
-rectangle, or hides.
+A divider between two neighbouring pages of a row (D39, D177) is a strip in
+the container: a GTK widget rather than a web view, which `place` puts
+over a rectangle, or hides. Main makes one for each place a divider can
+be, two for rows of three.
 
 ```rust
 pub struct Divider {
@@ -1526,7 +1528,7 @@ pub fn on_close(view: &WebView, on: impl Fn() + 'static) -> CloseWatch {
 ## Full screen
 
 A page may go full screen (D20), but only the page that is shown and has
-the focus: a page out of sight, or the other page of a pair, can't take the
+the focus: a page out of sight, or another page of its row, can't take the
 whole window from the one the user is looking at. WebKit grants a request
 made within about a second and a half of a click or key in the page, so
 without this a page could ask just after the user moved on.
@@ -1911,7 +1913,7 @@ at the page's edge, never drawn over the next page or the bar. `place`,
 the one way a view is moved or sized, moves and sizes its panel with it,
 so the box follows the view when the layout changes, and goes off the
 window with it when its row isn't shown (`wrapper/mod.md`, D30), seen
-again when the row is. The other rows, the other page of a pair, the bar
+again when the row is. The other rows, the other pages of its row, the bar
 and the pane are not under the panel, and stay usable; only that page is
 held.
 
@@ -2629,7 +2631,7 @@ impl Dialogs {
 
 `push` queues a dialog (telling the test log its kind) and settles the
 panel, which shows it if none is showing. The keyboard goes into it only if it was in its page already: a
-dialog from a row that isn't shown, or from the other page of a pair,
+dialog from a row that isn't shown, or from another page of the row,
 doesn't take the keyboard from the page the user is in. It gets the
 keyboard when its page is focused (`focus`).
 
