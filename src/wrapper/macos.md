@@ -95,6 +95,12 @@ registered types, passes over it (as for `Over`, below; unchecked on a
 Mac). No other view is dimmed (D176); the dimming D56 described was never
 built on macOS.
 
+The downloads panel (D172) is drawn above the outline (the
+coordinator's ruling, T3): main raises the panel after the outline is
+set (`wrapper::raise`), so the outline, put on top here, goes back under
+it; there is nothing to leave out of its drawing (`keep_clear`, which
+Linux needs, does nothing here). Unchecked on a Mac.
+
 One outline view is made, the first time there is an outline, in the
 window's content view (tao's `ns_view`, the view wry builds every web
 view into). Each time the outline is set it is put above every other
@@ -128,6 +134,8 @@ impl Container {
     pub fn build(&self, builder: WebViewBuilder) -> wry::Result<WebView> {
         builder.build_as_child(&*self.window)
     }
+
+    pub fn keep_clear(&self, _clear: Option<Rect>) {}
 
     pub fn outline(&self, outline: Option<Outline>) {
         use tao::platform::macos::WindowExtMacOS;

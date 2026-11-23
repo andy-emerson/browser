@@ -2622,7 +2622,8 @@ outlined in grey (`ui::Ui::outline`, drawn by `Container::outline`, D176),
 and nothing else is marked or dimmed; and the focused page is given the
 keyboard (or, for the launcher, the bar: `Running::focus`), or its error
 page is, when it shows one. The arrangement's log gives the outline's
-place (`outline`). While the downloads panel is open (D172) the
+place (`outline`). The downloads panel, when shown, is drawn above the
+outline (`draw_outline`). While the downloads panel is open (D172) the
 panel has the keyboard instead, so Escape closes it and Tab reaches its
 controls (logged as `downloads-focus`); a press anywhere outside it closes
 it, and the next arrangement gives the keyboard back, unless it is told
@@ -2662,8 +2663,7 @@ impl Browser {
         self.place_pages(&shown, &a.pages, a.area, focus.as_ref());
         let errors = self.place_refusals(&shown, &a.pages, a.area, shown.is_empty().then_some(a.area));
         self.allow_full_screen(focus.clone().filter(|f| !self.refusals.contains_key(f)));
-        let outline = self.ui.outline(&a, self.active_background());
-        self.container.outline(outline);
+        let outline = self.draw_outline(&a);
         testlog::event!(
             "arrange",
             {
@@ -2877,9 +2877,29 @@ impl Browser {
         }
         let (w, h) = size(&self.window);
         let a = self.ui.layout(w, h);
-        let outline = self.ui.outline(&a, self.active_background());
-        self.container.outline(outline);
+        let outline = self.draw_outline(&a);
         testlog::event!("outline", { "rect": rect_json(outline.map(|o| o.rect)), "grey": outline.map(|o| o.grey) });
+    }
+}
+```
+
+`draw_outline` sets the outline for an arrangement, and keeps the
+downloads panel, when it is shown, drawn above it (the coordinator's
+ruling, T3): the outline leaves the panel's place out
+(`Container::keep_clear`, which Linux's painting needs), and the panel
+is raised again after the outline is set (`wrapper::raise`, which
+macOS needs: its outline is a view put on top of the others each time).
+
+```rust
+impl Browser {
+    fn draw_outline(&self, a: &ui::Arrangement) -> Option<ui::Outline> {
+        let outline = self.ui.outline(a, self.active_background());
+        self.container.outline(outline);
+        self.container.keep_clear(a.downloads);
+        if a.downloads.is_some() {
+            wrapper::raise(&self.panel);
+        }
+        outline
     }
 }
 ```

@@ -74,7 +74,8 @@ Besides the views, the container holds the active viewer's outline
 ```rust
 pub struct Container {
     fixed: gtk::Fixed,
-    outline: Rc<Cell<Option<Outline>>>,
+    outline: Painted<Outline>,
+    clear: Painted<Rect>,
     focused: Focused,
 }
 ```
@@ -90,9 +91,9 @@ impl Container {
         let vbox = window.default_vbox().expect("tao provides a default vbox");
         vbox.pack_start(&fixed, true, true, 0);
         fixed.show_all();
-        let outline = new_outline(&fixed);
+        let (outline, clear) = new_outline(&fixed);
         let focused = hold_focus(window);
-        Container { fixed, outline, focused }
+        Container { fixed, outline, clear, focused }
     }
 
     pub fn build(&self, builder: WebViewBuilder) -> wry::Result<WebView> {
@@ -112,26 +113,47 @@ drops meant for the view: GTK finds a drop's widget as the topmost widget
 under the pointer and then looks only up its parents (B42, found with the
 dimming that was here before, D148). No other view is dimmed (D176).
 
+Painted over the views, it would be painted over the downloads panel too
+(D172), the one view that lies over a page: the panel is the browser's
+own, drawn above the page and its outline (the coordinator's ruling, T3).
+So while the panel is shown its place is left out of the painting
+(`clear`): a clip of the whole container less that rectangle, by the
+even-odd rule.
+
 `new_outline` connects the painting, after the `Fixed`'s own `draw`
 handler, which draws the views, and returns the outline it paints, which
-starts as none.
+starts as none, and the place it leaves out, none to start.
+
+`Painted` is what the painting reads and the container sets: the outline,
+or the place left out, or none.
 
 ```rust
-fn new_outline(fixed: &gtk::Fixed) -> Rc<Cell<Option<Outline>>> {
-    let outline: Rc<Cell<Option<Outline>>> = Rc::default();
-    let shown = outline.clone();
+type Painted<T> = Rc<Cell<Option<T>>>;
+
+fn new_outline(fixed: &gtk::Fixed) -> (Painted<Outline>, Painted<Rect>) {
+    let outline: Painted<Outline> = Rc::default();
+    let clear: Painted<Rect> = Rc::default();
+    let (shown, kept) = (outline.clone(), clear.clone());
     fixed.connect_local("draw", true, move |args| {
         let cr = args[1].get::<gtk::cairo::Context>().expect("draw is given a cairo context");
-        if let Some(o) = shown.get() {
-            cr.set_source_rgb(o.grey, o.grey, o.grey);
-            for (x, y, w, h) in bands(o.rect, mako::ui::OUTLINE_WIDTH as f64) {
-                cr.rectangle(x, y, w, h);
-            }
-            let _ = cr.fill();
+        let Some(o) = shown.get() else { return Some(false.to_value()) };
+        if let Some(c) = kept.get() {
+            let a = args[0].get::<gtk::Fixed>().expect("draw is the Fixed's").allocation();
+            cr.set_fill_rule(gtk::cairo::FillRule::EvenOdd);
+            cr.rectangle(0.0, 0.0, a.width() as f64, a.height() as f64);
+            cr.rectangle(c.x as f64, c.y as f64, c.width as f64, c.height as f64);
+            cr.clip();
+            cr.set_fill_rule(gtk::cairo::FillRule::Winding);
         }
+        cr.set_source_rgb(o.grey, o.grey, o.grey);
+        for (x, y, w, h) in bands(o.rect, mako::ui::OUTLINE_WIDTH as f64) {
+            cr.rectangle(x, y, w, h);
+        }
+        let _ = cr.fill();
+        cr.reset_clip();
         Some(false.to_value())
     });
-    outline
+    (outline, clear)
 }
 ```
 
@@ -147,11 +169,19 @@ fn bands(r: Rect, b: f64) -> [(f64, f64, f64, f64); 4] {
 }
 ```
 
-`outline` sets the outline to paint, none for none, and has the `Fixed`
-drawn again where it changed.
+`outline` sets the outline to paint, none for none, and `keep_clear` the
+place it leaves out, the shown downloads panel's or none; each has the
+`Fixed` drawn again where it changed.
 
 ```rust
 impl Container {
+    pub fn keep_clear(&self, clear: Option<Rect>) {
+        if self.clear.get() != clear {
+            self.clear.set(clear);
+            self.fixed.queue_draw();
+        }
+    }
+
     pub fn outline(&self, outline: Option<Outline>) {
         if self.outline.get() != outline {
             self.outline.set(outline);
