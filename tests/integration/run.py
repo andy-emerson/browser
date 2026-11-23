@@ -23401,6 +23401,420 @@ def scenario_favicons():
           bool(c.get("icon 6")) and any(p.startswith("/icon/kept.png") for p in asked), asked)
 
 
+# M5 part 2 T9 part b, written before its code (D180, D169, D166): the
+# settings. Settings… (Ctrl+, on Linux; ⌘, on the Mac, in the Mako menu)
+# opens the settings page, one of the browser's own pages, as the viewer
+# of a new row (as Chrome and Firefox show theirs in a tab), or selects
+# the one already open. It holds D180's settings, kept in settings.toml
+# in the data folder beside navigator.toml: the Home address (empty for
+# the launcher), the Downloads folder (with Choose…, the system's folder
+# chooser), the Default zoom (T5's steps), Terminal: Option as Meta (the
+# Mac's only) and the block lists' Check for updates now with when they
+# last updated. The events the scenarios read, as the code is to log
+# them:
+#   entry-opened {entry, kind: "settings"}  the settings page's view made
+#   settings-ready {entry}                  its page loaded
+#   settings-message {message}              a message from it handled (Debug)
+#   settings {entry, home, downloads, zoom, option_as_meta, lists_updated,
+#             checking, notice}             the state sent to the page
+#   settings-saved {} / settings-save-failed {error}
+#   settings-damaged {problems}             at launch, a file not wholly read
+#   view-zoom {entry, level}                a page's view set to its zoom as made
+#   folder-chooser {state}                  "open", "closed" (with "path",
+#                                           null when cancelled) or "hook"
+#   blocklist-update {trigger: "settings"}  Check for updates now's round
+# The test hooks: the `settings` step target, a message as if from the
+# settings page (parse_settings), and `settings-rects`, its elements as
+# log_rects gives them; MAKO_TEST_FOLDER_CHOICE, a JSON list of folders
+# the chooser answers in turn, as if chosen, before the real chooser
+# shows once they run out.
+
+SETTINGS_HOME = "http://localhost:8080/settings-home"
+NOT_AN_ADDRESS = "Not an address. Type a web address, such as example.com"  # ui::Refused::NotAnAddress.reason()
+
+
+def settings_step(st, message):
+    """Sends the settings page's message `message` (the `settings` step)
+    and waits for the browser to have handled it (settings-message, its
+    Debug form matched as the bar's are, step_message)."""
+    t = st.send("settings", message)
+    own = step_message(message)
+    return logged(lambda e: e["event"] == "settings-message" and own(e["detail"]["message"]),
+                  f"the settings page's {message.get('type')} handled", after=t)
+
+
+def settings_state(after, pred=lambda d: True, what="the settings page's state"):
+    """The `settings` state sent to the page at or after `after` that
+    `pred` holds for: its detail, or None."""
+    e = logged(lambda e: e["event"] == "settings" and pred(e["detail"]), what, after=after)
+    return e and e["detail"]
+
+
+def settings_items(st, label):
+    """Sends ["settings-rects", label] and waits for its answer: {name:
+    item}, by the name bar_item_name gives (`input#home`), or None."""
+    t = st.send("settings-rects", label)
+    e = logged(lambda e: e["event"] == "settings-rects" and e["detail"]["label"] == label,
+               f"the settings page's elements ({label})", after=t)
+    items = e and e["detail"]["items"]
+    return {bar_item_name(i): i for i in items if isinstance(i, dict)} if isinstance(items, list) else None
+
+
+def open_settings_key(what, after=None):
+    """Presses Ctrl+, and waits for the command; returns its time, or None."""
+    t = time.time()
+    xdo("key", "ctrl+comma")
+    return t if logged(is_command("settings"), f"Settings… from Ctrl+, ({what})", after=after or t) else None
+
+
+def settings_opened(after, what):
+    """Waits for a settings page's view to be made and its page ready;
+    returns its page id, or None."""
+    made = logged(is_event("entry-opened", kind="settings"), f"the settings page made ({what})", after=after)
+    entry = made and made["detail"]["entry"]
+    return entry if entry and logged(is_event("settings-ready", entry=entry), f"the settings page ready ({what})",
+                                     after=made["t"]) else None
+
+
+def settings_file(data):
+    try:
+        return (data / "settings.toml").read_text()
+    except OSError:
+        return None
+
+
+def scenario_settings():
+    """M5 part 2 T9b (D180): Settings… and the settings page, on Linux.
+
+    1. Rows from a file: e2 (e1, /find A). Ctrl+, with the page holding
+       the keyboard opens the settings page in a new row, selected and
+       focused, and the bar says so (its `settings` flag); Ctrl+, again,
+       there and from row e2, makes no second one but selects it. It
+       starts at the defaults: home empty (the launcher), the system's
+       Downloads folder, zoom 1, and Option as Meta not shown (the Mac's
+       only).
+    2. A Home address that isn't one ("hello") is refused with the address
+       field's own words, the old value kept and nothing saved; a valid
+       one is kept and saved to settings.toml. Home on the settings page
+       then opens it there, as if typed; New is still the launcher
+       (D169: Home isn't New), and Home on that launcher opens the
+       address in its place.
+    3. Default zoom 1.25: the page open (A, e1) keeps its zoom (no new
+       width, no view set again); a page opened after (B) is made at 1.25
+       and its width follows.
+    4. Choose… for the downloads folder (MAKO_TEST_FOLDER_CHOICE): /proc,
+       which can't be written to, is refused with a notice and the folder
+       kept; a writable folder is taken and saved, and the next download
+       lands in it. With the hook's answers used up, the system's folder
+       chooser opens on the display; Escape cancels it, and the folder
+       stays.
+    5. A relaunch reads settings.toml back: the page shows the same home,
+       zoom and folder; Home on a launcher opens the address.
+    6. A settings.toml with a bad zoom: the other values read, the zoom
+       at its default, the file left as it was, and the pane says so.
+
+    What fails on the code before T9b: there is no Settings… command, no
+    settings page and no settings.toml (every step from 1 on)."""
+    reset_server_log()
+    label = "settings"
+    home_dir, system_folder = downloads_home()
+    chosen = WORK / f"settings-chosen-{time.time_ns()}"
+    chosen.mkdir()
+    data = WORK / f"settings-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", FIND_A, "page"), None)])
+    seen = {}
+
+    def run1(st):
+        wid = window_id()
+        t = time.time()
+        if not (wid and bar_ready() and handled(st, "pane", {"type": "select", "row": "e2"})
+                and logged(loaded("e1"), "A to load", after=t) and find_report("A", "loaded", "1", "A's first report", t)):
+            return
+        seen["a0"] = int(find_reports("A", "w")[-1])
+        t = time.time()
+        xdo("mousemove", "--window", wid, *map(str, IN_PAGE), "click", "1")
+        if not logged(is_event("view-clicked", page="e1"), "the click on A", after=t):
+            return
+        # 1. Opened by its key, once.
+        t = open_settings_key("from a page")
+        entry = t and settings_opened(t, "Ctrl+,")
+        if not entry:
+            return
+        seen["entry"] = entry
+        seen["arrange"] = logged(lambda e: e["event"] == "arrange" and e["detail"]["focus"] == entry,
+                                 "the settings page focused", after=t)
+        seen["bar"] = logged(lambda e: e["event"] == "address" and e["detail"].get("settings") is True,
+                             "the bar told the settings page", after=t)
+        seen["first"] = settings_state(t, lambda d: d.get("entry") == entry, "the settings page's first state")
+        seen["items"] = settings_items(st, "settings first")
+        t = open_settings_key("on the settings page")
+        if t:
+            watch_on(t, 1.0)  # the subject: no second settings page in that span
+        if not handled(st, "pane", {"type": "select", "row": "e2"}):
+            return
+        t = open_settings_key("from row e2")
+        seen["again"] = t and logged(lambda e: e["event"] == "arrange" and e["detail"]["focus"] == entry,
+                                     "the same settings page selected again", after=t)
+        seen["t_once_end"] = time.time()
+        # 2. The Home address.
+        seen["t_refuse"] = time.time()
+        if not settings_step(st, {"type": "home", "address": "hello"}):
+            return
+        seen["refused"] = settings_state(seen["t_refuse"], lambda d: d.get("notice"), "the refusal shown")
+        seen["refused items"] = settings_items(st, "settings refused")
+        seen["file refused"] = settings_file(data)
+        t = time.time()
+        if not settings_step(st, {"type": "home", "address": SETTINGS_HOME}):
+            return
+        seen["taken"] = settings_state(t, lambda d: d.get("home") == SETTINGS_HOME, "the home address taken")
+        seen["saved home"] = logged(is_event("settings-saved"), "settings.toml written", after=t)
+        seen["file home"] = settings_file(data)
+        t = time.time()
+        if not handled(st, "bar", {"type": "home"}):
+            return
+        seen["home here"] = logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                                   and e["detail"]["entry"] == entry and e["detail"]["url"] == SETTINGS_HOME,
+                                   "Home opening the address in the settings page's place", after=t)
+        t = time.time()
+        xdo("key", "ctrl+t")
+        made = logged(lambda e: e["event"] == "entry-opened" and e["detail"]["kind"] == "launcher", "New's launcher", after=t)
+        seen["new launcher"] = made and made["detail"]["entry"]
+        if not (made and logged(is_event("launcher-ready", entry=made["detail"]["entry"]), "the launcher ready", after=t)):
+            return
+        t = time.time()
+        if not handled(st, "bar", {"type": "home"}):
+            return
+        seen["home launcher"] = logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                                       and e["detail"]["entry"] == seen["new launcher"]
+                                       and e["detail"]["url"] == SETTINGS_HOME,
+                                       "Home opening the address in the launcher's place", after=t)
+        # 3. The default zoom.
+        t = open_settings_key("for the zoom")
+        entry2 = t and settings_opened(t, "again, for the zoom")
+        if not entry2:
+            return
+        seen["t_zoom"] = t = time.time()
+        if not settings_step(st, {"type": "zoom", "level": 1.25}):
+            return
+        seen["zoom"] = settings_state(t, lambda d: d.get("zoom") == 1.25, "the default zoom taken")
+        t = time.time()
+        xdo("key", "ctrl+t")
+        made = logged(lambda e: e["event"] == "entry-opened" and e["detail"]["kind"] == "launcher", "a launcher for B",
+                      after=t)
+        if not (made and logged(is_event("launcher-ready", entry=made["detail"]["entry"]), "B's launcher ready", after=t)):
+            return
+        b = made["detail"]["entry"]
+        t = time.time()
+        st.send("bar", {"type": "navigate", "input": FIND_B})
+        seen["b zoom"] = logged(is_event("view-zoom", entry=b), "B's view set to its zoom", after=t)
+        want = round(seen["a0"] / 1.25)
+        seen["b w"] = find_report("B", "w", lambda v: abs(int(v) - want) <= 2, f"B's width about {want}", t)
+        seen["t_zoom_end"] = time.time()
+        if not handled(st, "pane", {"type": "select", "row": "e2"}):
+            return
+        watch_on(time.time(), 1.0)  # A shown again: no new width may come
+        seen["a after"] = find_reports("A", "w", seen["t_zoom"])
+        # 4. The downloads folder.
+        t = open_settings_key("for the downloads folder")
+        if not (t and logged(lambda e: e["event"] == "arrange" and e["detail"]["focus"] == entry2,
+                             "the settings page selected again", after=t)):
+            return
+        t = time.time()
+        if not settings_step(st, {"type": "choose-downloads"}):
+            return
+        seen["proc"] = settings_state(t, lambda d: d.get("notice"), "/proc refused")
+        t = time.time()
+        if not settings_step(st, {"type": "choose-downloads"}):
+            return
+        seen["chosen"] = settings_state(t, lambda d: d.get("downloads") == str(chosen), "the chosen folder taken")
+        seen["file chosen"] = settings_file(data)
+        seen["download"] = download(st, dl_url("file", "settings.txt", 3000, "S"), "a download after the choice")
+        t = open_settings_key("for the real chooser")
+        entry3 = t and settings_opened(t, "for the real chooser")
+        if not entry3:
+            return
+        t = time.time()
+        if not settings_step(st, {"type": "choose-downloads"}):
+            return
+        seen["chooser open"] = logged(is_event("folder-chooser", state="open"), "the real chooser run", after=t)
+
+        def choosers():
+            return xdo("search", "--onlyvisible", "--name", "Downloads Folder").split()
+        seen["chooser window"] = seen["chooser open"] and wait_until(choosers, "the folder chooser on the display", x=True)
+        if not seen["chooser window"]:
+            return
+        xdo("windowfocus", "--sync", seen["chooser window"][0])
+        t = time.time()
+        xdo("key", "Escape")
+        seen["chooser closed"] = logged(is_event("folder-chooser", state="closed"), "the chooser closed", after=t)
+        seen["chooser gone"] = wait_until(lambda: not choosers(), "the chooser off the display", x=True)
+        watch_on(time.time(), 0.5)  # the subject: no change of folder after a cancel
+        seen["after cancel"] = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "settings" and e["t"] >= t]
+        seen["end1"] = time.time()
+
+    log = steps_run(None, run1, data_dir=data, extra={"HOME": str(home_dir),
+                                                      "MAKO_TEST_FOLDER_CHOICE": json.dumps(["/proc", str(chosen)])})
+    ev = events(log)
+    entry = seen.get("entry")
+    check(f"{label}: control: every step of the first run was reached", seen.get("end1") is not None, sorted(seen))
+    check(f"{label}: Ctrl+, opens the settings page in a new row, focused",
+          bool(entry) and bool(seen.get("arrange")), seen.get("arrange") and seen["arrange"]["detail"])
+    check(f"{label}: the bar shows the settings page as the active viewer", bool(seen.get("bar")))
+    made = [e["detail"]["entry"] for e in ev if e["event"] == "entry-opened" and e["detail"]["kind"] == "settings"
+            and seen.get("t_once_end") and e["t"] < seen["t_once_end"]]
+    check(f"{label}: Ctrl+, again makes no second settings page, and selects the one open",
+          made == [entry] and bool(seen.get("again")), made)
+    first = seen.get("first") or {}
+    check(f"{label}: it starts at the defaults: home the launcher, zoom 1, the system's Downloads folder, Option off",
+          first.get("home") == "" and first.get("zoom") == 1.0 and first.get("downloads") == str(system_folder)
+          and first.get("option_as_meta") is False, first)
+    items = seen.get("items") or {}
+    for name in ("input#home", "select#zoom", "button#choose-downloads", "button#check-lists"):
+        check(f"{label}: the page has {name}, shown", (items.get(name) or {}).get("visible") is True, sorted(items))
+    check(f"{label}: Option as Meta isn't shown on Linux (the Mac's only)",
+          (items.get("div#option-row") or {}).get("visible") is False, items.get("div#option-row"))
+    refused = seen.get("refused") or {}
+    check(f"{label}: a Home address that isn't one is refused with the address field's words, the old value kept",
+          refused.get("notice") == NOT_AN_ADDRESS and refused.get("home") == "", refused)
+    note = (seen.get("refused items") or {}).get("p#home-notice") or {}
+    check(f"{label}: ... and the page shows the notice", note.get("visible") is True and note.get("text") == NOT_AN_ADDRESS,
+          note)
+    check(f"{label}: ... and nothing is saved", seen.get("file refused") is None, seen.get("file refused"))
+    check(f"{label}: a valid Home address is kept and saved in settings.toml",
+          bool(seen.get("taken")) and bool(seen.get("saved home"))
+          and f'home = "{SETTINGS_HOME}"' in (seen.get("file home") or ""), seen.get("file home"))
+    check(f"{label}: Home opens the address, as if typed, in the active viewer's place", bool(seen.get("home here")))
+    check(f"{label}: New is still the launcher (D169: Home isn't New)", bool(seen.get("new launcher")))
+    check(f"{label}: Home on that launcher opens the address there", bool(seen.get("home launcher")))
+    check(f"{label}: the default zoom is taken", bool(seen.get("zoom")), seen.get("zoom"))
+    bz = seen.get("b zoom")
+    check(f"{label}: a page opened after is made at the new default", bool(bz) and bz["detail"]["level"] == 1.25
+          and bool(seen.get("b w")), (bz and bz["detail"], seen.get("b w")))
+    a_set = [e["detail"] for e in ev if e["event"] == "view-zoom" and e["detail"]["entry"] == "e1"
+             and seen.get("t_zoom") and e["t"] >= seen["t_zoom"]]
+    check(f"{label}: the page already open keeps its zoom (no new width, its view not set again)",
+          seen.get("a after") == [] and a_set == [], (seen.get("a after"), a_set))
+    proc = seen.get("proc") or {}
+    check(f"{label}: a folder that can't be written to is refused, the folder kept",
+          bool(proc.get("notice")) and proc.get("downloads") == str(system_folder), proc)
+    check(f"{label}: a writable folder is taken and saved", bool(seen.get("chosen"))
+          and f'downloads = "{chosen}"' in (seen.get("file chosen") or ""), seen.get("file chosen"))
+    it = seen.get("download") or {}
+    check(f"{label}: the next download lands in the chosen folder", under(it.get("path"), chosen)
+          and file_text(it.get("path")) == dl_body("S", 3000), it.get("path"))
+    check(f"{label}: with the hook's answers used up, the system's folder chooser opens", bool(seen.get("chooser window")))
+    closed = seen.get("chooser closed")
+    check(f"{label}: Escape cancels it, and the folder stays", bool(closed) and closed["detail"].get("path") is None
+          and bool(seen.get("chooser gone"))
+          and all(d.get("downloads") == str(chosen) for d in seen.get("after cancel") or []),
+          (closed and closed["detail"], seen.get("after cancel")))
+
+    # 5. A relaunch.
+    again = {}
+
+    def run2(st):
+        if not bar_ready():
+            return
+        t = open_settings_key("after a relaunch")
+        entry = t and settings_opened(t, "after a relaunch")
+        again["state"] = entry and settings_state(t, lambda d: d.get("entry") == entry, "the settings read back")
+        t = time.time()
+        xdo("key", "ctrl+t")
+        made = logged(lambda e: e["event"] == "entry-opened" and e["detail"]["kind"] == "launcher", "a launcher", after=t)
+        if not (made and logged(is_event("launcher-ready", entry=made["detail"]["entry"]), "the launcher ready", after=t)):
+            return
+        t = time.time()
+        if handled(st, "bar", {"type": "home"}):
+            again["home"] = finished(SETTINGS_HOME, after=t)
+
+    steps_run(None, run2, data_dir=data, extra={"HOME": str(home_dir)})
+    s2 = again.get("state") or {}
+    check(f"{label}: after a relaunch the settings are read back from settings.toml",
+          s2.get("home") == SETTINGS_HOME and s2.get("zoom") == 1.25 and s2.get("downloads") == str(chosen), s2)
+    check(f"{label}: ... and Home opens the address set", bool(again.get("home")))
+
+    # 6. A damaged value.
+    bad = WORK / f"settings-bad-{time.time_ns()}"
+    bad.mkdir()
+    text = f'version = 1\nhome = "{SETTINGS_HOME}"\nzoom = 1.3\n'
+    (bad / "settings.toml").write_text(text)
+    damaged = {}
+
+    def run3(st):
+        if not bar_ready():
+            return
+        damaged["pane"] = logged(lambda e: e["event"] == "pane" and "settings" in (e["detail"].get("notice") or "").lower(),
+                                 "the pane's notice about the settings")
+        t = open_settings_key("with a damaged file")
+        entry = t and settings_opened(t, "with a damaged file")
+        damaged["state"] = entry and settings_state(t, lambda d: d.get("entry") == entry, "the settings read")
+
+    ev3 = events(steps_run(None, run3, data_dir=bad))
+    logged_damage = [e["detail"] for e in ev3 if e["event"] == "settings-damaged"]
+    s3 = damaged.get("state") or {}
+    check(f"{label}: a bad value falls back alone: the zoom at its default, the home address kept",
+          s3.get("zoom") == 1.0 and s3.get("home") == SETTINGS_HOME, s3)
+    check(f"{label}: ... the damage is logged and the pane says so", bool(logged_damage) and bool(damaged.get("pane")),
+          logged_damage)
+    check(f"{label}: ... and the file is left as it was", settings_file(bad) == text, settings_file(bad))
+
+
+def scenario_settings_lists():
+    """M5 part 2 T9b (D180, D103): the block lists' Check for updates now,
+    on the settings page. A first launch downloads the lists (the test
+    server standing in for EasyList); the settings page shows when they
+    last updated. Check for updates now asks the server about both lists
+    at once, though neither is due (their expiry is days off), through
+    the browser's own updater (a conditional request each, sending back
+    the validators); while it runs the page says it is checking; the
+    server's 304s restart the lists' checks, and the page shows the new
+    time. No timer: the page changes as the updater's answers come.
+
+    What fails on the code before T9b: there is no settings page."""
+    reset_server_log()
+    label = "settings lists"
+    name = f"sl-{time.time_ns()}"
+    write_lists(name)
+    r = {}
+    with RealListHosts():
+        def drive(st):
+            r["installed"] = installed_after(0)
+            if not (r["installed"] and bar_ready()):
+                return
+            t = open_settings_key("for the lists")
+            entry = t and settings_opened(t, "for the lists")
+            r["before"] = entry and settings_state(t, lambda d: d.get("entry") == entry and d.get("lists_updated"),
+                                                   "the lists' last update shown")
+            if not r["before"]:
+                return
+            r["t"] = t = time.time()
+            if not settings_step(st, {"type": "check-lists"}):
+                return
+            r["update"] = logged(is_event("blocklist-update", trigger="settings"), "the updater's round", after=t)
+            r["checking"] = settings_state(t, lambda d: d.get("checking") is True, "the page told it is checking")
+            r["asked"] = wait_lists_asked(name, after=t, what="both lists asked about")
+            r["unchanged"] = [logged(is_event("blocklist-unchanged", list=f), f"{f} found unchanged", after=t)
+                              for f in LIST_FILES]
+            r["after"] = settings_state(t, lambda d: d.get("checking") is False
+                                        and (d.get("lists_updated") or 0) > r["before"]["lists_updated"],
+                                        "the new time shown")
+            r["items"] = settings_items(st, "settings lists")
+        steps_run(None, drive, extra={"MAKO_TEST_LIST_BASE": list_base(name)})
+    check(f"{label}: control: the lists were installed at launch", bool(r.get("installed")))
+    check(f"{label}: the page shows when the lists last updated", bool(r.get("before")), r.get("before"))
+    u = r.get("update") and r["update"]["detail"]
+    check(f"{label}: Check for updates now runs the updater on both lists, though neither is due",
+          bool(u) and sorted(u.get("asked") or []) == LIST_FILES, u)
+    check(f"{label}: ... the page says it is checking while it runs", bool(r.get("checking")))
+    asked = r.get("asked") or []
+    check(f"{label}: ... with a conditional request for each", len(asked) >= 2
+          and all(e.get("inm") or e.get("ims") for e in asked), asked)
+    check(f"{label}: ... the server's answers reach the lists", all(r.get("unchanged") or [None]))
+    check(f"{label}: ... and the page shows the new time", bool(r.get("after")), r.get("after"))
+    shown = (r.get("items") or {}).get("p#lists-updated") or {}
+    check(f"{label}: ... in its text", shown.get("visible") is True and bool(shown.get("text")), shown)
+
+
 SCENARIOS = {
     "lifecycle": scenario_lifecycle,
     "logind-wake": scenario_logind_wake,
@@ -23515,6 +23929,8 @@ SCENARIOS = {
     "bar-drops": scenario_bar_drops,
     "new-on-bar": scenario_new_on_bar,
     "home": scenario_home,
+    "settings": scenario_settings,
+    "settings-lists": scenario_settings_lists,
     "blocklists": scenario_blocklists,
     "blocklists-document": scenario_blocklists_document,
     "blocklists-popups": scenario_blocklists_popups,
