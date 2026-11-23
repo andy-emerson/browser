@@ -1806,7 +1806,12 @@ class El {
     return i > 0 ? c[i - 1] : null;
   }
 }
-class Other {}
+// An embedded frame's element, as the script sees one (its instanceof
+// tests), outside every link.
+class Other {
+  constructor() { this.parentElement = null; this.isConnected = true; }
+  closest() { return null; }
+}
 const env = () => {
   const listeners = [];
   const html = new El('html'), body = new El('body', html);
@@ -1979,6 +1984,19 @@ for (const tag of ['a', 'form']) {
     return s.press(A);
   });
 }
+scenario('back_same_pixel_other_element', () => {
+  const s = env(), A = s.el('div'), B = s.el('div');
+  away(s, A);
+  s.fire('mouseover', { target: B });
+  return s.press(B);
+});
+scenario('back_same_pixel_out_of_its_link', () => {
+  const s = env(), L = s.el('a'), A = s.el('div', L);
+  away(s, A);
+  A.parentElement = s.body;
+  s.fire('mouseover', { target: A });
+  return s.press(A);
+});
 scenario('back_same_pixel_after_rewrite', () => {
   const s = env(), A = s.el('div');
   away(s, A);

@@ -16922,18 +16922,40 @@ def reshow_run(case):
 RESHOW_TRIES = 4  # runs of a resting case, for one in which the crossing reached the page
 
 
+def reshow_outcome(case, label, got):
+    """The checks of a reshow_run's clicks: in moved and still the click
+    lands on the link and follows it; in the swaps the still click and
+    right click reach nothing and only the 1 px moved click's link
+    (#swap) is followed."""
+    c, nav = got.get("click"), got.get("nav") or []
+    if case in ("moved", "still"):
+        check(f"{label}: the click lands on the link (the page's first click report is on #l)",
+              c is not None and c.get("on") == "l" and c.get("n") == "1" and c.get("downs") == "1", c)
+        check(f"{label}: ... and the link is followed", [q.get("on") for q in nav] == ["l"], nav)
+        return
+    moved = c is not None and num(c, "cx") == got.get("mx")
+    check(f"{label}: the still click and right click reach none of the page's handlers "
+          "(its first click report is the moved click's, counting one mousedown, one pointerdown, "
+          "one mouseup, no contextmenu)",
+          moved and c.get("on") == "swap" and c.get("n") == "1" and c.get("downs") == "1"
+          and c.get("pdowns") == "1" and c.get("ups") == "1" and c.get("ctx") == "0", c)
+    check(f"{label}: no link is followed but the moved click's (#swap)", [q.get("on") for q in nav] == ["swap"], nav)
+
+
 def reshow_crossed(case, label):
     """reshow_run(case), again until the page saw the crossing (its
     mouseout and mouseover, reshow_run's `crossing`), at most RESHOW_TRIES
     times: sometimes the whole crossing doesn't reach WebKit, and a run
     without it shows nothing of the take-back. Each run without it is
-    said; the control check fails if none had it."""
+    said, and its clicks are still checked (reshow_outcome), so that a run
+    again can't hide another fault; the control fails if none had it."""
     for i in range(RESHOW_TRIES):
         got = reshow_run(case)
         if got.get("crossing") or not got.get("ready"):
             break
         print(f"     (no crossing) {label}: run {i + 1} of {RESHOW_TRIES}: the page saw no mouseout and mouseover "
               "at the resting point; this run shows nothing of the take-back")
+        reshow_outcome(case, f"{label}, run {i + 1} without the crossing", got)
     check(f"{label}: control: the page saw the crossing (a mouseout with no relatedTarget at the resting point, "
           f"then a mouseover there), in one of at most {RESHOW_TRIES} runs", got.get("crossing") is True,
           got.get("crossing"))
@@ -16997,6 +17019,11 @@ def scenario_anchor_sim():
                                               "page put in a link while the pointer was out: a press is stopped"),
         ("back_same_pixel_newly_in_form", False, "the pointer back at the same pixel on the same element, which the "
                                                  "page put in a form while the pointer was out: a press is stopped"),
+        ("back_same_pixel_other_element", False, "the pointer back at the same pixel on another element (the same "
+                                                 "parent, the same links): a press is stopped"),
+        ("back_same_pixel_out_of_its_link", False, "the pointer back at the same pixel on the same element, which the "
+                                                   "page took out of its link while the pointer was out: a press is "
+                                                   "stopped"),
         ("back_same_pixel_after_rewrite", False, "the document rewritten (document.open(), the copy going on) while "
                                                  "the pointer was out: what was kept is dropped, and a press back at "
                                                  "the same pixel on the same element is stopped"),
@@ -17024,24 +17051,13 @@ def scenario_reshow_click():
         got = reshow_run(case) if case == "moved" else reshow_crossed(case, label)
         check(f"{label}: control: the page loaded and saw the pointer on its link", bool(got.get("ready")),
               got.get("ready"))
-        c, nav = got.get("click"), got.get("nav") or []
-        check(f"{label}: the click lands on the link (the page's first click report is on #l)",
-              c is not None and c.get("on") == "l" and c.get("n") == "1" and c.get("downs") == "1", c)
-        check(f"{label}: ... and the link is followed", [q.get("on") for q in nav] == ["l"], nav)
+        reshow_outcome(case, label, got)
     for case, when in (("still-swap", "after the switch"), ("hidden-swap", "while its row wasn't shown")):
         label = f"click guard, row shown again, the link replaced under the still pointer {when}"
         got = reshow_crossed(case, label)
         check(f"{label}: control: the page loaded, saw the pointer and made its swap",
               bool(got.get("ready")) and bool(got.get("settled")), got)
-        c, nav = got.get("click"), got.get("nav") or []
-        moved = c is not None and num(c, "cx") == got.get("mx")
-        check(f"{label}: the still click and right click reach none of the page's handlers "
-              "(its first click report is the moved click's, counting one mousedown, one pointerdown, "
-              "one mouseup, no contextmenu)",
-              moved and c.get("on") == "swap" and c.get("n") == "1" and c.get("downs") == "1"
-              and c.get("pdowns") == "1" and c.get("ups") == "1" and c.get("ctx") == "0", c)
-        check(f"{label}: no link is followed but the moved click's (#swap)", [q.get("on") for q in nav] == ["swap"],
-              nav)
+        reshow_outcome(case, label, got)
 
 
 def scenario_own_anchoring():
