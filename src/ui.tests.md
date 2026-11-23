@@ -7826,7 +7826,13 @@ either end as the engine's search wraps (WebKitGTK gives a count but not
 which match is current, so the bar counts the moves the engine answered,
 as WebKit itself counts them, `FindController::findString`). Each answer
 names the text it was for: one for a text since replaced (the user typed
-on) is dropped. A count past the limit is WebKit's
+on) is dropped. The page's selection is reported too (`Selected`): the
+engine's find selects each match it moves to, and a selection that
+isn't the text searched means the user, or WebKit itself (seen in round
+1: a caret the page had before, put back after a relayout), moved it
+off the match, and the next move starts from there; the bar then keeps
+no place, and says only how many matches there are, until the next
+search. A count past the limit is WebKit's
 `kWKMoreThanMaximumMatchCount`, `u32::MAX`, and the bar then says only
 that there are more than 1000, as WebKit then keeps no place either.
 Where the engine gives no count (WKWebView), a match found shows nothing.
@@ -7856,6 +7862,23 @@ fn the_find_bar_says_what_the_engine_answered() {
     assert_eq!(f.status(), "3 of 3", "and before the first");
     f.answer(found("apple", Next, false));
     assert_eq!(f.status(), "No matches", "the engine found none any more");
+
+    let selected = |text: &str| FindAnswer::Selected { text: text.into() };
+    f.search("apple");
+    f.answer(counted("apple", 3));
+    f.answer(selected(""));
+    f.answer(found("apple", Search, true));
+    f.answer(selected("Apple"));
+    assert_eq!(f.status(), "1 of 3", "the engine's own selection of the match, in any case");
+    f.answer(selected(""));
+    assert_eq!(f.status(), "3 matches", "the selection moved off the match (a click, WebKit): no place");
+    f.answer(found("apple", Next, true));
+    assert_eq!(f.status(), "3 matches", "a move from an unknown place is still unknown");
+    f.search("apple");
+    f.answer(counted("apple", 1));
+    f.answer(found("apple", Search, true));
+    f.answer(selected("pie"));
+    assert_eq!(f.status(), "1 match");
 
     f.search("apples");
     assert_eq!(f.status(), "", "a new search starts afresh");

@@ -2659,9 +2659,10 @@ def make_handler(port):
                 # the paragraph whenever it changes (`at`, -1 elsewhere,
                 # with its text, `sel`: the engine's find selects the
                 # match), and each key pressed in it (`key`). A double
-                # click asks for full screen (`fs`, 1 granted, 0 refused).
+                # click asks for full screen with &fs=1 (`fs`, 1 granted, 0 refused).
                 from urllib.parse import parse_qs, urlsplit
-                name = parse_qs(urlsplit(self.path).query).get("name", ["?"])[0]
+                query = parse_qs(urlsplit(self.path).query)
+                name, full = query.get("name", ["?"])[0], query.get("fs") == ["1"]
                 body = (
                     f"<!doctype html><title>find {name}</title>"
                     "<style>html, body { margin: 0; background: #fff; color: #000; font: 20px sans-serif; }"
@@ -2673,8 +2674,8 @@ def make_handler(port):
                     " report('at=' + at + '&sel=' + encodeURIComponent(s.toString())); });"
                     "document.addEventListener('keydown', (e) => report('key=' + encodeURIComponent(e.key)));"
                     "addEventListener('resize', () => report('w=' + innerWidth));"
-                    "document.addEventListener('dblclick', () => document.documentElement.requestFullscreen()"
-                    ".then(() => report('fs=1'), () => report('fs=0')));"
+                    + ("document.addEventListener('dblclick', () => document.documentElement.requestFullscreen()"
+                       ".then(() => report('fs=1'), () => report('fs=0')));" if full else "") +
                     "report('loaded=1&w=' + innerWidth);</script>"
                 )
                 self._send(200, "text/html", body.encode())
