@@ -1284,39 +1284,24 @@ and in the order asked (`FindController::findString`), and each count
 once, so the finder keeps what it asked, in order (`asked`, `counting`),
 and sends each answer as the view's `Found` naming what it answers
 (`ui::FindAnswer`: the text, and whether a search, a Next or a Previous;
-review round 1, A), so main can tell an answer for a text since replaced,
-and the bar moves only as the engine moved. Each controller and its
-queues are the view's own, so a page's answers never reach another's
-bar, and a view replaced takes its unanswered finds with it.
+review round 1, A), so main can tell an answer for a text since replaced.
+Each controller and its queues are the view's own, so a page's answers
+never reach another's bar, and a view replaced takes its unanswered
+finds with it.
 
-The page's selection is followed too, so the bar can tell when it was
-moved off the match it shows (`ui::FindAnswer::Selected`; seen in round
-1, after a relayout WebKit put back a caret the page had had before the
-find, and the next move started from there): a listener in the
-browser's script world (`mako-find`, whose `document` events a page's
-script can't stop), installed with each search, posts the selected text
-to a handler of the browser's in that world (`makoFind`) at each change,
-sent on as the view's `Found`. Like the background's handler, it is
-registered once for the view's own user content manager.
-
-`search` searches for a text afresh, from the top of the page. WebKit
+`search` asks the engine to count the text's matches, up to
+`ui::MAX_FIND_MATCHES` (WebKit answers `u32::MAX` past it), and then to
+find it, case-insensitive and wrapping round at the page's end, as
+browsers' find bars do (`CASE_INSENSITIVE`, `WRAP_AROUND`). WebKit
 starts a search at the page's selection (`Page::findString` asks
-`StartInSelection`), and a search for the text the selection already is
-moves on to the next match: so a search typed after a Next, or the bar
-opened again on its last match, would land past the first match while the
-bar said "1 of 3" (review round 1, E). The page's selection is cleared
-first (WebKit's `Unselect` editing command, which goes to the page's web
-process in order with the find), and the search then finds the first
-match from the top. Then the engine is asked to count the text's matches,
-up to `ui::MAX_FIND_MATCHES` (WebKit answers `u32::MAX` past it), and
-then to find it, case-insensitive and wrapping round at the page's end,
-as browsers' find bars do (`CASE_INSENSITIVE`, `WRAP_AROUND`). The count
-comes first, as Epiphany asks: counting takes WebKit's highlights of the
-matches off the page (`countStringMatches` unmarks them), and the search
-then marks them again (review round 1, J). `step` moves to the next or
+`StartInSelection`), so text typed on stays on the match it has. The
+count comes first, as Epiphany asks: counting takes WebKit's highlights
+of the matches off the page (`countStringMatches` unmarks them), and the
+search then marks them again (review round 1, J). `step` moves to the next or
 the previous match of the text being searched (`search_next`,
 `search_previous`, which keep the search's options), from the page's
-selection, where the last answer left it. `end` ends the find: the
+selection, wherever it is now (WebKit moves it by itself at times; the
+bar claims no place, `ui::FindState`). `end` ends the find: the
 engine takes its highlights off the page (`search_finish`); the match it
 moved to stays selected, as in Epiphany. `selected_text` reads the page's
 selection in a script world of the browser's own (`mako-find`), whose
@@ -1338,17 +1323,6 @@ impl Finder {
         let counting: Rc<RefCell<std::collections::VecDeque<String>>> = Rc::default();
         if let Some(controller) = view.webview().find_controller() {
             let on: Rc<dyn Fn(FindAnswer)> = Rc::new(on);
-            if let Some(manager) = view.webview().user_content_manager() {
-                use javascriptcore::ValueExt;
-                use webkit2gtk::UserContentManagerExt;
-                manager.register_script_message_handler_in_world(FIND_HANDLER, FIND_WORLD);
-                let selected = on.clone();
-                manager.connect_script_message_received(Some(FIND_HANDLER), move |_, value| {
-                    if let Some(value) = value.js_value() {
-                        selected(FindAnswer::Selected { text: value.to_str().to_string() });
-                    }
-                });
-            }
             let answered = {
                 let asked = asked.clone();
                 move |found: bool| asked.borrow_mut().pop_front().map(|(text, op)| FindAnswer::Found { text, op, found })
@@ -1380,8 +1354,6 @@ impl Finder {
         use webkit2gtk::{FindControllerExt, FindOptions};
         let webview = view.webview();
         let Some(controller) = webview.find_controller() else { return };
-        webview.evaluate_javascript(FOLLOW_SELECTION, Some(FIND_WORLD), None, None::<&gio::Cancellable>, |_| {});
-        webview.execute_editing_command("Unselect");
         let options = (FindOptions::CASE_INSENSITIVE | FindOptions::WRAP_AROUND).bits();
         self.counting.borrow_mut().push_back(text.to_string());
         controller.count_matches(text, options, mako::ui::MAX_FIND_MATCHES);
@@ -1420,15 +1392,10 @@ impl Finder {
 }
 ```
 
-The world, the handler, and the listener's script, which adds itself
-once per document.
+The browser's own script world, for reading the page's selection.
 
 ```rust
 const FIND_WORLD: &str = "mako-find";
-const FIND_HANDLER: &str = "makoFind";
-const FOLLOW_SELECTION: &str = "(() => { if (!window.makoFinding) { window.makoFinding = true; \
-    document.addEventListener('selectionchange', \
-      () => window.webkit.messageHandlers.makoFind.postMessage(getSelection().toString())); } })()";
 ```
 
 **Printing** is the view's `WebKitPrintOperation`, run with GTK's print

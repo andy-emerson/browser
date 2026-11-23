@@ -4519,11 +4519,9 @@ impl Ui {
 }
 ```
 
-What the engine answered (T5 review, round 1: the bar had counted its
-own steps, and said "2 of 3" before, or without, the engine moving).
-WebKit answers each find it is asked for once, in the order asked
-(`FindController::findString`: one `DidFindString` or
-`DidFailToFindString`), and each count once (`DidCountStringMatches`).
+What the engine answered. WebKit answers each find it is asked for once,
+in the order asked (`FindController::findString`: one `DidFindString`
+or `DidFailToFindString`), and each count once (`DidCountStringMatches`).
 Each answer here names what it answers (`FindAnswer`): `Found`, for a
 search (`FindOp::Search`) or a move to the next or the previous match
 (`Next`, `Previous`), whether a match was found; `Counted`, how many
@@ -4531,8 +4529,7 @@ matches there are, where the engine counts (WebKitGTK does, up to
 `MAX_FIND_MATCHES`; past it WebKit answers `kWKMoreThanMaximumMatchCount`,
 `u32::MAX`; WKWebView's public find gives no count). Each names the text
 it was for, and an answer for a text since replaced (the user typed on)
-is dropped. `Selected` is the page's selected text, whenever it changes
-(on Linux; below).
+is dropped.
 
 ```rust
 pub const MAX_FIND_MATCHES: u32 = 1000;
@@ -4548,31 +4545,27 @@ pub enum FindOp {
 pub enum FindAnswer {
     Found { text: String, op: FindOp, found: bool },
     Counted { text: String, count: u32 },
-    Selected { text: String },
 }
 ```
 
 The bar's state is the text searched and what the engine answered for
-it. WebKitGTK doesn't say which match is current, so `at` (0 while not
-known) is counted here from the engine's answers, as WebKit counts it
-itself (`m_foundStringMatchIndex`): a search's answer is the first
-match, true because every search starts at the page's top (`main.md`,
-"Find, zoom and printing"); a found Next or Previous moves it on or
-back, wrapping round at either end as the engine's search wraps
-(`WRAP_AROUND`). A Next after the user clicked further down the page
-moves from the click, which the count can't know. So the page's
-selection is followed (`Selected`): the engine selects each match it
-moves to, and a selection that isn't the text searched (compared without
-case, as the engine searches) means it was moved off the match, by the
-user or by WebKit itself (seen in review round 1: a caret the page had
-before, put back after a relayout), and the place is no longer known
-(`at` 0) until the next search. A click that selects another match of
-the same text isn't told apart, and keeps the old place. Past the
-count's limit there is no place, as WebKit then keeps none
-(its index is -1). `status` is what the bar says: nothing with no text,
-before the engine has answered, or with a match and no count (the Mac);
-"No matches"; "n of m"; "m matches" with no place known; "More than
-1000 matches".
+it: whether it found a match, and how many there are. The bar says how
+many, not which of them the page shows ("3 matches", not "2 of 3";
+review round 1, A and E). Neither engine says which match is current
+(WebKitGTK's `found-text` gives a count only; WebKit keeps an index
+inside, `m_foundStringMatchIndex`, which the GTK API doesn't give), and
+a place counted here from the engine's answers didn't stay true: WebKit
+moves the page's selection by itself (seen in round 1: shortly after
+the page loses the keyboard to the find bar, a caret the page had is put
+back, or the match collapses to its end), and the next move then starts
+from there, while a count of moves said otherwise; a listener on the
+page's selection caught some of these and not all, since a move and the
+engine's next find can both come before the page's `selectionchange`.
+So the bar says only what the engine says. The page shows which match
+is current: the engine selects it and scrolls to it. `status` is what
+the bar says: nothing with no text, before the engine has answered, or
+with a match and no count (the Mac); "No matches"; "1 match", "n
+matches"; "More than 1000 matches".
 
 ```rust
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -4580,12 +4573,11 @@ pub struct FindState {
     text: String,
     found: Option<bool>,
     count: Option<u32>,
-    at: u32,
 }
 
 impl FindState {
     pub fn search(&mut self, text: &str) {
-        *self = FindState { text: text.to_string(), found: None, count: None, at: 0 };
+        *self = FindState { text: text.to_string(), found: None, count: None };
     }
 
     pub fn text(&self) -> &str {
@@ -4595,23 +4587,7 @@ impl FindState {
     pub fn answer(&mut self, answer: FindAnswer) {
         match answer {
             FindAnswer::Counted { text, count } if text == self.text => self.count = Some(count),
-            FindAnswer::Selected { text } => {
-                if text.to_lowercase() != self.text.to_lowercase() {
-                    self.at = 0;
-                }
-            }
-            FindAnswer::Found { text, op, found } if text == self.text => {
-                self.found = Some(found);
-                self.at = match (found, op, self.count) {
-                    (false, _, _) => 0,
-                    (true, FindOp::Search, _) => 1,
-                    (true, _, Some(n)) if n == 0 || n > MAX_FIND_MATCHES || self.at == 0 => 0,
-                    (true, FindOp::Next, Some(n)) => self.at % n + 1,
-                    (true, FindOp::Previous, Some(n)) if self.at <= 1 => n,
-                    (true, FindOp::Previous, Some(_)) => self.at - 1,
-                    (true, _, None) => 0,
-                };
-            }
+            FindAnswer::Found { text, found, .. } if text == self.text => self.found = Some(found),
             _ => {}
         }
     }
@@ -4623,7 +4599,6 @@ impl FindState {
         match (self.found, self.count) {
             (Some(false), _) | (_, Some(0)) => "No matches".to_string(),
             (Some(true), Some(n)) if n > MAX_FIND_MATCHES => format!("More than {MAX_FIND_MATCHES} matches"),
-            (Some(true), Some(n)) if self.at > 0 => format!("{} of {n}", self.at),
             (Some(true), Some(1)) => "1 match".to_string(),
             (Some(true), Some(n)) => format!("{n} matches"),
             _ => String::new(),

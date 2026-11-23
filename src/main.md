@@ -2121,12 +2121,9 @@ the user types replaces it; only Find selects it, and an arrangement
 that gives the bar the keyboard again leaves the field as it is (review
 round 1, D). It closes the downloads panel, which would hold the
 keyboard. The text of the last search is kept, and searched again in
-the page as the bar opens, as in Chrome: after the bar has the keyboard,
-since a page losing the keyboard just after the engine selected a match
-collapses that selection to its end (seen in review round 1: the next
-match was then found from there). Every change of the field's
-text is a search (the bar's `search`), from the top of the page, as the
-user types (`wrapper::Finder::search`); an empty field ends the find,
+the page as the bar opens, as in Chrome. Every change of the field's
+text is a search (the bar's `search`), as the user types
+(`wrapper::Finder::search`); an empty field ends the find,
 its highlights with it. **Find next** and **previous** (their keys, the
 bar's Return and Shift+Return, its buttons) ask the engine for the next
 or the previous match, wrapping round; with the bar closed they open it,
@@ -2138,8 +2135,9 @@ Safari's ⌘E does; if the bar is open for the page, it is searched.
 The engine answers each search and each move: found or not, and on
 Linux how many matches, each answer naming what it answers
 (`ui::FindAnswer`, through the view's `Found`). The bar's state takes
-them (`ui::FindState`), and only them: what the bar says, "2 of 3", is
-what the engine did, never ahead of it (review round 1, A). The bar is
+them (`ui::FindState`), and only them: what the bar says, "3 matches",
+is what the engine said, never ahead of it; it doesn't say which match
+the page shows, which neither engine tells (review round 1, A). The bar is
 sent its state as each answer comes (`push_find`, logged as `find`). An
 answer from a page the bar isn't open for (closed since, or another
 page) changes nothing.
