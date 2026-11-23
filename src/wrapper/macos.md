@@ -2925,7 +2925,12 @@ Return with ⌘ (`modifierFlags`), as `ui::opens_behind` says. WebKit's
 (`WebEventFactory::toNSButtonNumber`, as the review read it): 0 for none
 (a key), 1 the left, 2 the right, 4 the middle. Each link's action is
 logged (`log`) with the mask and the flags, so a Mac run shows what
-WebKit gives. `action_url` is an action's address. It reads the action by
+WebKit gives. `action_url` is an action's address. WebKit on macOS has no
+public word for whether the user made the action (`WKNavigationAction`
+publishes none; WebKitGTK's `is_user_gesture` has no public counterpart
+here), so a ⌘-click a page dispatches itself is taken as the user's if
+WebKit gives it ⌘ in `modifierFlags`: whether it does is unchecked on a
+Mac (review round 3). It reads the action by
 its selectors, without the `WKNavigationAction` feature. A ⌘-click on a
 link that names a new window comes here too, before WebKit asks the UI
 delegate for a window (WebKit's order, unchecked on a Mac). Unchecked on a Mac

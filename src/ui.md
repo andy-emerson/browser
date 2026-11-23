@@ -4056,7 +4056,8 @@ pub fn opens_behind(system: System, button: Button, mods: Mods) -> bool {
         System::Linux => mods.ctrl && !mods.command,
         System::Mac => mods.command && !mods.ctrl,
     };
-    !mods.shift && !mods.alt && (button == Button::Middle || (matches!(button, Button::Left | Button::Keyboard) && modifier))
+    let pressed = button == Button::Middle || (matches!(button, Button::Left | Button::Keyboard) && modifier);
+    !mods.shift && !mods.alt && pressed
 }
 ```
 

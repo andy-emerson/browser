@@ -62,7 +62,7 @@ platform (D49). Each platform's document takes these in this order:
 - the **browser's keys** (D166): on Linux read by the container itself,
   ahead of the page for the keys a page may not take, and after it for
   the others, by what has GTK's focus (`on_command`, `mark_keyboard`); on
-macOS the menu bar's;
+  macOS the menu bar's;
 - the **menu bar**: on macOS an app menu (About, Quit) and an Edit menu,
   AppKit's own items, so the standard ⌘ keys work in every view (B40),
   and the browser's commands in File, View, History and Window (D180),

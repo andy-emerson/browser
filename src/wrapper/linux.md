@@ -501,9 +501,12 @@ action's address is judged by `navigate`, and the navigation goes ahead
 (`use`) or not (`ignore`). An action with no request or no address is
 left to WebKit's default, which allows it, as wry left it.
 
-A link clicked with the middle button, or with Ctrl (`ui::opens_behind`,
-D166), is opened behind instead, whether WebKit asks about it as a
-navigation or, for a link that names a new window (`target=_blank`), as
+A link the user clicked with the middle button, or with Ctrl
+(`ui::opens_behind`, D166), is opened behind instead: only one the user
+made, as the engine says (`is_user_gesture`), so a click a page
+dispatches itself, with `ctrlKey` set, navigates as the page's own
+navigation would (review round 3; `open-behind`'s synthetic page). That
+holds whether WebKit asks about the click as a navigation or, for a link that names a new window (`target=_blank`), as
 a new window: judged by `navigate` like any navigation of the page, and,
 if allowed, handed to `behind`; either way the page doesn't navigate and
 no window is made. WebKit's mouse buttons are GDK's: 1 the left, 2 the
@@ -543,7 +546,7 @@ fn judge_navigations(
             _ => mako::ui::Button::Other,
         };
         let state = gdk::ModifierType::from_bits_truncate(action.modifiers());
-        let link = action.navigation_type() == NavigationType::LinkClicked;
+        let link = action.navigation_type() == NavigationType::LinkClicked && action.is_user_gesture();
         if link {
             on_link(i64::from(action.mouse_button()), &format!("{state:?}"));
         }
@@ -1347,18 +1350,21 @@ puts it), and none of the others (Num Lock, Caps Lock, the pointer's
 buttons), which don't change what a key is. A key that types nothing the
 commands name (a modifier alone, a function key) is none.
 
-The character is chosen as Chrome chooses it on Linux, so the keys work
-on every layout (review round 2):
+The character is chosen so the keys work on every layout (review rounds
+2 and 3):
 
-- a Latin letter the layout gives is that letter, in its lower case,
-  wherever its key is (Dvorak's T is T), as GTK's own accelerators match
-  by the key's symbol;
-- any other key, a non-Latin letter (Cyrillic, Greek) or a key that
-  Shift changes (`{` for `[`), is the character at its place on a US
-  keyboard without Shift, by its hardware keycode (`us_key`), so Ctrl and
-  the key where T is are New row on a Cyrillic layout, and Shift+`[` is
-  `[` with Shift;
-- a key with no US place known here keeps its own character, lowered.
+- an ASCII character the layout gives (a Latin letter, in its lower
+  case, a digit, punctuation) is that character, by its keysym, wherever
+  its key is, as GTK's own accelerators match: Dvorak's T is T, and
+  Dvorak's `,`, at the US W, is `,`, never Close row; Shift+`[` is `{`
+  with Shift, which no command uses;
+- a character that isn't ASCII (a Cyrillic or Greek letter) is the one
+  at its key's place on a US keyboard without Shift, by its hardware
+  keycode (`us_key`), so Ctrl and the key where T is are New row on a
+  Cyrillic layout. Chromium's X11 key conversion falls back to the US
+  layout in a like way when a keysym gives no ASCII character; that is
+  from memory of its code, not checked here;
+- a non-ASCII character with no US place known here keeps itself.
 
 ```rust
 fn chord_of(keyval: gdk::keys::Key, keycode: u16, state: gdk::ModifierType) -> Option<Chord> {
@@ -1375,7 +1381,7 @@ fn chord_of(keyval: gdk::keys::Key, keycode: u16, state: gdk::ModifierType) -> O
         Key::Home
     } else {
         let typed = keyval.to_lower().to_unicode().filter(|c| !c.is_control() && !c.is_whitespace())?;
-        Key::Char(if typed.is_ascii_lowercase() { typed } else { us_key(keycode).unwrap_or(typed) })
+        Key::Char(if typed.is_ascii() { typed } else { us_key(keycode).unwrap_or(typed) })
     };
     Some(Chord { key, mods: mods_of(state) })
 }

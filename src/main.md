@@ -1146,10 +1146,11 @@ impl Browser {
         if !self.ui.set_notice_open(open) {
             return;
         }
-        if open && self.ui.downloads.close() {
-            self.push_downloads();
-        }
+        let closed = open && self.ui.downloads.close();
         self.arrange();
+        if closed {
+            self.downloads_closed();
+        }
         self.push_notice_panel();
     }
 
@@ -1339,8 +1340,7 @@ impl Browser {
             return;
         }
         self.arrange_for(matches!(to, Handover::Page));
-        self.push_downloads();
-        self.show_menus();
+        self.downloads_closed();
         if let Handover::Button = to {
             let _ = self.bar.focus();
             let _ = self.bar.evaluate_script("window.mako && window.mako.focusDownloads();");
@@ -1513,7 +1513,7 @@ impl Browser {
         let Some(at) = self.ui.rows.shown().iter().position(|s| s == id) else {
             if closed {
                 self.arrange();
-                self.push_downloads();
+                self.downloads_closed();
             }
             return;
         };
@@ -1522,7 +1522,7 @@ impl Browser {
         self.arrange();
         self.push_bar("");
         if closed {
-            self.push_downloads();
+            self.downloads_closed();
         }
         if self.focused() != was {
             self.push_pane();
@@ -1945,10 +1945,27 @@ rows; it is called whenever the bar is told its state (`push_bar`), which
 every change of the rows and of the active viewer does, and when the
 downloads list opens or closes. On Linux the menu bar shows nothing.
 
+Whatever closed the downloads panel (its own close, a press on a page,
+the notice panel opening, a page going full screen), `downloads_closed`
+then tells the bar's page and the panel the list's state and the menus
+theirs, so the Mac's Show/Hide Downloads item follows (review round 3).
+The menus' state shown is logged for the tests (`menus`, each item's
+command, title and whether it is enabled).
+
 ```rust
 impl Browser {
     fn show_menus(&self) {
-        self.menus.show(&self.ui.menu_items(ui::SYSTEM));
+        let items = self.ui.menu_items(ui::SYSTEM);
+        testlog::event!(
+            "menus",
+            { "items": items.iter().map(|i| serde_json::json!({ "command": i.command.name(), "title": i.title, "enabled": i.enabled })).collect::<Vec<_>>() },
+        );
+        self.menus.show(&items);
+    }
+
+    fn downloads_closed(&self) {
+        self.push_downloads();
+        self.show_menus();
     }
 }
 ```
@@ -3187,7 +3204,7 @@ impl Browser {
                 let closed = self.ui.downloads.close();
                 self.arrange();
                 if closed {
-                    self.push_downloads();
+                    self.downloads_closed();
                 }
             }
             wrapper::FullScreen::Left => {
