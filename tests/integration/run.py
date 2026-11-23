@@ -9846,6 +9846,153 @@ def arranged_dividers(detail):
     return [d for d in detail.get("dividers") or [] if isinstance(d, list)]
 
 
+def insert_x(items, row, place, dragged):
+    """The x (pane coordinates) where the insertion line for `place` in
+    `row` must sit, from the answer `items`: the left edge of the row's
+    pill now at that place, or past the last pill its right edge, the
+    dragged pill left out as the pane counts places (D179). None if the
+    row's pills aren't in the answer."""
+    pills = sorted((r for k, (r, v) in (items or {}).items() if k.startswith("pill ") and k != f"pill {dragged}"
+                    and isinstance(r, list) and row_box(items, row) and inside(r, row_box(items, row))),
+                   key=lambda r: r[0])
+    if not pills:
+        return None
+    return pills[place][0] if place < len(pills) else pills[-1][0] + pills[-1][2]
+
+
+def row_box(items, row):
+    r = (items or {}).get(f"row {row}")
+    return r[0] if r and isinstance(r[0], list) else None
+
+
+def inside(r, box):
+    return box[1] - 1 <= r[1] + r[3] / 2 <= box[1] + box[3] + 1
+
+
+def insert_line_at(items, row, place, dragged):
+    """Whether the answer `items` shows the insertion line (div#insert) as
+    a thin vertical line in row `row`, at `place` (insert_x, 4 px of
+    slack), with the row's box shown too (D179's mark, kept)."""
+    line = (items or {}).get("div#insert")
+    box = row_box(items, row)
+    x = insert_x(items, row, place, dragged)
+    if not (line and line[1] and isinstance(line[0], list) and box and x is not None):
+        return False
+    lx, ly, lw, lh = line[0]
+    return lw <= 4 and abs(lx + lw / 2 - x) <= 4 and inside(line[0], box) and lh >= box[3] / 2 and row_marked(items, row)
+
+
+def scenario_insert_line():
+    """M5 part 2's T1 (the Human, from rows of three on the Mac): while a
+    pill is dragged onto a row it would join (or within its own row), the
+    pane keeps the dashed box around the row and also draws a thin
+    vertical insertion line between the pills, at the place the drop will
+    go, by the same rule as the drop (D179: a pill's left half before it,
+    its right half after it). Here for each place of a row of one (0, 1)
+    and of a row of two (0, 1, 2), with the real mouse: the drag is held
+    on the place until the pane's answer shows the line there, then
+    released, and the drop's message and the row's pages are read.
+
+    Rows e2: e1, e4: e3, e6: e5 | e7, and single rows e8 to e16 holding
+    e9 to e17; e2 selected, the pane open.
+    1. one-0: e9 onto e3's left half: line at e3's left; MovePage e9 e4 at 0.
+    2. one-1: e11 onto e1's right half: line at e1's right; MovePage at 1.
+    3. two-0: e13 onto e5's left half: line at e5's left; at 0.
+    4. two-1: e15 onto e9's right half (e4 is e9 | e3 now): line between
+       them, at e3's left; at 1.
+    5. two-2: e17 onto e11's right half (e2 is e1 | e11): line at e11's
+       right; at 2.
+
+    The line while held is checked as rows-drops checks its marks while
+    held: a known limit of this setup (the Human's ruling, T0b: under Xvfb
+    and xdotool the pane's view gets few of a held drag's motions),
+    reported as KNOWN; the drops' messages and results count."""
+    reset_server_log()
+    data = WORK / f"insert-line-{time.time_ns()}"
+    singles = [(f"e{n + 1}", (f"e{n}", f"http://localhost:8080/bright?n={n}", "page"), None) for n in range(9, 18, 2)]
+    write_rows(data, [("e2", ("e1", "http://localhost:8080/bright?n=1", "page"), None),
+                      ("e4", ("e3", "http://localhost:8080/bright?n=3", "page"), None),
+                      ("e6", ("e5", "http://localhost:8080/bright?n=5", "page"), ("e7", "http://localhost:8080/bright?n=7", "page"))]
+               + singles)
+    seen = {"rects": {}, "t": {}, "held": {}, "steps": []}
+    PANE_AREA = (PANE_AT[0], PANE_AT[1], 260, 756)  # on the screen (ui::PANE_WIDTH; the window is at 0, 0)
+    DROPS = [("one-0", "e9", "e4", "e3", 0.25, 0), ("one-1", "e11", "e2", "e1", 0.75, 1),
+             ("two-0", "e13", "e6", "e5", 0.25, 0), ("two-1", "e15", "e4", "e9", 0.75, 1),
+             ("two-2", "e17", "e2", "e11", 0.75, 2)]
+
+    def drive(st):
+        wid = window_id()
+        if not wid or not logged(lambda e: e["event"] == "pane-message" and e["detail"]["message"] == "Ready",
+                                 "the pane to be ready"):
+            return
+        xdo("mousemove", "--window", wid, "700", "600")
+        bo = window_origin(wid)
+
+        def rects(label):
+            t = st.send("pane-rects", label)
+            hit = logged(lambda e: e["event"] == "pane-rects" and e["detail"]["label"] == label,
+                         f"the pane's answer {label}", after=t)
+            seen["rects"][label] = pane_items([hit], label) if hit else None
+            return seen["rects"][label]
+
+        def mark():
+            XCONN.drain()
+            return XCONN.drawn_count
+
+        label = "start"
+        if not rects(label):
+            return
+        for name, page, row, onto, fx, place in DROPS:
+            src = pane_point(seen["rects"], bo, label, f"pill {page}")
+            dst = pane_point(seen["rects"], bo, label, f"pill {onto}", fx, 0.5)
+            if not (src and dst):
+                break
+            seen["steps"].append(name)
+            seen["t"][name] = time.time()
+            began = press_and_begin(*src, [(src[0], src[1] + 3 * i) for i in range(1, 6)], PANE_DRAG_START)
+            p = (src[0], src[1] + 15)
+            for i in range(1, 11):
+                xdo("mousemove", str(p[0] + (dst[0] - p[0]) * i // 10), str(p[1] + (dst[1] - p[1]) * i // 10))
+            seen["held"][name] = settled(rects, f"{name}-held", dst,
+                                         lambda r, row=row, place=place, page=page: insert_line_at(r, row, place, page),
+                                         mark, lambda since: drawn_after(PANE_AREA, f"the pane redrawn for {name}", since))
+            screenshot(f"insert-{name}-held")
+            release_and_end(began)
+            msg = logged(lambda e: e["event"] == "pane-message" and e["detail"]["message"] != "Ready",
+                         f"the pane's message for {name}", after=seen["t"][name])
+            if msg:
+                logged(lambda e: e["event"] == "pane", f"the pane's state after {name}", after=msg["t"])
+            label = f"{name}-after"
+            rects(label)
+
+    log = steps_run(None, with_setup([("bar", {"type": "toggle-pane"}), ("pane", {"type": "select", "row": "e2"})], drive),
+                    data_dir=data)
+    ev = events(log)
+    steps, T, H = seen["steps"], seen["t"], seen["held"]
+    check("insert line: control: every drag was made", steps == [d[0] for d in DROPS], steps)
+    start = seen["rects"].get("start") or {}
+    check("insert line: the pane has its insertion line (div#insert), not shown while nothing is dragged",
+          "div#insert" in start and start["div#insert"][1] is False, start.get("div#insert"))
+    after = [seen["rects"].get(f"{d[0]}-after") or {} for d in DROPS if f"{d[0]}-after" in seen["rects"]]
+    check("insert line: ... nor once each drop has ended", bool(after) and all("div#insert" in r and r["div#insert"][1] is False
+                                                                              for r in after), [r.get("div#insert") for r in after])
+    for i, (name, page, row, onto, fx, place) in enumerate(DROPS):
+        a = T.get(name)
+        b = T.get(steps[i + 1]) if i + 1 < len(steps) else None
+        got = [e["detail"]["message"] for e in ev if e["event"] == "pane-message" and a is not None and e["t"] >= a
+               and (b is None or e["t"] < b) and e["detail"]["message"] != "Ready" and not e["detail"]["message"].startswith("Select")]
+        size = "one" if name.startswith("one") else "two"
+        known(f"insert line: dragging {page} onto the {'left' if fx < 0.5 else 'right'} half of {onto}'s pill (a row of "
+              f"{size}) shows the line at place {place}, in the row's box", H.get(name) is True,
+              (seen["rects"].get(f"{name}-held") or {}).get("div#insert"))
+        check(f"insert line: ... and dropped there, it sends MovePage {{ page: {page}, row: {row}, at: {place} }}",
+              got == [f'MovePage {{ page: "{page}", row: "{row}", at: {place} }}'], got)
+    final = pane_rows(last_pane(ev, 0))
+    check("insert line: the rows end as the drops put them (e2: e1 | e11 | e17, e4: e9 | e15 | e3, e6: e13 | e5 | e7)",
+          ("e2", ["e1", "e11", "e17"]) in final and ("e4", ["e9", "e15", "e3"]) in final
+          and ("e6", ["e13", "e5", "e7"]) in final, final)
+
+
 def scenario_rows_dividers():
     """T0b, D177, D39: a row of three pages and its two dividers. Rows e2:
     e1 (red) | e3 (blue), e4: e5, e6: e7; pane closed, 1200 wide. A pane
@@ -19604,6 +19751,7 @@ SCENARIOS = {
     "pane-folders": scenario_pane_folders,
     "divider": scenario_divider,
     "rows-drops": scenario_rows_drops,
+    "insert-line": scenario_insert_line,
     "rows-dividers": scenario_rows_dividers,
     "relaunch-rows": scenario_relaunch_rows,
     "old-launcher": scenario_old_launcher,
