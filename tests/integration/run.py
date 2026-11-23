@@ -14649,6 +14649,11 @@ def scenario_downloads_panel():
         out["page-press"] = wait_server(lambda p: p.startswith("/report/dlu-press?"), "the page's press report",
                                         after=t)
         out["closed-page"] = closed(t, "by a click on the page")
+        # Closed, the outline runs along the page's top again where the
+        # panel was: no hole is left in it.
+        out["top-after"] = out["closed-page"] and shows(lambda: rgb_at(wid, [top_in]),
+                                                        lambda v: bool(v[0]) and is_outline_grey(v[0]),
+                                                        "the outline whole again where the panel was")
         button_seen(st, "closed by a click on the page", 1200, out["button"])
         # 3. Escape, the panel having the keyboard.
         if opened("for Escape") and out["focus"]["for Escape"]:
@@ -14730,6 +14735,9 @@ def scenario_downloads_panel():
           bool(top[1]) and is_outline_grey(top[1]), top)
     check(f"{label}: the panel is drawn above the outline: its top edge isn't crossed by the outline's band",
           bool(top[0]) and is_panel_ground(top[0]), top)
+    after = (out.get("top-after") or [None])[0]
+    check(f"{label}: once it has closed, the outline's grey shows again at its top edge (no hole left)",
+          bool(after) and is_outline_grey(after), after)
     items = out.get("items") or {}
     row_in = {k: v for k, v in items.items() if isinstance(k, str) and k.endswith(f"-{item.get('id')}")}
     cancel = items.get(f"cancel-{item.get('id')}")
