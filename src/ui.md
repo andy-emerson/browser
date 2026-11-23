@@ -4056,19 +4056,21 @@ found, one line each, naming its key:
 - Otherwise each key is read on its own, and a value that can't be used
   is its default, with the reason: a Home address the address field would
   refuse (with the field's own reason, `Refused::reason`), a downloads
-  folder Choose… would refuse (`downloads_choice`: not there, not
-  writable, not a full path), a zoom that isn't one of the levels, or a
-  value of the wrong type. A key missing is its default, unreported (a
+  folder that isn't a full path, or that is there and Choose… would
+  refuse (`downloads_choice`: not writable, not a folder), a zoom that
+  isn't one of the levels, or a value of the wrong type. A key missing is its default, unreported (a
   file from before a setting existed). A key the format doesn't have is
   reported, and changes nothing.
 
-A downloads folder edited by hand is checked as one chosen is (review
-round 1): one that isn't there at launch (a drive not plugged in) falls
-back to the system's, with the pane's notice, as any bad value does, and
-the file is left as it is, so plugging the drive in and relaunching gets
-it back. One that goes while the browser runs is passed over by each
-download for the system's (`wrapper/mod.md`, `in_downloads_folder`), and
-the settings page says so (`main.md`, `push_settings`).
+A downloads folder edited by hand that is there is checked as one chosen
+is (review round 1). One that isn't there at launch (a drive not plugged
+in) is no bad value but the user's choice, kept as read (review round 3):
+nothing is reported, and a change of another setting writes it back as
+it was, so the file is never set aside for it. While it is missing, at
+launch or since, each download passes it over for the system's folder
+(`wrapper/mod.md`, `in_downloads_folder`), and the settings page says so
+(`main.md`, `push_settings`). A path not valid UTF-8 can't be in the
+file's text at all.
 
 ```rust
 impl Settings {
@@ -4095,6 +4097,11 @@ impl Settings {
                     Err(refused) => Some(refused.reason().to_string()),
                 },
                 ("downloads", toml::Value::String(d)) if d.is_empty() => None,
+                ("downloads", toml::Value::String(d)) if !Path::new(d).is_absolute() => Some("not a full path".to_string()),
+                ("downloads", toml::Value::String(d)) if std::fs::symlink_metadata(d).is_err() => {
+                    s.downloads = Some(PathBuf::from(d));
+                    None
+                }
                 ("downloads", toml::Value::String(d)) => match downloads_choice(Path::new(d)) {
                     Ok(()) => {
                         s.downloads = Some(PathBuf::from(d));
