@@ -151,7 +151,7 @@ Nothing here is in WHY.md until the Human approves it at the review.
 - **Principles:** Familiarity, No surprises.
 
 ### D175. Unused rule stores are swept on macOS too (F6)
-- **Decision** (the Human, 2026-11-22): at launch, macOS removes content-rule stores the browser no longer uses (about 130 MB had piled up from old builds), as Linux does since T21.
+- **Decision** (the Human, 2026-11-22): at launch, macOS removes content-rule stores the browser no longer uses (about 130 MB had piled up from old builds), as Linux does since T21. Changed the same day, after the build's review: the 130 MB was in WebKit's default stores under the old names (`~/Library/WebKit/untitled-browser`, `local.untitled-browser.checklist`, `.debug`), which Mako never writes to, since each data folder has its own store (`7e47bb5`), swept as on Linux. So no default-store sweep: the old folders were deleted by hand once, on the Human's Mac (2026-11-22, about 128 MB).
 - **Principles:** Simplicity.
 
 ### D176. Showing the active viewer (part of D166)
