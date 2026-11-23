@@ -49,7 +49,7 @@
 
 ## How each task is run
 
-As part 1: tests first, written by a test writer and shown to fail; a separate reviewer per diff who sees only the claim and the diff and asks "symptom or cause?" (D86); two review rounds at most, then the cost comes to the Human; follow the engine; no timers; macOS built and checked on the Human's Mac (the tarball checked on the Mac before each build).
+As part 1: tests first, written by a test writer and shown to fail; a task's evidence is its own tests and the scenarios its change touches (the full suite is M5's own check, run once at the end; the Human, 2026-11-22); a separate reviewer per diff who sees only the claim and the diff and asks "symptom or cause?" (D86); two review rounds at most, then the cost comes to the Human; follow the engine; no timers; macOS built and checked on the Human's Mac (the tarball checked on the Mac before each build).
 
 ## Progress
 
