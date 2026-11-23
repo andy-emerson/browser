@@ -3978,34 +3978,88 @@ fn a_divider_of_three_moves_only_its_neighbours() {
 
 The active viewer has a grey outline, `OUTLINE_WIDTH` (2) pixels, around
 its place: the focused page's rectangle in the arrangement, whichever
-place of a row of one, two or three that is. It is two-toned so that it
-shows on any page, light or dark (the Human, on the Mac): a 1 px dark
-grey line outside (`OUTLINE_DARK`) and a 1 px light grey line inside it
-(`OUTLINE_LIGHT`), the same on every kind of viewer. With nothing
-selected there is no outline. This fails if the outline is on another
-place than the focused page's, stays on the first place after the focus
-moved, is drawn with nothing shown, or its two greys are too close to
-tell apart.
+place of a row of one, two or three that is. It is one grey, chosen from
+the background of what it outlines (the Human, T1 round 2): dark grey
+(`OUTLINE_ON_LIGHT`) on a light background, light grey
+(`OUTLINE_ON_DARK`) on a dark one. Main gives the background: for a web
+page the colour the engine reports, for the terminal its own dark ground
+(`TERMINAL_BACKGROUND`). With nothing selected there is no outline. This
+fails if the outline is on another place than the focused page's, stays
+on the first place after the focus moved, is drawn with nothing shown,
+or takes its grey from anything but the background it is given.
 
 ```rust
 #[test]
 fn the_outline_is_around_the_active_place() {
     assert_eq!(OUTLINE_WIDTH, 2);
-    assert!((..=0.4).contains(&OUTLINE_DARK) && (0.8..).contains(&OUTLINE_LIGHT), "{OUTLINE_DARK} {OUTLINE_LIGHT}");
-    let tones = |rect| Outline { rect, outer: OUTLINE_DARK, inner: OUTLINE_LIGHT };
+    let white = [255, 255, 255];
     let mut ui = Ui::new(three(), String::new());
     let a = ui.layout(1200, 800);
-    assert_eq!(ui.outline(&a), None, "nothing selected");
+    assert_eq!(ui.outline(&a, white), None, "nothing selected");
     ui.rows.select("t1");
     for at in [0, 2, 1] {
         ui.rows.click(at);
         let a = ui.layout(1200, 800);
-        assert_eq!(ui.outline(&a), Some(tones(a.pages[at])), "place {at}");
+        assert_eq!(ui.outline(&a, white), Some(Outline { rect: a.pages[at], grey: OUTLINE_ON_LIGHT }), "place {at}");
+        assert_eq!(ui.outline(&a, [0, 0, 0]), Some(Outline { rect: a.pages[at], grey: OUTLINE_ON_DARK }), "place {at}, dark");
     }
     let mut ui = sample_ui();
     ui.rows.select("r1");
     let a = ui.layout(1200, 800);
-    assert_eq!(ui.outline(&a), Some(tones(a.area)), "a terminal, alone in its row, the same two greys");
+    assert_eq!(ui.outline(&a, TERMINAL_BACKGROUND), Some(Outline { rect: a.area, grey: OUTLINE_ON_DARK }), "a terminal");
+}
+```
+
+The grey goes by the background's relative luminance (sRGB, as WCAG
+reckons it): at or above `LIGHT_FROM` (0.2, about a mid grey's) the
+background is light and the outline dark grey, below it light grey. The
+two greys are far apart, and each far from the ground it is drawn on:
+white, black, a mid grey on each side of the line, our terminal's dark
+ground, a saturated blue (dark: little luminance) and yellow (light).
+This fails if the threshold is moved off the middle, the luminance
+ignores the eye's weighting of green over blue, or a grey is chosen that
+vanishes on its ground.
+
+```rust
+#[test]
+fn the_outlines_grey_is_chosen_from_the_background() {
+    assert!((..=0.4).contains(&OUTLINE_ON_LIGHT) && (0.75..).contains(&OUTLINE_ON_DARK));
+    let cases: [([u8; 3], f64); 8] = [
+        ([255, 255, 255], OUTLINE_ON_LIGHT),
+        ([0, 0, 0], OUTLINE_ON_DARK),
+        ([140, 140, 140], OUTLINE_ON_LIGHT),
+        ([100, 100, 100], OUTLINE_ON_DARK),
+        (TERMINAL_BACKGROUND, OUTLINE_ON_DARK),
+        ([0, 0, 255], OUTLINE_ON_DARK),
+        ([255, 255, 0], OUTLINE_ON_LIGHT),
+        ([0, 160, 0], OUTLINE_ON_LIGHT),
+    ];
+    for (bg, grey) in cases {
+        assert_eq!(outline_grey(bg), grey, "{bg:?}: luminance {}", luminance(bg));
+    }
+    assert!((luminance([255, 255, 255]) - 1.0).abs() < 1e-9 && luminance([0, 0, 0]) == 0.0);
+}
+```
+
+A page's background as the engine's style gives it (`css_colour`): an
+opaque `rgb()`, or an `rgba()` with any alpha but 0, as its red, green and
+blue; a transparent one (`rgba(…, 0)`, `transparent`), and anything else
+(a colour in another space), is none, and main then takes the view's own
+background. This fails if a transparent background is taken as black, or
+a colour with its components spaced or rounded otherwise is refused.
+
+```rust
+#[test]
+fn a_pages_background_is_read_from_its_style() {
+    assert_eq!(css_colour("rgb(255, 255, 255)"), Some([255, 255, 255]));
+    assert_eq!(css_colour("rgb(24,24,24)"), Some([24, 24, 24]));
+    assert_eq!(css_colour("rgba(0, 0, 255, 0.5)"), Some([0, 0, 255]));
+    assert_eq!(css_colour("rgb(12.6, 0, 254.4)"), Some([13, 0, 254]));
+    assert_eq!(css_colour("rgba(0, 0, 0, 0)"), None);
+    assert_eq!(css_colour("transparent"), None);
+    assert_eq!(css_colour("color(display-p3 1 0 0)"), None);
+    assert_eq!(css_colour(""), None);
+    assert_eq!(css_colour("rgb(300, 0, 0)"), None);
 }
 ```
 
@@ -4050,7 +4104,7 @@ fn the_outline_the_pane_and_the_bar_follow_the_focus() {
         let a = ui.layout(1200, 800);
         let focused = ui.rows.focused_page().cloned().expect("a page is focused");
         let at = ui.rows.shown().iter().position(|id| *id == focused.id).expect("the focused page is shown");
-        let outline = ui.outline(&a).expect("an outline");
+        let outline = ui.outline(&a, [255, 255, 255]).expect("an outline");
         assert_eq!(outline.rect, a.pages[at], "{name}: the outline");
         let marked: Vec<String> =
             ui.pane(|_| false).rows.iter().flat_map(|r| r.pages.clone()).filter(|p| p.active).map(|p| p.id).collect();

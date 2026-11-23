@@ -6860,11 +6860,12 @@ def region_brightness(shot, box):
 # The active viewer is shown by a grey outline
 # around it, not by dimming the others (D56's dimming, and D148's drops
 # through it, are gone). The outline is ui.md's OUTLINE_WIDTH (2) pixels
-# inside the active page's place, two-toned so it shows on any ground
-# (the Human, on the Mac): its outer pixel ui.md's OUTLINE_DARK, its inner
-# one OUTLINE_LIGHT, here as 0 to 255, with the tolerance a screenshot's
-# reading allows.
-OUTLINE_DARK, OUTLINE_LIGHT, OUTLINE_SLACK = 89, 217, 12
+# inside the active page's place, one grey chosen from what it outlines
+# (the Human, T1 round 2): ui.md's OUTLINE_ON_LIGHT on a light background
+# (dark grey: our white test pages), OUTLINE_ON_DARK on a dark one (light
+# grey: the terminal, a blue page), here as 0 to 255, with the tolerance a
+# screenshot's reading allows.
+OUTLINE_ON_LIGHT, OUTLINE_ON_DARK, OUTLINE_SLACK = 89, 204, 12
 
 
 def outline_points(r):
@@ -6880,34 +6881,36 @@ def outline_points(r):
 
 def outline_read(wid, places):
     """For each place, the grey levels of its outline points and of its
-    middle, read from the X server: [(edges, middle)], None if unread."""
+    middle, read from the X server: [(edges, middle)], each level -1 for a
+    pixel that isn't grey (its red, green and blue more than 3 apart, as on
+    a blue page); None if unread."""
     out = []
     for r in places:
         edges, middle = outline_points(r)
         got = XCONN.rgb(wid, edges + [middle]) if wid else [None]
         if None in got:
             return None
-        grey = [round(sum(c) / 3) for c in got]
+        grey = [round(sum(c) / 3) if max(c) - min(c) <= 3 else -1 for c in got]
         out.append((grey[:-1], grey[-1]))
     return out
 
 
-def outline_is(edges):
-    """Whether outline_points' readings are the outline: the outer pixel of
-    each edge dark grey, the inner light grey."""
-    return all(abs(v - OUTLINE_DARK) <= OUTLINE_SLACK for v in edges[:4]) \
-        and all(abs(v - OUTLINE_LIGHT) <= OUTLINE_SLACK for v in edges[4:])
+def outline_is(edges, grey=OUTLINE_ON_LIGHT):
+    """Whether outline_points' readings are the outline, both its pixels
+    of `grey`."""
+    return all(abs(v - grey) <= OUTLINE_SLACK for v in edges)
 
 
 def no_outline(edges):
-    return all(abs(v - OUTLINE_DARK) > 3 * OUTLINE_SLACK for v in edges[:4])
+    return all(v < 0 or (abs(v - OUTLINE_ON_LIGHT) > 3 * OUTLINE_SLACK and abs(v - OUTLINE_ON_DARK) > 3 * OUTLINE_SLACK)
+               for v in edges)
 
 
-def outlined(read, active, bright=()):
-    """Whether a reading shows the outline around place `active` alone,
-    and each place in `bright` undimmed (its middle white, as the plain
-    white pages are)."""
-    return bool(read) and all(outline_is(e) if i == active else no_outline(e) for i, (e, _) in enumerate(read)) \
+def outlined(read, active, bright=(), grey=OUTLINE_ON_LIGHT):
+    """Whether a reading shows the outline around place `active` alone, in
+    `grey`, and each place in `bright` undimmed (its middle white, as the
+    plain white pages are)."""
+    return bool(read) and all(outline_is(e, grey) if i == active else no_outline(e) for i, (e, _) in enumerate(read)) \
         and all(read[i][1] >= 240 for i in bright)
 
 
@@ -6933,11 +6936,15 @@ def scenario_dimming():
     nothing is dimmed, and the grey outline is around the focused half
     alone, read from the screen. Both pages are plain white, so a darker
     middle would be dimming. Clicking the other half moves the outline; a
-    single row is not dimmed, and its page has the outline."""
+    single row is not dimmed, and its page has the outline. The outline's
+    grey goes by what it outlines (T1 round 2): dark grey on these white
+    pages, light grey on a blue page (row e8), and dark again once that
+    page goes to a white one (its new background read at the load)."""
     data = WORK / f"dim-{time.time_ns()}"
     write_rows(data, [("e2", ("e1", "http://localhost:8080/bright?n=L", "page"), None),
                       ("e4", ("e3", "http://localhost:8080/bright?n=R", "page"), None),
-                      ("e6", ("e5", "http://localhost:8080/bright?n=S", "page"), None)])
+                      ("e6", ("e5", "http://localhost:8080/bright?n=S", "page"), None),
+                      ("e8", ("e7", "https://public.test:8443/blue", "page"), None)])
     seen = {}
     before = set(WORK.glob("events-*.log"))
 
@@ -6964,6 +6971,17 @@ def scenario_dimming():
             single = places("e5")
             seen["single"] = shows(lambda: outline_read(wid, single), lambda v: outlined(v, 0, (0,)),
                                    "the single page outlined, not dimmed")
+        if handled(st, "pane", {"type": "select", "row": "e8"}):
+            wait_for(before, loaded("e7"), "e7 (blue) to load")
+            blue = places("e7")
+            seen["blue"] = shows(lambda: outline_read(wid, blue), lambda v: outlined(v, 0, grey=OUTLINE_ON_DARK),
+                                 "the blue page outlined in light grey")
+            t = time.time()
+            st.send("bar", {"type": "navigate", "input": "localhost:8080/bright?n=W"})
+            wait_for(before, lambda e: e["event"] == "page-load" and not e["detail"]["started"] and e["detail"]["entry"] == "e7"
+                     and e["detail"]["url"] == "http://localhost:8080/bright?n=W", "e7 to load a white page", after=t)
+            seen["white-again"] = shows(lambda: outline_read(wid, blue), lambda v: outlined(v, 0, grey=OUTLINE_ON_LIGHT),
+                                        "the outline dark grey again on the white page")
     log = steps_run(None, with_setup([("pane", {"type": "move-page", "page": "e3", "row": "e2", "at": 1}),
                                       ("pane", {"type": "select", "row": "e2"})], drive), data_dir=data, stop_after=True)
     ev = events(log)
@@ -6971,7 +6989,7 @@ def scenario_dimming():
     check("dimming: control: the screen was read", bool(lf and rf and single), seen)
     check("in a pair focused on the left, neither page is dimmed (both middles white)",
           bool(lf) and lf[0][1] >= 240 and lf[1][1] >= 240, lf)
-    check("in a pair focused on the left, the outline is around the left page, dark outside and light inside",
+    check("in a pair focused on the left, the outline is around the left page, dark grey on its white",
           bool(lf) and outline_is(lf[0][0]), lf)
     check("... and not around the right page", bool(lf) and no_outline(lf[1][0]), lf)
     check("after a click on the right view, neither page is dimmed", bool(rf) and rf[0][1] >= 240 and rf[1][1] >= 240, rf)
@@ -6979,11 +6997,14 @@ def scenario_dimming():
           bool(rf) and outline_is(rf[1][0]) and no_outline(rf[0][0]), rf)
     check("a single page is not dimmed, and has the outline", bool(single) and single[0][1] >= 240
           and outline_is(single[0][0]), single)
+    blue, white = seen.get("blue"), seen.get("white-again")
+    check("on a blue page (dark), the outline is light grey", bool(blue) and outline_is(blue[0][0], OUTLINE_ON_DARK), blue)
+    check("... and once that view loads a white page, dark grey again", bool(white) and outline_is(white[0][0]), white)
     arr = [(e["detail"]["focus"], e["detail"].get("outline"), arranged_pages(e["detail"]), e["detail"]["shown"])
            for e in ev if e["event"] == "arrange" and e["detail"]["focus"]]
     check("dimming: the log agrees: each arrangement's outline is the focused page's place, and nothing is dimmed",
           bool(arr) and all(o is not None and o == pages[shown.index(f)] for f, o, pages, shown in arr)
-          and [f for f, *_ in arr if f in ("e1", "e3", "e5")][-1:] == ["e5"]
+          and [f for f, *_ in arr if f in ("e1", "e3", "e5", "e7")][-1:] == ["e7"]
           and not any("dimmed" in e["detail"] for e in ev if e["event"] in ("arrange", "focus")), arr[-3:])
 
 
@@ -7028,7 +7049,8 @@ def scenario_active_viewer():
         got["shown"], got["at"], got["outline"] = shown, shown.index(page), a.get("outline")
         places = arranged_pages(a)
         white = tuple(i for i, p in enumerate(shown) if p in ACTIVE_PAGES) if bright else ()
-        got["screen"] = shows(lambda: outline_read(seen["wid"], places), lambda v: outlined(v, got["at"], white),
+        got["grey"] = grey = OUTLINE_ON_DARK if kind == "terminal" else OUTLINE_ON_LIGHT
+        got["screen"] = shows(lambda: outline_read(seen["wid"], places), lambda v: outlined(v, got["at"], white, grey),
                               f"{label}: the outline around {page} alone, nothing dimmed")
         got["white"] = white
         got["places"] = places
@@ -7156,7 +7178,7 @@ def scenario_active_viewer():
         label, page = s["label"], s["page"]
         terminal = page == term
         check(f"active viewer, {label}: the outline is around the active place, {page}, alone, and nothing is dimmed",
-              outlined(s.get("screen"), s.get("at", -1), s.get("white", ())),
+              outlined(s.get("screen"), s.get("at", -1), s.get("white", ()), s.get("grey", -1)),
               (s.get("shown"), s.get("screen")))
         check(f"active viewer, {label}: the log puts the outline at {page}'s place",
               s.get("places") is not None and s.get("outline") == s["places"][s["at"]], (s.get("outline"), s.get("places")))
