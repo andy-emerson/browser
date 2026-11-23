@@ -1485,7 +1485,7 @@ The layout is designed for windows no smaller than 500 by 320: with the
 pane open (300 wide, D181) the content keeps at least 200 pixels. At 500
 the bar's address field is narrowest: by the bar's CSS (eight 34-pixel
 buttons, 4-pixel gaps, 8 pixels of padding each side and the field's own
-4-pixel margins) it is 168 pixels wide, 38 fewer since Home (D169) joined
+4-pixel margins) it is 172 pixels wide, 38 fewer since Home (D169) joined
 the bar; computed, not measured. Main gives
 the window this as its minimum size, but a minimum size is only a request
 to the window system (on X11 a hint a window manager may ignore), so
