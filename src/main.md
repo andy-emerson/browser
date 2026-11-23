@@ -1240,7 +1240,8 @@ impl Browser {
                 self.push_pane();
                 return;
             }
-            PaneMessage::Select { row } => self.ui.rows.select(&row),
+            PaneMessage::Select { row, page: None } => self.ui.rows.select(&row),
+            PaneMessage::Select { row, page: Some(page) } => self.ui.rows.select_page(&row, &page),
             PaneMessage::Move { row, to } => self.ui.rows.move_row(&row, to),
             PaneMessage::MovePage { page, row, at } => self.ui.rows.move_page(&page, &row, at),
             PaneMessage::MoveOut { page, to } => self.ui.rows.move_out(&page, to),
@@ -1304,7 +1305,8 @@ impl Browser {
 ```
 
 A click on one of the selected row's views focuses that page, by its place
-in the row (D38), and the views are arranged again for it. A click on a view that isn't shown
+in the row (D38), and the views are arranged again for it; the bar shows
+it, and the pane, when the focus moved, marks it (D176). A click on a view that isn't shown
 changes nothing more. When a shell ends, its terminal closes as its
 close button would close it, removing the page (D41, D53); if it ended in
 an error, the bar says so. A web page that closes its window goes the same
@@ -1321,9 +1323,13 @@ impl Browser {
     fn clicked(&mut self, id: &str) {
         testlog::event!("view-clicked", { "page": id });
         let Some(at) = self.ui.rows.shown().iter().position(|s| s == id) else { return };
+        let was = self.focused();
         self.ui.rows.click(at);
         self.arrange();
         self.push_bar("");
+        if self.focused() != was {
+            self.push_pane();
+        }
     }
 
     fn shell_ended(&mut self, id: &str, how: Ended) {
@@ -1548,6 +1554,12 @@ many bytes it wrote (markers included, so a bracketed paste shows as 12
 bytes more than its cleaned text), and so is
 the page saying it is ready (`terminal-ready`): from then on it takes
 input and draws the shell's output, and nothing else tells the tests so.
+A terminal that is the active viewer when its page says it is ready is
+given the keyboard then (`focus_ready_terminal`, O16): the keyboard was
+given to its view as it was arranged, before its page had loaded, and a
+terminal chosen on the launcher must take the keys typed next with no
+click (the page itself takes no focus as it loads, so an inactive
+terminal's caret stays hollow).
 Typed input is logged too (`terminal-input`): the page sends it once it
 has handled the key, so the tests know the page has seen it. So is each
 acknowledgement of output drawn (`terminal-drawn`): the page sends one
@@ -1559,7 +1571,10 @@ once it has written the shell's output into its screen, after which a
 impl Browser {
     fn handle_terminal(&mut self, id: &str, message: TerminalMessage) {
         match message {
-            TerminalMessage::Ready {} => testlog::event!("terminal-ready", { "entry": id }),
+            TerminalMessage::Ready {} => {
+                testlog::event!("terminal-ready", { "entry": id });
+                self.focus_ready_terminal(id);
+            }
             TerminalMessage::Input { .. } => testlog::event!("terminal-input", { "entry": id }),
             TerminalMessage::Ack { bytes } => testlog::event!("terminal-drawn", { "entry": id, "bytes": bytes }),
             TerminalMessage::Resize { cols, rows } => {
@@ -1573,6 +1588,16 @@ impl Browser {
                 testlog::event!("paste", { "entry": id, "bytes": bytes });
             }
             let _ = t.view.evaluate_script(&to.script());
+        }
+    }
+
+    fn focus_ready_terminal(&self, id: &str) {
+        if self.focused().as_deref() != Some(id) || self.refusals.contains_key(id) || self.full_screen.is_some() {
+            return;
+        }
+        if let Some(running) = self.running.get(id) {
+            running.focus(&self.bar);
+            testlog::event!("focus", { "page": id });
         }
     }
 
@@ -2380,10 +2405,12 @@ pane is open, and the selected row: the layout first (`ui::Ui::layout`), then th
 bar and the pane, then every page's view. Then the focus (D38), which is
 always a page of the selected row, so shown (`ui::Navigator::focused_page`): the
 focused page is the only one that may go full screen (`may_full_screen`,
-D20), unless it is under an error page (D141); in a row of two or three,
-every other shown page is dimmed (D56), and otherwise nothing is; and the focused page is given the
+D20), unless it is under an error page (D141); it is the active viewer,
+outlined in grey (`ui::Ui::outline`, drawn by `Container::outline`, D176),
+and nothing else is marked or dimmed; and the focused page is given the
 keyboard (or, for the launcher, the bar: `Running::focus`), or its error
-page is, when it shows one. The error pages are placed after the pages
+page is, when it shows one. The arrangement's log gives the outline's
+place (`outline`). The error pages are placed after the pages
 (`place_refusals`), and logged with the arrangement (`errors`: each one
 placed in the window, by the id of the page it is shown for, the empty id
 for the empty view's).
@@ -2411,14 +2438,13 @@ impl Browser {
         self.place_pages(&shown, &a.pages, a.area, focus.as_ref());
         let errors = self.place_refusals(&shown, &a.pages, a.area, shown.is_empty().then_some(a.area));
         self.allow_full_screen(focus.clone().filter(|f| !self.refusals.contains_key(f)));
-        let dimmed: Vec<usize> = (0..shown.len()).filter(|&i| shown.len() > 1 && Some(&shown[i]) != focus.as_ref()).collect();
-        self.container.dim(&dimmed.iter().map(|&i| a.pages[i]).collect::<Vec<_>>());
-        let dimmed: Vec<&String> = dimmed.iter().map(|&i| &shown[i]).collect();
+        let outline = self.ui.outline(&a);
+        self.container.outline(outline);
         testlog::event!(
             "arrange",
             {
                 "pane": self.ui.pane_open(), "selected": self.ui.rows.selected(), "shown": shown, "focus": focus,
-                "dimmed": dimmed, "running": self.running.keys().collect::<Vec<_>>(),
+                "outline": rect_json(outline.map(|o| o.rect)), "running": self.running.keys().collect::<Vec<_>>(),
                 "area": rect_json(Some(a.area)),
                 "pages": a.pages.iter().map(|&r| rect_json(Some(r))).collect::<Vec<_>>(),
                 "dividers": a.dividers.iter().map(|&r| rect_json(Some(r))).collect::<Vec<_>>(),
@@ -2427,13 +2453,13 @@ impl Browser {
         );
         if let Some(error) = focus.as_ref().and_then(|f| self.refusals.get(f)) {
             wrapper::focus(&error.view);
-            testlog::event!("focus", { "page": focus, "dimmed": dimmed, "error": true });
+            testlog::event!("focus", { "page": focus, "error": true });
             return;
         }
         let focused = focus.and_then(|f| self.running.get(&f).map(|r| (f, r)));
         if let Some((page, running)) = focused.filter(|(_, r)| !wrapper::in_own_full_screen_window(r.view())) {
             running.focus(&self.bar);
-            testlog::event!("focus", { "page": page, "dimmed": dimmed });
+            testlog::event!("focus", { "page": page });
         }
     }
 }
@@ -2564,7 +2590,7 @@ A page may go full screen (D20, D66). On macOS the engine moves it to a
 window of its own and the main window is left as it is (under "Arranging
 the views"). On Linux it stays in the main window, and while it is full
 screen it has the whole window and nothing else of the browser's is on
-screen: the bar, the pane, the dividers and the dimming are hidden, and
+screen: the bar, the pane, the dividers and the outline are hidden, and
 every other view, the other pages of its row included, is moved off the
 window as hidden pages are (`place_pages`, with the page as the only one
 shown and the whole window as its place), and so is every error page
@@ -2592,7 +2618,7 @@ impl Browser {
         for divider in &self.dividers {
             divider.place(None);
         }
-        self.container.dim(&[]);
+        self.container.outline(None);
         self.place_pages(std::slice::from_ref(&page), &[whole], whole, Some(&page));
         self.place_refusals(&[], &[], whole, None);
         self.allow_full_screen(Some(page.clone()));
@@ -2652,7 +2678,9 @@ address (`window.open()`, `take_born`) is a web page, never the launcher.
 While the focused page, or the empty view, shows the error page (D141),
 the bar is given the refused address instead, with Back possible where
 something was there before, and Reload for a failed load's
-(`refused`, `can_reload`; "Refused addresses"). The state can't fail to serialize: it is strings and flags. The shield shows the trust switch,
+(`refused`, `can_reload`; "Refused addresses"). A focused terminal gives
+the folder its shell started in (`viewer::start_folder`), shown from home
+(`ui::folder_shown`), which the bar shows with "Terminal" (D176). The state can't fail to serialize: it is strings and flags. The shield shows the trust switch,
 whatever is focused (D154). The state reaches the bar's page as a script
 (`update_bar`, below), numbered for the tests (`bar_number`). The test
 log's `address` event gives the shield as `trust`: `"trusted"` or
@@ -2675,9 +2703,13 @@ impl Browser {
                 loading: wrapper::is_loading(&p.view),
                 can_go_back: p.view.can_go_back().unwrap_or(false),
                 can_go_forward: p.view.can_go_forward().unwrap_or(false),
-                refused: false,
-                can_reload: false,
+                ..ui::BarPage::default()
             })
+        });
+        let page = page.or_else(|| {
+            let terminal = self.ui.rows.focused_page().is_some_and(|p| p.kind == Kind::Terminal);
+            let folder = viewer::start_folder().filter(|_| terminal)?;
+            Some(ui::BarPage { folder: ui::folder_shown(&folder, dirs::home_dir().as_deref()), ..ui::BarPage::default() })
         });
         let Some(state) = self.ui.bar(page.unwrap_or_default(), self.maker.trusted.get(), notice) else { return };
         let seq = self.bar_number();
@@ -2686,6 +2718,7 @@ impl Browser {
             "address",
             {
                 "url": state.url, "domain": state.display.domain, "notice": notice, "terminal": state.terminal,
+                "folder": state.folder,
                 "loading": state.loading, "empty": state.empty_page, "refused": state.refused, "seq": seq,
                 "trust": if state.trusted { "trusted" } else { "untrusted" },
             },

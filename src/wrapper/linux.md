@@ -32,8 +32,8 @@ whether it is loading (`is_loading`), and when the main frame's load fails
 (`build_content`).
 
 GTK also reports what wry doesn't: which view was clicked (spike T2), and
-drags with the widget they started in (spike T1). Focus is GTK's, and the
-dimming of an unfocused view is painted by GTK, and each divider between
+drags with the widget they started in (spike T1). Focus is GTK's, the
+active viewer's outline is painted by GTK (D176), and each divider between
 a row's pages is a GTK widget (spike T3).
 
 Everything here runs on the GTK main thread, the one tao's event loop runs
@@ -53,7 +53,7 @@ use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 use tao::platform::unix::WindowExtUnix;
 use tao::window::Window;
-use mako::ui::{DownloadEvent, DownloadState, Rect};
+use mako::ui::{DownloadEvent, DownloadState, Outline, Rect};
 use webkit2gtk::{DownloadExt, SettingsExt, URIResponseExt, WebContextExt, WebViewExt};
 use wry::{WebView, WebViewBuilder, WebViewBuilderExtUnix, WebViewExtUnix};
 
@@ -68,19 +68,19 @@ position, which is what the layout (`ui.md`) needs, since it gives every
 view its own rectangle and they never overlap. Every view, trusted or
 content, is built into this one container.
 
-Besides the views, the container holds the dimming (below) and the view
-that holds the focus (under "Keeping the focus").
+Besides the views, the container holds the active viewer's outline
+(below) and the view that holds the focus (under "Keeping the focus").
 
 ```rust
 pub struct Container {
     fixed: gtk::Fixed,
-    dim: Rc<RefCell<Vec<Rect>>>,
+    outline: Rc<Cell<Option<Outline>>>,
     focused: Focused,
 }
 ```
 
-Making the container puts the `Fixed` in the window, then adds the dimming
-to it, and connects the window's handler that keeps the keyboard in the
+Making the container puts the `Fixed` in the window, then adds the outline's
+painting to it, and connects the window's handler that keeps the keyboard in the
 focused page. Every view is then built into the `Fixed` (`build`).
 
 ```rust
@@ -90,9 +90,9 @@ impl Container {
         let vbox = window.default_vbox().expect("tao provides a default vbox");
         vbox.pack_start(&fixed, true, true, 0);
         fixed.show_all();
-        let dim = new_dim(&fixed);
+        let outline = new_outline(&fixed);
         let focused = hold_focus(window);
-        Container { fixed, dim, focused }
+        Container { fixed, outline, focused }
     }
 
     pub fn build(&self, builder: WebViewBuilder) -> wry::Result<WebView> {
@@ -101,47 +101,61 @@ impl Container {
 }
 ```
 
-### Dimming
+### The outline
 
-The dimming (D56) is a rectangle painted 50% black over each unfocused view
-of a row of two or three. It is not a widget: the `Fixed`'s own drawing paints it, after
-the views have drawn, so it lies over them, and there is nothing under the
-pointer but the view. A widget there (until D148 it was a `gtk::Box`)
-lets clicks through, having no window of its own (spike T3), but not
-drops: GTK finds a drop's widget as the topmost widget under the pointer,
-which was the box, and then looks only up its parents, which don't
-include the view, so a drop on the dimmed half reached nothing (B42). Now
-a drop on any page of the row reaches that page (D148).
+The active viewer's outline (D176, `ui::Ui::outline`) is four grey bands,
+`ui::OUTLINE_WIDTH` pixels wide, just inside the edges of the active
+view's place, in the grey the UI gives (a mid grey, lighter on a
+terminal). It is not a widget: the `Fixed`'s own drawing paints it, after
+the views have drawn, so it lies over the view's edge, and there is
+nothing under the pointer but the view. A widget there would take the
+drops meant for the view: GTK finds a drop's widget as the topmost widget
+under the pointer and then looks only up its parents (B42, found with the
+dimming that was here before, D148). No other view is dimmed (D176).
 
-`new_dim` connects the painting, after the `Fixed`'s own `draw` handler,
-which draws the views, and returns the rectangles it paints, which start
-as none.
+`new_outline` connects the painting, after the `Fixed`'s own `draw`
+handler, which draws the views, and returns the outline it paints, which
+starts as none.
 
 ```rust
-fn new_dim(fixed: &gtk::Fixed) -> Rc<RefCell<Vec<Rect>>> {
-    let dim: Rc<RefCell<Vec<Rect>>> = Rc::default();
-    let over = dim.clone();
+fn new_outline(fixed: &gtk::Fixed) -> Rc<Cell<Option<Outline>>> {
+    let outline: Rc<Cell<Option<Outline>>> = Rc::default();
+    let shown = outline.clone();
     fixed.connect_local("draw", true, move |args| {
         let cr = args[1].get::<gtk::cairo::Context>().expect("draw is given a cairo context");
-        cr.set_source_rgba(0.0, 0.0, 0.0, 0.5);
-        for r in over.borrow().iter() {
-            cr.rectangle(r.x as f64, r.y as f64, r.width as f64, r.height as f64);
+        if let Some(o) = shown.get() {
+            cr.set_source_rgb(o.grey, o.grey, o.grey);
+            for (x, y, w, h) in bands(o.rect) {
+                cr.rectangle(x, y, w, h);
+            }
+            let _ = cr.fill();
         }
-        let _ = cr.fill();
         Some(false.to_value())
     });
-    dim
+    outline
 }
 ```
 
-`dim` sets the rectangles to paint, none for none, and has the `Fixed`
-drawn again where they changed.
+`bands` are the outline's four bands, as `(x, y, width, height)`: the top
+and the bottom across the whole place, the left and the right between
+them. A place too small for two bands across is all band.
+
+```rust
+fn bands(r: Rect) -> [(f64, f64, f64, f64); 4] {
+    let (x, y, w, h) = (r.x as f64, r.y as f64, r.width as f64, r.height as f64);
+    let b = (mako::ui::OUTLINE_WIDTH as f64).min(w / 2.0).min(h / 2.0);
+    [(x, y, w, b), (x, y + h - b, w, b), (x, y + b, b, h - 2.0 * b), (x + w - b, y + b, b, h - 2.0 * b)]
+}
+```
+
+`outline` sets the outline to paint, none for none, and has the `Fixed`
+drawn again where it changed.
 
 ```rust
 impl Container {
-    pub fn dim(&self, over: &[Rect]) {
-        if *self.dim.borrow() != over {
-            *self.dim.borrow_mut() = over.to_vec();
+    pub fn outline(&self, outline: Option<Outline>) {
+        if self.outline.get() != outline {
+            self.outline.set(outline);
             self.fixed.queue_draw();
         }
     }
@@ -262,7 +276,7 @@ The strip is shown before it is sized, because GTK doesn't pass on a size
 request changed while a widget is hidden: the `Fixed` keeps the old
 request, and a strip shown at a new place with an old, larger size makes
 the window grow. (Checked with a small GTK program, 2026-11-14, for the
-dimming when it was a widget: sized while hidden, a box kept its old
+dimming of D56 when it was a widget: sized while hidden, a box kept its old
 900-pixel width and the window grew from 1,200 to 1,800 pixels.)
 
 ```rust

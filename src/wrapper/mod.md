@@ -16,7 +16,7 @@ the same way everywhere lives behind this boundary, in one module per
 platform (D49). Each platform's document takes these in this order:
 
 - the **container** the views are placed in, how a view is moved and
-  sized inside it, the dimming of an unfocused view, and the dividers
+  sized inside it, the active viewer's outline (D176), and the dividers
   between a row's pages;
 - **building a content view**, with the engine's report of the main
   frame's failed load (`LoadFailed`), a new page's view built for the page
@@ -71,7 +71,7 @@ library's viewer is built on, so it is compiled into the library as
 can't depend on the binary, and so its tests run as unit tests.
 
 Both modules offer the same items, in the order above: `Container` (with
-its `build`, `dim`, `add_divider`, `set_focusable` and
+its `build`, `outline`, `add_divider`, `set_focusable` and
 `watch_full_screen`), `place`, `Divider`
 (with its `place`), `build_content`, `created`, `on_click`, `guard_drags`, `take_drops`, `LOADS_FOLDERS`,
 `ContentRules` (with its `add_to` and `remove_from`), `RuleStore`, `rule_store`, `compile_content_rules`,

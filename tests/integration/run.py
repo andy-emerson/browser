@@ -7024,13 +7024,15 @@ def scenario_active_viewer():
         got["white"] = white
         got["grey"] = grey
         got["places"] = places
-        want_url = f"http://localhost:8080/bright?n={ACTIVE_PAGES[page]}" if page in ACTIVE_PAGES else None
-        if kind == "terminal":
-            addr = wait_for(before, lambda e: e["event"] == "address" and e["detail"]["terminal"] is True,
-                            f"{label}: the bar told of the terminal", after=after)
-        else:
-            addr = wait_for(before, lambda e: e["event"] == "address" and e["detail"]["url"] == want_url,
-                            f"{label}: the bar told of {want_url}", after=after)
+        # The probe is a live step, run once the browser has finished
+        # handling what came before it, so the bar's state for this
+        # arrangement has been sent by then: the last `address` before the
+        # probe's answer (an unchanged state isn't sent again).
+        got["probe"] = probe = focus_probe(st, label)
+        sent = [e for e in events(latest_log(before)) if e["event"] == "address" and probe
+                and e["t"] <= max(x["t"] for x in events(latest_log(before)) if x["event"] == "focus-probe"
+                                  and x["detail"]["label"] == label)]
+        addr = sent[-1] if sent else None
         got["address"] = addr and addr["detail"]
         if addr:
             bar_ran(addr)
@@ -7040,7 +7042,6 @@ def scenario_active_viewer():
         got["pane"] = {i["mako"]: i.get("current") for i in ui if i.get("view") == "pane"
                        and (i.get("mako", "").startswith("pill ") or i.get("mako", "").startswith("row "))}
         got["pills"] = {i["mako"][5:]: i.get("rect") for i in ui if i.get("view") == "pane" and i.get("mako", "").startswith("pill ")}
-        got["probe"] = focus_probe(st, label)
         seen["states"].append(got)
         return got
 
@@ -7067,8 +7068,7 @@ def scenario_active_viewer():
 
     def drive(st):
         seen["wid"] = window_id()
-        t0 = time.time()
-        if not seen["wid"] or not all(wait_for(before, loaded(p), f"{p} to load") for p in ("e1", "e3", "e5")):
+        if not seen["wid"] or not bar_ready() or not all(wait_for(before, loaded(p), f"{p} to load") for p in ("e1", "e3", "e5")):
             return
         first = state(st, "selected", "e1", "page", 0)
         for page in ("e3", "e5", "e1"):

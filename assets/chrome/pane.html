@@ -12,11 +12,13 @@
 :root {
   --bg: #f4f4f4; --line: #dcdcdc; --text: #1e1e1e; --muted: #5f5f5f; --hover: #e6e6e6;
   --shown: #d2d2d2; --accent: #1e1e1e; --running: #7a7a7a; --notice-bg: #e2e2e2; --notice-text: #1e1e1e;
+  --raised: #ffffff; --raised-line: #9a9a9a;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #242424; --line: #363636; --text: #ededed; --muted: #a4a4a4; --hover: #333333;
     --shown: #484848; --accent: #ededed; --running: #8c8c8c; --notice-bg: #3a3a3a; --notice-text: #ededed;
+    --raised: #5c5c5c; --raised-line: #8a8a8a;
   }
 }
 * { box-sizing: border-box; }
@@ -39,6 +41,12 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .grip svg { width: 10px; height: 16px; fill: currentColor; stroke: none; }
 .pill { flex: 1; min-width: 0; align-self: stretch; display: flex; align-items: center; gap: 4px; padding: 4px 0 4px 2px; }
 .pill + .pill { border-left: 1px solid var(--line); padding-left: 6px; }
+/* The active viewer's pill (D176), in a row of two or three: raised, a
+   white pill with a grey border (the row's selection already marks a
+   single row's page). Greys only. */
+.row.several .pill.active { background: var(--raised); border: 1px solid var(--raised-line); border-radius: 7px;
+  margin: 3px 0; padding-top: 1px; padding-bottom: 1px; }
+.row.several .pill.active + .pill, .row.several .pill + .pill.active { border-left-color: transparent; }
 .slot { flex: none; width: 8px; display: flex; justify-content: center; }
 .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--running); }
 .pill .text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
@@ -105,9 +113,16 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
   // own, so each carries a data-mako naming it and its page or row ("pill
   // e3"), by which the tests find it; the rest of the page is found by its
   // ids.
-  function pill(page) {
+  function pill(page, r) {
     const el = make("pill");
     el.dataset.mako = "pill " + page.id;
+    // The active viewer (D176), marked in a row of several.
+    const marked = page.active && r.pages.length > 1;
+    el.classList.toggle("active", marked);
+    if (marked) el.setAttribute("aria-current", "true");
+    // A click on the pill selects its row with the focus on its page, so
+    // that page is the active viewer (D176, F14), not the row's first.
+    el.addEventListener("click", (e) => { e.stopPropagation(); send({ type: "select", row: r.id, page: page.id }); });
     if (page.running) {
       const dot = document.createElement("span");
       dot.className = "dot";
@@ -131,7 +146,8 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
   }
 
   // A row: its grip, and a pill for each of its pages, one to three, side
-  // by side in their order (D177). A click anywhere else on it selects it.
+  // by side in their order (D177). A click on a pill selects the row with
+  // the focus on that pill's page; a click anywhere else on it selects it.
   // There is no unpair button: a page leaves its row by being dragged out
   // of it (D179).
   function row(r) {
@@ -146,7 +162,8 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
       e.dataTransfer.setDragImage(el, e.offsetX, e.offsetY);
       start(e, el, { kind: "row", id: r.id });
     });
-    for (const page of r.pages) el.appendChild(pill(page));
+    el.classList.toggle("several", r.pages.length > 1);
+    for (const page of r.pages) el.appendChild(pill(page, r));
     el.addEventListener("click", () => send({ type: "select", row: r.id }));
     return el;
   }

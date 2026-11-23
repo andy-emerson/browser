@@ -3291,7 +3291,9 @@ fn a_bad_place_is_refused() {
 ```
 
 A message with a field its variant doesn't have is refused, the field-less
-`ready` included, and so is one missing a field it needs. This
+`ready` included, and so is one missing a field it needs (a `select`
+may name a `page` since T1, D176, which `each_pane_message_parses`
+checks; nothing more). This
 fails if `deny_unknown_fields` is removed from the pane's messages, or
 `ready` is written without braces.
 
@@ -3301,7 +3303,7 @@ fn extra_or_missing_fields_are_refused() {
     for raw in [
         r#"{"type":"ready","row":"e2"}"#,
         r#"{"type":"select","row":"e2","side":"left"}"#,
-        r#"{"type":"select","row":"e2","page":"e1"}"#,
+        r#"{"type":"select","row":"e2","page":"e1","at":0}"#,
         r#"{"type":"move","row":"e2","to":0,"folder":"x"}"#,
         r#"{"type":"move-page","page":"e3","row":"e2","at":0,"side":"left"}"#,
         r#"{"type":"move-page","page":"e3","row":"e2","at":0,"to":0}"#,
@@ -4019,7 +4021,7 @@ fn the_outline_the_pane_and_the_bar_follow_the_focus() {
         assert_eq!(outline.rect, a.pages[at], "{name}: the outline");
         let marked: Vec<String> =
             ui.pane(|_| false).rows.iter().flat_map(|r| r.pages.clone()).filter(|p| p.active).map(|p| p.id).collect();
-        assert_eq!(marked, [focused.id.clone()], "{name}: the pane's mark");
+        assert_eq!(marked, std::slice::from_ref(&focused.id), "{name}: the pane's mark");
         let bar = ui.bar(BarPage::default(), false, "n").expect("a notice is always sent");
         assert_eq!(bar.terminal, focused.kind == Kind::Terminal, "{name}: the bar's kind");
         assert_eq!(outline.grey == OUTLINE_GREY_TERMINAL, focused.kind == Kind::Terminal, "{name}: the outline's grey");
