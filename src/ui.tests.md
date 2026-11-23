@@ -6847,8 +6847,10 @@ bar's view keeps its own height, the pane and the pages keep exactly the
 places they have with the panel closed (the page isn't pushed down), and
 the panel is `DOWNLOADS_WIDTH` (about 380 px) wide and `DOWNLOADS_HEIGHT`
 tall, its top at the bar's bottom, its right edge under the Downloads
-button's, the bar's last control, `DOWNLOADS_INSET` (the bar's padding)
-from the window's right edge. It is placed the same with the pane open,
+button's: the bar's last control on the Mac, `DOWNLOADS_INSET` (the bar's
+padding) from the window's right edge, and on Linux one button further
+in (`BUTTON_STEP`, a button and the gap after it), the ☰ menu's being
+last there (D180, M5 part 2 T9). It is placed the same with the pane open,
 with a row of pages shown, and at the minimum size, where it still fits
 below the bar; a window smaller than that is laid out as the minimum.
 Closed, it has no place at all; closing it (`close`) says whether it was
@@ -6862,7 +6864,8 @@ fn the_downloads_panel_drops_over_the_page() {
     assert_eq!(DOWNLOADS_WIDTH, 380);
     assert_eq!(DOWNLOADS_INSET, 8, "the bar's own padding at its right end (index.html's nav)");
     const { assert!(DOWNLOADS_HEIGHT <= MIN_HEIGHT - BAR_HEIGHT, "it fits below the bar at the minimum height") };
-    let panel = |w: u32| Rect { x: w - DOWNLOADS_INSET - DOWNLOADS_WIDTH, y: BAR_HEIGHT, width: DOWNLOADS_WIDTH, height: DOWNLOADS_HEIGHT };
+    let menu = if SYSTEM == System::Linux { BUTTON_STEP } else { 0 };
+    let panel = |w: u32| Rect { x: w - DOWNLOADS_INSET - menu - DOWNLOADS_WIDTH, y: BAR_HEIGHT, width: DOWNLOADS_WIDTH, height: DOWNLOADS_HEIGHT };
     let rows = vec![row("r1", "", page("p1", Kind::Page), Some(page("p2", Kind::Page)))];
     for (w, h, pane, nav) in [
         (1200, 800, false, Navigator::from_rows(Vec::new())),
@@ -7323,14 +7326,18 @@ fn each_command_has_its_key_on_each_system() {
         (ZoomOut, k(c('-'), "cmd")),
         (ActualSize, k(c('0'), "cmd")),
     ];
-    assert_eq!(mac.len(), Command::ALL.len());
-    assert_eq!(linux.len(), Command::ALL.len() - 1, "Use selection for find has no key on Linux");
+    assert_eq!(mac.len(), Command::ALL.len() - 2, "the menus' own two items have no key (T9)");
+    assert_eq!(linux.len(), Command::ALL.len() - 3, "nor has Use selection for find on Linux");
     for (system, table) in [(System::Linux, &linux[..]), (System::Mac, &mac[..])] {
         for &(command, key) in table {
             assert_eq!(chord(system, command), Some(key), "{system:?} {command:?}");
         }
     }
     assert_eq!(chord(System::Linux, UseSelectionForFind), None, "no Linux browser has a key for it");
+    for system in [System::Linux, System::Mac] {
+        assert_eq!(chord(system, ClearBrowsingData), None, "Clear Browsing Data… has none (D180, as Safari)");
+        assert_eq!(chord(system, KeyboardShortcuts), None, "nor has Keyboard Shortcuts");
+    }
 }
 ```
 
@@ -7491,31 +7498,354 @@ fn a_middle_click_or_a_ctrl_or_cmd_click_opens_behind() {
 }
 ```
 
-### The menus (the Mac)
+### The menus (D180; M5 part 2 T9a)
 
-Every command with a key has one menu item (D180), in the menus D180
-lists it in: File (New row, Reopen closed row, Open address, Close row,
+The menus are D180's on each system (`menus`), in the menu bar's order on
+the Mac: File (New row, Reopen closed row, Open address, Close row,
 Print…), Edit (Find…, Find Next, Find Previous, Use Selection for Find,
 after the Mac's own editing items), View (the rows pane, Downloads,
 Reload, Stop, Zoom In, Zoom Out, Actual Size), History (Back, Forward,
-Home) and Window (Next and Previous row), in the menu bar's order. This
-fails if a command has no item, two, or one in another menu.
+Home, Clear Browsing Data…), Window (Next and Previous row) and Help
+(Keyboard Shortcuts). Linux's ☰ menu holds the same items in the same
+groups, each a section of the one menu, with no separator inside a
+section (T9a's choice, as GNOME's menus and Firefox's and Chrome's ☰
+menus on Linux group theirs: sections, not submenus), and without Use
+Selection for Find, which has no key there. The items of the Mac's own
+menus (the app menu, Undo to Select All, Minimize and the rest) and
+Settings… (T9 part b) aren't the browser's commands, and aren't here.
+This fails if a menu is missing, misplaced or holds an item D180 doesn't
+put there.
 
 ```rust
 #[test]
-fn every_command_has_one_menu_item_in_its_menu() {
+fn the_menus_are_d180s_on_each_system() {
     use Command::*;
-    let menus: Vec<(&str, Vec<Command>)> = MENUS.iter().map(|(name, items)| (*name, items.iter().flatten().copied().collect())).collect();
+    let flat = |system| -> Vec<(&str, Vec<Command>)> {
+        menus(system).iter().map(|(name, items)| (*name, items.iter().flatten().copied().collect())).collect()
+    };
     assert_eq!(
-        menus,
+        flat(System::Mac),
         [
             ("File", vec![NewRow, ReopenClosedRow, OpenAddress, CloseRow, Print]),
             ("Edit", vec![Find, FindNext, FindPrevious, UseSelectionForFind]),
             ("View", vec![ToggleRows, ShowDownloads, Reload, Stop, ZoomIn, ZoomOut, ActualSize]),
-            ("History", vec![Back, Forward, Home]),
+            ("History", vec![Back, Forward, Home, ClearBrowsingData]),
             ("Window", vec![NextRow, PreviousRow]),
+            ("Help", vec![KeyboardShortcuts]),
         ]
     );
+    assert_eq!(
+        flat(System::Linux),
+        [
+            ("File", vec![NewRow, ReopenClosedRow, OpenAddress, CloseRow, Print]),
+            ("Edit", vec![Find, FindNext, FindPrevious]),
+            ("View", vec![ToggleRows, ShowDownloads, Reload, Stop, ZoomIn, ZoomOut, ActualSize]),
+            ("History", vec![Back, Forward, Home, ClearBrowsingData]),
+            ("Window", vec![NextRow, PreviousRow]),
+            ("Help", vec![KeyboardShortcuts]),
+        ]
+    );
+    for (name, items) in menus(System::Linux) {
+        assert!(items.iter().all(Option::is_some), "a section of the ☰ menu has no separator inside it ({name})");
+    }
+}
+```
+
+Every command with a key has exactly one item (D180), on each system;
+the only items without a key are the two that open a panel, Clear
+Browsing Data… and Keyboard Shortcuts. This fails if a command with a
+key has no item, or two, or an item without a key creeps in.
+
+```rust
+#[test]
+fn every_command_with_a_key_has_one_item() {
+    use Command::*;
+    for system in [System::Linux, System::Mac] {
+        let items: Vec<Command> = menus(system).iter().flat_map(|(_, items)| items.iter().flatten().copied()).collect();
+        for command in Command::ALL {
+            let n = items.iter().filter(|&&c| c == command).count();
+            if chord(system, command).is_some() {
+                assert_eq!(n, 1, "{system:?} {command:?}: one item");
+            }
+        }
+        let keyless: Vec<Command> = items.iter().copied().filter(|&c| chord(system, c).is_none()).collect();
+        assert_eq!(keyless, [ClearBrowsingData, KeyboardShortcuts], "{system:?}");
+    }
+}
+```
+
+A key is written as each system writes it in its menus (`key_label`):
+on Linux as GTK's, Firefox's and Chrome's menus do, the modifiers by
+name in the order Ctrl, Alt, Shift, Super, joined with `+`, a letter in
+upper case, Escape as `Esc`, the arrows as `Left` and `Right`; Zoom In's
+`=` as `+`, since Ctrl++ is Zoom In there too (`command`) and Firefox
+writes it so. On the Mac as AppKit draws a key equivalent: ⌃⌥⇧⌘ in that
+order, then the key, Tab as ⇥. This fails if a key is written otherwise.
+
+```rust
+#[test]
+fn a_key_is_written_as_each_system_writes_it() {
+    use Command::*;
+    let label = |system, command| chord(system, command).map(|k| key_label(system, k));
+    for (command, want) in [
+        (NewRow, "Ctrl+T"),
+        (ReopenClosedRow, "Ctrl+Shift+T"),
+        (ToggleRows, "Ctrl+Shift+L"),
+        (Stop, "Esc"),
+        (Back, "Alt+Left"),
+        (Forward, "Alt+Right"),
+        (Home, "Alt+Home"),
+        (NextRow, "Ctrl+Tab"),
+        (PreviousRow, "Ctrl+Shift+Tab"),
+        (ZoomIn, "Ctrl++"),
+        (ZoomOut, "Ctrl+-"),
+        (ActualSize, "Ctrl+0"),
+        (FindPrevious, "Ctrl+Shift+G"),
+    ] {
+        assert_eq!(label(System::Linux, command).as_deref(), Some(want), "Linux {command:?}");
+    }
+    for (command, want) in [
+        (NewRow, "⌘T"),
+        (ReopenClosedRow, "⇧⌘T"),
+        (ShowDownloads, "⌥⌘L"),
+        (Stop, "⌘."),
+        (Back, "⌘["),
+        (Home, "⇧⌘H"),
+        (NextRow, "⌃⇥"),
+        (PreviousRow, "⌃⇧⇥"),
+        (ZoomIn, "⌘="),
+        (UseSelectionForFind, "⌘E"),
+    ] {
+        assert_eq!(label(System::Mac, command).as_deref(), Some(want), "Mac {command:?}");
+    }
+    let super_t = Chord { key: Key::Char('t'), mods: Mods { ctrl: true, shift: true, alt: true, command: true } };
+    assert_eq!(key_label(System::Linux, super_t), "Ctrl+Alt+Shift+Super+T");
+    assert_eq!(key_label(System::Mac, super_t), "⌃⌥⇧⌘T");
+}
+```
+
+### The keyboard shortcuts (D180; M5 part 2 T9a)
+
+The Keyboard Shortcuts window lists Mako's keys per viewer, from the
+bindings themselves (`shortcuts`, from `chord` and `route`: no second
+list to drift), and the shell's common keys, marked as the shell's:
+
+- web pages and PDFs: every command with a key, in `Command::ALL`'s
+  order, each marked where a page may use the key first
+  (`page_first`, `Route::AfterPage`);
+- the launcher: the keys that reach the browser there, but those that act
+  on a web page only (Reload, Stop, Back, Forward, Print, find and zoom)
+  and Home, which does nothing on the launcher;
+- a terminal: the keys that reach the browser while it is active, which on
+  Linux is none (every key is the terminal's, D166), and on the Mac all
+  but Next and Previous row (⌃Tab is the terminal's there) and those
+  acting on a web page;
+- the shell's: Ctrl+C, Ctrl+D, Ctrl+Z, Ctrl+L, Ctrl+R and Tab at least,
+  written as the system writes keys.
+
+This fails if a bound key is missing from the page's list or written
+otherwise, a key is listed where it doesn't reach the browser, or the
+shell's keys are missing.
+
+```rust
+#[test]
+fn the_shortcuts_list_every_key_from_the_bindings() {
+    use Command::*;
+    for system in [System::Linux, System::Mac] {
+        let s = shortcuts(system);
+        let viewers: Vec<&str> = s.viewers.iter().map(|g| g.viewer).collect();
+        assert_eq!(viewers, ["page", "launcher", "terminal"], "{system:?}");
+        let want: Vec<(Command, String)> =
+            Command::ALL.into_iter().filter_map(|c| chord(system, c).map(|k| (c, key_label(system, k)))).collect();
+        let got: Vec<(Command, String)> = s.viewers[0].keys.iter().map(|k| (k.command, k.key.clone())).collect();
+        assert_eq!(got, want, "{system:?}: every bound key, in a page");
+        for k in &s.viewers[0].keys {
+            assert_eq!(k.page_first, route(system, Holder::Page, k.command) == Route::AfterPage, "{system:?} {:?}", k.command);
+            assert!(!k.title.is_empty());
+        }
+        let launcher: Vec<Command> = s.viewers[1].keys.iter().map(|k| k.command).collect();
+        assert_eq!(launcher, [NewRow, ReopenClosedRow, OpenAddress, CloseRow, ToggleRows, ShowDownloads, NextRow, PreviousRow], "{system:?}");
+        let terminal: Vec<Command> = s.viewers[2].keys.iter().map(|k| k.command).collect();
+        match system {
+            System::Linux => assert!(terminal.is_empty(), "every key is the terminal's (D166)"),
+            System::Mac => assert_eq!(terminal, [NewRow, ReopenClosedRow, OpenAddress, CloseRow, ToggleRows, ShowDownloads, Home]),
+        }
+        let ctrl = |c: char| key_label(system, Chord { key: Key::Char(c), mods: Mods { ctrl: true, ..Mods::default() } });
+        let shell: Vec<&str> = s.shell.iter().map(|k| k.key.as_str()).collect();
+        for c in ['c', 'd', 'z', 'l', 'r'] {
+            assert!(shell.contains(&ctrl(c).as_str()), "{system:?}: the shell's {} in {shell:?}", ctrl(c));
+        }
+        let tab = key_label(system, Chord { key: Key::Tab, mods: Mods::default() });
+        assert!(shell.contains(&tab.as_str()), "{system:?}: Tab");
+        assert!(s.shell.iter().all(|k| !k.what.is_empty()));
+    }
+}
+```
+
+### The ☰ menu and the panels (D180; M5 part 2 T9a)
+
+The ☰ menu, Clear Browsing Data… and Keyboard Shortcuts show in one view
+of the browser's own (`Popup`), one of them at a time, and never with
+the downloads panel or the notice panel: opening one closes the others
+(`Ui::open_popup`, which says whether anything changed), and
+`Ui::close_panels` closes whichever is open, the downloads panel
+included, and says whether one was. This fails if two can be open at
+once, or a close misreports a change.
+
+```rust
+#[test]
+fn one_panel_is_open_at_a_time() {
+    let mut ui = sample_ui();
+    assert_eq!(ui.popup(), None);
+    assert!(ui.downloads.toggle());
+    assert!(ui.open_popup(Popup::Menu));
+    assert!(!ui.downloads.is_open(), "the menu closes the downloads panel");
+    assert_eq!(ui.popup(), Some(Popup::Menu));
+    assert!(!ui.open_popup(Popup::Menu), "open already: no change");
+    assert!(ui.open_popup(Popup::ClearData), "an item of the menu opens its panel in the menu's place");
+    assert_eq!(ui.popup(), Some(Popup::ClearData));
+    assert!(ui.close_panels());
+    assert_eq!(ui.popup(), None);
+    assert!(!ui.close_panels(), "nothing open: no change");
+    assert_eq!(ui.close_popup(), None);
+    assert!(ui.downloads.toggle());
+    assert!(ui.close_panels() && !ui.downloads.is_open(), "the downloads panel is one of the panels");
+    assert!(ui.set_notice_open(true));
+    assert!(ui.open_popup(Popup::Shortcuts));
+    assert!(!ui.notice_open(), "the notice panel closes too");
+    assert_eq!(ui.close_popup(), Some(Popup::Shortcuts));
+}
+```
+
+Where each goes (`popup_panel`), and the downloads panel with it
+(`downloads_panel`): on Linux the ☰ button is the bar's last control
+(D180), so the menu drops from it as the downloads panel does from its
+own, `MENU_WIDTH` wide, its right edge `DOWNLOADS_INSET` from the
+window's, its top the bar's bottom, as tall as its items
+(`menu_height`: rows of `MENU_ROW`, a `MENU_SEPARATOR` between sections,
+`MENU_PADDING` above and below), or as fits below the bar, when it
+scrolls; and the downloads panel's right edge moves in by a button
+(`BUTTON_STEP`) to stay under its own. The Mac has no ☰ button, and its
+downloads panel stays at the bar's end. Clear Browsing Data… and
+Keyboard Shortcuts are panels over the page, centred across the window
+and `PANEL_GAP` below the bar, as a Mac sheet drops from a window's top:
+Clear `CLEAR_WIDTH` by `CLEAR_HEIGHT`, Shortcuts `SHORTCUTS_WIDTH` wide
+(less at a narrow window, keeping `PANEL_GAP` each side) and as tall as
+fits, to `SHORTCUTS_HEIGHT`, scrolling inside. All fit at the minimum
+size. The layout gives the open one's place (`Arrangement::popup`), and
+nothing else moves. This fails if a panel is placed anywhere else, or a
+view under it moves.
+
+```rust
+#[test]
+fn the_menu_drops_from_its_button_and_the_panels_over_the_page() {
+    assert_eq!(BUTTON_STEP, 38, "a 34 px button and the bar's 4 px gap (index.html)");
+    assert_eq!(menu_height(System::Linux), 2 * MENU_PADDING + 22 * MENU_ROW + 5 * MENU_SEPARATOR, "22 items in 6 sections");
+    let menu = |w: u32, h: u32| Rect {
+        x: w - DOWNLOADS_INSET - MENU_WIDTH,
+        y: BAR_HEIGHT,
+        width: MENU_WIDTH,
+        height: menu_height(System::Linux).min(h - BAR_HEIGHT - DOWNLOADS_INSET),
+    };
+    assert_eq!(popup_panel(System::Linux, Popup::Menu, 1200, 800), menu(1200, 800));
+    assert_eq!(popup_panel(System::Linux, Popup::Menu, 1200, 800).height, menu_height(System::Linux), "it fits: no scrolling");
+    assert_eq!(popup_panel(System::Linux, Popup::Menu, 10, 10), menu(MIN_WIDTH, MIN_HEIGHT), "the minimum: it scrolls");
+    assert_eq!(downloads_panel(System::Linux, 1200).x, 1200 - DOWNLOADS_INSET - BUTTON_STEP - DOWNLOADS_WIDTH);
+    assert_eq!(downloads_panel(System::Mac, 1200).x, 1200 - DOWNLOADS_INSET - DOWNLOADS_WIDTH);
+    for system in [System::Linux, System::Mac] {
+        let clear = popup_panel(system, Popup::ClearData, 1200, 800);
+        assert_eq!(clear, Rect { x: (1200 - CLEAR_WIDTH) / 2, y: BAR_HEIGHT + PANEL_GAP, width: CLEAR_WIDTH, height: CLEAR_HEIGHT });
+        let keys = popup_panel(system, Popup::Shortcuts, 1200, 800);
+        let height = SHORTCUTS_HEIGHT.min(800 - BAR_HEIGHT - 2 * PANEL_GAP);
+        assert_eq!(keys, Rect { x: (1200 - SHORTCUTS_WIDTH) / 2, y: BAR_HEIGHT + PANEL_GAP, width: SHORTCUTS_WIDTH, height });
+        let small = popup_panel(system, Popup::Shortcuts, MIN_WIDTH, MIN_HEIGHT);
+        assert_eq!(small, Rect { x: PANEL_GAP, y: BAR_HEIGHT + PANEL_GAP, width: MIN_WIDTH - 2 * PANEL_GAP, height: MIN_HEIGHT - BAR_HEIGHT - 2 * PANEL_GAP });
+        let clear = popup_panel(system, Popup::ClearData, MIN_WIDTH, MIN_HEIGHT);
+        assert!(clear.x + clear.width <= MIN_WIDTH && clear.y + clear.height <= MIN_HEIGHT, "Clear fits at the minimum");
+    }
+    let mut ui = sample_ui();
+    let closed = ui.layout(1200, 800);
+    assert_eq!(closed.popup, None);
+    for popup in [Popup::Menu, Popup::ClearData, Popup::Shortcuts] {
+        assert!(ui.open_popup(popup));
+        let open = ui.layout(1200, 800);
+        assert_eq!(open.popup, Some(popup_panel(SYSTEM, popup, 1200, 800)), "{popup:?}");
+        assert_eq!(Arrangement { popup: None, ..open }, closed, "nothing else moves ({popup:?})");
+    }
+}
+```
+
+What the view is sent (`Ui::popup_state`), nothing while none is open:
+for the menu, its sections as `menus` gives them, each item with its
+command's name, the title and the greying `menu_items` gives it now, and
+its key as the system writes it (none for an item without one); for
+Clear Browsing Data…, which of the three are checked to start with: all
+three, as Chrome's dialog starts; for Keyboard Shortcuts, `shortcuts`.
+This fails if the menu's items, titles, keys or greying differ from the
+model's, or a choice starts unchecked.
+
+```rust
+#[test]
+fn the_popup_is_sent_the_items_with_their_keys_and_greying() {
+    let mut ui = sample_ui();
+    assert_eq!(ui.popup_state(System::Linux), None);
+    for system in [System::Linux, System::Mac] {
+        assert!(ui.open_popup(Popup::Menu) || ui.popup() == Some(Popup::Menu));
+        let Some(PopupState::Menu { sections }) = ui.popup_state(system) else { panic!("the menu's state") };
+        let names: Vec<Vec<&str>> = sections.iter().map(|s| s.iter().map(|e| e.command).collect()).collect();
+        let want: Vec<Vec<&str>> = menus(system).iter().map(|(_, items)| items.iter().flatten().map(|c| c.name()).collect()).collect();
+        assert_eq!(names, want, "{system:?}");
+        let items = items(&ui, system);
+        for entry in sections.iter().flatten() {
+            let command = Command::from_name(entry.command).expect("a command's name");
+            assert_eq!(entry.title, items[&command].title, "{system:?} {command:?}");
+            assert_eq!(entry.enabled, items[&command].enabled, "{system:?} {command:?}");
+            assert_eq!(entry.key, chord(system, command).map(|k| key_label(system, k)).unwrap_or_default(), "{system:?} {command:?}");
+        }
+    }
+    let disabled: Vec<&str> = match ui.popup_state(System::Linux) {
+        Some(PopupState::Menu { sections }) => sections.iter().flatten().filter(|e| !e.enabled).map(|e| e.command).collect(),
+        _ => Vec::new(),
+    };
+    assert!(disabled.contains(&"reload") && disabled.contains(&"back"), "nothing shown: Reload and Back are greyed ({disabled:?})");
+    assert!(ui.open_popup(Popup::ClearData));
+    assert_eq!(ui.popup_state(System::Linux), Some(PopupState::ClearData { history: true, cookies: true, cache: true }));
+    assert!(ui.open_popup(Popup::Shortcuts));
+    assert_eq!(ui.popup_state(System::Linux), Some(PopupState::Shortcuts(shortcuts(System::Linux))));
+}
+```
+
+The view's messages are its own (`parse_popup`, `PopupMessage`): it may
+say it is `ready`, ask to `close` (its Escape), choose a menu item
+(`command`, naming a command by its name, which must be one), and ask to
+`clear` what is checked (`history`, `cookies` and `cache`, each given).
+This fails if an unknown command, a missing or extra field, or another
+view's message is read.
+
+```rust
+#[test]
+fn the_popups_messages_are_a_closed_set() {
+    assert_eq!(parse_popup(r#"{"type":"ready"}"#), Some(PopupMessage::Ready {}));
+    assert_eq!(parse_popup(r#"{"type":"close"}"#), Some(PopupMessage::Close {}));
+    assert_eq!(parse_popup(r#"{"type":"command","command":"new-row"}"#), Some(PopupMessage::Command { command: Command::NewRow }));
+    assert_eq!(
+        parse_popup(r#"{"type":"command","command":"clear-browsing-data"}"#),
+        Some(PopupMessage::Command { command: Command::ClearBrowsingData })
+    );
+    assert_eq!(parse_popup(r#"{"type":"command","command":"quit"}"#), None, "not a command");
+    assert_eq!(parse_popup(r#"{"type":"command","command":3}"#), None);
+    assert_eq!(parse_popup(r#"{"type":"command"}"#), None);
+    assert_eq!(
+        parse_popup(r#"{"type":"clear","history":true,"cookies":false,"cache":true}"#),
+        Some(PopupMessage::Clear { history: true, cookies: false, cache: true })
+    );
+    assert_eq!(parse_popup(r#"{"type":"clear","history":true,"cookies":false}"#), None, "each choice given");
+    assert_eq!(parse_popup(r#"{"type":"clear","history":true,"cookies":false,"cache":true,"x":1}"#), None);
+    assert_eq!(parse_popup(r#"{"type":"close","x":1}"#), None);
+    assert_eq!(parse_popup(r#"{"type":"toggle-downloads"}"#), None, "not the bar's messages");
+    assert_eq!(parse(r#"{"type":"toggle-menu"}"#), Some(ChromeMessage::ToggleMenu {}));
+    assert_eq!(parse(r#"{"type":"close-popup"}"#), Some(ChromeMessage::ClosePopup {}));
+    assert_eq!(parse(r#"{"type":"command","command":"new-row"}"#), None, "the bar has no menu items");
 }
 ```
 
@@ -7552,7 +7882,7 @@ is enabled where it does nothing, or greyed where it acts.
 #[test]
 fn an_item_is_greyed_where_it_does_not_apply() {
     use Command::*;
-    let always: HashSet<Command> = [NewRow, OpenAddress, ToggleRows, ShowDownloads].into();
+    let always: HashSet<Command> = [NewRow, OpenAddress, ToggleRows, ShowDownloads, ClearBrowsingData, KeyboardShortcuts].into();
     let mut ui = sample_ui();
     assert_eq!(enabled(&ui, System::Mac), always.iter().copied().chain([NextRow, PreviousRow]).collect(), "nothing shown");
 
