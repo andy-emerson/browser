@@ -58,9 +58,14 @@ platform (D49). Each platform's document takes these in this order:
   event loop hears about, so the browser can save and exit cleanly;
 - **waking from sleep**, the system's word for it turned into a call the
   event loop hears about, for the lifecycle triggers (D108).
+- the **browser's keys** (D166): on Linux read by the container itself,
+  ahead of the page for the keys a page may not take, and after it for
+  the others (`on_command`, `set_keyboard`); on macOS the menu bar's;
 - the **menu bar**: on macOS an app menu (About, Quit) and an Edit menu,
-  AppKit's own items, so the standard ⌘ keys work in every view (B40); on
-  Linux none yet.
+  AppKit's own items, so the standard ⌘ keys work in every view (B40),
+  and the browser's commands in File, View, History and Window (D180),
+  greyed where they don't apply (`show`); on Linux none yet (D180's ☰
+  menu is T9's).
 
 On Linux (`linux.md`) the engine is WebKitGTK; on macOS (`macos.md`) it is
 WKWebView. Windows is designed for but not built (D49): a Windows module
@@ -75,8 +80,8 @@ library's viewer is built on, so it is compiled into the library as
 can't depend on the binary, and so its tests run as unit tests.
 
 Both modules offer the same items, in the order above: `Container` (with
-its `build`, `outline`, `add_divider`, `set_focusable` and
-`watch_full_screen`), `place`, `Divider`
+its `build`, `outline`, `add_divider`, `set_focusable`, `on_command`,
+`set_keyboard` and `watch_full_screen`), `place`, `Divider`
 (with its `place`), `build_content`, `created`, `on_click`, `guard_drags`, `take_drops`, `LOADS_FOLDERS`,
 `SavedContext` (with its `wry` and `clear`), `saved_context`, `on_store_freed`,
 `ContentRules` (with its `add_to` and `remove_from`), `RuleStore`, `rule_store`, `compile_content_rules`,
@@ -92,7 +97,7 @@ its `build`, `outline`, `add_divider`, `set_focusable` and
 `cancel`, `pause` and `resume`), `download_hooks`, `CAN_PAUSE`, `is_loading`, `focus`, `end_page_dialogs`, `fetch`, `stop`, only when the `test-hooks` feature is on `wake_at`,
 `mock_capture` and `has_keyboard`, and
 `catch_termination` (with its `Termination`), `watch_wake`, and `menu_bar`
-(with its `MenuBar`). Where a platform can't do
+(with its `MenuBar` and its `show`). Where a platform can't do
 what an item asks, the item does less, and its file says so. What the
 platforms report back of full screen, `FullScreen`, is the same on both,
 so it is defined once, below, and so are `Drops` and `Carried`, what a
@@ -241,7 +246,7 @@ outside dropped on the bar is `BarDropped`: the one item the bar took
 (`bar_drops`, below), a file's address included (M5 Q10), unchecked, and
 whether it came from one of our views (D147; M5 T12).
 
-Besides the views' own, six events come from outside them: `Divider`, sent on every
+Besides the views' own, seven events come from outside them: `Divider`, sent on every
 motion of a drag of a divider, with the divider's place among the row's
 dividers (0 the leftmost) and the pointer's x in the window;
 `Download`, what the engine reports of a download, by the number
@@ -249,6 +254,9 @@ dividers (0 the leftmost) and the pointer's x in the window;
 because a download outlives the page that started it;
 `Born`, sent when a page has opened a new page and its view has been built
 (`build_content_view`, below), for main to give it a row;
+`Command`, one of the browser's commands (`ui::Command`, D166), from its
+key (Linux: the container's keys, `linux.md`, "The keys") or its menu
+item (the Mac: `macos.md`, "The menu bar");
 `Quit`, sent when the operating system asks the browser to end (a
 termination signal; see "The program" in `main.md`); `Wake`, sent when
 the system has woken from sleep (`watch_wake`; see "Lifecycle triggers" in
@@ -267,6 +275,7 @@ pub enum AppEvent {
     Divider(usize, f64),
     Download { id: u64, event: DownloadEvent },
     Born,
+    Command(ui::Command),
     Quit,
     Wake,
     Lists(ListsEvent),
@@ -328,6 +337,10 @@ What a page's view or shell reports:
 - `PtyExited`: a shell ended, or couldn't start.
 - `Background`: the engine's answer to `read_background`, the colour behind
   the view's page, for the active viewer's outline (D176).
+- `OpenBehind`: the user opened a link of the page in the background, by
+  a middle click or a Ctrl/⌘-click (D166, D126), with its address, which
+  the navigation policy has already allowed; the page itself didn't
+  navigate.
 
 ```rust
 #[derive(Debug)]
@@ -347,6 +360,7 @@ pub enum ViewEvent {
     PtyOutput(Vec<u8>),
     PtyExited(Ended),
     Background([u8; 3]),
+    OpenBehind(String),
 }
 ```
 
@@ -827,20 +841,35 @@ view is handed back, after `main.rs` has hardened it and attached the
 rules (`NewWindow`, below).
 
 The builder is given, in order, the handlers below: new windows handed to
-`open`, titles passed on, page loads recorded, and every
-navigation judged. Last it is given wry's download hooks, by the platform
+`open`, titles passed on, and page loads recorded. Last it is given wry's download hooks, by the platform
 (`wrapper::download_hooks`), with `downloads`, which follows every
 download of every content view (D94, D101), except a trusted view built
 on the saved store where the platform's hooks belong to the context
 (`DOWNLOAD_HOOKS_ON_CONTEXT`, Linux): there the store's own view was given
 them once, as the store was made (`linux.md`, "The saved store"), and a
 second hook on the same context would only be one more asked for every
-download (T6 review, round 2). Every navigation, of the page and of its frames (the
-engine doesn't tell them apart), goes through wry's navigation handler to
-`judge`, except one WebKit reports with no request or no URL: wry 0.57.1
-then leaves the decision to WebKit's default, which allows it.
+download (T6 review, round 2).
 
-Then the platform builds the view (`wrapper::build_content`), with the
+Then the platform builds the view (`wrapper::build_content`), with
+`navigate`, which judges every navigation, of the page and of its frames
+(the engine doesn't tell them apart): `judge`, below. The platform hooks
+it where it can first see a navigation with the click that made it, so
+that a link opened behind (D166, D126) is told apart before anything
+judges it as the page's own: on the Mac through wry's navigation handler,
+in front of which its own delegate answers (`macos.md`, "In front of
+wry's delegates"); on Linux on the engine's own policy signal, in place
+of wry's handler (`linux.md`, "Navigations"), since wry's, connected
+first, decides every navigation itself and lets no later handler see
+one. A navigation WebKit reports with no request or no URL is left to
+WebKit's default, which allows it, as wry 0.57.1 left it. A link the user
+opens behind is judged by `navigate` as a navigation of the page is,
+since its address comes from the page; if it is allowed, the page doesn't
+navigate, and the address goes to the event loop (`ViewEvent::OpenBehind`),
+where `main.rs` gives it a row of its own that
+waits (`open_behind`); if not, the refusal is told as any refused
+navigation's is.
+
+The platform builds the view with the
 downloads to follow it for, `opener` for a new page a page opened (D126,
 below), the navigator, in which the platform marks an address dropped on
 the page (below), the view's trust, for the sign-in passwords kept
@@ -890,17 +919,17 @@ pub fn build_content_view(
         .with_devtools(false)
         .with_new_window_req_handler(open_new_window(to, open))
         .with_document_title_changed_handler(pass_title(to))
-        .with_on_page_load_handler(record_page_load(to, &nav))
-        .with_navigation_handler({
-            let nav = nav.clone();
-            move |url| judge(&judged, &nav, url)
-        });
+        .with_on_page_load_handler(record_page_load(to, &nav));
     let builder = if on_saved && crate::wrapper::DOWNLOAD_HOOKS_ON_CONTEXT {
         builder
     } else {
         crate::wrapper::download_hooks(builder, downloads)
     };
-    let (menu, failed, marks) = (to.clone(), to.clone(), nav.clone());
+    let (menu, failed, marks, behind) = (to.clone(), to.clone(), nav.clone(), to.clone());
+    let navigate = {
+        let nav = nav.clone();
+        move |url| judge(&judged, &nav, url)
+    };
     let view = crate::wrapper::build_content(
         container,
         builder,
@@ -908,6 +937,8 @@ pub fn build_content_view(
         opener,
         marks,
         trusted,
+        navigate,
+        move |url: String| behind.send(ViewEvent::OpenBehind(url)),
         move |url| allowed(&menu, url),
         move |f: crate::wrapper::LoadFailed| {
             testlog::event!(

@@ -7112,9 +7112,11 @@ fn the_reserved_keys_are_chromes() {
 ### Where a key goes
 
 On Linux: with a web page holding the keyboard, a reserved key is the
-browser's at once, so the page never sees it and can't take it; any other
-goes to the page first and is the browser's only if the page doesn't
-take it. With a terminal holding it, every key is the terminal's, the
+browser's at once, so the page never sees it and can't take it, and so
+are Back, Forward and Home (Alt with an arrow or Home, which WebKitGTK
+itself takes from every page that leaves them, so they'd never come
+back; found by the `keys` scenario); any other goes to the page first
+and is the browser's only if the page doesn't take it. With a terminal holding it, every key is the terminal's, the
 reserved ones included (Ctrl+W deletes a word, D166). With one of the
 browser's own views holding it (the bar, the pane, the launcher, an error
 page, a dialog), every key is the browser's at once, but Escape, which is
@@ -7133,7 +7135,8 @@ fn a_key_goes_where_what_holds_the_keyboard_says() {
     for command in Command::ALL {
         let linux = |holder| route(System::Linux, holder, command);
         let mac = |holder| route(System::Mac, holder, command);
-        let page = if command.reserved() { Route::Now } else { Route::AfterPage };
+        let first = command.reserved() || matches!(command, Back | Forward | Home);
+        let page = if first { Route::Now } else { Route::AfterPage };
         assert_eq!(linux(Holder::Page), page, "{command:?} in a page");
         assert_eq!(linux(Holder::Terminal), Route::Pass, "{command:?} in a terminal");
         assert_eq!(linux(Holder::Ours), if command == Stop { Route::Pass } else { Route::Now }, "{command:?} in ours");

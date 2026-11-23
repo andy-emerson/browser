@@ -438,9 +438,11 @@ impl Divider {
 
 ## Building a content view
 
-The builder `wrapper/mod.md` hands over already carries wry's navigation handler,
-through which every navigation is checked, and wry's download hooks
-(`download_hooks`, under "Downloads"). The view is built, and our piece put
+The builder `wrapper/mod.md` hands over carries wry's download hooks
+(`download_hooks`, under "Downloads"). It is given wry's navigation
+handler here, `navigate`, through which every navigation is checked, and
+which the front piece also judges a link opened behind with (D166,
+D126; "In front of wry's delegates"), handing it to `behind`. The view is built, and our piece put
 in front of wry's delegates (`front_delegates`, under "In front of wry's
 delegates"), so that its downloads are followed and a page closing its
 window is heard (`on_close`), a new page's view as well. The first view
@@ -521,11 +523,17 @@ pub fn build_content(
     opener: Option<&wry::NewWindowFeatures>,
     nav: Rc<RefCell<mako::ui::ViewNavigator>>,
     trusted: bool,
+    navigate: impl Fn(String) -> bool + 'static,
+    behind: impl Fn(String) + 'static,
     judge: impl Fn(String) -> bool + 'static,
     on_failed: impl Fn(super::LoadFailed) -> bool + 'static,
 ) -> wry::Result<WebView> {
+    let navigate: Rc<dyn Fn(String) -> bool> = Rc::new(navigate);
     let built: Rc<std::cell::OnceCell<objc2::rc::Weak<WKWebView>>> = Rc::default();
-    let builder = builder.with_drag_drop_handler(watch_drop(nav, built.clone()));
+    let wry_judges = navigate.clone();
+    let builder = builder
+        .with_navigation_handler(move |url| wry_judges(url))
+        .with_drag_drop_handler(watch_drop(nav, built.clone()));
     let builder = match opener {
         None => builder,
         Some(o) => {
@@ -544,7 +552,7 @@ pub fn build_content(
     #[cfg(feature = "test-hooks")]
     watch_freed(&view);
     hook_link_menu(&view);
-    front_delegates(&view, downloads, trusted, judge, on_failed);
+    front_delegates(&view, downloads, trusted, judge, Behind { navigate, open: Box::new(behind) }, on_failed);
     if opener.is_none() {
         add_anchoring(&view)?;
     }
@@ -668,6 +676,24 @@ other pages of its row or to the bar.
 ```rust
 impl Container {
     pub fn set_focusable(&self, _view: &WebView, _on: bool) {}
+}
+```
+
+## The keys
+
+The browser's keys are its menu items' key equivalents here (under "The
+menu bar"), which AppKit hands the menu before any view, so the container
+reads no keys: `on_command` and `set_keyboard` do nothing, and a command
+comes from the menu instead. A page can't take any of them first, as
+Linux lets it take the unreserved ones (`ui::route`; `linux.md`, "The
+keys"); and in a terminal, Next and Previous row are greyed (`ui::Ui::menu_items`),
+so AppKit gives ⌃Tab to the terminal, which is unchecked on a Mac.
+
+```rust
+impl Container {
+    pub fn on_command(&self, _on: impl Fn(mako::ui::Command) + 'static) {}
+
+    pub fn set_keyboard(&self, _holder: mako::ui::Holder) {}
 }
 ```
 
@@ -2305,6 +2331,7 @@ fn front_delegates(
     downloads: &Downloads,
     trusted: bool,
     judge: impl Fn(String) -> bool + 'static,
+    behind: Behind,
     on_failed: impl Fn(super::LoadFailed) -> bool + 'static,
 ) {
     let webview: Retained<WKWebView> = Retained::into_super(view.webview());
@@ -2320,6 +2347,7 @@ fn front_delegates(
         download_next: Cell::new(false),
         judge: Box::new(judge),
         trusted,
+        behind,
         on_failed: Box::new(on_failed),
     };
     let front = FrontDelegate::alloc().set_ivars(ivars);
@@ -2395,7 +2423,8 @@ new window WebKit asks for is a download the user chose from the link menu
 when the front piece is made; both under "Downloading from the link
 menu"), and the view's trust, which never changes in a living view
 (D154), for the sign-in passwords ("The sign-in box"), and what to do when
-the main frame's load fails (`on_failed`, from `build_content`).
+the main frame's load fails (`on_failed`, from `build_content`), and how a link opened in the
+background is judged and opened (`behind`, below).
 
 ```rust
 struct FrontDelegateIvars {
@@ -2407,7 +2436,19 @@ struct FrontDelegateIvars {
     download_next: Cell<bool>,
     judge: Box<dyn Fn(String) -> bool>,
     trusted: bool,
+    behind: Behind,
     on_failed: Box<dyn Fn(super::LoadFailed) -> bool>,
+}
+```
+
+`Behind` is how a link opened in the background is judged and opened
+(D166, D126): the view's navigation judge, the same one wry's handler
+calls, and what opens it (`build_content`).
+
+```rust
+struct Behind {
+    navigate: Rc<dyn Fn(String) -> bool>,
+    open: Box<dyn Fn(String)>,
 }
 ```
 
@@ -2532,7 +2573,14 @@ download and no window (`download_instead`); otherwise it is passed on to
 wry's UI delegate, which answers it as before (D126). And the menu's
 Download items, ours since `hook_link_menu`, send their action,
 `downloadFromMenu:`, to the front piece (both under "Downloading from the
-link menu", below). Every other call, the navigation's response among them,
+link menu", below). The navigation's action
+(`webView:decidePolicyForNavigationAction:decisionHandler:`) is heard
+here first: a link opened behind (`behind_link`, below) is judged with
+the view's own navigation judge and, if allowed, opened behind, and the
+page's navigation cancelled; every other action is passed on to wry's,
+which judges it as before (wry 0.57.1 answers it, its navigation
+handler; were it not to, the action is allowed, as WebKit's default).
+Every other call, the navigation's response among them,
 goes straight to wry's (`forwardingTargetForSelector:`).
 
 ```rust
@@ -2585,6 +2633,23 @@ define_class!(
                 let none = NSData::new();
                 let data: &NSData = data.unwrap_or(&*none);
                 let _: () = unsafe { msg_send![&*wry, download: download, didFailWithError: error, resumeData: data] };
+            }
+        }
+
+        #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
+        fn decide_navigation(&self, webview: &AnyObject, action: &AnyObject, decide: &block2::DynBlock<dyn Fn(isize)>) {
+            if let Some(url) = behind_link(action) {
+                let behind = &self.ivars().behind;
+                if (behind.navigate)(url.clone()) {
+                    (behind.open)(url);
+                }
+                return decide.call((WK_NAVIGATION_ACTION_POLICY_CANCEL,));
+            }
+            match self.navigation_answering(sel!(webView:decidePolicyForNavigationAction:decisionHandler:)) {
+                Some(wry) => {
+                    let _: () = unsafe { msg_send![&*wry, webView: webview, decidePolicyForNavigationAction: action, decisionHandler: decide] };
+                }
+                None => decide.call((WK_NAVIGATION_ACTION_POLICY_ALLOW,)),
             }
         }
 
@@ -2740,6 +2805,49 @@ define_class!(
 
     unsafe impl NSObjectProtocol for FrontDelegate {}
 );
+```
+
+`behind_link` is the address of a link the user opened in the background
+(D166, D126), if the action is one: a link activated (`navigationType`
+0, `WKNavigationTypeLinkActivated`) by a middle click (`buttonNumber` 2,
+AppKit's numbering: 0 the left, 1 the right) or a click with ⌘
+(`modifierFlags`), as `ui::opens_behind` says. It reads the action by
+its selectors, without the `WKNavigationAction` feature. A ⌘-click on a
+link that names a new window comes here too, before WebKit asks the UI
+delegate for a window (WebKit's order, unchecked on a Mac). Unchecked on a Mac
+altogether: built only from Apple's documentation of the class.
+
+```rust
+const WK_NAVIGATION_TYPE_LINK_ACTIVATED: isize = 0;
+const WK_NAVIGATION_ACTION_POLICY_CANCEL: isize = 0;
+const WK_NAVIGATION_ACTION_POLICY_ALLOW: isize = 1;
+
+fn behind_link(action: &AnyObject) -> Option<String> {
+    use objc2_app_kit::NSEventModifierFlags as F;
+    let kind: isize = unsafe { msg_send![action, navigationType] };
+    if kind != WK_NAVIGATION_TYPE_LINK_ACTIVATED {
+        return None;
+    }
+    let number: isize = unsafe { msg_send![action, buttonNumber] };
+    let flags: F = unsafe { msg_send![action, modifierFlags] };
+    let button = match number {
+        0 => mako::ui::Button::Left,
+        2 => mako::ui::Button::Middle,
+        _ => mako::ui::Button::Other,
+    };
+    let mods = mako::ui::Mods {
+        ctrl: flags.contains(F::Control),
+        shift: flags.contains(F::Shift),
+        alt: flags.contains(F::Option),
+        command: flags.contains(F::Command),
+    };
+    if !mako::ui::opens_behind(mako::ui::System::Mac, button, mods) {
+        return None;
+    }
+    let request: Option<Retained<AnyObject>> = unsafe { msg_send![action, request] };
+    let url: Option<Retained<NSURL>> = request.and_then(|r| unsafe { msg_send![&*r, URL] });
+    url.and_then(|u| u.absoluteString()).map(|s| s.to_string())
+}
 ```
 
 ### What the engine says of a page's loads
@@ -4969,14 +5077,14 @@ the first responder, under the standard keys (⌘Z, ⇧⌘Z, ⌘X, ⌘C, ⌘V,
 terminal's, or a dialog's text field, and each does what the action asks
 the way it does in any Mac app; WebKit turns `copy:` and `paste:` into
 the page's own `copy` and `paste` events, so the terminal's paste still
-goes through its check (D11, D36). The items are always enabled: muda
+goes through its check (D11, D36). These items are always enabled: muda
 turns AppKit's automatic enabling off (`setAutoenablesItems(false)`), so
-nothing is ever greyed. An item with nothing to act on (Copy with
+AppKit greys nothing itself. An item with nothing to act on (Copy with
 nothing selected, say) does nothing, and AppKit beeps where no view in
 the chain takes the action.
-Nothing here handles an action
-itself, so no menu event ever reaches the browser, and nothing listens
-for one.
+These predefined items handle their actions
+themselves, so no menu event of theirs reaches the browser; the
+browser's own items, below, send theirs.
 
 Quit sends `terminate:` to the application (⌘Q). AppKit then asks tao's
 application delegate, which ends tao's loop: the browser hears that as
@@ -4988,41 +5096,38 @@ muda would otherwise take the running program's name, which for a binary
 outside an app bundle is its file's name. The app menu's own title is
 never shown: macOS puts the application's name there.
 
-Settings… (and the Home address it would hold) are left out until where
-settings are stored is decided.
+The browser's own commands (D166, D180) are items too, in the menus
+D180 lists them in, after the Edit menu: File, View, History and Window,
+as `ui::MENUS` lists them, each item titled as the UI says and with its
+command's key (`ui::chord`, as muda's accelerator, `accelerator`), and
+its menu id the command's name (`ui::Command::name`). Choosing one, by
+its key or the pointer, sends muda's menu event, which the handler set
+here turns into the command (`Command::from_name`) and sends to the
+event loop (`AppEvent::Command`), through the loop's proxy (muda wants a
+handler it can call from any thread, so the proxy is held in a mutex,
+though AppKit calls it on the main thread). `show` sets each item's title
+and whether it is enabled, from `ui::Ui::menu_items`, which `main.rs`
+calls after every change: greyed where it doesn't apply to the active
+viewer (D180). A greyed item takes no key: AppKit passes a key whose item
+is disabled on to the window's views, which is how ⌃Tab reaches a
+terminal (`ui::route`; unchecked on a Mac). The Window menu is also
+AppKit's windows menu (`set_as_windows_menu_for_nsapp`), so AppKit adds
+its own items (the window list, and Minimize and the rest where it puts
+them, unchecked); Minimize and Zoom are muda's predefined items before
+Next and Previous row. T9 adds D180's other items (Settings…, Print…,
+Find, zoom, Clear Browsing Data…, Help) the same way.
 
-`muda` is in `Cargo.toml` for macOS only, with none of its features: its
-one default feature is its GTK backend, for Linux, and its AppKit backend
-is always on, on macOS. Linux has no menu bar yet (`linux.md`).
-
-`menu_bar` is called once, from `main` on the main thread, after the
-event loop is made (so tao has set up the application), and before it
-runs. The menu bar lasts as long as the `MenuBar` it returns: muda takes
-the menu off the application when its last handle goes, and About's
-panel reads the item's details through a weak reference. `main` keeps it
-until the process ends. A failure to build the menus is the browser
-failing to start, as for the window: muda fails only on a key it can't
-parse, and these items' keys are its own.
-
-It built on a Mac against muda 0.21.2 at M5's merge `50852f8` with no
-warnings (2026-11-22, the Agent's record, `docs/plans/M5-mac-sessions.md`, request 25). Seen on a Mac: the
-menu's Quit saves and quits, with no crash report (M5's session of
-2026-11-21, step 164: the hop row's changed address was kept); ⌘A, ⌘C,
-⌘X, ⌘V and ⌘Z work in a prompt's field, and in a sign-in box's password
-field ⌘C copied nothing (2026-11-22, step 162); and ⌘A and ⌘V work in
-the address field (2026-11-21, step 106). The menu's name, "Mako", is M5
-T27's, not yet built on a Mac. Unchecked on a
-Mac: the keys in a page and in the terminal (steps 159 and 161, not
-run), and the ⌘Q key itself, which step 164 couldn't press (the session
-had no grant for system keys); by reading muda, it is the Quit item's key equivalent.
+Settings… (and the Home address it would hold) are T9's.
 
 ```rust
+#[derive(Clone)]
 pub struct MenuBar {
     _menu: muda::Menu,
+    items: Vec<(mako::ui::Command, muda::MenuItem)>,
 }
 
-pub fn menu_bar(name: &str) -> MenuBar {
-    use muda::{AboutMetadataBuilder, Menu, PredefinedMenuItem, Submenu};
+pub fn menu_bar(name: &str, proxy: tao::event_loop::EventLoopProxy<super::AppEvent>) -> MenuBar {
+    use muda::{AboutMetadataBuilder, Menu, MenuItem, PredefinedMenuItem, Submenu};
     let about = AboutMetadataBuilder::new()
         .name(Some(name))
         .version(Some(env!("CARGO_PKG_VERSION")))
@@ -5052,7 +5157,95 @@ pub fn menu_bar(name: &str) -> MenuBar {
     )
     .expect("Edit menu");
     let menu = Menu::with_items(&[&app, &edit]).expect("menu bar");
+    let mut items = Vec::new();
+    for (title, entries) in mako::ui::MENUS {
+        let submenu = Submenu::new(*title, true);
+        if *title == "Window" {
+            submenu.append(&PredefinedMenuItem::minimize(None)).expect("Minimize");
+            submenu.append(&PredefinedMenuItem::maximize(None)).expect("Zoom");
+            submenu.append(&PredefinedMenuItem::separator()).expect("separator");
+        }
+        for entry in *entries {
+            match entry {
+                None => submenu.append(&PredefinedMenuItem::separator()).expect("separator"),
+                Some(command) => {
+                    let item = MenuItem::with_id(command.name(), command.name(), false, Some(accelerator(*command)));
+                    submenu.append(&item).expect("menu item");
+                    items.push((*command, item));
+                }
+            }
+        }
+        menu.append(&submenu).expect("menu");
+        if *title == "Window" {
+            submenu.set_as_windows_menu_for_nsapp();
+        }
+    }
+    let proxy = std::sync::Mutex::new(proxy);
+    muda::MenuEvent::set_event_handler(Some(move |event: muda::MenuEvent| {
+        if let Some(command) = mako::ui::Command::from_name(event.id().as_ref()) {
+            if let Ok(proxy) = proxy.lock() {
+                let _ = proxy.send_event(super::AppEvent::Command(command));
+            }
+        }
+    }));
     menu.init_for_nsapp();
-    MenuBar { _menu: menu }
+    MenuBar { _menu: menu, items }
+}
+
+impl MenuBar {
+    pub fn show(&self, states: &[mako::ui::MenuItemState]) {
+        for state in states {
+            if let Some((_, item)) = self.items.iter().find(|(c, _)| *c == state.command) {
+                if item.text() != state.title {
+                    item.set_text(state.title);
+                }
+                if item.is_enabled() != state.enabled {
+                    item.set_enabled(state.enabled);
+                }
+            }
+        }
+    }
+}
+```
+
+`accelerator` is a command's key as muda's accelerator: the UI's chord
+(`ui::chord`, the Mac's), its modifiers as muda's (⌘ is `META`, muda's
+name for it), its key as the physical key that types it on a US layout
+(muda's `Code`; muda gives AppKit the character, so AppKit matches it on
+the user's layout).
+
+```rust
+fn accelerator(command: mako::ui::Command) -> muda::accelerator::Accelerator {
+    use mako::ui::Key;
+    use muda::accelerator::{Accelerator, Code, Modifiers};
+    let chord = mako::ui::chord(mako::ui::System::Mac, command);
+    let mut mods = Modifiers::empty();
+    for (on, m) in [
+        (chord.mods.ctrl, Modifiers::CONTROL),
+        (chord.mods.shift, Modifiers::SHIFT),
+        (chord.mods.alt, Modifiers::ALT),
+        (chord.mods.command, Modifiers::META),
+    ] {
+        if on {
+            mods |= m;
+        }
+    }
+    let code = match chord.key {
+        Key::Tab => Code::Tab,
+        Key::Escape => Code::Escape,
+        Key::Left => Code::ArrowLeft,
+        Key::Right => Code::ArrowRight,
+        Key::Home => Code::Home,
+        Key::Char('t') => Code::KeyT,
+        Key::Char('l') => Code::KeyL,
+        Key::Char('w') => Code::KeyW,
+        Key::Char('r') => Code::KeyR,
+        Key::Char('h') => Code::KeyH,
+        Key::Char('.') => Code::Period,
+        Key::Char('[') => Code::BracketLeft,
+        Key::Char(']') => Code::BracketRight,
+        Key::Char(other) => unreachable!("no Mac key is {other:?} (ui::chord)"),
+    };
+    Accelerator::new(mods, code)
 }
 ```

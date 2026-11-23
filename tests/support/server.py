@@ -425,13 +425,13 @@ addEventListener('drop', () => { told = false; });
     # what WebKitGTK paints under it).
     "/dark-scheme": """<!doctype html><meta name="color-scheme" content="dark"><title>dark scheme</title>""",
     # A plain white page with nothing on it, for reading brightness.
-    # Two links, each a block 300 px tall, for the keys' middle and
-    # Ctrl-clicks (D126, D166: open-behind): the first to /keys?name=BG1,
-    # the second to /keys?name=BG2, each a page the server sees only when
-    # it is loaded.
+    # Three links, each a block 200 px tall, for the keys' middle and
+    # Ctrl-clicks (D126, D166: open-behind): to /keys?name=BG1, BG2 and
+    # BG3, each a page the server sees only when it is loaded.
     "/behind": """<!doctype html><title>behind</title><style>body { margin: 0 }
-a { display: block; height: 300px; }</style>
-<a id=first href="/keys?name=BG1">first</a><a id=second href="/keys?name=BG2">second</a>""",
+a { display: block; height: 200px; }</style>
+<a id=first href="/keys?name=BG1">first</a><a id=second href="/keys?name=BG2">second</a>
+<a id=third href="/keys?name=BG3">third</a>""",
     "/bright": """<!doctype html><title>bright</title>
 <style>html, body { margin: 0; height: 100%; background: #fff; }</style>""",
     # Reports any text dropped on it.

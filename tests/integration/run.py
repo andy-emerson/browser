@@ -6770,7 +6770,10 @@ def is_command(name):
 def scenario_keys():
     """M5 part 2 T4 (D166, D180): the browser's keys on Linux, by real key
     presses, in web pages and the launcher. Page P takes every key it sees
-    (preventDefault); page Q (later R) takes none. Each key, then its effect:
+    (preventDefault); page Q (later R) takes none. Back, Forward and Home
+    (Alt with an arrow or Home) are the browser's before the page on Linux,
+    as WebKitGTK itself takes those keys (ui.md, "Where a key goes"). Each
+    key, then its effect:
 
     - Ctrl+R in P: P takes it (it isn't reserved): no reload.
     - Ctrl+Tab in P: Next row, though P takes every key (reserved: P never
@@ -6787,9 +6790,9 @@ def scenario_keys():
       Ctrl+Shift+T then reopens nothing (a launcher isn't kept).
     - Ctrl+W in P: its row closes, though P takes every key; Ctrl+Shift+T
       brings it back as a new page in a row at its old place, loaded.
-    - Alt+Home in P: P takes it (not reserved): no Home.
-    - Ctrl+Shift+L: the rows pane opens. Ctrl+J: the downloads list opens.
-    - Ctrl+Tab, then Alt+Home in R: R becomes the launcher in its place.
+    - Ctrl+L in P: P takes it (not reserved): the field isn't opened.
+    - Ctrl+Tab to R; there Ctrl+Shift+L opens the rows pane, Ctrl+J the
+      downloads list, and Alt+Home makes R the launcher in its place.
     """
     reset_server_log()
     data = WORK / f"keys-commands-{time.time_ns()}"
@@ -6931,12 +6934,16 @@ def scenario_keys():
         if not (shown and logged(loaded(again), "P to load again", after=t)):
             return
         seen["reopened_fetched"] = bool(wait_server(lambda p: p == "/keys?name=P&prevent=1", "P fetched again", after=t))
-        # Alt+Home in P, which takes it: no Home.
-        t = press("p alt+Home", "alt+Home")
-        seen["p_took_home"] = bool(keys_reported("P", ["Home"], t))
+        # Ctrl+L in P, which takes it: the field isn't opened.
+        t = press("p ctrl+l", "ctrl+l")
+        seen["p_took_l"] = bool(keys_reported("P", ["l"], t))
         watch_on(t, 1.0)
-        seen["p_home_end"] = time.time()
-        # Ctrl+Shift+L: the rows pane; Ctrl+J: the downloads list.
+        seen["p_l_end"] = time.time()
+        # Ctrl+Tab to R, which takes no key; there Ctrl+Shift+L, the rows
+        # pane, and Ctrl+J, the downloads list (P would take both).
+        t = press("p ctrl+Tab to R", "ctrl+Tab")
+        if not shows("e4", "e3", "row e4 shown for Home", t):
+            return
         t = press("ctrl+shift+l", "ctrl+shift+l")
         seen["rows"] = bool(logged(is_command("toggle-rows"), "Show rows", after=t)
                             and arranged(lambda a: a["pane"] is True, "the pane open", t))
@@ -6944,10 +6951,7 @@ def scenario_keys():
         seen["downloads"] = bool(logged(is_command("show-downloads"), "Show downloads", after=t)
                                  and logged(lambda e: e["event"] == "downloads" and e["detail"]["open"] is True,
                                             "the downloads list open", after=t))
-        # Ctrl+Tab to R, then Alt+Home: R becomes the launcher in its place.
-        t = press("p ctrl+Tab to R", "ctrl+Tab")
-        if not shows("e4", "e3", "row e4 shown for Home", t):
-            return
+        # Alt+Home: R becomes the launcher in its place.
         t = press("r alt+Home", "alt+Home")
         seen["home"] = bool(logged(is_command("home"), "Home", after=t)
                             and logged(is_event("entry-opened", entry="e3", kind="launcher"), "R the launcher", after=t))
@@ -6993,17 +6997,18 @@ def scenario_keys():
     check("keys: Ctrl+Shift+T reopens the closed page as a new page, in a row at its old place, shown and loaded",
           bool(seen.get("reopened")) and seen.get("reopened") != "e1" and seen.get("reopened_fetched")
           and [p.get("id") for p in row_pages(first)] == [seen.get("reopened")], (rs, first))
-    check("keys: a page takes Alt+Home (not reserved): no Home",
-          seen.get("p_took_home") and not [c for c in commands if c["detail"]["command"] == "home"
-                                           and c["t"] <= seen.get("p_home_end", 0)], seen.get("p_took_home"))
+    a, b = m.get("p ctrl+l"), seen.get("p_l_end")
+    check("keys: a page takes Ctrl+L (not reserved): the field isn't opened",
+          seen.get("p_took_l") and a is not None and b is not None
+          and not [c for c in commands if c["detail"]["command"] == "open-address" and a <= c["t"] <= b], seen.get("p_took_l"))
     check("keys: Ctrl+Shift+L opens the rows pane", seen.get("rows"), seen)
     check("keys: Ctrl+J opens the downloads list", seen.get("downloads"), seen)
     check("keys: Alt+Home makes the active page the launcher in its place", seen.get("home"), seen)
     p_keys = keys("P", start, end)
     check("keys: the page that takes every key never saw a reserved key (Tab, T or W with Ctrl)",
           start is not None and end is not None and not {"Tab", "t", "T", "w", "W"} & set(p_keys), p_keys)
-    check("keys: control: that page saw the keys that aren't reserved (R and Home)",
-          {"r", "Home"} <= set(p_keys), p_keys)
+    check("keys: control: that page saw the keys that aren't reserved (R and L)",
+          {"r", "l"} <= set(p_keys), p_keys)
 
 
 TERMINAL_KEYS = [
@@ -7085,8 +7090,8 @@ def scenario_open_behind():
     first, neither selected; the active viewer doesn't change (the row
     shown and its focus stay, the page doesn't navigate); and neither page
     is loaded (the server never sees it, and it has no view) until its row
-    is selected, when it loads. Control: a plain click on the second link
-    then navigates the page itself, as before."""
+    is selected, when it loads. Control: a plain click on a third link
+    navigates the page itself, as before."""
     reset_server_log()
     data = WORK / f"behind-{time.time_ns()}"
     write_rows(data, [("e2", ("e1", BEHIND, "page"), None), ("e4", ("e3", "http://localhost:8080/keys?name=B4", "page"), None)])
@@ -7098,8 +7103,9 @@ def scenario_open_behind():
             return
         a = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "arrange"][-1]
         r = arranged_pages(a)[0]
-        first = (str(r[0] + 100), str(r[1] + 150))
-        second = (str(r[0] + 100), str(r[1] + 450))
+        first = (str(r[0] + 100), str(r[1] + 100))
+        second = (str(r[0] + 100), str(r[1] + 300))
+        third = (str(r[0] + 100), str(r[1] + 500))
         t = time.time()
         seen["t_middle"] = t
         xdo("mousemove", "--window", wid, *first, "click", "2")
@@ -7120,21 +7126,17 @@ def scenario_open_behind():
         watch_on(t, 1.5)
         seen["waited"] = time.time()
         seen["pane"] = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "pane"][-1]
+        # Control: a plain click on the third link navigates the page itself.
+        t = time.time()
+        xdo("mousemove", "--window", wid, *third, "click", "1")
+        seen["plain"] = bool(logged(lambda e: e["event"] == "page-load" and e["detail"]["started"] and e["detail"]["entry"] == "e1"
+                                    and e["detail"]["url"].endswith("/keys?name=BG3"), "the plain click to navigate the page", after=t))
         rows = seen["pane"]["rows"]
         row_of = {p.get("id"): r["id"] for r in rows for p in row_pages(r)}
         behind_row = row_of.get(one["detail"]["page"])
         t = time.time()
         if behind_row and handled(st, "pane", {"type": "select", "row": behind_row}):
             seen["selected_loaded"] = bool(logged(loaded(one["detail"]["page"]), "the first link's page to load once selected", after=t))
-        # Control: back to the links page; a plain click on the second link navigates it.
-        t = time.time()
-        if handled(st, "pane", {"type": "select", "row": "e2"}) and logged(loaded("e1"), "the links page shown again", after=t):
-            a = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "arrange"][-1]
-            r = arranged_pages(a)[0]
-            t = time.time()
-            xdo("mousemove", "--window", wid, str(r[0] + 100), str(r[1] + 450), "click", "1")
-            seen["plain"] = bool(logged(lambda e: e["event"] == "page-load" and e["detail"]["started"] and e["detail"]["entry"] == "e1"
-                                        and e["detail"]["url"].endswith("/keys?name=BG2"), "the plain click to navigate the page", after=t))
 
     log = steps_run(None, with_setup([("pane", {"type": "select", "row": "e2"})], drive), data_dir=data)
     ev = events(log)
@@ -7165,7 +7167,7 @@ def scenario_open_behind():
           and any(e["path"] == "/keys?name=BG1" for e in srv), seen.get("selected_loaded"))
     check("open behind: control: a plain click on a link navigates the page itself", seen.get("plain"), seen.get("plain"))
     clicks = [e["detail"]["page"] for e in ev if e["event"] == "view-clicked"]
-    check("open behind: control: the clicks reached the page's view", clicks.count("e1") >= 2, clicks)
+    check("open behind: control: the clicks reached the page's view", clicks.count("e1") >= 3, clicks)
 
 
 def scenario_hidden_timer():
