@@ -3807,6 +3807,7 @@ impl Browser {
     }
 
     fn arrange_for(&mut self, keyboard: bool) {
+        self.container.arranging();
         self.follow_find();
         let shown = self.ui.rows.shown();
         if let Some(page) = self.full_screen.clone().filter(|p| shown.contains(p) && !wrapper::FULL_SCREEN_OWN_WINDOW) {
@@ -4087,19 +4088,20 @@ impl Browser {
 ```
 
 `draw_outline` sets the outline for an arrangement, and keeps the
-find bar and the downloads panel, when they are shown, drawn above it (the coordinator's
-ruling, T3): the outline leaves their places out
-(`Container::keep_clear`, which Linux's painting needs), and each
-is raised again after the outline is set, the panel last; the find bar,
-when it has the keyboard and the panel isn't open, is given it again, as
-the panel is (`wrapper::raise`, which
-macOS needs: its outline is a view put on top of the others each time).
-The open panel has the keyboard (`arrange`), and is given it again after
-the raise: on macOS moving a view among its siblings may take its first
-responder, and `show_outline` (a page's background read) comes while
-the panel is in use, with no arrangement after it to give it back. Of
-the two ways (giving it back, or raising only when the outline view
-moved), this is the one that also covers a raise that did move it.
+find bar, the downloads panel and the popup, when they are shown, drawn
+above it (the coordinator's ruling, T3): the outline leaves their places
+out (`Container::keep_clear`, which Linux's painting needs), and each is
+raised again after the outline is set, in that order, the popup last
+(`wrapper::raise`; each arrangement first tells the container it begins,
+`Container::arranging`, so that macOS's raise knows the order of this
+arrangement's raises). On macOS the outline is put below the raised
+views and a raise moves a view only when something that should be under
+it covers it, so usually nothing moves; on Linux a raise moves nothing
+of the keyboard. The find bar, when it has the keyboard and the panel
+isn't open, is given it again, and so is the open panel, which has the
+keyboard (`arrange`): a raise that does move a view on macOS may take
+its first responder, and `show_outline` (a page's background read) comes
+while the panel is in use, with no arrangement after it to give it back.
 
 ```rust
 impl Browser {

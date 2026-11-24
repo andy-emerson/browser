@@ -250,6 +250,16 @@ pub fn raise(view: &WebView) {
 }
 ```
 
+`Container::arranging` is told as each arrangement begins, for macOS's
+`raise`, which keeps the order of the views raised in one arrangement;
+GTK's raise needs no such word, so it does nothing here.
+
+```rust
+impl Container {
+    pub fn arranging(&self) {}
+}
+```
+
 ### The divider
 
 A divider between two neighbouring pages of a row (D39, D177) is a strip in

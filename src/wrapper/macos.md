@@ -215,7 +215,6 @@ impl Container {
     pub fn keep_clear(&self, _clear: [Option<Rect>; 3]) {}
 
     pub fn outline(&self, outline: Option<Outline>) {
-        THIS_PASS.with(|pass| pass.borrow_mut().clear());
         let Some(mtm) = MainThreadMarker::new() else { return };
         let Some(parent) = content_view(&self.window) else { return };
         let mut held = self.outline.borrow_mut();
@@ -436,13 +435,15 @@ the outline is set while one is shown (`draw_outline`, in `main.md`:
 the outline first, then the find bar, the panel and the popup, in that
 order, each over the one before). `raise` remembers each view it is
 given (`RAISED`, held weakly), which the outline then stays below
-(above), and each view given since the outline was last set
-(`THIS_PASS`). It moves the view to the front of its superview's
+(above), and each view given since the arrangement began
+(`THIS_PASS`, emptied by `Container::arranging`, which main calls first
+in each arrangement). It moves the view to the front of its superview's
 subviews, above all its siblings, only if a sibling above it that is
 shown overlaps it and should be under it: a view `raise` was never given
 (a view built since, a new row's page, or a drop target laid over a
-launcher), or one given before it since the outline was set, which main
-wants under it. AppKit's `addSubview:positioned:relativeTo:` with no
+launcher), or one given before it in this arrangement, which main
+wants under it (main raises the same views in the same order again
+after the outline is set, which finds them in place). AppKit's `addSubview:positioned:relativeTo:` with no
 sibling named, which for a view already there only reorders it. So in
 the usual case, the panel open while the focus moves, nothing is moved,
 and main's giving the panel the keyboard again after the raise finds it
@@ -496,6 +497,12 @@ pub fn raise(view: &WebView) {
     });
     if covered {
         parent.addSubview_positioned_relativeTo(&webview, objc2_app_kit::NSWindowOrderingMode::Above, None);
+    }
+}
+
+impl Container {
+    pub fn arranging(&self) {
+        THIS_PASS.with(|pass| pass.borrow_mut().clear());
     }
 }
 ```
