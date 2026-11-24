@@ -2482,6 +2482,8 @@ fn log_frames(webview: &WKWebView, main: Option<&NSView>, why: &str) {
     let frame: NSRect = unsafe { msg_send![webview, frame] };
     let mask: usize = unsafe { msg_send![webview, autoresizingMask] };
     let view_safe: objc2_foundation::NSEdgeInsets = unsafe { msg_send![webview, safeAreaInsets] };
+    let has_obscured: bool = unsafe { msg_send![webview, respondsToSelector: sel!(obscuredContentInsets)] };
+    let obscured_top = has_obscured.then(|| unsafe { webview.obscuredContentInsets() }.top);
     let parent = unsafe { webview.superview() };
     let in_main = matches!((parent.as_deref(), main), (Some(p), Some(m)) if std::ptr::eq(p, m));
     let parent_bounds = parent.as_ref().map(|p| {
@@ -2516,6 +2518,7 @@ fn log_frames(webview: &WKWebView, main: Option<&NSView>, why: &str) {
         "view": rect(frame),
         "mask": mask,
         "view_safe_top": view_safe.top,
+        "obscured_top": obscured_top,
         "parent": parent_bounds,
         "window": window_detail,
     });
@@ -2535,6 +2538,21 @@ fn follow_own_window(webview: &WKWebView, main: &NSView) {
     } else if webview.autoresizingMask() != follows {
         webview.setAutoresizingMask(follows);
         webview.setFrame(parent.bounds());
+        fix_insets(webview);
+    }
+}
+```
+
+```rust
+fn fix_insets(webview: &WKWebView) {
+    let settable: bool = unsafe { msg_send![webview, respondsToSelector: sel!(setObscuredContentInsets:)] };
+    if !settable {
+        return;
+    }
+    let inset = |top| objc2_foundation::NSEdgeInsets { top, left: 0.0, bottom: 0.0, right: 0.0 };
+    unsafe {
+        webview.setObscuredContentInsets(inset(1.0));
+        webview.setObscuredContentInsets(inset(0.0));
     }
 }
 ```
