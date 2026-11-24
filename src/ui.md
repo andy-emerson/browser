@@ -4838,6 +4838,37 @@ pub fn opens_behind(system: System, button: Button, mods: Mods) -> bool {
 }
 ```
 
+Only the user opens a link behind (D96). Where the engine says whether
+the user made a link's action (WebKitGTK's `is_user_gesture`), that
+decides it; where it doesn't (WebKit on macOS publishes no such word),
+the platform counts the presses and keys it sees itself, in the view,
+before the engine does (M5's review, R2: the Human's ruling, option b;
+`macos.md`, "Opened behind only after a press"). `PressSeen` is that
+count, held by one view: each press or key in the view is told to it
+(`saw`), with its button and modifiers, and it remembers whether the
+last one was one that opens a link behind (`opens_behind`); a link the
+engine then reports as opened behind is opened only if it was (`take`),
+which takes it, so one press opens at most one link. A press that can't
+open a link behind (a plain click, a right click, a key that isn't the
+one that opens a link) forgets an earlier one. No time is kept (D57).
+
+```rust
+#[derive(Debug, Default)]
+pub struct PressSeen {
+    seen: std::cell::Cell<bool>,
+}
+
+impl PressSeen {
+    pub fn saw(&self, system: System, button: Button, mods: Mods) {
+        self.seen.set(opens_behind(system, button, mods));
+    }
+
+    pub fn take(&self) -> bool {
+        self.seen.replace(false)
+    }
+}
+```
+
 ### The menus
 
 The menus holding the commands, D180's on each system (`menus`), each

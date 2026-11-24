@@ -736,7 +736,10 @@ pub fn build_content(
     #[cfg(feature = "test-hooks")]
     watch_freed(&view);
     hook_link_menu(&view);
-    front_delegates(&view, downloads, trusted, judge, Behind { navigate, open: Box::new(behind), log: Box::new(on_link) }, on_failed);
+    let pressed = Rc::new(mako::ui::PressSeen::default());
+    watch_presses(&view, pressed.clone());
+    let behind = Behind { navigate, open: Box::new(behind), log: Box::new(on_link), pressed };
+    front_delegates(&view, downloads, trusted, judge, behind, on_failed);
     if opener.is_none() {
         add_anchoring(&view)?;
     }
@@ -804,8 +807,8 @@ press there still finds the view under them. The event goes on
 unchanged. The monitor holds the view weakly, so a view
 that is gone is never reported. The first press after the view is gone
 removes the monitor, which then releases its handler; until then the
-monitor costs one check per press. `monitor` holds the monitor for its own
-handler to remove. Seen on a Mac (M5's sessions of 2026-11-21 and 22),
+monitor costs one check per press (`watch_events`, which a content
+view's count of presses uses too, below). Seen on a Mac (M5's sessions of 2026-11-21 and 22),
 with the code before the hit-test: clicks in a page were reported
 (`view-clicked` in the test log), and a click into the other half of a
 pair moved the focus to it (step 116). Unchecked on a Mac under the
@@ -817,7 +820,22 @@ check, step 90), and the monitor's removal after its view goes.
 ```rust
 pub fn on_click(view: &WebView, on: impl Fn() + 'static) {
     let webview: Retained<WKWebView> = Retained::into_super(view.webview());
-    let weak = objc2::rc::Weak::from_retained(&webview);
+    let presses: u64 = (1 << 1) | (1 << 3) | (1 << 25);
+    watch_events(&webview, presses, move |webview, event| {
+        if lands_in(webview, event) {
+            on();
+        }
+    });
+}
+```
+
+`watch_events` adds that monitor, for the events of `mask`, and calls
+`seen` with the view and each event while the view lives; the first
+event after it is gone removes the monitor.
+
+```rust
+fn watch_events(webview: &WKWebView, mask: u64, seen: impl Fn(&WKWebView, &NSEvent) + 'static) {
+    let weak = objc2::rc::Weak::from_retained(&webview.retain());
     let monitor: Rc<std::cell::Cell<*mut AnyObject>> = Rc::new(std::cell::Cell::new(std::ptr::null_mut()));
     let mine = monitor.clone();
     let block = RcBlock::new(move |event: NonNull<AnyObject>| -> *mut AnyObject {
@@ -828,36 +846,136 @@ pub fn on_click(view: &WebView, on: impl Fn() + 'static) {
             }
             return event.as_ptr();
         };
-        unsafe {
-            let event_window: *mut AnyObject = msg_send![event.as_ref(), window];
-            let view_window: *mut AnyObject = msg_send![&*webview, window];
-            if event_window.is_null() || event_window != view_window {
-                return event.as_ptr();
-            }
-            let content: *mut AnyObject = msg_send![event_window, contentView];
-            if content.is_null() {
-                return event.as_ptr();
-            }
-            let at: NSPoint = msg_send![event.as_ref(), locationInWindow];
-            let above: *mut AnyObject = msg_send![content, superview];
-            let at: NSPoint = if above.is_null() {
-                at
-            } else {
-                msg_send![above, convertPoint: at, fromView: std::ptr::null::<AnyObject>()]
-            };
-            let hit: *mut AnyObject = msg_send![content, hitTest: at];
-            let ours = !hit.is_null() && {
-                let within: bool = msg_send![hit, isDescendantOf: &*webview];
-                within
-            };
-            if ours {
-                on();
-            }
-        }
+        seen(&webview, unsafe { event.cast::<NSEvent>().as_ref() });
         event.as_ptr()
     });
-    let presses: u64 = (1 << 1) | (1 << 3) | (1 << 25);
-    monitor.set(unsafe { msg_send![objc2::class!(NSEvent), addLocalMonitorForEventsMatchingMask: presses, handler: &*block] });
+    monitor.set(unsafe { msg_send![objc2::class!(NSEvent), addLocalMonitorForEventsMatchingMask: mask, handler: &*block] });
+}
+```
+
+`lands_in` says whether a press lands on the view (or a view inside it),
+by AppKit's hit-test of the window's content view, as above.
+
+```rust
+fn lands_in(webview: &WKWebView, event: &NSEvent) -> bool {
+    unsafe {
+        let event_window: *mut AnyObject = msg_send![event, window];
+        let view_window: *mut AnyObject = msg_send![webview, window];
+        if event_window.is_null() || event_window != view_window {
+            return false;
+        }
+        let content: *mut AnyObject = msg_send![event_window, contentView];
+        if content.is_null() {
+            return false;
+        }
+        let at = event.locationInWindow();
+        let above: *mut AnyObject = msg_send![content, superview];
+        let at: NSPoint = if above.is_null() {
+            at
+        } else {
+            msg_send![above, convertPoint: at, fromView: std::ptr::null::<AnyObject>()]
+        };
+        let hit: *mut AnyObject = msg_send![content, hitTest: at];
+        !hit.is_null() && {
+            let within: bool = msg_send![hit, isDescendantOf: webview];
+            within
+        }
+    }
+}
+```
+
+### Opened behind only after a press
+
+WebKit on macOS doesn't say whether the user made a link's action
+(`WKNavigationAction` publishes no such word, and its `_isUserInitiated`
+is private, D160), so a page's script could otherwise open rows behind
+by dispatching a ⌘-click or a middle click on a link itself (the
+review's R2; Linux asks the engine, `is_user_gesture`). So, as the Human
+ruled (D96, option b), a content view's presses and keys are counted as
+AppKit hands them to the browser, before the view and WebKit see them,
+by a second local monitor (`watch_presses`): a left press or a middle
+press (`buttonNumber` 2) that lands in the view (`lands_in`), a right
+press there, and a key down while the view, or a view inside it, has the
+window's keyboard (its `firstResponder`). Each is told to the view's
+`PressSeen` (`ui.md`) with its button and its modifiers
+(`modifierFlags`): a key down as the keyboard's button only if it is
+Return or the keypad's Enter (key codes 36 and 76), the key that opens a
+focused link, and any other key as a button that opens nothing. A link
+WebKit then reports opened behind (`behind_link`) is opened only if the
+last of those was one that opens a link behind, a ⌘-press, a middle
+press or ⌘-Return, and no link has been opened behind since
+(`PressSeen::take`); otherwise it is logged (`behind-unpressed`) and
+goes on as an ordinary navigation of the page, as Linux lets a page's
+own ⌘-click navigate. Nothing is timed (D57).
+
+What it can tell: that the user pressed, in this view, a button or key
+that opens a link behind, and that no other press or key came in the
+view after it. What it can't: that WebKit's action came from that
+press. A page that sees the user's ⌘-press or middle press (on text, on
+a link it cancels) can, with no other press between, dispatch one ⌘-click
+of its own on a link of its choosing, and that one link opens behind;
+one per such press, never more. Presses in other views, and the system's
+own (a menu's), aren't counted for this view. A press AppKit gives the
+browser and that a view over the page takes (the downloads panel, a
+divider) doesn't land in the view, and so isn't counted, nor does it
+forget an earlier one. Unchecked on a Mac: all of it; that a real
+⌘-click's press comes before WebKit's action for it (AppKit hands the
+press to the monitor before the view, and WebKit asks about the action
+after the click, which is the press's release), and that a page's
+dispatched ⌘-click on a link, with no press, is now refused (the manual
+check's synthetic ⌘-click, counting `link-action` and `behind-unpressed`
+in the log).
+
+```rust
+fn watch_presses(view: &WebView, pressed: Rc<mako::ui::PressSeen>) {
+    use mako::ui::{Button, System};
+    use objc2_app_kit::NSEventType as T;
+    let webview: Retained<WKWebView> = Retained::into_super(view.webview());
+    let mask: u64 = (1 << 1) | (1 << 3) | (1 << 10) | (1 << 25);
+    watch_events(&webview, mask, move |webview, event| {
+        let kind = event.r#type();
+        let button = if kind == T::KeyDown {
+            if !keys_go_to(webview, event) {
+                return;
+            }
+            if matches!(event.keyCode(), 36 | 76) { Button::Keyboard } else { Button::Other }
+        } else {
+            if !lands_in(webview, event) {
+                return;
+            }
+            match kind {
+                T::LeftMouseDown => Button::Left,
+                T::OtherMouseDown if event.buttonNumber() == 2 => Button::Middle,
+                _ => Button::Other,
+            }
+        };
+        pressed.saw(System::Mac, button, mods_of(event.modifierFlags()));
+    });
+}
+```
+
+`keys_go_to` says whether a key goes to the view: the event is for the
+view's window, and the window's keyboard is the view or a view inside
+it (a dialog's field over the page is one).
+
+```rust
+fn keys_go_to(webview: &WKWebView, event: &NSEvent) -> bool {
+    unsafe {
+        let event_window: *mut AnyObject = msg_send![event, window];
+        let view_window: *mut AnyObject = msg_send![webview, window];
+        if event_window.is_null() || event_window != view_window {
+            return false;
+        }
+        let first: *mut AnyObject = msg_send![event_window, firstResponder];
+        if first.is_null() {
+            return false;
+        }
+        let is_view: bool = msg_send![first, isKindOfClass: objc2::class!(NSView)];
+        is_view && {
+            let within: bool = msg_send![first, isDescendantOf: webview];
+            within
+        }
+    }
 }
 ```
 
@@ -3422,7 +3540,8 @@ struct FrontDelegateIvars {
 (D166, D126): the view's navigation judge, the same one wry's handler
 calls, what opens it, and what logs each link's action for the tests
 (`link-action`, with WebKit's `buttonNumber` and `modifierFlags`), all
-from `build_content`.
+from `build_content`, and the presses seen in the view
+(`pressed`, "Opened behind only after a press").
 
 ```rust
 // What logs a link's action: WebKit's `buttonNumber` and `modifierFlags`.
@@ -3432,6 +3551,7 @@ struct Behind {
     navigate: Rc<dyn Fn(String) -> bool>,
     open: Box<dyn Fn(String)>,
     log: LinkLog,
+    pressed: Rc<mako::ui::PressSeen>,
 }
 ```
 
@@ -3558,9 +3678,10 @@ Download items, ours since `hook_link_menu`, send their action,
 `downloadFromMenu:`, to the front piece (both under "Downloading from the
 link menu", below). The navigation's action
 (`webView:decidePolicyForNavigationAction:decisionHandler:`) is heard
-here first: a link opened behind (`behind_link`, below) is judged with
-the view's own navigation judge and, if allowed, opened behind, and the
-page's navigation cancelled; every other action is passed on to wry's,
+here first: a link opened behind (`behind_link`, below), after a press
+in the view that could have made it, is judged with the view's own
+navigation judge and, if allowed, opened behind, and the page's
+navigation cancelled; every other action is passed on to wry's,
 which judges it as before (wry 0.57.1 answers it, its navigation
 handler). Were wry's delegate gone, or not answering, the action is
 judged here with the same judge, and cancelled if it has no address or
@@ -3625,10 +3746,13 @@ define_class!(
         fn decide_navigation(&self, webview: &AnyObject, action: &AnyObject, decide: &block2::DynBlock<dyn Fn(isize)>) {
             let behind = &self.ivars().behind;
             if let Some(url) = behind_link(action, &*behind.log) {
-                if (behind.navigate)(url.clone()) {
-                    (behind.open)(url);
+                if behind.pressed.take() {
+                    if (behind.navigate)(url.clone()) {
+                        (behind.open)(url);
+                    }
+                    return decide.call((WK_NAVIGATION_ACTION_POLICY_CANCEL,));
                 }
-                return decide.call((WK_NAVIGATION_ACTION_POLICY_CANCEL,));
+                crate::testlog::event!("behind-unpressed", { "url": url.as_str() });
             }
             match self.navigation_answering(sel!(webView:decidePolicyForNavigationAction:decisionHandler:)) {
                 Some(wry) => {
@@ -3804,13 +3928,17 @@ Return with ⌘ (`modifierFlags`), as `ui::opens_behind` says. WebKit's
 (`WebEventFactory::toNSButtonNumber`, as the review read it): 0 for none
 (a key), 1 the left, 2 the right, 4 the middle. Each link's action is
 logged (`log`) with the mask and the flags, so a Mac run shows what
-WebKit gives. `action_url` is an action's address. WebKit on macOS has no
-public word for whether the user made the action (`WKNavigationAction`
-publishes none; WebKitGTK's `is_user_gesture` has no public counterpart
-here), so a ⌘-click a page dispatches itself is taken as the user's if
-WebKit gives it ⌘ in `modifierFlags`: whether it does is unchecked on a
-Mac (review round 3). It reads the action by
-its selectors, without the `WKNavigationAction` feature. A ⌘-click on a
+WebKit gives. `action_url` is an action's address, and `mods_of` an
+event's or an action's modifiers as the UI takes them. WebKit on macOS
+has no public word for whether the user made the action, so the front
+piece opens the link behind only after a press in the view that could
+have made it (`Behind::pressed`, "Opened behind only after a press");
+with none, the action goes on as any other. Middle clicks reach WebKit
+through wry's view, which turns `otherMouseDown:` into `mouseDown:` for
+the middle button (wry 0.57.1, `synthetic_mouse_events.rs`), so the mask
+of 4 relies on WebKit taking the button from the event's own button
+number, not from the method it came by (unchecked on a Mac). It reads
+the action by its selectors, without the `WKNavigationAction` feature. A ⌘-click on a
 link that names a new window comes here too, before WebKit asks the UI
 delegate for a window (WebKit's order, unchecked on a Mac). Unchecked on a Mac
 altogether: built only from Apple's documentation of the class.
@@ -3835,16 +3963,20 @@ fn behind_link(action: &AnyObject, log: &dyn Fn(i64, &str)) -> Option<String> {
         4 => mako::ui::Button::Middle,
         _ => mako::ui::Button::Other,
     };
-    let mods = mako::ui::Mods {
+    if !mako::ui::opens_behind(mako::ui::System::Mac, button, mods_of(flags)) {
+        return None;
+    }
+    action_url(action)
+}
+
+fn mods_of(flags: objc2_app_kit::NSEventModifierFlags) -> mako::ui::Mods {
+    use objc2_app_kit::NSEventModifierFlags as F;
+    mako::ui::Mods {
         ctrl: flags.contains(F::Control),
         shift: flags.contains(F::Shift),
         alt: flags.contains(F::Option),
         command: flags.contains(F::Command),
-    };
-    if !mako::ui::opens_behind(mako::ui::System::Mac, button, mods) {
-        return None;
     }
-    action_url(action)
 }
 
 fn action_url(action: &AnyObject) -> Option<String> {
