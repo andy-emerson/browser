@@ -13876,14 +13876,17 @@ def late_run(case):
         # What came of the request, as the page reports it.
         outcome = wait_server(lambda p: p in ("/report/fsd-granted?n=A", "/report/fsd-refused?n=A"),
                               "the page to report what came of its request", after=seen["t_click"])
-        if outcome and outcome["path"] == "/report/fsd-granted?n=A":
+        # A refused case's page may see its request granted, then be taken
+        # out at once by the browser: the main window isn't waited for then.
+        refusing = case in ("hidden", "pair-unfocused")
+        if outcome and outcome["path"] == "/report/fsd-granted?n=A" and not refusing:
             wait_until(lambda: full_screen_x(wid), "the main window full screen", x=True)
         # Read over 3 s from the click (54ff932: clicked at 4 s, read at 7 s):
         # nothing may go full screen in the refused cases.
         seen["wins"], seen["fs"] = windows_over(wid, seen["t_click"], 3.0)
         t = time.time()
         xdo("key", "Escape")
-        if outcome and outcome["path"] == "/report/fsd-granted?n=A":
+        if outcome and outcome["path"] == "/report/fsd-granted?n=A" and not refusing:
             wait_server(lambda p: p == "/report/fsd-state?in=0&n=A", "the page out of full screen after Esc", after=t)
             wait_until(lambda: not full_screen_x(wid), "the main window out of full screen", x=True)
         seen["wins_after"], seen["fs_after"] = windows_over(wid, t, 2.0)  # 54ff932: 2 s after Esc
@@ -13904,10 +13907,10 @@ def scenario_fullscreen_focus():
     """Simplify T6 review, D20: only the page that is shown and focused may
     go full screen. A page asks 1.5 s after a click (WebKit still grants
     that); if by then its row is no longer shown, or the user has clicked
-    the pair's other page, the request is refused before the page enters
-    full screen: the browser logs the refusal once, the page sees its
-    request rejected, as for any refused request, and the main window
-    doesn't go full screen.
+    the pair's other page, the request is refused as it is made: the
+    browser logs the refusal once and takes the page straight out, so the
+    page may see full screen begin and end but doesn't stay in it, nothing
+    of it is reported, and the main window never goes full screen.
     A page loaded without the focus (the pair's right) sees full screen as
     supported as it loads, and is granted it once focused (M5's Mac
     session of 2026-11-23); a page without the focus that asks in the
@@ -13959,12 +13962,17 @@ def scenario_fullscreen_focus():
         what = "a hidden page's" if case == "hidden" else "the unfocused page of a pair's"
         refused = [e["detail"] for e in ev if e["event"] == "full-screen-refused" and e["detail"].get("entry") == "e1"]
         entered_ev = [e["detail"] for e in ev if e["event"] == "full-screen" and e["detail"].get("entry") == "e1"]
-        check(f"{what} late request for full screen is refused (the page sees an error, not full screen)",
-              not granted and not entered and "/report/fsd-refused?n=A" in reps, reps)
-        check(f"{what} late request is refused by the browser, logged once, and nothing of it reported",
-              len(refused) == 1 and not entered_ev, (refused, entered_ev))
-        check(f"after {what} request, nothing goes full screen (the main window is the only one, not full screen)",
-              list(r["wins"]) == [main] and not r["fs"], r["wins"])
+        last_state = [p for p in reps if p.startswith("/report/fsd-state?")]
+        # The engine's setting stays on for every page (so a page always
+        # sees full screen as supported), and the browser refuses when the
+        # page asks, by taking it straight out: the page may see full
+        # screen granted, begin and end, but must end out of it.
+        check(f"{what} page doesn't stay full screen (its last state, 9 s from the click, is out of it, "
+              f"or it never went in)", not last_state or last_state[-1] == "/report/fsd-state?in=0&n=A", reps)
+        check(f"{what} late request is refused by the browser, logged once, and nothing of it reported "
+              f"(no Entered or Left)", len(refused) == 1 and not entered_ev, (refused, entered_ev))
+        check(f"after {what} request, nothing goes full screen (the main window is the only one, never full screen)",
+              list(r["wins"]) == [main] and not r["fs"] and not r["fs_after"], (r["wins"], r["wins_after"]))
 
 
 def scenario_fullscreen_restore():
