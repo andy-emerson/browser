@@ -4931,7 +4931,9 @@ Which commands can act on a kind of viewer at all, whatever its state
 (`shortcuts`) follow, so the two can't drift apart (T9a's review, round
 1): every command on a web page (its state then decides, below); on the
 launcher, not those acting on a web page only (Reload, Stop, Back,
-Forward, Print, find and zoom), nor Home, which does nothing there; on a
+Forward, Print, find and zoom), but Home, which opens home there while
+home is an address (whether it does now is `can_go_home`'s, the bar's
+rule, so the two can't disagree either); on a
 terminal, not those acting on a web page only, and on the Mac not Next
 or Previous row, whose ⌃Tab is the terminal's (`route`). An error page
 over a viewer (D141) is judged as a page's place, by its own state.
@@ -4964,7 +4966,7 @@ impl Command {
         );
         match viewer {
             Viewer::Page => true,
-            Viewer::Launcher => !web_only && self != C::Home,
+            Viewer::Launcher => !web_only,
             Viewer::Terminal => !(web_only || system == System::Mac && matches!(self, C::NextRow | C::PreviousRow)),
         }
     }
@@ -5156,8 +5158,8 @@ items (D180).
 - **The launcher**: the keys that reach the browser there
   (`Holder::Ours`) and can act on it (`Command::acts_on`, the rule the
   menus grey by, under "The menus"): not those that act on a web page
-  only (Reload, Stop, Back, Forward, Print, find and zoom), nor Home,
-  which does nothing on the launcher.
+  only (Reload, Stop, Back, Forward, Print, find and zoom). Home is
+  listed: while home is an address it opens it there.
 - **A terminal**: the keys that reach the browser while it is active
   (`Holder::Terminal`) and can act on it (`acts_on`). On Linux
   that is none (every key is the terminal's, D166), and the group says

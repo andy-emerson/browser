@@ -4627,11 +4627,14 @@ fn the_bar_can_go_home_from_any_viewer_but_home() {
 }
 ```
 
-The bar's Home button and the Mac's Home menu item (D180) are enabled in
-the same places, both answered by one rule (`Ui::can_go_home`): for each
-active viewer, with and without an error page over it, the item is
-enabled exactly when the button is. This fails if the two disagree
-anywhere, the launcher with or without an error page over it among them.
+The bar's Home button and the menus' Home item (D180: the Mac's menu bar,
+Linux's ☰ menu) are enabled in the same places, both answered by one rule
+(`Ui::can_go_home`): for each active viewer, with and without an error
+page over it, and with home the launcher and an address (D169), the item
+is enabled exactly when the button is, and the Keyboard Shortcuts
+window's launcher group lists Home, since Home can act there. This fails
+if the two disagree anywhere, the launcher while home is an address
+among them.
 
 ```rust
 #[test]
@@ -4652,17 +4655,26 @@ fn the_bar_and_the_menu_agree_on_home() {
         ("the launcher", None, true, BarPage::default, false),
         ("an error page over the launcher", None, true, refused, true),
     ];
-    for (what, select, launcher, page, want) in cases {
-        let mut ui = sample_ui();
-        if let Some((row, id)) = select {
-            assert!(ui.rows.select_page(row, id), "{what}");
+    for home in ["", "https://example.com/"] {
+        for (what, select, launcher, page, want) in cases {
+            // With an address as home, Home opens it on the launcher too.
+            let want = want || !home.is_empty() && launcher;
+            let mut ui = sample_ui();
+            ui.set_settings(Settings { home: home.into(), ..Settings::default() });
+            if let Some((row, id)) = select {
+                assert!(ui.rows.select_page(row, id), "{what}");
+            }
+            if launcher {
+                ui.rows.new_launcher();
+            }
+            let bar = ui.bar(page(), false, "").expect("the first state is sent").can_go_home;
+            let mac = items(&ui, System::Mac)[&Command::Home].enabled;
+            let linux = ui.menu_applies(System::Linux, Command::Home);
+            assert_eq!((bar, mac, linux), (want, want, want), "{what}, home {home:?}: the bar's Home, the Mac's item, Linux's");
         }
-        if launcher {
-            ui.rows.new_launcher();
-        }
-        let bar = ui.bar(page(), false, "").expect("the first state is sent").can_go_home;
-        let menu = items(&ui, System::Mac)[&Command::Home].enabled;
-        assert_eq!((bar, menu), (want, want), "{what}: the bar's Home, the menu's");
+    }
+    for system in [System::Linux, System::Mac] {
+        assert!(shortcuts(system).viewers[1].keys.iter().any(|k| k.command == Command::Home), "{system:?}: the launcher's keys list Home");
     }
 }
 ```
@@ -7679,8 +7691,8 @@ list to drift), and the shell's common keys, marked as the shell's:
   (`page_first`, `Route::AfterPage`);
 - the launcher: the keys that reach the browser there (Settings… first,
   in `Command::ALL`'s order), but those that act
-  on a web page only (Reload, Stop, Back, Forward, Print, find and zoom)
-  and Home, which does nothing on the launcher;
+  on a web page only (Reload, Stop, Back, Forward, Print, find and zoom);
+  Home among them, which opens home there while home is an address;
 - a terminal: the keys that reach the browser while it is active, which on
   Linux is none (every key is the terminal's, D166), and on the Mac all
   but Next and Previous row (⌃Tab is the terminal's there) and those
@@ -7709,7 +7721,7 @@ fn the_shortcuts_list_every_key_from_the_bindings() {
             assert!(!k.title.is_empty());
         }
         let launcher: Vec<Command> = s.viewers[1].keys.iter().map(|k| k.command).collect();
-        assert_eq!(launcher, [Settings, NewRow, ReopenClosedRow, OpenAddress, CloseRow, ToggleRows, ShowDownloads, NextRow, PreviousRow], "{system:?}");
+        assert_eq!(launcher, [Settings, NewRow, ReopenClosedRow, OpenAddress, CloseRow, ToggleRows, ShowDownloads, Home, NextRow, PreviousRow], "{system:?}");
         let terminal: Vec<Command> = s.viewers[2].keys.iter().map(|k| k.command).collect();
         match system {
             System::Linux => assert!(terminal.is_empty(), "every key is the terminal's (D166)"),
@@ -7734,7 +7746,8 @@ shortcuts had filters of their own): a command that can't act on the
 launcher or a terminal is greyed while it is active, whatever else holds,
 and a viewer's shortcuts are exactly the commands with a key that reaches
 the browser there (`route`) and that can act on it. On the launcher,
-neither what acts on a web page only nor Home; on a terminal, nothing
+not what acts on a web page only (Home can: with an address as home it
+opens it there, `can_go_home`); on a terminal, nothing
 acting on a web page only, and on the Mac not Next or Previous row
 either (⌃Tab is the terminal's). This fails if the two drift apart, or
 the rule changes.
@@ -7747,7 +7760,7 @@ fn the_greying_and_the_shortcuts_follow_one_rule() {
     for system in [System::Linux, System::Mac] {
         for c in Command::ALL {
             assert!(c.acts_on(system, Viewer::Page), "{system:?} {c:?}: everything can act on a web page");
-            assert_eq!(c.acts_on(system, Viewer::Launcher), !web.contains(&c) && c != Home, "{system:?} {c:?} on the launcher");
+            assert_eq!(c.acts_on(system, Viewer::Launcher), !web.contains(&c), "{system:?} {c:?} on the launcher");
             let terminal = !(web.contains(&c) || system == System::Mac && matches!(c, NextRow | PreviousRow));
             assert_eq!(c.acts_on(system, Viewer::Terminal), terminal, "{system:?} {c:?} on a terminal");
         }
