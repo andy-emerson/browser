@@ -7026,6 +7026,8 @@ fn accelerator(command: mako::ui::Command) -> Option<muda::accelerator::Accelera
         Key::Left => Code::ArrowLeft,
         Key::Right => Code::ArrowRight,
         Key::Home => Code::Home,
+        Key::PageUp => Code::PageUp,
+        Key::PageDown => Code::PageDown,
         Key::Char('t') => Code::KeyT,
         Key::Char('l') => Code::KeyL,
         Key::Char('w') => Code::KeyW,

@@ -46,11 +46,11 @@ what it means:
 9. **The settings** are `settings.toml`, what the user set on the
    settings page (`Settings`, `SettingsFile`, D180).
 10. **The keys** (D166, D180) are which command each key is on each
-   system, which a page may never take, where a key goes by what holds
-   the keyboard, the menus that carry them on each system (the Mac's
+   system, which a page may never take, the way out of a terminal on
+   Linux, where a key goes by what holds the keyboard, the menus that carry them on each system (the Mac's
    menu bar, its app menu's `APP_MENU` included, Linux's ☰ menu), how each system writes a key, the Keyboard
    Shortcuts window's lists, and the view that shows the ☰ menu and the
-   panels it opens (`Command`, `route`, `menus`, `key_label`,
+   panels it opens (`Command`, `way_out`, `routed`, `menus`, `key_label`,
    `shortcuts`, `Popup`).
 11. **Find, zoom and printing** (D139) are the zoom's steps and each
     page's level, and the find bar's state, place and messages
@@ -5243,7 +5243,8 @@ pub struct SettingsState {
 
 The browser's keys (D166) and, on the Mac, the menu items that carry them
 (D180). This section is the pure part: which command a key is on each
-system, which keys a web page may never take, where a key goes by what
+system, which keys a web page may never take, the keys that leave a
+terminal on Linux, where a key goes by what
 holds the keyboard, which clicks open a link behind, and the Mac's menus
 with what each item says and whether it applies. Main acts on a command
 (`main.md`, "The browser's commands"); the platform reads the keys
@@ -5405,6 +5406,8 @@ pub enum Key {
     Left,
     Right,
     Home,
+    PageUp,
+    PageDown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -5445,10 +5448,11 @@ has none there (`None`); nor do Clear Browsing Data… and Keyboard
 Shortcuts, on either system. Settings… (T9b) is ⌘, on the Mac, every Mac
 app's, and Ctrl+, on Linux, where browsers agree on none (Chrome has no
 key for it; Firefox none either), so the Mac's is carried over. `command` is the command a key is, if any:
-exactly that key and those modifiers; and on Linux Ctrl with `+` too,
-with or without Shift, as Zoom In: Chrome and Firefox take Ctrl++ there,
-which is Ctrl+Shift+= on a US keyboard, the keypad's `+`, or a key of
-its own on other layouts.
+exactly that key and those modifiers, or the command's way out of a
+terminal (`way_out`, below); and on Linux Ctrl with `+` too, with or
+without Shift, as Zoom In: Chrome and Firefox take Ctrl++ there, which
+is Ctrl+Shift+= on a US keyboard, the keypad's `+`, or a key of its own
+on other layouts.
 
 ```rust
 pub fn chord(system: System, command: Command) -> Option<Chord> {
@@ -5493,7 +5497,40 @@ pub fn command(system: System, key: Chord) -> Option<Command> {
     if system == System::Linux && key.key == Key::Char('+') && key.mods == plus {
         return Some(Command::ZoomIn);
     }
-    Command::ALL.into_iter().find(|&c| chord(system, c) == Some(key))
+    Command::ALL.into_iter().find(|&c| chord(system, c) == Some(key) || way_out(system, c) == Some(key))
+}
+```
+
+### The way out of a terminal
+
+On Linux Next and Previous row have a second key each, Ctrl+Page Down
+and Ctrl+Page Up (G33, the Human's ruling of 2026-11-24): GNOME
+Terminal's keys for its next and previous tab, and Chrome's beside
+Ctrl+Tab (its keyboard shortcuts page for Windows and Linux, checked
+2026-11-24). They are the browser's from anywhere, a
+terminal included (`routed`, below), so the keyboard can leave a
+terminal, which takes every other key (Ctrl+Tab too). Shells and
+terminal programs rarely use Ctrl with Page Up or Page Down; a program
+that does no longer hears them in Mako. The menus show each command's
+first key (`chord`); the Keyboard Shortcuts window lists both.
+
+The Mac has none: most of its keyboards have no Page Up or Page Down
+(Fn with an arrow types them); its browsers' tab keys are others
+(Chrome's page for the Mac lists ⌥⌘→ and ⌥⌘←, not Ctrl+Page Down;
+Safari's are ⌃Tab and ⇧⌘] and ⇧⌘[, from memory); and a Mac terminal
+already lets the ⌘ keys out (⌘L, ⌘T, ⌘W and the rest are the menu's
+there, "Where a key goes", below). Its menus carry one key per item,
+too. A key of the Mac's own to leave a terminal by row (⇧⌘] and ⇧⌘[,
+say) would be a decision of its own.
+
+```rust
+pub fn way_out(system: System, command: Command) -> Option<Chord> {
+    let ctrl = Mods { ctrl: true, ..Mods::default() };
+    match (system, command) {
+        (System::Linux, Command::NextRow) => Some(Chord { key: Key::PageDown, mods: ctrl }),
+        (System::Linux, Command::PreviousRow) => Some(Chord { key: Key::PageUp, mods: ctrl }),
+        _ => None,
+    }
 }
 ```
 
@@ -5514,12 +5551,18 @@ What holds the keyboard decides where a command's key goes (D166):
   its window, before the page; a page can't take them, as it can in
   Chrome.
 - `Holder::Terminal`: every key is the terminal's (`Route::Pass`), the
-  reserved ones included (Ctrl+W deletes a word).
+  reserved ones included (Ctrl+W deletes a word), but the way out
+  (Ctrl+Page Down and Ctrl+Page Up, above).
 - `Holder::Ours`, one of the browser's own views (the bar, which holds the
   keyboard for the launcher, D118; the pane; an error page; a page's
   dialog; the popup, D180): every key is the browser's at once, but
   Escape, which is the view's own (it ends the field's edit, answers a
   dialog, or closes the ☰ menu or its panel).
+
+A way-out key is the browser's at once wherever the keyboard is, before
+the terminal or the page sees it (`routed`): `route` says where a
+command's first key goes, and `routed` where a key goes, which the
+platform asks of each key it reads.
 
 That is Linux. On the Mac every command is a menu item, and the menu
 takes its key before any view does (wry's web view hands every ⌘ key to
@@ -5556,6 +5599,12 @@ pub fn route(system: System, holder: Holder, command: Command) -> Route {
         (System::Mac, Holder::Terminal) if matches!(command, Command::NextRow | Command::PreviousRow) => Route::Pass,
         _ => Route::Now,
     }
+}
+
+pub fn routed(system: System, holder: Holder, key: Chord) -> Option<(Command, Route)> {
+    let command = command(system, key)?;
+    let route = if way_out(system, command) == Some(key) { Route::Now } else { route(system, holder, command) };
+    Some((command, route))
 }
 ```
 
@@ -5911,11 +5960,13 @@ fn title(command: Command) -> &'static str {
 ☰ menu and the Keyboard Shortcuts window. On Linux, as GTK's, Firefox's
 and Chrome's menus there: the modifiers by name, Ctrl, Alt, Shift and
 Super in that order, then the key, joined with `+`; a letter in upper
-case, Escape as `Esc`, the arrows and Home by name; and Zoom In's `=`
+case, Escape as `Esc`, the arrows, Home, Page Up and Page Down by name (GTK
+writes the last two so); and Zoom In's `=`
 as `+`, since Ctrl++ is Zoom In there too (`command`) and Firefox writes
 it so (`=` is no other command's key). On the Mac, as AppKit draws a key
 equivalent in a menu: ⌃⌥⇧⌘ in that order, then the key, with Tab as ⇥,
-Escape as ⎋, the arrows as ← and →, and Home as ↖.
+Escape as ⎋, the arrows as ← and →, Home as ↖, and Page Up and Page
+Down as ⇞ and ⇟ (no Mac key uses them, `way_out`).
 
 ```rust
 pub fn key_label(system: System, chord: Chord) -> String {
@@ -5927,11 +5978,15 @@ pub fn key_label(system: System, chord: Chord) -> String {
         Key::Left if mac => "←".to_string(),
         Key::Right if mac => "→".to_string(),
         Key::Home if mac => "↖".to_string(),
+        Key::PageUp if mac => "⇞".to_string(),
+        Key::PageDown if mac => "⇟".to_string(),
         Key::Tab => "Tab".to_string(),
         Key::Escape => "Esc".to_string(),
         Key::Left => "Left".to_string(),
         Key::Right => "Right".to_string(),
         Key::Home => "Home".to_string(),
+        Key::PageUp => "Page Up".to_string(),
+        Key::PageDown => "Page Down".to_string(),
         Key::Char('=') if !mac => "+".to_string(),
         Key::Char(c) => c.to_uppercase().collect(),
     };
@@ -5952,7 +6007,9 @@ pub fn key_label(system: System, chord: Chord) -> String {
 ### The keyboard shortcuts
 
 The Keyboard Shortcuts window (D180) lists Mako's keys per viewer, made
-here from the bindings themselves (`chord` and `route`), so there is no
+here from the bindings themselves (`chord`, `way_out` and `routed`),
+each command with the keys of it that reach the browser there, joined
+by "or" (Next row is Ctrl+Tab or Ctrl+Page Down in a page), so there is no
 second list to drift from them, and the shell's common keys, marked as
 the shell's: they are the shell's own, not Mako's, and have no menu
 items (D180).
@@ -5967,9 +6024,9 @@ items (D180).
   listed: while home is an address it opens it there.
 - **A terminal**: the keys that reach the browser while it is active
   (`Holder::Terminal`) and can act on it (`acts_on`). On Linux
-  that is none (every key is the terminal's, D166), and the group says
-  so in words; on the Mac every ⌘ key is Mako's there, and ⌃Tab the
-  terminal's.
+  that is the way out alone, Ctrl+Page Down and Ctrl+Page Up (every
+  other key is the terminal's, D166), and the group says so in words; on
+  the Mac every ⌘ key is Mako's there, and ⌃Tab the terminal's.
 
 Each command is named by its title (`title`), the toggles by what they
 do either way. `Shortcuts` is what the window is sent.
@@ -6032,23 +6089,29 @@ pub fn shortcuts(system: System) -> Shortcuts {
     let keys = |holder: Holder, viewer: Viewer| -> Vec<Shortcut> {
         Command::ALL
             .into_iter()
-            .filter(|&c| c.acts_on(system, viewer) && route(system, holder, c) != Route::Pass)
+            .filter(|&c| c.acts_on(system, viewer))
             .filter_map(|c| {
-                chord(system, c).map(|k| Shortcut {
+                let reach: Vec<String> = [chord(system, c), way_out(system, c)]
+                    .into_iter()
+                    .flatten()
+                    .filter(|&k| routed(system, holder, k).is_some_and(|(_, r)| r != Route::Pass))
+                    .map(|k| key_label(system, k))
+                    .collect();
+                (!reach.is_empty()).then(|| Shortcut {
                     command: c,
                     title: match c {
                         Command::ToggleRows => "Show or Hide Rows",
                         Command::ShowDownloads => "Show or Hide Downloads",
                         _ => title(c),
                     },
-                    key: key_label(system, k),
+                    key: reach.join(" or "),
                     page_first: route(system, Holder::Page, c) == Route::AfterPage,
                 })
             })
             .collect()
     };
     let terminal_note = match system {
-        System::Linux => "While a terminal is active every key is the terminal's, Mako's included (Ctrl+W deletes a word): click the bar or the rows pane to use Mako's keys.",
+        System::Linux => "While a terminal is active every other key is the terminal's, Mako's included (Ctrl+W deletes a word): Ctrl+Page Down and Ctrl+Page Up leave it for the next or previous row, or click the bar or the rows pane.",
         System::Mac => "While a terminal is active its Control keys are the terminal's, ⌃Tab included; ⌘ keys are Mako's.",
     };
     let viewers = vec![

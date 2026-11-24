@@ -8066,6 +8066,9 @@ before their code (M5 part 2, T4), against this shape:
   the browsers' own on Linux (G16), or none where the system's browsers
   have no key for it (T5: Use selection for find on Linux);
   `command(system, chord)` is the command a key is, if any.
+- `way_out(system, command)` is a command's second key on Linux, the
+  way out of a terminal (G33): Ctrl+Page Down for Next row and
+  Ctrl+Page Up for Previous row; none on the Mac.
 - `Command::reserved` says whether a web page may never take the key:
   the set Chrome reserves for itself, of the commands Mako has.
 - `route(system, holder, command)` says where the key goes, by what
@@ -8073,7 +8076,9 @@ before their code (M5 part 2, T4), against this shape:
   browser's own views): to the command at once (`Route::Now`), to the
   page first and to the command only if the page doesn't take it
   (`Route::AfterPage`), or to the view and never to the command
-  (`Route::Pass`).
+  (`Route::Pass`); `routed(system, holder, chord)` says it of a key: its
+  command and where it goes, a way-out key the browser's at once
+  wherever the keyboard is.
 - `opens_behind(system, button, mods)` says whether a click on a link
   opens it in a new row in the background (D126, D166).
 - `menus(system)` is the menus that hold these commands on each system
@@ -8246,6 +8251,41 @@ fn the_reserved_keys_are_chromes() {
 }
 ```
 
+### The way out of a terminal
+
+On Linux Ctrl+Page Down is Next row and Ctrl+Page Up Previous row (G33,
+the Human's ruling of 2026-11-24), as in GNOME Terminal and Chrome,
+beside Ctrl+Tab and Ctrl+Shift+Tab, which stay; no other command has a
+second key, and the Mac has none (its menus carry one key per item).
+With Shift, Alt or Super added, or without Ctrl, Page Up and Page Down
+are no command (Ctrl+Shift+Page Down moves a tab in GNOME Terminal and
+Chrome, which Mako doesn't). This fails if the keys are missing, are
+other commands, or reach the Mac.
+
+```rust
+#[test]
+fn ctrl_page_down_and_up_are_next_and_previous_row_on_linux() {
+    use Command::*;
+    assert_eq!(way_out(System::Linux, NextRow), Some(k(Key::PageDown, "ctrl")));
+    assert_eq!(way_out(System::Linux, PreviousRow), Some(k(Key::PageUp, "ctrl")));
+    assert_eq!(super::command(System::Linux, k(Key::PageDown, "ctrl")), Some(NextRow));
+    assert_eq!(super::command(System::Linux, k(Key::PageUp, "ctrl")), Some(PreviousRow));
+    assert_eq!(chord(System::Linux, NextRow), Some(k(Key::Tab, "ctrl")), "Ctrl+Tab stays its first key");
+    for command in Command::ALL {
+        if !matches!(command, NextRow | PreviousRow) {
+            assert_eq!(way_out(System::Linux, command), None, "{command:?}");
+        }
+        assert_eq!(way_out(System::Mac, command), None, "{command:?} on the Mac");
+    }
+    for key in [Key::PageDown, Key::PageUp] {
+        for mods in ["", "ctrl+shift", "ctrl+alt", "ctrl+cmd", "alt", "shift"] {
+            assert_eq!(super::command(System::Linux, k(key, mods)), None, "{key:?} {mods}");
+        }
+        assert_eq!(super::command(System::Mac, k(key, "ctrl")), None, "{key:?} on the Mac");
+    }
+}
+```
+
 ### Where a key goes
 
 On Linux: with a web page holding the keyboard, a reserved key is the
@@ -8253,8 +8293,9 @@ browser's at once, so the page never sees it and can't take it, and so
 are Back, Forward and Home (Alt with an arrow or Home, which WebKitGTK
 itself takes from every page that leaves them, so they'd never come
 back; found by the `keys` scenario); any other goes to the page first
-and is the browser's only if the page doesn't take it. With a terminal holding it, every key is the terminal's, the
-reserved ones included (Ctrl+W deletes a word, D166). With one of the
+and is the browser's only if the page doesn't take it. With a terminal holding it, every command's key is the terminal's, the
+reserved ones included (Ctrl+W deletes a word, D166); the way out is
+the other key, below. With one of the
 browser's own views holding it (the bar, the pane, the launcher, an error
 page, a dialog), every key is the browser's at once, but Escape, which is
 the view's own (it closes the field's edit or a dialog). On the Mac every
@@ -8282,6 +8323,37 @@ fn a_key_goes_where_what_holds_the_keyboard_says() {
         let in_terminal = if matches!(command, NextRow | PreviousRow) { Route::Pass } else { Route::Now };
         assert_eq!(mac(Holder::Terminal), in_terminal, "{command:?} in a terminal, Mac");
     }
+}
+```
+
+A key goes where its command's does (`routed` is `route` for a
+command's first key), but a way-out key, which is the browser's at once
+wherever the keyboard is, a terminal and a web page included: so
+Ctrl+Page Down leaves a terminal for the next row while Ctrl+Tab stays
+the terminal's, and a page can't take it. A key that is no command is
+routed nowhere. This fails if the way out is the terminal's or a page's,
+or if a first key is routed otherwise than its command.
+
+```rust
+#[test]
+fn the_way_out_is_the_browsers_from_anywhere() {
+    use Command::*;
+    for system in [System::Linux, System::Mac] {
+        for holder in [Holder::Page, Holder::Terminal, Holder::Ours] {
+            for command in Command::ALL {
+                if let Some(key) = chord(system, command) {
+                    assert_eq!(routed(system, holder, key), Some((command, route(system, holder, command))), "{system:?} {holder:?} {command:?}");
+                }
+                if let Some(key) = way_out(system, command) {
+                    assert_eq!(routed(system, holder, key), Some((command, Route::Now)), "{system:?} {holder:?} {command:?}'s way out");
+                }
+            }
+            assert_eq!(routed(system, holder, k(Key::Char('c'), "ctrl")), None);
+        }
+    }
+    assert_eq!(routed(System::Linux, Holder::Terminal, k(Key::PageDown, "ctrl")), Some((NextRow, Route::Now)));
+    assert_eq!(routed(System::Linux, Holder::Terminal, k(Key::PageUp, "ctrl")), Some((PreviousRow, Route::Now)));
+    assert_eq!(routed(System::Linux, Holder::Terminal, k(Key::Tab, "ctrl")), Some((NextRow, Route::Pass)), "Ctrl+Tab stays the terminal's");
 }
 ```
 
@@ -8502,6 +8574,9 @@ fn a_key_is_written_as_each_system_writes_it() {
     ] {
         assert_eq!(label(System::Mac, command).as_deref(), Some(want), "Mac {command:?}");
     }
+    assert_eq!(key_label(System::Linux, k(Key::PageDown, "ctrl")), "Ctrl+Page Down", "as GTK writes it");
+    assert_eq!(key_label(System::Linux, k(Key::PageUp, "ctrl")), "Ctrl+Page Up");
+    assert_eq!(key_label(System::Mac, k(Key::PageDown, "ctrl")), "⌃⇟");
     let super_t = Chord { key: Key::Char('t'), mods: Mods { ctrl: true, shift: true, alt: true, command: true } };
     assert_eq!(key_label(System::Linux, super_t), "Ctrl+Alt+Shift+Super+T");
     assert_eq!(key_label(System::Mac, super_t), "⌃⌥⇧⌘T");
@@ -8511,20 +8586,24 @@ fn a_key_is_written_as_each_system_writes_it() {
 ### The keyboard shortcuts (D180; M5 part 2 T9a)
 
 The Keyboard Shortcuts window lists Mako's keys per viewer, from the
-bindings themselves (`shortcuts`, from `chord` and `route`: no second
-list to drift), and the shell's common keys, marked as the shell's:
+bindings themselves (`shortcuts`, from `chord`, `way_out` and `routed`:
+no second list to drift), each command with every key of it that
+reaches the browser there, joined by "or", and the shell's common keys,
+marked as the shell's:
 
 - web pages and PDFs: every command with a key, in `Command::ALL`'s
-  order, each marked where a page may use the key first
-  (`page_first`, `Route::AfterPage`);
+  order, with its way out too where it has one (Next row is Ctrl+Tab or
+  Ctrl+Page Down on Linux), each marked where a page may use the key
+  first (`page_first`, `Route::AfterPage`);
 - the launcher: the keys that reach the browser there (Settings… first,
   in `Command::ALL`'s order), but those that act
   on a web page only (Reload, Stop, Back, Forward, Print, find and zoom);
   Home among them, which opens home there while home is an address;
 - a terminal: the keys that reach the browser while it is active, which on
-  Linux is none (every key is the terminal's, D166), and on the Mac all
-  but Next and Previous row (⌃Tab is the terminal's there) and those
-  acting on a web page;
+  Linux is the way out alone, Ctrl+Page Down and Ctrl+Page Up (every
+  other key is the terminal's, D166, G33), and on the Mac all but Next
+  and Previous row (⌃Tab is the terminal's there) and those acting on a
+  web page;
 - the shell's: Ctrl+C, Ctrl+D, Ctrl+Z, Ctrl+L, Ctrl+R and Tab at least,
   written as the system writes keys.
 
@@ -8540,8 +8619,11 @@ fn the_shortcuts_list_every_key_from_the_bindings() {
         let s = shortcuts(system);
         let viewers: Vec<&str> = s.viewers.iter().map(|g| g.viewer).collect();
         assert_eq!(viewers, ["page", "launcher", "terminal"], "{system:?}");
-        let want: Vec<(Command, String)> =
-            Command::ALL.into_iter().filter_map(|c| chord(system, c).map(|k| (c, key_label(system, k)))).collect();
+        let label = |c| {
+            let keys: Vec<String> = [chord(system, c), way_out(system, c)].into_iter().flatten().map(|k| key_label(system, k)).collect();
+            (!keys.is_empty()).then(|| keys.join(" or "))
+        };
+        let want: Vec<(Command, String)> = Command::ALL.into_iter().filter_map(|c| label(c).map(|k| (c, k))).collect();
         let got: Vec<(Command, String)> = s.viewers[0].keys.iter().map(|k| (k.command, k.key.clone())).collect();
         assert_eq!(got, want, "{system:?}: every bound key, in a page");
         for k in &s.viewers[0].keys {
@@ -8552,7 +8634,14 @@ fn the_shortcuts_list_every_key_from_the_bindings() {
         assert_eq!(launcher, [Settings, NewRow, ReopenClosedRow, OpenAddress, CloseRow, ToggleRows, ShowDownloads, Home, NextRow, PreviousRow], "{system:?}");
         let terminal: Vec<Command> = s.viewers[2].keys.iter().map(|k| k.command).collect();
         match system {
-            System::Linux => assert!(terminal.is_empty(), "every key is the terminal's (D166)"),
+            System::Linux => {
+                assert_eq!(terminal, [NextRow, PreviousRow], "every other key is the terminal's (D166, G33)");
+                let keys: Vec<&str> = s.viewers[2].keys.iter().map(|k| k.key.as_str()).collect();
+                assert_eq!(keys, ["Ctrl+Page Down", "Ctrl+Page Up"], "the way out alone, not Ctrl+Tab");
+                assert!(s.viewers[2].note.contains("Ctrl+Page Down"), "{}", s.viewers[2].note);
+                let page = s.viewers[0].keys.iter().find(|k| k.command == NextRow).map(|k| k.key.as_str());
+                assert_eq!(page, Some("Ctrl+Tab or Ctrl+Page Down"));
+            }
             System::Mac => assert_eq!(terminal, [Settings, NewRow, ReopenClosedRow, OpenAddress, CloseRow, ToggleRows, ShowDownloads, Home]),
         }
         let ctrl = |c: char| key_label(system, Chord { key: Key::Char(c), mods: Mods { ctrl: true, ..Mods::default() } });
@@ -8573,7 +8662,7 @@ Shortcuts window's lists come from it (T9a's review, round 1: the
 shortcuts had filters of their own): a command that can't act on the
 launcher or a terminal is greyed while it is active, whatever else holds,
 and a viewer's shortcuts are exactly the commands with a key that reaches
-the browser there (`route`) and that can act on it. On the launcher,
+the browser there (`routed`) and that can act on it. On the launcher,
 not what acts on a web page only (Home can: with an address as home it
 opens it there, `can_go_home`); on a terminal, nothing
 acting on a web page only, and on the Mac not Next or Previous row
@@ -8597,7 +8686,13 @@ fn the_greying_and_the_shortcuts_follow_one_rule() {
             let got: Vec<Command> = s.viewers[group].keys.iter().map(|k| k.command).collect();
             let want: Vec<Command> = Command::ALL
                 .into_iter()
-                .filter(|&c| chord(system, c).is_some() && route(system, holder, c) != Route::Pass && c.acts_on(system, viewer))
+                .filter(|&c| {
+                    let reaches = [chord(system, c), way_out(system, c)]
+                        .into_iter()
+                        .flatten()
+                        .any(|k| routed(system, holder, k).is_some_and(|(_, r)| r != Route::Pass));
+                    reaches && c.acts_on(system, viewer)
+                })
                 .collect();
             assert_eq!(got, want, "{system:?} {viewer:?}");
         }
