@@ -4180,15 +4180,20 @@ state, the selected row and the split are as they were.
 `allow_full_screen` records the one page that may go full screen. The
 engine's own setting for element full screen stays on for every page's
 view, so every page sees full screen as supported (`document.fullscreenEnabled`)
-whenever it asks, whichever page had the focus then: a page such as
-YouTube asks once, as it loads or builds its player, and if the answer is
-no it never offers full screen again (M5's Mac session of 2026-11-23: a
-page started in a shown row without the focus showed "Your browser doesn't
-support full screen" once it had it). The refusal is made when a page
-asks to go full screen: the full-screen watch asks `may_full_screen`, and
-a page it doesn't name is taken out of full screen at once, before
-anything of the browser's changes (`Container::watch_full_screen`), and
-logged as `full-screen-refused`.
+whenever it reads it, whichever page had the focus then: a page that reads
+it once, as it loads or builds its player (as YouTube's seems to:
+inferred, unchecked), and is told no never offers full screen.
+
+The browser refuses a page that isn't the shown, focused page when it
+asks. Neither engine has a public way to refuse before the page is in:
+WebKitGTK emits `enter-fullscreen` after the page is full screen, and on
+macOS the request shows only as WKWebView's `fullscreenState` leaves 0.
+So the full-screen watch asks `may_full_screen` once per request, a page
+it doesn't name is logged as `full-screen-refused` and taken straight out
+of full screen (`Container::watch_full_screen`), and nothing of it is
+reported as `Entered` or `Left`. The refused page sees full screen begin
+and end; nothing of the browser's changes, and the main window never goes
+full screen (the `fullscreen-focus` integration scenario, on Linux).
 
 ```rust
 impl Browser {
@@ -4224,7 +4229,15 @@ impl Browser {
 takes any other out again at once. Going full screen records the page, closes the
 downloads panel (D172) and the popup, and arranges the views for it;
 leaving it arranges the views as before, the panel still closed. Leaving is the
-engine's (`Container::watch_full_screen`).
+engine's (`Container::watch_full_screen`). `Refused` comes only on macOS,
+once WebKit has put a refused page's view back (`fullscreenState` at 0
+again): WebKit may have begun moving it into its full-screen window, so
+the views are arranged again, which places the refused view where its row
+has it (off the window if the row is hidden) and gives the focused page
+the keyboard. On Linux a refused page's view never leaves its place in
+the main window, so nothing is reported and nothing is arranged; a key
+typed after the refusal reached the focused page in a one-off probe of
+the `fullscreen-focus` cases, which no check keeps.
 
 ```rust
 impl Browser {

@@ -2350,14 +2350,18 @@ without this a page could ask just after the user moved on.
 
 WebKit's `enable-fullscreen` setting stays on (its default) for every
 view, so a page always sees full screen as supported
-(`document.fullscreenEnabled`), as it was when it loaded: a page that
-reads it once (as YouTube's player seems to: inferred, unchecked) and loaded while another
-page had the focus, would otherwise never offer full screen (M5's Mac
-session of 2026-11-23). The refusal is made when the page asks
-(`watch_full_screen`, below): the `fullscreen-focus` integration scenario
-checks that a page asking without the focus doesn't stay full screen and
-that nothing of the browser's changes, and that a page loaded without the
-focus goes full screen once it has it.
+(`document.fullscreenEnabled`), whichever page had the focus as it read
+it: a page that reads it once, as it loads (as YouTube's player seems to:
+inferred, unchecked), and is told no never offers full screen. The
+browser refuses a page that isn't the shown, focused page when it asks
+(`watch_full_screen`, below), by taking it straight out: the page sees
+full screen begin and end. WebKitGTK 2.52.6 has no public way to refuse
+before the page is in: `enter-fullscreen` is emitted after the page is
+full screen. The `fullscreen-focus` integration scenario checks that a
+page asking without the focus ends out of full screen, that its refusal
+is logged once and nothing of it is reported, that the main window never
+goes full screen, and that a page loaded without the focus goes full
+screen once it has it.
 
 What `main.rs` hears of full screen is a `FullScreen` (`wrapper/mod.md`).
 The handlers live as long as the view, so, as with `UrlWatch`, the
@@ -2380,11 +2384,13 @@ leaves full screen on Esc, `f` and `F`, before the page sees the key
 the page may leave by its own `document.exitFullscreen()`.
 
 The handler here asks `allow`, which `main.rs` answers from what is
-on screen. Returning `true` doesn't refuse the page (WebKit has already let
-it in; it only keeps the window as it is), so a request `allow` turns down
-here is taken out again at once (`exit_full_screen`, below) and not
-reported: nothing of the browser's changes (WebKit then emits
-`leave-fullscreen` for it, which isn't reported either). An allowed one is
+on screen; WebKit emits `enter-fullscreen` once per request, so `allow` is
+asked, and a refusal logged, once. Returning `true` doesn't refuse the
+page (WebKit has already let it in; it only keeps the window as it is), so
+a request `allow` turns down here is taken out again at once
+(`exit_full_screen`, below) and not reported: the view stays where it is
+in the main window, and nothing of the browser's changes (WebKit then
+emits `leave-fullscreen` for it, which isn't reported either). An allowed one is
 reported as `Entered`; leaving it is reported as `Left`. Both return `false`, so WebKit's
 own handling goes on. `main.rs` then gives the page the whole window and
 hides everything of the browser's.

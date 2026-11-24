@@ -195,7 +195,8 @@ pub enum Fetched {
 ### What the platforms report
 
 `FullScreen` is what `main.rs` hears of full screen: a page entering it,
-and leaving it.
+leaving it, and, on macOS only, a refused page's view put back by WebKit
+(`Refused`, under "Full screen" in `macos.md`).
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

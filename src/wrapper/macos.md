@@ -766,7 +766,10 @@ its own, here the configuration WebKit gives is a copy of the opener's,
 and a configuration's copy holds the same preferences object, not a copy
 of it (as WebKit's `WKWebViewConfiguration` copies it), so a change to one
 page's preferences would reach the other's. So the configuration is given
-a copy of its preferences of its own before the view is built.
+a copy of its preferences of its own before the view is built. No
+preference Mako sets differs between pages (`javaScriptCanOpenWindowsAutomatically`
+is off on every view), so the copy guards nothing it sets now; it is kept
+pending Mac steps 104–105 without it.
 
 The configuration's user content controller, which holds the scripts and
 the content rules, is the opener's, and is kept, as on Linux, where a new
@@ -2165,33 +2168,37 @@ A page may go full screen (D20), but only the page that is shown and has
 the focus, as on Linux. WebKit does the work (D66): on macOS it moves the
 page's view into a full-screen window of its own, and back when full
 screen ends, and leaves full screen on Esc itself. The browser adds
-nothing to that but the check below and telling `main.rs`. This section
-was written to match the Linux version. On a Mac (M5's session of
-2026-11-21) the manual check's full-screen steps 59 to 61, 62's Esc and
-64 passed; 62's switch to the main window, 65 and 66 weren't run.
+nothing to that but the check below and telling `main.rs`. The manual
+check's full-screen steps 59 to 61 and 62's Esc passed on a Mac (M5's
+session of 2026-11-21) with an earlier refusal, which turned the setting
+off for pages without the focus; none of the Mac's full-screen steps has
+been run with the refusal below, and 62's switch to the main window, 65
+and 66 have not been run at all.
 
 **Only the shown, focused page.** Element full screen stays on in every
 view's preferences (wry turns it on), so a page always sees full screen as
-supported (`document.fullscreenEnabled`). It was once turned on only for
-the focused page, through `configuration().preferences()`, and that did
-reach the live page (M5's session of 2026-11-21, step 64: the page that
-had lost the focus was answered "refused: TypeError"); but a page that
-reads it once, as it loads (YouTube's player seems to: inferred,
-unchecked), and loaded while another page had the focus, then never
-offered full screen (M5's session of 2026-11-23: "Your browser doesn't
-support full screen", with no `full-screen` event in the log, for a page
-started in a shown row without the focus). So, as on Linux, the refusal is
-made when the page asks: when the state shows a page entering or in full
-screen and `allow` says no, the page is taken out again at once
-(`exit_full_screen`, below), and nothing is reported, so `main.rs`
-changes nothing. Unchecked on a Mac: how a refused request looks (WebKit
-may have begun moving the page into its full-screen window by then).
+supported (`document.fullscreenEnabled`): a page that reads it once, as
+it loads (YouTube's player seems to: inferred, unchecked), and is told no
+never offers full screen. The browser refuses a page that isn't the
+shown, focused page when it asks, by taking it straight out. WKWebView has
+no public way to refuse before the page is in, so the refusal comes when
+`fullscreenState` leaves 0 (below): `allow` is asked, and a refusal
+logged, once per request; the page is asked to leave (`exit_full_screen`,
+below) at each state of 1 or 2 until the state is back at 0, and nothing
+is reported as `Entered` or `Left`. Back at 0 the watch reports
+`Refused`, and `main.rs` arranges the views again, since WebKit may have
+begun moving the view into its full-screen window: the refused view is
+placed where its row has it, and the focused page is given the keyboard.
+The page sees full screen begin and end. Unchecked on a Mac: all of it;
+whether the refused page shows full screen on the screen before it is
+taken out (a flash is possible).
 
 **Following the state.** WKWebView publishes `fullscreenState` (macOS 13
 and later, which the browser needs): 0 not full screen, 1 entering, 2 full screen, 3 leaving. It is
 followed with KVO, by an observer of the same class the address watch uses
 (`MakoUrlObserver`, below), which reports `Entered` when the state
-leaves 0 (entering or full screen) and `Left` when it is back to 0. From
+leaves 0 (entering or full screen) and `Left` when it is back to 0, for a
+page `allow` lets in; for a refused one, `Refused` when it is back to 0. From
 the moment WebKit starts moving the page into its full-screen window until
 it has put it back, the page's view is WebKit's, and while it moves it is
 in no window at all; reporting the whole span keeps `main.rs` from placing
