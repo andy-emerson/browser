@@ -38,8 +38,10 @@ const ENFORCED: &[&str] = &[
     "src/viewer.md",
     "src/viewer.tests.md",
     "src/wrapper/linux.md",
+    "src/wrapper/linux.tests.md",
     "src/wrapper/macos.md",
     "src/wrapper/mod.md",
+    "src/wrapper/mod.tests.md",
     "src/wrapper/unix.md",
 ];
 

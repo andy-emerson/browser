@@ -1,4 +1,5 @@
-//! M1 T11: the content view must never get a message bridge (WHY.md D7).
+//! M1 T11: the content view must never get a message bridge (WHY.md D7),
+//! but the two script-message handlers R3 allows (`ALLOWED_HANDLERS`).
 //!
 //! Checks the Rust the compiler actually reads (D52): every `.rs` file under
 //! `src/` (hand-written modules, and any stubs that load tangled files) plus
@@ -40,7 +41,6 @@ const FORBIDDEN: &[&str] = &[
     "PanePage",
     "MAX_MESSAGE_BYTES",
     "MAX_URL",
-    "MAX_TERMINAL_INPUT_BYTES",
     "MAX_PASTE_BYTES",
 ];
 
@@ -154,6 +154,187 @@ fn only_the_chrome_view_has_a_message_handler() {
     );
     let trusted = function_body(&files, "build_trusted_view");
     assert!(trusted.contains(MESSAGE_BRIDGE), "the one message handler must be in build_trusted_view");
+}
+
+/// The script-message handlers a content view may have (D7's exceptions,
+/// the review's R3 at M5, 2026-11-23), each in an isolated world of ours
+/// that a page can't reach: the click guard's (`makoGuard`, the anchoring
+/// world: which press it holds back, `linux.md`, "The guard at the widget")
+/// and the view's background read (`makoBackground`, a world of its own:
+/// that the page's colour scheme changed, `linux.md`, "A view's
+/// background"). Our own views talk through wry's IPC, which
+/// `only_the_chrome_view_has_a_message_handler` holds to them.
+const ALLOWED_HANDLERS: &[&str] = &["makoGuard", "makoBackground"];
+
+/// The engines' calls that register or answer a script-message handler:
+/// WebKitGTK's (`webkit_user_content_manager_register_script_message_handler`
+/// and its world's variant, and the `script-message-received` signal) and
+/// WebKit's on macOS (`addScriptMessageHandler:name:` and its variants).
+const HANDLER_CALLS: &[&str] = &[
+    "register_script_message_handler",
+    "connect_script_message_received",
+    "addScriptMessageHandler",
+];
+
+/// Every script-message handler a source names, where it registers or
+/// answers one (`HANDLER_CALLS`, the name a string or a `const` of the same
+/// file holding one) or where a script posts to one
+/// (`messageHandlers.<name>`): as (what, name), the name `None` where the
+/// call's name can't be read, which counts as a handler not allowed.
+fn handlers_named(text: &str) -> Vec<(String, Option<String>)> {
+    let consts: Vec<(String, String)> = regex_all(text, r#"const\s+([A-Z_][A-Z0-9_]*)\s*:\s*&str\s*=\s*"([^"]*)""#)
+        .into_iter()
+        .map(|c| (c[0].clone(), c[1].clone()))
+        .collect();
+    let mut found = Vec::new();
+    for call in HANDLER_CALLS {
+        for (at, _) in text.match_indices(call) {
+            let rest = &text[at + call.len()..];
+            let call_text = &rest[..rest.find(';').unwrap_or(rest.len()).min(400)];
+            // The name: macOS's `name:` argument, or else the first argument.
+            let arg = match call_text.find("name:") {
+                Some(n) => &call_text[n + "name:".len()..],
+                None => &call_text[..call_text.find(',').unwrap_or(call_text.len())],
+            };
+            let arg = &arg[..arg.find([',', ']', ';']).unwrap_or(arg.len())];
+            let literal = regex_all(arg, r#""([^"]*)""#).into_iter().map(|c| c[0].clone()).next();
+            let named = literal.or_else(|| {
+                let words: Vec<String> = regex_all(arg, r"([A-Za-z_][A-Za-z0-9_]*)").into_iter().map(|c| c[0].clone()).collect();
+                consts.iter().find(|(name, _)| words.contains(name)).map(|(_, value)| value.clone())
+            });
+            found.push((call.to_string(), named));
+        }
+    }
+    for c in regex_all(text, r"messageHandlers\s*\.\s*([A-Za-z_$][A-Za-z0-9_$]*)") {
+        found.push(("messageHandlers.".to_string(), Some(c[0].clone())));
+    }
+    found
+}
+
+/// Every place a source registers a script-message handler in the page's
+/// own world, or could without the source saying which (R3: the two
+/// allowed handlers live only in isolated worlds of ours, which a page
+/// can't reach): WebKitGTK's `register_script_message_handler` without
+/// `_in_world` (the page's world); macOS's `addScriptMessageHandler` with
+/// no `contentWorld`, or with the page's (`pageWorld`); and a selector made
+/// at run time from anything but a literal (`NSSelectorFromString`,
+/// `Sel::register`, `sel_registerName`), or from a literal naming a
+/// script-message handler call, which could reach the same unseen.
+fn page_world_registrations(text: &str) -> Vec<String> {
+    let snippet = |at: usize| {
+        let rest = &text[at..];
+        rest[..rest.find(';').unwrap_or(rest.len()).min(300)].to_string()
+    };
+    let mut found = Vec::new();
+    for (at, _) in text.match_indices("register_script_message_handler") {
+        if !text[at..].starts_with("register_script_message_handler_in_world") {
+            found.push(snippet(at));
+        }
+    }
+    for (at, _) in text.match_indices("addScriptMessageHandler") {
+        let call = snippet(at);
+        if !call.contains("contentWorld") || call.contains("pageWorld") || call.contains("page_world") {
+            found.push(call);
+        }
+    }
+    for maker in ["NSSelectorFromString", "Sel::register", "sel_registerName"] {
+        for (at, _) in text.match_indices(maker) {
+            let call = snippet(at);
+            let arg = call[maker.len()..].trim_start().trim_start_matches(['(', '&', ' ']);
+            let literal = arg.starts_with('"') || arg.starts_with("c\"") || arg.starts_with("ns_string!(\"");
+            if !literal || call.contains("ScriptMessageHandler") {
+                found.push(call);
+            }
+        }
+    }
+    found
+}
+
+/// R3: the two allowed handlers are registered only in isolated worlds,
+/// on both systems' sources. Controls: a registration in the page's world
+/// on each system, and a selector made at run time from a variable, are
+/// each found; the isolated-world forms are not.
+#[test]
+fn script_message_handlers_are_registered_only_in_isolated_worlds() {
+    let page_linux = "manager.register_script_message_handler(GUARD_HANDLER);";
+    let world_linux = "manager.register_script_message_handler_in_world(GUARD_HANDLER, super::ANCHORING_WORLD);";
+    let page_mac = r#"let _: () = msg_send![&*c, addScriptMessageHandler: &*h, name: ns_string!("makoGuard")];"#;
+    let page_world_mac = r#"c.addScriptMessageHandler_contentWorld_name(&h, &WKContentWorld::pageWorld(mtm), ns_string!("makoGuard"));"#;
+    let world_mac = r#"c.addScriptMessageHandler_contentWorld_name(&h, &world, ns_string!("makoGuard"));"#;
+    let runtime = "let s = NSSelectorFromString(&name);";
+    let literal = r#"let s = Sel::register(c"webView:didFinishNavigation:");"#;
+    for bad in [page_linux, page_mac, page_world_mac, runtime] {
+        assert_eq!(page_world_registrations(bad).len(), 1, "control: found in {bad}");
+    }
+    for good in [world_linux, world_mac, literal] {
+        assert!(page_world_registrations(good).is_empty(), "control: not found in {good}");
+    }
+
+    let found: Vec<(String, String)> = product_files()
+        .iter()
+        .flat_map(|(path, text)| page_world_registrations(text).into_iter().map(move |c| (path.display().to_string(), c)))
+        .collect();
+    assert!(found.is_empty(), "script-message handlers registered outside an isolated world of ours (R3): {found:?}");
+}
+
+fn regex_all(text: &str, pattern: &str) -> Vec<Vec<String>> {
+    regex::Regex::new(pattern)
+        .unwrap()
+        .captures_iter(text)
+        .map(|c| c.iter().skip(1).map(|m| m.map_or(String::new(), |m| m.as_str().to_string())).collect())
+        .collect()
+}
+
+/// D7, R3: no script-message handler but the two allowed. Every product
+/// source is read (the Rust the compiler reads, and the scripts the
+/// browser builds in, `assets/**/*.js` but the vendored), so a handler
+/// added anywhere, under any name, on either system, fails here; and each
+/// allowed one must be found, registered and posted to, so reading too
+/// little can't pass. Controls: a third handler, by a string or by a
+/// constant, and a script posting to one, are each found.
+#[test]
+fn content_views_have_only_the_two_allowed_script_message_handlers() {
+    let third = r#"manager.register_script_message_handler_in_world("makoThird", WORLD);"#;
+    assert_eq!(handlers_named(third), [("register_script_message_handler".to_string(), Some("makoThird".to_string()))]);
+    let by_const = "const THIRD: &str = \"makoThird\";\nmanager.connect_script_message_received(Some(THIRD), f);";
+    assert_eq!(handlers_named(by_const)[0].1.as_deref(), Some("makoThird"));
+    let mac = r#"let _: () = msg_send![&*controller, addScriptMessageHandler: &*h, name: ns_string!("makoThird")];"#;
+    assert_eq!(handlers_named(mac)[0].1.as_deref(), Some("makoThird"));
+    let unread = "manager.register_script_message_handler(&name);";
+    assert_eq!(handlers_named(unread)[0].1, None, "a name that can't be read is found as unknown");
+    assert_eq!(handlers_named("window.webkit.messageHandlers.makoThird.postMessage(1)")[0].1.as_deref(), Some("makoThird"));
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut sources = product_files();
+    sources.extend(walk_ext(&root.join("assets"), "js").into_iter().filter(|p| !p.components().any(|c| c.as_os_str() == "vendor"))
+        .map(|p| (p.clone(), std::fs::read_to_string(&p).unwrap())));
+    let mut seen: Vec<(String, String, Option<String>)> = Vec::new();
+    for (path, text) in &sources {
+        for (what, name) in handlers_named(text) {
+            seen.push((path.display().to_string(), what, name));
+        }
+    }
+    let others: Vec<&(String, String, Option<String>)> =
+        seen.iter().filter(|(_, _, n)| !n.as_deref().is_some_and(|n| ALLOWED_HANDLERS.contains(&n))).collect();
+    assert!(others.is_empty(), "script-message handlers other than {ALLOWED_HANDLERS:?} (D7, R3): {others:?}");
+    for name in ALLOWED_HANDLERS {
+        let registered = seen.iter().any(|(_, w, n)| w == "register_script_message_handler" && n.as_deref() == Some(name));
+        let posted = seen.iter().any(|(_, w, n)| w == "messageHandlers." && n.as_deref() == Some(name));
+        assert!(registered && posted, "control: {name} registered and posted to: {seen:?}");
+    }
+}
+
+fn walk_ext(dir: &Path, ext: &str) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())) {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            files.extend(walk_ext(&path, ext));
+        } else if path.extension().is_some_and(|e| e == ext) {
+            files.push(path);
+        }
+    }
+    files
 }
 
 /// The product's Rust sources: `src/**/*.rs` and `tangled/**/*.rs`, minus

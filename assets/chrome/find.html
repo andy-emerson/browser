@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Find</title>
+<style>
+/* The find bar (D139): a small strip that hangs from the bar over the top
+   right of the page it finds in (ui.md, find_bar), in a view of its own,
+   as the downloads panel does. The view is the bar: its frame is the
+   page's edge. Greys only, in both schemes, as the bar's. */
+:root {
+  --bg: #f4f4f4; --line: #dcdcdc; --text: #1e1e1e; --muted: #5f5f5f; --button: #3e3e3e;
+  --hover: #e6e6e6; --focus: #5e5e5e; --field: #ffffff;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #242424; --line: #3c3c3c; --text: #ededed; --muted: #a4a4a4; --button: #d6d6d6;
+    --hover: #333333; --focus: #a4a4a4; --field: #1a1a1a;
+  }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--text);
+  font: 13px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, system-ui, sans-serif; }
+body { display: flex; align-items: center; gap: 4px; padding: 0 6px; border: 1px solid var(--line); border-top: 0; }
+input { flex: 1; min-width: 0; height: 28px; padding: 0 8px; border: 1px solid var(--line); border-radius: 6px;
+  background: var(--field); color: var(--text); font: inherit; outline: none; caret-color: var(--text); }
+input:focus { border-color: var(--focus); }
+input::selection { background: var(--line); color: var(--text); }
+#status { color: var(--muted); font-size: 12px; white-space: nowrap; user-select: none; }
+button { width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--button);
+  font: inherit; cursor: pointer; display: grid; place-items: center; }
+button:hover { background: var(--hover); }
+/* The keyboard's ring is a grey of our own, never the engine's accent (B56). */
+button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+svg { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+</style>
+</head>
+<body>
+<input id="text" type="text" aria-label="Find in page" spellcheck="false" autocomplete="off">
+<span id="status" aria-live="polite"></span>
+<button id="previous" type="button" title="Previous" aria-label="Previous"><svg viewBox="0 0 14 14"><path d="M3 9l4-4 4 4"/></svg></button>
+<button id="next" type="button" title="Next" aria-label="Next"><svg viewBox="0 0 14 14"><path d="M3 5l4 4 4-4"/></svg></button>
+<button id="close" type="button" title="Close" aria-label="Close"><svg viewBox="0 0 14 14"><path d="M3.5 3.5l7 7M10.5 3.5l-7 7"/></svg></button>
+<script>
+"use strict";
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const send = (msg) => window.ipc.postMessage(JSON.stringify(msg));
+  const field = $("text");
+
+  // Every change of the text is a search, as browsers' find bars search as
+  // the user types.
+  field.addEventListener("input", () => send({ type: "search", text: field.value }));
+  // Return finds the next match and Shift+Return the previous; Escape
+  // closes the bar (and the browser ends the find). Ctrl/⌘+G and
+  // Ctrl/⌘+F are the browser's keys, taken before this page sees them.
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      send({ type: "close" });
+    } else if (e.key === "Enter" && e.target === field) {
+      e.preventDefault();
+      send({ type: e.shiftKey ? "previous" : "next" });
+    }
+  });
+  $("next").addEventListener("click", () => send({ type: "next" }));
+  $("previous").addEventListener("click", () => send({ type: "previous" }));
+  $("close").addEventListener("click", () => send({ type: "close" }));
+
+  // Called by Rust. Only displayed, never trusted back.
+  window.mako = {
+    // The find bar's state: the text searched and what the bar says
+    // (ui::FindState::status). The field keeps what the user is typing:
+    // it is set only when the text comes from elsewhere (Use Selection
+    // for Find).
+    find(state) {
+      if (field.value !== state.text) field.value = state.text;
+      $("status").textContent = state.status;
+    },
+    // The bar opened or asked for again (Find…): the field takes the
+    // keyboard with its text selected, so what is typed replaces it.
+    focus() {
+      field.focus();
+      field.select();
+    },
+  };
+  // The bar never takes a drop (D7, D45).
+  for (const ev of ["dragover", "drop"]) document.addEventListener(ev, (e) => e.preventDefault());
+
+  send({ type: "ready" });
+})();
+</script>
+</body>
+</html>

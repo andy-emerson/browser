@@ -1,4 +1,4 @@
-"""Test web server for Untitled Browser's integration checks.
+"""Test web server for Mako's integration checks.
 
 Serves plain HTTP on 8080 and HTTPS on 8443 (certificate for public.test and
 other.test). Every request is appended to the log file named by the first
@@ -9,7 +9,7 @@ argument as one JSON object per line: {"port", "host", "path", "cookie",
 public.test and other.test resolve to 127.0.0.1 in the test environment but
 are not local addresses to the browser, so they stand in for public sites.
 
-It listens on 127.0.0.1, or on the address in UB_TEST_BIND: the
+It listens on 127.0.0.1, or on the address in MAKO_TEST_BIND: the
 local-network scenario runs a second copy on a local-network address
 (192.168.77.1), with a certificate for that address and its test names, and
 both copies append to the same log.
@@ -56,7 +56,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 LOG = sys.argv[1]
 LISTS = os.path.join(os.path.dirname(os.path.abspath(LOG)), "lists")
 HOLD_LIMIT = 300
-BIND = os.environ.get("UB_TEST_BIND", "127.0.0.1")
+BIND = os.environ.get("MAKO_TEST_BIND", "127.0.0.1")
 CERT = sys.argv[2] if len(sys.argv) > 2 else None
 KEY = sys.argv[3] if len(sys.argv) > 3 else None
 lock = threading.Lock()
@@ -93,6 +93,19 @@ def solid_png(size, rgb):
             + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 
 
+def wav_bytes():
+    """B61: a sound for /media/<name>.wav, a second of silence (8 kHz, 16-bit, mono)."""
+    import io
+    import wave
+    out = io.BytesIO()
+    with wave.open(out, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(8000)
+        w.writeframes(b"\0\0" * 8000)
+    return out.getvalue()
+
+
 # Pages served with a long-lived cookie (persist=yes) and a session cookie
 # (session=yes).
 COOKIE_SETTERS = {"/cookie-set", "/store-set", "/signin-opener"}
@@ -119,9 +132,16 @@ document.getElementById('b').addEventListener('click', () => {
     # /report/fs-key?k=&in=. ?mode=keep: the page tries to keep full screen:
     # it cancels Esc (keydown, keyup and keypress, capturing, preventDefault
     # and stopImmediatePropagation) and asks for full screen again whenever
-    # it leaves it, and on each Esc. ?mode=exit: 8 s after entering full
-    # screen the page leaves it itself (document.exitFullscreen()), reporting
-    # /report/fs-exit. The page shows a large word (PAGE) and no text about
+    # it leaves it, and on each Esc. ?mode=exit: on the key x, while in full
+    # screen, the page leaves it itself (document.exitFullscreen()), reporting
+    # /report/fs-exit; the harness presses x once it has read the display in
+    # full screen. ?mode=self&hold=<key>: with no user action, the page leaves
+    # full screen itself once the server answers its /hold/<key>, asked as it
+    # enters full screen, which the harness releases once it has read the
+    # display (/release/<key>); it reports /report/fs-exit?by=hold&r=<answer>.
+    # Both used to be an 8 s timer in the page, which under load could end
+    # full screen before the harness had read it (B45's "page fills"
+    # failure, found in T19). The page shows a large word (PAGE) and no text about
     # Esc, so any text about Esc on the display can only be the browser's.
     "/fullscreen-keys": """<!doctype html><title>fullscreen keys</title>
 <style>html, body { margin: 0; height: 100%; background: #fff; }
@@ -131,6 +151,7 @@ button { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; backgr
 <script>
 const mode = new URLSearchParams(location.search).get('mode');
 const keep = mode === 'keep';
+const hold = new URLSearchParams(location.search).get('hold');
 const report = (r) => fetch('/report/' + r, { keepalive: true }).catch(() => {});
 const state = () => report('fs-state?in=' + (document.fullscreenElement ? 1 : 0)
   + '&w=' + innerWidth + '&h=' + innerHeight);
@@ -143,16 +164,22 @@ document.getElementById('b').addEventListener('click', () => { report('fs-click'
 document.addEventListener('fullscreenchange', () => {
   state();
   if (keep && !document.fullscreenElement) ask();
-  if (mode === 'exit' && document.fullscreenElement) setTimeout(() => {
-    report('fs-exit');
-    document.exitFullscreen();
-  }, 8000);
+  if (mode === 'self' && hold && document.fullscreenElement) {
+    fetch('/hold/' + encodeURIComponent(hold)).then((r) => r.text()).then((r) => {
+      report('fs-exit?by=hold&r=' + encodeURIComponent(r));
+      document.exitFullscreen();
+    });
+  }
 });
 document.addEventListener('fullscreenerror', () => report('fs-error'));
 for (const type of ['keydown', 'keyup', 'keypress']) {
   addEventListener(type, (e) => {
     if (e.key !== 'Escape') {
       if (type === 'keydown') report('fs-key?k=' + encodeURIComponent(e.key) + '&in=' + (document.fullscreenElement ? 1 : 0));
+      if (type === 'keydown' && mode === 'exit' && e.key === 'x' && document.fullscreenElement) {
+        report('fs-exit');
+        document.exitFullscreen();
+      }
       return;
     }
     if (type === 'keydown') report('fs-esc?in=' + (document.fullscreenElement ? 1 : 0));
@@ -171,7 +198,17 @@ state();
     # as /report/fsd-clicked?n=<page>, and 1.5 s later (still inside
     # WebKit's allowance for a click) the page asks for full screen,
     # reporting /report/fsd-granted or /report/fsd-refused, and each change
-    # of state as /report/fsd-state?in=0|1. ?n names the page in reports.
+    # of state as /report/fsd-state?in=0|1. ?n names the page in reports,
+    # and each report ends &k=<its number>, counted in the page as it is
+    # made: reports are separate requests, which may reach the server out
+    # of their order (a refused page's in=1 and in=0 are made together);
+    # ?d gives another delay in ms (M5's review: time for a menu to show);
+    # ?d=0 asks in the click's own handler, as a player's full-screen
+    # button does.
+    # ?load=1: the page reads document.fullscreenEnabled once, as it loads,
+    # reports it (/report/fsd-load?enabled=0|1), and goes by that reading
+    # alone when it asks (as a video site's player may: M5's Mac session
+    # of 2026-11-23).
     "/fs-delayed": """<!doctype html><title>late full screen</title>
 <style>html, body { margin: 0; height: 100%; background: #fff; }
 button { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; background: #fff;
@@ -179,14 +216,20 @@ button { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; backgr
 <button id="b">LATE</button>
 <script>
 const n = new URLSearchParams(location.search).get('n') || '?';
-const report = (r) => fetch('/report/' + r + (r.includes('?') ? '&' : '?') + 'n=' + n, { keepalive: true }).catch(() => {});
+const d = new URLSearchParams(location.search).get('d');
+const delay = d === null ? 1500 : Number(d);
+const atLoad = new URLSearchParams(location.search).get('load') ? document.fullscreenEnabled : null;
+let k = 0;
+const report = (r) => fetch('/report/' + r + (r.includes('?') ? '&' : '?') + 'n=' + n + '&k=' + (++k), { keepalive: true }).catch(() => {});
+if (atLoad !== null) report('fsd-load?enabled=' + (atLoad ? 1 : 0));
+const ask = () => {
+  const el = document.documentElement;
+  if (!el.requestFullscreen || !(atLoad === null ? document.fullscreenEnabled : atLoad)) { report('fsd-unavailable'); return; }
+  el.requestFullscreen().then(() => report('fsd-granted'), () => report('fsd-refused'));
+};
 document.getElementById('b').addEventListener('click', () => {
   report('fsd-clicked');
-  setTimeout(() => {
-    const el = document.documentElement;
-    if (!el.requestFullscreen || !document.fullscreenEnabled) { report('fsd-unavailable'); return; }
-    el.requestFullscreen().then(() => report('fsd-granted'), () => report('fsd-refused'));
-  }, 1500);
+  if (delay === 0) ask(); else setTimeout(ask, delay);
 });
 document.addEventListener('fullscreenchange', () => report('fsd-state?in=' + (document.fullscreenElement ? 1 : 0)));
 document.addEventListener('fullscreenerror', () => report('fsd-error'));
@@ -279,7 +322,9 @@ fetch('/report/opener-check?' + new URLSearchParams({
     # reports the click and, during the click, shows that dialog and reports what it
     # returned once it is answered, as
     # /report/dialog?kind=..&r=<the result: "undefined" for alert, "true" or
-    # "false" for confirm, the text or "null" for prompt>. With &on=load it
+    # "false" for confirm, the text or "null" for prompt>; that report is a
+    # keepalive fetch, so it still reaches the server when it is sent as
+    # the page is being left: a dialog ended by a navigation (M5 T17). With &on=load it
     # shows the dialog as the page loads instead, with no click.
     "/dialogs": """<!doctype html><title>dialogs</title>
 <style>html, body { margin: 0; height: 100%; background: #0c0; }
@@ -290,7 +335,7 @@ const q = new URLSearchParams(location.search);
 const kind = q.get('kind');
 const ask = () => {
   const r = kind === 'alert' ? alert('ub-alert') : kind === 'confirm' ? confirm('ub-confirm') : prompt('ub-prompt', '');
-  fetch('/report/dialog?' + new URLSearchParams({ kind, r: String(r) }));
+  fetch('/report/dialog?' + new URLSearchParams({ kind, r: String(r) }), { keepalive: true });
 };
 document.getElementById('b').addEventListener('click', () => {
   fetch('/report/dialog-clicked?' + new URLSearchParams({ kind }), { keepalive: true });
@@ -379,10 +424,39 @@ fetch('/report/load-push-ran?at=' + encodeURIComponent(location.pathname));
 <img src="/slow">""",
     # Changes its title to "T n" every 300 ms, and reports the same n, so a
     # hidden page's timer can be seen from the server and in its saved title.
+    # It also reports a drag that enters it or moves over it, once per
+    # entry (/report/title-timer-drag?type=dragenter|dragover), so a test
+    # can tell GTK has moved a drag onto its view (B45, T19).
     "/title-timer": """<!doctype html><title>T 0</title><script>
 let n = 0; setInterval(() => { n++; document.title = 'T ' + n; fetch('/tick?n=' + n); }, 300);
+let told = false;
+for (const type of ['dragenter', 'dragover']) addEventListener(type, () => {
+  if (!told) { told = true; fetch('/report/title-timer-drag?type=' + type); }
+});
+addEventListener('dragleave', () => { told = false; });
+addEventListener('drop', () => { told = false; });
 </script>""",
+    # A page that asks for a dark scheme by its meta tag alone, with no
+    # background of its own (T1 round 4: the outline's grey for it, and
+    # what WebKitGTK paints under it).
+    "/dark-scheme": """<!doctype html><meta name="color-scheme" content="dark"><title>dark scheme</title>""",
     # A plain white page with nothing on it, for reading brightness.
+    # Three links, each a block 200 px tall, for the keys' middle and
+    # Ctrl-clicks (D126, D166: open-behind): to /keys?name=BG1, BG2 and
+    # BG3, each a page the server sees only when it is loaded.
+    "/behind": """<!doctype html><title>behind</title><style>body { margin: 0 }
+a { display: block; height: 200px; }</style>
+<a id=first href="/keys?name=BG1">first</a><a id=second href="/keys?name=BG2">second</a>
+<a id=third href="/keys?name=BG3">third</a>""",
+    # A Ctrl-click the page makes itself, as it loads (no user's gesture):
+    # it must not open the link behind (D166, T4 review round 3).
+    "/behind-synthetic": """<!doctype html><title>behind synthetic</title>
+<a id=l href="/keys?name=SYN">link</a><script>
+addEventListener('load', () => {
+  fetch('/report/synthetic-clicked');
+  document.getElementById('l').dispatchEvent(new MouseEvent('click', { ctrlKey: true, metaKey: true, bubbles: true, cancelable: true }));
+});
+</script>""",
     "/bright": """<!doctype html><title>bright</title>
 <style>html, body { margin: 0; height: 100%; background: #fff; }</style>""",
     # Reports any text dropped on it.
@@ -390,13 +464,23 @@ let n = 0; setInterval(() => { n++; document.title = 'T ' + n; fetch('/tick?n=' 
     # tests drag as a link: reports a drop as /report/drop?types=<its types,
     # comma-separated>&text=<its text/plain>&files=<each dropped file as
     # name:size, comma-separated>.
+    # It also reports a drag that enters it or moves over it, once per
+    # entry (/report/drop-target-drag?type=dragenter|dragover), as
+    # /title-timer does, so a test can tell GTK has moved a drag onto its
+    # view before releasing it there (B45).
     "/drop-target": """<!doctype html><title>drop target</title>
 <style>html, body { margin: 0; height: 100%; background: #dfd; }
 #l { position: fixed; left: 0; top: 0; width: 200px; height: 60px; display: block; }</style>
 <a id="l" href="https://example.invalid/outside">its own link</a><script>
 document.addEventListener('dragover', (e) => e.preventDefault());
+let told = false;
+for (const type of ['dragenter', 'dragover']) document.addEventListener(type, () => {
+  if (!told) { told = true; fetch('/report/drop-target-drag?type=' + type); }
+});
+document.addEventListener('dragleave', () => { told = false; });
 document.addEventListener('drop', (e) => {
   e.preventDefault();
+  told = false;
   const dt = e.dataTransfer;
   fetch('/report/drop?' + new URLSearchParams({ types: Array.from(dt.types).join(','), text: dt.getData('text/plain'),
     files: Array.from(dt.files).map((f) => f.name + ':' + f.size).join(',') }));
@@ -414,6 +498,26 @@ div { position: fixed; left: 0; width: 300px; height: 60px; line-height: 60px; }
 #f { bottom: 120px; } #d { bottom: 60px; } #b { bottom: 0; }</style>
 <div id="f" draggable="true">a file link</div><div id="d" draggable="true">a data link</div>
 <div id="b" draggable="true">a blob link</div><script>
+const blob = URL.createObjectURL(new Blob(["<title>made</title>"], { type: "text/html" }));
+for (const [id, uri] of [["f", "file:///etc/hostname"], ["d", "data:text/html,dropped"], ["b", blob]]) {
+  document.getElementById(id).addEventListener("dragstart", (e) => {
+    e.dataTransfer.setData("text/uri-list", uri);
+    e.dataTransfer.setData("text/plain", uri);
+  });
+}
+</script>""",
+    # Four things a page offers to drag, for M5 T12 (a link dropped on the
+    # address field), at the page's top left, 60 px each, clear of the drag
+    # source's windows (which start at x 500): a plain link to /bright, as
+    # WebKit drags any link, in the first 60 px; then, as a page's script
+    # offers them (text/uri-list and text/plain, as /drag-links does), a
+    # file: address, a data: address and a blob: address the page made.
+    "/bar-drag": """<!doctype html><title>bar drag</title>
+<style>html, body { margin: 0; height: 100%; background: #eee; }
+a, div { position: fixed; left: 0; width: 300px; height: 60px; line-height: 60px; display: block; }
+#l { top: 0; } #f { top: 60px; } #d { top: 120px; } #b { top: 180px; }</style>
+<a id="l" href="/bright">a link</a><div id="f" draggable="true">a file link</div>
+<div id="d" draggable="true">a data link</div><div id="b" draggable="true">a blob link</div><script>
 const blob = URL.createObjectURL(new Blob(["<title>made</title>"], { type: "text/html" }));
 for (const [id, uri] of [["f", "file:///etc/hostname"], ["d", "data:text/html,dropped"], ["b", blob]]) {
   document.getElementById(id).addEventListener("dragstart", (e) => {
@@ -695,8 +799,101 @@ else ask();
 #                 anc-settled comes two frames after its transitionend;
 #   wheel         nothing changes; on the release of /hold/<run>-measure the
 #                 page reports its state (anc-measure).
+# M5 T3 (the Human, 2026-11-19: pointer anchoring over what is clickable,
+# our own scroll anchoring otherwise):
+#   ask-insert-top the 300 px block goes in at the very top of the body, on
+#                 the release: with down=<N> (below) the page is scrolled
+#                 past it, so the block comes in above the viewport, above
+#                 the element at the top of the view (#lead);
+#   ask-insert-twice the same insertion twice: on the release of act, then
+#                 (after its anc-settled, what=first) on the release of
+#                 act2, with anc-settled again (what=<mode>);
+#   ask-swap-insert on the release the button is replaced by a link of the
+#                 same size in the same place (#swap, to anc-nav, as
+#                 ask-swap); anc-settled (what=swap) two frames later; then
+#                 on the release of /hold/<run>-act2 the block goes into
+#                 #slot, above it, and anc-settled again (what=<mode>).
+# M5 T3, review round 2:
+#   ask-insert-into-view the block goes in at the very top of the body and,
+#                 in the same task, the page calls #b.scrollIntoView() (block
+#                 start): at the page's top the CSS spec selects no anchor,
+#                 so #b ends at the view's top;
+#   ask-insert-top-class as ask-insert-top, and in the same task a class
+#                 goes on the body (it moves nothing);
+#   ask-insert-top-style as ask-insert-top, and in the same task the body's
+#                 padding-top becomes 1 px (one of the spec's suppression
+#                 triggers, on an ancestor of the anchor);
+#   ask-swap-fake as ask-swap, and the page then dispatches its own
+#                 (untrusted) mouseover and mousemove on the link, at the
+#                 pointer's spot, from another place on the screen.
+# And more parameters of the query:
+#   scroll=<N>    at load the page scrolls to N instead of to down's N.
+#   box=, fill=, ptop= (review round 4, the panel page) the panel's
+#                 overflow: box=hidden (overflow: hidden) or box=scroll
+#                 (overflow-y: scroll) instead of auto; fill=<px> the height
+#                 of the space below the button inside it (2000); ptop=<px>
+#                 a space that tall at its top, above #pslot, and at load
+#                 (before anc-ready) the panel scrolled down by as much, so
+#                 #b is where it is without it; pfirst=1 (round 5) the panel
+#                 moved to the top of the body, at 0..300 px;
+#   bh=<px>       the inserted block's height, instead of 300;
+#   ask-tick      (the panel page) the block goes into #pslot and the
+#                 panel's last child (the space below the button) is
+#                 removed, as a ticker adds an item at its top and drops
+#                 its last;
+#   wrap=<w>      (review round 3) before the page is built (after down=),
+#                 everything in the body goes into a wrapper (#wrap) that
+#                 clips but that the user can't scroll: hidden (overflow:
+#                 hidden), x-hidden (overflow-x: hidden; its overflow-y is
+#                 then auto, with nothing to scroll) or clip (overflow:
+#                 clip); or, the Human's ruling of 2026-11-21, cursor (a
+#                 page-wide wrapper whose own cursor is pointer, which
+#                 doesn't clip); ask-insert-top then puts its block at the
+#                 top of the wrapper, not of the body;
+#   cursor=body   (the ruling of 2026-11-21) a style sheet gives the body
+#                 cursor: pointer, before the page is built;
+#   down=<N>      a spacer N px tall (#down) goes in at the top of the body
+#                 before the page is built, and at load (before anc-ready)
+#                 the page scrolls itself to N: everything is where it is in
+#                 the unscrolled page on screen (#lead at the view's top, #b
+#                 at 250..370 px in the viewport), with the page scrolled
+#                 away from its top;
+#   kind=<k>      #b is, instead of the button, built before the page is.
+#                 Clickable (D158's list, as M5's Q30 and its review set
+#                 it, and the Human's ruling of 2026-11-21 narrowed it
+#                 again): link (an a href, to anc-nav), inlink (a
+#                 span#b inside an a href), area (an img#b with a usemap
+#                 whose one area href covers it; its mouseover is the
+#                 area's), input, select, textarea, editable (a div,
+#                 contenteditable), label, summary (in an open details),
+#                 vcontrols (a video with controls), audio (controls), role
+#                 (a div with role=button), role-<r> (a div with role=<r>),
+#                 rowfocus (a div with role=row and tabindex=-1), tabindex
+#                 (a div with tabindex=0), onclick (a div with an onclick
+#                 attribute), shadow (a plain div#b holding, in an open shadow root, a
+#                 button that fills it), slot (a plain div#b whose open
+#                 shadow root holds a button with a <slot> in it, and whose
+#                 light-DOM child, span#bt, 120 px tall, is slotted there:
+#                 the pointer is on the span), in-<k> (kind <k> inside a
+#                 div, #pp, with role=button; with into=1 the slot the
+#                 insertion goes into is moved to #pp's top, above #b);
+#                 not clickable: p (a paragraph), aname (an a without
+#                 href), main (a main with role=main), role-region and
+#                 role-row (role-<r> without a tabindex), tabneg (a div
+#                 with tabindex=-1), details (open, the pointer on its
+#                 content), img, video (no controls), canvas, svg (empty),
+#                 cursor (a div whose own cursor is pointer); embedded
+#                 frames are the /anchor-frame and /anchor-xframe shapes,
+#                 below;
+#                 margin (#b is a 10 px wide div at the left, so the
+#                 pointer's spot, x 900, is on the page's body, nothing but
+#                 the page: its mouseover there is anc-over). With any kind
+#                 a click on a link isn't followed (the page cancels it), so
+#                 the probe can run after.
 # Its reports, each /report/anc-<what>?run=<run>&top=<the button's top in
-# the viewport, getBoundingClientRect>&sy=<scrollY>&...:
+# the viewport, getBoundingClientRect>&sy=<scrollY>&lt=<the top of #lead,
+# the 150 px space at the top of the page (with down=, the element at the
+# top of the view): what the reader sees first>&...:
 #   anc-ready     once loaded (after the load event);
 #   anc-over      the button's first mouseover, measured before the page
 #                 changes anything, with the pointer's cx, cy (clientX, Y);
@@ -765,7 +962,11 @@ else ask();
 #                  anc-fmove with fx=<clientX in the top page's viewport>,
 #                  through the page's
 #                  window.ancFrame (a name the probe would see, so the frame
-#                  shape isn't for the probe).
+#                  shape isn't for the probe);
+#   /anchor-xframe the same, the frame's page from another origin
+#                  (https://other.test:8443/anchor-xframe-doc), which tells
+#                  the page of its mouseover and mousemoves by postMessage,
+#                  and of no click.
 ANCHOR_HEAD = """<!doctype html><title>anchor</title>
 <script>
 (() => {
@@ -778,10 +979,12 @@ const q = new URLSearchParams(location.search);
 const again = window.ancAgain === true;
 const mode = again ? (q.get('then') || '') : (q.get('mode') || ''), run = q.get('run') || '';
 const sfx = again ? '2' : '';
+const down = Number(q.get('down') || 0), kind = q.get('kind') || '', wrap = q.get('wrap') || '';
+const scrollAt = q.get('scroll') === null ? down : Number(q.get('scroll'));
 const F = { fetch: window.fetch.bind(window), raf: window.requestAnimationFrame.bind(window),
   gbcr: Element.prototype.getBoundingClientRect, add: EventTarget.prototype.addEventListener,
   json: JSON.stringify, gopn: Object.getOwnPropertyNames, keysOf: Object.keys,
-  efp: Document.prototype.elementFromPoint };
+  efp: Document.prototype.elementFromPoint, scrollTo: window.scrollTo.bind(window) };
 const traps = {}, installed = [];
 const hit = (n) => { traps[n] = (traps[n] || 0) + 1; };
 const owner = (o, p) => { while (o && !Object.prototype.hasOwnProperty.call(o, p)) o = Object.getPrototypeOf(o); return o; };
@@ -808,6 +1011,7 @@ const ctor = (p) => {
   if (d && d.configurable) { Object.defineProperty(window, p, { ...d, value: W }); installed.push(p); }
 };
 const stGet = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop').get;
+const stSet = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop').set;
 const syGet = accessor(window, 'scrollY', 'scrollY');
 const sy = () => syGet ? syGet.call(window) : document.documentElement.scrollTop;
 for (const p of ['scrollTo', 'scrollBy', 'scroll', 'requestAnimationFrame', 'getComputedStyle'])
@@ -830,8 +1034,10 @@ const shown = () => btn() || document.getElementById('swap');
 const top = () => shown() ? Math.round(F.gbcr.call(shown()).top * 100) / 100 : '';
 const panel = () => document.getElementById('panel');
 const pt = () => panel() ? { pt: stGet.call(panel()) } : {};
+const lead = () => document.getElementById('lead');
+const lt = () => lead() ? Math.round(F.gbcr.call(lead()).top * 100) / 100 : '';
 const report = (what, extra) => F.fetch('/report/anc-' + what + '?' + new URLSearchParams({ run, top: top(), sy: sy(),
-  ...pt(), ...(extra || {}) }), { keepalive: true }).catch(() => {});
+  lt: lt(), ...pt(), ...(extra || {}) }), { keepalive: true }).catch(() => {});
 const frames = (f) => F.raf(() => F.raf(f));
 const hold = (name) => F.fetch('/hold/' + run + '-' + name + sfx).then((r) => r.text());
 // A frame's document whose whole body is a link to anc-nav (target=_top),
@@ -841,12 +1047,24 @@ const linkFrame = () => "<body style='margin: 0'><a href='/report/anc-nav?run=" 
   + "for (const t of ['mousedown', 'pointerdown', 'mouseup', 'contextmenu', 'click']) "
   + "document.addEventListener(t, (e) => parent.ancFrame(e.type, e), true);"
   + "document.addEventListener('mousemove', (e) => parent.ancFrame('move', e), true);</scr" + "ipt></body>";
-const block = () => { const d = document.createElement('div'); d.id = 'ad'; d.className = 'blk'; d.textContent = 'ad'; return d; };
+// Where ask-insert-top puts its block: at the top of the wrapper with
+// wrap=, else of the body.
+const host = () => document.getElementById('wrap') || document.body;
+const bh = q.get('bh');
+const block = () => {
+  const d = document.createElement('div'); d.id = 'ad'; d.className = 'blk'; d.textContent = 'ad';
+  if (bh) d.style.height = bh + 'px';
+  return d;
+};
 const change = () => {
   if (mode === 'hover-insert' || mode === 'ask-insert') document.getElementById('slot').appendChild(block());
   else if (mode === 'ask-resize') document.getElementById('banner').style.height = '350px';
   else if (mode === 'ask-below') document.getElementById('after').appendChild(block());
   else if (mode === 'ask-insert-in') document.getElementById('pslot').appendChild(block());
+  else if (mode === 'ask-tick') {
+    document.getElementById('pslot').appendChild(block());
+    panel().lastElementChild.remove();
+  }
   else if (mode === 'ask-swap') {
     const a = document.createElement('a');
     a.id = 'swap'; a.href = '/report/anc-nav?run=' + encodeURIComponent(run); a.textContent = 'ad';
@@ -895,6 +1113,46 @@ const change = () => {
     a.appendChild(b);
   } else if (mode === 'ask-pagescroll') {
     window.scrollBy({ top: 300, left: 0, behavior: 'instant' });
+  } else if (mode === 'ask-insert-top') {
+    host().insertBefore(block(), host().firstChild);
+  } else if (mode === 'ask-insert-into-view') {
+    document.body.insertBefore(block(), document.body.firstChild);
+    btn().scrollIntoView({ block: 'start' });
+  } else if (mode === 'ask-insert-top-class') {
+    document.body.insertBefore(block(), document.body.firstChild);
+    document.body.classList.add('changed');
+  } else if (mode === 'ask-insert-top-style') {
+    document.body.insertBefore(block(), document.body.firstChild);
+    document.body.style.paddingTop = '1px';
+  } else if (mode === 'ask-swap-fake') {
+    const a = document.createElement('a');
+    a.id = 'swap'; a.href = '/report/anc-nav?run=' + encodeURIComponent(run); a.textContent = 'ad';
+    btn().replaceWith(a);
+    for (const t of ['mouseover', 'mousemove']) {
+      a.dispatchEvent(new MouseEvent(t, { bubbles: true, screenX: 1, screenY: 1, clientX: 900, clientY: 310 }));
+    }
+  } else if (mode === 'ask-insert-twice') {
+    document.body.insertBefore(block(), document.body.firstChild);
+    frames(() => {
+      report('settled', { what: 'first' });
+      hold('act2').then(() => {
+        document.body.insertBefore(block(), document.body.firstChild);
+        frames(() => report('settled', { what: mode }));
+      });
+    });
+    return;
+  } else if (mode === 'ask-swap-insert') {
+    const a = document.createElement('a');
+    a.id = 'swap'; a.href = '/report/anc-nav?run=' + encodeURIComponent(run); a.textContent = 'ad';
+    btn().replaceWith(a);
+    frames(() => {
+      report('settled', { what: 'swap' });
+      hold('act2').then(() => {
+        document.getElementById('slot').appendChild(block());
+        frames(() => report('settled', { what: mode }));
+      });
+    });
+    return;
   } else if (mode === 'ask-grow') {
     const banner = document.getElementById('banner');
     banner.style.transition = 'height 0.3s linear';
@@ -924,7 +1182,8 @@ const probe = () => {
   const fw = F.gopn(f.contentWindow);
   f.remove();
   const d = dom();
-  const added = (mode === 'ask-resize' || mode === 'wheel' || mode === 'ask-none') ? 0 : 1;
+  const added = (mode === 'ask-resize' || mode === 'wheel' || mode === 'ask-none') ? 0
+    : mode === 'ask-insert-twice' ? 2 : 1;
   const want = { elements: built.elements + added, html: built.html, body: built.body,
     button: built.button, sheets: built.sheets, adopted: built.adopted };
   const seen = {
@@ -942,7 +1201,7 @@ const over = (cx, cy) => {
   report('over', { cx, cy });
   if (mode === 'hover-insert') change();
 };
-if (location.pathname === '/anchor-frame') {
+if (location.pathname === '/anchor-frame' || location.pathname === '/anchor-xframe') {
   window.ancFrame = (what, e) => {
     const r = F.gbcr.call(btn());
     if (what === 'over') over(e.clientX + r.left, e.clientY + r.top);
@@ -950,8 +1209,101 @@ if (location.pathname === '/anchor-frame') {
     else report('click', { on: 'inframe', cx: e.clientX + r.left, cy: e.clientY + r.top });
   };
 }
+if (location.pathname === '/anchor-xframe') {
+  on(window, 'message', (m) => {
+    if (m.origin === 'https://other.test:8443' && Array.isArray(m.data)) {
+      window.ancFrame(m.data[0], { clientX: m.data[1], clientY: m.data[2] });
+    }
+  });
+}
 on(document, 'DOMContentLoaded', () => {
   built = dom();
+  // down=<N>: a spacer at the top; the page scrolls past it at load.
+  if (down) {
+    const d = document.createElement('div');
+    d.id = 'down';
+    d.style.height = down + 'px';
+    document.body.insertBefore(d, document.body.firstChild);
+  }
+  // kind=<k>: #b is something other than a button.
+  const gif = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+  const kinds = { link: '<a id="b" href="NAV">link</a>',
+    inlink: '<a href="NAV" style="display: block"><span id="b">in a link</span></a>',
+    input: '<input id="b">', select: '<select id="b"><option>one</option></select>',
+    textarea: '<textarea id="b"></textarea>', label: '<label id="b">label</label>',
+    summary: '<details open><summary id="b">summary</summary></details>',
+    details: '<details id="b" open style="padding-top: 40px">details</details>',
+    img: '<img id="b" alt="" src="' + gif + '">', video: '<video id="b"></video>',
+    audio: '<audio id="b" controls></audio>', canvas: '<canvas id="b"></canvas>', svg: '<svg id="b"></svg>',
+    role: '<div id="b" role="button">role button</div>', tabindex: '<div id="b" tabindex="0">tabindex</div>',
+    onclick: '<div id="b" onclick="void 0">onclick</div>', editable: '<div id="b" contenteditable="true">editable</div>',
+    p: '<p id="b">a paragraph</p>', aname: '<a id="b">an a without href</a>',
+    margin: '<div id="b" style="width: 10px"></div>',
+    area: '<img id="b" alt="" usemap="#ubmap" src="' + gif + '"><map name="ubmap">'
+      + '<area href="NAV" shape="rect" coords="0,0,4000,120" alt="area"></map>',
+    shadow: '<div id="b"></div>', 'shadow-edge': '<div id="b"></div>',
+    slot: '<div id="b"><span id="bt" style="display: block; width: 100%; height: 120px">slotted text</span></div>',
+    main: '<main id="b" role="main">main text</main>',
+    tabneg: '<div id="b" tabindex="-1">tabindex -1</div>',
+    vcontrols: '<video id="b" controls></video>', cursor: '<div id="b" style="cursor: pointer">cursor pointer</div>',
+    rowfocus: '<div id="b" role="row" tabindex="-1">a focusable row</div>' };
+  const role = (k) => k.startsWith('role-') ? '<div id="b" role="' + k.slice(5) + '">' + k + '</div>' : kinds[k];
+  if (kind.startsWith('role-')) kinds[kind] = role(kind);
+  // in-<k>: kind <k> inside a div (#pp) with role=button; with into=1 the
+  // slot the insertion goes into is moved into #pp, above #b.
+  if (kind.startsWith('in-') && role(kind.slice(3))) {
+    kinds[kind] = '<div id="pp" role="button">' + role(kind.slice(3)) + '</div>';
+  }
+  if (kinds[kind]) {
+    const t = document.createElement('template');
+    t.innerHTML = kinds[kind].replace('NAV', '/report/anc-nav?run=' + encodeURIComponent(run));
+    btn().replaceWith(t.content);
+    if (kind === 'shadow') {
+      btn().attachShadow({ mode: 'open' }).innerHTML = '<style>button { display: block; width: 100%; height: 120px; '
+        + 'margin: 0; border: 0; padding: 0; }</style><button>in a shadow root</button>';
+    }
+    // shadow-edge: the button begins at clientX edge=<x>, the host's
+    // padding before it, so the pointer comes onto the host first and then
+    // onto the button, each move's target (outside the component) the host.
+    if (kind === 'shadow-edge') {
+      const host = btn();
+      host.style.paddingLeft = (Number(q.get('edge')) - F.gbcr.call(host).left) + 'px';
+      host.attachShadow({ mode: 'open' }).innerHTML = '<style>button { display: block; width: 100%; height: 120px; '
+        + 'margin: 0; border: 0; padding: 0; }</style><button>in a shadow root</button>';
+    }
+    if (kind === 'slot') {
+      btn().attachShadow({ mode: 'open' }).innerHTML = '<style>button { display: block; width: 100%; height: 120px; '
+        + 'margin: 0; border: 0; padding: 0; }</style><button><slot></slot></button>';
+    }
+    if (kind === 'area') on(document.querySelector('area'), 'mouseover', (e) => over(e.clientX, e.clientY));
+    if (q.get('into')) document.getElementById('pp').prepend(document.getElementById('slot'));
+  }
+  // wrap=<w>: everything in the body goes into a wrapper (#wrap) whose
+  // overflow clips but can't be scrolled by the user: hidden (overflow:
+  // hidden), x-hidden (overflow-x: hidden, which makes its overflow-y
+  // auto, with nothing to scroll), clip (overflow: clip); or one whose
+  // own cursor is pointer, which doesn't clip (cursor).
+  const wraps = { hidden: 'overflow: hidden', 'x-hidden': 'overflow-x: hidden', clip: 'overflow: clip',
+    cursor: 'cursor: pointer' };
+  if (wraps[wrap]) {
+    const w = document.createElement('div');
+    w.id = 'wrap';
+    w.style.cssText = wraps[wrap];
+    while (document.body.firstChild) w.appendChild(document.body.firstChild);
+    document.body.appendChild(w);
+  }
+  // cursor=body: the body's cursor is pointer, by a style sheet.
+  const bodyCursor = q.get('cursor') === 'body';
+  if (bodyCursor) {
+    const st = document.createElement('style');
+    st.textContent = 'body { cursor: pointer; }';
+    document.head.appendChild(st);
+  }
+  if (down || kinds[kind] || wraps[wrap] || bodyCursor) built = dom();
+  // kind=margin: the pointer's spot is on the body itself.
+  if (kind === 'margin') on(document, 'mouseover', (e) => {
+    if (e.target === document.body || e.target === document.documentElement) over(e.clientX, e.clientY);
+  });
   if (mode === 'type') {
     // A field in the button's place; the first letter typed into it shows
     // a suggestion (#sugg) over it, under the still pointer.
@@ -972,6 +1324,25 @@ on(document, 'DOMContentLoaded', () => {
   // wide=1 (the panel page): the panel's content is 3000 px wide and its
   // overflow-x hidden, so a sideways wheel turn can't scroll it, though
   // its overflow-y is auto and it has room sideways.
+  // The panel page's box (review round 4): box=hidden (overflow: hidden)
+  // or scroll (overflow-y: scroll) instead of overflow auto; fill=<px>, the
+  // height of the space below the button, inside the panel (2000); ptop=<px>,
+  // a space that tall at the panel's top, above #pslot, and at load the
+  // panel scrolled down by as much, so #b is where it is without it.
+  const boxes = { hidden: 'overflow: hidden', scroll: 'overflow-y: scroll' };
+  const ptop = Number(q.get('ptop') || 0);
+  if (panel() && (boxes[q.get('box')] || q.get('fill') !== null || ptop || q.get('pfirst'))) {
+    if (q.get('pfirst')) document.body.insertBefore(panel(), document.body.firstChild);
+    if (boxes[q.get('box')]) panel().style.cssText = boxes[q.get('box')];
+    if (q.get('fill') !== null) panel().lastElementChild.style.height = q.get('fill') + 'px';
+    if (ptop) {
+      const d = document.createElement('div');
+      d.id = 'ptop';
+      d.style.height = ptop + 'px';
+      panel().insertBefore(d, panel().firstChild);
+    }
+    built = dom();
+  }
   if (q.get('wide') && panel()) {
     panel().style.overflowX = 'hidden';
     const w = document.createElement('div');
@@ -1021,6 +1392,7 @@ const follow = (e, sent) => {
   const a = e.target.closest && e.target.closest('a[href]');
   if (!a) return;
   e.preventDefault();
+  if (kind) return;
   sent.then(() => { window.top.location.href = a.href; });
 };
 // A form is submitted the same way: once the click's report is sent.
@@ -1039,6 +1411,8 @@ on(window, 'keyup', () => report('keyup'), true);
 on(window, 'wheel', () => report('wheel'), true);
 on(window, 'scrollend', () => report('scrollend', { n: scrolls }));
 on(window, 'load', () => {
+  if (scrollAt) F.scrollTo({ top: scrollAt, left: 0, behavior: 'instant' });
+  if (panel() && q.get('ptop')) stSet.call(panel(), Number(q.get('ptop')));
   report('ready');
   if (mode.startsWith('ask-')) hold('act').then(change);
   if (mode === 'wheel' || mode === 'keys') hold('measure').then(() => frames(() => {
@@ -1060,7 +1434,7 @@ body { height: 5000px; background: #fff; font: 16px sans-serif; }
 .stripe { height: 100px; }
 </style>
 """
-ANCHOR_TOP = """<body><div style="height: 150px"></div><div id="banner">banner</div><div id="slot"></div>"""
+ANCHOR_TOP = """<body><div id="lead" style="height: 150px"></div><div id="banner">banner</div><div id="slot"></div>"""
 # The rest of the page: 40 stripes 100 px tall (#s0..#s39), so that a
 # scroll puts a different element under the pointer.
 ANCHOR_REST = ("""<div id="after"></div>
@@ -1070,12 +1444,360 @@ ANCHOR_FRAME_DOC = ("<body style='margin: 0; height: 120px; background: #c0c'><s
                     "document.addEventListener('click', (e) => parent.ancFrame('click', e), true);"
                     "document.addEventListener('mousemove', (e) => parent.ancFrame('move', e), true);"
                     "</script></body>")
+# M5 part 2, T3 (D172): the page under the downloads panel. It fills the
+# window with one colour (#0c0), so the panel's grey over it shows on
+# screen, and reports each press it gets, where it got it, and its own
+# viewport then: /report/dlu-press?x=<clientX>&y=<clientY>&w=<innerWidth>&h=<innerHeight>.
+PAGES["/dl-under"] = """<!doctype html><title>under the panel</title>
+<style>html, body { margin: 0; height: 100%; background: #0c0; }</style>
+<script>
+addEventListener('pointerdown', (e) => fetch('/report/dlu-press?' + new URLSearchParams({
+  x: Math.round(e.clientX), y: Math.round(e.clientY), w: innerWidth, h: innerHeight })), true);
+</script>"""
+# T3's review, round 3: a page that asks an alert later, when the harness
+# lets it: it fetches /dl/slow?gate=<gate> (reporting /report/alert-later-
+# waiting once it has asked), and alerts once the response is whole, so
+# the alert can come while its row isn't shown.
+PAGES["/alert-later"] = """<!doctype html><title>alert later</title><script>
+const gate = new URLSearchParams(location.search).get('gate') || 'alert-later';
+fetch('/dl/slow?' + new URLSearchParams({ name: 'a.txt', size: 64, fill: 'a', first: 0, gate }))
+  .then((r) => { fetch('/report/alert-later-waiting'); return r.text(); })
+  .then(() => alert('later'));
+</script>"""
 PAGES["/anchor"] = ANCHOR_HEAD + ANCHOR_TOP + '<div style="height: 50px"></div><button id="b">button</button>' + ANCHOR_REST
 PAGES["/anchor-text"] = ANCHOR_HEAD + ANCHOR_TOP + '<div style="height: 50px"></div><div id="b">text</div>' + ANCHOR_REST
 PAGES["/anchor-panel"] = (ANCHOR_HEAD + ANCHOR_TOP + '<div id="panel"><div id="pslot"></div><div style="height: 50px"></div>'
                           '<button id="b">button</button><div style="height: 2000px"></div></div>' + ANCHOR_REST)
 PAGES["/anchor-frame"] = (ANCHOR_HEAD + ANCHOR_TOP + '<div style="height: 50px"></div><iframe id="b" srcdoc="'
                           + ANCHOR_FRAME_DOC.replace('"', '&quot;') + '"></iframe>' + ANCHOR_REST)
+# Q30's review: the same, the frame's page from another origin, which
+# tells the page of the pointer's moves in it by postMessage (no run
+# clicks in it).
+PAGES["/anchor-xframe-doc"] = ANCHOR_FRAME_DOC.replace(
+    "parent.ancFrame('over', e)", "parent.postMessage(['over', e.clientX, e.clientY], '*')").replace(
+    "document.addEventListener('click', (e) => parent.ancFrame('click', e), true);", "").replace(
+    "parent.ancFrame('move', e)", "parent.postMessage(['move', e.clientX, e.clientY], '*')")
+PAGES["/anchor-xframe"] = (ANCHOR_HEAD + ANCHOR_TOP + '<div style="height: 50px"></div>'
+                           '<iframe id="b" src="https://other.test:8443/anchor-xframe-doc"></iframe>' + ANCHOR_REST)
+
+
+# M5 T3, review round 2: three more pages of the anchoring's.
+# /anchor-scroll?run=<run>&how=smooth|key&mut=0|1: 400 lines 50 px tall,
+# scrolled to 500 at load (anc-ready, with sy and the viewport's h). On
+# the release of /hold/<run>-act, with mut=1 the text of the first line
+# (above the view; its height doesn't change) changes at every frame;
+# with how=smooth the page then scrolls itself smoothly to 4000; with
+# how=key the harness presses Page Down. anc-go when it has started, and
+# anc-end, with sy, at the first scrollend after it.
+PAGES["/anchor-scroll"] = """<!doctype html><title>anchor scroll</title>
+<style>html, body { margin: 0; } body { font: 16px sans-serif; } p { margin: 0; height: 50px; }</style>
+<body><script>
+(() => {
+const q = new URLSearchParams(location.search), run = q.get('run') || '', how = q.get('how') || 'smooth';
+const mut = q.get('mut') === '1';
+const F = { fetch: window.fetch.bind(window), raf: window.requestAnimationFrame.bind(window) };
+const report = (what, o) => F.fetch('/report/anc-' + what + '?' + new URLSearchParams(Object.assign({ run, sy: scrollY }, o || {})),
+  { keepalive: true }).catch(() => {});
+for (let i = 0; i < 400; i++) { const p = document.createElement('p'); p.textContent = 'line ' + i; document.body.appendChild(p); }
+const tick = document.body.firstChild.firstChild;
+let going = false;
+const spin = () => { if (!going) return; tick.data = 'line 0 ' + performance.now(); F.raf(spin); };
+addEventListener('scrollend', () => { if (!going) return; going = false; report('end'); });
+addEventListener('load', () => {
+  scrollTo({ top: 500, left: 0, behavior: 'instant' });
+  F.raf(() => F.raf(() => {
+    report('ready', { h: innerHeight });
+    F.fetch('/hold/' + run + '-act').then(() => {
+      going = true;
+      if (mut) spin();
+      if (how === 'smooth') scrollTo({ top: 4000, left: 0, behavior: 'smooth' });
+      report('go');
+    });
+  }));
+});
+})();
+</script>"""
+
+# /anchor-long?run=<run>&n=<N>: N paragraphs 20 px tall, scrolled near
+# the bottom at load (anc-ready). On the release of /hold/<run>-act, five
+# times, a frame apart: a paragraph goes in at the very top of the body
+# (above the view), the page has the engine lay the page out at once
+# (offsetHeight), and the page's own MutationObserver, made after the
+# browser's script's (at the start of the document), and so called after
+# it, takes the time since that layout: what the browser's script spent
+# on the change (its adjustment, and choosing and measuring the anchor
+# again), with the layout, which any anchoring needs, timed apart.
+# anc-timed with max and mean of each (ms; the engine's clock has 1 ms
+# steps), and sy before and after.
+PAGES["/anchor-long"] = """<!doctype html><title>anchor long</title>
+<style>html, body { margin: 0; } body { font: 16px sans-serif; } p { margin: 0; height: 20px; }</style>
+<body><script>
+(() => {
+const q = new URLSearchParams(location.search), run = q.get('run') || '', n = Number(q.get('n') || 10000);
+const F = { fetch: window.fetch.bind(window), raf: window.requestAnimationFrame.bind(window) };
+const report = (what, o) => F.fetch('/report/anc-' + what + '?' + new URLSearchParams(Object.assign({ run, sy: scrollY }, o || {})),
+  { keepalive: true }).catch(() => {});
+const f = document.createDocumentFragment();
+for (let i = 0; i < n; i++) { const p = document.createElement('p'); p.textContent = 'paragraph ' + i; f.appendChild(p); }
+document.body.appendChild(f);
+const frames = () => new Promise((r) => F.raf(() => F.raf(r)));
+const layouts = [];
+const once = () => new Promise((res) => {
+  let t1 = 0;
+  const mo = new MutationObserver(() => { mo.disconnect(); res(performance.now() - t1); });
+  mo.observe(document.body, { childList: true });
+  const p = document.createElement('p');
+  p.textContent = 'inserted';
+  const t0 = performance.now();
+  document.body.insertBefore(p, document.body.firstChild);
+  void document.body.offsetHeight;
+  t1 = performance.now();
+  layouts.push(t1 - t0);
+});
+addEventListener('load', async () => {
+  scrollTo({ top: document.documentElement.scrollHeight - innerHeight - 200, left: 0, behavior: 'instant' });
+  await frames();
+  report('ready');
+  await F.fetch('/hold/' + run + '-act');
+  const sy0 = scrollY, times = [];
+  for (let i = 0; i < 5; i++) { times.push(await once()); await frames(); }
+  const mean = (a) => (a.reduce((x, y) => x + y, 0) / a.length).toFixed(2);
+  report('timed', { max: Math.max(...times).toFixed(2), mean: mean(times), sy0, times: times.map((t) => t.toFixed(2)).join(','),
+    lmax: Math.max(...layouts).toFixed(2), lmean: mean(layouts) });
+});
+})();
+</script>"""
+
+# /anchor-reopen?run=<run>&how=dom|plain: a button at 800..1000 x
+# 260..360 (under the anchoring's spot, 900, 310). On the release of
+# /hold/<run>-act the page rewrites itself with document.open(), building
+# the new document either with DOM calls (dom) or with document.write()
+# of markup with no script in it (plain), and never calls
+# document.close(). (The review of M5 T3 found that WebKitGTK then runs
+# no fresh copy of the browser's script for the DOM-built document; with
+# document.close(), or with a script in the markup, it does.) Then
+# anc-rebuilt. The new
+# button's first mouseover is anc-over, each mousemove on it anc-pmove
+# (px). On the release of act2 the new button is replaced by a link of the
+# same size in the same place (#swap), under the still pointer, anc-settled
+# two frames later. A press on the link is counted, and a click on it is
+# anc-click (n, downs, pdowns, ups, ctx, cx) and is not followed. All the
+# page's listeners are on the new elements, since the rewrite takes those
+# on the window and the document away; with listen=1 (Q37), except the
+# page's own capture listeners on the window, added at once after
+# document.open(), before anything else can be: they count the presses,
+# releases, context menus and clicks the window sees (w*), and anc-click
+# also has those counts (wdowns, wpdowns, wups, wctx, wclicks).
+PAGES["/anchor-reopen"] = """<!doctype html><title>anchor reopen</title>
+<body style="margin: 0; height: 3000px"><button id="b" style="position: absolute; top: 260px; left: 800px; width: 200px;
+  height: 100px; margin: 0">button</button><script>
+(() => {
+const q = new URLSearchParams(location.search), run = q.get('run') || '', how = q.get('how') || 'dom';
+const F = { fetch: window.fetch.bind(window), raf: window.requestAnimationFrame.bind(window) };
+const report = (what, o) => F.fetch('/report/anc-' + what + '?' + new URLSearchParams(Object.assign({ run }, o || {})),
+  { keepalive: true }).catch(() => {});
+const hold = (name) => F.fetch('/hold/' + run + '-' + name).then((r) => r.text());
+const css = 'position: absolute; top: 260px; left: 800px; width: 200px; height: 100px; margin: 0; display: block';
+let downs = 0, pdowns = 0, ups = 0, ctx = 0, clicks = 0;
+const w = { wdowns: 0, wpdowns: 0, wups: 0, wctx: 0, wclicks: 0 };
+const build = () => {
+  document.open();
+  if (q.get('listen')) {
+    for (const [t, k] of [['mousedown', 'wdowns'], ['pointerdown', 'wpdowns'], ['mouseup', 'wups'],
+      ['contextmenu', 'wctx'], ['click', 'wclicks']]) window.addEventListener(t, () => { w[k]++; }, true);
+  }
+  if (how === 'dom') {
+    const html = document.createElement('html');
+    document.appendChild(html);
+    const body = document.createElement('body');
+    body.style.cssText = 'margin: 0; height: 3000px';
+    html.appendChild(body);
+    const b = document.createElement('button');
+    b.id = 'b'; b.textContent = 'button'; b.style.cssText = css;
+    body.appendChild(b);
+  } else {
+    document.write('<!doctype html><body style="margin: 0; height: 3000px"><button id="b" style="' + css + '">button</button></body>');
+  }
+  const b = document.getElementById('b');
+  let overs = 0;
+  b.addEventListener('mouseover', (e) => { if (!overs++) report('over', { cx: e.clientX, cy: e.clientY }); });
+  b.addEventListener('mousemove', (e) => report('pmove', { px: e.clientX }));
+  report('rebuilt');
+  hold('act2').then(() => {
+    const a = document.createElement('a');
+    a.id = 'swap'; a.href = '#'; a.textContent = 'ad'; a.style.cssText = css;
+    a.addEventListener('mousedown', () => downs++);
+    a.addEventListener('pointerdown', () => pdowns++);
+    a.addEventListener('mouseup', () => ups++);
+    a.addEventListener('contextmenu', (e) => { ctx++; e.preventDefault(); });
+    a.addEventListener('mousemove', (e) => report('pmove', { px: e.clientX }));
+    a.addEventListener('click', (e) => {
+      e.preventDefault();
+      report('click', Object.assign({ n: ++clicks, downs, pdowns, ups, ctx, cx: e.clientX }, w));
+    });
+    b.replaceWith(a);
+    F.raf(() => F.raf(() => report('settled')));
+  });
+};
+addEventListener('load', () => { report('ready'); hold('act').then(build); });
+})();
+</script>"""
+
+
+# /anchor-inframe?run=<run>&nest=0|1 (M5 T3 round 5, after the reviewer's
+# probe of Q37): the pointer rests inside a frame, and the document around
+# it puts a link over the pointer's spot (not over where the pointer came
+# into the frame). The top page is one frame (#f, 1200 x 600 at 0, 0);
+# with nest=1 that frame's document is itself one frame (#g, the same size
+# at 0, 0), so the pointer rests in a frame in a frame, and the link goes
+# into the middle document. The innermost document reports every
+# mousemove as anc-fmove (fx: clientX, which is the top page's too) and
+# every click on it as anc-fclick. On the release of /hold/<run>-act the
+# document around the innermost one adds the link (850..950 x 260..360,
+# above everything); anc-settled two frames later. A press on the link is
+# counted, its context menu cancelled, and a click on it is anc-click (n,
+# downs, ups, ctx, cx) and is not followed.
+INFRAME_LEAF = ("<body style='margin:0;height:600px;background:#eef'><script>"
+                "const run = new URLSearchParams(top.location.search).get('run');"
+                "const rep = (w, o) => fetch('/report/anc-' + w + '?' + new URLSearchParams(Object.assign({ run }, o || {})),"
+                " { keepalive: true });"
+                "let fclicks = 0;"
+                "addEventListener('mousemove', (e) => rep('fmove', { fx: e.clientX }));"
+                "addEventListener('click', (e) => rep('fclick', { n: ++fclicks, cx: e.clientX }));"
+                "</scr' + 'ipt></body>")
+INFRAME_AROUND = """<script>
+(() => {
+const run = new URLSearchParams(top.location.search).get('run') || '';
+const report = (what, o) => fetch('/report/anc-' + what + '?' + new URLSearchParams(Object.assign({ run }, o || {})),
+  { keepalive: true }).catch(() => {});
+let downs = 0, ups = 0, ctx = 0, clicks = 0;
+top.ancAct = () => {
+  const a = document.createElement('a');
+  a.href = '#'; a.textContent = 'ad';
+  a.style.cssText = 'position: absolute; top: 260px; left: 850px; width: 100px; height: 100px; z-index: 5; background: red; display: block';
+  a.addEventListener('mousedown', () => downs++);
+  a.addEventListener('mouseup', () => ups++);
+  a.addEventListener('contextmenu', (e) => { ctx++; e.preventDefault(); });
+  a.addEventListener('click', (e) => { e.preventDefault(); report('click', { n: ++clicks, downs, ups, ctx, cx: e.clientX }); });
+  document.body.appendChild(a);
+  requestAnimationFrame(() => requestAnimationFrame(() => report('settled')));
+};
+})();
+</script>"""
+def inframe_frame(doc, fid):
+    return (f'<iframe id="{fid}" style="position: absolute; top: 0; left: 0; width: 1200px; height: 600px; border: 0" '
+            'srcdoc="' + doc.replace('&', '&amp;').replace('"', '&quot;') + '"></iframe>')
+INFRAME_TOP = """<!doctype html><title>anchor inframe</title><body style="margin: 0; height: 3000px">FRAME<script>
+(() => {
+const run = new URLSearchParams(location.search).get('run') || '';
+const report = (what, o) => fetch('/report/anc-' + what + '?' + new URLSearchParams(Object.assign({ run }, o || {})),
+  { keepalive: true }).catch(() => {});
+const hold = (name) => fetch('/hold/' + run + '-' + name).then((r) => r.text());
+addEventListener('load', () => { report('ready'); hold('act').then(() => window.ancAct()); });
+})();
+</script>"""
+_leaf = INFRAME_LEAF.replace("</scr' + 'ipt>", "</script>")
+PAGES["/anchor-inframe"] = INFRAME_TOP.replace("FRAME", inframe_frame(_leaf, "f")) + INFRAME_AROUND
+PAGES["/anchor-inframe-nest"] = INFRAME_TOP.replace("FRAME", inframe_frame(
+    "<body style='margin:0;height:600px'>" + inframe_frame(_leaf, "g") + INFRAME_AROUND + "</body>", "f"))
+
+
+# /anchor-grab?run=<run> (M5 T3 round 6, after the reviewer's probe): once
+# loaded, the page rewrites itself with document.open() (built with DOM
+# calls, left open), adding its own capture listeners on the window
+# first: mousedown, mouseup, click and contextmenu each count into w (d,
+# u, c, x) and report anc-w with the counts (a context menu cancelled);
+# every mousemove is anc-pmove (px, py). It builds a select (#s, 100..300
+# x 260..360) and a button (#b, 800..1000 x 260..360); then anc-ready. On
+# the release of /hold/<run>-act the button is replaced by a link of the
+# same size (#swap, not followed), anc-settled two frames later.
+PAGES["/anchor-grab"] = """<!doctype html><title>anchor grab</title><body></body><script>
+(() => {
+const q = new URLSearchParams(location.search), run = q.get('run') || '';
+const F = { fetch: window.fetch.bind(window), raf: window.requestAnimationFrame.bind(window) };
+const report = (what, o) => F.fetch('/report/anc-' + what + '?' + new URLSearchParams(Object.assign({ run }, o || {})),
+  { keepalive: true }).catch(() => {});
+const hold = (name) => F.fetch('/hold/' + run + '-' + name).then((r) => r.text());
+const w = { d: 0, u: 0, c: 0, x: 0 };
+const css = 'position: absolute; top: 260px; left: 800px; width: 200px; height: 100px; margin: 0; display: block';
+addEventListener('load', () => setTimeout(() => {
+  document.open();
+  for (const [t, k] of [['mousedown', 'd'], ['mouseup', 'u'], ['click', 'c'], ['contextmenu', 'x']]) {
+    window.addEventListener(t, (e) => { w[k]++; if (t === 'contextmenu') e.preventDefault(); report('w', w); }, true);
+  }
+  window.addEventListener('mousemove', (e) => report('pmove', { px: e.clientX, py: e.clientY }), true);
+  const html = document.createElement('html'); document.appendChild(html);
+  const body = document.createElement('body'); body.style.cssText = 'margin: 0; height: 3000px'; html.appendChild(body);
+  const s = document.createElement('select'); s.id = 's';
+  s.style.cssText = 'position: absolute; top: 260px; left: 100px; width: 200px; height: 100px';
+  for (const t of ['one', 'two', 'three']) { const o = document.createElement('option'); o.textContent = t; s.appendChild(o); }
+  body.appendChild(s);
+  const b = document.createElement('button'); b.id = 'b'; b.textContent = 'button'; b.style.cssText = css; body.appendChild(b);
+  report('ready');
+  hold('act').then(() => {
+    const a = document.createElement('a'); a.id = 'swap'; a.href = '#'; a.textContent = 'ad'; a.style.cssText = css;
+    a.addEventListener('click', (e) => e.preventDefault());
+    b.replaceWith(a);
+    F.raf(() => F.raf(() => report('settled')));
+  });
+}, 0));
+})();
+</script>"""
+
+
+# /reshow?run=<run> (M5 T10, the click after a row is shown again): the
+# whole view is one link (#l, fixed over the viewport) to
+# /report/anc-nav?run=<run>&on=l, which the engine follows itself. Every
+# mouseover and mousemove the window sees is anc-pmove (px, py, and sx, sy
+# on the screen, k, on: its target's id), and every mouseout anc-out (sx,
+# sy: on the screen, since a view moved off the window has its client
+# coordinates moved with it; rel: 1 if it has a relatedTarget), each
+# numbered in the order the page saw them (q, which
+# anc-swapped has too); every
+# mousedown, pointerdown, mouseup and contextmenu is counted, and each
+# click is anc-click (on, n, downs, pdowns, ups, ctx, cx, cy) before the
+# engine follows it. On the release of /hold/<run>-act the link is
+# replaced by another of the same size in the same place (#swap, to
+# anc-nav with on=swap), under the still pointer: anc-swapped at once
+# (the view may be off the window, its row not shown, where it draws no
+# frames), anc-settled two frames later.
+PAGES["/reshow"] = """<!doctype html><title>reshow</title>
+<body style="margin: 0"><script>
+(() => {
+const run = new URLSearchParams(location.search).get('run') || '';
+const report = (what, o) => fetch('/report/anc-' + what + '?' + new URLSearchParams(Object.assign({ run }, o || {})),
+  { keepalive: true }).catch(() => {});
+const css = 'position: fixed; top: 0; left: 0; right: 0; bottom: 0; display: block; background: #cfc';
+const link = (id) => {
+  const a = document.createElement('a');
+  a.id = id; a.textContent = id; a.style.cssText = css;
+  a.href = '/report/anc-nav?' + new URLSearchParams({ run, on: id });
+  return a;
+};
+const c = { downs: 0, pdowns: 0, ups: 0, ctx: 0 };
+let n = 0;
+for (const [t, k] of [['mousedown', 'downs'], ['pointerdown', 'pdowns'], ['mouseup', 'ups'], ['contextmenu', 'ctx']]) {
+  addEventListener(t, (e) => { c[k]++; if (t === 'contextmenu') e.preventDefault(); });
+}
+let seq = 0;
+for (const t of ['mouseover', 'mousemove']) {
+  addEventListener(t, (e) => report('pmove', { px: e.clientX, py: e.clientY, sx: e.screenX, sy: e.screenY, k: t,
+    on: e.target.id, q: ++seq }));
+}
+addEventListener('mouseout', (e) => report('out', { sx: e.screenX, sy: e.screenY, rel: e.relatedTarget ? 1 : 0,
+  q: ++seq }));
+addEventListener('click', (e) => report('click', Object.assign({ on: e.target.id, n: ++n, cx: e.clientX, cy: e.clientY }, c)));
+document.body.appendChild(link('l'));
+addEventListener('load', () => {
+  report('ready');
+  fetch('/hold/' + run + '-act').then((r) => r.text()).then(() => {
+    document.getElementById('l').replaceWith(link('swap'));
+    report('swapped', { q: ++seq });
+    requestAnimationFrame(() => requestAnimationFrame(() => report('settled')));
+  });
+});
+})();
+</script>"""
 
 
 # The anchoring simulation (M4 T15, round 4): /anchor-sim?run=<run>. The
@@ -1106,6 +1828,8 @@ class El {
     for (let e = this; e; e = e.parentElement) if (tags.includes(e.localName)) return e;
     return null;
   }
+  matches(sel) { return sel.split(',').map((t) => t.trim()).includes(this.localName); }
+  hasAttribute() { return false; }
   contains(o) { for (let e = o; e; e = e.parentElement) if (e === this) return true; return false; }
   getBoundingClientRect() { return { top: this.top, left: 0 }; }
   get previousElementSibling() {
@@ -1114,7 +1838,12 @@ class El {
     return i > 0 ? c[i - 1] : null;
   }
 }
-class Other {}
+// An embedded frame's element, as the script sees one (its instanceof
+// tests), outside every link.
+class Other {
+  constructor() { this.parentElement = null; this.isConnected = true; }
+  closest() { return null; }
+}
 const env = () => {
   const listeners = [];
   const html = new El('html'), body = new El('body', html);
@@ -1126,9 +1855,16 @@ const env = () => {
   win.top = win;
   let at = null;
   const doc = { documentElement: html, body, scrollingElement: { scrollHeight: 5000, scrollWidth: 1200 },
-    createElement: () => ({ showPicker() { throw new Error('no activation'); } }), elementFromPoint: () => at };
+    createElement: () => ({ showPicker() { throw new Error('no activation'); } }), elementFromPoint: () => at,
+    elementsFromPoint: () => (at ? [at, body, html] : [body, html]), addEventListener() {} };
   const style = (el) => ({ overflowY: el.style.overflowY || 'visible', overflowX: el.style.overflowX || 'visible' });
-  class Observer { observe() {} unobserve() {} }
+  const observers = [];
+  class Observer {
+    constructor(cb) { this.cb = cb; observers.push(this); }
+    observe(target, opts) { this.target = target; this.opts = opts; }
+    unobserve() {}
+    disconnect() { this.target = null; }
+  }
   new Function('window', 'document', 'getComputedStyle', 'Element', 'HTMLIFrameElement', 'HTMLFrameElement',
     'HTMLObjectElement', 'HTMLEmbedElement', 'MutationObserver', 'ResizeObserver', src)(
     win, doc, style, El, Other, Other, Other, Other, Observer, Observer);
@@ -1150,7 +1886,15 @@ const env = () => {
   const press = (el, x) => !['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']
     .some((type) => fire(type, { target: el, screenX: x || 900, clientX: x || 900 }).stopped);
   const scrolled = (el, y) => { at = el; win.scrollY = y; fire('scroll', {}); };
-  return { body, win, fire, point, press, scrolled, el: (tag, parent, st) => new El(tag, parent || body, st),
+  // document.open() with the new document built by DOM calls (the copy
+  // goes on): what the engine's MutationObserver on the document's own
+  // children would report.
+  const rewrite = () => {
+    for (const o of observers.slice()) {
+      if (o.target === doc && o.opts && o.opts.childList && !o.opts.subtree) o.cb([{ removedNodes: [html] }]);
+    }
+  };
+  return { body, win, fire, point, press, scrolled, rewrite, el: (tag, parent, st) => new El(tag, parent || body, st),
     set at(v) { at = v; } };
 };
 const results = {};
@@ -1243,6 +1987,65 @@ scenario('locked_page_turn_then_page_scroll', () => {
   pageScroll(s, C);
   return s.press(C);
 });
+// M5 T10: the pointer leaves the document (a mouseout with no
+// relatedTarget, as WebKit gives when the view is moved off the window
+// under a still pointer) and comes back (a mouseover, as when the view is
+// put back), then a press. The pointer rested on A at 900 first.
+const away = (s, A) => {
+  s.at = A; s.point(A);
+  s.fire('mouseout', { target: A, relatedTarget: null });
+};
+scenario('back_same_pixel_same_element', () => {
+  const s = env(), A = s.el('div');
+  away(s, A);
+  s.fire('mouseover', { target: A });
+  return s.press(A);
+});
+scenario('back_other_pixel_same_element', () => {
+  const s = env(), A = s.el('div');
+  away(s, A);
+  s.fire('mouseover', { target: A, screenX: 950, clientX: 950 });
+  return s.press(A, 950);
+});
+for (const tag of ['a', 'form']) {
+  scenario('back_same_pixel_newly_in_' + tag, () => {
+    const s = env(), A = s.el('div');
+    away(s, A);
+    A.parentElement = s.el(tag);
+    s.fire('mouseover', { target: A });
+    return s.press(A);
+  });
+}
+scenario('back_same_pixel_other_element', () => {
+  const s = env(), A = s.el('div'), B = s.el('div');
+  away(s, A);
+  s.fire('mouseover', { target: B });
+  return s.press(B);
+});
+scenario('back_same_pixel_out_of_its_link', () => {
+  const s = env(), L = s.el('a'), A = s.el('div', L);
+  away(s, A);
+  A.parentElement = s.body;
+  s.fire('mouseover', { target: A });
+  return s.press(A);
+});
+scenario('back_same_pixel_after_rewrite', () => {
+  const s = env(), A = s.el('div');
+  away(s, A);
+  s.rewrite();
+  s.fire('mouseover', { target: A });
+  return s.press(A);
+});
+// An event in between: the pointer comes back at another pixel onto an
+// embedded frame (which keeps the document away), then out of the frame
+// onto A at the pixel it first left from.
+scenario('back_same_pixel_after_event_elsewhere', () => {
+  const s = env(), A = s.el('div');
+  away(s, A);
+  s.fire('mouseover', { target: new Other(), screenX: 950, clientX: 950 });
+  s.fire('mouseover', { target: A });
+  return s.press(A);
+});
 fetch('/report/anc-sim?' + new URLSearchParams({ run, seen: JSON.stringify(results) }));
 })();
 </script>"""
@@ -1251,7 +2054,10 @@ fetch('/report/anc-sim?' + new URLSearchParams({ run, seen: JSON.stringify(resul
 # The public-to-local page: every kind of request a page makes on its own, to
 # every form of local address, over HTTPS (so mixed-content blocking, WebKit's,
 # can't be what refuses them), and the same kinds to a public server as the
-# positive control. Paths: /sub/<kind>-<host> and /sub/ctl-<kind>. Then an
+# positive control. Paths: /sub/<kind>-<host> and /sub/ctl-<kind>. Then
+# images with credentials before the host (VP-P5: the host patterns start
+# after an optional `user:pass@`), to each local target, and to a public
+# server as their control: /sub/cred-<host> and /sub/ctl-cred. Then an
 # image and a WebSocket to a public site, and an image, a WebSocket and a
 # fetch to localhost, over plain HTTP, which are refused.
 LOCAL_TARGETS = [("localhost", 8443), ("127.0.0.1", 8443), ("192.168.77.1", 8443), ("nas", 8443),
@@ -1310,37 +2116,223 @@ def blocklist_page(tag):
             + "\n".join(js) + "</script>")
 
 
+# M5, Q46 (block lists' sites): a page that asks other.test for an image
+# each of the stand-in lists' site filters names (scenario
+# blocklists-sites), and one no filter names, each carrying the page's tag
+# (/site-page?tag=T), then reports /report/site-settled?tag=T once each has
+# loaded or failed. The page's own address may name another site in its
+# query or fragment; the images are asked for after the page has loaded.
+SITE_RESOURCES = ["ub-site-block", "ub-site-exc", "ub-site-notfrom", "ub-unlisted"]
+
+
+def site_page(tag):
+    from urllib.parse import quote
+    q = "?tag=" + quote(tag, safe="")
+    urls = [f"https://other.test:8443/sub/{n}.png{q}" for n in SITE_RESOURCES]
+    return ("<!doctype html><title>site page</title><body>site page<script>"
+            f"Promise.all({json.dumps(urls)}.map((u) => new Promise((done) => {{ const e = new Image(); "
+            "e.onload = e.onerror = done; e.src = u; document.body.appendChild(e); })))"
+            f".then(() => fetch({json.dumps('/report/site-settled' + q)}, {{ keepalive: true }}));</script>")
+
+
+# The converter-skips audit, part B (block lists' types): a page that sends
+# a beacon (navigator.sendBeacon, a POST) to an address a `$ping` filter
+# names and to one no filter names (scenario blocklists-types), and opens a
+# WebSocket (wss://, to this server, which answers it as any request, so
+# the socket fails once the server has been asked) to an address a
+# `$websocket` filter names and to one no filter names, each carrying the
+# page's tag (/types-page?tag=T), then, once both sockets have closed or
+# failed, reports /report/types-sent?tag=T&lb=&ub= (what sendBeacon
+# returned for each: false if the browser refused to send it).
+def types_page(tag):
+    from urllib.parse import quote
+    q = "?tag=" + quote(tag, safe="")
+    return ("<!doctype html><title>types page</title><body>types page<script>"
+            f"const q = {json.dumps(q)};"
+            "const lb = navigator.sendBeacon('/sub/ub-beacon-listed.txt' + q, 'x');"
+            "const ub = navigator.sendBeacon('/sub/ub-beacon-unlisted.txt' + q, 'x');"
+            "const ws = (n) => new Promise((done) => { try { const w = new WebSocket('wss://' + location.host + "
+            "'/sub/' + n + q); w.onerror = w.onclose = () => done(); } catch (e) { done(); } });"
+            "Promise.all([ws('ub-ws-listed.x'), ws('ub-ws-unlisted.x')]).then(() => "
+            "fetch('/report/types-sent' + q + '&lb=' + lb + '&ub=' + ub, { keepalive: true }));</script>")
+
+
+# M5 (block lists' element hiding): a page with elements that the stand-in
+# lists' hiding filters name (scenarios blocklists-hiding and the ones after
+# it): #ub-hide-g (a generic filter), .ub-hide-s (a filter for one site),
+# .ub-hide-n (a filter for every site but one), .ub-hide-u (no filter: the
+# control), .ub-hide-x and .ub-hide-y (filters with hiding exceptions,
+# blocklists-unhide) and .ub-hide-e (a filter for an entity, other.*,
+# blocklists-entity). On its load event, before it asks for anything else,
+# it reports what each shows as /report/hide?tag=T&g=&s=&n=&u=&x=&y=&e=
+# (each element's computed display)
+# with the page's own address (&at=). ?frame=<url> puts a frame of that
+# address in the page first. By default it loads nothing else. With
+# ?loads=plain it loads a script in its <head> and then an image, neither
+# listed, before its load event; with ?loads=listed, the stand-in lists'
+# listed tracker script (in <head>) and listed ad image instead, each with
+# the page's tag (&tag=), so the server's log shows whether they were
+# blocked. WebKit adds a list's hiding again on each load a page makes
+# (M5, probed), so a page that loads things shows whether an exception
+# holds past the page's own load (T21 part C).
+HIDE_LOADS = {
+    "plain": ("/sub/ub-hide-head.js", "/sub/ub-hide-img.png"),
+    "listed": ("/sub/ub-listed-tracker.js", "/sub/ub-listed-ad.png"),
+}
+
+
+def hide_page(tag, frame="", loads=""):
+    from urllib.parse import quote
+    framed = f"<iframe src={json.dumps(frame)}></iframe>" if frame else ""
+    head, body = "", ""
+    if loads in HIDE_LOADS:
+        q = "?tag=" + quote(tag, safe="")
+        script, image = HIDE_LOADS[loads]
+        head = f"<head><script src={json.dumps(script + q)}></script></head>"
+        body = f"<img src={json.dumps(image + q)}>"
+    return ("<!doctype html><title>hide page</title>" + head + "<body>" + body +
+            '<div id="ub-hide-g">g</div><div class="ub-hide-s">s</div><div class="ub-hide-n">n</div>'
+            '<div class="ub-hide-u">u</div><div class="ub-hide-x">x</div><div class="ub-hide-y">y</div>'
+            '<div class="ub-hide-e">e</div>'
+            + framed + "<script>"
+            "addEventListener('load', () => { const d = (s) => getComputedStyle(document.querySelector(s)).display; "
+            f"fetch('/report/hide?' + new URLSearchParams({{ tag: {json.dumps(tag)}, g: d('#ub-hide-g'), "
+            "s: d('.ub-hide-s'), n: d('.ub-hide-n'), u: d('.ub-hide-u'), x: d('.ub-hide-x'), "
+            "y: d('.ub-hide-y'), e: d('.ub-hide-e'), at: location.href }), "
+            "{ keepalive: true }); });</script>")
+
+
 # M4 T17 (D154): a page that runs, an opener and the page it opens. It
-# fetches a listed tracker and an unlisted image every 100 ms (numbered:
-# &n=1 is its first), with keepalive, so a check can read which of them
-# reached the server and whether the page still runs. It reports
-# /report/pair-ready?tag=T&opener=0|1 as it loads (whether it has an
+# fetches a listed tracker and an unlisted image every 100 ms, or every
+# `every` ms (&every=), numbered (&n=1 is its first) and stamped with the
+# page's own clock when it asked (&at=, Date.now(), in ms), with keepalive,
+# so a check can read which of them reached the server, whether the page
+# still runs, and whether a request that reached the server late was asked
+# for before or after a given moment (T19: a keepalive request asked for
+# just before a page's view is dropped is still in flight then, and reaches
+# the server after). Each load of the page names itself with a random
+# &load=, on its requests and its report (Q23: so a late request is known
+# to be the old page's or the page's loaded again). It reports
+# /report/pair-ready?tag=T&opener=0|1&load=L as it loads (whether it has an
 # opener). With `open`, a click anywhere (a button filling the window)
 # opens `open` with window.open, keeping the link (no noopener), and
 # reports /report/pair-opened?tag=T&handle=0|1. The interval belongs to the
 # test page, not to the browser.
-def pair_page(tag, open_url):
+def pair_page(tag, open_url, every=100):
     from urllib.parse import quote
     q = "?tag=" + quote(tag, safe="")
     button = ('<style>button { position: fixed; inset: 0; width: 100%; height: 100%; }</style>'
               '<button id="b">open</button>') if open_url else ""
     return ("<!doctype html><title>pair page</title><body>" + button + "<script>"
             f"const open = {json.dumps(open_url)};"
-            f"fetch({json.dumps('/report/pair-ready' + q)} + '&opener=' + (window.opener ? 1 : 0), {{ keepalive: true }});"
+            "const load = Math.random().toString(36).slice(2, 10);"
+            f"fetch({json.dumps('/report/pair-ready' + q)} + '&opener=' + (window.opener ? 1 : 0) + '&load=' + load, {{ keepalive: true }});"
             "let n = 0;"
             "setInterval(() => { n++;"
-            f" fetch({json.dumps('https://other.test:8443/sub/ub-listed-tracker.json' + q)} + '&n=' + n, {{ keepalive: true }}).catch(() => {{}});"
-            f" fetch({json.dumps('https://other.test:8443/sub/ub-unlisted.png' + q)} + '&n=' + n, {{ keepalive: true }}).catch(() => {{}});"
-            " }, 100);"
+            f" fetch({json.dumps('https://other.test:8443/sub/ub-listed-tracker.json' + q)} + '&n=' + n + '&at=' + Date.now() + '&load=' + load, {{ keepalive: true }}).catch(() => {{}});"
+            f" fetch({json.dumps('https://other.test:8443/sub/ub-unlisted.png' + q)} + '&n=' + n + '&at=' + Date.now() + '&load=' + load, {{ keepalive: true }}).catch(() => {{}});"
+            f" }}, {int(every)});"
             "if (open) document.getElementById('b').addEventListener('click', () => {"
             " const w = window.open(open);"
             f" fetch({json.dumps('/report/pair-opened' + q)} + '&handle=' + (w ? 1 : 0), {{ keepalive: true }}); }});"
             "</script>")
 
 
+# M5 T5 (UB-P1's check): a page that, on a click anywhere, asks for a new
+# page with no address: window.open() with no arguments (`none`), with an
+# empty string (`empty`), or with about:blank (`blank`). It reports what
+# window.open gave.
+def open_empty_page(how):
+    arg = {"none": "", "empty": "''", "blank": "'about:blank'"}[how]
+    return ("<!doctype html><title>open empty</title>"
+            "<style>button { position: fixed; inset: 0; width: 100%; height: 100%; }</style>"
+            '<button id="b">open</button><script>'
+            "document.getElementById('b').addEventListener('click', () => {"
+            f" const w = window.open({arg});"
+            f" fetch('/report/open-empty-{how}-' + (w ? 'handle' : 'null')); }});"
+            "</script>")
+
+
+for _how in ("none", "empty", "blank"):
+    PAGES[f"/open-empty-{_how}"] = open_empty_page(_how)
+
+
+# M5, Q20 (the browser's own dialogs on Linux). Each fills the window with
+# #0c0 and acts on a click anywhere (a full-window button), reporting the
+# click first as /report/<name>-clicked.
+DIALOG_GREEN = ("html, body { margin: 0; height: 100%; background: #0c0; } "
+                "button { position: fixed; inset: 0; width: 100%; height: 100%; background: #0c0; border: 0; }")
+# Every key the page sees, as /key?name=dk&n=<count>&k=<key>; a click asks
+# for /auth from script, whose sign-in box then shows over the page, and
+# reports the status it got as /report/dk-auth?s=<status>.
+PAGES["/dialog-keys"] = """<!doctype html><title>dialog keys</title><style>""" + DIALOG_GREEN + """</style>
+<button id="b"></button><script>
+let n = 0;
+document.addEventListener('keydown', (e) => fetch('/key?name=dk&n=' + (++n) + '&k=' + encodeURIComponent(e.key), { keepalive: true }));
+document.getElementById('b').addEventListener('click', () => {
+  fetch('/report/dk-clicked', { keepalive: true });
+  fetch('/auth').then(r => fetch('/report/dk-auth?s=' + r.status, { keepalive: true }));
+});
+</script>"""
+# Served from other.test: a click navigates (through other.test's
+# /redirect) to the held page /held-page?gate=<gate> on public.test, which
+# doesn't commit until released; 1.5 s after the click the page, still
+# other.test's, asks a prompt, and reports its answer as
+# /report/redirect-answered?r=<answer>.
+PAGES["/dialog-after-redirect"] = """<!doctype html><title>dialog after redirect</title><style>""" + DIALOG_GREEN + """</style>
+<button id="b"></button><script>
+const gate = new URLSearchParams(location.search).get('gate') || 'dar';
+document.getElementById('b').addEventListener('click', () => {
+  fetch('/report/redirect-clicked', { keepalive: true });
+  location.href = '/redirect?to=' + encodeURIComponent('https://public.test:8443/held-page?gate=' + gate + '&tag=dar');
+  setTimeout(() => {
+    fetch('/report/redirect-asking', { keepalive: true });
+    const r = prompt('ub-after-redirect');
+    fetch('/report/redirect-answered?r=' + r, { keepalive: true });
+  }, 1500);
+});
+</script>"""
+# A page that asks to be left alone (beforeunload); a click navigates to
+# /blue?from=leave.
+PAGES["/dialog-leave"] = """<!doctype html><title>dialog leave</title><style>""" + DIALOG_GREEN + """</style>
+<button id="b"></button><script>
+addEventListener('beforeunload', (e) => { e.preventDefault(); e.returnValue = 'ub-leave'; });
+document.getElementById('b').addEventListener('click', () => {
+  fetch('/report/leave-clicked', { keepalive: true });
+  location.href = '/blue?from=leave';
+});
+</script>"""
+# A click asks a prompt whose message is ?n= lines ("line 0" ...), or, with
+# &words=1, n words "x" on one line; with &def=<m>, its default text is m
+# letters "y" (Q38), and with &defwords=<k>, k words "word " (150
+# characters for 30); it reports /report/tall-asking first and
+# /report/tall-answered?r=<answer> once answered, the answer encoded, so a
+# line break in it reaches the server (an address drops a bare one).
+PAGES["/dialog-tall"] = """<!doctype html><title>dialog tall</title><style>""" + DIALOG_GREEN + """</style>
+<button id="b"></button><script>
+const q = new URLSearchParams(location.search);
+document.getElementById('b').addEventListener('click', () => {
+  const n = +q.get('n');
+  const msg = q.get('words') ? 'x '.repeat(n) : Array.from({length: n}, (_, i) => 'line ' + i).join('\\n');
+  fetch('/report/tall-asking', { keepalive: true });
+  const def = q.get('def') ? 'y'.repeat(+q.get('def')) : q.get('defwords') ? 'word '.repeat(+q.get('defwords')) : null;
+  const r = def === null ? prompt(msg) : prompt(msg, def);
+  fetch('/report/tall-answered?r=' + encodeURIComponent(r), { keepalive: true });
+});
+</script>"""
+# Two images behind sign-in boxes of two realms, and one held until the
+# harness releases /release/<gate>, so the page's load is still going on
+# while both boxes are asked.
+PAGES["/dialog-two-sign-ins"] = """<!doctype html><title>two sign-ins</title>
+<style>html, body { margin: 0; height: 100%; background: #eef; }</style>
+<img src="/auth?realm=one&img=1"><img src="/auth?realm=two&img=2"><script>
+document.write('<img src="/hold/' + (new URLSearchParams(location.search).get('gate') || 'two') + '">');
+</script>"""
 PAGES["/public-to-local"] = "<!doctype html><title>public to local</title>\n" + "\n".join(
     [request_html(k, f"https://other.test:8443/sub/ctl-{k}") for k in REQUEST_KINDS]
     + [request_html(k, f"https://{h}:{port}/sub/{k}-{h}") for h, port in LOCAL_TARGETS for k in REQUEST_KINDS]
+    + ['<img src="https://u:p@other.test:8443/sub/ctl-cred">']
+    + [f'<img src="https://u:p@{h}:{port}/sub/cred-{h}">' for h, port in LOCAL_TARGETS]
     + ['<img src="http://public.test:8080/sub/http-from-public">',
        '<script>try { new WebSocket("ws://public.test:8080/sub/ws-from-public"); } catch (e) {}</script>',
        '<img src="http://localhost:8080/sub/http-local-from-public">',
@@ -1384,6 +2376,18 @@ def download_gate(name):
     /dl/release with the same gate."""
     with _gates_lock:
         return _gates.setdefault(name, threading.Event())
+
+
+def icon_png(rgb, marker):
+    """A 16 x 16 PNG of the one colour `rgb` (three bytes), with the text
+    `marker` in a tEXt chunk, so a file that keeps the icon's bytes can be
+    found by it (the favicons scenario, M5 part 2 T8)."""
+    png = solid_png(16, rgb)
+    text = b"Comment\x00" + marker.encode()
+    import struct
+    import zlib
+    chunk = struct.pack(">I", len(text)) + b"tEXt" + text + struct.pack(">I", zlib.crc32(b"tEXt" + text))
+    return png[:33] + chunk + png[33:]
 
 
 def make_handler(port):
@@ -1456,7 +2460,74 @@ def make_handler(port):
             if path == "/pair-page":
                 from urllib.parse import parse_qs, urlsplit
                 qs = parse_qs(urlsplit(self.path).query)
-                self._send(200, "text/html", pair_page(qs.get("tag", [""])[0], qs.get("open", [""])[0]).encode())
+                self._send(200, "text/html", pair_page(qs.get("tag", [""])[0], qs.get("open", [""])[0],
+                                                       int(qs.get("every", ["100"])[0])).encode())
+                return
+            if path == "/types-page":
+                from urllib.parse import parse_qs, urlsplit
+                self._send(200, "text/html", types_page(parse_qs(urlsplit(self.path).query).get("tag", [""])[0]).encode())
+                return
+            if path == "/site-page":
+                from urllib.parse import parse_qs, urlsplit
+                self._send(200, "text/html", site_page(parse_qs(urlsplit(self.path).query).get("tag", [""])[0]).encode())
+                return
+            if path in ("/hide-page", "/ub-hide-excepted"):
+                from urllib.parse import parse_qs, urlsplit
+                qs = parse_qs(urlsplit(self.path).query)
+                self._send(200, "text/html",
+                           hide_page(qs.get("tag", [""])[0], qs.get("frame", [""])[0], qs.get("loads", [""])[0]).encode())
+                return
+            # M5 part 2, T6 (D167, D168, D180): the trusted store, the
+            # history and clearing. /cookie-named?n=<name> sets the long-lived
+            # cookie <name>=yes (a day, Path=/), so each run's cookies can be
+            # told apart by name; /hist?n=<name> is a page titled "hist
+            # <name>", for the history; /hist-frame is one titled "hist frame"
+            # holding a frame of /hist?n=inner, a load that isn't top-level;
+            # /cache-page?n=<name> is a page holding /cached-res, an image the
+            # browser may keep for a day (Cache-Control), so whether the
+            # browser asked for it again shows whether its cache held it.
+            if path in ("/cookie-named", "/hist", "/hist-frame", "/cache-page", "/cached-res"):
+                from urllib.parse import parse_qs, urlsplit
+                name = parse_qs(urlsplit(self.path).query).get("n", [""])[0]
+                safe = "".join(c for c in name if c.isalnum() or c in "-_")
+                if path == "/cookie-named":
+                    self._send(200, "text/html", f"<!doctype html><title>cookie {safe}</title>set".encode(),
+                               {"Set-Cookie": f"{safe}=yes; Max-Age=86400; Path=/"})
+                elif path == "/hist":
+                    self._send(200, "text/html", f"<!doctype html><title>hist {safe}</title>hist".encode())
+                elif path == "/hist-frame":
+                    self._send(200, "text/html",
+                               b'<!doctype html><title>hist frame</title><iframe src="/hist?n=inner"></iframe>')
+                elif path == "/cache-page":
+                    self._send(200, "text/html",
+                               f'<!doctype html><title>cache {safe}</title><img src="/cached-res">'.encode())
+                else:
+                    self._send(200, "image/png", PIXEL, {"Cache-Control": "max-age=86400"})
+                return
+            # M5 part 2 T8 (D170), the favicons scenario: /icon-page?icon=<address>
+            # is a page whose <link rel="icon"> names that address;
+            # /icon/<name>.png?c=<rrggbb> is a 16 x 16 PNG of that colour,
+            # marked "mkicon-<name>" (icon_png); /favicon.ico is a blue one,
+            # marked "mkicon-fallback", on other.test only, and nowhere else
+            # (404), so a page on other.test with no icon link shows it.
+            if path == "/icon-page":
+                from html import escape
+                from urllib.parse import parse_qs, urlsplit
+                icon = parse_qs(urlsplit(self.path).query).get("icon", [""])[0]
+                self._send(200, "text/html", f'<!doctype html><title>icon page</title>'
+                           f'<link rel="icon" href="{escape(icon)}">icon page'.encode())
+                return
+            if path.startswith("/icon/"):
+                from urllib.parse import parse_qs, urlsplit
+                colour = parse_qs(urlsplit(self.path).query).get("c", ["808080"])[0]
+                name = "".join(c for c in path[len("/icon/"):].rsplit(".", 1)[0] if c.isalnum() or c in "-_")
+                self._send(200, "image/png", icon_png(bytes.fromhex(colour), f"mkicon-{name}"))
+                return
+            if path == "/favicon.ico":
+                if self.headers.get("Host", "").startswith("other.test"):
+                    self._send(200, "image/png", icon_png(b"\x00\x00\xff", "mkicon-fallback"))
+                else:
+                    self._send(404, "text/plain", b"no icon")
                 return
             if path == "/blocklist-page":
                 from urllib.parse import parse_qs, urlsplit
@@ -1487,15 +2558,30 @@ def make_handler(port):
                 # asks for them; with them, a page. The log's "auth" field
                 # holds what the browser sent.
                 import base64
+                # ?realm=<name> names another realm (M5, Q20), with the
+                # same credentials.
+                from urllib.parse import parse_qs, urlsplit
+                realm = parse_qs(urlsplit(self.path).query).get("realm", ["ub-test"])[0]
                 want = "Basic " + base64.b64encode(b"ub-user:ub-pass").decode()
                 if self.headers.get("Authorization", "") == want:
                     self._send(200, "text/html", b"<!doctype html><title>auth ok</title>signed in")
                 else:
                     self._send(401, "text/html", b"<!doctype html><title>auth</title>no",
-                               {"WWW-Authenticate": 'Basic realm="ub-test"'})
+                               {"WWW-Authenticate": f'Basic realm="{realm}"'})
                 return
             if path == "/dragged-out.png":
                 self._send(200, "image/png", solid_png(120, (200, 60, 30)))
+                return
+            if path.startswith("/media/"):
+                # B61: media a page shows, by the name's extension: .png an
+                # image, .wav a sound.
+                kind = path.rsplit(".", 1)[-1]
+                if kind == "png":
+                    self._send(200, "image/png", solid_png(120, (30, 90, 200)))
+                elif kind == "wav":
+                    self._send(200, "audio/wav", wav_bytes())
+                else:
+                    self._send(404, "text/plain", b"no such media")
                 return
             if path == "/doc.pdf":
                 self._send(200, "application/pdf", pdf_bytes())
@@ -1509,15 +2595,28 @@ def make_handler(port):
                 from urllib.parse import parse_qs, urlsplit
                 import html
                 q = parse_qs(urlsplit(self.path).query)
+                # &inner=img|video|audio&src=<url> (B61, the link menu's
+                # Download items): the link wraps that element, filling it,
+                # with <url> as its source. A video or audio element reports
+                # /report/media-ready once it has loaded its metadata
+                # (`loadedmetadata`): WebKit offers Download Video or Download
+                # Audio only for media it has loaded.
                 to = q.get("to", [""])[0]
                 target = q.get("target", [""])[0]
                 tattr = f' target="{html.escape(target, quote=True)}"' if target else ""
+                inner = q.get("inner", [""])[0]
+                src = html.escape(q.get("src", [""])[0], quote=True)
+                content = {"": "link", "img": f'<img src="{src}">', "video": f'<video src="{src}"></video>',
+                           "audio": f'<audio controls src="{src}"></audio>'}[inner]
                 body = (
                     "<!doctype html><title>link</title>"
-                    "<style>a { position: fixed; inset: 0; display: block; background: #eef; }</style>"
-                    f'<a id="a" href="{html.escape(to, quote=True)}"{tattr}>link</a><script>'
+                    "<style>a { position: fixed; inset: 0; display: block; background: #eef; }"
+                    " a > * { display: block; width: 100%; height: 100%; }</style>"
+                    f'<a id="a" href="{html.escape(to, quote=True)}"{tattr}>{content}</a><script>'
                     "document.getElementById('a').addEventListener('click', () => "
                     "fetch('/report/link-clicked', { keepalive: true }));"
+                    "for (const m of document.querySelectorAll('video, audio')) m.addEventListener('loadedmetadata', () => "
+                    "fetch('/report/media-ready', { keepalive: true }));"
                     "</script>"
                 )
                 self._send(200, "text/html", body.encode())
@@ -1551,13 +2650,49 @@ def make_handler(port):
                 # a link, so Tab has somewhere to go inside the page. The
                 # reports are separate fetches, which can reach the server
                 # out of order; the number gives the order the page saw.
+                # With prevent=1 the page also takes every key it sees, once
+                # it has reported it (preventDefault): the keys scenario's
+                # page that tries to take the browser's keys (D166).
                 from urllib.parse import parse_qs, urlsplit
-                name = parse_qs(urlsplit(self.path).query).get("name", ["?"])[0]
+                query = parse_qs(urlsplit(self.path).query)
+                name = query.get("name", ["?"])[0]
+                take = ("document.addEventListener('keydown', (e) => e.preventDefault());"
+                        if query.get("prevent") == ["1"] else "")
                 body = (
                     f"<!doctype html><title>keys {name}</title><input id=a><input id=b><a href=#x>link</a><script>"
                     f"let n = 0; document.addEventListener('keydown', (e) => fetch('/key?name={name}&n=' + (++n) + '&k=' + "
                     "encodeURIComponent(e.key), { keepalive: true }));"
-                    "</script>"
+                    f"{take}</script>"
+                )
+                self._send(200, "text/html", body.encode())
+            elif path == "/find":
+                # /find?name=N (M5 part 2 T5, D139): three "apple"s in one
+                # paragraph, at 0, 11 and 22, on a white page. It reports
+                # to the server, as /find-report?name=N&…, what the
+                # scenarios watch from outside the browser: its width in
+                # CSS pixels when it loads and on every resize (`w`, which
+                # the engine's zoom changes), where the selection starts in
+                # the paragraph whenever it changes (`at`, -1 elsewhere,
+                # with its text, `sel`: the engine's find selects the
+                # match), and each key pressed in it (`key`). A double
+                # click asks for full screen with &fs=1 (`fs`, 1 granted, 0 refused).
+                from urllib.parse import parse_qs, urlsplit
+                query = parse_qs(urlsplit(self.path).query)
+                name, full = query.get("name", ["?"])[0], query.get("fs") == ["1"]
+                body = (
+                    f"<!doctype html><title>find {name}</title>"
+                    "<style>html, body { margin: 0; background: #fff; color: #000; font: 20px sans-serif; }"
+                    " p { margin: 8px; }</style><p id=t>apple one. apple two. apple three.</p><script>"
+                    f"const report = (q) => fetch('/find-report?name={name}&' + q, {{ keepalive: true }});"
+                    "const t = document.getElementById('t').firstChild;"
+                    "document.addEventListener('selectionchange', () => { const s = getSelection();"
+                    " const at = s.anchorNode === t ? Math.min(s.anchorOffset, s.focusOffset) : -1;"
+                    " report('at=' + at + '&sel=' + encodeURIComponent(s.toString())); });"
+                    "document.addEventListener('keydown', (e) => report('key=' + encodeURIComponent(e.key)));"
+                    "addEventListener('resize', () => report('w=' + innerWidth));"
+                    + ("document.addEventListener('dblclick', () => document.documentElement.requestFullscreen()"
+                       ".then(() => report('fs=1'), () => report('fs=0')));" if full else "") +
+                    "report('loaded=1&w=' + innerWidth);</script>"
                 )
                 self._send(200, "text/html", body.encode())
             elif path == "/anchor-src":
@@ -1609,7 +2744,13 @@ def make_handler(port):
                           whose progress keeps changing while the list is
                           clicked. It stops when the browser closes the
                           connection.
-            /dl/release   lets /dl/slow?gate=<gate> go on."""
+            /dl/release   lets /dl/slow?gate=<gate> go on.
+
+            Two more for any but /dl/gzip: `length=none` sends no
+            Content-Length (the response is HTTP/1.0, so its end is the
+            connection's close), a download of a size not given; and
+            `encoding=<value>` sends that Content-Encoding (`identity`, the
+            bytes as they are) over the plain body."""
             from urllib.parse import parse_qs, quote, urlsplit
             q = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query, keep_blank_values=True).items()}
             if path == "/dl/release":
@@ -1642,7 +2783,10 @@ def make_handler(port):
             self.send_response(200)
             self.send_header("Content-Type", "application/octet-stream")
             self.send_header("Content-Disposition", disposition)
-            self.send_header("Content-Length", str(size))
+            if "encoding" in q:
+                self.send_header("Content-Encoding", q["encoding"])
+            if q.get("length") != "none":
+                self.send_header("Content-Length", str(size))
             self.end_headers()
             if path == "/dl/file":
                 self.wfile.write(body)

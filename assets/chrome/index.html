@@ -5,15 +5,15 @@
 <title>Navigation bar</title>
 <style>
 :root {
-  --bg: #f4f4f6; --line: #dcdde1; --field: #ffffff; --field-line: #d3d5da;
-  --text: #1d1e22; --muted: #5d6068; --button: #3b3e45; --hover: #e4e5ea;
-  --notice-bg: #fff4e5; --notice-text: #7a4a00;
+  --bg: #f4f4f4; --line: #dcdcdc; --field: #ffffff; --field-line: #d5d5d5;
+  --text: #1e1e1e; --muted: #5f5f5f; --button: #3e3e3e; --hover: #e6e6e6;
+  --notice-bg: #e2e2e2; --notice-text: #1e1e1e; --focus: #5e5e5e; --focus-ring: rgba(94, 94, 94, 0.35);
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #23242a; --line: #34363d; --field: #1a1b20; --field-line: #3a3c44;
-    --text: #ececf0; --muted: #a2a5ae; --button: #d4d6dc; --hover: #33353d;
-    --notice-bg: #3a2c12; --notice-text: #ffd59a;
+    --bg: #242424; --line: #363636; --field: #1b1b1b; --field-line: #3c3c3c;
+    --text: #ededed; --muted: #a4a4a4; --button: #d6d6d6; --hover: #333333;
+    --notice-bg: #3a3a3a; --notice-text: #ededed; --focus: #a4a4a4; --focus-ring: rgba(164, 164, 164, 0.35);
   }
 }
 * { box-sizing: border-box; }
@@ -24,18 +24,47 @@ button { width: 34px; height: 34px; display: flex; align-items: center; justify-
   border: 0; border-radius: 8px; background: transparent; color: var(--button); cursor: pointer; padding: 0; }
 button:hover:not(:disabled) { background: var(--hover); }
 button:disabled { opacity: 0.35; cursor: default; }
-#menu[aria-expanded="true"] { background: var(--hover); }
-/* The shield (D130, D131, D154), at the left end of the address field: the
-   trust switch, filled while blocking is on (untrusted, the default), empty
-   when the user has trusted the open web. Never greyed out; no colour. */
-#shield { position: absolute; left: 3px; top: 50%; transform: translateY(-50%); z-index: 1;
-  width: 26px; height: 26px; border-radius: 6px; }
-#shield svg { width: 16px; height: 16px; }
+/* The keyboard's focus rings are greys of our own, never the engine's,
+   which is drawn in the system's accent colour (blue on a Mac; B56):
+   no colour in our interface. */
+button:focus-visible, #downloads.keyboard:focus, #menu.keyboard:focus { outline: 2px solid var(--focus); outline-offset: -2px; }
+#rows[aria-expanded="true"] { background: var(--hover); }
+/* The shield (D130, D154, D171), a button of the bar right of the address
+   field, the first there: the trust switch for the whole open web, not a
+   setting of the address in the field, so it sits outside it, where other
+   browsers keep their browser-wide toggles. Filled while blocking is on
+   (untrusted, the default), empty when the user has trusted the open web.
+   Never greyed out; no colour. */
 #shield .outline { fill: currentColor; }
 #shield[aria-pressed="true"] .outline { fill: none; }
-.field #display, .field #input { padding-left: 32px; }
+.field #display, .field #input { padding-left: 32px; padding-right: 32px; }
+/* The active viewer's kind (D176), at the field's left end: a web page's
+   globe, a terminal's prompt, or the launcher's empty square, dashed and
+   rounded (the Human's choice: nothing chosen there yet), whichever the
+   active viewer is, one at a time. Greys only, in the muted text grey. */
+.kind { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); z-index: 1; width: 16px; height: 16px;
+  color: var(--muted); pointer-events: none; }
+/* The notice icon (D141), at the right end of the address field: a notice
+   never goes in the field, which holds only the address. It is always
+   there (D121's rule: buttons don't appear or disappear), greyed out while
+   there is no notice, and on a grey ground while there is one. A click
+   opens its panel below the bar, in this view (made taller for it, ui.md
+   bar_height), so nothing a page shows can pass for it. Greys only. */
+#notice { position: absolute; right: 3px; top: 50%; transform: translateY(-50%); z-index: 1;
+  width: 26px; height: 26px; border-radius: 6px; }
+#notice svg { width: 16px; height: 16px; }
+#notice:not(:disabled) { background: var(--notice-bg); color: var(--notice-text); }
+#notice-panel { height: calc(100% - 44px); display: flex; justify-content: flex-end; align-items: flex-start;
+  padding: 8px; border-bottom: 1px solid var(--line); }
+#notice-panel .box { display: flex; gap: 10px; align-items: flex-start; max-width: 480px; max-height: 100%; overflow-y: auto;
+  padding: 10px 12px; border-radius: 8px; background: var(--notice-bg); color: var(--notice-text); }
+#notice-panel svg { flex: none; width: 16px; height: 16px; margin-top: 1px; }
+/* The notice's live region: read out when a notice comes (role status),
+   kept out of sight; the icon and its panel are what is seen. */
+#notice-live { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+#notice-text { margin: 0; font-size: 13px; line-height: 1.4; user-select: text; overflow-wrap: anywhere; }
 svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-.field { position: relative; flex: 1; min-width: 0; height: 32px; margin-left: 4px; }
+.field { position: relative; flex: 1; min-width: 0; height: 32px; margin: 0 4px; }
 #display, #input { position: absolute; inset: 0; width: 100%; height: 100%; border: 1px solid var(--field-line);
   border-radius: 8px; background: var(--field); color: var(--text); padding: 0 12px; font: inherit; }
 #display { display: flex; align-items: center; white-space: nowrap; overflow: hidden; cursor: text; }
@@ -44,30 +73,37 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 #display .muted { color: var(--muted); }
 #display .domain { color: var(--text); font-weight: 600; }
 #display .tail { color: var(--muted); }
+/* A terminal's folder, set apart from "Terminal" (D176). */
+#display.terminal .tail { margin-left: 8px; }
 #input { outline: none; user-select: text; }
-#input:focus { border-color: #2457c5; box-shadow: 0 0 0 2px rgba(36, 87, 197, 0.25); }
+/* The focused field's ring is a grey of the page's own in each scheme,
+   not the engine's accent (no colour). */
+#input:focus { border-color: var(--focus); box-shadow: 0 0 0 2px var(--focus-ring); }
+/* Downloads (D104, D172): the bar's last control. The list it opens is a
+   panel of its own, a view that drops from it over the page
+   (assets/chrome/downloads.html; ui.md, downloads_panel), not part of
+   this page. */
 #downloads[aria-expanded="true"] { background: var(--hover); }
-/* The downloads list fills the bar's view below its buttons: the view is
-   taller while the list is open (ui.md, bar_height). */
-#list { height: calc(100% - 44px); overflow-y: auto; border-bottom: 1px solid var(--line); padding: 4px 8px; }
-#list ol { list-style: none; margin: 0; padding: 0; }
-#list li { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 4px 4px; border-bottom: 1px solid var(--line); }
-#list li:last-child { border-bottom: 0; }
-#list .what { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
-#list .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.2; }
-#list .status { color: var(--muted); font-size: 12px; line-height: 1.2; }
-#list li button { width: auto; height: 28px; padding: 0 10px; font: inherit; font-size: 12px; }
-#list .empty { color: var(--muted); padding: 12px 4px; line-height: 1.2; }
-#notice { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); max-width: 45%;
-  padding: 3px 8px; border-radius: 6px; background: var(--notice-bg); color: var(--notice-text);
-  font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
+/* The ☰ menu (D180): the bar's last control on Linux, which has no menu
+   bar; the menu it opens is a view of its own over the page
+   (assets/chrome/popup.html; ui.md, popup_panel). The Mac's bar has none:
+   its menus are the menu bar's. Whether it is there is the system's
+   (menuButton), so it never comes or goes in a run. */
+#menu[aria-expanded="true"] { background: var(--hover); }
 [hidden] { display: none !important; }
 </style>
 </head>
 <body>
+<!-- The bar, left to right (D171): the rows-pane button, Back, Forward,
+     Reload, Home, New, the address field, the shield, Downloads, and on
+     Linux the ☰ menu (D180). The document's
+     order is the bar's, so the keyboard reaches them in the order seen. -->
 <nav aria-label="Navigation bar">
-  <button id="menu" type="button" aria-label="Menu" aria-expanded="false">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+  <!-- The rows pane's button (D180): a sidebar, a window outline with a
+       panel down its left side (as Safari's sidebar button), not ☰, which
+       is the menu's on Linux. -->
+  <button id="rows" type="button" aria-label="Rows" title="Rows" aria-expanded="false">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
   </button>
   <button id="back" type="button" aria-label="Back" disabled>
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>
@@ -79,33 +115,66 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     <svg id="reload-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 4v5h-5"/></svg>
     <svg id="stop-icon" viewBox="0 0 24 24" aria-hidden="true" hidden><path d="M6 6l12 12M18 6L6 18"/></svg>
   </button>
-  <button id="downloads" type="button" data-ub="downloads" aria-label="Downloads" aria-expanded="false">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>
+  <!-- Home (D169): right after Reload, Chrome's place. It turns the
+       active viewer into home (the launcher, until a home address is
+       set); greyed where there is nothing to turn (canGoHome). -->
+  <button id="home" type="button" aria-label="Home" title="Home">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11l8-7 8 7"/><path d="M6 9.5V20h12V9.5"/><path d="M10 20v-5h4v5"/></svg>
+  </button>
+  <!-- New (D118, D171): always here, left of the field, where the address
+       it asks for is typed next. -->
+  <button id="new" type="button" aria-label="New" title="New">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
   </button>
   <div class="field">
-    <div id="display" data-ub="address-field" role="button" tabindex="0" aria-label="Address"><span class="muted"></span><span class="domain"></span><span class="tail"></span></div>
+    <!-- Named "Address" for assistive apps, and described by the address
+         it shows (its three parts), which the name alone would hide. -->
+    <div id="display" role="button" tabindex="0" aria-label="Address" aria-describedby="display-before display-domain display-after" data-mako-text><span id="display-before" class="muted"></span><span id="display-domain" class="domain"></span><span id="display-after" class="tail"></span></div>
     <input id="input" type="text" aria-label="Address" spellcheck="false" autocomplete="off" autocapitalize="off" hidden>
-    <div id="notice" role="status" hidden></div>
-    <button id="shield" type="button" aria-label="Blocking: click to trust the web" title="Blocking: click to trust the web" aria-pressed="false" data-ub="shield untrusted">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path class="outline" d="M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6z"/></svg>
+    <svg id="kind-page" class="kind" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/></svg>
+    <svg id="kind-launcher" class="kind" viewBox="0 0 24 24" aria-hidden="true" hidden><rect x="4" y="4" width="16" height="16" rx="4" stroke-dasharray="3 3"/></svg>
+    <svg id="kind-terminal" class="kind" viewBox="0 0 24 24" aria-hidden="true" hidden><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M12 15h5"/></svg>
+    <svg id="kind-settings" class="kind" viewBox="0 0 24 24" aria-hidden="true" hidden><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg>
+    <!-- Last in the field, after the address, as it is seen at the
+         field's right end: the keyboard reaches it before the shield. -->
+    <button id="notice" type="button" aria-label="No notice" title="No notice" aria-expanded="false" disabled>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5v.01"/></svg>
     </button>
   </div>
+  <button id="shield" type="button" aria-label="Blocking: click to trust the web" title="Blocking: click to trust the web" aria-pressed="false">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path class="outline" d="M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6z"/></svg>
+  </button>
+  <button id="downloads" type="button" aria-label="Downloads" aria-expanded="false">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>
+  </button>
+  <button id="menu" type="button" aria-label="Menu" title="Menu" aria-haspopup="menu" aria-expanded="false" hidden>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14"/><path d="M5 12h14"/><path d="M5 17h14"/></svg>
+  </button>
 </nav>
-<section id="list" aria-label="Downloads" hidden>
-  <ol></ol>
-  <div class="empty" hidden>No downloads yet</div>
+<div id="notice-live" role="status" aria-live="polite" data-mako-text></div>
+<section id="notice-panel" aria-label="Notice" hidden>
+  <div class="box">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5v.01"/></svg>
+    <p id="notice-text" data-mako-text></p>
+  </div>
 </section>
 <script>
 "use strict";
 (() => {
   const $ = (id) => document.getElementById(id);
   const send = (msg) => window.ipc.postMessage(JSON.stringify(msg));
-  const display = $("display"), input = $("input"), notice = $("notice");
+  const display = $("display"), input = $("input"), notice = $("notice"), panel = $("notice-panel");
   const [before, domain, after] = display.children;
   let state = { url: "", before: "", domain: "", after: "", loading: false, canGoBack: false, canGoForward: false,
-    notice: "", paneOpen: false, terminal: false, emptyPage: false, nothingShown: false, trusted: false };
+    notice: "", paneOpen: false, terminal: false, folder: "", emptyPage: false, nothingShown: false, trusted: false,
+    refused: false, canReload: false, canGoHome: false, settings: false, menuButton: false };
+  // Whether the downloads panel is open (`window.mako.downloadsOpen`).
+  let downloadsOpen = false;
+  // What the popup shows, if anything (`window.mako.popupOpen`): "menu",
+  // "clear-data" or "shortcuts", or null.
+  let popupOpen = null;
   // Shown when no row is selected, the empty view (D54). Provisional, pending the owner's choice.
-  const NOTHING_SHOWN_HINT = "Type an address, or click New in the menu";
+  const NOTHING_SHOWN_HINT = "Type an address, or click New";
 
   const overflows = () => display.scrollWidth > display.clientWidth;
 
@@ -114,8 +183,24 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   // before it from its start, so a long look-alike subdomain is cut where it
   // meets the real domain's left, and the domain stays in view (D35).
   function fit() {
-    // A terminal is focused: an address typed here replaces it with a web page (D42).
-    const hint = state.terminal ? "Type an address to open a page" : state.nothingShown ? NOTHING_SHOWN_HINT : "";
+    // A terminal is the active viewer (D176): the field shows "Terminal"
+    // and the folder its shell started in, by the terminal's icon.
+    display.classList.toggle("terminal", state.terminal);
+    if (state.terminal) {
+      before.textContent = "";
+      domain.textContent = "Terminal";
+      after.textContent = state.folder;
+      return;
+    }
+    // The settings page is the active viewer (D180): the field says so,
+    // by its icon, as for a terminal.
+    if (state.settings) {
+      before.textContent = "";
+      domain.textContent = "Settings";
+      after.textContent = "";
+      return;
+    }
+    const hint = state.nothingShown ? NOTHING_SHOWN_HINT : "";
     before.textContent = hint || state.before;
     domain.textContent = hint ? "" : state.domain;
     after.textContent = hint ? "" : state.after;
@@ -139,29 +224,42 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 
   function render() {
     fit();
-    input.placeholder = state.nothingShown ? NOTHING_SHOWN_HINT : "";
-    $("menu").setAttribute("aria-expanded", String(state.paneOpen));
+    // An address typed over a terminal replaces it with a web page (D42).
+    input.placeholder = state.nothingShown ? NOTHING_SHOWN_HINT : state.terminal || state.settings ? "Type an address to open a page" : "";
+    // The active viewer's kind (D176): SVG elements have no `hidden`
+    // property, so the attribute itself is set. The globe otherwise: a web
+    // page, the empty view (nothingShown), and an error page (refused),
+    // whatever it is over.
+    const kind = state.terminal ? "terminal" : state.settings ? "settings" : state.emptyPage ? "launcher" : "page";
+    for (const k of ["page", "terminal", "launcher", "settings"]) $("kind-" + k).toggleAttribute("hidden", k !== kind);
+    $("rows").setAttribute("aria-expanded", String(state.paneOpen));
+    $("menu").hidden = !state.menuButton;
     $("back").disabled = !state.canGoBack;
     $("forward").disabled = !state.canGoForward;
-    $("reload").disabled = state.terminal || (!state.url && !state.loading);
+    $("home").disabled = !state.canGoHome;
+    // A terminal's state has no address and is never loading, so this covers it.
+    // A refused address's error page (D141) has nothing to reload: the
+    // field holds the address that was refused, not a page's. A failed
+    // load's (D174) reloads the address that failed (canReload).
+    $("reload").disabled = state.refused ? !state.canReload : (!state.url && !state.loading);
     $("reload").setAttribute("aria-label", state.loading ? "Stop" : "Reload");
     // The icons are SVG elements, which have no `hidden` property: setting
     // one did nothing, so Stop never showed. The attribute itself is set.
     $("reload-icon").toggleAttribute("hidden", state.loading);
     $("stop-icon").toggleAttribute("hidden", !state.loading);
     // The trust switch (D154): it never hides and is never greyed out.
-    const shield = $("shield"), trusted = state.trusted === true;
+    const shield = $("shield"), trusted = state.trusted;
     shield.setAttribute("aria-pressed", String(trusted));
     const label = trusted ? "Trusted: click to block again" : "Blocking: click to trust the web";
     shield.setAttribute("aria-label", label);
     shield.title = label;
-    shield.dataset.ub = trusted ? "shield trusted" : "shield untrusted";
   }
 
   function activate() {
     display.hidden = true;
     input.hidden = false;
-    input.value = state.terminal || state.url === "about:blank" ? "" : state.url;
+    // The field opens with the address it displays (a terminal has none).
+    input.value = state.url;
     input.focus();
     input.select();
   }
@@ -173,82 +271,55 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     fit();
   }
 
-  // A size in bytes, for the list.
-  const size = (n) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(0)} KB`
-    : `${(n / 1048576).toFixed(1)} MB`;
-  const STATES = { finished: "Finished", failed: "Failed", cancelled: "Cancelled" };
-  // A control on an item: a small button sending `type` for its id, named
-  // for the tests by its data-ub ("cancel-d3").
-  const control = (label, type, id) => {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.textContent = label;
-    b.dataset.ub = `${type.replace("-download", "")}-${id}`;
-    b.addEventListener("click", () => send({ type, id }));
-    return b;
-  };
-
-  // Each download's row, by id, made once and then only updated: the list
-  // is sent again at every bit of progress, and a row made afresh each time
-  // would replace a button between the press and the release of a click on
-  // it, and the click would be lost.
-  const rows = new Map();
-  function row(id) {
-    if (rows.has(id)) return rows.get(id);
-    const li = document.createElement("li");
-    const what = document.createElement("div");
-    what.className = "what";
-    const name = document.createElement("span");
-    name.className = "name";
-    const status = document.createElement("span");
-    status.className = "status";
-    what.append(name, status);
-    const pause = control("Pause", "pause-download", id);
-    const resume = control("Resume", "resume-download", id);
-    const cancel = control("Cancel", "cancel-download", id);
-    li.append(what, pause, resume, cancel);
-    const r = { li, name, status, pause, resume, cancel };
-    rows.set(id, r);
-    return r;
-  }
-
-  // The downloads list (`ui::DownloadsState`), newest first. A name comes
-  // from the page that started the download, so it is only ever set as
-  // text. Rows are kept in the list's order; a row already in its place
-  // isn't moved, and only what changed in it is set.
-  function renderDownloads(list) {
-    $("downloads").setAttribute("aria-expanded", String(list.open));
-    $("list").hidden = !list.open;
-    const ol = $("list").querySelector("ol");
-    list.items.forEach((item, i) => {
-      const r = row(item.id);
-      const set = (el, key, value) => { if (el[key] !== value) el[key] = value; };
-      set(r.name, "textContent", item.name ?? "Starting…");
-      set(r.name, "title", item.path ?? "");
-      const got = item.total ? `${size(item.received)} of ${size(item.total)}` : size(item.received);
-      set(r.status, "textContent", STATES[item.state] ?? (item.state === "paused" ? `Paused, ${got}` : got));
-      set(r.pause, "hidden", !(item.state === "running" && list.pause));
-      set(r.resume, "hidden", !(item.state === "paused" && list.pause));
-      set(r.cancel, "hidden", !((item.state === "running" || item.state === "paused") && list.cancel));
-      if (ol.children[i] !== r.li) ol.insertBefore(r.li, ol.children[i] ?? null);
-    });
-    $("list").querySelector(".empty").hidden = list.items.length > 0;
-  }
-
   // Called by Rust. Only displayed, never trusted back.
-  window.ub = {
-    // The downloads list's state (`ui::DownloadsState`).
-    downloads(list) { renderDownloads(list); },
-    // The user acted elsewhere (in the side pane): the notice goes.
-    clearNotice() { notice.hidden = true; },
+  window.mako = {
+    // Whether the downloads panel is open (D172), as Rust holds it: the
+    // button shows it, and a press elsewhere in the bar closes it.
+    downloadsOpen(open) {
+      downloadsOpen = open;
+      $("downloads").setAttribute("aria-expanded", String(open));
+    },
+    // The panel closed on Escape (D172): the keyboard comes back to its
+    // button, with its focus ring, as a keyboard user expects. The last
+    // press in this page was the mouse's (on the button), after which
+    // focus() draws no ring, and WebKitGTK 2.52 doesn't take focus()'s
+    // `focusVisible` (T3's review, round 3: the ring stayed undrawn), so
+    // the button is marked (`keyboard`) and draws the ring itself until it
+    // loses the keyboard.
+    focusDownloads() {
+      const b = $("downloads");
+      b.classList.add("keyboard");
+      b.focus();
+    },
+    // What the popup shows (D180), as Rust holds it: the ☰ button shows
+    // whether its menu is open, and a press elsewhere in the bar closes it.
+    popupOpen(open) {
+      popupOpen = open;
+      $("menu").setAttribute("aria-expanded", String(open === "menu"));
+    },
+    // The menu closed on Escape: the keyboard comes back to its button,
+    // with its ring, as for the downloads panel (focusDownloads).
+    focusMenu() {
+      const b = $("menu");
+      b.classList.add("keyboard");
+      b.focus();
+    },
+    // The user acted elsewhere (in the side pane, or by a drop on the bar, M5 T12): the notice goes.
+    clearNotice() { setNotice(""); },
+    // Whether the notice panel is open, as Rust holds it (D141).
+    noticePanel(open) {
+      asked = open;
+      panel.hidden = !open;
+      notice.setAttribute("aria-expanded", String(open));
+    },
+    // Open address (⌘L/Ctrl+L, D166): Rust has given this view the keyboard;
+    // the field opens with its address selected, so what is typed replaces it.
+    openAddress() { activate(); },
     // The bar's state (`ui::ChromeState`).
     update(next) {
       state = next;
       render();
-      if (state.notice) {
-        notice.textContent = state.notice;
-        notice.hidden = false;
-      }
+      if (state.notice) setNotice(state.notice);
       // An empty new page, the launcher (D118), asks for an address. Once
       // it has gone (the user chose Terminal there) the field it opened
       // closes, unless the user is typing in it.
@@ -257,17 +328,76 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     },
   };
 
+  // The notice (D141) is behind the icon at the field's right end, never
+  // in the field. `setNotice` gives the icon a notice, or with "" takes it
+  // away: the icon is then greyed out and its panel closes. The notice is
+  // put in the live region too, so it is read out as it comes. Whether the
+  // panel is open is Rust's (it makes the bar's view tall enough for it,
+  // ui.md bar_height): the icon asks (`askPanel`), and the panel is shown
+  // as Rust says (`window.mako.noticePanel`). The notice comes from Rust and
+  // is only ever set as text.
+  // What the icon last asked for, not what is shown: Rust's answer to an
+  // ask may still be on its way when the notice goes, and the close must
+  // follow the open then, or the open would leave an empty panel.
+  let asked = false;
+  function askPanel(open) {
+    if (asked === open) return;
+    asked = open;
+    send({ type: "notice-panel", open });
+  }
+  function setNotice(text) {
+    $("notice-text").textContent = text;
+    $("notice-live").textContent = text;
+    notice.disabled = !text;
+    const label = text ? `Notice: ${text}` : "No notice";
+    notice.setAttribute("aria-label", label);
+    notice.title = label;
+    if (!text) askPanel(false);
+  }
+  notice.addEventListener("click", () => { if (!notice.disabled) askPanel(!asked); });
+  notice.addEventListener("keydown", (e) => { if (e.key === "Escape") askPanel(false); });
+
   // A notice stays until the user's next action in this view: a click or a
   // key, which covers typing, dismissing with Escape and every navigation
   // started here (Enter, back, forward, reload). No timer hides it. Listened
   // for in the capture phase, before the action itself runs, so a notice the
-  // action brings back (a refused address typed again) shows afresh.
-  const hideNotice = () => { notice.hidden = true; };
+  // action brings back shows afresh. The icon and its panel are where the
+  // notice is read, so acting on them keeps it; and moving the keyboard's
+  // focus (Tab, Shift+Tab) or pressing a modifier alone is no action, so a
+  // keyboard user can reach the icon with the notice still there. They are
+  // told by the physical key (`code`) as well as by `key`: on X11 Shift+Tab
+  // is ISO_Left_Tab, whose `key` WebKitGTK doesn't give as "Tab", and the
+  // Super key's `key` differs by platform ("Meta", "OS", "Super").
+  const LONE_KEYS = new Set(["Shift", "Control", "Alt", "AltGraph", "Meta", "OS", "Super", "Hyper",
+    "CapsLock", "NumLock", "ScrollLock", "Fn", "FnLock"]);
+  const LONE_CODES = /^((Shift|Control|Alt|Meta|OS)(Left|Right)|CapsLock|NumLock|ScrollLock|Fn|FnLock)$/;
+  const noAction = (e) => e.code === "Tab" || e.keyCode === 9 || e.key === "Tab"
+    || LONE_KEYS.has(e.key) || LONE_CODES.test(e.code);
+  const hideNotice = (e) => {
+    if (notice.contains(e.target) || panel.contains(e.target)) return;
+    if (e.type === "keydown" && noAction(e)) return;
+    setNotice("");
+  };
   document.addEventListener("pointerdown", hideNotice, true);
   document.addEventListener("keydown", hideNotice, true);
 
-  $("menu").addEventListener("click", () => send({ type: "toggle-pane" }));
+  // A press in the bar outside the Downloads button closes the open
+  // downloads panel (D172), as a press anywhere outside it does: on the
+  // button, the button's own click opens or closes it instead.
+  document.addEventListener("pointerdown", (e) => {
+    if (downloadsOpen && !$("downloads").contains(e.target)) send({ type: "close-downloads" });
+    // And so the open popup: the ☰ menu on a press anywhere but its
+    // button, whose click closes it itself, and a panel it opened on any.
+    if (popupOpen && !(popupOpen === "menu" && $("menu").contains(e.target))) send({ type: "close-popup" });
+  }, true);
+
+  $("rows").addEventListener("click", () => send({ type: "toggle-pane" }));
   $("downloads").addEventListener("click", () => send({ type: "toggle-downloads" }));
+  $("downloads").addEventListener("blur", () => $("downloads").classList.remove("keyboard"));
+  $("menu").addEventListener("click", () => send({ type: "toggle-menu" }));
+  $("menu").addEventListener("blur", () => $("menu").classList.remove("keyboard"));
+  $("new").addEventListener("click", () => send({ type: "new" }));
+  $("home").addEventListener("click", () => send({ type: "home" }));
   $("back").addEventListener("click", () => send({ type: "back" }));
   $("forward").addEventListener("click", () => send({ type: "forward" }));
   $("reload").addEventListener("click", () => send({ type: state.loading ? "stop" : "reload" }));
@@ -286,7 +416,9 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     }
   });
   input.addEventListener("blur", () => { if (!state.emptyPage) deactivate(); });
-  // Dropped links and files are ignored by the chrome view (D7).
+  // The page never takes a drop (D7, D45): a drop from outside is taken
+  // natively, out of the page's sight (wrapper::guard_drags; M5 T12), and
+  // one from inside the bar does nothing.
   for (const ev of ["dragover", "drop"]) document.addEventListener(ev, (e) => e.preventDefault());
 
   render();

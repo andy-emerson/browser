@@ -5,7 +5,7 @@
 <title>Terminal</title>
 <link rel="stylesheet" href="app://localhost/terminal/xterm.css">
 <style>
-:root { --bg: #16181d; --fg: #d7dae0; --notice-bg: #3a2c12; --notice-fg: #ffd59a; }
+:root { --bg: #181818; --fg: #dadada; --notice-bg: #2e2e2e; --notice-fg: #dbdbdb; }
 html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
 #term { position: absolute; inset: 6px 4px 4px 8px; }
 #notice { position: absolute; right: 12px; bottom: 12px; max-width: 70%; padding: 8px 12px; border-radius: 8px;
@@ -27,6 +27,10 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
     // The cursor blinks. In xterm.js's DOM renderer, used here, the blink is
     // a CSS animation: there is no timer for it in this page or the browser.
     cursorBlink: true,
+    // The block is solid only while this terminal has the keyboard, the
+    // active viewer, and hollow otherwise (D176): xterm.js's own focus.
+    cursorStyle: "block",
+    cursorInactiveStyle: "outline",
     fontFamily: 'ui-monospace, "SF Mono", Menlo, "DejaVu Sans Mono", monospace',
     fontSize: 13,
     scrollback: 5000,
@@ -39,11 +43,16 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
   term.open(document.getElementById("term"));
   const notice = document.getElementById("notice");
 
-  // A notice stays until the user's next action in this view: a click, a key
-  // (typing, or Escape to dismiss it) or a paste. No timer hides it. These
-  // are listened for in the capture phase, before the action itself runs, so
-  // a paste that is refused again shows its notice afresh. They
-  // are added before the paste handler below, which stops the event there.
+  // The one notice is for a paste larger than Rust takes (below). It stays
+  // until the user's next action in this view: a click, a key (typing, or
+  // Escape to dismiss it) or a paste. No timer hides it. These are listened
+  // for in the capture phase, before the action itself runs, so a paste
+  // that is too large again shows its notice afresh. They are added before
+  // the paste handler below, which stops the event there.
+  const showNotice = (text) => {
+    notice.textContent = text;
+    notice.hidden = false;
+  };
   const hideNotice = () => { notice.hidden = true; };
   for (const ev of ["pointerdown", "keydown", "paste"]) document.addEventListener(ev, hideNotice, true);
 
@@ -56,20 +65,36 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
   // Keystrokes go straight to the shell.
   term.onData((data) => send({ type: "input", data }));
 
-  // Pastes go to Rust, which checks them (D11, D36) and sends accepted ones
-  // to the shell itself. A paste never runs anything. Rust gives the size
-  // limit (window.ubLimits) before this page runs.
+  // Pastes go to Rust, not through xterm.js's own paste handling. Rust
+  // removes hidden and control characters, sends line breaks as carriage
+  // returns, and wraps the paste in bracketed paste's markers while the
+  // shell has the mode on (D11, D36; viewer.md, "The paste guard"). The page
+  // only says whether it is on: xterm.js tracks the shell's DECSET 2004 in
+  // term.modes, from the output written to it so far. With the mode off, a
+  // paste's lines run. Rust gives the size limit (window.makoLimits) before
+  // this page runs, and a larger paste is refused here, with a notice.
+  //
+  // A page's string can hold a lone surrogate (half of a UTF-16 pair, with
+  // no other half), which no Rust string can: JSON carries it as "\ud800",
+  // Rust can't parse the message, and the whole paste would be lost. So
+  // lone surrogates are removed here first, as Rust removes what can't be
+  // seen, and the size is measured after. toWellFormed() would put U+FFFD
+  // in their place, a visible character, so the replace below is used. It
+  // runs on every paste: isWellFormed() would skip it for most, but needs
+  // Safari 16.4 (macOS 13.3), and the minimum is macOS 13 (D155).
+  // A pair is matched first and kept, so only a lone half is taken.
+  const wellFormed = (s) => s.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]|[\uD800-\uDFFF]/g, (m) => (m.length === 2 ? m : ""));
   document.addEventListener("paste", (e) => {
     e.preventDefault();
     e.stopImmediatePropagation();
-    const text = e.clipboardData ? e.clipboardData.getData("text/plain") : "";
+    const text = wellFormed(e.clipboardData ? e.clipboardData.getData("text/plain") : "");
     if (!text) return;
-    const max = window.ubLimits.maxPaste;
+    const max = window.makoLimits.maxPaste;
     if (new TextEncoder().encode(text).length > max) {
-      window.ub.notice("Paste refused: it is larger than " + max / (1024 * 1024) + " MB.");
+      showNotice("Paste refused: it is larger than " + max / (1024 * 1024) + " MB.");
       return;
     }
-    send({ type: "paste", data: text });
+    send({ type: "paste", data: text, bracketed: term.modes.bracketedPasteMode });
   }, true);
 
   // Dropped files and links are ignored (D7).
@@ -78,24 +103,25 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
   const decoder = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
 
   // Called by Rust.
-  window.ub = {
+  window.mako = {
     // Each write is acknowledged once drawn, so the shell's output is paced
     // to what the view can draw.
     write(b64) {
       const bytes = decoder(b64);
       term.write(bytes, () => send({ type: "ack", bytes: bytes.length }));
     },
-    pasteAccepted() { term.scrollToBottom(); },
-    notice(text) {
-      notice.textContent = text;
-      notice.hidden = false;
-    },
+    pasted() { term.scrollToBottom(); },
     focus() { term.focus(); },
+    // The setting Terminal: Option as Meta (D180, D166): xterm.js reads it
+    // on the Mac only, where Option otherwise types characters.
+    optionAsMeta(on) { term.options.macOptionIsMeta = on === true; },
   };
 
   new ResizeObserver(fitSize).observe(document.getElementById("term"));
+  // The page takes no focus itself: the browser gives the keyboard to the
+  // active viewer alone, a terminal once its page is ready (main.md,
+  // "Terminal messages"; D176, O16).
   send({ type: "ready" });
-  term.focus();
 })();
 </script>
 </body>

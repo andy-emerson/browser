@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Refused</title>
+<style>
+/* The error page (D141): ours, never a website's. Greys only, no colour
+   (tests/no_colour.rs reads this page). What it says comes from the
+   browser as data (window.makoRefusal, set by its setup script) and is set
+   as text, never as markup. */
+:root { --bg: #f4f4f4; --text: #1e1e1e; --muted: #5e5e5e; --icon: #5e5e5e; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #232323; --text: #ededed; --muted: #a8a8a8; --icon: #a8a8a8; }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+  font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, system-ui, sans-serif; }
+main { max-width: 600px; margin: 0 auto; padding: 72px 24px 24px; }
+svg { width: 40px; height: 40px; fill: none; stroke: var(--icon); stroke-width: 2; stroke-linecap: round; }
+h1 { margin: 20px 0 12px; font-size: 24px; font-weight: 600; line-height: 1.25; }
+#address { margin: 0 0 12px; font: 14px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", monospace;
+  overflow-wrap: anywhere; user-select: text; }
+#reason { margin: 0; color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5v.01"/></svg>
+  <h1 id="heading"></h1>
+  <p id="address"></p>
+  <p id="reason"></p>
+</main>
+<script>
+"use strict";
+(() => {
+  const refusal = window.makoRefusal || {};
+  const text = (id, value) => { document.getElementById(id).textContent = typeof value === "string" ? value : ""; };
+  text("heading", refusal.heading);
+  text("address", refusal.address);
+  text("reason", refusal.reason);
+  // Nothing dropped on this page is taken (the browser refuses a drag from
+  // outside before the page sees it); this keeps one started in the page
+  // from being dropped on it.
+  for (const ev of ["dragover", "drop"]) document.addEventListener(ev, (e) => e.preventDefault(), true);
+  window.ipc.postMessage(JSON.stringify({ type: "ready" }));
+})();
+</script>
+</body>
+</html>

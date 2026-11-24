@@ -1,13 +1,17 @@
 // The terminal page's test hook, built into test-hooks builds only
 // (src/wrapper/mod.md, build_terminal). It runs as part of the page's setup script,
-// before the page's own scripts, and gives the page a window.ub.screen()
+// before the page's own scripts, and gives the page a window.mako.screen()
 // that returns the terminal's text (every line of its buffer, scrollback
-// included), for the integration tests to read.
+// included), for the integration tests to read. It also tells the browser
+// when the page's notice comes on screen, with a message that isn't a
+// terminal message ({"type":"test-notice"}), so the browser drops it and
+// logs it as ipc-dropped, with the page and its length: the page's one
+// notice, for a paste that is too large, never reaches Rust otherwise.
 //
 // The page keeps its terminal to itself, so this reaches it by watching two
 // globals being set. xterm.js defines window.Terminal when it loads; it is
 // replaced with a subclass that remembers the terminal the page makes.
-// The page then sets window.ub; screen is added to that object as it is
+// The page then sets window.mako; screen is added to that object as it is
 // set. Both are accessor properties on window, so the page's own plain
 // assignments go through them unchanged.
 "use strict";
@@ -26,14 +30,14 @@
       };
     },
   });
-  let ub;
-  Object.defineProperty(window, "ub", {
+  let mako;
+  Object.defineProperty(window, "mako", {
     configurable: true,
-    get() { return ub; },
+    get() { return mako; },
     set(value) {
-      ub = value;
-      if (ub) {
-        ub.screen = function () {
+      mako = value;
+      if (mako) {
+        mako.screen = function () {
           if (!made) return "";
           const lines = [];
           const buf = made.buffer.active;
@@ -42,5 +46,14 @@
         };
       }
     },
+  });
+  // The notice element is in the page's body, which comes after this
+  // script; it is watched once the document is parsed.
+  document.addEventListener("DOMContentLoaded", () => {
+    const notice = document.getElementById("notice");
+    if (!notice) return;
+    new MutationObserver(() => {
+      if (!notice.hidden) window.ipc.postMessage(JSON.stringify({ type: "test-notice" }));
+    }).observe(notice, { attributes: true, attributeFilter: ["hidden"] });
   });
 })();

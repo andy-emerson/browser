@@ -1,16 +1,16 @@
 [package]
-name = "untitled-browser"
+name = "mako-browser"
 version = "0.1.0"
 edition = "2021"
-license = "UNLICENSED"
+license = "MIT OR Apache-2.0"
 publish = false
 
 [lib]
-name = "untitled"
+name = "mako"
 path = "src/roots/lib.rs"
 
 [[bin]]
-name = "untitled-browser"
+name = "mako-browser"
 path = "src/roots/main.rs"
 
 [features]
@@ -39,6 +39,10 @@ libc = "0.2"
 gtk = "0.18"
 webkit2gtk = { version = "=2.0.2", features = ["v2_40"] }
 webkit2gtk-sys = "=2.0.2"
+# The click guard's messages from the page's script are JavaScriptCore
+# values (src/wrapper/linux.md, "The guard at the widget"). Already in the
+# tree through webkit2gtk.
+javascriptcore-rs = "=1.1.2"
 # The block lists' downloads (src/wrapper/linux.md, "Downloading"). Already
 # in the tree through webkit2gtk.
 soup3 = "0.5"
@@ -52,7 +56,8 @@ block2 = "0.6"
 dispatch2 = "0.3"
 # NSWorkspace's wake notification (wrapper/macos.md, "Waking from sleep"),
 # and the dialogs drawn over a page (wrapper/macos.md, "Dialogs": their
-# panel refuses drags and holds the page's gesture recognizers); already
+# panel refuses drags and holds the page's gesture recognizers), and the
+# dividers' cursor (wrapper/macos.md, "The divider"); already
 # in the tree through tao and wry. Only the features those need.
 objc2-app-kit = { version = "0.3", default-features = false, features = [
     "std",
@@ -62,6 +67,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSButton",
     "NSColor",
     "NSControl",
+    "NSCursor",
     "NSDragging",
     "NSEvent",
     "NSFont",
@@ -75,6 +81,10 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSView",
     "NSWindow",
 ] }
+# The menu bar: an app menu and an Edit menu (wrapper/macos.md, "The menu
+# bar"; B40). Tauri's, made for tao 0.37 and wry 0.57. Its default feature
+# is the GTK backend, which macOS doesn't build; none are turned on.
+muda = { version = "0.21.2", default-features = false }
 
 [dev-dependencies]
 regex = "1"

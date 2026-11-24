@@ -1,0 +1,6 @@
+<!doctype html><meta charset="utf-8"><title>u</title><body style="background:#3a3">
+<script>
+const path = Array.from({length: 24}, (_, i) => `segment${i}-of-a-long-address`).join('/');
+const url = `https://www.example.com/${path}?utm_source=newsletter&utm_medium=email&utm_campaign=autumn-sale-2026&session=0123456789abcdef0123456789abcdef&ref=front-page-banner-left`;
+window.addEventListener('load', () => setTimeout(() => alert(url), 300));
+</script>

@@ -1,0 +1,239 @@
+# The Linux wrapper: tests
+
+The tests of what the link menu's replacement (`replace_downloads`, under
+"Downloading from the link menu") does to a menu, without a window or a
+page: WebKitGTK's menus and items are plain objects, made here as WebKit
+makes them, with its stock actions. What a chosen item does in the
+browser, through WebKit's own menu, is the `link-menu-download`
+scenario's (`tests/integration/run.py`). These tests are the body of the
+`tests` module inside `wrapper::linux`, so `super::*` is this module,
+private items included.
+
+```rust
+use super::*;
+use std::sync::mpsc;
+use std::sync::{Mutex, OnceLock};
+use webkit2gtk::{ContextMenu, ContextMenuAction, ContextMenuExt, ContextMenuItem, ContextMenuItemExt};
+```
+
+## One thread for GTK
+
+The bindings let GTK's objects be made only on the thread that set GTK up,
+and each test runs on a thread of its own. So the tests hand their work to
+one thread kept for it, which sets GTK up once. `cargo test` runs with no
+display, where `gtk::init` fails after setting up all of GTK but the
+display; the bindings are then told GTK is set up
+(`gtk::set_initialized`), since nothing here draws. A test's failure on
+that thread is handed back to the test, which fails with it.
+
+```rust
+type Job = Box<dyn FnOnce() + Send>;
+type Done = mpsc::Sender<std::thread::Result<()>>;
+
+fn on_gtk_thread(job: impl FnOnce() + Send + 'static) {
+    static JOBS: OnceLock<Mutex<mpsc::Sender<(Job, Done)>>> = OnceLock::new();
+    let jobs = JOBS.get_or_init(|| {
+        let (send, receive) = mpsc::channel::<(Job, Done)>();
+        std::thread::spawn(move || {
+            if gtk::init().is_err() {
+                unsafe { gtk::set_initialized() };
+            }
+            for (job, done) in receive {
+                let _ = done.send(std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)));
+            }
+        });
+        Mutex::new(send)
+    });
+    let (done, result) = mpsc::channel();
+    jobs.lock().unwrap().send((Box::new(job), done)).unwrap();
+    if let Err(panic) = result.recv().unwrap() {
+        std::panic::resume_unwind(panic);
+    }
+}
+```
+
+`menu_of` is a menu of WebKit's stock items, in order. `shape` is what a
+menu holds, in order: each item's stock action, and for one of ours (a
+`Custom` item) its action's name. `addresses` gives an address to each of
+the given Download actions and none to the others. `chosen` collects the
+addresses the replacements download, as `download` is called with them.
+
+```rust
+fn menu_of(actions: &[ContextMenuAction]) -> ContextMenu {
+    let menu = ContextMenu::new();
+    for &a in actions {
+        menu.append(&ContextMenuItem::from_stock_action(a));
+    }
+    menu
+}
+
+fn shape(menu: &ContextMenu) -> Vec<(ContextMenuAction, Option<String>)> {
+    menu.items()
+        .iter()
+        .map(|i| {
+            let name = (i.stock_action() == ContextMenuAction::Custom).then(|| i.gaction().unwrap().name().to_string());
+            (i.stock_action(), name)
+        })
+        .collect()
+}
+
+fn addresses(given: &'static [(ContextMenuAction, &'static str)]) -> impl Fn(ContextMenuAction) -> Option<String> {
+    move |action| given.iter().find(|(a, _)| *a == action).map(|(_, s)| s.to_string())
+}
+
+type Chosen = Rc<RefCell<Vec<String>>>;
+
+fn chosen() -> (Chosen, Rc<dyn Fn(String)>) {
+    let got = Rc::new(RefCell::new(Vec::new()));
+    let to = got.clone();
+    (got, Rc::new(move |a| to.borrow_mut().push(a)))
+}
+```
+
+## Each item downloads its own address
+
+WebKitGTK files a menu's actions by name when it shows the menu, so two
+items whose actions share a name both run the one filed last (B61, the
+review of T22: over a link wrapping an image, Download Linked File
+downloaded the image; the reviewer's probe showed it in WebKitGTK and that
+distinct names fix it). So every replacement's action has a name of its
+own. The control: choosing each replacement downloads its own address,
+which holds by the action objects alone, whatever their names.
+
+```rust
+#[test]
+fn each_replaced_item_has_an_action_of_its_own_name() {
+    on_gtk_thread(|| {
+        use ContextMenuAction::*;
+        let menu = menu_of(&[OpenLink, DownloadLinkToDisk, CopyLinkToClipboard, OpenImageInNewWindow,
+                             DownloadImageToDisk, DownloadVideoToDisk, DownloadAudioToDisk]);
+        let (got, download) = chosen();
+        replace_downloads(&menu, addresses(&[(DownloadLinkToDisk, "https://l.test/link"),
+                                             (DownloadImageToDisk, "https://l.test/image"),
+                                             (DownloadVideoToDisk, "https://l.test/video"),
+                                             (DownloadAudioToDisk, "https://l.test/audio")]), download);
+        let names: Vec<String> = shape(&menu).into_iter().filter_map(|(_, n)| n).collect();
+        assert_eq!(names.len(), 4, "four replacements: {:?}", shape(&menu));
+        let distinct: HashSet<&String> = names.iter().collect();
+        assert_eq!(distinct.len(), 4, "each replacement's action has its own name: {names:?}");
+        for item in menu.items().iter().filter(|i| i.stock_action() == Custom) {
+            item.gaction().unwrap().activate(None);
+        }
+        assert_eq!(*got.borrow(), ["https://l.test/link", "https://l.test/image", "https://l.test/video",
+                                   "https://l.test/audio"], "control: each downloads its own address");
+    });
+}
+```
+
+## Removed items don't move the rest
+
+An item whose address can't be had is removed, with nothing in its place
+(B61, the review of T22), so every later item is a place nearer the top
+than it was. Each replacement still takes the place of the item it
+replaces, among the rest in their order. Two removals ahead of a
+replacement are needed to see it: a replacement put back one place too far
+lands just after its own item, which is then removed, so one removal
+alone leaves the order as it should be.
+
+```rust
+#[test]
+fn a_replacement_takes_its_items_place_after_items_removed_above_it() {
+    on_gtk_thread(|| {
+        use ContextMenuAction::*;
+        let menu = menu_of(&[DownloadLinkToDisk, DownloadImageToDisk, OpenLink, DownloadVideoToDisk,
+                             CopyVideoLinkToClipboard, OpenVideoInNewWindow]);
+        let (_, download) = chosen();
+        replace_downloads(&menu, addresses(&[(DownloadVideoToDisk, "https://l.test/video")]), download);
+        let actions: Vec<ContextMenuAction> = shape(&menu).into_iter().map(|(a, _)| a).collect();
+        assert_eq!(actions, [OpenLink, Custom, CopyVideoLinkToClipboard, OpenVideoInNewWindow],
+                   "the two without an address removed, the video's replaced in its place: {:?}", shape(&menu));
+    });
+}
+```
+
+## A dialog's words go into its view broken, and whole
+
+The view's buffer is filled with a page's words broken into lines
+(`fill_words`), with nothing cut: the words come already capped, and
+the box may add its own in front (the leave question), which must not
+push the end of the page's words out. A text buffer needs no display, so
+this runs on the GTK thread. This fails if the buffer holds the words
+unbroken, or with anything cut or changed besides the breaks.
+
+```rust
+#[test]
+fn a_dialogs_words_go_into_its_view_broken_and_whole() {
+    on_gtk_thread(|| {
+        let buffer = gtk::TextBuffer::new(None::<&gtk::TextTagTable>);
+        let page = crate::ui::dialog_text(&format!("{} {}", "w".repeat(150), "x/".repeat(2_000)));
+        let words = format!("Are you sure you want to leave this page?\n\n{page}");
+        fill_words(&buffer, &words);
+        let (start, end) = buffer.bounds();
+        let held = buffer.text(&start, &end, true).map(|t| t.to_string()).unwrap_or_default();
+        assert_eq!(held, crate::ui::dialog_lines(&words));
+        assert!(held.contains("w\nw"), "the words are broken in the view");
+        assert_eq!(held.replace('\n', ""), words.replace('\n', ""), "and nothing is cut");
+        assert!(held.replace('\n', "").ends_with(&page), "the page's own words are all there, to their end");
+    });
+}
+```
+
+## A key GTK reports is its chord (D166, M5 part 2 T4)
+
+`chord_of` turns the key GTK reports (its keyval, its hardware keycode
+and its modifier state) into the UI's `Chord`, which `ui::command` reads
+(`linux.md`, "The keys"). A letter is its lower case, with Shift a
+modifier of its own. Any ASCII character the layout gives is that
+character (its keysym, as GTK's accelerators match), wherever its key
+is: Dvorak's T (keycode 45) is T, and Dvorak's `,` (at the US W,
+keycode 25) is `,`, so Ctrl+`,` there is no Close row (review round 3);
+Shift+`[` is `{` with Shift, which no command uses. A character that
+isn't ASCII (a Cyrillic or Greek letter) is the key at the same place on
+a US keyboard, by its keycode, so Ctrl and the key where T is are New
+row on a Cyrillic layout (round 2), and Cyrillic `т`, at the US N
+(keycode 57), is N, not T. Shift+Tab, which X reports as `ISO_Left_Tab`, is Tab with Shift; Alt
+is GDK's Mod1 and Super is ⌘'s place (`command`); the modifiers that
+don't change what a key is (Num Lock, Caps Lock, the pointer's buttons)
+are left out. A key that is only a modifier, or none the commands use, is
+none. GDK's keyval functions need no display. The keycodes are X's (the
+evdev code plus 8): 28 is T, 34 is `[`, 46 is L. This fails if Ctrl+Shift+T
+reads as anything but T with Ctrl and Shift, an ASCII character is read
+by its key's US place (Dvorak's `,` as W), a Cyrillic letter isn't its
+key's place, Ctrl+Shift+Tab isn't Tab, Num Lock
+makes a key no command, or a lone modifier is a chord.
+
+```rust
+#[test]
+fn a_gdk_key_is_its_chord() {
+    use crate::ui::{Chord, Key, Mods};
+    use gdk::keys::constants as keys;
+    use gdk::ModifierType as M;
+    let mods = |ctrl, shift, alt, command| Mods { ctrl, shift, alt, command };
+    let cases = [
+        (keys::t, 28, M::CONTROL_MASK, Some(Chord { key: Key::Char('t'), mods: mods(true, false, false, false) })),
+        (keys::T, 28, M::CONTROL_MASK | M::SHIFT_MASK, Some(Chord { key: Key::Char('t'), mods: mods(true, true, false, false) })),
+        (keys::t, 45, M::CONTROL_MASK, Some(Chord { key: Key::Char('t'), mods: mods(true, false, false, false) })),
+        (keys::Cyrillic_ie, 28, M::CONTROL_MASK, Some(Chord { key: Key::Char('t'), mods: mods(true, false, false, false) })),
+        (keys::Cyrillic_IE, 28, M::CONTROL_MASK | M::SHIFT_MASK, Some(Chord { key: Key::Char('t'), mods: mods(true, true, false, false) })),
+        (keys::Cyrillic_de, 46, M::CONTROL_MASK, Some(Chord { key: Key::Char('l'), mods: mods(true, false, false, false) })),
+        (keys::braceleft, 34, M::CONTROL_MASK | M::SHIFT_MASK, Some(Chord { key: Key::Char('{'), mods: mods(true, true, false, false) })),
+        (keys::comma, 25, M::CONTROL_MASK, Some(Chord { key: Key::Char(','), mods: mods(true, false, false, false) })),
+        (keys::Cyrillic_te, 57, M::CONTROL_MASK, Some(Chord { key: Key::Char('n'), mods: mods(true, false, false, false) })),
+        (keys::Tab, 23, M::CONTROL_MASK, Some(Chord { key: Key::Tab, mods: mods(true, false, false, false) })),
+        (keys::ISO_Left_Tab, 23, M::CONTROL_MASK | M::SHIFT_MASK, Some(Chord { key: Key::Tab, mods: mods(true, true, false, false) })),
+        (keys::Escape, 9, M::empty(), Some(Chord { key: Key::Escape, mods: Mods::default() })),
+        (keys::Left, 113, M::MOD1_MASK, Some(Chord { key: Key::Left, mods: mods(false, false, true, false) })),
+        (keys::Right, 114, M::MOD1_MASK | M::MOD2_MASK, Some(Chord { key: Key::Right, mods: mods(false, false, true, false) })),
+        (keys::Home, 110, M::MOD1_MASK | M::LOCK_MASK, Some(Chord { key: Key::Home, mods: mods(false, false, true, false) })),
+        (keys::r, 27, M::CONTROL_MASK | M::BUTTON1_MASK, Some(Chord { key: Key::Char('r'), mods: mods(true, false, false, false) })),
+        (keys::t, 28, M::SUPER_MASK, Some(Chord { key: Key::Char('t'), mods: mods(false, false, false, true) })),
+        (keys::bracketleft, 34, M::CONTROL_MASK, Some(Chord { key: Key::Char('['), mods: mods(true, false, false, false) })),
+        (keys::Control_L, 37, M::CONTROL_MASK, None),
+        (keys::Shift_L, 50, M::empty(), None),
+        (keys::F5, 71, M::empty(), None),
+    ];
+    for (keyval, keycode, state, want) in cases {
+        assert_eq!(chord_of(keyval, keycode, state), want, "{keyval:?} {keycode} {state:?}");
+    }
+}
+```

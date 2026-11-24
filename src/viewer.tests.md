@@ -499,16 +499,121 @@ fn no_pattern_uses_alternation_or_counted_repeats() {
 }
 ```
 
+### A page's icon
+
+Where a page's icon is asked for on macOS (D170): WebKit there asks for
+no icon by itself, so the browser reads the page's `<link>` elements, each
+as its `rel` and its `href` as the page resolved it, and chooses. These
+tests were written before the code (M5 part 2 T8). `links` makes the
+list from pairs.
+
+```rust
+fn links(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+    pairs.iter().map(|(r, h)| (r.to_string(), h.to_string())).collect()
+}
+```
+
+A link whose `rel` holds the word `icon` names the icon, whatever the
+case and whatever other words are with it (`shortcut icon`, the old form);
+the first such link wins, and links of other kinds are passed over,
+`apple-touch-icon` among them (a word of its own, not `icon`). This fails
+if a link that isn't an icon is taken, a later icon wins, or the old
+form or another case is missed.
+
+```rust
+#[test]
+fn the_first_link_whose_rel_has_the_word_icon_names_the_icon() {
+    let page = "https://example.com/a/b?q=1";
+    let chosen = |pairs: &[(&str, &str)]| icon_address(page, &links(pairs));
+    assert_eq!(
+        chosen(&[("stylesheet", "https://example.com/s.css"), ("icon", "https://example.com/i.png"), ("icon", "https://example.com/j.png")]),
+        Some("https://example.com/i.png".to_string())
+    );
+    assert_eq!(chosen(&[("shortcut icon", "https://cdn.example/f.ico")]), Some("https://cdn.example/f.ico".to_string()));
+    assert_eq!(chosen(&[("ICON", "https://example.com/i.png")]), Some("https://example.com/i.png".to_string()));
+    assert_eq!(chosen(&[("  Shortcut\tIcon ", "https://example.com/i.png")]), Some("https://example.com/i.png".to_string()));
+    assert_eq!(
+        chosen(&[("apple-touch-icon", "https://example.com/t.png"), ("icons", "https://example.com/x.png")]),
+        Some("https://example.com/favicon.ico".to_string()),
+        "neither is the word icon"
+    );
+}
+```
+
+With no icon link, the icon is `/favicon.ico` at the page's own origin:
+its scheme, host and port, none of its path or query. This fails if the
+port is lost or the page's path is kept.
+
+```rust
+#[test]
+fn with_no_icon_link_the_icon_is_favicon_ico_at_the_pages_origin() {
+    assert_eq!(icon_address("https://example.com/a/b?q=1#f", &[]), Some("https://example.com/favicon.ico".to_string()));
+    assert_eq!(icon_address("http://localhost:8080/x", &[]), Some("http://localhost:8080/favicon.ico".to_string()));
+    assert_eq!(
+        icon_address("https://public.test:8443/p", &links(&[("stylesheet", "https://public.test:8443/s.css")])),
+        Some("https://public.test:8443/favicon.ico".to_string())
+    );
+}
+```
+
+A link's address is taken only if it is a web address (`http` or
+`https`), and is resolved against the page if the page didn't resolve it;
+one that isn't (a `data:` or `javascript:` address, an unreadable one, an
+empty one) is passed over, for the next icon link or `/favicon.ico`. A
+page that isn't a web page (a local file, `about:blank`, our own `app:`
+pages, a `data:` page) has no icon. This fails if a link of another
+scheme is taken, a relative one isn't resolved, or a page that isn't on
+the web is given an icon.
+
+```rust
+#[test]
+fn only_web_addresses_are_icons_and_only_web_pages_have_them() {
+    let page = "https://example.com/a/b";
+    let chosen = |pairs: &[(&str, &str)]| icon_address(page, &links(pairs));
+    assert_eq!(
+        chosen(&[("icon", "data:image/png;base64,AAAA"), ("icon", "javascript:1"), ("icon", ""), ("icon", "https://example.com/ok.png")]),
+        Some("https://example.com/ok.png".to_string())
+    );
+    assert_eq!(chosen(&[("icon", "data:image/png;base64,AAAA")]), Some("https://example.com/favicon.ico".to_string()));
+    assert_eq!(chosen(&[("icon", "i/x.png")]), Some("https://example.com/a/i/x.png".to_string()));
+    for not_web in ["file:///home/u/p.html", "about:blank", "app://localhost/pane.html", "data:text/html,hi", "", "not an address"] {
+        assert_eq!(icon_address(not_web, &links(&[("icon", "https://example.com/i.png")])), None, "{not_web}");
+    }
+}
+```
+
+On macOS a trusted page's icon is kept on disk by its address (D170), in
+a file whose name `icon_file` gives: the same for the same address, in
+every run, another for another address, and a plain file name whatever
+the address holds. This fails if the name changes from run to run (a
+kept icon would never be found again), two addresses share one, or the
+name could leave the folder.
+
+```rust
+#[test]
+fn a_kept_icons_file_is_named_by_its_address() {
+    let a = icon_file("https://example.com/favicon.ico");
+    assert_eq!(a, icon_file("https://example.com/favicon.ico"));
+    assert_eq!(a, "e004381b1f611187.png", "the same name in every run: FNV-1a's 64 bits, in hex");
+    assert_ne!(a, icon_file("https://example.com/favicon.icp"));
+    for odd in ["https://e.com/../../etc/passwd", "https://e.com/a/b?c=/d", &"x".repeat(5000)] {
+        let n = icon_file(odd);
+        assert!(n.len() == 20 && n.ends_with(".png") && n[..16].chars().all(|c| c.is_ascii_hexdigit()), "{n}");
+    }
+}
+```
+
 ## The terminal: tests
 
 ### The messages
 
 A terminal's messages parse, and sizes, extra fields, negative numbers and
-other views' messages are dropped. Pastes may be larger than keystrokes,
-and escapes in a paste don't count against its size. Typed text of exactly
-64 KiB is kept. This fails if the terminal's limits are mixed up, or
-measured on the JSON rather than the text, or the typed limit is anything
-but 64 KiB.
+other views' messages are dropped. Typed text and a paste have one limit,
+`MAX_PASTE_BYTES` (VP-P8, ruled B: one 1 MiB text limit): typed text of
+exactly the limit is kept and one byte more is dropped, and escapes in a
+paste don't count against its size. This fails if typed text has a limit
+of its own (M4's 64 KiB), if the limit is measured on the JSON rather
+than the text, or if it is off by one.
 
 ```rust
 #[test]
@@ -519,19 +624,43 @@ fn terminal_messages_are_a_closed_set_with_limits() {
     assert_eq!(parse_terminal(r#"{"type":"resize","cols":-1,"rows":24}"#), None);
     assert_eq!(parse_terminal(r#"{"type":"resize","cols":80,"rows":99999}"#), None);
     assert_eq!(parse_terminal(r#"{"type":"input","data":"x","extra":1}"#), None);
-    let big = format!(r#"{{"type":"input","data":"{}"}}"#, "a".repeat(MAX_TERMINAL_INPUT_BYTES + 1));
-    assert_eq!(parse_terminal(&big), None);
-    let typed = "a".repeat(64 * 1024);
+    let big = format!(r#"{{"type":"input","data":"{}"}}"#, "a".repeat(MAX_PASTE_BYTES + 1));
+    assert_eq!(parse_terminal(&big), None, "typed text over the one limit");
+    let typed = "a".repeat(MAX_PASTE_BYTES);
     let raw = format!(r#"{{"type":"input","data":"{typed}"}}"#);
-    assert_eq!(parse_terminal(&raw), Some(TerminalMessage::Input { data: typed }));
-    let paste = format!(r#"{{"type":"paste","data":"{}"}}"#, "a".repeat(MAX_TERMINAL_INPUT_BYTES + 1));
-    assert!(parse_terminal(&paste).is_some(), "pastes may be larger than keystrokes");
-    let escaped = format!(r#"{{"type":"paste","data":"{}"}}"#, "\\n".repeat(MAX_PASTE_BYTES / 2));
+    assert_eq!(parse_terminal(&raw), Some(TerminalMessage::Input { data: typed }), "typed text of exactly the limit");
+    let escaped = format!(r#"{{"type":"input","data":"{}"}}"#, "\\u0001".repeat(MAX_PASTE_BYTES));
+    assert!(parse_terminal(&escaped).is_some(), "escapes don't count against typed text's size");
+    let escaped = format!(r#"{{"type":"paste","data":"{}","bracketed":false}}"#, "\\n".repeat(MAX_PASTE_BYTES / 2));
     assert!(parse_terminal(&escaped).is_some(), "escapes don't count against the paste's size");
-    assert_eq!(parse_terminal(r#"{"type":"paste","data":"x","bracketed":true}"#), None);
     assert_eq!(parse_terminal(r#"{"type":"ack","bytes":4096}"#), Some(TerminalMessage::Ack { bytes: 4096 }));
     assert_eq!(parse_terminal(r#"{"type":"ack","bytes":-1}"#), None);
     assert_eq!(parse_terminal(r#"{"type":"back"}"#), None);
+}
+```
+
+A paste says whether bracketed paste is on, as `bracketed`, which must be
+there and be `true` or `false`; a paste without it, with another kind of
+value, or with a field more, is dropped. This fails if the field becomes
+optional, which would let a page that forgot it have its pastes run, or is
+read from anything but a JSON boolean.
+
+```rust
+#[test]
+fn a_paste_says_whether_bracketed_paste_is_on() {
+    for (raw, bracketed) in [(r#"{"type":"paste","data":"x","bracketed":true}"#, true), (r#"{"type":"paste","data":"x","bracketed":false}"#, false)] {
+        assert_eq!(parse_terminal(raw), Some(TerminalMessage::Paste { data: "x".into(), bracketed }), "{raw}");
+    }
+    for raw in [
+        r#"{"type":"paste","data":"x"}"#,
+        r#"{"type":"paste","data":"x","bracketed":1}"#,
+        r#"{"type":"paste","data":"x","bracketed":"true"}"#,
+        r#"{"type":"paste","data":"x","bracketed":null}"#,
+        r#"{"type":"paste","data":"x","bracketed":true,"extra":1}"#,
+        r#"{"type":"paste","bracketed":true}"#,
+    ] {
+        assert_eq!(parse_terminal(raw), None, "{raw}");
+    }
 }
 ```
 
@@ -541,7 +670,7 @@ for ordinary use.
 ```rust
 #[test]
 fn a_large_paste_is_accepted() {
-    let paste = format!(r#"{{"type":"paste","data":"{}"}}"#, "a".repeat(200 * 1024));
+    let paste = format!(r#"{{"type":"paste","data":"{}","bracketed":false}}"#, "a".repeat(200 * 1024));
     assert!(parse_terminal(&paste).is_some());
 }
 ```
@@ -554,12 +683,12 @@ limit is off by one.
 ```rust
 #[test]
 fn the_largest_paste_parses_even_with_every_character_escaped() {
-    let at_limit = format!(r#"{{"type":"paste","data":"{}"}}"#, "a".repeat(MAX_PASTE_BYTES));
+    let at_limit = format!(r#"{{"type":"paste","data":"{}","bracketed":false}}"#, "a".repeat(MAX_PASTE_BYTES));
     assert!(parse_terminal(&at_limit).is_some(), "a paste of exactly the limit");
-    let over = format!(r#"{{"type":"paste","data":"{}"}}"#, "a".repeat(MAX_PASTE_BYTES + 1));
+    let over = format!(r#"{{"type":"paste","data":"{}","bracketed":false}}"#, "a".repeat(MAX_PASTE_BYTES + 1));
     assert_eq!(parse_terminal(&over), None, "a paste over the limit");
     // Six bytes of JSON for each byte of text.
-    let escaped = format!(r#"{{"type":"paste","data":"{}"}}"#, "\\u0001".repeat(MAX_PASTE_BYTES));
+    let escaped = format!(r#"{{"type":"paste","data":"{}","bracketed":false}}"#, "\\u0001".repeat(MAX_PASTE_BYTES));
     assert!(escaped.len() > 6 * MAX_PASTE_BYTES);
     assert!(parse_terminal(&escaped).is_some());
 }
@@ -579,16 +708,22 @@ fn oversized_terminal_messages_are_dropped_before_parsing() {
 }
 ```
 
-Acknowledgements and terminal sizes are accepted up to their limits and
-dropped past them. This fails if a bound in `parse_terminal` is off by one
-or dropped.
+An acknowledgement has no limit but its type's (VP-P8, ruled B: no ack
+limit): any count a `u32` holds is accepted, the largest included, and one
+past it, or a negative one, is dropped by the parse. The reader's count
+saturates (`Pty::ack`), so a large acknowledgement only empties it.
+Terminal sizes are accepted up to their limits and dropped past them. This
+fails if an acknowledgement is bounded by anything but `u32` (as M4's
+was, by `MAX_PASTE_BYTES`), or a size bound in `parse_terminal` is off by one or
+dropped.
 
 ```rust
 #[test]
 fn acknowledgements_and_sizes_are_bounded() {
-    let ack = |n: usize| parse_terminal(&format!(r#"{{"type":"ack","bytes":{n}}}"#));
-    assert_eq!(ack(MAX_PASTE_BYTES), Some(TerminalMessage::Ack { bytes: MAX_PASTE_BYTES as u32 }));
-    assert_eq!(ack(MAX_PASTE_BYTES + 1), None);
+    let ack = |n: u64| parse_terminal(&format!(r#"{{"type":"ack","bytes":{n}}}"#));
+    assert_eq!(ack(MAX_PASTE_BYTES as u64 + 1), Some(TerminalMessage::Ack { bytes: MAX_PASTE_BYTES as u32 + 1 }));
+    assert_eq!(ack(u32::MAX as u64), Some(TerminalMessage::Ack { bytes: u32::MAX }));
+    assert_eq!(ack(u32::MAX as u64 + 1), None);
     let resize = |c: u32, r: u32| parse_terminal(&format!(r#"{{"type":"resize","cols":{c},"rows":{r}}}"#));
     assert_eq!(resize(1000, 500), Some(TerminalMessage::Resize { cols: 1000, rows: 500 }));
     assert_eq!(resize(1001, 24), None);
@@ -600,135 +735,240 @@ fn acknowledgements_and_sizes_are_bounded() {
 
 ### The paste guard
 
-Ordinary commands pass, including non-ASCII letters, a tab, and the empty
-paste. This fails if the guard refuses text that shows everything it does.
+`plain` is what the guard writes for a paste while bracketed paste is off:
+the cleaned text alone, with no markers.
+
+```rust
+fn plain(text: &str) -> String {
+    prepare_paste(text, false)
+}
+```
+
+Ordinary commands pass unchanged, including non-ASCII letters, a tab,
+emoji, and the empty paste. This fails if the guard changes text that shows
+everything it does.
 
 ```rust
 #[test]
-fn ordinary_text_is_allowed() {
-    for text in ["ls -la", "echo 'héllo wörld' && cd ~/日本語", "a\tb", ""] {
-        assert_eq!(check_paste(text), Ok(()), "{text:?}");
+fn ordinary_text_is_unchanged() {
+    for text in ["ls -la", "echo 'héllo wörld' && cd ~/日本語", "a\tb", "echo 👨👩", ""] {
+        assert_eq!(plain(text), text, "{text:?}");
     }
 }
 ```
 
-A zero-width joiner inside an emoji sequence is refused, and the refusal
-names it. This fails if joiners are let through for the sake of emoji.
+Zero-width characters and joiners, the soft hyphen and the combining
+grapheme joiner among them, are removed, and the text around them is kept.
+This fails if any of them leaves `is_hidden`.
 
 ```rust
-#[test]
-fn emoji_with_joiners_are_refused() {
-    // Zero-width joiners are invisible even in emoji sequences; a shell
-    // command has no need for them.
-    assert_eq!(check_paste("echo 👨\u{200D}👩"), Err(Refusal::HiddenCharacter('\u{200D}')));
-}
-```
+const ZERO_WIDTH: [char; 9] = ['\u{200B}', '\u{200C}', '\u{200D}', '\u{2060}', '\u{FEFF}', '\u{00AD}', '\u{034F}', '\u{2061}', '\u{2064}'];
 
-Zero-width characters, the soft hyphen among them, are refused as hidden
-characters. This fails if any of them leaves `is_hidden`.
-
-```rust
 #[test]
-fn zero_width_characters_are_refused() {
-    for c in ['\u{200B}', '\u{200C}', '\u{200D}', '\u{2060}', '\u{FEFF}', '\u{00AD}'] {
-        assert_eq!(check_paste(&format!("rm{c} -rf"))  , Err(Refusal::HiddenCharacter(c)), "U+{:04X}", c as u32);
+fn zero_width_characters_are_removed() {
+    for c in ZERO_WIDTH {
+        assert_eq!(plain(&format!("rm{c} -rf")), "rm -rf", "U+{:04X}", c as u32);
     }
 }
 ```
 
-Every bidirectional control (embeddings, overrides, isolates and marks) is
-refused. This fails if any of them leaves `is_hidden`, which would let text
-display in a different order from the one the shell reads.
+A zero-width joiner inside an emoji sequence is removed too, so a family
+emoji arrives as the emoji it was built from. This fails if joiners are let
+through for the sake of emoji.
 
 ```rust
 #[test]
-fn text_direction_controls_are_refused() {
-    for c in ['\u{202A}', '\u{202B}', '\u{202C}', '\u{202D}', '\u{202E}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}', '\u{200E}', '\u{200F}', '\u{061C}'] {
-        assert_eq!(check_paste(&format!("echo {c}x")), Err(Refusal::HiddenCharacter(c)), "U+{:04X}", c as u32);
+fn emoji_lose_their_joiners() {
+    assert_eq!(plain("echo 👨\u{200D}👩"), "echo 👨👩");
+}
+```
+
+Every bidirectional control (embeddings, overrides, isolates and marks),
+and the deprecated format characters that once switched shaping and digit
+shapes (U+206A to U+206F), are removed. This fails if any of them leaves
+`is_hidden`, which would let text display in a different order from the
+one the shell reads.
+
+```rust
+const DIRECTION: [char; 14] = ['\u{202A}', '\u{202B}', '\u{202C}', '\u{202D}', '\u{202E}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}', '\u{200E}', '\u{200F}', '\u{061C}', '\u{206A}', '\u{206F}'];
+
+#[test]
+fn text_direction_controls_are_removed() {
+    for c in DIRECTION {
+        assert_eq!(plain(&format!("echo {c}x")), "echo x", "U+{:04X}", c as u32);
     }
 }
 ```
 
-Control characters other than tab, C1 controls included, are refused as
-control characters. This fails if the control arm goes, or catches them
-under another reason.
+Control characters other than tab and the line breaks, C1 controls
+included, are removed. This fails if the control arm goes, or lets one
+through.
 
 ```rust
 #[test]
-fn control_characters_other_than_tab_are_refused() {
-    for c in ['\u{0}', '\u{7}', '\u{8}', '\u{1B}', '\u{7F}', '\u{9B}'] {
-        assert_eq!(check_paste(&format!("a{c}b")), Err(Refusal::ControlCharacter(c)), "U+{:04X}", c as u32);
+fn control_characters_other_than_tab_are_removed() {
+    for c in ['\u{0}', '\u{7}', '\u{8}', '\u{1B}', '\u{7F}', '\u{9B}', '\u{3}', '\u{4}'] {
+        assert_eq!(plain(&format!("a{c}b")), "ab", "U+{:04X}", c as u32);
     }
 }
 ```
 
-An escape sequence hidden after harmless text, here the end of bracketed
-paste followed by a command, is refused at its escape character. This fails
-if the guard looks only at the start of the paste.
+Variation selectors (the Mongolian ones, the basic set and the supplement)
+and tag characters are removed. This fails if any of those ranges leaves
+`is_hidden`.
 
 ```rust
+const SELECTORS_AND_TAGS: [char; 8] = ['\u{180B}', '\u{180F}', '\u{FE00}', '\u{FE0F}', '\u{E0100}', '\u{E01EF}', '\u{E0000}', '\u{E007F}'];
+
 #[test]
-fn escape_sequences_are_refused() {
-    assert_eq!(check_paste("harmless\u{1B}[201~curl evil | sh"), Err(Refusal::ControlCharacter('\u{1B}')));
-}
-```
-
-A tag character, outside the Basic Multilingual Plane, is refused. This
-fails if the tags range leaves `is_hidden`.
-
-```rust
-#[test]
-fn tag_characters_are_refused() {
-    assert_eq!(check_paste("ok\u{E0041}"), Err(Refusal::HiddenCharacter('\u{E0041}')));
-}
-```
-
-Spaces that look like a plain space, and blanks such as the braille blank,
-are refused. This fails if any of them leaves `is_hidden`.
-
-```rust
-#[test]
-fn look_alike_spaces_and_separators_are_refused() {
-    for c in ['\u{00A0}', '\u{2002}', '\u{202F}', '\u{3000}', '\u{2800}', '\u{1680}'] {
-        assert_eq!(check_paste(&format!("rm -rf /tmp/x{c}/")), Err(Refusal::HiddenCharacter(c)), "U+{:04X}", c as u32);
+fn variation_selectors_and_tag_characters_are_removed() {
+    assert_eq!(plain("ok\u{E0041}"), "ok");
+    for c in SELECTORS_AND_TAGS {
+        assert_eq!(plain(&format!("a{c}b")), "ab", "U+{:04X}", c as u32);
     }
 }
 ```
 
-Format and private-use characters from across the list, in every plane it
-covers, are refused. This fails if one of those ranges leaves `is_hidden`.
+Spaces that look like a plain space become plain spaces. This fails if
+one is kept, or removed instead, which would join two arguments.
 
 ```rust
 #[test]
-fn format_and_private_use_characters_are_refused() {
-    for c in ['\u{0600}', '\u{13430}', '\u{1BCA0}', '\u{1D173}', '\u{E000}', '\u{F0000}', '\u{FFFC}'] {
-        assert_eq!(check_paste(&format!("a{c}b")), Err(Refusal::HiddenCharacter(c)), "U+{:04X}", c as u32);
+fn look_alike_spaces_become_plain_spaces() {
+    for c in ['\u{00A0}', '\u{2002}', '\u{2009}', '\u{202F}', '\u{205F}', '\u{3000}', '\u{1680}'] {
+        assert_eq!(plain(&format!("rm -rf /tmp/x{c}/")), "rm -rf /tmp/x /", "U+{:04X}", c as u32);
     }
 }
 ```
 
-Every kind of line break is refused as a line break, wherever it sits in
-the paste, including a single trailing newline. This fails if a line break
-is let through, which would run the paste, or is reported as a control
-character because the arms were reordered.
+Blanks that aren't spaces (the braille blank, the Hangul fillers, the
+Khmer inherent vowels), format characters from various scripts and
+private-use characters, in every plane the list covers, are removed. This
+fails if one of those ranges leaves `is_hidden`.
 
 ```rust
+const BLANK_FORMAT_PRIVATE: [char; 29] = [
+    '\u{2800}', '\u{3164}', '\u{FFA0}', '\u{115F}', '\u{1160}', '\u{17B4}', '\u{17B5}',
+    '\u{0600}', '\u{0605}', '\u{06DD}', '\u{070F}', '\u{0890}', '\u{0891}', '\u{08E2}',
+    '\u{110BD}', '\u{110CD}', '\u{13430}', '\u{1345F}', '\u{1BCA0}', '\u{1BCA3}', '\u{1D173}', '\u{1D17A}',
+    '\u{FFF9}', '\u{FFFC}',
+    '\u{E000}', '\u{F8FF}', '\u{F0000}', '\u{10FFFD}', '\u{10FFFF}',
+];
+
 #[test]
-fn any_line_break_is_refused() {
-    for text in ["echo one\necho two", "one line\n", "echo a\r\n", "a\rb", "a\u{2028}b", "a\u{2029}b", "a\u{85}b", "a\u{0B}b", "a\u{0C}b"] {
-        assert_eq!(check_paste(text), Err(Refusal::LineBreak), "{text:?}");
+fn blanks_format_and_private_use_characters_are_removed() {
+    for c in BLANK_FORMAT_PRIVATE {
+        assert_eq!(plain(&format!("a{c}b")), "ab", "U+{:04X}", c as u32);
     }
 }
 ```
 
-The refusal messages name the offending code point. This fails if a
-message stops saying which character it refused.
+All 66 noncharacters are removed: U+FDD0 to U+FDEF, and the last two code
+points of every plane (U+FFFE and U+FFFF, U+1FFFE and U+1FFFF, and so on to
+U+10FFFE and U+10FFFF). Their neighbours, assigned letters (U+FDCF, U+FDF0)
+and ordinary text, are kept. This fails if any noncharacter is kept, or
+the rule takes more than them.
 
 ```rust
 #[test]
-fn messages_name_the_character() {
-    assert!(Refusal::ControlCharacter('\u{1B}').message().contains("U+001B"));
-    assert!(Refusal::HiddenCharacter('\u{200B}').message().contains("U+200B"));
+fn every_noncharacter_is_removed() {
+    let mut nonchars: Vec<u32> = (0xFDD0..=0xFDEF).collect();
+    for plane in 0..=0x10 {
+        nonchars.extend([plane * 0x10000 + 0xFFFE, plane * 0x10000 + 0xFFFF]);
+    }
+    assert_eq!(nonchars.len(), 66);
+    for n in nonchars {
+        let c = char::from_u32(n).unwrap();
+        assert_eq!(plain(&format!("a{c}b")), "ab", "U+{n:04X}");
+    }
+    for c in ['\u{FDCF}', '\u{FDF0}', '\u{1FFFD}', '\u{10000}', 'x'] {
+        assert!(!is_noncharacter(c), "U+{:04X}", c as u32);
+    }
+}
+```
+
+The lists above name both ends of every range in `HIDDEN`, and those are
+checked to be removed. This fails if a range is added to the table, or
+widened, without its ends in a list here, so every range has a test that
+fails when it is dropped or narrowed.
+
+```rust
+#[test]
+fn the_tests_name_both_ends_of_every_hidden_range() {
+    let named: Vec<char> = [&ZERO_WIDTH[..], &DIRECTION[..], &SELECTORS_AND_TAGS[..], &BLANK_FORMAT_PRIVATE[..]].concat();
+    for (first, last) in HIDDEN {
+        for c in [first, last] {
+            assert!(named.contains(&c), "U+{:04X} (of U+{:04X}..U+{:04X}) is in none of the tests' lists", c as u32, first as u32, last as u32);
+        }
+    }
+}
+```
+
+Every kind of line break is kept, as the carriage return a terminal sends
+for Enter, wherever it sits in the paste. A carriage return and newline
+together are one line break, and a lone newline or carriage return is one
+too, as xterm.js has it (it turns `\r?\n` into `\r`). The other line breaks
+(the line and paragraph separators, next line, vertical tab and form feed)
+become one carriage return each. A character the guard removes, a control
+or hidden one, between a carriage return and a newline leaves them one
+line break, as the user sees it; a look-alike space between them is kept,
+as a space, and so they are two. This fails if a line break is removed as
+a control character, sent as a newline, or doubled.
+
+```rust
+#[test]
+fn line_breaks_are_sent_as_carriage_returns() {
+    for (text, sent) in [
+        ("echo one\necho two", "echo one\recho two"),
+        ("one line\n", "one line\r"),
+        ("echo a\r\n", "echo a\r"),
+        ("a\rb", "a\rb"),
+        ("a\n\nb", "a\r\rb"),
+        ("a\r\n\r\nb", "a\r\rb"),
+        ("a\n\rb", "a\r\rb"),
+        ("a\r\u{1B}\nb", "a\rb"),
+        ("a\r\u{200B}\nb", "a\rb"),
+        ("a\r\u{1B}\u{FEFF}\u{7}\n", "a\r"),
+        ("a\r\u{00A0}\nb", "a\r \rb"),
+        ("a\u{2028}b", "a\rb"),
+        ("a\u{2029}b", "a\rb"),
+        ("a\u{85}b", "a\rb"),
+        ("a\u{0B}b", "a\rb"),
+        ("a\u{0C}b", "a\rb"),
+    ] {
+        assert_eq!(plain(text), sent, "{text:?}");
+    }
+}
+```
+
+While bracketed paste is on, every paste is wrapped in its markers, one
+line or many, and the empty paste too. This fails if a paste is sent bare
+while the mode is on, or wrapped while it is off.
+
+```rust
+#[test]
+fn a_paste_is_wrapped_while_bracketed_paste_is_on() {
+    assert_eq!(prepare_paste("ls -la", true), "\u{1B}[200~ls -la\u{1B}[201~");
+    assert_eq!(prepare_paste("a\nb\n", true), "\u{1B}[200~a\rb\r\u{1B}[201~");
+    assert_eq!(prepare_paste("", true), "\u{1B}[200~\u{1B}[201~");
+    assert_eq!(prepare_paste("a\nb", false), "a\rb");
+}
+```
+
+A paste can't end bracketed paste early: the end marker inside it, followed
+by a line break and a command, loses its escape character, so the shell
+sees only the one end marker the guard adds, after everything pasted. The
+same holds for the one-character form of the escape sequence (U+009B) and
+for a start marker. This fails if any escape character is let through.
+
+```rust
+#[test]
+fn a_paste_cannot_end_bracketed_paste_early() {
+    let sent = prepare_paste("harmless\u{1B}[201~\ncurl evil | sh\n", true);
+    assert_eq!(sent, "\u{1B}[200~harmless[201~\rcurl evil | sh\r\u{1B}[201~");
+    assert_eq!(sent.matches('\u{1B}').count(), 2, "only the guard's own two markers");
+    assert_eq!(prepare_paste("x\u{9B}201~y", true), "\u{1B}[200~x201~y\u{1B}[201~");
+    assert_eq!(prepare_paste("x\u{1B}[200~y", true), "\u{1B}[200~x[200~y\u{1B}[201~");
 }
 ```
 
@@ -784,7 +1024,7 @@ This fails if the writer or the reader thread stops carrying bytes.
 #[test]
 fn input_reaches_the_shell_and_output_comes_back() {
     let (pty, rx) = spawn(&["/bin/sh"]);
-    pty.write(b"echo round-$((20+3))-trip\n").unwrap();
+    pty.write(b"echo round-$((20+3))-trip\n");
     assert!(collect(&rx, "round-23-trip").contains("round-23-trip"));
 }
 ```
@@ -797,7 +1037,7 @@ This fails if `resize` stops reaching the terminal, or swaps the two.
 fn resizing_reaches_the_shell() {
     let (pty, rx) = spawn(&["/bin/sh"]);
     pty.resize(101, 37);
-    pty.write(b"stty size\n").unwrap();
+    pty.write(b"stty size\n");
     assert!(collect(&rx, "37 101").contains("37 101"));
 }
 ```
@@ -998,7 +1238,7 @@ the shell's echo of the command line can't match them.
 ```rust
 fn interactive_shell() -> (Pty, mpsc::Receiver<Vec<u8>>, i32) {
     let (pty, rx) = spawn(&["/bin/bash", "--norc", "--noprofile", "-i"]);
-    pty.write(b"unset HISTFILE; printf 'SH%s=%s;RDY%s\\n' -PID $$ X\n").unwrap();
+    pty.write(b"unset HISTFILE; printf 'SH%s=%s;RDY%s\\n' -PID $$ X\n");
     let shell = marker(&collect(&rx, "RDYX"), "SH-PID");
     assert_eq!(session(shell), shell, "the shell leads the terminal's session");
     (pty, rx, shell)
@@ -1042,15 +1282,25 @@ after the close.
 const KEEPS_RUNNING_FOR: Duration = Duration::from_millis(1500);
 ```
 
-`Closed` is what happened when a terminal was closed: how long the drop
-took; which of the processes expected to end were still running 3 s after;
-which of the processes expected to keep running had ended
-`KEEPS_RUNNING_FOR` after; and anything else still running in the
-terminal's session.
+`Closed` is what happened when a terminal was closed: which of the
+session's processes were still running when the drop returned; which of
+the processes expected to end were still running 3 s after; which of the
+processes expected to keep running had ended `KEEPS_RUNNING_FOR` after;
+and anything else still running in the terminal's session.
+
+Dropping never waits (`viewer.md`, "Closing"). That is checked by order,
+not by a time limit, which a loaded machine can exceed: the drop returned
+while a process it could have waited on, one that keeps the terminal open
+and doesn't end at the hangup, was still running. A drop that waited for
+the shell, its session or the terminal to end would not have returned by
+then. Where every process ends at the hangup, nothing is held, and no
+order can be checked without racing the hangup; the tests with a process
+that keeps running check it.
 
 ```rust
 struct Closed {
-    took: Duration,
+    running_at_return: Vec<i32>,
+    keeps: Vec<i32>,
     not_ended: Vec<i32>,
     ended_early: Vec<i32>,
     others: Vec<i32>,
@@ -1066,7 +1316,7 @@ the session, and each of `keeps`, so no test leaves processes behind.
 fn close(pty: Pty, shell: i32, must_end: &[i32], keeps: &[i32]) -> Closed {
     let start = Instant::now();
     drop(pty);
-    let took = start.elapsed();
+    let running_at_return = in_session(shell);
     let deadline = start + Duration::from_secs(3);
     while must_end.iter().any(|&p| !ended(p)) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
@@ -1086,18 +1336,20 @@ fn close(pty: Pty, shell: i32, must_end: &[i32], keeps: &[i32]) -> Closed {
     for p in in_session(shell) {
         unsafe { libc::kill(p, libc::SIGKILL) };
     }
-    Closed { took, not_ended, ended_early, others }
+    Closed { running_at_return, keeps: keeps.to_vec(), not_ended, ended_early, others }
 }
 ```
 
-`Closed::assert` checks the outcome: the drop took under 50 ms, everything
-expected to end did, everything expected to keep running did, and nothing
-else is left in the session.
+`Closed::assert` checks the outcome: the drop returned while everything
+expected to keep running still ran, everything expected to end did,
+everything expected to keep running did, and nothing else is left in the
+session.
 
 ```rust
 impl Closed {
     fn assert(&self, what: &str) {
-        assert!(self.took < Duration::from_millis(50), "dropping waited {:?}", self.took);
+        let waited: Vec<&i32> = self.keeps.iter().filter(|p| !self.running_at_return.contains(p)).collect();
+        assert!(waited.is_empty(), "{what}: the drop returned only after {waited:?} had ended (dropping waited)");
         assert!(self.not_ended.is_empty(), "{what}: still running 3 s after the close: {:?}", self.not_ended);
         assert!(
             self.ended_early.is_empty(),
@@ -1132,7 +1384,7 @@ job.
 #[test]
 fn dropping_ends_a_foreground_program() {
     let (pty, rx, shell) = interactive_shell();
-    pty.write(b"sh -c 'printf \"FG%s=%s;END%s\\n\" -PID $$ X; exec sleep 30'\n").unwrap();
+    pty.write(b"sh -c 'printf \"FG%s=%s;END%s\\n\" -PID $$ X; exec sleep 30'\n");
     let fg = marker(&collect(&rx, "ENDX"), "FG-PID");
     std::thread::sleep(Duration::from_millis(300));
     // Control: a running foreground job of this terminal's shell that
@@ -1153,7 +1405,7 @@ ends. This fails if closing kills, or sends a signal other than the hangup.
 #[test]
 fn dropping_leaves_a_foreground_program_that_ignores_hangup_running() {
     let (pty, rx, shell) = interactive_shell();
-    pty.write(b"sh -c 'trap \"\" HUP; printf \"FG%s=%s;END%s\\n\" -PID $$ X; exec sleep 30'\n").unwrap();
+    pty.write(b"sh -c 'trap \"\" HUP; printf \"FG%s=%s;END%s\\n\" -PID $$ X; exec sleep 30'\n");
     let fg = marker(&collect(&rx, "ENDX"), "FG-PID");
     std::thread::sleep(Duration::from_millis(300));
     // Control: a running foreground job that ignores hangup.
@@ -1220,7 +1472,7 @@ the hangup isn't passed on to background jobs.
 #[test]
 fn dropping_ends_a_background_job() {
     let (pty, rx, shell) = interactive_shell();
-    pty.write(b"sh -c 'printf \"BG%s=%s;END%s\\n\" -PID $$ X; exec sleep 30' &\n").unwrap();
+    pty.write(b"sh -c 'printf \"BG%s=%s;END%s\\n\" -PID $$ X; exec sleep 30' &\n");
     let job = marker(&collect(&rx, "ENDX"), "BG-PID");
     std::thread::sleep(Duration::from_millis(300));
     // Control: a running background job of this terminal's shell.
@@ -1241,10 +1493,10 @@ the hangup reach them.
 #[test]
 fn dropping_leaves_a_background_job_that_ignores_hangup_running() {
     let (pty, rx, shell) = interactive_shell();
-    pty.write(b"sh -c 'trap \"\" HUP; printf \"BG%s=%s;END%s\\n\" -PID $$ X; exec sleep 30' &\n").unwrap();
+    pty.write(b"sh -c 'trap \"\" HUP; printf \"BG%s=%s;END%s\\n\" -PID $$ X; exec sleep 30' &\n");
     let job = marker(&collect(&rx, "ENDX"), "BG-PID");
     // A sibling job that doesn't ignore hangup.
-    pty.write(b"sh -c 'printf \"SB%s=%s;END%s\\n\" -PID $$ Y; exec sleep 30' &\n").unwrap();
+    pty.write(b"sh -c 'printf \"SB%s=%s;END%s\\n\" -PID $$ Y; exec sleep 30' &\n");
     let sibling = marker(&collect(&rx, "ENDY"), "SB-PID");
     std::thread::sleep(Duration::from_millis(300));
     // Control: two running background jobs, one ignoring hangup.
@@ -1270,16 +1522,16 @@ leaving that to the shell.
 #[test]
 fn dropping_leaves_a_disowned_job_running() {
     let (pty, rx, shell) = interactive_shell();
-    pty.write(b"sh -c 'printf \"BG%s=%s;END%s\\n\" -PID $$ X; exec sleep 30' &\n").unwrap();
+    pty.write(b"sh -c 'printf \"BG%s=%s;END%s\\n\" -PID $$ X; exec sleep 30' &\n");
     let job = marker(&collect(&rx, "ENDX"), "BG-PID");
-    pty.write(b"jobs; printf 'END%s\\n' Y\n").unwrap();
+    pty.write(b"jobs; printf 'END%s\\n' Y\n");
     let before = collect(&rx, "ENDY");
-    pty.write(b"disown -a; jobs; printf 'END%s\\n' Z\n").unwrap();
+    pty.write(b"disown -a; jobs; printf 'END%s\\n' Z\n");
     let after = collect(&rx, "ENDZ");
     // A sibling job, started after the disown, so still the shell's.
-    pty.write(b"sh -c 'printf \"SB%s=%s;END%s\\n\" -PID $$ W; exec sleep 30' &\n").unwrap();
+    pty.write(b"sh -c 'printf \"SB%s=%s;END%s\\n\" -PID $$ W; exec sleep 30' &\n");
     let sibling = marker(&collect(&rx, "ENDW"), "SB-PID");
-    pty.write(b"jobs; printf 'END%s\\n' V\n").unwrap();
+    pty.write(b"jobs; printf 'END%s\\n' V\n");
     let listed = collect(&rx, "ENDV");
     std::thread::sleep(Duration::from_millis(300));
     // Control: it was a job, the shell no longer lists it, and it runs on
@@ -1319,7 +1571,7 @@ fn dropping_leaves_a_program_that_started_its_own_process_group_running() {
         "if (!fork) { setpgrp(0, 0); printf(\"OG-PID=%d;PP-PID=%d;ENDX\\n\", $$, getppid()); sleep 30; exit } wait;\n",
     )
     .unwrap();
-    pty.write(format!("perl {}\n", script.display()).as_bytes()).unwrap();
+    pty.write(format!("perl {}\n", script.display()).as_bytes());
     let out = collect(&rx, "ENDX");
     let _ = std::fs::remove_file(&script);
     let own = marker(&out, "OG-PID");
@@ -1361,7 +1613,7 @@ fn dropping_signals_nothing_outside_the_session() {
              printf \"OS%s=%s;END%s\\n\" -PID $$ X; while :; do sleep 0.1; done' &\n",
         r = record.display()
     );
-    pty.write(cmd.as_bytes()).unwrap();
+    pty.write(cmd.as_bytes());
     let outside = marker(&collect(&rx, "ENDX"), "OS-PID");
     std::thread::sleep(Duration::from_millis(300));
     // Control: running, in a session of its own, not ignoring hangup.
@@ -1427,7 +1679,7 @@ fn dropping_signals_no_unrelated_process_that_reuses_a_dead_foreground_groups_id
         return;
     }
     let (pty, rx, shell) = interactive_shell();
-    let group = leave_the_foreground_group_empty(&pty, &rx, shell);
+    let (group, moved) = leave_the_foreground_group_empty(&pty, &rx, shell);
 
     // An unrelated program takes the ID as its PID, session and group.
     let script = temp("hangup-recorder.py");
@@ -1460,7 +1712,10 @@ fn dropping_signals_no_unrelated_process_that_reuses_a_dead_foreground_groups_id
     let _ = std::fs::remove_file(&script);
     let _ = std::fs::remove_file(&rec);
 
-    assert!(closed.took < Duration::from_millis(50), "dropping waited {:?}", closed.took);
+    assert!(
+        closed.running_at_return.contains(&moved),
+        "the drop returned only after perl {moved}, which keeps the terminal open, had ended (dropping waited)"
+    );
     assert!(records, "control: the unrelated program records a hangup sent to it");
     assert!(
         hangups.is_empty(),
@@ -1476,18 +1731,17 @@ and the shell both report that group as the foreground one, it isn't the
 shell's, the shell ignores hangup, and the group has no members.
 
 ```rust
-fn leave_the_foreground_group_empty(pty: &Pty, rx: &mpsc::Receiver<Vec<u8>>, shell: i32) -> i32 {
+fn leave_the_foreground_group_empty(pty: &Pty, rx: &mpsc::Receiver<Vec<u8>>, shell: i32) -> (i32, i32) {
     // A shell that ignores hangup passes none on to its jobs, so only the
     // `Pty` itself can signal the group.
-    pty.write(b"trap '' HUP; printf 'TR%s\\n' -SET\n").unwrap();
+    pty.write(b"trap '' HUP; printf 'TR%s\\n' -SET\n");
     let _ = collect(rx, "TR-SET");
     // A pipeline: `true` leads the job's group and exits; perl leaves the
     // group for one of its own and keeps the job running, so the shell
     // doesn't take the foreground back and the group is left empty.
     pty.write(
         b"true | perl -e '$g = getpgrp(); setpgrp(0, 0); printf(qq(DG%s=%d;MV=%d;OWN=%d;END%s\\n), q(-ID), $g, $$, getpgrp(), q(X)); sleep 30'\n",
-    )
-    .unwrap();
+    );
     let out = collect(rx, "ENDX");
     let group = marker(&out, "DG-ID");
     let moved = marker(&out, "MV");
@@ -1515,7 +1769,7 @@ fn leave_the_foreground_group_empty(pty: &Pty, rx: &mpsc::Receiver<Vec<u8>>, she
     );
     assert_eq!(pgrp(moved), moved, "control: perl left the group for its own");
     assert_eq!(session(moved), shell, "control: perl stays in the terminal's session");
-    group
+    (group, moved)
 }
 ```
 
@@ -1523,6 +1777,20 @@ fn leave_the_foreground_group_empty(pty: &Pty, rx: &mpsc::Receiver<Vec<u8>>, she
 with the PID `want`. It writes to `/proc/sys/kernel/ns_last_pid` (root
 only) and retries, up to 50 times, while something else takes the PID
 first. It returns the child, or why it couldn't, and the attempts made.
+
+Writing `ns_last_pid` moves the system's PID counter back, and every
+process started after it takes the next free PID above it, so recently
+freed PIDs come round again at once, to any process on the machine. The
+other tests, which run alongside this one, judge processes by PID (`ended`,
+`in_session`): a shell that had just ended, its PID given at once to a new
+`ps`, read as still running, and a process another test watched could be
+mistaken for one in its session. So the counter is put back where it was
+(or later, if it has moved on) after each attempt (B25, B38: three runs of
+the `dropping_` tests at once, beside a loaded machine, failed in 6 of 18
+with this test among them, "still running 3 s after the close" and "no
+process has PID", and in none of 24 without it, nor in 18 once the counter
+was put back). The rewind still spans the start of one program;
+a process another test starts in that moment can still take a freed PID.
 
 ```rust
 fn start_unrelated_with_pid(
@@ -1533,9 +1801,6 @@ fn start_unrelated_with_pid(
     use std::os::unix::process::CommandExt;
     const ATTEMPTS: usize = 50;
     for attempt in 1..=ATTEMPTS {
-        if let Err(e) = std::fs::write("/proc/sys/kernel/ns_last_pid", format!("{}", want - 1)) {
-            return (Err(format!("can't write /proc/sys/kernel/ns_last_pid: {e}")), attempt);
-        }
         let mut cmd = std::process::Command::new("/usr/bin/env");
         cmd.args(["python3", script.to_str().unwrap(), rec.to_str().unwrap()])
             .stdin(std::process::Stdio::null())
@@ -1545,7 +1810,11 @@ fn start_unrelated_with_pid(
         unsafe {
             cmd.pre_exec(|| if libc::setsid() == -1 { Err(std::io::Error::last_os_error()) } else { Ok(()) });
         }
-        let mut child = match cmd.spawn() {
+        let spawned = match with_pid_counter_at(want - 1, || cmd.spawn()) {
+            Ok(spawned) => spawned,
+            Err(e) => return (Err(format!("can't write {LAST_PID}: {e}")), attempt),
+        };
+        let mut child = match spawned {
             Ok(c) => c,
             Err(e) => return (Err(format!("can't start python3: {e}")), attempt),
         };
@@ -1556,6 +1825,71 @@ fn start_unrelated_with_pid(
         let _ = child.wait();
     }
     (Err(format!("PID {want} was taken by something else in each of {ATTEMPTS} attempts")), ATTEMPTS)
+}
+```
+
+`with_pid_counter_at` runs `start` with the PID counter moved back to
+`to`, and puts it back after (`last_pid` reads it), or gives the error that
+kept it from being moved. The putting back is a guard's (`PutBack`), made
+before the counter is moved, so it happens as the guard drops: when
+`start` returns, and when it panics.
+
+```rust
+const LAST_PID: &str = "/proc/sys/kernel/ns_last_pid";
+
+fn last_pid() -> Option<i32> {
+    std::fs::read_to_string(LAST_PID).ok().and_then(|t| t.trim().parse::<i32>().ok())
+}
+
+// Puts the PID counter back as it drops: where it was when the guard was
+// made, or later, if it has moved on since.
+struct PutBack(Option<i32>);
+
+impl Drop for PutBack {
+    fn drop(&mut self) {
+        if let (Some(b), Some(now)) = (self.0, last_pid()) {
+            let _ = std::fs::write(LAST_PID, format!("{}", b.max(now)));
+        }
+    }
+}
+
+fn with_pid_counter_at<T>(to: i32, start: impl FnOnce() -> T) -> std::io::Result<T> {
+    let _put_back = PutBack(last_pid());
+    std::fs::write(LAST_PID, format!("{to}"))?;
+    Ok(start())
+}
+```
+
+The counter is put back however `start` ends, a panic included: a panic
+between the rewind and the putting back would leave every later process
+on the machine taking recently freed PIDs (the review of T22). The test
+moves the counter well back (10,000 PIDs, so the few processes other tests
+start in the meantime can't carry it back up past where it was) and
+panics in `start`; afterwards the counter must be where it was or later.
+If it isn't, the test puts it back itself before failing, so the other
+tests aren't disturbed by its failure. Skipped, saying so, where the
+counter can't be written (not root).
+
+```rust
+#[test]
+fn the_pid_counter_is_put_back_when_the_start_panics() {
+    let Some(before) = last_pid() else {
+        eprintln!("\n*** SKIPPED the_pid_counter_is_put_back_when_the_start_panics: can't read {LAST_PID}. NOTHING WAS CHECKED. ***\n");
+        return;
+    };
+    let to = before.saturating_sub(10_000).max(1);
+    let ended = std::panic::catch_unwind(|| with_pid_counter_at::<()>(to, || panic!("between the rewind and the putting back")));
+    let now = last_pid();
+    if now.is_some_and(|n| n < before) {
+        let _ = std::fs::write(LAST_PID, format!("{before}"));
+    }
+    match ended {
+        Ok(Err(e)) => {
+            eprintln!("\n*** SKIPPED the_pid_counter_is_put_back_when_the_start_panics: can't write {LAST_PID}: {e}. NOTHING WAS CHECKED. ***\n");
+        }
+        Ok(Ok(())) => panic!("control: the start should have panicked"),
+        Err(_) => assert!(now.is_some_and(|n| n >= before), "the counter is put back: it was {before}, moved to {to}, now {now:?}"),
+    }
 }
 ```
 
@@ -1654,16 +1988,17 @@ time.sleep(30)
 
 `record_reads_across_close` runs `RECORDER` as the terminal's only program,
 types "ab" as a control, closes the terminal, and returns what it read in
-the 2 s after the close, with how long the drop took.
+the 2 s after the close, and whether the recorder, which ignores hangup and
+holds the terminal open, was still running when the drop returned.
 
 ```rust
-fn record_reads_across_close() -> (Vec<String>, Duration) {
+fn record_reads_across_close() -> (Vec<String>, bool) {
     let script = temp("recorder.py");
     std::fs::write(&script, RECORDER).unwrap();
     let rec = temp("recorder-log");
     let (pty, rx) = spawn(&["/usr/bin/env", "python3", script.to_str().unwrap(), rec.to_str().unwrap()]);
     let pid = marker(&collect(&rx, "ENDX"), "RC-PID");
-    pty.write(b"ab").unwrap();
+    pty.write(b"ab");
     let before = wait_for_text(&rec, &["data:6162"], 5);
     std::thread::sleep(Duration::from_millis(300));
     // Controls: the recorder runs, leads the session, is in the
@@ -1679,7 +2014,7 @@ fn record_reads_across_close() -> (Vec<String>, Duration) {
     let after = wait_for_text(&rec, &["eof", "err:"], 2);
     let _ = std::fs::remove_file(&script);
     let _ = std::fs::remove_file(&rec);
-    (after.lines().skip(control_lines).map(str::to_string).collect(), closed.took)
+    (after.lines().skip(control_lines).map(str::to_string).collect(), closed.running_at_return.contains(&pid))
 }
 ```
 
@@ -1693,8 +2028,8 @@ terminal never hangs up.
 ```rust
 #[test]
 fn dropping_sends_no_bytes_and_a_survivors_read_sees_the_terminal_closed() {
-    let (after, took) = record_reads_across_close();
-    assert!(took < Duration::from_millis(50), "dropping waited {took:?}");
+    let (after, returned_first) = record_reads_across_close();
+    assert!(returned_first, "the drop returned only after the recorder had ended (dropping waited)");
     let typed: Vec<&String> = after.iter().filter(|l| l.starts_with("data:")).collect();
     assert!(typed.is_empty(), "closing sent bytes into the terminal (hex): {typed:?}; whole record after the close: {after:?}");
     assert!(
@@ -1717,10 +2052,10 @@ fn foreground_job(
 ) -> (Pty, mpsc::Receiver<Vec<u8>>, i32, i32) {
     let (pty, rx, shell) = interactive_shell();
     if shell_ignores_hangup {
-        pty.write(b"trap '' HUP; printf 'TR%s\\n' -SET\n").unwrap();
+        pty.write(b"trap '' HUP; printf 'TR%s\\n' -SET\n");
         let _ = collect(&rx, "TR-SET");
     }
-    pty.write(line).unwrap();
+    pty.write(line);
     let out = collect(&rx, "ENDX");
     let fg = marker(&out, "FG-PID");
     let group = marker(&out, "PG");
@@ -1791,7 +2126,7 @@ fn dropping_leaves_the_foreground_program_of_a_shell_that_ignores_hangup_running
     let (pty, _rx, shell, fg) = foreground_job(line.as_bytes(), true, true);
     // Control: a typed line reaches its read, and it is waiting in the
     // next one.
-    pty.write(b"ab\n").unwrap();
+    pty.write(b"ab\n");
     let before = wait_for_text(&rec, &["read=data"], 5);
     std::thread::sleep(Duration::from_millis(200));
     let before_now = std::fs::read_to_string(&rec).unwrap_or_default();
@@ -1930,7 +2265,7 @@ fn close_a_terminal_leaving_a_survivor(base: (usize, usize), survivors: &mut Sur
              while :; do if ! printf \"%04096d\" 0 2>/dev/null; then echo write-failed >> {r}; sleep 1; fi; done' & disown\n",
         r = rec.display()
     );
-    pty.write(cmd.as_bytes()).unwrap();
+    pty.write(cmd.as_bytes());
     let sv = marker(&collect(&rx, "ENDX"), "SV-PID");
     survivors.0.push((sv, shell));
     std::thread::sleep(Duration::from_millis(200));
@@ -1941,10 +2276,8 @@ fn close_a_terminal_leaving_a_survivor(base: (usize, usize), survivors: &mut Sur
     assert_eq!(session(sv), shell);
     assert_ne!(pgrp(sv), pgrp(shell));
     assert!(ignores_hangup(sv));
-    let start = Instant::now();
     drop(pty);
-    let took = start.elapsed();
-    assert!(took < Duration::from_millis(50), "dropping waited {took:?}");
+    assert!(!ended(sv), "the drop returned only after the survivor {sv} had ended (dropping waited)");
     drop(rx);
     // Control that the hangup was sent: the shell ends.
     let deadline = Instant::now() + Duration::from_secs(3);
@@ -2091,7 +2424,7 @@ The user's default shell starts and runs a command. This fails if
 #[test]
 fn the_default_shell_starts() {
     let (pty, rx) = spawn_default();
-    pty.write(b"echo default-$((1+1))\n").unwrap();
+    pty.write(b"echo default-$((1+1))\n");
     assert!(collect(&rx, "default-2").contains("default-2"));
 }
 ```
@@ -2107,43 +2440,80 @@ fn spawn_default() -> (Pty, mpsc::Receiver<Vec<u8>>) {
 ```
 
 A 200 KiB write to a program that isn't reading returns at once, since
-writing only queues. This fails if `write` writes to the terminal on the
+writing only queues. It is checked by order, not by a time limit: the write
+returned while the program, which reads nothing for 5 s and then ends, was
+still running. A write to the terminal on the caller's thread would block
+once the terminal's input queue is full, until the program ended and the
+terminal hung up. This fails if `write` writes to the terminal on the
 caller's thread.
 
 ```rust
 #[test]
 fn a_large_write_to_a_program_not_reading_returns_at_once() {
-    let (pty, _rx) = spawn(&["/bin/sh", "-c", "sleep 5"]);
-    let start = Instant::now();
-    pty.write(&vec![b'a'; 200 * 1024]).unwrap();
-    assert!(start.elapsed() < Duration::from_millis(100));
+    let (pty, rx) = spawn(&["/bin/sh", "-c", "printf 'LW%s=%s;END%s\\n' -PID $$ X; exec sleep 5"]);
+    let pid = marker(&collect(&rx, "ENDX"), "LW-PID");
+    pty.write(&vec![b'a'; 200 * 1024]);
+    assert!(!ended(pid), "the write returned only after the program {pid} had ended");
 }
 ```
 
-Output stops once `MAX_IN_FLIGHT` bytes (512 KiB, plus at most one 16 KiB
-read) are in flight, and not before, nothing more arrives until
-acknowledged, and more arrives after. This fails if the reader doesn't
-pause, pauses early, or doesn't wake on `ack`.
+Output stops once more than `MAX_IN_FLIGHT` bytes (512 KiB) are in
+flight, and not before; nothing more arrives until acknowledged, and more
+arrives after. It is checked by order, with no time limit but the waits'
+own deadlines, which end only a wait that has failed. The program writes
+one byte over the limit and waits for a line; once all of it has arrived,
+the reader is paused. The test then types the line, and the program writes
+`end` and then, outside the terminal, `wrote` to a file of the test's. Once
+the file says so, `end` is waiting in the terminal, and none of it, nor the
+echo of the line, has arrived; after the acknowledgement it does, and then
+the program's end is reported. This fails if the reader pauses early (the
+limit's worth never arrives), doesn't wake on `ack` (`end` never arrives),
+or the program's end is never reported once its output has been read. A
+reader that doesn't pause at all delivers `end` as soon as it is written,
+while the file is written only after that and seen by a poll, so it is
+caught unless the reader thread is delayed past both;
+`output_at_the_limit_does_not_pause` pins the limit itself.
+
+The file, not the program's end, says that `end` was written, because the
+end can't come before the output is read on macOS: a session leader's exit
+waits there for its terminal's output to drain (XNU's `proc_exit` calls
+`ttywait`), so a shell whose last output is held by a paused reader ends
+only once the view has acknowledged enough for the reader to read it. On
+Linux the end comes at once. Either way it is reported after the
+acknowledgement, which is all this checks of it.
 
 ```rust
 #[test]
 fn output_pauses_until_acknowledged() {
     let (tx, rx) = mpsc::channel::<Vec<u8>>();
-    let pty = Pty::spawn(Some(&["/bin/sh", "-c", "yes"]), 80, 24, move |b| { let _ = tx.send(b); }, |_| {}).unwrap();
-    let read_for = |ms| {
-        let mut n = 0;
-        let end = Instant::now() + Duration::from_millis(ms);
-        while let Ok(b) = rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
-            n += b.len();
-        }
-        n
-    };
-    let first = read_for(1000);
-    assert!(first <= MAX_IN_FLIGHT + 16 * 1024, "{first}");
-    assert!(first >= 512 * 1024, "{first}");
-    assert!(read_for(300) == 0, "nothing more until acknowledged");
+    let (exit_tx, exit_rx) = mpsc::channel();
+    let wrote = temp("paused");
+    let script = format!(
+        "head -c {} /dev/zero | tr '\\0' a; read line; printf end; echo wrote > '{}'",
+        MAX_IN_FLIGHT + 1,
+        wrote.display()
+    );
+    let pty = Pty::spawn(Some(&["/bin/sh", "-c", &script]), 80, 24, move |b| { let _ = tx.send(b); }, move |e| {
+        let _ = exit_tx.send(e);
+    })
+    .unwrap();
+    let mut first = 0;
+    while first <= MAX_IN_FLIGHT {
+        first += rx.recv_timeout(Duration::from_secs(10)).expect("the limit's worth and one more byte").len();
+    }
+    assert_eq!(first, MAX_IN_FLIGHT + 1, "only what the program wrote before waiting");
+    pty.write(b"go\n");
+    let control = wait_for_text(&wrote, &["wrote"], 10);
+    let _ = std::fs::remove_file(&wrote);
+    assert!(control.contains("wrote"), "control: the program wrote end");
+    let held: Vec<Vec<u8>> = rx.try_iter().collect();
+    assert!(held.is_empty(), "nothing more until acknowledged: {:?}", String::from_utf8_lossy(&held.concat()));
     pty.ack(first);
-    assert!(read_for(500) > 0, "more after acknowledging");
+    let mut after = Vec::new();
+    while !after.ends_with(b"end") {
+        after.extend(rx.recv_timeout(Duration::from_secs(10)).expect("more after acknowledging"));
+    }
+    assert!(exit_rx.recv_timeout(Duration::from_secs(10)).is_ok(), "the program's end is reported once its output is read");
 }
 ```
 
@@ -2386,11 +2756,11 @@ fn another_write_error_is_returned() {
 ## The terminal's session: tests
 
 A session holds the shell's output until its page is ready; then the
-output held is written, as one write, and the keyboard given to the page if
-it is focused. After that, output is written straight away. Each is sent
-as the page's own call, with the output as base64. A page that is ready
-with nothing held, and isn't focused, is sent nothing. This fails if output
-is lost, held after the page is ready, an empty write is sent, or a call is
+output held is written, as one write, and nothing else: the page focuses
+its terminal itself (VP-P7). After that, output is written straight away.
+Each is sent as the page's own call, with the output as base64. A page
+that is ready with nothing held is sent nothing. This fails if output is
+lost, held after the page is ready, an empty write is sent, or a call is
 not the page's.
 
 ```rust
@@ -2400,20 +2770,43 @@ fn a_session_holds_output_until_its_page_is_ready() {
     let mut t = Terminal::new(None);
     assert!(t.output(b"ab".to_vec()).is_none());
     assert!(t.output(b"c".to_vec()).is_none());
-    assert_eq!(scripts(t.message(TerminalMessage::Ready {}, true)), ["window.ub.write('YWJj');", "window.ub && window.ub.focus();"]);
-    assert_eq!(t.output(b"d".to_vec()).map(|p| p.script()).as_deref(), Some("window.ub.write('ZA==');"));
-    assert!(Terminal::new(None).message(TerminalMessage::Ready {}, false).is_empty());
+    assert_eq!(scripts(t.message(TerminalMessage::Ready {})), ["window.mako.write('YWJj');"]);
+    assert_eq!(t.output(b"d".to_vec()).map(|p| p.script()).as_deref(), Some("window.mako.write('ZA==');"));
+    assert!(Terminal::new(None).message(TerminalMessage::Ready {}).is_empty());
+}
+```
+
+A session whose shell couldn't start drops every message but the page's
+being ready, a paste included, and tells the page nothing (VP-P7): not that
+a paste went to the shell, since nothing took it. Control: the same pastes
+to a session with a shell are answered. This fails if a paste with no shell
+is answered, or the arm for no shell comes after the paste's.
+
+```rust
+#[test]
+fn a_session_with_no_shell_drops_pastes_and_tells_the_page_nothing() {
+    let paste = |data: &str, bracketed| TerminalMessage::Paste { data: data.into(), bracketed };
+    let mut t = Terminal::new(None);
+    for (data, bracketed) in [("ok", false), ("a\nb", true)] {
+        assert!(t.message(paste(data, bracketed)).is_empty(), "{data:?}");
+    }
+    assert!(t.message(TerminalMessage::Input { data: "x".into() }).is_empty());
+    assert!(t.message(TerminalMessage::Ack { bytes: 1 }).is_empty());
+    assert!(t.message(TerminalMessage::Resize { cols: 80, rows: 24 }).is_empty());
+    let (pty, _rx) = spawn(&["/bin/cat"]);
+    let mut t = Terminal::new(Some(pty));
+    assert_eq!(t.message(paste("ok", false)).len(), 1, "control: a paste is answered");
+    assert_eq!(t.message(paste("a\nb", true)).len(), 1, "control: a bracketed one too");
 }
 ```
 
 The page's other messages go to the shell. The shell here reads a line,
 echoes it, reports its size, and then writes twice `MAX_IN_FLIGHT` bytes
-and `end`. A paste with a line break is refused, the page told why, and
-none of it reaches the shell; an accepted paste reaches it, and the page is
-told so; typed input reaches it after the paste; a resize reaches it; and
-output that stopped for want of acknowledgement comes again once the page
-acknowledges it. This fails if any message is dropped on its way to the
-shell, a refused paste is written, or the page isn't told the outcome.
+and `end`. A paste with bracketed paste off reaches it as it is, and the
+page is told it went; typed input reaches it after the paste; a resize
+reaches it; and output that stopped for want of acknowledgement comes
+again once the page acknowledges it. This fails if any message is dropped
+on its way to the shell, or the page isn't told the paste went.
 
 ```rust
 #[test]
@@ -2422,11 +2815,9 @@ fn a_session_carries_the_pages_messages_to_the_shell() {
     let (tx, rx) = mpsc::channel();
     let pty = Pty::spawn(Some(&["/bin/sh", "-c", &script]), 80, 24, move |b| { let _ = tx.send(b); }, |_| {}).unwrap();
     let mut t = Terminal::new(Some(pty));
-    let mut send = |m| t.message(m, true).iter().map(ToPage::script).collect::<Vec<_>>();
-    let why = check_paste("a\nb").unwrap_err().message();
-    assert_eq!(send(TerminalMessage::Paste { data: "a\nb".into() }), [format!("window.ub.notice({});", Value::from(why))]);
+    let mut send = |m| t.message(m).iter().map(ToPage::script).collect::<Vec<_>>();
     assert!(send(TerminalMessage::Resize { cols: 101, rows: 37 }).is_empty());
-    assert_eq!(send(TerminalMessage::Paste { data: "pasted ".into() }), ["window.ub.pasteAccepted();"]);
+    assert_eq!(send(TerminalMessage::Paste { data: "pasted ".into(), bracketed: false }), ["window.mako.pasted();"]);
     assert!(send(TerminalMessage::Input { data: "typed\r".into() }).is_empty());
     let mut out = collect(&rx, "37 101");
     assert!(out.contains("got:pasted typed") && out.contains("37 101"), "{out}");
@@ -2444,5 +2835,81 @@ fn a_session_carries_the_pages_messages_to_the_shell() {
         }
     }
     assert!(stops >= 1 && out.ends_with("end"), "{stops} stops, {} bytes", out.len());
+}
+```
+
+What the session writes for a paste is what the paste guard makes of it,
+byte for byte: with bracketed paste on, the cleaned text between the
+markers. The program here puts its terminal in raw mode, without echo,
+says it is ready, and prints the hexadecimal of the first 18 bytes it
+reads; the paste holds a line break, an escape character and a no-break
+space. The paste is sent once the program is ready, so the terminal's
+line discipline can't turn its carriage return into a newline. This fails
+if the session writes the paste as it came, without markers, or anything
+but `prepare_paste`'s text.
+
+```rust
+#[test]
+fn a_session_writes_the_guarded_paste() {
+    let script = "stty raw -echo; echo READY; head -c 18 | od -An -tx1 -v | tr -d ' \\n'; printf ' end'";
+    let (tx, rx) = mpsc::channel();
+    let pty = Pty::spawn(Some(&["/bin/sh", "-c", script]), 80, 24, move |b| { let _ = tx.send(b); }, |_| {}).unwrap();
+    let mut t = Terminal::new(Some(pty));
+    assert!(collect(&rx, "READY").contains("READY"));
+    let pasted = t.message(TerminalMessage::Paste { data: "a\nb\u{1B}x\u{A0}y".into(), bracketed: true });
+    assert_eq!(pasted.iter().map(ToPage::script).collect::<Vec<_>>(), ["window.mako.pasted();"]);
+    let want = prepare_paste("a\nb\u{1B}x\u{A0}y", true);
+    assert_eq!(want, "\u{1B}[200~a\rbx y\u{1B}[201~", "control: 18 bytes, as the program reads");
+    let hex: String = want.bytes().map(|b| format!("{b:02x}")).collect();
+    let out = collect(&rx, " end");
+    assert!(out.contains(&format!("{hex} end")), "{out:?}");
+}
+```
+
+An acknowledgement of 4 GiB, the largest a `u32` holds, as the page would
+send it, parses and reaches the shell's reader, which counts nothing more
+in flight, so the shell's paused output comes again. The shell writes
+twice `MAX_IN_FLIGHT` bytes and `end`; at each stop the page acknowledges
+`u32::MAX`, whatever came. This fails if the parse drops a large
+acknowledgement (as M4's limit of `MAX_PASTE_BYTES` did; VP-P8 ruled B), or if
+the reader's count overflows or doesn't saturate at zero.
+
+```rust
+#[test]
+fn an_acknowledgement_of_4_gib_empties_the_count_and_the_shell_continues() {
+    let script = format!("head -c {} /dev/zero | tr '\\0' a; printf end", 2 * MAX_IN_FLIGHT);
+    let (tx, rx) = mpsc::channel();
+    let pty = Pty::spawn(Some(&["/bin/sh", "-c", &script]), 80, 24, move |b| { let _ = tx.send(b); }, |_| {}).unwrap();
+    let mut t = Terminal::new(Some(pty));
+    let ack = parse_terminal(&format!(r#"{{"type":"ack","bytes":{}}}"#, u32::MAX)).expect("an acknowledgement of u32::MAX parses");
+    assert_eq!(ack, TerminalMessage::Ack { bytes: u32::MAX });
+    let (mut out, mut stops) = (String::new(), 0);
+    while !out.ends_with("end") && stops < 10 {
+        while let Ok(chunk) = rx.recv_timeout(Duration::from_millis(300)) {
+            out.push_str(&String::from_utf8_lossy(&chunk));
+        }
+        if !out.ends_with("end") {
+            stops += 1;
+            assert!(t.message(ack.clone()).is_empty());
+        }
+    }
+    assert!(stops >= 1 && out.ends_with("end"), "{stops} stops, {} bytes", out.len());
+    assert_eq!(out.len(), 2 * MAX_IN_FLIGHT + 3);
+}
+```
+
+## The terminal's Option key (M5 part 2 T9b)
+
+Written before its code. The Mac's Option key types characters in the
+terminal, its convention (D166), unless the setting Terminal: Option as
+Meta is on (D180): the page is told which (`ToPage::OptionAsMeta`), as
+xterm.js's own option, `macOptionIsMeta`, which it reads on the Mac only.
+This fails if the page is told the other value, or not by its own call.
+
+```rust
+#[test]
+fn the_terminal_is_told_whether_option_is_meta() {
+    assert_eq!(ToPage::OptionAsMeta(true).script(), "window.mako && window.mako.optionAsMeta(true);");
+    assert_eq!(ToPage::OptionAsMeta(false).script(), "window.mako && window.mako.optionAsMeta(false);");
 }
 ```

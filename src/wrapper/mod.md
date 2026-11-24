@@ -16,15 +16,21 @@ the same way everywhere lives behind this boundary, in one module per
 platform (D49). Each platform's document takes these in this order:
 
 - the **container** the views are placed in, how a view is moved and
-  sized inside it, the dimming of an unfocused view, and the divider
-  between the two pages of a pair;
+  sized inside it, how the downloads panel is put over the others
+  (`raise`, D172), the active viewer's outline (D176), and the dividers
+  between a row's pages;
 - **building a content view**, with the engine's report of the main
-  frame's load where it gives one, a new page's view built for the page
+  frame's failed load (`LoadFailed`), a new page's view built for the page
   that opened it (`created`), and the anchoring script in the engine's
   isolated world (D127);
+- **the saved store** trusted pages share (D167): the engine's own
+  website-data store, saved (`SavedContext`, made by `saved_context`), and
+  clearing its cookies or its cache; and, in a test-hooks build, an
+  untrusted page's own store's end (`on_store_freed`);
 - which view was **clicked**, keeping the **focus** on one view, and
   refusing **drags** from outside a trusted view, or taking them natively
-  on the launcher;
+  on the launcher, and watching **drops** on a page (D97, D144) as the view
+  is built;
 - the **content rules**: compiling the local-network guard's
   content-blocking rules (see `viewer.md`) and attaching them to a
   content view; compiling the block lists' rules into a store, loading
@@ -37,12 +43,21 @@ platform (D49). Each platform's document takes these in this order:
 - a page going **full screen** (only the shown, focused page, D20) and
   leaving it, the engine's own way (D66);
 - following a view's **address and history**;
+- a page's **icon** (D170): the engine's own, fetched as the page's
+  images are, with its block lists and its trust's store, reported as a
+  PNG whenever it changes (`watch_icon`, with `IconWatch` and `Icons`):
+  on Linux WebKitGTK's favicon database, kept in the saved store's folder
+  for trusted pages and in memory only for untrusted ones; on macOS,
+  where WebKit fetches no icon by itself, a hidden view that loads the
+  icon as an image and whose snapshot is the icon (D170's B3);
 - **downloads**: following each one the engine makes, for the downloads
   list, and cancelling, pausing and resuming one where the engine can
   (D94, D101);
 - a page's **dialogs** (alert, confirm, prompt, the HTTP sign-in box),
-  where the engine leaves them to the app, drawn inside the page's view
-  (D152), and given the keyboard in the page's place (`focus_dialog`);
+  drawn by the browser inside the page's view, in place of the engine's
+  (D152; on Linux, Q20), given the keyboard in the page's place (`focus`), and ended,
+  answered as cancelled, when the user navigates the page
+  (`end_page_dialogs`, D159);
 - **downloading** a file with the system's own networking (the block
   lists, D103);
 - **stopping a load**, and, in a test-hooks build, waking the event loop at
@@ -51,6 +66,20 @@ platform (D49). Each platform's document takes these in this order:
   event loop hears about, so the browser can save and exit cleanly;
 - **waking from sleep**, the system's word for it turned into a call the
   event loop hears about, for the lifecycle triggers (D108).
+- **find, zoom and printing** (D139), the engine's own: a page's find
+  (`Finder`, with its `new`, `search`, `step`, `end` and
+  `selected_text`) and the print dialog (`print`, and on the Mac
+  `printing`, whether a print sheet is up); the zoom is wry's
+  own (`WebView::zoom`), the same on both;
+- the **browser's keys** (D166): on Linux read by the container itself,
+  ahead of the page for the keys a page may not take, and after it for
+  the others, by what has GTK's focus (`on_command`, `mark_keyboard`); on
+  macOS the menu bar's;
+- the **menu bar**: on macOS an app menu (About, Quit) and an Edit menu,
+  AppKit's own items, so the standard ⌘ keys work in every view (B40),
+  and the browser's commands in File, View, History and Window (D180),
+  greyed where they don't apply (`show`); on Linux none: its menu is the
+  ☰ button's, drawn by the popup view (D180, `main.md`, "The popup").
 
 On Linux (`linux.md`) the engine is WebKitGTK; on macOS (`macos.md`) it is
 WKWebView. Windows is designed for but not built (D49): a Windows module
@@ -65,24 +94,31 @@ library's viewer is built on, so it is compiled into the library as
 can't depend on the binary, and so its tests run as unit tests.
 
 Both modules offer the same items, in the order above: `Container` (with
-its `build`, `dim`, `add_divider`, `set_focusable` and
-`watch_full_screen`), `place`, `Divider`
-(with its `place`), `build_content`, `created`, `on_click`, `guard_drags`, `take_drops`,
-`ContentRules` (with its `apply`, `add_to` and `remove_from`), `OPENER_GOVERNS`, `RuleStore`, `rule_store`, `compile_content_rules`,
+its `build`, `outline`, `arranging`, `add_divider`, `set_focusable`, `on_command`,
+`mark_keyboard` and `watch_full_screen`), `place`, `raise`, `Divider`
+(with its `place`), `build_content`, `created`, `on_click`, `watch_menus`, `on_dialog`, `guard_drags`, `take_drops`, `LOADS_FOLDERS`,
+`SavedContext` (with its `wry` and `clear`), `saved_context`, `forget_kept_icons`, `on_store_freed`,
+`Finder` and `print`, `ContentRules` (with its `add_to` and `remove_from`), `RuleStore`, `rule_store`, `compile_content_rules`,
 `load_content_rules`, `load_content_rules_later`, `forget_content_rules`,
+`content_rule_identifiers`,
 `harden_content_view`,
-`on_close` and `CloseWatch`,
-`allow_full_screen`, `FullScreenWatch`, `FULL_SCREEN_OWN_WINDOW`,
+`forget_sign_ins`, `DOWNLOAD_HOOKS_ON_CONTEXT`,
+`on_close` and `CloseWatch`, `on_process_ended`,
+`FullScreenWatch`, `FULL_SCREEN_OWN_WINDOW`,
 `in_own_full_screen_window`,
 `install_url_watch` and
-`UrlWatch`, `current_url`, `load_url`, `Downloads` (with its `new`,
-`cancel`, `pause` and `resume`), `download_hooks`, `CAN_CANCEL` and `CAN_PAUSE`, `is_loading`, `focus_dialog`, `fetch`, `stop`, only when the `test-hooks` feature is on `wake_at` and
-`mock_capture`, and
-`catch_termination` (with its `Termination`), and `watch_wake`. Where a platform can't do
+`UrlWatch`, `current_url`, `load_url`, `read_background`, `Icons` (with its `new`), `IconWatch`,
+`watch_icon`, `Downloads` (with its `new`,
+`cancel`, `pause` and `resume`), `download_hooks`, `CAN_PAUSE`, `is_loading`, `focus`, `has_keyboard`, `end_page_dialogs`, `fetch`, `stop`, only when the `test-hooks` feature is on `wake_at`
+and `mock_capture`, and
+`catch_termination` (with its `Termination`), `watch_wake`, and `menu_bar`
+(with its `MenuBar` and its `show`). Where a platform can't do
 what an item asks, the item does less, and its file says so. What the
 platforms report back of full screen, `FullScreen`, is the same on both,
-so it is defined once, below, and so is `Drops`, what a view that takes
-drops from outside is given.
+so it is defined once, below, and so are `Drops` and `Carried`, what a
+view that takes drops from outside is given, `LoadFailed`, what each
+reports of a page's failed load, and `SavedStore` and `WebData`, the saved
+store as the rest of the browser sees it and what can be cleared of it.
 
 Both platforms compile the content rules by handing them to WebKit and
 waiting for its answer. The browser shows no web content before the rules
@@ -159,25 +195,64 @@ pub enum Fetched {
 ### What the platforms report
 
 `FullScreen` is what `main.rs` hears of full screen: a page entering it,
-and leaving it.
+leaving it, and, on macOS only, a page's request first seen (`Asked`) and
+a refused page's view put back by WebKit (`Refused`), both under "Full
+screen" in `macos.md`.
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FullScreen {
+    #[allow(dead_code)]
+    Asked,
     Entered,
     Left,
+    #[allow(dead_code)]
+    Refused,
 }
 ```
 
-`Drops` is called with what a drag from outside dropped on the launcher
-carried (D118, D143), as the platform's native drop gave it, never the
-page: each address it dropped (`file:` URLs for files and folders, and
-links), in the source's order, or the text it dropped as one item; and
-whether the drag came from one of the browser's own views, which is a web
-page dragging a link (D147). Nothing in it is checked yet.
+`LoadFailed` is what a platform reports of a page's main-frame load that
+failed (`build_content`): the address that failed, the engine's error as
+it gave it (its domain, as text, its code and its message), whether the
+error carries the server's trust that failed (`peer_trust`: macOS's
+`NSURLErrorFailingURLPeerTrustErrorKey`, which tells a refused
+certificate within a generic TLS failure, F10; always false on Linux,
+whose TLS error's code says it), and whether
+the load failed before it committed, while the page shown is still the
+old one. A failure before the commit is the one an error page is shown
+for (D174); one after it leaves the page that committed.
 
 ```rust
-pub type Drops = Rc<dyn Fn(Vec<String>, bool)>;
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadFailed {
+    pub url: String,
+    pub domain: String,
+    pub code: i64,
+    pub message: String,
+    pub peer_trust: bool,
+    pub before_commit: bool,
+}
+```
+
+`Drops` is called with what a drag from outside dropped on a view that
+takes drops (the launcher, D118, D143; the bar, M5 T12) carried
+(`Carried`), as the platform's native drop gave it, never the page: each
+address it dropped (`file:` URLs for files and folders, and links), in the
+source's order, or the text it dropped as one item; and whether the drag
+came from one of the browser's own views, which is a web page dragging a
+link (D147). Nothing in it is checked yet. It returns whether the view
+took the drop, which the drag's source is told. Both views take anything
+that offers addresses or text, so the cursor shows a drop would be taken
+for any such drag, a file's included (M5 Q10, the Human, which ended
+Q18's refusal of a file dragged over the bar).
+
+```rust
+pub struct Carried {
+    pub items: Vec<String>,
+    pub from_view: bool,
+}
+
+pub type Drops = Rc<dyn Fn(Carried) -> bool>;
 ```
 
 ## Events
@@ -187,13 +262,30 @@ sent through tao's proxy. They are defined here, beside the views that send
 them, so the wrapper never names anything of `main`'s. An event from a
 page's view or shell carries its view key (under "View keys").
 
-Besides the views' own, six events come from outside them: `Divider`, sent on every
-motion of a drag of the divider, with the pointer's x in the window;
+The bar's messages are `Chrome`, the pane's `Pane`, the downloads
+panel's `Downloads` (D172), the popup's `Popup` (the ☰ menu and the
+panels it opens, D180) and the end of its web process `PopupEnded`, the find bar's `Find` (D139), a press in the
+find bar `FindPressed`, a press in the bar `BarPressed`, a press in the pane `PaneClicked`, and what a drag from
+outside dropped on the bar is `BarDropped`: the one item the bar took
+(`bar_drops`, below), a file's address included (M5 Q10), unchecked, and
+whether it came from one of our views (D147; M5 T12).
+
+Besides the views' own, eight events come from outside them: `Divider`, sent on every
+motion of a drag of a divider, with the divider's place among the row's
+dividers (0 the leftmost) and the pointer's x in the window;
+`DividerPressed`, a press on a divider, which closes the downloads
+panel (D172);
 `Download`, what the engine reports of a download, by the number
 `Downloads` gave it (`ui::DownloadEvent`), which is not a view's event
 because a download outlives the page that started it;
 `Born`, sent when a page has opened a new page and its view has been built
 (`build_content_view`, below), for main to give it a row;
+`Command`, one of the browser's commands (`ui::Command`, D166), from its
+key (Linux: the container's keys, `linux.md`, "The keys") or its menu
+item (the Mac: `macos.md`, "The menu bar");
+`FolderChosen`, the system's folder chooser answered (`Container::choose_folder`,
+for the settings' Downloads folder, D180): the folder chosen, a place
+with no local path, or a cancel (`ui::FolderChoice`);
 `Quit`, sent when the operating system asks the browser to end (a
 termination signal; see "The program" in `main.md`); `Wake`, sent when
 the system has woken from sleep (`watch_wake`; see "Lifecycle triggers" in
@@ -206,11 +298,22 @@ steps"), a target and its message; a plain build has no such event.
 #[derive(Debug)]
 pub enum AppEvent {
     Chrome(ChromeMessage),
-    Pane(PaneMessage),
+    Pane(PaneMessage, Option<u64>),
+    Downloads(DownloadsMessage),
+    Popup(PopupMessage),
+    PopupEnded,
+    Find(FindMessage),
+    FindPressed,
+    BarPressed,
+    PaneClicked,
+    DividerPressed,
+    BarDropped { item: String, from_view: bool },
     View { key: ViewKey, event: ViewEvent },
-    Divider(f64),
+    Divider(usize, f64),
     Download { id: u64, event: DownloadEvent },
     Born,
+    Command(ui::Command),
+    FolderChosen(ui::FolderChoice),
     Quit,
     Wake,
     Lists(ListsEvent),
@@ -223,23 +326,25 @@ The block lists' progress (`main.md`, "Block lists"), each step a
 callback or a thread reports:
 
 - `Fetched`: one list's download ended, with what it gave (`Fetched`,
-  above) or what went wrong;
-  `fetch` is the number of the round of downloads it belongs to, and
-  `list` which list it is.
+  above) or what went wrong; `list` is which list it is.
 - `HelperEnded`: the compile helper with process id `pid` has ended and
   been reaped, with its exit status (none if waiting for it failed) and
   what it wrote on its standard output; `set` is the number of the rule
   set it was compiling.
-- `Loaded`: WebKit has answered the browser's request to load a compiled
-  rule set from the store; the answer waits in the browser's own slot
-  for it, since a compiled filter can't be sent between threads.
+- `Loaded`: WebKit has answered the browser's requests to load each
+  compiled rule list of a set from the store; the answers wait in the
+  browser's own slots for them, since a compiled filter can't be sent
+  between threads.
+- `StoreListed`: the block lists' store has answered which compiled lists
+  it holds, by their identifiers (`content_rule_identifiers`).
 
 ```rust
 #[derive(Debug)]
 pub enum ListsEvent {
-    Fetched { fetch: u64, list: usize, result: Result<Fetched, String> },
+    Fetched { list: usize, result: Result<Fetched, String> },
     HelperEnded { pid: u32, set: u64, status: Option<std::process::ExitStatus>, output: Vec<u8> },
     Loaded,
+    StoreListed(Vec<String>),
 }
 ```
 
@@ -247,39 +352,70 @@ What a page's view or shell reports:
 
 - `Terminal`: a validated message from a terminal view's page.
 - `Launcher`: a validated message from a launcher view's page (D118).
+- `Settings`: a validated message from the settings page's view (D180).
+- `ErrorPage`: a validated message from an error page's view (D141).
 - `Dropped`: what a drag from outside dropped on a launcher (`Drops`,
   D143), unchecked, and whether it came from one of our views (D147).
 - `Clicked`: the user pressed a mouse button on the view.
+- `Dialog`: the page asked a dialog (an alert, a confirm, a prompt or a
+  sign-in box), which the browser now shows over it
+  (`wrapper::on_dialog`).
 - `PageLoad`: a page's load committed (`started`) or finished. For a
   commit, `user` says whether the navigator took it for the commit of a
   navigation the user started (`ViewNavigator::commit`).
 - `Refused`: a navigation or pop-up was refused; the notice says
   which.
+- `LoadFailed`: the page's load failed before it committed, of a kind the
+  engine shows a page for (`ui::failure`, D174), with the address that
+  failed and the engine's message.
 - `UrlChanged`: a page's address, its history, or whether it is loading
   changed, including changes made without loading (`history.pushState`, a
   hash change).
 - `Title`: a page's title changed.
-- `FullScreen`: a page went full screen or left it (`FullScreen`, above).
+- `FullScreen`: a page asked for full screen, went full screen or left it,
+  or its refusal ended (`FullScreen`, above).
 - `Closed`: the page closed its window (`window.close()`), which the
   engine allowed (D113).
 - `PtyOutput`: a shell wrote output.
 - `PtyExited`: a shell ended, or couldn't start.
+- `Background`: the engine's answer to `read_background`, the colour behind
+  the view's page, for the active viewer's outline (D176).
+- `OpenBehind`: the user opened a link of the page in the background, by
+  a middle click or a Ctrl/⌘-click (D166, D126), with its address, which
+  the navigation policy has already allowed; the page itself didn't
+  navigate.
+- `Found`: the engine's answer to a find or a count in the page, naming
+  what it answers (`ui::FindAnswer`, D139; past `ui::MAX_FIND_MATCHES`
+  WebKit counts `u32::MAX`, its `kWKMoreThanMaximumMatchCount`).
+- `Selection`: the page's selected text, as the engine read it for Use
+  selection for find (`Finder::selected_text`).
+- `Icon`: the page's icon changed (D170, `watch_icon`): the bytes of a
+  PNG, or none when the page shows none.
 
 ```rust
 #[derive(Debug)]
 pub enum ViewEvent {
     Terminal(TerminalMessage),
     Launcher(LauncherMessage),
+    Settings(SettingsMessage),
+    ErrorPage(ErrorPageMessage),
     Dropped { items: Vec<String>, from_view: bool },
     Clicked,
+    Dialog,
     PageLoad { started: bool, user: bool, url: String },
     Refused(&'static str),
+    LoadFailed { url: String, kind: ui::Failure, message: String },
     UrlChanged,
     Title(String),
     FullScreen(FullScreen),
     Closed,
     PtyOutput(Vec<u8>),
     PtyExited(Ended),
+    Background([u8; 3]),
+    OpenBehind(String),
+    Found(ui::FindAnswer),
+    Selection(String),
+    Icon(Option<Vec<u8>>),
 }
 ```
 
@@ -288,31 +424,41 @@ pub enum ViewEvent {
 Every web view in the window is built here, and this is where web content
 is kept apart from the browser's trusted code (D7). Views come in two kinds:
 
-- **Trusted views** are the browser's own: the navigation bar, the menu
-  pane, the launchers New opens (D118) and the terminals. They load only
+- **Trusted views** are the browser's own: the navigation bar, the rows
+  pane, the downloads panel (D172), the find bar (D139), the popup (the ☰
+  menu, Clear Browsing Data… and Keyboard Shortcuts, D180), the launchers
+  New opens (D118), the terminals, the error pages (D141) and the settings
+  page (D180). They load only
   pages bundled into the browser, served from the browser's own `app`
   scheme with a strict Content-Security-Policy. Each gets a message bridge
-  to Rust, and every message it sends is validated (by `ui.md` for the bar,
-  the pane and the launcher, by `viewer.md` for a terminal) and dropped if
+  to Rust, and every message it sends is validated (by `ui.md` for every
+  one but a terminal, by `viewer.md` for a terminal) and dropped if
   it isn't valid. They never navigate away from that page, never show
-  their page a drag from outside (D45; the launcher takes one natively,
-  D118), open no windows, have no developer tools, and keep no data on
+  their page a drag from outside (D45; the launcher and the bar take one
+  natively, D118, M5 T12), open no windows, have no developer tools, and keep no data on
   disk (D28).
 - **Content views** show web pages, and are untrusted. They have no message
   bridge of any kind, so no website has a path to the Rust side, the
   toolbar or the shell. Every navigation they make goes through the request
   policy (D20, `viewer.md`), downloads go to the Downloads folder (D94),
-  and each has a site-data store of its own, in memory only (D46), except
-  a new page a page opens, which shares its opener's (D126).
+  and, while the browser is untrusted, each has a site-data store of its
+  own, in memory only (D46), except a new page a page opens, which shares
+  its opener's (D126); while trusted, they share WebKit's saved store
+  (D167, "The saved store", below).
 
-The bridge is made in one place only, `build_trusted_view`, and the bar,
-the pane, the launchers and the terminals are all built through it. `tests/no_bridge.rs`
+The bridge is made in one place only, `build_trusted_view`, and every
+trusted view above is built through it. `tests/no_bridge.rs`
 holds this section to that: it fails if `build_content_view` ever gains a
-message handler or a custom scheme, or if a bridge is made anywhere else.
+message handler or a custom scheme, or if a bridge is made anywhere else,
+and if any script-message handler is registered but the two of our
+isolated worlds (`makoGuard`, the click guard's, below; `makoBackground`,
+the background read's on Linux, `linux.md`), on either system.
 So every setting a content view's builder is given stays in the body of
 `build_content_view` itself, where that test reads it, except the download
 hooks, which differ by platform (`wrapper::download_hooks`), and which it
-reads there. The handlers' own
+reads there, and what the platform's `build_content` adds (on macOS, the
+opener's configuration and wry's drag-and-drop handler, which marks a
+drop), which it reads too. The handlers' own
 work doesn't: it lives in `open_new_window`,
 `pass_title` and `record_page_load`, and the bridge's
 in `deliver`. The test follows the calls: it reads `build_content_view`,
@@ -333,7 +479,7 @@ the viewer's checks.
 
 ```rust
 use std::borrow::Cow;
-use std::cell::RefCell;
+use std::cell::{RefCell, RefMut};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -343,9 +489,12 @@ use wry::http::{header, Request, Response};
 use wry::{NewWindowFeatures, NewWindowResponse, PageLoadEvent, WebView, WebViewBuilder};
 
 use crate::testlog;
-use untitled::ui::{ChromeMessage, DownloadEvent, LauncherMessage, PaneMessage, ViewNavigator};
-use untitled::viewer::{Ended, TerminalMessage};
-use untitled::{ui, viewer};
+use mako::ui::{
+    ChromeMessage, DownloadEvent, DownloadsMessage, ErrorPageMessage, FindMessage, LauncherMessage, PaneMessage, PopupMessage, SettingsMessage,
+    ViewNavigator,
+};
+use mako::viewer::{Ended, TerminalMessage};
+use mako::{ui, viewer};
 ```
 
 ### Trusted views
@@ -356,7 +505,8 @@ the trusted view's contract (D7):
 
 - **Data.** The view is incognito: it keeps no cookies, storage or cache on
   disk, and shares nothing with the websites' store (D28). Its developer
-  tools are off.
+  tools are off (wry's default turns them on in a debug build;
+  `tests/no_devtools.rs`).
 - **The page.** It registers the `app` scheme, served by `serve` (below),
   and loads `page` from it. `setup`, if given, is a script run before the
   page's own; terminals use it to pass the paste limit.
@@ -367,11 +517,14 @@ the trusted view's contract (D7):
 - **Drags.** A drag that starts outside the view is refused before the
   page sees it (`wrapper::guard_drags`), and logged with `name`, once for
   each refused pointer motion over the view and once for a refused drop.
-  wry's drag-and-drop handler returns `true` on the bar and the terminals,
+  wry's drag-and-drop handler returns `true` on the terminals,
   which blocks the system's handling of anything dropped from inside, too.
   On the pane it returns `false`, so drags that start in the pane reach its
-  page (D45; spike T1). A view given `takes` (the launcher) takes a drop
-  from outside natively instead, still out of its page's sight, and hands
+  page (D45; spike T1). A view given `takes` (the launcher and the bar)
+  has no such handler on Linux, and on macOS has wry's handler, which
+  returns `true` (`wrapper::take_drops`); it
+  takes a drop from outside natively instead (on macOS a drop target of
+  ours over the view), still out of its page's sight, and hands
   what it carried to `takes` (`wrapper::guard_drags` and
   `wrapper::take_drops`, which set up wry's handler for it by platform;
   D118, D143).
@@ -411,7 +564,12 @@ pub fn build_trusted_view(
         None => builder.with_drag_drop_handler(move |_| page != PANE_PAGE),
     };
     let view = container.build(builder)?;
-    crate::wrapper::guard_drags(&view, move || testlog::event!("drag-refused", { "view": name }), takes);
+    crate::wrapper::guard_drags(
+        &view,
+        move || testlog::event!("drag-refused", { "view": name }),
+        move || testlog::event!("drag-over", { "view": name }),
+        takes,
+    );
     Ok(view)
 }
 ```
@@ -450,15 +608,122 @@ fn deliver(
 
 The trusted views differ only in their page, their name, their
 parser, and the event their messages become. The bar's messages become
-`AppEvent::Chrome`, the pane's `AppEvent::Pane`.
+`AppEvent::Chrome`, the pane's `AppEvent::Pane`. The bar also takes drops
+from outside (M5 T12): anything with an address dropped on it, a link, a
+URL as text or a file (M5 Q10, the Human), opens in the focused row as
+that address typed would. It takes the first item of a drop
+(`bar_drops`, below), and its source is told the drop was taken (on macOS
+by the drop target of ours over its view); the item it took becomes
+`AppEvent::BarDropped`, and is checked in `main.rs`. The bar is nearly
+all address field, and a drop anywhere on its view is taken as one on
+the field. In a test-hooks build its setup script is the drag listener
+the launcher has (`drag_test_hooks`, below).
 
 ```rust
 pub fn build_bar(container: &Container, proxy: EventLoopProxy<AppEvent>) -> wry::Result<WebView> {
-    build_trusted_view(container, BAR_PAGE, "bar", proxy, None, None, |raw| ui::parse(raw).map(AppEvent::Chrome))
+    let (to, pressed) = (proxy.clone(), proxy.clone());
+    // Fails only once the event loop has ended; nothing to do then.
+    let takes = bar_drops(move |event| drop(to.send_event(event)));
+    let view = build_trusted_view(container, BAR_PAGE, "bar", proxy, drag_test_hooks(), Some(takes), |raw| {
+        ui::parse(raw).map(AppEvent::Chrome)
+    })?;
+    crate::wrapper::on_click(&view, move || drop(pressed.send_event(AppEvent::BarPressed)));
+    Ok(view)
 }
+```
 
+`bar_drops` is what the bar does with a drag from outside, given where to
+send the event for an item it takes (the event loop, in `build_bar`; the
+unit tests, `wrapper/mod.tests.md`, collect them): it takes a drop's
+first item, whatever it is, sends it as `BarDropped` and says it took
+it, and takes nothing from a drop that carried nothing. Anything with an
+address opens as if typed, files included (M5 Q10, the Human, replacing
+T12's "files dropped there do nothing"), as Chrome opens a dropped local
+file: a file from a file manager is its `file:` address, and is taken
+like a link or a URL as text, so it doesn't matter whether a `file:`
+address arrives as a list of addresses or as text. Of several items
+dropped at once only the first is taken, as for links. Main then checks
+the item as a typed address (D20, `viewer::check`), and refuses a
+`file:`, `data:` or `blob:` link dragged from one of our web pages first
+(D147).
+
+```rust
+fn bar_drops(send: impl Fn(AppEvent) + 'static) -> Drops {
+    Rc::new(move |c: Carried| match c.items.into_iter().next() {
+        Some(item) => {
+            send(AppEvent::BarDropped { item, from_view: c.from_view });
+            true
+        }
+        None => false,
+    })
+}
+```
+
+The pane also reports a press on it (`wrapper::on_click`, as a page's
+view does) as `PaneClicked`, which closes the downloads panel, as a press
+anywhere outside it does (D172); its page sends no message for a press
+that changes nothing.
+
+```rust
 pub fn build_pane(container: &Container, proxy: EventLoopProxy<AppEvent>) -> wry::Result<WebView> {
-    build_trusted_view(container, PANE_PAGE, "pane", proxy, None, None, |raw| ui::parse_pane(raw).map(AppEvent::Pane))
+    let to = proxy.clone();
+    let view = build_trusted_view(container, PANE_PAGE, "pane", proxy, None, None, |raw| {
+        ui::parse_pane_numbered(raw).map(|(message, seq)| AppEvent::Pane(message, seq))
+    })?;
+    // Fails only once the event loop has ended; nothing to do then.
+    crate::wrapper::on_click(&view, move || drop(to.send_event(AppEvent::PaneClicked)));
+    Ok(view)
+}
+```
+
+The downloads panel (D172) is the list of this run's downloads, in a view
+of its own that main places over the pages, under the bar's Downloads
+button, while it is open (`ui::downloads_panel`), so the page under it
+isn't moved. Its messages are its own (`ui::parse_downloads`): it can't
+send the bar's.
+
+```rust
+pub fn build_downloads(container: &Container, proxy: EventLoopProxy<AppEvent>) -> wry::Result<WebView> {
+    build_trusted_view(container, DOWNLOADS_PAGE, "downloads", proxy, None, None, |raw| {
+        ui::parse_downloads(raw).map(AppEvent::Downloads)
+    })
+}
+```
+
+The popup (D180) is Linux's ☰ menu, and Clear Browsing Data… and
+Keyboard Shortcuts on both systems, in a view of its own that main places
+over the pages while one is open (`ui::popup_panel`), as the downloads
+panel is. Its messages are its own (`ui::parse_popup`): it can't send the
+bar's or the panel's.
+
+Its web process ending is reported (`on_process_ended`) as `PopupEnded`,
+so main can close what it shows and load its page again (T9a's review,
+round 3).
+
+```rust
+pub fn build_popup(container: &Container, proxy: EventLoopProxy<AppEvent>) -> wry::Result<WebView> {
+    let to = proxy.clone();
+    let view = build_trusted_view(container, POPUP_PAGE, "popup", proxy, None, None, |raw| ui::parse_popup(raw).map(AppEvent::Popup))?;
+    // Fails only once the event loop has ended; nothing to do then.
+    crate::wrapper::on_process_ended(&view, move || drop(to.send_event(AppEvent::PopupEnded)));
+    Ok(view)
+}
+```
+
+The find bar (D139) is the browsers' find bar, in a view of its own that
+main places over the top right of the page it finds in while it is open
+(`ui::find_bar`). Its messages are its own (`ui::parse_find`). A press
+on it is reported (`wrapper::on_click`) as `FindPressed`: the bar then
+has the keyboard again, which an arrangement leaves with it, and the
+downloads panel closes, as for a press in a page.
+
+```rust
+pub fn build_find(container: &Container, proxy: EventLoopProxy<AppEvent>) -> wry::Result<WebView> {
+    let to = proxy.clone();
+    let view = build_trusted_view(container, FIND_PAGE, "find", proxy, None, None, |raw| ui::parse_find(raw).map(AppEvent::Find))?;
+    // Fails only once the event loop has ended; nothing to do then.
+    crate::wrapper::on_click(&view, move || drop(to.send_event(AppEvent::FindPressed)));
+    Ok(view)
 }
 ```
 
@@ -467,8 +732,8 @@ user picks what the row becomes. Like a terminal there can be several, one
 in each row New made and the user hasn't chosen for yet, so its messages
 carry its view key (below), through `to`, and become `ViewEvent::Launcher`.
 Its parser is the UI's (`ui::parse_launcher`). Clicks on it are reported
-like a content view's, so a click puts the focus on its side (D38). It
-needs no setup script. It takes drops from outside (D118, D143): what one
+like a content view's, so a click puts the focus on its place in the row (D38). It
+has the drag listener below as its setup script in a test-hooks build. It takes drops from outside (D118, D143): what one
 carried becomes `ViewEvent::Dropped`, with the same key, and is checked
 in `main.rs`.
 
@@ -476,9 +741,11 @@ in `main.rs`.
 pub fn build_launcher(container: &Container, to: &ViewSender) -> wry::Result<WebView> {
     let me = to.clone();
     let dropped = to.clone();
-    let takes: Drops = Rc::new(move |items, from_view| dropped.send(ViewEvent::Dropped { items, from_view }));
-    let setup = Some(launcher_test_hooks().to_string()).filter(|s| !s.is_empty());
-    let view = build_trusted_view(container, LAUNCHER_PAGE, "launcher", to.proxy.clone(), setup, Some(takes), move |raw| {
+    let takes: Drops = Rc::new(move |c: Carried| {
+        dropped.send(ViewEvent::Dropped { items: c.items, from_view: c.from_view });
+        true
+    });
+    let view = build_trusted_view(container, LAUNCHER_PAGE, "launcher", to.proxy.clone(), drag_test_hooks(), Some(takes), move |raw| {
         ui::parse_launcher(raw).map(|message| me.event(ViewEvent::Launcher(message)))
     })?;
     report_clicks(&view, to);
@@ -486,24 +753,73 @@ pub fn build_launcher(container: &Container, to: &ViewSender) -> wry::Result<Web
 }
 ```
 
-In a test-hooks build the launcher's setup script holds a drag listener,
-the tests' evidence that a drop on the launcher never reaches its page: it
-sends `{"type":"test-saw-drag"}` on any `dragenter`, `dragover` or `drop`
-the page sees, before the page's own listeners, and
-`{"type":"test-drag-hook"}` once, as the control that it is there. Neither
-is a launcher message, so each is dropped and logged (`ipc-dropped`, with
-its length, `deliver` above). A plain build has no setup script.
+The settings page (D180, M5 part 2 T9b) is the browser's own page for
+the user's settings, shown as a viewer in a row, as the launcher is. Its
+messages carry its view key, through `to`, and become
+`ViewEvent::Settings`; its parser is the UI's (`ui::parse_settings`),
+which refuses a zoom that isn't one of the levels. It is given no path
+and sends none: the downloads folder comes from the system's chooser
+(`Container::choose_folder`), never from the page. Clicks on it are
+reported like a launcher's, so a click puts the focus on its place in
+the row (D38). It takes no drops.
 
 ```rust
-fn launcher_test_hooks() -> &'static str {
+pub fn build_settings(container: &Container, to: &ViewSender) -> wry::Result<WebView> {
+    let me = to.clone();
+    let view = build_trusted_view(container, SETTINGS_PAGE, "settings", to.proxy.clone(), None, None, move |raw| {
+        ui::parse_settings(raw).map(|message| me.event(ViewEvent::Settings(message)))
+    })?;
+    report_clicks(&view, to);
+    Ok(view)
+}
+```
+
+An error page (D141) shows that an address the user asked for was
+refused, in the place of the page it was asked for, or of the empty view.
+Like the launcher it is one of our own pages, and there can be several,
+one for each page showing one. What it says is given to its page by its
+setup script, as the terminal's limits are: `refusal`, the JSON of a
+`ui::Refusal`, made by serde, so it is data, which the page sets as text
+(`assets/error/error.html`). Its messages carry its key, through `to`,
+and become `ViewEvent::ErrorPage`; its parser is the UI's
+(`ui::parse_error_page`). Clicks on it are reported with the same key, so
+main can put the focus on its place in the row (D38). It takes no drops.
+
+```rust
+pub fn build_error_page(container: &Container, to: &ViewSender, refusal: &ui::Refusal) -> wry::Result<WebView> {
+    let data = serde_json::to_string(refusal).expect("a refusal is strings");
+    let setup = format!("window.makoRefusal = Object.freeze({data});");
+    let me = to.clone();
+    let view = build_trusted_view(container, ERROR_PAGE, "error", to.proxy.clone(), Some(setup), None, move |raw| {
+        ui::parse_error_page(raw).map(|message| me.event(ViewEvent::ErrorPage(message)))
+    })?;
+    report_clicks(&view, to);
+    Ok(view)
+}
+```
+
+In a test-hooks build the setup script of each view that takes drops (the
+launcher and the bar) holds a drag listener, the tests' evidence that a
+drop on it never reaches its page: it sends `{"type":"test-saw-drag"}` on
+any `dragenter`, `dragover` or `drop` the page sees, before the page's own
+listeners, and `{"type":"test-drag-hook"}` once, as the control that it is
+there. Neither is a launcher or a bar message, so each is dropped and
+logged (`ipc-dropped`, with the page and its length, `deliver` above). A
+plain build has no setup script.
+
+```rust
+fn drag_test_hooks() -> Option<String> {
     #[cfg(feature = "test-hooks")]
-    return r#"(() => {
+    return Some(
+        r#"(() => {
   const send = (type) => window.ipc.postMessage(JSON.stringify({ type }));
   for (const ev of ["dragenter", "dragover", "drop"]) document.addEventListener(ev, () => send("test-saw-drag"), true);
   send("test-drag-hook");
-})();"#;
+})();"#
+            .to_string(),
+    );
     #[cfg(not(feature = "test-hooks"))]
-    return "";
+    return None;
 }
 ```
 
@@ -512,13 +828,13 @@ There can be several terminals, so a terminal's messages carry its view key
 on it are reported like a content view's.
 
 The terminal page is told the paste size limit by its setup script, which
-defines a frozen `window.ubLimits` before the page runs. The page then
+defines a frozen `window.makoLimits` before the page runs. The page then
 refuses an oversized paste itself, with the same limit the viewer holds the
 messages to (`viewer::MAX_PASTE_BYTES`), so the two can't disagree.
 
 ```rust
 pub fn build_terminal(container: &Container, to: &ViewSender) -> wry::Result<WebView> {
-    let limits = format!("window.ubLimits = Object.freeze({{ maxPaste: {} }});", viewer::MAX_PASTE_BYTES);
+    let limits = format!("window.makoLimits = Object.freeze({{ maxPaste: {} }});", viewer::MAX_PASTE_BYTES);
     let setup = format!("{limits}\n{}", terminal_test_hooks());
     let me = to.clone();
     let view = build_trusted_view(container, TERMINAL_PAGE, "terminal", to.proxy.clone(), Some(setup), None, move |raw| {
@@ -531,7 +847,7 @@ pub fn build_terminal(container: &Container, to: &ViewSender) -> wry::Result<Web
 
 In a test-hooks build the setup script also carries the terminal's test
 hook, `assets/terminal/test-hooks.js`, which gives the page a
-`window.ub.screen()` for the integration tests to read the terminal's text
+`window.mako.screen()` for the integration tests to read the terminal's text
 with. The shipped page has no such function, and a plain build doesn't
 include the file. That file's own comments say how it reaches the
 terminal from outside the page.
@@ -570,8 +886,13 @@ The pages trusted views load, by their path on that origin:
 ```rust
 const BAR_PAGE: &str = "/index.html";
 const PANE_PAGE: &str = "/pane.html";
+const DOWNLOADS_PAGE: &str = "/downloads.html";
+const FIND_PAGE: &str = "/find.html";
+const POPUP_PAGE: &str = "/popup.html";
 const LAUNCHER_PAGE: &str = "/launcher.html";
 const TERMINAL_PAGE: &str = "/terminal.html";
+const ERROR_PAGE: &str = "/error.html";
+const SETTINGS_PAGE: &str = "/settings.html";
 ```
 
 `serve` answers every request on the `app` scheme. A request is served only
@@ -601,10 +922,17 @@ the browser with `include_bytes!`, so nothing is read from disk at run time.
 Each file comes with its content type and the Content-Security-Policy it is
 served with:
 
-- The bar, the pane and the launcher are single, self-contained pages
-  (the launcher's is `assets/launcher/launcher.html`). Their policy,
+- The bar, the pane, the downloads panel, the popup (D180), the find bar, the launcher, the error page and the
+  settings page (`assets/chrome/settings.html`) are single,
+  self-contained pages (the launcher's is `assets/launcher/launcher.html`,
+  the error page's `assets/error/error.html`). Their policy,
   `PAGE_CSP`, allows nothing to load (`default-src 'none'`) except the
   styles and scripts written inline in the page itself.
+- The pane shows each page's icon (D170), which main sends it in its
+  state as a `data:` address of a PNG (`ui::icon_url`), so its policy,
+  `PANE_CSP`, is `PAGE_CSP` with images from `data:` addresses allowed,
+  and from nowhere else: the pane still loads nothing, and no site is
+  asked for anything by it.
 - The terminal page loads the vendored xterm.js, its fit add-on and its
   stylesheet (`assets/terminal/vendor/`) from the same origin, so its
   policy, `TERMINAL_CSP`, also allows scripts and styles from
@@ -618,13 +946,19 @@ relative to the file the macro is in. The generated file is
 ```rust
 fn bundled(path: &str) -> Option<(&'static [u8], &'static str, &'static str)> {
     const PAGE_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'";
+    const PANE_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:";
     const TERMINAL_CSP: &str =
         concat!("default-src 'none'; style-src ", origin!(), " 'unsafe-inline'; script-src ", origin!(), " 'unsafe-inline'");
     const HTML: &str = "text/html; charset=utf-8";
     Some(match path {
         BAR_PAGE => (include_bytes!("../../assets/chrome/index.html"), HTML, PAGE_CSP),
-        PANE_PAGE => (include_bytes!("../../assets/chrome/pane.html"), HTML, PAGE_CSP),
+        PANE_PAGE => (include_bytes!("../../assets/chrome/pane.html"), HTML, PANE_CSP),
+        DOWNLOADS_PAGE => (include_bytes!("../../assets/chrome/downloads.html"), HTML, PAGE_CSP),
+        FIND_PAGE => (include_bytes!("../../assets/chrome/find.html"), HTML, PAGE_CSP),
+        POPUP_PAGE => (include_bytes!("../../assets/chrome/popup.html"), HTML, PAGE_CSP),
         LAUNCHER_PAGE => (include_bytes!("../../assets/launcher/launcher.html"), HTML, PAGE_CSP),
+        ERROR_PAGE => (include_bytes!("../../assets/error/error.html"), HTML, PAGE_CSP),
+        SETTINGS_PAGE => (include_bytes!("../../assets/chrome/settings.html"), HTML, PAGE_CSP),
         TERMINAL_PAGE => (include_bytes!("../../assets/terminal/terminal.html"), HTML, TERMINAL_CSP),
         "/terminal/xterm.js" => (include_bytes!("../../assets/terminal/vendor/xterm.js"), "text/javascript", TERMINAL_CSP),
         "/terminal/addon-fit.js" => {
@@ -642,11 +976,26 @@ fn bundled(path: &str) -> Option<(&'static [u8], &'static str, &'static str)> {
 its view key, and `nav` is the navigator it shares with `main.rs`. It must never get a message
 handler. `opener` is given for a new page a page opened (below): what the
 engine gave about its opener, which the new view is built on. `open` is
-what to do when this view's page opens a new page.
+what to do when this view's page opens a new page. `trusted` is the trust
+switch as the view is made (D154), which the view keeps for its life: a
+flip ends every web page. `saved` is the store trusted pages keep their
+site data in (`SavedStore`, below).
 
-The view is built incognito, which gives it a site-data store of its own,
-in memory only (D46; spike T4); a view built on its opener shares the
-opener's instead (`build_content`). It is built with no URL: nothing loads
+Where the view keeps its site data follows the switch (D167). Untrusted,
+it is built incognito, which gives it a site-data store of its own, in
+memory only (D46; spike T4), which goes with the view. Trusted, it is
+built on the saved store's context, which every trusted page shares, and
+which the engine saves (`SavedStore::context`); the store is made the
+first time it is needed. Either way a view built on its opener shares the
+opener's store instead (`build_content`), so it is built incognito, as
+wry needs a builder of some kind, and the engine then uses the opener's.
+The builder is begun here, by the switch, so the checks below read every
+setting it is given. Its developer tools are off, as a
+trusted view's are: wry turns them on in every debug build (wry 0.57.1's
+default under `debug_assertions`), which `cargo build` is, and the page's
+right-click menu then showed WebKit's Inspect Element (B52, on a Mac;
+WebKitGTK's the same). `tests/no_devtools.rs` holds every view's builder
+to it. It is built with no URL: nothing loads
 until `main.rs` navigates it, after it has hardened the view and attached
 the content rules, and after the hooks below are in place. A view built on
 its opener is the exception: the engine loads the new page in it once the
@@ -654,89 +1003,261 @@ view is handed back, after `main.rs` has hardened it and attached the
 rules (`NewWindow`, below).
 
 The builder is given, in order, the handlers below: new windows handed to
-`open`, titles passed on, page loads recorded, and every
-navigation judged. Last it is given wry's download hooks, by the platform
+`open`, titles passed on, and page loads recorded. Last it is given wry's download hooks, by the platform
 (`wrapper::download_hooks`), with `downloads`, which follows every
-download of every content view (D94, D101). Every navigation, of the page and of its frames (the
-engine doesn't tell them apart), goes through wry's navigation handler to
-`judge`, except one WebKit reports with no request or no URL: wry 0.57.1
-then leaves the decision to WebKit's default, which allows it.
+download of every content view (D94, D101), except a trusted view built
+on the saved store where the platform's hooks belong to the context
+(`DOWNLOAD_HOOKS_ON_CONTEXT`, Linux): there the store's own view was given
+them once, as the store was made (`linux.md`, "The saved store"), and a
+second hook on the same context would only be one more asked for every
+download (T6 review, round 2).
 
-Then the platform builds the view (`wrapper::build_content`), with the
+Then the platform builds the view (`wrapper::build_content`), with
+`navigate`, which judges every navigation, of the page and of its frames
+(the engine doesn't tell them apart): `judge`, below. The platform hooks
+it where it can first see a navigation with the click that made it, so
+that a link opened behind (D166, D126) is told apart before anything
+judges it as the page's own: on the Mac through wry's navigation handler,
+in front of which its own delegate answers (`macos.md`, "In front of
+wry's delegates"); on Linux on the engine's own policy signal, in place
+of wry's handler (`linux.md`, "Navigations"), since wry's, connected
+first, decides every navigation itself and lets no later handler see
+one. A navigation WebKit reports with no request or no URL is left to
+WebKit's default, which allows it, as wry 0.57.1 left it. A link the user
+opens behind is judged by `navigate` as a navigation of the page is,
+since its address comes from the page; if it is allowed, the page doesn't
+navigate, and the address goes to the event loop (`ViewEvent::OpenBehind`),
+where `main.rs` gives it a row of its own that
+waits (`open_behind`); if not, the refusal is told as any refused
+navigation's is. Each link's action is logged for the tests
+(`link-action`), with the button and the modifiers as the engine gives
+them (WebKitGTK's GDK button and modifier mask; WebKit's `buttonNumber`
+mask and `modifierFlags` on the Mac), so what each engine reports can be
+read on each system.
+
+The platform builds the view with the
 downloads to follow it for, `opener` for a new page a page opened (D126,
-below), and what to
-do when the main frame's load fails, where the platform reports that
-(Linux): the failure is logged, and ends the mark of the user's navigation
-in the navigator (`ui.md`). The platform also gives the view the anchoring
-script, in an isolated world (below). On macOS a download chosen from the
-link menu is judged as a navigation is (`allowed`, below). Last, clicks on
-the view are reported.
+below), the navigator, in which the platform marks an address dropped on
+the page (below), the view's trust, for the sign-in passwords kept by
+trust ("The kept sign-ins", below; `macos.md`, "The sign-in box"; `linux.md`,
+"Dialogs"), how a download chosen from the link menu is judged
+(on Linux WebKit starts it without asking the navigation hook, B61; on
+macOS WebKit's own item does nothing, D160): as a navigation is (`allowed`, below),
+and what to
+do when the main frame's load fails, which both platforms report
+(`LoadFailed`): the failure is logged, with the address that failed (so a test
+can tell which load it was, since WebKit's loads overlap) and the
+engine's error, its domain and code (D174: the kind is the engine's), and ends the mark of the user's navigation
+that failed, by that address, in the navigator (`ViewNavigator::failed`, `ui.md`). A failure before the
+commit of a kind the engine shows a page for (`ui::failure`) is sent to
+the event loop (`ViewEvent::LoadFailed`), where `main.rs` shows our error
+page in the page's place, and the platform is told it was taken
+(`true`), so that the engine shows no page of its own under it; any other
+failure is left to the engine, as before (`false`). One with no address
+is left to the engine too: there would be no address to keep in the
+field. The platform also gives the view the anchoring
+script, in an isolated world (below). Then clicks on the view are
+reported, and last the platform holds back the presses the click guard
+stops (below, "The guard at the widget"): last, because a press it holds
+back goes to no handler connected after it, and the browser's own (the
+click's report, which moves the focus to the view) should still see it.
 
 ```rust
+#[allow(clippy::too_many_arguments)]
 pub fn build_content_view(
     container: &Container,
     to: &ViewSender,
     nav: Rc<RefCell<ViewNavigator>>,
     downloads: &Downloads,
+    saved: &SavedStore,
     opener: Option<&NewWindowFeatures>,
     open: NewWindow,
+    trusted: bool,
 ) -> wry::Result<WebView> {
     let judged = to.clone();
-    let builder = WebViewBuilder::new()
-        .with_incognito(true)
+    let on_saved = trusted && opener.is_none();
+    let mut shared = if on_saved { Some(saved.context()?) } else { None };
+    let builder = match shared.as_deref_mut() {
+        Some(context) => WebViewBuilder::new_with_web_context(context.wry()),
+        None => WebViewBuilder::new().with_incognito(true),
+    };
+    let builder = builder
+        .with_devtools(false)
         .with_new_window_req_handler(open_new_window(to, open))
         .with_document_title_changed_handler(pass_title(to))
-        .with_on_page_load_handler(record_page_load(to, &nav))
-        .with_navigation_handler({
-            let nav = nav.clone();
-            move |url| judge(&judged, &nav, url)
-        });
-    let builder = crate::wrapper::download_hooks(builder, downloads);
-    #[cfg(target_os = "macos")]
-    let builder = builder.with_drag_drop_handler(watch_drop(&nav));
-    let drops = nav.clone();
-    let failed = to.clone();
-    let view = crate::wrapper::build_content(container, builder, downloads, opener, move || {
-        testlog::event!("main-load-failed", { "entry": failed.key.page });
-        nav.borrow_mut().cancel();
-    })?;
-    crate::wrapper::watch_drops(&view, drops);
-    #[cfg(target_os = "macos")]
-    crate::wrapper::judge_menu_downloads(&view, {
-        let to = to.clone();
-        move |url| allowed(&to, url)
-    });
+        .with_on_page_load_handler(record_page_load(to, &nav));
+    let builder = if on_saved && crate::wrapper::DOWNLOAD_HOOKS_ON_CONTEXT {
+        builder
+    } else {
+        crate::wrapper::download_hooks(builder, downloads)
+    };
+    let (menu, failed, marks, behind, link) = (to.clone(), to.clone(), nav.clone(), to.clone(), to.clone());
+    let navigate = {
+        let nav = nav.clone();
+        move |url| judge(&judged, &nav, url)
+    };
+    let view = crate::wrapper::build_content(
+        container,
+        builder,
+        downloads,
+        opener,
+        marks,
+        trusted,
+        navigate,
+        move |url: String| behind.send(ViewEvent::OpenBehind(url)),
+        move |button: i64, modifiers: &str| {
+            testlog::event!("link-action", { "entry": link.key.page, "button": button, "modifiers": modifiers });
+        },
+        move |url| allowed(&menu, url),
+        move |f: crate::wrapper::LoadFailed| {
+            testlog::event!(
+                "main-load-failed",
+                { "entry": failed.key.page, "url": f.url, "domain": f.domain, "code": f.code, "peer_trust": f.peer_trust, "before_commit": f.before_commit },
+            );
+            nav.borrow_mut().failed(&f.url);
+            let shown = ui::failure(&f.domain, f.code, f.peer_trust).filter(|_| f.before_commit && !f.url.is_empty());
+            if let Some(kind) = shown {
+                failed.send(ViewEvent::LoadFailed { url: f.url, kind, message: f.message });
+            }
+            shown.is_some()
+        },
+    )?;
     report_clicks(&view, to);
+    report_dialogs(&view, to);
+    crate::wrapper::guard_presses(&view);
     Ok(view)
+}
+```
+
+### The saved store
+
+Trusted pages keep their site data in WebKit's own saved store (D167),
+one for all of them, as a browser's normal pages share one: cookies,
+local storage, the cache. WebKit chooses its format; on Linux the browser
+names its folder, `web-data` in the data folder, and on macOS WebKit's
+default store keeps its data where WebKit chooses for the app
+(`macos.md`).
+`SavedStore` is that store as the rest of the browser sees it: the
+folder, the downloads (which must follow the store's downloads once, as
+every content view's), and the platform's context for it
+(`SavedContext`), made the first time a trusted page or a clear needs it
+and kept to the end, so a run that is never trusted makes nothing on
+disk.
+
+Trusted pages' icons are kept in its folder's `icons` (`ICONS_FOLDER`,
+D170): WebKitGTK's favicon database on Linux, the browser's own files on
+macOS.
+
+```rust
+const SAVED_FOLDER: &str = "web-data";
+const ICONS_FOLDER: &str = "icons";
+
+pub struct SavedStore {
+    dir: PathBuf,
+    downloads: Downloads,
+    context: RefCell<Option<crate::wrapper::SavedContext>>,
+}
+```
+
+What can be cleared of it (D180's Clear Browsing Data…, whose third
+choice, the history, is the browser's own file, `ui::History`): its
+cookies and site data together (the coordinator's ruling, 2026-11-23, by
+Familiarity): cookies, local and session storage, IndexedDB, service
+workers and every other kind of website data the engine keeps, but the
+cache and the list of sites that asked for HTTPS only (HSTS); and with
+them the browser's own kept sign-ins for trusted pages
+(`forget_sign_ins`), which happens before the engine is asked and stands
+even if the clear then fails. WebKit's own copy of a sign-in for the
+session is left as WebKit keeps it (the coordinator's option C, 2026-11-23,
+following the Human's F5: kept as WebKit does it; logged for the Human,
+with ending the trusted pages or answering without WebKit's copy as the
+alternatives). A known limit on Linux: WebKitGTK has no public call that
+clears a session's credentials, and the copy is the shared trusted
+store's, not a view's, so until quit every trusted page that meets the
+same protection space (host, port and realm) is still sent the credentials after the clear, with no box, views
+made after the clear included (the `clear-data` scenario checks both as
+they are). On macOS, whether
+WebKit's copy goes with the store's data is unchecked. Or its cache,
+the other choice. Cookies and
+site data are what Chrome and Firefox clear under that name. HSTS is
+where Mako differs: it never clears it, on either system, because macOS
+has no public type for it and the two systems should behave the same
+(as far as was checked, Chrome clears it with the cache and Firefox with
+both, unconfirmed). Keeping it costs little, since public sites are reached over
+HTTPS only anyway (D9). That HSTS survives a clear is unchecked: the test
+server sends no HSTS header on a host whose certificate WebKit trusts,
+and D9 refuses the plain-HTTP address that would show an upgrade. Each is cleared by the engine's own call,
+which answers when it is done. Clear Browsing Data… names them (D180,
+`main.md`, "The popup"), as the test hooks' `clear` step does.
+
+```rust
+#[derive(Clone, Copy, Debug)]
+pub enum WebData {
+    Cookies,
+    Cache,
+}
+
+impl WebData {
+    pub fn name(self) -> &'static str {
+        match self {
+            WebData::Cookies => "cookies",
+            WebData::Cache => "cache",
+        }
+    }
+}
+```
+
+`context` gives the store's context, making it if it isn't made yet
+(`saved_context`), and lends it for as long as the caller holds it: a
+view is built on it while it is held. A context that can't be made is
+an error for the view being built, or the clear, and is tried again the
+next time. `clear` clears one of the two and calls `done` with how it
+went.
+
+```rust
+impl SavedStore {
+    pub fn new(data: &Path, downloads: &Downloads) -> SavedStore {
+        SavedStore { dir: data.join(SAVED_FOLDER), downloads: downloads.clone(), context: RefCell::new(None) }
+    }
+
+    fn context(&self) -> wry::Result<RefMut<'_, crate::wrapper::SavedContext>> {
+        if self.context.borrow().is_none() {
+            let made = crate::wrapper::saved_context(&self.dir, &self.downloads)?;
+            *self.context.borrow_mut() = Some(made);
+        }
+        Ok(RefMut::map(self.context.borrow_mut(), |c| c.as_mut().expect("made above")))
+    }
+
+    pub fn clear(&self, what: WebData, done: impl FnOnce(Result<(), String>) + Send + 'static) {
+        match self.context() {
+            Ok(context) => context.clear(what, done),
+            Err(e) => done(Err(e.to_string())),
+        }
+    }
+}
+```
+
+`forget_icons` deletes the trusted pages' kept icons, for Clear history
+(`main.md`, "Clearing what trusted mode keeps"): the platform's
+`forget_kept_icons`, given the icons' folder and the store's context if
+it has been made this run, without making it (a run that was never
+trusted needn't start one to delete files).
+
+```rust
+impl SavedStore {
+    pub fn forget_icons(&self) -> Result<(), String> {
+        let context = self.context.borrow();
+        crate::wrapper::forget_kept_icons(&self.dir.join(ICONS_FOLDER), context.as_ref())
+    }
 }
 ```
 
 A drop on a web page works only on an element that takes it (D97, D144):
 a navigation of the view to exactly the address dropped is refused, once,
 and other navigations leave the mark (`ViewNavigator::refuses_drop`, in
-`judge` below). The platform
-marks that address. On Linux `wrapper::watch_drops` does, from the drop's
-own data, and ends the mark when the view gets a mouse button or a key. On
-macOS wry's drag-and-drop handler is the only place a drop is seen, and it
-gives only file paths: `watch_drop` marks the first one's `file:` URL, and
-returns `false`, so the drop goes on to WebKit and the page as before. So
-on macOS a dropped link isn't marked, and no press or key ends a mark (the
-user's own navigation still does). All of the macOS part is unchecked on a Mac.
-
-```rust
-#[cfg(target_os = "macos")]
-fn watch_drop(nav: &Rc<RefCell<ViewNavigator>>) -> impl Fn(wry::DragDropEvent) -> bool + 'static {
-    let nav = nav.clone();
-    move |event| {
-        if let wry::DragDropEvent::Drop { paths, .. } = event {
-            if let Some(url) = paths.first().and_then(|p| url::Url::from_file_path(p).ok()) {
-                nav.borrow_mut().dropped(url.as_str());
-            }
-        }
-        false
-    }
-}
-```
+`judge` below). The platform marks that address, in the navigator
+`build_content` is given, each in its own way (`linux.md` and `macos.md`,
+"Watching drops on a page").
 
 A page opens a new page only on the user's click: WebKit refuses one asked
 for without the user's action before any handler hears of it (D20). One it
@@ -768,10 +1289,17 @@ fn open_new_window(to: &ViewSender, open: NewWindow) -> impl Fn(String, NewWindo
 
 A download goes to the system's Downloads folder (D94), which wry finds
 through the `dirs` crate (the XDG setting on Linux) and names the file in,
-numbering it if the name is taken. Each platform's download hook calls
-`in_downloads_folder` with the path wry chose, which makes sure of two
-things wry doesn't:
+numbering it if the name is taken, unless the user chose another in the
+settings (D180's Downloads folder; `set_downloads_folder`, below). Each
+platform's download hook calls `in_downloads_folder` with the path wry
+chose, which makes sure of three things wry doesn't:
 
+- **The folder is the user's choice** while there is one and it is
+  there: the download goes to the chosen folder, with wry's name,
+  numbered there. A chosen folder that isn't there at the time (a drive
+  unplugged) is passed over for the system's, as with no choice, so the
+  download still lands in a Downloads folder, as Chrome falls back to its
+  default when its chosen folder is gone.
 - **There is a Downloads folder** (D112). When the system names none, or
   names one that doesn't exist, wry would save in the working folder, or
   fail. Instead the download goes to `~/Downloads`, created if need be.
@@ -798,13 +1326,37 @@ and the list shows it failed: the user didn't cancel it.
 pub fn in_downloads_folder(path: &mut PathBuf) -> bool {
     let set = dirs::download_dir();
     let wry_folder = set.clone().or_else(|| std::env::current_dir().ok());
-    let Some(folder) = set.filter(|d| d.is_dir()).or_else(home_downloads) else { return false };
+    let chosen = CHOSEN_DOWNLOADS.with(|c| c.borrow().clone()).filter(|d| d.is_dir());
+    let Some(folder) = chosen.or_else(|| set.filter(|d| d.is_dir())).or_else(home_downloads) else { return false };
     let name = wry_folder.as_deref().and_then(|w| directly_in(path, w)).map(OsStr::to_os_string);
     let too_long = name.as_ref().is_some_and(|n| n.len() > MAX_NAME);
     if name.is_none() || too_long || wry_folder.as_deref() != Some(folder.as_path()) {
         *path = numbered(&folder, name.as_deref().unwrap_or(OsStr::new("download")));
     }
     directly_in(path, &folder).is_some()
+}
+```
+
+The folder the user chose is kept here for the download hooks, which wry
+calls with nothing of the browser's in reach: one per thread, the main
+thread's being the browser's, where wry calls the hooks and main sets it
+(`set_downloads_folder`, from the settings at launch and on each
+change). `downloads_folder` is the folder the next download goes to, for
+the settings page to show: the chosen one while it is there, else the
+system's, else `~/Downloads` (which isn't made just to be shown).
+
+```rust
+thread_local! {
+    static CHOSEN_DOWNLOADS: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+}
+
+pub fn set_downloads_folder(folder: Option<PathBuf>) {
+    CHOSEN_DOWNLOADS.with(|c| *c.borrow_mut() = folder);
+}
+
+pub fn downloads_folder() -> Option<PathBuf> {
+    let chosen = CHOSEN_DOWNLOADS.with(|c| c.borrow().clone()).filter(|d| d.is_dir());
+    chosen.or_else(|| dirs::download_dir().filter(|d| d.is_dir())).or_else(|| Some(dirs::home_dir()?.join("Downloads")))
 }
 ```
 
@@ -879,11 +1431,24 @@ fn fitted(name: &str, suffix: &str, whole: &str) -> String {
         Some(i) if i > 0 && fixed + (name.len() - i) < MAX_NAME => name.split_at(i),
         _ => (name, ""),
     };
-    let mut end = (MAX_NAME - fixed - ext.len()).min(stem.len());
-    while !stem.is_char_boundary(end) {
-        end -= 1;
-    }
+    let end = stem.floor_char_boundary(MAX_NAME - fixed - ext.len());
     format!("{}{MARK}{suffix}{ext}", &stem[..end])
+}
+```
+
+A download's response promises the file's length only when its bytes are
+the file's: with no `Content-Encoding`, or one that is empty or
+`identity`. With any other (gzip, say) the length is that of the encoded
+bytes, while WebKit writes the decoded ones, so no total is shown and the
+download ends as WebKit says (D128). `plain_encoding` is that rule, given
+the response's `Content-Encoding` if it has one, for both platforms.
+
+```rust
+pub fn plain_encoding(encoding: Option<&str>) -> bool {
+    encoding.is_none_or(|e| {
+        let e = e.trim();
+        e.is_empty() || e.eq_ignore_ascii_case("identity")
+    })
 }
 ```
 
@@ -934,11 +1499,11 @@ fn judge(to: &ViewSender, nav: &RefCell<ViewNavigator>, url: String) -> bool {
 typed), logs the outcome for the tests, and returns whether the request
 may go ahead. A refusal is also sent to the event loop with its reason, so
 the bar can say why the page didn't go where it tried to. Besides every
-navigation (`judge`), on macOS it judges a download chosen from the link
-menu, which is no navigation, so that the menu is no way around the
-policy (`wrapper::judge_menu_downloads`, `macos.md`, "Downloading from the
-link menu"): a refused one isn't downloaded, and the bar says why, as for
-a refused click.
+navigation (`judge`), on both systems it judges a download chosen from
+the link menu, which is no navigation, so that the menu is no way around
+the policy (given to `wrapper::build_content`; `linux.md` and `macos.md`,
+"Downloading from the link menu"): a refused one isn't downloaded, and
+the bar says why, as for a refused click.
 
 ```rust
 fn allowed(to: &ViewSender, url: String) -> bool {
@@ -954,26 +1519,245 @@ fn allowed(to: &ViewSender, url: String) -> bool {
 }
 ```
 
+### The kept sign-ins
+
+A name and password typed in a page's sign-in box (HTTP Basic or
+Digest) are kept in memory, never written, and answer the next request
+for the same protection space with no box (M5 T18): the server's
+protocol, host and port, its realm, the sign-in scheme, and whether it
+is a proxy, which each platform reads from its engine (`linux.md`,
+"Dialogs"; `macos.md`, "The sign-in box"). How long, and where they may
+be answered, is the switch's (G28), as for cookies (D167; the Human's
+ruling R1 at M5's review, 2026-11-23):
+
+- **Trusted**, until quit, in any trusted view, as Safari keeps one
+  entered without "Remember", but that clearing cookies forgets them
+  (`forget`, D180).
+- **Untrusted**, only in the views on the store of the view that was
+  asked: its own, and a page it opened, which shares it (D126). They go
+  when the last view on that store goes, as its cookies do: so at the
+  latest at the first of its row closing, the browser quitting and a
+  flip of the switch, and sooner where a row holds more than one page,
+  since each page has its own store (per page, stricter than per row). A
+  pop-up keeps its opener's, even after the opener's row has closed,
+  until the pop-up's own view goes. A kept one whose store has ended is
+  never answered, and is dropped at the next keep, answer or clear. On
+  Linux the store is the view's WebKit context, which wry frees with the
+  view (the `untrusted-store-freed` event shows it). On macOS it is the
+  view's configuration's website data store, held weakly: whether WebKit
+  frees it when the view closes, or keeps it alive a while (so a kept
+  sign-in would stay answerable to a view on that same store, of which
+  none is left), is unchecked.
+
+A trusted view's sign-ins and an untrusted view's are kept apart (Q24):
+no decision says a password typed in one mode is used in the other.
+
+This is the one copy of the rule. The platforms give a key
+(`SignInKey`): where it may be answered (`SignInHolder`: trusted, or the
+untrusted store, held weakly, `SignInStore`) and its protection space
+(`SignInSpace`); and they keep the list (`KeptSignIns`, theirs a
+thread-local, since every request and every answer comes on the main
+thread). Each keeps its own credential type.
+
+```rust
+enum SignInHolder<S> {
+    Trusted,
+    Untrusted(S),
+}
+
+trait SignInSpace {
+    fn same_as(&self, other: &Self) -> bool;
+}
+
+trait SignInStore {
+    fn alive(&self) -> bool;
+    fn same_as(&self, other: &Self) -> bool;
+}
+
+struct SignInKey<P, S> {
+    holder: SignInHolder<S>,
+    space: P,
+}
+
+impl<P: SignInSpace, S: SignInStore> SignInKey<P, S> {
+    fn is(&self, other: &Self) -> bool {
+        self.answers(&other.holder, &other.space)
+    }
+
+    fn answers(&self, holder: &SignInHolder<S>, space: &P) -> bool {
+        self.space.same_as(space)
+            && match (&self.holder, holder) {
+                (SignInHolder::Trusted, SignInHolder::Trusted) => true,
+                (SignInHolder::Untrusted(a), SignInHolder::Untrusted(b)) => a.alive() && a.same_as(b),
+                _ => false,
+            }
+    }
+
+    fn trusted(&self) -> bool {
+        matches!(self.holder, SignInHolder::Trusted)
+    }
+
+    fn lives(&self) -> bool {
+        match &self.holder {
+            SignInHolder::Trusted => true,
+            SignInHolder::Untrusted(store) => store.alive(),
+        }
+    }
+}
+
+struct KeptSignIns<P, S, C> {
+    all: RefCell<Vec<(SignInKey<P, S>, C)>>,
+}
+```
+
+`keep` keeps a credential the user gave in a box for its key, in place
+of any kept before. `answer` is the credential a request is answered
+with, with no box, if one is kept for its key. A request that comes
+after a failure of the kept one (the server refused it: the password was
+changed, or the name has no access), which the platform tells from what
+its engine proposes (`failed`), is not answered from it: the kept one is
+forgotten and the box is shown. So a refusal is never answered from the
+kept one twice running, and can't loop. A password typed in a box is
+kept as it is given, before the server has answered, so a wrong one is
+kept, refused, forgotten, and the box shows again.
+
+`forget` forgets every kept sign-in of one trust: the trusted ones when
+the saved store's cookies are cleared. It logs how many it forgot and,
+read again after, how many a view of that trust could still be answered
+from (`sign-ins-forgotten`'s `left`, for the `clear-data` scenario):
+each kept one asked about with `answer`'s own predicate (`answers`), for
+a trusted view, or, untrusted, for a view on the kept one's own store.
+So `left` doesn't restate the clear's filter: a clear that leaves one
+answerable is counted.
+
+```rust
+impl<P: SignInSpace, S: SignInStore, C: Clone> KeptSignIns<P, S, C> {
+    const fn new() -> Self {
+        KeptSignIns { all: RefCell::new(Vec::new()) }
+    }
+
+    fn keep(&self, key: SignInKey<P, S>, credential: C) {
+        let mut all = self.all.borrow_mut();
+        all.retain(|(k, _)| k.lives() && !k.is(&key));
+        all.push((key, credential));
+    }
+
+    fn answer(&self, key: &SignInKey<P, S>, failed: impl FnOnce(&C) -> bool) -> Option<C> {
+        let mut all = self.all.borrow_mut();
+        all.retain(|(k, _)| k.lives());
+        let at = all.iter().position(|(k, _)| k.is(key))?;
+        if failed(&all[at].1) {
+            all.remove(at);
+            return None;
+        }
+        Some(all[at].1.clone())
+    }
+
+    fn answerable(&self, trusted: bool) -> usize {
+        let all = self.all.borrow();
+        // Every kept one is asked by a view of this trust: a trusted view,
+        // or an untrusted one on the kept one's own store.
+        let asked = |k: &SignInKey<P, S>| match &k.holder {
+            _ if trusted => k.answers(&SignInHolder::Trusted, &k.space),
+            SignInHolder::Untrusted(_) => k.answers(&k.holder, &k.space),
+            SignInHolder::Trusted => false,
+        };
+        all.iter().filter(|(k, _)| asked(k)).count()
+    }
+
+    fn forget(&self, trusted: bool) {
+        let forgotten = {
+            let mut all = self.all.borrow_mut();
+            all.retain(|(k, _)| k.lives());
+            let before = all.len();
+            all.retain(|(k, _)| k.trusted() != trusted);
+            before - all.len()
+        };
+        let left = self.answerable(trusted);
+        crate::testlog::event!("sign-ins-forgotten", { "trusted": trusted, "forgotten": forgotten, "left": left });
+    }
+}
+```
+
 ### Keeping what's under the pointer still
 
 Pages that load in parts move what the user is about to click, sometimes
-on purpose, so that the click lands on an ad. WebKit's own scroll
-anchoring is experimental, private on macOS, and anchors to what WebKit
-picks rather than to the pointer, so the browser does it itself (D127,
-refined by D132: if the mouse isn't moving, neither is the thing it's on).
-While the pointer is over anything on a page, clickable or not, content
-added or resized above it scrolls the page by the same amount, and the
-thing stays where it was on screen. Inside a scrolling panel it stays
-still whichever changed: content changing above it inside the panel
-scrolls the panel, and content changing above the panel scrolls the page.
-An embedded frame is one thing on its page, so the frame stays still.
-Content below moves nothing, and the user's own scrolling is left alone.
-And a click lands only on what was under the pointer when it last moved
-(D135): if the page removed, replaced or wrapped that thing under a still
-pointer (a button swapped for an ad, with nothing moving), the click is
-ignored, and any movement of the pointer learns what is under it again,
-as does the user's own scrolling (D140). A legitimate change costs at most
-one more click.
+on purpose, so that the click lands on an ad, and move what the user is
+reading. The browser keeps both still itself, with one script of its own
+and two anchors (D127, D132, and the Human's ruling of 2026-11-19, which
+replaces D158's reliance on the engine's own scroll anchoring): the
+script doesn't ask whether the engine anchors on its own (WebKitGTK has
+it only as an experimental feature, off by default; WKWebView doesn't).
+
+- **Pointer anchoring.** While the pointer rests on something clickable,
+  the thing under it stays still: content added or resized above it
+  scrolls the page by the same amount. Clickable is D158's list, as the
+  Human narrowed it (M5's Q30) and its review widened it by D158's own
+  reason (resting on a control suggests a click), less two of the
+  review's rules that the Human took out again (2026-11-21): links
+  (`a[href]`, `area[href]`); buttons and fields (`button`, `input`,
+  `select`, `textarea`, and an editable region, `contenteditable`);
+  `label` and `summary`; `video` and `audio` with `controls`; an element
+  with an interactive ARIA role (button, link, checkbox, radio, menuitem
+  and its checkbox and radio variants, tab, option, switch, slider,
+  spinbutton, combobox, textbox, searchbox, treeitem, gridcell,
+  scrollbar, columnheader, and row when it has a `tabindex`, so it can
+  take the focus); one with a `tabindex` of 0 or more; and one with an
+  `onclick` attribute. Containers aren't clickable: a container with a
+  landmark role (`<main role="main">`, `role="region"`) or
+  `tabindex="-1"`, `details`' content, media without controls, and
+  embedded content (images, `object`, `embed`, and embedded frames,
+  `iframe` and `frame`).
+  Two rules are left out on purpose. An element doesn't count by its
+  computed `cursor` of `pointer`, and an embedded frame doesn't count at
+  all. A page can give the pointer cursor to a wrapper around all of
+  it, and a frame can fill its page; counted, either would be what is
+  held wherever the pointer rests, which holds nothing inside it still
+  and leaves our own scroll anchoring (below) nothing to do: anchoring
+  would be off everywhere on that page. The cost: a button made by
+  script (a plain element with a listener the script can't see) and a
+  control inside a frame aren't held still. That costs comfort only,
+  since the click guard (D135, D140, below) still stops a click on
+  whatever came under the still pointer.
+  Something inside a clickable element counts as it, since the element
+  is found from the pointer's out: a span in a link is the link, and an
+  image map's area is held by its image (an area has no box of its own).
+  A web component's own buttons count too: the script looks into open
+  shadow roots, from the pointer's place, for what is under it inside
+  the component, and walks out through the slot the page's own content
+  is shown in, so the page's text slotted into a component's button is
+  the button (a closed one can't be looked into, and a change inside a
+  shadow root isn't heard, only changes around the component). The
+  pointer coming onto another element is what chooses the anchor again,
+  and that too is looked for inside open shadow roots: the engine gives
+  the script's listeners, outside the component, the component itself as
+  the target of every move in it, so the pointer coming onto the
+  component's button from its margin or padding was no change to the
+  script, which held what it had chosen on the margin, nothing (M5's Mac
+  session of 2026-11-22, the manual check's step 196; not the Mac's own:
+  Linux's test came straight onto the button, and now comes from the
+  component's padding too). Inside a
+  scrolling panel the thing stays still whichever changed: content
+  changing above it inside the panel scrolls the panel, and content
+  changing above the panel scrolls the page (D132; which boxes count,
+  below).
+- **Our own scroll anchoring.** Otherwise (the pointer on plain text, on
+  the page's margin, or off the page), the element being read stays
+  still, chosen as the CSS scroll-anchoring spec chooses its anchor node
+  (https://drafts.csswg.org/css-scroll-anchoring/): none while the page
+  is at its top; else the field being typed in, if it is in view; else
+  the deepest element at the top of the view that isn't excluded
+  (`display: none`, which the `hidden` attribute gives; `position: fixed`
+  or `sticky`; `overflow-anchor: none`). When content above it changes
+  size, the page scrolls by exactly as far as it moved.
+
+Content below the anchor moves nothing, and the user's own scrolling is
+left alone. And a click lands only on what was under the pointer when it
+last moved (D135): if the page removed, replaced or wrapped that thing
+under a still pointer (a button swapped for an ad, with nothing moving),
+the click is ignored, and any movement of the pointer learns what is
+under it again, as does the user's own scrolling (D140). A legitimate
+change costs at most one more click.
 
 It is done by a small script of the browser's,
 `assets/content/anchoring.js`, which every content view runs in every
@@ -984,51 +1768,228 @@ WebKitGTK script world, on macOS a named `WKContentWorld`. The two worlds
 share the DOM, and nothing else: the page's scripts can't see the
 script's names, and anything the page puts on `window` or on the DOM's
 prototypes (its own wrappers of `getBoundingClientRect` or `scrollBy`, say)
-isn't what the script calls. The script has no message handler and sends
-nothing to the browser; it only reads the page's layout, scrolls it, and
-stops pointer events. This is the one exception to D7's "nothing of ours
-in a web page", and the reason it is narrow.
+isn't what the script calls. It reads the page's layout, scrolls it, and
+stops pointer events; its one message to the browser is the click guard's
+(below), through a handler that exists only in its own world. It is one
+of two script-message handlers a content view has (R3; the other,
+`makoBackground`, tells Linux's browser that the page's colour scheme
+changed, from a world of its own), and the reason each is narrow.
 
-Every listener of the script's is on the window, in the capture phase, so
-it runs before any listener of the page's. A page that rewrites itself
-with `document.open()` takes those listeners away, and WebKit then runs the
-script afresh for the rewritten document, so the script needs nothing of
-its own for it (the anchoring scenario's runs after `document.open()` show
-it; a copy that put its listeners back as well made two copies anchor,
-scrolling twice as far).
+Every listener of the script's is in the capture phase, on the window
+(and one on the document), so it runs before any listener of the page's,
+and each acts only on the engine's own events (`isTrusted`), never on one
+the page made with `dispatchEvent`: a page can't point the guard at an ad
+with a made-up `mousemove`. A page that rewrites itself with
+`document.open()` takes those listeners away. WebKitGTK then runs the
+script afresh for the rewritten document when markup is written into it
+or the document is closed, but not when the page builds it with DOM calls
+and leaves it open (the review of M5 T3 found the guard gone then; what
+WKWebView does is unchecked). So each copy also watches the
+document's own children (a `MutationObserver`): when the document is
+emptied, it puts its listeners back (adding one that is still there does
+nothing) and starts again as a fresh copy would, with nothing under the
+pointer. Each copy leaves its own mark on its world's window, which the
+rewrite keeps and the page can't see: a fresh copy finds it and knows the
+document was rewritten under the pointer, and the old copy, finding the
+mark no longer its own, does nothing more, so nothing is guarded or
+anchored twice (a copy that kept on beside the fresh one made two copies
+anchor, scrolling twice as far).
+
+### The guard at the widget
+
+The page can still see a press before the script's guard does (Q37; the
+Human, 2026-11-19: the guard may leave the one script). A target's
+listeners run in the order they were added, whatever world added them,
+so a page that calls `document.open()` (which takes the script's
+listeners away) and at once adds its own on the window has its own run
+first, before the script can put its back: the review of M5 T3 found that
+page's listener saw the still click. Nothing in the page can be first:
+the isolated world doesn't keep its listeners through `document.open()`,
+WebKitGTK runs no fresh copy of the script for a document built with DOM
+calls, and no synchronous event (no mutation event) reaches the script's
+world during `document.open()` (probed in WebKitGTK 2.4x). So the
+browser holds the press back before the engine sees it:
+
+- Each copy of the script (each document, in each frame) tells the
+  browser, through a script message handler registered in the script's
+  world only (`makoGuard`), whether a press at the still pointer
+  would be stopped there now: the pointer is over that document, or in a
+  frame of it, and the element there, or the links and buttons around
+  it, is not the one learned. For a frame the element is the frame's,
+  and the place is where the pointer came into the frame, since the
+  document around a frame hears none of the moves in it: so it tells
+  only of a change at that place (the frame replaced, or moved from
+  there), not of one elsewhere in the frame's area (a link put over the
+  pointer's spot further in), which the frame's own copy can't see
+  either. A copy that knows only the place (one the pointer has just come
+  into) says nothing. It says so each time that can have changed: after
+  any change to the document (once the anchoring has held what it holds),
+  any scroll, a transition's or an animation's end, a resource's load,
+  and any move. A copy whose document is rewritten says 1 for the rewrite
+  if the pointer was there, whether it goes on or the engine runs a fresh
+  copy for the new document. Each message is sent only when it differs
+  from what the copy said last, and again after every move.
+- A 1 carries the place on the screen where the copy last learned the
+  pointer, unless the pointer is in a frame (whose moves the copy
+  doesn't hear): the browser disregards a 1 for a place the pointer has
+  left, since it was sent before the copy saw the move.
+- The browser holds back every press while any copy's last word is 1;
+  the extra presses of a double or triple click and the release follow
+  their click's press, so the engine gets a press and its release
+  together or neither. It forgets every copy's word at every move of the
+  pointer to a new place (D135: any movement re-learns; the pointer
+  leaving or coming into the view counts, at another place than the last
+  seen, whatever made the crossing, a grab's included; the view moved or
+  shown under a still pointer, at the same place, doesn't), and at every
+  new page (its start and its commit).
+- At a press the engine first updates what is under the pointer, and the
+  documents there get its boundary events at the still pointer's place;
+  a press held back never reaches it, so the browser gives the engine a
+  move to the press's place instead: what is under the pointer is
+  updated as at the press, and nothing is pressed. The page sees that
+  move: a `mousemove` at the press's place, which a press that reached
+  the engine wouldn't have given it; its movement is 0 unless the
+  engine's last motion was elsewhere (after a grab it carries the jump).
+  It never makes the browser forget what the copies said.
+- The script's own guard is unchanged, and still learns only the place
+  from a document's first event after the pointer was away (below): it
+  is what stops a still click where no copy told the browser (the link
+  put over the pointer's spot in a frame's area, above; a frame moved
+  under the pointer while it rests in another frame; a whole view shown
+  under a still pointer), and what happens between a change and its
+  message. Only a page that also has its own listeners first
+  (`document.open()`, above) can see a still click on those paths.
+  Where the browser holds nothing back (no handler: macOS for now), the
+  script's guard is all there is.
+
+A change and its message are one hop apart: the script sends it from the
+engine's callback for the change, before the engine draws the change;
+that the browser has it before the frame that shows the change is
+on screen is not checked.
 
 How the anchoring works, all of it on the engine's own callbacks, with no
 clock:
 
-- When the pointer reaches an element (`mouseover`), the script holds that
-  element, whatever it is (an `iframe` element included), and takes its
-  places: one for each scrolling element around it (an element whose
-  `overflow-y` lets it scroll: `auto`, `scroll`, `hidden` or `overlay`),
-  innermost first, and one for the page. Each place is where the element,
-  or the next scrolling element out that holds it, sits in that scroller's
-  content: its top less the scroller's, plus the scroller's own scroll
-  (for the page, its top in the viewport plus the window's scroll). A
-  scroll doesn't change that; a change of layout above it, inside that
-  scroller, does.
-- After any change to the page (a `MutationObserver` on the whole document,
-  called as soon as the script that made the change has finished, and so
-  before the engine draws the change), after any change of size of an
-  element before the held one (a `ResizeObserver` on every earlier sibling
-  of the element and of each of its ancestors, called after the engine
-  lays out and before it draws: a CSS transition or animation, a web font,
-  an image or video taking its size, none of which changes the DOM), and
-  after any resource of the page finishes loading, each scroller,
-  innermost first, is scrolled by as much as its place moved, and the
-  places are taken again. So a change inside a panel scrolls the panel,
-  and one above the panel scrolls the page. A change made in the page's
-  own `mouseover` of the element is caught the same way, since the places
-  were taken before the page's listener ran. The `ResizeObserver` watches
-  only what it hasn't yet, so its first call for each element, which it
-  always makes, comes once.
-- After any scroll, the page's or an element's, the places are taken
-  again, so no scroll is undone by the next change. When the pointer
-  leaves the page, or the held element is no longer in the page, nothing
-  is held.
+- One record, the click guard's: the point where the pointer stopped and
+  the element there (below). In the top-level page, each time it names a
+  new element, the anchor is chosen again. If the element is in
+  something clickable, that is the anchor (pointer anchoring); if the
+  page took the element out, the anchor is found again from the point,
+  whatever is there now, while the guard still holds to the element it
+  learned, so the next click is still stopped until the pointer moves.
+  Otherwise the anchor is the one being read.
+- The one being read is found from the place, not by the spec's walk of
+  the page in document order from its root, which costs as much as the
+  page is long at every scroll and every change (the first build did
+  that, and own-anchoring's long page bounds the cost). The engine's hit
+  test (`elementFromPoint`) just inside the top of the view, in the
+  middle first and further left and right only if nothing is found there,
+  gives the element hit, unless it is excluded or inside something
+  excluded (a fixed header over the view): then the point moves to just
+  below that and the test is made again. If the element holds others (the
+  point fell in a margin between its children), points a little further
+  down find the deepest one inside it. The hit test's cost is the
+  engine's, and in WebKitGTK it grows with the siblings it passes (about
+  0.5 ms on a page of 10,000 paragraphs, 5 ms on 100,000), so the script
+  makes as few as it can.
+- A box inside the page that clips (its `overflow` not `visible`) may
+  hold the anchor by its own scroll. The anchor's places are where it
+  sits in each such box's content (its top less the box's, plus the
+  box's scroll), innermost first, and in the page's (its top in the
+  viewport plus the window's scroll), with each box's height. A scroll
+  doesn't change a place; a change of layout above the anchor, inside
+  that box, does. The box that holds a change is the innermost in which
+  the anchor moved, unless that box is passed through:
+  - For the one being read, as the engines' scroll anchoring does where
+    Chrome and Firefox agree: a scroll container (`overflow` neither
+    `visible` nor `clip` on an axis) scrolled away from its top when the
+    anchor is chosen holds it; any other box, at its top or one that
+    only clips, is passed through, and the page holds what is read in
+    it. Blink examines nested boxes like any other and measures through
+    their scroll, and a scroll container at its top has no anchor
+    (`scroll_anchor.cc`, `Examine`, `RelativeBounds`,
+    `NotifyBeforeLayout`); Gecko descends into a nested scroll container,
+    `overflow: hidden` included, unless it can keep its own anchor
+    (scrolled away from zero), when the box is the page's anchor and
+    holds its content itself (`ScrollAnchorContainer.cpp`,
+    `ExamineAnchorCandidate`, `CanMaintainAnchor`). Chrome then also
+    scrolls the page by the same change, a double jump (measured in
+    Chrome 153: a box scrolled 200 px with 100 px inserted at its top,
+    box and page each scroll 100 px); Firefox doesn't, nor does this.
+    So a fixed-height ticker or card at its top, read at the top of the
+    view, scrolls the page when it changes inside, as in both engines.
+  - For the pointer's, D132, which no engine has: every box whose
+    `overflow` isn't `visible` (`clip` too), decided when the change
+    lands. A box whose height the change changed (its height follows
+    its content: a wrapper that only clips) is passed through, and what
+    is outside it holds the thing. Any other holds it by its own scroll:
+    a panel, or a box with `overflow: hidden`, which a script can scroll;
+    if it can't scroll that far (a fixed-height card or ticker with
+    nothing to scroll), nothing holds it and the page doesn't move, and
+    the click guard stops a still click on what came under the pointer.
+  Round 3 decided both by one rule (whether the user could scroll the
+  box when the anchor was chosen); its review found that rule scrolled
+  the page for a change inside a fixed-height box under the pointer, and
+  for one inside a panel that only then filled up.
+- After any change to the page (a `MutationObserver` on the whole
+  document, called as soon as the script that made the change has
+  finished, and so before the engine draws it), after a change of size of
+  something that can move the anchor (a `ResizeObserver` on the anchor's
+  ancestors and on the 16 siblings nearest before it and before each
+  ancestor, called after the engine lays out and before it draws: a CSS
+  transition, a web font, an image or video taking its size, none of
+  which changes the DOM), and after a resource of the page finishes
+  loading (heard on the document: a resource's `load` never reaches the
+  window), the box that holds the change (or the page) is scrolled by as
+  much as the anchor's place in it moved, and the anchor is chosen and
+  measured again. So one change
+  scrolls once: a second call for it finds nothing moved. Where nothing
+  moved nothing is scrolled, not even by zero: a scroll of zero ends a
+  smooth scroll on its way, the page's own or the user's Page Down, which
+  the review of M5 T3 measured (code review proposal A53, which dropped
+  the test as redundant, doesn't hold).
+- For the one being read, no adjustment while the page is at its top,
+  and none where the spec suppresses it, narrowed to what can be told
+  from a script's change: a change of the inline style of the anchor or
+  of anything around it, up to the page, that changes its position,
+  offsets, margins, padding, size or transform, told from the style's
+  value before the change.
+- After any scroll, the page's or an element's, the anchor is chosen and
+  measured again, so no scroll is undone by the next change; and so once
+  the page's own listeners of its load have run, since the engine sends
+  the event of a scroll only at its next frame, and a page that scrolls
+  itself as it loads may change before then. When the pointer leaves the
+  page, nothing is under it, and the anchor is the one being read.
+
+Simplified from the spec, each because nothing here needs more, and each
+said again where the script does it:
+
+- A box holds what is read in it only when it is around the page's
+  anchor, at the top of the view; the spec gives every scrolled box an
+  anchor of its own, at the top of its own view.
+- The anchor is an element, never a text node, and its box is its border
+  box, not its scrollable overflow. The view is the window's inner size:
+  `scroll-padding` doesn't narrow it, and a scrollbar is counted in it.
+  The page's scroll is taken on the block axis only.
+- The hit test passes by what has `visibility: hidden` or
+  `pointer-events: none`, so neither is ever the anchor. The first
+  candidate found is the one, where the spec would take the first in
+  document order (for points side by side in one column, the same
+  element).
+- Of the spec's priority candidates, only the focused field (the engine's
+  find-in-page match can't be seen from a script); scroll snapping is not
+  taken into account; an absolutely positioned element is never excluded
+  (for the page's own scrolling the spec's rule never applies).
+- Of the suppression triggers, a change made by a class or a style sheet
+  alone isn't seen, nor is an element becoming or ceasing to be
+  absolutely positioned.
+- The anchor is chosen at the last scroll, stop of the pointer or change,
+  not in the layout just before a change as the engine would: a page that
+  scrolls itself at another time than its load and changes before the
+  next frame is measured from the anchor chosen before its scroll (at its
+  top, none).
+- A real adjustment during a smooth scroll ends it, as a scroll of the
+  page's own would.
 
 How the click guard works, by D140's one rule: what the user does (moving
 the pointer, scrolling with the wheel, the trackpad or the keys) just
@@ -1048,19 +2009,28 @@ through.
   `mouseout` with no `relatedTarget`, which also forgets what it had) or
   goes into a frame of it, since it may be moved or put under the pointer
   after the pointer stopped (a frame moved over the thing by CSS, a frame
-  swapped in). A frame starts that way. So does a page the engine runs the
-  script in again after `document.open()`: the script leaves a mark on its
-  world's window, which the rewrite keeps and the page can't see, and
-  finding it means a restart, not a load (the anchoring scenario's run
-  under a never-moving pointer fails without it). A top-level page that
-  has just loaded can't know where the pointer stopped, so its first event
-  stands in for the stop and teaches what it reports.
+  swapped in). Except where the pointer left it: an event at the very
+  place on the screen it left from, on the same element in the same
+  links, buttons and forms, has the pointer over the element that was
+  under it when it last stopped, and teaches it again. That is a row
+  shown again under a still pointer: a hidden page's view is moved off
+  the window, and WebKit gives the page a `mouseout` with no
+  `relatedTarget` then and a `mouseover` when it is back, though
+  sometimes the whole crossing doesn't reach WebKit, and the page sees
+  neither. An event anywhere else in between, or a rewrite, drops what
+  was kept.
+  A frame starts that way. So does a document rewritten with
+  `document.open()`, whether a fresh copy of the script runs in it or the
+  old one goes on (the anchoring scenario's run under a never-moving
+  pointer fails without it). A top-level page that has just loaded can't
+  know where the pointer stopped, so its first event stands in for the
+  stop and teaches what it reports.
 - With the element the script keeps the links, buttons and forms it is
   in (`a`, `area`, `button`, `input`, `select`, `textarea`, `label`,
   `summary`, `form`, itself among them): a page that wraps it in a new
   link or form changes those.
 - The user's own action that moves things under a still pointer is a
-  scroll they start, a turn: a trusted `wheel` turn, or a scrolling key
+  scroll they start, a turn: a `wheel` turn, or a scrolling key
   (Page Up or Down, the arrows, Home, End, Space; not in a field, nor
   Space on a button), that something it is over can take in its
   direction (a scrolling element whose `overflow-x` or `overflow-y`, by
@@ -1105,26 +2075,24 @@ small move before a click; so does the click right after a quick series
 of wheel turns, since the engine can end one scroll of the series and go
 on with the next turn's after the `scrollend` that ended the user's. A
 turn the page hides from the window without cancelling it, which the
-engine still scrolls, also leaves the click after it waiting for a move. Between the user's turn and
-the first `scroll` after it, a scroll the page makes is taken as the
-user's; so is one the page makes during the user's scroll. And a change
-of an
-element's own link or handlers, with the element and its links, buttons
-and forms the same, still gets the click (the Human to rule).
+engine still scrolls, also leaves the click after it waiting for a move.
+Between the user's turn and the first `scroll` after it, a scroll the
+page makes is taken as the user's; so is one the page makes during the
+user's scroll. And a change of an element's own link or handlers, with
+the element and its links, buttons and forms the same, still gets the
+click (the Human to rule).
 
-What it doesn't do, each left open: an element held when it is removed or
-replaced is let go for anchoring, not followed to what replaced it (D132
-leaves it open; D135's guard covers the click); what moves inside an
-embedded frame's own page is not anchored (D132 leaves it for later); and
-after a scroll the script holds whatever the engine's own pointer events
-next report, nothing more.
+What it doesn't do, each left open: what moves inside an embedded
+frame's own page is not anchored (D132 leaves it for later); and after a
+scroll the script holds whatever the engine's own pointer events next
+report, nothing more.
 
 `tests/no_timers.rs` reads the script, since it is built in with
 `include_bytes!` from this file. The isolated world's name is the same on
 both platforms.
 
 ```rust
-const ANCHORING_WORLD: &str = "untitled-anchoring";
+const ANCHORING_WORLD: &str = "mako-anchoring";
 ```
 
 ```rust
@@ -1182,9 +2150,11 @@ impl ViewSender {
 
 ### Clicks
 
-A click on a content view, a launcher or a terminal is reported by the platform
+A click on a content view, a launcher, a terminal or an error page is reported by the platform
 (`wrapper::on_click`) and sent to the event loop as `Clicked`, with the
-view's key, so `main.rs` can move the focus to it (D38).
+view's key, so `main.rs` can move the focus to it (D38). A press on the
+pane is reported the same way, as `PaneClicked` (`build_pane`), so that it
+closes the downloads panel (D172).
 
 ```rust
 fn report_clicks(view: &WebView, to: &ViewSender) {
@@ -1193,20 +2163,15 @@ fn report_clicks(view: &WebView, to: &ViewSender) {
 }
 ```
 
-### Focusing a view
-
-`focus` gives a view the keyboard. Where a dialog of ours shows over the
-page, the dialog takes it instead, and the view is never given it, so the
-page sees no focus and blur (`focus_dialog`, macOS only; on Linux WebKitGTK
-draws its own dialogs, and `focus_dialog` always answers false). wry's
-`focus` returns a result but never an error (wry 0.57.1), so it is
-dropped, as `main.rs` did.
+A content view's dialogs are drawn by the platform (`wrapper::on_dialog`
+says when one is asked), and each is sent to the event loop as `Dialog`,
+so a page needing the user's attention closes the downloads panel
+(D172).
 
 ```rust
-pub fn focus(view: &WebView) {
-    if !crate::wrapper::focus_dialog(view) {
-        let _ = view.focus();
-    }
+fn report_dialogs(view: &WebView, to: &ViewSender) {
+    let to = to.clone();
+    crate::wrapper::on_dialog(view, move || to.send(ViewEvent::Dialog));
 }
 ```
 
@@ -1224,30 +2189,31 @@ keeps running unseen (D30).
 
 ```rust
 pub fn set_bounds(view: &WebView, r: ui::Rect) {
-    place_at(view, r.x as i32, r.y as i32, r);
+    place_at(view, r.x as i32, r.y as i32, r, true);
 }
 ```
 
 ```rust
 pub fn set_bounds_offscreen(view: &WebView, r: ui::Rect) {
-    place_at(view, -(r.width as i32) - 100, r.y as i32, r);
+    place_at(view, -(r.width as i32) - 100, r.y as i32, r, false);
 }
 ```
 
 `place_at` gives a view the size of `r` at a position that may differ from
-`r`'s own. It sets the bounds through wry and then calls `wrapper::place`,
-which on Linux also moves the view in its GTK container, because wry's
-bounds alone don't stay put there (`wrapper/linux.md`); on macOS it does
-nothing. wry's `set_bounds` returns a result but never an error on either
+`r`'s own, on the window (`seen`) or off it. It sets the bounds through wry
+and then calls `wrapper::place`, which on Linux also moves the view in its
+GTK container, because wry's bounds alone don't stay put there, and lets a
+dialog over the view take the keyboard only while the view is on the window
+(`wrapper/linux.md`); on macOS it does nothing. wry's `set_bounds` returns a result but never an error on either
 platform (wry 0.57.1), so there is nothing to handle, and it is dropped.
 
 ```rust
-fn place_at(view: &WebView, x: i32, y: i32, r: ui::Rect) {
+fn place_at(view: &WebView, x: i32, y: i32, r: ui::Rect, seen: bool) {
     let rect = wry::Rect {
         position: wry::dpi::LogicalPosition::new(x, y).into(),
         size: wry::dpi::LogicalSize::new(r.width, r.height).into(),
     };
     let _ = view.set_bounds(rect);
-    crate::wrapper::place(view, x, y, r.width as i32, r.height as i32);
+    crate::wrapper::place(view, x, y, r.width as i32, r.height as i32, seen);
 }
 ```

@@ -1,14 +1,14 @@
 # Test log: events for the integration tests
 
 The integration tests (`tests/integration/run.py`) drive the real browser and
-need to know what it did: which navigations it allowed, which pastes it
-refused, when a shell exited. This module lets the browser report those
+need to know what it did: which navigations it allowed, what pastes it
+wrote to a shell, when a shell exited. This module lets the browser report those
 events to a file the tests read.
 
 Logging exists only in a build with the `test-hooks` feature, which the
 integration tests build; in a plain build it is always off, and the browser
 doesn't read the variable that would turn it on. In a test-hooks build,
-logging is off unless the environment variable `UB_TEST_LOG` names a file.
+logging is off unless the environment variable `MAKO_TEST_LOG` names a file.
 When it does, each event is appended to that file as one JSON object per
 line. When it doesn't, nothing is written, and the `event!` macro below
 doesn't even build the event's detail, so the logging calls left throughout
@@ -28,10 +28,11 @@ use std::sync::OnceLock;
 
 The file is opened once, on first use, and kept for the life of the process.
 It is opened for appending and created if missing, so an existing file is
-added to, not replaced. The result is `None` both when logging is off and when
-the file can't be opened: a log that can't be written is silently treated as
-logging being off, rather than stopping the browser. In a plain build there
-is no file: `file` is always `None`.
+added to, not replaced. The result is `None` when logging is off. A log that
+is named but can't be opened stops the browser at its first event, loudly:
+only a test build reads the variable, and a harness that gets no events
+would otherwise wait out its own timeouts, showing the cause only as a
+symptom (D86). In a plain build there is no file: `file` is always `None`.
 
 ```rust
 #[cfg(not(feature = "test-hooks"))]
@@ -43,8 +44,8 @@ fn file() -> Option<&'static File> {
 fn file() -> Option<&'static File> {
     static FILE: OnceLock<Option<File>> = OnceLock::new();
     FILE.get_or_init(|| {
-        let path = std::env::var("UB_TEST_LOG").ok()?;
-        std::fs::OpenOptions::new().create(true).append(true).open(path).ok()
+        let path = std::env::var("MAKO_TEST_LOG").ok()?;
+        Some(std::fs::OpenOptions::new().create(true).append(true).open(path).expect("MAKO_TEST_LOG can't be opened"))
     })
     .as_ref()
 }
@@ -59,8 +60,8 @@ pub fn enabled() -> bool {
 An event is a name and a JSON detail. `write` adds a timestamp `t`, in
 seconds since the Unix epoch as a fraction (0 if the clock is set before
 the epoch), and writes `{"event": …, "detail": …, "t": …}` as one line.
-If logging is off it does nothing. Write errors are ignored, for the same
-reason as above.
+If logging is off it does nothing. Write errors are ignored: the file
+opened, so a write that fails later is the disk's, and the browser goes on.
 
 Most callers go through the `event!` macro below; a caller that works out
 its detail only when `enabled()` says logging is on calls `write` itself, as
@@ -73,7 +74,7 @@ is needed.
 ```rust
 pub fn write(name: &str, detail: serde_json::Value) {
     let Some(mut f) = file() else { return };
-    let t = untitled::ui::Clock::unix_secs();
+    let t = mako::ui::Clock::unix_secs();
     let line = serde_json::json!({ "event": name, "detail": detail, "t": t });
     let _ = writeln!(f, "{line}");
 }
@@ -82,20 +83,14 @@ pub fn write(name: &str, detail: serde_json::Value) {
 ## The `event!` macro
 
 Callers log with `testlog::event!(name, detail)`. The macro checks
-`enabled()` first and builds the detail only when logging is on. It has two
-forms:
-
-- **A detail written inline**, in `serde_json::json!` syntax, such as
-  `testlog::event!("entry-opened", { "entry": id, "kind": "page" })`. The
-  detail is handed to `json!` as written.
-- **A detail given as a variable**, such as `testlog::event!("pane", state)`.
-  `json!` on a variable would serialise it with a call that panics if
-  serialisation fails, so this form serialises it with
-  `serde_json::to_value` instead, and a failure logs `null`.
-
-The arms are tried in order, so a bare identifier takes the first; anything
-else is a single token tree (in practice a `{ … }` object) and takes the
-second. A trailing comma is allowed in both.
+`enabled()` first and builds the detail only when logging is on. The detail
+is one token tree handed to `serde_json::json!` as written: an object
+inline, such as `testlog::event!("entry-opened", { "entry": id, "kind":
+"page" })`, or a variable, such as `testlog::event!("pane", state)`, which
+`json!` serialises with `serde_json::to_value`. That panics if
+serialisation fails, which the types logged so (derived `Serialize`, with
+string keys) can't, and only in a test build. A trailing comma is
+allowed.
 
 The macro refers to the module as `$crate::testlog`, so it works from any
 module of the binary. It is exported with `pub(crate) use event;` rather
@@ -105,11 +100,6 @@ crate root, and it stays private to the binary.
 
 ```rust
 macro_rules! event {
-    ($name:expr, $value:ident $(,)?) => {
-        if $crate::testlog::enabled() {
-            $crate::testlog::write($name, ::serde_json::to_value(&$value).unwrap_or_default());
-        }
-    };
     ($name:expr, $detail:tt $(,)?) => {
         if $crate::testlog::enabled() {
             $crate::testlog::write($name, ::serde_json::json!($detail));

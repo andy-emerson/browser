@@ -10,23 +10,26 @@ What the user does arrives in main as an event, and main asks this part
 what it means:
 
 1. **The navigator** is the list of rows in the menu pane and the rules for
-   changing it: which row is selected, which half has the focus, and how
-   rows are made, rearranged and closed. Main calls its operations and
+   changing it: which row is selected, which of its pages has the focus,
+   and how rows are made, rearranged and closed. Main calls its operations and
    builds and places the views from what it then holds.
 2. **The address field** goes both ways. Text the user typed is shaped
    into a URL to load (`normalize_input`), and the URL the engine reports is
    split for display, with its registrable domain emphasized (`display`).
 3. **The layout** turns the window's size, whether the pane is open, and
    what the selected row holds into a rectangle for each view
-   (`arrange`), and turns a drag of the divider into the split's new ratio
-   (`ratio_at`).
-4. **The messages** from the navigation bar and the menu pane are parsed
-   into a closed set before main acts on them (`parse`, `parse_pane`,
-   `parse_launcher`). A
-   terminal's messages are the viewer's (`viewer.md`), read the same way.
+   (`arrange`), and turns a drag of a divider into its new place
+   (`edge_at`).
+4. **The messages** from the browser's own views (the navigation bar, the
+   rows pane, the launcher, the downloads panel, the popup, the find bar,
+   the settings page and the error page) are parsed into a closed set
+   before main acts on them (`parse`, `parse_pane`, `parse_launcher`,
+   `parse_downloads`, `parse_popup`, `parse_find`, `parse_settings`,
+   `parse_error_page`). A terminal's messages are the viewer's
+   (`viewer.md`), read the same way.
 5. **The state sent back** to the bar and the pane is what they display
    (`ChromeState`, `PaneState`). `Ui` holds the rows with the rest of what
-   the user controls (the pane, the divider's split, the pane's notice, the
+   the user controls (the pane, the dividers' split, the pane's notice, the
    downloads list) and computes the layout and that state from it.
    **The downloads list** (`DownloadList`) is this run's downloads, as the
    engine reports them, kept in memory only (D104).
@@ -36,8 +39,22 @@ what it means:
 7. **The file** is `navigator.toml`, which the rows are saved in and read
    back from (`to_toml`, `from_toml`), and which `NavigatorFile` reads at
    launch, sets aside when damaged, and writes when the rows change.
-8. **The clock** is the one place the browser reads the time: the
-   wall-clock stamps for file names and the test log (`Clock`).
+8. **The history** is `history.toml`, where trusted visits are appended
+   (`History`, D168).
+9. **The settings** are `settings.toml`, what the user set on the
+   settings page (`Settings`, `SettingsFile`, D180).
+10. **The keys** (D166, D180) are which command each key is on each
+   system, which a page may never take, where a key goes by what holds
+   the keyboard, the menus that carry them on each system (the Mac's
+   menu bar, its app menu's `APP_MENU` included, Linux's ☰ menu), how each system writes a key, the Keyboard
+   Shortcuts window's lists, and the view that shows the ☰ menu and the
+   panels it opens (`Command`, `route`, `menus`, `key_label`,
+   `shortcuts`, `Popup`).
+11. **Find, zoom and printing** (D139) are the zoom's steps and each
+    page's level, and the find bar's state, place and messages
+    (`ZOOM_LEVELS`, `FindBar`, `FindAnswer`, `find_bar`, `FindMessage`).
+12. **The clock** is the one place the browser reads the time: the
+    wall-clock stamps for file names, visits and the test log (`Clock`).
 
 Trust is one switch for the whole open web (D154), which main holds and
 flips; the UI only shows it, in the bar's shield (`ChromeState`).
@@ -47,36 +64,45 @@ The sections below follow that order.
 ## The navigator
 
 The navigator is the list in the menu pane: rows, in the user's order, each
-holding one or two pages, a page being a web page or a terminal (D37). This
-section is that list as data, together with the rules for which row is
-selected, which half of it has the focus, and how the user rearranges it.
-It holds no views.
+holding one, two or three pages, a page being a web page, a terminal or the
+launcher (D37, D177). This section is that list as data, together with the
+rules for which row is selected, which of its pages has the focus, and how
+the user rearranges it. It holds no views.
 
 The rules it implements:
 
-- **Rows.** A row holds one or two pages, never more. Its left page is
-  always there; its right page is optional, so a row can't be empty either.
-  Left in the row is left on screen (D37).
+- **Rows.** A row holds one to three pages (`MAX_PAGES`), never none and
+  never more. Its pages are in order, and first in the row is leftmost on
+  screen (D37, D177).
 - **Selection.** At most one row is selected and shown. A new navigator, and
   one loaded from the file, has none selected: the empty view (D54).
-- **Focus.** The focus is the left or right half of the selected row, the
-  half clicked last. A single-page row counts as both sides, and its focus
-  is Left. Selecting another row puts the focus on its left; pairing a page
-  into the selected row puts it on the dropped page. The focus is runtime
-  state only and is never saved (D38).
-- **New.** New makes a launcher in a new row at the end, selects it, and
-  focuses it (D118). The launcher is a page with no address yet; from it
-  the user makes the row a terminal, or types an address in the bar, which
-  makes it that web page. Either keeps the page's id.
+- **Focus.** The focus is a place in the selected row, the page clicked
+  last; a click past the row's last page focuses the last, so a single
+  page is the whole row and its focus is the first place. Selecting
+  another row puts the focus on its first page; a page moved within the
+  selected row, or into it, takes the focus (D179). A page leaving the
+  selected row, by a move or a close, leaves the focus on its page if
+  that is still there, and otherwise on the page now at its place, or on
+  the last. The focus is runtime state only and is never saved (D38).
+- **New.** New makes a launcher in a new row after the last top-level row,
+  selects it, and focuses it (D118). The launcher is a page of the
+  launcher's kind, with no address; from it the user makes the row a terminal, or types an address in
+  the bar, which makes it that web page. Either keeps the page's id.
 - **A typed URL.** With a row selected, a typed URL navigates the focused
   page, even a terminal, which then becomes a web page (D42). With none
-  selected, it makes a new page row at the end, selected and focused.
+  selected, it makes a new page row as New does, selected and focused.
 - **Rearranging.** A row can be moved to another place in the list. A page
-  can be paired into a single-page row on either side, leaving its old row;
-  a pair can be unpaired into two rows, left first (D40). Pairing works only
-  within a folder until folders are managed (G15).
-- **Closing.** Closing removes a page. A row left empty disappears, and if it
-  was the selected row nothing is selected afterwards (D41, D54).
+  can be moved to another place in its own row (D178), into another row
+  with room, at a place in it, or out of its row into a new row of its own
+  at a place in the list, leaving its old row either way (D179). Moving a
+  page into a row works only within a folder until folders are managed
+  (G15).
+- **Closing.** Closing removes a page. A row left empty disappears (D41).
+  If it was the selected row, a neighbouring row is selected, as tabs do:
+  the next row, or the previous if it was the last; the empty view shows
+  only when no rows are left (D54). A new page from a page that closes
+  itself selects its opener's row instead, if the opener is still there
+  (M5's Q27, as the Human ruled it).
 - **Ids.** Every page and every row has an id unique among the current rows.
   A new id never repeats one already present.
 - **Titles and URLs** come from web pages, so they are bounded before they
@@ -93,15 +119,35 @@ traits.
 use serde::{Deserialize, Serialize};
 ```
 
-A page is a web page or a terminal. In the file, the kind is written in lower
-case.
+A page is a web page, a terminal, a launcher or the settings page. In the
+file, the kind is written in lower case.
 
-The launcher New opens (D118) is not a kind of its own: it is a web page
-with no address yet, which is how the file has always held a page that was
-never given one (`kind = "page"`, `url = ""`). So the file's format is
-unchanged, and a launcher saved before the user chose stays a launcher when
-read again. Main shows our own view for it, not a web page (`main.md`,
-"The launcher").
+The settings page (D180, M5 part 2 T9b) is one of the browser's own pages,
+shown as a viewer in a row of its own, as Chrome and Firefox show their
+settings in a tab (Safari's Settings window isn't Mako's one-window way).
+It is never written to the file: it is kept only while open, as the
+pages' zoom is, so a relaunch doesn't bring it back, and a file that holds
+one anyway (written by hand) has it left out as it is read
+(`without_settings`, under "The file"). So the kind adds no format
+version: no file ever holds it.
+
+The launcher New opens (D118) is a kind of its own, as a terminal is, and
+nothing else is the launcher: a launcher is a page with no address, but a
+page with no address is not a launcher (UB-P1, as the Human ruled it on
+2026-11-19). A page another page opens with no address (`window.open()`,
+which WebKitGTK hands over with an empty URL) is a web page from the
+start. Main shows our own view for a launcher, not a web page (`main.md`,
+"The launcher"); choosing in it makes the page a web page or a terminal,
+keeping its id.
+
+This changed the file's format, to version 3 (see "The file"): a launcher
+is written `kind = "launcher"`. Before, in versions 1 and 2, a launcher
+was written as a web page with no address (`kind = "page"`, `url = ""`),
+so a file written then still reads its launchers back as launchers
+(`old_launchers`, under "Checks beyond the format"). From version 3 on, a
+web page with no address stays a web page. A browser built before the
+change refuses a version-3 file as a format version it doesn't know, and
+keeps the file aside (D31).
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,19 +155,18 @@ read again. Main shows our own view for it, not a web page (`main.md`,
 pub enum Kind {
     Page,
     Terminal,
+    Launcher,
+    Settings,
 }
 ```
 
-The two halves of a row, which the focus and pairing name. The pane names a
-side in lower case (`PaneMessage::Pair`, under the messages below).
+A row holds at most three pages (D177): three fit a page, its docs and a
+terminal side by side, and more would make every page narrower than most
+sites' phone layout on a laptop. A place in a row, which the focus and the
+moves of a page name, is counted from 0, the leftmost.
 
 ```rust
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Side {
-    Left,
-    Right,
-}
+pub const MAX_PAGES: usize = 3;
 ```
 
 A page has an id, a title, a URL and its kind. Every field is required in
@@ -139,23 +184,23 @@ pub struct Page {
 }
 ```
 
-`is_launcher` says whether a page is the launcher: a web page with no
-address. A page that has an address never loses it (`set_url`, under
-"Titles and URLs"), so a page that has shown anything is never taken for
-the launcher.
+`is_launcher` says whether a page is the launcher, by its kind alone.
 
 ```rust
 impl Page {
     pub fn is_launcher(&self) -> bool {
-        self.kind == Kind::Page && self.url.is_empty()
+        self.kind == Kind::Launcher
     }
 }
 ```
 
 A row has an id, its folder (a folder's name, or empty for the top level),
-and one or two pages. The left page is a field, not an option, which is what
-makes an empty row impossible; the right page is the only field the file
-may leave out.
+and its pages, in order, the first leftmost. The pages are a list, so the
+type no longer keeps a row from being empty or holding more than three:
+the operations below keep it, by never adding a page to a full row and
+by removing a row its last page leaves, and a file whose row holds none or
+more than three is refused (`check_rows`, under "The file"). In the file
+the list is written as one `[[row.page]]` table per page, in order.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -163,42 +208,58 @@ may leave out.
 pub struct Row {
     pub id: String,
     pub folder: String,
-    pub left: Page,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub right: Option<Page>,
+    #[serde(rename = "page")]
+    pub pages: Vec<Page>,
 }
 ```
 
-`pages` gives a row's pages, left first, and `ids` every id a row holds, its
-own first. The searches that read a page by id (`page`, `row_of`) and the
-id count in `from_rows` go through them, so those can't forget the right
-half.
+`ids` gives every id a row holds, its own first, which the id count in
+`from_rows` and the file's id check go through, so neither can forget a
+page; `place_of` is a page's place in the row, if it is there.
 
 ```rust
 impl Row {
-    pub fn pages(&self) -> impl Iterator<Item = &Page> {
-        std::iter::once(&self.left).chain(&self.right)
+    fn ids(&self) -> impl Iterator<Item = &String> {
+        std::iter::once(&self.id).chain(self.pages.iter().map(|p| &p.id))
     }
 
-    fn ids(&self) -> impl Iterator<Item = &String> {
-        std::iter::once(&self.id).chain(self.pages().map(|p| &p.id))
+    fn place_of(&self, page: &str) -> Option<usize> {
+        self.pages.iter().position(|p| p.id == page)
     }
 }
 ```
 
 ### The navigator itself
 
-The navigator holds the rows, the selected row's id with the side that has
-the focus, and where new ids come from (`Ids`). The selection and the
-focus are one `Option`, so with nothing selected there is no focus to go
-stale. The fields are private, so every change goes
-through the operations below and their rules.
+The navigator holds the rows, the selected row's id with the place that has
+the focus, and where new ids come from (`Ids`). The rows are kept in the
+one order the pane shows them (PN19): the top-level rows first, then each
+folder's rows together, the folders in the order each first appears. The
+pane draws the list in that order and works out where a drag drops from
+it, so the two can't disagree. The operations that add rows keep it: a new
+top-level row goes after the last top-level row, and a new row beside
+another (opened by a page, dropped on the launcher) is in that row's
+folder, and so is a page's new row when it leaves a row (`move_out`). A
+move of a row, or of a page out into a new row, keeps it when its place
+is among its own folder's rows, which is the only place the pane offers
+(`target`, in `pane.html`); `move_row` and `move_out` themselves don't
+check. The selection and the focus are one
+`Option`, so with nothing selected there is no focus to go stale.
+`openers` names, for each new page from a page (`open_after`), the page
+that opened it, so that its row can be selected when it closes itself
+(`close_itself`); like the focus, it is runtime state only, never saved,
+and so is `reopenable`, the pages the user closed that Reopen closed row
+can bring back (under "The keys' operations").
+The fields are private, so every change goes through the operations below
+and their rules.
 
 ```rust
 #[derive(Debug)]
 pub struct Navigator {
     rows: Vec<Row>,
-    selected: Option<(String, Side)>,
+    selected: Option<(String, usize)>,
+    openers: std::collections::HashMap<String, String>,
+    reopenable: Vec<ClosedPage>,
     next: Ids,
 }
 ```
@@ -224,7 +285,10 @@ impl Ids {
 ```
 
 A navigator is made empty, or from rows (as the file is read), with nothing
-selected either way. `next` starts above the highest number among the ids of
+selected either way. Rows given in another order (a file written by hand,
+G15, or by a build before this order) are put in the navigator's order
+(`grouped`), each folder's rows in the order given, so every navigator is
+in it however it was made. `next` starts above the highest number among the ids of
 the form `valid_id` accepts, so no new id repeats a present one; ids of
 other forms can't collide with it.
 
@@ -244,15 +308,49 @@ impl Navigator {
             .filter_map(|id| id[1..].parse::<u64>().ok())
             .max()
             .map_or(1, |n| n + 1);
-        Navigator { rows, selected: None, next: Ids(std::rc::Rc::new(std::cell::Cell::new(next))) }
+        Navigator {
+            rows: grouped(rows),
+            selected: None,
+            openers: std::collections::HashMap::new(),
+            reopenable: Vec::new(),
+            next: Ids(std::rc::Rc::new(std::cell::Cell::new(next))),
+        }
+    }
+}
+```
+
+`grouped` puts rows in the navigator's order, keeping the order given within
+each folder: each row goes in where a new row of its folder would (`place`),
+after the last row of its folder so far.
+
+```rust
+fn grouped(rows: Vec<Row>) -> Vec<Row> {
+    let mut out: Vec<Row> = Vec::with_capacity(rows.len());
+    for r in rows {
+        out.insert(place(&out, &r.folder), r);
+    }
+    out
+}
+```
+
+`place` is where a new row of `folder` goes in `rows`, keeping the order:
+right after the folder's last row, or, for a folder with no rows yet, first
+if it is the top level and last otherwise.
+
+```rust
+fn place(rows: &[Row], folder: &str) -> usize {
+    match rows.iter().rposition(|r| r.folder == folder) {
+        Some(i) => i + 1,
+        None if folder.is_empty() => 0,
+        None => rows.len(),
     }
 }
 ```
 
 What is shown: the rows in order, the selected row, the focused page, a
 page by id, and `shown`, the ids of the pages on screen: the selected row's,
-left first, none, one or two. Arranging, routing a click to a side and
-dragging the divider all go by `shown`, so they agree on what the user sees.
+in order, none to three. Arranging, routing a click to a page and dragging
+a divider all go by `shown`, so they agree on what the user sees.
 
 ```rust
 impl Navigator {
@@ -265,42 +363,52 @@ impl Navigator {
     }
 
     pub fn focused_page(&self) -> Option<&Page> {
-        let (i, side) = self.focus_at()?;
-        let r = &self.rows[i];
-        Some(half(side, &r.left, r.right.as_ref()))
+        let (i, at) = self.focus_at()?;
+        Some(&self.rows[i].pages[at])
     }
 
     pub fn page(&self, id: &str) -> Option<&Page> {
-        self.rows.iter().flat_map(Row::pages).find(|p| p.id == id)
+        self.rows.iter().flat_map(|r| &r.pages).find(|p| p.id == id)
     }
 
     pub fn shown(&self) -> Vec<String> {
         let row = self.selected().and_then(|s| self.index(s));
-        row.map_or(Vec::new(), |i| self.rows[i].pages().map(|p| p.id.clone()).collect())
+        row.map_or(Vec::new(), |i| self.rows[i].pages.iter().map(|p| p.id.clone()).collect())
     }
 }
 ```
 
 ### Selecting and clicking
 
-`select` shows a row, with the focus on its left, and says whether the row
-exists. `click` moves the focus to the half clicked; `refocus` then puts a
-single row's focus back on Left, so a click on the right of a single row
-leaves nothing behind to decide the focus later.
+`select` shows a row, with the focus on its first page, and says whether
+the row exists. `select_page` shows a row with the focus on one of its
+pages, the page whose pill was clicked (D176, F14), and says whether that
+page is in that row: a pill drawn from a row that has changed since asks
+for nothing. `click` moves the focus to the place clicked; `refocus`
+then brings a place past the row's last page back to the last, so a click
+the row has no page for leaves nothing behind to decide the focus later.
 
 ```rust
 impl Navigator {
     pub fn select(&mut self, row: &str) -> bool {
         let known = self.index(row).is_some();
         if known {
-            self.selected = Some((row.to_string(), Side::Left));
+            self.selected = Some((row.to_string(), 0));
         }
         known
     }
 
-    pub fn click(&mut self, side: Side) {
+    pub fn select_page(&mut self, row: &str, page: &str) -> bool {
+        let Some(at) = self.index(row).and_then(|i| self.rows[i].pages.iter().position(|p| p.id == page)) else {
+            return false;
+        };
+        self.selected = Some((row.to_string(), at));
+        true
+    }
+
+    pub fn click(&mut self, at: usize) {
         if let Some((_, focus)) = &mut self.selected {
-            *focus = side;
+            *focus = at;
         }
         self.refocus();
     }
@@ -311,11 +419,10 @@ impl Navigator {
 
 New adds a launcher row (D118). A typed URL with a row selected replaces the
 focused page with a web page of that URL, keeping its id so its view and its
-place stay, and with an empty title until the engine reports one; `half`
-picks the page, as in `focused_page`. Typed over the launcher, that makes the
+place stay, and with an empty title until the engine reports one. Typed over the launcher, that makes the
 launcher's row the page typed. With nothing selected it adds a page
-row. Both add a single row the same way (`push`): at the end, at the top
-level, selected and focused, and return its page's id. `typed` returns the id of
+row. Both add a single row the same way (`push`): at the top level, after its
+last row (`place`), selected and focused, and return its page's id. `typed` returns the id of
 the page the URL went to, so main knows which view to load it in. The page's id is
 taken first, then the row's.
 
@@ -325,10 +432,16 @@ chosen from; any other page, a web page that has an address or a terminal,
 is left as it is and the call reports false, so nothing turns a page into a
 terminal (D118).
 
+`back_to_launcher` is the way back: a web page typed on the launcher whose
+first load failed is the launcher again when the user leaves its error
+page with Back (D174, `main.md`, "Refused addresses"), keeping its id and
+its place, with no address. Only a web page can go back; anything else is
+left as it is and the call reports false.
+
 ```rust
 impl Navigator {
     pub fn new_launcher(&mut self) -> String {
-        self.push(Kind::Page, "")
+        self.push(Kind::Launcher, "")
     }
 
     pub fn choose_terminal(&mut self, id: &str) -> bool {
@@ -341,10 +454,19 @@ impl Navigator {
         }
     }
 
+    pub fn back_to_launcher(&mut self, id: &str) -> bool {
+        match self.page_mut(id) {
+            Some(p) if p.kind == Kind::Page => {
+                *p = Page { id: p.id.clone(), title: String::new(), url: String::new(), kind: Kind::Launcher };
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub fn typed(&mut self, url: &str) -> String {
-        let Some((i, side)) = self.focus_at() else { return self.push(Kind::Page, url) };
-        let r = &mut self.rows[i];
-        let p = half(side, &mut r.left, r.right.as_mut());
+        let Some((i, at)) = self.focus_at() else { return self.push(Kind::Page, url) };
+        let p = &mut self.rows[i].pages[at];
         *p = Page { id: p.id.clone(), title: String::new(), url: url.to_string(), kind: Kind::Page };
         p.id.clone()
     }
@@ -352,10 +474,53 @@ impl Navigator {
     fn push(&mut self, kind: Kind, url: &str) -> String {
         let page = self.new_id();
         let id = self.new_id();
-        let left = Page { id: page.clone(), title: String::new(), url: url.to_string(), kind };
-        self.rows.push(Row { id: id.clone(), folder: String::new(), left, right: None });
-        self.selected = Some((id, Side::Left));
+        let pages = vec![Page { id: page.clone(), title: String::new(), url: url.to_string(), kind }];
+        self.rows.insert(place(&self.rows, ""), Row { id: id.clone(), folder: String::new(), pages });
+        self.selected = Some((id, 0));
         page
+    }
+}
+```
+
+### Home
+
+What home is (D169): the launcher, or an address the user set, D180's
+Home address (`Settings::home`, under "The settings"), which the settings
+page takes only once it passes the address field's checks
+(`home_setting`). `home_address` is the one place main asks what home is,
+given the setting: the launcher while it is empty, and the address
+otherwise. An address as home is opened as one typed in the field is,
+over the active viewer, with its checks again (`main.md`, "The browser's
+commands", `go_home`): from a page, a terminal, the launcher or the
+settings page alike; New is still the launcher (D169: Home isn't New).
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Home {
+    Launcher,
+    Address(String),
+}
+
+pub fn home_address(home: &str) -> Home {
+    if home.is_empty() { Home::Launcher } else { Home::Address(home.to_string()) }
+}
+```
+
+`Ui::can_go_home` is whether Home has something to do, the one rule the
+bar's Home button and the Mac's Home menu item both follow: there is an
+active viewer, and it isn't home already. While home is the launcher
+that is any focused page but the launcher, and the launcher too while an
+error page shows over its slot (`refused`, a refused address typed in
+its field): that isn't home, and Home clears it back to the launcher.
+While home is an address, it is any focused page: Home opens the address
+there, as typed, which a browser's Home does even on its home page. With
+nothing selected there is nothing to turn into home, error page or
+not.
+
+```rust
+impl Ui {
+    pub fn can_go_home(&self, refused: bool) -> bool {
+        self.rows.focused_page().is_some_and(|p| refused || !p.is_launcher() || home_address(&self.settings.home) != Home::Launcher)
     }
 }
 ```
@@ -366,8 +531,9 @@ A new page a page opens (D126) goes in a new single row right after the
 row of the page that opened it, its opener, in the same folder, and is
 shown at once: selected and focused. A new page gets its view before main
 knows where it goes, so its id is taken first, from `ids`, and given to
-`open_after` later; the row's id is taken then. `open_after` returns
-false, changing nothing, if the opener is gone.
+`open_after` later; the row's id is taken then. The opener is kept in
+`openers`, for `close_itself`. `open_after` returns false, changing
+nothing, if the opener is gone.
 
 ```rust
 impl Navigator {
@@ -378,18 +544,19 @@ impl Navigator {
     pub fn open_after(&mut self, opener: &str, page: String, url: &str) -> bool {
         let Some(i) = self.row_of(opener) else { return false };
         let id = self.new_id();
-        let left = Page { id: page, title: String::new(), url: url.to_string(), kind: Kind::Page };
+        self.openers.insert(page.clone(), opener.to_string());
+        let pages = vec![Page { id: page, title: String::new(), url: url.to_string(), kind: Kind::Page }];
         let folder = self.rows[i].folder.clone();
-        self.rows.insert(i + 1, Row { id: id.clone(), folder, left, right: None });
-        self.selected = Some((id, Side::Left));
+        self.rows.insert(i + 1, Row { id: id.clone(), folder, pages });
+        self.selected = Some((id, 0));
         true
     }
 }
 ```
 
 `dropped` opens what was dropped on the launcher `id` (D143): the first URL
-in the launcher's place, keeping its id and its place, as `typed` does
-over the launcher, and each of the others in a new single row of its own,
+in the launcher's place, which becomes a web page, keeping its id and its
+place, as `typed` does over the launcher, and each of the others in a new single row of its own,
 right after the launcher's row and in the order given, in the same folder.
 The new rows take their ids as `push` does, page first. The selection
 stays where it was, on the launcher's row if that was selected, so the
@@ -402,13 +569,16 @@ impl Navigator {
     pub fn dropped(&mut self, id: &str, urls: &[String]) -> bool {
         let Some((first, rest)) = urls.split_first() else { return false };
         match self.page_mut(id) {
-            Some(p) if p.is_launcher() => p.url = first.clone(),
+            Some(p) if p.is_launcher() => {
+                p.url = first.clone();
+                p.kind = Kind::Page;
+            }
             _ => return false,
         }
         let at = self.row_of(id).expect("the launcher's row exists");
         for (n, url) in rest.iter().enumerate() {
-            let left = Page { id: self.new_id(), title: String::new(), url: url.clone(), kind: Kind::Page };
-            let row = Row { id: self.new_id(), folder: self.rows[at].folder.clone(), left, right: None };
+            let pages = vec![Page { id: self.new_id(), title: String::new(), url: url.clone(), kind: Kind::Page }];
+            let row = Row { id: self.new_id(), folder: self.rows[at].folder.clone(), pages };
             self.rows.insert(at + 1 + n, row);
         }
         true
@@ -432,71 +602,331 @@ impl Navigator {
 }
 ```
 
-Pairing drops a page into a single-page row, on the side given, and is
-refused into a pair, into the page's own row, and across folders (G15). If
-the target row is selected, or the page's old row was selected and
-disappears, the selection is the target, focused on the dropped page. If
-the old row was a selected pair, the selection stays on it, now a single
-row. Removing the old row moves the target up by one if it came after.
-Unpairing splits a pair into two rows in its place, left first. The left
-page stays in the original row, which keeps its id, so a selected pair
-stays selected; the right page goes into a new row, with a new id, in the
-same folder.
+`move_page` puts a page at place `at` of `row`, counted in the row as it
+ends up and clamped to its last place, as `move_row`'s place is. In its
+own row that reorders the row (D178), and a full row may reorder; a single
+row's page is already at every place its row has, so it stays where it is,
+and the call changes nothing. Into another row it joins it (D179), and is
+refused into a full row (a full row only offers the gaps above and below
+it, as a new row), across folders (G15), and with an unknown page or row.
+The page leaves its old row, and a row it leaves empty goes; removing it
+moves the row joined up by one if it came after, so the row joined is
+found again by its id. The page moved takes the focus when it lands in the
+selected row, and also when it leaves the selected row empty, which then
+selects the row it joined; a page leaving the selected row otherwise
+leaves the row selected, its focus as `take` leaves it.
+
+`move_out` takes a page out of its row into a new row of its own at place
+`to` of the list, counted as it ends up and clamped, in the old row's
+folder, with a new id (D179). The old row keeps its other pages, in order,
+and its id. A page alone in its row is already a row of its own, so its row
+moves as `move_row` would move it, keeping its id: a lone page dropped
+beside its own row changes nothing. The selection stays on the row it was
+on either way, since a row is selected by its id.
 
 ```rust
 impl Navigator {
-    pub fn pair(&mut self, page: &str, into_row: &str, side: Side) -> bool {
+    pub fn move_page(&mut self, page: &str, into_row: &str, at: usize) -> bool {
         let (Some(from), Some(into)) = (self.row_of(page), self.index(into_row)) else { return false };
-        if from == into || self.rows[into].right.is_some() || self.rows[from].folder != self.rows[into].folder {
+        if self.rows[from].folder != self.rows[into].folder || (from != into && self.rows[into].pages.len() >= MAX_PAGES) {
             return false;
         }
-        let from_id = self.rows[from].id.clone();
-        let (p, gone) = self.take(from, page);
-        let t = &mut self.rows[into - usize::from(gone && from < into)];
-        t.right = Some(match side {
-            Side::Left => std::mem::replace(&mut t.left, p),
-            Side::Right => p,
-        });
-        if self.is_selected(into_row) || (gone && self.is_selected(&from_id)) {
-            self.selected = Some((into_row.to_string(), side));
+        if from == into && self.rows[into].pages.len() == 1 {
+            return true;
+        }
+        let selected = self.is_selected(into_row) || (self.is_selected(&self.rows[from].id) && self.rows[from].pages.len() == 1);
+        let (p, _) = self.take(from, page);
+        let into = self.index(into_row).expect("the row joined is still there");
+        let pages = &mut self.rows[into].pages;
+        let at = at.min(pages.len());
+        pages.insert(at, p);
+        if selected {
+            self.selected = Some((into_row.to_string(), at));
         }
         self.refocus();
         true
     }
 
-    pub fn unpair(&mut self, row: &str) -> bool {
-        let Some(i) = self.index(row) else { return false };
-        let Some(right) = self.rows[i].right.take() else { return false };
-        let new = Row { id: self.new_id(), folder: self.rows[i].folder.clone(), left: right, right: None };
-        self.rows.insert(i + 1, new);
+    pub fn move_out(&mut self, page: &str, to: usize) -> bool {
+        let Some(from) = self.row_of(page) else { return false };
+        if self.rows[from].pages.len() == 1 {
+            let row = self.rows[from].id.clone();
+            return self.move_row(&row, to);
+        }
+        let folder = self.rows[from].folder.clone();
+        let (p, _) = self.take(from, page);
+        let row = Row { id: self.new_id(), folder, pages: vec![p] };
+        self.rows.insert(to.min(self.rows.len()), row);
         self.refocus();
         true
     }
 }
 ```
 
-Closing removes a page, and with it a row left empty; `refocus` then
-leaves nothing selected if that row was the selected one. `take` takes a
-page out of row `i`, for pairing and closing: from a pair, the page left
-behind ends up on the left; from a single-page row, the row goes. It
-returns the page and whether the row went; nothing else works that out.
+Closing removes a page, and with it a row left empty. If that row was
+the selected one, `close` selects its neighbour (Q27): the row that took
+its place, the next, or, if it was the last, the one before it; with no
+rows left, nothing. `close_itself` is a page closing itself
+(`window.close()`, main's `page_closed`): the same, except that a new
+page from a page selects its opener's row, focused on the opener, if the
+opener is still in the rows. A user's close (`close`) and a shell's end
+go to the neighbour: what the user closed isn't where they came from. A
+close of a row that wasn't selected leaves the selection alone, so a
+pop-up closing itself in the background takes nothing from the row the
+user is on; and a pop-up moved into another row that closes itself
+leaves the selection on that row, on a page left in it, since the row
+doesn't go. However a page closes, its entry in `openers` goes with it,
+so the map holds only pages still in the rows. A user's close keeps a web
+page for Reopen closed row first (`keep_closed`, under "The keys'
+operations"); a page closing itself isn't kept.
+
+`take` takes a page out of row `i`, for moving and closing: the pages after
+it move up a place, and from a single-page row the row goes. If the row is
+selected, the focus keeps to its page: on a page after the one taken it
+moves up with it, and on the page taken it stays at that place, which is
+now the next page's, or past the last, which `refocus` then brings back to
+the last (as a close leaves it, Q27, within the row). It returns the page
+and whether the row went; nothing else works that out.
 
 ```rust
 impl Navigator {
     pub fn close(&mut self, page: &str) -> bool {
+        if let Some(i) = self.row_of(page) {
+            self.keep_closed(i, page);
+        }
+        self.closed(page, None)
+    }
+
+    pub fn close_itself(&mut self, page: &str) -> bool {
+        let opener = self.openers.get(page).cloned();
+        self.closed(page, opener.as_deref())
+    }
+
+    fn closed(&mut self, page: &str, opener: Option<&str>) -> bool {
         let Some(i) = self.row_of(page) else { return false };
-        self.take(i, page);
+        let was_selected = self.is_selected(&self.rows[i].id);
+        let (_, gone) = self.take(i, page);
+        self.openers.remove(page);
+        if was_selected && gone {
+            let to_opener = opener.and_then(|o| {
+                let r = &self.rows[self.row_of(o)?];
+                Some((r.id.clone(), r.place_of(o)?))
+            });
+            let neighbour = self.rows.get(i).or(self.rows.last()).map(|r| (r.id.clone(), 0));
+            self.selected = to_opener.or(neighbour);
+        }
         self.refocus();
         true
     }
 
     fn take(&mut self, i: usize, page: &str) -> (Page, bool) {
-        let row = &mut self.rows[i];
-        match row.right.take() {
-            Some(p) if p.id == page => (p, false),
-            Some(p) => (std::mem::replace(&mut row.left, p), false),
-            None => (self.rows.remove(i).left, true),
+        let k = self.rows[i].place_of(page).expect("the page is in its row");
+        if let Some((row, at)) = &mut self.selected {
+            if *row == self.rows[i].id && *at > k {
+                *at -= 1;
+            }
         }
+        let p = self.rows[i].pages.remove(k);
+        let gone = self.rows[i].pages.is_empty();
+        if gone {
+            self.rows.remove(i);
+        }
+        (p, gone)
+    }
+}
+```
+
+### The keys' operations
+
+The browser's keys (D166, "The keys" below) act on the rows through four
+operations of their own.
+
+`select_next` is Next row (`forward`) and Previous row: the row after or
+before the selected one, in the list's one order, wrapping round at either
+end, as tabs do; with nothing selected, the first row or the last. The
+focus goes to the row's first page, as `select` puts it. It says whether
+the selection changed: with one row selected, or none at all, there is
+nowhere to go.
+
+```rust
+impl Navigator {
+    pub fn select_next(&mut self, forward: bool) -> bool {
+        let n = self.rows.len();
+        if n == 0 {
+            return false;
+        }
+        let to = match self.selected().and_then(|s| self.index(s)) {
+            Some(i) if forward => (i + 1) % n,
+            Some(i) => (i + n - 1) % n,
+            None if forward => 0,
+            None => n - 1,
+        };
+        if self.selected() == Some(self.rows[to].id.as_str()) {
+            return false;
+        }
+        self.selected = Some((self.rows[to].id.clone(), 0));
+        true
+    }
+}
+```
+
+Reopen closed row brings back the last web page the user closed. Each
+user's close of a web page with an address (`close`, never `close_itself`:
+a page that closed itself wasn't closed by the user) is kept in `reopenable`:
+the page, the row it was in, its place there, and that row's place in the
+list and its folder. Terminals and launchers aren't kept: a terminal's
+shell can't come back, and a launcher holds nothing. Only the last
+`REOPEN_DEPTH` are kept, in memory only, as browsers keep a short list of
+closed tabs; like the focus, they are never saved.
+
+```rust
+pub const REOPEN_DEPTH: usize = 10;
+
+#[derive(Debug, Clone)]
+struct ClosedPage {
+    page: Page,
+    row: String,
+    at: usize,
+    index: usize,
+    folder: String,
+}
+```
+
+`reopen` takes the last one kept. It comes back as a new page with a new
+id (its old id may be named still by a view's late events), with its
+address and title: into the row it left, at its old place (clamped), if
+that row is still there with room; into a new row right after that row if
+it is there but full; and if it has gone, into a new row at the row's old
+place in the list, kept within its folder's rows so the one order holds
+(PN19), or where a new row of its folder goes if none is left. It is
+selected and focused, as a reopened tab is shown. The page's id is taken
+first, then a new row's. `can_reopen` says whether any is kept.
+
+```rust
+impl Navigator {
+    pub fn can_reopen(&self) -> bool {
+        !self.reopenable.is_empty()
+    }
+
+    pub fn reopen(&mut self) -> Option<String> {
+        let c = self.reopenable.pop()?;
+        let id = self.new_id();
+        let page = Page { id: id.clone(), ..c.page };
+        match self.index(&c.row) {
+            Some(i) if self.rows[i].pages.len() < MAX_PAGES => {
+                let at = c.at.min(self.rows[i].pages.len());
+                self.rows[i].pages.insert(at, page);
+                self.selected = Some((c.row, at));
+            }
+            there => {
+                let to = match there {
+                    Some(i) => i + 1,
+                    None => {
+                        let first = self.rows.iter().position(|r| r.folder == c.folder);
+                        let after = place(&self.rows, &c.folder);
+                        c.index.clamp(first.unwrap_or(after), after)
+                    }
+                };
+                let row = self.new_id();
+                self.rows.insert(to, Row { id: row.clone(), folder: c.folder, pages: vec![page] });
+                self.selected = Some((row, 0));
+            }
+        }
+        Some(id)
+    }
+
+    fn keep_closed(&mut self, i: usize, page: &str) {
+        let row = &self.rows[i];
+        let Some(at) = row.place_of(page) else { return };
+        let p = &row.pages[at];
+        if p.kind != Kind::Page || p.url.is_empty() {
+            return;
+        }
+        let kept = ClosedPage { page: p.clone(), row: row.id.clone(), at, index: i, folder: row.folder.clone() };
+        if self.reopenable.len() == REOPEN_DEPTH {
+            self.reopenable.remove(0);
+        }
+        self.reopenable.push(kept);
+    }
+}
+```
+
+`home` is Home (D169): the page `id`, a web page or a terminal, becomes
+the launcher in its place, keeping its id and its row, as the launcher's
+Terminal button keeps it the other way. The launcher is left as it is, and
+the call reports false. It is what Home does while home is the launcher
+(`home_address`, under "Home"); an address as home is opened instead.
+
+```rust
+impl Navigator {
+    pub fn home(&mut self, id: &str) -> bool {
+        match self.page_mut(id) {
+            Some(p) if !p.is_launcher() => {
+                *p = Page { id: p.id.clone(), title: String::new(), url: String::new(), kind: Kind::Launcher };
+                true
+            }
+            _ => false,
+        }
+    }
+}
+```
+
+`open_settings` shows the settings page (D180, T9b): the one open, if
+there is one, selected with the focus on it, wherever it is; otherwise a
+new one in a new row, as New makes a launcher's, selected and focused.
+There is only ever one, as Chrome's Settings item goes to the settings tab
+already open. It says whether anything changed: asked for while it is
+already the active viewer, nothing does.
+
+```rust
+impl Navigator {
+    pub fn open_settings(&mut self) -> bool {
+        let open = self.rows.iter().find_map(|r| {
+            let at = r.pages.iter().position(|p| p.kind == Kind::Settings)?;
+            Some((r.id.clone(), at))
+        });
+        match open {
+            Some(place) if self.selected.as_ref() == Some(&place) => false,
+            Some(place) => {
+                self.selected = Some(place);
+                true
+            }
+            None => {
+                self.push(Kind::Settings, "");
+                true
+            }
+        }
+    }
+}
+```
+
+`open_behind` is a link opened in the background, by a middle click or a
+Ctrl/⌘-click (D166, D126): a new web page of `url` in a single row after
+the opener's row, in its folder, and after the rows the opener has already
+opened right after it, so a run of such clicks keeps their order, as
+tabs opened in the background do. Nothing else changes, the selection and
+the focus included, so the row waits, with no view, until the user
+selects it (D126). The page is recorded as opened by its opener
+(`openers`), as a page's new page is. It gives the new page's id, taken
+before the row's, or none if the opener is gone.
+
+```rust
+impl Navigator {
+    pub fn open_behind(&mut self, opener: &str, url: &str) -> Option<String> {
+        let i = self.row_of(opener)?;
+        let folder = self.rows[i].folder.clone();
+        let mut to = i + 1;
+        while self.rows.get(to).is_some_and(|r| {
+            r.folder == folder && r.pages.iter().any(|p| self.openers.get(&p.id).is_some_and(|o| o == opener))
+        }) {
+            to += 1;
+        }
+        let page = self.new_id();
+        let row = self.new_id();
+        self.openers.insert(page.clone(), opener.to_string());
+        let pages = vec![Page { id: page.clone(), title: String::new(), url: url.to_string(), kind: Kind::Page }];
+        self.rows.insert(to, Row { id: row, folder, pages });
+        Some(page)
     }
 }
 ```
@@ -504,36 +934,26 @@ impl Navigator {
 ### The focus rule
 
 After any change to the rows or the focus, `refocus` applies the focus rule
-in one place: a selected row that has gone leaves nothing selected, and a
-selected single row is focused on Left. So the selected row always exists,
-which `focus_at` relies on, and Right is focused only in a pair.
+in one place: a selected row that has gone leaves nothing selected (the
+operations that remove a row choose another first, as `close` does), and a
+focus past the selected row's last page is on its last. So the selected row
+always exists and the focus always names one of its pages, which
+`focus_at` relies on; a single row's focus is its first place.
 `focus_at` gives the selected row's place in the list and the focused
-side, for the operations that act on the focused page.
+place in the row, for the operations that act on the focused page.
 
 ```rust
 impl Navigator {
     fn refocus(&mut self) {
-        self.selected = self.selected.take().and_then(|(row, side)| {
-            let pair = self.rows[self.index(&row)?].right.is_some();
-            Some((row, if pair { side } else { Side::Left }))
+        self.selected = self.selected.take().and_then(|(row, at)| {
+            let last = self.rows[self.index(&row)?].pages.len() - 1;
+            Some((row, at.min(last)))
         });
     }
 
-    fn focus_at(&self) -> Option<(usize, Side)> {
-        let (row, side) = self.selected.as_ref()?;
-        Some((self.index(row).expect("the selected row exists"), *side))
-    }
-}
-```
-
-`half` picks a row's page on a side, for reading and for writing alike, so
-both agree that a single row's only page is on either side.
-
-```rust
-fn half<T>(side: Side, left: T, right: Option<T>) -> T {
-    match (side, right) {
-        (Side::Right, Some(p)) => p,
-        _ => left,
+    fn focus_at(&self) -> Option<(usize, usize)> {
+        let (row, at) = self.selected.as_ref()?;
+        Some((self.index(row).expect("the selected row exists"), *at))
     }
 }
 ```
@@ -571,7 +991,7 @@ impl Navigator {
     }
 
     fn row_of(&self, page: &str) -> Option<usize> {
-        self.rows.iter().position(|r| r.pages().any(|p| p.id == page))
+        self.rows.iter().position(|r| r.place_of(page).is_some())
     }
 
     fn is_selected(&self, row: &str) -> bool {
@@ -583,15 +1003,20 @@ impl Navigator {
 ### Titles and URLs
 
 A page's title and URL come from the page, through its view, so both are
-bounded before they are kept. A title is kept to 200 characters, counted as
-characters so cutting never splits one.
+bounded before they are kept, here and in the history ("The history"). A
+title is trimmed and kept to 200 characters, counted as characters so
+cutting never splits one (`bounded_title`).
 
 ```rust
 pub const MAX_TITLE_CHARS: usize = 200;
+
+pub fn bounded_title(title: &str) -> String {
+    title.trim().chars().take(MAX_TITLE_CHARS).collect()
+}
 ```
 
-A URL is kept to 8 KiB, counted in bytes. The same number bounds the text
-the bar sends for a typed address (`parse`, under the messages below).
+A URL is kept to 8 KiB, counted in bytes. The same number bounds the URL
+a typed or dropped address makes, once normalized (`user_address`, below).
 
 ```rust
 pub const MAX_URL: usize = 8 * 1024;
@@ -599,11 +1024,11 @@ pub const MAX_URL: usize = 8 * 1024;
 
 Both setters return whether anything changed, which main uses to know the
 pane needs its state again. An unknown id is no change. A URL over the limit is
-refused whole, not cut, and the page keeps its old one. So is an empty URL,
-so that a page with an address never becomes the launcher (`is_launcher`). A title is trimmed
+refused whole, not cut, and the page keeps its old one. So is an empty URL:
+a page that has an address keeps it. A title is trimmed
 and cut before it is compared, so a long title that keeps arriving counts as
 changed only once, and one that is empty after trimming is ignored. Both
-find the page with an id, on either side of any row, with `page_mut`.
+find the page with an id, at any place of any row, with `page_mut`.
 
 ```rust
 impl Navigator {
@@ -618,7 +1043,7 @@ impl Navigator {
     }
 
     pub fn set_title(&mut self, id: &str, title: &str) -> bool {
-        let title: String = title.trim().chars().take(MAX_TITLE_CHARS).collect();
+        let title = bounded_title(title);
         match self.page_mut(id) {
             Some(p) if !title.is_empty() && p.title != title => {
                 p.title = title;
@@ -629,7 +1054,7 @@ impl Navigator {
     }
 
     fn page_mut(&mut self, id: &str) -> Option<&mut Page> {
-        self.rows.iter_mut().flat_map(|r| std::iter::once(&mut r.left).chain(&mut r.right)).find(|p| p.id == id)
+        self.rows.iter_mut().flat_map(|r| &mut r.pages).find(|p| p.id == id)
     }
 }
 ```
@@ -698,10 +1123,11 @@ pub fn normalize_input(input: &str) -> Option<String> {
 }
 ```
 
-A link dragged from one of the browser's web pages onto the launcher may
+A link dragged from one of the browser's web pages onto the launcher, or
+onto the address field (M5 T12), may
 not be a `file:`, `data:` or `blob:` address (D147): a page mustn't steer
 the user into opening their own files, or content it made, with a typed
-address's standing. `page_may_hand` says whether a page may hand the launcher an
+address's standing. `page_may_hand` says whether a page may hand the launcher or the bar an
 address (one `normalize_input` gave, so its scheme is in lower case).
 Drops from outside the browser and typed addresses aren't asked.
 
@@ -763,7 +1189,8 @@ and `2130706433` as IPv4 addresses. So the host is also cut out of the text
 as typed (`typed_host`), and, without a trailing dot, split into labels. It
 looks like an address when:
 
-- it is a bracketed IPv6 address; or
+- its host is an IPv6 address, which the parser reads only from brackets,
+  so it was typed as one; or
 - no label is empty or starts or ends with `-`, and
   - for an IPv4 host, it was typed as exactly four numbers;
   - for a name, it is a loopback name (by `viewer::is_loopback`), a single
@@ -772,8 +1199,8 @@ looks like an address when:
 
 So a single word such as `hello`, or an intranet name such as `router`, is
 not an address when typed alone; it has to be typed with a port or a
-scheme. An IPv6 host can only come from brackets, so the `Ipv6` arm, reached
-only without them, is never true.
+scheme. An IPv6 host is decided by its type alone, so its labels and port,
+as typed, are never read.
 
 ```rust
 fn looks_like_host(input: &str, host: &Host<&str>) -> bool {
@@ -781,23 +1208,25 @@ fn looks_like_host(input: &str, host: &Host<&str>) -> bool {
     let (typed_host, with_port) = typed_host(input);
     let labels: Vec<&str> = typed_host.trim_end_matches('.').split('.').collect();
     let well_formed = !labels.iter().any(|l| l.is_empty() || l.starts_with('-') || l.ends_with('-'));
-    typed_host.starts_with('[')
-        || (well_formed
-            && match host {
-                Host::Ipv4(_) => labels.len() == 4 && labels.iter().all(|l| l.chars().all(|c| c.is_ascii_digit())),
-                Host::Ipv6(_) => false,
-                Host::Domain(_) => {
-                    loopback
-                        || (labels.len() == 1 && with_port)
-                        || (labels.len() > 1 && labels.iter().any(|l| l.chars().any(|c| c.is_ascii_alphabetic())))
-                }
-            })
+    match host {
+        Host::Ipv6(_) => true,
+        Host::Ipv4(_) => {
+            well_formed && labels.len() == 4 && labels.iter().all(|l| l.chars().all(|c| c.is_ascii_digit()))
+        }
+        Host::Domain(_) => {
+            well_formed
+                && (loopback
+                    || (labels.len() == 1 && with_port)
+                    || (labels.len() > 1 && labels.iter().any(|l| l.chars().any(|c| c.is_ascii_alphabetic()))))
+        }
+    }
 }
 ```
 
 The host as typed: the typed authority, after its last `@`, and without its
-port, noting whether one was typed. (A bracketed IPv6 host is cut at its `]`
-instead, since its colons are not a port.) The `@` is searched for only in
+port, noting whether one was typed. It is read only for an IPv4 host or a
+name (an IPv6 host's colons would read as a port, but nothing reads them).
+The `@` is searched for only in
 the authority, so in `a.example/@evil.example` the typed host is
 `a.example`, and the text after the `@` is only a path. The URL parser,
 given `http://` and the same text, ends the host at the same characters, a
@@ -808,11 +1237,7 @@ given `http://` and the same text, ends the host at the same characters, a
 fn typed_host(input: &str) -> (&str, bool) {
     let authority = typed_authority(input);
     let typed_host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-    if typed_host.starts_with('[') {
-        (typed_host.split(']').next().unwrap_or(""), typed_host.contains("]:"))
-    } else {
-        (typed_host.split(':').next().unwrap_or(""), typed_host.contains(':'))
-    }
+    (typed_host.split(':').next().unwrap_or(""), typed_host.contains(':'))
 }
 ```
 
@@ -857,7 +1282,7 @@ pub fn display(url: &str) -> Display {
     let whole = || Display { before: url.to_string(), domain: String::new(), after: String::new() };
     let Ok(parsed) = Url::parse(url) else { return whole() };
     let Some(host) = parsed.host_str() else { return whole() };
-    let Some(host_start) = host_in_text(url, host) else { return whole() };
+    let Some(host_start) = host_in_text(url, host, parsed.scheme()) else { return whole() };
     let (domain_start, domain_end) = emphasized(&parsed, host, host_start);
     Display {
         before: url[..domain_start].to_string(),
@@ -868,19 +1293,27 @@ pub fn display(url: &str) -> Display {
 ```
 
 Where the parsed host starts in the URL's text: after `scheme://`, inside
-the authority (up to the first `/`, `?` or `#`), and after the last `@`, so
+the authority, and after the last `@`, so
 that a name before an `@` (`https://bank.example@evil.example/`) is never
-taken for the host. The search ignores ASCII letter case; lowercasing ASCII
+taken for the host. The authority ends where the parser ends it: at the
+first `/`, `?` or `#`, and, in a special scheme (`http`, `https`, `ws`,
+`wss`, `ftp`, `file`), also at the first `\`, which the parser reads there
+as a `/` (B26). So in `https://b\@ab.example/` the host is `b`, and the
+`ab.example` after the `\` is path, as the typed-address check also reads
+it (`typed_authority`). In any other scheme a `\` is an ordinary
+character of the authority. The search ignores ASCII letter case; lowercasing ASCII
 doesn't change byte lengths, so a position found in the lowercased text is
 valid in the original. It finds nothing when the URL has no `://`, or when
 the parsed host isn't in the text as written, which can happen if the
 parser rewrote it (for example a Unicode name into its ASCII form).
 
 ```rust
-fn host_in_text(url: &str, host: &str) -> Option<usize> {
+fn host_in_text(url: &str, host: &str, scheme: &str) -> Option<usize> {
+    const SPECIAL: &[&str] = &["http", "https", "ws", "wss", "ftp", "file"];
     let scheme_end = url.find("://")? + 3;
     let rest = &url[scheme_end..];
-    let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+    let end = if SPECIAL.contains(&scheme) { rest.find(['/', '\\', '?', '#']) } else { rest.find(['/', '?', '#']) };
+    let authority = &rest[..end.unwrap_or(rest.len())];
     let after_at = authority.rfind('@').map_or(0, |i| i + 1);
     let found = authority[after_at..].to_ascii_lowercase().find(&host.to_ascii_lowercase())?;
     Some(scheme_end + after_at + found)
@@ -917,7 +1350,7 @@ The window holds several views: the navigation bar across the top, and
 below it the menu pane and the selected row's pages, side by side. This
 section decides the rectangle each of them gets. Main asks for an
 arrangement whenever the window is resized, the pane opens or closes, or
-the selection or its divider changes, and moves the views to match.
+the selection or one of its dividers changes, and moves the views to match.
 
 The layout is a pure function of its inputs. Nothing here touches a window
 or a view, so the geometry is tested without starting one.
@@ -946,20 +1379,24 @@ pub struct Rect {
 
 ### Arranging the window
 
-What the content area holds: no row, a single page, or a split of two. A
-selected row shows one page full width, or two pages side by side with left
-on the left (D37). With no row selected there are no content views, and the
-empty view shows (D54). A split's `ratio` is the left page's share of the
-width the two pages have between them (the area less the divider). It
-starts at 0.5 (D39), and any value, even NaN, is accepted and clamped when
-laid out.
+What the content area holds: no row, a single page, or a split of two or
+three. A selected row shows one page full width, or its pages side by side
+in their order, the first on the left (D37, D177). With no row selected
+there are no content views, and the empty view shows (D54). A split's
+`edges` are where its dividers are, left to right, one fewer than its
+pages: each the share, from the left, of the width the pages have between
+them (the area less the dividers) that lies left of it. So a pair's one
+edge is its left page's share, and dragging one divider changes only its
+own edge, leaving the others' pages where they are. A row's edges start in
+equal shares (D39, D177: `equal_edges`, under "The UI's state"), and any
+values, even NaN, are accepted and clamped when laid out.
 
 ```rust
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Content {
     None,
     Single,
-    Split { ratio: f64 },
+    Split { edges: Vec<f64> },
 }
 ```
 
@@ -971,19 +1408,33 @@ An arrangement is a rectangle for every view on screen:
   rectangle to give it; main hides the pane's view instead.
 - `area`: the whole content area, where the empty view shows when nothing
   is selected.
-- `left`, `divider` and `right`: the views placed in the area, `left` alone
-  for a single page, all three for a split, and none for no row. Pages not
+- `pages` and `dividers`: the views placed in the area, the shown pages in
+  their order, and the dividers between them, left to right, one fewer: one
+  page and no divider for a single page, and none for no row. Pages not
   shown are not laid out here; main moves them off the window.
+- `downloads`: the downloads panel (D172), a trusted view of its own, or
+  `None` while it is closed. It lies over the others: it drops from the
+  bar's Downloads button over the pages (and the pane), which keep their
+  places (`downloads_panel`).
+- `find`: the find bar (D139), a trusted view of its own over the top
+  right of the page it finds in, or `None` while it is closed (`find_bar`,
+  under "Find, zoom and printing"). The downloads panel lies over it.
+- `popup`: the ☰ menu, Clear Browsing Data… or Keyboard Shortcuts
+  (D180), whichever is open, in a trusted view of its own over the
+  others, or `None` while none is (`popup_panel`, under "The keys"). It
+  is never open with the downloads panel.
 
 ```rust
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Arrangement {
     pub bar: Rect,
     pub pane: Option<Rect>,
     pub area: Rect,
-    pub left: Option<Rect>,
-    pub divider: Option<Rect>,
-    pub right: Option<Rect>,
+    pub pages: Vec<Rect>,
+    pub dividers: Vec<Rect>,
+    pub downloads: Option<Rect>,
+    pub find: Option<Rect>,
+    pub popup: Option<Rect>,
 }
 ```
 
@@ -993,7 +1444,9 @@ content area, which takes all that remains. So the views never overlap, and
 together they cover the window exactly: the bar's height plus the area's
 height is the window's height, and the pane's width plus the area's width
 is the window's width. Then the views are placed in the area: a single page
-fills it, and a split is divided by `split_area`.
+fills it, and a split is divided by `split_area`. The downloads panel is
+the exception, over the others, and `arrange` gives it no place: the UI's
+`layout` does, while it is open.
 
 A window smaller than the minimum is laid out as if it were the minimum. The
 views then extend past the window's edge and are clipped, which is better
@@ -1001,7 +1454,7 @@ than the alternative: the subtractions below would otherwise underflow, and
 the content view could be given a zero size. This relies on the minimum
 being larger than the fixed sizes it is reduced by: `MIN_HEIGHT` must exceed
 `BAR_HEIGHT`, and `MIN_WIDTH` must exceed `PANE_WIDTH` with room to spare
-for a usable page (220 pixels at the minimum width).
+for a usable page (200 pixels at the minimum width, D181).
 
 ```rust
 pub fn arrange(window_width: u32, window_height: u32, pane_open: bool, content: Content) -> Arrangement {
@@ -1009,8 +1462,8 @@ pub fn arrange(window_width: u32, window_height: u32, pane_open: bool, content: 
 }
 ```
 
-While the downloads list is open, it shows in the bar's own view, under
-the bar's buttons, so the bar's view is taller (`bar_height`) and
+While the notice panel is open (D141), it shows in the bar's own view,
+under the bar's buttons, so the bar's view is taller (`bar_height`) and
 everything else starts below it, as `arrange_under` lays it out: the same
 rules, with the bar `bar` pixels tall. It is never taller than half of what
 is below the bar at the minimum height, so `MIN_HEIGHT` still exceeds it.
@@ -1022,17 +1475,14 @@ fn arrange_under(bar: u32, window_width: u32, window_height: u32, pane_open: boo
     let below = height - bar;
     let pane_width = if pane_open { PANE_WIDTH } else { 0 };
     let area = Rect { x: pane_width, y: bar, width: width - pane_width, height: below };
-    let (left, divider, right) = match content {
-        Content::None => (None, None, None),
-        Content::Single => (Some(area), None, None),
-        Content::Split { ratio } => {
-            let (left, divider, right) = split_area(area, ratio);
-            (Some(left), Some(divider), Some(right))
-        }
+    let (pages, dividers) = match content {
+        Content::None => (Vec::new(), Vec::new()),
+        Content::Single => (vec![area], Vec::new()),
+        Content::Split { edges } => split_area(area, &edges),
     };
     let pane = pane_open.then_some(Rect { x: 0, y: bar, width: PANE_WIDTH, height: below });
     let bar = Rect { x: 0, y: 0, width, height: bar };
-    Arrangement { bar, pane, area, left, divider, right }
+    Arrangement { bar, pane, area, pages, dividers, downloads: None, find: None, popup: None }
 }
 ```
 
@@ -1047,109 +1497,187 @@ bar's view either clips the bar or shows a strip of empty view below it.
 pub const BAR_HEIGHT: u32 = 44;
 ```
 
-The open downloads list adds up to `DOWNLOADS_HEIGHT` to the bar's view,
-and never more than half the height below the bar, so a short window keeps
-half of it for the pages. The bar's page fills whatever is below its
-buttons with the list (`assets/chrome/index.html`), so the two can't
-disagree.
+The open notice panel (D141) adds `NOTICE_HEIGHT` to the bar's view,
+room for a notice of a few lines, and never more than half the height
+below the bar, so a short window keeps half of it for the pages. The
+bar's page fills whatever is below its buttons with the panel
+(`assets/chrome/index.html`), so the two can't disagree.
 
 ```rust
-pub const DOWNLOADS_HEIGHT: u32 = 240;
+pub const NOTICE_HEIGHT: u32 = 96;
 
-pub fn bar_height(window_height: u32, downloads_open: bool) -> u32 {
+pub fn bar_height(window_height: u32, notice_open: bool) -> u32 {
     let below = window_height.max(MIN_HEIGHT) - BAR_HEIGHT;
-    BAR_HEIGHT + if downloads_open { DOWNLOADS_HEIGHT.min(below / 2) } else { 0 }
+    let extra = if notice_open { NOTICE_HEIGHT } else { 0 };
+    BAR_HEIGHT + extra.min(below / 2)
+}
+```
+
+The downloads panel (D172) drops from the bar's Downloads button, over
+the page rather than pushing it down, as other browsers' downloads
+panels do: a view of its own (`assets/chrome/downloads.html`), its top
+at the bar's bottom, `DOWNLOADS_WIDTH` wide and `DOWNLOADS_HEIGHT` tall,
+its right edge under the button's. On the Mac that is the bar's last
+control (D171), `DOWNLOADS_INSET` (the bar's own padding, the `nav` rule
+in `index.html`) from the window's right edge; on Linux the ☰ menu's
+button comes after it (D180), so the panel's edge is one button further
+in (`BUTTON_STEP`: a 34 px button and the 4 px gap before the next). Nothing else moves while it is
+open. It is placed by the window's width alone, laid out as the minimum
+for a smaller window, like everything else; it fits below the bar at the
+minimum size, so it is never cut. Its height is fixed, not its list's:
+a view can't be shorter than what it would grow to without a message
+from its page first, and a list longer than it scrolls inside it.
+
+```rust
+pub const DOWNLOADS_WIDTH: u32 = 380;
+pub const DOWNLOADS_HEIGHT: u32 = 240;
+pub const DOWNLOADS_INSET: u32 = 8;
+pub const BUTTON_STEP: u32 = 38;
+
+pub fn downloads_panel(system: System, window_width: u32) -> Rect {
+    let width = window_width.max(MIN_WIDTH);
+    let menu = if system == System::Linux { BUTTON_STEP } else { 0 };
+    Rect { x: width - DOWNLOADS_INSET - menu - DOWNLOADS_WIDTH, y: BAR_HEIGHT, width: DOWNLOADS_WIDTH, height: DOWNLOADS_HEIGHT }
 }
 ```
 
 When open, the menu pane is a fixed-width column on the left, below the bar.
 Its width is fixed: it doesn't grow with the window, so a wider window gives
-all its extra width to the content.
+all its extra width to the content. It is 300 pixels (D181), so the pills
+of a row of three have room.
 
 ```rust
-pub const PANE_WIDTH: u32 = 260;
+pub const PANE_WIDTH: u32 = 300;
 ```
 
-The layout is designed for windows no smaller than 480 by 320. Main gives
+The layout is designed for windows no smaller than 500 by 320: with the
+pane open (300 wide, D181) the content keeps at least 200 pixels. At 500
+the bar's address field is narrowest: by the bar's CSS (eight 34-pixel
+buttons, 4-pixel gaps, 8 pixels of padding each side and the field's own
+4-pixel margins) it is 172 pixels wide, 38 fewer since Home (D169) joined
+the bar, and on Linux 134, 38 fewer again for the ☰ button (D180);
+computed, not measured. Main gives
 the window this as its minimum size, but a minimum size is only a request
 to the window system (on X11 a hint a window manager may ignore), so
 `arrange` lays out any smaller window as described above rather than rely
 on it.
 
 ```rust
-pub const MIN_WIDTH: u32 = 480;
+pub const MIN_WIDTH: u32 = 500;
 pub const MIN_HEIGHT: u32 = 320;
 ```
 
-### A split and its divider
+### A split and its dividers
 
-Between the two pages of a split is the divider, a thin native strip that
-the user drags (D39; spike T3).
+Between each two neighbouring pages of a split is a divider, a thin native
+strip that the user drags (D39, D177; spike T3).
 
 ```rust
 pub const DIVIDER_WIDTH: u32 = 6;
 ```
 
 Each page of a split keeps at least this width wherever the area has room
-for two, so a drag can't squeeze a page to nothing.
+for all of them, so a drag can't squeeze a page to nothing.
 
 ```rust
 pub const MIN_PAGE_WIDTH: u32 = 200;
 ```
 
-`split_area` divides the area into the left page, the divider and the right
-page. It rounds the left page's share to whole pixels and gives the right
-page the rest, so the views tile the area with no pixel lost, and neither
-page narrows as the window widens. The left page is clamped so both pages
-keep `MIN_PAGE_WIDTH`; the float-to-integer cast saturates (NaN becomes 0,
-infinities the ends), so every ratio lands somewhere in range. An area too
-narrow for two minimum pages is split equally instead.
+`split_area` divides the area into the pages and the dividers between
+them: each page, then the divider after it, left to right, from where
+`page_edges` puts the pages' edges in the width they share. The pages tile
+the area with the dividers, with no pixel lost. The area always has room for
+the dividers, since the minimum width leaves at least 200 pixels beside the
+pane.
 
 ```rust
-fn split_area(area: Rect, ratio: f64) -> (Rect, Rect, Rect) {
-    let page = |x, width| Rect { x, width, ..area };
-    let available = area.width - DIVIDER_WIDTH;
-    let left = if available < 2 * MIN_PAGE_WIDTH {
-        available / 2
-    } else {
-        ((ratio * available as f64).round() as u32).clamp(MIN_PAGE_WIDTH, available - MIN_PAGE_WIDTH)
-    };
-    let divider_x = area.x + left;
-    (page(area.x, left), page(divider_x, DIVIDER_WIDTH), page(divider_x + DIVIDER_WIDTH, available - left))
+fn split_area(area: Rect, edges: &[f64]) -> (Vec<Rect>, Vec<Rect>) {
+    let n = edges.len() as u32 + 1;
+    let at = page_edges(area.width - (n - 1) * DIVIDER_WIDTH, edges);
+    let (mut pages, mut dividers) = (Vec::new(), Vec::new());
+    for (k, ends) in (0..).zip(at.windows(2)) {
+        let x = area.x + ends[0] + k * DIVIDER_WIDTH;
+        let width = ends[1] - ends[0];
+        pages.push(Rect { x, width, ..area });
+        if k + 1 < n {
+            dividers.push(Rect { x: x + width, width: DIVIDER_WIDTH, ..area });
+        }
+    }
+    (pages, dividers)
 }
 ```
 
-`ratio_at` turns a drag into a ratio: given the pointer's x in window
-coordinates, the ratio whose split centres the divider on it. The left page
-would end half a divider left of x, and its share of the available width is
-the ratio. That share is clamped to the range the minimum widths allow here,
-from a minimum left page to a minimum right page, so the ratio kept is the
-one on screen; an infinite or huge x gives an end of the range. An area too
-narrow for two minimum pages has no range and is split equally whatever the
-ratio, so it gets 0.5, as does a NaN x. The height and the content play no
-part, so any are passed to `arrange`.
+`page_edges` gives, in the width `available` the pages share, where each
+page starts, then where the last ends (`available`): one more than the
+pages. Each edge between two pages is its share of the width rounded to
+whole pixels, so each page ends where the next starts and none narrows as
+the window widens; it is then clamped so that the page before it and every
+page after it keep `MIN_PAGE_WIDTH`, from the edge before it, which was
+clamped the same way, so a page can never be squeezed below the minimum
+however the edges came, and a drag that would squeeze one stops there. The
+float-to-integer cast saturates (NaN becomes 0, infinities the ends), so
+every edge lands somewhere in range. An area too narrow for every page's
+minimum is split equally instead, to within the odd pixel.
 
 ```rust
-pub fn ratio_at(window_width: u32, pane_open: bool, x: f64) -> f64 {
-    let area = arrange(window_width, 0, pane_open, Content::None).area;
-    let available = area.width - DIVIDER_WIDTH;
-    if available < 2 * MIN_PAGE_WIDTH || x.is_nan() {
-        return 0.5;
+fn page_edges(available: u32, edges: &[f64]) -> Vec<u32> {
+    let n = edges.len() as u32 + 1;
+    let mut at = vec![0];
+    for (k, edge) in (1..).zip(edges) {
+        let x = if available < n * MIN_PAGE_WIDTH {
+            (u64::from(available) * u64::from(k) / u64::from(n)) as u32
+        } else {
+            let (lo, hi) = (at[k as usize - 1] + MIN_PAGE_WIDTH, available - (n - k) * MIN_PAGE_WIDTH);
+            ((edge * available as f64).round() as u32).clamp(lo, hi)
+        };
+        at.push(x);
     }
-    let (available, min) = (available as f64, MIN_PAGE_WIDTH as f64);
-    let left = x - area.x as f64 - DIVIDER_WIDTH as f64 / 2.0;
-    (left / available).clamp(min / available, (available - min) / available)
+    at.push(available);
+    at
+}
+```
+
+`edge_at` turns a drag of a divider into its new edge: given the split's
+`edges`, the divider dragged (0 the leftmost) and the pointer's x in window
+coordinates, the edge that centres that divider on x. The page left of it
+would end half a divider left of x, less the dividers before it, and that
+end's share of the available width is the edge. It is clamped to where the
+divider's two neighbours keep their minimum widths, from the page edges as
+laid out now (`page_edges`), so the edge kept is the one on screen, the
+other dividers stay where they are, and an infinite or huge x gives an end
+of the range. An area too narrow for every page's minimum has no range and
+is split equally whatever the edges, so it gets the divider's equal share.
+Only on a NaN x, an input the wrapper never gives, is the edge NaN;
+`page_edges` casts it to 0 and clamps, so the page left of the divider is
+at its minimum width. The height plays no part, so any is passed to
+`arrange`, and the content none.
+
+```rust
+pub fn edge_at(window_width: u32, pane_open: bool, edges: &[f64], divider: usize, x: f64) -> f64 {
+    let area = arrange(window_width, 0, pane_open, Content::None).area;
+    let n = edges.len() as u32 + 1;
+    let available = area.width - (n - 1) * DIVIDER_WIDTH;
+    if available < n * MIN_PAGE_WIDTH {
+        return (divider + 1) as f64 / n as f64;
+    }
+    let at = page_edges(available, edges);
+    let (lo, hi) = (at[divider] + MIN_PAGE_WIDTH, at[divider + 2] - MIN_PAGE_WIDTH);
+    let end = x - area.x as f64 - DIVIDER_WIDTH as f64 / 2.0 - (divider as u32 * DIVIDER_WIDTH) as f64;
+    end.clamp(lo as f64, hi as f64) / available as f64
 }
 ```
 
 ## The messages from the trusted views
 
 The browser's own interface is made of web views: the navigation bar, the
-menu pane, the launcher (D118) and each terminal. These trusted views talk
-to Rust by posting JSON strings. This section defines the messages the bar,
-the pane and the launcher may send and how they are parsed, and the first step every view's parser
-takes, the terminal's included (`viewer.md`); the state sent back to them
-is the next section.
+rows pane, the launcher (D118), each terminal, the downloads panel, the
+popup (the ☰ menu, Clear Browsing Data… and Keyboard Shortcuts), the find
+bar, the settings page and the error page. These trusted views talk to
+Rust by posting JSON strings. This section defines the messages the bar,
+the pane and the launcher may send and how they are parsed, and the first
+step every view's parser takes, the terminal's included (`viewer.md`); the
+others' are with their parts below (each `parse_*`); the state sent back
+to them is the next section.
 
 The rule it implements is D7: every message from a trusted view is parsed
 into a closed set before Rust acts on it. A message is either one of the
@@ -1174,15 +1702,26 @@ a unit variant would accept `{"type":"back","extra":1}` and ignore the
 extra field.
 
 The navigation bar may say it has loaded and wants the current state
-(`ready`), ask for back, forward, reload or stop, open or close the menu
-pane (`toggle-pane`), ask to navigate to what the user typed
+(`ready`), ask for back, forward, reload or stop, open or close the rows
+pane (`toggle-pane`, from the rows-pane button), ask for a `new` row (which opens the launcher, D118;
+New is the bar's, left of the address field, D171), ask for `home` (D169,
+from the Home button right after Reload; it names nothing, since Home
+acts on the active viewer), ask to navigate to what the user typed
 (`navigate`, with the typed text as `input`), or flip the trust switch
 (`toggle-trust`, from the shield, D154), which names nothing. What the user
 typed is not yet a URL; turning it into one is `normalize_input`'s job.
 It may also open or close the
-downloads list (`toggle-downloads`), and cancel, pause or resume a
-download by its id in the list (`cancel-download`, `pause-download`,
-`resume-download`, D101; pausing is macOS's).
+downloads panel with its button (`toggle-downloads`), and close it
+(`close-downloads`), which a press anywhere in the bar but on that
+button does while it is open (D172). The panel's own controls are the
+panel's messages, below. On Linux the ☰ button opens or closes the menu
+(`toggle-menu`, D180), and a press anywhere else in the bar while the
+menu, or a panel it opened, is open closes it (`close-popup`). The
+menu's items are the popup's messages, below: the bar can't choose one.
+The notice icon at the field's right end (D141) asks for its panel, which
+shows the notice, to open or close (`notice-panel`, with `open`); main
+decides, makes the bar's view tall enough for it, and tells the bar's
+page.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -1194,31 +1733,72 @@ pub enum ChromeMessage {
     Reload {},
     Stop {},
     TogglePane {},
+    New {},
+    Home {},
     Navigate { input: String },
     ToggleTrust {},
     ToggleDownloads {},
-    CancelDownload { id: String },
-    PauseDownload { id: String },
-    ResumeDownload { id: String },
+    CloseDownloads {},
+    ToggleMenu {},
+    ClosePopup {},
+    NoticePanel { open: bool },
+}
+```
+
+The downloads panel (D172, `assets/chrome/downloads.html`) may say it has
+loaded (`ready`), ask to close (`close`, its Escape), and cancel, pause or
+resume a download by its id in the list (`cancel-download`,
+`pause-download`, `resume-download`, D101; pausing is macOS's). Such a
+message holds the id's number, read as it is parsed (`download_number`,
+below), so main gets only a number the list could have given.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum DownloadsMessage {
+    Ready {},
+    Close {},
+    CancelDownload {
+        #[serde(deserialize_with = "download_number")]
+        id: u64,
+    },
+    PauseDownload {
+        #[serde(deserialize_with = "download_number")]
+        id: u64,
+    },
+    ResumeDownload {
+        #[serde(deserialize_with = "download_number")]
+        id: u64,
+    },
 }
 ```
 
 The menu pane's messages are the navigator's operations: it may say it is
-ready, `select` a row, ask for a `new` row (which opens the launcher, D118), `move` a row to a place,
-`pair` a page into a row on a side, `unpair` a row, or `close` a page. Rows
-and pages are named by id. Here an id is only checked for its form; whether
-it names a row or a page is the navigator's to say.
+ready, `select` a row (from a click on one of its pages' pills, naming
+that `page` too, which then takes the focus: D176, F14), `move` a row to a place in the list, move a page to
+a place in a row (`move-page`: its own row, to reorder it, D178, or
+another, to join it, D179), move a page out of its row into a new row at a
+place in the list (`move-out`, D179), or `close` a page. Rows and pages are
+named by id, and places by number, a row's in the list (`to`) or a page's
+in a row (`at`), each counted as the list or the row ends up. Here an id is
+only checked for its form; whether it names a row or a page is the
+navigator's to say. The pane had `pair` and `unpair` messages before
+(D40); they are gone with the unpair button (D179), and are refused as any
+unknown message is.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum PaneMessage {
     Ready {},
-    Select { row: String },
-    New {},
+    Select {
+        row: String,
+        #[serde(default)]
+        page: Option<String>,
+    },
     Move { row: String, to: usize },
-    Pair { page: String, row: String, side: Side },
-    Unpair { row: String },
+    MovePage { page: String, row: String, at: usize },
+    MoveOut { page: String, to: usize },
     Close { page: String },
 }
 ```
@@ -1237,35 +1817,48 @@ pub enum LauncherMessage {
 }
 ```
 
+The error page (D141, `assets/error/error.html`) may only say it has
+loaded (`ready`). It has nothing to ask for: Back, in the bar, is how the
+user leaves it.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum ErrorPageMessage {
+    Ready {},
+}
+```
+
 ### Parsing
 
 Every message has a size limit, checked before it is parsed, so a view can't
-make Rust parse an arbitrarily large string. Messages from the navigation
-bar and the menu pane are at most 16 KiB; a terminal's limits are the
-viewer's.
+make Rust parse an arbitrarily large string. Messages from the browser's
+own views are at most 16 KiB; a terminal's limits are the viewer's.
 
 ```rust
 pub const MAX_MESSAGE_BYTES: usize = 16 * 1024;
 ```
 
 Each view has its own parser, which reads the message with `parse_within`
-and then adds the checks its fields need. The bar's `navigate` is dropped
-if its input is longer than a URL may be (`MAX_URL`, the longest URL a
-page keeps), or is empty or only whitespace. A message naming a download
-is dropped unless its id has the form the list gives ids (`download_id`).
+and then adds the checks its fields need. The bar's fields each have one
+check, so its parser adds none: a `navigate`'s input is an address or not
+by `user_address` (below, called by main's) alone, which bounds the URL it makes (`MAX_URL`)
+and answers blank or oversized text with its notice.
 
 ```rust
 pub fn parse(raw: &str) -> Option<ChromeMessage> {
-    let message: ChromeMessage = parse_within(raw, MAX_MESSAGE_BYTES)?;
-    match &message {
-        ChromeMessage::Navigate { input } if input.len() > MAX_URL || input.trim().is_empty() => None,
-        ChromeMessage::CancelDownload { id } | ChromeMessage::PauseDownload { id } | ChromeMessage::ResumeDownload { id }
-            if download_id(id).is_none() =>
-        {
-            None
-        }
-        _ => Some(message),
-    }
+    parse_within(raw, MAX_MESSAGE_BYTES)
+}
+```
+
+The downloads panel's one field, a download's id, is read as its number
+while the message is parsed (`download_number`), so a message naming a
+download was refused by `parse_within` unless its id has the form the
+list gives ids; its parser adds no check.
+
+```rust
+pub fn parse_downloads(raw: &str) -> Option<DownloadsMessage> {
+    parse_within(raw, MAX_MESSAGE_BYTES)
 }
 ```
 
@@ -1273,16 +1866,38 @@ A pane message is dropped unless every id it carries has the form the
 navigator gives ids (`valid_id`: `e` followed by a number), so it can't
 carry a path or other text into Rust as an id.
 
+A pane message may also carry its number, `seq`, beside its own fields:
+the pane numbers each drop it sends, and every pane state says the number
+of the last one Rust has handled (`PaneState::handled`), so the pane knows
+which state is the answer to its drop (`assets/chrome/pane.html`).
+`parse_pane_numbered` reads the message and its number, if any; the
+number is read with the message, from the same text, and the message's
+own fields are read as before, `deny_unknown_fields` and all.
+`parse_pane` is the message alone.
+
 ```rust
-pub fn parse_pane(raw: &str) -> Option<PaneMessage> {
-    let message: PaneMessage = parse_within(raw, MAX_MESSAGE_BYTES)?;
+#[derive(Deserialize)]
+struct Numbered {
+    #[serde(default)]
+    seq: Option<u64>,
+    #[serde(flatten)]
+    message: PaneMessage,
+}
+
+pub fn parse_pane_numbered(raw: &str) -> Option<(PaneMessage, Option<u64>)> {
+    let Numbered { seq, message } = parse_within(raw, MAX_MESSAGE_BYTES)?;
     let ids: &[&String] = match &message {
-        PaneMessage::Ready {} | PaneMessage::New {} => &[],
-        PaneMessage::Select { row } | PaneMessage::Move { row, .. } | PaneMessage::Unpair { row } => &[row],
-        PaneMessage::Pair { page, row, .. } => &[page, row],
-        PaneMessage::Close { page } => &[page],
+        PaneMessage::Ready {} => &[],
+        PaneMessage::Select { row, page: Some(page) } => &[row, page],
+        PaneMessage::Select { row, page: None } | PaneMessage::Move { row, .. } => &[row],
+        PaneMessage::MovePage { page, row, .. } => &[page, row],
+        PaneMessage::MoveOut { page, .. } | PaneMessage::Close { page } => &[page],
     };
-    ids.iter().all(|id| valid_id(id)).then_some(message)
+    ids.iter().all(|id| valid_id(id)).then_some((message, seq))
+}
+
+pub fn parse_pane(raw: &str) -> Option<PaneMessage> {
+    parse_pane_numbered(raw).map(|(message, _)| message)
 }
 ```
 
@@ -1292,6 +1907,14 @@ field beside the type.
 
 ```rust
 pub fn parse_launcher(raw: &str) -> Option<LauncherMessage> {
+    parse_within(raw, MAX_MESSAGE_BYTES)
+}
+```
+
+The error page's one message is read the same way.
+
+```rust
+pub fn parse_error_page(raw: &str) -> Option<ErrorPageMessage> {
     parse_within(raw, MAX_MESSAGE_BYTES)
 }
 ```
@@ -1336,18 +1959,43 @@ page reads (`assets/chrome/index.html`).
   (D35; the split is made by `display`). Its `before`, `domain` and `after`
   are sent as fields of the bar's state itself.
 - `loading`, `can_go_back` and `can_go_forward` set the bar's buttons.
-- `notice` is a short message, such as why a navigation was refused, or
-  empty for none.
+- `notice` is a short message, such as that a shell ended with an error,
+  or empty for none. The bar shows it behind its notice icon, never in the
+  address field (D141).
 - `pane_open` is whether the menu pane is open.
 - `terminal` is set when the focused page is a terminal, so there is no
-  address to display.
-- `empty_page` is set when the focused page is the launcher (D118), an
-  empty new page, so the address field asks for an address.
+  address to display: the field shows the terminal's icon, "Terminal" and
+  `folder`, the folder its shell started in (D176), as `folder_shown`
+  writes it. `folder` is empty for any other kind. The bar's kind icon
+  (D176) is the terminal's when `terminal` is set, the launcher's when
+  `empty_page` is, and the globe otherwise: so with nothing selected
+  (`nothing_shown`) the bar shows the globe, and so it does while an error
+  page shows (`refused`), even over a terminal or the launcher, since
+  neither flag is set then.
+- `empty_page` is set when the focused page is the launcher (D118), so the
+  address field asks for an address.
 - `nothing_shown` is set when no row is selected, the empty view (D54): the
   address field asks for an address, with a hint.
-- `trusted` is the trust switch (D154), which the shield at the left end
-  of the address field shows (D131), whatever is focused. The shield never
+- `trusted` is the trust switch (D154), which the shield right of the
+  address field shows (D171), whatever is focused. The shield never
   hides and is never greyed out (D121, D154).
+- `refused` is set when the focused page, or the empty view, shows the
+  error page (D141): `url` is then the address that was refused, which the
+  field keeps, Back goes back from it where something was there before
+  (`can_go_back`), and there is nothing to go forward to.
+- `can_go_home` is set when Home (D169) has something to do
+  (`Ui::can_go_home`, below, which the Mac's Home menu item asks too).
+  The Home button is greyed otherwise, never hidden (D121).
+- `can_reload` is set when that error page is a failed load's (D174),
+  which Reload tries again, as other browsers' Reload does on their error
+  pages; a refused address's has nothing to reload. Main sets it only for
+  a failed load's error page, and the bar's page reads it only while
+  `refused` is set: a page's own Reload it judges by its address.
+- `menu_button` is set where the bar has the ☰ menu's button at its
+  right end: on Linux, which has no menu bar (D180). The Mac's menus are
+  its menu bar's, and its bar has no such button. It is the system's, so
+  it never changes in a run: the button is there from the bar's first
+  state, and never comes or goes (D121).
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1362,25 +2010,36 @@ pub struct ChromeState {
     pub notice: String,
     pub pane_open: bool,
     pub terminal: bool,
+    pub folder: String,
     pub empty_page: bool,
     pub nothing_shown: bool,
     pub trusted: bool,
+    pub refused: bool,
+    pub can_go_home: bool,
+    pub can_reload: bool,
+    pub menu_button: bool,
+    pub settings: bool,
 }
 ```
 
-The pane is sent the navigator's rows, each as the pane displays it, and a
-notice. The field names here are single words, so they need no renaming.
+The pane is sent the navigator's rows, each as the pane displays it, a
+notice, and the number of the last numbered pane message handled
+(`handled`, 0 for none since the pane's page last said it was ready; see
+`parse_pane_numbered`). The field names here are single words, so they
+need no renaming.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PaneState {
     pub rows: Vec<PaneRow>,
     pub notice: String,
+    pub handled: u64,
 }
 ```
 
 A row has its id, its folder (empty for the top level), whether it is
-selected, and its left page and right page (`null` for a single row).
+selected, and its pages, in order, one to three (D177): the pane draws a
+pill for each, the first on the left.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1388,15 +2047,18 @@ pub struct PaneRow {
     pub id: String,
     pub folder: String,
     pub selected: bool,
-    pub left: PanePage,
-    pub right: Option<PanePage>,
+    pub pages: Vec<PanePage>,
 }
 ```
 
 A page has its id, its title, a `detail` line (the page's host, "Local
-file" for a `file:` page, "Empty" for any other page with no host, or
-"Terminal" for a terminal), and whether it is running, which the pane
-shows as a dot.
+file" for a `file:` page, "Empty" for any other page with no host,
+"Launcher" for a launcher, or "Terminal" for a terminal), whether it is
+running, which the pane shows as a dot, whether it is the active
+viewer (`active`, D176: the selected row's focused page), whose pill the
+pane marks in a row of two or three, and its `icon` (D170): the icon its
+view last reported, as a `data:` address of a PNG (`icon_url`), or empty
+for none, when the pane draws its placeholder.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1405,11 +2067,30 @@ pub struct PanePage {
     pub title: String,
     pub detail: String,
     pub running: bool,
+    pub active: bool,
+    pub icon: String,
 }
 ```
 
-A refused navigation's reason (`viewer::Reason`) becomes the bar's notice
-as a sentence for the user.
+A page's icon is the site's own picture, fetched by the engine as it
+fetches the page's images, with the page's block lists and its trust's
+store (D170, `wrapper/mod.md`, "A page's icon"), and handed over as the
+bytes of a PNG, which the wrapper encodes whatever the site sent. It
+reaches the pane as a `data:` address, the one kind of image the pane's
+policy allows (`wrapper/mod.md`, "The bundled pages"): the pane loads
+nothing from anywhere, and the site never learns the icon is shown.
+`icon_url` writes it.
+
+```rust
+pub fn icon_url(png: &[u8]) -> String {
+    use base64::Engine;
+    format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png))
+}
+```
+
+A refused navigation's reason (`viewer::Reason`) becomes a sentence for
+the user: on the error page, when the user asked for the address (below),
+and otherwise in the notice behind the bar's notice icon.
 
 ```rust
 impl crate::viewer::Reason {
@@ -1425,6 +2106,326 @@ impl crate::viewer::Reason {
 }
 ```
 
+### The error page
+
+An address the user asked for and the browser refused (D141) is shown the
+way other browsers show one: our own error page in the view, in the page's
+place, while the address field keeps the address (`main.md`, "Refused
+addresses"). Nothing on it comes from a page. Three things are refused
+this way, each with its own heading (`Refused`), and a fourth is refused
+behind the bar's notice icon instead:
+
+- `NotAnAddress`: typed or dropped text that isn't an address (blank, not
+  one by `normalize_input`, or a URL longer than `MAX_URL`);
+- `Policy`: an address the request policy refuses as typed (D20), with
+  the policy's reason;
+- `FromPage`: a `file:`, `data:` or `blob:` link dragged from one of our
+  web pages onto the launcher or the bar (D147);
+- `Folder`: a folder (or a macOS package, an app or a bundle, which is
+  a folder on disk) dropped on the launcher or the bar, or typed as a
+  `file:` address, where the engine shows no folder (macOS;
+  `refuses_folder`, below; M5 Q26, the Agent's default, provisional).
+  Every route gives it to the notice icon, with its sentence (`main.md`,
+  `navigate_user` and `dropped`), never to the error page; its heading
+  is its sentence, only so the match is whole.
+
+The sentences are the ones the bar's notice gave before (`Reason::notice`
+for the policy's), so what the user reads is unchanged; the heading is
+new. A load the engine refused or that failed is shown on the same page
+(`Failure`, below; O7, D174).
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refused {
+    NotAnAddress,
+    Policy(crate::viewer::Reason),
+    FromPage,
+    Folder,
+}
+
+impl Refused {
+    pub fn heading(self) -> &'static str {
+        match self {
+            Refused::NotAnAddress => "This isn't an address",
+            Refused::Policy(_) => "This address was refused",
+            Refused::FromPage => "This link was refused",
+            Refused::Folder => "This can't be opened here",
+        }
+    }
+
+    pub fn reason(self) -> &'static str {
+        match self {
+            Refused::NotAnAddress => "Not an address. Type a web address, such as example.com",
+            Refused::Policy(reason) => reason.notice(),
+            Refused::FromPage => "Refused: a page's link can't open a file, data or blob address here",
+            Refused::Folder => "This can't be opened here",
+        }
+    }
+}
+```
+
+What the error page is given: the heading, the address as the user gave
+it (`address`, below), and the reason. It is handed to the page as JSON
+data and set as text (`assets/error/error.html`), never as markup, so an
+address holding `<` shows as typed. The reason is owned text, since a
+failed load of no kind of ours says what the engine said (`load_refusal`,
+below).
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Refusal {
+    pub heading: &'static str,
+    pub address: String,
+    pub reason: String,
+}
+```
+
+`refusal` makes it from what the user typed or dropped. For an address the
+policy refused, or a page's link, the address is the URL the text
+normalized to, so it reads as the browser would have loaded it (a refused
+`example.com` typed with `http://` reads `http://example.com/`). Text that
+isn't an address is kept as the user typed it, trimmed, as every browser
+keeps typed text in its field: even when it made a URL, that URL was too
+long to be one. (Only typed text gets here: text dropped that isn't an
+address goes behind the bar's notice icon instead, `main.md`, so a page's
+text that isn't an address never reaches the field or our page; M5 T9
+round 2, Q40's provisional default. A page's link that is an address,
+refused, is shown as the refused address, as the URL parser wrote it.) Either way it is then made safe to show
+(`shown_safely`, below). The text reached the browser in a bar message or
+a drop, both bounded, so it needs no bound of its own here.
+
+```rust
+pub fn refusal(input: &str, why: Refused) -> Refusal {
+    let given = || input.trim().to_string();
+    let address = match why {
+        Refused::NotAnAddress => given(),
+        Refused::Policy(_) | Refused::FromPage | Refused::Folder => normalize_input(input).unwrap_or_else(given),
+    };
+    Refusal { heading: why.heading(), address: shown_safely(&address), reason: why.reason().into() }
+}
+```
+
+### A load that failed
+
+A page's load the engine refused, or that failed, before the page
+committed, is shown on the same error page (O7, D174), in that page's
+place, with the address that failed kept in the field (`main.md`,
+"Refused addresses"). The kind of failure is the engine's: it is read
+from the error WebKit reports, its domain and code, and nothing is
+guessed from the address or the page (`failure`). Four kinds have a
+sentence of their own (`Failure`):
+
+- `Blocked`: the block lists block the page itself (a `$document`
+  filter, D156). WebKit reports a page its content rules block as
+  "blocked by a content blocker", code 104 of its policy errors, on both
+  systems (`WebKitPolicyError` on Linux, `WebKitErrorDomain` on macOS).
+  The local-network guard's rules never block a page itself, only what a
+  page loads (`viewer.md`, `block`), so on a page this is always the
+  block lists.
+- `BadCertificate`: the site's certificate isn't one the system trusts
+  for it (expired, not yet valid, for another name, or from an unknown
+  authority): on Linux GLib's `G_TLS_ERROR_BAD_CERTIFICATE`
+  (`g-tls-error-quark` 2), which WebKitGTK reports once its own
+  `load-failed-with-tls-errors` goes unanswered; on macOS
+  `NSURLErrorDomain`'s certificate errors, -1201 to -1204 (bad date,
+  untrusted, unknown root, not yet valid), and its generic TLS failure,
+  `NSURLErrorSecureConnectionFailed` (-1200), when the error carries the
+  server's trust that failed (`peer_trust`: the URL loading system's
+  `NSURLErrorFailingURLPeerTrustErrorKey`, which `wrapper/macos.md`
+  reads). WebKit's network process judges the certificate itself and
+  refuses it, and the load then fails with -1200, not a certificate
+  code: a self-signed and an expired certificate both did (F10, M5's Mac
+  session of 2026-11-22). A -1200 without the peer's trust failed before
+  any certificate was judged, and is `Other`. The client certificate's
+  codes, -1205 and -1206 (the server rejected or asked for the user's
+  certificate), aren't about the site's, and are `Other` too.
+- `CantConnect`: no connection to the server: on Linux GIO's
+  `G_IO_ERROR_CONNECTION_REFUSED` (`g-io-error-quark` 39); on macOS
+  `NSURLErrorCannotConnectToHost` (-1004).
+- `HostNotFound`: the site's name couldn't be looked up: on Linux GIO's
+  resolver errors `NOT_FOUND` (0) and `TEMPORARY_FAILURE` (1, no name
+  server answered); on macOS `NSURLErrorCannotFindHost` (-1003) and
+  `NSURLErrorDNSLookupFailed` (-1006).
+
+Any other error is `Other`, and its page says what the engine said (the
+error's own message). The failures the engine shows no page for, by its
+own rule, show none here either (`failure` is `None`): a cancelled load
+(the user's Stop, or a newer navigation; `WebKitNetworkError` 302 on
+Linux, `NSURLErrorCancelled` -999 on macOS), a load a policy decision
+ended (a navigation that became a download, or one the request policy
+refused, which the bar's notice icon tells; 102 of WebKit's policy
+errors), and a load a plug-in takes over (204 of WebKit's plug-in
+errors). Those three are the ones WebKitGTK's own default handler for a
+failed load leaves without its error page (`webkitWebViewLoadFail`).
+
+The Linux codes are the ones WebKitGTK 2.52.6 reported in O7's probe (a
+`$document` filter, a certificate for other names, a closed port, an
+unknown host), and the integration suite checks them (`load-failures`);
+the macOS codes are Apple's documented constants and WebKit's own
+(`WebKitErrorFrameLoadBlockedByContentBlocker` is 104). On a Mac (M5's
+session of 2026-11-22) -1003 and -1004 were seen, and a bad certificate
+came as -1200, with the peer's trust (seen 2026-11-23, F10). The
+domains of the two engines differ, so one table holds both.
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Failure {
+    Blocked,
+    BadCertificate,
+    CantConnect,
+    HostNotFound,
+    Other,
+}
+
+pub fn failure(domain: &str, code: i64, peer_trust: bool) -> Option<Failure> {
+    let kind = match (domain, code) {
+        ("WebKitNetworkError", 302) | ("NSURLErrorDomain", -999) => return None,
+        ("WebKitPolicyError" | "WebKitErrorDomain", 102) => return None,
+        ("WebKitPluginError" | "WebKitErrorDomain", 204) => return None,
+        ("WebKitPolicyError" | "WebKitErrorDomain", 104) => Failure::Blocked,
+        ("g-tls-error-quark", 2) | ("NSURLErrorDomain", -1204..=-1201) => Failure::BadCertificate,
+        ("NSURLErrorDomain", -1200) if peer_trust => Failure::BadCertificate,
+        ("g-io-error-quark", 39) | ("NSURLErrorDomain", -1004) => Failure::CantConnect,
+        ("g-resolver-error-quark", 0 | 1) | ("NSURLErrorDomain", -1003 | -1006) => Failure::HostNotFound,
+        _ => Failure::Other,
+    };
+    Some(kind)
+}
+```
+
+Each kind's heading and sentence. The headings are the ones other
+browsers give the same failures (Safari's and Chrome's "This connection
+is not private" and "This site can't be reached"); a bad certificate's
+sentence says "Refused", as a refused address's does, since the browser
+chose not to load it. `Other` has no sentence of its own: the engine's
+message is its reason.
+
+```rust
+impl Failure {
+    pub fn heading(self) -> &'static str {
+        match self {
+            Failure::Blocked => "This page was blocked",
+            Failure::BadCertificate => "This connection isn't private",
+            Failure::CantConnect | Failure::HostNotFound => "This site can't be reached",
+            Failure::Other => "This page couldn't be loaded",
+        }
+    }
+
+    pub fn reason(self) -> Option<&'static str> {
+        match self {
+            Failure::Blocked => Some("Blocked: the block lists block this page"),
+            Failure::BadCertificate => Some("Refused: the site's certificate isn't valid"),
+            Failure::CantConnect => Some("Couldn't connect to the server"),
+            Failure::HostNotFound => Some("The site's server couldn't be found"),
+            Failure::Other => None,
+        }
+    }
+}
+```
+
+`load_refusal` makes the error page's data for a failed load: the kind's
+heading, the address that failed (`url`, as the engine gives it), and the
+kind's sentence, or for `Other` the engine's `message`, or, if the engine
+said nothing, that the page couldn't be loaded. The address and the
+message are made safe to show (`shown_safely`, below), as a refused
+address is: the engine's message can hold the address's host.
+
+```rust
+pub fn load_refusal(url: &str, kind: Failure, message: &str) -> Refusal {
+    let reason = match kind.reason() {
+        Some(reason) => reason.to_string(),
+        None if message.trim().is_empty() => "The page couldn't be loaded".to_string(),
+        None => shown_safely(message),
+    };
+    Refusal { heading: kind.heading(), address: shown_safely(url), reason }
+}
+```
+
+`refuses_folder` says whether an address the user asked for is a
+folder the engine would show nothing for: a `file:` URL naming a folder
+on disk, where the platform's engine loads no folder (`loads_folders`
+false: WKWebView on macOS, whose load of a folder fails before it
+commits, so the row would hold nothing; M5 T20's B53). A macOS package
+(an app, an `.rtfd` document, a bundle) is a folder on disk, which Finder
+shows as one file; WKWebView loads nothing for it either, so it is
+refused too, and the notice says "This can't be opened here", naming
+neither. WebKitGTK shows a folder's listing, so on Linux nothing is
+refused. An address that names no folder, or one that isn't there, is
+left to the engine.
+
+It is one decision for every way an address comes from the user, the
+launcher's drop, the bar's and an address typed (M5 Q26), made in
+`user_address`, below, which all three go through (`main.md`, "Loading
+what the user asked for"); the refusal goes behind the bar's notice icon,
+as dropped text that isn't an address does, since there is no page to
+show in the row's place.
+
+```rust
+pub fn refuses_folder(url: &str, loads_folders: bool) -> bool {
+    !loads_folders
+        && Url::parse(url)
+            .ok()
+            .filter(|u| u.scheme() == "file")
+            .and_then(|u| u.to_file_path().ok())
+            .is_some_and(|p| p.is_dir())
+}
+```
+
+`user_address` turns what the user typed, or dropped on the launcher or
+the bar, into the address to load, or says why it is refused: text that
+isn't an address (`normalize_input`, or a URL longer than `MAX_URL`), an
+address the request policy refuses as typed (`viewer::check`, D20), or a
+folder the engine shows nothing for (`refuses_folder`, with the
+platform's `loads_folders`). The policy is asked first, so an address
+it refuses says the policy's reason. The bound is on the URL made, since normalizing
+can lengthen the text (non-ASCII in a path is percent-encoded), and it is
+the one bound for typed and dropped text alike.
+
+```rust
+pub fn user_address(input: &str, loads_folders: bool) -> Result<String, Refused> {
+    let url = normalize_input(input).filter(|u| u.len() <= MAX_URL).ok_or(Refused::NotAnAddress)?;
+    if let crate::viewer::Decision::Refuse(reason) = crate::viewer::check(&url, true) {
+        return Err(Refused::Policy(reason));
+    }
+    if refuses_folder(&url, loads_folders) {
+        return Err(Refused::Folder);
+    }
+    Ok(url)
+}
+```
+
+`shown_safely` escapes what could make the text show other than it reads:
+control characters (Unicode's `Cc`, C0 and C1) and the bidi formatting
+characters (the marks U+061C, U+200E and U+200F, the embeddings and
+overrides U+202A to U+202E, and the isolates U+2066 to U+2069), each as
+its UTF-8 bytes percent-encoded, as a URL writes them. That is the form
+the URL parser already gives them in a path, so an address the policy
+refused reads the same, and it is what Chrome's address bar does: it
+leaves such characters escaped rather than show them (its URL formatter's
+unescaping rules). A right-to-left override can then neither reorder the
+field nor our error page. Every other character, any script's letters
+included, is kept.
+
+```rust
+fn shown_safely(text: &str) -> String {
+    let unsafe_char = |c: char| {
+        c.is_control() || matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+    };
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if unsafe_char(c) {
+            let mut bytes = [0; 4];
+            for b in c.encode_utf8(&mut bytes).bytes() {
+                out.push_str(&format!("%{b:02X}"));
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+```
+
 ## The UI's state
 
 `Ui` is what the UI holds for main between events: the rows, whether the
@@ -1432,21 +2433,44 @@ pane is open, the pane's notice (a damaged navigator file, or a save that
 failed), kept until the user acts in the pane, and what the layout and the
 bar's state are computed with:
 
-- `ratio`, the split a pair's divider was dragged to, and `split_of`, the
-  pair that split belongs to: the selected row's id followed by its shown
-  pages' ids, left first. The split is not part of the navigator, and is
-  never saved (D39);
+- `edges`, the split the shown row's dividers were dragged to
+  (`Content::Split`), and `split_of`, the row that split belongs to: the
+  selected row's id followed by its shown pages' ids, in order. The split
+  is not part of the navigator, and is never saved (D39);
 - `last_bar`, the last state sent to the bar, so an unchanged state isn't
   sent again;
-- `downloads`, the downloads list (below), which main changes directly.
+- `notice_open`, whether the bar's notice panel is open (D141), which makes
+  the bar's view taller (`bar_height`);
+- `downloads`, the downloads list (below), which main changes directly;
+  while it is open, the downloads panel shows it (`downloads_panel`).
+- `icons`, each page's icon (D170) as the pane is sent it, by page id: in
+  memory only, for as long as the page's view keeps it (`set_icon`).
+- `popup`, which of the ☰ menu, Clear Browsing Data… and Keyboard
+  Shortcuts is open, if one is (D180; `open_popup`, under "The keys").
+- `settings`, what the user set on the settings page (D180, under "The
+  settings"), which main reads from `settings.toml` at launch
+  (`start_with`) and changes there (`set_settings`); its zoom is the
+  default zoom;
+- `pane_handled`, the number of the last numbered pane message handled,
+  for the pane's state;
+- `zooms`, each web page's own zoom level where it isn't the default
+  (under "Zoom");
+- `find`, the find bar (under "The find bar").
 
 A `Ui` starts from the navigator as read, with the notice reading it left;
 if there is one, the pane opens so that the user sees it. Main changes the
 fields only through the methods below: `toggle_pane` opens or closes the
-pane and says whether it is now open; `set_pane_notice` sets the pane's
-notice, or drops it when given an empty one; and `forget_bar`
-forgets the last state sent, when the bar's page has just loaded and has
-to be sent its state whatever it is.
+pane; `set_pane_notice` sets the pane's
+notice, or drops it when given an empty one; `set_pane_handled` sets the
+number of the last numbered pane message handled, for the pane's state; `set_notice_open` sets
+whether the bar's notice panel is open and says whether that changed, and
+`notice_open` says whether it is; and `forget_bar` forgets the last state
+sent, when the bar's page has just loaded and has to be sent its state
+whatever it is. The panel's state is the browser's alone: the bar's page
+asks for it to open or close and shows what it is told. A new bar page
+(loaded again, say after its web process ended) starts with its panel
+closed, so `forget_bar` closes it too, and the bar's view is its own
+height again.
 
 ```rust
 pub struct Ui {
@@ -1454,9 +2478,16 @@ pub struct Ui {
     pub downloads: DownloadList,
     pane_open: bool,
     pane_notice: String,
-    ratio: f64,
+    pane_handled: u64,
+    edges: Vec<f64>,
     split_of: Vec<String>,
     last_bar: Option<ChromeState>,
+    notice_open: bool,
+    zooms: std::collections::HashMap<String, f64>,
+    pub find: FindBar,
+    icons: std::collections::HashMap<String, String>,
+    popup: Option<Popup>,
+    pub settings: Settings,
 }
 
 impl Ui {
@@ -1466,9 +2497,16 @@ impl Ui {
             downloads: DownloadList::default(),
             pane_open: !notice.is_empty(),
             pane_notice: notice,
-            ratio: 0.5,
+            pane_handled: 0,
+            edges: Vec::new(),
             split_of: Vec::new(),
             last_bar: None,
+            notice_open: false,
+            zooms: std::collections::HashMap::new(),
+            find: FindBar::default(),
+            icons: std::collections::HashMap::new(),
+            popup: None,
+            settings: Settings::default(),
         }
     }
 
@@ -1476,78 +2514,234 @@ impl Ui {
         self.pane_open
     }
 
-    pub fn toggle_pane(&mut self) -> bool {
+    pub fn toggle_pane(&mut self) {
         self.pane_open = !self.pane_open;
-        self.pane_open
     }
 
     pub fn set_pane_notice(&mut self, notice: String) {
         self.pane_notice = notice;
     }
 
+    pub fn set_pane_handled(&mut self, handled: u64) {
+        self.pane_handled = handled;
+    }
+
+    pub fn set_notice_open(&mut self, open: bool) -> bool {
+        let changed = self.notice_open != open;
+        self.notice_open = open;
+        changed
+    }
+
+    pub fn notice_open(&self) -> bool {
+        self.notice_open
+    }
+
     pub fn forget_bar(&mut self) {
         self.last_bar = None;
+        self.notice_open = false;
     }
 }
 ```
 
 `layout` is the arrangement (`arrange`) for a window of this size: the bar,
-taller while the downloads list is open (`bar_height`),
-the pane if open, and the selected row's page, full width, or its two pages
-side by side at `ratio`, with the divider between them (D37, D39). The
-split starts at 50/50, and goes back to it whenever what is shown changes:
-the selected row, or its pages or their order. So selecting another row and
-this one again resets it, as does a pair formed again in the same row, or a
+taller while the notice panel is open (`bar_height`), the downloads panel
+over the rest while it is open (`downloads_panel`; it wins if both are
+asked for, and the notice panel's room is then not given, since main
+closes one when the other opens), the popup's open menu or panel over
+everything (`popup_panel`, for this system; the notice panel's room is
+not given then either), the pane if open, and the selected
+row's page, full width, or its pages
+side by side at `edges`, the find bar over its page while it is open for
+the focused page (`find_bar`), with a divider between each two (D37, D39, D177).
+The split starts in equal shares (`equal_edges`), and goes back to them
+whenever what is shown changes (`follow_shown`): the selected row, or its
+pages or their order. So selecting another row and this one again resets
+it, as does a page joining the row, leaving it or moving within it, or a
 restart.
 
-Each motion of a drag of the divider (`drag_divider`) moves the split so
-the divider is centred on the pointer, as far as both pages keep their
-minimum width (`ratio_at`), and says whether the split moved, so that main
-arranges the views again. Without a pair on screen nothing moves.
+Each motion of a drag of a divider (`drag_divider`, the divider named by
+its place, 0 the leftmost) moves that divider alone so it is centred on
+the pointer, as far as its two neighbours keep their minimum width
+(`edge_at`), and says whether the split moved, so that main arranges the
+views again. It first catches the split up with what is shown, as `layout`
+does, so a drag always moves the split of the row on screen. Main places
+dividers only between shown pages, so there is no drag of a divider the
+row hasn't; one that comes anyway, from a divider just hidden, changes
+nothing.
 
 ```rust
 impl Ui {
     pub fn layout(&mut self, window_width: u32, window_height: u32) -> Arrangement {
+        let shown = self.follow_shown();
+        let content = match shown {
+            0 => Content::None,
+            1 => Content::Single,
+            _ => Content::Split { edges: self.edges.clone() },
+        };
+        let open = self.downloads.is_open();
+        let bar = bar_height(window_height, self.notice_open && !open && self.popup.is_none());
+        let downloads = open.then(|| downloads_panel(SYSTEM, window_width));
+        let popup = self.popup.map(|p| popup_panel(SYSTEM, p, window_width, window_height));
+        let a = arrange_under(bar, window_width, window_height, self.pane_open, content);
+        let focused = self.rows.focused_page().map(|p| p.id.as_str());
+        let find = self.find.page().filter(|&p| Some(p) == focused).and_then(|_| self.rows.focus_at()).and_then(|(_, at)| a.pages.get(at)).map(|&r| find_bar(r));
+        Arrangement { downloads, find, popup, ..a }
+    }
+
+    pub fn drag_divider(&mut self, window_width: u32, divider: usize, x: f64) -> bool {
+        self.follow_shown();
+        let Some(&old) = self.edges.get(divider) else { return false };
+        let edge = edge_at(window_width, self.pane_open, &self.edges, divider, x);
+        self.edges[divider] = edge;
+        edge != old
+    }
+
+    fn follow_shown(&mut self) -> usize {
         let shown = self.rows.shown();
         let split_of: Vec<String> = self.rows.selected().map(str::to_string).into_iter().chain(shown.iter().cloned()).collect();
         if split_of != self.split_of {
-            self.ratio = 0.5;
+            self.edges = equal_edges(shown.len());
             self.split_of = split_of;
         }
-        let content = match shown.len() {
-            0 => Content::None,
-            1 => Content::Single,
-            _ => Content::Split { ratio: self.ratio },
-        };
-        let bar = bar_height(window_height, self.downloads.is_open());
-        arrange_under(bar, window_width, window_height, self.pane_open, content)
-    }
-
-    pub fn drag_divider(&mut self, window_width: u32, x: f64) -> bool {
-        if self.rows.shown().len() != 2 {
-            return false;
-        }
-        let ratio = ratio_at(window_width, self.pane_open, x);
-        let moved = ratio != self.ratio;
-        self.ratio = ratio;
-        moved
+        shown.len()
     }
 }
 ```
 
+`equal_edges` is the split of `n` pages in equal shares (D177): the edge
+after the k-th page at k/n. A single page, or none, has no edge.
+
+```rust
+fn equal_edges(n: usize) -> Vec<f64> {
+    (1..n).map(|k| k as f64 / n as f64).collect()
+}
+```
+
+### The active viewer's outline
+
+The active viewer, the focused page of the selected row (D38, D176), is
+shown by a grey outline around its place, `OUTLINE_WIDTH` pixels wide,
+drawn just inside the place's edges and over the view (the wrapper draws
+it, `Container::outline`): in a row of one, two or three alike, so it is
+always where the keys go. The others are not dimmed and have no name strip
+(D176). `outline` is the outline for an arrangement, or none when nothing
+is shown.
+
+It is one grey, chosen from the background of what it outlines (the
+Human, T1 round 2): dark grey (`OUTLINE_ON_LIGHT`) on a light background,
+light grey (`OUTLINE_ON_DARK`) on a dark one; greys only. Every view has a
+background main can name, so there is no case where it is unknown:
+
+- our terminal, its own dark ground (`TERMINAL_BACKGROUND`, the terminal
+  page's `--bg`);
+- a web page, and our own pages (the launcher, an error page), the colour
+  the engine reports for it (`wrapper::read_background`): on macOS
+  WebKit's colour for under the page, which it takes from the page; on
+  Linux the page's own background colour, whatever space it is written
+  in, laid over what is under it by its alpha (`page_background`): the
+  view's own background, white for a web view (`VIEW_BACKGROUND`, also
+  taken until the engine has answered), or, for a page that asks for a
+  dark scheme (`color-scheme`), the engine's dark ground (`DARK_CANVAS`).
+  A page whose background is an image or a gradient is outlined for the
+  colour the engine reports for it, whatever is drawn over that.
+
+```rust
+pub const OUTLINE_WIDTH: u32 = 2;
+pub const OUTLINE_ON_LIGHT: f64 = 0.35;
+pub const OUTLINE_ON_DARK: f64 = 0.80;
+pub const TERMINAL_BACKGROUND: [u8; 3] = [0x18, 0x18, 0x18];
+pub const VIEW_BACKGROUND: [u8; 3] = [0xff, 0xff, 0xff];
+pub const DARK_CANVAS: [u8; 3] = [0x1e, 0x1e, 0x1e];
+```
+
+```rust
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Outline {
+    pub rect: Rect,
+    pub grey: f64,
+}
+```
+
+```rust
+impl Ui {
+    pub fn outline(&self, a: &Arrangement, background: [u8; 3]) -> Option<Outline> {
+        let (_, at) = self.rows.focus_at()?;
+        Some(Outline { rect: *a.pages.get(at)?, grey: outline_grey(background) })
+    }
+}
+```
+
+A background is light when its relative luminance, as WCAG reckons it
+from sRGB (`luminance`), is at least `LIGHT_FROM`, about a mid grey's: the
+dark grey outline shows on it; below that, the light grey does.
+
+```rust
+pub const LIGHT_FROM: f64 = 0.2;
+
+pub fn outline_grey(background: [u8; 3]) -> f64 {
+    if luminance(background) >= LIGHT_FROM { OUTLINE_ON_LIGHT } else { OUTLINE_ON_DARK }
+}
+
+pub fn luminance(rgb: [u8; 3]) -> f64 {
+    let linear = |c: u8| {
+        let c = c as f64 / 255.0;
+        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * linear(rgb[0]) + 0.7152 * linear(rgb[1]) + 0.0722 * linear(rgb[2])
+}
+```
+
+`page_background` is a page's background from what its script answered
+(`wrapper/linux.md`, "A view's background"): `rgba`, its colour painted to
+one pixel, with its alpha, or none; and `dark`, whether the page asks for
+a dark scheme. What is under the page is the view's own background
+(`view`), or the engine's dark ground for a dark-scheme page; the
+page's colour is laid over it, weighted by its alpha, so an opaque colour
+is itself and a transparent one leaves what is under it.
+
+```rust
+pub fn page_background(rgba: Option<[u8; 4]>, dark: bool, view: [u8; 3]) -> [u8; 3] {
+    let under = if dark { DARK_CANVAS } else { view };
+    let Some([r, g, b, a]) = rgba else { return under };
+    let a = a as f64 / 255.0;
+    let mix = |c: u8, u: u8| (c as f64 * a + u as f64 * (1.0 - a)).round() as u8;
+    [mix(r, under[0]), mix(g, under[1]), mix(b, under[2])]
+}
+```
+
 What main reads of the focused page's view for the bar: the address to
-show (`ViewNavigator::shown`), whether it is loading, whether it was ever
-asked for an address, and whether back and forward are possible. With no
-web page focused, it is the default: nothing.
+show (`ViewNavigator::shown`), whether it is loading, and whether back and
+forward are possible. With no web page focused, it is the default:
+nothing; for a focused terminal, main gives the folder its shell started
+in (`folder`, shown as `folder_shown` writes it), which the bar shows only
+for a terminal. While the error page shows (`refused`), main gives the refused
+address instead, with nothing loading, Back possible where something was
+there before the error page, and, for a failed load's, Reload
+(`can_reload`).
 
 ```rust
 #[derive(Default)]
 pub struct BarPage {
     pub url: String,
+    pub folder: String,
     pub loading: bool,
-    pub requested: bool,
     pub can_go_back: bool,
     pub can_go_forward: bool,
+    pub refused: bool,
+    pub can_reload: bool,
+}
+```
+
+A terminal's folder is shown as shells show it (`folder_shown`): the home
+folder as `~`, a folder inside it from `~/`, any other in full.
+
+```rust
+pub fn folder_shown(folder: &std::path::Path, home: Option<&std::path::Path>) -> String {
+    match home.and_then(|h| folder.strip_prefix(h).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_string(),
+        Some(rest) => format!("~/{}", rest.display()),
+        None => folder.display().to_string(),
+    }
 }
 ```
 
@@ -1558,27 +2752,70 @@ sent again. A notice is always sent, so
 the same notice twice still shows. The address is split for display by
 `display`. Two states are for when there is no address to show:
 
-- `empty_page`: the focused page is an empty new page, the launcher
-  (D118). It has no address, isn't loading, and was never asked for one.
-  The bar then opens its address field, ready for typing, and main gives
-  the bar the keyboard, so typing needs no click.
+- `empty_page`: the focused page is the launcher (D118), as its kind says
+  (`Page::is_launcher`), whatever the view reports: a launcher has no web
+  view, and a web page with no address yet (one a page opened with
+  `window.open()`) is not the launcher. The bar then opens its address
+  field, ready for typing, and main gives the bar the keyboard, so typing
+  needs no click.
 - `nothing_shown`: no row is selected, the empty view (D54). The bar then
   shows a hint instead of an address.
+- `settings`: the focused page is the settings page (T9b), as its kind
+  says. The bar shows "Settings" in its field, as it shows "Terminal"
+  for a terminal (D176), with the settings page's icon; an address typed
+  there replaces it with a web page, as over a terminal.
+
+While the error page shows (`BarPage::refused`), the field holds the
+refused address, whatever the page under it is: neither of these is set,
+nor is `terminal`.
 
 `pane` is the pane's state: every row, with its folder, whether it is
-selected, and its pages; and the pane's notice. Each page has its title, a
-detail line (the page's host; "Local file" for any `file:` page, whatever
+selected, and its pages; and the pane's notice. Each page has its title,
+a detail line (the page's host; "Local file" for any `file:` page, whatever
 its host, so that it doesn't read as a page with nothing loaded (D90);
 "Empty" for any other page with no host; or "Terminal") and whether it
-has a running view, which only main knows (`running`).
+has a running view, which only main knows (`running`), and whether it is
+the active viewer (`active`, the focused page). A launcher is
+titled "New", the name of the button that opened it and of its page, and
+its detail, the second line, where a web page shows its host, says what
+kind of thing it is, "Launcher", as "Terminal" and "Local file" do (D90;
+M5's Q17, as the Human ruled it). Both follow its kind, not its page's
+title. The settings page is titled "Settings", with "Mako" as its detail,
+whose settings they are (T9b). Each page's icon is the one `set_icon` last kept for it, or none.
+
+`set_icon` keeps a page's icon, as its view reported it (D170), or with
+none (`None`: the view reported none, or the view is gone) takes it off,
+and says whether the pane's state changed, so main sends it only then. An
+untrusted page's icon is kept only here, in memory, and main takes it off
+when the page's view ends (`stop` in `main.md`), so it goes when the
+page's cookies go: its row closed, the browser quit, or the switch
+flipped (D167). The wrapper reports every icon as a PNG, so bytes that
+don't begin as a PNG does are taken for none, as is an icon for a page
+the rows don't have: the pane is never sent an address of another kind.
+An icon left for a page whose row then closes is sent with no row, so
+the pane never shows it.
+
+```rust
+impl Ui {
+    pub fn set_icon(&mut self, page: &str, png: Option<&[u8]>) -> bool {
+        const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+        let url = png.filter(|b| b.starts_with(PNG) && self.rows.page(page).is_some()).map(icon_url);
+        match url {
+            Some(url) => self.icons.insert(page.to_string(), url.clone()).as_deref() != Some(url.as_str()),
+            None => self.icons.remove(page).is_some(),
+        }
+    }
+}
+```
 
 ```rust
 impl Ui {
     pub fn bar(&mut self, page: BarPage, trusted: bool, notice: &str) -> Option<ChromeState> {
-        let terminal = self.rows.focused_page().is_some_and(|p| p.kind == Kind::Terminal);
-        let nothing_shown = self.rows.selected().is_none();
+        let ours = !page.refused;
+        let terminal = ours && self.rows.focused_page().is_some_and(|p| p.kind == Kind::Terminal);
+        let nothing_shown = ours && self.rows.selected().is_none();
         let state = ChromeState {
-            empty_page: !terminal && !nothing_shown && page.url.is_empty() && !page.loading && !page.requested,
+            empty_page: ours && self.rows.focused_page().is_some_and(Page::is_launcher),
             display: display(&page.url),
             url: page.url,
             loading: page.loading,
@@ -1587,8 +2824,14 @@ impl Ui {
             notice: notice.to_string(),
             pane_open: self.pane_open,
             terminal,
+            folder: if terminal { page.folder } else { String::new() },
             nothing_shown,
             trusted,
+            refused: page.refused,
+            can_go_home: self.can_go_home(page.refused),
+            can_reload: page.can_reload,
+            menu_button: SYSTEM == System::Linux,
+            settings: ours && self.rows.focused_page().is_some_and(|p| p.kind == Kind::Settings),
         };
         if notice.is_empty() && self.last_bar.as_ref() == Some(&state) {
             return None;
@@ -1598,11 +2841,18 @@ impl Ui {
     }
 
     pub fn pane(&self, running: impl Fn(&str) -> bool) -> PaneState {
+        let active = self.rows.focused_page().map(|p| p.id.clone());
         let page = |p: &Page| PanePage {
             id: p.id.clone(),
-            title: p.title.clone(),
+            title: match p.kind {
+                Kind::Launcher => "New".to_string(),
+                Kind::Settings => "Settings".to_string(),
+                Kind::Terminal | Kind::Page => p.title.clone(),
+            },
             detail: match p.kind {
                 Kind::Terminal => "Terminal".to_string(),
+                Kind::Launcher => "Launcher".to_string(),
+                Kind::Settings => "Mako".to_string(),
                 Kind::Page => match Url::parse(&p.url) {
                     Ok(u) if u.scheme() == "file" => "Local file".to_string(),
                     Ok(u) => u.host_str().map_or_else(|| "Empty".to_string(), str::to_string),
@@ -1610,6 +2860,8 @@ impl Ui {
                 },
             },
             running: running(&p.id),
+            active: active.as_deref() == Some(p.id.as_str()),
+            icon: self.icons.get(&p.id).cloned().unwrap_or_default(),
         };
         let rows = self
             .rows
@@ -1619,11 +2871,10 @@ impl Ui {
                 id: r.id.clone(),
                 folder: r.folder.clone(),
                 selected: Some(r.id.as_str()) == self.rows.selected(),
-                left: page(&r.left),
-                right: r.right.as_ref().map(page),
+                pages: r.pages.iter().map(page).collect(),
             })
             .collect();
-        PaneState { rows, notice: self.pane_notice.clone() }
+        PaneState { rows, notice: self.pane_notice.clone(), handled: self.pane_handled }
     }
 }
 ```
@@ -1634,8 +2885,8 @@ The downloads list is this run's downloads, newest first, each as the
 engine last reported it: where it is saved, how much has arrived of how
 much, and whether it is running, finished, failed or cancelled (D101,
 D104). The engine decides all of that; the list only keeps what it was
-told, and is shown on the bar (`assets/chrome/index.html`) behind a button
-that never hides. It is kept in memory only, so quitting clears it, and
+told, and is shown in the downloads panel (`assets/chrome/downloads.html`,
+D172), which drops from a button on the bar that never hides. It is kept in memory only, so quitting clears it, and
 nothing of it is saved (D50: no history).
 
 The wrapper reports each download by a number it gives it, unique in the
@@ -1697,15 +2948,16 @@ pub struct DownloadItem {
 }
 ```
 
-What the bar is sent: whether the list is open, whether a download can be
-cancelled here (`cancel`) and paused and resumed (`pause`), which the
-platform says, and the items, newest first.
+What the downloads panel is sent: whether a download can be
+paused and resumed here (`pause`), which the platform says, and the
+items, newest first. A download can be cancelled on every platform, so
+that isn't sent; nor is whether the panel is open, which is the
+browser's to act on (main shows or hides the panel) and the bar's
+button's to show, and which the panel's page has no use for.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DownloadsState {
-    pub open: bool,
-    pub cancel: bool,
     pub pause: bool,
     pub items: Vec<DownloadItem>,
 }
@@ -1723,9 +2975,11 @@ pub struct DownloadList {
 
 `apply` takes one of the wrapper's events for download `n`, and says
 whether the list changed, so main tells the bar only then. A started
-download goes first in the list. Any other event for a download the list
-doesn't hold changes nothing, and so does any event after a download's end:
-an ended download stays as it ended. A path names the item by its last
+download goes first in the list; both wrappers take a fresh number for
+every download, so a start is never for one already listed. Any other event
+changes the listed download, through `change`: an event for a download the
+list doesn't hold changes nothing, and so does any event after a download's
+end, so an ended download stays as it ended. A path names the item by its last
 part, as the file's name; a path without one (never given by the engine)
 keeps the name unset.
 
@@ -1733,36 +2987,38 @@ keeps the name unset.
 impl DownloadList {
     pub fn apply(&mut self, n: u64, event: DownloadEvent) -> bool {
         let id = format!("d{n}");
-        if event == DownloadEvent::Started {
-            if self.items.iter().any(|i| i.id == id) {
-                return false;
-            }
-            let item = DownloadItem { id, name: None, path: None, state: DownloadState::Running, received: 0, total: None };
-            self.items.insert(0, item);
-            return true;
-        }
-        let Some(item) = self.items.iter_mut().find(|i| i.id == id && !i.state.ended()) else { return false };
-        let before = item.clone();
         match event {
-            DownloadEvent::Started => {}
-            DownloadEvent::Saving(path) => {
+            DownloadEvent::Started => {
+                let item = DownloadItem { id, name: None, path: None, state: DownloadState::Running, received: 0, total: None };
+                self.items.insert(0, item);
+                true
+            }
+            DownloadEvent::Saving(path) => self.change(&id, |item| {
                 item.name = path.file_name().map(|n| n.to_string_lossy().into_owned());
                 item.path = Some(path.to_string_lossy().into_owned());
-            }
-            DownloadEvent::Progress { received, total } => {
+            }),
+            DownloadEvent::Progress { received, total } => self.change(&id, |item| {
                 item.received = received;
                 item.total = total;
-            }
-            DownloadEvent::State(state) => item.state = state,
+            }),
+            DownloadEvent::State(state) => self.change(&id, |item| item.state = state),
         }
+    }
+
+    fn change(&mut self, id: &str, f: impl FnOnce(&mut DownloadItem)) -> bool {
+        let Some(item) = self.items.iter_mut().find(|i| i.id == id && !i.state.ended()) else { return false };
+        let before = item.clone();
+        f(item);
         *item != before
     }
 }
 ```
 
 The list opens and closes with the bar's button (`toggle`, which says
-whether it is now open). `state` is what the bar is sent, with whether the
-platform can cancel a download, and pause and resume one.
+whether it is now open), and closes on its own (`close`, which says
+whether it was open, so only a change is acted on): Escape in the panel,
+or a press outside it (D172). `state` is what the panel is sent, with
+whether the platform can pause and resume a download.
 
 ```rust
 impl DownloadList {
@@ -1775,13 +3031,17 @@ impl DownloadList {
         self.open
     }
 
-    pub fn state(&self, cancel: bool, pause: bool) -> DownloadsState {
-        DownloadsState { open: self.open, cancel, pause, items: self.items.clone() }
+    pub fn close(&mut self) -> bool {
+        std::mem::replace(&mut self.open, false)
+    }
+
+    pub fn state(&self, pause: bool) -> DownloadsState {
+        DownloadsState { pause, items: self.items.clone() }
     }
 }
 ```
 
-A download's id in a message from the bar is `d` followed by 1 to 19
+A download's id in a message from the panel is `d` followed by 1 to 19
 decimal digits, without a leading zero, the form `apply` gives ids;
 `download_id` gives its number, or `None` for any other text, so a message
 can't name anything else.
@@ -1791,6 +3051,16 @@ pub fn download_id(id: &str) -> Option<u64> {
     let digits = id.strip_prefix('d')?;
     let valid = (1..=19).contains(&digits.len()) && digits.bytes().all(|c| c.is_ascii_digit()) && !digits.starts_with('0');
     valid.then(|| digits.parse().ok()).flatten()
+}
+```
+
+`download_number` reads a panel message's download id as its number
+(`download_id`); any other text makes the message fail to parse.
+
+```rust
+fn download_number<'de, D: serde::Deserializer<'de>>(de: D) -> Result<u64, D::Error> {
+    let id = String::deserialize(de)?;
+    download_id(&id).ok_or_else(|| serde::de::Error::custom("not a download id"))
 }
 ```
 
@@ -1834,11 +3104,21 @@ three things the browser needs to know about a view:
 
 The mark isn't ended by time (D57), since no clock says how long the engine
 takes. It ends at the next commit, when the user stops the load, and, on
-Linux, when the engine reports that the main frame's load failed. macOS
-reports no failure, so there a load that fails leaves the mark until the
-next commit. Either way a mark left over only makes the next commit save the
-navigator, as the user's action would have; a page's own commit with no mark
-waits for the next save.
+Linux, when the engine reports that the load it belongs to failed. So the
+mark is kept per navigation the user started, with its address when the
+browser knows it (one typed, or a saved page's): a new navigation the user
+starts while one is loading ends the first one in the engine, which reports
+that load failed, and that failure must end only the first one's mark, not
+the second's, whose commit would otherwise not be saved (found in M5's
+T12). A failure ends the mark with its address, compared in the URL
+parser's standard form; failing that, a mark with no known address (back,
+forward and reload, whose address the engine chooses); failing that,
+nothing, since it is then a load the user didn't start. A load the user
+started that fails at another address, after a redirect, leaves its mark.
+macOS reports no failure, so there a load that fails leaves its mark until
+the next commit. Either way a mark left over only makes the next commit
+save the navigator, as the user's action would have; a page's own commit
+with no mark waits for the next save.
 
 - **The address last dropped on the page** (D97, D144). A drop on a web
   page works only on an element that takes it. WebKit itself navigates the
@@ -1859,34 +3139,47 @@ waits for the next save.
 #[derive(Default)]
 pub struct ViewNavigator {
     committed: Option<String>,
-    user: bool,
+    user: Vec<Option<String>>,
     dropped: Option<String>,
 }
 ```
 
-When a load commits, its URL is the page showing, and the mark is used up.
-`commit` returns whether the commit is taken as the user's: the mark was
-set, or this is the view's first commit. A page's own navigation that
-commits while the user's is still pending is reported as the user's too;
-the caller only saves the navigator for it, which is harmless.
-`user_started` sets the mark, and `cancel` clears it, for a stopped or
-failed load. `committed` gives the page showing, if any.
+When a load commits, its URL is the page showing, and every mark is used
+up: a commit means the loads before it are over, whether or not the engine
+reported them failed. `commit` returns whether the commit is taken as the
+user's: a mark was set, or this is the view's first commit. A page's own
+navigation that commits while the user's is still pending is reported as
+the user's too; the caller only saves the navigator for it, which is
+harmless. `user_started` sets a mark, with the navigation's address if
+known. `cancel` clears every mark, for the user's stop, which ends every
+load. `failed` ends the mark of a load that failed at `url`, as above.
+`committed` gives the page showing, if any.
 
 ```rust
 impl ViewNavigator {
     pub fn commit(&mut self, url: &str) -> bool {
         let first = self.committed.is_none();
         self.committed = Some(url.to_string());
-        std::mem::take(&mut self.user) || first
+        let marked = !self.user.is_empty();
+        self.user.clear();
+        marked || first
     }
 
-    pub fn user_started(&mut self) {
-        self.user = true;
+    pub fn user_started(&mut self, url: Option<&str>) {
+        self.user.push(url.map(standard));
         self.dropped = None;
     }
 
     pub fn cancel(&mut self) {
-        self.user = false;
+        self.user.clear();
+    }
+
+    pub fn failed(&mut self, url: &str) {
+        let url = Some(standard(url));
+        let mark = self.user.iter().position(|m| *m == url).or_else(|| self.user.iter().position(Option::is_none));
+        if let Some(i) = mark {
+            self.user.remove(i);
+        }
     }
 
     pub fn committed(&self) -> Option<&str> {
@@ -1954,15 +3247,35 @@ impl ViewNavigator {
 
 ## The file
 
-The rows are saved as `navigator.toml`, version 2 (D44): a `version`, then
-one `[[row]]` table per row, in order, each with an `id`, a `folder`, a
-`left` page and an optional `right` page, a page being an `id`, a `title`, a
-`url` and a `kind` (`page` or `terminal`). The selection, the focus and the
-divider are not saved, so the file changes only when the rows do.
+The rows are saved as `navigator.toml`, version 4 (D177): a `version`,
+then one `[[row]]` table per row, in order, each with an `id`, a `folder`
+and its pages, one to three, as one `[[row.page]]` table each, in order,
+the first on the left; a page being an `id`, a `title`, a `url` and a
+`kind` (`page`, `terminal` or `launcher`). The selection, the focus and
+the dividers are not saved, so the file changes only when the rows do.
 
-A version-1 file (D31), from before M3, is read as one row per entry, the
-entry becoming the row's left page, with the entry's folder as the row's.
-Each converted row gets a fresh id. Nothing writes version 1 any more.
+The versions before it are read and converted, and the next save that
+writes anything writes version 4; a browser built before version 4 refuses
+a version-4 file as a format version it doesn't know, and keeps it aside
+(D31).
+
+- Version 3 is version 2's shape with the launcher's own kind (UB-P1):
+  each row a `left` page and an optional `right` one. Its `left` page is
+  the row's first and its `right` page its second, kinds as written.
+- Version 2 (D44) is the same shape, from before the launcher's kind: it
+  held a launcher as a web page with no address, and is read as such
+  (`old_launchers`, below).
+- Version 1 (D31), from before M3, is read as one row per entry, the
+  entry becoming the row's one page, with the entry's folder as the row's,
+  and the rows put in the navigator's order (`from_rows`), as every
+  version's are. Each converted row gets a fresh id.
+
+Nothing writes versions 1 to 3 any more.
+
+A file's rows may be in another order than the navigator's: one written by
+hand (G15), or by a build from before that order, may interleave folders.
+They are read in the navigator's order (`from_rows` puts them in it), each
+folder's rows in the file's order, and the next save writes them so.
 
 A file that can't be used is `Damaged`, with what is wrong; `NavigatorFile`,
 below, keeps it aside (D31).
@@ -1972,46 +3285,70 @@ below, keeps it aside (D31).
 pub struct Damaged(pub String);
 ```
 
-The version written, and the only one besides version 1 that is read.
+The version written. Versions 1 to 3 are read too.
 
 ```rust
-pub const FORMAT_VERSION: u32 = 2;
+pub const FORMAT_VERSION: u32 = 4;
 ```
 
-`to_toml` writes version 2, version first, and only the rows. The data is
-only strings and an enum, so the `expect` treats a failure as a bug.
+`to_toml` writes version 4, version first, and only the rows, without
+the settings page (`without_settings`). The data is only strings and an
+enum, so the `expect` treats a failure as a bug.
 
 ```rust
 impl Navigator {
     pub fn to_toml(&self) -> String {
-        toml::to_string(&File { version: FORMAT_VERSION, rows: self.rows.clone() }).expect("navigator serializes")
+        toml::to_string(&File { version: FORMAT_VERSION, rows: without_settings(self.rows.clone()) }).expect("navigator serializes")
     }
 }
 ```
 
+`without_settings` leaves the settings page (T9b) out of rows, and a row
+it leaves empty: it is the browser's own, kept only while open, never in
+the file. Rows read have it left out the same way, before they are
+checked, so a hand-written file that holds one reads as if it didn't.
+
+```rust
+fn without_settings(rows: Vec<Row>) -> Vec<Row> {
+    rows.into_iter()
+        .filter_map(|mut r| {
+            r.pages.retain(|p| p.kind != Kind::Settings);
+            (!r.pages.is_empty()).then_some(r)
+        })
+        .collect()
+}
+```
+
 `from_toml` reads the version first, ignoring the rest, to choose the
-format, and refuses any version it doesn't know. A version-2 file has
-every id checked, row or page. `from_rows` leaves nothing selected, and
+format, and refuses any version it doesn't know. A version-4 file's rows
+are read as written, and a version-2 or version-3 file's converted to them
+(`converted`); then every id is checked, row or page, and every row's
+number of pages (`check_rows`). `from_rows` leaves nothing selected, and
 `continues` checks last that the navigator can make new ids. A version-1
 file has its page ids checked, and gives the converted rows their ids only
 after `from_rows` has counted the page ids, so a row's new id is no
 page's. `continues` checks the navigator last, so the converted rows' ids
-count too.
+count too. A version-1 or version-2 file's rows have an old launcher read
+as the launcher (`old_launchers`) before `from_rows` takes them; a
+version-3 or version-4 file's are read as written.
 
 ```rust
 impl Navigator {
     pub fn from_toml(text: &str) -> Result<Navigator, Damaged> {
         match toml::from_str::<Version>(text).map_err(damaged)?.version {
             1 => Navigator::from_version_1(text),
-            FORMAT_VERSION => Navigator::from_version_2(text),
+            2 => Navigator::from_rows_read(converted(text)?, old_launchers),
+            3 => Navigator::from_rows_read(converted(text)?, |rows| rows),
+            FORMAT_VERSION => Navigator::from_rows_read(toml::from_str::<File>(text).map_err(damaged)?.rows, |rows| rows),
             v => Err(Damaged(format!("unknown format version {v}"))),
         }
     }
 
-    fn from_version_2(text: &str) -> Result<Navigator, Damaged> {
-        let file: File = toml::from_str(text).map_err(damaged)?;
-        check_ids(file.rows.iter().flat_map(Row::ids))?;
-        continues(Navigator::from_rows(file.rows))
+    fn from_rows_read(rows: Vec<Row>, read: fn(Vec<Row>) -> Vec<Row>) -> Result<Navigator, Damaged> {
+        let rows = without_settings(rows);
+        check_ids(rows.iter().flat_map(Row::ids))?;
+        check_rows(&rows)?;
+        continues(Navigator::from_rows(read(rows)))
     }
 
     fn from_version_1(text: &str) -> Result<Navigator, Damaged> {
@@ -2020,12 +3357,12 @@ impl Navigator {
             .entries
             .into_iter()
             .map(|e| {
-                let left = Page { id: e.id, title: e.title, url: e.url, kind: e.kind };
-                Row { id: String::new(), folder: e.folder, left, right: None }
+                let pages = vec![Page { id: e.id, title: e.title, url: e.url, kind: e.kind }];
+                Row { id: String::new(), folder: e.folder, pages }
             })
             .collect();
-        check_ids(rows.iter().map(|r| &r.left.id))?;
-        let mut n = Navigator::from_rows(rows);
+        check_ids(rows.iter().map(|r| &r.pages[0].id))?;
+        let mut n = Navigator::from_rows(old_launchers(rows));
         for i in 0..n.rows.len() {
             n.rows[i].id = n.new_id();
         }
@@ -2045,8 +3382,9 @@ struct Version {
 }
 ```
 
-A version-2 file is the version and the rows, each written as a `[[row]]`
-table; unknown top-level keys are refused.
+A version-4 file is the version and the rows, each written as a `[[row]]`
+table with its pages as `[[row.page]]` tables (`Row`); unknown keys are
+refused, at the top and in a row or a page.
 
 ```rust
 #[derive(Serialize, Deserialize)]
@@ -2055,6 +3393,44 @@ struct File {
     version: u32,
     #[serde(default, rename = "row")]
     rows: Vec<Row>,
+}
+```
+
+A version-2 or version-3 file is the version and the rows in the shape
+before rows of three: each `[[row]]` table holds a `left` page and an
+optional `right` one. Unknown keys are refused here too, a version-4
+row's `page` list among them. The two versions differ only in how a
+launcher is held (`old_launchers`). The version is already known when this
+is read, so its field is not kept.
+
+```rust
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PairsFile {
+    #[serde(rename = "version")]
+    _version: u32,
+    #[serde(default, rename = "row")]
+    rows: Vec<PairRow>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PairRow {
+    id: String,
+    folder: String,
+    left: Page,
+    right: Option<Page>,
+}
+```
+
+`converted` reads such a file into rows as version 4 holds them: the
+`left` page first, then the `right` page if there is one.
+
+```rust
+fn converted(text: &str) -> Result<Vec<Row>, Damaged> {
+    let file: PairsFile = toml::from_str(text).map_err(damaged)?;
+    let row = |r: PairRow| Row { id: r.id, folder: r.folder, pages: std::iter::once(r.left).chain(r.right).collect() };
+    Ok(file.rows.into_iter().map(row).collect())
 }
 ```
 
@@ -2121,6 +3497,19 @@ The number of the last id `valid_id` accepts: nine digits.
 const LAST_ID: u64 = 999_999_999;
 ```
 
+Every row read holds one to `MAX_PAGES` pages (D177), as every row the
+operations make does: the file's list of pages could hold none or more, and
+such a row is refused, with the file, as damaged.
+
+```rust
+fn check_rows(rows: &[Row]) -> Result<(), Damaged> {
+    match rows.iter().find(|r| !(1..=MAX_PAGES).contains(&r.pages.len())) {
+        Some(r) => Err(Damaged(format!("row {:?} holds {} pages, not 1 to {MAX_PAGES}", r.id, r.pages.len()))),
+        None => Ok(()),
+    }
+}
+```
+
 A navigator must be able to go on from what it read: a new row takes two
 ids, its page's and its own, and both must be ones `valid_id` accepts, or
 the saved file would not read again (B12). `continues` refuses a navigator
@@ -2135,6 +3524,28 @@ fn continues(n: Navigator) -> Result<Navigator, Damaged> {
         return Err(Damaged(format!("id e{} leaves no room for new ids", next - 1)));
     }
     Ok(n)
+}
+```
+
+`old_launchers` reads a launcher written before the launcher had a kind of
+its own (see "Pages and rows"): in a version-1 or version-2 file, a web
+page with no address, anywhere in a row, is read as the launcher, so a
+file written then keeps its launchers, and the next save that writes
+anything writes them with their kind, in version 4. It is never applied to
+version 3 or 4, where a web page with no address is one a page opened with
+none (`window.open()`), saved before its first commit (main saves when its
+row is made), and stays a web page.
+
+```rust
+fn old_launchers(mut rows: Vec<Row>) -> Vec<Row> {
+    for r in &mut rows {
+        for p in &mut r.pages {
+            if p.kind == Kind::Page && p.url.is_empty() {
+                p.kind = Kind::Launcher;
+            }
+        }
+    }
+    rows
 }
 ```
 
@@ -2174,7 +3585,9 @@ pub struct SetAside {
 ```
 
 `read` reads the navigator from `navigator.toml` (`from_toml`, which also
-reads version 1). No file is an empty navigator, and nothing saved yet. A
+reads versions 1 to 3). A file of an older version is read, not rewritten:
+the text kept as saved is the rows as version 4 writes them, so the file
+is written, in version 4, at the first save after the rows change. No file is an empty navigator, and nothing saved yet. A
 file that can't be read, or can't be parsed, is damaged, and `set_aside`
 keeps it aside, not lost (D31): it is renamed with a timestamp, the
 navigator starts empty, and the pane says so. If it can't even be moved
@@ -2290,6 +3703,2152 @@ fn replace_file(dir: &Path, tmp: &Path, path: &Path, text: &str) -> std::io::Res
 }
 ```
 
+## The history
+
+While the browser is trusted, each page the user visits is recorded in
+`history.toml` in the data folder (D168): a TOML file, one `[[visit]]`
+table per visit, appended, never rewritten, so a growing history stays
+cheap to add to (an appended array of tables is still valid TOML).
+Untrusted visits are never written (D167: untrusted mode is read as close
+to private browsing). Nothing reads the file yet but the check at launch;
+Show History is later (D180).
+
+A visit is the commit of a top-level load of a web page's view, which
+main reports: a typed address, a link, back, forward, reload, a redirect's
+end, a saved page selected. A frame's load isn't one (wry reports the main
+frame's only), nor a change inside the page (a fragment, `pushState`),
+which commits nothing. It holds the address, the page's title if one is
+known, and the time of the commit in Unix seconds.
+
+```rust
+#[derive(Clone, Debug, PartialEq)]
+pub struct Visit {
+    pub url: String,
+    pub title: Option<String>,
+    pub at: u64,
+}
+```
+
+At the commit the new page's title isn't known yet: the engine reports it
+once the page has given it, which for a small page can be after its load
+has finished (seen in the `history` scenario: a page whose `<title>` is
+its first line finished first). So a visit waits for its title, and is
+written at the first of: the page's first title that isn't empty (with
+it), the end of its view (`end`), its page's next commit, and the
+history's end (the browser's), each without one. Waiting costs nothing on
+disk; a visit still waiting when the browser crashes is lost.
+
+`History` holds the folder; whether visits are recorded, which is off for
+this run when a damaged file couldn't be moved aside, so it is never
+appended to; the visit waiting for each page, by page id; and whether a
+failed append has been reported yet.
+
+```rust
+pub struct History {
+    dir: PathBuf,
+    recording: bool,
+    waiting: std::collections::HashMap<String, Visit>,
+    failure_reported: bool,
+}
+```
+
+```rust
+const HISTORY_FILE: &str = "history.toml";
+```
+
+What an event did to the file: nothing, a visit written, or an append that
+failed, with the error and, the first time in a run, the notice for the
+pane.
+
+```rust
+pub enum Appended {
+    Nothing,
+    Written(Visit),
+    Failed { error: std::io::Error, notice: Option<String> },
+}
+```
+
+`open` checks the file once, at launch (`check_history`), and reads
+nothing else of it. A file that can't be read, or isn't a history this
+browser writes, is damaged, and is set aside as a damaged navigator file is
+(D31, D44): renamed with a timestamp, kept whole, and the pane says so;
+visits go on into a new file. If it can't even be moved aside, recording
+is off, so the file is never appended to. The check reads the whole file,
+so a launch takes longer the longer the history grows.
+
+```rust
+impl History {
+    pub fn open(dir: &Path) -> (History, Option<SetAside>) {
+        let history = |recording: bool| History {
+            dir: dir.to_path_buf(),
+            recording,
+            waiting: std::collections::HashMap::new(),
+            failure_reported: false,
+        };
+        let why = match std::fs::read_to_string(dir.join(HISTORY_FILE)).map(|text| check_history(&text)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (history(true), None),
+            Err(e) => e.to_string(),
+            Ok(Err(why)) => why,
+            Ok(Ok(())) => return (history(true), None),
+        };
+        let aside = set_history_aside(dir, &why);
+        (history(aside.saving), Some(aside))
+    }
+}
+```
+
+A history this browser writes is TOML whose top level holds only
+`version`, which is 1, and `visit`, a list of tables; each visit holds a
+`url`, a `time` that is a date-time with its offset, and maybe a `title`,
+the strings strings, and nothing else. An empty file is a history with
+nothing in it.
+
+```rust
+fn check_history(text: &str) -> Result<(), String> {
+    let doc: toml::Table = toml::from_str(text).map_err(|e| damaged(e).0)?;
+    for (key, value) in &doc {
+        match key.as_str() {
+            "version" if value.as_integer() == Some(1) => {}
+            "version" => return Err(format!("unknown format version {value}")),
+            "visit" => {
+                let visits = value.as_array().ok_or("visit isn't a list of tables")?;
+                for visit in visits {
+                    check_visit(visit)?;
+                }
+            }
+            other => return Err(format!("unknown key {other}")),
+        }
+    }
+    Ok(())
+}
+
+fn check_visit(visit: &toml::Value) -> Result<(), String> {
+    let visit = visit.as_table().ok_or("a visit isn't a table")?;
+    for (key, value) in visit {
+        let sound = match key.as_str() {
+            "url" | "title" => value.is_str(),
+            "time" => value.as_datetime().is_some_and(|t| t.date.is_some() && t.time.is_some() && t.offset.is_some()),
+            _ => false,
+        };
+        if !sound {
+            return Err(format!("a visit's {key} isn't one this browser writes"));
+        }
+    }
+    if !(visit.contains_key("url") && visit.contains_key("time")) {
+        return Err("a visit has no url or no time".to_string());
+    }
+    Ok(())
+}
+```
+
+`set_history_aside` renames a damaged file `history.toml.damaged-<stamp>`
+and gives the notice for it; when the rename fails, recording goes off,
+and the notice says that it couldn't be moved aside either. It is the
+navigator's `set_aside` with the history's words.
+
+```rust
+fn set_history_aside(dir: &Path, why: &str) -> SetAside {
+    let stamp = Clock::unix_nanos();
+    let kept_name = format!("{HISTORY_FILE}.damaged-{stamp}");
+    let kept = dir.join(&kept_name);
+    let (notice, saving) = match std::fs::rename(dir.join(HISTORY_FILE), &kept) {
+        Ok(()) => (
+            format!("Your history couldn't be read ({why}). The file was kept as {kept_name}, and a new history starts."),
+            true,
+        ),
+        Err(e) => (
+            format!(
+                "Your history couldn't be read ({why}) or moved aside ({e}): \
+                 no visits are recorded until the browser restarts."
+            ),
+            false,
+        ),
+    };
+    SetAside { kept, saving, notice }
+}
+```
+
+`commit` is told of each commit of a web page's view: the page's id, the
+address, whether the browser is trusted, and the time. It first writes
+the visit waiting for the page, if one is (the page's next commit is one
+of its ends), and answers what that did. Then, if trusted and the address
+is a web page's (`recorded`) and within the rows' bound (`MAX_URL`: one
+over it is refused whole, as `set_url` refuses it), the new visit waits
+for its title.
+Untrusted, nothing waits, so nothing of an untrusted visit can reach the
+file later.
+
+```rust
+impl History {
+    pub fn commit(&mut self, page: &str, url: &str, trusted: bool, at: u64) -> Appended {
+        let before = self.end(page);
+        if trusted && url.len() <= MAX_URL && recorded(url) {
+            self.waiting.insert(page.to_string(), Visit { url: url.to_string(), title: None, at });
+        }
+        before
+    }
+}
+```
+
+Only web pages' addresses are recorded: `http`, `https` and `file`. A page
+opened with no address, `about:blank`, isn't a visit, and a `data:`
+address holds the page itself, which can be large.
+
+```rust
+fn recorded(url: &str) -> bool {
+    Url::parse(url).is_ok_and(|u| matches!(u.scheme(), "http" | "https" | "file"))
+}
+```
+
+`title` is told of each title a page reports, as it came from the page:
+bounded as the rows bound it (`bounded_title`), the first that isn't
+empty then writes the page's waiting visit with it. A later title, or one with no
+visit waiting, writes nothing. `end` writes the page's waiting visit
+without a title: main calls it when the page's view ends.
+
+```rust
+impl History {
+    pub fn title(&mut self, page: &str, title: &str) -> Appended {
+        let title = bounded_title(title);
+        if title.is_empty() {
+            return Appended::Nothing;
+        }
+        match self.waiting.remove(page) {
+            Some(visit) => self.append(Visit { title: Some(title), ..visit }),
+            None => Appended::Nothing,
+        }
+    }
+
+    pub fn end(&mut self, page: &str) -> Appended {
+        match self.waiting.remove(page) {
+            Some(visit) => self.append(visit),
+            None => Appended::Nothing,
+        }
+    }
+}
+```
+
+When the history is dropped, the browser is ending, and every visit still
+waiting is written, oldest first, without its title; there is no one left
+to tell of a failure.
+
+```rust
+impl Drop for History {
+    fn drop(&mut self) {
+        let mut waiting: Vec<Visit> = self.waiting.drain().map(|(_, v)| v).collect();
+        waiting.sort_by_key(|v| v.at);
+        for visit in waiting {
+            let _ = self.append(visit);
+        }
+    }
+}
+```
+
+`append` adds one visit to the end of the file, opened for appending only,
+so what is there is never rewritten; a file that is new or empty is begun
+with `version = 1`, which lets a later format be recognised. The visit's
+text goes in one write. Two copies of Mako on one data folder could both
+find the file empty and both write `version = 1`; the file is then
+damaged, and set aside at the next launch. Each table begins with an empty line, so even
+after a write cut short (a full disk) the next visit starts a line of its
+own; the file is then damaged, and set aside at the next launch. An
+append that fails is reported, with a notice the first time in a run, and
+the visit is not kept: the next one is tried as usual. With recording off,
+nothing is written.
+
+```rust
+impl History {
+    fn append(&mut self, visit: Visit) -> Appended {
+        if !self.recording {
+            return Appended::Nothing;
+        }
+        match append_visit(&self.dir, &visit) {
+            Ok(()) => Appended::Written(visit),
+            Err(error) => {
+                let notice = (!self.failure_reported).then(|| format!("A visit couldn't be added to your history ({error})."));
+                self.failure_reported = true;
+                Appended::Failed { error, notice }
+            }
+        }
+    }
+}
+
+fn append_visit(dir: &Path, visit: &Visit) -> std::io::Result<()> {
+    use std::io::Write as _;
+    std::fs::create_dir_all(dir)?;
+    let mut file = std::fs::OpenOptions::new().append(true).create(true).open(dir.join(HISTORY_FILE))?;
+    let head = if file.metadata()?.len() == 0 { "version = 1\n" } else { "" };
+    file.write_all(format!("{head}{}", visit_toml(visit)).as_bytes())
+}
+```
+
+A visit's table: its address and title as TOML strings (`toml` writes
+them, escapes included), and its time as a TOML offset date-time, which is
+RFC 3339, in UTC (`rfc3339`), with no quotes: a date-time, not text.
+
+```rust
+fn visit_toml(visit: &Visit) -> String {
+    let string = |text: &str| toml::Value::String(text.to_string()).to_string();
+    let title = visit.title.as_deref().map(|t| format!("title = {}\n", string(t))).unwrap_or_default();
+    format!("\n[[visit]]\nurl = {}\n{title}time = {}\n", string(&visit.url), rfc3339(visit.at))
+}
+```
+
+`rfc3339` writes Unix seconds as a date and time in UTC, to the second,
+`YYYY-MM-DDTHH:MM:SSZ`. The date is the proleptic Gregorian calendar's,
+from the days since the epoch (`civil_from_days`, Howard Hinnant's
+algorithm, which needs no loop and no table: it counts in 400-year eras,
+whose days are always 146 097, from a year that begins on 1 March, so the
+leap day is the year's last).
+
+```rust
+pub fn rfc3339(secs: u64) -> String {
+    let (days, rest) = (secs / 86_400, secs % 86_400);
+    let (y, m, d) = civil_from_days(days as i64);
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rest / 3_600, rest % 3_600 / 60, rest % 60)
+}
+
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    (y, m, d)
+}
+```
+
+`clear` empties the history (D180's Clear Browsing Data…): the visits
+waiting are dropped, the file is removed, so the next visit begins a new
+one, and so is every damaged history set aside, this run's or an earlier
+one's (`history.toml.damaged-*`), since they hold old visits (T6 review,
+round 2). Nothing else in the folder is touched. With the file gone,
+recording is on again, even if it was off: what it guarded against, a
+damaged file that couldn't be moved aside, is gone. A file that can't be
+removed is the error, after the others have been tried.
+
+```rust
+impl History {
+    pub fn clear(&mut self) -> std::io::Result<()> {
+        self.waiting.clear();
+        let aside = format!("{HISTORY_FILE}.damaged-");
+        let mut result = match std::fs::remove_file(self.dir.join(HISTORY_FILE)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            done => done,
+        };
+        if result.is_ok() {
+            self.recording = true;
+        }
+        let entries = match std::fs::read_dir(&self.dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return result,
+            Err(e) => return result.and(Err(e)),
+        };
+        for entry in entries.flatten() {
+            if entry.file_name().to_string_lossy().starts_with(&aside) {
+                result = result.and(std::fs::remove_file(entry.path()));
+            }
+        }
+        result
+    }
+}
+```
+
+## The settings
+
+What the user sets on the settings page (D180, M5 part 2 T9b), kept in
+`settings.toml` in the data folder, beside `navigator.toml`:
+
+- **Home address** (`home`, D169): empty for the launcher, or an address,
+  as the address field writes it once it has passed the field's checks
+  (`home_setting`).
+- **Downloads folder** (`downloads`): `None` for the system's Downloads
+  folder (D94), or a folder the user chose, which downloads can be written
+  to (`writable_folder`).
+- **Default zoom** (`zoom`): one of the zoom's levels (`ZOOM_LEVELS`), the
+  level a new page starts at; a page that exists keeps its own
+  (`Ui::set_settings`).
+- **Terminal: Option as Meta** (`option_as_meta`): whether the Mac's
+  Option key is the terminal's Meta, off by default, so Option types
+  characters as Mac terminals' convention has it (D166). It is the Mac's
+  only: read and kept on Linux too, so one file means the same anywhere,
+  but shown and applied only on the Mac.
+
+The block lists' "Check for updates now", and when they last updated, are
+on the page too, but are the lists' own state (`main.md`, "Block lists"),
+not settings: nothing of them is kept here.
+
+```rust
+#[derive(Debug, Clone, PartialEq)]
+pub struct Settings {
+    pub home: String,
+    pub downloads: Option<PathBuf>,
+    pub zoom: f64,
+    pub option_as_meta: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings { home: String::new(), downloads: None, zoom: DEFAULT_ZOOM, option_as_meta: false }
+    }
+}
+```
+
+### The file's text
+
+The file is TOML, as `navigator.toml` is, with its format's version first
+(D31's way), then every setting, each as one line a user can read and
+edit by hand: `home` and `downloads` as text (empty for the default),
+`zoom` as a number, `option-as-meta` as `true` or `false`. A folder is
+written as its path's text; one whose path isn't valid UTF-8 is never
+chosen (`main.md`, "The settings"), so none is lost here.
+
+```rust
+pub const SETTINGS_VERSION: u32 = 1;
+
+#[derive(Serialize)]
+struct SettingsText<'a> {
+    version: u32,
+    home: &'a str,
+    downloads: String,
+    zoom: f64,
+    #[serde(rename = "option-as-meta")]
+    option_as_meta: bool,
+}
+
+impl Settings {
+    pub fn to_toml(&self) -> String {
+        let downloads = self.downloads.as_deref().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+        let text = SettingsText { version: SETTINGS_VERSION, home: &self.home, downloads, zoom: self.zoom, option_as_meta: self.option_as_meta };
+        toml::to_string(&text).expect("the settings are strings, a number and a flag")
+    }
+}
+```
+
+### Reading it, value by value
+
+`from_toml` reads the file value by value, unlike the navigator's file,
+which is one structure and stands or falls whole: one setting that can't
+be used doesn't cost the others. It gives the settings and the problems
+found, one line each, naming its key:
+
+- A file that isn't TOML, has no version, or has one this browser doesn't
+  know (one a later browser wrote) can't be read at all: every setting is
+  its default, and nothing of it is taken.
+- Otherwise each key is read on its own, and a value that can't be used
+  is its default, with the reason: a Home address the address field would
+  refuse (with the field's own reason, `Refused::reason`), a downloads
+  folder that isn't a full path, or that isn't simply not found and
+  Choose… would refuse (`downloads_choice`: not a folder, not writable,
+  or an I/O error reaching it, such as a path through a file or one the
+  user may not look in), a zoom that isn't one of the levels, or a value
+  of the wrong type. A key missing is its default, unreported (a
+  file from before a setting existed). A key the format doesn't have is
+  reported, and changes nothing.
+
+A downloads folder edited by hand is checked as one chosen is (review
+round 1), unless it is not found: only that, the system's own "not
+found", following links (`metadata`), is a missing folder (review round
+4), so a link to a drive not plugged in is kept, and any other error
+reaching it is refused with that error by `downloads_choice`. One not
+found at launch (a drive not plugged in) is no bad value but the user's
+choice, kept as read (review round 3):
+nothing is reported, and a change of another setting writes it back as
+it was, so the file is never set aside for it. While it is missing, at
+launch or since, each download passes it over for the system's folder
+(`wrapper/mod.md`, `in_downloads_folder`), and the settings page says so
+(`main.md`, `push_settings`). A path not valid UTF-8 can't be in the
+file's text at all.
+
+```rust
+impl Settings {
+    pub fn from_toml(text: &str, loads_folders: bool) -> (Settings, Vec<String>) {
+        let mut s = Settings::default();
+        let table = match text.parse::<toml::Table>() {
+            Ok(table) => table,
+            Err(e) => return (s, vec![format!("the file isn't TOML ({})", e.message())]),
+        };
+        match table.get("version") {
+            Some(toml::Value::Integer(v)) if *v == i64::from(SETTINGS_VERSION) => {}
+            Some(toml::Value::Integer(v)) => return (s, vec![format!("format version {v} isn't one this browser knows")]),
+            _ => return (s, vec!["the file has no format version".to_string()]),
+        }
+        let mut problems = Vec::new();
+        for (key, value) in &table {
+            let why = match (key.as_str(), value) {
+                ("version", _) => None,
+                ("home", toml::Value::String(h)) => match home_setting(h, loads_folders) {
+                    Ok(h) => {
+                        s.home = h;
+                        None
+                    }
+                    Err(refused) => Some(refused.reason().to_string()),
+                },
+                ("downloads", toml::Value::String(d)) if d.is_empty() => None,
+                ("downloads", toml::Value::String(d)) if !Path::new(d).is_absolute() => Some("not a full path".to_string()),
+                ("downloads", toml::Value::String(d))
+                    if matches!(std::fs::metadata(d), Err(e) if e.kind() == std::io::ErrorKind::NotFound) =>
+                {
+                    s.downloads = Some(PathBuf::from(d));
+                    None
+                }
+                ("downloads", toml::Value::String(d)) => match downloads_choice(Path::new(d)) {
+                    Ok(()) => {
+                        s.downloads = Some(PathBuf::from(d));
+                        None
+                    }
+                    Err(why) => Some(why),
+                },
+                ("zoom", v) => match zoom_level(v) {
+                    Some(level) => {
+                        s.zoom = level;
+                        None
+                    }
+                    None => Some(format!("{v} isn't one of the zoom levels")),
+                },
+                ("option-as-meta", toml::Value::Boolean(on)) => {
+                    s.option_as_meta = *on;
+                    None
+                }
+                ("home" | "downloads", _) => Some("not text".to_string()),
+                ("option-as-meta", _) => Some("not true or false".to_string()),
+                _ => Some("not a setting this browser has".to_string()),
+            };
+            if let Some(why) = why {
+                problems.push(format!("{key} ({why})"));
+            }
+        }
+        (s, problems)
+    }
+}
+```
+
+A zoom read is one of the levels, as a number: an integer is its level (2
+is 2.0), and a number within a hair of a level is that level, so a level
+written by hand as `0.67` is the step it names. `zoom_step` is the same
+for the settings page's number.
+
+```rust
+fn zoom_level(value: &toml::Value) -> Option<f64> {
+    match value {
+        toml::Value::Float(f) => zoom_step(*f),
+        toml::Value::Integer(i) => zoom_step(*i as f64),
+        _ => None,
+    }
+}
+
+fn zoom_step(level: f64) -> Option<f64> {
+    ZOOM_LEVELS.into_iter().find(|l| (l - level).abs() < 1e-9)
+}
+```
+
+### Checking what the user sets
+
+`home_setting` is a Home address as the user typed it, checked as the
+address field checks a typed address (`user_address`), so the setting
+takes what the field would open and refuses what it would refuse, with
+its reason: blank is the launcher, and a valid address is kept as the
+field writes it (`example.com` as `https://example.com/`).
+
+```rust
+pub fn home_setting(input: &str, loads_folders: bool) -> Result<String, Refused> {
+    let input = input.trim();
+    if input.is_empty() {
+        return Ok(String::new());
+    }
+    user_address(input, loads_folders)
+}
+```
+
+`writable_folder` says whether downloads can be written to a folder, or
+why not: a full path to a folder, in which a file can be made. That is
+tried, not guessed from the folder's permissions, which say nothing of a
+read-only file system or of root (Linux's `/proc` refuses a new file to
+root too): an empty file of a name of its own (the process's id and a
+count, so no two checks share one) is made, and removed at once.
+
+```rust
+pub fn writable_folder(path: &Path) -> Result<(), String> {
+    if !path.is_absolute() {
+        return Err("it isn't a full path".to_string());
+    }
+    match std::fs::metadata(path) {
+        Ok(m) if m.is_dir() => {}
+        Ok(_) => return Err("it isn't a folder".to_string()),
+        Err(e) => return Err(e.to_string()),
+    }
+    static PROBES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = PROBES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let probe = path.join(format!(".mako-writable-{}-{n}", std::process::id()));
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(&probe) {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&probe);
+            Ok(())
+        }
+        Err(e) => Err(format!("it can't be written to ({e})")),
+    }
+}
+```
+
+`downloads_choice` is whether a folder can be the downloads folder: one
+`settings.toml` can hold as text (its path valid UTF-8) that downloads
+can be written to (`writable_folder`). Choose… and the file are checked
+by it alike.
+
+```rust
+pub fn downloads_choice(path: &Path) -> Result<(), String> {
+    if path.to_str().is_none() {
+        return Err("its name can't be written in settings.toml".to_string());
+    }
+    writable_folder(path)
+}
+```
+
+What the system's folder chooser answered (`Container::choose_folder`):
+nothing, the user having cancelled; a folder on this computer; or a place
+with no local path (a network share GTK's chooser shows by its address,
+or a URL AppKit's panel gives with no path), which downloads can't be
+written to by a path, so it is refused, said, not taken for a cancel
+(review round 1).
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FolderChoice {
+    Cancelled,
+    Folder(PathBuf),
+    NotLocal,
+}
+```
+
+### Reading and saving the file
+
+`SettingsFile` is `settings.toml` in the data folder. It holds the folder;
+`saved`, the settings' text as the file holds them, so an unchanged
+setting is never written; whether a damaged file is still there to be
+set aside before the first write (`aside`); and whether a failed save has
+been reported yet.
+
+```rust
+pub struct SettingsFile {
+    dir: PathBuf,
+    saved: Option<String>,
+    aside: bool,
+    failure_reported: bool,
+}
+
+const SETTINGS_FILE: &str = "settings.toml";
+```
+
+`read` reads the file at launch. No file is every default, as written:
+nothing is written until a setting changes. A file read with no problem
+is its settings. A file with problems (or one that can't be read) is
+handled as the navigator's damaged file is, so nothing the user had is
+lost (D31), but value by value: the settings are what could be read,
+each other at its default, and the pane's notice names what couldn't
+be. The file itself is left as it is, for the user to see or mend by
+hand: nothing is written at launch, and a relaunch reads it the same way.
+Only the first change of a setting sets it aside, renamed
+`settings.toml.damaged-<stamp>` (`set_aside`), before writing the
+settings in its place, so it is never written over. The notice says so.
+
+```rust
+impl SettingsFile {
+    pub fn read(dir: &Path, loads_folders: bool) -> (SettingsFile, Settings, Option<String>) {
+        let file = |s: &Settings, aside| SettingsFile { dir: dir.to_path_buf(), saved: Some(s.to_toml()), aside, failure_reported: false };
+        let (settings, problems) = match std::fs::read_to_string(dir.join(SETTINGS_FILE)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Settings::default(), Vec::new()),
+            Err(e) => (Settings::default(), vec![format!("the file couldn't be read ({e})")]),
+            Ok(text) => Settings::from_toml(&text, loads_folders),
+        };
+        if problems.is_empty() {
+            return (file(&settings, false), settings, None);
+        }
+        let notice = format!(
+            "Some settings couldn't be read: {}. They are at their defaults. {SETTINGS_FILE} is left as it is \
+             until a setting is changed, and then kept beside it as {SETTINGS_FILE}.damaged-….",
+            problems.join("; ")
+        );
+        (file(&settings, true), settings, Some(notice))
+    }
+}
+```
+
+`save` writes the settings when they changed (their text compared with
+`saved`), atomically, as the navigator's file is written (`write_file`: a
+temporary file synced and renamed over the old). A damaged file still
+there is set aside first, once; if that fails the settings aren't
+written, so the damaged file is never lost, and the next save tries
+again. A failure leaves the change in memory, for this run, and is
+reported once in the pane.
+
+```rust
+impl SettingsFile {
+    pub fn save(&mut self, settings: &Settings) -> Saved {
+        let text = settings.to_toml();
+        if self.saved.as_ref() == Some(&text) {
+            return Saved::Unchanged;
+        }
+        match self.set_aside().and_then(|()| write_file(&self.dir, SETTINGS_FILE, &text)) {
+            Ok(()) => {
+                self.saved = Some(text);
+                Saved::Written
+            }
+            Err(error) => {
+                let notice = (!self.failure_reported).then(|| format!("The settings couldn't be saved ({error})."));
+                self.failure_reported = true;
+                Saved::Failed { error, notice }
+            }
+        }
+    }
+
+    fn set_aside(&mut self) -> std::io::Result<()> {
+        if !self.aside {
+            return Ok(());
+        }
+        let kept = self.dir.join(format!("{SETTINGS_FILE}.damaged-{}", Clock::unix_nanos()));
+        match std::fs::rename(self.dir.join(SETTINGS_FILE), kept) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+        self.aside = false;
+        Ok(())
+    }
+}
+```
+
+### The settings in the UI
+
+`Ui::settings` holds them. `start_with` takes the settings read at launch,
+before any page has a level: every page starts at the default read.
+`set_settings` takes a change. A new default zoom applies to new pages
+only (the brief: "existing pages keep their own"): each web page the
+navigator holds that is at the old default, and so holds no level of its
+own (`zooms`), is given the old default as its own first, so it stays at
+it; a page zoomed keeps its level. A page made after, or a launcher or a
+terminal turned into a web page, starts at the new default, and Actual
+Size goes to it. Home follows `settings.home` (`can_go_home`).
+
+```rust
+impl Ui {
+    pub fn start_with(&mut self, settings: Settings) {
+        self.settings = settings;
+    }
+
+    pub fn set_settings(&mut self, settings: Settings) {
+        if settings.zoom != self.settings.zoom {
+            let old = self.settings.zoom;
+            for p in self.rows.rows().iter().flat_map(|r| &r.pages).filter(|p| p.kind == Kind::Page) {
+                self.zooms.entry(p.id.clone()).or_insert(old);
+            }
+        }
+        self.settings = settings;
+    }
+}
+```
+
+### The settings page's messages and state
+
+The settings page (`assets/chrome/settings.html`) may say it is ready, a
+Home address typed (any text: main checks it, `home_setting`), a default
+zoom chosen (one of the levels only: another is dropped as the message
+is read, `zoom_step`), Option as Meta turned on or off, Choose… pressed
+for the downloads folder (the folder comes from the system's chooser,
+never from the page), and Check for updates now. It names no page:
+there is one settings page, and main knows it by the view the message
+came through.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum SettingsMessage {
+    Ready {},
+    Home { address: String },
+    Zoom { level: f64 },
+    OptionAsMeta { on: bool },
+    ChooseDownloads {},
+    CheckLists {},
+}
+
+pub fn parse_settings(raw: &str) -> Option<SettingsMessage> {
+    match parse_within(raw, MAX_MESSAGE_BYTES)? {
+        SettingsMessage::Zoom { level } => zoom_step(level).map(|level| SettingsMessage::Zoom { level }),
+        message => Some(message),
+    }
+}
+```
+
+What the settings page is sent and shows: the settings (the downloads
+folder as the folder downloads go to now, the system's when none is
+chosen), the zoom's levels for its list, whether Option as Meta is shown
+(the Mac only), when the block lists last updated (milliseconds since
+the Unix epoch, which the page writes in the user's own way, or none
+before a first download) and whether a check is under way, and a notice,
+with the setting it is about (`home` or `downloads`): why what the user
+set was refused. Every field is a string, a number or a flag, so it
+always serializes.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsState {
+    pub home: String,
+    pub downloads: String,
+    pub zoom: f64,
+    pub zooms: Vec<f64>,
+    pub option_as_meta: bool,
+    pub shows_option_as_meta: bool,
+    pub lists_updated: Option<f64>,
+    pub checking: bool,
+    pub notice: String,
+    pub notice_for: String,
+}
+```
+
+## The keys
+
+The browser's keys (D166) and, on the Mac, the menu items that carry them
+(D180). This section is the pure part: which command a key is on each
+system, which keys a web page may never take, where a key goes by what
+holds the keyboard, which clicks open a link behind, and the Mac's menus
+with what each item says and whether it applies. Main acts on a command
+(`main.md`, "The browser's commands"); the platform reads the keys
+(`linux.md`, "The keys") or builds the menus (`macos.md`, "The menu bar").
+
+Find, zoom and print (T5, D139) are commands like the others, with
+their keys and items; what they do is under "Find, zoom and printing",
+below. T9 adds the menus' other items the same way: Clear Browsing
+Data… and Keyboard Shortcuts (part a), each a `Command` with an item and
+no key, and Settings… (part b). Linux shows the same items in its ☰
+menu (D180), in a view of the browser's own ("The ☰ menu and the
+panels", below).
+
+### The commands
+
+Each of the browser's commands: every one that has a key, and the menus'
+items that open a panel and have none (Clear Browsing Data… and Keyboard
+Shortcuts, D180, as Safari and Chrome give them none). Its `name` is how
+the test log names it, the Mac's menu item's id and the ☰ menu's, which
+`from_name` reads back; `ALL` lists them, in the menus' order.
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Command {
+    NewRow,
+    ReopenClosedRow,
+    OpenAddress,
+    CloseRow,
+    ToggleRows,
+    ShowDownloads,
+    Reload,
+    Stop,
+    Back,
+    Forward,
+    Home,
+    NextRow,
+    PreviousRow,
+    Print,
+    Find,
+    FindNext,
+    FindPrevious,
+    UseSelectionForFind,
+    ZoomIn,
+    ZoomOut,
+    ActualSize,
+    ClearBrowsingData,
+    KeyboardShortcuts,
+    Settings,
+}
+
+impl Command {
+    pub const ALL: [Command; 24] = [
+        Command::Settings,
+        Command::NewRow,
+        Command::ReopenClosedRow,
+        Command::OpenAddress,
+        Command::CloseRow,
+        Command::Print,
+        Command::Find,
+        Command::FindNext,
+        Command::FindPrevious,
+        Command::UseSelectionForFind,
+        Command::ToggleRows,
+        Command::ShowDownloads,
+        Command::Reload,
+        Command::Stop,
+        Command::ZoomIn,
+        Command::ZoomOut,
+        Command::ActualSize,
+        Command::Back,
+        Command::Forward,
+        Command::Home,
+        Command::ClearBrowsingData,
+        Command::NextRow,
+        Command::PreviousRow,
+        Command::KeyboardShortcuts,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Command::NewRow => "new-row",
+            Command::ReopenClosedRow => "reopen-closed-row",
+            Command::OpenAddress => "open-address",
+            Command::CloseRow => "close-row",
+            Command::ToggleRows => "toggle-rows",
+            Command::ShowDownloads => "show-downloads",
+            Command::Reload => "reload",
+            Command::Stop => "stop",
+            Command::Back => "back",
+            Command::Forward => "forward",
+            Command::Home => "home",
+            Command::NextRow => "next-row",
+            Command::PreviousRow => "previous-row",
+            Command::Print => "print",
+            Command::Find => "find",
+            Command::FindNext => "find-next",
+            Command::FindPrevious => "find-previous",
+            Command::UseSelectionForFind => "use-selection-for-find",
+            Command::ZoomIn => "zoom-in",
+            Command::ZoomOut => "zoom-out",
+            Command::ActualSize => "actual-size",
+            Command::ClearBrowsingData => "clear-browsing-data",
+            Command::KeyboardShortcuts => "keyboard-shortcuts",
+            Command::Settings => "settings",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Command> {
+        Command::ALL.into_iter().find(|c| c.name() == name)
+    }
+}
+```
+
+A web page may take any key but the ones browsers keep for themselves
+(D166). The set is Chrome's: its `IsReservedCommandOrKey`
+(`chrome/browser/ui/browser_command_controller.cc` in Chromium, checked
+2026-11-23 at revision 029c2f4 and against its unit tests on `main`)
+reserves new tab, close tab, reopen closed tab, next and previous tab,
+new window, new private window, close window and quit, and nothing else:
+not reload, back, forward, find or the address bar, which a page takes
+first. Mako has no windows, and Quit is the Mac's own menu item, so its
+set is the first five; find, zoom and print aren't in it, and a page
+takes their keys first, as in Chrome. Safari publishes no such list; WebKit's discussion
+of it (bug 13031) has pages overriding most ⌘ keys but ⌘W and ⌘Q. On
+the Mac the question doesn't arise as built: the menu takes every one of
+these keys before the page (below).
+
+```rust
+impl Command {
+    pub fn reserved(self) -> bool {
+        matches!(
+            self,
+            Command::NewRow | Command::CloseRow | Command::ReopenClosedRow | Command::NextRow | Command::PreviousRow
+        )
+    }
+}
+```
+
+### Keys
+
+A key is a `Key` with its modifiers (`Mods`), a `Chord`. A `Key::Char` is
+a lower-case letter, or the character a key types without Shift (`[`,
+`]`, `.`), so Shift is a modifier like the others; the named keys are the
+ones the commands use. `command` in `Mods` is ⌘ on the Mac and Super on
+Linux; `alt` is Alt, or Option on the Mac.
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum System {
+    Linux,
+    Mac,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Key {
+    Char(char),
+    Tab,
+    Escape,
+    Left,
+    Right,
+    Home,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Mods {
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+    pub command: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Chord {
+    pub key: Key,
+    pub mods: Mods,
+}
+```
+
+`SYSTEM` is the system this build is for.
+
+```rust
+pub const SYSTEM: System = if cfg!(target_os = "macos") { System::Mac } else { System::Linux };
+```
+
+`chord` is a command's key. On the Mac, D180's: ⌘ with the letter, as
+Safari has them (⌘T, ⇧⌘T, ⌘L, ⌘W, ⌘R, ⌘. for Stop, ⌘[ and ⌘] for Back
+and Forward), ⇧⌘L for the rows pane (Safari's sidebar), ⌥⌘L for the
+downloads (Safari's), ⇧⌘H for Home (Safari's), and ⌃Tab and ⌃⇧Tab for
+the next and previous row (Safari's tabs). On Linux, the browsers' own
+there (G16): Ctrl for ⌘ (Ctrl+T, Ctrl+Shift+T, Ctrl+L, Ctrl+W, Ctrl+R,
+Ctrl+Shift+L), Ctrl+Tab and Ctrl+Shift+Tab, Escape for Stop, Alt+Left and
+Alt+Right for Back and Forward, Alt+Home for Home (Firefox's), and
+Ctrl+J for the downloads (Chrome's). T5's are Safari's on the Mac (⌘P,
+⌘F, ⌘G and ⇧⌘G, ⌘E for Use Selection for Find, ⌘= for Zoom In, which
+Safari's menu shows as ⌘+, ⌘- and ⌘0) and Chrome's and Firefox's on
+Linux (Ctrl+P, Ctrl+F, Ctrl+G and Ctrl+Shift+G, Ctrl+=, Ctrl+- and
+Ctrl+0). No Linux browser has a key for Use selection for find, so it
+has none there (`None`); nor do Clear Browsing Data… and Keyboard
+Shortcuts, on either system. Settings… (T9b) is ⌘, on the Mac, every Mac
+app's, and Ctrl+, on Linux, where browsers agree on none (Chrome has no
+key for it; Firefox none either), so the Mac's is carried over. `command` is the command a key is, if any:
+exactly that key and those modifiers; and on Linux Ctrl with `+` too,
+with or without Shift, as Zoom In: Chrome and Firefox take Ctrl++ there,
+which is Ctrl+Shift+= on a US keyboard, the keypad's `+`, or a key of
+its own on other layouts.
+
+```rust
+pub fn chord(system: System, command: Command) -> Option<Chord> {
+    let mods = |ctrl, shift, alt, cmd| Mods { ctrl, shift, alt, command: cmd };
+    let (mac, linux) = (system == System::Mac, system == System::Linux);
+    let accel = |shift| mods(linux, shift, false, mac);
+    let (key, mods) = match command {
+        Command::NewRow => (Key::Char('t'), accel(false)),
+        Command::ReopenClosedRow => (Key::Char('t'), accel(true)),
+        Command::OpenAddress => (Key::Char('l'), accel(false)),
+        Command::CloseRow => (Key::Char('w'), accel(false)),
+        Command::ToggleRows => (Key::Char('l'), accel(true)),
+        Command::ShowDownloads if mac => (Key::Char('l'), mods(false, false, true, true)),
+        Command::ShowDownloads => (Key::Char('j'), accel(false)),
+        Command::Reload => (Key::Char('r'), accel(false)),
+        Command::Stop if mac => (Key::Char('.'), accel(false)),
+        Command::Stop => (Key::Escape, Mods::default()),
+        Command::Back if mac => (Key::Char('['), accel(false)),
+        Command::Back => (Key::Left, mods(false, false, true, false)),
+        Command::Forward if mac => (Key::Char(']'), accel(false)),
+        Command::Forward => (Key::Right, mods(false, false, true, false)),
+        Command::Home if mac => (Key::Char('h'), accel(true)),
+        Command::Home => (Key::Home, mods(false, false, true, false)),
+        Command::NextRow => (Key::Tab, mods(true, false, false, false)),
+        Command::PreviousRow => (Key::Tab, mods(true, true, false, false)),
+        Command::Print => (Key::Char('p'), accel(false)),
+        Command::Find => (Key::Char('f'), accel(false)),
+        Command::FindNext => (Key::Char('g'), accel(false)),
+        Command::FindPrevious => (Key::Char('g'), accel(true)),
+        Command::UseSelectionForFind if mac => (Key::Char('e'), accel(false)),
+        Command::UseSelectionForFind | Command::ClearBrowsingData | Command::KeyboardShortcuts => return None,
+        Command::ZoomIn => (Key::Char('='), accel(false)),
+        Command::ZoomOut => (Key::Char('-'), accel(false)),
+        Command::ActualSize => (Key::Char('0'), accel(false)),
+        Command::Settings => (Key::Char(','), accel(false)),
+    };
+    Some(Chord { key, mods })
+}
+
+pub fn command(system: System, key: Chord) -> Option<Command> {
+    let plus = Mods { shift: key.mods.shift, ..Mods { ctrl: true, ..Mods::default() } };
+    if system == System::Linux && key.key == Key::Char('+') && key.mods == plus {
+        return Some(Command::ZoomIn);
+    }
+    Command::ALL.into_iter().find(|&c| chord(system, c) == Some(key))
+}
+```
+
+### Where a key goes
+
+What holds the keyboard decides where a command's key goes (D166):
+
+- `Holder::Page`, a web page's view (a PDF is one too): a reserved key is
+  the browser's at once (`Route::Now`), before the page sees it, so the
+  page can't take it; any other goes to the page first, and is the
+  browser's only if the page doesn't take it (`Route::AfterPage`), as in
+  Chrome. Except Back, Forward and Home on Linux, whose keys are Alt with
+  an arrow or Home: WebKitGTK's own handling of those keys (scrolling)
+  takes every one the page leaves, so none would ever come back to the
+  browser (seen in the `keys` scenario: a page that took no key saw
+  Alt+Left, and the browser never heard it). So they are the browser's at
+  once, as Epiphany, WebKitGTK's own browser, makes them accelerators of
+  its window, before the page; a page can't take them, as it can in
+  Chrome.
+- `Holder::Terminal`: every key is the terminal's (`Route::Pass`), the
+  reserved ones included (Ctrl+W deletes a word).
+- `Holder::Ours`, one of the browser's own views (the bar, which holds the
+  keyboard for the launcher, D118; the pane; an error page; a page's
+  dialog; the popup, D180): every key is the browser's at once, but
+  Escape, which is the view's own (it ends the field's edit, answers a
+  dialog, or closes the ☰ menu or its panel).
+
+That is Linux. On the Mac every command is a menu item, and the menu
+takes its key before any view does (wry's web view hands every ⌘ key to
+the menu, `macos.md`, "The menu bar"), so a page can take none of them
+there, reserved or not: a known difference, until the menus give the page
+the first look. In a terminal ⌘ keys are the app's and Ctrl keys the
+terminal's, as in every Mac terminal, so the only clash is Next and
+Previous row on ⌃Tab: they go to the terminal, their items greyed while
+it is active (`menu_items`), so the key falls through to it.
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Holder {
+    Page,
+    Terminal,
+    Ours,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Route {
+    Now,
+    AfterPage,
+    Pass,
+}
+
+pub fn route(system: System, holder: Holder, command: Command) -> Route {
+    match (system, holder) {
+        (System::Linux, Holder::Terminal) => Route::Pass,
+        (System::Linux, Holder::Page) if command.reserved() || matches!(command, Command::Back | Command::Forward | Command::Home) => {
+            Route::Now
+        }
+        (System::Linux, Holder::Page) => Route::AfterPage,
+        (System::Linux, Holder::Ours) if command == Command::Stop => Route::Pass,
+        (System::Mac, Holder::Terminal) if matches!(command, Command::NextRow | Command::PreviousRow) => Route::Pass,
+        _ => Route::Now,
+    }
+}
+```
+
+### Opening a link behind
+
+A middle click on a link, or a click with Ctrl (Linux) or ⌘ (the Mac),
+opens it in a new row in the background (D166, D126), as browsers open a
+background tab; and so does Return with Ctrl or ⌘ on a link that has the
+keyboard, as in Chrome, which the engine reports with no button
+(`Button::Keyboard`; WebKitGTK may report the left, as for a click). With Shift too, browsers open it in front instead; Mako
+leaves that click to the engine for now, as a plain click (unchanged
+from before). A Ctrl-click on the Mac is a right click, and gets the
+link menu. The platform says which button it was (`Button`).
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Button {
+    Left,
+    Middle,
+    Keyboard,
+    Other,
+}
+
+pub fn opens_behind(system: System, button: Button, mods: Mods) -> bool {
+    let modifier = match system {
+        System::Linux => mods.ctrl && !mods.command,
+        System::Mac => mods.command && !mods.ctrl,
+    };
+    let pressed = button == Button::Middle || (matches!(button, Button::Left | Button::Keyboard) && modifier);
+    !mods.shift && !mods.alt && pressed
+}
+```
+
+Only the user opens a link behind (D96). Where the engine says whether
+the user made a link's action (WebKitGTK's `is_user_gesture`), that
+decides it; where it doesn't (WebKit on macOS publishes no such word),
+the platform counts the presses and keys it sees itself, in the view,
+before the engine does (M5's review, R2: the Human's ruling, option b;
+`macos.md`, "Opened behind only after a press"). `PressSeen` is that
+count, held by one view. Each press or key in the view is told to it
+(`saw`), with its button and modifiers: one that opens a link behind
+(`opens_behind`) adds one; any other (a plain click, a right click, a
+key that isn't the one that opens a link) sets it back to none. A link
+the engine then reports as opened behind is opened only if the count
+isn't none, and spends one (`take`), so each press opens at most one
+link, and two quick ⌘-clicks open both even if the engine reports the
+first after the second press. The view's page being replaced (its main
+frame's commit) sets it back to none too (`clear`), so a press left
+unspent on one page can't be spent by a page that replaces it. The count
+is held to `MAX_PRESSES_IN_HAND` (two): enough for two quick ⌘-clicks
+reported late, while a run of ⌘-clicks that open nothing (a web app's
+⌘-click to select, say) leaves the page at most two opens to spend.
+Limits, stated: a page that isn't replaced (a single-page app changing
+its address in place, or a page the user simply left for the bar) keeps
+its unspent presses until the next ordinary press or key in it; within
+that, a page can open at most two rows of its own. No time is kept
+(D57).
+
+```rust
+#[derive(Debug, Default)]
+pub struct PressSeen {
+    count: std::cell::Cell<u32>,
+}
+
+pub const MAX_PRESSES_IN_HAND: u32 = 2;
+
+impl PressSeen {
+    pub fn saw(&self, system: System, button: Button, mods: Mods) {
+        let count = if opens_behind(system, button, mods) { (self.count.get() + 1).min(MAX_PRESSES_IN_HAND) } else { 0 };
+        self.count.set(count);
+    }
+
+    pub fn take(&self) -> bool {
+        let count = self.count.get();
+        self.count.set(count.saturating_sub(1));
+        count > 0
+    }
+
+    pub fn clear(&self) {
+        self.count.set(0);
+    }
+}
+```
+
+### The menus
+
+The menus holding the commands, D180's on each system (`menus`), each
+with its items in order (`None` a separator). On the Mac, the menu bar's
+menus after the app menu: File, Edit, View, History, Window and Help;
+the Mac's wrapper builds each, the Edit menu's items after the Mac's own
+editing items, and adds the Mac's own items to the others (`macos.md`,
+"The menu bar"). The app menu's own command, Settings… (D180: About,
+Settings…, then the Mac's own), is `APP_MENU`, which the wrapper puts
+after About. On
+Linux, the ☰ menu: one menu holding the same items in the same groups,
+each group a section, with a line between sections and none inside one,
+as GNOME's menus and Firefox's and Chrome's ☰ menus on Linux group their
+items (sections of one menu, not submenus: every item one press away),
+and without Use Selection for Find, which has no key there (no Linux
+browser has the command); Settings… is first in its last section, before
+Keyboard Shortcuts, as GNOME's menus put Preferences beside Keyboard
+Shortcuts. Every command with a key has one item there (D180); the two
+without one open their panels.
+
+```rust
+pub const APP_MENU: &[Command] = &[Command::Settings];
+
+pub type Menus = &'static [(&'static str, &'static [Option<Command>])];
+
+const MAC_MENUS: Menus = &[
+    (
+        "File",
+        &[
+            Some(Command::NewRow),
+            Some(Command::ReopenClosedRow),
+            None,
+            Some(Command::OpenAddress),
+            None,
+            Some(Command::CloseRow),
+            None,
+            Some(Command::Print),
+        ],
+    ),
+    ("Edit", &[Some(Command::Find), Some(Command::FindNext), Some(Command::FindPrevious), Some(Command::UseSelectionForFind)]),
+    (
+        "View",
+        &[
+            Some(Command::ToggleRows),
+            Some(Command::ShowDownloads),
+            None,
+            Some(Command::Reload),
+            Some(Command::Stop),
+            None,
+            Some(Command::ZoomIn),
+            Some(Command::ZoomOut),
+            Some(Command::ActualSize),
+        ],
+    ),
+    ("History", &[Some(Command::Back), Some(Command::Forward), Some(Command::Home), None, Some(Command::ClearBrowsingData)]),
+    ("Window", &[Some(Command::NextRow), Some(Command::PreviousRow)]),
+    ("Help", &[Some(Command::KeyboardShortcuts)]),
+];
+
+const LINUX_MENU: Menus = &[
+    ("File", &[Some(Command::NewRow), Some(Command::ReopenClosedRow), Some(Command::OpenAddress), Some(Command::CloseRow), Some(Command::Print)]),
+    ("Edit", &[Some(Command::Find), Some(Command::FindNext), Some(Command::FindPrevious)]),
+    (
+        "View",
+        &[
+            Some(Command::ToggleRows),
+            Some(Command::ShowDownloads),
+            Some(Command::Reload),
+            Some(Command::Stop),
+            Some(Command::ZoomIn),
+            Some(Command::ZoomOut),
+            Some(Command::ActualSize),
+        ],
+    ),
+    ("History", &[Some(Command::Back), Some(Command::Forward), Some(Command::Home), Some(Command::ClearBrowsingData)]),
+    ("Window", &[Some(Command::NextRow), Some(Command::PreviousRow)]),
+    ("Help", &[Some(Command::Settings), Some(Command::KeyboardShortcuts)]),
+];
+
+pub fn menus(system: System) -> Menus {
+    match system {
+        System::Mac => MAC_MENUS,
+        System::Linux => LINUX_MENU,
+    }
+}
+```
+
+Which commands can act on a kind of viewer at all, whatever its state
+(`Command::acts_on`), is one rule, which both the menus' greying
+(`menu_items`, below) and the Keyboard Shortcuts window's lists
+(`shortcuts`) follow, so the two can't drift apart (T9a's review, round
+1): every command on a web page (its state then decides, below); on the
+launcher, not those acting on a web page only (Reload, Stop, Back,
+Forward, Print, find and zoom), but Home, which opens home there while
+home is an address (whether it does now is `can_go_home`'s, the bar's
+rule, so the two can't disagree either); on a
+terminal, not those acting on a web page only, and on the Mac not Next
+or Previous row, whose ⌃Tab is the terminal's (`route`). An error page
+over a viewer (D141) is judged as a page's place, by its own state.
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Viewer {
+    Page,
+    Launcher,
+    Terminal,
+}
+
+impl Command {
+    pub fn acts_on(self, system: System, viewer: Viewer) -> bool {
+        use Command as C;
+        let web_only = matches!(
+            self,
+            C::Reload
+                | C::Stop
+                | C::Back
+                | C::Forward
+                | C::Print
+                | C::Find
+                | C::FindNext
+                | C::FindPrevious
+                | C::UseSelectionForFind
+                | C::ZoomIn
+                | C::ZoomOut
+                | C::ActualSize
+        );
+        match viewer {
+            Viewer::Page => true,
+            Viewer::Launcher => !web_only,
+            Viewer::Terminal => !(web_only || system == System::Mac && matches!(self, C::NextRow | C::PreviousRow)),
+        }
+    }
+}
+```
+
+`menu_items` is each command's item as it is now: its title, and whether
+it applies to the active viewer, greyed where it doesn't (D180). What the
+active viewer is and can do is read from the bar's state last sent
+(`last_bar`), which says it: a web page (with an address shown, not a
+terminal, the launcher, the empty view or an error page) can reload, and
+a failed load's error page too (`can_reload`); Back and Forward as the bar
+shows them; Stop while a page loads. Before the bar's first state, none
+of those four applies. Close row needs something shown; Home is enabled where the bar's Home
+button is (`can_go_home`, below). Reopen needs a page kept
+(`can_reopen`). Next and Previous need a row to go to, and on the Mac
+aren't the terminal's (`acts_on`). Find, zoom and print apply to a web page
+only (D139: with an address shown, not its error page), as Reload does;
+Zoom In not at the last zoom level, Zoom Out not at the first, and Actual
+Size not at the default, as Safari greys them; and none applies where it
+can't act on the active viewer's kind (`acts_on`, above). The others always apply,
+Clear Browsing Data…, Keyboard Shortcuts and Settings… among them. The rows pane's
+and the downloads' items say what they will do, Show while closed and
+Hide while open, as the Mac's own Show and Hide items do.
+
+`menu_applies` says whether a command's item is in this system's menus
+(the Mac's app menu's included) and applies now: what main asks before
+it runs an item the ☰ menu's page names (`main.md`, "The popup"), so a
+message can't run what the menu greys or doesn't hold (Use Selection for
+Find isn't in Linux's).
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MenuItemState {
+    pub command: Command,
+    pub title: &'static str,
+    pub enabled: bool,
+}
+
+impl Ui {
+    pub fn menu_items(&self, system: System) -> Vec<MenuItemState> {
+        let bar = self.last_bar.as_ref();
+        let web = bar.is_some_and(|b| !b.refused && !b.terminal && !b.empty_page && !b.nothing_shown && !b.url.is_empty());
+        let focused = self.rows.focused_page();
+        let viewer = match focused {
+            _ if bar.is_some_and(|b| b.refused) => None,
+            Some(p) if p.kind == Kind::Terminal => Some(Viewer::Terminal),
+            Some(p) if p.is_launcher() => Some(Viewer::Launcher),
+            _ => None,
+        };
+        let rows = self.rows.rows().len();
+        let can_move = rows > 1 || (rows == 1 && self.rows.selected().is_none());
+        Command::ALL
+            .into_iter()
+            .map(|command| {
+                let enabled = match command {
+                    Command::NewRow
+                    | Command::OpenAddress
+                    | Command::ToggleRows
+                    | Command::ShowDownloads
+                    | Command::ClearBrowsingData
+                    | Command::KeyboardShortcuts
+                    | Command::Settings => true,
+                    Command::ReopenClosedRow => self.rows.can_reopen(),
+                    Command::CloseRow => focused.is_some(),
+                    Command::Home => self.can_go_home(bar.is_some_and(|b| b.refused)),
+                    Command::Reload => web || bar.is_some_and(|b| b.refused && b.can_reload),
+                    Command::Stop => bar.is_some_and(|b| b.loading && !b.refused),
+                    Command::Back => bar.is_some_and(|b| b.can_go_back),
+                    Command::Forward => bar.is_some_and(|b| b.can_go_forward),
+                    Command::NextRow | Command::PreviousRow => can_move,
+                    Command::Print | Command::Find | Command::FindNext | Command::FindPrevious | Command::UseSelectionForFind => web,
+                    Command::ZoomIn | Command::ZoomOut | Command::ActualSize => {
+                        web && focused.is_some_and(|p| next_zoom(self.zoom_of(&p.id), command, self.settings.zoom) != self.zoom_of(&p.id))
+                    }
+                };
+                let enabled = enabled && viewer.is_none_or(|v| command.acts_on(system, v));
+                MenuItemState { command, title: self.title(command), enabled }
+            })
+            .collect()
+    }
+
+    pub fn menu_applies(&self, system: System, command: Command) -> bool {
+        let app = system == System::Mac && APP_MENU.contains(&command);
+        let shown = app || menus(system).iter().any(|(_, items)| items.contains(&Some(command)));
+        shown && self.menu_items(system).iter().any(|i| i.command == command && i.enabled)
+    }
+
+    fn title(&self, command: Command) -> &'static str {
+        match command {
+            Command::ToggleRows if self.pane_open => "Hide Rows",
+            Command::ShowDownloads if self.downloads.is_open() => "Hide Downloads",
+            _ => title(command),
+        }
+    }
+}
+```
+
+`title` is a command's title where it has one alone: the rows pane's
+and the downloads' Show, and every other's own, which the Keyboard
+Shortcuts window lists them by, the toggles as "Show or Hide".
+
+```rust
+fn title(command: Command) -> &'static str {
+    match command {
+        Command::NewRow => "New Row",
+        Command::ReopenClosedRow => "Reopen Closed Row",
+        Command::OpenAddress => "Open Address",
+        Command::CloseRow => "Close Row",
+        Command::ToggleRows => "Show Rows",
+        Command::ShowDownloads => "Show Downloads",
+        Command::Reload => "Reload Page",
+        Command::Stop => "Stop",
+        Command::Back => "Back",
+        Command::Forward => "Forward",
+        Command::Home => "Home",
+        Command::NextRow => "Next Row",
+        Command::PreviousRow => "Previous Row",
+        Command::Print => "Print…",
+        Command::Find => "Find…",
+        Command::FindNext => "Find Next",
+        Command::FindPrevious => "Find Previous",
+        Command::UseSelectionForFind => "Use Selection for Find",
+        Command::ZoomIn => "Zoom In",
+        Command::ZoomOut => "Zoom Out",
+        Command::ActualSize => "Actual Size",
+        Command::ClearBrowsingData => "Clear Browsing Data…",
+        Command::KeyboardShortcuts => "Keyboard Shortcuts",
+        Command::Settings => "Settings…",
+    }
+}
+```
+
+### How a key is written
+
+`key_label` writes a key as the system writes it in its menus, for the
+☰ menu and the Keyboard Shortcuts window. On Linux, as GTK's, Firefox's
+and Chrome's menus there: the modifiers by name, Ctrl, Alt, Shift and
+Super in that order, then the key, joined with `+`; a letter in upper
+case, Escape as `Esc`, the arrows and Home by name; and Zoom In's `=`
+as `+`, since Ctrl++ is Zoom In there too (`command`) and Firefox writes
+it so (`=` is no other command's key). On the Mac, as AppKit draws a key
+equivalent in a menu: ⌃⌥⇧⌘ in that order, then the key, with Tab as ⇥,
+Escape as ⎋, the arrows as ← and →, and Home as ↖.
+
+```rust
+pub fn key_label(system: System, chord: Chord) -> String {
+    let m = chord.mods;
+    let mac = system == System::Mac;
+    let key = match chord.key {
+        Key::Tab if mac => "⇥".to_string(),
+        Key::Escape if mac => "⎋".to_string(),
+        Key::Left if mac => "←".to_string(),
+        Key::Right if mac => "→".to_string(),
+        Key::Home if mac => "↖".to_string(),
+        Key::Tab => "Tab".to_string(),
+        Key::Escape => "Esc".to_string(),
+        Key::Left => "Left".to_string(),
+        Key::Right => "Right".to_string(),
+        Key::Home => "Home".to_string(),
+        Key::Char('=') if !mac => "+".to_string(),
+        Key::Char(c) => c.to_uppercase().collect(),
+    };
+    if mac {
+        let mods = [(m.ctrl, "⌃"), (m.alt, "⌥"), (m.shift, "⇧"), (m.command, "⌘")];
+        let mut label: String = mods.iter().filter(|(on, _)| *on).map(|(_, s)| *s).collect();
+        label.push_str(&key);
+        label
+    } else {
+        let mods = [(m.ctrl, "Ctrl"), (m.alt, "Alt"), (m.shift, "Shift"), (m.command, "Super")];
+        let mut parts: Vec<&str> = mods.iter().filter(|(on, _)| *on).map(|(_, s)| *s).collect();
+        parts.push(&key);
+        parts.join("+")
+    }
+}
+```
+
+### The keyboard shortcuts
+
+The Keyboard Shortcuts window (D180) lists Mako's keys per viewer, made
+here from the bindings themselves (`chord` and `route`), so there is no
+second list to drift from them, and the shell's common keys, marked as
+the shell's: they are the shell's own, not Mako's, and have no menu
+items (D180).
+
+- **Web pages and PDFs**: every command with a key, in `Command::ALL`'s
+  order, each marked where a page may use the key first (`page_first`:
+  `Route::AfterPage`, as in Chrome).
+- **The launcher**: the keys that reach the browser there
+  (`Holder::Ours`) and can act on it (`Command::acts_on`, the rule the
+  menus grey by, under "The menus"): not those that act on a web page
+  only (Reload, Stop, Back, Forward, Print, find and zoom). Home is
+  listed: while home is an address it opens it there.
+- **A terminal**: the keys that reach the browser while it is active
+  (`Holder::Terminal`) and can act on it (`acts_on`). On Linux
+  that is none (every key is the terminal's, D166), and the group says
+  so in words; on the Mac every ⌘ key is Mako's there, and ⌃Tab the
+  terminal's.
+
+Each command is named by its title (`title`), the toggles by what they
+do either way. `Shortcuts` is what the window is sent.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Shortcut {
+    #[serde(serialize_with = "command_name")]
+    pub command: Command,
+    pub title: &'static str,
+    pub key: String,
+    pub page_first: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ShortcutGroup {
+    pub viewer: &'static str,
+    pub title: &'static str,
+    pub note: &'static str,
+    pub keys: Vec<Shortcut>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ShellKey {
+    pub key: String,
+    pub what: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Shortcuts {
+    pub viewers: Vec<ShortcutGroup>,
+    pub shell: Vec<ShellKey>,
+}
+
+fn command_name<S: serde::Serializer>(command: &Command, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_str(command.name())
+}
+```
+
+The shell's keys are the common ones of the shells and terminals of
+both systems (bash's and zsh's line editing, the terminal's signals),
+written as the system writes keys: each a Ctrl key, but Tab.
+
+```rust
+const SHELL_KEYS: [(Key, &str); 10] = [
+    (Key::Char('c'), "Interrupt the running program"),
+    (Key::Char('d'), "End the input (at an empty prompt, leave the shell)"),
+    (Key::Char('z'), "Suspend the running program"),
+    (Key::Char('l'), "Clear the screen"),
+    (Key::Char('r'), "Search the commands typed before"),
+    (Key::Tab, "Complete a command or a file's name"),
+    (Key::Char('a'), "Go to the start of the line"),
+    (Key::Char('e'), "Go to the end of the line"),
+    (Key::Char('w'), "Delete the word before the cursor"),
+    (Key::Char('u'), "Delete to the start of the line"),
+];
+
+pub fn shortcuts(system: System) -> Shortcuts {
+    let keys = |holder: Holder, viewer: Viewer| -> Vec<Shortcut> {
+        Command::ALL
+            .into_iter()
+            .filter(|&c| c.acts_on(system, viewer) && route(system, holder, c) != Route::Pass)
+            .filter_map(|c| {
+                chord(system, c).map(|k| Shortcut {
+                    command: c,
+                    title: match c {
+                        Command::ToggleRows => "Show or Hide Rows",
+                        Command::ShowDownloads => "Show or Hide Downloads",
+                        _ => title(c),
+                    },
+                    key: key_label(system, k),
+                    page_first: route(system, Holder::Page, c) == Route::AfterPage,
+                })
+            })
+            .collect()
+    };
+    let terminal_note = match system {
+        System::Linux => "While a terminal is active every key is the terminal's, Mako's included (Ctrl+W deletes a word): click the bar or the rows pane to use Mako's keys.",
+        System::Mac => "While a terminal is active its Control keys are the terminal's, ⌃Tab included; ⌘ keys are Mako's.",
+    };
+    let viewers = vec![
+        ShortcutGroup {
+            viewer: "page",
+            title: "Web pages and PDFs",
+            note: "",
+            keys: keys(Holder::Page, Viewer::Page),
+        },
+        ShortcutGroup {
+            viewer: "launcher",
+            title: "The launcher",
+            note: "",
+            keys: keys(Holder::Ours, Viewer::Launcher).into_iter().map(|k| Shortcut { page_first: false, ..k }).collect(),
+        },
+        ShortcutGroup {
+            viewer: "terminal",
+            title: "A terminal",
+            note: terminal_note,
+            keys: keys(Holder::Terminal, Viewer::Terminal).into_iter().map(|k| Shortcut { page_first: false, ..k }).collect(),
+        },
+    ];
+    let shell = SHELL_KEYS
+        .iter()
+        .map(|&(key, what)| {
+            let ctrl = key != Key::Tab;
+            ShellKey { key: key_label(system, Chord { key, mods: Mods { ctrl, ..Mods::default() } }), what }
+        })
+        .collect();
+    Shortcuts { viewers, shell }
+}
+```
+
+### The ☰ menu and the panels
+
+Three things show in one view of the browser's own over the page
+(`assets/chrome/popup.html`), one at a time (`Popup`): Linux's ☰ menu
+(D180), and the two panels the menus open on both systems, Clear
+Browsing Data… and Keyboard Shortcuts. The view is built as the downloads
+panel's is, and for the same reasons (D172): a trusted view, placed over
+the pages, which keep their places; it has the keyboard while open; a
+press anywhere outside it, Escape, the window losing the keyboard, a
+dialog or full screen close it. GTK's own menu (a `GtkMenu` or
+`GtkPopover`, through tao's window) was the other way: it brings the
+menu's keys with it, but draws in the theme's accent colour (Adwaita's
+blue), not greys, would be placed over a web view from outside it, and
+can't be read by the tests' hooks, which read our views' elements
+(T9a's choice). The menu's keys are written in the view's page instead:
+Down and Up move among the items that apply, Home and End to the ends,
+Return or Space chooses, Escape closes, as in GTK's menus.
+
+The panels are panels, not pages in a row of their own (as Chrome and
+Firefox show their settings and help in a tab): a row's page would be a
+new kind of viewer, saved in `navigator.toml`, a format that outlives
+the change, for a list read for a moment and closed with Escape (T9a's
+choice).
+
+`Ui::open_popup` opens one, closing the downloads panel and the notice
+panel (only one panel is open at a time), and says whether anything
+changed; `close_popup` closes it and says which was open; `close_panels`
+closes whichever of the popup and the downloads panel is open, and says
+whether one was.
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Popup {
+    Menu,
+    ClearData,
+    Shortcuts,
+}
+
+impl Popup {
+    pub fn name(self) -> &'static str {
+        match self {
+            Popup::Menu => "menu",
+            Popup::ClearData => "clear-data",
+            Popup::Shortcuts => "shortcuts",
+        }
+    }
+}
+
+impl Ui {
+    pub fn popup(&self) -> Option<Popup> {
+        self.popup
+    }
+
+    pub fn open_popup(&mut self, popup: Popup) -> bool {
+        let changed = self.popup != Some(popup);
+        let downloads = self.downloads.close();
+        let notice = self.set_notice_open(false);
+        self.popup = Some(popup);
+        changed || downloads || notice
+    }
+
+    pub fn close_popup(&mut self) -> Option<Popup> {
+        self.popup.take()
+    }
+
+    pub fn close_panels(&mut self) -> bool {
+        let downloads = self.downloads.close();
+        self.close_popup().is_some() || downloads
+    }
+}
+```
+
+Where each goes (`popup_panel`), for a window of this size, laid out as
+the minimum for a smaller one, as everything else is. The ☰ menu drops
+from its button, the bar's last control on Linux, as the downloads
+panel does from its own: `MENU_WIDTH` wide, its right edge
+`DOWNLOADS_INSET` from the window's, its top the bar's bottom, and as
+tall as its items (`menu_height`: `MENU_PADDING` above and below, each
+item `MENU_ROW`, a `MENU_SEPARATOR` between two sections; the page's CSS
+gives the same sizes), or as fits below the bar, the inset kept, when it
+scrolls. Clear Browsing Data… and Keyboard Shortcuts are panels centred
+across the window, `PANEL_GAP` below the bar, as a Mac sheet drops from
+the top of its window: Clear `CLEAR_WIDTH` by `CLEAR_HEIGHT`, which fit
+at the minimum size, and Shortcuts `SHORTCUTS_WIDTH` wide (narrower in a
+narrow window, `PANEL_GAP` kept each side) and as tall as fits, up to
+`SHORTCUTS_HEIGHT`, scrolling inside.
+
+```rust
+pub const MENU_WIDTH: u32 = 300;
+pub const MENU_ROW: u32 = 28;
+pub const MENU_SEPARATOR: u32 = 9;
+pub const MENU_PADDING: u32 = 6;
+pub const PANEL_GAP: u32 = 12;
+pub const CLEAR_WIDTH: u32 = 360;
+pub const CLEAR_HEIGHT: u32 = 240;
+pub const SHORTCUTS_WIDTH: u32 = 640;
+pub const SHORTCUTS_HEIGHT: u32 = 720;
+
+pub fn menu_height(system: System) -> u32 {
+    let menus = menus(system);
+    let rows: usize = menus.iter().map(|(_, items)| items.iter().flatten().count()).sum();
+    2 * MENU_PADDING + rows as u32 * MENU_ROW + (menus.len() as u32).saturating_sub(1) * MENU_SEPARATOR
+}
+
+pub fn popup_panel(system: System, popup: Popup, window_width: u32, window_height: u32) -> Rect {
+    let (w, h) = (window_width.max(MIN_WIDTH), window_height.max(MIN_HEIGHT));
+    let top = BAR_HEIGHT + PANEL_GAP;
+    match popup {
+        Popup::Menu => Rect {
+            x: w - DOWNLOADS_INSET - MENU_WIDTH,
+            y: BAR_HEIGHT,
+            width: MENU_WIDTH,
+            height: menu_height(system).min(h - BAR_HEIGHT - DOWNLOADS_INSET),
+        },
+        Popup::ClearData => Rect { x: (w - CLEAR_WIDTH) / 2, y: top, width: CLEAR_WIDTH, height: CLEAR_HEIGHT },
+        Popup::Shortcuts => {
+            let width = SHORTCUTS_WIDTH.min(w - 2 * PANEL_GAP);
+            Rect { x: (w - width) / 2, y: top, width, height: SHORTCUTS_HEIGHT.min(h - BAR_HEIGHT - 2 * PANEL_GAP) }
+        }
+    }
+}
+```
+
+What the view is sent (`Ui::popup_state`), nothing while none is open,
+tagged by its `kind`:
+
+- the menu: its sections, as `menus` gives them for the system, each
+  item with its command's name, its title and whether it applies now,
+  as `menu_items` gives them (so it greys as the Mac's menu bar does),
+  and its key as the system writes it (`key_label`; none for an item
+  without one). Main sends it again whenever the items' state changes
+  while it is open;
+- Clear Browsing Data…: which of history, cookies and cache start
+  checked: all three, as Chrome's dialog starts (Firefox's starts with
+  history and cache; Safari clears all three with no choice);
+- Keyboard Shortcuts: `shortcuts`.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MenuEntry {
+    pub command: &'static str,
+    pub title: &'static str,
+    pub key: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum PopupState {
+    Menu { sections: Vec<Vec<MenuEntry>> },
+    ClearData { history: bool, cookies: bool, cache: bool },
+    Shortcuts(Shortcuts),
+}
+
+impl Ui {
+    pub fn popup_state(&self, system: System) -> Option<PopupState> {
+        Some(match self.popup? {
+            Popup::Menu => {
+                let items = self.menu_items(system);
+                let entry = |command: Command| {
+                    let item = items.iter().find(|i| i.command == command);
+                    MenuEntry {
+                        command: command.name(),
+                        title: item.map_or(title(command), |i| i.title),
+                        key: chord(system, command).map(|k| key_label(system, k)).unwrap_or_default(),
+                        enabled: item.is_some_and(|i| i.enabled),
+                    }
+                };
+                let sections = menus(system).iter().map(|(_, entries)| entries.iter().flatten().map(|&c| entry(c)).collect()).collect();
+                PopupState::Menu { sections }
+            }
+            Popup::ClearData => PopupState::ClearData { history: true, cookies: true, cache: true },
+            Popup::Shortcuts => PopupState::Shortcuts(shortcuts(system)),
+        })
+    }
+}
+```
+
+The view's messages are its own (`PopupMessage`), parsed as every
+trusted view's are (D7): it may say its page is `ready`, ask to `close`
+(Escape, Cancel, the shortcuts' Close), choose a menu item (`command`,
+naming a command by its name, read back as the command while the
+message is parsed, so main gets only a command there is), or ask to
+`clear` the choices checked (`history`, `cookies` and `cache`, each
+given), or say it is laid out for the state it was sent last, at the
+size it was told (`laid-out`, with that state's number, `seq`), so main
+shows the view only then (`main.md`, "The popup"). Main acts on a
+`command` only where its item is in the menu and applies
+(`menu_applies`), so a message can't do what the menu greys.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum PopupMessage {
+    Ready {},
+    Close {},
+    Command {
+        #[serde(deserialize_with = "command_by_name")]
+        command: Command,
+    },
+    Clear { history: bool, cookies: bool, cache: bool },
+    LaidOut { seq: u64 },
+}
+
+fn command_by_name<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Command, D::Error> {
+    let name = String::deserialize(de)?;
+    Command::from_name(&name).ok_or_else(|| serde::de::Error::custom("not a command"))
+}
+
+pub fn parse_popup(raw: &str) -> Option<PopupMessage> {
+    parse_within(raw, MAX_MESSAGE_BYTES)
+}
+```
+
+## Find, zoom and printing
+
+Find in page, zoom and printing are WebKit's own (D139): the engine
+finds, highlights, zooms and prints, and the system shows its print
+dialog. What is here is the pure part: the zoom's steps and each page's
+level, the find bar's state and place, and its messages. Main acts on the
+commands (`main.md`, "Find, zoom and printing"); each platform asks its
+engine (`linux.md` and `macos.md`, "Find, zoom and printing").
+
+### Zoom
+
+The zoom steps through the levels Chrome and Safari step through, from
+half to three times (Chrome goes further, to a quarter and five times;
+Safari stops at three), and stops at either end. Actual Size goes back to
+the default, the setting `Ui::settings.zoom`: `DEFAULT_ZOOM`, actual size, unless the
+user's Default zoom setting (D180, T9b; "The settings") sets another of
+the levels. A page not zoomed is at the default. `next_zoom` is the level a zoom command gives from a
+level: the first level above it, or below it, or the default; any other
+command leaves it.
+
+```rust
+pub const ZOOM_LEVELS: [f64; 13] = [0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
+pub const DEFAULT_ZOOM: f64 = 1.0;
+
+pub fn next_zoom(level: f64, command: Command, default: f64) -> f64 {
+    const CLOSE: f64 = 1e-9;
+    let (least, most) = (ZOOM_LEVELS[0], ZOOM_LEVELS[ZOOM_LEVELS.len() - 1]);
+    match command {
+        Command::ZoomIn => ZOOM_LEVELS.into_iter().find(|&l| l > level + CLOSE).unwrap_or(most.max(level)),
+        Command::ZoomOut => ZOOM_LEVELS.into_iter().rev().find(|&l| l < level - CLOSE).unwrap_or(least.min(level)),
+        Command::ActualSize => default,
+        _ => level,
+    }
+}
+```
+
+Each page has its own level (per page view, as T5's plan says "per
+row"), held only while the page lives: zoom isn't saved across restarts
+(D180's Default zoom, under "The settings", is the level a new page
+starts at). `zoom` steps a page's level and gives the
+new level if it changed; `zoom_of` is a page's level; `forget_closed`
+drops the levels of pages the navigator no longer holds as web pages,
+which main calls as it applies a change to the rows: a page closed, or
+one that became the launcher (Home) or a terminal, so the next web page
+in its place starts at the default. A page at the default holds no level,
+so a new default reaches it.
+
+```rust
+impl Ui {
+    pub fn zoom_of(&self, page: &str) -> f64 {
+        self.zooms.get(page).copied().unwrap_or(self.settings.zoom)
+    }
+
+    pub fn zoom(&mut self, page: &str, command: Command) -> Option<f64> {
+        let now = self.zoom_of(page);
+        let next = next_zoom(now, command, self.settings.zoom);
+        if next == now {
+            return None;
+        }
+        if next == self.settings.zoom {
+            self.zooms.remove(page);
+        } else {
+            self.zooms.insert(page.to_string(), next);
+        }
+        Some(next)
+    }
+
+    pub fn forget_closed(&mut self) {
+        let rows = &self.rows;
+        self.zooms.retain(|id, _| rows.page(id).is_some_and(|p| p.kind == Kind::Page));
+    }
+}
+```
+
+### The find bar
+
+The find bar is the browsers' find bar (Chrome's, Firefox's, Epiphany's
+on Linux): a field, what was found, Previous, Next and Close, in a
+trusted view of its own (`assets/chrome/find.html`), over the top right
+of the page it finds in, hanging from the bar as the downloads panel
+does, so the page isn't moved. It is `FIND_WIDTH` wide, less on a page
+too narrow for it, keeping `FIND_INSET` from the page's right edge (and
+its left), and `FIND_HEIGHT` tall; on a page too narrow for any, it has
+no width, `FIND_INSET` left of the page's right edge, or at the window's
+left edge where that is less than `FIND_INSET` from it. `find_bar` is its
+place over a page's.
+
+```rust
+pub const FIND_WIDTH: u32 = 360;
+pub const FIND_HEIGHT: u32 = 40;
+pub const FIND_INSET: u32 = 8;
+
+pub fn find_bar(page: Rect) -> Rect {
+    let width = FIND_WIDTH.min(page.width.saturating_sub(2 * FIND_INSET));
+    let x = (page.x + page.width).saturating_sub(FIND_INSET + width);
+    Rect { x, y: page.y, width, height: FIND_HEIGHT }
+}
+```
+
+It is open for one page, the active viewer, as a browser's find bar
+belongs to its tab, and for that page's view, whose engine finds
+(`view`, the view's generation; review round 1, F): `open` opens it for
+a page's view (true if that changed anything); `close` closes it, giving
+the page it was for, whose find the engine then ends; `page` is that
+page while it is open. It has the
+keyboard when it opens, and keeps it through arrangements, until a press
+elsewhere takes it (`set_keyboard`), as the field of a browser's find bar
+does. Its `state` is what was searched and what the engine answered; the
+text is kept when it closes, and searched again when it opens, as in
+Chrome.
+
+```rust
+#[derive(Debug, Default)]
+pub struct FindBar {
+    page: Option<(String, u64)>,
+    keyboard: bool,
+    pub state: FindState,
+}
+
+impl FindBar {
+    pub fn open(&mut self, page: &str, view: u64) -> bool {
+        self.keyboard = true;
+        let changed = self.page.as_ref() != Some(&(page.to_string(), view));
+        self.page = Some((page.to_string(), view));
+        changed
+    }
+
+    pub fn close(&mut self) -> Option<String> {
+        self.keyboard = false;
+        self.page.take().map(|(page, _)| page)
+    }
+
+    pub fn page(&self) -> Option<&str> {
+        self.page.as_ref().map(|(page, _)| page.as_str())
+    }
+
+    pub fn view(&self) -> Option<u64> {
+        self.page.as_ref().map(|&(_, view)| view)
+    }
+
+    pub fn keyboard(&self) -> bool {
+        self.keyboard && self.page.is_some()
+    }
+
+    pub fn set_keyboard(&mut self, keyboard: bool) {
+        self.keyboard = keyboard;
+    }
+}
+```
+
+`follow_find` closes the bar once the active viewer is no longer its
+page (another page focused, another row, the page closed), giving the
+page it was for; main calls it as it arranges the views.
+
+```rust
+impl Ui {
+    pub fn follow_find(&mut self) -> Option<String> {
+        let focused = self.rows.focused_page().map(|p| p.id.clone());
+        match self.find.page() {
+            Some(p) if Some(p) != focused.as_deref() => self.find.close(),
+            _ => None,
+        }
+    }
+}
+```
+
+What the engine answered. WebKit answers each find it is asked for once,
+in the order asked (`FindController::findString`: one `DidFindString`
+or `DidFailToFindString`), and each count once (`DidCountStringMatches`).
+Each answer here names the text the engine was finding (`FindAnswer`):
+`Found`, for a search or a move to the next or the previous match,
+whether a match was found; `Counted`, how many matches there are, where the engine counts (WebKitGTK does, up to
+`MAX_FIND_MATCHES`; past it WebKit answers `kWKMoreThanMaximumMatchCount`,
+`u32::MAX`; WKWebView's public find gives no count). An answer
+naming a text since replaced (the user typed on) is dropped. On macOS
+each answer names the text it was for; on Linux it names the engine's
+current text (WebKitGTK's answers say nothing of which search they
+answer), so a late answer for an earlier text can show briefly, until
+the newest search's own answers (which come last) replace it.
+
+```rust
+pub const MAX_FIND_MATCHES: u32 = 1000;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FindAnswer {
+    Found { text: String, found: bool },
+    Counted { text: String, count: u32 },
+}
+```
+
+The bar's state is the text searched and what the engine answered for
+it: whether it found a match, and how many there are. The bar says how
+many, not which of them the page shows ("3 matches", not "2 of 3";
+review round 1, A and E). Neither engine says which match is current
+(WebKitGTK's `found-text` gives a count only; WebKit keeps an index
+inside, `m_foundStringMatchIndex`, which the GTK API doesn't give), and
+a place counted here from the engine's answers didn't stay true: WebKit
+moves the page's selection by itself (seen in round 1: shortly after
+the page loses the keyboard to the find bar, a caret the page had is put
+back, or the match collapses to its end), and the next move then starts
+from there, while a count of moves said otherwise; a listener on the
+page's selection caught some of these and not all, since a move and the
+engine's next find can both come before the page's `selectionchange`.
+So the bar says only what the engine says. The page shows which match
+is current: the engine selects it and scrolls to it. `status` is what
+the bar says: nothing with no text, before the engine has answered, or
+with a match and no count (the Mac); "No matches"; "1 match", "n
+matches"; "More than 1000 matches".
+
+```rust
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct FindState {
+    text: String,
+    found: Option<bool>,
+    count: Option<u32>,
+}
+
+impl FindState {
+    pub fn search(&mut self, text: &str) {
+        *self = FindState { text: text.to_string(), found: None, count: None };
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn answer(&mut self, answer: FindAnswer) {
+        match answer {
+            FindAnswer::Counted { text, count } if text == self.text => self.count = Some(count),
+            FindAnswer::Found { text, found } if text == self.text => self.found = Some(found),
+            _ => {}
+        }
+    }
+
+    pub fn status(&self) -> String {
+        if self.text.is_empty() {
+            return String::new();
+        }
+        match (self.found, self.count) {
+            (Some(false), _) | (_, Some(0)) => "No matches".to_string(),
+            (Some(true), Some(n)) if n > MAX_FIND_MATCHES => format!("More than {MAX_FIND_MATCHES} matches"),
+            (Some(true), Some(1)) => "1 match".to_string(),
+            (Some(true), Some(n)) => format!("{n} matches"),
+            _ => String::new(),
+        }
+    }
+}
+```
+
+What the find bar's page is sent (`window.mako.find`): the text and
+what the bar says. Strings only, so it can't fail to serialize.
+
+```rust
+#[derive(Debug, Serialize)]
+pub struct FindView {
+    pub text: String,
+    pub status: String,
+}
+
+impl FindState {
+    pub fn view(&self) -> FindView {
+        FindView { text: self.text.clone(), status: self.status() }
+    }
+}
+```
+
+The find bar's messages are its own: it may say it is ready, `search` for
+its field's text as the user types (empty when the field is emptied),
+ask for the `next` or `previous` match, or `close`. It can't send the
+bar's or anyone else's. Read within the same 16 KiB as the bar's.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum FindMessage {
+    Ready {},
+    Search { text: String },
+    Next {},
+    Previous {},
+    Close {},
+}
+
+pub fn parse_find(raw: &str) -> Option<FindMessage> {
+    parse_within(raw, MAX_MESSAGE_BYTES)
+}
+```
+
 ## The clock
 
 The browser reads a clock only to know the time, never to wait on it
@@ -2314,3 +5873,111 @@ impl Clock {
     }
 }
 ```
+
+## A dialog's text
+
+A page's dialog (an alert, a confirm, a prompt, and the realm of an HTTP
+sign-in box) shows the page's words, and a page chooses how many, and a
+prompt's field starts with the page's default text. Laying out a huge
+one freezes the whole browser while it lasts: a 1 MB alert took about 2
+minutes in our own box on Linux, and about 4 in WebKit's (M5's Q20). So
+a dialog's message, a sign-in's realm and a prompt's default text each
+show at most `DIALOG_TEXT_MAX` characters, 2,000, then "…" (M5's Q34
+and Q38, as the Human ruled them). Chromium uses 2,000 too, except on
+Linux and the other POSIX systems that aren't Apple's, where it shows at
+most 32 rows of 132 columns; we use Chromium's 2,000 on every system, as
+one rule. A prompt answered OK gives the page its field as shown, so a
+default text left as it was comes back cut. `dialog_text` is the one rule, on both systems,
+applied where each takes the page's words from WebKit: on Linux the
+message and the default text (`script_asked`) and the realm
+(`sign_in_asked`, both in `wrapper/linux.md`); on macOS the same three,
+through `capped` (`wrapper/macos.md`), which hands it the start of the
+`NSString`. `dialog_text` cuts at a character (a Unicode scalar value),
+never inside one. A combining mark can still be parted from the letter
+before it at the cut; at 2,000 characters that is harmless.
+
+```rust
+pub const DIALOG_TEXT_MAX: usize = 2_000;
+```
+
+```rust
+pub fn dialog_text(text: &str) -> String {
+    match text.char_indices().nth(DIALOG_TEXT_MAX) {
+        Some((cut, _)) => format!("{}…", &text[..cut]),
+        None => text.to_string(),
+    }
+}
+```
+
+## A dialog's lines
+
+GTK's text view, which shows a dialog's words on Linux (`words_area` in
+`wrapper/linux.md`), lays each of its lines out as one piece of work on
+the main thread, and that work grows faster than the line: what freezes
+the browser is the longest stretch of the page's words with no line
+break, not their total. Before this, one unbroken 2,000-character word
+stalled the browser 456 ms (median of five; 559 ms the worst). The same
+2,000 characters in short lines, which are never broken, took 7.9 ms
+(median of all 60 runs measured, at normal load and under a CPU hog);
+one run took 21.0 ms, over a 16 ms frame, and the other 59 took 16.0 ms
+or less (`docs/measurements-m5-dialog-text.md`). So before the words go
+in the view, `dialog_lines` breaks every stretch longer than
+`DIALOG_LINE_MAX` characters into lines of at most that many, and leaves
+shorter stretches, and the page's own line breaks, as they are. A line ends where a text
+view's does: at `\n`, `\r` (so at `\r\n` too) and the paragraph
+separator, U+2029; the line separator, U+2028, breaks the line GTK draws
+but not the line it lays out, so it doesn't end one here. The breaks are
+added after the cap (`dialog_text`), so they are not counted in it, and
+they are only for showing: they are added at the view, never to the text
+a prompt's field holds, which is one line (a `GtkEntry`) and is given
+back to the page. macOS shows the words in a wrapping label, not a text
+view, and doesn't use this.
+
+Each line ends after the last space (U+0020) or `/` that fits on it, so
+prose and addresses break between their words and their parts, as the
+view's own wrapping would. Only a line with neither is broken at exactly
+`DIALOG_LINE_MAX` characters, on a character (a Unicode scalar value):
+that can part a letter from a combining mark after it, or an emoji from
+its skin tone, which is what Chromium does in its own dialogs on Linux
+(`ElideRectangleString`, which steps by code point). A line is never
+longer than `DIALOG_LINE_MAX`.
+
+```rust
+pub const DIALOG_LINE_MAX: usize = 100;
+```
+
+`dialog_lines` walks the words once, counting the characters on the
+current line and keeping where it could end: just after its last space or
+`/`, and how many characters that leaves on it. When the line is full and
+another character comes that doesn't end it, the line ends there, and
+what follows that point starts the next line; with no such point, the
+line ends where it is.
+
+```rust
+pub fn dialog_lines(text: &str) -> String {
+    let mut shown = String::with_capacity(text.len() + text.len() / DIALOG_LINE_MAX + 1);
+    let mut on_line = 0;
+    let mut end: Option<(usize, usize)> = None;
+    for c in text.chars() {
+        if matches!(c, '\n' | '\r' | '\u{2029}') {
+            shown.push(c);
+            on_line = 0;
+            end = None;
+            continue;
+        }
+        if on_line == DIALOG_LINE_MAX {
+            let (at, kept) = end.unwrap_or((shown.len(), on_line));
+            shown.insert(at, '\n');
+            on_line -= kept;
+            end = None;
+        }
+        shown.push(c);
+        on_line += 1;
+        if matches!(c, ' ' | '/') {
+            end = Some((shown.len(), on_line));
+        }
+    }
+    shown
+}
+```
+

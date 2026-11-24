@@ -95,6 +95,9 @@ const CLOCK_READERS: &[(&str, &str)] = &[
     // M4 T11: the lists' clock (D150), the one read the lists' expiry is judged by.
     ("src/main.md", "lists_now"),
     ("src/ui.md", "set_aside"),
+    // M5 part 2 T6: a damaged history set aside (D168), and a visit's time.
+    ("src/ui.md", "set_history_aside"),
+    ("src/main.md", "visit_time"),
     ("src/testlog.md", "write"),
 ];
 
@@ -317,7 +320,7 @@ const DISGUISED_WAITS: &[(&str, &str)] = &[
     ("take_while, by Clock", "fn f(t: f64) { std::iter::repeat(()).take_while(|_| Clock::unix_secs() < t).count(); }"),
     ("recursion, by Clock", "fn f(t: f64) { if Clock::unix_secs() < t { f(t) } }"),
     ("an event sent again, by Clock", "impl Browser { fn handle(&mut self, t: f64) { if Clock::unix_secs() < t { let _ = self.proxy.send_event(AppEvent::Tick(t)); } } }"),
-    ("Clock renamed", "use untitled::ui::Clock as C; fn f(t: f64) { loop { if C::unix_secs() >= t { break; } } }"),
+    ("Clock renamed", "use mako::ui::Clock as C; fn f(t: f64) { loop { if C::unix_secs() >= t { break; } } }"),
 ];
 
 /// The same, in a listed reader (`set_aside`, in `src/ui.md`): a reader may
@@ -359,6 +362,7 @@ fn knowing_the_time_is_not_a_wait() {
 fn the_shipped_browser_waits_without_a_clock() {
     let sources = product_sources();
     for want in ["src/main.md", "src/ui.md", "src/viewer.md", "src/wrapper/linux.md", "assets/chrome/index.html", "assets/chrome/pane.html",
+                 "assets/chrome/downloads.html",
                  "assets/terminal/terminal.html"] {
         assert!(sources.iter().any(|s| s == want), "control: {want} is among the product sources: {sources:?}");
     }
