@@ -37,6 +37,13 @@ for these (D20). What is left here is what WebKit doesn't refuse:
   it.
 - **A typed `javascript:` URL.** A typed address never runs as code. A page's
   own `javascript:` link runs inside that page, as in every browser.
+- **A restricted port** (M6 T11). WebKit refuses a page on a port the
+  Fetch standard calls a bad port (`localhost:9`, `:25`), but it shows it
+  as a blank page, `about:blank`, in the page's place, and reports no
+  failure, so the user sees an empty page and the one before it is gone
+  from the view. The browser refuses such an address first, with the
+  standard's list, so the error page can say why and the page before it
+  stays (`restricted_port`, below).
 - **The local-network guard.** A public page's own requests (images,
   scripts, fetches, frames, WebSockets) to the local machine or the local
   network are refused. That is done by WebKit's content rules, which
@@ -70,7 +77,8 @@ allowed, and are judged as a page's navigation would be, by the hook.
 The checks, in order: a target that doesn't parse is refused; a typed
 `javascript:` URL is refused; a URL with a username or password is refused,
 whatever its scheme; plain `http:` is refused unless its host is on the
-local machine or the local network. Everything else is allowed, and left to
+local machine or the local network; an `http:` or `https:` URL on a
+restricted port is refused. Everything else is allowed, and left to
 WebKit.
 
 The engine's hook can't tell a frame's navigation from the page's, so a
@@ -92,7 +100,41 @@ pub fn check(target: &str, typed: bool) -> Decision {
     if url.scheme() == "http" && !url.host().is_some_and(|h| is_local_network(&h)) {
         return Decision::Refuse(Reason::PlainHttp);
     }
+    if matches!(url.scheme(), "http" | "https") && url.port().is_some_and(restricted_port) {
+        return Decision::Refuse(Reason::RestrictedPort);
+    }
     Decision::Allow
+}
+```
+
+`restricted_port` is whether WebKit refuses a page on `port`: the Fetch
+standard's bad ports (its "port blocking"), and 0, which WebKit refuses
+as well. The list is the engine's, written out here because the engine
+gives no way to ask it and reports no failure when it refuses (above).
+WebKitGTK 2.52.6 refused every port in it when typed, and tried each of
+31 others, most next to one in it (M6 T11's probe, in the integration
+suite's network: 2, 3, 8, 10, 24, 26, 70, 81, 88, 100, 105, 118, 120,
+390, 443, 444, 1080, 1721, 3306, 4444, 5432, 5900, 6001, 6664, 6670,
+8000, 8081, 9000, 10079, 10081 and 65535 each failed to connect, as a
+port with nothing on it does). WebKit on macOS showed `localhost:9` as
+the same blank page (the Mac, 2026-11-24); its list there is unchecked.
+The URL parser gives no port for a scheme's own default (`http://x:80/`
+is `http://x/`), so 80 and 443 never reach it.
+A port WebKit adds to its list later is shown as before (the blank
+page) until it is added here; one it takes off is refused here though
+WebKit would load it. The integration suite's `restricted-port` scenario
+checks one port of the list (refused here, with the error page) and its
+neighbour (left to the engine).
+
+```rust
+fn restricted_port(port: u16) -> bool {
+    const BAD: [u16; 82] = [
+        1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95, 101, 102, 103, 104, 109,
+        110, 111, 113, 115, 117, 119, 123, 135, 137, 139, 143, 161, 179, 389, 427, 465, 512, 513, 514, 515, 526, 530,
+        531, 532, 540, 548, 554, 556, 563, 587, 601, 636, 989, 990, 993, 995, 1719, 1720, 1723, 2049, 3659, 4045, 4190,
+        5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080,
+    ];
+    port == 0 || BAD.contains(&port)
 }
 ```
 
@@ -117,6 +159,7 @@ A refusal carries a reason, which the user is shown. The reasons are:
 - `Script`: a typed `javascript:` URL.
 - `PlainHttp`: `http:` to a host that isn't on the local machine or the
   local network.
+- `RestrictedPort`: `http:` or `https:` on a port WebKit refuses.
 
 ```rust
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,6 +168,7 @@ pub enum Reason {
     Credentials,
     Script,
     PlainHttp,
+    RestrictedPort,
 }
 ```
 

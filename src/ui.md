@@ -2105,6 +2105,7 @@ impl crate::viewer::Reason {
             Reason::Credentials => "Refused: address contains a username or password",
             Reason::Script => "Refused: a typed address can't run a script",
             Reason::PlainHttp => "Refused: plain HTTP is only allowed on your local network",
+            Reason::RestrictedPort => "Refused: browsers don't load pages from this port",
         }
     }
 }
