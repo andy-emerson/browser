@@ -11709,6 +11709,28 @@ def layout_of(items):
 
 R0 = ["e2:e1", "e4:e3|e5|e7", "e8:e9|e11", "e10:e13"]
 E4 = "e4:e3|e5|e7"
+# The pane's dead band sideways (BAND in assets/chrome/pane.html): a place
+# changes when the copy's middle is this far past a portion's boundary.
+BAND = 4
+GAP = 4  # between the pills of a row of several (.row.several's gap)
+
+
+def slot_width(row_box, n):
+    """The width of a page's slot in a row drawn at `row_box` [x, y, w, h]
+    with `n` places: the row's content right of its grip (the row less its
+    18 px grip and 2 px right padding) split into `n` portions, each a pill
+    and, in a row of several, half the 4 px gap either side of it."""
+    return (row_box[2] - 20) / n - (GAP if n > 1 else 0)
+
+
+def row_span(row):
+    """The span [left, right] of a row of several's portions, from its row
+    as pane-drag draws it ({box, pills}): its first pill's left to its last
+    pill's right, half the gap between pills further each way (the row's
+    content box right of the grip, shifted right by half a gap, as the
+    pane takes it)."""
+    ps = sorted((p["box"] for p in row["pills"]), key=lambda b: b[0])
+    return ps[0][0] - GAP / 2, ps[-1][0] + ps[-1][2] + GAP / 2
 
 
 def scenario_pane_drag():
@@ -11719,16 +11741,33 @@ def scenario_pane_drag():
 
     - The rule, as a function (window.mako.crossing): each threshold, both
       sides of it.
-    - Sweeps: a pill or a grip pressed and moved 2 px at a time straight
-      across the list and back. Each way the placeholder passes through
-      every place in order, one at a time (rows of 1, 2 and 3; new rows
-      above and below; joining rows with room; a full row only passed,
-      never joined; grips up and down; sideways within rows of 2 and 3),
-      the way back the same places in reverse, each change back at least
-      10 px past where it changed (hysteresis); a move again to the same
-      point never changes the placeholder; the copy keeps its offset from
-      the pointer and its size; every row stays the same height and the
-      placeholder is the pill's size.
+    - Sweeps: a pill or a grip pressed and moved straight across the list
+      and back, 2 px at a time up and down, 1 px sideways. Each way the
+      placeholder passes through every place in order, one at a time
+      (rows of 1, 2 and 3; new rows above and below; joining rows with
+      room; a full row only passed, never joined; grips up and down;
+      sideways within rows of 2 and 3), the way back the same places in
+      reverse, each change back at least 10 px past where it changed up
+      and down, 2 * BAND sideways (hysteresis); sideways, each change at
+      the first step that takes the copy's middle more than BAND past a
+      boundary of the row's portions (one portion a place); a move again
+      to the same point never changes the placeholder; a page's copy is
+      fitted to the row it is over (the width of the placeholder's slot,
+      the row's content split into its places, within 1 px), its middle at
+      the pointer's x, its height and vertical offset from the pointer the
+      grab's; a row's copy keeps its offset from the pointer and its size;
+      every row stays the same height and the placeholder is the pill's
+      size.
+    - Joins: e1 (grabbed at its middle and near its left end), e13 (near
+      its right end) and e3 (at its middle) brought into the pair e8 from
+      above and below, the pointer at points across it, near both edges
+      and 1 px either side of each boundary: each lands in the third the
+      pointer's x is in, wherever it was grabbed, and stays there while in
+      e8, its copy a third of e8 wide and centred on the pointer.
+    - The scroll bar: with a classic scroll bar (one that takes room, made
+      so by a style sheet), the rows are as wide when the list overflows
+      as when it doesn't, so a scroll bar coming or going (a join making
+      the list a row shorter) moves no page.
     - Releases: for each place a sweep passes, a drag moved there and
       released sends exactly the message for what is shown, numbered;
       released where it started, nothing.
@@ -11762,10 +11801,20 @@ def scenario_pane_drag():
     seen = {}
 
     # The rule as a function: a row from y 100 to 144 (a quarter, q, is 11).
-    def g(y, alone, above=None, below=None, x=100, left=None, right=None):
+    # Sideways, a row's portions span `span` [left, right] (the pane takes
+    # it from the row's content box right of its grip, half the 4 px gap
+    # between pills further right, so each portion is a pill and half the
+    # gap either side); a row with room is { room, span, pages }, a row of
+    # several the placeholder is in has its span, `n` its places and `at`
+    # the placeholder's. BAND is the pane's dead band at each boundary.
+    def g(y, alone, above=None, below=None, x=100, span=None, n=None, at=None):
         return {"x": x, "y": y, "top": 100, "bottom": 144, "alone": alone, "above": above, "below": below,
-                "left": left, "right": right}
-    room, full = {"room": True, "xs": [50, 150]}, {"room": False, "xs": [40, 100, 160]}
+                "span": span, "n": n, "at": at}
+    room, full = {"room": True, "span": [0, 200], "pages": 2}, {"room": False, "span": [0, 200], "pages": 3}
+    three, pair = [0, 270], [0, 264]  # a row of three: portions of 90; a pair: halves of 132
+
+    def side(x, span, n, at):
+        return g(120, False, x=x, span=span, n=n, at=at)
     RULE = [("alone: more than q above the top joins the row above, if it has room", g(88.9, True, above=room), {"to": "join-above", "at": 1}),
             ("alone: ... not until then", g(89.1, True, above=room), None),
             ("alone: ... or passes it, if it is full", g(88.9, True, above=full), {"to": "pass-above"}),
@@ -11774,14 +11823,53 @@ def scenario_pane_drag():
             ("alone: a full row below is passed only more than q below the bottom", g(155.1, True, below=full), {"to": "pass-below"}),
             ("alone: ... not before", g(154.9, True, below=full), None),
             ("alone: no row above (a folder's top): nothing", g(50, True), None),
-            ("in a row of several: above the top quarter line, a new row above", g(110.9, False), {"to": "new-above"}),
-            ("in a row of several: ... not below it", g(111.1, False), None),
-            ("in a row of several: more than q below the bottom, a new row below", g(155.1, False), {"to": "new-below"}),
-            ("in a row of several: ... not before", g(154.9, False), None),
-            ("in a row of several: past the middle of the pill to the left, left", g(120, False, x=59, left=60, right=140), {"to": "left"}),
-            ("in a row of several: past the middle of the pill to the right, right", g(120, False, x=141, left=60, right=140), {"to": "right"}),
-            ("in a row of several: between the middles, nowhere", g(120, False, x=100, left=60, right=140), None),
-            ("joining, the place is the number of pills whose middles are left of the copy's", g(80, True, above={"room": True, "xs": [50, 150, 250]}, x=160), {"to": "join-above", "at": 2})]
+            ("in a row of several: above the top quarter line, a new row above", side(100, three, 3, 1) | {"y": 110.9}, {"to": "new-above"}),
+            ("in a row of several: ... not below it", side(100, three, 3, 1) | {"y": 111.1}, None),
+            ("in a row of several: more than q below the bottom, a new row below", side(100, three, 3, 1) | {"y": 155.1}, {"to": "new-below"}),
+            ("in a row of several: ... not before", side(100, three, 3, 1) | {"y": 154.9}, None),
+            # Sideways: the portion of the row the copy's middle is in, one
+            # portion a place, past a boundary by more than BAND to change.
+            (f"a row of three, in the first third: its middle more than BAND ({BAND} px) past the first boundary (90), "
+             "the second place", side(90 + BAND + 0.1, three, 3, 0), {"to": "right"}),
+            (f"a row of three, in the first third: its middle in the second third by less than BAND, it stays",
+             side(90 + BAND - 0.1, three, 3, 0), None),
+            ("a row of three, in the second third: its middle more than BAND back into the first third, the first place",
+             side(90 - BAND - 0.1, three, 3, 1), {"to": "left"}),
+            ("a row of three, in the second third: its middle in the first third by less than BAND, it stays",
+             side(90 - BAND + 0.1, three, 3, 1), None),
+            ("a row of three, in the second third: its middle more than BAND into the last third, the last place",
+             side(180 + BAND + 0.1, three, 3, 1), {"to": "right"}),
+            ("a row of three, in the second third: its middle in the last third by less than BAND, it stays",
+             side(180 + BAND - 0.1, three, 3, 1), None),
+            ("a row of three, in the last third: its middle more than BAND back into the second third, the second place",
+             side(180 - BAND - 0.1, three, 3, 2), {"to": "left"}),
+            ("a row of three, in the last third: its middle in the second third by less than BAND, it stays",
+             side(180 - BAND + 0.1, three, 3, 2), None),
+            ("a row of three, in the first third: its middle in the last third, one place right (follow moves again)",
+             side(250, three, 3, 0), {"to": "right"}),
+            ("a row of three: its middle in its own third, anywhere in it, it stays", side(135, three, 3, 1), None),
+            ("a pair, in the left half: its middle more than BAND into the right half, the right place",
+             side(132 + BAND + 0.1, pair, 2, 0), {"to": "right"}),
+            ("a pair, in the left half: its middle in the right half by less than BAND, it stays",
+             side(132 + BAND - 0.1, pair, 2, 0), None),
+            ("a pair, in the right half: its middle more than BAND into the left half, the left place",
+             side(132 - BAND - 0.1, pair, 2, 1), {"to": "left"}),
+            ("a pair, in the right half: its middle in the left half by less than BAND, it stays",
+             side(132 - BAND + 0.1, pair, 2, 1), None),
+            # Joining: the row's places with the page in it (a pair's three,
+            # a row of one's two), the portion of the copy's middle, no band.
+            ("joining a pair from below: the first third, the first place",
+             g(80, True, above={"room": True, "span": three, "pages": 2}, x=89.9), {"to": "join-above", "at": 0}),
+            ("joining a pair from below: just into the second third, the middle place",
+             g(80, True, above={"room": True, "span": three, "pages": 2}, x=90.1), {"to": "join-above", "at": 1}),
+            ("joining a pair from above: just short of the last third, the middle place",
+             g(140, True, below={"room": True, "span": three, "pages": 2}, x=179.9), {"to": "join-below", "at": 1}),
+            ("joining a pair from above: just into the last third, the last place",
+             g(140, True, below={"room": True, "span": three, "pages": 2}, x=180.1), {"to": "join-below", "at": 2}),
+            ("joining a row of one: the left half, the first place",
+             g(80, True, above={"room": True, "span": pair, "pages": 1}, x=131.9), {"to": "join-above", "at": 0}),
+            ("joining a row of one: the right half, the second place",
+             g(80, True, above={"room": True, "span": pair, "pages": 1}, x=132.1), {"to": "join-above", "at": 1})]
 
     def star(rows, page):
         def one(row):
@@ -11822,15 +11910,15 @@ def scenario_pane_drag():
             (star(R0, "e5"), None),
             (["e2:e1", "new:*e5", "e4:e3|e7", "e8:e9|e11", "e10:e13"], move_out("e5", 1)),
             (["e2:e1|*e5", "e4:e3|e7", "e8:e9|e11", "e10:e13"], move_page("e5", "e2", 1))]),
-        ("e3 right along a row of three", "pill e3", (6, 0), (2, 0), 90, [
+        ("e3 right along a row of three", "pill e3", (6, 0), (1, 0), 180, [
             (star(R0, "e3"), None),
             (["e2:e1", "e4:e5|*e3|e7", "e8:e9|e11", "e10:e13"], move_page("e3", "e4", 1)),
             (["e2:e1", "e4:e5|e7|*e3", "e8:e9|e11", "e10:e13"], move_page("e3", "e4", 2))]),
-        ("e7 left along a row of three", "pill e7", (-6, 0), (-2, 0), 90, [
+        ("e7 left along a row of three", "pill e7", (-6, 0), (-1, 0), 180, [
             (star(R0, "e7"), None),
             (["e2:e1", "e4:e3|*e7|e5", "e8:e9|e11", "e10:e13"], move_page("e7", "e4", 1)),
             (["e2:e1", "e4:*e7|e3|e5", "e8:e9|e11", "e10:e13"], move_page("e7", "e4", 0))]),
-        ("e11 left in a pair", "pill e11", (-6, 0), (-2, 0), 70, [
+        ("e11 left in a pair", "pill e11", (-6, 0), (-1, 0), 140, [
             (star(R0, "e11"), None),
             (["e2:e1", E4, "e8:*e11|e9", "e10:e13"], move_page("e11", "e8", 0))]),
         ("e1 sideways in a row of one", "pill e1", (6, 0), (2, 0), 50, [
@@ -11910,6 +11998,43 @@ def scenario_pane_drag():
         out["rows"] = [dict(rows[r], pages=[pages[p] for p in ps]) for r, ps in shape]
         return out
 
+    # Joining a pair (e8: e9 | e11) from above and below, the pointer at
+    # points across it: near its left and right edges, 1 px either side of
+    # each boundary of its thirds (the three places it has with the page in
+    # it), and its middle. Each source is pressed at (fx, 0.5) of its pill,
+    # moved sideways where moving sideways changes nothing (alone in its
+    # row: e1 and e13 from rows of one, as wide as a row; e3, a pill of a
+    # row of three, first moved down out of it to a new row), then 2 px at
+    # a time towards e8 and on: where it lands in e8 must be the third the
+    # pointer's x is in, whatever its pill's width and wherever it was
+    # grabbed, and stay so for every move while it is in e8 (follow never
+    # moves it on). (name, source, fx, the first move down, step, steps)
+    JOIN_SRC = [("e1 from above, grabbed at its middle (a row of one)", "pill e1", 0.5, 0, (0, 2), 70),
+                ("e1 from above, grabbed near its left end", "pill e1", 0.1, 0, (0, 2), 70),
+                ("e13 from below, grabbed near its right end (left of its close button)", "pill e13", 0.85, 0, (0, -2), 30),
+                ("e3 from above, grabbed at its middle (a third of a row)", "pill e3", 0.5, 40, (0, 2), 50)]
+
+    def join_points(rest):
+        e8 = next((x for x in rest if x["name"] == "row e8"), None)
+        if not e8:
+            return []
+        lo, hi = row_span(e8)
+        b1, b2 = lo + (hi - lo) / 3, lo + 2 * (hi - lo) / 3
+        return [("near the left edge", lo + 3), ("1 px short of the first boundary", b1 - 1),
+                ("1 px past the first boundary", b1 + 1), ("the middle", (lo + hi) / 2),
+                ("1 px short of the second boundary", b2 - 1), ("1 px past the second boundary", b2 + 1),
+                ("near the right edge", hi - 3)]
+
+    def join_ops(rest, src, fx, down, step, n, x):
+        b = next((p["box"] for r in rest for p in r["pills"] if p["name"] == src), None)
+        if not b:
+            return [["escape"]]
+        grab = b[0] + fx * b[2]
+        ops = [["press", on(src, fx)], ["move", {"from": "here", "dx": 0, "dy": down or (6 if step[1] > 0 else -6)}],
+               ["move", {"from": "here", "dx": x - grab, "dy": 0}]]
+        ops += [["move", {"from": "here", "dx": step[0], "dy": step[1]}] for _ in range(n)]
+        return ops + [["escape"]]
+
     S2 = [E4, "e8:e9|*e1|e11", "e10:e13"]
     REAL = {}
 
@@ -11918,6 +12043,15 @@ def scenario_pane_drag():
             return
         seen["rule"] = pane_drag(st, "rule", [{"rule": [c for _, c, _ in RULE]}])
         seen["rest"] = pane_drag(st, "rest", [{"ops": [["escape", None, "drawn"]]}])
+        rest0 = ((((seen["rest"] or {}).get("runs") or [{}])[0].get("ops") or [{}])[0].get("drawn")) or []
+        seen["join-points"] = join_points(rest0)
+        # The scroll bar: classic (it takes room), the list at rest, then made
+        # to overflow.
+        seen["gutter"] = pane_drag(st, "gutter", [{"ops": [
+            ["style", "#list::-webkit-scrollbar { width: 12px; } #list::-webkit-scrollbar-thumb { background: #888; }", "drawn"],
+            ["style", '#list::after { content: ""; display: block; height: 3000px; }', "drawn"]]}])
+        seen["joins"] = pane_drag(st, "joins", [{"ops": join_ops(rest0, src, fx, down, step, n, x)}
+                                              for _, src, fx, down, step, n in JOIN_SRC for _, x in seen["join-points"]])
         seen["sweeps"] = pane_drag(st, "sweeps", [{"ops": sweep_ops(src, first, step, n, extra(name))}
                                                 for name, src, first, step, n, _ in SWEEPS])
         seen["releases"] = pane_drag(st, "releases", [
@@ -12073,7 +12207,7 @@ def scenario_pane_drag():
 
     def runs(name):
         return ((seen.get(name) or {}).get("runs") or []) if isinstance(seen.get(name), dict) else []
-    for name in ("rule", "rest", "sweeps", "releases", "ends", "blur", "clicks", "changed", "sent", "refused", "live"):
+    for name in ("rule", "rest", "gutter", "joins", "sweeps", "releases", "ends", "blur", "clicks", "changed", "sent", "refused", "live"):
         a = seen.get(name)
         check(f"pane drag: control: the step answered ({name})", bool(runs(name)) and "error" not in a,
               a.get("error") if isinstance(a, dict) else "no answer")
@@ -12094,9 +12228,23 @@ def scenario_pane_drag():
     check("pane drag: every row is the same height, of one page or of several", len(heights) == 4 and len(set(heights.values())) == 1,
           heights)
 
+    # A page's copy has its middle at the pointer's x, held inside the
+    # list's content box: near the pane's left or right edge it stops at
+    # the edge instead of hanging off it (where it lands still reads the
+    # pointer's x, not the copy's).
+    def held(o):
+        w = o["copy"][2]
+        lb = o.get("lb") or [float("-inf"), float("inf")]
+        return min(max(o["at"][0], lb[0] + w / 2), max(lb[0] + w / 2, lb[1] - w / 2))
+
+    HELD = []
+
     # Sweeps.
+    SIDEWAYS = {}
     for (name, src, first, step, n, places), r in zip(SWEEPS, runs("sweeps") or [None] * len(SWEEPS)):
         ops = (r or {}).get("ops") or []
+        srcbox = next((p["box"] for x in rest for p in x["pills"] if p["name"] == src), None) if src.startswith("pill") \
+            else next((x["box"] for x in rest if x["name"] == "row " + src.split()[1]), None)
         errs = [o.get("errors") for o in ops if o.get("errors")]
         moves = ops[2:2 + 4 * n + 2 * extra(name)]
         down = [o for o in moves[0:2 * n:2]]
@@ -12124,23 +12272,155 @@ def scenario_pane_drag():
         if len(want) > 1 and len(down) == n and len(back) == n + extra(name):
             ax = 0 if step[0] else 1
             gaps = []
+            if ax == 0:
+                # Sideways: the placeholder's place is the portion of the
+                # row the copy's middle is in, changing only past a
+                # boundary by more than BAND. Each change, forward and back,
+                # comes at the first 1 px step that takes the copy's middle
+                # past its boundary by more than BAND, the step before it
+                # not; the first change after about half a pill.
+                w = round(srcbox[2]) if srcbox else None
+                fwd0 = next((o["at"][0] for o in down if o["rows"] == want[1]), None)
+                travel = None if fwd0 is None or len(ops) < 2 or not ops[0].get("at") else abs(fwd0 - ops[0]["at"][0])
+                SIDEWAYS[name] = (travel, w)
+                check(f"pane drag, sweep, {name}: the first change sideways comes after about half a pill of travel",
+                      bool(travel and w) and 0.4 * w <= travel <= 0.6 * w + 6, (travel, w))
+                own = next((x for x in rest if any(p["name"] == src for p in x["pills"])), None)
+                lo, hi = (row_span(own) if own else (None, None))
+                slots = len(own["pills"]) if own else 0
+                cm = lambda o: o["copy"][0] + o["copy"][2] / 2 if o.get("copy") else None  # noqa: E731
+                idx = [next((i for i, pg in enumerate(r.split(":", 1)[1].split("|")) if pg.startswith("*")), None)
+                       for r in (next((r for r in lay if "*" in r), "") for lay in want)]
+                bad = []
+                for seq, pairs in ((down, [(k, k + 1) for k in range(len(want) - 1)]),
+                                   (back, [(k + 1, k) for k in range(len(want) - 1)])):
+                    for fr, to in pairs:
+                        i = next((j for j, o in enumerate(seq) if o["rows"] == want[to]), None)
+                        if i is None or lo is None:
+                            bad.append((fr, to, "not seen"))
+                            continue
+                        prev = seq[i - 1] if i > 0 else (ops[1] if seq is down else down[-1])
+                        a_, b_ = idx[fr], idx[to]
+                        edge = lo + max(a_, b_) * (hi - lo) / slots
+                        now, was = cm(seq[i]), cm(prev)
+                        ok = (was <= edge + BAND < now) if b_ > a_ else (now < edge - BAND <= was)
+                        if not ok:
+                            bad.append((fr, to, round(was, 1), round(now, 1), round(edge, 1)))
+                check(f"pane drag, sweep, {name}: each change, forward and back, comes at the first 1 px step that takes the copy's "
+                      f"middle more than BAND ({BAND} px) past the boundary of its row's portions (the portion rule)",
+                      bool(own) and not bad, bad)
             for k in range(len(want) - 1):
                 fwd = next((o["at"][ax] for o in down if o["rows"] == want[k + 1]), None)
                 rev = next((o["at"][ax] for o in back if o["rows"] == want[k]), None)
                 gaps.append(None if fwd is None or rev is None else abs(fwd - rev))
-            check(f"pane drag, sweep, {name}: each change back comes at least 10 px past where it changed (hysteresis)",
-                  all(gp is not None and gp >= 10 for gp in gaps), gaps)
-        offs = {(round(o["copy"][0] - o["at"][0]), round(o["copy"][1] - o["at"][1])) for o in down + back if o.get("copy") and o.get("at")}
+            # Up and down 10 px or more; sideways twice BAND (past the
+            # boundary by BAND one way, then by BAND the other).
+            least = 10 if ax == 1 else 2 * BAND
+            check(f"pane drag, sweep, {name}: each change back comes at least {least} px past where it changed (hysteresis)",
+                  all(gp is not None and gp >= least for gp in gaps), gaps)
+        moving = [o for o in down + back if o.get("copy") and o.get("at")]
         d1 = (ops[1].get("drawn") if len(ops) > 1 else None) or []
-        srcbox = next((p["box"] for x in rest for p in x["pills"] if p["name"] == src), None) if src.startswith("pill") \
-            else next((x["box"] for x in rest if x["name"] == "row " + src.split()[1]), None)
-        sizes = {(round(o["copy"][2]), round(o["copy"][3])) for o in down + back if o.get("copy")}
-        check(f"pane drag, sweep, {name}: the copy follows the pointer at the place it was grabbed, at the source's size",
-              len(offs) == 1 and bool(srcbox) and sizes == {(round(srcbox[2]), round(srcbox[3]))}, (offs, sizes, srcbox))
+        if src.startswith("grip"):
+            offs = {(round(o["copy"][0] - o["at"][0]), round(o["copy"][1] - o["at"][1])) for o in moving}
+            sizes = {(round(o["copy"][2]), round(o["copy"][3])) for o in moving}
+            check(f"pane drag, sweep, {name}: the row's copy follows the pointer at the place it was grabbed, at the row's size",
+                  len(offs) == 1 and bool(srcbox) and sizes == {(round(srcbox[2]), round(srcbox[3]))}, (offs, sizes, srcbox))
+        else:
+            # A page's copy is fitted to the row it is over: as wide as the
+            # placeholder's slot (the row's content split into its places,
+            # the page's among them), its middle at the pointer's x; up and
+            # down, the grab's offset and the pill's height.
+            centre = [(o["at"][0], round(o["copy"][0] + o["copy"][2] / 2, 2)) for o in moving
+                      if abs(o["copy"][0] + o["copy"][2] / 2 - held(o)) > 0.5]
+            check(f"pane drag, sweep, {name}: the copy's middle is at the pointer's x, held inside the list, at every move",
+                  bool(moving) and not centre, centre[:4])
+            HELD.extend(o for o in moving if abs(held(o) - o["at"][0]) > 0.5)
+            fit = [(o["ph"]["n"], round(o["copy"][2], 1), round(o["ph"]["box"][2], 1), round(slot_width(o["ph"]["row"], o["ph"]["n"]), 1))
+                   for o in moving if not o.get("ph") or abs(o["copy"][2] - o["ph"]["box"][2]) > 1
+                   or abs(o["copy"][2] - slot_width(o["ph"]["row"], o["ph"]["n"])) > 1]
+            places = sorted({o["ph"]["n"] for o in moving if o.get("ph")})
+            print(f"pane drag, sweep, {name}: the places of the rows the copy was over:", places)
+            check(f"pane drag, sweep, {name}: the copy is as wide as the page's slot in the row it is over, within 1 px, at "
+                  "every move", bool(moving) and not fit, fit[:4])
+            vert = {round(o["copy"][1] - o["at"][1], 1) for o in moving}
+            hs = {round(o["copy"][3]) for o in moving}
+            check(f"pane drag, sweep, {name}: up and down, the copy keeps the grab's offset from the pointer, at the pill's height",
+                  len(vert) == 1 and bool(srcbox) and hs == {round(srcbox[3])}, (vert, hs, srcbox))
         check(f"pane drag, sweep, {name}: while held, every row is the height it was, the placeholder the pill's height",
               bool(d1) and {round(x["box"][3]) for x in d1} == set(heights.values())
               and {round(p["box"][3]) for x in d1 for p in x["pills"]} <= pill_h, ([round(x["box"][3]) for x in d1], pill_h))
         check(f"pane drag, sweep, {name}: no errors in the pane", not errs, errs[:2])
+
+    print("pane drag: sideways, the travel to the first change and the pill's width:", SIDEWAYS)
+
+    # Joining a pair: the third the copy's middle is in, kept while in e8.
+    e8r = next((x for x in rest if x["name"] == "row e8"), None)
+    jr = runs("joins")
+    pts = seen.get("join-points") or []
+    check("pane drag, joins: control: the points across e8 were taken from the rows as drawn", len(pts) == 7, pts)
+    landed = {}
+    for i, ((sname, src, _, _, _, _), (pname, _)) in enumerate((s_, p_) for s_ in JOIN_SRC for p_ in pts):
+        ops = (jr[i] if i < len(jr) else {}).get("ops") or []
+        page = src.split()[1]
+        inside = [o for o in ops if any(r.startswith("e8:") and "*" + page in r for r in o.get("rows") or [])]
+        got = None
+        if inside and e8r and inside[0].get("copy"):
+            lo, hi = row_span(e8r)
+            c = inside[0]["at"][0]
+            want_at = min(2, max(0, int((c - lo) // ((hi - lo) / 3))))
+            pages = ["e9", "e11"]
+            pages.insert(want_at, "*" + page)
+            row = "e8:" + "|".join(pages)
+            seen_rows = [next(r for r in o["rows"] if r.startswith("e8:")) for o in inside]
+            got = next((k for k, pg in enumerate(seen_rows[0].split(":", 1)[1].split("|")) if pg == "*" + page), None)
+            landed.setdefault(pname, {})[sname] = got
+            check(f"pane drag, join e8, {sname}, {pname}: it lands in the third of e8 the pointer's x is in "
+                  f"(place {want_at}), and stays there while it is in e8",
+                  all(r == row for r in seen_rows), (round(c - lo, 1), round(hi - lo, 1), seen_rows[:1], sorted(set(seen_rows))))
+            third = slot_width(e8r["box"], 3)
+            off = [(round(o["at"][0], 1), [round(v, 1) for v in o["copy"]]) for o in inside
+                   if abs(o["copy"][0] + o["copy"][2] / 2 - held(o)) > 0.5 or abs(o["copy"][2] - third) > 1]
+            HELD.extend(o for o in inside if abs(held(o) - o["at"][0]) > 0.5)
+            check(f"pane drag, join e8, {sname}, {pname}: while in e8 its copy is a third of e8 wide ({third:.1f} px, within 1 px), "
+                  "its middle at the pointer's x", not off, off[:3])
+        else:
+            check(f"pane drag, join e8, {sname}, {pname}: it joins e8", False, [o.get("rows") for o in ops[-3:]])
+        errs = [o.get("errors") for o in ops if o.get("errors")]
+        check(f"pane drag, join e8, {sname}, {pname}: no errors in the pane", not errs, errs[:2])
+    for pname, by in landed.items():
+        check(f"pane drag, join e8, {pname}: wherever it was grabbed, and from a row of one or of three, it lands in the same place",
+              len(by) == len(JOIN_SRC) and len(set(by.values())) == 1, by)
+    # Control: the grabs near an end are far enough from the pill's middle
+    # (more than a third of e8) that a copy held at the grab's offset would
+    # have its middle in another third.
+    grabs = {}
+    for sname, src, fx, *_ in JOIN_SRC:
+        b = next((p["box"] for x in rest for p in x["pills"] if p["name"] == src), None)
+        grabs[sname] = round(abs(fx - 0.5) * b[2], 1) if b else None
+    third_span = (row_span(e8r)[1] - row_span(e8r)[0]) / 3 if e8r else None
+    check("pane drag, joins: control: e1 grabbed near its left end and e13 near its right end, each more than a third of e8 "
+          "from its pill's middle", bool(third_span) and all(grabs[JOIN_SRC[k][0]] and grabs[JOIN_SRC[k][0]] > third_span
+                                                              for k in (1, 2)), (grabs, third_span))
+
+    print("pane drag: moves where the copy was held at the list's edge:", len(HELD))
+    check("pane drag: control: some moves put a page's copy against the list's edge (so holding it inside was exercised)",
+          bool(HELD), len(HELD))
+
+    # The scroll bar: the rows as wide whether the list overflows or not.
+    gops = (runs("gutter") or [{}])[0].get("ops") or []
+    if len(gops) == 2:
+        calm, full_ = gops
+        wa = {r["name"]: round(r["box"][2], 1) for r in calm.get("drawn") or []}
+        wb = {r["name"]: round(r["box"][2], 1) for r in full_.get("drawn") or []}
+        lc, lf = calm.get("list") or [0] * 4, full_.get("list") or [0] * 4
+        print("pane drag: the scroll bar: scrollbar-gutter known:", calm.get("gutter"), "list at rest / overflowing "
+              "[clientWidth, offsetWidth, clientHeight, scrollHeight]:", lc, lf)
+        check("pane drag, scroll bar: control: the list overflows once made taller, and its scroll bar then takes room "
+              "(a classic scroll bar)", lf[3] > lf[2] and lf[1] - lf[0] >= 10, (lc, lf))
+        check("pane drag, scroll bar: every row is as wide when the list overflows as when it doesn't",
+              bool(wa) and wa == wb, (wa, wb))
+    else:
+        check("pane drag, scroll bar: the run's two steps answered", False, gops)
 
     # Releases: what is shown is what is sent.
     rr = runs("releases")
