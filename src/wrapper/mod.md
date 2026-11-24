@@ -201,6 +201,8 @@ leaving it, and, on macOS only, a refused page's view put back by WebKit
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FullScreen {
+    #[allow(dead_code)]
+    Asked,
     Entered,
     Left,
     #[allow(dead_code)]

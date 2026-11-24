@@ -4266,6 +4266,7 @@ impl Browser {
                     self.push_bar("");
                 }
             }
+            wrapper::FullScreen::Asked => {}
             wrapper::FullScreen::Refused => {
                 let held = self.running.get(id).is_some_and(|r| wrapper::has_keyboard(r.view()));
                 self.arrange_for(held);
@@ -6275,8 +6276,17 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
                 log_rects(&view.view, "settings-rects", message.as_str().unwrap_or("").to_string(), None);
             }
         }
+        "full-screen-asked" => {
+            if let Some(id) = message.as_str() {
+                browser.full_screen_changed(id, wrapper::FullScreen::Asked);
+            }
+        }
         "full-screen-refused" => {
             if let Some(id) = message.as_str() {
+                if let Some(running) = browser.running.get(id) {
+                    wrapper::focus(running.view());
+                    testlog::event!("full-screen-handback", { "entry": id, "keyboard": wrapper::has_keyboard(running.view()) });
+                }
                 browser.full_screen_changed(id, wrapper::FullScreen::Refused);
             }
         }

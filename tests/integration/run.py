@@ -13963,6 +13963,9 @@ def scenario_fullscreen_focus():
             check(f"late full screen ({case}): control: the shown, focused page's late request is granted, "
                   f"the main window full screen, no second window", granted and entered and r["fs"]
                   and list(r["wins"]) == [main], (reps, r["wins"]))
+            check(f"late full screen ({case}): control: the X server's reports of the main window's geometry are "
+                  f"recorded: one of them is the whole screen", any(how == "reported" for _, how, _ in r["full"]),
+                  r["full"])
             check(f"late full screen ({case}): control: Esc leaves, the main window no longer full screen",
                   "/report/fsd-state?in=0&n=A" in reps and not r["fs_after"], (reps, r["wins_after"]))
             continue
@@ -13996,18 +13999,24 @@ def scenario_fullscreen_focus():
 
 
 def scenario_fullscreen_refused_keyboard():
-    """D20, macOS's `Refused` (main.md, "Full screen"): once WebKit has put
-    a refused page's view back, the browser arranges the views again, and
-    takes the keyboard from wherever it is only if the refused view holds
-    it. Linux never reports `Refused` (its refused view never leaves its
-    place), so the live step ["full-screen-refused", page] hands main the
-    report as macOS's watch would; the watch itself isn't run. With the
-    keyboard in the address field (Ctrl+L), a refusal leaves it there: no
-    `focus` is logged, and the bar alone has the keyboard after. With the
-    keyboard in the page (a click on it), the page named is given the
-    keyboard as it is arranged (`focus` logged), and keeps it. Controls:
-    each case's keyboard is where it should be before the step, and the
-    step was handled (an arrangement after it)."""
+    """D20, macOS's `Asked` and `Refused` (main.md, "Full screen"): the
+    browser notes where the keyboard is as a page's full-screen request is
+    first seen, and once WebKit has put the refused page's view back, it
+    arranges the views again and gives the keyboard back to where it was
+    then. WebKit hands the keyboard to the refused view as it puts it back,
+    so where the keyboard is at `Refused` says nothing of where the user
+    was. Linux reports neither (its refused view never leaves its place),
+    so the live steps hand main the reports as macOS's watch would:
+    ["full-screen-asked", page], then ["full-screen-refused", page], which
+    first gives the page's view the keyboard as WebKit's handback does; the
+    watch itself isn't run. With the keyboard in the address field
+    (Ctrl+L) as the request is seen, the refusal gives it back to the bar:
+    no page is focused, and the bar alone has the keyboard after. With the
+    keyboard in the page (a click on it), the page is given the keyboard as
+    it is arranged (`focus` logged), and keeps it. Controls: each case's
+    keyboard is where it should be before the steps, the handback gave the
+    refused view the keyboard, and the refusal was handled (an arrangement
+    after it)."""
     data = WORK / f"fs-refused-keys-{time.time_ns()}"
     write_rows(data, [("e2", ("e1", "http://localhost:8080/bright?n=A", "page"), None)])
     seen = {}
@@ -14015,7 +14024,10 @@ def scenario_fullscreen_refused_keyboard():
 
     def refused(st, label):
         seen[f"{label} before"] = focus_probe(st, f"{label}: before")
+        st.send("full-screen-asked", "e1")
         t = st.send("full-screen-refused", "e1")
+        back = logged(lambda e: e["event"] == "full-screen-handback", f"{label}: the handback", after=t)
+        seen[f"{label} handback"] = bool(back) and back["detail"].get("keyboard") is True
         seen[f"{label} arranged"] = bool(logged(lambda e: e["event"] == "arrange", f"{label}: the views arranged", after=t))
         seen[f"{label} after"] = focus_probe(st, f"{label}: after")
         seen[f"{label} focus"] = [e["detail"] for e in events(latest_log(before)) if e["event"] == "focus" and e["t"] >= t]
@@ -14037,13 +14049,16 @@ def scenario_fullscreen_refused_keyboard():
 
     steps_run(None, with_setup([("pane", {"type": "select", "row": "e2"})], drive), data_dir=data)
     for label, holder in (("page", "e1"), ("bar", "bar")):
-        check(f"refused full screen ({label}): control: the keyboard is in {holder} before the refusal, "
-              f"and the refusal was handled", (seen.get(f"{label} before") or {}).get("keyboard") == holder
-              and seen.get(f"{label} arranged"), (seen.get(f"{label} before"), seen.get(f"{label} arranged")))
-    check("refused full screen (page): the refused view held the keyboard, so the page is given it, and keeps it",
+        check(f"refused full screen ({label}): control: the keyboard is in {holder} before the request, the "
+              f"handback gave the refused view the keyboard, and the refusal was handled",
+              (seen.get(f"{label} before") or {}).get("keyboard") == holder
+              and seen.get(f"{label} handback") and seen.get(f"{label} arranged"),
+              (seen.get(f"{label} before"), seen.get(f"{label} handback"), seen.get(f"{label} arranged")))
+    check("refused full screen (page): the keyboard was in the page as it asked, so the page is given it, and keeps it",
           any(f.get("page") == "e1" for f in seen.get("page focus", []))
           and (seen.get("page after") or {}).get("keyboard") == "e1", (seen.get("page focus"), seen.get("page after")))
-    check("refused full screen (bar): the keyboard stays in the address field: nothing is focused, the bar has it",
+    check("refused full screen (bar): the keyboard was in the address field as the page asked, so it goes back "
+          "there: no page is focused, the bar has it",
           seen.get("bar focus") == [] and (seen.get("bar after") or {}).get("keyboard") == "bar",
           (seen.get("bar focus"), seen.get("bar after")))
 
