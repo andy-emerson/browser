@@ -2174,8 +2174,9 @@ it is in WebKit's window. The manual check's full-screen steps 59 to 61
 and 62's Esc passed on a Mac (M5's session of 2026-11-21) with an
 earlier refusal, which turned the setting off for pages without the
 focus; none of the Mac's full-screen steps has been run with the refusal
-below; 65 (a video's own full screen) has been run only as far as F11's
-two stages (under `fix_insets`, below); and 62's switch to
+below; 65 (a video's own full screen) has been run with `fix_insets`
+(below; the record's request 78, 2026-11-24) and filled the screen in
+one stage, twice; and 62's switch to
 the main window and 66 have not been run at all.
 
 **Only the shown, focused page.** Element full screen stays on in every
@@ -2294,7 +2295,7 @@ at state 1 and at the notification the
 view, in WebKit's window, is [0, 0, 3440, 1440], and so is the window's
 frame. As the view gets there it is also given fixed obscured insets
 (`fix_insets`, below), meant to keep the page from filling the screen
-in two stages (M5's F11; unchecked on a Mac's screen).
+in two stages (M5's F11; seen in one stage on a Mac's screen, request 78).
 
 A dialog's drag shield (`Over`, under "Dialogs"), a sibling of the
 view, follows the view into WebKit's window and back
@@ -2597,18 +2598,18 @@ the main window. There is no public way to hand the adjustment back to
 WebKit, so the view keeps fixed insets of 0 from its first full screen
 on. In the main window that is what the adjustment gives: tao's window
 has no full-size content view (tao 0.37.2, by reading), so there is no
-automatic inset there to lose. Unchecked on a Mac's screen: all of
-`fix_insets` until the next run. The debug log can show only part of
-it. Its `obscured_top` reads the view's pending value, so at the state-1
-event it is 0 by construction; 0 at the later events (the view's frame
-changes, `NSWindowDidResizeNotification` and
-`NSWindowDidEnterFullScreenNotification`) shows the automatic adjustment
-stayed off, while `view_safe_top` should still be 32 until the window is
-in full screen (the fix leaves AppKit's safe area as it is). The log
-can't show whether 32 or 1 ever reached the page; a probe in the page
-that records `innerHeight` at each animation frame can, and should see
-only the screen's full height from the first frame in WebKit's window,
-with the page filling the screen in one stage.
+automatic inset there to lose. Seen on a Mac (request 78, 2026-11-24, a
+video's own full screen entered twice on a 3440 × 1440 screen): the page
+filled the screen in one stage, sat flush in the main window after Esc,
+and did so again on the second entry, as the Human watched; in the
+debug log `obscured_top` was 0 at every event of both entries, while
+`view_safe_top` was still 32 until `NSWindowDidEnterFullScreenNotification`
+(the fix leaves AppKit's safe area as it is), and the main window came
+back to the same frame after each exit. The log reads the view's pending
+value, so at the state-1 event 0 is by construction; that 32 or 1 never
+reached the page is seen on screen, not measured (a probe in the page
+recording `innerHeight` at each animation frame would measure it).
+Unchecked: macOS 14 and 15.
 
 ```rust
 fn fix_insets(webview: &WKWebView) {
