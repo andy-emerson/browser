@@ -7200,6 +7200,50 @@ TERMINAL_KEYS = [
 ]
 
 
+def scenario_terminal_ready_panel():
+    """M5's review (B4): a terminal's page saying it is ready gives it the
+    keyboard (O16) only if nothing of ours over it has the keyboard. New,
+    then the launcher's Terminal button; as soon as the terminal's view is
+    built, before its page has loaded, the downloads panel is opened (the
+    bar's toggle-downloads), taking the keyboard. Then the terminal's page
+    says it is ready: the panel keeps the keyboard, so a real Escape closes
+    it, and the terminal isn't handed the keyboard while it is open. The
+    order (the panel open before the page ready) is a control: the run
+    can't choose it, and says so if it came the other way. Fails on the
+    code before the fix: the ready terminal took the keyboard, and Escape
+    went to it."""
+    o = {}
+
+    def drive(st):
+        if not (window_id() and bar_ready()):
+            return
+        opened = make_terminal(st, "e1")
+        if not opened:
+            return
+        t = time.time()
+        if not handled(st, "bar", {"type": "toggle-downloads"}):
+            return
+        o["panel"] = logged(lambda e: e["event"] == "downloads-focus", "the panel to have the keyboard", after=t)
+        o["ready"] = logged(is_event("terminal-ready", entry="e1"), "the terminal ready", after=opened["t"])
+        if not (o["panel"] and o["ready"]):
+            return
+        # The ready is handled (the keyboard given or not) as it is logged.
+        te = o["t escape"] = time.time()
+        xdo("key", "Escape")
+        o["closed"] = logged(lambda e: e["event"] == "downloads" and e["detail"]["open"] is False,
+                             "the panel closed by Escape", after=te)
+    steps_run(None, drive)
+    label = "terminal ready, the panel open"
+    panel, ready = o.get("panel"), o.get("ready")
+    check(f"{label}: control: the panel had the keyboard before the terminal's page was ready",
+          bool(panel) and bool(ready) and panel["t"] < ready["t"], (panel and panel["t"], ready and ready["t"]))
+    taken = [e["detail"] for e in events(CURRENT.get("log")) if panel and e["event"] == "focus"
+             and e["detail"].get("page") == "e1" and e["t"] >= panel["t"] and e["t"] < (o.get("t escape") or 0)]
+    check(f"{label}: the ready terminal isn't handed the keyboard while the panel is open", bool(panel) and taken == [],
+          taken)
+    check(f"{label}: ... so a real Escape still closes the panel", bool(o.get("closed")))
+
+
 def scenario_keys_terminal():
     """M5 part 2 T4 (D166): the terminal gets every key while it holds the
     keyboard, the browser's reserved ones included. Ctrl+W deletes a word
@@ -25131,6 +25175,7 @@ SCENARIOS = {
     "pane-select-keys": scenario_pane_select_keys,
     "keys": scenario_keys,
     "keys-terminal": scenario_keys_terminal,
+    "terminal-ready-panel": scenario_terminal_ready_panel,
     "keys-click-terminal": scenario_keys_click_terminal,
     "open-behind": scenario_open_behind,
     "find": scenario_find,
