@@ -2287,9 +2287,17 @@ enters full screen with AppKit's own `toggleFullScreen:`; unchecked on a
 Mac), whichever finds the view in WebKit's window first: WebKit's
 source sets the entering state after the view is moved, but that order
 isn't documented. Both follow the engine, and no clock is involved.
-Unchecked on a Mac: all of it; that the page now fills the screen in
-one stage as full screen begins (the manual check's step 65, a video's
-own full screen).
+This did not remove the two stages: seen on a Mac (build 1886189, the
+manual check's step 65, a video's own full screen), the page still first
+fills the screen less a strip at the top, then all of it. So the cause
+above is unproven, and F11 stays open with other candidates, none of
+them checked: WebKit's window itself first sized short of the screen's
+top (the menu bar's height, or the safe area below a camera housing)
+and grown at the end of the move into its Space; the page's content
+laid out short of the top for a while (a top inset from the window's
+content layout rect or safe area); or the page in the web process
+drawn at its old size until it lays out again. Which it is shows in
+the debug log (below).
 
 A dialog's drag shield (`Over`, under "Dialogs"), a sibling of the
 view, follows the view into WebKit's window and back
@@ -2407,6 +2415,25 @@ impl Container {
     }
 }
 ```
+
+**What the log records (F11).** With the test log on, the watch also
+records the geometry of each step, as `full-screen-frames`: at each
+change of the state, at `NSWindowWillEnterFullScreenNotification`, and,
+while the state isn't 0, at each change of the view's frame and each
+resize and entry into full screen of the view's window (`watch_frames`,
+whose observers are made only when the log is on, and removed with the
+watch). Each event (`log_frames`) names what prompted it and gives the
+state; whether the view is in the main window; the view's frame,
+autoresizing mask and top safe-area inset; its superview's bounds; and
+its window's number, frame, content layout rect, full-screen style bit
+and screen (frame, visible frame and top safe-area inset), all in
+AppKit's points, y up. Read in order from `Asked` to state 2, they tell
+the candidates apart: a window frame short of the screen's height that
+grows later points at WebKit's window; a view frame short of its
+superview's bounds, at the view's size; a view, superview and window
+all the screen's size from the start, at the page's own layout or
+drawing, and the content layout rect and the safe-area insets show
+whether an inset is involved.
 
 ```rust
 fn watch_frames(
