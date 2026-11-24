@@ -2325,9 +2325,12 @@ fn set_url_refuses_an_empty_url() {
 ```
 
 A title is trimmed, then set; the same title again, with or without the
-spaces, is no change. A title that is empty after trimming is ignored, and
-the page keeps its old one. This fails if the title is compared before
-trimming, or if a blank title replaces a real one.
+spaces, is no change. A title that is empty after trimming says the page
+now has none (the engine reports one when a page with no title commits
+over a titled one), so the old title goes; a second blank is no change.
+This fails if the title is compared before trimming, or if a blank title
+leaves the old page's title in place (the pill that read "Full s…" over
+`about:blank`, the Mac, 2026-11-24).
 
 ```rust
 #[test]
@@ -2338,8 +2341,10 @@ fn set_title_trims_and_only_a_new_value_changes_it() {
     assert!(!saves(&mut n, |n| n.set_title("e2", "Docs")));
     assert!(!saves(&mut n, |n| n.set_title("e2", "\tDocs\n")));
     for blank in ["", "   ", "\n\t "] {
-        assert!(!saves(&mut n, |n| n.set_title("e2", blank)), "{blank:?}");
-        assert_eq!(title_of(&n, "e2"), "Docs");
+        assert!(saves(&mut n, |n| n.set_title("e2", blank)), "{blank:?}");
+        assert_eq!(title_of(&n, "e2"), "", "{blank:?}");
+        assert!(!saves(&mut n, |n| n.set_title("e2", blank)), "{blank:?} again");
+        assert!(saves(&mut n, |n| n.set_title("e2", "Docs")));
     }
     assert!(saves(&mut n, |n| n.set_title("p1", "Terminal")));
     assert_eq!(title_of(&n, "p1"), "Terminal");

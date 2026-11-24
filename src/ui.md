@@ -1027,7 +1027,11 @@ pane needs its state again. An unknown id is no change. A URL over the limit is
 refused whole, not cut, and the page keeps its old one. So is an empty URL:
 a page that has an address keeps it. A title is trimmed
 and cut before it is compared, so a long title that keeps arriving counts as
-changed only once, and one that is empty after trimming is ignored. Both
+changed only once. One that is empty after trimming means the page has
+no title: the engine reports it when a page with none commits over a
+titled one (WebKit's title is the committed page's), so the old title
+goes and the pane shows the page's detail line in its place, as a
+browser's tab shows the address of a page with no title. Both
 find the page with an id, at any place of any row, with `page_mut`.
 
 ```rust
@@ -1045,7 +1049,7 @@ impl Navigator {
     pub fn set_title(&mut self, id: &str, title: &str) -> bool {
         let title = bounded_title(title);
         match self.page_mut(id) {
-            Some(p) if !title.is_empty() && p.title != title => {
+            Some(p) if p.title != title => {
                 p.title = title;
                 true
             }

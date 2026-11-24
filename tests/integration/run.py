@@ -21550,6 +21550,76 @@ def scenario_load_failures():
           nav is not None and [(p.get("id"), p.get("url")) for p in nav_pages(nav)] == [("e1", T9_PAGE)], nav)
 
 
+
+UNTITLED_PAGE = "data:text/html,untitled"
+
+
+def scenario_untitled_after_titled():
+    """M6 T11 (the Mac, 2026-11-24: a pill read "Full s…" over a page with
+    no title, its detail "Empty"): a page with no title that commits over
+    a titled one takes the old title away, so its pill reads its detail,
+    as a browser's tab shows the address of a page with no title. Rows
+    from a file, e2 (e1, /bright):
+
+    1. e1 loads /bright: its pill is titled "bright".
+    2. A load that fails before it commits (nothing on localhost:8999):
+       the error page shows over /bright, and e1's pill keeps "bright"
+       and localhost (the page under the error page; no title came while
+       nothing committed). Back leaves it.
+    3. A page with no title (a typed data: address) commits in e1: its
+       pill has no title, and its detail is "Empty", the line a page with
+       no host shows.
+
+    Fails on the code before T11 at 3: a blank title was ignored, so the
+    pill kept "bright" over the untitled page."""
+    label = "untitled-after-titled"
+    data = WORK / f"untitled-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", T9_PAGE, "page"), None)])
+    failed = "http://localhost:8999/"
+    s = {}
+
+    def pill(e):
+        return next(((p.get("title"), p.get("detail")) for p in pane_pages(e["detail"]) if p.get("id") == "e1"), None)
+
+    def pane_pill(want, what, after):
+        return logged(lambda e: e["event"] == "pane" and pill(e) == want, what, after=after)
+
+    def drive(st):
+        if not bar_ready():
+            return
+        t = time.time()
+        if not (handled(st, "pane", {"type": "select", "row": "e2"}) and finished(T9_PAGE, after=t)):
+            return
+        s["titled"] = pane_pill(("bright", "localhost"), "e1's pill titled bright", t)
+        if not s["titled"]:
+            return
+        s["t fail"] = st.send("bar", {"type": "navigate", "input": failed})
+        s["shown"] = logged(is_error_page("e1", failed), "the error page for the failed load", after=s["t fail"])
+        held = s["shown"] and logged(field_holds(failed), f"the bar to hold {failed}", after=s["shown"]["t"])
+        if not (held and bar_ran(held)):
+            return
+        s["t back"], s["gone"] = back_from_refusal(st, "e1", "the failed load")
+        if not (s["gone"] and bar_shows(T9_PAGE, after=s["gone"]["t"])):
+            return
+        t = st.send("bar", {"type": "navigate", "input": UNTITLED_PAGE})
+        s["t untitled"] = t
+        if not finished(UNTITLED_PAGE, after=t):
+            return
+        s["untitled"] = pane_pill(("", "Empty"), "e1's pill with no title, detail Empty", t)
+        s["end"] = time.time()
+
+    log = steps_run(None, drive, data_dir=data)
+    ev = events(log)
+    check(f"{label}: control: e1's pill is titled bright, with localhost", bool(s.get("titled")))
+    over = [pill(e) for e in ev if e["event"] == "pane" and s.get("t fail") and s.get("t back")
+            and s["t fail"] <= e["t"] < s["t back"]]
+    check(f"{label}: over a failed load's error page, e1's pill keeps bright and localhost (the page under it)",
+          bool(s.get("shown")) and all(p == ("bright", "localhost") for p in over), over)
+    after = [pill(e) for e in ev if e["event"] == "pane" and s.get("t untitled") and e["t"] >= s["t untitled"]]
+    check(f"{label}: a page with no title over a titled one: e1's pill has no title, its detail Empty",
+          bool(s.get("untitled")) and after[-1:] == [("", "Empty")], after)
+
+
 def pane_details(ev, a, b, page):
     """The detail line (the host) the pane was sent for `page` in each pane
     event in [a, b): what the navigator held for it then."""
@@ -25955,6 +26025,7 @@ SCENARIOS = {
     "notices": scenario_notices,
     "refusal-pages": scenario_refusal_pages,
     "load-failures": scenario_load_failures,
+    "untitled-after-titled": scenario_untitled_after_titled,
     "load-failure-new-row": scenario_load_failure_new_row,
     "load-failure-launcher": scenario_load_failure_launcher,
     "load-failure-reload": scenario_load_failure_reload,
