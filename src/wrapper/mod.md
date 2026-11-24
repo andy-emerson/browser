@@ -94,7 +94,7 @@ library's viewer is built on, so it is compiled into the library as
 can't depend on the binary, and so its tests run as unit tests.
 
 Both modules offer the same items, in the order above: `Container` (with
-its `build`, `outline`, `add_divider`, `set_focusable`, `on_command`,
+its `build`, `outline`, `arranging`, `add_divider`, `set_focusable`, `on_command`,
 `mark_keyboard` and `watch_full_screen`), `place`, `raise`, `Divider`
 (with its `place`), `build_content`, `created`, `on_click`, `watch_menus`, `on_dialog`, `guard_drags`, `take_drops`, `LOADS_FOLDERS`,
 `SavedContext` (with its `wry` and `clear`), `saved_context`, `forget_kept_icons`, `on_store_freed`,

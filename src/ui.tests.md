@@ -7538,6 +7538,57 @@ fn a_middle_click_or_a_ctrl_or_cmd_click_opens_behind() {
 }
 ```
 
+On macOS a link is opened behind only after a press or key in its view
+that could itself open one (`PressSeen`, M5's review R2). Each such
+press opens one link behind: two ⌘-clicks whose links the engine
+reports only after both presses open both, and a third link a page
+makes up after them, with no press between, is refused. A plain click,
+a Control click (the Mac's right click) or a ⌘-key that isn't Return
+(given as `Button::Other`) sets the count back to none, and so does the
+page being replaced (`clear`). A middle press and ⌘-Return each open
+one. This fails if a press opens two links, if a second quick press is
+lost, or if a press that can't open one, or a new page, leaves earlier
+ones standing.
+
+```rust
+#[test]
+fn a_link_opens_behind_once_per_press_that_could_open_it() {
+    let none = Mods::default();
+    let with = |m: &str| k(Key::Tab, m).mods;
+    let seen = PressSeen::default();
+    assert!(!seen.take(), "nothing seen yet");
+    seen.saw(System::Mac, Button::Left, with("cmd"));
+    assert!(seen.take(), "a ⌘-click");
+    assert!(!seen.take(), "a second link with no press between");
+    seen.saw(System::Mac, Button::Left, with("cmd"));
+    seen.saw(System::Mac, Button::Left, with("cmd"));
+    assert!(seen.take(), "the first of two quick ⌘-clicks, reported late");
+    assert!(seen.take(), "the second");
+    assert!(!seen.take(), "a third link with no press");
+    seen.saw(System::Mac, Button::Left, none);
+    assert!(!seen.take(), "a plain click");
+    seen.saw(System::Mac, Button::Left, with("cmd"));
+    seen.saw(System::Mac, Button::Left, with("cmd"));
+    seen.saw(System::Mac, Button::Left, with("ctrl"));
+    assert!(!seen.take(), "a Control click after ⌘-presses sets them back");
+    seen.saw(System::Mac, Button::Left, with("cmd"));
+    seen.saw(System::Mac, Button::Other, with("cmd"));
+    assert!(!seen.take(), "a ⌘-key that isn't Return sets it back");
+    seen.saw(System::Mac, Button::Left, with("cmd"));
+    seen.clear();
+    assert!(!seen.take(), "a new page sets it back");
+    seen.saw(System::Mac, Button::Middle, none);
+    assert!(seen.take(), "a middle press");
+    seen.saw(System::Mac, Button::Keyboard, with("cmd"));
+    assert!(seen.take(), "⌘-Return");
+    for _ in 0..10 {
+        seen.saw(System::Mac, Button::Left, with("cmd"));
+    }
+    assert!(seen.take() && seen.take(), "ten ⌘-clicks that opened nothing leave two in hand");
+    assert!(!seen.take(), "and no more");
+}
+```
+
 ### The menus (D180; M5 part 2 T9a)
 
 The menus are D180's on each system (`menus`), in the menu bar's order on

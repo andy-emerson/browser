@@ -4838,6 +4838,57 @@ pub fn opens_behind(system: System, button: Button, mods: Mods) -> bool {
 }
 ```
 
+Only the user opens a link behind (D96). Where the engine says whether
+the user made a link's action (WebKitGTK's `is_user_gesture`), that
+decides it; where it doesn't (WebKit on macOS publishes no such word),
+the platform counts the presses and keys it sees itself, in the view,
+before the engine does (M5's review, R2: the Human's ruling, option b;
+`macos.md`, "Opened behind only after a press"). `PressSeen` is that
+count, held by one view. Each press or key in the view is told to it
+(`saw`), with its button and modifiers: one that opens a link behind
+(`opens_behind`) adds one; any other (a plain click, a right click, a
+key that isn't the one that opens a link) sets it back to none. A link
+the engine then reports as opened behind is opened only if the count
+isn't none, and spends one (`take`), so each press opens at most one
+link, and two quick ⌘-clicks open both even if the engine reports the
+first after the second press. The view's page being replaced (its main
+frame's commit) sets it back to none too (`clear`), so a press left
+unspent on one page can't be spent by a page that replaces it. The count
+is held to `MAX_PRESSES_IN_HAND` (two): enough for two quick ⌘-clicks
+reported late, while a run of ⌘-clicks that open nothing (a web app's
+⌘-click to select, say) leaves the page at most two opens to spend.
+Limits, stated: a page that isn't replaced (a single-page app changing
+its address in place, or a page the user simply left for the bar) keeps
+its unspent presses until the next ordinary press or key in it; within
+that, a page can open at most two rows of its own. No time is kept
+(D57).
+
+```rust
+#[derive(Debug, Default)]
+pub struct PressSeen {
+    count: std::cell::Cell<u32>,
+}
+
+pub const MAX_PRESSES_IN_HAND: u32 = 2;
+
+impl PressSeen {
+    pub fn saw(&self, system: System, button: Button, mods: Mods) {
+        let count = if opens_behind(system, button, mods) { (self.count.get() + 1).min(MAX_PRESSES_IN_HAND) } else { 0 };
+        self.count.set(count);
+    }
+
+    pub fn take(&self) -> bool {
+        let count = self.count.get();
+        self.count.set(count.saturating_sub(1));
+        count > 0
+    }
+
+    pub fn clear(&self) {
+        self.count.set(0);
+    }
+}
+```
+
 ### The menus
 
 The menus holding the commands, D180's on each system (`menus`), each

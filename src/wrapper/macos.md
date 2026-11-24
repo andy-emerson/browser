@@ -13,29 +13,18 @@ WebKitGTK's filters (`viewer.md`). The block lists are downloaded with Foundatio
 `NSURLSession` (`fetch`).
 
 macOS is built and tested by the Human, not by the Agent (D49): this file
-isn't compiled where the rest is checked. The parts not yet checked on a
-Mac say so. What was seen on a Mac is in the Agent's record, `docs/plans/M5-mac-sessions.md`,
-which the notes below cite by session and manual-check step. The whole
-file last built on a Mac at M5's merge `50852f8`, with no warnings, and
-`cargo test` passed there (2026-11-22, the record's request 25). Since
-then M5 T26 removed two test-hooks probes (the anchoring trace and the
-dropped views' probe) and M5 T27 renamed the browser (the Objective-C
-classes' names, the full-screen content world, the `mako::` paths), and
-M5's F16 made the dividers ("The divider"). F16 was built on the Mac on
-2026-11-22 (`5cbbdd6`, clean, `cargo test` and Clippy passed), with the
-rename, and the Human checked the dividers by hand there. M5 part 2's T1
-then added the active viewer's outline (`OutlineView`), reading a view's
-background (`read_background`) and the tests' `has_keyboard`: none of
-that has been built on a Mac yet. Nor has T4's: the browser's commands
-in the menu bar ("The menu bar"), wry's navigation handler given here
-(`build_content`), and the front piece's answer to a navigation's action
-for a link opened behind (`behind_link`). T8's page icon ("A page's icon") was
-built on the Mac at `a8c9204`, with the coordinator's two fixes, and
-with its review round 2's fixes at `9e03a4a` (2026-11-23: built, `cargo
-test` passed, Clippy clean), though the icons haven't been seen on screen
-since round 2. Round 3's fixes (the icon cell held weakly, a failure
-leaving the shown icon and the kept file) are written on Linux and
-unbuilt.
+isn't compiled where the rest is checked. What was seen on a Mac is in
+the Agent's record, `docs/plans/M5-mac-sessions.md`, and the Human's
+manual-check results, which the notes below cite by session and step.
+The whole file, as of M5 part 2's `640cda9`, was built on a Mac (the
+record's requests 66 to 69, 2026-11-23: it built, and `cargo test` and
+Clippy passed, request 68). So "unchecked" below means built and not
+yet seen working on a Mac; a note says so where something was seen.
+The parts written after `640cda9` are unbuilt: M5's review fixes
+("Small helpers", the outline below the raised views and `raise`,
+"Opened behind only after a press", the full-screen view following
+WebKit's window and the dialog shield following the view, the overlays'
+accessibility hits, the browser's own menus without web search).
 
 The browser needs macOS 13 (Ventura) or later (D155): this file uses
 what macOS 13 has without asking whether it is there (the full-screen
@@ -43,10 +32,10 @@ state, under "Full screen"), and nothing older. The build declares it
 (`MACOSX_DEPLOYMENT_TARGET`, in `.cargo/config.toml`), which the binary
 records, so an older macOS refuses to start it.
 
-Nothing reports a content view's failed main-frame load here: WKWebView's
-navigation delegate belongs to wry, which reports only commits and finished
-loads (`build_content`). Whether a view is loading is WKWebView's own
-`isLoading` (`is_loading`).
+A content view's failed main-frame load is reported by the piece put in
+front of wry's delegates (`report_failure`, under "In front of wry's
+delegates"). Whether a view is loading is WKWebView's own `isLoading`
+(`is_loading`).
 
 ```rust
 use std::cell::{Cell, RefCell};
@@ -85,6 +74,85 @@ use wry::{WebView, WebViewBuilder, WebViewBuilderExtMacos, WebViewExtMacOS};
 use super::FullScreen;
 ```
 
+## Small helpers
+
+A few calls are made in several places below, each the same way.
+
+`content_view` is the window's content view (tao's `ns_view`), the view
+wry builds every web view into, and the one our own views (the outline,
+the dividers, the icons' hidden views) are put in.
+
+```rust
+fn content_view(window: &Window) -> Option<Retained<NSView>> {
+    unsafe { Retained::retain(window.ns_view().cast::<NSView>()) }
+}
+```
+
+`frame_in` is the AppKit frame, in `parent`'s coordinates, of a
+rectangle of the layout's, whose y runs down from the top, as wry's
+`set_bounds` places the web views (`window_position` in its
+`wkwebview/mod.rs`): in a view that isn't flipped, as tao's content view
+isn't, the frame's y is the parent's height less the rectangle's bottom.
+
+```rust
+fn frame_in(parent: &NSView, r: Rect) -> NSRect {
+    let (x, y, width, height) = (r.x as f64, r.y as f64, r.width as f64, r.height as f64);
+    let y = if parent.isFlipped() { y } else { parent.bounds().size.height - y - height };
+    NSRect::new(NSPoint::new(x, y), NSSize::new(width, height))
+}
+```
+
+`hold` makes `object` hold `value` (an associated object, retained,
+under the address of `key`, which nothing else uses), so `value` goes
+when `object` is freed; `let_go` clears it.
+
+```rust
+fn hold<T: Message, U: Message>(object: &T, key: &'static [u8; 1], value: &U) {
+    unsafe {
+        objc2::ffi::objc_setAssociatedObject(
+            (object as *const T).cast::<AnyObject>().cast_mut(),
+            key.as_ptr().cast(),
+            (value as *const U).cast::<AnyObject>().cast_mut(),
+            objc2::ffi::OBJC_ASSOCIATION_RETAIN,
+        );
+    }
+}
+
+fn let_go<T: Message>(object: &T, key: &'static [u8; 1]) {
+    unsafe {
+        objc2::ffi::objc_setAssociatedObject(
+            (object as *const T).cast::<AnyObject>().cast_mut(),
+            key.as_ptr().cast(),
+            std::ptr::null_mut(),
+            objc2::ffi::OBJC_ASSOCIATION_RETAIN,
+        );
+    }
+}
+```
+
+`run_in_world` runs a script of the browser's own in a page's main
+frame, in a content world of ours, by name (`worldWithName:`), which
+WebKit keeps apart from the page's, so the page's own script can't
+change what it calls (`evaluateJavaScript:inFrame:inContentWorld:completionHandler:`,
+macOS 11), and gives the result to `done`, if any.
+
+```rust
+type ScriptDone = block2::DynBlock<dyn Fn(*mut AnyObject, *mut NSError)>;
+
+fn run_in_world(mtm: MainThreadMarker, webview: &WKWebView, world: &str, script: &str, done: Option<&ScriptDone>) {
+    unsafe {
+        let world = objc2_web_kit::WKContentWorld::worldWithName(&NSString::from_str(world), mtm);
+        let _: () = msg_send![
+            webview,
+            evaluateJavaScript: &*NSString::from_str(script),
+            inFrame: std::ptr::null::<AnyObject>(),
+            inContentWorld: &*world,
+            completionHandler: done
+        ];
+    }
+}
+```
+
 ## The container
 
 The container is the window itself: every view is built as a child of it.
@@ -104,19 +172,19 @@ registered types, passes over it (as for `Over`, below; unchecked on a
 Mac). No other view is dimmed (D176); the dimming D56 described was never
 built on macOS.
 
-The downloads panel (D172) is drawn above the outline (the
-coordinator's ruling, T3): main raises the panel after the outline is
-set (`wrapper::raise`), so the outline, put on top here, goes back under
-it; there is nothing to leave out of its drawing (`keep_clear`, which
-Linux needs, does nothing here). Unchecked on a Mac.
+The views main keeps over the others (the find bar, the downloads
+panel, D172, and the popup: `raise`, below) are drawn above the outline
+(the coordinator's ruling, T3), so there is nothing to leave out of its
+drawing (`keep_clear`, which Linux needs, does nothing here).
 
 One outline view is made, the first time there is an outline, in the
-window's content view (tao's `ns_view`, the view wry builds every web
-view into). Each time the outline is set it is put above every other
-subview again, since a view built later (a new row's) goes on top, and
-its frame is set from the place: the layout's coordinates are from the
-top left, so where the content view isn't flipped (AppKit's default) y
-is counted up from its bottom. With no outline it is hidden. While the window is resized live, AppKit
+window's content view (`content_view`). Each time the outline is set it
+is put just above the topmost of the other views that main doesn't keep
+over the others (a view built later, a new row's, goes on top), and so
+below every view `raise` was given; it is moved only when it isn't
+there already, and it is the only view moved for it, so the panel under
+the keyboard is never moved as the focus changes (the review's M3). Its
+frame is set from the place (`frame_in`). With no outline it is hidden. While the window is resized live, AppKit
 moves it with the content view's top edge until the next arrangement
 places it again, so it doesn't lag behind the views it outlines: the
 margin that flexes is the one away from the top, which is the one below
@@ -147,10 +215,8 @@ impl Container {
     pub fn keep_clear(&self, _clear: [Option<Rect>; 3]) {}
 
     pub fn outline(&self, outline: Option<Outline>) {
-        use tao::platform::macos::WindowExtMacOS;
         let Some(mtm) = MainThreadMarker::new() else { return };
-        let parent: Option<Retained<NSView>> = unsafe { Retained::retain(self.window.ns_view() as *mut NSView) };
-        let Some(parent) = parent else { return };
+        let Some(parent) = content_view(&self.window) else { return };
         let mut held = self.outline.borrow_mut();
         let Some(o) = outline else {
             if let Some(view) = held.as_ref() {
@@ -159,22 +225,30 @@ impl Container {
             return;
         };
         let view = held.get_or_insert_with(|| OutlineView::new(mtm)).clone();
-        let height = parent.bounds().size.height;
-        let r = o.rect;
-        let flipped = parent.isFlipped();
-        let y = if flipped { r.y as f64 } else { height - r.y as f64 - r.height as f64 };
-        view.setAutoresizingMask(if flipped {
+        view.setAutoresizingMask(if parent.isFlipped() {
             NSAutoresizingMaskOptions::ViewMaxYMargin
         } else {
             NSAutoresizingMaskOptions::ViewMinYMargin
         });
-        view.setFrame(NSRect::new(NSPoint::new(r.x as f64, y), NSSize::new(r.width as f64, r.height as f64)));
+        view.setFrame(frame_in(&parent, o.rect));
         view.ivars().grey.set(o.grey);
         let ours: &NSView = &view;
-        let on_top = parent.subviews().lastObject().is_some_and(|top| std::ptr::eq(&*top, ours));
-        if !on_top {
+        let subviews: Vec<Retained<NSView>> = parent.subviews().iter().collect();
+        let under = subviews.iter().rposition(|s| !std::ptr::eq(&**s, ours) && !is_raised(s));
+        let in_place = match under {
+            Some(i) => subviews.get(i + 1).is_some_and(|s| std::ptr::eq(&**s, ours)),
+            None => subviews.first().is_some_and(|s| std::ptr::eq(&**s, ours)),
+        };
+        if !in_place {
             view.removeFromSuperview();
-            parent.addSubview_positioned_relativeTo(&view, objc2_app_kit::NSWindowOrderingMode::Above, None);
+            match under {
+                Some(i) => parent.addSubview_positioned_relativeTo(
+                    &view,
+                    objc2_app_kit::NSWindowOrderingMode::Above,
+                    Some(&*subviews[i]),
+                ),
+                None => parent.addSubview_positioned_relativeTo(&view, objc2_app_kit::NSWindowOrderingMode::Below, None),
+            }
         }
         view.setHidden(false);
         view.setNeedsDisplay(true);
@@ -183,7 +257,83 @@ impl Container {
 ```
 
 `OutlineView` draws its frame in its grey within its own bounds, and
-answers no hit.
+answers no hit, nor an accessibility hit (`accessibility_below`).
+
+**Overlays and accessibility.** Three views of ours lie over web views
+and answer no hit, so that the pointer reaches the page: the outline,
+over the active view's whole place; the drop target, over the whole bar
+and each launcher (`DropTarget`); and a dialog's drag shield, over its
+page (`DragShield`). None is an accessibility element (an `NSView`'s
+default), and none has children. But an assistive app (VoiceOver,
+following the pointer or a trackpad touch) asks the window for the
+element at a point on the screen (`accessibilityHitTest:`), and AppKit
+may answer that by the views' frames, as it finds a drag's destination,
+not by `hitTest:`; an overlay with no element of its own would then hand
+back only what is above it, a group with nothing to read, in place of
+the bar's buttons or the page (M5's F12, where VoiceOver read the bar as
+"a group" and found nothing inside it: whether this is its cause is
+unchecked). So each overlay answers an accessibility hit with the
+answer of the view under it at that point (`accessibility_below`): the
+shown sibling below it, in its superview, whose frame holds the point,
+or none; over a page with a dialog, the dialog's own panel (a native
+view inside the page's view, whose fields and buttons WebKit's own hit
+test, which answers for the page's content, could pass over) when the
+point is over it. And each overlay is taken out of the accessibility
+tree (`hidden_from_assistive`), so that an assistive app going through
+the window's elements one by one (VoiceOver's own keys) never meets it
+among the window's children. By reading, none of them was in that tree
+before (an `NSView` isn't an element by default, and these have no
+children to put there), so this makes explicit what was so already,
+and isn't expected to be F12's cause: the cause of its "a group" whose
+inside can't be reached is still not found by reading. Unchecked on a Mac: all of it.
+
+```rust
+fn accessibility_below(own: &NSView, point: NSPoint) -> *mut AnyObject {
+    let Some(parent) = (unsafe { own.superview() }) else { return std::ptr::null_mut() };
+    let window: *mut AnyObject = unsafe { msg_send![own, window] };
+    if window.is_null() {
+        return std::ptr::null_mut();
+    }
+    let in_window: NSPoint = unsafe { msg_send![window, convertPointFromScreen: point] };
+    let at = parent.convertPoint_fromView(in_window, None);
+    let subviews: Vec<Retained<NSView>> = parent.subviews().iter().collect();
+    let Some(mine) = subviews.iter().position(|s| std::ptr::eq(&**s, own)) else { return std::ptr::null_mut() };
+    let under = subviews[..mine].iter().rev().find(|s| {
+        let f = s.frame();
+        let within = at.x >= f.origin.x && at.x < f.origin.x + f.size.width && at.y >= f.origin.y && at.y < f.origin.y + f.size.height;
+        !s.isHidden() && within
+    });
+    let Some(view) = under else { return std::ptr::null_mut() };
+    if let Some(panel) = panel_of(view).filter(|p| !p.isHidden()) {
+        let on_panel = panel.convertPoint_fromView(in_window, None);
+        let b = panel.bounds();
+        let within = on_panel.x >= b.origin.x
+            && on_panel.x < b.origin.x + b.size.width
+            && on_panel.y >= b.origin.y
+            && on_panel.y < b.origin.y + b.size.height;
+        if within {
+            return unsafe { msg_send![&*panel, accessibilityHitTest: point] };
+        }
+    }
+    unsafe { msg_send![&**view, accessibilityHitTest: point] }
+}
+```
+
+`hidden_from_assistive` takes one of the overlays out of the
+accessibility tree: not an element (`setAccessibilityElement:` NO, an
+`NSView`'s default, said here so that no later default changes it), and
+hidden, with everything under it (`setAccessibilityHidden:` YES), so it
+is never one of its superview's accessibility children over the bar or
+a page.
+
+```rust
+fn hidden_from_assistive(view: &NSView) {
+    unsafe {
+        let _: () = msg_send![view, setAccessibilityElement: false];
+        let _: () = msg_send![view, setAccessibilityHidden: true];
+    }
+}
+```
 
 ```rust
 pub struct OutlineIvars {
@@ -209,6 +359,11 @@ define_class!(
         fn hit_test(&self, _point: NSPoint) -> *mut NSView {
             std::ptr::null_mut()
         }
+
+        #[unsafe(method(accessibilityHitTest:))]
+        fn accessibility_hit_test(&self, point: NSPoint) -> *mut AnyObject {
+            accessibility_below(self, point)
+        }
     }
 );
 ```
@@ -219,6 +374,7 @@ impl OutlineView {
         let view = mtm.alloc::<OutlineView>().set_ivars(OutlineIvars { grey: Cell::new(mako::ui::OUTLINE_ON_LIGHT) });
         let view: Retained<OutlineView> = unsafe { msg_send![super(view), initWithFrame: NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0))] };
         view.setWantsLayer(true);
+        hidden_from_assistive(&view);
         view
     }
 }
@@ -273,24 +429,80 @@ The views tile the window (`ui.md`), all but one: the downloads panel
 (D172) lies over the pages. AppKit draws a view's later subviews over its
 earlier ones, and wry adds each web view to the window's content view as
 it is built (`build_as_child`), so a page's view built after the panel's,
-which is made at launch, would cover it. `raise` moves a view to the
-front of its superview's subviews, above all its siblings, each time
-main shows the panel and each time the outline is set while it is shown
-(`draw_outline`, in `main.md`, after the outline view is put on top),
-after which main gives the panel the keyboard again, in case the
-reordering took its first responder: AppKit's `addSubview:positioned:relativeTo:` with
-no sibling named, which for a view already there only reorders it. The
+which is made at launch, would cover it. Main calls `raise` for the
+find bar, the panel and the popup each time it shows one and each time
+the outline is set while one is shown (`draw_outline`, in `main.md`:
+the outline first, then the find bar, the panel and the popup, in that
+order, each over the one before). `raise` remembers each view it is
+given (`RAISED`, held weakly), which the outline then stays below
+(above), and each view given since the arrangement began
+(`THIS_PASS`, emptied by `Container::arranging`, which main calls first
+in each arrangement). It moves the view to the front of its superview's
+subviews, above all its siblings, only if a sibling above it that is
+shown overlaps it and should be under it: a view `raise` was never given
+(a view built since, a new row's page, or a drop target laid over a
+launcher), or one given before it in this arrangement, which main
+wants under it (main raises the same views in the same order again
+after the outline is set, which finds them in place). AppKit's `addSubview:positioned:relativeTo:` with no
+sibling named, which for a view already there only reorders it. So in
+the usual case, the panel open while the focus moves, nothing is moved,
+and main's giving the panel the keyboard again after the raise finds it
+where it was; only the outline, our own view, moves. A raise that does
+move a view may take its first responder, which main gives back. The
 drop targets laid over the bar and a launcher (`Over`, under "Dialogs";
 "Taking drops on the launcher and the bar") are left where they are,
-over their own views, so the panel, raised after the launcher's, is over
-the launcher's too; it isn't over the bar. Unbuilt and unchecked on a Mac (M5 part 2, T3): that the
-reordering keeps the view's first responder and its page.
+over their own views. Unchecked on a Mac: that a move keeps the view's
+first responder and its page, and that the find bar, the panel and the
+popup stay over the outline and the pages, in that order.
 
 ```rust
+thread_local! {
+    static RAISED: RefCell<Vec<objc2::rc::Weak<NSView>>> = const { RefCell::new(Vec::new()) };
+    static THIS_PASS: RefCell<Vec<objc2::rc::Weak<NSView>>> = const { RefCell::new(Vec::new()) };
+}
+
+fn is_in(list: &[objc2::rc::Weak<NSView>], view: &NSView) -> bool {
+    list.iter().any(|r| r.load().is_some_and(|r| std::ptr::eq(&*r, view)))
+}
+
+fn is_raised(view: &NSView) -> bool {
+    RAISED.with(|raised| is_in(&raised.borrow(), view))
+}
+
 pub fn raise(view: &WebView) {
     let webview: Retained<NSView> = Retained::into_super(Retained::into_super(view.webview()));
-    if let Some(parent) = unsafe { webview.superview() } {
+    let ours: &NSView = &webview;
+    RAISED.with(|raised| {
+        let mut raised = raised.borrow_mut();
+        if !is_in(&raised, ours) {
+            raised.retain(|r| r.load().is_some());
+            raised.push(objc2::rc::Weak::from_retained(&webview));
+        }
+    });
+    let earlier: Vec<objc2::rc::Weak<NSView>> = THIS_PASS.with(|pass| {
+        let mut pass = pass.borrow_mut();
+        let at = pass.iter().position(|r| r.load().is_some_and(|r| std::ptr::eq(&*r, ours)));
+        let earlier = pass[..at.unwrap_or(pass.len())].to_vec();
+        if at.is_none() {
+            pass.push(objc2::rc::Weak::from_retained(&webview));
+        }
+        earlier
+    });
+    let Some(parent) = (unsafe { webview.superview() }) else { return };
+    let frame = webview.frame();
+    let covered = parent.subviews().iter().skip_while(|s| !std::ptr::eq(&**s, ours)).skip(1).any(|s| {
+        let both = objc2_foundation::NSIntersectionRect(s.frame(), frame);
+        let overlaps = !s.isHidden() && both.size.width > 0.0 && both.size.height > 0.0;
+        overlaps && (!is_raised(&s) || is_in(&earlier, &s))
+    });
+    if covered {
         parent.addSubview_positioned_relativeTo(&webview, objc2_app_kit::NSWindowOrderingMode::Above, None);
+    }
+}
+
+impl Container {
+    pub fn arranging(&self) {
+        THIS_PASS.with(|pass| pass.borrow_mut().clear());
     }
 }
 ```
@@ -301,12 +513,12 @@ A divider between two neighbouring pages of a row (D39, D177) is a strip
 in the window's content view, the view the web views are children of
 (`build_as_child`): an `NSView` of our own (`DividerStrip`) rather than a
 web view, which `place` puts over a rectangle, or hides. Main makes one
-for each place a divider can be, two for rows of three. Built and
-checked on a Mac (2026-11-22, the Human): the resize cursor shows over the
-strip and dragging it resizes the pages. Unchecked: rows of three (two
-dividers), full screen, a press in a window that isn't the key window, a
-live window resize, and the cursor while the pointer runs ahead of the
-strip over a web view.
+for each place a divider can be, two for rows of three. Checked on a
+Mac (2026-11-22, the Human): the resize cursor shows over the strip and
+dragging it resizes the pages; and rows of three (2026-11-23, the Human,
+by hand). Unchecked: full screen, a press in a window that isn't the key
+window, a live window resize, and the cursor while the pointer runs
+ahead of the strip over a web view.
 
 ```rust
 pub struct Divider {
@@ -468,8 +680,7 @@ doesn't drift until the next `place`.
 impl Container {
     pub fn add_divider(&self, on_drag: impl Fn(f64) + 'static, on_press: impl Fn() + 'static) -> Divider {
         let mtm = MainThreadMarker::new().expect("the dividers are made on the main thread");
-        let parent = unsafe { Retained::retain(self.window.ns_view().cast::<NSView>()) }
-            .expect("the window has a content view");
+        let parent = content_view(&self.window).expect("the window has a content view");
         let strip = mtm.alloc::<DividerStrip>().set_ivars(StripIvars { on_drag: Box::new(on_drag), on_press: Box::new(on_press) });
         let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0));
         let strip: Retained<DividerStrip> = unsafe { msg_send![super(strip), initWithFrame: frame] };
@@ -481,12 +692,8 @@ impl Container {
 }
 ```
 
-`place` sets the strip's frame from the layout's rectangle, whose y runs
-down from the top, as wry's `set_bounds` places the web views
-(`window_position` in its `wkwebview/mod.rs`): in a view that isn't
-flipped, as tao's content view isn't, the frame's y is the content
-view's height less the rectangle's bottom. Then the strip is shown and
-drawn again; `None` hides it.
+`place` sets the strip's frame from the layout's rectangle
+(`frame_in`). Then the strip is shown and drawn again; `None` hides it.
 
 ```rust
 impl Divider {
@@ -495,9 +702,7 @@ impl Divider {
             self.strip.setHidden(true);
             return;
         };
-        let (x, y, width, height) = (r.x as f64, r.y as f64, r.width as f64, r.height as f64);
-        let y = if self.parent.isFlipped() { y } else { self.parent.frame().size.height - y - height };
-        self.strip.setFrame(NSRect::new(NSPoint::new(x, y), NSSize::new(width, height)));
+        self.strip.setFrame(frame_in(&self.parent, r));
         self.strip.setHidden(false);
         self.strip.setNeedsDisplay(true);
     }
@@ -515,7 +720,8 @@ in front of wry's delegates (`front_delegates`, under "In front of wry's
 delegates"), so that its downloads are followed and a page closing its
 window is heard (`on_close`), a new page's view as well. The first view
 built also hooks the link menu of wry's view class, once for all views
-(`hook_link_menu`, under "Downloading from the link menu"). The front
+(`hook_link_menu`, under "Downloading from the link menu", if no view
+of the browser's own has yet). The front
 piece is made with `judge`, how a download chosen from that menu is
 judged (there), and with the view's trust, which keeps the sign-in
 passwords it uses apart by trust ("The sign-in box"). The builder is given wry's
@@ -621,7 +827,10 @@ pub fn build_content(
     #[cfg(feature = "test-hooks")]
     watch_freed(&view);
     hook_link_menu(&view);
-    front_delegates(&view, downloads, trusted, judge, Behind { navigate, open: Box::new(behind), log: Box::new(on_link) }, on_failed);
+    let pressed = Rc::new(mako::ui::PressSeen::default());
+    watch_presses(&view, pressed.clone());
+    let behind = Behind { navigate, open: Box::new(behind), log: Box::new(on_link), pressed };
+    front_delegates(&view, downloads, trusted, judge, behind, on_failed);
     if opener.is_none() {
         add_anchoring(&view)?;
     }
@@ -653,8 +862,7 @@ the `WKUserScript` and `WKContentWorld` features of `objc2-web-kit`
 Checked on a Mac only by hand, at M5's session of 2026-11-22: the script
 ran in its own world (a test-hooks trace of its decisions, since removed,
 came through a handler that existed only in that world), and the manual
-check's step 196 passed, a button in a web component held. The trace's
-removal (M5 T26) hasn't been built on a Mac. The
+check's step 196 passed, a button in a web component held. The
 integration tests that check the script are Linux's.
 
 ```rust
@@ -690,8 +898,8 @@ press there still finds the view under them. The event goes on
 unchanged. The monitor holds the view weakly, so a view
 that is gone is never reported. The first press after the view is gone
 removes the monitor, which then releases its handler; until then the
-monitor costs one check per press. `monitor` holds the monitor for its own
-handler to remove. Seen on a Mac (M5's sessions of 2026-11-21 and 22),
+monitor costs one check per press (`watch_events`, which a content
+view's count of presses uses too, below). Seen on a Mac (M5's sessions of 2026-11-21 and 22),
 with the code before the hit-test: clicks in a page were reported
 (`view-clicked` in the test log), and a click into the other half of a
 pair moved the focus to it (step 116). Unchecked on a Mac under the
@@ -703,7 +911,22 @@ check, step 90), and the monitor's removal after its view goes.
 ```rust
 pub fn on_click(view: &WebView, on: impl Fn() + 'static) {
     let webview: Retained<WKWebView> = Retained::into_super(view.webview());
-    let weak = objc2::rc::Weak::from_retained(&webview);
+    let presses: u64 = (1 << 1) | (1 << 3) | (1 << 25);
+    watch_events(&webview, presses, move |webview, event| {
+        if lands_in(webview, event) {
+            on();
+        }
+    });
+}
+```
+
+`watch_events` adds that monitor, for the events of `mask`, and calls
+`seen` with the view and each event while the view lives; the first
+event after it is gone removes the monitor.
+
+```rust
+fn watch_events(webview: &WKWebView, mask: u64, seen: impl Fn(&WKWebView, &NSEvent) + 'static) {
+    let weak = objc2::rc::Weak::from_retained(&webview.retain());
     let monitor: Rc<std::cell::Cell<*mut AnyObject>> = Rc::new(std::cell::Cell::new(std::ptr::null_mut()));
     let mine = monitor.clone();
     let block = RcBlock::new(move |event: NonNull<AnyObject>| -> *mut AnyObject {
@@ -714,36 +937,144 @@ pub fn on_click(view: &WebView, on: impl Fn() + 'static) {
             }
             return event.as_ptr();
         };
-        unsafe {
-            let event_window: *mut AnyObject = msg_send![event.as_ref(), window];
-            let view_window: *mut AnyObject = msg_send![&*webview, window];
-            if event_window.is_null() || event_window != view_window {
-                return event.as_ptr();
-            }
-            let content: *mut AnyObject = msg_send![event_window, contentView];
-            if content.is_null() {
-                return event.as_ptr();
-            }
-            let at: NSPoint = msg_send![event.as_ref(), locationInWindow];
-            let above: *mut AnyObject = msg_send![content, superview];
-            let at: NSPoint = if above.is_null() {
-                at
-            } else {
-                msg_send![above, convertPoint: at, fromView: std::ptr::null::<AnyObject>()]
-            };
-            let hit: *mut AnyObject = msg_send![content, hitTest: at];
-            let ours = !hit.is_null() && {
-                let within: bool = msg_send![hit, isDescendantOf: &*webview];
-                within
-            };
-            if ours {
-                on();
-            }
-        }
+        seen(&webview, unsafe { event.cast::<NSEvent>().as_ref() });
         event.as_ptr()
     });
-    let presses: u64 = (1 << 1) | (1 << 3) | (1 << 25);
-    monitor.set(unsafe { msg_send![objc2::class!(NSEvent), addLocalMonitorForEventsMatchingMask: presses, handler: &*block] });
+    monitor.set(unsafe { msg_send![objc2::class!(NSEvent), addLocalMonitorForEventsMatchingMask: mask, handler: &*block] });
+}
+```
+
+`lands_in` says whether a press lands on the view (or a view inside it),
+by AppKit's hit-test of the window's content view, as above.
+
+```rust
+fn lands_in(webview: &WKWebView, event: &NSEvent) -> bool {
+    unsafe {
+        let event_window: *mut AnyObject = msg_send![event, window];
+        let view_window: *mut AnyObject = msg_send![webview, window];
+        if event_window.is_null() || event_window != view_window {
+            return false;
+        }
+        let content: *mut AnyObject = msg_send![event_window, contentView];
+        if content.is_null() {
+            return false;
+        }
+        let at = event.locationInWindow();
+        let above: *mut AnyObject = msg_send![content, superview];
+        let at: NSPoint = if above.is_null() {
+            at
+        } else {
+            msg_send![above, convertPoint: at, fromView: std::ptr::null::<AnyObject>()]
+        };
+        let hit: *mut AnyObject = msg_send![content, hitTest: at];
+        !hit.is_null() && {
+            let within: bool = msg_send![hit, isDescendantOf: webview];
+            within
+        }
+    }
+}
+```
+
+### Opened behind only after a press
+
+WebKit on macOS doesn't say whether the user made a link's action
+(`WKNavigationAction` publishes no such word, and its `_isUserInitiated`
+is private, D160), so a page's script could otherwise open rows behind
+by dispatching a ⌘-click or a middle click on a link itself (the
+review's R2; Linux asks the engine, `is_user_gesture`). So, as the Human
+ruled (D96, option b), a content view's presses and keys are counted as
+AppKit hands them to the browser, before the view and WebKit see them,
+by a second local monitor (`watch_presses`): a left press or a middle
+press (`buttonNumber` 2) that lands in the view (`lands_in`), a right
+press there, and a key down while the view, or a view inside it, has the
+window's keyboard (its `firstResponder`). Each is told to the view's
+`PressSeen` (`ui.md`) with its button and its modifiers
+(`modifierFlags`): a key down as the keyboard's button only if it is
+Return or the keypad's Enter (key codes 36 and 76), the key that opens a
+focused link, and any other key as a button that opens nothing. Each
+⌘-press, middle press or ⌘-Return adds one to the count, and any other
+press or key sets it back to none; the view's main frame committing a
+new page sets it back to none too (`navigation_committed`, in front of
+wry's delegates), so a press left unspent on one page can't be spent by
+the next. A link WebKit then reports opened behind (`behind_link`) is
+opened only if the count isn't none, and spends one (`PressSeen::take`):
+two quick ⌘-clicks on two links open both, even if WebKit asks about
+the first after the second press. Otherwise it is logged
+(`behind-unpressed`) and goes on as an ordinary navigation of the page,
+as Linux lets a page's own ⌘-click navigate (the coordinator's ruling:
+a page can navigate itself anyway). Nothing is timed (D57).
+
+What it can tell: that the user pressed, in this view, on this page, a
+button or key that opens a link behind, as many times as links are
+opened, with no other press or key in the view after them. What it
+can't: that WebKit's action came from that press. A page that sees the
+user's ⌘-press or middle press (on text, on a link it cancels) can, with
+no other press between, dispatch a ⌘-click of its own on a link of its
+choosing, and that link opens behind: one per such press left unspent,
+never more. Presses in other views (the bar among them), and the
+system's own (a menu's), aren't counted for this view; none needs to
+be, since the count only ever allows, and clearing it at the commit
+covers a press made before the user went elsewhere. A press AppKit
+gives the browser and that a view over the page takes (the downloads
+panel, a divider) doesn't land in the view, and so isn't counted, nor
+does it set the count back. Unchecked on a Mac: all of it; that a real
+⌘-click's press comes before WebKit's action for it (AppKit hands the
+press to the monitor before the view, and WebKit asks about the action
+after the click, which is the press's release), and that a page's
+dispatched ⌘-click on a link, with no press, is now refused (the manual
+check's synthetic ⌘-click, counting `link-action` and `behind-unpressed`
+in the log).
+
+```rust
+fn watch_presses(view: &WebView, pressed: Rc<mako::ui::PressSeen>) {
+    use mako::ui::{Button, System};
+    use objc2_app_kit::NSEventType as T;
+    let webview: Retained<WKWebView> = Retained::into_super(view.webview());
+    let mask: u64 = (1 << 1) | (1 << 3) | (1 << 10) | (1 << 25);
+    watch_events(&webview, mask, move |webview, event| {
+        let kind = event.r#type();
+        let button = if kind == T::KeyDown {
+            if !keys_go_to(webview, event) {
+                return;
+            }
+            if matches!(event.keyCode(), 36 | 76) { Button::Keyboard } else { Button::Other }
+        } else {
+            if !lands_in(webview, event) {
+                return;
+            }
+            match kind {
+                T::LeftMouseDown => Button::Left,
+                T::OtherMouseDown if event.buttonNumber() == 2 => Button::Middle,
+                _ => Button::Other,
+            }
+        };
+        pressed.saw(System::Mac, button, mods_of(event.modifierFlags()));
+    });
+}
+```
+
+`keys_go_to` says whether a key goes to the view: the event is for the
+view's window, and the window's keyboard is the view or a view inside
+it (a dialog's field over the page is one).
+
+```rust
+fn keys_go_to(webview: &WKWebView, event: &NSEvent) -> bool {
+    unsafe {
+        let event_window: *mut AnyObject = msg_send![event, window];
+        let view_window: *mut AnyObject = msg_send![webview, window];
+        if event_window.is_null() || event_window != view_window {
+            return false;
+        }
+        let first: *mut AnyObject = msg_send![event_window, firstResponder];
+        if first.is_null() {
+            return false;
+        }
+        let is_view: bool = msg_send![first, isKindOfClass: objc2::class!(NSView)];
+        is_view && {
+            let within: bool = msg_send![first, isDescendantOf: webview];
+            within
+        }
+    }
 }
 ```
 
@@ -861,6 +1192,7 @@ impl Finder {
     }
 
     pub fn selected_text(&self, view: &WebView) {
+        let Some(mtm) = MainThreadMarker::new() else { return };
         let webview: Retained<WKWebView> = Retained::into_super(view.webview());
         let on = self.on_text.clone();
         let done = RcBlock::new(move |value: *mut AnyObject, _error: *mut NSError| {
@@ -873,17 +1205,7 @@ impl Finder {
                 on(value.to_string());
             }
         });
-        unsafe {
-            let world: *mut AnyObject = msg_send![objc2::class!(WKContentWorld), worldWithName: &*NSString::from_str("mako-find")];
-            let script = NSString::from_str("getSelection().toString()");
-            let _: () = msg_send![
-                &*webview,
-                evaluateJavaScript: &*script,
-                inFrame: std::ptr::null::<AnyObject>(),
-                inContentWorld: world,
-                completionHandler: &*done
-            ];
-        }
+        run_in_world(mtm, &webview, "mako-find", "getSelection().toString()", Some(&*done));
     }
 }
 ```
@@ -950,12 +1272,7 @@ pub fn print(view: &WebView, id: &str) {
         }
         let done = PrintDone::alloc().set_ivars(PrintIvars { id: id.to_string(), view: RefCell::new(Some(webview.clone())) });
         let done: Retained<PrintDone> = msg_send![super(done), init];
-        objc2::ffi::objc_setAssociatedObject(
-            Retained::as_ptr(&webview) as *mut AnyObject,
-            PRINT_KEY.as_ptr().cast(),
-            Retained::as_ptr(&done) as *mut AnyObject,
-            objc2::ffi::OBJC_ASSOCIATION_RETAIN,
-        );
+        hold(&*webview, &PRINT_KEY, &*done);
         crate::testlog::event!("print-dialog", { "entry": id, "state": "open" });
         let _: () = msg_send![
             operation,
@@ -996,14 +1313,7 @@ define_class!(
             let _keep: Retained<PrintDone> = self.retain();
             let view = self.ivars().view.borrow_mut().take();
             if let Some(view) = view {
-                unsafe {
-                    objc2::ffi::objc_setAssociatedObject(
-                        Retained::as_ptr(&view) as *mut AnyObject,
-                        PRINT_KEY.as_ptr().cast(),
-                        std::ptr::null_mut(),
-                        objc2::ffi::OBJC_ASSOCIATION_RETAIN,
-                    );
-                }
+                let_go(&*view, &PRINT_KEY);
             }
         }
     }
@@ -1028,8 +1338,7 @@ Choose… while one is up does nothing, logged as skipped. Public API only
 `folder-chooser` as it shows (`open`) and as it is answered (`closed`,
 with the path or none).
 
-Unchecked on a Mac: all of it, written from Apple's documentation, never
-built.
+Unchecked on a Mac: all of it, written from Apple's documentation.
 
 ```rust
 impl Container {
@@ -1101,7 +1410,10 @@ is expected to block dropped files on the terminals, but not text, and
 not on the pane; that is unchecked on a Mac. A view given `takes` (the
 launcher and the bar) is given a drop target of its own over it, which
 takes what is dropped natively (`take_natively`, under "Taking drops on
-the launcher and the bar").
+the launcher and the bar"). Every one of the browser's own views is given
+the right-click menu's hook here, as it is built (`hook_link_menu`, under
+"Downloading from the link menu"), so the bar's menu is the browser's
+from the start.
 
 ```rust
 pub fn guard_drags(
@@ -1110,6 +1422,7 @@ pub fn guard_drags(
     _on_over: impl Fn() + 'static,
     takes: Option<super::Drops>,
 ) {
+    hook_link_menu(view);
     if let Some(takes) = takes {
         take_natively(view, takes);
     }
@@ -1263,17 +1576,11 @@ fn take_natively(view: &WebView, takes: super::Drops) {
     let target: Retained<DropTarget> = unsafe { msg_send![super(target), initWithFrame: webview.frame()] };
     let types = unsafe { [NSPasteboardTypeURL, NSPasteboardTypeFileURL, NSPasteboardTypeString] };
     target.registerForDraggedTypes(&objc2_foundation::NSArray::from_slice(&types));
+    hidden_from_assistive(&target);
     let Some(over) = Over::lay(&webview, Retained::into_super(target)) else { return };
     let held = OverHeld::alloc().set_ivars(over);
     let held: Retained<OverHeld> = unsafe { msg_send![super(held), init] };
-    unsafe {
-        objc2::ffi::objc_setAssociatedObject(
-            Retained::as_ptr(&webview) as *mut AnyObject,
-            OVER_KEY.as_ptr().cast(),
-            Retained::as_ptr(&held) as *mut AnyObject,
-            objc2::ffi::OBJC_ASSOCIATION_RETAIN,
-        );
-    }
+    hold(&*webview, &OVER_KEY, &*held);
 }
 ```
 
@@ -1314,6 +1621,11 @@ define_class!(
         #[unsafe(method(hitTest:))]
         fn hit_test(&self, _point: NSPoint) -> *mut NSView {
             std::ptr::null_mut()
+        }
+
+        #[unsafe(method(accessibilityHitTest:))]
+        fn accessibility_hit_test(&self, point: NSPoint) -> *mut AnyObject {
+            accessibility_below(self, point)
         }
 
         #[unsafe(method(draggingEntered:))]
@@ -1449,7 +1761,7 @@ and the memory cache). Clearing cookies first forgets the trusted pages'
 kept sign-ins (`forget_sign_ins`, under "The sign-in box"); whether
 WebKit's own session credentials go with the store's data on macOS is
 unchecked. `done` is called when WebKit's completion handler runs; WebKit
-reports no failure. Unbuilt and unchecked here: written on Linux, built on the Mac.
+reports no failure. Unchecked on a Mac.
 
 ```rust
 impl SavedContext {
@@ -1490,7 +1802,7 @@ D170): the folder `Icons` keeps them in ("A page's icon"), the browser's
 own files, which nothing holds open. WebKit's own cache of the icons'
 responses is the trusted store's cache, cleared with the cache. An icon
 being fetched as the history is cleared may still be written once it
-arrives. Built on the Mac at `a8c9204`; unchecked there.
+arrives. Unchecked on a Mac.
 
 ```rust
 pub fn forget_kept_icons(folder: &Path, _context: Option<&SavedContext>) -> Result<(), String> {
@@ -1557,14 +1869,7 @@ fn watch_freed(view: &WebView) {
     let id = Retained::as_ptr(&webview) as usize;
     let watch = FreedWatch::alloc().set_ivars(Watched(id));
     let watch: Retained<FreedWatch> = unsafe { msg_send![super(watch), init] };
-    unsafe {
-        objc2::ffi::objc_setAssociatedObject(
-            Retained::as_ptr(&webview) as *mut AnyObject,
-            FREED_KEY.as_ptr().cast(),
-            Retained::as_ptr(&watch) as *mut AnyObject,
-            objc2::ffi::OBJC_ASSOCIATION_RETAIN,
-        );
-    }
+    hold(&*webview, &FREED_KEY, &*watch);
     crate::testlog::event!("view-built", { "view": id });
 }
 ```
@@ -1760,10 +2065,9 @@ store at the folder it is given (`store`, above): `main.md` gives the
 block lists' own, apart from the local-network guard's. From the block
 lists' store it removes only the block lists' (by their identifiers'
 prefix); from the guard's (`content-rules`) it removes only the guard's
-list from before the name, `untitled-request-policy`, at launch. That
-call is new with the rename (M5 T27): not yet compiled or run on a Mac.
-Unchecked on a Mac: that the completion comes on the main thread's run
-loop, as the other store completions are expected to.
+list from before the name, `untitled-request-policy`, at launch.
+Unchecked on a Mac: that removal, and that the completion comes on the
+main thread's run loop, as the other store completions are expected to.
 
 ```rust
 pub fn load_content_rules_later(
@@ -1910,9 +2214,44 @@ pub fn in_own_full_screen_window(view: &WebView) -> bool {
 }
 ```
 
+**The view in WebKit's window.** wry builds every view here as a child
+of the window with a fixed size (`setAutoresizingMask:` with only
+`ViewMinYMargin`, in its `wkwebview/mod.rs`, so that its own
+`set_bounds` alone sizes it), and WebKit moves that same view, mask and
+all, into its full-screen window, whose frame it then animates from the
+page's place on the screen to the whole screen, sizing its content with
+the window. A view of a fixed size doesn't follow: it keeps the size it
+had as the animation starts, the page's place below the bar, so for the
+whole animation the strip the bar's height takes is left empty, and is
+filled only when WebKit sizes the view again at the end (M5's F11: two
+stages, seen on a Mac; the cause by reading, unchecked). So while WebKit
+holds the view in a window of its own (its superview isn't the main
+window's content view), it is made to follow its superview's size
+(`ViewWidthSizable` and `ViewHeightSizable`), and given that superview's
+bounds, once, as it gets there; back in the main window it has wry's
+fixed size again (`follow_own_window`), and main places it. This is done
+at each change of the state (above), and as WebKit's window begins its
+animation into full screen (AppKit's `NSWindowWillEnterFullScreenNotification`
+for the view's window, which WebKit's full-screen window posts as it
+enters full screen with AppKit's own `toggleFullScreen:`; unchecked on a
+Mac), whichever finds the view in WebKit's window first: WebKit's
+source sets the entering state after the view is moved, but that order
+isn't documented. Both follow the engine, and no clock is involved.
+Unchecked on a Mac: all of it; that the page now fills the screen in
+one stage as full screen begins (the manual check's step 65, a video's
+own full screen).
+
+A dialog's drag shield (`Over`, under "Dialogs"), a sibling of the
+view, follows the view into WebKit's window and back
+(`refollow_shield`, at each change of the state, and `follow`, at each
+change of the view's frame), so that it stays over the page and isn't
+left in the main window, refusing drags over whatever is shown there
+(the review's L3).
+
 ```rust
 pub struct FullScreenWatch {
     observer: Retained<UrlObserver>,
+    entering: Retained<objc2::runtime::ProtocolObject<dyn NSObjectProtocol>>,
 }
 ```
 
@@ -1921,6 +2260,8 @@ impl Drop for FullScreenWatch {
     fn drop(&mut self) {
         unsafe {
             self.observer.ivars().webview.removeObserver_forKeyPath(&self.observer, &NSString::from_str("fullscreenState"));
+            let center = objc2_foundation::NSNotificationCenter::defaultCenter();
+            let _: () = msg_send![&*center, removeObserver: &*self.entering];
         }
     }
 }
@@ -1935,10 +2276,16 @@ impl Container {
         on: impl Fn(FullScreen) + 'static,
     ) -> FullScreenWatch {
         let webview: Retained<WKWebView> = Retained::into_super(view.webview());
+        let main = content_view(&self.window).map(|v| objc2::rc::Weak::from_retained(&v));
         let active = std::cell::Cell::new(false);
         let watched = webview.clone();
+        let main_here = main.clone();
         let on_change = move || {
             let state: isize = unsafe { msg_send![&*watched, fullscreenState] };
+            if let Some(main) = main_here.as_ref().and_then(|m| m.load()) {
+                follow_own_window(&watched, &main);
+            }
+            refollow_shield(&watched);
             match state {
                 1 | 2 if !active.get() && !allow() => exit_full_screen(&watched),
                 1 | 2 if !active.get() => {
@@ -1963,7 +2310,54 @@ impl Container {
                 std::ptr::null_mut(),
             );
         }
-        FullScreenWatch { observer }
+        let followed = objc2::rc::Weak::from_retained(&webview);
+        let block = RcBlock::new(move |note: NonNull<objc2_foundation::NSNotification>| {
+            let (Some(webview), Some(main)) = (followed.load(), main.as_ref().and_then(|m| m.load())) else { return };
+            let window: *mut AnyObject = unsafe { msg_send![&*webview, window] };
+            let entering: *mut AnyObject = unsafe { msg_send![note.as_ref(), object] };
+            if !window.is_null() && window == entering {
+                follow_own_window(&webview, &main);
+            }
+        });
+        let center = objc2_foundation::NSNotificationCenter::defaultCenter();
+        let entering = unsafe {
+            center.addObserverForName_object_queue_usingBlock(
+                Some(objc2_app_kit::NSWindowWillEnterFullScreenNotification),
+                None,
+                None,
+                &block,
+            )
+        };
+        FullScreenWatch { observer, entering }
+    }
+}
+```
+
+`follow_own_window` gives the view the size rule for where it is (above):
+in the main window's content view (`main`), wry's fixed size; anywhere
+else, WebKit's window's size, and the superview's bounds the first time.
+
+```rust
+fn follow_own_window(webview: &WKWebView, main: &NSView) {
+    let Some(parent) = (unsafe { webview.superview() }) else { return };
+    let follows = NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable;
+    if std::ptr::eq(&*parent, main) {
+        webview.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinYMargin);
+    } else if webview.autoresizingMask() != follows {
+        webview.setAutoresizingMask(follows);
+        webview.setFrame(parent.bounds());
+    }
+}
+```
+
+`refollow_shield` moves the view's dialog shield, if it has one, to where
+the view is (`follow`).
+
+```rust
+fn refollow_shield(webview: &WKWebView) {
+    let Some(panel) = panel_of(webview) else { return };
+    if let Some(over) = panel.ivars().shield.borrow().as_ref() {
+        follow(&over.view, webview);
     }
 }
 ```
@@ -1976,18 +2370,8 @@ script's `catch` takes.
 
 ```rust
 fn exit_full_screen(webview: &WKWebView) {
-    unsafe {
-        let world: *mut AnyObject =
-            msg_send![objc2::class!(WKContentWorld), worldWithName: &*NSString::from_str("mako-full-screen")];
-        let script = NSString::from_str("void document.exitFullscreen().catch(() => {})");
-        let _: () = msg_send![
-            webview,
-            evaluateJavaScript: &*script,
-            inFrame: std::ptr::null::<AnyObject>(),
-            inContentWorld: world,
-            completionHandler: std::ptr::null::<AnyObject>()
-        ];
-    }
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    run_in_world(mtm, webview, "mako-full-screen", "void document.exitFullscreen().catch(() => {})", None);
 }
 ```
 
@@ -2146,17 +2530,14 @@ document holding only that icon as an image, with the page's address as
 its base; and that view's snapshot is the icon. The probe, with a rule
 list and a non-persistent store shared with the page, found the blocked
 icon never asked for, the allowed one asked for with the page's cookie,
-and the snapshot in memory, 16 by 16. Built on the Mac at `a8c9204` (the
-coordinator, 2026-11-23): in untrusted runs Wikipedia's and GitHub's
-icons arrived as PNG (648 and 716 bytes), example.com, which has none,
-got none, and no icon file was written. Unchecked on a Mac: trusted
-icons kept and shown after a restart, Clear history deleting them, a
-blocked icon, the hidden views' release, the dark scheme. T8 review
-round 2's changes below (`IconFetch`'s `Drop` and id, JavaScript off in
-the hidden view, the kept icon's rules) were built on the Mac at
-`9e03a4a` (build, `cargo test`, Clippy clean), and their icons not yet
-seen on screen. Round 3's (`Found`, the cell held weakly) are written on
-Linux and unbuilt.
+and the snapshot in memory, 16 by 16. Seen on a Mac (2026-11-23): in
+untrusted runs Wikipedia's and GitHub's icons arrived as PNG (648 and
+716 bytes), example.com, which has none, got none, and no icon file was
+written; on the merged build (request 67) the Human saw the icons once a
+row's page was shown. Unchecked on a Mac: trusted icons kept and shown
+after a restart, Clear history deleting them, a blocked icon, the hidden
+views' release, the dark scheme, and a failed fetch leaving the shown
+icon and the kept file (`Found::Failed`).
 
 The hidden view is built on a copy of the page's own configuration, so it
 shares the page's website-data store (its cookies, and for an untrusted
@@ -2405,16 +2786,7 @@ fn find_icon(
         let old = pending.replace(fetch);
         drop(old);
     });
-    unsafe {
-        let world = objc2_web_kit::WKContentWorld::worldWithName(&NSString::from_str(ICON_WORLD), mtm);
-        let _: () = msg_send![
-            webview,
-            evaluateJavaScript: &*NSString::from_str(ICON_LINKS),
-            inFrame: std::ptr::null::<AnyObject>(),
-            inContentWorld: &*world,
-            completionHandler: &*block
-        ];
-    }
+    run_in_world(mtm, webview, ICON_WORLD, ICON_LINKS, Some(&*block));
 }
 ```
 
@@ -2489,7 +2861,7 @@ impl IconFetch {
         pending: &Rc<FetchCell>,
     ) -> Option<IconFetch> {
         let mtm = MainThreadMarker::new()?;
-        let parent: Retained<NSView> = unsafe { Retained::retain(icons.window.ns_view().cast::<NSView>()) }?;
+        let parent: Retained<NSView> = content_view(&icons.window)?;
         let configuration: Retained<objc2_web_kit::WKWebViewConfiguration> =
             unsafe { msg_send![&*page.configuration(), copy] };
         unsafe {
@@ -2617,16 +2989,7 @@ fn read_icon(
             ];
         }
     });
-    unsafe {
-        let world = objc2_web_kit::WKContentWorld::worldWithName(&NSString::from_str(ICON_WORLD), mtm);
-        let _: () = msg_send![
-            view,
-            evaluateJavaScript: &*NSString::from_str(ICON_READ),
-            inFrame: std::ptr::null::<AnyObject>(),
-            inContentWorld: &*world,
-            completionHandler: &*block
-        ];
-    }
+    run_in_world(mtm, view, ICON_WORLD, ICON_READ, Some(&*block));
 }
 
 fn is_current(pending: &std::rc::Weak<FetchCell>, id: u64) -> bool {
@@ -2665,10 +3028,9 @@ fn png_of(image: &AnyObject) -> Option<Vec<u8>> {
 
 ## Downloads
 
-Written to mirror the Linux code, and not compiled where the rest is
-checked (D49). Built on a Mac at M5's merge `50852f8` with no warnings (2026-11-22,
-the Agent's record, `docs/plans/M5-mac-sessions.md`, request 25) and checked by the manual check's download steps (M5's
-sessions: 90, 91, 94 and 97 to 99 on 2026-11-21; 95 on 2026-11-22).
+Written to mirror the Linux code. Checked on a Mac by the manual
+check's download steps (M5's sessions: 90, 91, 94 and 97 to 99 on
+2026-11-21; 95 on 2026-11-22).
 
 A download goes where wry puts it, the system's Downloads folder (D94),
 named and numbered by wry from WebKit's suggested name, as on Linux, and
@@ -3250,17 +3612,16 @@ for whatever is shown there, until the view went. When the tie runs, wry
 has taken the view out of the window, so the panel's close moves the
 keyboard nowhere (`close` finds no window).
 
-This is the cause of M5's Mac finding that no page view was ever freed
-(F8: `view-freed` logged for none of seven views built, and a page whose
-view a trust flip replaced, D154, went on asking for requests until quit).
-The front piece was an associated object of the view and held wry's
-navigation delegate strongly, and wry's navigation delegate holds the
-view strongly (wry 0.57.1, `WryNavigationDelegate::new`: the page-load
-handler's closure keeps the `WryWebView` it is given, for the address it
-reports; `build_content_view` gives every content view a page-load
-handler). So the view held itself: view → front piece → wry's navigation
-delegate → the page-load closure → view. wry alone has no such loop,
-since only its `WebView` holds its delegates.
+The front piece must not hold wry's navigation delegate strongly, nor
+be held by the view: wry's navigation delegate holds the view strongly
+(wry 0.57.1, `WryNavigationDelegate::new`: the page-load handler's
+closure keeps the `WryWebView` it is given, for the address it reports;
+`build_content_view` gives every content view a page-load handler), so
+the view would hold itself (view → front piece → wry's navigation
+delegate → the page-load closure → view) and never be freed, which a
+Mac run showed (F8: a page whose view a trust flip replaced, D154, went
+on asking for requests until quit). wry alone has no such loop, since
+only its `WebView` holds its delegates.
 
 wry 0.57.1 always gives a view a navigation delegate; were there none,
 the view would get no front piece, and run on wry's delegates alone.
@@ -3299,14 +3660,7 @@ fn front_delegates(
     for wry in std::iter::once(navigation).chain(ui) {
         let tie = Tied::alloc().set_ivars(Tie { front: front.clone(), view: webview.clone() });
         let tie: Retained<Tied> = unsafe { msg_send![super(tie), init] };
-        unsafe {
-            objc2::ffi::objc_setAssociatedObject(
-                Retained::as_ptr(&wry) as *mut AnyObject,
-                TIE_KEY.as_ptr().cast(),
-                Retained::as_ptr(&tie) as *mut AnyObject,
-                objc2::ffi::OBJC_ASSOCIATION_RETAIN,
-            );
-        }
+        hold(&*wry, &TIE_KEY, &*tie);
     }
 }
 ```
@@ -3385,7 +3739,8 @@ struct FrontDelegateIvars {
 (D166, D126): the view's navigation judge, the same one wry's handler
 calls, what opens it, and what logs each link's action for the tests
 (`link-action`, with WebKit's `buttonNumber` and `modifierFlags`), all
-from `build_content`.
+from `build_content`, and the presses seen in the view
+(`pressed`, "Opened behind only after a press").
 
 ```rust
 // What logs a link's action: WebKit's `buttonNumber` and `modifierFlags`.
@@ -3395,6 +3750,7 @@ struct Behind {
     navigate: Rc<dyn Fn(String) -> bool>,
     open: Box<dyn Fn(String)>,
     log: LinkLog,
+    pressed: Rc<mako::ui::PressSeen>,
 }
 ```
 
@@ -3506,7 +3862,8 @@ reload) means the page is being left; a main-frame load failing before it
 commits (Stop among the reasons), or, once committed, failing (Stop while
 a page's images still load) each end a load; a load committing (the old
 page replaced by the new) and the web process ending each end the page,
-and its loads with it. Each is then passed on to wry's navigation delegate if it
+and its loads with it (the commit also sets the view's count of presses
+back to none, "Opened behind only after a press"). Each is then passed on to wry's navigation delegate if it
 answers it, which in wry 0.57.1 it does for the commit (where it reports
 the load started and runs its scripts) and the process ending. The three
 load calls other than the commit are logged for the manual check too
@@ -3521,9 +3878,10 @@ Download items, ours since `hook_link_menu`, send their action,
 `downloadFromMenu:`, to the front piece (both under "Downloading from the
 link menu", below). The navigation's action
 (`webView:decidePolicyForNavigationAction:decisionHandler:`) is heard
-here first: a link opened behind (`behind_link`, below) is judged with
-the view's own navigation judge and, if allowed, opened behind, and the
-page's navigation cancelled; every other action is passed on to wry's,
+here first: a link opened behind (`behind_link`, below), after a press
+in the view that could have made it, is judged with the view's own
+navigation judge and, if allowed, opened behind, and the page's
+navigation cancelled; every other action is passed on to wry's,
 which judges it as before (wry 0.57.1 answers it, its navigation
 handler). Were wry's delegate gone, or not answering, the action is
 judged here with the same judge, and cancelled if it has no address or
@@ -3588,10 +3946,13 @@ define_class!(
         fn decide_navigation(&self, webview: &AnyObject, action: &AnyObject, decide: &block2::DynBlock<dyn Fn(isize)>) {
             let behind = &self.ivars().behind;
             if let Some(url) = behind_link(action, &*behind.log) {
-                if (behind.navigate)(url.clone()) {
-                    (behind.open)(url);
+                if behind.pressed.take() {
+                    if (behind.navigate)(url.clone()) {
+                        (behind.open)(url);
+                    }
+                    return decide.call((WK_NAVIGATION_ACTION_POLICY_CANCEL,));
                 }
-                return decide.call((WK_NAVIGATION_ACTION_POLICY_CANCEL,));
+                crate::testlog::event!("behind-unpressed", { "url": url.as_str() });
             }
             match self.navigation_answering(sel!(webView:decidePolicyForNavigationAction:decisionHandler:)) {
                 Some(wry) => {
@@ -3687,6 +4048,7 @@ define_class!(
 
         #[unsafe(method(webView:didCommitNavigation:))]
         fn navigation_committed(&self, webview: &WKWebView, navigation: Option<&AnyObject>) {
+            self.ivars().behind.pressed.clear();
             end_dialogs_of(webview, Gone::Page);
             if let Some(wry) = self.navigation_answering(sel!(webView:didCommitNavigation:)) {
                 let _: () = unsafe { msg_send![&*wry, webView: webview, didCommitNavigation: navigation] };
@@ -3767,13 +4129,17 @@ Return with ⌘ (`modifierFlags`), as `ui::opens_behind` says. WebKit's
 (`WebEventFactory::toNSButtonNumber`, as the review read it): 0 for none
 (a key), 1 the left, 2 the right, 4 the middle. Each link's action is
 logged (`log`) with the mask and the flags, so a Mac run shows what
-WebKit gives. `action_url` is an action's address. WebKit on macOS has no
-public word for whether the user made the action (`WKNavigationAction`
-publishes none; WebKitGTK's `is_user_gesture` has no public counterpart
-here), so a ⌘-click a page dispatches itself is taken as the user's if
-WebKit gives it ⌘ in `modifierFlags`: whether it does is unchecked on a
-Mac (review round 3). It reads the action by
-its selectors, without the `WKNavigationAction` feature. A ⌘-click on a
+WebKit gives. `action_url` is an action's address, and `mods_of` an
+event's or an action's modifiers as the UI takes them. WebKit on macOS
+has no public word for whether the user made the action, so the front
+piece opens the link behind only after a press in the view that could
+have made it (`Behind::pressed`, "Opened behind only after a press");
+with none, the action goes on as any other. Middle clicks reach WebKit
+through wry's view, which turns `otherMouseDown:` into `mouseDown:` for
+the middle button (wry 0.57.1, `synthetic_mouse_events.rs`), so the mask
+of 4 relies on WebKit taking the button from the event's own button
+number, not from the method it came by (unchecked on a Mac). It reads
+the action by its selectors, without the `WKNavigationAction` feature. A ⌘-click on a
 link that names a new window comes here too, before WebKit asks the UI
 delegate for a window (WebKit's order, unchecked on a Mac). Unchecked on a Mac
 altogether: built only from Apple's documentation of the class.
@@ -3798,16 +4164,20 @@ fn behind_link(action: &AnyObject, log: &dyn Fn(i64, &str)) -> Option<String> {
         4 => mako::ui::Button::Middle,
         _ => mako::ui::Button::Other,
     };
-    let mods = mako::ui::Mods {
+    if !mako::ui::opens_behind(mako::ui::System::Mac, button, mods_of(flags)) {
+        return None;
+    }
+    action_url(action)
+}
+
+fn mods_of(flags: objc2_app_kit::NSEventModifierFlags) -> mako::ui::Mods {
+    use objc2_app_kit::NSEventModifierFlags as F;
+    mako::ui::Mods {
         ctrl: flags.contains(F::Control),
         shift: flags.contains(F::Shift),
         alt: flags.contains(F::Option),
         command: flags.contains(F::Command),
-    };
-    if !mako::ui::opens_behind(mako::ui::System::Mac, button, mods) {
-        return None;
     }
-    action_url(action)
 }
 
 fn action_url(action: &AnyObject) -> Option<String> {
@@ -3947,10 +4317,9 @@ it. Whether it was added is logged for the manual check
 menu and the event, with the type encoding `v@:@@`, which is the method's
 in NSView. The hook is on wry's class, so it runs for the browser's own
 views too; they have no front piece, and their Download items are
-removed, once the first content view has been built (before that, a
-menu over the bar or the pane is WebKit's as it was). A content page's
-menu is always hooked: the method is added inside the first content
-view's build, before the call returns and the view is shown. That
+removed. It is added as the first view of either kind is built (the
+bar, at launch: `guard_drags`; a content view: `build_content`), before
+the call returns and the view is shown, so every menu is hooked. That
 `class` names wry's class was seen on a Mac (step 100: `link-menu-hooked`
 said `"added": true`, and the items downloaded).
 
@@ -3982,6 +4351,9 @@ of WKWebView (`super`). Then it takes the menu's Download items.
 unsafe extern "C-unwind" fn link_menu_will_open(view: &WKWebView, _cmd: Sel, menu: &AnyObject, event: *mut AnyObject) {
     let _: () = unsafe { msg_send![super(view, objc2::class!(WKWebView)), willOpenMenu: menu, withEvent: event] };
     take_download_items(view, menu);
+    if front_of(view).is_none() {
+        drop_web_search(menu);
+    }
 }
 ```
 
@@ -4040,6 +4412,42 @@ fn take_download_items(view: &WKWebView, menu: &AnyObject) {
                 let _: () = msg_send![menu, removeItem: &*item];
             },
         }
+    }
+}
+```
+
+**No web search from the browser's own views.** Over selected text, and
+in a text field such as the bar's address field, WebKit's menu has
+"Search with …" (the system's search engine, by a macOS service), with
+macOS's own Look Up, Translate, Writing Tools, Services and Share. Mako
+has no web search from the field (D180's settings: "searching from the
+field (Mako doesn't search)"), so in the browser's own views that one
+item is removed as the menu opens (`drop_web_search`), and logged
+(`menu-search-removed`, with whether it was there) for the manual
+check. The item is found by its `identifier`, a label WebKit gives its
+items, not a public constant: undocumented, matched as the Download
+items' are above (D160's option E, iCab's way), taken to be
+`WKMenuItemIdentifierSearchWeb`, the name of WebKit's private
+`_WKMenuItemIdentifierSearchWeb` without the underscore. Were the label
+to differ or change, nothing is removed and the menu is WebKit's, as
+before. It is removed in all of the browser's own views (any view with
+no front piece: the bar, the pane, the popup, the find bar, the
+settings page, a launcher), not only the bar's: none of them is a page
+of the web, and Mako searches the web from none of its own interface,
+so the item would be the same offer, out of place, wherever its text
+can be selected; the field is only the place it was seen. The system's own items stay, as in Safari's field (Familiarity),
+and so does Writing Tools. In a web page the item stays, as WebKit
+gives it: it searches with the system's search engine in the user's
+default browser, as the system's other services do. Unchecked on a Mac:
+that the label is WebKit's (if it isn't, the log says `false` and the
+item stays, as before).
+
+```rust
+fn drop_web_search(menu: &AnyObject) {
+    let item = item_with(menu, "WKMenuItemIdentifierSearchWeb");
+    crate::testlog::event!("menu-search-removed", { "found": item.is_some() });
+    if let Some(item) = item {
+        let _: () = unsafe { msg_send![menu, removeItem: &*item] };
     }
 }
 ```
@@ -4381,7 +4789,7 @@ address with the view held weakly, so an entry left by a view that is
 gone, whose address a later view may take, is never called for it; the
 later view's own entry replaces it as that view is built. Entries are not
 taken out when their view goes: one small entry per content view built
-in the run. Unbuilt and unchecked on a Mac (T3's review, round 2).
+in the run. Unchecked on a Mac.
 
 `Asking` is the map: what to call when a view's page asks a dialog, by
 the view's address, with the view held weakly.
@@ -4728,6 +5136,11 @@ define_class!(
             std::ptr::null_mut()
         }
 
+        #[unsafe(method(accessibilityHitTest:))]
+        fn accessibility_hit_test(&self, point: NSPoint) -> *mut AnyObject {
+            accessibility_below(self, point)
+        }
+
         #[unsafe(method(draggingEntered:))]
         fn dragging_entered(&self, _drag: &AnyObject) -> NSDragOperation {
             crate::testlog::event!("drag-on-dialog-shield", {});
@@ -4753,6 +5166,7 @@ impl DragShield {
         let shield = mtm.alloc::<DragShield>().set_ivars(());
         let shield: Retained<DragShield> = unsafe { msg_send![super(shield), initWithFrame: webview.frame()] };
         shield.registerForDraggedTypes(&webview.registeredDraggedTypes());
+        hidden_from_assistive(&shield);
         Over::lay(webview, Retained::into_super(shield))
     }
 }
@@ -4766,7 +5180,10 @@ dragging methods are wry's. wry places each view by setting its frame
 (`set_bounds`, D30's moving a hidden row off the window among them), and
 AppKit posts `NSViewFrameDidChangeNotification` for each change
 (`postsFrameChangedNotifications`, on), so an observer sets the sibling's
-frame from the web view's each time; it holds both views weakly. A web
+frame from the web view's each time (`follow`); it holds both views
+weakly. Should the web view be in another superview by then (WebKit's
+full-screen window, "Full screen"), the sibling is moved there first,
+just above it. A web
 view not yet in a superview gets none (`None`). Dropping the `Over` takes
 the observer off and the view out of the superview. AppKit's drag lookup
 takes a view with no `hitTest:` (it goes by the views' frames and
@@ -4793,7 +5210,7 @@ impl Over {
         let followed = objc2::rc::Weak::from_retained(&webview.retain());
         let block = RcBlock::new(move |_: NonNull<objc2_foundation::NSNotification>| {
             if let (Some(v), Some(w)) = (follower.load(), followed.load()) {
-                v.setFrame(w.frame());
+                follow(&v, &w);
             }
         });
         let object: &AnyObject = webview;
@@ -4808,6 +5225,17 @@ impl Over {
         };
         Some(Over { view, observer })
     }
+}
+
+fn follow(follower: &NSView, followed: &NSView) {
+    if let Some(now) = unsafe { followed.superview() } {
+        let was = unsafe { follower.superview() };
+        if !was.is_some_and(|was| std::ptr::eq(&*was, &*now)) {
+            follower.removeFromSuperview();
+            now.addSubview_positioned_relativeTo(follower, objc2_app_kit::NSWindowOrderingMode::Above, Some(followed));
+        }
+    }
+    follower.setFrame(followed.frame());
 }
 
 impl Drop for Over {
@@ -5871,8 +6299,7 @@ trust flip or whose row was closed was freed (`view-freed`, "Freed
 views"): a flipped view 35 to 60 ms after it was dropped, a closed row's
 at once: the flood page's requests (the manual check's step 190) stopped
 in the second its row was closed, and a flipped page's view was freed
-within about 60 ms. The probe's removal (M5 T26) hasn't been built on a
-Mac. A row closed with a
+within about 60 ms. A row closed with a
 prompt showing, and a trust flip under a prompt, ended the dialog with no
 crash (step 135); and a download whose row was closed went on to the end
 (Finished, the whole file). D154's claim that a page asks for nothing
@@ -5887,12 +6314,13 @@ pub fn end_page(_view: &WebView) {}
 
 `on_process_ended` hears nothing on macOS, as built: WebKit tells a
 view's navigation delegate when its web content process ends
-(`webViewWebContentProcessDidTerminate:`), and a trusted view's delegate
-is wry's own, which the browser doesn't take over (a content view's is
-ours, "Building a content view"). So on the Mac a popup whose process
-ends stays as Linux's did before T9a's review, round 3: open and
-unanswering until the window loses the keyboard or a press outside it
-closes it. Known limit; it needs the trusted views' delegate to be ours.
+(`webViewWebContentProcessDidTerminate:`), and the delegate of one of
+the browser's own views (the bar, the pane, the popup) is wry's own,
+which the browser doesn't take over (a content view's, trusted or not,
+is the front piece, "Building a content view"). So on the Mac a popup
+whose process ends stays open and unanswering until the window loses
+the keyboard or a press outside it closes it, where Linux closes it.
+Known limit; it needs the browser's own views' delegate to be ours.
 
 ```rust
 pub fn on_process_ended(_view: &WebView, _ended: impl Fn() + 'static) {}
@@ -5973,8 +6401,7 @@ browser then goes on running rather than exiting with status 0. Closing
 the gap would take a wait for the registration, which dispatch sources
 don't report.
 
-It built on a Mac at M5's merge `50852f8` with no warnings (2026-11-22,
-the Agent's record, `docs/plans/M5-mac-sessions.md`, request 25). Seen on a Mac (M5's session of 2026-11-22,
+Seen on a Mac (M5's session of 2026-11-22,
 step 138, run with a confirm showing where the step asks for an alert): a
 `kill -TERM` sent to the running browser made
 it save (`navigator-saved`, then `quit`) and end within half a second.
@@ -6043,8 +6470,7 @@ tao, with its `NSWorkspace` feature turned on (Cargo.toml); that feature
 only adds the bindings of AppKit's `NSWorkspace.h`, and neither it,
 `NSWorkspace`'s `notificationCenter`, nor the notification is deprecated.
 
-It built on a Mac at M5's merge `50852f8` with no warnings (2026-11-22,
-the Agent's record, `docs/plans/M5-mac-sessions.md`, request 25), and waking a Mac from sleep ran each registered check once
+Waking a Mac from sleep ran each registered check once
 (M5's session of 2026-11-21, steps 180 and 181).
 
 ```rust
@@ -6081,11 +6507,12 @@ A side effect of wry's: a ⌘ key that a menu item takes never reaches the
 page as a key press; one no item takes goes on to the view as a normal
 key press.
 
-So the browser has the smallest menu bar a Mac app has, made with `muda`,
-Tauri's menu crate (trusted after M5's T10 review): an app
-menu, About and Quit, and an Edit menu, Undo, Redo, Cut, Copy, Paste and
-Select All. Every item is one of muda's predefined items, which are
-AppKit's own: each sends AppKit's standard action (`undo:`, `redo:`,
+So the browser has a menu bar, D180's, made with `muda`, Tauri's menu
+crate (trusted after M5's T10 review): the app menu, then File, Edit,
+View, History, Window and Help. The Mac's own items in it (the app
+menu's, and Edit's Undo, Redo, Cut, Copy, Paste and Select All) are
+muda's predefined items, which are AppKit's own: each editing item sends
+AppKit's standard action (`undo:`, `redo:`,
 `cut:`, `copy:`, `paste:`, `selectAll:`) with no target, so it goes to
 the first responder, under the standard keys (⌘Z, ⇧⌘Z, ⌘X, ⌘C, ⌘V,
 ⌘A). The first responder is the view the browser gave the keyboard to
@@ -6112,17 +6539,17 @@ muda would otherwise take the running program's name, which for a binary
 outside an app bundle is its file's name. The app menu's own title is
 never shown: macOS puts the application's name there.
 
-The app menu is D180's (T9 part a): About, then Services (AppKit's own
-submenu, `services`), Hide Mako, Hide Others and Show All, and Quit, each
-muda's predefined item, AppKit's own action. AppKit adds Quit and Keep
-Windows itself, as the alternate of Quit shown with Option (unchecked on
-a Mac). Settings… goes after About (T9 part b, below).
+The app menu is D180's: About, Settings… (below), then Services
+(AppKit's own submenu, `services`), Hide Mako, Hide Others and Show All,
+and Quit, each but Settings… muda's predefined item, AppKit's own action.
+AppKit adds Quit and Keep Windows itself, as the alternate of Quit shown
+with Option (seen on a Mac: the record, 2026-11-22, requests 28 to 30).
 
 The browser's own commands (D166, D180) are items too, in the menus
 D180 lists them in, after the app menu: File, Edit, View, History,
-Window and Help, as `ui::menus` lists them for the Mac, in the menu bar's order (T5: before
-it, the Edit menu came before File); the Edit menu's (Find… and the
-rest, T5) after the Mac's own editing items and a separator, each item titled as the UI says and with its
+Window and Help, as `ui::menus` lists them for the Mac, in the menu
+bar's order; the Edit menu's (Find… and the rest) after the Mac's own
+editing items and a separator, each item titled as the UI says and with its
 command's key (`ui::chord`, as muda's accelerator, `accelerator`), and
 its menu id the command's name (`ui::Command::name`). Choosing one, by
 its key or the pointer, sends muda's menu event, which the handler set
@@ -6138,11 +6565,9 @@ terminal (`ui::route`; unchecked on a Mac). The Window menu is also
 AppKit's windows menu (`set_as_windows_menu_for_nsapp`), so AppKit adds
 its own items (the window list, and Minimize and the rest where it puts
 them, unchecked); Minimize and Zoom are muda's predefined items before
-Next and Previous row, and Bring All to Front after them. T5 added
-Print…, Find… with Find Next, Find Previous and Use Selection for Find,
-and Zoom In, Zoom Out and Actual Size. T9 part a added the rest of D180's:
-Paste and Match Style in Edit (muda's predefined, AppKit's
-`pasteAsPlainText:`, which WebKit takes), Enter Full Screen at the end of
+Next and Previous row, and Bring All to Front after them. Two more of
+the Mac's own: Paste and Match Style in Edit (muda's predefined, AppKit's
+`pasteAsPlainText:`, which WebKit takes), and Enter Full Screen at the end of
 View (muda's predefined, AppKit's `toggleFullScreen:`; if AppKit adds its
 own as well, one goes: unchecked on a Mac), Clear Browsing Data… in
 History, and the Help menu, which is AppKit's help menu
@@ -6151,7 +6576,7 @@ it, with Keyboard Shortcuts below. The two items without a key open
 their panels in the popup view (`main.md`, "The popup"), as on Linux.
 Open file…, Web Inspector and Show History are later (D180), and absent.
 
-Settings… (T9b, D180) is the app menu's own item (`ui::APP_MENU`), after
+Settings… (D180) is the app menu's own item (`ui::APP_MENU`), after
 About and a separator, with ⌘, (`ui::chord`), titled and greyed as the
 others are (`show`); then a separator and AppKit's own items (above).
 
@@ -6164,8 +6589,7 @@ The Window and Help menus are made AppKit's windows menu and help menu
 only once the menu bar is the application's (`init_for_nsapp`): muda
 finds the submenu's menu through the application's main menu
 (`resolve_ns_menu_for_nsapp`, in muda's AppKit backend), and before
-then does nothing, silently (T9a's review, round 1: T4 and T9a had set
-them before, so neither took). The window's automatic tabs are off
+then does nothing, silently. The window's automatic tabs are off
 (`NSWindow`'s `allowsAutomaticWindowTabbing`, public API, set before the
 window is made): with them on AppKit adds Show Tab Bar, Show All Tabs,
 Merge All Windows and the rest to the View and Window menus, items D180
@@ -6183,20 +6607,19 @@ keeps it until the process ends. A failure to build the menus is the
 browser failing to start, as for the window: muda fails only on a key it
 can't parse, and every key here is one its table maps (`accelerator`).
 
-It built on a Mac against muda 0.21.2 at M5's merge `50852f8` with no
-warnings (2026-11-22, the Agent's record, `docs/plans/M5-mac-sessions.md`, request 25). Seen on a Mac: the
+Seen on a Mac: the
 menu's Quit saves and quits, with no crash report (M5's session of
 2026-11-21, step 164: the hop row's changed address was kept); ⌘A, ⌘C,
 ⌘X, ⌘V and ⌘Z work in a prompt's field, and in a sign-in box's password
-field ⌘C copied nothing (2026-11-22, step 162); and ⌘A and ⌘V work in
-the address field (2026-11-21, step 106). The menu's name, "Mako", is M5
-T27's, not yet built on a Mac. Unchecked on a
-Mac: the keys in a page and in the terminal (steps 159 and 161, not
-run), and the ⌘Q key itself, which step 164 couldn't press (the session
-had no grant for system keys); by reading muda, it is the Quit item's key equivalent.
-The browser's own items (M5 part 2 T4) have not been built on a Mac at
-all: their accelerators, their greying, their events reaching the loop,
-and a greyed item's key going on to the view are all unchecked.
+field ⌘C copied nothing (2026-11-22, step 162); ⌘A and ⌘V work in
+the address field (2026-11-21, step 106); the keys work in a page's
+field and in the terminal (2026-11-22, steps 159 and 161); and the app
+menu reads "About Mako" and "Quit Mako" (2026-11-22, requests 28 to 30).
+Unchecked on a Mac: the ⌘Q key itself, which step 164 couldn't press
+(the session had no grant for system keys; by reading muda, it is the
+Quit item's key equivalent); and the browser's own items: their
+accelerators, their greying, their events reaching the loop, and a
+greyed item's key going on to the view (step 217).
 
 ```rust
 #[derive(Clone)]
