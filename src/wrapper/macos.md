@@ -13,29 +13,17 @@ WebKitGTK's filters (`viewer.md`). The block lists are downloaded with Foundatio
 `NSURLSession` (`fetch`).
 
 macOS is built and tested by the Human, not by the Agent (D49): this file
-isn't compiled where the rest is checked. The parts not yet checked on a
-Mac say so. What was seen on a Mac is in the Agent's record, `docs/plans/M5-mac-sessions.md`,
-which the notes below cite by session and manual-check step. The whole
-file last built on a Mac at M5's merge `50852f8`, with no warnings, and
-`cargo test` passed there (2026-11-22, the record's request 25). Since
-then M5 T26 removed two test-hooks probes (the anchoring trace and the
-dropped views' probe) and M5 T27 renamed the browser (the Objective-C
-classes' names, the full-screen content world, the `mako::` paths), and
-M5's F16 made the dividers ("The divider"). F16 was built on the Mac on
-2026-11-22 (`5cbbdd6`, clean, `cargo test` and Clippy passed), with the
-rename, and the Human checked the dividers by hand there. M5 part 2's T1
-then added the active viewer's outline (`OutlineView`), reading a view's
-background (`read_background`) and the tests' `has_keyboard`: none of
-that has been built on a Mac yet. Nor has T4's: the browser's commands
-in the menu bar ("The menu bar"), wry's navigation handler given here
-(`build_content`), and the front piece's answer to a navigation's action
-for a link opened behind (`behind_link`). T8's page icon ("A page's icon") was
-built on the Mac at `a8c9204`, with the coordinator's two fixes, and
-with its review round 2's fixes at `9e03a4a` (2026-11-23: built, `cargo
-test` passed, Clippy clean), though the icons haven't been seen on screen
-since round 2. Round 3's fixes (the icon cell held weakly, a failure
-leaving the shown icon and the kept file) are written on Linux and
-unbuilt.
+isn't compiled where the rest is checked. What was seen on a Mac is in
+the Agent's record, `docs/plans/M5-mac-sessions.md`, and the Human's
+manual-check results, which the notes below cite by session and step.
+The whole file, as of M5 part 2's `640cda9`, was built on a Mac (the
+record's requests 66 to 69, 2026-11-23: it built, and `cargo test` and
+Clippy passed, request 68). So "unchecked" below means built and not
+yet seen working on a Mac; a note says so where something was seen.
+The parts written after `640cda9` (M5's review fixes: "Opened behind
+only after a press", the full-screen view following WebKit's window,
+the overlays' accessibility, the bar's menu without web search, the
+outline below the raised views) are unbuilt.
 
 The browser needs macOS 13 (Ventura) or later (D155): this file uses
 what macOS 13 has without asking whether it is there (the full-screen
@@ -43,10 +31,10 @@ state, under "Full screen"), and nothing older. The build declares it
 (`MACOSX_DEPLOYMENT_TARGET`, in `.cargo/config.toml`), which the binary
 records, so an older macOS refuses to start it.
 
-Nothing reports a content view's failed main-frame load here: WKWebView's
-navigation delegate belongs to wry, which reports only commits and finished
-loads (`build_content`). Whether a view is loading is WKWebView's own
-`isLoading` (`is_loading`).
+A content view's failed main-frame load is reported by the piece put in
+front of wry's delegates (`report_failure`, under "In front of wry's
+delegates"). Whether a view is loading is WKWebView's own `isLoading`
+(`is_loading`).
 
 ```rust
 use std::cell::{Cell, RefCell};
@@ -147,7 +135,6 @@ impl Container {
     pub fn keep_clear(&self, _clear: [Option<Rect>; 3]) {}
 
     pub fn outline(&self, outline: Option<Outline>) {
-        use tao::platform::macos::WindowExtMacOS;
         let Some(mtm) = MainThreadMarker::new() else { return };
         let parent: Option<Retained<NSView>> = unsafe { Retained::retain(self.window.ns_view() as *mut NSView) };
         let Some(parent) = parent else { return };
@@ -301,12 +288,12 @@ A divider between two neighbouring pages of a row (D39, D177) is a strip
 in the window's content view, the view the web views are children of
 (`build_as_child`): an `NSView` of our own (`DividerStrip`) rather than a
 web view, which `place` puts over a rectangle, or hides. Main makes one
-for each place a divider can be, two for rows of three. Built and
-checked on a Mac (2026-11-22, the Human): the resize cursor shows over the
-strip and dragging it resizes the pages. Unchecked: rows of three (two
-dividers), full screen, a press in a window that isn't the key window, a
-live window resize, and the cursor while the pointer runs ahead of the
-strip over a web view.
+for each place a divider can be, two for rows of three. Checked on a
+Mac (2026-11-22, the Human): the resize cursor shows over the strip and
+dragging it resizes the pages; and rows of three (2026-11-23, the Human,
+by hand). Unchecked: full screen, a press in a window that isn't the key
+window, a live window resize, and the cursor while the pointer runs
+ahead of the strip over a web view.
 
 ```rust
 pub struct Divider {
@@ -653,8 +640,7 @@ the `WKUserScript` and `WKContentWorld` features of `objc2-web-kit`
 Checked on a Mac only by hand, at M5's session of 2026-11-22: the script
 ran in its own world (a test-hooks trace of its decisions, since removed,
 came through a handler that existed only in that world), and the manual
-check's step 196 passed, a button in a web component held. The trace's
-removal (M5 T26) hasn't been built on a Mac. The
+check's step 196 passed, a button in a web component held. The
 integration tests that check the script are Linux's.
 
 ```rust
@@ -1028,8 +1014,7 @@ Choose… while one is up does nothing, logged as skipped. Public API only
 `folder-chooser` as it shows (`open`) and as it is answered (`closed`,
 with the path or none).
 
-Unchecked on a Mac: all of it, written from Apple's documentation, never
-built.
+Unchecked on a Mac: all of it, written from Apple's documentation.
 
 ```rust
 impl Container {
@@ -1449,7 +1434,7 @@ and the memory cache). Clearing cookies first forgets the trusted pages'
 kept sign-ins (`forget_sign_ins`, under "The sign-in box"); whether
 WebKit's own session credentials go with the store's data on macOS is
 unchecked. `done` is called when WebKit's completion handler runs; WebKit
-reports no failure. Unbuilt and unchecked here: written on Linux, built on the Mac.
+reports no failure. Unchecked on a Mac.
 
 ```rust
 impl SavedContext {
@@ -1490,7 +1475,7 @@ D170): the folder `Icons` keeps them in ("A page's icon"), the browser's
 own files, which nothing holds open. WebKit's own cache of the icons'
 responses is the trusted store's cache, cleared with the cache. An icon
 being fetched as the history is cleared may still be written once it
-arrives. Built on the Mac at `a8c9204`; unchecked there.
+arrives. Unchecked on a Mac.
 
 ```rust
 pub fn forget_kept_icons(folder: &Path, _context: Option<&SavedContext>) -> Result<(), String> {
@@ -1760,10 +1745,9 @@ store at the folder it is given (`store`, above): `main.md` gives the
 block lists' own, apart from the local-network guard's. From the block
 lists' store it removes only the block lists' (by their identifiers'
 prefix); from the guard's (`content-rules`) it removes only the guard's
-list from before the name, `untitled-request-policy`, at launch. That
-call is new with the rename (M5 T27): not yet compiled or run on a Mac.
-Unchecked on a Mac: that the completion comes on the main thread's run
-loop, as the other store completions are expected to.
+list from before the name, `untitled-request-policy`, at launch.
+Unchecked on a Mac: that removal, and that the completion comes on the
+main thread's run loop, as the other store completions are expected to.
 
 ```rust
 pub fn load_content_rules_later(
@@ -2146,17 +2130,14 @@ document holding only that icon as an image, with the page's address as
 its base; and that view's snapshot is the icon. The probe, with a rule
 list and a non-persistent store shared with the page, found the blocked
 icon never asked for, the allowed one asked for with the page's cookie,
-and the snapshot in memory, 16 by 16. Built on the Mac at `a8c9204` (the
-coordinator, 2026-11-23): in untrusted runs Wikipedia's and GitHub's
-icons arrived as PNG (648 and 716 bytes), example.com, which has none,
-got none, and no icon file was written. Unchecked on a Mac: trusted
-icons kept and shown after a restart, Clear history deleting them, a
-blocked icon, the hidden views' release, the dark scheme. T8 review
-round 2's changes below (`IconFetch`'s `Drop` and id, JavaScript off in
-the hidden view, the kept icon's rules) were built on the Mac at
-`9e03a4a` (build, `cargo test`, Clippy clean), and their icons not yet
-seen on screen. Round 3's (`Found`, the cell held weakly) are written on
-Linux and unbuilt.
+and the snapshot in memory, 16 by 16. Seen on a Mac (2026-11-23): in
+untrusted runs Wikipedia's and GitHub's icons arrived as PNG (648 and
+716 bytes), example.com, which has none, got none, and no icon file was
+written; on the merged build (request 67) the Human saw the icons once a
+row's page was shown. Unchecked on a Mac: trusted icons kept and shown
+after a restart, Clear history deleting them, a blocked icon, the hidden
+views' release, the dark scheme, and a failed fetch leaving the shown
+icon and the kept file (`Found::Failed`).
 
 The hidden view is built on a copy of the page's own configuration, so it
 shares the page's website-data store (its cookies, and for an untrusted
@@ -2665,10 +2646,9 @@ fn png_of(image: &AnyObject) -> Option<Vec<u8>> {
 
 ## Downloads
 
-Written to mirror the Linux code, and not compiled where the rest is
-checked (D49). Built on a Mac at M5's merge `50852f8` with no warnings (2026-11-22,
-the Agent's record, `docs/plans/M5-mac-sessions.md`, request 25) and checked by the manual check's download steps (M5's
-sessions: 90, 91, 94 and 97 to 99 on 2026-11-21; 95 on 2026-11-22).
+Written to mirror the Linux code. Checked on a Mac by the manual
+check's download steps (M5's sessions: 90, 91, 94 and 97 to 99 on
+2026-11-21; 95 on 2026-11-22).
 
 A download goes where wry puts it, the system's Downloads folder (D94),
 named and numbered by wry from WebKit's suggested name, as on Linux, and
@@ -3250,17 +3230,16 @@ for whatever is shown there, until the view went. When the tie runs, wry
 has taken the view out of the window, so the panel's close moves the
 keyboard nowhere (`close` finds no window).
 
-This is the cause of M5's Mac finding that no page view was ever freed
-(F8: `view-freed` logged for none of seven views built, and a page whose
-view a trust flip replaced, D154, went on asking for requests until quit).
-The front piece was an associated object of the view and held wry's
-navigation delegate strongly, and wry's navigation delegate holds the
-view strongly (wry 0.57.1, `WryNavigationDelegate::new`: the page-load
-handler's closure keeps the `WryWebView` it is given, for the address it
-reports; `build_content_view` gives every content view a page-load
-handler). So the view held itself: view → front piece → wry's navigation
-delegate → the page-load closure → view. wry alone has no such loop,
-since only its `WebView` holds its delegates.
+The front piece must not hold wry's navigation delegate strongly, nor
+be held by the view: wry's navigation delegate holds the view strongly
+(wry 0.57.1, `WryNavigationDelegate::new`: the page-load handler's
+closure keeps the `WryWebView` it is given, for the address it reports;
+`build_content_view` gives every content view a page-load handler), so
+the view would hold itself (view → front piece → wry's navigation
+delegate → the page-load closure → view) and never be freed, which a
+Mac run showed (F8: a page whose view a trust flip replaced, D154, went
+on asking for requests until quit). wry alone has no such loop, since
+only its `WebView` holds its delegates.
 
 wry 0.57.1 always gives a view a navigation delegate; were there none,
 the view would get no front piece, and run on wry's delegates alone.
@@ -4381,7 +4360,7 @@ address with the view held weakly, so an entry left by a view that is
 gone, whose address a later view may take, is never called for it; the
 later view's own entry replaces it as that view is built. Entries are not
 taken out when their view goes: one small entry per content view built
-in the run. Unbuilt and unchecked on a Mac (T3's review, round 2).
+in the run. Unchecked on a Mac.
 
 `Asking` is the map: what to call when a view's page asks a dialog, by
 the view's address, with the view held weakly.
@@ -5871,8 +5850,7 @@ trust flip or whose row was closed was freed (`view-freed`, "Freed
 views"): a flipped view 35 to 60 ms after it was dropped, a closed row's
 at once: the flood page's requests (the manual check's step 190) stopped
 in the second its row was closed, and a flipped page's view was freed
-within about 60 ms. The probe's removal (M5 T26) hasn't been built on a
-Mac. A row closed with a
+within about 60 ms. A row closed with a
 prompt showing, and a trust flip under a prompt, ended the dialog with no
 crash (step 135); and a download whose row was closed went on to the end
 (Finished, the whole file). D154's claim that a page asks for nothing
@@ -5887,12 +5865,13 @@ pub fn end_page(_view: &WebView) {}
 
 `on_process_ended` hears nothing on macOS, as built: WebKit tells a
 view's navigation delegate when its web content process ends
-(`webViewWebContentProcessDidTerminate:`), and a trusted view's delegate
-is wry's own, which the browser doesn't take over (a content view's is
-ours, "Building a content view"). So on the Mac a popup whose process
-ends stays as Linux's did before T9a's review, round 3: open and
-unanswering until the window loses the keyboard or a press outside it
-closes it. Known limit; it needs the trusted views' delegate to be ours.
+(`webViewWebContentProcessDidTerminate:`), and the delegate of one of
+the browser's own views (the bar, the pane, the popup) is wry's own,
+which the browser doesn't take over (a content view's, trusted or not,
+is the front piece, "Building a content view"). So on the Mac a popup
+whose process ends stays open and unanswering until the window loses
+the keyboard or a press outside it closes it, where Linux closes it.
+Known limit; it needs the browser's own views' delegate to be ours.
 
 ```rust
 pub fn on_process_ended(_view: &WebView, _ended: impl Fn() + 'static) {}
@@ -5973,8 +5952,7 @@ browser then goes on running rather than exiting with status 0. Closing
 the gap would take a wait for the registration, which dispatch sources
 don't report.
 
-It built on a Mac at M5's merge `50852f8` with no warnings (2026-11-22,
-the Agent's record, `docs/plans/M5-mac-sessions.md`, request 25). Seen on a Mac (M5's session of 2026-11-22,
+Seen on a Mac (M5's session of 2026-11-22,
 step 138, run with a confirm showing where the step asks for an alert): a
 `kill -TERM` sent to the running browser made
 it save (`navigator-saved`, then `quit`) and end within half a second.
@@ -6043,8 +6021,7 @@ tao, with its `NSWorkspace` feature turned on (Cargo.toml); that feature
 only adds the bindings of AppKit's `NSWorkspace.h`, and neither it,
 `NSWorkspace`'s `notificationCenter`, nor the notification is deprecated.
 
-It built on a Mac at M5's merge `50852f8` with no warnings (2026-11-22,
-the Agent's record, `docs/plans/M5-mac-sessions.md`, request 25), and waking a Mac from sleep ran each registered check once
+Waking a Mac from sleep ran each registered check once
 (M5's session of 2026-11-21, steps 180 and 181).
 
 ```rust
@@ -6081,11 +6058,12 @@ A side effect of wry's: a ⌘ key that a menu item takes never reaches the
 page as a key press; one no item takes goes on to the view as a normal
 key press.
 
-So the browser has the smallest menu bar a Mac app has, made with `muda`,
-Tauri's menu crate (trusted after M5's T10 review): an app
-menu, About and Quit, and an Edit menu, Undo, Redo, Cut, Copy, Paste and
-Select All. Every item is one of muda's predefined items, which are
-AppKit's own: each sends AppKit's standard action (`undo:`, `redo:`,
+So the browser has a menu bar, D180's, made with `muda`, Tauri's menu
+crate (trusted after M5's T10 review): the app menu, then File, Edit,
+View, History, Window and Help. The Mac's own items in it (the app
+menu's, and Edit's Undo, Redo, Cut, Copy, Paste and Select All) are
+muda's predefined items, which are AppKit's own: each editing item sends
+AppKit's standard action (`undo:`, `redo:`,
 `cut:`, `copy:`, `paste:`, `selectAll:`) with no target, so it goes to
 the first responder, under the standard keys (⌘Z, ⇧⌘Z, ⌘X, ⌘C, ⌘V,
 ⌘A). The first responder is the view the browser gave the keyboard to
@@ -6112,17 +6090,17 @@ muda would otherwise take the running program's name, which for a binary
 outside an app bundle is its file's name. The app menu's own title is
 never shown: macOS puts the application's name there.
 
-The app menu is D180's (T9 part a): About, then Services (AppKit's own
-submenu, `services`), Hide Mako, Hide Others and Show All, and Quit, each
-muda's predefined item, AppKit's own action. AppKit adds Quit and Keep
-Windows itself, as the alternate of Quit shown with Option (unchecked on
-a Mac). Settings… goes after About (T9 part b, below).
+The app menu is D180's: About, Settings… (below), then Services
+(AppKit's own submenu, `services`), Hide Mako, Hide Others and Show All,
+and Quit, each but Settings… muda's predefined item, AppKit's own action.
+AppKit adds Quit and Keep Windows itself, as the alternate of Quit shown
+with Option (seen on a Mac: the record, 2026-11-22, requests 28 to 30).
 
 The browser's own commands (D166, D180) are items too, in the menus
 D180 lists them in, after the app menu: File, Edit, View, History,
-Window and Help, as `ui::menus` lists them for the Mac, in the menu bar's order (T5: before
-it, the Edit menu came before File); the Edit menu's (Find… and the
-rest, T5) after the Mac's own editing items and a separator, each item titled as the UI says and with its
+Window and Help, as `ui::menus` lists them for the Mac, in the menu
+bar's order; the Edit menu's (Find… and the rest) after the Mac's own
+editing items and a separator, each item titled as the UI says and with its
 command's key (`ui::chord`, as muda's accelerator, `accelerator`), and
 its menu id the command's name (`ui::Command::name`). Choosing one, by
 its key or the pointer, sends muda's menu event, which the handler set
@@ -6138,11 +6116,9 @@ terminal (`ui::route`; unchecked on a Mac). The Window menu is also
 AppKit's windows menu (`set_as_windows_menu_for_nsapp`), so AppKit adds
 its own items (the window list, and Minimize and the rest where it puts
 them, unchecked); Minimize and Zoom are muda's predefined items before
-Next and Previous row, and Bring All to Front after them. T5 added
-Print…, Find… with Find Next, Find Previous and Use Selection for Find,
-and Zoom In, Zoom Out and Actual Size. T9 part a added the rest of D180's:
-Paste and Match Style in Edit (muda's predefined, AppKit's
-`pasteAsPlainText:`, which WebKit takes), Enter Full Screen at the end of
+Next and Previous row, and Bring All to Front after them. Two more of
+the Mac's own: Paste and Match Style in Edit (muda's predefined, AppKit's
+`pasteAsPlainText:`, which WebKit takes), and Enter Full Screen at the end of
 View (muda's predefined, AppKit's `toggleFullScreen:`; if AppKit adds its
 own as well, one goes: unchecked on a Mac), Clear Browsing Data… in
 History, and the Help menu, which is AppKit's help menu
@@ -6151,7 +6127,7 @@ it, with Keyboard Shortcuts below. The two items without a key open
 their panels in the popup view (`main.md`, "The popup"), as on Linux.
 Open file…, Web Inspector and Show History are later (D180), and absent.
 
-Settings… (T9b, D180) is the app menu's own item (`ui::APP_MENU`), after
+Settings… (D180) is the app menu's own item (`ui::APP_MENU`), after
 About and a separator, with ⌘, (`ui::chord`), titled and greyed as the
 others are (`show`); then a separator and AppKit's own items (above).
 
@@ -6164,8 +6140,7 @@ The Window and Help menus are made AppKit's windows menu and help menu
 only once the menu bar is the application's (`init_for_nsapp`): muda
 finds the submenu's menu through the application's main menu
 (`resolve_ns_menu_for_nsapp`, in muda's AppKit backend), and before
-then does nothing, silently (T9a's review, round 1: T4 and T9a had set
-them before, so neither took). The window's automatic tabs are off
+then does nothing, silently. The window's automatic tabs are off
 (`NSWindow`'s `allowsAutomaticWindowTabbing`, public API, set before the
 window is made): with them on AppKit adds Show Tab Bar, Show All Tabs,
 Merge All Windows and the rest to the View and Window menus, items D180
@@ -6183,20 +6158,19 @@ keeps it until the process ends. A failure to build the menus is the
 browser failing to start, as for the window: muda fails only on a key it
 can't parse, and every key here is one its table maps (`accelerator`).
 
-It built on a Mac against muda 0.21.2 at M5's merge `50852f8` with no
-warnings (2026-11-22, the Agent's record, `docs/plans/M5-mac-sessions.md`, request 25). Seen on a Mac: the
+Seen on a Mac: the
 menu's Quit saves and quits, with no crash report (M5's session of
 2026-11-21, step 164: the hop row's changed address was kept); ⌘A, ⌘C,
 ⌘X, ⌘V and ⌘Z work in a prompt's field, and in a sign-in box's password
-field ⌘C copied nothing (2026-11-22, step 162); and ⌘A and ⌘V work in
-the address field (2026-11-21, step 106). The menu's name, "Mako", is M5
-T27's, not yet built on a Mac. Unchecked on a
-Mac: the keys in a page and in the terminal (steps 159 and 161, not
-run), and the ⌘Q key itself, which step 164 couldn't press (the session
-had no grant for system keys); by reading muda, it is the Quit item's key equivalent.
-The browser's own items (M5 part 2 T4) have not been built on a Mac at
-all: their accelerators, their greying, their events reaching the loop,
-and a greyed item's key going on to the view are all unchecked.
+field ⌘C copied nothing (2026-11-22, step 162); ⌘A and ⌘V work in
+the address field (2026-11-21, step 106); the keys work in a page's
+field and in the terminal (2026-11-22, steps 159 and 161); and the app
+menu reads "About Mako" and "Quit Mako" (2026-11-22, requests 28 to 30).
+Unchecked on a Mac: the ⌘Q key itself, which step 164 couldn't press
+(the session had no grant for system keys; by reading muda, it is the
+Quit item's key equivalent); and the browser's own items: their
+accelerators, their greying, their events reaching the loop, and a
+greyed item's key going on to the view (step 217).
 
 ```rust
 #[derive(Clone)]
