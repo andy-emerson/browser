@@ -334,6 +334,7 @@ struct Browser {
     from_launcher: std::collections::HashSet<String>,
     full_screen: Option<String>,
     may_full_screen: Rc<RefCell<Option<String>>>,
+    full_screen_asked: HashMap<String, KeyboardWas>,
     maker: Maker,
     file: ui::NavigatorFile,
     history: ui::History,
@@ -699,6 +700,7 @@ impl Browser {
             from_launcher: Default::default(),
             full_screen: None,
             may_full_screen: Rc::default(),
+            full_screen_asked: HashMap::new(),
             maker,
             file,
             history,
@@ -4251,7 +4253,18 @@ there; the macOS watch that reports it is not.
 impl Browser {
     fn full_screen_changed(&mut self, id: &str, change: wrapper::FullScreen) {
         match change {
+            wrapper::FullScreen::Asked => {
+                let was = if wrapper::has_keyboard(&self.bar) {
+                    KeyboardWas::Bar
+                } else if wrapper::has_keyboard(&self.pane) {
+                    KeyboardWas::Pane
+                } else {
+                    KeyboardWas::Elsewhere
+                };
+                self.full_screen_asked.insert(id.to_string(), was);
+            }
             wrapper::FullScreen::Entered => {
+                self.full_screen_asked.remove(id);
                 self.full_screen = Some(id.to_string());
                 let closed = self.ui.close_panels();
                 self.arrange();
@@ -4260,19 +4273,37 @@ impl Browser {
                 }
             }
             wrapper::FullScreen::Left => {
+                self.full_screen_asked.remove(id);
                 if self.full_screen.as_deref() == Some(id) {
                     self.full_screen = None;
                     self.arrange();
                     self.push_bar("");
                 }
             }
-            wrapper::FullScreen::Asked => {}
             wrapper::FullScreen::Refused => {
-                let held = self.running.get(id).is_some_and(|r| wrapper::has_keyboard(r.view()));
-                self.arrange_for(held);
+                let was = self.full_screen_asked.remove(id).unwrap_or(KeyboardWas::Elsewhere);
+                if was == KeyboardWas::Elsewhere {
+                    self.arrange();
+                    return;
+                }
+                self.arrange_for(false);
+                if self.ui.downloads.is_open() || self.ui.popup().is_some() {
+                    return;
+                }
+                let _ = if was == KeyboardWas::Bar { self.bar.focus() } else { self.pane.focus() };
+                testlog::event!("full-screen-keyboard", { "entry": id, "to": format!("{was:?}") });
             }
         }
     }
+}
+```
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyboardWas {
+    Bar,
+    Pane,
+    Elsewhere,
 }
 ```
 

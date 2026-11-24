@@ -2320,6 +2320,9 @@ impl Container {
             let state: isize = unsafe { msg_send![&*watched, fullscreenState] };
             let before = last.replace(state);
             let request = (state == 1 && before != 1) || (state == 2 && before == 0);
+            if before == 0 && state != 0 {
+                on(FullScreen::Asked);
+            }
             if let Some(main) = main_here.as_ref().and_then(|m| m.load()) {
                 follow_own_window(&watched, &main);
             }
