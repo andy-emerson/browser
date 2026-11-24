@@ -13976,7 +13976,10 @@ def scenario_fullscreen_focus():
                   any(f["page"] == "e3" for f in foc), foc)
         what = "a hidden page's" if case == "hidden" else "the unfocused page of a pair's"
         refused = [e["detail"] for e in ev if e["event"] == "full-screen-refused" and e["detail"].get("entry") == "e1"]
-        entered_ev = [e["detail"] for e in ev if e["event"] == "full-screen" and e["detail"].get("entry") == "e1"]
+        # Only Entered or Left: macOS logs its Refused as a full-screen change
+        # too, once WebKit has put the refused view back, which is allowed.
+        entered_ev = [e["detail"] for e in ev if e["event"] == "full-screen" and e["detail"].get("entry") == "e1"
+                      and e["detail"].get("change") in ("Entered", "Left")]
         last_state = [p for p in reps if p.startswith("/report/fsd-state?")]
         # The engine's setting stays on for every page (so a page always
         # sees full screen as supported), and the browser refuses when the
