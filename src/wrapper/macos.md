@@ -257,7 +257,48 @@ impl Container {
 ```
 
 `OutlineView` draws its frame in its grey within its own bounds, and
-answers no hit.
+answers no hit, nor an accessibility hit (`accessibility_below`).
+
+**Overlays and accessibility.** Three views of ours lie over web views
+and answer no hit, so that the pointer reaches the page: the outline,
+over the active view's whole place; the drop target, over the whole bar
+and each launcher (`DropTarget`); and a dialog's drag shield, over its
+page (`DragShield`). None is an accessibility element (an `NSView`'s
+default), and none has children. But an assistive app (VoiceOver,
+following the pointer or a trackpad touch) asks the window for the
+element at a point on the screen (`accessibilityHitTest:`), and AppKit
+may answer that by the views' frames, as it finds a drag's destination,
+not by `hitTest:`; an overlay with no element of its own would then hand
+back only what is above it, a group with nothing to read, in place of
+the bar's buttons or the page (M5's F12, where VoiceOver read the bar as
+"a group" and found nothing inside it: whether this is its cause is
+unchecked). So each overlay answers an accessibility hit with the
+answer of the view under it at that point (`accessibility_below`): the
+shown sibling below it, in its superview, whose frame holds the point,
+or none. Unchecked on a Mac: all of it.
+
+```rust
+fn accessibility_below(own: &NSView, point: NSPoint) -> *mut AnyObject {
+    let Some(parent) = (unsafe { own.superview() }) else { return std::ptr::null_mut() };
+    let window: *mut AnyObject = unsafe { msg_send![own, window] };
+    if window.is_null() {
+        return std::ptr::null_mut();
+    }
+    let in_window: NSPoint = unsafe { msg_send![window, convertPointFromScreen: point] };
+    let at = parent.convertPoint_fromView(in_window, None);
+    let subviews: Vec<Retained<NSView>> = parent.subviews().iter().collect();
+    let Some(mine) = subviews.iter().position(|s| std::ptr::eq(&**s, own)) else { return std::ptr::null_mut() };
+    let under = subviews[..mine].iter().rev().find(|s| {
+        let f = s.frame();
+        let within = at.x >= f.origin.x && at.x < f.origin.x + f.size.width && at.y >= f.origin.y && at.y < f.origin.y + f.size.height;
+        !s.isHidden() && within
+    });
+    match under {
+        Some(view) => unsafe { msg_send![&**view, accessibilityHitTest: point] },
+        None => std::ptr::null_mut(),
+    }
+}
+```
 
 ```rust
 pub struct OutlineIvars {
@@ -282,6 +323,11 @@ define_class!(
         #[unsafe(method(hitTest:))]
         fn hit_test(&self, _point: NSPoint) -> *mut NSView {
             std::ptr::null_mut()
+        }
+
+        #[unsafe(method(accessibilityHitTest:))]
+        fn accessibility_hit_test(&self, point: NSPoint) -> *mut AnyObject {
+            accessibility_below(self, point)
         }
     }
 );
@@ -1522,6 +1568,11 @@ define_class!(
         #[unsafe(method(hitTest:))]
         fn hit_test(&self, _point: NSPoint) -> *mut NSView {
             std::ptr::null_mut()
+        }
+
+        #[unsafe(method(accessibilityHitTest:))]
+        fn accessibility_hit_test(&self, point: NSPoint) -> *mut AnyObject {
+            accessibility_below(self, point)
         }
 
         #[unsafe(method(draggingEntered:))]
@@ -5020,6 +5071,11 @@ define_class!(
         #[unsafe(method(hitTest:))]
         fn hit_test(&self, _point: NSPoint) -> *mut NSView {
             std::ptr::null_mut()
+        }
+
+        #[unsafe(method(accessibilityHitTest:))]
+        fn accessibility_hit_test(&self, point: NSPoint) -> *mut AnyObject {
+            accessibility_below(self, point)
         }
 
         #[unsafe(method(draggingEntered:))]
