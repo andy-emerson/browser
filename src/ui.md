@@ -1000,11 +1000,16 @@ impl Navigator {
 ### Titles and URLs
 
 A page's title and URL come from the page, through its view, so both are
-bounded before they are kept. A title is kept to 200 characters, counted as
-characters so cutting never splits one.
+bounded before they are kept, here and in the history ("The history"). A
+title is trimmed and kept to 200 characters, counted as characters so
+cutting never splits one (`bounded_title`).
 
 ```rust
 pub const MAX_TITLE_CHARS: usize = 200;
+
+pub fn bounded_title(title: &str) -> String {
+    title.trim().chars().take(MAX_TITLE_CHARS).collect()
+}
 ```
 
 A URL is kept to 8 KiB, counted in bytes. The same number bounds the URL
@@ -1035,7 +1040,7 @@ impl Navigator {
     }
 
     pub fn set_title(&mut self, id: &str, title: &str) -> bool {
-        let title: String = title.trim().chars().take(MAX_TITLE_CHARS).collect();
+        let title = bounded_title(title);
         match self.page_mut(id) {
             Some(p) if !title.is_empty() && p.title != title => {
                 p.title = title;
@@ -3854,7 +3859,9 @@ fn set_history_aside(dir: &Path, why: &str) -> SetAside {
 address, whether the browser is trusted, and the time. It first writes
 the visit waiting for the page, if one is (the page's next commit is one
 of its ends), and answers what that did. Then, if trusted and the address
-is a web page's (`recorded`), the new visit waits for its title.
+is a web page's (`recorded`) and within the rows' bound (`MAX_URL`: one
+over it is refused whole, as `set_url` refuses it), the new visit waits
+for its title.
 Untrusted, nothing waits, so nothing of an untrusted visit can reach the
 file later.
 
@@ -3862,7 +3869,7 @@ file later.
 impl History {
     pub fn commit(&mut self, page: &str, url: &str, trusted: bool, at: u64) -> Appended {
         let before = self.end(page);
-        if trusted && recorded(url) {
+        if trusted && url.len() <= MAX_URL && recorded(url) {
             self.waiting.insert(page.to_string(), Visit { url: url.to_string(), title: None, at });
         }
         before
@@ -3880,19 +3887,21 @@ fn recorded(url: &str) -> bool {
 }
 ```
 
-`title` is told of each title a page reports: the first that isn't empty
-writes the page's waiting visit with it. A later title, or one with no
+`title` is told of each title a page reports, as it came from the page:
+bounded as the rows bound it (`bounded_title`), the first that isn't
+empty then writes the page's waiting visit with it. A later title, or one with no
 visit waiting, writes nothing. `end` writes the page's waiting visit
 without a title: main calls it when the page's view ends.
 
 ```rust
 impl History {
     pub fn title(&mut self, page: &str, title: &str) -> Appended {
+        let title = bounded_title(title);
         if title.is_empty() {
             return Appended::Nothing;
         }
         match self.waiting.remove(page) {
-            Some(visit) => self.append(Visit { title: Some(title.to_string()), ..visit }),
+            Some(visit) => self.append(Visit { title: Some(title), ..visit }),
             None => Appended::Nothing,
         }
     }

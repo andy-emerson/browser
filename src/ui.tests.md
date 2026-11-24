@@ -6472,6 +6472,39 @@ fn each_visit_is_written_once_at_its_title_or_its_end() {
 }
 ```
 
+### What a page gives is bounded first
+
+Titles and addresses come from pages, so the history keeps them as the
+rows do (`MAX_TITLE_CHARS`, `MAX_URL`): a title of megabytes is written
+trimmed and cut to 200 characters, one that is only spaces is no title
+(the visit still waits for one), and an address over 8 KiB isn't
+recorded. This fails if a page can make the file grow by more than the
+bounds per visit.
+
+```rust
+#[test]
+fn a_huge_title_or_address_is_bounded_before_it_is_written() {
+    let dir = folder("history-bounds");
+    {
+        let (mut history, _) = History::open(&dir);
+        history.commit("e1", "https://a.test/", true, 1);
+        assert!(matches!(history.title("e1", "   \n\t "), Appended::Nothing), "only spaces is no title");
+        let huge = format!("  {}  ", "é".repeat(4 * 1024 * 1024));
+        match history.title("e1", &huge) {
+            Appended::Written(v) => assert_eq!(v.title, Some("é".repeat(MAX_TITLE_CHARS))),
+            _ => panic!("the first real title writes the visit"),
+        }
+        let long = format!("https://b.test/{}", "a".repeat(MAX_URL));
+        assert!(matches!(history.commit("e3", &long, true, 2), Appended::Nothing));
+        assert!(matches!(history.end("e3"), Appended::Nothing), "an address over the bound isn't recorded");
+    }
+    let text = hist_text(&dir).unwrap();
+    assert!(text.len() < 1024, "{} bytes", text.len());
+    assert_eq!(visits(&text).len(), 1, "{text}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+```
+
 ### Which addresses are recorded
 
 Web pages' addresses are recorded: `http`, `https` and `file`. A page
