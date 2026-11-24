@@ -198,7 +198,10 @@ state();
     # as /report/fsd-clicked?n=<page>, and 1.5 s later (still inside
     # WebKit's allowance for a click) the page asks for full screen,
     # reporting /report/fsd-granted or /report/fsd-refused, and each change
-    # of state as /report/fsd-state?in=0|1. ?n names the page in reports;
+    # of state as /report/fsd-state?in=0|1. ?n names the page in reports,
+    # and each report ends &k=<its number>, counted in the page as it is
+    # made: reports are separate requests, which may reach the server out
+    # of their order (a refused page's in=1 and in=0 are made together);
     # ?d gives another delay in ms (M5's review: time for a menu to show);
     # ?d=0 asks in the click's own handler, as a player's full-screen
     # button does.
@@ -216,7 +219,8 @@ const n = new URLSearchParams(location.search).get('n') || '?';
 const d = new URLSearchParams(location.search).get('d');
 const delay = d === null ? 1500 : Number(d);
 const atLoad = new URLSearchParams(location.search).get('load') ? document.fullscreenEnabled : null;
-const report = (r) => fetch('/report/' + r + (r.includes('?') ? '&' : '?') + 'n=' + n, { keepalive: true }).catch(() => {});
+let k = 0;
+const report = (r) => fetch('/report/' + r + (r.includes('?') ? '&' : '?') + 'n=' + n + '&k=' + (++k), { keepalive: true }).catch(() => {});
 if (atLoad !== null) report('fsd-load?enabled=' + (atLoad ? 1 : 0));
 const ask = () => {
   const el = document.documentElement;
