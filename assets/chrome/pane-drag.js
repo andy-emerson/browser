@@ -31,6 +31,11 @@
 //   ["seek", rows, [dx, dy], n]  moves by (dx, dy) at a time, at most n
 //                       times, until the list is drawn as `rows` (as
 //                       logged, below); `found` says whether it was.
+//   ["style", css]      a style sheet added to the pane (gone when the next
+//                       fresh run begins); logged with `list`, the list's
+//                       [clientWidth, offsetWidth, clientHeight,
+//                       scrollHeight], and `gutter`, whether the engine
+//                       knows scrollbar-gutter: stable.
 // A point is [x, y]; { on: name, fx, fy }, the point at (fx, fy) of the
 // live box of the element named (its data-mako: "pill e3", "grip e4",
 // "placeholder e5", "row e8"); "here", where the pointer last was; or
@@ -44,9 +49,10 @@
 // What is logged for each op: `rows`, the list as drawn, each row as
 // "ROW:PAGE|PAGE" with the placeholder starred ("e4:e3|*e5"; a row being
 // dragged "*e4:e3|e5"; a new row "new:*e5"), `at` the point, `copy` the
-// copy's box (or null), `sent`, the messages the op made the pane send,
-// each without its number, `seq`, their numbers, `busy`, and with a third
-// element "drawn" every row's and pill's box.
+// copy's box (or null), `ph` the placeholder's box, its row's box and the
+// number of pills in that row (or null), `sent`, the messages the op made
+// the pane send, each without its number, `seq`, their numbers, `busy`,
+// and with a third element "drawn" every row's and pill's box.
 ((STATE, PROG) => {
   const list = document.getElementById("list");
   const handlers = window.webkit && window.webkit.messageHandlers;
@@ -110,6 +116,7 @@
     at.dispatchEvent(type === "click" ? new MouseEvent(type, init) : new PointerEvent(type, init));
   }
   function reset() {
+    for (const el of document.querySelectorAll("style[data-pane-drag]")) el.remove();
     window.dispatchEvent(new PointerEvent("pointercancel", { pointerId: 1, isPrimary: true }));
     window.mako.update({ ...STATE, rows: [], handled: Number.MAX_SAFE_INTEGER });
     window.mako.update(STATE);
@@ -160,11 +167,21 @@
       window.dispatchEvent(new FocusEvent("blur"));
     } else if (kind === "update") {
       window.mako.update(arg);
+    } else if (kind === "style") {
+      const st = document.createElement("style");
+      st.dataset.paneDrag = "";
+      st.textContent = arg;
+      document.head.appendChild(st);
     }
     const copy = document.querySelector(".copy");
+    const ph = list.querySelector(".placeholder");
+    const phRow = ph && (ph.classList.contains("row") ? ph : ph.closest(".row"));
     const e = errors.splice(0);
-    return { op: kind, at, rows: rows(), ...(kind === "seek" ? { found: JSON.stringify(rows()) === JSON.stringify(arg) } : {}), copy: copy ? box(copy) : null, sent: sent.slice(n), seq: seqs.slice(n),
+    return { op: kind, at, rows: rows(), ...(kind === "seek" ? { found: JSON.stringify(rows()) === JSON.stringify(arg) } : {}), copy: copy ? box(copy) : null,
+             ph: ph ? { box: box(ph), row: box(phRow), n: phRow.querySelectorAll(".pill").length } : null, sent: sent.slice(n), seq: seqs.slice(n),
              busy: list.getAttribute("aria-busy") === "true", ...(e.length ? { errors: e } : {}),
+             ...(kind === "style" ? { list: [list.clientWidth, list.offsetWidth, list.clientHeight, list.scrollHeight],
+                                      gutter: CSS.supports("scrollbar-gutter", "stable") } : {}),
              ...(o[o.length - 1] === "drawn" ? { drawn: drawn() } : {}) };
   }
   function ops(r) {
