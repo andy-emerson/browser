@@ -278,10 +278,12 @@ once the loop has ended, when there is no one left to tell.
 - `backgrounds`, the background the engine last reported for each view
   that has one read, by page id, or `error ` and the page id for an error
   page, for the outline's grey (D176; "The outline's grey");
-- `full_screen`, the page that is full screen, if one is (D20), and
+- `full_screen`, the page that is full screen, if one is (D20),
   `may_full_screen`, the one page that may go full screen now: the shown,
-  focused page, kept by `arrange`. It is shared with each page's
-  full-screen watch, which asks it when the page requests full screen;
+  focused page, kept by `arrange`, shared with each page's
+  full-screen watch, which asks it when the page requests full screen,
+  and `full_screen_asked`, where the keyboard was as each page's pending
+  request was first seen (macOS; under "Full screen");
 - `maker`, which builds content views and new pages' views (`Maker`,
   below), and holds the compiled content rules and the generation the
   next view gets;
@@ -4232,22 +4234,40 @@ impl Browser {
 takes any other out again at once. Going full screen records the page, closes the
 downloads panel (D172) and the popup, and arranges the views for it;
 leaving it arranges the views as before, the panel still closed. Leaving is the
-engine's (`Container::watch_full_screen`). `Refused` comes only on macOS,
-once WebKit has put a refused page's view back (`fullscreenState` at 0
-again): WebKit may have begun moving it into its full-screen window, so
-the views are arranged again, which places the refused view where its row
-has it (off the window if the row is hidden). The keyboard stays where it
-is (`arrange_for`, with `keyboard` false: the user may be typing in the
-address field, or be in the pane), unless the refused view holds it
-(`wrapper::has_keyboard`, asked before the views are moved): then the
-arrangement gives it as it always does, to the focused page. On Linux a
-refused page's view never leaves its place in the main window, so nothing
-is reported and nothing is arranged; a key typed after the refusal
-reached the focused page in a one-off probe of the `fullscreen-focus`
-cases, which no check keeps. The `fullscreen-refused-keyboard` integration
-scenario hands this method a `Refused` on Linux (the live step
-`full-screen-refused`), so what it does with the keyboard is checked
-there; the macOS watch that reports it is not.
+engine's (`Container::watch_full_screen`).
+
+`Asked` and `Refused` come only on macOS. `Asked` comes as a page's
+request is first seen, before WebKit moves anything, and the browser notes
+there, by page (`full_screen_asked`), where the keyboard is: in the bar,
+in the pane, or elsewhere (`KeyboardWas`, read with
+`wrapper::has_keyboard`). `Refused` comes once WebKit has put a refused
+page's view back (`fullscreenState` at 0 again). WebKit may have begun
+moving it into its full-screen window, so the views are arranged again,
+which places the refused view where its row has it (off the window if the
+row is hidden). Where the keyboard is by then says nothing of where the
+user was: WebKit gives the refused view the keyboard as it puts it back
+(`wrapper/macos.md`). So the keyboard goes back to where the note says. If
+it was in the bar or the pane (the user typing in the address field, or in
+the pane), the views are arranged without giving it (`arrange_for`, with
+`keyboard` false) and that view is given it again, unless the downloads
+panel or the popup is open, which the arrangement gives it. Otherwise,
+or with no note, the arrangement gives it as it always does: to the
+focused page, its error page, or the find bar. `Entered` and `Left` drop
+the note. Only the view is given the keyboard again: the bar's address
+field closes as its view loses the keyboard, as it does when the window
+loses it (its `blur` handler, unless the bar is a launcher's; by reading,
+unchecked), and isn't opened again.
+
+On Linux a refused page's view never leaves its place in the main window,
+so nothing is reported and nothing is arranged; a key typed after the
+refusal reached the focused page in a one-off probe of the
+`fullscreen-focus` cases, which no check keeps. The
+`fullscreen-refused-keyboard` integration scenario hands this method an
+`Asked` and then a `Refused` on Linux (the live steps
+`full-screen-asked` and `full-screen-refused`, the second first giving the
+refused view the keyboard, as WebKit does), so what it does with the
+keyboard is checked there, for the address field and for the page; the
+pane's case is not, and the macOS watch that reports both is not run.
 
 ```rust
 impl Browser {
@@ -6222,10 +6242,15 @@ message goes through. The targets are:
   with none open it does nothing.
 - `settings-rects`: logs where the settings page's elements are
   (`log_rects`), in its own coordinates; with none open, nothing.
-- `full-screen-refused`: the page the message names is handled as
-  refused full screen (`full_screen_changed` with `Refused`), as macOS's
+- `full-screen-asked`: the page the message names is handled as having
+  asked for full screen (`full_screen_changed` with `Asked`), as macOS's
   full-screen watch reports it; Linux never does, so this is how its
   handling is checked there.
+- `full-screen-refused`: the page the message names is given the keyboard
+  (`wrapper::focus`), as WebKit gives a refused view it on macOS, logged as
+  `full-screen-handback` with whether the view then holds it, and is then
+  handled as refused full screen (`full_screen_changed` with `Refused`),
+  as macOS's watch reports it; Linux never does.
 - `clear`: clears what its message names, `history`, `cookies` (with
   site data) or `cache`, as Clear Browsing Data… does (D180, under "Trust"); any other
   message does nothing.

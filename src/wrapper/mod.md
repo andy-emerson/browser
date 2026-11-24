@@ -195,8 +195,9 @@ pub enum Fetched {
 ### What the platforms report
 
 `FullScreen` is what `main.rs` hears of full screen: a page entering it,
-leaving it, and, on macOS only, a refused page's view put back by WebKit
-(`Refused`, under "Full screen" in `macos.md`).
+leaving it, and, on macOS only, a page's request first seen (`Asked`) and
+a refused page's view put back by WebKit (`Refused`), both under "Full
+screen" in `macos.md`.
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -371,7 +372,8 @@ What a page's view or shell reports:
   changed, including changes made without loading (`history.pushState`, a
   hash change).
 - `Title`: a page's title changed.
-- `FullScreen`: a page went full screen or left it (`FullScreen`, above).
+- `FullScreen`: a page asked for full screen, went full screen or left it,
+  or its refusal ended (`FullScreen`, above).
 - `Closed`: the page closed its window (`window.close()`), which the
   engine allowed (D113).
 - `PtyOutput`: a shell wrote output.

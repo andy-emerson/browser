@@ -2180,28 +2180,44 @@ it loads (YouTube's player seems to: inferred, unchecked), and is told no
 never offers full screen. The browser refuses a page that isn't the
 shown, focused page when it asks, by taking it straight out. WKWebView has
 no public way to refuse before the page is in, so the refusal comes as
-`fullscreenState` shows the request (below). Each entry into 1 (entering),
-from whatever state, or into 2 straight from 0, is a request: `allow` is
-asked, and a refusal logged, once for each, whatever came of the request
-before it, so a page that WebKit takes from leaving (3) back to entering
-without passing 0 is asked about again. A refused page is asked to leave
-(`exit_full_screen`, below) at each state of 1 or 2 until the state is back
-at 0 or a new request is allowed, and nothing of the refusal is reported
-as `Entered` or `Left`. Back at 0 the watch reports
-`Refused`, and `main.rs` arranges the views again, since WebKit may have
-begun moving the view into its full-screen window: the refused view is
-placed where its row has it, and the keyboard is left where it is unless
-the refused view holds it (under "Full screen" in `main.md`).
+`fullscreenState` shows the request (below). For a page not already let
+in (no `Entered` reported since its last `Left`), each entry into 1
+(entering), from whatever state, or into 2 straight from 0, is a request:
+`allow` is asked, and a refusal logged, once for each, whatever came of
+the request before it, so a page that WebKit takes from leaving (3) back
+to entering without passing 0 is asked about again. As the state first
+leaves 0 the watch reports `Asked`, before `allow` is asked, so that
+`main.rs` notes where the keyboard is before WebKit moves it (below). A
+refused page is asked to leave (`exit_full_screen`, below) at each state
+of 1 or 2 until the state is back at 0 or a new request is allowed, and
+nothing of the refusal is reported as `Entered` or `Left`. Back at 0 the
+watch reports `Refused`, and `main.rs` arranges the views again, since
+WebKit may have begun moving the view into its full-screen window: the
+refused view is placed where its row has it, and the keyboard goes back
+to where it was at `Asked` (under "Full screen" in `main.md`). That is
+needed because, by reading WebKit's `WKFullScreenWindowController`, WebKit
+makes its full-screen window key with the page as its first responder as
+it enters, and as it puts the view back makes the page the main window's
+first responder and the main window key, so at `Refused` the refused view
+nearly always holds the keyboard, wherever the user was. The main
+window's first responder, which `has_keyboard` reads, is not changed by
+WebKit's window becoming key, so `main.rs`, handling `Asked` through the
+event loop's queue, still reads where the user was, provided it does so
+before WebKit puts the view back (inferred from AppKit's first responder
+being each window's own; unchecked on a Mac).
 The page sees full screen begin, and end if WebKit carries out the exit.
 Unchecked on a Mac: all of it; whether the refused page shows full screen
 on the screen before it is taken out (a flash is possible). An unchecked
-risk: the page is asked to leave only as the state changes to 1 or 2, and
-whether WebKit carries out an exit asked at 1, while it is still entering,
-or at 2 is not known. If it carries out neither, no further change comes
-and nothing asks again: the refused page stays full screen in WebKit's
-window, and `main.rs`, told nothing of it, leaves it there until the user
-leaves full screen (Esc), which brings the state back to 0 and reports
-`Refused`.
+risk: the page is asked to leave only as the state changes to 1 or 2. By
+reading WebKit's controller, an exit asked while it is still entering is
+deferred and carried out once the enter has finished, so that WebKit
+ignores the exit at both 1 and 2 is unlikely. What remains is the exit
+itself: it is the document's own `exitFullscreen()`, which rejects if the
+document isn't full screen yet as it runs. If the exits asked at 1 and at
+2 are both rejected so, nothing asks again: the refused page stays full
+screen in WebKit's window, and `main.rs`, told nothing of it, leaves it
+there until the user leaves full screen (Esc), which brings the state
+back to 0 and reports `Refused`.
 
 **Following the state.** WKWebView publishes `fullscreenState` (macOS 13
 and later, which the browser needs): 0 not full screen, 1 entering, 2 full screen, 3 leaving. It is
