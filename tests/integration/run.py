@@ -24793,6 +24793,13 @@ def scenario_clear_data():
                          f"the store report {at}", alive=CURRENT.get("proc"))
         return rep and rep.get("ls")
 
+    def visited(url, after):
+        """Waits for the visit to `url` to be written: at its title, which
+        may come after its load has finished (ui.md, History), so the file
+        read next holds it."""
+        return logged(lambda e: e["event"] == "history-visit" and e["detail"]["url"] == url,
+                      f"the visit to {url} to be written", after=after)
+
     def run(st):
         if not bar_ready():
             return
@@ -24808,6 +24815,8 @@ def scenario_clear_data():
         if not t2:
             return
         s["first image"], s["second image"] = image_asked(t, t2), image_asked(t2)
+        if not visited(f"{b}/cache-page?n=2", t2):
+            return
         before = hist.read_bytes() if hist.exists() else None
         s["cache"] = clear(st, "cache")
         s["hist after cache"] = (before, hist.read_bytes() if hist.exists() else None)
@@ -24817,6 +24826,8 @@ def scenario_clear_data():
         s["image after cache"] = image_asked(t3)
         s["cookie after cache"] = cookies_sent(f"{b}/cache-page?n=3", t3)
         s["ls after cache"] = stored(st, "after-cache")
+        if not visited(f"{b}/store-check?after-cache", t3):
+            return
         before = hist.read_bytes() if hist.exists() else None
         s["cookies"] = clear(st, "cookies")
         s["hist after cookies"] = (before, hist.read_bytes() if hist.exists() else None)
