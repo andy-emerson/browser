@@ -54,7 +54,7 @@ use gtk::{gdk, gio, glib};
 use tao::platform::unix::WindowExtUnix;
 use tao::window::Window;
 use mako::ui::{Chord, Command, DownloadEvent, DownloadState, Holder, Key, Mods, Outline, Rect, Route, System};
-use webkit2gtk::{DownloadExt, SettingsExt, URIResponseExt, WebContextExt, WebViewExt};
+use webkit2gtk::{DownloadExt, URIResponseExt, WebContextExt, WebViewExt};
 use wry::{WebView, WebViewBuilder, WebViewBuilderExtUnix, WebViewExtUnix};
 
 use super::FullScreen;
@@ -4562,7 +4562,7 @@ deprecated, in the 2.52 headers).
 #[cfg(feature = "test-hooks")]
 pub fn mock_capture(view: &WebView) {
     if let Some(settings) = WebViewExt::settings(&view.webview()) {
-        settings.set_enable_mock_capture_devices(true);
+        webkit2gtk::SettingsExt::set_enable_mock_capture_devices(&settings, true);
     }
 }
 ```
