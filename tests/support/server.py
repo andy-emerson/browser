@@ -199,7 +199,9 @@ state();
     # WebKit's allowance for a click) the page asks for full screen,
     # reporting /report/fsd-granted or /report/fsd-refused, and each change
     # of state as /report/fsd-state?in=0|1. ?n names the page in reports;
-    # ?d gives another delay in ms (M5's review: time for a menu to show).
+    # ?d gives another delay in ms (M5's review: time for a menu to show);
+    # ?d=0 asks in the click's own handler, as a player's full-screen
+    # button does.
     # ?load=1: the page reads document.fullscreenEnabled once, as it loads,
     # reports it (/report/fsd-load?enabled=0|1), and goes by that reading
     # alone when it asks (as a video site's player may: M5's Mac session
@@ -211,17 +213,19 @@ button { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; backgr
 <button id="b">LATE</button>
 <script>
 const n = new URLSearchParams(location.search).get('n') || '?';
-const delay = Number(new URLSearchParams(location.search).get('d')) || 1500;
+const d = new URLSearchParams(location.search).get('d');
+const delay = d === null ? 1500 : Number(d);
 const atLoad = new URLSearchParams(location.search).get('load') ? document.fullscreenEnabled : null;
 const report = (r) => fetch('/report/' + r + (r.includes('?') ? '&' : '?') + 'n=' + n, { keepalive: true }).catch(() => {});
 if (atLoad !== null) report('fsd-load?enabled=' + (atLoad ? 1 : 0));
+const ask = () => {
+  const el = document.documentElement;
+  if (!el.requestFullscreen || !(atLoad === null ? document.fullscreenEnabled : atLoad)) { report('fsd-unavailable'); return; }
+  el.requestFullscreen().then(() => report('fsd-granted'), () => report('fsd-refused'));
+};
 document.getElementById('b').addEventListener('click', () => {
   report('fsd-clicked');
-  setTimeout(() => {
-    const el = document.documentElement;
-    if (!el.requestFullscreen || !(atLoad === null ? document.fullscreenEnabled : atLoad)) { report('fsd-unavailable'); return; }
-    el.requestFullscreen().then(() => report('fsd-granted'), () => report('fsd-refused'));
-  }, delay);
+  if (delay === 0) ask(); else setTimeout(ask, delay);
 });
 document.addEventListener('fullscreenchange', () => report('fsd-state?in=' + (document.fullscreenElement ? 1 : 0)));
 document.addEventListener('fullscreenerror', () => report('fsd-error'));
