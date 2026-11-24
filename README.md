@@ -2,21 +2,26 @@
 
 A browser for running browser apps, whether they're served from the web or from your own machine. It's written in Rust, on top of the WebKit that comes with macOS and Linux.
 
-> **Status: early development. Nothing is ready to use yet.** The first five stages are built and pass their checks on Linux and macOS. A sixth is built and being checked.
+> **Status: early development. Nothing is ready to use yet.** The first six stages are built and pass their checks on Linux and macOS; a few of the sixth's hand checks on macOS are still to run.
 
 ## What it does today
 
 These work on Linux and macOS, except where noted:
 
-- **A browser window.** It has back, forward, reload and an address field. The address field shows the real address of the page, with the site's domain emphasized.
-- **Rows of pages** in a side pane. A row shows its pages side by side, with a divider you can drag, and the page you clicked last gets the keys. You arrange rows by dragging, and they're still there when you reopen the browser.
-- **New opens a launcher:** type an address, or click Terminal. Drop a file on it to open the file.
-- **Each page kept apart.** While the web is untrusted, which is how the browser starts, every page has its own cookies and storage, in memory only, so pages share nothing and nothing they store reaches the disk.
+- **A browser window.** Back, forward, reload, Home and New sit left of the address field; the trust shield and Downloads sit right of it. The address field shows the real address of the page, with the site's domain emphasized. A refused or failed address gets a clear error page in the page's place, not a message in the address field.
+- **Rows of up to three pages** in a side pane. A row shows its pages side by side, with dividers you can drag. The page you're using has a thin grey outline and gets the keys. Drag a page within its row, onto another row, or between rows to make a new one; rows are still there when you reopen the browser.
+- **Keyboard shortcuts** as in Safari on macOS and Chrome or Firefox on Linux: new row, close row, reopen a closed row, next and previous row, the address field, reload, back and forward, find, zoom and print. A terminal gets every key while you use it. Middle-click or ⌘-click (Ctrl-click on Linux) opens a link in a row in the background.
+- **Menus** as each system has them: the menu bar on macOS, and a ☰ menu on Linux. Settings for your home page, downloads folder and default zoom; Keyboard Shortcuts; and Clear Browsing Data.
+- **Find in page, zoom and printing**, WebKit's own. On Linux, find says how many matches there are; on macOS it says only when there are none.
+- **New opens a launcher:** type an address, or click Terminal. Drop a file on it, or on the address field, to open it. Home takes the page you're in back to your home page, the launcher unless you set one.
+- **Icons** of the pages in the side pane.
 - **Ads and trackers blocked.** EasyList and EasyPrivacy are downloaded the first time you start the browser, and kept up to date when they expire, checked at launch and when the computer wakes. Blocking starts once they're ready.
-- **One switch to trust the web.** The shield button: filled, the web is untrusted and ads and trackers are blocked, which is how it starts every time; clear, trusted, and nothing is blocked. Flipping it reloads the pages on screen; the others reload when you next show them.
+- **One switch to trust the web.** The shield button: filled, the web is untrusted, which is how it starts every time; clear, trusted. Flipping it reloads the pages on screen; the others reload when you next show them.
+  - **Untrusted:** ads and trackers are blocked, every page keeps its own cookies and storage in memory only, and nothing a page stores, no sign-in you type, and no history outlives the page.
+  - **Trusted:** nothing is blocked, sites keep you signed in across restarts, and visits are kept in your history.
 - **What you're about to click stays put.** While your pointer rests on a page, content loading above doesn't move what's under it. And if what's under a still pointer changes, your next click doesn't go to it until you move the mouse.
-- **Downloads.** Files go to your Downloads folder. The Downloads button lists this run's downloads, newest first, with their progress. On macOS a download can be paused, resumed and cancelled; on Linux, cancelled. A download cut off part way is never shown as finished.
-- **Pop-ups and dialogs as you'd expect.** A link that opens a new window opens a new row. Alerts, prompts and sign-in boxes appear over the page that asked, and the rest of the browser stays usable.
+- **Downloads.** Files go to your Downloads folder, or one you choose. The Downloads button opens a small panel of this run's downloads, newest first, with their progress. On macOS a download can be paused, resumed and cancelled; on Linux, cancelled. A download cut off part way is never shown as finished.
+- **Pop-ups and dialogs as you'd expect.** A link that opens a new window opens a new row. Alerts, prompts and sign-in boxes appear over the page that asked, and the rest of the browser stays usable; going somewhere else closes them.
 - **Drag and drop.** A page that takes files gets them (on macOS; on Linux WebKit gives pages no dropped files), and dragging out of a page works.
 - **Copying from a page** happens only when you click or press a key there: a page can't write to your clipboard on its own. Uploads use your system's file picker.
 - **Safe by default.**
@@ -27,8 +32,10 @@ These work on Linux and macOS, except where noted:
 - **Full screen**, the way each platform's WebKit does it. Esc always leaves it. On macOS there's no "Press Esc" notice, as WebKit shows none there.
 - **Files you type** (`file:` addresses) open, and on macOS a file can use the files in its own folder and below.
 - **Built-in terminals** running your usual shell, as many as you like, from the launcher.
-  - A paste never sneaks in characters you can't see.
+  - A multi-line paste waits at the prompt when your shell supports it (zsh does, and bash from 5.1). Characters you can't see are removed from every paste.
   - Closing a terminal works like closing a terminal window on your desktop.
+
+On Linux there's no keyboard way out of a terminal yet: click the bar or the side pane. On macOS a web page can't take over Mako's ⌘ keys.
 
 ## What it values
 
