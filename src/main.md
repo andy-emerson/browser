@@ -4151,7 +4151,9 @@ A page may go full screen (D20, D66). On macOS the engine moves it to a
 window of its own and the main window is left as it is (under "Arranging
 the views"). On Linux it stays in the main window, and while it is full
 screen it has the whole window and nothing else of the browser's is on
-screen: the bar, the pane, the downloads panel, the find bar (left open, T5 review round 1), the dividers and the outline are hidden, and
+screen: the bar, the pane, the downloads panel, the popup (which going
+full screen closes, `full_screen_changed`), the find bar (left open), the
+dividers and the outline are hidden, and
 every other view, the other pages of its row included, is moved off the
 window as hidden pages are (`place_pages`, with the page as the only one
 shown and the whole window as its place), and so is every error page
@@ -4178,6 +4180,7 @@ impl Browser {
         let _ = self.pane.set_visible(false);
         let _ = self.panel.set_visible(false);
         let _ = self.finder.set_visible(false);
+        let _ = self.popup.set_visible(false);
         for divider in &self.dividers {
             divider.place(None);
         }
@@ -4206,7 +4209,7 @@ impl Browser {
 `full_screen_changed` acts on what the page's view reported. Only the page
 `may_full_screen` names gets as far as `Entered`: the platform refuses any
 other's request. Going full screen records the page, closes the
-downloads panel (D172; the review of T3) and arranges the views for it;
+downloads panel (D172) and the popup, and arranges the views for it;
 leaving it arranges the views as before, the panel still closed. Leaving is the
 engine's (`Container::watch_full_screen`).
 
@@ -6315,6 +6318,9 @@ for a text field its text (`value`, the settings page's Home field as
 the user types, T9b review round 1),
 and its computed `outline-style` (`ring`), which is `solid` where our
 pages draw the keyboard's focus ring (the engine's own ring is `auto`).
+Beside the items it gives whether the view itself is hidden, as the
+engine tells the page (`document.hidden`: true while the view isn't on
+screen, `set_visible(false)`; a view put off the window is still shown).
 
 ```rust
 #[cfg(feature = "test-hooks")]
@@ -6322,7 +6328,7 @@ fn log_rects(view: &WebView, event: &'static str, label: String, at: Option<Rect
     let (dx, dy) = at.map_or((0, 0), |r| (r.x, r.y));
     let selector = if event == "bar-rects" { "[data-mako], [id], button" } else { "[data-mako], [id]" };
     let script = format!(
-        "[...document.querySelectorAll('{selector}')].map((el) => {{ \
+        "({{ hidden: document.hidden, items: [...document.querySelectorAll('{selector}')].map((el) => {{ \
             const r = el.getBoundingClientRect(); \
             const seen = r.width > 0 && r.height > 0 \
                 && el.checkVisibility({{ opacityProperty: true, visibilityProperty: true }}); \
@@ -6335,11 +6341,11 @@ fn log_rects(view: &WebView, event: &'static str, label: String, at: Option<Rect
                       focused: el === document.activeElement, \
                       value: el.tagName === 'INPUT' ? el.value : null, \
                       ring: getComputedStyle(el).outlineStyle, \
-                      text: el.hasAttribute('data-mako-text') ? el.textContent : null }}; }})"
+                      text: el.hasAttribute('data-mako-text') ? el.textContent : null }}; }}) }})"
     );
     let _ = view.evaluate_script_with_callback(&script, move |json| {
-        let items: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
-        testlog::event!(event, { "label": label, "items": items });
+        let answer: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
+        testlog::event!(event, { "label": label, "items": answer["items"], "hidden": answer["hidden"] });
     });
 }
 ```

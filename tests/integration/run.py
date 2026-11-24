@@ -14867,6 +14867,63 @@ def scenario_menu():
           and "item-new-row" in (seen.get("ended again") or {}), bool(seen.get("ended again")))
 
 
+
+def popup_hidden(st, label):
+    """Whether the popup's view is hidden, as the engine tells its page
+    (`document.hidden`, from a popup-rects answer), or None if unanswered."""
+    POPUP_READS["n"] += 1
+    label = f"{label} #{POPUP_READS['n']}"
+    t = st.send("popup-rects", label)
+    e = logged(lambda e: e["event"] == "popup-rects" and e["detail"]["label"] == label, f"the popup's state ({label})",
+               after=t)
+    return e and e["detail"].get("hidden")
+
+
+def scenario_menu_full_screen():
+    """M5's review (B3): a page going full screen closes the ☰ menu and
+    takes the popup's view off the screen, as it does the downloads
+    panel's. The page (/fs-delayed) asks for full screen a while after a
+    click on it; the menu is opened (a real click on ☰) in between. The
+    view's state is read as the engine gives it to the popup's page
+    (`document.hidden`): shown before (the control), hidden once the page
+    is full screen. On screen under Xvfb the page is drawn over the view
+    either way, so the display can't tell. Fails on the code before the
+    review's fix, which left the view shown, as a blank panel."""
+    reset_server_log()
+    data = WORK / f"menu-fs-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", "https://public.test:8443/fs-delayed?n=M&d=3000", "page"), None)])
+    o = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and handled(st, "pane", {"type": "select", "row": "e2"})
+                and logged(loaded("e1"), "e1 to load")):
+            return
+        o["hidden before open"] = popup_hidden(st, "before the menu opens")
+        t = click_window(wid, 300, 300)
+        if not wait_server(lambda p: p == "/report/fsd-clicked?n=M", "the page's click", after=t):
+            return
+        arr, _ = open_menu(st, wid, "before full screen")
+        o["open"] = arr
+        o["hidden open"] = arr and popup_hidden(st, "the menu open")
+        o["granted"] = wait_server(lambda p: p == "/report/fsd-granted?n=M", "full screen granted", after=t)
+        o["full"] = logged(lambda e: e["event"] == "arrange-full-screen", "the page arranged full screen", after=t)
+        o["closed"] = popup_closed(t, "by full screen")
+        if o["full"]:
+            o["hidden full"] = popup_hidden(st, "full screen")
+        xdo("key", "Escape")
+        wait_server(lambda p: p == "/report/fsd-state?in=0&n=M", "the page out of full screen", after=t)
+
+    with fullscreen_wm():
+        steps_run(None, drive, data_dir=data)
+    label = "T9a menu, full screen"
+    check(f"{label}: control: the popup's view is hidden before the menu opens, shown while it is open",
+          o.get("hidden before open") is True and bool(o.get("open")) and o.get("hidden open") is False,
+          (o.get("hidden before open"), o.get("hidden open")))
+    check(f"{label}: control: full screen granted", bool(o.get("granted")) and bool(o.get("full")))
+    check(f"{label}: the page going full screen closes the menu", bool(o.get("closed")))
+    check(f"{label}: ... and hides the popup's view", o.get("hidden full") is True, o.get("hidden full"))
+
 def clear_choose(st, wid, keep, what):
     """In the open Clear Browsing Data… panel, unchecks by real clicks
     every choice not in `keep` (they all start checked), and reads it back:
@@ -24996,6 +25053,7 @@ SCENARIOS = {
     "bar-buttons": scenario_bar_buttons,
     "bar-order": scenario_bar_order,
     "menu": scenario_menu,
+    "menu-full-screen": scenario_menu_full_screen,
     "clear-browsing-data": scenario_clear_browsing_data,
     "shortcuts": scenario_shortcuts,
     "focused-page": scenario_focused_page,
@@ -25643,3 +25701,4 @@ def worker():
 
 if __name__ == "__main__":
     main()
+
