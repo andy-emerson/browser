@@ -267,7 +267,8 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // and below it in its folder (null at the folder's ends), each with
   // whether it has room for the page (never, for a row's drag) and the
   // middles (x) of its pills; and, in a row of several, the middles of
-  // the pills just left and right of it (null at the row's ends).
+  // the pills just left and right of it (null at the row's ends) and half
+  // the placeholder's width (`half`).
   //
   // Up and down, q is a quarter of the row's height (D179's edge band):
   //   - in a row of several, the copy's middle above the row's top quarter
@@ -292,11 +293,16 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // below takes the placeholder's place, while one joining the row above
   // moves up into it.)
   //
-  // Sideways, in a row of several, the copy's middle past the middle of
-  // the pill beside the placeholder swaps them: the copy's edge crossing
-  // that pill's far edge, the copy at the pills' width. Joining a row, the
-  // page's place in it is the number of its pills whose middles are left
-  // of the copy's.
+  // Sideways, in a row of several, the copy's leading edge past the middle
+  // of the pill beside the placeholder swaps them (as literate.online's
+  // notebook swaps cells): half a pill of travel. The edge is taken at the
+  // placeholder's width, so a copy wider than the row's pills (from a row
+  // of one) moves like them, and can't pass both neighbours at once. After
+  // a swap the copy's middle is still on its own side of the pill it
+  // passed, so the swap back needs its other edge past that pill's new
+  // middle: the 4 px between pills further. Joining a row, the page's
+  // place in it is the number of its pills whose middles are left of the
+  // copy's.
   function crossing(g) {
     const q = (g.bottom - g.top) / 4;
     const at = (xs) => xs.filter((m) => m < g.x).length;
@@ -308,8 +314,8 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     }
     if (g.y < g.top + q) return { to: "new-above" };
     if (g.y > g.bottom + q) return { to: "new-below" };
-    if (g.left !== null && g.x < g.left) return { to: "left" };
-    if (g.right !== null && g.x > g.right) return { to: "right" };
+    if (g.left !== null && g.x - g.half < g.left) return { to: "left" };
+    if (g.right !== null && g.x + g.half > g.right) return { to: "right" };
     return null;
   }
 
@@ -383,6 +389,7 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
       const i = pills.indexOf(ph);
       g.left = i > 0 ? mid(pills[i - 1]) : null;
       g.right = i < pills.length - 1 ? mid(pills[i + 1]) : null;
+      g.half = ph.getBoundingClientRect().width / 2;
     }
     return g;
   }
