@@ -62,3 +62,9 @@ Each entry: the date, the decision, what it rests on (a principle, two principle
 
 ## Pane drag: the portion-of-row rule (the Human's proposal, 22:26)
 The Human proposed that a page's place in a row is the portion of the row (one per slot, the dragged page counted) its middle is in. Within a row this moves a pill after the same travel as the waiting half-pill change, less 4 px. The Human's question was "what if"; the Agent said it would switch unless he objected and has gone ahead. Reason: one rule for sideways moves and joins, independent of the copy's width, and it removes the review finding that panedrag4 changed where a page joining a row of two lands. Added: a dead band of at least the 4 px pill gap at each boundary, so a still pointer can't flicker. Up and down are unchanged. Branch m5/panedrag5 replaces m5/panedrag4.
+
+## Pane drag: the list always keeps its scroll bar's room (overflow-y: scroll)
+From the panedrag5 review: a scroll bar appearing or vanishing after a join changed every row's width and could move a just-joined page. `scrollbar-gutter: stable` is accepted but has no effect in WebKitGTK 2.52 (measured), so `#list` uses `overflow-y: scroll`. With overlay scroll bars (the default on macOS and GTK) nothing changes. With classic scroll bars ("Show scroll bars: Always" on macOS), an empty track always shows and rows are about 12 px narrower even when nothing scrolls. Chosen over leaving the race, because a page that moves with the pointer still is a wrong drop. Reopen if the Human finds the empty track ugly; the alternative is to re-measure the row after the join's redraw.
+
+## Pane drag: a page joining a pair has a copy a third wide
+The Agent's brief said "half over a pair it would join"; that contradicted the Human's portion rule (the slots the row would have with the page in it). The writer followed the rule: a third. The brief was the error.
