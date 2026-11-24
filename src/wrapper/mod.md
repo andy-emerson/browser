@@ -104,7 +104,7 @@ its `build`, `outline`, `arranging`, `add_divider`, `set_focusable`, `on_command
 `harden_content_view`,
 `forget_sign_ins`, `DOWNLOAD_HOOKS_ON_CONTEXT`,
 `on_close` and `CloseWatch`, `on_process_ended`,
-`allow_full_screen`, `FullScreenWatch`, `FULL_SCREEN_OWN_WINDOW`,
+`FullScreenWatch`, `FULL_SCREEN_OWN_WINDOW`,
 `in_own_full_screen_window`,
 `install_url_watch` and
 `UrlWatch`, `current_url`, `load_url`, `read_background`, `Icons` (with its `new`), `IconWatch`,

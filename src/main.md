@@ -3201,7 +3201,13 @@ fn close_watch(view: &WebView, to: &wrapper::ViewSender) -> wrapper::CloseWatch 
 impl Browser {
     fn full_screen_watch(&self, view: &WebView, id: &str, to: &wrapper::ViewSender) -> wrapper::FullScreenWatch {
         let (may, me) = (self.may_full_screen.clone(), id.to_string());
-        let allow = move || may.borrow().as_deref() == Some(me.as_str());
+        let allow = move || {
+            let allowed = may.borrow().as_deref() == Some(me.as_str());
+            if !allowed {
+                testlog::event!("full-screen-refused", { "entry": me, "may": may.borrow().clone() });
+            }
+            allowed
+        };
         let (to, page_id) = (to.clone(), id.to_string());
         self.container.watch_full_screen(view, allow, move |change| {
             testlog::event!("full-screen", { "entry": page_id, "change": format!("{change:?}") });
@@ -4171,14 +4177,18 @@ Leaving full screen arranges the views as before (`arrange`), since nothing
 about the layout was changed but where the views were put: the pane's
 state, the selected row and the split are as they were.
 
-`allow_full_screen` records the one page that may go full screen, and
-turns full screen on in the engine for that page's view alone
-(`wrapper::allow_full_screen`), and for the page that is full screen now,
-if another: turning it off there would keep that page from leaving. A
-page whose view has it off is refused at once by the engine when it asks,
-and sees an error, as for any refused request. The engine's setting is the
-refusal; the full-screen watch checks `may_full_screen` again when a
-request arrives, in case one comes before the engine has the new setting.
+`allow_full_screen` records the one page that may go full screen. The
+engine's own setting for element full screen stays on for every page's
+view, so every page sees full screen as supported (`document.fullscreenEnabled`)
+whenever it asks, whichever page had the focus then: a page such as
+YouTube asks once, as it loads or builds its player, and if the answer is
+no it never offers full screen again (M5's Mac session of 2026-11-23: a
+page started in a shown row without the focus showed "Your browser doesn't
+support full screen" once it had it). The refusal is made when a page
+asks to go full screen: the full-screen watch asks `may_full_screen`, and
+a page it doesn't name is taken out of full screen at once, before
+anything of the browser's changes (`Container::watch_full_screen`), and
+logged as `full-screen-refused`.
 
 ```rust
 impl Browser {
@@ -4204,20 +4214,14 @@ impl Browser {
     }
 
     fn allow_full_screen(&mut self, page: Option<String>) {
-        for (id, running) in &self.running {
-            if let Running::Page(p) = running {
-                let on = page.as_ref() == Some(id) || self.full_screen.as_ref() == Some(id);
-                wrapper::allow_full_screen(&p.view, on);
-            }
-        }
         *self.may_full_screen.borrow_mut() = page;
     }
 }
 ```
 
 `full_screen_changed` acts on what the page's view reported. Only the page
-`may_full_screen` names gets as far as `Entered`: the platform refuses any
-other's request. Going full screen records the page, closes the
+`may_full_screen` names gets as far as `Entered`: the full-screen watch
+takes any other out again at once. Going full screen records the page, closes the
 downloads panel (D172) and the popup, and arranges the views for it;
 leaving it arranges the views as before, the panel still closed. Leaving is the
 engine's (`Container::watch_full_screen`).

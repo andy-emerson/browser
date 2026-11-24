@@ -200,6 +200,10 @@ state();
     # reporting /report/fsd-granted or /report/fsd-refused, and each change
     # of state as /report/fsd-state?in=0|1. ?n names the page in reports;
     # ?d gives another delay in ms (M5's review: time for a menu to show).
+    # ?load=1: the page reads document.fullscreenEnabled once, as it loads,
+    # reports it (/report/fsd-load?enabled=0|1), and goes by that reading
+    # alone when it asks (as a video site's player may: M5's Mac session
+    # of 2026-11-23).
     "/fs-delayed": """<!doctype html><title>late full screen</title>
 <style>html, body { margin: 0; height: 100%; background: #fff; }
 button { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; background: #fff;
@@ -208,12 +212,14 @@ button { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; backgr
 <script>
 const n = new URLSearchParams(location.search).get('n') || '?';
 const delay = Number(new URLSearchParams(location.search).get('d')) || 1500;
+const atLoad = new URLSearchParams(location.search).get('load') ? document.fullscreenEnabled : null;
 const report = (r) => fetch('/report/' + r + (r.includes('?') ? '&' : '?') + 'n=' + n, { keepalive: true }).catch(() => {});
+if (atLoad !== null) report('fsd-load?enabled=' + (atLoad ? 1 : 0));
 document.getElementById('b').addEventListener('click', () => {
   report('fsd-clicked');
   setTimeout(() => {
     const el = document.documentElement;
-    if (!el.requestFullscreen || !document.fullscreenEnabled) { report('fsd-unavailable'); return; }
+    if (!el.requestFullscreen || !(atLoad === null ? document.fullscreenEnabled : atLoad)) { report('fsd-unavailable'); return; }
     el.requestFullscreen().then(() => report('fsd-granted'), () => report('fsd-refused'));
   }, delay);
 });

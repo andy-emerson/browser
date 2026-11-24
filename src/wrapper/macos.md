@@ -760,9 +760,8 @@ next commit (`ui.md`, B9). The anchoring script is described in `wrapper/mod.md`
 A new page's view (`opener`, D126) is built on the configuration WebKit
 gave for it, as wry 0.57.1 needs for a view it hands back: it shares the
 opener's process and site-data store, which keeps the page's link to its
-opener and its logins. It must not share the opener's settings, since
-full screen is allowed for the focused page only (`allow_full_screen`).
-Unlike Linux, where wry's way of building the view gives it settings of
+opener and its logins. It has preferences of its own, as on Linux, so that
+nothing set on one page's preferences reaches another's. Unlike Linux, where wry's way of building the view gives it settings of
 its own, here the configuration WebKit gives is a copy of the opener's,
 and a configuration's copy holds the same preferences object, not a copy
 of it (as WebKit's `WKWebViewConfiguration` copies it), so a change to one
@@ -2123,8 +2122,8 @@ pub fn content_rule_identifiers(store_dir: &Path, done: impl FnOnce(Vec<String>)
 ## Hardening a content view
 
 Nothing is needed on macOS: `harden_content_view` does nothing. wry turns
-element full screen on for every view; which page may use it is
-`allow_full_screen` (under "Full screen"). The Linux
+element full screen on for every view, and it stays on; which page may use
+it is decided when the page asks (under "Full screen"). The Linux
 version stops a page's `window.close()` from destroying the view; wry on
 macOS never answers it (its UI delegate has no `webViewDidClose:`), so
 nothing here needs to.
@@ -2171,24 +2170,22 @@ was written to match the Linux version. On a Mac (M5's session of
 2026-11-21) the manual check's full-screen steps 59 to 61, 62's Esc and
 64 passed; 62's switch to the main window, 65 and 66 weren't run.
 
-**Only the shown, focused page.** As on Linux, the refusal is the
-engine's own setting, element full screen in the view's preferences, which
-`main.rs` turns on only for the page that may go full screen
-(`allow_full_screen`), through its public setter (macOS 12.3 and later;
-the browser needs 13, D155). Whether changing the preferences reached through
-`configuration()` after the view is built takes effect, and whether the
-page then sees its request refused, was seen on a Mac (M5's session of
-2026-11-21, step 64): the page that had lost the focus was answered
-"refused: TypeError". As a backstop,
-when the state shows a page entering or in full screen and `allow` says
-no, the page is taken out again at once (`exit_full_screen`, below), and
-nothing is reported, so `main.rs` changes nothing.
-
-```rust
-pub fn allow_full_screen(view: &WebView, on: bool) {
-    unsafe { view.webview().configuration().preferences().setElementFullscreenEnabled(on) };
-}
-```
+**Only the shown, focused page.** Element full screen stays on in every
+view's preferences (wry turns it on), so a page always sees full screen as
+supported (`document.fullscreenEnabled`). It was once turned on only for
+the focused page, through `configuration().preferences()`, and that did
+reach the live page (M5's session of 2026-11-21, step 64: the page that
+had lost the focus was answered "refused: TypeError"); but a page that
+reads it once, as it loads (YouTube's player seems to: inferred,
+unchecked), and loaded while another page had the focus, then never
+offered full screen (M5's session of 2026-11-23: "Your browser doesn't
+support full screen", with no `full-screen` event in the log, for a page
+started in a shown row without the focus). So, as on Linux, the refusal is
+made when the page asks: when the state shows a page entering or in full
+screen and `allow` says no, the page is taken out again at once
+(`exit_full_screen`, below), and nothing is reported, so `main.rs`
+changes nothing. Unchecked on a Mac: how a refused request looks (WebKit
+may have begun moving the page into its full-screen window by then).
 
 **Following the state.** WKWebView publishes `fullscreenState` (macOS 13
 and later, which the browser needs): 0 not full screen, 1 entering, 2 full screen, 3 leaving. It is

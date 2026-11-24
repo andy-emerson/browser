@@ -13813,14 +13813,21 @@ def late_run(case):
     selects another row before the request, by a click on it in the pane,
     which is open in this case), `pair-focused` (control: the page is a
     pair's left, focused), `pair-unfocused` (the user clicks the pair's
-    other page before the request). The user's action comes once the page
+    other page before the request), `pair-loaded-unfocused` (the page is
+    the pair's right, loaded while the left had the focus, and reads
+    whether full screen is supported only as it loads, then is clicked:
+    M5's Mac session of 2026-11-23). The user's action comes once the page
     has reported the click (its 1.5 s timer has started), and is handled
     before the request. Once the page has reported what came of its
     request, the top-level windows and whether the main window is full
     screen are read, and Esc is pressed. Returns what was observed."""
     pair = case.startswith("pair")
     data = WORK / f"late-{case}-{time.time_ns()}"
-    if pair:
+    fs_right = case == "pair-loaded-unfocused"
+    if fs_right:
+        write_rows(data, [("e2", ("e1", "http://localhost:8080/bright?n=R", "page"),
+                           ("e3", "https://public.test:8443/fs-delayed?n=A&load=1", "page"))])
+    elif pair:
         write_rows(data, [("e2", ("e1", "https://public.test:8443/fs-delayed?n=A", "page"),
                            ("e3", "http://localhost:8080/bright?n=R", "page"))])
     else:
@@ -13846,7 +13853,10 @@ def late_run(case):
         if not isinstance(left, list):
             return
         seen["t_click"] = time.time()
-        xdo("mousemove", "--window", wid, str(left[0] + 100), str(left[1] + 200), "click", "1")
+        target = right if fs_right else left
+        if not isinstance(target, list):
+            return
+        xdo("mousemove", "--window", wid, str(target[0] + 100), str(target[1] + 200), "click", "1")
         clicked = wait_server(lambda p: p == "/report/fsd-clicked?n=A", "the page to report the click",
                               after=seen["t_click"])
         if clicked and case == "hidden":
@@ -13862,14 +13872,17 @@ def late_run(case):
         # What came of the request, as the page reports it.
         outcome = wait_server(lambda p: p in ("/report/fsd-granted?n=A", "/report/fsd-refused?n=A"),
                               "the page to report what came of its request", after=seen["t_click"])
-        if outcome and outcome["path"] == "/report/fsd-granted?n=A":
+        # A refused case's page may see its request granted, then be taken
+        # out at once by the browser: the main window isn't waited for then.
+        refusing = case in ("hidden", "pair-unfocused")
+        if outcome and outcome["path"] == "/report/fsd-granted?n=A" and not refusing:
             wait_until(lambda: full_screen_x(wid), "the main window full screen", x=True)
         # Read over 3 s from the click (54ff932: clicked at 4 s, read at 7 s):
         # nothing may go full screen in the refused cases.
         seen["wins"], seen["fs"] = windows_over(wid, seen["t_click"], 3.0)
         t = time.time()
         xdo("key", "Escape")
-        if outcome and outcome["path"] == "/report/fsd-granted?n=A":
+        if outcome and outcome["path"] == "/report/fsd-granted?n=A" and not refusing:
             wait_server(lambda p: p == "/report/fsd-state?in=0&n=A", "the page out of full screen after Esc", after=t)
             wait_until(lambda: not full_screen_x(wid), "the main window out of full screen", x=True)
         seen["wins_after"], seen["fs_after"] = windows_over(wid, t, 2.0)  # 54ff932: 2 s after Esc
@@ -13890,11 +13903,14 @@ def scenario_fullscreen_focus():
     """Simplify T6 review, D20: only the page that is shown and focused may
     go full screen. A page asks 1.5 s after a click (WebKit still grants
     that); if by then its row is no longer shown, or the user has clicked
-    the pair's other page, the request is refused: the page sees no full
-    screen (an error), and the main window doesn't go full screen.
-    Controls: the same request with nothing in between is granted, the
-    main window full screen, and Esc leaves it."""
-    for case in ["shown", "hidden", "pair-focused", "pair-unfocused"]:
+    the pair's other page, the request is refused when it is made: the
+    browser logs the refusal and takes the page out at once, the page
+    doesn't stay full screen, and the main window doesn't go full screen.
+    A page loaded without the focus (the pair's right) sees full screen as
+    supported as it loads, and is granted it once focused (M5's Mac
+    session of 2026-11-23). Controls: the same request with nothing in
+    between is granted, the main window full screen, and Esc leaves it."""
+    for case in ["shown", "hidden", "pair-focused", "pair-unfocused", "pair-loaded-unfocused"]:
         r = late_run(case)
         reps = r["reports"]
         t_click = r.get("t_click")
@@ -13908,7 +13924,15 @@ def scenario_fullscreen_focus():
         ev, main = r["events"], r["main"]
         granted = "/report/fsd-granted?n=A" in reps
         entered = "/report/fsd-state?in=1&n=A" in reps
-        if case in ("shown", "pair-focused"):
+        if case == "pair-loaded-unfocused":
+            loads = [e for e in ev if e["event"] == "page-load" and e["detail"].get("entry") == "e3"]
+            foc = [e for e in ev if e["event"] == "focus" and loads and e["t"] <= loads[-1]["t"]]
+            check("late full screen (pair-loaded-unfocused): control: the page loaded while the pair's other page "
+                  "had the focus", bool(loads) and bool(foc) and foc[-1]["detail"]["page"] == "e1",
+                  ([e["detail"] for e in loads], [e["detail"] for e in foc[-3:]]))
+            check("a page loaded without the focus saw full screen as supported as it loaded",
+                  "/report/fsd-load?enabled=1&n=A" in reps, reps)
+        if case in ("shown", "pair-focused", "pair-loaded-unfocused"):
             check(f"late full screen ({case}): control: the shown, focused page's late request is granted, "
                   f"the main window full screen, no second window", granted and entered and r["fs"]
                   and list(r["wins"]) == [main], (reps, r["wins"]))
@@ -13924,8 +13948,17 @@ def scenario_fullscreen_focus():
             check("late full screen (pair-unfocused): control: the click on the other page moved the focus to it",
                   any(f["page"] == "e3" for f in foc), foc)
         what = "a hidden page's" if case == "hidden" else "the unfocused page of a pair's"
-        check(f"{what} late request for full screen is refused (the page sees an error, not full screen)",
-              not granted and not entered and "/report/fsd-refused?n=A" in reps, reps)
+        refused = [e["detail"] for e in ev if e["event"] == "full-screen-refused" and e["detail"].get("entry") == "e1"]
+        entered_ev = [e["detail"] for e in ev if e["event"] == "full-screen" and e["detail"].get("entry") == "e1"]
+        last_state = [p for p in reps if p.startswith("/report/fsd-state?")]
+        # The engine's setting stays on for every page (so a page always
+        # sees full screen as supported), and the browser refuses when the
+        # page asks: the page is taken out at once, so it may see full
+        # screen begin and end, or an error, but doesn't stay in it.
+        check(f"{what} late request for full screen is refused by the browser (logged), and nothing of it reported",
+              bool(refused) and not entered_ev, (refused, entered_ev))
+        check(f"{what} page doesn't stay full screen (its last state is out of it, or it never went in)",
+              not last_state or last_state[-1] == "/report/fsd-state?in=0&n=A", reps)
         check(f"after {what} request, nothing goes full screen (the main window is the only one, not full screen)",
               list(r["wins"]) == [main] and not r["fs"], r["wins"])
 
