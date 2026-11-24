@@ -630,7 +630,8 @@ in front of wry's delegates (`front_delegates`, under "In front of wry's
 delegates"), so that its downloads are followed and a page closing its
 window is heard (`on_close`), a new page's view as well. The first view
 built also hooks the link menu of wry's view class, once for all views
-(`hook_link_menu`, under "Downloading from the link menu"). The front
+(`hook_link_menu`, under "Downloading from the link menu", if no view
+of the browser's own has yet). The front
 piece is made with `judge`, how a download chosen from that menu is
 judged (there), and with the view's trust, which keeps the sign-in
 passwords it uses apart by trust ("The sign-in box"). The builder is given wry's
@@ -1311,7 +1312,10 @@ is expected to block dropped files on the terminals, but not text, and
 not on the pane; that is unchecked on a Mac. A view given `takes` (the
 launcher and the bar) is given a drop target of its own over it, which
 takes what is dropped natively (`take_natively`, under "Taking drops on
-the launcher and the bar").
+the launcher and the bar"). Every one of the browser's own views is given
+the right-click menu's hook here, as it is built (`hook_link_menu`, under
+"Downloading from the link menu"), so the bar's menu is the browser's
+from the start.
 
 ```rust
 pub fn guard_drags(
@@ -1320,6 +1324,7 @@ pub fn guard_drags(
     _on_over: impl Fn() + 'static,
     takes: Option<super::Drops>,
 ) {
+    hook_link_menu(view);
     if let Some(takes) = takes {
         take_natively(view, takes);
     }
@@ -4206,10 +4211,9 @@ it. Whether it was added is logged for the manual check
 menu and the event, with the type encoding `v@:@@`, which is the method's
 in NSView. The hook is on wry's class, so it runs for the browser's own
 views too; they have no front piece, and their Download items are
-removed, once the first content view has been built (before that, a
-menu over the bar or the pane is WebKit's as it was). A content page's
-menu is always hooked: the method is added inside the first content
-view's build, before the call returns and the view is shown. That
+removed. It is added as the first view of either kind is built (the
+bar, at launch: `guard_drags`; a content view: `build_content`), before
+the call returns and the view is shown, so every menu is hooked. That
 `class` names wry's class was seen on a Mac (step 100: `link-menu-hooked`
 said `"added": true`, and the items downloaded).
 
@@ -4241,6 +4245,9 @@ of WKWebView (`super`). Then it takes the menu's Download items.
 unsafe extern "C-unwind" fn link_menu_will_open(view: &WKWebView, _cmd: Sel, menu: &AnyObject, event: *mut AnyObject) {
     let _: () = unsafe { msg_send![super(view, objc2::class!(WKWebView)), willOpenMenu: menu, withEvent: event] };
     take_download_items(view, menu);
+    if front_of(view).is_none() {
+        drop_web_search(menu);
+    }
 }
 ```
 
@@ -4299,6 +4306,34 @@ fn take_download_items(view: &WKWebView, menu: &AnyObject) {
                 let _: () = msg_send![menu, removeItem: &*item];
             },
         }
+    }
+}
+```
+
+**No web search from the browser's own views.** Over selected text, and
+in a text field such as the bar's address field, WebKit's menu has
+"Search with …" (the system's search engine, by a macOS service), with
+macOS's own Look Up, Translate, Writing Tools, Services and Share. Mako
+has no web search from the field (D180's settings: "searching from the
+field (Mako doesn't search)"), so in the browser's own views (the bar,
+the pane, the popup; any view with no front piece) that one item,
+WebKit's `WKMenuItemIdentifierSearchWeb` (the same list of identifiers,
+WebKit's `_WKMenuItemIdentifierSearchWeb` without the underscore), is
+removed as the menu opens (`drop_web_search`), and logged
+(`menu-search-removed`, with whether it was there) for the manual
+check. The system's own items stay, as in Safari's field (Familiarity),
+and so does Writing Tools. In a web page the item stays, as WebKit
+gives it: it searches with the system's search engine in the user's
+default browser, as the system's other services do. Unchecked on a Mac:
+that the identifier is WebKit's (if it isn't, the log says `false` and
+the item stays, as before).
+
+```rust
+fn drop_web_search(menu: &AnyObject) {
+    let item = item_with(menu, "WKMenuItemIdentifierSearchWeb");
+    crate::testlog::event!("menu-search-removed", { "found": item.is_some() });
+    if let Some(item) = item {
+        let _: () = unsafe { msg_send![menu, removeItem: &*item] };
     }
 }
 ```
