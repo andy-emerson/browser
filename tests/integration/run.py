@@ -11762,9 +11762,9 @@ def scenario_pane_drag():
     seen = {}
 
     # The rule as a function: a row from y 100 to 144 (a quarter, q, is 11).
-    def g(y, alone, above=None, below=None, x=100, left=None, right=None):
+    def g(y, alone, above=None, below=None, x=100, left=None, right=None, half=40):
         return {"x": x, "y": y, "top": 100, "bottom": 144, "alone": alone, "above": above, "below": below,
-                "left": left, "right": right}
+                "left": left, "right": right, "half": half}
     room, full = {"room": True, "xs": [50, 150]}, {"room": False, "xs": [40, 100, 160]}
     RULE = [("alone: more than q above the top joins the row above, if it has room", g(88.9, True, above=room), {"to": "join-above", "at": 1}),
             ("alone: ... not until then", g(89.1, True, above=room), None),
@@ -11778,9 +11778,16 @@ def scenario_pane_drag():
             ("in a row of several: ... not below it", g(111.1, False), None),
             ("in a row of several: more than q below the bottom, a new row below", g(155.1, False), {"to": "new-below"}),
             ("in a row of several: ... not before", g(154.9, False), None),
-            ("in a row of several: past the middle of the pill to the left, left", g(120, False, x=59, left=60, right=140), {"to": "left"}),
-            ("in a row of several: past the middle of the pill to the right, right", g(120, False, x=141, left=60, right=140), {"to": "right"}),
-            ("in a row of several: between the middles, nowhere", g(120, False, x=100, left=60, right=140), None),
+            # Sideways: the copy's leading edge (its middle less or more half
+            # the placeholder's width, `half`) past the middle of the pill
+            # beside it: half a pill of travel.
+            ("in a row of several: the copy's left edge past the middle of the pill to the left, left",
+             g(120, False, x=99, left=60, right=140), {"to": "left"}),
+            ("in a row of several: the copy's right edge past the middle of the pill to the right, right",
+             g(120, False, x=101, left=60, right=140), {"to": "right"}),
+            ("in a row of several: neither edge past a neighbour's middle, nowhere", g(120, False, x=100, left=60, right=140), None),
+            ("in a row of several: ... the edge just short of the left pill's middle, nowhere",
+             g(120, False, x=100.5, left=60, right=141), None),
             ("joining, the place is the number of pills whose middles are left of the copy's", g(80, True, above={"room": True, "xs": [50, 150, 250]}, x=160), {"to": "join-above", "at": 2})]
 
     def star(rows, page):
@@ -12095,8 +12102,11 @@ def scenario_pane_drag():
           heights)
 
     # Sweeps.
+    SIDEWAYS = {}
     for (name, src, first, step, n, places), r in zip(SWEEPS, runs("sweeps") or [None] * len(SWEEPS)):
         ops = (r or {}).get("ops") or []
+        srcbox = next((p["box"] for x in rest for p in x["pills"] if p["name"] == src), None) if src.startswith("pill") \
+            else next((x["box"] for x in rest if x["name"] == "row " + src.split()[1]), None)
         errs = [o.get("errors") for o in ops if o.get("errors")]
         moves = ops[2:2 + 4 * n + 2 * extra(name)]
         down = [o for o in moves[0:2 * n:2]]
@@ -12124,16 +12134,26 @@ def scenario_pane_drag():
         if len(want) > 1 and len(down) == n and len(back) == n + extra(name):
             ax = 0 if step[0] else 1
             gaps = []
+            if ax == 0:
+                # Sideways: the first change after about half a pill of travel.
+                w = round(srcbox[2]) if srcbox else None
+                fwd0 = next((o["at"][0] for o in down if o["rows"] == want[1]), None)
+                travel = None if fwd0 is None or len(ops) < 2 or not ops[0].get("at") else abs(fwd0 - ops[0]["at"][0])
+                SIDEWAYS[name] = (travel, w)
+                check(f"pane drag, sweep, {name}: the first change sideways comes after about half a pill of travel "
+                      "(the copy's leading edge past the next pill's middle)",
+                      bool(travel and w) and 0.4 * w <= travel <= 0.6 * w + 6, (travel, w))
             for k in range(len(want) - 1):
                 fwd = next((o["at"][ax] for o in down if o["rows"] == want[k + 1]), None)
                 rev = next((o["at"][ax] for o in back if o["rows"] == want[k]), None)
                 gaps.append(None if fwd is None or rev is None else abs(fwd - rev))
-            check(f"pane drag, sweep, {name}: each change back comes at least 10 px past where it changed (hysteresis)",
-                  all(gp is not None and gp >= 10 for gp in gaps), gaps)
+            # Up and down 10 px or more; sideways the 4 px between pills
+            # (after a swap the copy's middle is still on its own side).
+            least = 10 if ax == 1 else 3
+            check(f"pane drag, sweep, {name}: each change back comes at least {least} px past where it changed (hysteresis)",
+                  all(gp is not None and gp >= least for gp in gaps), gaps)
         offs = {(round(o["copy"][0] - o["at"][0]), round(o["copy"][1] - o["at"][1])) for o in down + back if o.get("copy") and o.get("at")}
         d1 = (ops[1].get("drawn") if len(ops) > 1 else None) or []
-        srcbox = next((p["box"] for x in rest for p in x["pills"] if p["name"] == src), None) if src.startswith("pill") \
-            else next((x["box"] for x in rest if x["name"] == "row " + src.split()[1]), None)
         sizes = {(round(o["copy"][2]), round(o["copy"][3])) for o in down + back if o.get("copy")}
         check(f"pane drag, sweep, {name}: the copy follows the pointer at the place it was grabbed, at the source's size",
               len(offs) == 1 and bool(srcbox) and sizes == {(round(srcbox[2]), round(srcbox[3]))}, (offs, sizes, srcbox))
@@ -12141,6 +12161,8 @@ def scenario_pane_drag():
               bool(d1) and {round(x["box"][3]) for x in d1} == set(heights.values())
               and {round(p["box"][3]) for x in d1 for p in x["pills"]} <= pill_h, ([round(x["box"][3]) for x in d1], pill_h))
         check(f"pane drag, sweep, {name}: no errors in the pane", not errs, errs[:2])
+
+    print("pane drag: sideways, the travel to the first change and the pill's width:", SIDEWAYS)
 
     # Releases: what is shown is what is sent.
     rr = runs("releases")
