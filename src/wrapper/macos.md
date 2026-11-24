@@ -25,8 +25,9 @@ the outline below the raised views and `raise`, "Opened behind only
 after a press", the full-screen view following WebKit's window and the
 dialog shield following the view, the overlays' accessibility hits, the
 browser's own menus without web search, and the full-screen frames log)
-compiled on a Mac as of `cb3788c` (the record's request 77); `fix_insets`
-(under "Full screen") is unbuilt.
+compiled on a Mac as of `a22de6d` (the record's request 78), `fix_insets`
+(under "Full screen") among them; `fix_insets` has not been run on a
+Mac's screen.
 
 The browser needs macOS 13 (Ventura) or later (D155): this file uses
 what macOS 13 has without asking whether it is there (the full-screen
@@ -2288,11 +2289,12 @@ finds the view in WebKit's window first: WebKit's source sets the
 entering state after the view is moved, but that order isn't
 documented. Both follow the engine, and no clock is involved. Seen in
 the debug log on a Mac (`full-screen-frames`, below; a video's own full
-screen on a 3440 × 1440 screen): at state 1 and at the notification the
+screen on a 3440 × 1440 screen; the record's request 77, 2026-11-24):
+at state 1 and at the notification the
 view, in WebKit's window, is [0, 0, 3440, 1440], and so is the window's
 frame. As the view gets there it is also given fixed obscured insets
-(`fix_insets`, below), which is what keeps the page from filling the
-screen in two stages (M5's F11).
+(`fix_insets`, below), meant to keep the page from filling the screen
+in two stages (M5's F11; unchecked on a Mac's screen).
 
 A dialog's drag shield (`Over`, under "Dialogs"), a sibling of the
 view, follows the view into WebKit's window and back
@@ -2538,8 +2540,8 @@ fn follow_own_window(webview: &WKWebView, main: &NSView) {
 
 `fix_insets` keeps WebKit's own top inset off the page in WebKit's
 full-screen window (F11). The cause is in the debug log on a Mac
-(`full-screen-frames`, a 3440 × 1440 screen whose menu bar leaves a
-visible frame 1410 high): at state 1 and at
+(`full-screen-frames`, the record's request 77, 2026-11-24: a 3440 × 1440
+screen whose menu bar leaves a visible frame 1410 high): at state 1 and at
 `NSWindowWillEnterFullScreenNotification`, the view, its superview and
 WebKit's window are all [0, 0, 3440, 1440], but the window isn't yet in
 full screen, its content layout rect is [0, 0, 3440, 1408], and the
@@ -2562,14 +2564,28 @@ leaves the automatic adjustment on, so the inset comes back as 32 until
 the window is in full screen.
 
 So, as the view reaches WebKit's window, `fix_insets` sets WKWebView's
-public `obscuredContentInsets` (macOS 26 and later), which turns the
-automatic adjustment off. Its setter returns without turning it off
-when the value is unchanged (`WKWebView.mm`), and the inset is 0 then,
-so it sets a 1 pt top inset and then 0. Both wait for WebKit's next
-dispatch to the page, so only 0 reaches the page (by reading
-`WebPageProxyMac.mm`). Where the view doesn't answer the property
-(macOS 13 to 15), nothing is set, and the page there is still inset
-until the window is in full screen (by reading; unchecked). Not chosen:
+public `obscuredContentInsets`, which, by reading WebKit's main branch,
+turns the automatic adjustment off (the public header doesn't say so).
+The property is WebKit's, which updates with Safari, not with macOS:
+WebKit from Safari 26 has it, on macOS 26 and on macOS 14 and 15 with
+Safari 26, so `fix_insets` asks the view at run time
+(`respondsToSelector:`) rather than the macOS version. The setter
+returns without turning the adjustment off when the value is unchanged
+(`WKWebView.mm`), and the inset is 0 then, so it sets a 1 pt top inset
+and then 0. By reading, only 0 reaches the page: the setter stores a
+pending value that WebKit sends to the page on the next turn of the
+main run loop (`WebPageProxyMac.mm`), so 1 then 0 in one turn sends
+only 0; and `fix_insets` runs at the state's change to 1, which by
+reading comes in the same run-loop turn as WebKit moving the view into
+its window (`WKFullScreenWindowController`'s
+`_continueEnteringFullscreenAfterPostingNotification:`, its completion
+handler, then `WebFullScreenManagerProxy::enterFullScreen`), ahead of
+WebKit's queued automatic-inset update. That order is read, not run: if
+the coroutine that follows the state resumed in a later turn, the page
+could still be laid out below 32 pt briefly. Where WebKit lacks the
+property (macOS 13, or macOS 14 and 15 without Safari 26), nothing is
+set, and the page there is still inset until the window is in full
+screen (by reading; unchecked on 14 and 15). Not chosen:
 AppKit's `additionalSafeAreaInsets`, since WebKit doesn't read the safe
 area; making WebKit's window's title bar transparent, which the same
 computation excludes, since that restyles WebKit's window, whose title
@@ -2581,11 +2597,18 @@ the main window. There is no public way to hand the adjustment back to
 WebKit, so the view keeps fixed insets of 0 from its first full screen
 on. In the main window that is what the adjustment gives: tao's window
 has no full-size content view (tao 0.37.2, by reading), so there is no
-automatic inset there to lose. Unchecked on a Mac: all of `fix_insets`
-until the next run. There the debug log should show `obscured_top` 0 at
-every event from state 1 to `NSWindowDidEnterFullScreenNotification`,
-while `view_safe_top` is still 32 until then (the fix leaves AppKit's
-safe area as it is), and the page should fill the screen in one stage.
+automatic inset there to lose. Unchecked on a Mac's screen: all of
+`fix_insets` until the next run. The debug log can show only part of
+it. Its `obscured_top` reads the view's pending value, so at the state-1
+event it is 0 by construction; 0 at the later events (the view's frame
+changes, `NSWindowDidResizeNotification` and
+`NSWindowDidEnterFullScreenNotification`) shows the automatic adjustment
+stayed off, while `view_safe_top` should still be 32 until the window is
+in full screen (the fix leaves AppKit's safe area as it is). The log
+can't show whether 32 or 1 ever reached the page; a probe in the page
+that records `innerHeight` at each animation frame can, and should see
+only the screen's full height from the first frame in WebKit's window,
+with the page filling the screen in one stage.
 
 ```rust
 fn fix_insets(webview: &WKWebView) {
