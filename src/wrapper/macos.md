@@ -948,25 +948,33 @@ window's keyboard (its `firstResponder`). Each is told to the view's
 `PressSeen` (`ui.md`) with its button and its modifiers
 (`modifierFlags`): a key down as the keyboard's button only if it is
 Return or the keypad's Enter (key codes 36 and 76), the key that opens a
-focused link, and any other key as a button that opens nothing. A link
-WebKit then reports opened behind (`behind_link`) is opened only if the
-last of those was one that opens a link behind, a ⌘-press, a middle
-press or ⌘-Return, and no link has been opened behind since
-(`PressSeen::take`); otherwise it is logged (`behind-unpressed`) and
-goes on as an ordinary navigation of the page, as Linux lets a page's
-own ⌘-click navigate. Nothing is timed (D57).
+focused link, and any other key as a button that opens nothing. Each
+⌘-press, middle press or ⌘-Return adds one to the count, and any other
+press or key sets it back to none; the view's main frame committing a
+new page sets it back to none too (`navigation_committed`, in front of
+wry's delegates), so a press left unspent on one page can't be spent by
+the next. A link WebKit then reports opened behind (`behind_link`) is
+opened only if the count isn't none, and spends one (`PressSeen::take`):
+two quick ⌘-clicks on two links open both, even if WebKit asks about
+the first after the second press. Otherwise it is logged
+(`behind-unpressed`) and goes on as an ordinary navigation of the page,
+as Linux lets a page's own ⌘-click navigate (the coordinator's ruling:
+a page can navigate itself anyway). Nothing is timed (D57).
 
-What it can tell: that the user pressed, in this view, a button or key
-that opens a link behind, and that no other press or key came in the
-view after it. What it can't: that WebKit's action came from that
-press. A page that sees the user's ⌘-press or middle press (on text, on
-a link it cancels) can, with no other press between, dispatch one ⌘-click
-of its own on a link of its choosing, and that one link opens behind;
-one per such press, never more. Presses in other views, and the system's
-own (a menu's), aren't counted for this view. A press AppKit gives the
-browser and that a view over the page takes (the downloads panel, a
-divider) doesn't land in the view, and so isn't counted, nor does it
-forget an earlier one. Unchecked on a Mac: all of it; that a real
+What it can tell: that the user pressed, in this view, on this page, a
+button or key that opens a link behind, as many times as links are
+opened, with no other press or key in the view after them. What it
+can't: that WebKit's action came from that press. A page that sees the
+user's ⌘-press or middle press (on text, on a link it cancels) can, with
+no other press between, dispatch a ⌘-click of its own on a link of its
+choosing, and that link opens behind: one per such press left unspent,
+never more. Presses in other views (the bar among them), and the
+system's own (a menu's), aren't counted for this view; none needs to
+be, since the count only ever allows, and clearing it at the commit
+covers a press made before the user went elsewhere. A press AppKit
+gives the browser and that a view over the page takes (the downloads
+panel, a divider) doesn't land in the view, and so isn't counted, nor
+does it set the count back. Unchecked on a Mac: all of it; that a real
 ⌘-click's press comes before WebKit's action for it (AppKit hands the
 press to the monitor before the view, and WebKit asks about the action
 after the click, which is the press's release), and that a page's
@@ -3810,7 +3818,8 @@ reload) means the page is being left; a main-frame load failing before it
 commits (Stop among the reasons), or, once committed, failing (Stop while
 a page's images still load) each end a load; a load committing (the old
 page replaced by the new) and the web process ending each end the page,
-and its loads with it. Each is then passed on to wry's navigation delegate if it
+and its loads with it (the commit also sets the view's count of presses
+back to none, "Opened behind only after a press"). Each is then passed on to wry's navigation delegate if it
 answers it, which in wry 0.57.1 it does for the commit (where it reports
 the load started and runs its scripts) and the process ending. The three
 load calls other than the commit are logged for the manual check too
@@ -3995,6 +4004,7 @@ define_class!(
 
         #[unsafe(method(webView:didCommitNavigation:))]
         fn navigation_committed(&self, webview: &WKWebView, navigation: Option<&AnyObject>) {
+            self.ivars().behind.pressed.clear();
             end_dialogs_of(webview, Gone::Page);
             if let Some(wry) = self.navigation_answering(sel!(webView:didCommitNavigation:)) {
                 let _: () = unsafe { msg_send![&*wry, webView: webview, didCommitNavigation: navigation] };
