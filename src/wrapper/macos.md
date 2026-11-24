@@ -4414,18 +4414,26 @@ in a text field such as the bar's address field, WebKit's menu has
 "Search with …" (the system's search engine, by a macOS service), with
 macOS's own Look Up, Translate, Writing Tools, Services and Share. Mako
 has no web search from the field (D180's settings: "searching from the
-field (Mako doesn't search)"), so in the browser's own views (the bar,
-the pane, the popup; any view with no front piece) that one item,
-WebKit's `WKMenuItemIdentifierSearchWeb` (the same list of identifiers,
-WebKit's `_WKMenuItemIdentifierSearchWeb` without the underscore), is
-removed as the menu opens (`drop_web_search`), and logged
+field (Mako doesn't search)"), so in the browser's own views that one
+item is removed as the menu opens (`drop_web_search`), and logged
 (`menu-search-removed`, with whether it was there) for the manual
-check. The system's own items stay, as in Safari's field (Familiarity),
+check. The item is found by its `identifier`, a label WebKit gives its
+items, not a public constant: undocumented, matched as the Download
+items' are above (D160's option E, iCab's way), taken to be
+`WKMenuItemIdentifierSearchWeb`, the name of WebKit's private
+`_WKMenuItemIdentifierSearchWeb` without the underscore. Were the label
+to differ or change, nothing is removed and the menu is WebKit's, as
+before. It is removed in all of the browser's own views (any view with
+no front piece: the bar, the pane, the popup, the find bar, the
+settings page, a launcher), not only the bar's: none of them is a page
+of the web, and Mako searches the web from none of its own interface,
+so the item would be the same offer, out of place, wherever its text
+can be selected; the field is only the place it was seen. The system's own items stay, as in Safari's field (Familiarity),
 and so does Writing Tools. In a web page the item stays, as WebKit
 gives it: it searches with the system's search engine in the user's
 default browser, as the system's other services do. Unchecked on a Mac:
-that the identifier is WebKit's (if it isn't, the log says `false` and
-the item stays, as before).
+that the label is WebKit's (if it isn't, the log says `false` and the
+item stays, as before).
 
 ```rust
 fn drop_web_search(menu: &AnyObject) {
