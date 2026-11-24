@@ -9,18 +9,19 @@ flowchart LR
   M1["M1 Foundation<br/>earned on Linux"] --> M2["M2 Terminal, menu pane and navigator<br/>earned on Linux"]
   M2 --> M3["M3 Rows, split view and page isolation<br/>Working, earned on Linux"]
   M3 --> S["Simplify<br/>earned on Linux"]
-  S --> M4["M4 Everyday: wrapper<br/>earned on Linux"]
-  M4 --> M5["M5 Everyday: UI"]
+  S --> M4["M4 Everyday: wrapper<br/>earned on Linux and macOS"]
+  M4 --> M5["M5 Everyday: UI<br/>built; pending the Human's ruling"]
+  M5 --> M55["M5.5 Chromium (CEF) probe"]
   M5 --> M6["M6 Everyday: viewer"]
   M6 --> M7["M7 Niche: terminal"]
   M6 --> M8["M8 Niche: navigator"]
   M6 --> M9["M9 Niche: local content"]
   M4 --> M10["M10 Window and platforms"]
 
-  G16{{"G16 Which shortcuts"}} -.-> M5
-  G28{{"G28 What the trust switch governs"}} -.-> M5
-  G30{{"G30 No system bus on Linux"}} -.-> M5
+  G32{{"G32 CEF as a second engine"}} -.-> M55
   G19{{"G19 Passwords' gates"}} -.-> M6
+  G31{{"G31 Bookmarks"}} -.-> M6
+  G33{{"G33 A keyboard way out of a terminal (Linux)"}} -.-> M6
   G17{{"G17 Frames judged by their own origin"}} -.-> M7
   G17 -.-> M8
   G17 -.-> M9
@@ -29,11 +30,20 @@ flowchart LR
   G15{{"G15 Managing folders"}} -.-> M8
 ```
 
-**Where things stand.** M1, M2, M3, Simplify and M4 are earned on Linux, ruled by the Human (M1 and M2 on 2026-11-08, M3 on 2026-11-09, Simplify on 2026-11-10, M4 on 2026-11-19). On macOS the browser builds and has been through the manual check (steps 1–70 on 2026-11-13 to 15, M4's on 2026-11-17); M4's macOS fixes of 2026-11-18 and waking haven't been run there, and whether the milestones are earned there is open. Master `25a5faf` holds M4. The engine stays WebKit through v1 (D93). Next: planning M5 (started 2026-11-19), which also holds M4's remaining macOS checks.
+G32 gates only M5.5's second step (parity). Its first step, the probe, is approved and ungated (D187).
 
-**Working** is M3 (D55). The critical path is M1 → M2 → M3. The Human set the order after it (D83): first the features every browser has, so they're designed into the window together (M4–M6), then the niche (M7–M9). Each group is split by the part of the code it touches most (D62). M10 holds whatever of the window research isn't folded into M4, and Windows.
+**Where things stand.**
+- **Earned.** M1, M2, M3, Simplify and M4 are earned on Linux, ruled by the Human: M1 and M2 on 2026-11-08, M3 on 2026-11-09, Simplify on 2026-11-10 and M4 on 2026-11-19. M4 is also earned on macOS (the Human, 2026-11-22, after M5's T11 ran its remaining Mac steps).
+- **M5** is built on Linux and in its review phase. Its status waits on the Human's ruling (below).
+- **Next**, by the Human's plan of 2026-11-23:
+  1. the Human's ruling on M5 (its documentation review is approved);
+  2. M6, which opens with the refactor (D186);
+  3. the M5.5 probe, which may run beside M6.
+- **The branch.** `m5/merge` holds M5. GitHub's `main` holds M4.
 
-**Ungated:** M9 and M10 (they wait only on earlier milestones). M5 waits on G16, G28 and G30; M6 on G19; M7 on G20 and G22; M7–M9 also on G17; M8 on G15.
+**Working** is M3 (D55). The critical path is M1 → M2 → M3. The Human set the order after it (D83): first the features every browser has, so they're designed into the window together (M4–M6), then the niche (M7–M9). Each group is split by the part of the code it touches most (D62). M10 holds whatever of the window research isn't folded into M4, and Windows. M5.5 sits outside v1: a probe whose result the Human weighs (D187).
+
+**Ungated:** M5.5's probe, M9 and M10 (they wait only on earlier milestones). M6 waits on G19, G31 and G33; M7 on G20 and G22; M7–M9 also on G17; and M8 on G15.
 
 v1 is the version ready for public release, and includes M4–M9 (D83).
 
@@ -41,17 +51,50 @@ v1 is the version ready for public release, and includes M4–M9 (D83).
 
 | ID | Claim | Evidence | Depends on | Gates | Status |
 |---|---|---|---|---|---|
-| M1 | One window shows a trusted chrome view and an untrusted content view.<br/>• **Navigation:** back, forward and reload/stop work. The address field shows the URL the engine reports, with the domain emphasized.<br/>• **Policy:** navigation and requests follow the request policy (D20), and the content rules are never looser than it (D60).<br/>• **Isolation:** the content view has no bridge. The chrome view refuses navigation away from its bundled page and ignores drops.<br/>• **Stores:** site data persists across relaunch in the platform's default store (D28; replaced at M3 by D46). The chrome view's store is never written to disk and shares nothing with the content view. | Unit tests of the request policy, content rules, navigation state, address display and message validator. A source check and a runtime probe that no content view has a bridge. Integration checks against a local test server, with stand-in public hosts. `docs/manual-check.md` (which replaced the per-milestone checks) on macOS and Linux. | — | — | **Earned on Linux.** macOS: not built or run. Plan and accounting: `claude/plans/M1.md`. |
-| M2 | The terminal and the navigator.<br/>• **Terminal:** it runs the user's default shell in a PTY. Input, output, resizing and full-screen programs work.<br/>• **Pastes:** a paste never runs anything (D11, D36).<br/>• **Ending a terminal:** it behaves like closing a desktop terminal window (D53). A shell that ends by itself closes its entry, and an error end shows a notice.<br/>• **Pane:** the menu pane shows the page navigator. Entries run out of sight, close and delete as D29–D33 describe, and `navigator.toml` (D31) survives relaunch. A damaged file is set aside. | Unit tests of the paste check, the PTY, layout, the entry lifecycle and `navigator.toml`. Integration checks in bash and zsh. `docs/manual-check.md` on macOS and Linux. | M1 | — | **Earned on Linux.** macOS: not built or run. Plan and accounting: `claude/plans/M2.md`. |
-| M3 | The claim in `claude/plans/M3.md`:<br/>• **Navigator:** rows of one or two pages, a selected row, a focused view, dragging, closing and New (D37–D45).<br/>• **Stores:** a site-data store per page, in memory (D46).<br/>• **Saving:** `navigator.toml` version 2 (D44).<br/>• **Launch:** the empty view at launch (D54).<br/>• **Working:** the later milestones (old numbers M4, M8, M9, M10) can be built on this model without rework. | The task evidence in the plan, the manual check on Linux and macOS, and a fresh reviewer's verdict on Working. | M2 | — | **Earned on Linux** (the Human, 2026-11-09). macOS: built and through the manual check, 2026-11-13 to 15 (results below). [Human to rule: earned on macOS, with the gaps listed?] |
-| Simplify | The claim in `claude/plans/Simplify.md`: the security code that repeats WebKit is gone (D20, D60); the local-network guard, plain HTTP on the local network, typed addresses and full screen work as D9 and D20 say; the code is in four parts (D62) in D63's style; the tangler's tests trimmed; D64, D65 and B12 done. | The milestone check in the plan. | M3 | — | **Earned on Linux**, ruled by the Human 2026-11-10 (at the milestone: suite 764/764, `cargo test` 199/199). Qualification: the rule "no platform code outside the wrapper" is reworded to cover `#[cfg(unix)]` (D49); the Unix-only terminal code now sits in `src/wrapper/unix.md` (D71). macOS: built and through the manual check, 2026-11-13 to 15, with the fixes on `mac-url`. [Human to rule: earned on macOS, with the gaps listed?] |
-| M4 | **Everyday features, wrapper side:** downloads to the Downloads folder, with the Downloads button and its list, progress, and pause and resume where the engine has them (D94, D101, D104, D128); the clipboard during the user's own action (D95, D122); new pages as the link decides, and dialogs as the engine shows them, on macOS inside the page's view (D126, D114, D152, D159); drops onto pages and out of them, and uploads (D97, D99, D100, D143, D144); New opens the launcher (D118); one trust switch for the open web, untrusted at every launch (D154); ad and tracker blocking with self-updating EasyList and EasyPrivacy, checked at launch and on waking (D102, D103, D108); pointer anchoring and the click guard (D127, D135, D140); on macOS, the link menu's download items (D160). | The milestone check in `claude/plans/M4.md`: T14 (Linux suite, `cargo test`, the source checks, a fresh code review in four parts, Clippy reviewed), the macOS build and unit tests, and the manual check on a Mac. | Simplify | — | **Earned on Linux** (2026-11-19, the Human's approval of the review): at `52746a6` the full suite 1,390 passed, 0 failed; `cargo test` 261. **macOS:** `52746a6` builds with no warnings and `cargo test` passes (252); the manual check ran 2026-11-17 (T13); the macOS fixes of 2026-11-18 (the link menu's downloads, dialogs ending with what asked, one resume at a time) and steps 111–112 (waking) haven't been run on a Mac, so M4 isn't yet earned there. |
-| M5 | **Everyday features, UI side.** First, M4's macOS checks, moved here by the Human (2026-11-19): the manual check's steps for the 2026-11-18 fixes (77a, 77b, 81, 116a, the dialog items) and 111–112 (waking) run on a Mac; then DX-P9 is ruled and M4 is ruled on macOS. First task: the M4 code review's approved proposals (`claude/reviews/M4-code-review-proposals.md`, Ruling column; `M4-code-review-part4.md`: DX-P1–P8, P10–P12 approved, P12's gesture items left out, DX-P9 to rule after the Mac run); pointer anchoring over what you'd click, beside the engine's own scroll anchoring (D158, replacing CA-P4's A); the four Clippy fixes; and the tests and tooling fixes mutation testing found (`claude/reviews/M4-mutation-testing.md`). Then: the downloads list as a familiar small panel dropping from its button, not a full-width panel pushing the page down (the Human, 2026-11-17; changes D104's look); notices out of the address field (D141); find in page, zoom and printing with the keyboard shortcuts (D139, G16); favicons in pills; a link dropped on the address field opens; New moves from the pane to the bar, beside a new Home button (Home turns the row you're in into its home, by default the launcher; its address is one of the few settings); native menus on all three systems with `muda` (the Human, 2026-11-17): on macOS an app menu (About, Settings…, Quit) and an Edit menu, which fixes B40, and a way into settings on Linux; trusted mode's cookies and history (G28, the Human, 2026-11-17): cookies kept in a saved store for trusted pages (reopens D46), history recorded while trusted (settles D50's open design), Clear cookies and Clear history in the menu; saved passwords stay in M6. The pop-up banner is dropped (D109). | To be planned. | M4 | G16, G28, G30 | **Planning.** Scope agreed 2026-11-17; decisions and the task list still to settle. |
-| M6 | **Everyday features, viewer side:** saved passwords (D48), so logins survive a restart; permission prompts (camera, microphone, notifications) instead of always refusing. | To be planned. | M5 | G19 | **Not started.** |
-| M7 | **Niche, terminal:** drops onto the terminal (G20); the middle-click route into the terminal guarded (G22); better pastes (D36); opening a terminal link in a page. | To be planned. | M6 | G20, G22, G17 | **Not started.** |
-| M8 | **Niche, navigator:** folders (G15); leaving a pair by dragging a pill out, and where new rows go (D40, D43, reopened after the macOS check); the queue. | To be planned. | M6 | G15, G17 | **Not started.** |
+| M1 | One window shows a trusted chrome view and an untrusted content view.<br/>• **Navigation:** back, forward and reload/stop work. The address field shows the URL the engine reports, with the domain emphasized.<br/>• **Policy:** navigation and requests follow the request policy (D20), and the content rules are never looser than it (D60).<br/>• **Isolation:** the content view has no bridge. The chrome view refuses navigation away from its bundled page and ignores drops.<br/>• **Stores:** site data persists across relaunch in the platform's default store (D28; replaced at M3 by D46). The chrome view's store is never written to disk and shares nothing with the content view. | Unit tests of the request policy, content rules, navigation state, address display and message validator. A source check and a runtime probe that no content view has a bridge. Integration checks against a local test server, with stand-in public hosts. `docs/manual-check.md` (which replaced the per-milestone checks) on macOS and Linux. | — | — | **Earned on Linux.** macOS: not built or run at the time. Plan and accounting: `docs/plans/M1.md`. |
+| M2 | The terminal and the navigator.<br/>• **Terminal:** it runs the user's default shell in a PTY. Input, output, resizing and full-screen programs work.<br/>• **Pastes:** a paste never runs anything (D11, D36 as first recorded).<br/>• **Ending a terminal:** it behaves like closing a desktop terminal window (D53). A shell that ends by itself closes its entry, and an error end shows a notice.<br/>• **Pane:** the menu pane shows the page navigator. Entries run out of sight, close and delete as D29–D33 describe, and `navigator.toml` (D31) survives relaunch. A damaged file is set aside. | Unit tests of the paste check, the PTY, layout, the entry lifecycle and `navigator.toml`. Integration checks in bash and zsh. `docs/manual-check.md` on macOS and Linux. | M1 | — | **Earned on Linux.** macOS: not built or run at the time. Plan and accounting: `docs/plans/M2.md`. |
+| M3 | The claim in `docs/plans/M3.md`:<br/>• **Navigator:** rows of one or two pages, a selected row, a focused view, dragging, closing and New (D37–D45).<br/>• **Stores:** a site-data store per page, in memory (D46).<br/>• **Saving:** `navigator.toml` version 2 (D44).<br/>• **Launch:** the empty view at launch (D54).<br/>• **Working:** the later milestones can be built on this model without rework. | The task evidence in the plan, the manual check on Linux and macOS, and a fresh reviewer's verdict on Working. | M2 | — | **Earned on Linux** (the Human, 2026-11-09). macOS: built and through the manual check, 2026-11-13 to 15. [Human to rule: earned on macOS, with the gaps listed?] |
+| Simplify | The claim in `docs/plans/Simplify.md`: the security code that repeats WebKit is gone (D20, D60); the local-network guard, plain HTTP on the local network, typed addresses and full screen work as D9 and D20 say; the code is in four parts (D62) in D63's style; the tangler's tests trimmed; D64, D65 and B12 done. | The milestone check in the plan. | M3 | — | **Earned on Linux**, ruled by the Human 2026-11-10 (at the milestone: suite 764/764, `cargo test` 199/199). Qualification: the rule "no platform code outside the wrapper" is reworded to cover `#[cfg(unix)]` (D49); the Unix-only terminal code sits in `src/wrapper/unix.md` (D71). macOS: built and through the manual check, 2026-11-13 to 15. [Human to rule: earned on macOS, with the gaps listed?] |
+| M4 | **Everyday features, wrapper side**:<br/>• downloads, the Downloads button and its list;<br/>• the clipboard during the user's own action;<br/>• new pages as the link decides, and dialogs as the engine shows them;<br/>• drops and uploads;<br/>• New opens the launcher;<br/>• the trust switch;<br/>• ad and tracker blocking, self-updating;<br/>• pointer anchoring and the click guard;<br/>• on macOS, the link menu's download items.<br/>(The claim in `docs/plans/M4.md`.) | The milestone check in `docs/plans/M4.md`; M4's remaining Mac steps in M5's T11. | Simplify | — | **Earned on Linux** (2026-11-19: at `52746a6` the full suite 1,390 passed, 0 failed; `cargo test` 261). **Earned on macOS** (the Human, 2026-11-22): T11 ran steps 77a, 77b, 81, 111–112 (sleep) and 115, 116 and 129 on a Mac, all passing (`docs/plans/M5-mac-sessions.md`). DX-P9 ruled: drop the third check. |
+| M5 | **Everyday features, UI side**, in two parts, each approved as the boundary of consent (`docs/plans/M5.md`, 2026-11-19; `docs/plans/M5-part2.md`, 2026-11-22).<br/>**Part 1:**<br/>• the M4 code review's proposals;<br/>• our own anchoring (D158);<br/>• our own converter (D110);<br/>• notices out of the field (D141, D190);<br/>• New on the bar;<br/>• the macOS menu bar;<br/>• the link drop on the bar (D194);<br/>• pastes as D36 now reads;<br/>• our dialogs on Linux (D114);<br/>• the error pages (D174);<br/>• the rename to Mako (D165);<br/>• the known bugs (T19, T20, T22, T25);<br/>• M4's macOS checks.<br/>**Part 2:**<br/>• the active viewer shown (D176);<br/>• rows of up to three (D177–D179), with the drag rebuilt on the pointer's events (D185);<br/>• the bar's layout and Home (D171, D169);<br/>• the downloads panel (D172);<br/>• the keys and opening behind (D166);<br/>• find, zoom and printing (D139);<br/>• trusted mode's store and history (D167, D168);<br/>• favicons (D170);<br/>• menus and settings on both systems (D180, D188).<br/>**From M5's code review:** R1 (D182), R2 (D183), R3 (D184), and the review's broken, vestigial and redundant findings.<br/>**From the Mac session of 2026-11-23:** full screen refused by taking the page out (D77, amended). | M5's check (`M5-part2.md`):<br/>• the full Linux suite passes;<br/>• `cargo test`, the source checks and Clippy pass;<br/>• the macOS build and `cargo test` pass on the Mac, and the manual check's new steps pass there;<br/>• a fresh reviewer finds nothing broken, unused or redundant that isn't recorded;<br/>• then this review phase. | M4 | — (G16, G28, G30 closed by D166, D167/D168, D173) | **Pending the Human's ruling.** Where the evidence stands is under "Latest check results" and "M5's review" below. In short:<br/>• the last full Linux suite (on the review's frozen tree) is 3,153 passed, 3 failed, all three since fixed, but no full run has followed the fixes;<br/>• the fresh review is done, with its findings fixed or ruled;<br/>• the Mac has built `8f3f08b` with `cargo test` and Clippy passing (request 74), and part of manual-check steps 208–219 has run there (request 73); the rest of the Mac's manual steps haven't;<br/>• the pane's pointer-event drag (D185) is merged (`8f3f08b`);<br/>• D77's amendment is on `m5/fsfix2`, not yet merged or checked on the Mac. |
+| M5.5 | **A probe of Chromium (CEF) as a second engine** (D187): P1–P8 answered with measurements on Linux and the Mac, judged by the criteria set in advance in `docs/plans/M5.5-draft.md`. A second step, parity, only on a pass and the Human's go. | The probe report, `docs/reviews/M5.5-probe.md`, and the probe's branch. | M5 | G32 (step 2 only) | **Approved** (the Human, 2026-11-23 20:42); the probe starts 2026-11-24. Not part of v1. |
+| M6 | **Everyday features, viewer side.** It opens with the refactor: dialogs as one page of ours on both systems, and the dividers and the outline shared, losing no feature (D186). Then saved passwords (D48), so logins survive a restart; permission prompts (camera, microphone, notifications) instead of always refusing; and bookmarks, if G31 places them here. | To be planned. | M5 | G19, G31, G33 | **Next.** To be planned. |
+| M7 | **Niche, terminal:** drops onto the terminal (G20); the middle-click route into the terminal guarded (G22); opening a terminal link in a page. Better pastes were built in M5 (D36). | To be planned. | M6 | G20, G22, G17 | **Not started.** |
+| M8 | **Niche, navigator:** folders (G15); where new rows go (D43); the queue. Leaving a row by dragging was built in M5 (D179). | To be planned. | M6 | G15, G17 | **Not started.** |
 | M9 | **Niche, local content:** Markdown files (D47); what local file pages may reach; local search. | To be planned. | M6 | G17 | **Not started.** |
 | M10 | **Window and platforms:** what the window research doesn't fold into M4; Windows. | To be planned. | M4 | — | **Not started.** Not part of v1 (D89). |
+
+## M5's review
+
+The evidence for the Human's ruling, stated as strongly as the record allows (AGENTS.md, review step 1).
+
+- **Part 1.**
+  - **Earned on Linux:** T1–T10, T12–T15, T17–T27, the Linux dialogs (Q20), the dialog text, O7/F6, and the macOS batch and its merge (`M5.md`, Progress).
+  - **T11** is earned, and M4 is ruled on macOS.
+  - **T16**, part 1's own check, was never recorded on its own. It is folded into M5's check below.
+- **Part 2.**
+  - **Earned on Linux:** T0b, T1, T2, T3, T4, T5, T6, T7, T8, T9a, T9b, T10 (in part) and the pane drag's HTML rebuild (`M5-part2.md`, Progress).
+  - **Done:** T0, the probe (B3 chosen).
+  - **Merged:** the pane drag's pointer-event rebuild (D185), with the portion rule, the fitted copy and the scroll bar's room, at `8f3f08b`.
+  - **Not merged:** D77's amendment (full screen refused by taking the page out), on `m5/fsfix2`. Its own evidence there is Linux's: the full-screen scenarios, `cargo test` and Clippy.
+- **M5's check, by item.**
+  - **The full Linux suite:** 3,153 passed, 3 failed, at the review's frozen tree. The three failures:
+    - the `test_hooks` check under line-tables-only debug information, since fixed by building that check with full debug information (`655e7ca`);
+    - `history`'s relaunch check, since fixed in the harness (`56552e2`);
+    - `load-failure-reload`, also since fixed in the harness (`56552e2`).
+
+    **Not yet re-run** on `m5/merge` after the review's fixes (`ad5626d`, `208a19f`). The per-task runs since are in `M5-part2.md`. One unidentified flaky failure in the keys and terminal scenarios was seen in 1 of 4 runs (B71).
+  - **`cargo test`, the source checks and Clippy:** they pass on Linux at each merge (`M5-part2.md`). New source checks: `no_colour`, which now reads every shipped page; `no_bridge`, which allows exactly the two handlers in isolated worlds (D184); and `one_name_once`.
+  - **The macOS build and `cargo test`:** `8f3f08b`, with the review's macOS fixes (`ad5626d`, and the build fix `bdd995f`) and the pointer-event drag, builds clean on the Mac, and `cargo test` and Clippy pass (request 74, 2026-11-23). Its manual checks are open.
+  - **The manual check's new steps on the Mac:** of steps 208–219 (keys, find, zoom, print, menus, settings, favicons, the downloads panel, history), the Agent's own checks at request 73 passed: Keyboard Shortcuts (216), Settings and the Home address (212, in part), the bar's order (211), Previous Row and Hide/Show Rows from the menus (209, in part), favicons (213) and the Clear Browsing Data panel (215, shown and cancelled). O16 (B83), the menus, find, zoom and print passed at earlier requests. Not run: 208, 210, 214, 219 and the rest of 209, 212 and 215. Part 1's steps ran across the sessions of 2026-11-21 and 22 (`M5-mac-sessions.md`). Not yet run there, from the sessions' own lists: 50, 62 (the ⌘` part), 66, 86, 125, 132 (first half), 133, 134 (no Force Touch trackpad), 137 (no NTLM server), 150, 168, 169, 171, 188, 196 (items 4 and 5), 202, and the Mac's dialog-cap measurement.
+  - **A fresh reviewer:** M5's code review (2026-11-23, four reviewers, `docs/reviews/M5-code-review.md`). Its fate:
+    - R1–R3 are ruled and built (D182–D184). R4 is B21, still to rule.
+    - "Broken" items 1–4, 6 and the lower list are fixed (`208a19f`, `ad5626d`), and item 5 too (`ed85ef8`).
+    - The vestigial prose is fixed (`a4e7fd6`, `2441b0f`).
+    - The redundant kept sign-ins are made one (`43afbbe`) and the macOS helpers shared (`d15353e`). The rest of "redundant" is recorded below as open work.
+    - Two review rounds of the fixes; the macOS fixes build and pass `cargo test` on the Mac (request 74), and are unchecked on screen.
+- **Done but not planned:** the pane drag's two rebuilds (D185); the parallel runner (`--jobs`); `one_name_once`; D77's amendment (unmerged).
+- **Done differently:** T9 split into menus and settings, with settings as a page and the panels (D188); T19's B37 closed by D36 rather than by a fix of ours.
 
 ## Earlier milestone numbers
 
@@ -61,8 +104,8 @@ Until 2026-11-10 the plan used other numbers after M3. The Human renumbered them
 |---|---|---|
 | M4 | Secrets manager | Passwords in M6 |
 | M5 | App essentials | M4 (downloads, upload, clipboard, drag and drop); permission prompts in M6 |
-| M6 | History | Removed (D50) |
-| M7 | Pop-up prompts | M4 (the view) and M5 (the banner) |
+| M6 | History | Removed (D50); trusted history built in M5 (D168) |
+| M7 | Pop-up prompts | M4 (the view); the banner dropped (D109) |
 | M8 | Collapsible navigation bar | Dropped (D16) |
 | M9 | Navigator folders | M8 |
 | M10 | Keyboard shortcuts | M5 |
@@ -71,130 +114,186 @@ Until 2026-11-10 the plan used other numbers after M3. The Human renumbered them
 
 | ID | Question | Gates | Source |
 |---|---|---|---|
-| G15 | Managing folders: creating, renaming and deleting them, and moving pages between them. Until then, pairing works only within a folder. | M8 | D29 |
-| G16 | Which keyboard shortcuts, and which keys? Browsers and terminals each have a traditional set, and they overlap with no obvious answer; it needs a study of its own before any shortcut is built. The study started 2026-11-15. Background-opening clicks (middle-click, Ctrl/Cmd-click) belong here, not in D126 (the Human, 2026-11-15). | M5 (D139) | Deferred in planning M2; the study named by the Human, 2026-11-11 |
+| G15 | Managing folders: creating, renaming and deleting them, and moving pages between them. How links are grouped comes first (work, personal, favourites; folders may not be the answer); when folders come, rows drag freely across them (the Human, 2026-11-19, Q2). Until then, pairing works only within a folder, and the folder-rule test is set aside. | M8 | D29 |
 | G17 | A public page framed inside a local app is judged as part of that app (B1). Should frames be judged by their own origin? | After the everyday milestones (M4–M6), before the niche ones (M7–M9) | Found in the M1 build; reach accepted for now by the Human, 2026-11-10 |
-| G19 | The password work's gates, kept for when M6 is planned: D7 changes for saving and filling passwords; address matching; prompts; managing saved passwords; no keychain available; M6's claim. | M6 | Planning M3 |
+| G19 | The password work's gates, kept for when M6 is planned: D7 changes for saving and filling passwords; address matching; prompts; managing saved passwords; no keychain available; M6's claim. Trusted mode saves them and untrusted doesn't (G28's ruling, kept for M6). | M6 | Planning M3 |
 | G20 | Drops onto the terminal: accept them, checked like pastes (D45's reopen trigger)? | M7 | Planning Simplify |
 | G22 | Middle-click into the terminal: on Linux a page's script can fill the middle-click buffer without a click; guard it with the paste check, or turn middle-click paste off in the terminal? (A4) | M7 | The old-M5 spike |
-| G25 | The project's licence, and how the MPL-2.0 converter files (D110) are offered with a binary (MPL §3.2). `Cargo.toml` says `UNLICENSED`. | Before the first release (the Human, 2026-11-15) | Found building M4 (T7) |
-| G29 | The browser's name. Rejected: Benchmark (search results would mix it with browser speed tests); Mako (taken: "Mako: Fast Private Browser", an Android browser that blocks ads and trackers, 10K+ downloads, updated October 2026; also MakoBrowser, an anti-detect browser, and Mako, an AI and data desktop app; found by the Human, 2026-11-17); Chimera (taken three times as a browser name, including Mozilla's Mac browser renamed Camino in 2003, and UCSF Chimera in science); Carrel, Diptych, Trestle, Jig (the Human didn't care for them, or taken). A trademark check goes with G25. | Before the first release | M4 (2026-11-17) |
-| G26 | The pane as tabs (the Human, 2026-11-15; reopens D50, history). Leaning: three tabs, as familiar: **Bookmarks** (links kept, not open; saved), **Pages with history** (open rows, saved at quit, visits recorded), **Pages without history** (open rows that leave no trace: not saved at quit, nothing recorded; their cookies already vanish, D46). Agreed if built this way: private rows aren't saved at quit; a row can move between the two page tabs; a pair holds pages of one kind only; seeing one tab at a time is an accepted cost. Alternative considered: tabs by trust (trusted vs untrusted), more niche. To decide: which, and the history design D50 deferred (flat list or branching). | M5 or M6, to plan | Planning M5 |
-| G27 | Lean on wry as the layer between the engine and the browser (the Human, 2026-11-17): where wry 0.57.1 offers something, use it on every system, so Windows (WebView2) needs less of its own; where it doesn't, the code stays per system; wry isn't patched. Relying on JavaScript instead of engine hooks was considered and dropped. A study (in progress during M4, not built in M4) marks each platform section as covered by wry fully, partly or not, with what WebView2 offers, and sizes a refactor. To decide: whether and when to refactor, from the study. | Before the Windows work | M4 build (study) |
-| G28 | What the trust switch (D154) governs (the Human, 2026-11-17). **Untrusted** (the default): history is not recorded (history already recorded stays); new cookies are cleared when done (old cookies stay); ads and trackers are blocked. **Trusted:** the opposite: history recorded, cookies kept, nothing blocked. **Sign-in passwords** (the Human, 2026-11-17): kept in memory only until quit in both modes for now (WebKit needs them for every request); once the secrets manager exists (M6), trusted saves them and untrusted doesn't. Still to decide: what "when done" means (the row closing, quitting, or flipping to trusted); and keeping cookies reopens D46 (every page's own store, in memory only) and touches the secrets manager (M6). History is built in M5 or M6. Also to decide: on macOS the code keeps a sign-in password for its view (a trust flip, or a row unloaded and reloaded, asks again), not until quit as D152 and this gate say. | M5 onwards, as features land | M4 planning (D154) |
-| G30 | No system bus on Linux: as built, with none, or once it's lost, the browser runs on with wake checks off, and launch checks still run. Accept as built, or do something else? | M5 | M4 review (the Human, 2026-11-18) |
-| G23 | Closed by D157 (the Human, 2026-11-17): one layout, no chrome modes. | — | — |
+| G26 | The pane as tabs (the Human, 2026-11-15): bookmarks, pages with history and pages without. Partly overtaken: history is now by trust (D168), not by tab. [Human to rule: fold into G31, or keep.] | M6, with G31 | Planning M5 |
+| G27 | Lean on wry as the layer between the engine and the browser (the Human, 2026-11-17). A study marks each platform section as covered by wry fully, partly or not, with what WebView2 offers, and sizes a refactor. M5.5's P7 marks the same sections for CEF, and M6's refactor (D186) is a first step toward a thinner layer. To decide: whether and when to refactor further, from both. | Before the Windows work | M4 build (study) |
+| G31 | Bookmarks: not dropped (D180). How they'd live in the rows pane is open, and there is no Bookmarks menu until then (the Human, 2026-11-22). | M6 | D180 |
+| G32 | Chromium (CEF) as a second engine behind `src/wrapper/`, chosen at build time (reopens D1, D49 and D93 for study). Decided by the Human from the probe's report, by the criteria set in advance. Raises its own gates if it goes on: the content-blocking matcher; where Chromium's own features replace ours; how Chromium updates reach users; which of Chromium's services stay off; when Windows is tested. | M5.5 step 2 | D187 |
+| G33 | A keyboard way out of a terminal on Linux. The terminal takes every key, Ctrl+Tab included, so only a click on the bar or pane leaves it (D166's reopen trigger). Options: leave it as D166 rules; reserve one key terminals rarely bind (Ctrl+PageUp/PageDown, say); a key to focus the address field. | M6 (keys are touched by its refactor) [Human to confirm the gate] | The Agent's question, 2026-11-23 |
 
-**Closed gates:** G24, which engine, by D93 on 2026-11-15 (WebKit through v1); G2 (pop-ups) by D96, G9 (downloads) by D94 and G13 (the clipboard) by D95, for M4 on 2026-11-14 and 15; G6 by D55; G18 by D56; G21, the window's design (can the split view keep its features while full screen and the like lean on the engine?), by D66 on 2026-11-10. G14 (clearing a site's data) no longer applies: under D46 nothing a page stores outlives it. [Human to rule: confirm G14 is withdrawn.]
+**Closed gates:**
+- **Closed in M5:**
+  - G16 (which keys) by D166, 2026-11-22;
+  - G28 (what the trust switch governs) by D167, D168 and D182, 2026-11-22 and 23;
+  - G30 (no system bus) by D173, 2026-11-22;
+  - G25 (the licence) by D161, 2026-11-21, with the binary's licence notices left as open work below;
+  - G29 (the name) by D165, 2026-11-22, with the trademark check left as open work below.
+- **Closed earlier:**
+  - G23 by D157;
+  - G24 (the engine) by D93;
+  - G2 by D96, G9 by D94 and G13 by D95;
+  - G6 by D55, G18 by D56 and G21 by D66.
+- **Withdrawn:** G14 (clearing a site's data) no longer applies under D46. [Human to rule: confirm G14 is withdrawn.] Clear Browsing Data… (D180) now covers trusted pages.
 
 ## Assumptions
 
 | ID | Assumption | Status |
 |---|---|---|
-| A1 | wry can host several child web views in one window, each positioned and resized independently. | Linux: holds, with platform code. macOS: unchecked. |
-| A3 | Trusted views can use a store never written to disk. At M3, every content view also gets its own in-memory store. | Linux: holds for trusted views and for per-page stores (the `bridge-stores` and `page-stores` scenarios). macOS: unchecked. |
-| A4 | A paste can be inspected and refused before any text reaches the PTY. | Linux: holds (the page catches the paste event first). macOS: unchecked. Other paste routes (middle-click selection, input-method composition) are unchecked on a real desktop. |
-| A5 | wry and WebKit show the system file picker for a page's file input. | Linux: holds (the `upload` scenario). macOS: unchecked (M4). |
-| A6 | wry's new-window handler reports the requested URL and lets the browser block it. | Linux: holds. macOS: unchecked. Allowing one is unchecked (M4). |
-| A7 | A window-level shortcut can be caught before a focused content or terminal view receives it. | Unchecked (M5). |
-| A9 | wry's download hooks let Rust choose where each download is saved. | Linux: the hook runs and can refuse. Choosing the location is unchecked (M4). |
-| A10 | Refusing subresources needs WebKit content-blocking rules, which wry doesn't expose. | Holds: platform code compiles the rules. Linux: checked. macOS: written, not built. |
+| A1 | wry can host several child web views in one window, each positioned and resized independently. | Holds on both, with platform code (rows of three on Linux; on the Mac, checked by hand 2026-11-23). |
+| A3 | Our own views can use a store never written to disk, and every untrusted content view its own in-memory store. | Linux: holds (the `bridge-stores`, `page-stores` and `untrusted-store-freed` scenarios; wry makes a new ephemeral context per incognito view, read in its source). macOS: step 51 found no site data on disk (2026-11-21). Whether WebKit frees an untrusted store at once is unchecked (B79). |
+| A4 | A paste can be inspected and changed before any text reaches the PTY. | Linux: holds (the page catches the paste event first). macOS: steps 75–78 pass (2026-11-21). Other paste routes (middle-click selection, input-method composition) are unchecked on a real desktop. |
+| A5 | wry and WebKit show the system file picker for a page's file input. | Holds on both (the `upload` scenario; Mac step 157, 2026-11-22). |
+| A6 | wry's new-window handler reports the requested URL and lets the browser block it. | Holds on both (Mac step 70, 2026-11-21; step 69, after F1's fix, 2026-11-22). |
+| A7 | A window-level shortcut can be caught before a focused content or terminal view receives it. | Linux: holds (the `keys`, `keys-terminal` and `keys-click-terminal` scenarios). macOS: by design the menu takes every ⌘ command key first. That is built and tested in `cargo test`, but unchecked on screen (steps 208–219). |
+| A9 | wry's download hooks let Rust choose where each download is saved. | Holds on both (the `downloads` scenarios; Mac steps 91–98). |
+| A10 | Refusing subresources needs WebKit content-blocking rules, which wry doesn't expose. | Holds: platform code compiles the rules, checked on both (Mac steps 182–192). |
 
 ## Bugs and known risks
 
+Open entries only. The closed line follows the table.
+
 | ID | Bug or risk | Found |
 |---|---|---|
-| B1 | A public page framed inside a local app is judged as part of that app, so it can reach the local machine. Since Simplify any local app gets the exception, not just loopback, so a public frame inside a router's page can reach the whole local network. Accepted for now; decision G17. | M1 build; widened in Simplify |
+| B1 | A public page framed inside a local app is judged as part of that app, so it can reach the local machine, and since Simplify the whole local network. Accepted for now; decision G17. | M1 build; widened in Simplify |
 | B2 | A page that navigates many times a second can cancel the user's own navigation inside WebKit. Nothing disallowed is reached. | M1 build |
-| B3 | macOS judges navigations without redirect information, so a public frame in a local app blocks that app's links until its next page loads. From reading the code. | M1 build |
-| B4 | Known risk (D20): a public name that points at a local address isn't treated as local, because the local-network guard judges addresses by their form. | M1 build |
-| B5 | The paste check uses a list of characters; unassigned code points aren't caught. | M2 build |
+| B3 | macOS judges navigations without redirect information, so a public frame in a local app might block that app's links until its next page loads. From reading the code. Not seen at Mac step 58 (2026-11-21). [Human to rule: close as not seen, or keep as a risk by reading.] | M1 build |
+| B4 | Known risk (D20): a public name that points at a local address isn't treated as local, because the local-network guard judges addresses by their form. Accepted (2026-11-19). | M1 build |
+| B5 | The paste guard uses a list of characters, so unassigned code points aren't caught (they are now removed, not refused, D36). | M2 build |
 | B6 | A program that ignores hangup keeps the terminal's waiting thread and file open until it ends. | M2 build |
-| B7 | Links in terminal output open nothing. | M2 build |
+| B7 | Links in terminal output open nothing (M7). | M2 build |
 | B8 | If WebKit never answers the content-rule compile, the launch waits forever with an empty window (accepted by D57). | Review |
-| B9 | On macOS there's no failed-load hook, so the user-navigation mark lasts until commit, stop or use. If the engine never commits a navigation the user started, the next commit counts as theirs. That's at most one extra save per user action. | Review |
-| B10 | A crash, or a signal before `main` runs, loses page-made changes since the last save. | Review |
-| B13 | macOS: the terminal's wait uses `select`, limited to 1,024 file descriptors. A page's `window.close()` may destroy its view (to be seen in the macOS manual check). The code isn't compiled here. | Review |
-| B20 | Known risk (D20, D66): in full screen a page can draw a fake address bar. Our notice is dropped; WebKit's own way out is relied on. | Planning |
-| B21 | Checked on macOS 26.3.1 (2026-11-14, step 58): the page got no camera or microphone access, and macOS didn't ask. [Human to rule: close, or keep until checked with the Mac's privacy settings granted.] Before the check: on macOS, wry 0.57.1 grants camera and microphone requests when no permission handler is set (macOS 12+). Privacy. To fix; checked at the Human's macOS check, where a failure is first checked against the Mac's own privacy settings before it is called a bug. On Linux both are refused (the `permissions` scenario, with fake devices). | Simplify review (T15) |
-| B22 | Confirmed on macOS (2026-11-14): a typed `file:` URL opened blank. Fixed on `mac-url`: the wrapper loads local files with WebKit's own call, reading the page's folder and below (D88); steps 13, 44 and 45 then passed. Closed when `mac-url` is merged. | Simplify review (T15) |
-| B23 | Harness flake: `focused-page`'s D42 check uses fixed waits (1.5 s) and failed once in a full run. To fix in the test harness. | Simplify build (T9) |
-| B24 | Seen once in three runs: in `fullscreen` keep mode (the page refuses Esc and asks again), the browser didn't exit in time. Unreproduced. Likely cause, from reading the code: leaving and re-entering full screen back to back on the GTK window can leave WebKit mid-transition. To look into. | Simplify cleanup (D66 build) |
-| B25 | Test gap found by mutation testing: the unit test `dropping_leaves_a_foreground_program_that_ignores_hangup_running` fails under load (fixed waits). Whether a scenario covers main's handling of a failed save (the pane notice) is unverified. | Simplify cleanup (mutation testing) |
-| B26 | `host_in_text` ends the authority at `/`, `?` or `#` but not at a backslash, which special schemes read as `/`. For `https://b\@ab.example/` the parser's host is `b`, but the emphasis falls on the `b` inside `ab.example`, in the path. The emphasized text is still the real host. It differs from the typed-address check, which counts `\` as `/`. | Simplify cleanup (mutation tests) |
-| B27 | Flake, seen once in step B: `shell-end` failed 4 checks (a shell ending by itself while other terminals are open, and the closes after it), then passed 79/79 twice and 111/111 with `terminal` and `paste`. Not investigated. | Simplify cleanup (step B) |
-| B28 | Flake, seen twice: both tests in `tests/test_hooks.rs` failed on a first `cargo test`, then passed on every rerun. Suspected cause: another build replacing the binary in the shared target folder while the test reads it. Not confirmed. | Simplify cleanup (step B) |
-| B29 | Race, unverified: if the user selects another row while a page's full-screen request is granted but not yet handled, the window is full screen with that page off screen and the normal layout shown. Too narrow to test. The mutant `&&`→`||` in `arrange`'s full-screen filter would show the page instead, which may be better. | Simplify cleanup (inefficiency pass) |
-| B30 | Likely, unverified: closing a page that is full screen calls `set_fullscreen(None)` on the main window on every platform. On macOS the page's full screen is WebKit's own window, so this may take the main window out of a full screen the user chose. For the macOS check. | Documentation pass (prose check) |
-| B31 | Not seen in the macOS check (2026-11-14): Tab didn't leave the focused page. Nothing of ours holds it there, so it rests on WebKit. | Documentation pass (prose check) |
-| B36 | A `file:` page's pill says "Empty", because it has no host. To say "Local file" (D90). | macOS check (2026-11-14) |
-| B37 | Pasting 100,000 characters into the terminal takes about 90 seconds. Cause not yet found. | macOS check (2026-11-14) |
-| B38 | Flake, seen once on macOS: the unit test `dropping_ends_a_background_job` failed, then passed. Cause not yet found. | macOS check (2026-11-13) |
-| B39 | Test gap: no scenario checks the reload and stop icons themselves; the macOS check found Stop's icon showing after a load (fixed on `mac-url`, an SVG has no `hidden` property). | macOS check (2026-11-14) |
-| B45 | Flaky under load, seen in several M4 workers' full suites and on master a18891e: `pane-ui-refresh` ("during drag B, over a row, the drop marker shows"; once, on m4/t11 45f997a, "A, dropped below e2 after a redraw" sent `to: 0` instead of 3); also `notices` "the notice goes with the user's next action in that view" (cause found, a test race: after a pane click, the frame that hides the notice is either the whole-window redraw or a later bar-only drawing, and neither's shape identifies it; fix: read the notice point at each drawing after the bar runs, until it changes; this checks "gone within the wait" rather than "gone in the first frame", with `no_timers` ruling out a hide by timer); also `divider` (9 checks in its re-pair part, the split not following the pointer; once at m4/merge d41f8af; 2/2 alone); also `trust-switch` ("the page on screen loads its address as the navigator holds it, trusted", once at m4/merge d2e7e20; 2/2 alone); also `pane-select-keys` (a pane click didn't select row e2; once, on m4/merge 8f04017; 3/3 alone); also `trust-switch` under CPU load in the mutation run; also seen once each: `fullscreen` exit, `notices`, `navigation-state`, `permissions`, `divider`, `outside-drops`. Each passed when rerun alone. | M4 build (2026-11-15) |
-| B46 | Found by T4: pairing a page on the left of a launcher leaves the launcher's half blank; on the right it shows. Not investigated. | M4 T4 |
-| B47 | Found by T4: a launcher in the dimmed half of a pair takes no drops (the dimming overlay takes them), so D147 can't be reached by an integration test on Linux. Ruled D148: drops pass the dimming. | M4 T4 |
-| B48 | Known gap in scroll anchoring (T15), found in simulation only: a deliberately hostile page can leave the user's wheel or key turn open by cancelling its scroll after the script has looked (cancelling keypress for Space; a window listener added during the event's dispatch), then later scroll something under the still pointer and have it learned. Also: a key cancelled at keypress isn't treated as typing. Accepted for M4 (the Human, option A after option B's review); the fix is to decide whether a turn scrolled from something the page can't cancel after the check. | M4 T15 review |
-| B40 | macOS: ⌘C, ⌘V and ⌘Q do nothing, since there's no menu bar. Right-click › Paste works. M5's native menus (`muda`) fix it. | macOS check (2026-11-14) |
-| B41 | Fixed on `mac-url`: on macOS, Esc during full screen could crash the browser in wry (a view WebKit held was placed). Main now asks WebKit, at the moment of placing, whether it holds the view (D86). Closed when `mac-url` is merged. | macOS check (2026-11-14) |
-| B50 | macOS, by reading (uncompiled, unrun): a paused or interrupted download can't be resumed after a trust flip (D154), because WebKit resumes a download through a view and a flip ends every web page's view. Running downloads continue. Its entry is then never freed. Accepted as a known gap (the Human, 2026-11-17). | M4 T17 review |
-| B51 | Test harness: `events()` (tests/integration/run.py ~267) reads the browser's log while the browser writes it and can split a UTF-8 character, aborting the run (seen once, `downloads`, full suite at m4/merge d41f8af). The harness should read only complete lines. | M4 merge |
-| B52 | macOS: "Inspect Element" is in the plain build's right-click menu. | T13 (2026-11-17) |
-| B53 | macOS: a folder dropped on the launcher gives a blank page, and the address field stays empty. | T13 |
-| B54 | macOS: after a row closes (a page closing itself included), no row is selected until one is clicked. | T13 |
-| B55 | A launcher's pill says "Empty". | T13 |
-| B56 | macOS: the bar's address field shows a blue focus ring; the dialog's password field and pressed buttons probably use the accent colour. No colour is the standing rule. | T13; code review part 3 |
-| B57 | macOS, known limit: the Esc that closes a dialog sends its key-up to the page after the dialog has gone. | T13; code review part 3 |
-| B58 | macOS, known gap: pointer moves still reach the page under a dialog (WebKit's own tracking area). | T16 |
-| B59 | macOS: VoiceOver can't see the in-view dialogs (no dialog role; the message isn't read), and Tab doesn't reach OK or Cancel. A design question: drawing our own box (D152) gave up the system dialog's accessibility. | Code review part 3 |
-| B60 | macOS, unchecked: NTLM and Negotiate sign-ins get no box (Basic and Digest only), unlike WebKitGTK. | Code review part 3 |
-| B61 | Linux, by reading: WebKit's own Download Linked File calls WebKit's download directly, so it probably skips the request policy (D20). | macOS fixes (2026-11-18) |
-| B62 | macOS, low: a page's own `window.open` racing the menu's Download item could have its request taken as the download (judged by D20 first). | Review of D160's code |
-| B63 | macOS: a click within about a second of a link download may be ignored; cause unknown. | T13 (step 75) |
-| B64 | macOS, not seen: a resumed download might be listed "Failed" if WebKit counts its bytes from a different start. | Review of `807f4f0` |
-| B65 | macOS: step 79's `..` is saved as `named` (WebKit's suggested name), not `download` as on Linux; still a plain name inside Downloads (D123). The checklist's expectation is Linux's. | T13 |
-| B66 | macOS, harmless: wry declares a failed download's resume data non-optional and we may pass none; wry never reads it. | Review of `807f4f0` |
-| B32 | The library doesn't compile for Windows: `viewer::Pty` holds `PtyClosing`, which exists only under `#[cfg(unix)]` in `wrapper/unix.md`. No Windows compile is run (no target installed). D49 states it. | Simplify (T13, T16) |
-| B33 | Known gap, accepted until checked: before macOS 13 there is no `fullscreenState`, so nothing reports full screen and there is no backstop to the engine setting. Whether changing a view's preferences after it is built takes effect is unchecked on a Mac. | Simplify (D66 build) |
-| B34 | Known risk (D66): on Linux, WebKitGTK leaves full screen on `f` or `F` before the page sees the key, so typing `f` in a full-screen page's text field leaves full screen. [Human to rule: accept as the engine's way (D66, Familiarity applied to the engine), or reopen D66.] | Documentation pass |
-| B35 | Test gap, from the T11–T14 reviews, unverified since: changing `rsplit_once('@')` to `split_once('@')` in the UI's `typed_host` isn't caught by any unit test. | Simplify (T11–T14) |
+| B9 | On macOS there's no failed-load hook for the user mark, so it lasts until commit, stop or use. If the engine never commits a navigation the user started, the next commit counts as theirs: at most one extra save per user action. [to confirm: macOS now reports failed loads to the front piece (`report_failure`); whether the mark uses it is unchecked.] | Review |
+| B10 | A crash, or a signal before `main` runs, loses page-made changes since the last save; a visit waiting for its title is lost too. | Review |
+| B13 | macOS: the terminal's wait uses `select`, limited to 1,024 file descriptors (`unix.md`). Step 86 not yet run. | Review |
+| B20 | Known risk (D20, D66): in full screen a page can draw a fake address bar. Accepted (2026-11-19). | Planning |
+| B21 | macOS: wry 0.57.1 grants camera and microphone requests when no permission handler is set, and none is set (M5 review, R4). Checked on macOS 26.3.1 (2026-11-14): the page got no access and macOS didn't ask. On the 2026-11-21 session, `navigator.mediaDevices` was absent (step 72). [Human to rule: close, or keep until checked with the Mac's privacy settings granted.] Linux refuses both (the `permissions` scenario). | Simplify review (T15) |
+| B24 | Seen once in three runs: in `fullscreen` keep mode, the browser didn't exit in time. T19 part A changed the harness's exit to a key; whether the cause was found is [to confirm]. | Simplify cleanup |
+| B27 | Flake, seen once: `shell-end` failed 4 checks, then passed. Not investigated, and not seen since in the records read. | Simplify cleanup |
+| B29 | Race, unverified: if the user selects another row while a page's full-screen request is granted but not yet handled, the window can be full screen with that page off screen. It stays open (WebKit's own full-screen state when interrupted; the work in progress is kept, 2026-11-21). | Simplify cleanup |
+| B30 | Likely, unverified: closing a page that is full screen calls `set_fullscreen(None)` on the main window, which on macOS may take the main window out of a full screen the user chose. Step 66 not run. | Documentation pass |
+| B31 | macOS: Tab doesn't leave the focused page in the check, but nothing of ours holds it there (step 35). | Documentation pass |
+| B32 | The library doesn't compile for Windows: `viewer::Pty` holds `PtyClosing`, which exists only under `#[cfg(unix)]`. No Windows compile is run (D49). | Simplify |
+| B34 | Linux: WebKitGTK leaves full screen on `f` or `F` before the page sees the key. Accepted as the engine's way (the Human, 2026-11-19). | Documentation pass |
+| B35 | Test gap, unverified since: changing `rsplit_once('@')` to `split_once('@')` in `typed_host` isn't caught by any unit test. | Simplify |
+| B45 | Flaky under load. Most races found were fixed in M5 (T19 parts A and C, T22: the pane drags, the notices, the divider's re-pair, full screen's viewport, outside drops, the first launch). The parallel runner shows load still matters: at 4 workers on a 2-core machine, 3 of 4 subset runs failed checks that pass serially, and at 2 none did. Kept as the family of load flakes. | M4 build |
+| B48 | Known gap in scroll anchoring, in simulation only: a deliberately hostile page can leave the user's wheel or key turn open by cancelling its scroll after the script has looked, then later scroll something under the still pointer and have it learned. Accepted for M4 (the Human). | M4 T15 review |
+| B50 | macOS: a paused or interrupted download can't be resumed after a trust flip, because WebKit resumes through a view and a flip ends every web page's view. Its entry is then never freed. Accepted (the Human, 2026-11-17). | M4 T17 review |
+| B59 | macOS: VoiceOver can't see the in-view dialogs (no dialog role), and Tab doesn't reach OK or Cancel. A design question; M6's shared dialog page (D186) may settle it. Step 201 found the bar unannounced too (B68). | Code review part 3 |
+| B60 | macOS, unchecked: NTLM and Negotiate sign-ins may get no box. Step 137 unchecked (no server at hand). | Code review part 3 |
+| B62 | macOS, low: a page's own `window.open` racing the menu's Download item could have its request taken as the download (judged by D20 first). Accepted as a known limit (Q28). | Review of D160's code |
+| B64 | macOS, not seen: a resumed download might be listed "Failed" if WebKit counts its bytes from a different start. It can't be forced by hand. | Review of `807f4f0` |
+| B67 | macOS (F11): entering full screen showed two stages, with the bar's area reserved until full screen was reached. Fixed in code (`7813e89`: the view follows WebKit's window as it grows); built on the Mac (request 74), unchecked on screen. | Mac step 65, 2026-11-22 night |
+| B68 | macOS (F12): VoiceOver reads the bar as a group, and the Back button isn't announced by its name. Partly fixed in code (`c97445b`, `bc6dbb9`: the overlays out of the accessibility tree, and the field's description); built on the Mac (request 74), unchecked on screen. | Mac step 201, 2026-11-22 night |
+| B69 | macOS (O19): the right-click menu in our own views offers "Search with …", though Mako doesn't search. Removed in code (`f983a0e`), matched by an undocumented label; built on the Mac (request 74), unchecked on screen. | Mac step 151, 2026-11-22 night |
+| B70 | Linux, under Xvfb: the ☰ menu draws only its top strip over a web page. Unchecked on a real display. | M5 review fixes, 2026-11-23 |
+| B71 | One unidentified flaky failure in the keys and terminal scenarios, seen in 1 of 4 runs. | M5 review fixes, 2026-11-23 |
+| B72 | macOS (Q33): after a trust flip a page ends only when its view is freed (about 60 ms on the Mac). How many of its requests leave in that moment isn't counted. | M5 T19C, Mac 2026-11-22 |
+| B73 | macOS: the widget guard (D184) isn't built (`guard_presses` is empty). So a page that calls `document.open()` and at once adds its own listener can see a still click before the script's guard is back. | M5 T3 review (Q37) |
+| B74 | Converter, low: a `$document` block also blocks the site inside other pages' frames, wider than the filter means (no `load-context`). Unprobed; to fix or to record as a decision. | M5 code review |
+| B75 | Linux, unverified: a pop-up's `makoGuard` messages may reach its opener's guard, as WebKitGTK routes a pop-up's rules through its opener. One probe settles it (D184's reopen trigger). | M5 code review |
+| B76 | macOS (O11): the page under a dialog isn't redrawn at a new size until the dialog is answered. Likely WebKit's (the page's process waits on the dialog); unchecked against Safari. | Mac step 112, 2026-11-22 |
+| B77 | Engine behaviour, recorded: WebKit loads a restricted port (`:9`) as `about:blank` with no failure reported, so nothing is shown (O13). A hidden page's own commit under a failed load's error page clears it (O14). | M5 O7 build |
+| B78 | Linux: after Clear cookies, WebKitGTK's own session copy of a trusted HTTP sign-in lasts until quit, because there is no public call to clear it. Trusted views made after the clear are still answered (the `clear-data` scenario checks it as it is). Ruled: follow the engine (D188, option C). | M5 T6 review |
+| B79 | macOS, unchecked: whether WebKit frees an untrusted website-data store when its last view closes, or keeps it a while, so that a kept untrusted sign-in stays answerable to a view on it (D182). | M5 review fixes |
+| B80 | Terminal, unruled: just after a shell turns bracketed paste off, a paste's markers can reach a program (D36's reopen trigger). | M5 T23 |
+| B81 | Engine behaviour: a FIFO typed or dropped as a `file:` address hangs in WebKit's network process. Stop ends the load. Followed as the engine's (2026-11-21). | M5 Q10 review |
+| B82 | macOS input, seen only by computer use: F2, the first pointer event after entering a page from outside isn't learned, so the first click is held (the harness can check one synthetic move); O10, the first click on an inactive window doesn't focus the field. (O12, two launchers from one click on New, was not reproduced on 2026-11-22 night.) | Mac sessions 2026-11-21 and 22 |
+| B84 | Pane drag on the Mac: the Human's report of a left move going wrong. Its cause, possibly the drag image's offset, was not shown. The pointer-event rebuild (D185) replaced the code (`8f3f08b`); it builds on the Mac (request 74) and is unchecked there by hand. | Mac 2026-11-23 |
+| B85 | Find: three things aren't checked by any test, only by manual-check steps 204–207: that Next and Previous move the page's selection (WebKit puts the old caret back under load), the other matches' highlights (they don't draw under Xvfb), and the two print guards. Unexplained, not reproduced in 20 later runs: one parallel run where the bar never said "3 matches". | M5 T5 |
+| B86 | macOS (T9a's limits): the popup's ended web process isn't heard (wry's delegate), and a popup page that never answers stays off the window until a press outside. | M5 T9a |
+| B87 | Converter, low: `$match-case` page exceptions' top-page case isn't written (WebKit has `top-url-filter-is-case-sensitive`). Adblock Plus's order-dependent `$~type,type` isn't handled. IPv6 site names are dropped (EasyPrivacy's `~[::1]`). A `$document` page exception holds only until the next load and doesn't undo the page's own requests. The regex self-test checks matches, not coverage. | M5 T21, T24 |
+| B88 | Harness: the integration harness has machine-bound defaults (`CERT_DIR`, the slot paths under `/home/claude`). The browser's logs are deleted even on a failed run, so a rare failure can't be diagnosed afterwards [to confirm against `--jobs`' artifacts]. | M5 code review; T5 |
+| B89 | A trusted page opened offline loses its kept icon. | M5 T8 |
 
-Closed: B11 (PDFs, by D60 in Simplify), B12 (out-of-range ids, Simplify), B14 (by D64), B19 (by D20 in Simplify). [Human to rule: B15–B18 aren't in this table and have no closure record; B18 (Stop showing after a commit on macOS) is likely superseded by D76. Record them as closed, or restore those still open.]
+**Closed in M5**, with evidence:
+- **Linux, test, harness and engine items:**
+  - B22 and B41 (`mac-url`, merged in M4);
+  - B23 (`focused-page` waits on events, T19 part A, `7cc7526`);
+  - B25 (a scenario for a failed save, `0bf55eb`; the PID-reuse test fixed, `9784e5f`);
+  - B26 (the display's host ends at a backslash, `c0d3f0d`);
+  - B28 (`test_hooks` reads its own copy of the binary, `912e522`);
+  - B33 (closed by D155, macOS 13 the minimum: before macOS 13 there is no `fullscreenState`, so nothing reports full screen and nothing refuses an unfocused page's request);
+  - B36 (a `file:` pill says "Local file", `864f671`);
+  - B37 (zsh's own line editor; bracketed paste, D36; Mac step 78: zsh within 2 s; bash 3.2, which has no bracketed paste, about 2 minutes, the shell's);
+  - B38 (Linux: the PID-reuse test, `9784e5f`; not seen again on the Mac [to confirm]);
+  - B39 (the reload and stop icons checked, `1d5dd01`);
+  - B46 (not reproduced; the `launcher-pair` scenario, `1d57915`);
+  - B47 (by D148);
+  - B51 (complete lines only, `4d5684c`);
+  - B61 (WebKitGTK's own menu downloads judged by the request policy, `0761b7e`).
+- **macOS, through T20 and T25, checked at the 2026-11-21 and 22 sessions:**
+  - B40 (menus, T10; step 162: ⌘A, ⌘C, ⌘V, ⌘X, ⌘Z; 164: Quit);
+  - B52 (no Inspect Element; `no_devtools`; step 48);
+  - B53 (superseded by D196);
+  - B54 (by D193; step 68);
+  - B55 (by D192; step 88);
+  - B56 (greys; step 167, dark mode; light mode not looked at);
+  - B57 and B58 (step 124);
+  - B63 (not reproduced; steps 91 and 106);
+  - B65 (WebKit's own suggested name, documented at step 98);
+  - B66 (step 97, no crash).
+- **M5's own Mac finds, closed:**
+  - F1, F4, F5, F8 and F9 (T25; passing 2026-11-22);
+  - F10 (checked 2026-11-23);
+  - B83 (O16: the ready handoff, `a6366ec`, `882548b`; checked on the Mac by the Agent, before request 73);
+  - F14 (T1, `37beb66`);
+  - F16 (`8d9a540`, checked by the Human);
+  - O17 (the engine's);
+  - O18 (not reproduced);
+  - F15 [to confirm: a Linux check was added (`e852842`); unchecked on the Mac].
+- **Earlier:** B11, B12, B14, B19. [Human to rule: B15–B18 have no closure record; B18 is likely superseded by D76.]
 
 ## Open work
 
-
-- **Wrapping up before the engine question** (the Human, 2026-11-15): this documentation pass (WHAT and WHY approved 2026-11-15; HOW, README and the checklist next); merging `mac-url` (the macOS fixes) once the full Linux suite passes; finishing `harness-events`.
-- **`harness-events`**, proposal 6 in full (the Human, 2026-11-14): the harness waits on events, not timers. Two fresh reviews; the fixes from the first are in. Now also moving the browser's own test timers to events where a check allows it (D91). Last full run: 729 of 730, the failure a test-timer race.
-- **The engine question:** closed by D93. Spike A is shelved; its record is the research docs of 2026-11-15 (the Servo research pass, the HPC survey, the WebKit vs Servo comparison, the Ladybird survey, built-in AI). Its partial Servo build is deleted.
-- **Ideas for after v1** (2026-11-15): Wasmtime compute workers; a shared model cache; added engines (WebNN through Core ML, Accelerate); built-in AI, on Apple's model or an open one; agent search; Lua. [Human to rule: a persistent store per trusted app, an embedder choice that reopens D46, is considered in M4–M6 or after v1.]
+- **This review phase:** the Human's ruling on M5.
+- **Before the ruling, for the evidence:**
+  - one full Linux suite on `m5/merge` after the review's fixes (`--jobs 2`);
+  - the Mac's manual-check steps 208, 210, 214 and 219, the rest of 209, 212 and 215, and the on-screen checks of B67, B68, B69 and B84;
+  - D77's amendment (`m5/fsfix2`): earned when it is merged and checked on the Mac (steps 59–66 and 105 with it, and whether a refused page flashes).
+- **The content scripts' channel** (D184): revisit after its test, as the Human asked. The first step is B75's probe.
+- **The Mac's dialog-cap measurement** (D164). The smaller figure of the two systems sets the cap.
+- **D145's notice** isn't built. A list set that outgrows WebKit's cap is kept silently (`main.md`, "Block lists").
+- **Redundant code** from M5's review, not yet merged:
+  - `Ui::default_zoom` and `Ui::settings.zoom` are two copies of one value;
+  - three copies of "set a damaged file aside";
+  - the list download's answer handling, written twice;
+  - `drop-preview`, `reorder` and `rows-drops` may overlap `pane-drag`.
+- **"Menu pane" in the code's prose** (renamed rows pane): still in 11 places in `src`, `assets` and `tests` (a grep at `8f3f08b`).
+- **Before the first release:**
+  - a trademark check of "Mako" (D165);
+  - the licence notices a binary must carry for its packages (G25's remainder);
+  - the code-signing certificate (the Human, 2026-11-22: wait until ship).
+- **Mutation testing** keeps running in the background (D74), and its misses are recorded here as test gaps. Converter mutants left from T14: 329:68, 1059:80, 1097:29, 1101:29 (these are the old converter's lines, so to re-run on the new one).
+- **WHY.md gaps:**
+  - options considered aren't recorded for D2, D7–D9, D12, D14, D15, D37, D38, D40 and D44;
+  - reasons aren't recorded for D9, D12 and D14;
+  - most decisions before D16 have no reopen trigger.
+- **Restructuring WHY.md:** collecting the reopen triggers in one section is still to do.
+- **Form and function,** a principle pair for what we design ourselves: "Do the job well, and look good doing it." To be built into a schematic once there are examples to judge.
+- **Ideas for after v1** (2026-11-15): Wasmtime compute workers; a shared model cache; added engines; built-in AI; agent search; Lua; a table viewer on DataFusion (2026-11-19, not ruled). [Human to rule: a persistent store per trusted app is now largely D167's saved store; drop the item?]
 - **Not yet ruled:** the test review's test gaps (2026-11-10 07:52).
-- **Test gaps** named by reviewers: duplicate keys; `view_key` unit tests.
-- **Mutation testing** keeps running in the background (D74); its misses are recorded here as test gaps.
-- **WHY.md gaps.**
-  - Options considered aren't recorded for D2, D7–D9, D12, D14, D15, D37, D38, D40 and D44.
-  - Reasons aren't recorded for D9, D12 and D14.
-  - Most decisions before D16 have no reopen trigger.
-- **Restructuring WHY.md:** the principles are done; collecting the reopen triggers in one section is still to do.
-- **Form and function,** a principle pair for what we design ourselves (after Optimize for the niche or Meet expectations): "Do the job well, and look good doing it." Built into a schematic like the other two after the Human's macOS check, once there are examples to judge.
-- **Future features** not yet in a milestone: a richer or branching history (D50).
+- **Test gaps** named by reviewers: duplicate keys; `view_key` unit tests; the widget guard in a pop-up (B75); the `PressSeen` count on a real Mac.
 
-**Process lesson** (kept from the earlier open work): when a review loop keeps finding new cases, the Agent stops after the second round and brings the cost to the Human. [Human to rule: this is a process rule, not open work; keep it here, move it into the milestone plans' "How each task is run", or drop it as covered by the plans' two-round limit.]
+**Process lesson** (kept from the earlier open work): when a review loop keeps finding new cases, the Agent stops after the second round and brings the cost to the Human. M5 ran under the Human's later rule (2026-11-22 22:25) that further rounds go ahead by default. [Human to rule: drop the lesson as replaced by that rule, or keep it.]
+
+**Process finding** (AGENTS.md, review step 3): M5 had several items "done but not planned" (two pane-drag rebuilds, the parallel runner, the T9 split). Each was approved or logged as it happened, but the plans were looser than the work. [For the Human.]
 
 ## Latest check results
 
-Linux (Xvfb, WebKitGTK 2.52.6), `m4/merge` at `52746a6` unless a row says otherwise. macOS 26.3.1 on an arm64 Mac mini.
+Linux (Xvfb, WebKitGTK 2.52.6) unless a row says otherwise. macOS 26.3.1 on an arm64 Mac mini.
 
 | Check | Result |
 |---|---|
-| `cargo build` (plain and `test-hooks`) | No warnings. The plain binary holds no test-hook names except `UB_DATA_DIR` (`tests/test_hooks.rs`, 2 plain, 2 hooks). |
-| `cargo test` | 261 passed, 0 failed, including `no_timers` 4, `complete_items` 2, `no_bridge` 2, `tangle` 22. |
-| `tests/integration/run.py`, all scenarios | 1,390 passed, 0 failed. |
-| Mutation testing (`tests/mutants.sh`), at `d41f8af` | Library: 966 tried, 761 caught, 107 missed (94 in the converter). Integration, 7 groups: 166 of 391 tried, 119 caught, 33 missed. Summary and proposed tests: `claude/reviews/M4-mutation-testing.md`. |
-| macOS: `cargo build`, `cargo test` (`52746a6`) | Both builds with no warnings; `cargo test` 252 passed, 0 failed. |
-| Manual check, macOS (2026-11-13 to 15) | Pass: 1–12, 14–17, 19–27, 30–43, 46, 47, 49, 50 and 52–70. Passed after fixes made during the check: 13, 44 and 45 (`file:`, B22), 18 (Stop's icon, B39), and Esc after full screen (B41). Step 48 passes except the notice, which is the engine's and absent on macOS (D87). Not built on macOS, as expected: the divider (28, 29), dimming, the drag guard. Step 51 is Linux-only. Open: B36, B37, B40; pop-ups are refused and a dropped file replaces the page (both M4). |
-| Clippy (`52746a6`) | 4 distinct warnings, each ruled (D85): fixes in M5's first task. |
-| Manual check, macOS, M4 steps (T13, 2026-11-17) | Steps 72–117 at `1280c9e`/`807f4f0`, results in `claude/plans/M4.md`: most pass; findings B52–B57, B63, B65. Not run: 91, 94, 95, 99, the text drags of 90/92/93, the pairing half of 103, the first half of 107, 111–112, and every step added for the 2026-11-18 fixes. Step 117 couldn't be judged as written (its pop-up page is now `listed.html`). |
+| `tests/integration/run.py`, all scenarios (the review's frozen tree, `640cda9`'s code, finished 2026-11-23 18:40) [Agent to confirm the commit] | 3,153 passed, 3 failed. The failures are `test_hooks` under line-tables-only debug information (fixed, `655e7ca`), and `history`'s relaunch and `load-failure-reload` (harness, fixed, `56552e2`). The earlier full run that day: 3,018 passed, 20 failed, before the fixes in between. Not re-run since the review's fixes. |
+| `cargo test`, source checks, Clippy (`m5/merge`, per merge) | All pass, Clippy clean: `cargo test` 440 lib + 32 at the pane drag's merge (`48d3837`). The review fixes' own runs are in their commits [to confirm the counts at `208a19f`]. |
+| macOS: `cargo build`, `cargo test`, Clippy (`8f3f08b`, request 74, 2026-11-23) | Builds clean; `cargo test` and Clippy pass. Manual checks of this build not yet run. The review's frozen tree, `640cda9`, built and passed the same at requests 66–69. |
+| Manual check, macOS (M5 sessions, 2026-11-21 to 23) | About 110 steps on 2026-11-21, with four failures (69, 115/116/129, 190, 196), all fixed and passing on 2026-11-22 (`M5-mac-sessions.md`). M4's remaining steps passed (T11). The night of 2026-11-22 (`/home/claude/m5/mac-results.md`): 65 passes with F11 (B67); 201 found F12 (B68); 151 found O19 (B69); 143 found O17, the engine's (the step corrected); F14 and O16 were found, fixed in T1; F16 (no dividers on macOS) was fixed and checked by the Human; F10 was fixed and checked (2026-11-23 00:40). Request 73, the Agent's own checks: 209 (in part), 211, 212 (in part), 213, 215 (cancelled) and 216 passed; a report there that the find bar closes panels was retracted (the Agent's background control tool took the window's key status for an instant, and panels close when the window loses it, as designed). Not run: 208, 210, 214, 219 and the rest of 209, 212 and 215. |
+| Mutation testing (`tests/mutants.sh`) | Not re-run on our own converter. The last summary is M4's (`docs/reviews/M4-mutation-testing.md`). T14 fixed the tooling (all modes complete). |
+| Clippy, macOS (`a33badb`, 2026-11-22) | Clean (5 macOS-only warnings found in `14260c0`, fixed). |
 
 ## Reports for third-party projects
 
@@ -202,13 +301,17 @@ Bugs found in packages we don't own, for the Human to report from their own acco
 
 | Project | Bug | Found | Our side |
 |---|---|---|---|
-| Brave adblock-rust 0.13.5 | A `$domain=` value IDNA refuses panics the content-blocking conversion (`content_blocking.rs:477`, an `unwrap`). One line: `\|\|ads.example^$domain=a\u{FFFD}.com` | M4 T7 | Fixed in our copy (D110) |
-| Brave adblock-rust 0.13.5 | `\|ws://$~websocket` panics (`unreachable!` in `url_filter`): `$~websocket` clears the only scheme bit | M4 T7 | Fixed in our copy |
-| Brave adblock-rust 0.13.5 | A filter that can match nothing (`$third-party,~third-party`) becomes a rule blocking every load | M4 T7 | Skipped in our copy (D119) |
-| Brave adblock-rust 0.13.5 | Site names WebKit can't compile pass through, and WebKit then refuses the whole rule set | M4 T7 | Skipped in our copy (D120) |
-| Brave adblock-rust 0.13.5 | Patterns that reduce to nothing (`^$image`, `*^`, `^*`) give an empty url-filter, and WebKit refuses the whole rule set | M4 T7 | Awaiting the Human's ruling |
-| Brave adblock-rust 0.13.5 | A `^` separator in the middle of a pattern is kept as a literal caret, so those filters never match (73 in EasyList, 306 in EasyPrivacy today) | M4 T10 | Fixed in our copy (D146) |
-| WebKit (WebKitGTK 2.52.6, `ContentExtensionParser.cpp` `getDomainList`) | The escape table lists `[` twice and `]` never, so a `[` in a content-blocker domain becomes a live regex class; some names make the whole rule set refused, others compile to the wrong meaning | M4 T7 review | Refused in our converter (D120) |
-| WebKit (WebKitGTK 2.52.6) | A NUL character in a url-filter or domain cuts the pattern off and refuses the whole rule set | M4 T7 review | Skipped in our converter (D129) |
-| wry 0.57.1 (Linux) | A suggested download name of `..` saves the file in the folder above Downloads | M4 T2 | Guarded on our side (D123) |
+| Brave adblock-rust 0.13.5 | A `$domain=` value IDNA refuses panics the content-blocking conversion (`content_blocking.rs:477`, an `unwrap`). One line: `\|\|ads.example^$domain=a\u{FFFD}.com` | M4 T7 | Our own converter (D110) |
+| Brave adblock-rust 0.13.5 | `\|ws://$~websocket` panics (`unreachable!` in `url_filter`) | M4 T7 | Our own converter |
+| Brave adblock-rust 0.13.5 | A filter that can match nothing (`$third-party,~third-party`) becomes a rule blocking every load | M4 T7 | Skipped (D119) |
+| Brave adblock-rust 0.13.5 | Site names WebKit can't compile pass through, and WebKit then refuses the whole rule set | M4 T7 | Refused (D120) |
+| Brave adblock-rust 0.13.5 | Patterns that reduce to nothing (`^$image`, `*^`, `^*`) give an empty url-filter, and WebKit refuses the whole rule set | M4 T7 | "Any address" (D125) |
+| Brave adblock-rust 0.13.5 | A `^` separator in the middle of a pattern is kept as a literal caret, so those filters never match | M4 T10 | A separator (D146) |
+| WebKit (WebKitGTK 2.52.6, `ContentExtensionParser.cpp` `getDomainList`) | The escape table lists `[` twice and `]` never, so a `[` in a content-blocker domain becomes a live regex class | M4 T7 review | Refused in our converter (D120) |
+| WebKit (WebKitGTK 2.52.6) | A NUL character in a url-filter or domain cuts the pattern off and refuses the whole rule set | M4 T7 review | Skipped (D129) |
+| WebKitGTK | No public way for a host to take down WebKit's own script-dialog box (`webkit_script_dialog_close` answers but leaves it), and none closes on a navigation | M5 T17 (Q20) | Our own dialogs (D114) |
+| WebKitGTK | No public call clears a session's HTTP credentials | M5 T6 | Known limit (B78) |
+| wry 0.57.1 (Linux) | A suggested download name of `..` saves the file in the folder above Downloads | M4 T2 | Guarded (D123) |
 | wry 0.57.1 (macOS) | wry is the web view's only delegate and doesn't pass on `webViewDidClose:` or a download's progress, pause, resume and cancel | M4 T2, T3 | Our front piece (D124) |
+| wry 0.57.1 (macOS) | With no permission handler set, its UI delegate grants camera and microphone (`wry_web_view_ui_delegate.rs:162`) | Simplify T15; M5 review | B21, to rule |
+| wry 0.57.1 (macOS) | A retain cycle through its navigation delegate kept every WKWebView alive (ours to break: F8) | M5 Mac session | Delegates cleared at the view's end (T25) |
