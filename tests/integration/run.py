@@ -25438,9 +25438,12 @@ def scenario_settings():
     4. Choose… for the downloads folder (MAKO_TEST_FOLDER_CHOICE): /proc,
        which can't be written to, is refused with a notice and the folder
        kept; a writable folder is taken and saved, and the next download
-       lands in it. With the hook's answers used up, the system's folder
-       chooser opens on the display; Escape cancels it, and the folder
-       stays.
+       lands in it, under the site's name: the system's folder holds that
+       name and its "(1)", so wry numbers it "(2)" there, and the number
+       is undone in the chosen folder, which has neither (M6 T11; the
+       code before it saved "settings (2).txt"). With the hook's answers
+       used up, the system's folder chooser opens on the display; Escape
+       cancels it, and the folder stays.
     5. A relaunch reads settings.toml back: the page shows the same home,
        zoom and folder; Home on a launcher opens the address.
     6. A settings.toml with a bad zoom: the other values read, the zoom
@@ -25585,6 +25588,10 @@ def scenario_settings():
             return
         seen["chosen"] = settings_state(t, lambda d: d.get("downloads") == str(chosen), "the chosen folder taken")
         seen["file chosen"] = settings_file(data)
+        # M6 T11: the system's folder holds the name and its "(1)", so wry
+        # numbers it "(2)" there; the chosen folder has neither.
+        for taken in ("settings.txt", "settings (1).txt"):
+            (system_folder / taken).write_bytes(b"there already\n")
         seen["download"] = download(st, dl_url("file", "settings.txt", 3000, "S"), "a download after the choice")
         t = open_settings_key("for the real chooser")
         entry3 = t and settings_opened(t, "for the real chooser")
@@ -25679,6 +25686,9 @@ def scenario_settings():
     it = seen.get("download") or {}
     check(f"{label}: the next download lands in the chosen folder", under(it.get("path"), chosen)
           and file_text(it.get("path")) == dl_body("S", 3000), it.get("path"))
+    check(f"{label}: named as the site named it, numbered in the chosen folder only (settings.txt there, though "
+          "the system's folder holds settings.txt and settings (1).txt)",
+          it.get("path") == str(chosen / "settings.txt"), it.get("path"))
     check(f"{label}: with the hook's answers used up, the system's folder chooser opens", bool(seen.get("chooser window")))
     closed = seen.get("chooser closed")
     check(f"{label}: Escape cancels it, and the folder stays", bool(closed) and closed["detail"].get("path") is None
