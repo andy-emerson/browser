@@ -281,9 +281,10 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   //     moves up into the placeholder's place), and, if it is full, more
   //     than q below the edge passes it.
   // Each move leaves the copy's middle inside the stretch that keeps the
-  // new place, the two thresholds that undo a move lying 2q (about 22 px)
-  // apart; so a pointer that doesn't move never moves the placeholder
-  // again, and one that wavers by less than 2q never flips it. (In a row of
+  // new place, the thresholds that undo a move lying 2q less the 2 px
+  // between rows (20 px) or more apart; so a pointer that doesn't move
+  // never moves the placeholder again, and one that wavers by less than
+  // that never flips it. (In a row of
   // several the placeholder keeps its place while the copy's middle is
   // from q below the row's top to q below its bottom; alone, from q above
   // its top to q above its bottom: the row's whole height, shifted. The
@@ -557,14 +558,14 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     return below >= 0 ? { ...m, to: below } : null;
   }
 
-  // The release at (x, y): a last move there, then the drop shown is sent
-  // (as said in Rust's rows now, if they changed), and the rows stay as
-  // shown until Rust's answer redraws the list; or, released outside the
-  // pane, where it started, or where the drop no longer means anything,
-  // nothing is sent and the list is put back.
+  // The release at (x, y): the drop shown at that moment is sent (no last
+  // move, scroll or step of the placeholder: what is seen is what is
+  // done), as said in Rust's rows now if they changed, and the rows stay
+  // as shown until Rust's answer redraws the list; or, released outside
+  // the pane, where it started, or where the drop no longer means
+  // anything, nothing is sent and the list is put back.
   function release(x, y) {
     const outside = x < 0 || y < 0 || x >= innerWidth || y >= innerHeight;
-    if (!outside) moved(x, y);
     const m = drag.model;
     const t = outside ? null : target(m);
     const msg = t && (pending ? inState(t, pending) : t.msg);
@@ -586,6 +587,7 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // during a drag): a move past THRESHOLD begins a drag, a move with the
   // button no longer down loses it, and the release ends it.
   window.addEventListener("pointermove", (e) => {
+    if (!(e.buttons & 1)) swallowClick = false;
     if (phase === "pressed" && e.pointerId === press.pointer) {
       if (!(e.buttons & 1)) {
         phase = "idle";
@@ -617,17 +619,26 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // Not the window's blur: the keyboard moving between the browser's own
   // views (a page given it as it loads, say) blurs the pane too, and
   // mustn't end a drag. A release lost elsewhere is caught by the button
-  // check on the next move, pointercancel or the capture lost.
+  // check on the next move, pointercancel or the capture lost; so a drag
+  // whose release went to another window (and no pointercancel came)
+  // stays shown, copy and placeholder, until the pointer next moves over
+  // the pane, which then puts the list back.
   window.addEventListener("pointercancel", lost);
   list.addEventListener("lostpointercapture", () => cancel());
   window.addEventListener("keydown", (e) => {
+    swallowClick = false;
     if (e.key === "Escape" && phase === "dragging") {
       e.preventDefault();
       e.stopPropagation();
       cancel();
     }
   }, true);
+  // A click the release didn't bring (the release went elsewhere) isn't
+  // the drag's: the next press, key (but the Escape that ends a drag, whose
+  // release is still to come) or move with the button up ends the
+  // swallowing, so a click made with the keyboard later still acts.
   window.addEventListener("pointerdown", () => { swallowClick = false; }, true);
+
   document.addEventListener("selectstart", (e) => e.preventDefault());
   document.addEventListener("click", (e) => {
     if (!swallowClick) return;

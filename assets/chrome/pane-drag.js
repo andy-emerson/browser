@@ -23,6 +23,8 @@
 //   ["lose", point]     a move with the button no longer held (its release
 //                       went elsewhere).
 //   ["cancel"]          pointercancel.
+//   ["key-click", point] Enter pressed on what is there and the click it
+//                       makes there (a button activated by the keyboard).
 //   ["escape"]          Escape pressed.
 //   ["blur"]            the window loses the keyboard.
 //   ["update", state]   the pane is given `state` mid-drag, as Rust's push.
@@ -143,6 +145,13 @@
         fire("pointermove", here, 1);
       }
       at = here;
+    } else if (kind === "key-click") {
+      at = point(arg);
+      const el = at && (document.elementFromPoint(at[0], at[1]) || document.body);
+      if (el) {
+        el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+        el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, clientX: at[0], clientY: at[1], view: window }));
+      }
     } else if (kind === "cancel") {
       fire("pointercancel", here, 0);
     } else if (kind === "escape") {
