@@ -1506,9 +1506,8 @@ impl Container {
 ## The keys
 
 The browser's keys (D166) are read here, from GTK's key presses: each
-press is made a `Chord` (`chord_of`), which the UI says is a command or
-not (`ui::command`), and where the command's key goes is the UI's too
-(`ui::route`), by what holds the keyboard. A command is handed to the
+press is made a `Chord` (`chord_of`), and the UI says whether it is a
+command and where it goes (`ui::routed`), by what holds the keyboard. A command is handed to the
 container's `on_command`, which `main.rs` gives (`Container::on_command`),
 and acted on there.
 
@@ -1576,17 +1575,19 @@ it at once (`Route::Now`) is taken here, and the press stops, so the view
 never sees it. A web page can't take a reserved key that way: WebKit,
 and the page in it, never hear of it. Every other press goes on as
 before: to the page first (`Route::AfterPage`), or to the view
-(`Route::Pass`, a terminal's every key).
+(`Route::Pass`, a terminal's every key but the way out). The way out of
+a terminal, Ctrl+Page Down and Ctrl+Page Up (`ui::way_out`, G33), is
+`Route::Now` wherever the keyboard is, so it is taken here before the
+terminal's page, or a web page, hears of it.
 
 ```rust
 fn take_keys(window: &Window, keys: Rc<Keys>) {
     window.gtk_window().connect_key_press_event(move |w, event| {
-        let chord = chord_of(event.keyval(), event.hardware_keycode(), event.state());
-        let Some(command) = chord.and_then(|c| mako::ui::command(System::Linux, c)) else {
+        let Some(chord) = chord_of(event.keyval(), event.hardware_keycode(), event.state()) else {
             return glib::Propagation::Proceed;
         };
         let holder = keys.holder_of(w.focused_widget().as_ref());
-        if mako::ui::route(System::Linux, holder, command) == Route::Now {
+        if let Some((command, Route::Now)) = mako::ui::routed(System::Linux, holder, chord) {
             keys.send(command);
             glib::Propagation::Stop
         } else {
@@ -1616,8 +1617,9 @@ fn keys_after_page(view: &WebView, keys: Rc<Keys>) {
             .get(1)
             .and_then(|a| a.get::<gdk::Event>().ok())
             .and_then(|e| e.downcast_ref::<gdk::EventKey>().and_then(|k| chord_of(k.keyval(), k.hardware_keycode(), k.state())))
-            .and_then(|c| mako::ui::command(System::Linux, c))
-            .filter(|&c| mako::ui::route(System::Linux, Holder::Page, c) == Route::AfterPage);
+            .and_then(|c| mako::ui::routed(System::Linux, Holder::Page, c))
+            .filter(|&(_, r)| r == Route::AfterPage)
+            .map(|(c, _)| c);
         if let Some(command) = command {
             keys.send(command);
         }
@@ -1628,7 +1630,8 @@ fn keys_after_page(view: &WebView, keys: Rc<Keys>) {
 
 `chord_of` is the chord of the key GTK reports: the named keys the
 commands use (X reports Shift+Tab as `ISO_Left_Tab`, which is Tab with
-Shift here), or the key's character, with the modifiers (`mods_of`):
+Shift here; the keypad's Page Up and Page Down, without Num Lock, are
+those keys), or the key's character, with the modifiers (`mods_of`):
 Ctrl, Shift, Alt (GDK's Mod1) and Super (GDK's Super, or Mod4, where X
 puts it), and none of the others (Num Lock, Caps Lock, the pointer's
 buttons), which don't change what a key is. A key that types nothing the
@@ -1663,6 +1666,10 @@ fn chord_of(keyval: gdk::keys::Key, keycode: u16, state: gdk::ModifierType) -> O
         Key::Right
     } else if keyval == k::Home || keyval == k::KP_Home {
         Key::Home
+    } else if keyval == k::Page_Up || keyval == k::KP_Page_Up {
+        Key::PageUp
+    } else if keyval == k::Page_Down || keyval == k::KP_Page_Down {
+        Key::PageDown
     } else {
         let typed = keyval.to_lower().to_unicode().filter(|c| !c.is_control() && !c.is_whitespace())?;
         Key::Char(if typed.is_ascii() { typed } else { us_key(keycode).unwrap_or(typed) })

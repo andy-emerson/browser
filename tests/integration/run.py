@@ -7280,7 +7280,8 @@ def terminal_ready_address_field():
 
 def scenario_keys_terminal():
     """M5 part 2 T4 (D166): the terminal gets every key while it holds the
-    keyboard, the browser's reserved ones included. Ctrl+W deletes a word
+    keyboard, the browser's reserved ones included, but the way out
+    (Ctrl+Page Down and Up, G33: keys-way-out). Ctrl+W deletes a word
     in the shell (bash): "echo abc def", Ctrl+W, "X" prints "abc X". Then
     each of the browser's keys pressed in the terminal reaches it (its
     page sends the shell their bytes, logged as terminal-input, where
@@ -7337,6 +7338,123 @@ def scenario_keys_terminal():
           a is not None and not moved and not opened and not panes and not lists, (moved, opened, panes, len(lists)))
     check("keys in the terminal: the terminal still has the keyboard after them (a command typed runs)",
           "done-2" in (seen.get("done") or "").replace("echo done-$((1+1))", ""), (seen.get("done") or "")[-200:])
+
+
+def scenario_keys_way_out():
+    """M6 T7 (G33): Ctrl+Page Down is Next row and Ctrl+Page Up Previous
+    row from anywhere on Linux, a terminal included, and the view holding
+    the keyboard never gets them. Row e2 is page P, which takes every key
+    it sees; row e4 a terminal (bash). Each step's control shows first
+    that the view the key is pressed in holds the keyboard:
+
+    - in the terminal (typed text shows; Ctrl+Tab reaches it, logged as
+      its input, and is no command): Ctrl+Page Down is Next row, to P;
+    - in P (it reports Ctrl+R, which it takes): Ctrl+Page Up is Previous
+      row, back to the terminal; P never reports Page Up or Page Down;
+    - in the terminal again (Ctrl+Tab reaches it): Ctrl+Page Up is
+      Previous row, wrapping round to P;
+    - in the launcher made by Ctrl+T from P: Ctrl+Page Down is Next row,
+      wrapping round to P, and Ctrl+Page Up from P Previous row, back to
+      the launcher.
+
+    The terminal logs no input from the press of a way-out key until the
+    next press, or a second after the last (xterm.js sends Ctrl+Page Down's bytes, ESC [6;5~,
+    when it has the key). Fails on the code before T7: no command, and
+    the terminal takes both keys."""
+    reset_server_log()
+    data = WORK / f"keys-way-out-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", KEYS_P, "page"), None), ("e4", ("e3", "", "terminal"), None)])
+    seen = {"marks": {}, "out": []}
+
+    def arranged(pred, what, after):
+        return logged(lambda e: e["event"] == "arrange" and pred(e["detail"]), what, after=after)
+
+    def shows(row, page, what, after):
+        return arranged(lambda a: a["selected"] == row and a["focus"] == page, what, after)
+
+    def terminal_has_keys(label):
+        t = time.time()
+        seen["marks"][label] = t
+        xdo("key", "ctrl+Tab")
+        got = logged(is_event("terminal-input", entry="e3"), f"Ctrl+Tab to reach the terminal ({label})", after=t)
+        watch_on(t, 0.5)  # Ctrl+Tab's command, if it were one, logged by then
+        seen[label] = bool(got) and not [e for e in events(CURRENT["log"]) if e["event"] == "command" and e["t"] >= t]
+        return seen[label]
+
+    def way_out(label, keys, command):
+        t = time.time()
+        seen["marks"][label] = t
+        xdo("key", keys)
+        seen["out"].append(t)
+        return logged(is_command(command), f"{command} from {label}", after=t) and t
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(is_event("terminal-ready", entry="e3"), "the terminal ready")):
+            return
+        t = time.time()
+        xdo("mousemove", "--window", wid, "600", "450", "click", "1")
+        xdo("type", "--delay", "40", "echo zq9")  # --delay: input pacing, not a wait
+        if "echo zq9" not in (screen_until(st, lambda s: "echo zq9" in s, "the typed text in the terminal") or ""):
+            return
+        if not terminal_has_keys("terminal first"):
+            return
+        t = way_out("the terminal", "ctrl+Page_Down", "next-row")
+        seen["terminal_next"] = bool(t and shows("e2", "e1", "P shown", t))
+        if not (seen["terminal_next"] and logged(loaded("e1"), "P to load")):
+            return
+        t = time.time()
+        seen["marks"]["P ctrl+r"] = t
+        xdo("key", "ctrl+r")
+        seen["p_has_keys"] = bool(keys_reported("P", ["r"], t))
+        t = way_out("P", "ctrl+Page_Up", "previous-row")
+        seen["page_previous"] = bool(t and shows("e4", "e3", "the terminal shown", t))
+        if not (seen["page_previous"] and terminal_has_keys("terminal again")):
+            return
+        t = way_out("the terminal again", "ctrl+Page_Up", "previous-row")
+        seen["terminal_previous"] = bool(t and shows("e2", "e1", "P shown, wrapping round", t))
+        if not seen["terminal_previous"]:
+            return
+        t = time.time()
+        xdo("key", "ctrl+t")
+        made = logged(is_command("new-row"), "New row", after=t) and \
+            logged(lambda e: e["event"] == "entry-opened" and e["detail"]["kind"] == "launcher", "the launcher", after=t)
+        launcher = made and made["detail"]["entry"]
+        shown = launcher and arranged(lambda a: a["shown"] == [launcher] and a["focus"] == launcher, "the launcher shown", t)
+        if not (shown and logged(is_event("launcher-ready", entry=launcher), "the launcher ready", after=t)):
+            return
+        row = shown["detail"]["selected"]
+        t = way_out("the launcher", "ctrl+Page_Down", "next-row")
+        seen["launcher_next"] = bool(t and shows("e2", "e1", "P shown from the launcher, wrapping round", t))
+        if not seen["launcher_next"]:
+            return
+        t = way_out("P to the launcher", "ctrl+Page_Up", "previous-row")
+        seen["launcher_previous"] = bool(t and shows(row, launcher, "the launcher shown again", t))
+        watch_on(seen["out"][-1], 1.0)  # the last press's terminal input, if any, logged by then
+        seen["end"] = time.time()
+
+    log = steps_run(None, with_setup([("pane", {"type": "select", "row": "e4"})], drive), data_dir=data,
+                    extra={"MAKO_TEST_SHELL": BASH})
+    ev = events(log)
+    label = "keys, the way out"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen["marks"]))
+    check(f"{label}: control: the terminal had the keyboard, Ctrl+Tab its own (its input, no command), both times",
+          seen.get("terminal first") and seen.get("terminal again"), seen)
+    check(f"{label}: Ctrl+Page Down in a terminal is Next row", seen.get("terminal_next"), seen)
+    check(f"{label}: control: page P had the keyboard (it reported Ctrl+R)", seen.get("p_has_keys"), seen)
+    check(f"{label}: Ctrl+Page Up in a page that takes every key is Previous row", seen.get("page_previous"), seen)
+    check(f"{label}: Ctrl+Page Up in a terminal is Previous row", seen.get("terminal_previous"), seen)
+    check(f"{label}: in the launcher, Ctrl+Page Down is Next row, and Ctrl+Page Up back to it Previous row",
+          seen.get("launcher_next") and seen.get("launcher_previous"), seen)
+    presses = sorted(seen["marks"].values())
+    spans = [(t, min([p for p in presses if p > t] + [t + 1.0])) for t in seen["out"]]
+    inputs = [e["t"] for e in ev if e["event"] == "terminal-input" and e["detail"].get("entry") == "e3"
+              and any(a <= e["t"] < b for a, b in spans)]
+    check(f"{label}: the terminal never got a way-out key (no input logged from one until the next press)",
+          seen.get("end") is not None and not inputs, inputs)
+    p_keys = key_reports(server_log(), "P", min(seen["marks"].values(), default=None), seen.get("end"))
+    check(f"{label}: page P never saw Page Up or Page Down", seen.get("end") is not None
+          and not {"PageUp", "PageDown"} & set(p_keys), p_keys)
 
 
 BEHIND = "http://localhost:8080/behind"
@@ -15897,8 +16015,11 @@ SHORTCUT_PAGE_KEYS = [
     ("print", "Ctrl+P"), ("find", "Ctrl+F"), ("find-next", "Ctrl+G"), ("find-previous", "Ctrl+Shift+G"),
     ("toggle-rows", "Ctrl+Shift+L"), ("show-downloads", "Ctrl+J"), ("reload", "Ctrl+R"), ("stop", "Esc"),
     ("zoom-in", "Ctrl++"), ("zoom-out", "Ctrl+-"), ("actual-size", "Ctrl+0"), ("back", "Alt+Left"),
-    ("forward", "Alt+Right"), ("home", "Alt+Home"), ("next-row", "Ctrl+Tab"), ("previous-row", "Ctrl+Shift+Tab"),
+    ("forward", "Alt+Right"), ("home", "Alt+Home"), ("next-row", "Ctrl+Tab or Ctrl+Page Down"),
+    ("previous-row", "Ctrl+Shift+Tab or Ctrl+Page Up"),
 ]
+# In a terminal on Linux only the way out reaches Mako (G33).
+SHORTCUT_TERMINAL_KEYS = [("next-row", "Ctrl+Page Down"), ("previous-row", "Ctrl+Page Up")]
 # Home is among them (d097dd6): while home is an address it opens it there.
 SHORTCUT_LAUNCHER = ["settings", "new-row", "reopen-closed-row", "open-address", "close-row", "toggle-rows", "show-downloads",
                      "home", "next-row", "previous-row"]
@@ -15911,8 +16032,8 @@ def scenario_shortcuts():
     keys per viewer, from the bindings: for web pages and PDFs every bound
     key, in order, as SHORTCUT_PAGE_KEYS (each row's key read from the
     page); for the launcher the keys that act there (SHORTCUT_LAUNCHER);
-    for a terminal none on Linux (every key is the terminal's, D166), said
-    in words; and the shell's common keys (Ctrl+C, Ctrl+D, Ctrl+Z, Ctrl+L,
+    for a terminal on Linux the way out alone (SHORTCUT_TERMINAL_KEYS:
+    every other key is the terminal's, D166, G33), said in words; and the shell's common keys (Ctrl+C, Ctrl+D, Ctrl+Z, Ctrl+L,
     Ctrl+R, Tab) under a heading marking them as the shell's. Escape closes
     it.
 
@@ -15956,8 +16077,9 @@ def scenario_shortcuts():
     check(f"{label}: the launcher: the keys that act there", listed("launcher") == SHORTCUT_LAUNCHER,
           listed("launcher"))
     note = (items.get("p#shortcuts-terminal-note") or {}).get("text") or ""
-    check(f"{label}: a terminal: none on Linux, said in words (every key is the terminal's)",
-          listed("terminal") == [] and "terminal" in note.lower(), (listed("terminal"), note))
+    terminal = [(c, (items.get(f"shortcut-key-terminal-{c}") or {}).get("text")) for c in listed("terminal")]
+    check(f"{label}: a terminal: the way out alone on Linux, said in words (every other key is the terminal's)",
+          terminal == SHORTCUT_TERMINAL_KEYS and "Ctrl+Page Down" in note, (terminal, note))
     shell = [(items.get(k) or {}).get("text") for k in sorted((k for k in items if isinstance(k, str)
                                                                 and k.startswith("shell-key-")),
                                                                key=lambda k: int(k.rsplit("-", 1)[1]))]
@@ -25991,6 +26113,7 @@ SCENARIOS = {
     "keys-terminal": scenario_keys_terminal,
     "terminal-ready-panel": scenario_terminal_ready_panel,
     "keys-click-terminal": scenario_keys_click_terminal,
+    "keys-way-out": scenario_keys_way_out,
     "open-behind": scenario_open_behind,
     "find": scenario_find,
     "find-follows": scenario_find_follows,
