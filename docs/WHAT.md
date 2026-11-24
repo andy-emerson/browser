@@ -4,132 +4,380 @@ The developer's description of Mako: a browser for running browser apps, whether
 
 ## Overview
 
-A web browser for macOS and Linux, written in Rust. Windows isn't built or compiled: the platform boundary leaves room for it (D49), but the terminal has only a Unix version.
+A web browser for macOS and Linux, written in Rust. Windows isn't built or compiled. The platform boundary leaves room for it (D49), but the terminal has only a Unix version.
 
-One window (tao) holds several web views, embedded with wry. The engine is the one the operating system supplies: WebKit on macOS, WebKitGTK on Linux, and WebView2 on Windows (D1). Each view's trust level is fixed for its life (D154). Web pages run inside their views as the engine runs them; the browser adds only what the engine doesn't do (D20). The one script of ours in a web page is pointer anchoring, run in the engine's isolated world, with no channel to the browser (D127).
+One window (tao) holds several web views, embedded with wry. The engine is the one the operating system supplies: WebKit on macOS, WebKitGTK on Linux, and WebView2 on Windows (D1). A probe of Chromium (CEF) as a second engine is planned in M5.5. It decides nothing by itself (D187; `HOW.md`).
+
+Each view's trust level is fixed for its life (D154). Web pages run inside their views as the engine runs them, and the browser adds only what the engine doesn't do (D20). Our scripts in a web page run only in the engine's isolated worlds, which the page can't see or reach:
+- pointer anchoring and the click guard (`assets/content/anchoring.js`);
+- one-line scripts that read the selection for find, ask the page to leave full screen, and on macOS read the page's icon links;
+- on Linux, a watch on the page's colour scheme.
+
+Two of these talk to the browser, each through one narrow handler: the click guard's `makoGuard` and the colour scheme's `makoBackground` (Linux only). They are the only exceptions to D7's "no channel" (D184).
 
 ## The four parts
 
-The code is organized in four parts by job (D62). This is the account of how they fit together; each part's source opens by naming its place here.
+The code is organized in four parts by job (D62). This is the account of how they fit together. Each part's source opens by naming its place here.
 
-- **Main** is the event loop. Everything that happens arrives here as an event: a click or a typed address from the UI, a page loading or a shell ending from a viewer, a download's progress, a block list's download or compile ending, the system waking from sleep, the window resizing, a drag of the divider, and a termination signal (caught by the wrapper). Main passes each one to the part whose job it is. It also holds three things of its own: the lifecycle triggers (D108), the trust switch (D154), and the block lists' rounds of checking, downloading and compiling, with their compile helper (D137). It's the same on every platform.
-- **The UI** decides where the viewers are, how they look and what the user controls. It holds the navigation bar with its shield and downloads list, the address field, the menu pane with its rows, the launcher New opens, the layout of the views and the divider, and the file the rows are saved in. It reads the messages that the bar, the pane and the launcher send, and it marks a navigation the user started. It never decides what is inside a viewer.
+- **Main** is the event loop. Everything that happens arrives here as an event, and main passes each one to the part whose job it is:
+  - from the UI: a click, a key's command, a menu item or a typed address;
+  - from a viewer: a page loading, or a shell ending;
+  - a download's progress, or a block list's download or compile ending;
+  - the system waking from sleep, the window resizing, or a drag of a divider;
+  - a folder chosen in the system's chooser;
+  - a termination signal (caught by the wrapper).
+
+  Main holds five things of its own: the lifecycle triggers (D108); the trust switch and what it governs (D154, D167); the block lists' rounds of checking, downloading and compiling, with their compile helper (D137); the browser's commands (D166, D180); and the settings in force (D180). It's the same on every platform.
+- **The UI** decides where the viewers are, how they look and what the user controls:
+  - the navigation bar and the address field;
+  - the rows pane and its rows;
+  - the launcher New opens;
+  - the panels over the page: the downloads panel, the find bar, the notice panel, Linux's ☰ menu, Clear Browsing Data… and Keyboard Shortcuts;
+  - the settings page and the error page;
+  - the layout of the views, the dividers and the active viewer's outline;
+  - the keys and the menus' items;
+  - the files the rows, the history and the settings are kept in.
+
+  It reads the messages that all of these views send, and it marks a navigation the user started. It never decides what is inside a viewer.
 - **The viewer** is what's inside each view on screen.
-  - **Pages** are drawn by the engine. The viewer adds the few rules the engine doesn't give: the local-network guard, the checks every address passes, typed or not, and the block lists' converter (`blocklist.md`, Brave's, taken into our code, D110), whose rules WebKit enforces. Pointer anchoring and the click guard are a script of ours (`assets/content/anchoring.js`) that the wrapper gives every content view.
-  - **The terminal** is ours: the user's shell in a pseudo-terminal, drawn by xterm.js, with the paste guard at its door.
-- **The wrapper** talks to wry and the engine. It builds each view with its settings, and holds everything that differs by platform, behind one boundary: one shared document, one each for Linux and macOS, and `unix.md`, the terminal's master side. `unix.md` is compiled into the library as part of the viewer, because the viewer's `Pty` is built on it (D71). On macOS one piece of our own sits in front of wry's delegates and takes what wry keeps to itself: a page closing its window, downloads, dialogs and the link menu's download items (D124). The wrapper also downloads a file with the system's networking (the block lists) and hears the system wake. A Windows document would be added beside them, with a Windows version of the terminal's master side.
+  - **Pages** are drawn by the engine. The viewer adds the few rules the engine doesn't give: the local-network guard, the checks every address passes (typed or not), and the block-list converter (`blocklist.md`, our own, D110), whose rules WebKit enforces. Pointer anchoring and the click guard are a script of ours (`assets/content/anchoring.js`) that the wrapper gives every content view.
+  - **The terminal** is ours. It is the user's shell in a pseudo-terminal, drawn by xterm.js, with the paste guard at its door.
+- **The wrapper** talks to wry and the engine. It builds each view with its settings, and it holds everything that differs by platform, behind one boundary. There is one shared document (`mod.md`), one each for Linux and macOS, and `unix.md`, the terminal's master side.
+  - `unix.md` is compiled into the library as part of the viewer, because the viewer's `Pty` is built on it (D71).
+  - On macOS one piece of our own sits in front of wry's delegates and takes what wry keeps to itself: a page closing its window, downloads, dialogs, the link menu's download items, and failed loads (D124).
+  - On both systems the wrapper draws a page's dialogs itself, inside the page's view (D152, D114), and builds the menus (D180).
+  - It also downloads a file with the system's networking (the block lists) and hears the system wake.
+  - A Windows document would be added beside them, with a Windows version of the terminal's master side.
 
-A typed address shows the parts working together. The UI reads it from the address field and shapes it into a URL. Main has the viewer check it, then hands it to the focused viewer. The wrapper tells the engine to load it, and the engine draws the page. When the page commits, the event comes back through the wrapper and main, and the UI shows the address the engine reports.
+A typed address shows the parts working together:
+1. The UI reads it from the address field and shapes it into a URL.
+2. Main has the viewer check it, then hands it to the active viewer.
+3. The wrapper tells the engine to load it, and the engine draws the page.
+4. When the page commits, the event comes back through the wrapper and main, and the UI shows the address the engine reports.
+5. A refused address never reaches the engine. The UI shows our error page in the page's place instead.
 
 ## Views
 
 | View | Trust | Message channel to the browser | Loads | Milestone |
 |---|---|---|---|---|
-| UI views: the navigation bar, and the menu pane holding the rows | Level 1, ours | Yes, every message checked | The browser's own bundled pages only | Bar M1; pane M2; rows M3; folders M8 |
+| UI views: the navigation bar; the rows pane; the downloads panel; the find bar; the popup (Linux's ☰ menu, Clear Browsing Data…, Keyboard Shortcuts); the error page | Level 1, ours | Yes, every message checked against its own closed set | The browser's own bundled pages only | Bar M1; pane M2; rows M3; panels, popup, error page M5 |
 | Launcher view, one per row New made, until the user chooses | Level 1, ours | Yes, messages with no fields | The browser's own bundled page only | M4 |
+| Settings page, at most one, in a row of its own | Level 1, ours | Yes, every message checked | The browser's own bundled page only | M5 |
 | Terminal view, one per terminal page | Level 1, ours | Yes, to its own shell | The browser's own bundled page only | M2 |
-| Content view, one per web page; up to two on screen, and hidden ones keep running | Level 3, untrusted, or level 2 if made while the trust switch is on (D106, D154) | None | Public sites over HTTPS; the local machine and local network over plain HTTP too | One shown M1; several M2; two on screen M3; trust switch M4 |
+| Content view, one per web page. Up to three are on screen, and hidden ones keep running | Level 3, untrusted; or level 2 if made while the trust switch is on (D106, D154) | None from the page. Our scripts' two handlers, in isolated worlds only (D184) | Public sites over HTTPS; the local machine and local network over plain HTTP too | One shown M1; several M2; two on screen M3; trust switch M4; three on screen M5 |
 
 ## Intended behaviour
 
 ### Launch and layout
-- **Launch.** The browser opens to the empty view (D54): no row selected, nothing running, the address field ready with a hint. The same view shows whenever nothing is left to show. The trust switch starts untrusted (D154).
-- **Layout.** The UI computes each view's rectangle from the window size, whether the pane is open, whether the downloads list is open, and the selected row and its divider, and resizes the views whenever any of these change.
-- **Navigation bar.** The menu button, back, forward, reload/stop, the Downloads button and the address field, with the shield inside it at its left end; every button sits left of the address field (D131). It's always shown; a page that wants the whole screen uses full screen (D16, D66).
-- **Keyboard shortcuts.** There are none yet; everything is done by clicking, including reaching the address field from a page (D38). Browsers and terminals each have a traditional set of shortcuts, and the sets overlap, with no obvious answer where they do. Which keys the browser takes and which go to the terminal needs a study of its own (G16), before any shortcut arrives in M5, with find in page, zoom and printing (D139).
+- **Launch.** The browser opens to the empty view (D54): no row selected, nothing running, and the address field ready with a hint. The same view shows whenever nothing is left to show. The trust switch starts untrusted (D154).
+- **Layout.** The UI computes each view's rectangle from four things: the window size, whether the pane is open, the selected row, and its dividers. It resizes the views whenever any of these change. The panels lie over the page and never move it. The window's minimum size is 500 by 320 (with the pane open, the pages keep 200 pixels).
+- **Navigation bar** (D171, D169, D180). Left to right:
+  - the rows-pane button (a sidebar icon);
+  - Back, Forward, Reload/Stop, Home and New;
+  - the address field, which holds the active viewer's kind icon at its left and the notice icon at its right;
+  - the shield and Downloads;
+  - on Linux, the ☰ menu.
+
+  The bar is always shown. A page that wants the whole screen uses full screen (D16, D66). Its keyboard order is the order seen.
+- **The active viewer** (D176) is the focused page of the selected row, where the keys go. A grey outline is drawn just inside its edges, in a row of one, two or three alike. The grey is dark on a light background and light on a dark one, chosen from the background the engine reports. The bar's kind icon shows whether it is a web page, a terminal, the launcher or the settings page. The pane marks the active page in a row of two or three. Only the active viewer has a live caret, and an inactive terminal's block cursor is hollow. Nothing is dimmed, and there are no name strips.
+- **The rows pane** is 300 pixels wide, fixed (D181). The rows-pane button opens and closes it. When collapsed, it is fully hidden. It holds only the page navigator. Settings are a page (below).
+
+### Keys and menus
+- **The keys** (D166). On the Mac they use ⌘ with Safari's letters, and on Linux Ctrl with Chrome's and Firefox's.
+  - **Rows:** new row, reopen closed row (the last 10 web pages the user closed, kept in memory), open address, close row, next and previous row (⌃Tab and ⌃⇧Tab, Ctrl+Tab and Ctrl+Shift+Tab), the rows pane, Downloads.
+  - **The page:** Reload; Stop (⌘. on the Mac; Escape on Linux, from a page only); Back, Forward and Home.
+  - **Find, zoom and printing:** find, next and previous match, the Mac's Use Selection for Find (⌘E), zoom in and out, Actual Size, print.
+  - **Settings:** ⌘, and Ctrl+,.
+
+  `ui.md`'s "The keys" is the full table.
+- **Where a key goes** depends on what holds the keyboard.
+  - **A web page** (or a PDF) may take any key except the reserved set, which is Chromium's (new, close and reopen closed row, next and previous row): those are the browser's before the page sees them. The other command keys go to the page first, and are the browser's only if the page leaves them. On Linux, Back, Forward and Home are also the browser's first, because WebKitGTK's own scrolling would take them otherwise (as Epiphany does).
+  - **A terminal** gets every key on Linux, the reserved ones included (Ctrl+W deletes a word). So there is no keyboard way out of a terminal on Linux, only a click (G33). On the Mac, ⌘ keys are the app's and Ctrl keys the terminal's, as in Mac terminals. Next and previous row are greyed there, so ⌃Tab reaches the terminal. Option types characters, unless Option as Meta is set.
+  - **Our own views** (the bar, which holds the keyboard for the launcher; the pane; the error page; a dialog; the panels) send every command to the browser, but Escape, which is the view's own.
+  - **On the Mac** the menu takes every ⌘ command key before any view, so a page can take none of them. This is a known difference from Linux.
+- **Opening behind** (D126, D166). A middle click on a link, or a click with ⌘ (Mac) or Ctrl (Linux), or Return with ⌘ or Ctrl on a focused link, opens it in a new row after its page's rows, in click order. The new row isn't shown and waits unloaded until selected. A `file:`, `data:`, `blob:` or `javascript:` link opened this way is refused. Only the user opens a link behind (D96):
+  - On Linux, WebKitGTK says whether the user made the click.
+  - On macOS, WebKit doesn't say, so the browser counts the presses and keys it sees in the view (D183). Only a press that could open a link behind lets one open, and at most two can be in hand. A plain press, or the page being replaced, clears them.
+  - A stated limit on macOS: a page that isn't replaced keeps unspent presses until the next ordinary press or key.
+- **Menus** (D180). Each system gets the familiar kind. Every command with a key has an item, greyed where it doesn't apply to the active viewer.
+  - **macOS** has the menu bar only:
+    - Mako: About, Settings…, Services, Hide, Quit;
+    - File: New row, Reopen closed row, Open address, Close row, Print…;
+    - Edit: AppKit's own items, Find and its items;
+    - View: the rows pane, Downloads, Reload, Stop, the zoom items, full screen;
+    - History: Back, Forward, Home, Clear Browsing Data…;
+    - Window: next and previous row, with macOS's own items;
+    - Help: Keyboard Shortcuts.
+
+    ⌘C, ⌘V and ⌘Q work. ⌘Q runs the same teardown and save as closing the window. The browser's own views' right-click menu has no "Search with …" (Mako doesn't search from the field).
+  - **Linux** has no menu bar. The ☰ menu at the bar's right end holds the same commands, in sections, as a view of ours drawn in greys. It leaves out Cut, Copy and Paste (the page's own), About, and Use Selection for Find. Down, Up, Home, End, Return, Space and Escape work in it as in GTK's menus.
+  - **Clear Browsing Data…** is a panel with three choices, all checked to start: the history, cookies and site data, and the cache. Untrusted pages keep nothing on disk, so it clears what trusted pages kept.
+  - **Keyboard Shortcuts** is a panel listing Mako's keys for each viewer, and the shell's common keys, marked as the shell's. Panels are read and dismissed: neither is a row (D188).
+- **Settings** (D180, D188). Settings… opens the settings page in a row of its own. There is at most one, and it is never saved in `navigator.toml`.
+  - **The settings:** the Home address (D169); the Downloads folder (GTK's or AppKit's folder chooser); the Default zoom; and, on the Mac only, Terminal: Option as Meta (off by default).
+  - **The block lists** have Check for updates now, with when they last updated. These are the lists' own state, not a setting.
+  - **How a value is kept:** each is read on its own, so a bad value falls back alone. A damaged file is left until the first change, then set aside (`settings.toml.damaged-…`) before the new one is written.
 
 ### Pages and the navigator
-- **Menu pane.** The menu button opens and closes it. When collapsed, it is fully hidden. It holds only the page navigator; there are no settings. There is no menu bar yet, so on macOS ⌘Q, ⌘C and ⌘V may do nothing (B40; native menus are M5).
-- **Page navigator** (M3, D37–D45).
-  - **Rows.** The navigator is a list of rows in the user's order. Each row holds one or two pages: web pages, terminals or launchers.
-  - **Selection.** At most one row is selected and shown: one page full width, or two pages split 50/50 with a draggable divider. Left in the row is left on screen.
-  - **Focus.** In a split, the view clicked last is focused. It gets the keys, and the other view is dimmed. The address bar shows the focused page. A typed URL navigates it, even a terminal, whose shell then ends (D42). Back, forward and reload act on it.
-  - **Dragging.** A row's grip reorders the rows. Dropping a page's pill into a single-page row pairs it there, on the side where it's dropped. A pair's unpair button splits it into two rows, left first. (How pages leave a pair is reopened after the macOS check, D40.)
-  - **Closing.** A pill's close button removes that page, and a row left empty disappears. A page that closes its own window (`window.close()`, as a sign-in window does) goes the same way (D113).
-  - **New** adds a row at the end holding a launcher, and selects it (D118). (Where new rows go is reopened after the macOS check, D43; New and a Home button move to the bar in M5.)
+- **Page navigator** (M3, D37–D45, D177–D179).
+  - **Rows.** The navigator is a list of rows in the user's order. Each row holds one, two or three pages: web pages, terminals, launchers or the settings page.
+  - **Selection.** At most one row is selected and shown. Its pages are shown side by side, in equal shares to start, with a draggable divider between each pair of neighbours. One of three dividers moves only its two neighbours. The shares aren't saved, and they reset when another row is selected (D39). Left in the row is left on screen.
+  - **Focus.** The view clicked last is active (D38, D176), and the address bar shows it. A typed URL navigates it, even a terminal, whose shell then ends (D42). Back, Forward and Reload act on it.
+  - **Dragging** (D178, D179, D185). Dragging in the pane uses the pointer's own events, not the system's drag and drop, so nothing from outside can be dropped on the pane (D45). The dragged item follows the pointer as a floating copy, and a placeholder moves through the rows as the copy crosses them. The release does what is shown.
+    - A row's grip moves a whole row.
+    - **Up and down** (D179): as the copy's middle crosses a row's edge band (a quarter of the row's height), a page leaves its row for a new row in the gap, or joins the row above or below if that row has fewer than three pages. A full row offers only the gaps above and below it.
+    - **Sideways** (D178, D185): a page's place in a row is the portion of the row the pointer's x is in, one equal portion per place the row would have with the page in it. So a pair the page is in, or a row of one it joins, is halved, and a row of three it is in, or a pair it joins, is cut in thirds. Within a row the page changes place only once the pointer is 4 px past a boundary, so a still or wavering pointer doesn't flip it.
+    - **The copy** is fitted to the row it is over: as wide as its place there, centred on the pointer's x, and held inside the list, so near the pane's edge it stops at the edge while the place still follows the pointer.
+    - **The scroll bar's room** is always kept (`overflow-y: scroll`; WebKitGTK ignores `scrollbar-gutter`), so a scroll bar coming or going never moves a page. With classic scroll bars an empty track shows.
+    - The page moved or joined becomes active. There is no unpair button.
+  - **Closing.** A pill's close button removes that page, and a row left empty disappears. If it was the selected row, the row that takes its place is selected, or else the last row. A page that closes its own window (`window.close()`, as a sign-in window does) goes the same way (D113), except that its opener's row is selected (D193).
+  - **New** (on the bar, D118) adds a row at the end holding a launcher, and selects it. Where new rows go is reopened in M8 (D43).
+  - **Home** (D169) turns the active viewer into home: the launcher, unless the Home address is set, which opens as if typed, with the same checks. Over an error page in the launcher's place, Home clears it back to the launcher. A page's zoom goes when Home makes it the launcher.
   - **Hidden pages** keep running, as WebKit runs them (D30). A page gets its view when its row is first selected.
-- **The launcher** (D118). Our own view in the new row, from which the user picks what the row becomes. Its Terminal button makes the row a terminal, with its own shell; there can be several. An address typed in the bar makes the row that page; the cursor starts in the address field, so typing needs no click. Files, links and addresses dropped on it open there (see Drops). Nothing turns a page into a terminal. A launcher row is saved as a page with no address, and comes back a launcher.
-- **New pages from a page** (D126, D142). A left click does what the link or page asks: load in the same row, or open a new page as a new row right after its opener's, shown at once. A page opened by script, such as a sign-in window, is one of these, and keeps its opener: it shares the opener's site-data store (and on Linux its web process) and can hand back a result and close itself. Only a click opens a new page, WebKit's own rule (D20). The right-click menu is WebKit's own (on macOS its download items are ours; see Downloads); its Open Link in New Window makes a new row and goes to it. Opening a link in a row that waits unloaded is left for the shortcuts' background-open clicks (G16).
-- **History.** Back, forward and reload use the engine's own history for each view. The browser keeps no history of its own (D50). Recording history while trusted is planned for M5 (G28).
+  - **Pills** show the page's title and icon (D170). A launcher's pill reads "New", with "Launcher" as its detail (D192). A `file:` page's detail is "Local file" (D90).
+- **The launcher** (D118, D192). This is our own view in the new row, from which the user picks what the row becomes.
+  - Its Terminal button makes the row a terminal, with its own shell, and there can be several.
+  - An address typed in the bar makes the row that page. The cursor starts in the address field, so typing needs no click.
+  - Files, links and addresses dropped on it open there (see Drops).
+  - Nothing turns a page into a terminal.
+  - The launcher is a kind of page of its own, saved as such in `navigator.toml` (version 3 and later). Older files' pages with no address are read as launchers.
+- **New pages from a page** (D126, D142).
+  - A left click does what the link or page asks: load in the same row, or open a new page as a new row right after its opener's, shown at once.
+  - A page opened by script, such as a sign-in window, is one of these. It keeps its opener: it shares the opener's site-data store (and, on Linux, its web process), and it can hand back a result and close itself.
+  - Only a click opens a new page, WebKit's own rule (D20). On macOS this is set as WebKit's preference (`javaScriptCanOpenWindowsAutomatically` off), because its default would let a page open one later.
+  - The right-click menu is WebKit's own (on macOS its download items are ours; see Downloads). Its Open Link in New Window makes a new row and goes to it.
+- **History.** Back, Forward and Reload use the engine's own history for each view. While trusted, the browser also records each visit (D168; see Trust).
 
 ### Addresses and requests
 - **Left to the engine** (D20). Pages can't open `file:` or `data:` URLs, launch other apps, open pop-ups without a click, or load plain-HTTP parts on HTTPS pages. The browser adds no code for these.
 - **HTTPS** (D9). Public sites need HTTPS. Plain HTTP is allowed to the local machine and the local network.
-- **The local-network guard** (D20, D60, D133). A public page's own requests (images, scripts, fetches, frames, WebSockets) to the local machine or the local network are refused, by the engine's content rules, whatever the trust switch says. Going to a local page is allowed: a link, a redirect or a sign-in callback opens it as its own untrusted page. Local apps may reach the local network and public servers. Local addresses are judged by their form, so a public name pointing at a local address isn't caught (B4). A public page framed inside a local app is judged as part of that app, so it can reach the local network (B1, G17).
-- **Addresses.** A typed `javascript:` URL is refused: a typed address never runs as code. A URL carrying credentials (`user:pass@host`) is refused, whether typed or reached from a page. In a typed address, credentials are looked for only before the host ends, that is, before the first `/`, `\`, `?` or `#`, so an `@` in a path, such as `youtube.com/@channel`, is part of the address. A typed `file:` URL opens the file. On macOS the page may read its own folder and everything below it, so it shows its own images, stylesheets and scripts (the Human, 2026-11-14); on Linux it reads what WebKitGTK allows a file page. A typed `data:` or `mailto:` URL opens, as other browsers allow (D20). An address typed without a scheme gets `http://` when its host is local, and `https://` otherwise (D78).
-- **Full screen** (D66, D77). A page may go full screen only while it is shown and focused. On macOS, WebKit moves it into a window of its own and the main window is left as it was. On Linux, the main window goes full screen showing only the page. Leaving is the engine's: Esc, or the page's own exit; on Linux also `f` or `F`, even typed in a text field. The page then returns to its row and side. Nothing of ours is shown in full screen, so a page can draw a fake address bar (B20). The engine's notice is all there is: WebKitGTK shows "Press Esc to exit full screen" on Linux, and WebKit shows none on macOS (the Human, 2026-11-14: the engine's way is kept).
-- **Permissions.** Pages' requests for the camera, the microphone, location and notifications are refused, with no prompt: by WebKitGTK on Linux, and on macOS likely not (B21, unchecked). Prompts instead of refusals are M6.
-- **Trusted views** show only their bundled pages, refuse every navigation away from them, and ignore links, text and files dropped from outside (D7, D45), except the launcher, which takes a drop natively, so its page never sees it (D118).
-- **Messages.** Each message from a trusted view is parsed and checked against the set of allowed messages before the browser acts on it. Unknown or malformed messages are dropped.
-- **Address field.** Shows the URL the engine reports for the focused content view, with the registrable domain emphasized and the rest de-emphasized. When activated, it shows the whole URL as plain, editable text. It never shows anything the page supplies.
-- **Notices.** A refused address, a refused drop on the launcher, a refused paste, or a shell that ended with an error gets a one-line notice in that view; the bar's notice sits in the address field until M5 moves notices out of it (D141). It stays until the user's next action there. A user action in the side pane also clears the bar's notice. A damaged navigator file, or the first failed save in a run, gets a notice in the pane.
+- **The local-network guard** (D20, D60, D133). A public page's own requests (images, scripts, fetches, frames, WebSockets) to the local machine or the local network are refused by the engine's content rules, whatever the trust switch says.
+  - Going to a local page is allowed: a link, a redirect or a sign-in callback opens it as its own untrusted page.
+  - Local apps may reach the local network and public servers.
+  - Local addresses are judged by their form, so a public name pointing at a local address isn't caught (B4).
+  - A public page framed inside a local app is judged as part of that app, so it can reach the local network (B1, G17).
+- **Addresses.**
+  - A typed `javascript:` URL is refused: a typed address never runs as code.
+  - A URL carrying credentials (`user:pass@host`) is refused, whether typed or reached from a page. In a typed address, credentials are looked for only before the host ends, at the first `/`, `\`, `?` or `#`. So an `@` in a path, such as `youtube.com/@channel`, is part of the address.
+  - A typed `file:` URL opens the file. On macOS the page may read its own folder and everything below it, so it shows its own images, stylesheets and scripts. On Linux it reads what WebKitGTK allows a file page.
+  - On macOS a folder, or a package such as an app, typed or dropped, is refused behind the notice icon, because WebKit shows nothing for one (D196).
+  - A typed `data:` or `mailto:` URL opens, as other browsers allow (D20).
+  - An address typed without a scheme gets `http://` when its host is local, and `https://` otherwise (D78).
+- **Full screen** (D66, D77). A page may stay full screen only while it is shown and active.
+  - **The refusal.** Element full screen is on in the engine for every page, so every page sees it as supported, whether or not it had the focus when it loaded. A page that isn't the shown, focused page is refused when it asks, by being taken straight out, on both systems: the page sees full screen begin and end, and nothing of the browser's changes. Neither engine has a public way to refuse before the page is in (WebKitGTK 2.52.6 emits `enter-fullscreen` after it), and on macOS a brief flash is possible (unchecked). This is built on `m5/fsfix2`, not yet merged; `m5/merge` still turns the engine's setting off for every page but the shown, focused one (`HOW.md`).
+  - On macOS, WebKit moves the page into a window of its own, and the main window is left as it was. The page's view follows WebKit's window as it grows.
+  - On Linux, the main window goes full screen showing only the page. The panels and the popup are hidden.
+  - Leaving is the engine's: Esc, or the page's own exit. On Linux `f` or `F` also leaves, even typed in a text field. The page then returns to its row and its place.
+  - Nothing of ours is shown in full screen, so a page can draw a fake address bar (B20). Commands that change what's shown do nothing in a page's full screen.
+  - The engine's notice is all there is: WebKitGTK shows "Press Esc to exit full screen" on Linux, and WebKit shows none on macOS.
+- **Permissions.** Pages' requests for the camera, the microphone, location and notifications are refused, with no prompt. This is done by WebKitGTK on Linux, and on macOS it is likely not done (B21, to rule). Prompts instead of refusals are M6.
+- **Trusted views** show only their bundled pages, refuse every navigation away from them, and ignore links, text and files dropped from outside (D7, D45). The exceptions are the launcher and the bar, which take a drop natively, so their pages never see it (D118, D194).
+- **Messages.** Each message from a trusted view is parsed and checked against that view's own set of allowed messages before the browser acts on it. Unknown or malformed messages are dropped.
+- **Address field.** It shows the URL the engine reports for the active content view, with the registrable domain emphasized and the rest de-emphasized. When activated, it shows the whole URL as plain, editable text. It never shows anything the page supplies, and it holds only the address (D141).
+- **Drops on the bar** (D194). Anything with an address dropped anywhere on the bar opens in the active row as if typed, with the same checks. That includes a link, a URL as text, and a file from outside. A `file:`, `data:` or `blob:` link dragged from one of our web pages is refused (D147). On macOS the bar's drop is native and asks the drag's source whether it came from a page of ours.
+- **Error pages** (D141, D174, D190). Our own page in the page's place, with the address kept in the field. Nothing on it comes from a page. It shows:
+  - a typed address refused, as not an address or by the request policy;
+  - a page's `file:`, `data:` or `blob:` link dropped on the launcher or the bar;
+  - a load the engine refused or that failed before it committed, its kind read from the engine's error: blocked by the block lists, a bad certificate, a server that can't be found or reached, and any other failure.
+
+  Back on an error page goes where the press finds it. Reload retries a failed load. A failed load's error page goes when the page under it commits, and a refused address's stays until Back, a new address, or the page's close.
+
+  Known limits: WebKit loads a restricted port (`:9`) as a blank page with no failure reported, and Reload retries a failed form submission as a plain load.
+- **Notices** (D141, D190). The notice icon at the field's right end is always there, and greyed when there is no notice. Clicking it opens the notice panel below the bar, and the user's next action there clears it. It holds the notices with no page to replace:
+  - text dropped on the bar that isn't an address, which names none of it;
+  - a folder on macOS;
+  - a page's refused navigation, including a refused link to open behind;
+  - a partly refused drop on the launcher;
+  - a shell that ended with an error.
+
+  A blocked pop-up and a started download have no notice. A terminal shows its one notice itself, for a paste too large to take. A damaged file of ours, or the first failed save or history append in a run, gets a notice in the pane.
 
 ### Trust and blocking
-- **The trust switch** (D106, D154). Trust is one switch for the whole open web: untrusted (level 3) or trusted (level 2). Our own views are level 1, and nothing can be switched into it: trusting never gives a page a channel to the browser. The browser starts untrusted at every launch, and the switch is never stored. Each web page's view takes its rules from the switch once, when it is made; no trust change happens inside a living view.
-- **The shield** (D130, D131, D154). Inside the address field at its left end: filled while blocking is on (untrusted), empty when trusted, with no colour. A click flips the switch. It never hides, is never greyed out, and has no hold, since it changes only when the user clicks it.
-- **A flip ends every web page.** The pages on screen load again at once, from the address the navigator holds, under the new setting; every other row waits unloaded until it is selected. A pop-up goes with its opener. Our own views (the bar, the pane, launchers, terminals) and downloads under way are left as they are; on macOS a paused download can't be resumed after a flip (B50).
-- **What trust governs** today is blocking only: an untrusted view is blocked, a trusted one isn't (D107). What else the switch is to govern (history, cookies, passwords) is G28.
-- **Ad and tracker blocking** (D102, D103, D110). Every web view made while untrusted has EasyList's and EasyPrivacy's rules, alongside the local-network guard's, and WebKit enforces them; a view made while trusted has the guard's only.
-  - **The lists** are downloaded from easylist.to by the browser itself, with the system's networking, in a session of its own that shares nothing with the web views (libsoup on Linux, Foundation's URL loading on macOS); a redirect to anything but HTTPS is refused. No copy is in the build: at a first launch they are downloaded at once, and pages load unblocked until the first set is ready; from then on every living untrusted page is blocked from its next request.
-  - **Converting** is Brave's converter, taken into our code (`blocklist.md`), with its crashes fixed and known differences from Brave: `$badfilter` matches exactly (D117); filters that can match nothing, that name a site WebKit can't read, or that hold a NUL are skipped (D119, D120, D129), except that a bad exception name is dropped and its filter kept (D134); an empty pattern means any address (D125); `^` in the middle of a pattern is a separator (D146). What WebKit's rules can't block is measured in `docs/measurements-m4.md` (D102).
-  - **Compiling** is WebKit's, in a short-lived helper process: the browser's own program, started with `--compile-block-lists` (D137). A new set is used only once WebKit has accepted it (D120): if the download fails, the helper crashes, hangs until quit, or exits without an answer, WebKit refuses the rules, or the lists give no rules or more than WebKit's 150,000, the set in force stays. An empty set is never handed to WebKit. Nothing is shown when that happens; the notice D145 asks for comes with M5's notices (D141).
-  - **Staying current** (D103, D150, D153). The lists are checked at launch, on waking from sleep, and at every page load. A list is due once the expiry its header states ("Expires: 4 days") has passed since its last good check; one with no readable expiry is due at every trigger. A due list is asked for with a conditional request: "not changed" restarts its expiry; a changed list is compiled with the other list's text in force, and swapped into every living untrusted view, the new set added before the old is removed, so blocking never lapses. A failed check leaves the list due. One round runs at a time: a trigger during a round does nothing. Time passing alone is not a trigger (D57).
-  - **Kept across relaunch** in the `block-lists` folder (see Storage), so the next launch blocks from its first page.
-- **Lifecycle triggers** (D108, D115, D116). One place in main announces launch and waking from sleep, and features register checks with it; the block lists are the first. Registering runs nothing: a check runs at the next trigger. Waking comes from the system: logind's `PrepareForSleep` on the system bus, through `gio`, on Linux, accepted only from logind's own bus name; the workspace's wake notification on macOS. With no system bus on Linux, or once it is lost, no wake comes: the browser runs on with wake checks off, and launch checks still run. No timer.
+- **The trust switch** (D106, D154). Trust is one switch for the whole open web: untrusted (level 3) or trusted (level 2).
+  - Our own views are level 1, and nothing can be switched into it: trusting never gives a page a channel to the browser.
+  - The browser starts untrusted at every launch, and the switch is never stored.
+  - Each web page's view takes its rules and its store from the switch once, when it is made. No trust change happens inside a living view.
+- **The shield** (D130, D154, D171). It is a bar button right of the address field. It is filled while blocking is on (untrusted), empty when trusted, and has no colour. A click flips the switch. It never hides, is never greyed out, and has no hold, since it changes only when the user clicks it.
+- **A flip ends every web page** (D154, D195).
+  - Each page is ended in the engine first, then its view is dropped. On Linux its web process is ended, so no request of the page's reaches the server after the flip. On macOS WebKit has no public call for this, so a page ends when its view is freed, about 60 ms later (Q33's count is open, `HOW.md`).
+  - The pages on screen load again at once, from the address the navigator holds, under the new setting. Every other row waits unloaded until it is selected.
+  - A pop-up goes with its opener.
+  - Our own views and downloads under way are left as they are. On macOS a paused download can't be resumed after a flip (B50).
+  - An open find bar closes, keeping its text.
+- **What the switch governs** (D107, D167, D168, D170, D182). Everything tied to the shield follows one rule (D182).
+  - **Untrusted**, each web page has a store of its own, in memory only (D46), shared with the pages it opens (D126). Its cookies, site data, sign-ins and icons go with the last view on that store: at the latest at the first of its row closing, the browser quitting and a flip. Its visits are never recorded. Ads and trackers are blocked.
+  - **Trusted**, every web page shares WebKit's own saved store (`web-data` in the data folder on Linux; WebKit's default store on macOS, where WebKit puts an app's). So trusted logins and site data survive a restart. A sign-in typed in a trusted box is kept until quit, for every trusted view. Icons are kept on disk. Visits are recorded. Nothing is blocked.
+  - **Kept apart.** Nothing of an untrusted store ever reaches the saved one, and sign-ins typed in one mode are never used in the other (Q24).
+- **The history** (D168). It is `history.toml` in the data folder. It begins with `version = 1`, and one `[[visit]]` table is appended per visit, never rewritten. A visit holds the address, the page's first non-empty title, and the time in UTC (RFC 3339, to the second).
+  - **A visit is** a top-level commit of an `http`, `https` or `file` page: a typed address, a link, Back, Forward, Reload, a redirect's end, or a saved row selected. Fragments and `pushState` aren't visits.
+  - **Bounds:** titles and addresses are bounded as the rows bound them.
+  - **Reading it:** the file is checked at launch and set aside if damaged. Nothing else reads it yet (Show History is later).
+- **Clearing what trusted pages kept** (D180, D188). Clear Browsing Data… has three parts, each cleared on its own:
+  - **The history:** its file, and the trusted icons with it.
+  - **Cookies and site data:** every kind WebKit keeps (local storage, IndexedDB, service workers and the rest), and the trusted sign-ins Mako keeps. Not the cache, and never HSTS, on either system.
+  - **The cache.**
+
+  A known limit on Linux: WebKitGTK's own session copy of an HTTP sign-in lasts until quit, so a trusted site already signed in is still answered after the clear (`HOW.md`).
+- **Ad and tracker blocking** (D102, D103, D110). Every web view made while untrusted has EasyList's and EasyPrivacy's rules, alongside the local-network guard's, and WebKit enforces them. A view made while trusted has the guard's only.
+  - **The lists** are downloaded from easylist.to by the browser itself, with the system's networking, in a session of its own that shares nothing with the web views (libsoup on Linux, Foundation's URL loading on macOS).
+    - A redirect to anything but HTTPS is refused, and a list's size is capped.
+    - No copy is in the build. At a first launch they are downloaded at once, and pages load unblocked until the first set is ready. From then on every living untrusted page is blocked from its next request.
+  - **Converting** is our own converter (`blocklist.md`, D110), written from the lists' documented syntax and WebKit's documented rule format.
+    - **Two lists:** the rules go into separate lists for blocking and for hiding, so each list's exceptions undo what they must (D163).
+    - **Pages and pop-ups:** a `$document` filter blocks the page itself (D156), and every exception naming documents is placed after the page blocks. `$popup` rules are converted to WebKit's pop-up type, and `$domain=` sites to an anchored top-page condition.
+    - **Redirects:** a `$redirect` filter that isn't `$important` becomes a plain block, and an `$important` one is skipped (D162).
+    - **A filter with no pattern** means any web address for its types (`^https?://`, and `^wss?://` for WebSockets; D125).
+    - **What is skipped:** a filter only where WebKit can't run it or the browser doesn't need it, each with its reason (the Brave principle).
+
+    What WebKit's rules can't block is measured in `docs/measurements-m4.md` (D102).
+  - **Compiling** is WebKit's, in a short-lived helper process: the browser's own program, started with `--compile-block-lists` (D137).
+    - A new set is used only once WebKit has accepted it (D120). The set in force stays if any of these happen: the download fails; the helper crashes, hangs until quit, or exits without an answer; WebKit refuses the rules; or the lists give no rules, or more than WebKit's 150,000 in one list.
+    - An empty set is never handed to WebKit.
+    - Nothing is shown when the set in force stays. D145's notice isn't built (`HOW.md`).
+  - **Staying current** (D103, D150, D153). The lists are checked at launch, on waking from sleep, at every page load, and when the settings page's Check for updates now is pressed.
+    - A list is due once the expiry its header states ("Expires: 4 days") has passed since its last good check. One with no readable expiry is due at every trigger.
+    - A due list is asked for with a conditional request. "Not changed" restarts its expiry.
+    - A changed list is compiled with the other list's text in force, and swapped into every living untrusted view, the new set added before the old is removed, so blocking never lapses.
+    - A failed check leaves the list due.
+    - One round runs at a time: a trigger during a round does nothing. Time passing alone is not a trigger (D57).
+  - **Kept across relaunch** in the `block-lists` folder (see Storage), so the next launch blocks from its first page. Rule sets the browser no longer uses are swept at launch, on both systems, each data folder in its own store (D175).
+- **Lifecycle triggers** (D108, D115, D116, D173). One place in main announces launch and waking from sleep, and features register checks with it. The block lists are the first.
+  - Registering runs nothing: a check runs at the next trigger.
+  - Waking comes from the system. On Linux it is logind's `PrepareForSleep` on the system bus, through `gio`, accepted only from logind's own bus name. On macOS it is the workspace's wake notification.
+  - With no system bus on Linux, or once it is lost, no wake comes. The browser runs on with wake checks off, and launch and page-load checks still run (D173).
+  - No timer.
 
 ### Pointer anchoring
-- **What's under the pointer stays still** (D127, D132, D140). While the pointer rests over anything on a page, clickable or not, content added or resized above it scrolls the page by the same amount, so the thing stays where it was on screen. In a scrolling panel it stays still whichever scrolled: content changing inside the panel scrolls the panel, content changing above the panel scrolls the page. An embedded frame is one thing on its page. Content below moves nothing, and the user's own scrolling, typing and pointer movement simply happen.
-- **The click guard** (D135, D140). A click lands only on what was under the pointer when it last stopped; if the page removed, replaced or wrapped that thing under a still pointer, the click is ignored. Any movement of the pointer, or the user's own scrolling, learns what's under it again. A page that has just loaded takes its first pointer report for the stop.
-- **How.** A script of ours, `assets/content/anchoring.js`, runs from the start of every document in every content view, never in a trusted view: the click guard in every frame, the anchoring in the top-level frame. It runs in the engine's isolated world (a named WebKitGTK script world; a named `WKContentWorld` on macOS), so the page can't see or reach it, and it has no channel to the browser: it only reads the page's layout, scrolls it, and stops pointer events. This is the one exception to D7's "nothing of ours in a web page". A hostile page can still defeat it in one known way (B48). Pointer anchoring only over what you'd click, beside the engine's own scroll anchoring, is planned for M5 (D158, pending approval).
+- **What's under the pointer stays still** (D127, D132, D140, D158). One script of ours keeps two anchors. It doesn't ask whether the engine anchors on its own.
+  - **Pointer anchoring.** While the pointer rests on something clickable, what's under it stays still: content added or resized above it scrolls the page by the same amount.
+    - **Clickable** means links, buttons and fields, editable regions, `label` and `summary`, media with controls, interactive ARIA roles, a `tabindex` of 0 or more, and an `onclick` attribute.
+    - **Not clickable:** containers (landmark roles, `tabindex="-1"`), images, embedded frames, and an element only because of its pointer cursor.
+    - **Web components:** something inside a clickable element counts as it, and the buttons inside an open shadow root count.
+  - **Our own scroll anchoring.** Otherwise (the pointer on plain text or off the page), the element being read stays still. It is chosen as the CSS scroll-anchoring spec chooses its anchor: none at the page's top, else the field being typed in, else the deepest element at the top of the view that isn't excluded. WebKit doesn't support `overflow-anchor`, so a page can't opt out (Q31, accepted).
+  - **Panels.** In a scrolling panel the thing stays still whichever scrolled.
+  - **What moves nothing:** content below the anchor. The user's own scrolling, typing and pointer movement simply happen.
+- **The click guard** (D135, D140). A click lands only on what was under the pointer when it last stopped.
+  - If the page removed, replaced or wrapped that thing under a still pointer, the click is ignored.
+  - Any movement of the pointer, or the user's own scrolling, learns what's under it again.
+  - A page that has just loaded takes its first pointer report for the stop.
+  - A row shown again takes back what was under a still pointer only at the exact place it left from, on the same element.
+  - On Linux the browser also holds a press back before the engine sees it, while the script's copy in that document says the press would land on something new (the widget guard, `makoGuard`, D184). So a page that rewrites itself with `document.open()` can't see the still click first. This isn't built on macOS (`HOW.md`).
+- **How.** A script of ours, `assets/content/anchoring.js`, runs from the start of every document in every content view, never in a trusted view: the click guard in every frame, and the anchoring in the top-level frame.
+  - It runs in the engine's isolated world (a named WebKitGTK script world; a named `WKContentWorld` on macOS), so the page can't see or reach it.
+  - It reads the page's layout, scrolls it, and stops pointer events. Its one message to the browser is the widget guard's, through a handler that exists only in its own world (D184).
+  - It acts only on the engine's own events, never on one the page made.
+  - A hostile page can still defeat it in one known way (B48).
 
 ### Everyday features
-- **Downloads** (D94, D101, D104).
-  - **Where.** A download goes to the system's Downloads folder; with none set, or one that doesn't exist, to `~/Downloads`, made if need be (D112). It is named from the site's suggested name, numbered on a clash ("name (1).txt"). A name that isn't a plain file name (`.`, `..`, empty) is saved as `download` (D123), and one too long for the file system keeps its extension, the rest shortened at a whole character and marked with "…" (D136).
-  - **The list.** The Downloads button never hides, and opens this run's downloads, newest first, below the bar's buttons; the bar's view is taller while it is open. Each shows its name, how much has arrived of how much, and whether it is running, paused, finished, failed or cancelled, as the engine reports it. A download can be cancelled on both systems, and paused and resumed on macOS; WebKitGTK has no resume. Kept in memory only: quitting clears it (D50). In M5 it becomes a small panel dropping from its button.
-  - **Interrupted** (D128). A download that ends with fewer bytes than the site promised is never shown finished: on macOS it shows paused, with Resume, from WebKit's resume data; on Linux, failed. A cancelled download's partial file is left as WebKit leaves it (D113).
-  - **The link menu on macOS** (D142, D160). WebKit's own Download Linked File, Download Image and Download Media do nothing on macOS without a private call, so they are ours, under WebKit's titles and in WebKit's places: choosing one has WebKit ask for its partner "Open … in New Window", and the browser downloads that request instead, judged by the request policy (D20) like a clicked link, with no new row. A download item without its partner is removed. Public calls only. On Linux the menu's download items are WebKit's own.
-- **Dialogs** (D114, D152, D159). Alert, confirm, prompt and the HTTP sign-in box show as the engine shows them, with or without a click. On Linux WebKitGTK draws them inside the page's own view. On macOS, where WebKit leaves them to the app, the browser draws them inside the page's own view too: a panel of ours over the page, the page dimmed under it, headed by the host of the frame that asked ("This page" when it has none), made of AppKit's standard controls. A hidden row's dialog stays with its page, unseen until the row is shown; the rest of the browser stays usable. The panel keeps the keys, presses, drops and force clicks it doesn't use from the page; the page may still see the pointer move under it, through WebKit's own tracking. A page's dialog ends when a navigation starts in its view, a new page commits, or its web process ends, but not when a load fails; a sign-in box ends with its load (another navigation's start, a failure, the commit, or the process ending). An ended dialog is answered as cancelled, once. A sign-in's password is kept by WebKit in the view's store, in memory, until the view goes (D152; G28).
-- **Clipboard** (D95, D122). Copy and paste work between pages, the terminal and the operating system. A page writes to the clipboard only during the user's own action (a click or a key press, the engine's user activation), and reads it only when the user pastes. On macOS, until M5's menus, copying and pasting are by the right-click menu (B40).
+- **Find, zoom and printing** (D139). These are WebKit's own: the engine finds, highlights, zooms and prints, and the system shows its print dialog.
+  - **Find.** A find bar of ours hangs from the bar over the top right of the page, on both systems. macOS's own find bar isn't public (D160). It has a field, a count, Previous, Next and Close.
+    - On Linux the count says how many matches there are ("3 matches", "More than 1000 matches", "No matches"), not which one is current. WebKitGTK gives a count only (D189). On macOS WebKit gives no count, so the bar says "No matches" or nothing.
+    - The bar keeps the keyboard until a click elsewhere or the address key.
+  - **Zoom** steps through Chrome's and Safari's levels, from half to three times. Each page has its own level while it lives, which isn't saved. A new page starts at the Default zoom setting.
+  - **Printing** opens the system's print dialog for the active page.
+- **Downloads** (D94, D101, D104, D172).
+  - **Where.** A download goes to the Downloads folder setting, or else the system's Downloads folder; with none set, or one that doesn't exist, to `~/Downloads`, made if need be (D112). A set folder missing when a download starts sends it to the system's folder.
+  - **Its name** comes from the site's suggested name, numbered on a clash ("name (1).txt"). A name that isn't a plain file name (`.`, `..`, empty) is saved as `download` (D123). One too long for the file system keeps its extension, the rest shortened at a whole character and marked with "…" (D136).
+  - **The panel.** The Downloads button never hides. It opens a panel about 380 by 240 pixels, dropping from the button over the page, which isn't moved. The panel lists this run's downloads, newest first. Each shows its name, a progress bar, how much has arrived of how much, and whether it is running, paused, finished, failed or cancelled, as the engine reports it.
+    - **Buttons:** Pause, Resume and Cancel are always there, greyed when they don't apply. A download can be cancelled on both systems, and paused and resumed on macOS (WebKitGTK has no resume).
+    - **Closing it:** a press outside, Escape (which returns the keyboard to the button), the window losing focus, a dialog, or full screen.
+    - **Kept** in memory only: quitting clears it (D50).
+  - **Interrupted** (D128). A download that ends with fewer bytes than the site promised is never shown finished. On macOS it shows paused, with Resume, from WebKit's resume data. On Linux it shows failed. A cancelled download's partial file is left as WebKit leaves it (D113).
+  - **The link menu on macOS** (D142, D160). WebKit's own Download Linked File, Download Image and Download Media do nothing on macOS without a private call, so they are ours, under WebKit's titles and in WebKit's places.
+    - Choosing one has WebKit ask for its partner "Open … in New Window", and the browser downloads that request instead, with no new row. The request policy (D20) judges it like a clicked link.
+    - A download item without its partner is removed.
+    - Public calls only.
+    - On Linux the menu's download items are WebKit's own, judged by the request policy too.
+- **Dialogs** (D114, D152, D159, D164). Alert, confirm, prompt, the leave-page question and the HTTP sign-in box show whether or not the page had a click.
+  - **Drawn by us** inside the page's own view, on both systems: a box of the system's standard controls over the page, the page dimmed under it, headed by the host of the frame that asked ("This page" when it has none; on Linux, the page's host for a frame's dialog). It is drawn with GTK's on Linux and AppKit's on macOS. In M6 it becomes one page of ours on both systems (D186).
+  - **Only its page is held.** A hidden row's dialog stays with its page, unseen until the row is shown, and dims only its own page. The rest of the browser stays usable. The box keeps keys, presses and drops from the page.
+  - **Its text** is capped at 2,000 characters. Long unbroken stretches are broken for showing, after the last space or `/` in each 100 characters, or else at 100.
+  - **When it ends.** A page's dialog ends when the user starts a navigation in its view (Reload, Back, Forward, a typed address; not Stop), when a new page commits, or when its web process ends, but not when a load fails. A sign-in box ends with its load. An ended dialog is answered as cancelled, once.
+  - **Kept sign-ins** (D152, D182). A name and password typed in a sign-in box are kept in memory, never written, and answer the next request for the same protection space with no box: trusted ones until quit, in any trusted view; untrusted ones only on their page's store, until it goes. Within one view WebKit itself also sends a kept sign-in to the signed-in page's folder and below, whatever the realm (F5, WebKit's own). Saving passwords is M6.
+- **Clipboard** (D95, D122). Copy and paste work between pages, the terminal and the operating system. A page writes to the clipboard only during the user's own action (a click or a key press, the engine's user activation), and reads it only when the user pastes. On macOS the Edit menu's keys work everywhere.
 - **Uploads** (D100). A page's file input opens the operating system's file picker, the engine's own, and only the chosen files reach the page.
 - **Dragging out** (D99). Text, links and images dragged out of a page reach other programs as the engine offers them.
 - **Drops.**
-  - **On a loaded page** (D97, D144). A drop works only on an element of the page that takes it; anywhere else nothing happens and the page stays: the navigation WebKit would make to exactly the dropped address is refused, once. On Linux WebKitGTK never gives a page a dropped file, so a page gets dropped files on macOS only (D143). On macOS only a dropped file is caught, not a dropped link (wry gives only file paths).
-  - **On the launcher** (D118, D143, D147). A file, a link or an address dropped on it opens there, a folder as WebKit shows it; with several, the first opens in the launcher's row and each other in a new row after it. A `file:`, `data:` or `blob:` link dragged from one of our web pages is refused (on Linux; macOS can't tell where a drag came from).
-  - **Either half of a pair** takes drops, through the dimming (D148). The pane accepts drags that start inside it (D45). Drops onto the terminal are ignored (G20, M7).
+  - **On a loaded page** (D97, D144). A drop works only on an element of the page that takes it. Anywhere else nothing happens and the page stays: the navigation WebKit would make to exactly the dropped address is refused, once. On Linux WebKitGTK never gives a page a dropped file, so a page gets dropped files on macOS only (D143). A drop on a dialog is refused.
+  - **On the launcher** (D118, D143, D147). A file, a link or an address dropped on it opens there, and a folder as WebKit shows it on Linux (refused on macOS, D196). With several, the first opens in the launcher's row and each other in a new row after it. A `file:`, `data:` or `blob:` link dragged from one of our web pages is refused, on both systems.
+  - **On the bar:** see Addresses.
+  - **Any page of a row** takes drops, active or not (D148). The pane takes none from outside (D45, D185). Drops onto the terminal are ignored (G20, M7).
 
 ### Storage
-- **Site data.** Every page has its own site-data store, in memory only (D46), except a page opened by another page, which shares its opener's (D126). Nothing a page stores reaches the disk. Trusted views use a separate store that is never written to disk. Logins don't survive a restart or a closed page. Until M6, the browser saves and fills no passwords (D51). The `site-data` folder left by M2 builds is deleted at launch (D65).
-- **Own files.** They live in the folder `MAKO_DATA_DIR` names, or else in `org.makobrowser.mako` in Application Support on macOS (the bundle identifier: a plain `Mako` could be another product's) and in `~/.local/share/mako-browser` on Linux, and are not encrypted. A default folder from before the name, `untitled-browser`, is moved to the new one once at launch, if the new one isn't there yet; if the move fails, the old folder is used and the pane says so. The local-network rules compiled under the old identifier are then removed:
-  - `navigator.toml`, the rows and pages in the user's order (D44). A navigator file it can't read, or one whose ids are out of range (D79), is kept beside it as `navigator.toml.damaged-…` and the browser starts empty (D31).
-  - on Linux `content-rules`, the compiled local-network rules (on macOS WebKit keeps them);
-  - `block-lists`: `installed.toml`, naming the set of block rules in force and its rule count; `lists-<set>`, the lists' texts that set was built from, with `checks.toml`, each list's validators, last good check and stated expiry; and on Linux the compiled sets (on macOS WebKit keeps them). A new set gets a new number, so a crash while compiling can't damage the set in force.
+- **Site data.** Untrusted pages each have their own site-data store, in memory only (D46), except a page opened by another page, which shares its opener's (D126). Nothing an untrusted page stores reaches the disk. Trusted pages share WebKit's own saved store (D167). Our own views use a separate store that is never written to disk. The browser saves and fills no passwords until M6 (D51). The `site-data` folder left by M2 builds is deleted at launch (D65).
+- **Own files.** They live in the folder `MAKO_DATA_DIR` names, or else in `org.makobrowser.mako` in Application Support on macOS (the bundle identifier, since a plain `Mako` could be another product's) and in `~/.local/share/mako-browser` on Linux. They are not encrypted.
+
+  A default folder from before the name, `untitled-browser`, is moved to the new one once at launch, if the new one isn't there yet, and safely against two instances. If the move fails, the old folder is used and the pane says so. The local-network rules compiled under the old identifier are then removed.
+
+  The files:
+  - `navigator.toml`, the rows and pages in the user's order: version 4, rows of up to three, the launcher a kind of its own (D44, D177, D192). Versions 1–3 are converted as they are read, and written as version 4 at the next save. Some files are kept beside it as `navigator.toml.damaged-…`, and the browser starts empty (D31): one it can't read, one whose ids are out of range (D79), or one of a version it doesn't know.
+  - `settings.toml`, the settings (D180), version 1.
+  - `history.toml`, trusted visits (D168).
+  - on Linux `web-data`, WebKit's saved store for trusted pages: cookies, site data and cache, in WebKit's own formats. On both systems `web-data/icons` holds trusted pages' icons: WebKitGTK's favicon database on Linux, and the browser's own files on macOS. Untrusted icons are kept in memory only. On macOS the trusted store's data is where WebKit keeps an app's (under `~/Library`; unchecked which folders).
+  - on Linux `content-rules`, the compiled local-network rules (on macOS WebKit keeps them, in a store per data folder);
+  - `block-lists`: `installed.toml`, naming the set of block rules in force, its lists and their rule counts; `lists-<set>`, the lists' texts that set was built from, with `checks.toml`, each list's validators, last good check and stated expiry; and on Linux the compiled sets. A new set gets a new number, so a crash while compiling can't damage the set in force.
 
   Trust isn't stored (D154).
 - **When the navigator is saved:**
   - right after a user action that changes it;
   - when a navigation the user started commits;
-  - at quit;
-  - on a termination signal (SIGTERM, SIGINT or SIGHUP): on Linux from the first line of `main`; on macOS from the moment its signal sources are registered, an instant later, a signal in that instant being ignored (D58).
-  
+  - at quit, ⌘Q and the Mac's Quit menu item included;
+  - on a termination signal (SIGTERM, SIGINT or SIGHUP). On Linux this is from the first line of `main`. On macOS it is from the moment its signal sources are registered, an instant later; a signal in that instant is ignored (D58).
+
   A page's own title or address change is held in memory until the next save.
+
+### Favicons
+- **Icons** (D170). A pill shows its page's icon.
+  - **On Linux** it comes from WebKitGTK's favicon database, kept in `web-data/icons` for trusted pages, and pointed at a folder that can't exist for untrusted ones, so their icons stay in memory.
+  - **On macOS** WebKit fetches no icon by itself, so the address is read from the page's `<link rel=icon>`, else `/favicon.ico`. A hidden view on the page's own store and block lists loads it as an image, and its snapshot is the icon, drawn on the pane's background. So the block lists and the trust switch judge the icon as they judge the page's images.
+  - **Untrusted icons** are kept in memory only and go with the page's store. **Trusted icons** are kept on disk, and Clear history deletes them.
+  - A known limit: a trusted page opened offline loses its kept icon.
 
 ### The terminal
 - **Terminal.** The user's default shell runs in a pseudo-terminal (portable-pty) and is drawn with xterm.js.
-  - **Pastes.** A paste never runs anything. One containing a line break, or hidden, look-alike or control characters (other than tab), is refused with a notice (D11, D36).
+  - **Pastes** (D36). A paste never runs anything the shell hasn't chosen to run.
+    - Where the shell has turned bracketed paste on, the paste is sent bracketed, so a multi-line paste waits at the prompt. Where it hasn't, the paste is sent as it is, and its lines run.
+    - Hidden, look-alike and control characters (other than tab and line breaks) are removed, and look-alike spaces become normal spaces. The paste isn't refused.
+    - A paste over 1 MiB is refused, with a notice in the terminal.
   - **Drops.** Drops from outside are ignored. Accepting them, checked like pastes, is gate G20 (M7).
-  - **Closing.** Closing a terminal behaves like closing a desktop terminal window: everything attached to it is hung up, and deliberately detached programs keep running (D53). A shell that ends by itself closes its page, a shell that ended with an error gets a one-line notice, and an ended shell isn't replaced automatically.
+  - **Closing.** Closing a terminal behaves like closing a desktop terminal window: everything attached to it is hung up, and deliberately detached programs keep running (D53). A shell that ends by itself closes its page, and a shell that ended with an error gets a notice. An ended shell isn't replaced automatically.
+  - **The keyboard.** A terminal takes the keyboard once ready only if its view still has it, and never from an open panel, popup or find bar.
 
 ## Source and build
 
-- **Four parts** (D62). `src/main.md`, `src/ui.md`, `src/viewer.md` with the block lists' converter in `src/blocklist.md`, and the wrapper as `src/wrapper/mod.md`, `linux.md`, `macos.md` and `unix.md`. `src/lib.md` is the library's root and `src/testlog.md` the test log. The UI and the viewer have their unit tests in `ui.tests.md`, `viewer.tests.md` and `blocklist.tests.md`; main has unit tests of its lifecycle triggers, of when a list is due and of moving the data folder from before the name in `main.tests.md` (D116), and the rest of main and the wrapper are tested through the integration suite.
-- **The converter's licence** (D110). `src/blocklist.md`, and its tangled form, stay under the MPL-2.0, file by file, which is why the converter is a module of its own. How the project's own licence and the MPL files go together is G25.
-- **Literate source** (D52, D63). Every Rust module is a Markdown file. `build.rs` runs the tangler (`tangle/tangle.rs`), which joins each file's ```` ```rust ```` blocks into a git-ignored `tangled/` folder; line N of the generated file is line N of the Markdown. Every block is one complete item, or a few closely related ones read under one reason, so each document puts its blocks in reading order. Long functions are split into named subfunctions, one block each. Every test says what it proves and what breakage would make it fail. A `.tests.md` file is compiled only for tests, never into the browser users get. The files that stay `.rs` are `build.rs`, `tangle/tangle.rs`, the two crate roots in `src/roots/`, the test crates in `tests/`, and the two examples in `examples/`, a drag source and a drop target in another program, both for the integration tests.
+- **Four parts** (D62).
+  - **The files:** `src/main.md`; `src/ui.md`; `src/viewer.md`, with the block-list converter in `src/blocklist.md`; and the wrapper as `src/wrapper/mod.md`, `linux.md`, `macos.md` and `unix.md`. `src/lib.md` is the library's root and `src/testlog.md` the test log.
+  - **Unit tests:** the UI, the viewer and the converter in `ui.tests.md`, `viewer.tests.md` and `blocklist.tests.md`. Main's are in `main.tests.md`: its lifecycle triggers, when a list is due, the sweep of unused lists, and moving the data folder from before the name (D116). The wrapper's pure parts are in `wrapper/mod.tests.md` and `linux.tests.md`.
+  - **The integration suite** tests the rest of main and the wrapper.
+- **The licence** (D161). MIT OR Apache-2.0, at the user's choice (`LICENSE`, `LICENSE-MIT`, `LICENSE-APACHE`). Every file is the project's own.
+- **Literate source** (D52, D63). Every Rust module is a Markdown file.
+  - **Tangling:** `build.rs` runs the tangler (`tangle/tangle.rs`), which joins each file's ```` ```rust ```` blocks into a git-ignored `tangled/` folder. Line N of the generated file is line N of the Markdown.
+  - **Blocks:** every block is one complete item, or a few closely related ones read under one reason, so each document puts its blocks in reading order. Long functions are split into named subfunctions, one block each.
+  - **Tests:** every test says what it proves and what breakage would make it fail. A `.tests.md` file is compiled only for tests, never into the browser users get.
+  - **What stays `.rs`:** `build.rs`, `tangle/tangle.rs`, the two crate roots in `src/roots/`, the test crates in `tests/`, and the two examples in `examples/` (a drag source and a drop target in another program, both for the integration tests).
 - **Guarding against honest mistakes** in the Markdown (D61). This doesn't cover deliberate evasion.
   - **The tangler** refuses doc comments in code, code meant only for tests in a module, symlinked tests files, and near-miss `rust` labels.
   - **A test** checks every real source with pulldown-cmark (a test-only dependency), under CommonMark and GFM. The code the parser shows as Rust must be exactly the code the tangler compiles, with no HTML.
-- **Checks of the source.** `tests/complete_items.rs` holds every block to D63; `tests/no_bridge.rs` fails if a content view gains a bridge; `tests/no_timers.rs` fails if the shipped browser waits on a clock (reading the steady clock to compare two moments is allowed, D138). `tests/mutants.sh` runs cargo-mutants on the tangled code: the library under its unit tests, or main and the Linux wrapper under chosen integration scenarios. A caught mutant counts as showing a check can fail (D74). `tests/blocklists.sh` compares the converter's rules for today's lists with Brave's, and `tests/measure/` re-runs the M4 measurements.
+- **Checks of the source.**
+  - `tests/complete_items.rs` holds every block to D63.
+  - `tests/no_bridge.rs` fails if a content view gains a bridge, a custom scheme, or any script-message handler but `makoGuard` and `makoBackground`, each only in an isolated world (D184).
+  - `tests/no_timers.rs` fails if the shipped browser waits on a clock. Reading the steady clock to compare two moments is allowed (D138).
+  - `tests/no_colour.rs` fails if any shipped page of ours names a colour that isn't grey (the colour rule).
+  - `tests/no_devtools.rs` fails if the developer tools can be reached in a plain build.
+  - `tests/one_name_once.rs` fails if the integration harness defines a top-level name twice.
+  - `tests/mutants.sh` runs cargo-mutants on the tangled code: the library and the converter under their unit tests, main's unit tests, or main and the Linux wrapper under chosen integration scenarios. A caught mutant counts as showing a check can fail (D74).
+  - `tests/blocklists.sh` converts today's lists and checks the rules, with WebKit's own reading of them.
+  - `tests/measure/` re-runs the measurements.
+- **The integration suite** (`tests/integration/run.py`) can run several scenarios at a time (`--jobs`; the default is the smaller of 4 and the machine's cores). Load-sensitive scenarios run alone.
 - **No timers in our own code.** The shipped browser waits only on events. Vendored third-party code, such as xterm.js, is left as it is.
-- **Test hooks.** The environment variables the integration tests drive the browser with (`MAKO_TEST_*`, among them the stand-in for easylist.to and the lists' clock, `MAKO_EXIT_AFTER_MS`, `MAKO_START_URL`) exist only in builds with the Cargo feature `test-hooks`. Their timers exist only there too, as do the terminal's `screen()` probe, the event log (`MAKO_TEST_LOG`), the wrapper's `wake_at`, and WebKitGTK's fake camera and microphone (`MAKO_TEST_MOCK_CAPTURE`, Linux only, D75). `MAKO_DATA_DIR` is a real setting, and the compile helper is in every build.
+- **Test hooks.** The environment variables the integration tests drive the browser with (`MAKO_TEST_*`, among them the stand-in for easylist.to and the lists' clock, `MAKO_EXIT_AFTER_MS`, `MAKO_START_URL`) exist only in builds with the Cargo feature `test-hooks`. These exist only there too:
+  - their timers;
+  - the terminal's `screen()` probe and the pane's drag driver (`pane-drag.js`);
+  - the event log (`MAKO_TEST_LOG`);
+  - the wrapper's `wake_at`;
+  - WebKitGTK's fake camera and microphone (`MAKO_TEST_MOCK_CAPTURE`, Linux only, D75).
+
+  `MAKO_DATA_DIR` is a real setting, and the compile helper is in every build.
 
 ## Components
 
@@ -138,19 +386,21 @@ A typed address shows the parts working together. The UI reads it from the addre
 | Rust | Application language |
 | wry | Embeds the engine's views: navigation hooks, new-window hooks, download hooks, drag and drop, storage, per-view message channels |
 | tao | Window, keyboard events |
-| WKWebView (macOS; 13 or later from M5, D155) / WebKitGTK 2.40 or later (Linux, D68) / WebView2 (Windows, not built) | Engine, provided and patched by the operating system; also compiles and enforces the content rules |
-| objc2, objc2-foundation, objc2-web-kit, objc2-app-kit, block2 (macOS) | The WebKit and AppKit calls wry doesn't make: the front piece in front of wry's delegates (D124), content rules, downloads, dialogs, the link menu, list downloads with Foundation's URL loading, and the wake notification |
+| WKWebView (macOS 13 or later, D155) / WebKitGTK 2.40 or later (Linux, D68) / WebView2 (Windows, not built) | Engine, provided and patched by the operating system; also compiles and enforces the content rules, finds, zooms and prints |
+| objc2, objc2-foundation, objc2-web-kit, objc2-app-kit, block2 (macOS) | The WebKit and AppKit calls wry doesn't make: the front piece in front of wry's delegates (D124), content rules, downloads, dialogs, the link menu, icons, the outline and dividers, list downloads with Foundation's URL loading, and the wake notification |
+| muda (macOS) | The menu bar (D180, D191) |
 | dispatch2 (macOS) | Termination signals (D69) |
-| gtk, webkit2gtk (Linux) | The view container and the WebKitGTK calls wry doesn't make; `gio`, through gtk, hears logind's wake (D108) |
+| gtk, webkit2gtk (Linux) | The view container, the dialogs' widgets, and the WebKitGTK calls wry doesn't make; `gio`, through gtk, hears logind's wake (D108) |
+| javascriptcore-rs (Linux) | Reads the widget guard's messages (D184), already in the tree through webkit2gtk |
 | soup3 (Linux) | Downloads the block lists (libsoup, already in the tree through WebKitGTK) |
-| Brave's adblock-rust 0.13.5 converter, taken into `src/blocklist.md` (MPL-2.0, D110) | Converts EasyList and EasyPrivacy to WebKit's content rules; not a package |
 | idna | The converter's punycode site names, already in the tree through `url` |
 | dirs | The system's Downloads folder and data folder |
-| portable-pty | Runs each shell in a pseudo-terminal |
+| portable-pty, filedescriptor | Run each shell in a pseudo-terminal, and wait on it |
 | xterm.js | Draws each terminal inside its view |
 | psl | The public suffix list, for the emphasized domain (D35) |
-| toml | `navigator.toml` (D28) and the block lists' records |
-| HTML / CSS | Navigation bar, menu pane, launcher, notices |
+| toml | `navigator.toml` (D28), `settings.toml`, `history.toml` and the block lists' records |
+| base64 | Icons for the pills; bytes to the terminal's page |
+| HTML / CSS | The bar, the rows pane, the launcher, the panels and popup, the find bar, the settings page, the error page |
 | pulldown-cmark, syn, quote, memchr, regex | Tests only (D61, D70) |
 
 ## Intended map
@@ -164,6 +414,7 @@ flowchart TD
     lifecycle["Lifecycle triggers: launch, waking<br/>M4"]
     lists["Block lists: checking, downloading, the compile helper, the set kept<br/>M4"]
     trust["The trust switch: views made by it, a flip ends every web page<br/>M4"]
+    commands["The browser's commands; settings in force<br/>M5"]
   end
   subgraph Wrapper
     wrap["View building and platform code, termination signals: Linux, macOS<br/>M1"]
@@ -171,32 +422,37 @@ flowchart TD
     full["Full screen, each engine's way<br/>Simplify"]
     popview["New pages' views, built on their opener<br/>M4"]
     downloads["Downloads: the folder, names, following each, pause and resume<br/>M4"]
-    dialogs["macOS dialogs drawn in the page's view<br/>M4"]
+    dialogs["Dialogs drawn in the page's view<br/>macOS M4; Linux M5"]
     menu["macOS link menu's download items<br/>M4"]
     fetch["Downloading a file with the system's networking<br/>M4"]
     wake["The system's word of waking: logind, NSWorkspace<br/>M4"]
+    saved["The saved store; kept sign-ins by trust<br/>M5"]
+    menus["Menus: the Mac's menu bar (muda), Linux's ☰ menu<br/>M5"]
+    shared["Dialogs as one page of ours; the dividers and the outline shared<br/>M6"]
     windows["Windows (WebView2)<br/>M10"]
   end
   subgraph UI
     layout["Layout and divider<br/>M1"]
     ipc["Message checking<br/>M1"]
     chrome["Navigation bar: address field, notices<br/>M1"]
-    pane["Menu pane<br/>M2"]
+    pane["Rows pane<br/>M2"]
     nav["Page navigator and navigator.toml<br/>M2"]
-    rows["Rows, split view, focus, empty view<br/>M3"]
+    rows["Rows, split view, focus, empty view<br/>M3; three per row M5"]
     launcher["The launcher<br/>M4"]
     dlist["Downloads button and list<br/>M4"]
     shield["The shield<br/>M4"]
-    keys["Keyboard shortcuts; find in page, zoom, printing<br/>M5"]
+    keys["Keys and opening behind; find, zoom, printing<br/>M5"]
+    active["The active viewer shown<br/>M5"]
+    drag["Dragging pills and rows on the pointer's events<br/>M5"]
     icons["Favicons in pills<br/>M5"]
-    menus["Native menus (muda)<br/>M5"]
-    barnew["New and Home on the bar<br/>M5"]
-    field["Notices out of the address field; a link dropped on it opens<br/>M5"]
-    dpanel["The downloads list as a small panel<br/>M5"]
-    trustdata["Trusted mode's cookies and history (G28)<br/>M5"]
+    barnew["The bar's order: New, Home, the shield and Downloads<br/>M5"]
+    field["Error pages and the notice icon; drops on the bar<br/>M5"]
+    dpanel["The downloads panel<br/>M5"]
+    trustdata["Trusted mode's store and history; Clear Browsing Data<br/>M5"]
+    settings["The settings page and settings.toml<br/>M5"]
     prompts["Permission prompts<br/>M6"]
     folders["Folder management<br/>M8"]
-    rearrange["Leaving a pair by dragging; where new rows go<br/>M8"]
+    rearrange["Where new rows go<br/>M8"]
     queue["The queue<br/>M8"]
     search["Local search<br/>M9"]
   end
@@ -204,15 +460,15 @@ flowchart TD
     content1["Content view and its store<br/>M1; a store per page M3"]
     guard["Local-network guard, content rules and address checks<br/>M1"]
     pty["Shell bridge (portable-pty)<br/>M2"]
-    paste["Paste guard<br/>M2"]
+    paste["Paste guard<br/>M2; bracketed and cleaned M5"]
     term["Terminal view (xterm.js)<br/>M2"]
-    convert["Block-list converter (Brave's)<br/>M4"]
+    convert["Block-list converter<br/>M4; our own M5"]
     anchor["Pointer anchoring and the click guard<br/>M4"]
     clip["Clipboard, uploads, dragging out: the engine's<br/>M4"]
     drops["Drops onto pages and the launcher<br/>M4"]
-    anchor5["Pointer anchoring over what you'd click, beside the engine's<br/>M5"]
+    anchor5["Our own scroll anchoring; the widget guard<br/>M5"]
     secrets["Secrets manager (D48)<br/>M6"]
-    termdrops["Drops onto the terminal; the middle-click guard; better pastes; terminal links<br/>M7"]
+    termdrops["Drops onto the terminal; the middle-click guard; terminal links<br/>M7"]
     markdown["Markdown files; what local file pages may reach<br/>M9"]
   end
 
@@ -272,20 +528,38 @@ flowchart TD
   rows --> trust
   chrome --> shield
   trust --> shield
-  core --> keys
-  rows --> keys
-  rows --> icons
+  core --> commands
+  rows --> commands
+  commands --> keys
+  commands --> menus
   core --> menus
+  rows --> active
+  layout --> active
+  rows --> drag
+  pane --> drag
+  rows --> icons
+  trust --> icons
   chrome --> barnew
   launcher --> barnew
+  shield --> barnew
   chrome --> field
+  drops --> field
   dlist --> dpanel
-  trust --> trustdata
-  content1 --> trustdata
+  trust --> saved
+  content1 --> saved
+  saved --> trustdata
+  dialogs --> saved
+  menus --> trustdata
+  commands --> settings
+  ipc --> settings
   anchor --> anchor5
+  dialogs --> shared
+  layout --> shared
+  active --> shared
   chrome --> prompts
   content1 --> prompts
   content1 --> secrets
+  saved --> secrets
   term --> termdrops
   paste --> termdrops
   content1 --> markdown
@@ -295,7 +569,7 @@ flowchart TD
 
 ## Built map
 
-M1, M2, M3, Simplify and M4 are earned on Linux. On macOS the browser builds, passes its unit tests, and has been through the manual checklist, with the gaps `HOW.md` lists; whether the milestones are earned there is `HOW.md`'s to record. The built nodes are these:
+M1, M2, M3, Simplify and M4 are earned on Linux, and M4 is earned on macOS too (the Human, 2026-11-22). Whether M1–Simplify are earned on macOS is `HOW.md`'s to record. M5's nodes aren't shown here: M5 waits on the Human's ruling (`HOW.md`). The built nodes are these:
 
 ```mermaid
 flowchart TD
@@ -311,7 +585,7 @@ flowchart TD
     full["Full screen, each engine's way<br/>Simplify"]
     popview["New pages' views, built on their opener<br/>M4"]
     downloads["Downloads: the folder, names, following each, pause and resume<br/>M4"]
-    dialogs["macOS dialogs drawn in the page's view<br/>M4"]
+    dialogs["Dialogs drawn in the page's view<br/>macOS M4"]
     menu["macOS link menu's download items<br/>M4"]
     fetch["Downloading a file with the system's networking<br/>M4"]
     wake["The system's word of waking: logind, NSWorkspace<br/>M4"]
@@ -320,7 +594,7 @@ flowchart TD
     layout["Layout and divider<br/>M1"]
     ipc["Message checking<br/>M1"]
     chrome["Navigation bar: address field, notices<br/>M1"]
-    pane["Menu pane<br/>M2"]
+    pane["Rows pane<br/>M2"]
     nav["Page navigator and navigator.toml<br/>M2"]
     rows["Rows, split view, focus, empty view<br/>M3"]
     launcher["The launcher<br/>M4"]
@@ -333,7 +607,7 @@ flowchart TD
     pty["Shell bridge (portable-pty)<br/>M2"]
     paste["Paste guard<br/>M2"]
     term["Terminal view (xterm.js)<br/>M2"]
-    convert["Block-list converter (Brave's)<br/>M4"]
+    convert["Block-list converter<br/>M4"]
     anchor["Pointer anchoring and the click guard<br/>M4"]
     clip["Clipboard, uploads, dragging out: the engine's<br/>M4"]
     drops["Drops onto pages and the launcher<br/>M4"]
@@ -394,27 +668,29 @@ flowchart TD
   trust --> shield
 ```
 
-Every built node and edge appears in the intended map.
+Every built node and edge appears in the intended map. Node labels name the milestone that earned each node's built part; the intended map's labels add what later milestones bring.
 
 ## v1
 
-v1 is the version ready for public release: Working (M3) plus M4–M9. The everyday features every browser has come first, so they're designed into the window together (M4 wrapper side, M5 UI side, M6 viewer side). Then the niche, the reasons this browser exists, split by the part of the code each touches most:
-- **M7, the terminal:** drops onto it, a guarded middle-click route into it, better pastes, and opening a terminal's link in a page.
-- **M8, the navigator:** folders, leaving a pair by dragging a pill out, where new rows go, and the queue.
+v1 is the version ready for public release: Working (M3) plus M4–M9. The everyday features every browser has come first, so they're designed into the window together: M4 the wrapper side, M5 the UI side, M6 the viewer side, which opens with the refactor that shares the dialogs, the dividers and the outline between the systems (D186). Then come the niche, the reasons this browser exists, split by the part of the code each touches most:
+- **M7, the terminal:** drops onto it, a guarded middle-click route into it, and opening a terminal's link in a page.
+- **M8, the navigator:** folders, where new rows go, the queue, and bookmarks if G31 places them there.
 - **M9, local content:** Markdown files, what local file pages may reach, and local search.
 
-M10 (what the window research doesn't fold into M4, and Windows) is not part of v1 (the Human, 2026-11-14). The niche milestones' plan is written when M4–M6 are done.
+M5.5 (the Chromium probe) and M10 (what the window research doesn't fold into M4, and Windows) are not part of v1. The niche milestones' plan is written when M4–M6 are done.
 
 ## Beyond v1
 
 These are not mapped and not assigned to a milestone:
 
-- Settings, each approved case by case (D22).
-- A branching history (D50).
+- More settings, each approved case by case (D22, D180): which block lists, the terminal's shell and font size, the secrets manager's own.
+- Show History, and a branching history (D50, D168).
+- Bookmarks, until G31 places them.
 
 Excluded from v1 by decision:
 - tabs (D5);
 - extensions (D6);
 - sync and accounts (D15);
 - a collapsible navigation bar (D16);
-- a second chrome layout (D157).
+- a second chrome layout (D157);
+- searching from the address field (D180).
