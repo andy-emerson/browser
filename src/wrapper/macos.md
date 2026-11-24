@@ -20,10 +20,11 @@ The whole file, as of M5 part 2's `640cda9`, was built on a Mac (the
 record's requests 66 to 69, 2026-11-23: it built, and `cargo test` and
 Clippy passed, request 68). So "unchecked" below means built and not
 yet seen working on a Mac; a note says so where something was seen.
-The parts written after `640cda9` (M5's review fixes: "Opened behind
-only after a press", the full-screen view following WebKit's window,
-the overlays' accessibility, the bar's menu without web search, the
-outline below the raised views) are unbuilt.
+The parts written after `640cda9` are unbuilt: M5's review fixes
+("Small helpers", the outline below the raised views and `raise`,
+"Opened behind only after a press", the full-screen view following
+WebKit's window and the dialog shield following the view, the overlays'
+accessibility hits, the browser's own menus without web search).
 
 The browser needs macOS 13 (Ventura) or later (D155): this file uses
 what macOS 13 has without asking whether it is there (the full-screen
