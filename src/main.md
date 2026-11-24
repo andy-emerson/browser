@@ -4258,7 +4258,10 @@ impl Browser {
                     self.push_bar("");
                 }
             }
-            wrapper::FullScreen::Refused => self.arrange(),
+            wrapper::FullScreen::Refused => {
+                let held = self.running.get(id).is_some_and(|r| wrapper::has_keyboard(r.view()));
+                self.arrange_for(held);
+            }
         }
     }
 }
