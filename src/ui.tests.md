@@ -7581,6 +7581,11 @@ fn a_link_opens_behind_once_per_press_that_could_open_it() {
     assert!(seen.take(), "a middle press");
     seen.saw(System::Mac, Button::Keyboard, with("cmd"));
     assert!(seen.take(), "⌘-Return");
+    for _ in 0..10 {
+        seen.saw(System::Mac, Button::Left, with("cmd"));
+    }
+    assert!(seen.take() && seen.take(), "ten ⌘-clicks that opened nothing leave two in hand");
+    assert!(!seen.take(), "and no more");
 }
 ```
 

@@ -4853,7 +4853,15 @@ isn't none, and spends one (`take`), so each press opens at most one
 link, and two quick ⌘-clicks open both even if the engine reports the
 first after the second press. The view's page being replaced (its main
 frame's commit) sets it back to none too (`clear`), so a press left
-unspent on one page can't be spent by the next. No time is kept (D57).
+unspent on one page can't be spent by a page that replaces it. The count
+is held to `MAX_PRESSES_IN_HAND` (two): enough for two quick ⌘-clicks
+reported late, while a run of ⌘-clicks that open nothing (a web app's
+⌘-click to select, say) leaves the page at most two opens to spend.
+Limits, stated: a page that isn't replaced (a single-page app changing
+its address in place, or a page the user simply left for the bar) keeps
+its unspent presses until the next ordinary press or key in it; within
+that, a page can open at most two rows of its own. No time is kept
+(D57).
 
 ```rust
 #[derive(Debug, Default)]
@@ -4861,9 +4869,11 @@ pub struct PressSeen {
     count: std::cell::Cell<u32>,
 }
 
+pub const MAX_PRESSES_IN_HAND: u32 = 2;
+
 impl PressSeen {
     pub fn saw(&self, system: System, button: Button, mods: Mods) {
-        let count = if opens_behind(system, button, mods) { self.count.get().saturating_add(1) } else { 0 };
+        let count = if opens_behind(system, button, mods) { (self.count.get() + 1).min(MAX_PRESSES_IN_HAND) } else { 0 };
         self.count.set(count);
     }
 
