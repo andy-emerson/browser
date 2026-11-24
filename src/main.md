@@ -28,7 +28,10 @@ The document reads in this order:
 - **starting** the browser, the **lifecycle triggers** that announce
   launch and waking from sleep to the checks registered with them, and
   **the event loop**, which passes each event to its handler;
-- **handling** messages from the bar, the pane and the pages' views;
+- **handling** messages from the bar, the pane, the downloads panel, the
+  popup, the find bar, the settings page and the pages' views, and the
+  **commands** (the keys and the menus), with find, zoom and printing,
+  the settings, the trust switch and the block lists;
 - **applying** a change to the rows, **opening** a page's view, and
   **loading** what the user asked for;
 - placing the views and the focus (**arranging**), the divider and **full
@@ -932,7 +935,6 @@ registered, each given the context and the trigger.
 
 ```rust
 impl<C> Lifecycle<C> {
-    #[allow(clippy::new_without_default)]
     fn new() -> Lifecycle<C> {
         Lifecycle { checks: Vec::new() }
     }
@@ -4451,8 +4453,9 @@ other row waits unloaded until it is selected, as any row without a view
 does. Every web view goes together, so a pop-up and its opener, which
 share a web process, both go. A new page's view built and not yet given a
 row (`born`) is given its row first (`take_born`), so that it is ended
-too. Our own views (the bar, the pane, the launcher, a terminal) are left
-as they are, and so is a download under way: it isn't a page's. The
+too. Our own views (the bar, the pane, the downloads panel, the popup,
+the find bar, the launcher, a terminal, the settings page) are left as
+they are, and so is a download under way: it isn't a page's. The
 shield changes only when the user clicks it: there is no hold, and it is
 never greyed out, whatever is focused.
 
@@ -6614,8 +6617,8 @@ views (the bar, the pane, a launcher, or a terminal as it is built) to load
 it, which the view must refuse (D7), so the tests can check that each
 refuses to leave its page. Without the hook, nothing is loaded.
 
-The bar, the pane, the downloads panel and a launcher are told once their page has said it is
-ready (`ready_once`), the first time it does, which also records that it is.
+The bar, the pane, the downloads panel, the popup, a launcher and the
+settings page are told once their page has said it is ready (`ready_once`), the first time it does, which also records that it is.
 Told before, the view would start the refused load in place of its own
 page's, which then never loads: the view would refuse and stay blank, and
 the launcher's button would never show. Being ready matters to the test

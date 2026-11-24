@@ -20,10 +20,13 @@ what it means:
    what the selected row holds into a rectangle for each view
    (`arrange`), and turns a drag of a divider into its new place
    (`edge_at`).
-4. **The messages** from the navigation bar and the menu pane are parsed
-   into a closed set before main acts on them (`parse`, `parse_pane`,
-   `parse_launcher`). A
-   terminal's messages are the viewer's (`viewer.md`), read the same way.
+4. **The messages** from the browser's own views (the navigation bar, the
+   rows pane, the launcher, the downloads panel, the popup, the find bar,
+   the settings page and the error page) are parsed into a closed set
+   before main acts on them (`parse`, `parse_pane`, `parse_launcher`,
+   `parse_downloads`, `parse_popup`, `parse_find`, `parse_settings`,
+   `parse_error_page`). A terminal's messages are the viewer's
+   (`viewer.md`), read the same way.
 5. **The state sent back** to the bar and the pane is what they display
    (`ChromeState`, `PaneState`). `Ui` holds the rows with the rest of what
    the user controls (the pane, the dividers' split, the pane's notice, the
@@ -1451,7 +1454,7 @@ than the alternative: the subtractions below would otherwise underflow, and
 the content view could be given a zero size. This relies on the minimum
 being larger than the fixed sizes it is reduced by: `MIN_HEIGHT` must exceed
 `BAR_HEIGHT`, and `MIN_WIDTH` must exceed `PANE_WIDTH` with room to spare
-for a usable page (220 pixels at the minimum width).
+for a usable page (200 pixels at the minimum width, D181).
 
 ```rust
 pub fn arrange(window_width: u32, window_height: u32, pane_open: bool, content: Content) -> Arrangement {
@@ -1584,7 +1587,7 @@ pub const MIN_PAGE_WIDTH: u32 = 200;
 them: each page, then the divider after it, left to right, from where
 `page_edges` puts the pages' edges in the width they share. The pages tile
 the area with the dividers, with no pixel lost. The area always has room for
-the dividers, since the minimum width leaves at least 220 pixels beside the
+the dividers, since the minimum width leaves at least 200 pixels beside the
 pane.
 
 ```rust
@@ -1667,11 +1670,14 @@ pub fn edge_at(window_width: u32, pane_open: bool, edges: &[f64], divider: usize
 ## The messages from the trusted views
 
 The browser's own interface is made of web views: the navigation bar, the
-menu pane, the launcher (D118) and each terminal. These trusted views talk
-to Rust by posting JSON strings. This section defines the messages the bar,
-the pane and the launcher may send and how they are parsed, and the first step every view's parser
-takes, the terminal's included (`viewer.md`); the state sent back to them
-is the next section.
+rows pane, the launcher (D118), each terminal, the downloads panel, the
+popup (the ☰ menu, Clear Browsing Data… and Keyboard Shortcuts), the find
+bar, the settings page and the error page. These trusted views talk to
+Rust by posting JSON strings. This section defines the messages the bar,
+the pane and the launcher may send and how they are parsed, and the first
+step every view's parser takes, the terminal's included (`viewer.md`); the
+others' are with their parts below (each `parse_*`); the state sent back
+to them is the next section.
 
 The rule it implements is D7: every message from a trusted view is parsed
 into a closed set before Rust acts on it. A message is either one of the
@@ -1826,9 +1832,8 @@ pub enum ErrorPageMessage {
 ### Parsing
 
 Every message has a size limit, checked before it is parsed, so a view can't
-make Rust parse an arbitrarily large string. Messages from the navigation
-bar and the menu pane are at most 16 KiB; a terminal's limits are the
-viewer's.
+make Rust parse an arbitrarily large string. Messages from the browser's
+own views are at most 16 KiB; a terminal's limits are the viewer's.
 
 ```rust
 pub const MAX_MESSAGE_BYTES: usize = 16 * 1024;
@@ -2106,8 +2111,9 @@ impl crate::viewer::Reason {
 An address the user asked for and the browser refused (D141) is shown the
 way other browsers show one: our own error page in the view, in the page's
 place, while the address field keeps the address (`main.md`, "Refused
-addresses"). Nothing on it comes from a page. Four things are refused
-this way, each with its own heading (`Refused`):
+addresses"). Nothing on it comes from a page. Three things are refused
+this way, each with its own heading (`Refused`), and a fourth is refused
+behind the bar's notice icon instead:
 
 - `NotAnAddress`: typed or dropped text that isn't an address (blank, not
   one by `normalize_input`, or a URL longer than `MAX_URL`);
@@ -2119,6 +2125,9 @@ this way, each with its own heading (`Refused`):
   a folder on disk) dropped on the launcher or the bar, or typed as a
   `file:` address, where the engine shows no folder (macOS;
   `refuses_folder`, below; M5 Q26, the Agent's default, provisional).
+  Every route gives it to the notice icon, with its sentence (`main.md`,
+  `navigate_user` and `dropped`), never to the error page; its heading
+  is its sentence, only so the match is whole.
 
 The sentences are the ones the bar's notice gave before (`Reason::notice`
 for the policy's), so what the user reads is unchanged; the heading is
@@ -2140,7 +2149,7 @@ impl Refused {
             Refused::NotAnAddress => "This isn't an address",
             Refused::Policy(_) => "This address was refused",
             Refused::FromPage => "This link was refused",
-            Refused::Folder => "This can't be opened",
+            Refused::Folder => "This can't be opened here",
         }
     }
 
@@ -2440,12 +2449,18 @@ bar's state are computed with:
   Shortcuts is open, if one is (D180; `open_popup`, under "The keys").
 - `settings`, what the user set on the settings page (D180, under "The
   settings"), which main reads from `settings.toml` at launch
-  (`start_with`) and changes there (`set_settings`).
+  (`start_with`) and changes there (`set_settings`); its zoom is the
+  default zoom;
+- `pane_handled`, the number of the last numbered pane message handled,
+  for the pane's state;
+- `zooms`, each web page's own zoom level where it isn't the default
+  (under "Zoom");
+- `find`, the find bar (under "The find bar").
 
 A `Ui` starts from the navigator as read, with the notice reading it left;
 if there is one, the pane opens so that the user sees it. Main changes the
 fields only through the methods below: `toggle_pane` opens or closes the
-pane and says whether it is now open; `set_pane_notice` sets the pane's
+pane; `set_pane_notice` sets the pane's
 notice, or drops it when given an empty one; `set_pane_handled` sets the
 number of the last numbered pane message handled, for the pane's state; `set_notice_open` sets
 whether the bar's notice panel is open and says whether that changed, and
@@ -2469,7 +2484,6 @@ pub struct Ui {
     last_bar: Option<ChromeState>,
     notice_open: bool,
     zooms: std::collections::HashMap<String, f64>,
-    pub default_zoom: f64,
     pub find: FindBar,
     icons: std::collections::HashMap<String, String>,
     popup: Option<Popup>,
@@ -2489,7 +2503,6 @@ impl Ui {
             last_bar: None,
             notice_open: false,
             zooms: std::collections::HashMap::new(),
-            default_zoom: DEFAULT_ZOOM,
             find: FindBar::default(),
             icons: std::collections::HashMap::new(),
             popup: None,
@@ -4422,17 +4435,15 @@ Size goes to it. Home follows `settings.home` (`can_go_home`).
 ```rust
 impl Ui {
     pub fn start_with(&mut self, settings: Settings) {
-        self.default_zoom = settings.zoom;
         self.settings = settings;
     }
 
     pub fn set_settings(&mut self, settings: Settings) {
-        if settings.zoom != self.default_zoom {
-            let old = self.default_zoom;
+        if settings.zoom != self.settings.zoom {
+            let old = self.settings.zoom;
             for p in self.rows.rows().iter().flat_map(|r| &r.pages).filter(|p| p.kind == Kind::Page) {
                 self.zooms.entry(p.id.clone()).or_insert(old);
             }
-            self.default_zoom = settings.zoom;
         }
         self.settings = settings;
     }
@@ -5049,7 +5060,7 @@ impl Ui {
                     Command::NextRow | Command::PreviousRow => can_move,
                     Command::Print | Command::Find | Command::FindNext | Command::FindPrevious | Command::UseSelectionForFind => web,
                     Command::ZoomIn | Command::ZoomOut | Command::ActualSize => {
-                        web && focused.is_some_and(|p| next_zoom(self.zoom_of(&p.id), command, self.default_zoom) != self.zoom_of(&p.id))
+                        web && focused.is_some_and(|p| next_zoom(self.zoom_of(&p.id), command, self.settings.zoom) != self.zoom_of(&p.id))
                     }
                 };
                 let enabled = enabled && viewer.is_none_or(|v| command.acts_on(system, v));
@@ -5514,7 +5525,7 @@ engine (`linux.md` and `macos.md`, "Find, zoom and printing").
 The zoom steps through the levels Chrome and Safari step through, from
 half to three times (Chrome goes further, to a quarter and five times;
 Safari stops at three), and stops at either end. Actual Size goes back to
-the default, `Ui::default_zoom`: `DEFAULT_ZOOM`, actual size, unless the
+the default, the setting `Ui::settings.zoom`: `DEFAULT_ZOOM`, actual size, unless the
 user's Default zoom setting (D180, T9b; "The settings") sets another of
 the levels. A page not zoomed is at the default. `next_zoom` is the level a zoom command gives from a
 level: the first level above it, or below it, or the default; any other
@@ -5550,16 +5561,16 @@ so a new default reaches it.
 ```rust
 impl Ui {
     pub fn zoom_of(&self, page: &str) -> f64 {
-        self.zooms.get(page).copied().unwrap_or(self.default_zoom)
+        self.zooms.get(page).copied().unwrap_or(self.settings.zoom)
     }
 
     pub fn zoom(&mut self, page: &str, command: Command) -> Option<f64> {
         let now = self.zoom_of(page);
-        let next = next_zoom(now, command, self.default_zoom);
+        let next = next_zoom(now, command, self.settings.zoom);
         if next == now {
             return None;
         }
-        if next == self.default_zoom {
+        if next == self.settings.zoom {
             self.zooms.remove(page);
         } else {
             self.zooms.insert(page.to_string(), next);

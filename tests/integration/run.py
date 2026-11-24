@@ -145,18 +145,6 @@ def check(name, ok, detail=""):
     print(("PASS " if ok else "FAIL ") + name + (f"  [{detail}]" if detail and not ok else ""))
 
 
-# Checks that this test setup can't make pass, the Human's ruling for each
-# named where it is used: run and reported as KNOWN PASS or KNOWN FAIL, and
-# counted apart, never failing the run. What they check is then checked by
-# hand where the setup's limit doesn't apply.
-known_results = []
-
-
-def known(name, ok, detail=""):
-    known_results.append((name, bool(ok), detail))
-    print(("KNOWN PASS " if ok else "KNOWN FAIL ") + name + (f"  [{detail}]" if detail and not ok else ""))
-
-
 # ------------------------------------------------------------ waiting
 #
 # The harness waits only on events (tests/support/waiting.py): a file
@@ -11356,10 +11344,9 @@ def scenario_drop_preview():
 
     The drags are real (xdotool), a smoke check: the drops' messages, the
     rows they make and that no preview is left after each. Nothing here
-    checks what the pane shows while a drag is held (the held checks this
-    scenario reported as KNOWN, the held-input limit of Xvfb and xdotool,
-    the Human's T0b ruling, are retired): pane-drag checks it, with the
-    page's own drag events."""
+    checks what the pane shows while a drag is held (the held-input limit
+    of Xvfb and xdotool, the Human's T0b ruling): pane-drag checks it, with
+    the page's own drag events."""
     rows = [("e2", ("e1", "http://localhost:8080/bright?n=1", "page"), None),
             ("e4", ("e3", "http://localhost:8080/bright?n=3", "page"), None),
             ("e6", ("e5", "http://localhost:8080/bright?n=5", "page"), ("e7", "http://localhost:8080/bright?n=7", "page"))] \
@@ -11577,8 +11564,8 @@ def scenario_reorder():
        e9 | e7 | e11.
     The drags are real (xdotool), a smoke check: the drops' messages and
     the rows they make. Nothing here checks what the pane shows while each
-    is held (the page's copy at its new place; the KNOWN held checks, the
-    held-input limit of rows-drops, are retired): pane-drag checks it."""
+    is held (the page's copy at its new place: the held-input limit of
+    rows-drops): pane-drag checks it."""
     rows = [("e2", ("e1", "http://localhost:8080/bright?n=1", "page"), ("e3", "http://localhost:8080/bright?n=3", "page")),
             ("e6", ("e5", "http://localhost:8080/bright?n=5", "page"), None),
             ("e8", ("e7", "http://localhost:8080/bright?n=7", "page"), ("e9", "http://localhost:8080/bright?n=9", "page")),
@@ -25664,10 +25651,7 @@ def groups_here():
 
 def summary():
     failed = [r for r in results if not r[1]]
-    known_failed = [r for r in known_results if not r[1]]
-    print(f"\n{len(results) - len(failed)} passed, {len(failed)} failed"
-          + (f" (known limits of the setup, not counted: {len(known_results) - len(known_failed)} passed, "
-             f"{len(known_failed)} failed)" if known_results else ""))
+    print(f"\n{len(results) - len(failed)} passed, {len(failed)} failed")
     sys.exit(1 if failed else 0)
 
 
@@ -25800,7 +25784,7 @@ def run_jobs(names, jobs):
         printed, its results counted. `lost`: why its worker didn't finish
         it, a failed check of its own."""
         res, txt = out / f"{i}.json", out / f"{i}.txt"
-        got = json.loads(res.read_text()) if res.exists() else {"results": [], "known": []}
+        got = json.loads(res.read_text()) if res.exists() else {"results": []}
         text = txt.read_text(errors="replace") if txt.exists() else ""
         if not text.startswith(f"== {names[i]}\n"):
             text = f"== {names[i]}\n" + text
@@ -25814,7 +25798,6 @@ def run_jobs(names, jobs):
             sys.stdout.write(t)
             sys.stdout.flush()
             results.extend((n, ok, "") for n, ok in g["results"])
-            known_results.extend((n, ok, "") for n, ok in g["known"])
             printed[0] += 1
 
     workers = [Worker(k, out) for k in range(jobs)]
@@ -25911,7 +25894,7 @@ def worker():
             if not line.strip():
                 break
             i, name = line.split()
-            r0, k0 = len(results), len(known_results)
+            r0 = len(results)
             with open(out / f"{i}.txt", "w", buffering=1) as f:
                 sys.stdout = f
                 try:
@@ -25924,8 +25907,7 @@ def worker():
                         kill_launched()
                 finally:
                     sys.stdout = real
-            got = {"results": [[n, ok] for n, ok, _ in results[r0:]],
-                   "known": [[n, ok] for n, ok, _ in known_results[k0:]]}
+            got = {"results": [[n, ok] for n, ok, _ in results[r0:]]}
             (out / f"{i}.json.part").write_text(json.dumps(got))
             os.replace(out / f"{i}.json.part", out / f"{i}.json")
             ctl.write(f"done {i}\n")

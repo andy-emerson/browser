@@ -78,8 +78,8 @@ platform (D49). Each platform's document takes these in this order:
 - the **menu bar**: on macOS an app menu (About, Quit) and an Edit menu,
   AppKit's own items, so the standard ⌘ keys work in every view (B40),
   and the browser's commands in File, View, History and Window (D180),
-  greyed where they don't apply (`show`); on Linux none yet (D180's ☰
-  menu is T9's).
+  greyed where they don't apply (`show`); on Linux none: its menu is the
+  ☰ button's, drawn by the popup view (D180, `main.md`, "The popup").
 
 On Linux (`linux.md`) the engine is WebKitGTK; on macOS (`macos.md`) it is
 WKWebView. Windows is designed for but not built (D49): a Windows module
@@ -417,14 +417,15 @@ pub enum ViewEvent {
 Every web view in the window is built here, and this is where web content
 is kept apart from the browser's trusted code (D7). Views come in two kinds:
 
-- **Trusted views** are the browser's own: the navigation bar, the menu
-  pane, the downloads panel (D172), the find bar (D139), the launchers New opens (D118), the
-  terminals, the error pages (D141) and the settings page (D180). They load only
+- **Trusted views** are the browser's own: the navigation bar, the rows
+  pane, the downloads panel (D172), the find bar (D139), the popup (the ☰
+  menu, Clear Browsing Data… and Keyboard Shortcuts, D180), the launchers
+  New opens (D118), the terminals, the error pages (D141) and the settings
+  page (D180). They load only
   pages bundled into the browser, served from the browser's own `app`
   scheme with a strict Content-Security-Policy. Each gets a message bridge
-  to Rust, and every message it sends is validated (by `ui.md` for the bar,
-  the pane, the downloads panel and the launcher, by `viewer.md` for a
-  terminal) and dropped if
+  to Rust, and every message it sends is validated (by `ui.md` for every
+  one but a terminal, by `viewer.md` for a terminal) and dropped if
   it isn't valid. They never navigate away from that page, never show
   their page a drag from outside (D45; the launcher and the bar take one
   natively, D118, M5 T12), open no windows, have no developer tools, and keep no data on
@@ -438,9 +439,8 @@ is kept apart from the browser's trusted code (D7). Views come in two kinds:
   its opener's (D126); while trusted, they share WebKit's saved store
   (D167, "The saved store", below).
 
-The bridge is made in one place only, `build_trusted_view`, and the bar,
-the pane, the downloads panel, the launchers, the terminals and the error pages are all built
-through it. `tests/no_bridge.rs`
+The bridge is made in one place only, `build_trusted_view`, and every
+trusted view above is built through it. `tests/no_bridge.rs`
 holds this section to that: it fails if `build_content_view` ever gains a
 message handler or a custom scheme, or if a bridge is made anywhere else,
 and if any script-message handler is registered but the two of our

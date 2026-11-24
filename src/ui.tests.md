@@ -607,8 +607,8 @@ fn a_page_goes_back_to_the_launcher_in_its_place() {
 
 ### Home
 
-Home (D169) makes the page `id` home in its place: while home is the launcher (`home_address`, until
-T9's setting), the page becomes the launcher, as New's is, keeping its id
+Home (D169) makes the page `id` home in its place: while home is the launcher (`home_address`,
+the setting empty), the page becomes the launcher, as New's is, keeping its id
 and its row's place, with no address and no title. A web page, a
 terminal, and one page of a row of two or three each become the
 launcher there, and the row's other pages are left as they were; the
@@ -663,9 +663,9 @@ fn home_changes_only_that_page_in_each_place_of_a_row() {
 }
 ```
 
-What home is (`home_address`) has no test of its own: it answers the
-launcher until T9's setting, and the branch of `go_home` that opens an
-address as home is untested until then.
+What home is (`home_address`) and Home with an address as home are
+tested with the settings (`home_follows_the_setting`, under "The
+settings"; `the_bar_and_the_menu_agree_on_home`, above).
 
 ### What is dropped on the launcher
 
@@ -3929,7 +3929,7 @@ A folder dropped on the launcher is refused only where the engine shows
 no folder (M5 Q26): a `file:` URL of a folder on disk, with
 `loads_folders` false. A file, a folder that isn't there, a web address,
 and any folder where the engine shows folders, are not. Its refusal has
-its own heading and sentence. This fails if the platform's answer is
+its own sentence (given behind the notice icon). This fails if the platform's answer is
 ignored, a file is taken for a folder, or a web address is looked up on
 disk.
 
@@ -3950,8 +3950,7 @@ fn a_folder_is_refused_only_where_the_engine_shows_none() {
     assert!(!refuses_folder(&gone_url, false), "a folder that isn't there");
     assert!(!refuses_folder("https://example.com/", false), "a web address");
     assert!(!refuses_folder("not a url", false));
-    let r = refusal(&dir_url, Refused::Folder);
-    assert_eq!((r.heading, r.reason.as_str()), ("This can't be opened", "This can't be opened here"));
+    assert_eq!(Refused::Folder.reason(), "This can't be opened here");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 ```
@@ -8130,9 +8129,9 @@ and printing"), written before their code (M5 part 2, T5), against this
 shape:
 
 - `ZOOM_LEVELS` is the zoom's steps, Chrome's and Safari's between half
-  and three times; `DEFAULT_ZOOM` is actual size, 1, until T9's setting;
-  `Ui::default_zoom` is the level Actual Size goes back to and a page
-  starts at (the seam T9's Default zoom sets). `Ui::zoom(page, command)`
+  and three times; `DEFAULT_ZOOM` is actual size, 1, the setting's
+  default; the Default zoom setting (`Ui::settings.zoom`) is the level
+  Actual Size goes back to and a page starts at. `Ui::zoom(page, command)`
   steps a page's zoom for Zoom In, Zoom Out or Actual Size and gives the
   new level if it changed; `Ui::zoom_of(page)` is a page's level, each
   page its own; `Ui::forget_closed()` drops the levels of pages that are
@@ -8167,7 +8166,7 @@ fn zoom_steps_through_the_browsers_levels_per_page() {
     assert_eq!(ZOOM_LEVELS, [0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0]);
     assert_eq!(DEFAULT_ZOOM, 1.0);
     let mut ui = sample_ui();
-    assert_eq!(ui.default_zoom, DEFAULT_ZOOM);
+    assert_eq!(ui.settings.zoom, DEFAULT_ZOOM);
     assert_eq!(ui.zoom_of("p2"), 1.0, "a page starts at the default");
     let mut ups = Vec::new();
     while let Some(level) = ui.zoom("p2", Command::ZoomIn) {
@@ -8186,11 +8185,11 @@ fn zoom_steps_through_the_browsers_levels_per_page() {
     assert_eq!(ui.zoom_of("p2"), 1.0, "the first page's own, untouched");
     assert_eq!(ui.zoom("e1", Command::Reload), None, "only the zoom's commands zoom");
 
-    ui.default_zoom = 1.25;
+    ui.settings.zoom = 1.25;
     assert_eq!(ui.zoom_of("e3"), 1.25, "a page not zoomed is at the default (T9's seam)");
     assert_eq!(ui.zoom("e1", Command::ActualSize), Some(1.25), "Actual Size is the default");
     assert_eq!(ui.zoom("e1", Command::ZoomIn), Some(1.5));
-    ui.default_zoom = 1.0;
+    ui.settings.zoom = 1.0;
     assert_eq!(ui.zoom("e3", Command::ZoomIn), Some(1.1));
     assert!(ui.rows.close("e3"));
     ui.forget_closed();
