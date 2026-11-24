@@ -20903,7 +20903,10 @@ def scenario_load_failure_reload():
     check(f"{label}: Reload, once the server is up, leaves the error page and loads the address in e1 (it commits "
           "and finishes, and the bar shows it)", bool(s.get("gone")) and bool(commit) and bool(s.get("done"))
           and bool(s.get("bar")), (s.get("gone"), commit, s.get("done")))
-    check(f"{label}: the server was asked for it", up.get("paths") == ["/lf-reload"], up.get("paths"))
+    # The page's icon may be asked for too (WebKitGTK fetches /favicon.ico
+    # once the page loads, since T8).
+    asked = [p for p in up.get("paths", []) if p != "/favicon.ico"]
+    check(f"{label}: the server was asked for it", asked == ["/lf-reload"], up.get("paths"))
 
 
 
@@ -23816,7 +23819,11 @@ def scenario_history():
         sel = f and handled(st, "pane", {"type": "select", "row": "e2"})
         if not (sel and finished(f"{b}/hist?n=u2", sel["t"])):
             return
-        go(st, f"{b}/hist?n=c")
+        t = go(st, f"{b}/hist?n=c")
+        # The title can arrive after the load has finished (the engine's
+        # own order): wait for the visit to be written with it.
+        t and logged(lambda e: e["event"] == "history-visit" and e["detail"]["url"] == f"{b}/hist?n=c"
+                     and e["detail"]["title"] is not None, "hist c's visit written with its title", t)
 
     steps_run(None, run2, data_dir=data)
     text2 = (data / "history.toml").read_text() if (data / "history.toml").exists() else ""
