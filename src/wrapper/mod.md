@@ -78,8 +78,8 @@ platform (D49). Each platform's document takes these in this order:
 - the **menu bar**: on macOS an app menu (About, Quit) and an Edit menu,
   AppKit's own items, so the standard ⌘ keys work in every view (B40),
   and the browser's commands in File, View, History and Window (D180),
-  greyed where they don't apply (`show`); on Linux none yet (D180's ☰
-  menu is T9's).
+  greyed where they don't apply (`show`); on Linux none: its menu is the
+  ☰ button's, drawn by the popup view (D180, `main.md`, "The popup").
 
 On Linux (`linux.md`) the engine is WebKitGTK; on macOS (`macos.md`) it is
 WKWebView. Windows is designed for but not built (D49): a Windows module
@@ -94,7 +94,7 @@ library's viewer is built on, so it is compiled into the library as
 can't depend on the binary, and so its tests run as unit tests.
 
 Both modules offer the same items, in the order above: `Container` (with
-its `build`, `outline`, `add_divider`, `set_focusable`, `on_command`,
+its `build`, `outline`, `arranging`, `add_divider`, `set_focusable`, `on_command`,
 `mark_keyboard` and `watch_full_screen`), `place`, `raise`, `Divider`
 (with its `place`), `build_content`, `created`, `on_click`, `watch_menus`, `on_dialog`, `guard_drags`, `take_drops`, `LOADS_FOLDERS`,
 `SavedContext` (with its `wry` and `clear`), `saved_context`, `forget_kept_icons`, `on_store_freed`,
@@ -109,8 +109,8 @@ its `build`, `outline`, `add_divider`, `set_focusable`, `on_command`,
 `install_url_watch` and
 `UrlWatch`, `current_url`, `load_url`, `read_background`, `Icons` (with its `new`), `IconWatch`,
 `watch_icon`, `Downloads` (with its `new`,
-`cancel`, `pause` and `resume`), `download_hooks`, `CAN_PAUSE`, `is_loading`, `focus`, `end_page_dialogs`, `fetch`, `stop`, only when the `test-hooks` feature is on `wake_at`,
-`mock_capture` and `has_keyboard`, and
+`cancel`, `pause` and `resume`), `download_hooks`, `CAN_PAUSE`, `is_loading`, `focus`, `has_keyboard`, `end_page_dialogs`, `fetch`, `stop`, only when the `test-hooks` feature is on `wake_at`
+and `mock_capture`, and
 `catch_termination` (with its `Termination`), `watch_wake`, and `menu_bar`
 (with its `MenuBar` and its `show`). Where a platform can't do
 what an item asks, the item does less, and its file says so. What the
@@ -417,14 +417,15 @@ pub enum ViewEvent {
 Every web view in the window is built here, and this is where web content
 is kept apart from the browser's trusted code (D7). Views come in two kinds:
 
-- **Trusted views** are the browser's own: the navigation bar, the menu
-  pane, the downloads panel (D172), the find bar (D139), the launchers New opens (D118), the
-  terminals, the error pages (D141) and the settings page (D180). They load only
+- **Trusted views** are the browser's own: the navigation bar, the rows
+  pane, the downloads panel (D172), the find bar (D139), the popup (the ☰
+  menu, Clear Browsing Data… and Keyboard Shortcuts, D180), the launchers
+  New opens (D118), the terminals, the error pages (D141) and the settings
+  page (D180). They load only
   pages bundled into the browser, served from the browser's own `app`
   scheme with a strict Content-Security-Policy. Each gets a message bridge
-  to Rust, and every message it sends is validated (by `ui.md` for the bar,
-  the pane, the downloads panel and the launcher, by `viewer.md` for a
-  terminal) and dropped if
+  to Rust, and every message it sends is validated (by `ui.md` for every
+  one but a terminal, by `viewer.md` for a terminal) and dropped if
   it isn't valid. They never navigate away from that page, never show
   their page a drag from outside (D45; the launcher and the bar take one
   natively, D118, M5 T12), open no windows, have no developer tools, and keep no data on
@@ -438,11 +439,13 @@ is kept apart from the browser's trusted code (D7). Views come in two kinds:
   its opener's (D126); while trusted, they share WebKit's saved store
   (D167, "The saved store", below).
 
-The bridge is made in one place only, `build_trusted_view`, and the bar,
-the pane, the downloads panel, the launchers, the terminals and the error pages are all built
-through it. `tests/no_bridge.rs`
+The bridge is made in one place only, `build_trusted_view`, and every
+trusted view above is built through it. `tests/no_bridge.rs`
 holds this section to that: it fails if `build_content_view` ever gains a
-message handler or a custom scheme, or if a bridge is made anywhere else.
+message handler or a custom scheme, or if a bridge is made anywhere else,
+and if any script-message handler is registered but the two of our
+isolated worlds (`makoGuard`, the click guard's, below; `makoBackground`,
+the background read's on Linux, `linux.md`), on either system.
 So every setting a content view's builder is given stays in the body of
 `build_content_view` itself, where that test reads it, except the download
 hooks, which differ by platform (`wrapper::download_hooks`), and which it
@@ -1028,8 +1031,8 @@ read on each system.
 The platform builds the view with the
 downloads to follow it for, `opener` for a new page a page opened (D126,
 below), the navigator, in which the platform marks an address dropped on
-the page (below), the view's trust, for the sign-in passwords kept
-until quit, apart by trust (`macos.md`, "The sign-in box"; `linux.md`,
+the page (below), the view's trust, for the sign-in passwords kept by
+trust ("The kept sign-ins", below; `macos.md`, "The sign-in box"; `linux.md`,
 "Dialogs"), how a download chosen from the link menu is judged
 (on Linux WebKit starts it without asking the navigation hook, B61; on
 macOS WebKit's own item does nothing, D160): as a navigation is (`allowed`, below),
@@ -1509,6 +1512,166 @@ fn allowed(to: &ViewSender, url: String) -> bool {
 }
 ```
 
+### The kept sign-ins
+
+A name and password typed in a page's sign-in box (HTTP Basic or
+Digest) are kept in memory, never written, and answer the next request
+for the same protection space with no box (M5 T18): the server's
+protocol, host and port, its realm, the sign-in scheme, and whether it
+is a proxy, which each platform reads from its engine (`linux.md`,
+"Dialogs"; `macos.md`, "The sign-in box"). How long, and where they may
+be answered, is the switch's (G28), as for cookies (D167; the Human's
+ruling R1 at M5's review, 2026-11-23):
+
+- **Trusted**, until quit, in any trusted view, as Safari keeps one
+  entered without "Remember", but that clearing cookies forgets them
+  (`forget`, D180).
+- **Untrusted**, only in the views on the store of the view that was
+  asked: its own, and a page it opened, which shares it (D126). They go
+  when the last view on that store goes, as its cookies do: so at the
+  latest at the first of its row closing, the browser quitting and a
+  flip of the switch, and sooner where a row holds more than one page,
+  since each page has its own store (per page, stricter than per row). A
+  pop-up keeps its opener's, even after the opener's row has closed,
+  until the pop-up's own view goes. A kept one whose store has ended is
+  never answered, and is dropped at the next keep, answer or clear. On
+  Linux the store is the view's WebKit context, which wry frees with the
+  view (the `untrusted-store-freed` event shows it). On macOS it is the
+  view's configuration's website data store, held weakly: whether WebKit
+  frees it when the view closes, or keeps it alive a while (so a kept
+  sign-in would stay answerable to a view on that same store, of which
+  none is left), is unchecked.
+
+A trusted view's sign-ins and an untrusted view's are kept apart (Q24):
+no decision says a password typed in one mode is used in the other.
+
+This is the one copy of the rule. The platforms give a key
+(`SignInKey`): where it may be answered (`SignInHolder`: trusted, or the
+untrusted store, held weakly, `SignInStore`) and its protection space
+(`SignInSpace`); and they keep the list (`KeptSignIns`, theirs a
+thread-local, since every request and every answer comes on the main
+thread). Each keeps its own credential type.
+
+```rust
+enum SignInHolder<S> {
+    Trusted,
+    Untrusted(S),
+}
+
+trait SignInSpace {
+    fn same_as(&self, other: &Self) -> bool;
+}
+
+trait SignInStore {
+    fn alive(&self) -> bool;
+    fn same_as(&self, other: &Self) -> bool;
+}
+
+struct SignInKey<P, S> {
+    holder: SignInHolder<S>,
+    space: P,
+}
+
+impl<P: SignInSpace, S: SignInStore> SignInKey<P, S> {
+    fn is(&self, other: &Self) -> bool {
+        self.answers(&other.holder, &other.space)
+    }
+
+    fn answers(&self, holder: &SignInHolder<S>, space: &P) -> bool {
+        self.space.same_as(space)
+            && match (&self.holder, holder) {
+                (SignInHolder::Trusted, SignInHolder::Trusted) => true,
+                (SignInHolder::Untrusted(a), SignInHolder::Untrusted(b)) => a.alive() && a.same_as(b),
+                _ => false,
+            }
+    }
+
+    fn trusted(&self) -> bool {
+        matches!(self.holder, SignInHolder::Trusted)
+    }
+
+    fn lives(&self) -> bool {
+        match &self.holder {
+            SignInHolder::Trusted => true,
+            SignInHolder::Untrusted(store) => store.alive(),
+        }
+    }
+}
+
+struct KeptSignIns<P, S, C> {
+    all: RefCell<Vec<(SignInKey<P, S>, C)>>,
+}
+```
+
+`keep` keeps a credential the user gave in a box for its key, in place
+of any kept before. `answer` is the credential a request is answered
+with, with no box, if one is kept for its key. A request that comes
+after a failure of the kept one (the server refused it: the password was
+changed, or the name has no access), which the platform tells from what
+its engine proposes (`failed`), is not answered from it: the kept one is
+forgotten and the box is shown. So a refusal is never answered from the
+kept one twice running, and can't loop. A password typed in a box is
+kept as it is given, before the server has answered, so a wrong one is
+kept, refused, forgotten, and the box shows again.
+
+`forget` forgets every kept sign-in of one trust: the trusted ones when
+the saved store's cookies are cleared. It logs how many it forgot and,
+read again after, how many a view of that trust could still be answered
+from (`sign-ins-forgotten`'s `left`, for the `clear-data` scenario):
+each kept one asked about with `answer`'s own predicate (`answers`), for
+a trusted view, or, untrusted, for a view on the kept one's own store.
+So `left` doesn't restate the clear's filter: a clear that leaves one
+answerable is counted.
+
+```rust
+impl<P: SignInSpace, S: SignInStore, C: Clone> KeptSignIns<P, S, C> {
+    const fn new() -> Self {
+        KeptSignIns { all: RefCell::new(Vec::new()) }
+    }
+
+    fn keep(&self, key: SignInKey<P, S>, credential: C) {
+        let mut all = self.all.borrow_mut();
+        all.retain(|(k, _)| k.lives() && !k.is(&key));
+        all.push((key, credential));
+    }
+
+    fn answer(&self, key: &SignInKey<P, S>, failed: impl FnOnce(&C) -> bool) -> Option<C> {
+        let mut all = self.all.borrow_mut();
+        all.retain(|(k, _)| k.lives());
+        let at = all.iter().position(|(k, _)| k.is(key))?;
+        if failed(&all[at].1) {
+            all.remove(at);
+            return None;
+        }
+        Some(all[at].1.clone())
+    }
+
+    fn answerable(&self, trusted: bool) -> usize {
+        let all = self.all.borrow();
+        // Every kept one is asked by a view of this trust: a trusted view,
+        // or an untrusted one on the kept one's own store.
+        let asked = |k: &SignInKey<P, S>| match &k.holder {
+            _ if trusted => k.answers(&SignInHolder::Trusted, &k.space),
+            SignInHolder::Untrusted(_) => k.answers(&k.holder, &k.space),
+            SignInHolder::Trusted => false,
+        };
+        all.iter().filter(|(k, _)| asked(k)).count()
+    }
+
+    fn forget(&self, trusted: bool) {
+        let forgotten = {
+            let mut all = self.all.borrow_mut();
+            all.retain(|(k, _)| k.lives());
+            let before = all.len();
+            all.retain(|(k, _)| k.trusted() != trusted);
+            before - all.len()
+        };
+        let left = self.answerable(trusted);
+        crate::testlog::event!("sign-ins-forgotten", { "trusted": trusted, "forgotten": forgotten, "left": left });
+    }
+}
+```
+
 ### Keeping what's under the pointer still
 
 Pages that load in parts move what the user is about to click, sometimes
@@ -1600,9 +1763,10 @@ script's names, and anything the page puts on `window` or on the DOM's
 prototypes (its own wrappers of `getBoundingClientRect` or `scrollBy`, say)
 isn't what the script calls. It reads the page's layout, scrolls it, and
 stops pointer events; its one message to the browser is the click guard's
-(below), through a handler that exists only in its own world. This is the
-one exception to D7's "nothing of ours in a web page", and the reason it
-is narrow.
+(below), through a handler that exists only in its own world. It is one
+of two script-message handlers a content view has (R3; the other,
+`makoBackground`, tells Linux's browser that the page's colour scheme
+changed, from a world of its own), and the reason each is narrow.
 
 Every listener of the script's is in the capture phase, on the window
 (and one on the document), so it runs before any listener of the page's,

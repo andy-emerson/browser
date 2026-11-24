@@ -607,8 +607,8 @@ fn a_page_goes_back_to_the_launcher_in_its_place() {
 
 ### Home
 
-Home (D169) makes the page `id` home in its place: while home is the launcher (`home_address`, until
-T9's setting), the page becomes the launcher, as New's is, keeping its id
+Home (D169) makes the page `id` home in its place: while home is the launcher (`home_address`,
+the setting empty), the page becomes the launcher, as New's is, keeping its id
 and its row's place, with no address and no title. A web page, a
 terminal, and one page of a row of two or three each become the
 launcher there, and the row's other pages are left as they were; the
@@ -663,9 +663,9 @@ fn home_changes_only_that_page_in_each_place_of_a_row() {
 }
 ```
 
-What home is (`home_address`) has no test of its own: it answers the
-launcher until T9's setting, and the branch of `go_home` that opens an
-address as home is untested until then.
+What home is (`home_address`) and Home with an address as home are
+tested with the settings (`home_follows_the_setting`, under "The
+settings"; `the_bar_and_the_menu_agree_on_home`, above).
 
 ### What is dropped on the launcher
 
@@ -3929,7 +3929,7 @@ A folder dropped on the launcher is refused only where the engine shows
 no folder (M5 Q26): a `file:` URL of a folder on disk, with
 `loads_folders` false. A file, a folder that isn't there, a web address,
 and any folder where the engine shows folders, are not. Its refusal has
-its own heading and sentence. This fails if the platform's answer is
+its own sentence (given behind the notice icon). This fails if the platform's answer is
 ignored, a file is taken for a folder, or a web address is looked up on
 disk.
 
@@ -3950,8 +3950,7 @@ fn a_folder_is_refused_only_where_the_engine_shows_none() {
     assert!(!refuses_folder(&gone_url, false), "a folder that isn't there");
     assert!(!refuses_folder("https://example.com/", false), "a web address");
     assert!(!refuses_folder("not a url", false));
-    let r = refusal(&dir_url, Refused::Folder);
-    assert_eq!((r.heading, r.reason.as_str()), ("This can't be opened", "This can't be opened here"));
+    assert_eq!(Refused::Folder.reason(), "This can't be opened here");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 ```
@@ -4627,11 +4626,14 @@ fn the_bar_can_go_home_from_any_viewer_but_home() {
 }
 ```
 
-The bar's Home button and the Mac's Home menu item (D180) are enabled in
-the same places, both answered by one rule (`Ui::can_go_home`): for each
-active viewer, with and without an error page over it, the item is
-enabled exactly when the button is. This fails if the two disagree
-anywhere, the launcher with or without an error page over it among them.
+The bar's Home button and the menus' Home item (D180: the Mac's menu bar,
+Linux's ☰ menu) are enabled in the same places, both answered by one rule
+(`Ui::can_go_home`): for each active viewer, with and without an error
+page over it, and with home the launcher and an address (D169), the item
+is enabled exactly when the button is, and the Keyboard Shortcuts
+window's launcher group lists Home, since Home can act there. This fails
+if the two disagree anywhere, the launcher while home is an address
+among them.
 
 ```rust
 #[test]
@@ -4652,17 +4654,26 @@ fn the_bar_and_the_menu_agree_on_home() {
         ("the launcher", None, true, BarPage::default, false),
         ("an error page over the launcher", None, true, refused, true),
     ];
-    for (what, select, launcher, page, want) in cases {
-        let mut ui = sample_ui();
-        if let Some((row, id)) = select {
-            assert!(ui.rows.select_page(row, id), "{what}");
+    for home in ["", "https://example.com/"] {
+        for (what, select, launcher, page, want) in cases {
+            // With an address as home, Home opens it on the launcher too.
+            let want = want || !home.is_empty() && launcher;
+            let mut ui = sample_ui();
+            ui.set_settings(Settings { home: home.into(), ..Settings::default() });
+            if let Some((row, id)) = select {
+                assert!(ui.rows.select_page(row, id), "{what}");
+            }
+            if launcher {
+                ui.rows.new_launcher();
+            }
+            let bar = ui.bar(page(), false, "").expect("the first state is sent").can_go_home;
+            let mac = items(&ui, System::Mac)[&Command::Home].enabled;
+            let linux = ui.menu_applies(System::Linux, Command::Home);
+            assert_eq!((bar, mac, linux), (want, want, want), "{what}, home {home:?}: the bar's Home, the Mac's item, Linux's");
         }
-        if launcher {
-            ui.rows.new_launcher();
-        }
-        let bar = ui.bar(page(), false, "").expect("the first state is sent").can_go_home;
-        let menu = items(&ui, System::Mac)[&Command::Home].enabled;
-        assert_eq!((bar, menu), (want, want), "{what}: the bar's Home, the menu's");
+    }
+    for system in [System::Linux, System::Mac] {
+        assert!(shortcuts(system).viewers[1].keys.iter().any(|k| k.command == Command::Home), "{system:?}: the launcher's keys list Home");
     }
 }
 ```
@@ -6460,6 +6471,39 @@ fn each_visit_is_written_once_at_its_title_or_its_end() {
 }
 ```
 
+### What a page gives is bounded first
+
+Titles and addresses come from pages, so the history keeps them as the
+rows do (`MAX_TITLE_CHARS`, `MAX_URL`): a title of megabytes is written
+trimmed and cut to 200 characters, one that is only spaces is no title
+(the visit still waits for one), and an address over 8 KiB isn't
+recorded. This fails if a page can make the file grow by more than the
+bounds per visit.
+
+```rust
+#[test]
+fn a_huge_title_or_address_is_bounded_before_it_is_written() {
+    let dir = folder("history-bounds");
+    {
+        let (mut history, _) = History::open(&dir);
+        history.commit("e1", "https://a.test/", true, 1);
+        assert!(matches!(history.title("e1", "   \n\t "), Appended::Nothing), "only spaces is no title");
+        let huge = format!("  {}  ", "é".repeat(4 * 1024 * 1024));
+        match history.title("e1", &huge) {
+            Appended::Written(v) => assert_eq!(v.title, Some("é".repeat(MAX_TITLE_CHARS))),
+            _ => panic!("the first real title writes the visit"),
+        }
+        let long = format!("https://b.test/{}", "a".repeat(MAX_URL));
+        assert!(matches!(history.commit("e3", &long, true, 2), Appended::Nothing));
+        assert!(matches!(history.end("e3"), Appended::Nothing), "an address over the bound isn't recorded");
+    }
+    let text = hist_text(&dir).unwrap();
+    assert!(text.len() < 1024, "{} bytes", text.len());
+    assert_eq!(visits(&text).len(), 1, "{text}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+```
+
 ### Which addresses are recorded
 
 Web pages' addresses are recorded: `http`, `https` and `file`. A page
@@ -7538,6 +7582,57 @@ fn a_middle_click_or_a_ctrl_or_cmd_click_opens_behind() {
 }
 ```
 
+On macOS a link is opened behind only after a press or key in its view
+that could itself open one (`PressSeen`, M5's review R2). Each such
+press opens one link behind: two ⌘-clicks whose links the engine
+reports only after both presses open both, and a third link a page
+makes up after them, with no press between, is refused. A plain click,
+a Control click (the Mac's right click) or a ⌘-key that isn't Return
+(given as `Button::Other`) sets the count back to none, and so does the
+page being replaced (`clear`). A middle press and ⌘-Return each open
+one. This fails if a press opens two links, if a second quick press is
+lost, or if a press that can't open one, or a new page, leaves earlier
+ones standing.
+
+```rust
+#[test]
+fn a_link_opens_behind_once_per_press_that_could_open_it() {
+    let none = Mods::default();
+    let with = |m: &str| k(Key::Tab, m).mods;
+    let seen = PressSeen::default();
+    assert!(!seen.take(), "nothing seen yet");
+    seen.saw(System::Mac, Button::Left, with("cmd"));
+    assert!(seen.take(), "a ⌘-click");
+    assert!(!seen.take(), "a second link with no press between");
+    seen.saw(System::Mac, Button::Left, with("cmd"));
+    seen.saw(System::Mac, Button::Left, with("cmd"));
+    assert!(seen.take(), "the first of two quick ⌘-clicks, reported late");
+    assert!(seen.take(), "the second");
+    assert!(!seen.take(), "a third link with no press");
+    seen.saw(System::Mac, Button::Left, none);
+    assert!(!seen.take(), "a plain click");
+    seen.saw(System::Mac, Button::Left, with("cmd"));
+    seen.saw(System::Mac, Button::Left, with("cmd"));
+    seen.saw(System::Mac, Button::Left, with("ctrl"));
+    assert!(!seen.take(), "a Control click after ⌘-presses sets them back");
+    seen.saw(System::Mac, Button::Left, with("cmd"));
+    seen.saw(System::Mac, Button::Other, with("cmd"));
+    assert!(!seen.take(), "a ⌘-key that isn't Return sets it back");
+    seen.saw(System::Mac, Button::Left, with("cmd"));
+    seen.clear();
+    assert!(!seen.take(), "a new page sets it back");
+    seen.saw(System::Mac, Button::Middle, none);
+    assert!(seen.take(), "a middle press");
+    seen.saw(System::Mac, Button::Keyboard, with("cmd"));
+    assert!(seen.take(), "⌘-Return");
+    for _ in 0..10 {
+        seen.saw(System::Mac, Button::Left, with("cmd"));
+    }
+    assert!(seen.take() && seen.take(), "ten ⌘-clicks that opened nothing leave two in hand");
+    assert!(!seen.take(), "and no more");
+}
+```
+
 ### The menus (D180; M5 part 2 T9a)
 
 The menus are D180's on each system (`menus`), in the menu bar's order on
@@ -7679,8 +7774,8 @@ list to drift), and the shell's common keys, marked as the shell's:
   (`page_first`, `Route::AfterPage`);
 - the launcher: the keys that reach the browser there (Settings… first,
   in `Command::ALL`'s order), but those that act
-  on a web page only (Reload, Stop, Back, Forward, Print, find and zoom)
-  and Home, which does nothing on the launcher;
+  on a web page only (Reload, Stop, Back, Forward, Print, find and zoom);
+  Home among them, which opens home there while home is an address;
 - a terminal: the keys that reach the browser while it is active, which on
   Linux is none (every key is the terminal's, D166), and on the Mac all
   but Next and Previous row (⌃Tab is the terminal's there) and those
@@ -7709,7 +7804,7 @@ fn the_shortcuts_list_every_key_from_the_bindings() {
             assert!(!k.title.is_empty());
         }
         let launcher: Vec<Command> = s.viewers[1].keys.iter().map(|k| k.command).collect();
-        assert_eq!(launcher, [Settings, NewRow, ReopenClosedRow, OpenAddress, CloseRow, ToggleRows, ShowDownloads, NextRow, PreviousRow], "{system:?}");
+        assert_eq!(launcher, [Settings, NewRow, ReopenClosedRow, OpenAddress, CloseRow, ToggleRows, ShowDownloads, Home, NextRow, PreviousRow], "{system:?}");
         let terminal: Vec<Command> = s.viewers[2].keys.iter().map(|k| k.command).collect();
         match system {
             System::Linux => assert!(terminal.is_empty(), "every key is the terminal's (D166)"),
@@ -7734,7 +7829,8 @@ shortcuts had filters of their own): a command that can't act on the
 launcher or a terminal is greyed while it is active, whatever else holds,
 and a viewer's shortcuts are exactly the commands with a key that reaches
 the browser there (`route`) and that can act on it. On the launcher,
-neither what acts on a web page only nor Home; on a terminal, nothing
+not what acts on a web page only (Home can: with an address as home it
+opens it there, `can_go_home`); on a terminal, nothing
 acting on a web page only, and on the Mac not Next or Previous row
 either (⌃Tab is the terminal's). This fails if the two drift apart, or
 the rule changes.
@@ -7747,7 +7843,7 @@ fn the_greying_and_the_shortcuts_follow_one_rule() {
     for system in [System::Linux, System::Mac] {
         for c in Command::ALL {
             assert!(c.acts_on(system, Viewer::Page), "{system:?} {c:?}: everything can act on a web page");
-            assert_eq!(c.acts_on(system, Viewer::Launcher), !web.contains(&c) && c != Home, "{system:?} {c:?} on the launcher");
+            assert_eq!(c.acts_on(system, Viewer::Launcher), !web.contains(&c), "{system:?} {c:?} on the launcher");
             let terminal = !(web.contains(&c) || system == System::Mac && matches!(c, NextRow | PreviousRow));
             assert_eq!(c.acts_on(system, Viewer::Terminal), terminal, "{system:?} {c:?} on a terminal");
         }
@@ -8084,13 +8180,13 @@ and printing"), written before their code (M5 part 2, T5), against this
 shape:
 
 - `ZOOM_LEVELS` is the zoom's steps, Chrome's and Safari's between half
-  and three times; `DEFAULT_ZOOM` is actual size, 1, until T9's setting;
-  `Ui::default_zoom` is the level Actual Size goes back to and a page
-  starts at (the seam T9's Default zoom sets). `Ui::zoom(page, command)`
+  and three times; `DEFAULT_ZOOM` is actual size, 1, the setting's
+  default; the Default zoom setting (`Ui::settings.zoom`) is the level
+  Actual Size goes back to and a page starts at. `Ui::zoom(page, command)`
   steps a page's zoom for Zoom In, Zoom Out or Actual Size and gives the
   new level if it changed; `Ui::zoom_of(page)` is a page's level, each
   page its own; `Ui::forget_closed()` drops the levels of pages that are
-  gone.
+  gone, or are no longer web pages (Home made them the launcher).
 - `Ui::find` is the find bar (`FindBar`): `open(page, view)` opens it
   for a page's view (and gives it the keyboard), `close()` closes it and
   gives the page it was for, `page()` is that page while open and
@@ -8121,7 +8217,7 @@ fn zoom_steps_through_the_browsers_levels_per_page() {
     assert_eq!(ZOOM_LEVELS, [0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0]);
     assert_eq!(DEFAULT_ZOOM, 1.0);
     let mut ui = sample_ui();
-    assert_eq!(ui.default_zoom, DEFAULT_ZOOM);
+    assert_eq!(ui.settings.zoom, DEFAULT_ZOOM);
     assert_eq!(ui.zoom_of("p2"), 1.0, "a page starts at the default");
     let mut ups = Vec::new();
     while let Some(level) = ui.zoom("p2", Command::ZoomIn) {
@@ -8140,16 +8236,23 @@ fn zoom_steps_through_the_browsers_levels_per_page() {
     assert_eq!(ui.zoom_of("p2"), 1.0, "the first page's own, untouched");
     assert_eq!(ui.zoom("e1", Command::Reload), None, "only the zoom's commands zoom");
 
-    ui.default_zoom = 1.25;
+    ui.settings.zoom = 1.25;
     assert_eq!(ui.zoom_of("e3"), 1.25, "a page not zoomed is at the default (T9's seam)");
     assert_eq!(ui.zoom("e1", Command::ActualSize), Some(1.25), "Actual Size is the default");
     assert_eq!(ui.zoom("e1", Command::ZoomIn), Some(1.5));
-    ui.default_zoom = 1.0;
+    ui.settings.zoom = 1.0;
     assert_eq!(ui.zoom("e3", Command::ZoomIn), Some(1.1));
     assert!(ui.rows.close("e3"));
     ui.forget_closed();
     assert_eq!(ui.zoom_of("e3"), 1.0, "a closed page's level is gone");
     assert_eq!(ui.zoom_of("e1"), 1.5, "a living page's is kept");
+
+    // M5's review (B5): a page that becomes the launcher (Home) is no
+    // longer the page that was zoomed; the next page typed there starts
+    // at the default.
+    assert!(ui.rows.home("e1"));
+    ui.forget_closed();
+    assert_eq!(ui.zoom_of("e1"), 1.0, "Home drops the page's level");
 }
 ```
 

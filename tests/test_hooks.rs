@@ -32,8 +32,11 @@
 //! own, or else `mako-integration.build` in Cargo's `CARGO_TARGET_TMPDIR`
 //! (`<target>/tmp`), the same file run.py uses when nothing is set.
 //!
-//! The last test searches the binary's debug information, which is not
-//! always in the binary. On macOS rustc leaves it in the object files
+//! The last test searches the binary's debug information for names of
+//! fields, which only full debug information holds: a run whose profile
+//! asks for less (`CARGO_PROFILE_DEV_DEBUG=line-tables-only`) builds this
+//! package with full debug information all the same (`full_debug`). The
+//! debug information is not always in the binary. On macOS rustc leaves it in the object files
 //! (Cargo's default `split-debuginfo` there is `unpacked`), and the binary
 //! holds only a list of them, its debug map. There `dsymutil`, from the
 //! Command Line Tools that the build already needs (rustc runs it itself for
@@ -77,6 +80,9 @@ fn binary() -> &'static Path {
         if cfg!(feature = "test-hooks") {
             build.args(["--features", "test-hooks"]);
         }
+        if !full_debug(std::env::var("CARGO_PROFILE_DEV_DEBUG").ok().as_deref()) {
+            build.args(["--config", "profile.dev.package.mako-browser.debug=2"]);
+        }
         let status = build.status().expect("run cargo build");
         assert!(status.success(), "the binary builds: {status}");
         let kind = if cfg!(feature = "test-hooks") { "hooks" } else { "plain" };
@@ -91,6 +97,16 @@ fn binary() -> &'static Path {
         drop(lock);
         copy
     })
+}
+
+/// Whether the debug profile's setting, as the environment gives it
+/// (`CARGO_PROFILE_DEV_DEBUG`; unset is Cargo's default, full), keeps the
+/// names of fields and variables, which the last test searches. A run that
+/// asks for less (`line-tables-only`, to save room) builds this package
+/// alone with full debug information (`binary`): its dependencies are
+/// built as they were, and only this package is built again.
+fn full_debug(setting: Option<&str>) -> bool {
+    matches!(setting, None | Some("2" | "full" | "true"))
 }
 
 /// Where `dsymutil` puts a binary's debug information.

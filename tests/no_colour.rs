@@ -1,13 +1,18 @@
 //! No colour in our interface (VP-P2, D141; the Human's standing rule "no colour", which
-//! D130 states for the shield): every colour our own pages name (the pane,
-//! the bar, the launcher, the terminal page, the error page) is a grey, its
+//! D130 states for the shield): every colour our own pages name (every
+//! page the browser builds in: the bar, the rows pane, the downloads panel,
+//! the find bar, the popup, the settings page, the launcher, the terminal
+//! page and the error page) is a grey, its
 //! red, green and blue equal, in both colour schemes, and so is every colour
 //! our native code names (`src/wrapper/*.md`). Shape and greys
 //! carry what colour carried before: the selected row, the drop marker, the
 //! running dot and the notice.
 //!
 //! This can't be seen from outside without reading pixels, so it is checked
-//! in the source, each page under `assets/` (`PAGES`): the declarations of its style
+//! in the source, each page the browser builds in (`shipped_pages`, read
+//! from `src/wrapper/mod.md`'s `include_bytes!` list, as `no_timers.rs`
+//! reads it, so a page added there is read without a list to update): the
+//! declarations of its style
 //! sheet (comments left out), the values of its elements' colour attributes
 //! (`fill`, `stroke`, `color`, `bgcolor`, `style`), and the string literals
 //! of its script (which could set a style). A colour is a hex colour, a
@@ -51,15 +56,19 @@
 
 use std::path::Path;
 
-/// The pages checked, each with the fewest colours its style sheet names
-/// (the control that it was read) and whether it has a dark scheme to read
-/// (the terminal page is dark in both).
+/// The controls for each page checked: the fewest colours its style sheet
+/// names (that it was read) and whether it has a dark scheme to read (the
+/// terminal page is dark in both). Which pages are checked isn't this
+/// list's: it is every page shipped (`shipped_pages`), and a shipped page
+/// with no controls here fails, so a new page can't go unread.
 const PAGES: &[(&str, usize, bool)] = &[
     ("assets/chrome/pane.html", 20, true),
     ("assets/error/error.html", 8, true),
     ("assets/chrome/index.html", 22, true),
     ("assets/chrome/downloads.html", 10, true),
     ("assets/chrome/find.html", 12, true),
+    ("assets/chrome/popup.html", 16, true),
+    ("assets/chrome/settings.html", 20, true),
     ("assets/launcher/launcher.html", 10, true),
     ("assets/terminal/terminal.html", 4, false),
 ];
@@ -216,6 +225,21 @@ fn read(rel: &str) -> String {
     std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(rel)).unwrap()
 }
 
+/// Every page the browser builds in: the HTML files of `src/wrapper/mod.md`'s
+/// `include_bytes!` list, by path from the package root, but the vendored
+/// code's.
+fn shipped_pages() -> Vec<String> {
+    let built_in = regex::Regex::new(r#"include_bytes!\("\.\./\.\./(assets/[^"]+\.html)"\)"#).unwrap();
+    let mut pages: Vec<String> = built_in
+        .captures_iter(&read("src/wrapper/mod.md"))
+        .map(|c| c[1].to_string())
+        .filter(|p| !p.contains("/vendor/"))
+        .collect();
+    pages.sort();
+    pages.dedup();
+    pages
+}
+
 #[test]
 fn the_colour_search_finds_each_colourful_form_and_passes_greys() {
     let not_grey = |css: &str| {
@@ -275,7 +299,19 @@ fn the_colour_search_finds_each_colourful_form_and_passes_greys() {
 
 #[test]
 fn our_pages_name_no_colour() {
-    for &(rel, fewest, dark) in PAGES {
+    let shipped = shipped_pages();
+    // Control: the list is the code's, the pages added in M5 among it.
+    for page in ["assets/chrome/index.html", "assets/chrome/popup.html", "assets/chrome/settings.html"] {
+        assert!(shipped.iter().any(|p| p == page), "{page} isn't among the shipped pages read: {shipped:?}");
+    }
+    for &(rel, _, _) in PAGES {
+        assert!(shipped.iter().any(|p| p == rel), "{rel} has controls but isn't shipped: {shipped:?}");
+    }
+    for rel in &shipped {
+        let &(_, fewest, dark) = PAGES
+            .iter()
+            .find(|(p, _, _)| p == rel)
+            .unwrap_or_else(|| panic!("{rel} is shipped but has no controls in PAGES: add its count of colours"));
         let html = read(rel);
         let found = colours_of_page(&html);
         // Control: the style sheet was read, both schemes' backgrounds among it.

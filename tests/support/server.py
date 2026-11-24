@@ -198,7 +198,8 @@ state();
     # as /report/fsd-clicked?n=<page>, and 1.5 s later (still inside
     # WebKit's allowance for a click) the page asks for full screen,
     # reporting /report/fsd-granted or /report/fsd-refused, and each change
-    # of state as /report/fsd-state?in=0|1. ?n names the page in reports.
+    # of state as /report/fsd-state?in=0|1. ?n names the page in reports;
+    # ?d gives another delay in ms (M5's review: time for a menu to show).
     "/fs-delayed": """<!doctype html><title>late full screen</title>
 <style>html, body { margin: 0; height: 100%; background: #fff; }
 button { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; background: #fff;
@@ -206,6 +207,7 @@ button { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; backgr
 <button id="b">LATE</button>
 <script>
 const n = new URLSearchParams(location.search).get('n') || '?';
+const delay = Number(new URLSearchParams(location.search).get('d')) || 1500;
 const report = (r) => fetch('/report/' + r + (r.includes('?') ? '&' : '?') + 'n=' + n, { keepalive: true }).catch(() => {});
 document.getElementById('b').addEventListener('click', () => {
   report('fsd-clicked');
@@ -213,7 +215,7 @@ document.getElementById('b').addEventListener('click', () => {
     const el = document.documentElement;
     if (!el.requestFullscreen || !document.fullscreenEnabled) { report('fsd-unavailable'); return; }
     el.requestFullscreen().then(() => report('fsd-granted'), () => report('fsd-refused'));
-  }, 1500);
+  }, delay);
 });
 document.addEventListener('fullscreenchange', () => report('fsd-state?in=' + (document.fullscreenElement ? 1 : 0)));
 document.addEventListener('fullscreenerror', () => report('fsd-error'));
