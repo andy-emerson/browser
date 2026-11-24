@@ -238,3 +238,36 @@
   - Pair (fullscreen.html | github): button, click the other page (focus e5), ⌘L, "exam", 2 s, "ple": the page reports "refused: TypeError"; no full-screen event reached the browser (WebKit refused it itself before entry); nothing went full screen; the field stayed open and read "example". Step 64's expectation holds on this build.
   - Hidden page (button, then ⌃⇧Tab to the previous row, ⌘L, typing): the page never asked within the test (no full-screen event); the field read "example".
   - Observed, not diagnosed: twice a click on a pane row ~0.2 s after a click in the page was not received (no pane-message); a click on the other page of a pair 0.28 s after was. May be the tool's timing.
+
+## 2026-11-24, midday: the Agent's run (full-screen control, the probe build of request 79)
+
+Run by the Agent with synthetic clicks and keys while the Human was away. Results by step; "unchecked" where the tool couldn't do it.
+
+| Step | Result |
+|---|---|
+| 59 | Pass: the page filled the screen in its own window; the main window unchanged. |
+| 60 | Pass: keys and a click in the page left it full screen. |
+| 61 | Pass: `f` typed in the field, still full screen. |
+| 62 | Esc part passes: the pair and divider back as before, the window in the same place. The ⌘` part unchecked: the tool's ⌘` didn't switch windows (the full-screen window is on its own Space). |
+| 64 | Pass (again): "refused: TypeError", nothing full screen. |
+| 66 | Unchecked: needs switching between Spaces (the Human). |
+| 150 | Partly: the error page (`localhost:8999`) sits in its half of the pair, and Tab then typing reached nothing visible. The full-screen part unchecked (Spaces). |
+| 208 | Pass by the log and screen: focus follows each click (pages, terminal, launcher); the field shows the kind ("Terminal"); the pane marks the row. The outline's grey not judged by eye at the tool's resolution. |
+| 209 | Pass: ⌘T, ⌘W, ⇧⌘T (reopened the closed row in its place), ⌘R, ⌘L, ⌘[, ⌘], ⇧⌘L, ⌃Tab, ⌃⇧Tab in a page; in a terminal ⌃Tab went to the shell (a tab typed) and ⌘L to the menus. |
+| 210 | Pass: ⌘-click and middle-click each opened a row below, not shown, the current row kept; selecting one showed it loading then. |
+| 212 | Pass: Home example.com (⇧⌘H went there); `javascript:x` refused with "Refused: a typed address can't run a script" and the old Home kept; Default zoom 150% gave a new page 1.5 (`view-zoom`); Downloads set to Desktop and a download landed there; all kept after Quit and reopen. Settings put back afterwards (Home empty, 100%, ~/Downloads). |
+| 169 | Pass for look and place: the shield right of the field, before Downloads, the same with a page, a terminal and a `data:` page; hover: "Blocking: click to trust the web". The two clicks with a terminal focused unchecked. |
+| 171 | Pass: the shield reloaded both pages of the shown pair at once (both views rebuilt); an unloaded row loaded only when selected; the terminal untouched. Blocking put back afterwards. |
+| 168 | Partly: a prompt in dark mode is grey throughout (box, field, selection, buttons). Light mode, the sign-in box and the pressed buttons unchecked. |
+| 219 | Pass: Option as Meta on, Option-B/F moved by word; off, Option-B/F typed ∫ƒ. |
+| 220 | Pass (the morning's run, before the step was written). |
+| 221 | Mako Debug isn't in Privacy & Security › Camera (the Human): Mako has never asked macOS. |
+
+Not run (the Human): 50, 214 and 215 (real sign-ins), 66, 86, 105, 125 (⌘Tab), 132 and 133 (a Finder drag), 134 (Force Touch), and the unchecked parts above.
+
+Seen, to look into (not yet judged bugs):
+- `localhost:9/` (a port WebKit refuses) left the page at `about:blank` ("Empty") with no error page.
+- After the error page replaced a page, its pill kept the old title with the detail "Empty".
+- A download to the Desktop was named `file (20).bin` though the Desktop had no `file.bin` (the old folder, Downloads, may have had 19).
+- Each page's zoom isn't kept over a relaunch (pages take the Default zoom at launch); by design as written (`ui.md`, `zooms` lives in memory), but unlike Chrome and Safari, which keep zoom per site.
+- The tool reported "no app holds keyboard focus" after ⌘W, ⇧⌘T and pane clicks; the probe's log shows a page as first responder at the next press, so this looks like the tool's accessibility check, not the browser.
