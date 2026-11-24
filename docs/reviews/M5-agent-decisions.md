@@ -90,3 +90,5 @@ They go into WHY as approved by the Human.
 
 ## Full screen: after a refusal, the bar gets the keyboard back but its address field may be closed
 When a refused page's keyboard returns to the bar, the bar's field has likely closed already (its blur deactivates it), so a user typing an address gets the bar back with the field closed. Left as is and recorded as unchecked; the alternative is to reopen the field as Open Address does. Decide after request 76's Mac check (manual check: ⌘L, type, a hidden page asks for full screen). Rare path: a refused request while typing.
+
+Seen on a Mac (2026-11-24, request 78's build, real key events): with the asking page in a pair and the other page clicked, then ⌘L and typing, WebKit refused the request itself before entry (the page saw a TypeError; no full-screen event reached the browser), and the field stayed open with everything typed. With the asking page hidden, it never asked. So the path above (let in, then taken out while typing) wasn't reached on macOS; it is still unseen, and on Linux, where every request is let in first, unchecked on screen.
