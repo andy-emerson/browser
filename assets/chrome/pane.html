@@ -614,9 +614,12 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     }
     cancel();
   };
+  // Not the window's blur: the keyboard moving between the browser's own
+  // views (a page given it as it loads, say) blurs the pane too, and
+  // mustn't end a drag. A release lost elsewhere is caught by the button
+  // check on the next move, pointercancel or the capture lost.
   window.addEventListener("pointercancel", lost);
   list.addEventListener("lostpointercapture", () => cancel());
-  window.addEventListener("blur", lost);
   window.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && phase === "dragging") {
       e.preventDefault();

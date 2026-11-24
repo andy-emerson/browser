@@ -10454,8 +10454,7 @@ def scenario_pane_ui_refresh():
             return logged(lambda e: e["event"] == "pane-message" and e["detail"]["message"] != "Ready"
                           and not e["detail"]["message"].startswith('Move { row: "e2"'), what, after=after)
 
-        # A, once e2's page runs (its title changing): the keyboard goes to
-        # it as it loads, and the pane losing the keyboard ends a drag.
+        # A, once e2's page runs (its title changing).
         redraws(2, time.time())
         if not rects("a"):
             return
@@ -11563,7 +11562,9 @@ def scenario_pane_drag():
     - Releases: for each place a sweep passes, a drag moved there and
       released sends exactly the message for what is shown, numbered;
       released where it started, nothing.
-    - Escape, the button lost, pointercancel, the window's blur and a
+    - The window's blur (the keyboard going to another of the browser's
+      views) doesn't end a drag: released after it, it sends its drop.
+    - Escape, the button lost, pointercancel and a
       release outside the pane: the list as it was, the copy gone, nothing
       sent; the release after sends nothing either.
     - Clicks: a press and release, or with a move of 3 px, selects; a
@@ -11698,7 +11699,7 @@ def scenario_pane_drag():
     # Ending a drag without a drop: e9 moved down 40 px (a new row below
     # e8 shown), then each way of ending it, then a release.
     ENDS = [("Escape", [["escape"]]), ("the button lost", [["lose", "here"]]), ("pointercancel", [["cancel"]]),
-            ("the window's blur", [["blur"]]), ("a release outside the pane", [["release", [-5, 120]]])]
+            ("a release outside the pane", [["release", [-5, 120]]])]
 
     def end_ops(then):
         return [["press", on("pill e9")], ["glide", {"from": "here", "dx": 0, "dy": 40}, 20]] + then + [["release", "here"]]
@@ -11752,6 +11753,7 @@ def scenario_pane_drag():
             {"ops": seek_ops(src, first, step, n, rows, [["move", "here"], ["release", "here"]])}
             for _, src, first, step, n, places in SWEEPS for rows, _ in places])
         seen["ends"] = pane_drag(st, "ends", [{"ops": end_ops(then)} for _, then in ENDS])
+        seen["blur"] = pane_drag(st, "blur", [{"ops": end_ops([["blur"]])}])
         seen["clicks"] = pane_drag(st, "clicks", [
             {"ops": [["press", on("pill e9", 0.4)], ["release", "here"]]},
             {"ops": [["press", on("pill e9", 0.4)], ["move", {"from": "here", "dx": 3, "dy": 2}], ["release", "here"]]},
@@ -11896,7 +11898,7 @@ def scenario_pane_drag():
 
     def runs(name):
         return ((seen.get(name) or {}).get("runs") or []) if isinstance(seen.get(name), dict) else []
-    for name in ("rule", "rest", "sweeps", "releases", "ends", "clicks", "changed", "sent", "refused", "live"):
+    for name in ("rule", "rest", "sweeps", "releases", "ends", "blur", "clicks", "changed", "sent", "refused", "live"):
         a = seen.get(name)
         check(f"pane drag: control: the step answered ({name})", bool(runs(name)) and "error" not in a,
               a.get("error") if isinstance(a, dict) else "no answer")
@@ -11993,6 +11995,13 @@ def scenario_pane_drag():
         check(f"pane drag, ended by {how}: the list is as it was, the copy gone, and nothing is sent, then or at the release",
               ended.get("rows") == R0 and ended.get("copy") is None and (ops[-1] if ops else {}).get("rows") == R0 and sent == [],
               (ended.get("rows"), ended.get("copy"), sent))
+
+    bo_ = ((runs("blur") or [{}])[0].get("ops")) or []
+    check("pane drag, the window's blur: the drag goes on (e9 still in a new row below e8, the copy shown), "
+          "and released, it sends MoveOut { e9, 3 }",
+          len(bo_) == 4 and bo_[2].get("rows") == ["e2:e1", E4, "e8:e11", "new:*e9", "e10:e13"] and bo_[2].get("copy") is not None
+          and [m for o in bo_ for m in o.get("sent", [])] == [move_out("e9", 3)],
+          [(o.get("rows"), o.get("sent")) for o in bo_])
 
     # Clicks.
     cl = runs("clicks")
