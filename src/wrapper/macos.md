@@ -73,6 +73,85 @@ use wry::{WebView, WebViewBuilder, WebViewBuilderExtMacos, WebViewExtMacOS};
 use super::FullScreen;
 ```
 
+## Small helpers
+
+A few calls are made in several places below, each the same way.
+
+`content_view` is the window's content view (tao's `ns_view`), the view
+wry builds every web view into, and the one our own views (the outline,
+the dividers, the icons' hidden views) are put in.
+
+```rust
+fn content_view(window: &Window) -> Option<Retained<NSView>> {
+    unsafe { Retained::retain(window.ns_view().cast::<NSView>()) }
+}
+```
+
+`frame_in` is the AppKit frame, in `parent`'s coordinates, of a
+rectangle of the layout's, whose y runs down from the top, as wry's
+`set_bounds` places the web views (`window_position` in its
+`wkwebview/mod.rs`): in a view that isn't flipped, as tao's content view
+isn't, the frame's y is the parent's height less the rectangle's bottom.
+
+```rust
+fn frame_in(parent: &NSView, r: Rect) -> NSRect {
+    let (x, y, width, height) = (r.x as f64, r.y as f64, r.width as f64, r.height as f64);
+    let y = if parent.isFlipped() { y } else { parent.bounds().size.height - y - height };
+    NSRect::new(NSPoint::new(x, y), NSSize::new(width, height))
+}
+```
+
+`hold` makes `object` hold `value` (an associated object, retained,
+under the address of `key`, which nothing else uses), so `value` goes
+when `object` is freed; `let_go` clears it.
+
+```rust
+fn hold<T: Message, U: Message>(object: &T, key: &'static [u8; 1], value: &U) {
+    unsafe {
+        objc2::ffi::objc_setAssociatedObject(
+            (object as *const T).cast::<AnyObject>().cast_mut(),
+            key.as_ptr().cast(),
+            (value as *const U).cast::<AnyObject>().cast_mut(),
+            objc2::ffi::OBJC_ASSOCIATION_RETAIN,
+        );
+    }
+}
+
+fn let_go<T: Message>(object: &T, key: &'static [u8; 1]) {
+    unsafe {
+        objc2::ffi::objc_setAssociatedObject(
+            (object as *const T).cast::<AnyObject>().cast_mut(),
+            key.as_ptr().cast(),
+            std::ptr::null_mut(),
+            objc2::ffi::OBJC_ASSOCIATION_RETAIN,
+        );
+    }
+}
+```
+
+`run_in_world` runs a script of the browser's own in a page's main
+frame, in a content world of ours, by name (`worldWithName:`), which
+WebKit keeps apart from the page's, so the page's own script can't
+change what it calls (`evaluateJavaScript:inFrame:inContentWorld:completionHandler:`,
+macOS 11), and gives the result to `done`, if any.
+
+```rust
+type ScriptDone = block2::DynBlock<dyn Fn(*mut AnyObject, *mut NSError)>;
+
+fn run_in_world(mtm: MainThreadMarker, webview: &WKWebView, world: &str, script: &str, done: Option<&ScriptDone>) {
+    unsafe {
+        let world = objc2_web_kit::WKContentWorld::worldWithName(&NSString::from_str(world), mtm);
+        let _: () = msg_send![
+            webview,
+            evaluateJavaScript: &*NSString::from_str(script),
+            inFrame: std::ptr::null::<AnyObject>(),
+            inContentWorld: &*world,
+            completionHandler: done
+        ];
+    }
+}
+```
+
 ## The container
 
 The container is the window itself: every view is built as a child of it.
@@ -92,19 +171,19 @@ registered types, passes over it (as for `Over`, below; unchecked on a
 Mac). No other view is dimmed (D176); the dimming D56 described was never
 built on macOS.
 
-The downloads panel (D172) is drawn above the outline (the
-coordinator's ruling, T3): main raises the panel after the outline is
-set (`wrapper::raise`), so the outline, put on top here, goes back under
-it; there is nothing to leave out of its drawing (`keep_clear`, which
-Linux needs, does nothing here). Unchecked on a Mac.
+The views main keeps over the others (the find bar, the downloads
+panel, D172, and the popup: `raise`, below) are drawn above the outline
+(the coordinator's ruling, T3), so there is nothing to leave out of its
+drawing (`keep_clear`, which Linux needs, does nothing here).
 
 One outline view is made, the first time there is an outline, in the
-window's content view (tao's `ns_view`, the view wry builds every web
-view into). Each time the outline is set it is put above every other
-subview again, since a view built later (a new row's) goes on top, and
-its frame is set from the place: the layout's coordinates are from the
-top left, so where the content view isn't flipped (AppKit's default) y
-is counted up from its bottom. With no outline it is hidden. While the window is resized live, AppKit
+window's content view (`content_view`). Each time the outline is set it
+is put just above the topmost of the other views that main doesn't keep
+over the others (a view built later, a new row's, goes on top), and so
+below every view `raise` was given; it is moved only when it isn't
+there already, and it is the only view moved for it, so the panel under
+the keyboard is never moved as the focus changes (the review's M3). Its
+frame is set from the place (`frame_in`). With no outline it is hidden. While the window is resized live, AppKit
 moves it with the content view's top edge until the next arrangement
 places it again, so it doesn't lag behind the views it outlines: the
 margin that flexes is the one away from the top, which is the one below
@@ -135,9 +214,9 @@ impl Container {
     pub fn keep_clear(&self, _clear: [Option<Rect>; 3]) {}
 
     pub fn outline(&self, outline: Option<Outline>) {
+        THIS_PASS.with(|pass| pass.borrow_mut().clear());
         let Some(mtm) = MainThreadMarker::new() else { return };
-        let parent: Option<Retained<NSView>> = unsafe { Retained::retain(self.window.ns_view() as *mut NSView) };
-        let Some(parent) = parent else { return };
+        let Some(parent) = content_view(&self.window) else { return };
         let mut held = self.outline.borrow_mut();
         let Some(o) = outline else {
             if let Some(view) = held.as_ref() {
@@ -146,22 +225,30 @@ impl Container {
             return;
         };
         let view = held.get_or_insert_with(|| OutlineView::new(mtm)).clone();
-        let height = parent.bounds().size.height;
-        let r = o.rect;
-        let flipped = parent.isFlipped();
-        let y = if flipped { r.y as f64 } else { height - r.y as f64 - r.height as f64 };
-        view.setAutoresizingMask(if flipped {
+        view.setAutoresizingMask(if parent.isFlipped() {
             NSAutoresizingMaskOptions::ViewMaxYMargin
         } else {
             NSAutoresizingMaskOptions::ViewMinYMargin
         });
-        view.setFrame(NSRect::new(NSPoint::new(r.x as f64, y), NSSize::new(r.width as f64, r.height as f64)));
+        view.setFrame(frame_in(&parent, o.rect));
         view.ivars().grey.set(o.grey);
         let ours: &NSView = &view;
-        let on_top = parent.subviews().lastObject().is_some_and(|top| std::ptr::eq(&*top, ours));
-        if !on_top {
+        let subviews: Vec<Retained<NSView>> = parent.subviews().iter().collect();
+        let under = subviews.iter().rposition(|s| !std::ptr::eq(&**s, ours) && !is_raised(s));
+        let in_place = match under {
+            Some(i) => subviews.get(i + 1).is_some_and(|s| std::ptr::eq(&**s, ours)),
+            None => subviews.first().is_some_and(|s| std::ptr::eq(&**s, ours)),
+        };
+        if !in_place {
             view.removeFromSuperview();
-            parent.addSubview_positioned_relativeTo(&view, objc2_app_kit::NSWindowOrderingMode::Above, None);
+            match under {
+                Some(i) => parent.addSubview_positioned_relativeTo(
+                    &view,
+                    objc2_app_kit::NSWindowOrderingMode::Above,
+                    Some(&*subviews[i]),
+                ),
+                None => parent.addSubview_positioned_relativeTo(&view, objc2_app_kit::NSWindowOrderingMode::Below, None),
+            }
         }
         view.setHidden(false);
         view.setNeedsDisplay(true);
@@ -260,23 +347,71 @@ The views tile the window (`ui.md`), all but one: the downloads panel
 (D172) lies over the pages. AppKit draws a view's later subviews over its
 earlier ones, and wry adds each web view to the window's content view as
 it is built (`build_as_child`), so a page's view built after the panel's,
-which is made at launch, would cover it. `raise` moves a view to the
-front of its superview's subviews, above all its siblings, each time
-main shows the panel and each time the outline is set while it is shown
-(`draw_outline`, in `main.md`, after the outline view is put on top),
-after which main gives the panel the keyboard again, in case the
-reordering took its first responder: AppKit's `addSubview:positioned:relativeTo:` with
-no sibling named, which for a view already there only reorders it. The
+which is made at launch, would cover it. Main calls `raise` for the
+find bar, the panel and the popup each time it shows one and each time
+the outline is set while one is shown (`draw_outline`, in `main.md`:
+the outline first, then the find bar, the panel and the popup, in that
+order, each over the one before). `raise` remembers each view it is
+given (`RAISED`, held weakly), which the outline then stays below
+(above), and each view given since the outline was last set
+(`THIS_PASS`). It moves the view to the front of its superview's
+subviews, above all its siblings, only if a sibling above it that is
+shown overlaps it and should be under it: a view `raise` was never given
+(a view built since, a new row's page, or a drop target laid over a
+launcher), or one given before it since the outline was set, which main
+wants under it. AppKit's `addSubview:positioned:relativeTo:` with no
+sibling named, which for a view already there only reorders it. So in
+the usual case, the panel open while the focus moves, nothing is moved,
+and main's giving the panel the keyboard again after the raise finds it
+where it was; only the outline, our own view, moves. A raise that does
+move a view may take its first responder, which main gives back. The
 drop targets laid over the bar and a launcher (`Over`, under "Dialogs";
 "Taking drops on the launcher and the bar") are left where they are,
-over their own views, so the panel, raised after the launcher's, is over
-the launcher's too; it isn't over the bar. Unbuilt and unchecked on a Mac (M5 part 2, T3): that the
-reordering keeps the view's first responder and its page.
+over their own views. Unchecked on a Mac: that a move keeps the view's
+first responder and its page, and that the find bar, the panel and the
+popup stay over the outline and the pages, in that order.
 
 ```rust
+thread_local! {
+    static RAISED: RefCell<Vec<objc2::rc::Weak<NSView>>> = const { RefCell::new(Vec::new()) };
+    static THIS_PASS: RefCell<Vec<objc2::rc::Weak<NSView>>> = const { RefCell::new(Vec::new()) };
+}
+
+fn is_in(list: &[objc2::rc::Weak<NSView>], view: &NSView) -> bool {
+    list.iter().any(|r| r.load().is_some_and(|r| std::ptr::eq(&*r, view)))
+}
+
+fn is_raised(view: &NSView) -> bool {
+    RAISED.with(|raised| is_in(&raised.borrow(), view))
+}
+
 pub fn raise(view: &WebView) {
     let webview: Retained<NSView> = Retained::into_super(Retained::into_super(view.webview()));
-    if let Some(parent) = unsafe { webview.superview() } {
+    let ours: &NSView = &webview;
+    RAISED.with(|raised| {
+        let mut raised = raised.borrow_mut();
+        if !is_in(&raised, ours) {
+            raised.retain(|r| r.load().is_some());
+            raised.push(objc2::rc::Weak::from_retained(&webview));
+        }
+    });
+    let earlier: Vec<objc2::rc::Weak<NSView>> = THIS_PASS.with(|pass| {
+        let mut pass = pass.borrow_mut();
+        let at = pass.iter().position(|r| r.load().is_some_and(|r| std::ptr::eq(&*r, ours)));
+        let earlier = pass[..at.unwrap_or(pass.len())].to_vec();
+        if at.is_none() {
+            pass.push(objc2::rc::Weak::from_retained(&webview));
+        }
+        earlier
+    });
+    let Some(parent) = (unsafe { webview.superview() }) else { return };
+    let frame = webview.frame();
+    let covered = parent.subviews().iter().skip_while(|s| !std::ptr::eq(&**s, ours)).skip(1).any(|s| {
+        let both = objc2_foundation::NSIntersectionRect(s.frame(), frame);
+        let overlaps = !s.isHidden() && both.size.width > 0.0 && both.size.height > 0.0;
+        overlaps && (!is_raised(&s) || is_in(&earlier, &s))
+    });
+    if covered {
         parent.addSubview_positioned_relativeTo(&webview, objc2_app_kit::NSWindowOrderingMode::Above, None);
     }
 }
@@ -455,8 +590,7 @@ doesn't drift until the next `place`.
 impl Container {
     pub fn add_divider(&self, on_drag: impl Fn(f64) + 'static, on_press: impl Fn() + 'static) -> Divider {
         let mtm = MainThreadMarker::new().expect("the dividers are made on the main thread");
-        let parent = unsafe { Retained::retain(self.window.ns_view().cast::<NSView>()) }
-            .expect("the window has a content view");
+        let parent = content_view(&self.window).expect("the window has a content view");
         let strip = mtm.alloc::<DividerStrip>().set_ivars(StripIvars { on_drag: Box::new(on_drag), on_press: Box::new(on_press) });
         let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0));
         let strip: Retained<DividerStrip> = unsafe { msg_send![super(strip), initWithFrame: frame] };
@@ -468,12 +602,8 @@ impl Container {
 }
 ```
 
-`place` sets the strip's frame from the layout's rectangle, whose y runs
-down from the top, as wry's `set_bounds` places the web views
-(`window_position` in its `wkwebview/mod.rs`): in a view that isn't
-flipped, as tao's content view isn't, the frame's y is the content
-view's height less the rectangle's bottom. Then the strip is shown and
-drawn again; `None` hides it.
+`place` sets the strip's frame from the layout's rectangle
+(`frame_in`). Then the strip is shown and drawn again; `None` hides it.
 
 ```rust
 impl Divider {
@@ -482,9 +612,7 @@ impl Divider {
             self.strip.setHidden(true);
             return;
         };
-        let (x, y, width, height) = (r.x as f64, r.y as f64, r.width as f64, r.height as f64);
-        let y = if self.parent.isFlipped() { y } else { self.parent.frame().size.height - y - height };
-        self.strip.setFrame(NSRect::new(NSPoint::new(x, y), NSSize::new(width, height)));
+        self.strip.setFrame(frame_in(&self.parent, r));
         self.strip.setHidden(false);
         self.strip.setNeedsDisplay(true);
     }
@@ -847,6 +975,7 @@ impl Finder {
     }
 
     pub fn selected_text(&self, view: &WebView) {
+        let Some(mtm) = MainThreadMarker::new() else { return };
         let webview: Retained<WKWebView> = Retained::into_super(view.webview());
         let on = self.on_text.clone();
         let done = RcBlock::new(move |value: *mut AnyObject, _error: *mut NSError| {
@@ -859,17 +988,7 @@ impl Finder {
                 on(value.to_string());
             }
         });
-        unsafe {
-            let world: *mut AnyObject = msg_send![objc2::class!(WKContentWorld), worldWithName: &*NSString::from_str("mako-find")];
-            let script = NSString::from_str("getSelection().toString()");
-            let _: () = msg_send![
-                &*webview,
-                evaluateJavaScript: &*script,
-                inFrame: std::ptr::null::<AnyObject>(),
-                inContentWorld: world,
-                completionHandler: &*done
-            ];
-        }
+        run_in_world(mtm, &webview, "mako-find", "getSelection().toString()", Some(&*done));
     }
 }
 ```
@@ -936,12 +1055,7 @@ pub fn print(view: &WebView, id: &str) {
         }
         let done = PrintDone::alloc().set_ivars(PrintIvars { id: id.to_string(), view: RefCell::new(Some(webview.clone())) });
         let done: Retained<PrintDone> = msg_send![super(done), init];
-        objc2::ffi::objc_setAssociatedObject(
-            Retained::as_ptr(&webview) as *mut AnyObject,
-            PRINT_KEY.as_ptr().cast(),
-            Retained::as_ptr(&done) as *mut AnyObject,
-            objc2::ffi::OBJC_ASSOCIATION_RETAIN,
-        );
+        hold(&*webview, &PRINT_KEY, &*done);
         crate::testlog::event!("print-dialog", { "entry": id, "state": "open" });
         let _: () = msg_send![
             operation,
@@ -982,14 +1096,7 @@ define_class!(
             let _keep: Retained<PrintDone> = self.retain();
             let view = self.ivars().view.borrow_mut().take();
             if let Some(view) = view {
-                unsafe {
-                    objc2::ffi::objc_setAssociatedObject(
-                        Retained::as_ptr(&view) as *mut AnyObject,
-                        PRINT_KEY.as_ptr().cast(),
-                        std::ptr::null_mut(),
-                        objc2::ffi::OBJC_ASSOCIATION_RETAIN,
-                    );
-                }
+                let_go(&*view, &PRINT_KEY);
             }
         }
     }
@@ -1251,14 +1358,7 @@ fn take_natively(view: &WebView, takes: super::Drops) {
     let Some(over) = Over::lay(&webview, Retained::into_super(target)) else { return };
     let held = OverHeld::alloc().set_ivars(over);
     let held: Retained<OverHeld> = unsafe { msg_send![super(held), init] };
-    unsafe {
-        objc2::ffi::objc_setAssociatedObject(
-            Retained::as_ptr(&webview) as *mut AnyObject,
-            OVER_KEY.as_ptr().cast(),
-            Retained::as_ptr(&held) as *mut AnyObject,
-            objc2::ffi::OBJC_ASSOCIATION_RETAIN,
-        );
-    }
+    hold(&*webview, &OVER_KEY, &*held);
 }
 ```
 
@@ -1542,14 +1642,7 @@ fn watch_freed(view: &WebView) {
     let id = Retained::as_ptr(&webview) as usize;
     let watch = FreedWatch::alloc().set_ivars(Watched(id));
     let watch: Retained<FreedWatch> = unsafe { msg_send![super(watch), init] };
-    unsafe {
-        objc2::ffi::objc_setAssociatedObject(
-            Retained::as_ptr(&webview) as *mut AnyObject,
-            FREED_KEY.as_ptr().cast(),
-            Retained::as_ptr(&watch) as *mut AnyObject,
-            objc2::ffi::OBJC_ASSOCIATION_RETAIN,
-        );
-    }
+    hold(&*webview, &FREED_KEY, &*watch);
     crate::testlog::event!("view-built", { "view": id });
 }
 ```
@@ -1960,18 +2053,8 @@ script's `catch` takes.
 
 ```rust
 fn exit_full_screen(webview: &WKWebView) {
-    unsafe {
-        let world: *mut AnyObject =
-            msg_send![objc2::class!(WKContentWorld), worldWithName: &*NSString::from_str("mako-full-screen")];
-        let script = NSString::from_str("void document.exitFullscreen().catch(() => {})");
-        let _: () = msg_send![
-            webview,
-            evaluateJavaScript: &*script,
-            inFrame: std::ptr::null::<AnyObject>(),
-            inContentWorld: world,
-            completionHandler: std::ptr::null::<AnyObject>()
-        ];
-    }
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    run_in_world(mtm, webview, "mako-full-screen", "void document.exitFullscreen().catch(() => {})", None);
 }
 ```
 
@@ -2386,16 +2469,7 @@ fn find_icon(
         let old = pending.replace(fetch);
         drop(old);
     });
-    unsafe {
-        let world = objc2_web_kit::WKContentWorld::worldWithName(&NSString::from_str(ICON_WORLD), mtm);
-        let _: () = msg_send![
-            webview,
-            evaluateJavaScript: &*NSString::from_str(ICON_LINKS),
-            inFrame: std::ptr::null::<AnyObject>(),
-            inContentWorld: &*world,
-            completionHandler: &*block
-        ];
-    }
+    run_in_world(mtm, webview, ICON_WORLD, ICON_LINKS, Some(&*block));
 }
 ```
 
@@ -2470,7 +2544,7 @@ impl IconFetch {
         pending: &Rc<FetchCell>,
     ) -> Option<IconFetch> {
         let mtm = MainThreadMarker::new()?;
-        let parent: Retained<NSView> = unsafe { Retained::retain(icons.window.ns_view().cast::<NSView>()) }?;
+        let parent: Retained<NSView> = content_view(&icons.window)?;
         let configuration: Retained<objc2_web_kit::WKWebViewConfiguration> =
             unsafe { msg_send![&*page.configuration(), copy] };
         unsafe {
@@ -2598,16 +2672,7 @@ fn read_icon(
             ];
         }
     });
-    unsafe {
-        let world = objc2_web_kit::WKContentWorld::worldWithName(&NSString::from_str(ICON_WORLD), mtm);
-        let _: () = msg_send![
-            view,
-            evaluateJavaScript: &*NSString::from_str(ICON_READ),
-            inFrame: std::ptr::null::<AnyObject>(),
-            inContentWorld: &*world,
-            completionHandler: &*block
-        ];
-    }
+    run_in_world(mtm, view, ICON_WORLD, ICON_READ, Some(&*block));
 }
 
 fn is_current(pending: &std::rc::Weak<FetchCell>, id: u64) -> bool {
@@ -3278,14 +3343,7 @@ fn front_delegates(
     for wry in std::iter::once(navigation).chain(ui) {
         let tie = Tied::alloc().set_ivars(Tie { front: front.clone(), view: webview.clone() });
         let tie: Retained<Tied> = unsafe { msg_send![super(tie), init] };
-        unsafe {
-            objc2::ffi::objc_setAssociatedObject(
-                Retained::as_ptr(&wry) as *mut AnyObject,
-                TIE_KEY.as_ptr().cast(),
-                Retained::as_ptr(&tie) as *mut AnyObject,
-                objc2::ffi::OBJC_ASSOCIATION_RETAIN,
-            );
-        }
+        hold(&*wry, &TIE_KEY, &*tie);
     }
 }
 ```
