@@ -2192,9 +2192,16 @@ as `Entered` or `Left`. Back at 0 the watch reports
 begun moving the view into its full-screen window: the refused view is
 placed where its row has it, and the keyboard is left where it is unless
 the refused view holds it (under "Full screen" in `main.md`).
-The page sees full screen begin and end. Unchecked on a Mac: all of it;
-whether the refused page shows full screen on the screen before it is
-taken out (a flash is possible).
+The page sees full screen begin, and end if WebKit carries out the exit.
+Unchecked on a Mac: all of it; whether the refused page shows full screen
+on the screen before it is taken out (a flash is possible). An unchecked
+risk: the page is asked to leave only as the state changes to 1 or 2, and
+whether WebKit carries out an exit asked at 1, while it is still entering,
+or at 2 is not known. If it carries out neither, no further change comes
+and nothing asks again: the refused page stays full screen in WebKit's
+window, and `main.rs`, told nothing of it, leaves it there until the user
+leaves full screen (Esc), which brings the state back to 0 and reports
+`Refused`.
 
 **Following the state.** WKWebView publishes `fullscreenState` (macOS 13
 and later, which the browser needs): 0 not full screen, 1 entering, 2 full screen, 3 leaving. It is
