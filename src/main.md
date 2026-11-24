@@ -6260,6 +6260,11 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
                 log_rects(&view.view, "settings-rects", message.as_str().unwrap_or("").to_string(), None);
             }
         }
+        "full-screen-refused" => {
+            if let Some(id) = message.as_str() {
+                browser.full_screen_changed(id, wrapper::FullScreen::Refused);
+            }
+        }
         "clear" => match message.as_str() {
             Some("history") => browser.clear_history(),
             Some("cookies") => browser.clear_web_data(wrapper::WebData::Cookies),

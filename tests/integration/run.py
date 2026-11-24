@@ -13975,6 +13975,59 @@ def scenario_fullscreen_focus():
               list(r["wins"]) == [main] and not r["fs"] and not r["fs_after"], (r["wins"], r["wins_after"]))
 
 
+def scenario_fullscreen_refused_keyboard():
+    """D20, macOS's `Refused` (main.md, "Full screen"): once WebKit has put
+    a refused page's view back, the browser arranges the views again, and
+    takes the keyboard from wherever it is only if the refused view holds
+    it. Linux never reports `Refused` (its refused view never leaves its
+    place), so the live step ["full-screen-refused", page] hands main the
+    report as macOS's watch would; the watch itself isn't run. With the
+    keyboard in the address field (Ctrl+L), a refusal leaves it there: no
+    `focus` is logged, and the bar alone has the keyboard after. With the
+    keyboard in the page (a click on it), the page named is given the
+    keyboard as it is arranged (`focus` logged), and keeps it. Controls:
+    each case's keyboard is where it should be before the step, and the
+    step was handled (an arrangement after it)."""
+    data = WORK / f"fs-refused-keys-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", "http://localhost:8080/bright?n=A", "page"), None)])
+    seen = {}
+    before = set(WORK.glob("events-*.log"))
+
+    def refused(st, label):
+        seen[f"{label} before"] = focus_probe(st, f"{label}: before")
+        t = st.send("full-screen-refused", "e1")
+        seen[f"{label} arranged"] = bool(logged(lambda e: e["event"] == "arrange", f"{label}: the views arranged", after=t))
+        seen[f"{label} after"] = focus_probe(st, f"{label}: after")
+        seen[f"{label} focus"] = [e["detail"] for e in events(latest_log(before)) if e["event"] == "focus" and e["t"] >= t]
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(loaded("e1"), "e1 to load")):
+            return
+        t = time.time()
+        xdo("mousemove", "--window", wid, "600", "450", "click", "1")
+        if not logged(is_event("view-clicked", page="e1"), "the click on the page", after=t):
+            return
+        refused(st, "page")
+        t = time.time()
+        xdo("key", "ctrl+l")
+        if not logged(is_event("open-address"), "the field opened", after=t):
+            return
+        refused(st, "bar")
+
+    steps_run(None, with_setup([("pane", {"type": "select", "row": "e2"})], drive), data_dir=data)
+    for label, holder in (("page", "e1"), ("bar", "bar")):
+        check(f"refused full screen ({label}): control: the keyboard is in {holder} before the refusal, "
+              f"and the refusal was handled", (seen.get(f"{label} before") or {}).get("keyboard") == holder
+              and seen.get(f"{label} arranged"), (seen.get(f"{label} before"), seen.get(f"{label} arranged")))
+    check("refused full screen (page): the refused view held the keyboard, so the page is given it, and keeps it",
+          any(f.get("page") == "e1" for f in seen.get("page focus", []))
+          and (seen.get("page after") or {}).get("keyboard") == "e1", (seen.get("page focus"), seen.get("page after")))
+    check("refused full screen (bar): the keyboard stays in the address field: nothing is focused, the bar has it",
+          seen.get("bar focus") == [] and (seen.get("bar after") or {}).get("keyboard") == "bar",
+          (seen.get("bar focus"), seen.get("bar after")))
+
+
 def scenario_fullscreen_restore():
     """D66 on Linux, Simplify T6 review: a page of a pair goes full screen
     in the main window, which shows only it: no bar, no pane, not the
@@ -25538,6 +25591,7 @@ SCENARIOS = {
     "link-menu-download": scenario_link_menu_download,
     "harness-events": scenario_harness_events,
     "fullscreen-focus": scenario_fullscreen_focus,
+    "fullscreen-refused-keyboard": scenario_fullscreen_refused_keyboard,
     "fullscreen-restore": scenario_fullscreen_restore,
     "fullscreen": scenario_fullscreen,
     "old-site-data": scenario_old_site_data,
