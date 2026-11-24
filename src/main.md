@@ -2105,9 +2105,11 @@ active viewer when its page says it is ready is given the keyboard then (`focus_
 given to its view as it was arranged, before its page had loaded, and a
 terminal chosen on the launcher must take the keys typed next with no
 click (the page itself takes no focus as it loads, so an inactive
-terminal's caret stays hollow). Not while something of ours over it has
-the keyboard, as in `arrange_for`: the downloads panel, the popup or the
-find bar opened before the page was ready keeps it.
+terminal's caret stays hollow). Only if its view still has the keyboard
+(`wrapper::has_keyboard`): wherever the keyboard went while the page
+loaded stays where it is, whether the user put it there (a click in the
+address field) or main did (the downloads panel, the popup, the find
+bar opened).
 Typed input is logged too (`terminal-input`): the page sends it once it
 has handled the key, so the tests know the page has seen it. So is each
 acknowledgement of output drawn (`terminal-drawn`): the page sends one
@@ -2144,10 +2146,8 @@ impl Browser {
         if self.focused().as_deref() != Some(id) || self.refusals.contains_key(id) || self.full_screen.is_some() {
             return;
         }
-        if self.ui.downloads.is_open() || self.ui.popup().is_some() || self.ui.find.keyboard() {
-            return;
-        }
-        if let Some(running) = self.running.get(id) {
+        let Some(running) = self.running.get(id) else { return };
+        if wrapper::has_keyboard(running.view()) {
             running.focus(&self.bar);
             testlog::event!("focus", { "page": id });
         }

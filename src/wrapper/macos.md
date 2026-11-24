@@ -5357,13 +5357,12 @@ pub fn focus(view: &WebView) {
 }
 ```
 
-In a test-hooks build, `has_keyboard` says whether a view has the
-keyboard, for the tests' focus probe (`main.md`, "Live steps"): whether
-the window's first responder is the view or inside it, a dialog's panel
-included (`holds_focus`). Unchecked on a Mac.
+`has_keyboard` says whether a view has the keyboard, for main's ready
+terminal (`main.md`, "Terminal messages") and the tests' focus probe
+("Live steps"): whether the window's first responder is the view or
+inside it, a dialog's panel included (`holds_focus`). Unchecked on a Mac.
 
 ```rust
-#[cfg(feature = "test-hooks")]
 pub fn has_keyboard(view: &WebView) -> bool {
     let webview: Retained<WKWebView> = Retained::into_super(view.webview());
     holds_focus(&webview)

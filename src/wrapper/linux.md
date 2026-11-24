@@ -4066,14 +4066,13 @@ pub fn focus(view: &WebView) {
 }
 ```
 
-In a test-hooks build, `has_keyboard` says whether a view has the
-keyboard, for the tests' focus probe (`main.md`, "Live steps"): whether
-the view, or a dialog's box over it, is its window's focus widget. That
-is GTK's record of where keys go, whether or not the window itself is
-active on the display.
+`has_keyboard` says whether a view has the keyboard, for main's ready
+terminal (`main.md`, "Terminal messages") and the tests' focus probe
+("Live steps"): whether the view, or a dialog's box over it, is its
+window's focus widget. That is GTK's record of where keys go, whether or
+not the window itself is active on the display.
 
 ```rust
-#[cfg(feature = "test-hooks")]
 pub fn has_keyboard(view: &WebView) -> bool {
     let webview = view.webview();
     let window = webview.toplevel().and_then(|t| t.downcast::<gtk::Window>().ok());

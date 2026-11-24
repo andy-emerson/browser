@@ -7230,6 +7230,52 @@ def scenario_terminal_ready_panel():
     check(f"{label}: the ready terminal isn't handed the keyboard while the panel is open", bool(panel) and taken == [],
           taken)
     check(f"{label}: ... so a real Escape still closes the panel", bool(o.get("closed")))
+    terminal_ready_address_field()
+
+
+def terminal_ready_address_field():
+    """The review's second round: the same, the keyboard put in the bar's
+    address field by a real click on it while the terminal's page loads
+    (on Linux Ctrl+L is the shell's in a terminal, D166).
+    Once the page is ready the field keeps the keyboard, as the user left
+    it: the bar's page reads its field as focused, and the terminal isn't
+    handed the keyboard. Fails on the code before the round's fix: the
+    ready terminal took the keyboard back from the field."""
+    o = {}
+
+    def drive(st):
+        if not (window_id() and bar_ready()):
+            return
+        opened = make_terminal(st, "e1")
+        if not opened:
+            return
+        r = (bar_rects(st, "the field, before ready") or {}).get(BAR_FIELD, (None, None))[0]
+        if not isinstance(r, list):
+            return
+        click_at(window_id(), r)
+        o["field"] = None
+        for n in range(40):
+            bar = our_items(st, "bar-rects", f"the field focused? {n}") or []
+            if any(i.get("mako") == "input#input" and i.get("focused") is True for i in bar):
+                o["field"] = {"t": time.time()}
+                break
+        o["ready"] = logged(is_event("terminal-ready", entry="e1"), "the terminal ready", after=opened["t"])
+        if not (o["field"] and o["ready"]):
+            return
+        o["t read"] = time.time()
+        bar = our_items(st, "bar-rects", "the bar after the terminal was ready")
+        o["focused"] = next((i.get("mako") for i in bar or [] if i.get("focused") is True), None)
+        o["keyboard"] = (focus_probe(st, "after the terminal was ready") or {}).get("keyboard")
+    steps_run(None, drive)
+    label = "terminal ready, the address field open"
+    field, ready = o.get("field"), o.get("ready")
+    check(f"{label}: control: the click gave the field the keyboard before the terminal's page was ready",
+          bool(field) and bool(ready) and field["t"] < ready["t"], (field and field["t"], ready and ready["t"]))
+    taken = [e["detail"] for e in events(CURRENT.get("log")) if field and e["event"] == "focus"
+             and e["detail"].get("page") == "e1" and field["t"] <= e["t"] < (o.get("t read") or 0)]
+    check(f"{label}: the ready terminal isn't handed the keyboard", bool(field) and taken == [], taken)
+    check(f"{label}: ... the field keeps it: the bar's view has the keyboard, and in it the field",
+          o.get("keyboard") == "bar" and o.get("focused") == "input#input", (o.get("keyboard"), o.get("focused")))
 
 
 def scenario_keys_terminal():
