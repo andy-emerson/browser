@@ -211,6 +211,72 @@ fn handlers_named(text: &str) -> Vec<(String, Option<String>)> {
     found
 }
 
+/// Every place a source registers a script-message handler in the page's
+/// own world, or could without the source saying which (R3: the two
+/// allowed handlers live only in isolated worlds of ours, which a page
+/// can't reach): WebKitGTK's `register_script_message_handler` without
+/// `_in_world` (the page's world); macOS's `addScriptMessageHandler` with
+/// no `contentWorld`, or with the page's (`pageWorld`); and a selector made
+/// at run time from anything but a literal (`NSSelectorFromString`,
+/// `Sel::register`, `sel_registerName`), or from a literal naming a
+/// script-message handler call, which could reach the same unseen.
+fn page_world_registrations(text: &str) -> Vec<String> {
+    let snippet = |at: usize| {
+        let rest = &text[at..];
+        rest[..rest.find(';').unwrap_or(rest.len()).min(300)].to_string()
+    };
+    let mut found = Vec::new();
+    for (at, _) in text.match_indices("register_script_message_handler") {
+        if !text[at..].starts_with("register_script_message_handler_in_world") {
+            found.push(snippet(at));
+        }
+    }
+    for (at, _) in text.match_indices("addScriptMessageHandler") {
+        let call = snippet(at);
+        if !call.contains("contentWorld") || call.contains("pageWorld") || call.contains("page_world") {
+            found.push(call);
+        }
+    }
+    for maker in ["NSSelectorFromString", "Sel::register", "sel_registerName"] {
+        for (at, _) in text.match_indices(maker) {
+            let call = snippet(at);
+            let arg = call[maker.len()..].trim_start().trim_start_matches(['(', '&', ' ']);
+            let literal = arg.starts_with('"') || arg.starts_with("c\"") || arg.starts_with("ns_string!(\"");
+            if !literal || call.contains("ScriptMessageHandler") {
+                found.push(call);
+            }
+        }
+    }
+    found
+}
+
+/// R3: the two allowed handlers are registered only in isolated worlds,
+/// on both systems' sources. Controls: a registration in the page's world
+/// on each system, and a selector made at run time from a variable, are
+/// each found; the isolated-world forms are not.
+#[test]
+fn script_message_handlers_are_registered_only_in_isolated_worlds() {
+    let page_linux = "manager.register_script_message_handler(GUARD_HANDLER);";
+    let world_linux = "manager.register_script_message_handler_in_world(GUARD_HANDLER, super::ANCHORING_WORLD);";
+    let page_mac = r#"let _: () = msg_send![&*c, addScriptMessageHandler: &*h, name: ns_string!("makoGuard")];"#;
+    let page_world_mac = r#"c.addScriptMessageHandler_contentWorld_name(&h, &WKContentWorld::pageWorld(mtm), ns_string!("makoGuard"));"#;
+    let world_mac = r#"c.addScriptMessageHandler_contentWorld_name(&h, &world, ns_string!("makoGuard"));"#;
+    let runtime = "let s = NSSelectorFromString(&name);";
+    let literal = r#"let s = Sel::register(c"webView:didFinishNavigation:");"#;
+    for bad in [page_linux, page_mac, page_world_mac, runtime] {
+        assert_eq!(page_world_registrations(bad).len(), 1, "control: found in {bad}");
+    }
+    for good in [world_linux, world_mac, literal] {
+        assert!(page_world_registrations(good).is_empty(), "control: not found in {good}");
+    }
+
+    let found: Vec<(String, String)> = product_files()
+        .iter()
+        .flat_map(|(path, text)| page_world_registrations(text).into_iter().map(move |c| (path.display().to_string(), c)))
+        .collect();
+    assert!(found.is_empty(), "script-message handlers registered outside an isolated world of ours (R3): {found:?}");
+}
+
 fn regex_all(text: &str, pattern: &str) -> Vec<Vec<String>> {
     regex::Regex::new(pattern)
         .unwrap()
