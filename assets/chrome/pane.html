@@ -525,7 +525,9 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     const top = y - drag.dy;
     follow(page ? x : x - drag.dx + drag.w / 2, top + drag.h / 2);
     const w = page ? list.querySelector(".placeholder").getBoundingClientRect().width : drag.w;
-    Object.assign(drag.copy.style, { width: `${w}px`, left: `${page ? x - w / 2 : x - drag.dx}px`, top: `${top}px` });
+    const lo = l.left + list.clientLeft;
+    const left = page ? Math.min(Math.max(x - w / 2, lo), Math.max(lo, lo + list.clientWidth - w)) : x - drag.dx;
+    Object.assign(drag.copy.style, { width: `${w}px`, left: `${left}px`, top: `${top}px` });
   }
 
   // The copy and the pointer's capture go; the release's click is the drag's.
