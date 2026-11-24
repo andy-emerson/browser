@@ -2294,6 +2294,7 @@ impl Container {
         let webview: Retained<WKWebView> = Retained::into_super(view.webview());
         let main = content_view(&self.window).map(|v| objc2::rc::Weak::from_retained(&v));
         let active = std::cell::Cell::new(false);
+        let refusing = std::cell::Cell::new(false);
         let watched = webview.clone();
         let main_here = main.clone();
         let on_change = move || {
@@ -2303,7 +2304,15 @@ impl Container {
             }
             refollow_shield(&watched);
             match state {
-                1 | 2 if !active.get() && !allow() => exit_full_screen(&watched),
+                0 if refusing.get() => {
+                    refusing.set(false);
+                    on(FullScreen::Refused);
+                }
+                1 | 2 if refusing.get() => exit_full_screen(&watched),
+                1 | 2 if !active.get() && !allow() => {
+                    refusing.set(true);
+                    exit_full_screen(&watched);
+                }
                 1 | 2 if !active.get() => {
                     active.set(true);
                     on(FullScreen::Entered);

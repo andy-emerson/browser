@@ -202,6 +202,8 @@ and leaving it.
 pub enum FullScreen {
     Entered,
     Left,
+    #[allow(dead_code)]
+    Refused,
 }
 ```
 

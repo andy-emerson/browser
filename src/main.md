@@ -4245,6 +4245,7 @@ impl Browser {
                     self.push_bar("");
                 }
             }
+            wrapper::FullScreen::Refused => self.arrange(),
         }
     }
 }
