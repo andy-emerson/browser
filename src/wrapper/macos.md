@@ -2303,27 +2303,32 @@ impl Container {
         let main = content_view(&self.window).map(|v| objc2::rc::Weak::from_retained(&v));
         let active = std::cell::Cell::new(false);
         let refusing = std::cell::Cell::new(false);
+        let last = std::cell::Cell::new(0isize);
         let watched = webview.clone();
         let main_here = main.clone();
         let on_change = move || {
             let state: isize = unsafe { msg_send![&*watched, fullscreenState] };
+            let before = last.replace(state);
+            let request = (state == 1 && before != 1) || (state == 2 && before == 0);
             if let Some(main) = main_here.as_ref().and_then(|m| m.load()) {
                 follow_own_window(&watched, &main);
             }
             refollow_shield(&watched);
             match state {
+                1 | 2 if !active.get() && (request || !refusing.get()) => {
+                    if allow() {
+                        refusing.set(false);
+                        active.set(true);
+                        on(FullScreen::Entered);
+                    } else {
+                        refusing.set(true);
+                        exit_full_screen(&watched);
+                    }
+                }
+                1 | 2 if refusing.get() => exit_full_screen(&watched),
                 0 if refusing.get() => {
                     refusing.set(false);
                     on(FullScreen::Refused);
-                }
-                1 | 2 if refusing.get() => exit_full_screen(&watched),
-                1 | 2 if !active.get() && !allow() => {
-                    refusing.set(true);
-                    exit_full_screen(&watched);
-                }
-                1 | 2 if !active.get() => {
-                    active.set(true);
-                    on(FullScreen::Entered);
                 }
                 0 if active.get() => {
                     active.set(false);
