@@ -389,5 +389,20 @@ fn clearing_forgets_the_trusted_sign_ins_only() {
     assert_eq!(kept.answerable(true), 0);
     assert_eq!(kept.answer(&trusted_key(1), |_| false), None);
     assert_eq!(kept.answer(&untrusted_key(1, &a), |_| false), Some("a's"), "the untrusted one stays");
+    assert_eq!(kept.answerable(false), 1, "answerable on its own store");
+    drop(a);
+    assert_eq!(kept.answerable(false), 0, "not once its store has ended");
+}
+
+#[test]
+fn left_is_what_answer_would_still_give_not_the_clears_filter() {
+    // A trusted one the clear missed (put back after it, as a broken
+    // clear would leave it) is counted, by `answer`'s own predicate.
+    let kept: KeptSignIns<TestSpace, TestStore, &str> = KeptSignIns::new();
+    kept.keep(trusted_key(1), "one");
+    kept.forget(true);
+    kept.all.borrow_mut().push((trusted_key(3), "missed"));
+    assert_eq!(kept.answerable(true), 1);
+    assert_eq!(kept.answer(&trusted_key(3), |_| false), Some("missed"), "control: answer gives it too");
 }
 ```

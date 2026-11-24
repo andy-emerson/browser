@@ -109,8 +109,8 @@ its `build`, `outline`, `add_divider`, `set_focusable`, `on_command`,
 `install_url_watch` and
 `UrlWatch`, `current_url`, `load_url`, `read_background`, `Icons` (with its `new`), `IconWatch`,
 `watch_icon`, `Downloads` (with its `new`,
-`cancel`, `pause` and `resume`), `download_hooks`, `CAN_PAUSE`, `is_loading`, `focus`, `end_page_dialogs`, `fetch`, `stop`, only when the `test-hooks` feature is on `wake_at`,
-`mock_capture` and `has_keyboard`, and
+`cancel`, `pause` and `resume`), `download_hooks`, `CAN_PAUSE`, `is_loading`, `focus`, `has_keyboard`, `end_page_dialogs`, `fetch`, `stop`, only when the `test-hooks` feature is on `wake_at`
+and `mock_capture`, and
 `catch_termination` (with its `Termination`), `watch_wake`, and `menu_bar`
 (with its `MenuBar` and its `show`). Where a platform can't do
 what an item asks, the item does less, and its file says so. What the
@@ -1528,10 +1528,19 @@ ruling R1 at M5's review, 2026-11-23):
   (`forget`, D180).
 - **Untrusted**, only in the views on the store of the view that was
   asked: its own, and a page it opened, which shares it (D126). They go
-  with the store, so at the first of its row closing, the browser
-  quitting and a flip of the switch, as its cookies do. A kept one whose
-  store has ended is never answered, and is dropped at the next keep,
-  answer or clear.
+  when the last view on that store goes, as its cookies do: so at the
+  latest at the first of its row closing, the browser quitting and a
+  flip of the switch, and sooner where a row holds more than one page,
+  since each page has its own store (per page, stricter than per row). A
+  pop-up keeps its opener's, even after the opener's row has closed,
+  until the pop-up's own view goes. A kept one whose store has ended is
+  never answered, and is dropped at the next keep, answer or clear. On
+  Linux the store is the view's WebKit context, which wry frees with the
+  view (the `untrusted-store-freed` event shows it). On macOS it is the
+  view's configuration's website data store, held weakly: whether WebKit
+  frees it when the view closes, or keeps it alive a while (so a kept
+  sign-in would stay answerable to a view on that same store, of which
+  none is left), is unchecked.
 
 A trusted view's sign-ins and an untrusted view's are kept apart (Q24):
 no decision says a password typed in one mode is used in the other.
@@ -1565,8 +1574,12 @@ struct SignInKey<P, S> {
 
 impl<P: SignInSpace, S: SignInStore> SignInKey<P, S> {
     fn is(&self, other: &Self) -> bool {
-        self.space.same_as(&other.space)
-            && match (&self.holder, &other.holder) {
+        self.answers(&other.holder, &other.space)
+    }
+
+    fn answers(&self, holder: &SignInHolder<S>, space: &P) -> bool {
+        self.space.same_as(space)
+            && match (&self.holder, holder) {
                 (SignInHolder::Trusted, SignInHolder::Trusted) => true,
                 (SignInHolder::Untrusted(a), SignInHolder::Untrusted(b)) => a.alive() && a.same_as(b),
                 _ => false,
@@ -1602,9 +1615,13 @@ kept as it is given, before the server has answered, so a wrong one is
 kept, refused, forgotten, and the box shows again.
 
 `forget` forgets every kept sign-in of one trust: the trusted ones when
-the saved store's cookies are cleared. It logs how many it forgot and how
-many a view of that trust could still be answered from, read again after
-(`sign-ins-forgotten`'s `left`), for the `clear-data` scenario.
+the saved store's cookies are cleared. It logs how many it forgot and,
+read again after, how many a view of that trust could still be answered
+from (`sign-ins-forgotten`'s `left`, for the `clear-data` scenario):
+each kept one asked about with `answer`'s own predicate (`answers`), for
+a trusted view, or, untrusted, for a view on the kept one's own store.
+So `left` doesn't restate the clear's filter: a clear that leaves one
+answerable is counted.
 
 ```rust
 impl<P: SignInSpace, S: SignInStore, C: Clone> KeptSignIns<P, S, C> {
@@ -1630,7 +1647,15 @@ impl<P: SignInSpace, S: SignInStore, C: Clone> KeptSignIns<P, S, C> {
     }
 
     fn answerable(&self, trusted: bool) -> usize {
-        self.all.borrow().iter().filter(|(k, _)| k.lives() && k.trusted() == trusted).count()
+        let all = self.all.borrow();
+        // Every kept one is asked by a view of this trust: a trusted view,
+        // or an untrusted one on the kept one's own store.
+        let asked = |k: &SignInKey<P, S>| match &k.holder {
+            _ if trusted => k.answers(&SignInHolder::Trusted, &k.space),
+            SignInHolder::Untrusted(_) => k.answers(&k.holder, &k.space),
+            SignInHolder::Trusted => false,
+        };
+        all.iter().filter(|(k, _)| asked(k)).count()
     }
 
     fn forget(&self, trusted: bool) {
