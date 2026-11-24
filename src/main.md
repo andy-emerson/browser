@@ -1723,7 +1723,17 @@ handled before the answer is sent, so the answer says it is one
 (`PaneState::handled`); the pane's page saying it is ready starts the
 numbers again, as its new page counts from 1.
 
+A new section (the pane's "+ Section", M6) is named "New Section" and goes
+at the top of the list, where it is in sight whatever is selected and
+wherever the list is scrolled to (the pane scrolls to it), as Arc puts a
+new folder first; the pane is then told to start its name's editing
+(`window.mako.edit`, after the state that holds it), so the user types the
+name at once, as Finder's New Folder and Arc's do. Its name is the user's
+from then on: a rename the pane sends is applied as any change is.
+
 ```rust
+const NEW_SECTION: &str = "New Section";
+
 impl Browser {
     fn handle_pane(&mut self, message: PaneMessage, seq: Option<u64>) {
         testlog::event!("pane-message", { "message": format!("{message:?}") });
@@ -1749,7 +1759,19 @@ impl Browser {
             PaneMessage::Move { row, to } => self.ui.rows.move_row(&row, to),
             PaneMessage::MovePage { page, row, at } => self.ui.rows.move_page(&page, &row, at),
             PaneMessage::MoveOut { page, to } => self.ui.rows.move_out(&page, to),
+            PaneMessage::MoveTo { row, section, at } => self.ui.rows.move_row_to(&row, section.as_deref(), at),
+            PaneMessage::MoveOutTo { page, section, at } => self.ui.rows.move_out_to(&page, section.as_deref(), at),
             PaneMessage::Close { page } => self.ui.rows.close(&page),
+            PaneMessage::NewSection {} => {
+                let id = self.ui.rows.new_section(0, NEW_SECTION);
+                self.apply();
+                let _ = self.pane.evaluate_script(&format!("window.mako && window.mako.edit({});", serde_json::json!(id)));
+                return;
+            }
+            PaneMessage::RenameSection { section, name } => self.ui.rows.rename_section(&section, &name),
+            PaneMessage::DeleteSection { section } => self.ui.rows.delete_section(&section),
+            PaneMessage::CollapseSection { section, collapsed } => self.ui.rows.set_collapsed(&section, collapsed),
+            PaneMessage::MoveSection { section, at } => self.ui.rows.move_section(&section, at),
         };
         if changed {
             self.apply();
