@@ -510,7 +510,9 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // the gap between pills in a row of several: the whole row in a row of
   // its own, half of a pair, a third of a row of three or of a pair it
   // joins), so its width changes as it crosses rows; its middle is the
-  // pointer's x. Up and down it keeps the grab's offset from the pointer
+  // pointer's x, held inside the list's content box, so near the pane's
+  // edge the copy stops at the edge instead of hanging off it (where the
+  // page lands reads the pointer's x, not the copy's). Up and down it keeps the grab's offset from the pointer
   // and the pill's height, so its middle's y, which up and down read, is
   // the pointer's moved by the grab's offset from the pill's middle. A
   // row's copy keeps the grab's offset and the row's size: where a row
