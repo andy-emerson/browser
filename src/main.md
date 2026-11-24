@@ -28,7 +28,10 @@ The document reads in this order:
 - **starting** the browser, the **lifecycle triggers** that announce
   launch and waking from sleep to the checks registered with them, and
   **the event loop**, which passes each event to its handler;
-- **handling** messages from the bar, the pane and the pages' views;
+- **handling** messages from the bar, the pane, the downloads panel, the
+  popup, the find bar, the settings page and the pages' views, and the
+  **commands** (the keys and the menus), with find, zoom and printing,
+  the settings, the trust switch and the block lists;
 - **applying** a change to the rows, **opening** a page's view, and
   **loading** what the user asked for;
 - placing the views and the focus (**arranging**), the divider and **full
@@ -932,7 +935,6 @@ registered, each given the context and the trigger.
 
 ```rust
 impl<C> Lifecycle<C> {
-    #[allow(clippy::new_without_default)]
     fn new() -> Lifecycle<C> {
         Lifecycle { checks: Vec::new() }
     }
@@ -2103,7 +2105,11 @@ active viewer when its page says it is ready is given the keyboard then (`focus_
 given to its view as it was arranged, before its page had loaded, and a
 terminal chosen on the launcher must take the keys typed next with no
 click (the page itself takes no focus as it loads, so an inactive
-terminal's caret stays hollow).
+terminal's caret stays hollow). Only if its view still has the keyboard
+(`wrapper::has_keyboard`): wherever the keyboard went while the page
+loaded stays where it is, whether the user put it there (a click in the
+address field) or main did (the downloads panel, the popup, the find
+bar opened).
 Typed input is logged too (`terminal-input`): the page sends it once it
 has handled the key, so the tests know the page has seen it. So is each
 acknowledgement of output drawn (`terminal-drawn`): the page sends one
@@ -2140,7 +2146,8 @@ impl Browser {
         if self.focused().as_deref() != Some(id) || self.refusals.contains_key(id) || self.full_screen.is_some() {
             return;
         }
-        if let Some(running) = self.running.get(id) {
+        let Some(running) = self.running.get(id) else { return };
+        if wrapper::has_keyboard(running.view()) {
             running.focus(&self.bar);
             testlog::event!("focus", { "page": id });
         }
@@ -4153,7 +4160,9 @@ A page may go full screen (D20, D66). On macOS the engine moves it to a
 window of its own and the main window is left as it is (under "Arranging
 the views"). On Linux it stays in the main window, and while it is full
 screen it has the whole window and nothing else of the browser's is on
-screen: the bar, the pane, the downloads panel, the find bar (left open, T5 review round 1), the dividers and the outline are hidden, and
+screen: the bar, the pane, the downloads panel, the popup (which going
+full screen closes, `full_screen_changed`), the find bar (left open), the
+dividers and the outline are hidden, and
 every other view, the other pages of its row included, is moved off the
 window as hidden pages are (`place_pages`, with the page as the only one
 shown and the whole window as its place), and so is every error page
@@ -4180,6 +4189,7 @@ impl Browser {
         let _ = self.pane.set_visible(false);
         let _ = self.panel.set_visible(false);
         let _ = self.finder.set_visible(false);
+        let _ = self.popup.set_visible(false);
         for divider in &self.dividers {
             divider.place(None);
         }
@@ -4208,7 +4218,7 @@ impl Browser {
 `full_screen_changed` acts on what the page's view reported. Only the page
 `may_full_screen` names gets as far as `Entered`: the platform refuses any
 other's request. Going full screen records the page, closes the
-downloads panel (D172; the review of T3) and arranges the views for it;
+downloads panel (D172) and the popup, and arranges the views for it;
 leaving it arranges the views as before, the panel still closed. Leaving is the
 engine's (`Container::watch_full_screen`).
 
@@ -4445,8 +4455,9 @@ other row waits unloaded until it is selected, as any row without a view
 does. Every web view goes together, so a pop-up and its opener, which
 share a web process, both go. A new page's view built and not yet given a
 row (`born`) is given its row first (`take_born`), so that it is ended
-too. Our own views (the bar, the pane, the launcher, a terminal) are left
-as they are, and so is a download under way: it isn't a page's. The
+too. Our own views (the bar, the pane, the downloads panel, the popup,
+the find bar, the launcher, a terminal, the settings page) are left as
+they are, and so is a download under way: it isn't a page's. The
 shield changes only when the user clicks it: there is no hold, and it is
 never greyed out, whatever is focused.
 
@@ -6317,6 +6328,9 @@ for a text field its text (`value`, the settings page's Home field as
 the user types, T9b review round 1),
 and its computed `outline-style` (`ring`), which is `solid` where our
 pages draw the keyboard's focus ring (the engine's own ring is `auto`).
+Beside the items it gives whether the view itself is hidden, as the
+engine tells the page (`document.hidden`: true while the view isn't on
+screen, `set_visible(false)`; a view put off the window is still shown).
 
 ```rust
 #[cfg(feature = "test-hooks")]
@@ -6324,7 +6338,7 @@ fn log_rects(view: &WebView, event: &'static str, label: String, at: Option<Rect
     let (dx, dy) = at.map_or((0, 0), |r| (r.x, r.y));
     let selector = if event == "bar-rects" { "[data-mako], [id], button" } else { "[data-mako], [id]" };
     let script = format!(
-        "[...document.querySelectorAll('{selector}')].map((el) => {{ \
+        "({{ hidden: document.hidden, items: [...document.querySelectorAll('{selector}')].map((el) => {{ \
             const r = el.getBoundingClientRect(); \
             const seen = r.width > 0 && r.height > 0 \
                 && el.checkVisibility({{ opacityProperty: true, visibilityProperty: true }}); \
@@ -6337,11 +6351,11 @@ fn log_rects(view: &WebView, event: &'static str, label: String, at: Option<Rect
                       focused: el === document.activeElement, \
                       value: el.tagName === 'INPUT' ? el.value : null, \
                       ring: getComputedStyle(el).outlineStyle, \
-                      text: el.hasAttribute('data-mako-text') ? el.textContent : null }}; }})"
+                      text: el.hasAttribute('data-mako-text') ? el.textContent : null }}; }}) }})"
     );
     let _ = view.evaluate_script_with_callback(&script, move |json| {
-        let items: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
-        testlog::event!(event, { "label": label, "items": items });
+        let answer: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
+        testlog::event!(event, { "label": label, "items": answer["items"], "hidden": answer["hidden"] });
     });
 }
 ```
@@ -6605,8 +6619,8 @@ views (the bar, the pane, a launcher, or a terminal as it is built) to load
 it, which the view must refuse (D7), so the tests can check that each
 refuses to leave its page. Without the hook, nothing is loaded.
 
-The bar, the pane, the downloads panel and a launcher are told once their page has said it is
-ready (`ready_once`), the first time it does, which also records that it is.
+The bar, the pane, the downloads panel, the popup, a launcher and the
+settings page are told once their page has said it is ready (`ready_once`), the first time it does, which also records that it is.
 Told before, the view would start the refused load in place of its own
 page's, which then never loads: the view would refuse and stay blank, and
 the launcher's button would never show. Being ready matters to the test

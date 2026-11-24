@@ -145,18 +145,6 @@ def check(name, ok, detail=""):
     print(("PASS " if ok else "FAIL ") + name + (f"  [{detail}]" if detail and not ok else ""))
 
 
-# Checks that this test setup can't make pass, the Human's ruling for each
-# named where it is used: run and reported as KNOWN PASS or KNOWN FAIL, and
-# counted apart, never failing the run. What they check is then checked by
-# hand where the setup's limit doesn't apply.
-known_results = []
-
-
-def known(name, ok, detail=""):
-    known_results.append((name, bool(ok), detail))
-    print(("KNOWN PASS " if ok else "KNOWN FAIL ") + name + (f"  [{detail}]" if detail and not ok else ""))
-
-
 # ------------------------------------------------------------ waiting
 #
 # The harness waits only on events (tests/support/waiting.py): a file
@@ -1641,8 +1629,7 @@ def scenario_dialog_box():
     dialog_box_greys_run()
     dialog_box_leave_run()
     dialog_box_process_end_run()
-    dialog_box_kept_password_run()
-    dialog_box_wrong_password_run()
+
 
 
 def dialog_parts(after):
@@ -2303,11 +2290,12 @@ def dialog_box_process_end_run():
 
 
 def dialog_box_kept_password_run():
-    """M5 T18 on Linux: a password lasts until quit, beyond its view. Two
-    rows, each a link to /auth. In e2, the user signs in; e2's page is
-    closed (its view, and its site-data store, go); then e4's page, a new
-    view, follows its link: the server gets the password, and no box is
-    drawn."""
+    """M5 T18 on Linux, trusted: a password lasts until quit, beyond its
+    view. Two rows, each a link to /auth, the switch flipped to trusted
+    first. In e2, the user signs in; e2's page is closed (its view goes);
+    then e4's page, a new view, follows its link: the server gets the
+    password, and no box is drawn. (Untrusted, the review's R1 ruling:
+    dialog_box_untrusted_sign_in_run.)"""
     reset_server_log()
     data = WORK / f"dialog-box-{time.time_ns()}"
     link = "https://public.test:8443/link?to=/auth"
@@ -2316,6 +2304,9 @@ def dialog_box_kept_password_run():
     want = "Basic dWItdXNlcjp1Yi1wYXNz"
 
     def drive(st):
+        if not (bar_ready() and flip(st, True)):
+            return
+        seen["trusted"] = True
         wid = select_e2(st)
         if not wid:
             return
@@ -2323,10 +2314,7 @@ def dialog_box_kept_password_run():
         xdo("mousemove", "--window", wid, *map(str, DR_MID), "click", "1")
         if not dialog_box_event(t, "sign-in"):
             return
-        xdo("type", "ub-user")
-        xdo("key", "Tab")
-        xdo("type", "ub-pass")
-        xdo("key", "Return")
+        sign_in_typed()
         seen["first"] = wait_server(lambda p: p == "/auth", "the first sign-in", after=t) and \
             finished("https://public.test:8443/auth", after=t)
         tc = time.time()
@@ -2345,14 +2333,106 @@ def dialog_box_kept_password_run():
                                     alive=CURRENT.get("proc"))
         seen["loaded"] = finished("https://public.test:8443/auth", after=t2)
     steps_run(None, drive, data_dir=data)
-    label = "dialog box: a password kept until quit"
-    check(f"{label}: control: the user signed in in e2, and e2's page was closed",
-          bool(seen.get("first")) and bool(seen.get("closed")))
+    label = "dialog box: a trusted password kept until quit"
+    check(f"{label}: control: trusted, the user signed in in e2, and e2's page was closed",
+          bool(seen.get("trusted")) and bool(seen.get("first")) and bool(seen.get("closed")))
     t2 = seen.get("t2")
     boxes = [e for e in events(CURRENT.get("log")) if t2 and e["event"] == "dialog-box" and e["t"] >= t2]
     check(f"{label}: another view's request for the same realm is answered with it: the server gets it, the page loads",
           bool(seen.get("second")) and seen["second"]["auth"] == want and bool(seen.get("loaded")), seen.get("second"))
     check(f"{label}: ... and no box is drawn for it", bool(t2) and boxes == [], boxes)
+
+
+def scenario_sign_ins():
+    """M5 T18 and the review's R1: what is kept of a sign-in typed in the
+    box. Trusted, until quit, beyond its view; untrusted, until its row
+    closes or the switch flips; a refused one is forgotten at once."""
+    dialog_box_kept_password_run()
+    dialog_box_untrusted_sign_in_run()
+    dialog_box_wrong_password_run()
+
+
+def sign_in_typed():
+    """Types /auth's name and password into the sign-in box shown, and OKs it."""
+    xdo("type", "ub-user")
+    xdo("key", "Tab")
+    xdo("type", "ub-pass")
+    xdo("key", "Return")
+
+
+def dialog_box_untrusted_sign_in_run():
+    """The review's R1, as the Human ruled it (2026-11-23): a password typed
+    in an untrusted view is forgotten at the first of its row closing, the
+    browser quitting and a flip to trusted, as an untrusted page's cookies
+    are (D167). Two rows, each a link to /auth, untrusted. In e2, the user
+    signs in; e2's page is closed; e4's page follows its link: the box is
+    asked for again, and nothing is sent before it. The user signs in
+    there (e4's page is now /auth; on the code before the ruling it is
+    answered with no box, and the run goes on). Then the switch is flipped to trusted
+    and back: e4's page, in a new view, loads /auth again, and the box is
+    asked for once more, with nothing sent before it. Fails on the code
+    before the ruling, which answered both from the password kept until
+    quit."""
+    reset_server_log()
+    data = WORK / f"dialog-box-{time.time_ns()}"
+    link = "https://public.test:8443/link?to=/auth"
+    write_rows(data, [("e2", ("e1", link, "page"), None), ("e4", ("e3", link, "page"), None)])
+    seen = {}
+
+    def drive(st):
+        wid = select_e2(st)
+        if not wid:
+            return
+        t = time.time()
+        xdo("mousemove", "--window", wid, *map(str, DR_MID), "click", "1")
+        if not dialog_box_event(t, "sign-in"):
+            return
+        sign_in_typed()
+        seen["first"] = wait_server(lambda p: p == "/auth", "the first sign-in", after=t) and \
+            finished("https://public.test:8443/auth", after=t)
+        tc = time.time()
+        if not handled(st, "pane", {"type": "close", "page": "e1"}) or \
+                not logged(is_event("entry-stopped", entry="e1"), "e2's page closed, its view stopped", after=tc):
+            return
+        seen["closed"] = True
+        ts = time.time()
+        if not handled(st, "pane", {"type": "select", "row": "e4"}) or \
+                not logged(loaded("e3"), "e4's page loaded", after=ts):
+            return
+        t2 = seen["t2"] = time.time()
+        xdo("mousemove", "--window", wid, *map(str, DR_MID), "click", "1")
+        seen["closed box"] = dialog_box_event(t2, "sign-in")
+        if seen["closed box"]:
+            sign_in_typed()
+        # Asked or not, e4's page is now signed in, and the flip is tried.
+        seen["again"] = wait_until(lambda: next((x for x in server_log() if x["path"] == "/auth" and x["auth"]
+                                                 and x["t"] >= t2), None), "e4's sign-in", alive=CURRENT.get("proc")) \
+            and finished("https://public.test:8443/auth", after=t2)
+        if not (seen["again"] and flip(st, True)):
+            return
+        back = flip(st, False)
+        if not back:
+            return
+        t3 = seen["t3"] = back["t"]
+        seen["flipped box"] = dialog_box_event(t3, "sign-in")
+        seen["t4"] = time.time()
+        xdo("key", "Escape")
+    steps_run(None, drive, data_dir=data)
+    label = "dialog box: an untrusted password forgotten (R1, D167)"
+    check(f"{label}: control: the user signed in in e2, and e2's page was closed",
+          bool(seen.get("first")) and bool(seen.get("closed")))
+    t2, t3, t4 = seen.get("t2"), seen.get("t3"), seen.get("t4")
+    box = seen.get("closed box")
+    sent = [x["auth"] for x in server_log() if t2 and box and x["path"] == "/auth" and x["auth"] and t2 <= x["t"] < box["t"]]
+    check(f"{label}: after its row closed, another view's request for the same realm asks again, the box drawn",
+          bool(box), box and box["detail"])
+    check(f"{label}: ... and the password isn't sent before it", bool(box) and sent == [], sent)
+    check(f"{label}: control: e4's page signed in", bool(seen.get("again")))
+    box = seen.get("flipped box")
+    sent = [x["auth"] for x in server_log() if t3 and t4 and x["path"] == "/auth" and x["auth"] and t3 <= x["t"] < t4]
+    check(f"{label}: after a flip to trusted and back, e4's page, loaded again, asks again, the box drawn",
+          bool(box), box and box["detail"])
+    check(f"{label}: ... and the password isn't sent before it", bool(box) and sent == [], sent)
 
 
 def dialog_box_wrong_password_run():
@@ -7108,6 +7188,96 @@ TERMINAL_KEYS = [
 ]
 
 
+def scenario_terminal_ready_panel():
+    """M5's review (B4): a terminal's page saying it is ready gives it the
+    keyboard (O16) only if nothing of ours over it has the keyboard. New,
+    then the launcher's Terminal button; as soon as the terminal's view is
+    built, before its page has loaded, the downloads panel is opened (the
+    bar's toggle-downloads), taking the keyboard. Then the terminal's page
+    says it is ready: the panel keeps the keyboard, so a real Escape closes
+    it, and the terminal isn't handed the keyboard while it is open. The
+    order (the panel open before the page ready) is a control: the run
+    can't choose it, and says so if it came the other way. Fails on the
+    code before the fix: the ready terminal took the keyboard, and Escape
+    went to it."""
+    o = {}
+
+    def drive(st):
+        if not (window_id() and bar_ready()):
+            return
+        opened = make_terminal(st, "e1")
+        if not opened:
+            return
+        t = time.time()
+        if not handled(st, "bar", {"type": "toggle-downloads"}):
+            return
+        o["panel"] = logged(lambda e: e["event"] == "downloads-focus", "the panel to have the keyboard", after=t)
+        o["ready"] = logged(is_event("terminal-ready", entry="e1"), "the terminal ready", after=opened["t"])
+        if not (o["panel"] and o["ready"]):
+            return
+        # The ready is handled (the keyboard given or not) as it is logged.
+        te = o["t escape"] = time.time()
+        xdo("key", "Escape")
+        o["closed"] = logged(lambda e: e["event"] == "downloads" and e["detail"]["open"] is False,
+                             "the panel closed by Escape", after=te)
+    steps_run(None, drive)
+    label = "terminal ready, the panel open"
+    panel, ready = o.get("panel"), o.get("ready")
+    check(f"{label}: control: the panel had the keyboard before the terminal's page was ready",
+          bool(panel) and bool(ready) and panel["t"] < ready["t"], (panel and panel["t"], ready and ready["t"]))
+    taken = [e["detail"] for e in events(CURRENT.get("log")) if panel and e["event"] == "focus"
+             and e["detail"].get("page") == "e1" and e["t"] >= panel["t"] and e["t"] < (o.get("t escape") or 0)]
+    check(f"{label}: the ready terminal isn't handed the keyboard while the panel is open", bool(panel) and taken == [],
+          taken)
+    check(f"{label}: ... so a real Escape still closes the panel", bool(o.get("closed")))
+    terminal_ready_address_field()
+
+
+def terminal_ready_address_field():
+    """The review's second round: the same, the keyboard put in the bar's
+    address field by a real click on it while the terminal's page loads
+    (on Linux Ctrl+L is the shell's in a terminal, D166).
+    Once the page is ready the field keeps the keyboard, as the user left
+    it: the bar's page reads its field as focused, and the terminal isn't
+    handed the keyboard. Fails on the code before the round's fix: the
+    ready terminal took the keyboard back from the field."""
+    o = {}
+
+    def drive(st):
+        if not (window_id() and bar_ready()):
+            return
+        opened = make_terminal(st, "e1")
+        if not opened:
+            return
+        r = (bar_rects(st, "the field, before ready") or {}).get(BAR_FIELD, (None, None))[0]
+        if not isinstance(r, list):
+            return
+        click_at(window_id(), r)
+        o["field"] = None
+        for n in range(40):
+            bar = our_items(st, "bar-rects", f"the field focused? {n}") or []
+            if any(i.get("mako") == "input#input" and i.get("focused") is True for i in bar):
+                o["field"] = {"t": time.time()}
+                break
+        o["ready"] = logged(is_event("terminal-ready", entry="e1"), "the terminal ready", after=opened["t"])
+        if not (o["field"] and o["ready"]):
+            return
+        o["t read"] = time.time()
+        bar = our_items(st, "bar-rects", "the bar after the terminal was ready")
+        o["focused"] = next((i.get("mako") for i in bar or [] if i.get("focused") is True), None)
+        o["keyboard"] = (focus_probe(st, "after the terminal was ready") or {}).get("keyboard")
+    steps_run(None, drive)
+    label = "terminal ready, the address field open"
+    field, ready = o.get("field"), o.get("ready")
+    check(f"{label}: control: the click gave the field the keyboard before the terminal's page was ready",
+          bool(field) and bool(ready) and field["t"] < ready["t"], (field and field["t"], ready and ready["t"]))
+    taken = [e["detail"] for e in events(CURRENT.get("log")) if field and e["event"] == "focus"
+             and e["detail"].get("page") == "e1" and field["t"] <= e["t"] < (o.get("t read") or 0)]
+    check(f"{label}: the ready terminal isn't handed the keyboard", bool(field) and taken == [], taken)
+    check(f"{label}: ... the field keeps it: the bar's view has the keyboard, and in it the field",
+          o.get("keyboard") == "bar" and o.get("focused") == "input#input", (o.get("keyboard"), o.get("focused")))
+
+
 def scenario_keys_terminal():
     """M5 part 2 T4 (D166): the terminal gets every key while it holds the
     keyboard, the browser's reserved ones included. Ctrl+W deletes a word
@@ -11220,10 +11390,9 @@ def scenario_drop_preview():
 
     The drags are real (xdotool), a smoke check: the drops' messages, the
     rows they make and that no preview is left after each. Nothing here
-    checks what the pane shows while a drag is held (the held checks this
-    scenario reported as KNOWN, the held-input limit of Xvfb and xdotool,
-    the Human's T0b ruling, are retired): pane-drag checks it, with the
-    page's own drag events."""
+    checks what the pane shows while a drag is held (the held-input limit
+    of Xvfb and xdotool, the Human's T0b ruling): pane-drag checks it, with
+    the page's own drag events."""
     rows = [("e2", ("e1", "http://localhost:8080/bright?n=1", "page"), None),
             ("e4", ("e3", "http://localhost:8080/bright?n=3", "page"), None),
             ("e6", ("e5", "http://localhost:8080/bright?n=5", "page"), ("e7", "http://localhost:8080/bright?n=7", "page"))] \
@@ -11441,8 +11610,8 @@ def scenario_reorder():
        e9 | e7 | e11.
     The drags are real (xdotool), a smoke check: the drops' messages and
     the rows they make. Nothing here checks what the pane shows while each
-    is held (the page's copy at its new place; the KNOWN held checks, the
-    held-input limit of rows-drops, are retired): pane-drag checks it."""
+    is held (the page's copy at its new place: the held-input limit of
+    rows-drops): pane-drag checks it."""
     rows = [("e2", ("e1", "http://localhost:8080/bright?n=1", "page"), ("e3", "http://localhost:8080/bright?n=3", "page")),
             ("e6", ("e5", "http://localhost:8080/bright?n=5", "page"), None),
             ("e8", ("e7", "http://localhost:8080/bright?n=7", "page"), ("e9", "http://localhost:8080/bright?n=9", "page")),
@@ -14866,6 +15035,63 @@ def scenario_menu():
           bool(seen.get("ended ready")) and bool(seen.get("ended again"))
           and "item-new-row" in (seen.get("ended again") or {}), bool(seen.get("ended again")))
 
+
+
+def popup_hidden(st, label):
+    """Whether the popup's view is hidden, as the engine tells its page
+    (`document.hidden`, from a popup-rects answer), or None if unanswered."""
+    POPUP_READS["n"] += 1
+    label = f"{label} #{POPUP_READS['n']}"
+    t = st.send("popup-rects", label)
+    e = logged(lambda e: e["event"] == "popup-rects" and e["detail"]["label"] == label, f"the popup's state ({label})",
+               after=t)
+    return e and e["detail"].get("hidden")
+
+
+def scenario_menu_full_screen():
+    """M5's review (B3): a page going full screen closes the ☰ menu and
+    takes the popup's view off the screen, as it does the downloads
+    panel's. The page (/fs-delayed) asks for full screen a while after a
+    click on it; the menu is opened (a real click on ☰) in between. The
+    view's state is read as the engine gives it to the popup's page
+    (`document.hidden`): shown before (the control), hidden once the page
+    is full screen. On screen under Xvfb the page is drawn over the view
+    either way, so the display can't tell. Fails on the code before the
+    review's fix, which left the view shown, as a blank panel."""
+    reset_server_log()
+    data = WORK / f"menu-fs-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", "https://public.test:8443/fs-delayed?n=M&d=3000", "page"), None)])
+    o = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and handled(st, "pane", {"type": "select", "row": "e2"})
+                and logged(loaded("e1"), "e1 to load")):
+            return
+        o["hidden before open"] = popup_hidden(st, "before the menu opens")
+        t = click_window(wid, 300, 300)
+        if not wait_server(lambda p: p == "/report/fsd-clicked?n=M", "the page's click", after=t):
+            return
+        arr, _ = open_menu(st, wid, "before full screen")
+        o["open"] = arr
+        o["hidden open"] = arr and popup_hidden(st, "the menu open")
+        o["granted"] = wait_server(lambda p: p == "/report/fsd-granted?n=M", "full screen granted", after=t)
+        o["full"] = logged(lambda e: e["event"] == "arrange-full-screen", "the page arranged full screen", after=t)
+        o["closed"] = popup_closed(t, "by full screen")
+        if o["full"]:
+            o["hidden full"] = popup_hidden(st, "full screen")
+        xdo("key", "Escape")
+        wait_server(lambda p: p == "/report/fsd-state?in=0&n=M", "the page out of full screen", after=t)
+
+    with fullscreen_wm():
+        steps_run(None, drive, data_dir=data)
+    label = "T9a menu, full screen"
+    check(f"{label}: control: the popup's view is hidden before the menu opens, shown while it is open",
+          o.get("hidden before open") is True and bool(o.get("open")) and o.get("hidden open") is False,
+          (o.get("hidden before open"), o.get("hidden open")))
+    check(f"{label}: control: full screen granted", bool(o.get("granted")) and bool(o.get("full")))
+    check(f"{label}: the page going full screen closes the menu", bool(o.get("closed")))
+    check(f"{label}: ... and hides the popup's view", o.get("hidden full") is True, o.get("hidden full"))
 
 def clear_choose(st, wid, keep, what):
     """In the open Clear Browsing Data… panel, unchecks by real clicks
@@ -24075,7 +24301,7 @@ def scenario_clear_data():
     tc = g.get("cleared") and g["cleared"]["t"]
     forgot = [e["detail"] for e in ev if e["event"] == "sign-ins-forgotten" and tc and e["t"] <= tc]
     check(f"{label}: clearing cookies empties the browser's own kept trusted sign-ins (sign-ins-forgotten: "
-          "some forgotten, none left)",
+          "some forgotten, and none left, as read again after the clear)",
           len(forgot) == 1 and forgot[0]["trusted"] is True and forgot[0]["forgotten"] >= 1 and forgot[0]["left"] == 0,
           forgot)
     asked = g.get("asked after") or []
@@ -24849,6 +25075,125 @@ def scenario_settings():
     check(f"{label}: ... and the file is left as it was", settings_file(bad) == text, settings_file(bad))
 
 
+def scenario_settings_controls():
+    """M5's review: the settings page's own controls, driven as a person
+    does, with no message injected (every other settings scenario sends
+    the page's messages as the `settings` step). So each message logged
+    here (settings-message) came from the page's own handler. Ctrl+,
+    opens the page; then, each by real input at its place on screen:
+
+    1. Home: a click in the field, its text selected, an address typed and
+       Return: the page sends it, and it is taken and saved. Then another
+       typed and left by Tab (the field's change event alone). Return is
+       sent by the page's Enter handler; WebKit also fires change on
+       Return, so that handler alone removed can't fail this (the change
+       handler removed fails the Tab check).
+    2. Default zoom: a click on the select opens its list; Down and Return
+       choose the next level, 110%: the page sends it, and it is taken.
+    3. Check for updates now: a click: the page sends it, and the lists'
+       check runs for the settings (blocklist-update).
+    4. Choose…: a click: the page sends it, and the folder the test hook's
+       chooser answers (MAKO_TEST_FOLDER_CHOICE) is taken.
+
+    Fails if a control's handler in settings.html is gone or sends what
+    Rust doesn't read."""
+    reset_server_log()
+    label = "settings controls"
+    home_dir, _ = downloads_home()
+    chosen = WORK / f"settings-controls-{time.time_ns()}"
+    chosen.mkdir()
+    s = {}
+
+    def click(wid, at, r):
+        xdo("mousemove", "--window", wid, str(int(at[0] + r[0] + r[2] / 2)), str(int(at[1] + r[1] + r[3] / 2)),
+            "click", "1")
+
+    def focused_on(st, name):
+        for n in range(40):
+            if ((settings_items(st, f"{name} focused? {n}") or {}).get(name) or {}).get("focused") is True:
+                return True
+        return False
+
+    def message(variant, after):
+        return logged(lambda e: e["event"] == "settings-message" and e["detail"]["message"].startswith(variant),
+                      f"the page's own {variant} message", after=after)
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t = open_settings_key("for its controls")
+        entry = t and settings_opened(t, "for its controls")
+        arr = entry and logged(lambda e: e["event"] == "arrange" and e["detail"]["focus"] == entry,
+                               "the settings page shown", after=t)
+        items = arr and settings_items(st, "controls")
+        if not items:
+            return
+        at = arr["detail"]["pages"][0]
+        rect = lambda name: (items.get(name) or {}).get("rect")  # noqa: E731
+        if not all(rect(n) for n in ("input#home", "select#zoom", "button#check-lists", "button#choose-downloads")):
+            s["missing"] = sorted(items)
+            return
+        # 1. Home. The click reaches the page a little after xdotool
+        # returns: read until the field has the keyboard (each read waits
+        # for the last one's answer).
+        t = time.time()
+        click(wid, at, rect("input#home"))
+        s["field focused"] = focused_on(st, "input#home")
+        xdo("key", "ctrl+a")
+        xdo("type", "--delay", "15", SETTINGS_HOME)  # --delay: input pacing, not a wait
+        xdo("key", "Return")
+        s["home"] = message("Home", t)
+        s["home state"] = settings_state(t, lambda d: d.get("home") == SETTINGS_HOME, "the home address taken")
+        s["home saved"] = logged(is_event("settings-saved"), "settings.toml written", after=t)
+        # 1b. Home again, left by Tab (the field's change, with no Return).
+        t = time.time()
+        click(wid, at, rect("input#home"))
+        s["field focused again"] = focused_on(st, "input#home")
+        xdo("key", "ctrl+a")
+        xdo("type", "--delay", "15", SETTINGS_HOME + "-tab")  # --delay: input pacing, not a wait
+        xdo("key", "Tab")
+        s["home tab"] = message("Home", t)
+        s["home tab state"] = settings_state(t, lambda d: d.get("home") == SETTINGS_HOME + "-tab",
+                                             "the address left by Tab taken")
+        # 2. The default zoom.
+        t = time.time()
+        click(wid, at, rect("select#zoom"))
+        s["select focused"] = focused_on(st, "select#zoom")
+        xdo("key", "Down")
+        xdo("key", "Return")
+        s["zoom"] = message("Zoom", t)
+        s["zoom state"] = settings_state(t, lambda d: d.get("zoom") == 1.1, "the default zoom taken")
+        # 3. Check for updates now.
+        t = time.time()
+        click(wid, at, rect("button#check-lists"))
+        s["check"] = message("CheckLists", t)
+        s["round"] = logged(is_event("blocklist-update", trigger="settings"), "the lists' check for the settings",
+                            after=t)
+        # 4. Choose…, answered by the test hook's chooser.
+        t = time.time()
+        click(wid, at, rect("button#choose-downloads"))
+        s["choose"] = message("ChooseDownloads", t)
+        s["chosen"] = settings_state(t, lambda d: d.get("downloads") == str(chosen), "the chosen folder taken")
+
+    log = steps_run(None, drive, extra={"HOME": str(home_dir), "MAKO_TEST_FOLDER_CHOICE": json.dumps([str(chosen)])})
+    check(f"{label}: control: the page's controls were found on it, and the clicks reached the field and the list",
+          "missing" not in s and s.get("field focused") is True and s.get("select focused") is True,
+          (s.get("missing"), s.get("field focused"), s.get("select focused")))
+    check(f"{label}: Home typed and Return: the page sends the address, which is taken and saved",
+          bool(s.get("home")) and bool(s.get("home state")) and bool(s.get("home saved")),
+          s.get("home") and s["home"]["detail"])
+    check(f"{label}: Home typed and left by Tab: the page sends the address (its change), which is taken",
+          s.get("field focused again") is True and bool(s.get("home tab")) and bool(s.get("home tab state")),
+          s.get("home tab") and s["home tab"]["detail"])
+    check(f"{label}: the zoom chosen from its list: the page sends 110%, which is taken",
+          bool(s.get("zoom")) and bool(s.get("zoom state")), s.get("zoom") and s["zoom"]["detail"])
+    check(f"{label}: Check for updates now clicked: the page sends it, and the lists' check runs",
+          bool(s.get("check")) and bool(s.get("round")))
+    check(f"{label}: Choose… clicked: the page sends it, and the chooser's folder is taken",
+          bool(s.get("choose")) and bool(s.get("chosen")))
+
+
 def scenario_settings_lists():
     """M5 part 2 T9b (D180, D103): the block lists' Check for updates now,
     on the settings page. A first launch downloads the lists (the test
@@ -24968,6 +25313,7 @@ SCENARIOS = {
     "dialogs": scenario_dialogs,
     "dialog-reload": scenario_dialog_reload,
     "dialog-box": scenario_dialog_box,
+    "sign-ins": scenario_sign_ins,
     "dialog-hidden-row": scenario_dialog_hidden_row,
     "close-self": scenario_close_self,
     "local-network": scenario_local_network_guard,
@@ -24981,6 +25327,7 @@ SCENARIOS = {
     "pane-select-keys": scenario_pane_select_keys,
     "keys": scenario_keys,
     "keys-terminal": scenario_keys_terminal,
+    "terminal-ready-panel": scenario_terminal_ready_panel,
     "keys-click-terminal": scenario_keys_click_terminal,
     "open-behind": scenario_open_behind,
     "find": scenario_find,
@@ -24996,6 +25343,7 @@ SCENARIOS = {
     "bar-buttons": scenario_bar_buttons,
     "bar-order": scenario_bar_order,
     "menu": scenario_menu,
+    "menu-full-screen": scenario_menu_full_screen,
     "clear-browsing-data": scenario_clear_browsing_data,
     "shortcuts": scenario_shortcuts,
     "focused-page": scenario_focused_page,
@@ -25025,6 +25373,7 @@ SCENARIOS = {
     "home": scenario_home,
     "settings": scenario_settings,
     "settings-lists": scenario_settings_lists,
+    "settings-controls": scenario_settings_controls,
     "blocklists": scenario_blocklists,
     "blocklists-document": scenario_blocklists_document,
     "blocklists-popups": scenario_blocklists_popups,
@@ -25365,10 +25714,7 @@ def groups_here():
 
 def summary():
     failed = [r for r in results if not r[1]]
-    known_failed = [r for r in known_results if not r[1]]
-    print(f"\n{len(results) - len(failed)} passed, {len(failed)} failed"
-          + (f" (known limits of the setup, not counted: {len(known_results) - len(known_failed)} passed, "
-             f"{len(known_failed)} failed)" if known_results else ""))
+    print(f"\n{len(results) - len(failed)} passed, {len(failed)} failed")
     sys.exit(1 if failed else 0)
 
 
@@ -25501,7 +25847,7 @@ def run_jobs(names, jobs):
         printed, its results counted. `lost`: why its worker didn't finish
         it, a failed check of its own."""
         res, txt = out / f"{i}.json", out / f"{i}.txt"
-        got = json.loads(res.read_text()) if res.exists() else {"results": [], "known": []}
+        got = json.loads(res.read_text()) if res.exists() else {"results": []}
         text = txt.read_text(errors="replace") if txt.exists() else ""
         if not text.startswith(f"== {names[i]}\n"):
             text = f"== {names[i]}\n" + text
@@ -25515,7 +25861,6 @@ def run_jobs(names, jobs):
             sys.stdout.write(t)
             sys.stdout.flush()
             results.extend((n, ok, "") for n, ok in g["results"])
-            known_results.extend((n, ok, "") for n, ok in g["known"])
             printed[0] += 1
 
     workers = [Worker(k, out) for k in range(jobs)]
@@ -25612,7 +25957,7 @@ def worker():
             if not line.strip():
                 break
             i, name = line.split()
-            r0, k0 = len(results), len(known_results)
+            r0 = len(results)
             with open(out / f"{i}.txt", "w", buffering=1) as f:
                 sys.stdout = f
                 try:
@@ -25625,8 +25970,7 @@ def worker():
                         kill_launched()
                 finally:
                     sys.stdout = real
-            got = {"results": [[n, ok] for n, ok, _ in results[r0:]],
-                   "known": [[n, ok] for n, ok, _ in known_results[k0:]]}
+            got = {"results": [[n, ok] for n, ok, _ in results[r0:]]}
             (out / f"{i}.json.part").write_text(json.dumps(got))
             os.replace(out / f"{i}.json.part", out / f"{i}.json")
             ctl.write(f"done {i}\n")
@@ -25643,3 +25987,4 @@ def worker():
 
 if __name__ == "__main__":
     main()
+
