@@ -760,16 +760,14 @@ next commit (`ui.md`, B9). The anchoring script is described in `wrapper/mod.md`
 A new page's view (`opener`, D126) is built on the configuration WebKit
 gave for it, as wry 0.57.1 needs for a view it hands back: it shares the
 opener's process and site-data store, which keeps the page's link to its
-opener and its logins. It has preferences of its own, as on Linux, so that
-nothing set on one page's preferences reaches another's. Unlike Linux, where wry's way of building the view gives it settings of
-its own, here the configuration WebKit gives is a copy of the opener's,
-and a configuration's copy holds the same preferences object, not a copy
-of it (as WebKit's `WKWebViewConfiguration` copies it), so a change to one
-page's preferences would reach the other's. So the configuration is given
-a copy of its preferences of its own before the view is built. No
-preference Mako sets differs between pages (`javaScriptCanOpenWindowsAutomatically`
-is off on every view), so the copy guards nothing it sets now; it is kept
-pending Mac steps 104–105 without it.
+opener and its logins. It has preferences of its own, as on Linux, where
+wry's way of building the view gives it settings of its own. Here the
+configuration WebKit gives is a copy of the opener's, and a configuration's
+copy holds the same preferences object, not a copy of it (as WebKit's
+`WKWebViewConfiguration` copies it), so the configuration is given a copy
+of its preferences before the view is built. No preference Mako sets
+differs between pages (`javaScriptCanOpenWindowsAutomatically` is off on
+every view), so the copy guards nothing it sets now; it is kept for now.
 
 The configuration's user content controller, which holds the scripts and
 the content rules, is the opener's, and is kept, as on Linux, where a new
