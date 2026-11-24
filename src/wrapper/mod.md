@@ -442,7 +442,10 @@ The bridge is made in one place only, `build_trusted_view`, and the bar,
 the pane, the downloads panel, the launchers, the terminals and the error pages are all built
 through it. `tests/no_bridge.rs`
 holds this section to that: it fails if `build_content_view` ever gains a
-message handler or a custom scheme, or if a bridge is made anywhere else.
+message handler or a custom scheme, or if a bridge is made anywhere else,
+and if any script-message handler is registered but the two of our
+isolated worlds (`makoGuard`, the click guard's, below; `makoBackground`,
+the background read's on Linux, `linux.md`), on either system.
 So every setting a content view's builder is given stays in the body of
 `build_content_view` itself, where that test reads it, except the download
 hooks, which differ by platform (`wrapper::download_hooks`), and which it
@@ -1735,9 +1738,10 @@ script's names, and anything the page puts on `window` or on the DOM's
 prototypes (its own wrappers of `getBoundingClientRect` or `scrollBy`, say)
 isn't what the script calls. It reads the page's layout, scrolls it, and
 stops pointer events; its one message to the browser is the click guard's
-(below), through a handler that exists only in its own world. This is the
-one exception to D7's "nothing of ours in a web page", and the reason it
-is narrow.
+(below), through a handler that exists only in its own world. It is one
+of two script-message handlers a content view has (R3; the other,
+`makoBackground`, tells Linux's browser that the page's colour scheme
+changed, from a world of its own), and the reason each is narrow.
 
 Every listener of the script's is in the capture phase, on the window
 (and one on the document), so it runs before any listener of the page's,
