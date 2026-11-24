@@ -179,6 +179,7 @@
     const e = errors.splice(0);
     return { op: kind, at, rows: rows(), ...(kind === "seek" ? { found: JSON.stringify(rows()) === JSON.stringify(arg) } : {}), copy: copy ? box(copy) : null,
              ph: ph ? { box: box(ph), row: box(phRow), n: phRow.querySelectorAll(".pill").length } : null, sent: sent.slice(n), seq: seqs.slice(n),
+             lb: [list.getBoundingClientRect().left + list.clientLeft, list.getBoundingClientRect().left + list.clientLeft + list.clientWidth],
              busy: list.getAttribute("aria-busy") === "true", ...(e.length ? { errors: e } : {}),
              ...(kind === "style" ? { list: [list.clientWidth, list.offsetWidth, list.clientHeight, list.scrollHeight],
                                       gutter: CSS.supports("scrollbar-gutter", "stable") } : {}),

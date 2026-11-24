@@ -12228,6 +12228,17 @@ def scenario_pane_drag():
     check("pane drag: every row is the same height, of one page or of several", len(heights) == 4 and len(set(heights.values())) == 1,
           heights)
 
+    # A page's copy has its middle at the pointer's x, held inside the
+    # list's content box: near the pane's left or right edge it stops at
+    # the edge instead of hanging off it (where it lands still reads the
+    # pointer's x, not the copy's).
+    def held(o):
+        w = o["copy"][2]
+        lb = o.get("lb") or [float("-inf"), float("inf")]
+        return min(max(o["at"][0], lb[0] + w / 2), max(lb[0] + w / 2, lb[1] - w / 2))
+
+    HELD = []
+
     # Sweeps.
     SIDEWAYS = {}
     for (name, src, first, step, n, places), r in zip(SWEEPS, runs("sweeps") or [None] * len(SWEEPS)):
@@ -12320,9 +12331,10 @@ def scenario_pane_drag():
             # the page's among them), its middle at the pointer's x; up and
             # down, the grab's offset and the pill's height.
             centre = [(o["at"][0], round(o["copy"][0] + o["copy"][2] / 2, 2)) for o in moving
-                      if abs(o["copy"][0] + o["copy"][2] / 2 - o["at"][0]) > 0.5]
-            check(f"pane drag, sweep, {name}: the copy's middle is at the pointer's x, at every move",
+                      if abs(o["copy"][0] + o["copy"][2] / 2 - held(o)) > 0.5]
+            check(f"pane drag, sweep, {name}: the copy's middle is at the pointer's x, held inside the list, at every move",
                   bool(moving) and not centre, centre[:4])
+            HELD.extend(o for o in moving if abs(held(o) - o["at"][0]) > 0.5)
             fit = [(o["ph"]["n"], round(o["copy"][2], 1), round(o["ph"]["box"][2], 1), round(slot_width(o["ph"]["row"], o["ph"]["n"]), 1))
                    for o in moving if not o.get("ph") or abs(o["copy"][2] - o["ph"]["box"][2]) > 1
                    or abs(o["copy"][2] - slot_width(o["ph"]["row"], o["ph"]["n"])) > 1]
@@ -12367,7 +12379,8 @@ def scenario_pane_drag():
                   all(r == row for r in seen_rows), (round(c - lo, 1), round(hi - lo, 1), seen_rows[:1], sorted(set(seen_rows))))
             third = slot_width(e8r["box"], 3)
             off = [(round(o["at"][0], 1), [round(v, 1) for v in o["copy"]]) for o in inside
-                   if abs(o["copy"][0] + o["copy"][2] / 2 - o["at"][0]) > 0.5 or abs(o["copy"][2] - third) > 1]
+                   if abs(o["copy"][0] + o["copy"][2] / 2 - held(o)) > 0.5 or abs(o["copy"][2] - third) > 1]
+            HELD.extend(o for o in inside if abs(held(o) - o["at"][0]) > 0.5)
             check(f"pane drag, join e8, {sname}, {pname}: while in e8 its copy is a third of e8 wide ({third:.1f} px, within 1 px), "
                   "its middle at the pointer's x", not off, off[:3])
         else:
@@ -12388,6 +12401,10 @@ def scenario_pane_drag():
     check("pane drag, joins: control: e1 grabbed near its left end and e13 near its right end, each more than a third of e8 "
           "from its pill's middle", bool(third_span) and all(grabs[JOIN_SRC[k][0]] and grabs[JOIN_SRC[k][0]] > third_span
                                                               for k in (1, 2)), (grabs, third_span))
+
+    print("pane drag: moves where the copy was held at the list's edge:", len(HELD))
+    check("pane drag: control: some moves put a page's copy against the list's edge (so holding it inside was exercised)",
+          bool(HELD), len(HELD))
 
     # The scroll bar: the rows as wide whether the list overflows or not.
     gops = (runs("gutter") or [{}])[0].get("ops") or []
