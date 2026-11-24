@@ -11373,8 +11373,10 @@ def scenario_drop_preview():
        list as it was, no placeholder left. e2 is full by then (e1 | e11 |
        e17), so the held drop is a new row (D179: a full row is only
        passed).
-    7. no change: e1 dropped on its own place (onto e11's left half, short
-       of its middle): nothing sent, no placeholder left.
+    7. no change: e1 dropped on its own place (onto its own pill's right
+       half: still in its own portion of the row, the portion rule of
+       053ad33, by which e11's left half is already past the boundary, its
+       place 1): nothing sent, no placeholder left.
 
     The drags are real (xdotool): each is held until the pane shows its
     placeholder where it will drop (settled), then released; the drops'
@@ -11386,7 +11388,7 @@ def scenario_drop_preview():
         + [(f"e{n + 1}", (f"e{n}", f"http://localhost:8080/bright?n={n}", "page"), None) for n in range(9, 18, 2)]
     drops = [("one-0", "e9", "e3", 0.25), ("one-1", "e11", "e1", 0.75), ("two-0", "e13", "e5", 0.25),
              ("two-1", "e15", "e9", 0.75), ("two-2", "e17", "e11", 0.75),
-             ("escape", "e7", "e1", 0.25, "escape"), ("no-change", "e1", "e11", 0.25, "none")]
+             ("escape", "e7", "e1", 0.25, "escape"), ("no-change", "e1", "e1", 0.75, "none")]
     place = {"one-0": ("e4", 0), "one-1": ("e2", 1), "two-0": ("e6", 0), "two-1": ("e4", 1), "two-2": ("e2", 2)}
     page_of = {d[0]: d[1] for d in drops}
 
