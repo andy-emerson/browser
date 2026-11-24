@@ -13423,20 +13423,35 @@ def windows_over(wid, since, span):
     report the X server makes until `span` s after time `since`, and once
     more then, merged: each window's latest geometry, and every window seen
     at any of the readings, so one that came and went is kept. With the
-    main window's full-screen state at the end. For the checks that no other
-    window appears and that the main window is as it should be, watched
-    over the span 54ff932 gave them (its readings came that long after)."""
-    merged = {}
+    main window's full-screen state at the end (full_screen_x), and every
+    time the main window was seen full screen in the span, in either sense
+    (it covers the screen, or its _NET_WM_STATE says full screen): at any
+    reading (its geometry and its state, each read every time), or in any
+    geometry the X server reported for it from `since` on (X.configured),
+    so a full screen too brief to be read is seen in the server's report
+    of the window's new size. Each such time is (t, how, what). For the
+    checks that no other window appears and that the main window is as it
+    should be, watched over the span 54ff932 gave them (its readings came
+    that long after)."""
+    merged, full = {}, []
+    screen = screen_rect()
+    main = int(wid) if wid else None
 
     def sample():
-        merged.update(top_windows())
+        now = top_windows()
+        merged.update(now)
+        state = x_state(wid)["state"] if wid else ""
+        if now.get(main) == screen or "_NET_WM_STATE_FULLSCREEN" in state:
+            full.append((time.time(), "read", (now.get(main), state)))
         return False
     sample()
     left = since + span - time.time()
     if left > 0:
         waiting.wait(sample, left, [XCONN])
     sample()
-    return merged, full_screen_x(wid)
+    XCONN.drain()
+    full += [(t, "reported", geo) for t, w, geo in XCONN.configured if w == main and t >= since and geo == screen]
+    return merged, full_screen_x(wid), full
 
 
 def screen_rect():
@@ -13571,7 +13586,7 @@ def fullscreen_run(mode):
         xdo("click", "1")
         entered(seen["t_click"], "the click")
         # 54ff932 read these 2 s after the click.
-        seen["wins_during"], seen["fs_during"] = windows_over(wid, seen["t_click"], 2.0)
+        seen["wins_during"], seen["fs_during"], _ = windows_over(wid, seen["t_click"], 2.0)
         # The page's own report of its viewport at the window's size, before
         # "during" is read (t_shot): the screen can show the page full screen
         # before the page's report of its resize reaches the server (B45,
@@ -13590,7 +13605,7 @@ def fullscreen_run(mode):
             xdo("key", "f")
             left(seen["t_f"], "f")
             # 54ff932 read these 2 s after f.
-            seen["wins_after_f"], seen["fs_after_f"] = windows_over(wid, seen["t_f"], 2.0)
+            seen["wins_after_f"], seen["fs_after_f"], _ = windows_over(wid, seen["t_f"], 2.0)
             xdo("mousemove", "--window", wid, "600", "400")
             seen["shot_after_f"] = back("fs-plain-after-f")
             seen["ocr_after_f"] = ocr(seen["shot_after_f"])
@@ -13636,7 +13651,7 @@ def fullscreen_run(mode):
         else:
             left(seen["t_leave"], "leaving")
         # 54ff932 read these 3 s after Esc (or the page's exit).
-        seen["wins_after"], seen["fs_after"] = windows_over(wid, seen["t_leave"], 3.0)
+        seen["wins_after"], seen["fs_after"], _ = windows_over(wid, seen["t_leave"], 3.0)
         xdo("mousemove", "--window", wid, "600", "400")
         seen["shot_after"] = back(f"fs-{mode}-after")
         seen["ocr_after"] = ocr(seen["shot_after"])
@@ -13883,13 +13898,13 @@ def late_run(case):
             wait_until(lambda: full_screen_x(wid), "the main window full screen", x=True)
         # Read over 3 s from the click (54ff932: clicked at 4 s, read at 7 s):
         # nothing may go full screen in the refused cases.
-        seen["wins"], seen["fs"] = windows_over(wid, seen["t_click"], 3.0)
+        seen["wins"], seen["fs"], seen["full"] = windows_over(wid, seen["t_click"], 3.0)
         t = time.time()
         xdo("key", "Escape")
         if outcome and outcome["path"] == "/report/fsd-granted?n=A" and not refusing:
             wait_server(lambda p: p == "/report/fsd-state?in=0&n=A", "the page out of full screen after Esc", after=t)
             wait_until(lambda: not full_screen_x(wid), "the main window out of full screen", x=True)
-        seen["wins_after"], seen["fs_after"] = windows_over(wid, t, 2.0)  # 54ff932: 2 s after Esc
+        seen["wins_after"], seen["fs_after"], seen["full_after"] = windows_over(wid, t, 2.0)  # 54ff932: 2 s after Esc
         # A refused request must stay refused (no grant, no full screen in
         # the page's reports): watched 9 s from the click (54ff932: clicked
         # at 4 s, exit at 13 s).
@@ -13971,8 +13986,10 @@ def scenario_fullscreen_focus():
               f"or it never went in)", not last_state or last_state[-1] == "/report/fsd-state?in=0&n=A", reps)
         check(f"{what} late request is refused by the browser, logged once, and nothing of it reported "
               f"(no Entered or Left)", len(refused) == 1 and not entered_ev, (refused, entered_ev))
-        check(f"after {what} request, nothing goes full screen (the main window is the only one, never full screen)",
-              list(r["wins"]) == [main] and not r["fs"] and not r["fs_after"], (r["wins"], r["wins_after"]))
+        check(f"after {what} request, nothing goes full screen (the main window is the only one, never full screen: "
+              f"not at any reading, nor in any geometry the X server reported)",
+              list(r["wins"]) == [main] and not r["full"] and not r["full_after"],
+              (r["wins"], r["wins_after"], r["full"], r["full_after"]))
 
 
 def scenario_fullscreen_refused_keyboard():
@@ -14082,7 +14099,7 @@ def scenario_fullscreen_restore():
         xdo("click", "1")
         wait_server(lambda p: p.startswith("/report/fs-state?in=1"), "the page in full screen", after=seen["t_click"])
         wait_until(lambda: full_screen_x(wid), "the main window full screen", x=True)
-        seen["wins"], seen["fs"] = windows_over(wid, seen["t_click"], 2.0)  # 54ff932: 2 s after the click
+        seen["wins"], seen["fs"], _ = windows_over(wid, seen["t_click"], 2.0)  # 54ff932: 2 s after the click
         seen["ocr_during"] = ocr(shows(lambda: window_shot(wid, "fs-restore-during"), lambda sh: "page" in ocr(sh),
                                        "the page's word in the full-screen window"))
         seen["t_esc"] = time.time()
@@ -14090,7 +14107,7 @@ def scenario_fullscreen_restore():
         wait_server(lambda p: p.startswith("/report/fs-state?in=0"), "the page out of full screen", after=seen["t_esc"])
         wait_until(lambda: not full_screen_x(wid) and top_windows().get(main) == seen["wins_before"].get(main),
                    "the main window back as before", x=True)
-        seen["wins_after"], seen["fs_after"] = windows_over(wid, seen["t_esc"], 2.0)  # 54ff932: 2 s after Esc
+        seen["wins_after"], seen["fs_after"], _ = windows_over(wid, seen["t_esc"], 2.0)  # 54ff932: 2 s after Esc
         xdo("mousemove", "--window", wid, *point)
         seen["shot_after"] = shows(lambda: window_shot(wid, "fs-restore-after"),
                                    lambda sh: shot_difference(seen["shot_before"], sh) <= SAME_SHOT and "page" in ocr(sh),
@@ -14179,13 +14196,13 @@ def scenario_fullscreen_restore():
         # 3.7 s from the click (54ff932: clicked at 3.8 s or later, the shell
         # ended near 6.5 s, Esc 1 s after).
         watch_on(time.time(), 1.0)
-        seen["wins"], seen["fs"] = windows_over(wid, seen["t_click"], 3.7)
+        seen["wins"], seen["fs"], _ = windows_over(wid, seen["t_click"], 3.7)
         seen["t_esc"] = time.time()
         xdo("key", "Escape")
         wait_server(lambda p: p.startswith("/report/fs-state?in=0"), "the page out of full screen", after=seen["t_esc"])
         wait_until(lambda: not full_screen_x(wid) and top_windows().get(main) == seen["wins_before"].get(main),
                    "the main window back as before", x=True)
-        seen["wins_after"], seen["fs_after"] = windows_over(wid, seen["t_esc"], 2.5)  # 54ff932: 2.5 s after Esc
+        seen["wins_after"], seen["fs_after"], _ = windows_over(wid, seen["t_esc"], 2.5)  # 54ff932: 2.5 s after Esc
         xdo("mousemove", "--window", wid, str(arranged_at(b, 0)[0] + 100), str(arranged_at(b, 0)[1] + 200))
         w, h = seen["wins_before"][main][2:]
         rest = (b["area"][0], 0, w - b["area"][0], h)
