@@ -13703,20 +13703,35 @@ def windows_over(wid, since, span):
     report the X server makes until `span` s after time `since`, and once
     more then, merged: each window's latest geometry, and every window seen
     at any of the readings, so one that came and went is kept. With the
-    main window's full-screen state at the end. For the checks that no other
-    window appears and that the main window is as it should be, watched
-    over the span 54ff932 gave them (its readings came that long after)."""
-    merged = {}
+    main window's full-screen state at the end (full_screen_x), and every
+    time the main window was seen full screen in the span, in either sense
+    (it covers the screen, or its _NET_WM_STATE says full screen): at any
+    reading (its geometry and its state, each read every time), or in any
+    geometry the X server reported for it from `since` on (X.configured),
+    so a full screen too brief to be read is seen in the server's report
+    of the window's new size. Each such time is (t, how, what). For the
+    checks that no other window appears and that the main window is as it
+    should be, watched over the span 54ff932 gave them (its readings came
+    that long after)."""
+    merged, full = {}, []
+    screen = screen_rect()
+    main = int(wid) if wid else None
 
     def sample():
-        merged.update(top_windows())
+        now = top_windows()
+        merged.update(now)
+        state = x_state(wid)["state"] if wid else ""
+        if now.get(main) == screen or "_NET_WM_STATE_FULLSCREEN" in state:
+            full.append((time.time(), "read", (now.get(main), state)))
         return False
     sample()
     left = since + span - time.time()
     if left > 0:
         waiting.wait(sample, left, [XCONN])
     sample()
-    return merged, full_screen_x(wid)
+    XCONN.drain()
+    full += [(t, "reported", geo) for t, w, geo in XCONN.configured if w == main and t >= since and geo == screen]
+    return merged, full_screen_x(wid), full
 
 
 def screen_rect():
@@ -13851,7 +13866,7 @@ def fullscreen_run(mode):
         xdo("click", "1")
         entered(seen["t_click"], "the click")
         # 54ff932 read these 2 s after the click.
-        seen["wins_during"], seen["fs_during"] = windows_over(wid, seen["t_click"], 2.0)
+        seen["wins_during"], seen["fs_during"], _ = windows_over(wid, seen["t_click"], 2.0)
         # The page's own report of its viewport at the window's size, before
         # "during" is read (t_shot): the screen can show the page full screen
         # before the page's report of its resize reaches the server (B45,
@@ -13870,7 +13885,7 @@ def fullscreen_run(mode):
             xdo("key", "f")
             left(seen["t_f"], "f")
             # 54ff932 read these 2 s after f.
-            seen["wins_after_f"], seen["fs_after_f"] = windows_over(wid, seen["t_f"], 2.0)
+            seen["wins_after_f"], seen["fs_after_f"], _ = windows_over(wid, seen["t_f"], 2.0)
             xdo("mousemove", "--window", wid, "600", "400")
             seen["shot_after_f"] = back("fs-plain-after-f")
             seen["ocr_after_f"] = ocr(seen["shot_after_f"])
@@ -13916,7 +13931,7 @@ def fullscreen_run(mode):
         else:
             left(seen["t_leave"], "leaving")
         # 54ff932 read these 3 s after Esc (or the page's exit).
-        seen["wins_after"], seen["fs_after"] = windows_over(wid, seen["t_leave"], 3.0)
+        seen["wins_after"], seen["fs_after"], _ = windows_over(wid, seen["t_leave"], 3.0)
         xdo("mousemove", "--window", wid, "600", "400")
         seen["shot_after"] = back(f"fs-{mode}-after")
         seen["ocr_after"] = ocr(seen["shot_after"])
@@ -14093,14 +14108,25 @@ def late_run(case):
     selects another row before the request, by a click on it in the pane,
     which is open in this case), `pair-focused` (control: the page is a
     pair's left, focused), `pair-unfocused` (the user clicks the pair's
-    other page before the request). The user's action comes once the page
+    other page before the request), `pair-loaded-unfocused` (the page is
+    the pair's right, loaded while the left had the focus, and reads
+    whether full screen is supported only as it loads, then is clicked:
+    M5's Mac session of 2026-11-23), `pair-click-unfocused` (the page is
+    the pair's right, without the focus, and asks in the handler of the
+    user's one click on it, the click that gives it the focus: the request
+    and the focus race). The user's action comes once the page
     has reported the click (its 1.5 s timer has started), and is handled
     before the request. Once the page has reported what came of its
     request, the top-level windows and whether the main window is full
     screen are read, and Esc is pressed. Returns what was observed."""
     pair = case.startswith("pair")
     data = WORK / f"late-{case}-{time.time_ns()}"
-    if pair:
+    fs_right = case in ("pair-loaded-unfocused", "pair-click-unfocused")
+    if fs_right:
+        query = "load=1" if case == "pair-loaded-unfocused" else "d=0"
+        write_rows(data, [("e2", ("e1", "http://localhost:8080/bright?n=R", "page"),
+                           ("e3", f"https://public.test:8443/fs-delayed?n=A&{query}", "page"))])
+    elif pair:
         write_rows(data, [("e2", ("e1", "https://public.test:8443/fs-delayed?n=A", "page"),
                            ("e3", "http://localhost:8080/bright?n=R", "page"))])
     else:
@@ -14126,7 +14152,10 @@ def late_run(case):
         if not isinstance(left, list):
             return
         seen["t_click"] = time.time()
-        xdo("mousemove", "--window", wid, str(left[0] + 100), str(left[1] + 200), "click", "1")
+        target = right if fs_right else left
+        if not isinstance(target, list):
+            return
+        xdo("mousemove", "--window", wid, str(target[0] + 100), str(target[1] + 200), "click", "1")
         clicked = wait_server(lambda p: p == "/report/fsd-clicked?n=A", "the page to report the click",
                               after=seen["t_click"])
         if clicked and case == "hidden":
@@ -14142,17 +14171,20 @@ def late_run(case):
         # What came of the request, as the page reports it.
         outcome = wait_server(lambda p: p in ("/report/fsd-granted?n=A", "/report/fsd-refused?n=A"),
                               "the page to report what came of its request", after=seen["t_click"])
-        if outcome and outcome["path"] == "/report/fsd-granted?n=A":
+        # A refused case's page may see its request granted, then be taken
+        # out at once by the browser: the main window isn't waited for then.
+        refusing = case in ("hidden", "pair-unfocused")
+        if outcome and outcome["path"] == "/report/fsd-granted?n=A" and not refusing:
             wait_until(lambda: full_screen_x(wid), "the main window full screen", x=True)
         # Read over 3 s from the click (54ff932: clicked at 4 s, read at 7 s):
         # nothing may go full screen in the refused cases.
-        seen["wins"], seen["fs"] = windows_over(wid, seen["t_click"], 3.0)
+        seen["wins"], seen["fs"], seen["full"] = windows_over(wid, seen["t_click"], 3.0)
         t = time.time()
         xdo("key", "Escape")
-        if outcome and outcome["path"] == "/report/fsd-granted?n=A":
+        if outcome and outcome["path"] == "/report/fsd-granted?n=A" and not refusing:
             wait_server(lambda p: p == "/report/fsd-state?in=0&n=A", "the page out of full screen after Esc", after=t)
             wait_until(lambda: not full_screen_x(wid), "the main window out of full screen", x=True)
-        seen["wins_after"], seen["fs_after"] = windows_over(wid, t, 2.0)  # 54ff932: 2 s after Esc
+        seen["wins_after"], seen["fs_after"], seen["full_after"] = windows_over(wid, t, 2.0)  # 54ff932: 2 s after Esc
         # A refused request must stay refused (no grant, no full screen in
         # the page's reports): watched 9 s from the click (54ff932: clicked
         # at 4 s, exit at 13 s).
@@ -14170,11 +14202,16 @@ def scenario_fullscreen_focus():
     """Simplify T6 review, D20: only the page that is shown and focused may
     go full screen. A page asks 1.5 s after a click (WebKit still grants
     that); if by then its row is no longer shown, or the user has clicked
-    the pair's other page, the request is refused: the page sees no full
-    screen (an error), and the main window doesn't go full screen.
-    Controls: the same request with nothing in between is granted, the
-    main window full screen, and Esc leaves it."""
-    for case in ["shown", "hidden", "pair-focused", "pair-unfocused"]:
+    the pair's other page, the request is refused as it is made: the
+    browser logs the refusal once and takes the page straight out, so the
+    page may see full screen begin and end but doesn't stay in it, nothing
+    of it is reported, and the main window never goes full screen.
+    A page loaded without the focus (the pair's right) sees full screen as
+    supported as it loads, and is granted it once focused (M5's Mac
+    session of 2026-11-23); a page without the focus that asks in the
+    handler of the click that focuses it is granted it. Controls: the same request with nothing in
+    between is granted, the main window full screen, and Esc leaves it."""
+    for case in ["shown", "hidden", "pair-focused", "pair-unfocused", "pair-loaded-unfocused", "pair-click-unfocused"]:
         r = late_run(case)
         reps = r["reports"]
         t_click = r.get("t_click")
@@ -14188,10 +14225,27 @@ def scenario_fullscreen_focus():
         ev, main = r["events"], r["main"]
         granted = "/report/fsd-granted?n=A" in reps
         entered = "/report/fsd-state?in=1&n=A" in reps
-        if case in ("shown", "pair-focused"):
+        if case == "pair-loaded-unfocused":
+            loads = [e for e in ev if e["event"] == "page-load" and e["detail"].get("entry") == "e3"]
+            foc = [e for e in ev if e["event"] == "focus" and loads and e["t"] <= loads[-1]["t"]]
+            check("late full screen (pair-loaded-unfocused): control: the page loaded while the pair's other page "
+                  "had the focus", bool(loads) and bool(foc) and foc[-1]["detail"]["page"] == "e1",
+                  ([e["detail"] for e in loads], [e["detail"] for e in foc[-3:]]))
+            check("a page loaded without the focus saw full screen as supported as it loaded",
+                  "/report/fsd-load?enabled=1&n=A" in reps, reps)
+        if case == "pair-click-unfocused":
+            before_click = [e["detail"]["page"] for e in ev if e["event"] == "focus" and e["t"] < t_click]
+            after_click = [e["detail"]["page"] for e in ev if e["event"] == "focus" and e["t"] >= t_click]
+            check("late full screen (pair-click-unfocused): control: the page hadn't the focus before the click, "
+                  "and the click gave it the focus", before_click[-1:] == ["e1"] and "e3" in after_click,
+                  (before_click[-3:], after_click))
+        if case in ("shown", "pair-focused", "pair-loaded-unfocused", "pair-click-unfocused"):
             check(f"late full screen ({case}): control: the shown, focused page's late request is granted, "
                   f"the main window full screen, no second window", granted and entered and r["fs"]
                   and list(r["wins"]) == [main], (reps, r["wins"]))
+            check(f"late full screen ({case}): control: the X server's reports of the main window's geometry are "
+                  f"recorded: one of them is the whole screen", any(how == "reported" for _, how, _ in r["full"]),
+                  r["full"])
             check(f"late full screen ({case}): control: Esc leaves, the main window no longer full screen",
                   "/report/fsd-state?in=0&n=A" in reps and not r["fs_after"], (reps, r["wins_after"]))
             continue
@@ -14204,10 +14258,89 @@ def scenario_fullscreen_focus():
             check("late full screen (pair-unfocused): control: the click on the other page moved the focus to it",
                   any(f["page"] == "e3" for f in foc), foc)
         what = "a hidden page's" if case == "hidden" else "the unfocused page of a pair's"
-        check(f"{what} late request for full screen is refused (the page sees an error, not full screen)",
-              not granted and not entered and "/report/fsd-refused?n=A" in reps, reps)
-        check(f"after {what} request, nothing goes full screen (the main window is the only one, not full screen)",
-              list(r["wins"]) == [main] and not r["fs"], r["wins"])
+        refused = [e["detail"] for e in ev if e["event"] == "full-screen-refused" and e["detail"].get("entry") == "e1"]
+        # Only Entered or Left: macOS logs its Refused as a full-screen change
+        # too, once WebKit has put the refused view back, which is allowed.
+        entered_ev = [e["detail"] for e in ev if e["event"] == "full-screen" and e["detail"].get("entry") == "e1"
+                      and e["detail"].get("change") in ("Entered", "Left")]
+        last_state = [p for p in reps if p.startswith("/report/fsd-state?")]
+        # The engine's setting stays on for every page (so a page always
+        # sees full screen as supported), and the browser refuses when the
+        # page asks, by taking it straight out: the page may see full
+        # screen granted, begin and end, but must end out of it.
+        check(f"{what} page doesn't stay full screen (its last state, 9 s from the click, is out of it, "
+              f"or it never went in)", not last_state or last_state[-1] == "/report/fsd-state?in=0&n=A", reps)
+        check(f"{what} late request is refused by the browser, logged once, and nothing of it reported "
+              f"(no Entered or Left)", len(refused) == 1 and not entered_ev, (refused, entered_ev))
+        check(f"after {what} request, nothing goes full screen (the main window is the only one, never full screen: "
+              f"not at any reading, nor in any geometry the X server reported)",
+              list(r["wins"]) == [main] and not r["full"] and not r["full_after"],
+              (r["wins"], r["wins_after"], r["full"], r["full_after"]))
+
+
+def scenario_fullscreen_refused_keyboard():
+    """D20, macOS's `Asked` and `Refused` (main.md, "Full screen"): the
+    browser notes where the keyboard is as a page's full-screen request is
+    first seen, and once WebKit has put the refused page's view back, it
+    arranges the views again and gives the keyboard back to where it was
+    then. WebKit hands the keyboard to the refused view as it puts it back,
+    so where the keyboard is at `Refused` says nothing of where the user
+    was. Linux reports neither (its refused view never leaves its place),
+    so the live steps hand main the reports as macOS's watch would:
+    ["full-screen-asked", page], then ["full-screen-refused", page], which
+    first gives the page's view the keyboard as WebKit's handback does; the
+    watch itself isn't run. With the keyboard in the address field
+    (Ctrl+L) as the request is seen, the refusal gives it back to the bar:
+    no page is focused, and the bar alone has the keyboard after. With the
+    keyboard in the page (a click on it), the page is given the keyboard as
+    it is arranged (`focus` logged), and keeps it. Controls: each case's
+    keyboard is where it should be before the steps, the handback gave the
+    refused view the keyboard, and the refusal was handled (an arrangement
+    after it)."""
+    data = WORK / f"fs-refused-keys-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", "http://localhost:8080/bright?n=A", "page"), None)])
+    seen = {}
+    before = set(WORK.glob("events-*.log"))
+
+    def refused(st, label):
+        seen[f"{label} before"] = focus_probe(st, f"{label}: before")
+        st.send("full-screen-asked", "e1")
+        t = st.send("full-screen-refused", "e1")
+        back = logged(lambda e: e["event"] == "full-screen-handback", f"{label}: the handback", after=t)
+        seen[f"{label} handback"] = bool(back) and back["detail"].get("keyboard") is True
+        seen[f"{label} arranged"] = bool(logged(lambda e: e["event"] == "arrange", f"{label}: the views arranged", after=t))
+        seen[f"{label} after"] = focus_probe(st, f"{label}: after")
+        seen[f"{label} focus"] = [e["detail"] for e in events(latest_log(before)) if e["event"] == "focus" and e["t"] >= t]
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(loaded("e1"), "e1 to load")):
+            return
+        t = time.time()
+        xdo("mousemove", "--window", wid, "600", "450", "click", "1")
+        if not logged(is_event("view-clicked", page="e1"), "the click on the page", after=t):
+            return
+        refused(st, "page")
+        t = time.time()
+        xdo("key", "ctrl+l")
+        if not logged(is_event("open-address"), "the field opened", after=t):
+            return
+        refused(st, "bar")
+
+    steps_run(None, with_setup([("pane", {"type": "select", "row": "e2"})], drive), data_dir=data)
+    for label, holder in (("page", "e1"), ("bar", "bar")):
+        check(f"refused full screen ({label}): control: the keyboard is in {holder} before the request, the "
+              f"handback gave the refused view the keyboard, and the refusal was handled",
+              (seen.get(f"{label} before") or {}).get("keyboard") == holder
+              and seen.get(f"{label} handback") and seen.get(f"{label} arranged"),
+              (seen.get(f"{label} before"), seen.get(f"{label} handback"), seen.get(f"{label} arranged")))
+    check("refused full screen (page): the keyboard was in the page as it asked, so the page is given it, and keeps it",
+          any(f.get("page") == "e1" for f in seen.get("page focus", []))
+          and (seen.get("page after") or {}).get("keyboard") == "e1", (seen.get("page focus"), seen.get("page after")))
+    check("refused full screen (bar): the keyboard was in the address field as the page asked, so it goes back "
+          "there: no page is focused, the bar has it",
+          seen.get("bar focus") == [] and (seen.get("bar after") or {}).get("keyboard") == "bar",
+          (seen.get("bar focus"), seen.get("bar after")))
 
 
 def scenario_fullscreen_restore():
@@ -14264,7 +14397,7 @@ def scenario_fullscreen_restore():
         xdo("click", "1")
         wait_server(lambda p: p.startswith("/report/fs-state?in=1"), "the page in full screen", after=seen["t_click"])
         wait_until(lambda: full_screen_x(wid), "the main window full screen", x=True)
-        seen["wins"], seen["fs"] = windows_over(wid, seen["t_click"], 2.0)  # 54ff932: 2 s after the click
+        seen["wins"], seen["fs"], _ = windows_over(wid, seen["t_click"], 2.0)  # 54ff932: 2 s after the click
         seen["ocr_during"] = ocr(shows(lambda: window_shot(wid, "fs-restore-during"), lambda sh: "page" in ocr(sh),
                                        "the page's word in the full-screen window"))
         seen["t_esc"] = time.time()
@@ -14272,7 +14405,7 @@ def scenario_fullscreen_restore():
         wait_server(lambda p: p.startswith("/report/fs-state?in=0"), "the page out of full screen", after=seen["t_esc"])
         wait_until(lambda: not full_screen_x(wid) and top_windows().get(main) == seen["wins_before"].get(main),
                    "the main window back as before", x=True)
-        seen["wins_after"], seen["fs_after"] = windows_over(wid, seen["t_esc"], 2.0)  # 54ff932: 2 s after Esc
+        seen["wins_after"], seen["fs_after"], _ = windows_over(wid, seen["t_esc"], 2.0)  # 54ff932: 2 s after Esc
         xdo("mousemove", "--window", wid, *point)
         seen["shot_after"] = shows(lambda: window_shot(wid, "fs-restore-after"),
                                    lambda sh: shot_difference(seen["shot_before"], sh) <= SAME_SHOT and "page" in ocr(sh),
@@ -14361,13 +14494,13 @@ def scenario_fullscreen_restore():
         # 3.7 s from the click (54ff932: clicked at 3.8 s or later, the shell
         # ended near 6.5 s, Esc 1 s after).
         watch_on(time.time(), 1.0)
-        seen["wins"], seen["fs"] = windows_over(wid, seen["t_click"], 3.7)
+        seen["wins"], seen["fs"], _ = windows_over(wid, seen["t_click"], 3.7)
         seen["t_esc"] = time.time()
         xdo("key", "Escape")
         wait_server(lambda p: p.startswith("/report/fs-state?in=0"), "the page out of full screen", after=seen["t_esc"])
         wait_until(lambda: not full_screen_x(wid) and top_windows().get(main) == seen["wins_before"].get(main),
                    "the main window back as before", x=True)
-        seen["wins_after"], seen["fs_after"] = windows_over(wid, seen["t_esc"], 2.5)  # 54ff932: 2.5 s after Esc
+        seen["wins_after"], seen["fs_after"], _ = windows_over(wid, seen["t_esc"], 2.5)  # 54ff932: 2.5 s after Esc
         xdo("mousemove", "--window", wid, str(arranged_at(b, 0)[0] + 100), str(arranged_at(b, 0)[1] + 200))
         w, h = seen["wins_before"][main][2:]
         rest = (b["area"][0], 0, w - b["area"][0], h)
@@ -25773,6 +25906,7 @@ SCENARIOS = {
     "link-menu-download": scenario_link_menu_download,
     "harness-events": scenario_harness_events,
     "fullscreen-focus": scenario_fullscreen_focus,
+    "fullscreen-refused-keyboard": scenario_fullscreen_refused_keyboard,
     "fullscreen-restore": scenario_fullscreen_restore,
     "fullscreen": scenario_fullscreen,
     "old-site-data": scenario_old_site_data,

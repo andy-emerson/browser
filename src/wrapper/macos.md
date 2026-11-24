@@ -760,14 +760,14 @@ next commit (`ui.md`, B9). The anchoring script is described in `wrapper/mod.md`
 A new page's view (`opener`, D126) is built on the configuration WebKit
 gave for it, as wry 0.57.1 needs for a view it hands back: it shares the
 opener's process and site-data store, which keeps the page's link to its
-opener and its logins. It must not share the opener's settings, since
-full screen is allowed for the focused page only (`allow_full_screen`).
-Unlike Linux, where wry's way of building the view gives it settings of
-its own, here the configuration WebKit gives is a copy of the opener's,
-and a configuration's copy holds the same preferences object, not a copy
-of it (as WebKit's `WKWebViewConfiguration` copies it), so a change to one
-page's preferences would reach the other's. So the configuration is given
-a copy of its preferences of its own before the view is built.
+opener and its logins. It has preferences of its own, as on Linux, where
+wry's way of building the view gives it settings of its own. Here the
+configuration WebKit gives is a copy of the opener's, and a configuration's
+copy holds the same preferences object, not a copy of it (as WebKit's
+`WKWebViewConfiguration` copies it), so the configuration is given a copy
+of its preferences before the view is built. No preference Mako sets
+differs between pages (`javaScriptCanOpenWindowsAutomatically` is off on
+every view), so the copy guards nothing it sets now; it is kept for now.
 
 The configuration's user content controller, which holds the scripts and
 the content rules, is the opener's, and is kept, as on Linux, where a new
@@ -2123,8 +2123,8 @@ pub fn content_rule_identifiers(store_dir: &Path, done: impl FnOnce(Vec<String>)
 ## Hardening a content view
 
 Nothing is needed on macOS: `harden_content_view` does nothing. wry turns
-element full screen on for every view; which page may use it is
-`allow_full_screen` (under "Full screen"). The Linux
+element full screen on for every view, and it stays on; which page may use
+it is decided when the page asks (under "Full screen"). The Linux
 version stops a page's `window.close()` from destroying the view; wry on
 macOS never answers it (its UI delegate has no `webViewDidClose:`), so
 nothing here needs to.
@@ -2166,35 +2166,66 @@ A page may go full screen (D20), but only the page that is shown and has
 the focus, as on Linux. WebKit does the work (D66): on macOS it moves the
 page's view into a full-screen window of its own, and back when full
 screen ends, and leaves full screen on Esc itself. The browser adds
-nothing to that but the check below and telling `main.rs`. This section
-was written to match the Linux version. On a Mac (M5's session of
-2026-11-21) the manual check's full-screen steps 59 to 61, 62's Esc and
-64 passed; 62's switch to the main window, 65 and 66 weren't run.
+nothing to that but the check below and telling `main.rs`. The manual
+check's full-screen steps 59 to 61 and 62's Esc passed on a Mac (M5's
+session of 2026-11-21) with an earlier refusal, which turned the setting
+off for pages without the focus; none of the Mac's full-screen steps has
+been run with the refusal below, and 62's switch to the main window, 65
+and 66 have not been run at all.
 
-**Only the shown, focused page.** As on Linux, the refusal is the
-engine's own setting, element full screen in the view's preferences, which
-`main.rs` turns on only for the page that may go full screen
-(`allow_full_screen`), through its public setter (macOS 12.3 and later;
-the browser needs 13, D155). Whether changing the preferences reached through
-`configuration()` after the view is built takes effect, and whether the
-page then sees its request refused, was seen on a Mac (M5's session of
-2026-11-21, step 64): the page that had lost the focus was answered
-"refused: TypeError". As a backstop,
-when the state shows a page entering or in full screen and `allow` says
-no, the page is taken out again at once (`exit_full_screen`, below), and
-nothing is reported, so `main.rs` changes nothing.
-
-```rust
-pub fn allow_full_screen(view: &WebView, on: bool) {
-    unsafe { view.webview().configuration().preferences().setElementFullscreenEnabled(on) };
-}
-```
+**Only the shown, focused page.** Element full screen stays on in every
+view's preferences (wry turns it on), so a page always sees full screen as
+supported (`document.fullscreenEnabled`): a page that reads it once, as
+it loads (YouTube's player seems to: inferred, unchecked), and is told no
+never offers full screen. The browser refuses a page that isn't the
+shown, focused page when it asks, by taking it straight out. WKWebView has
+no public way to refuse before the page is in, so the refusal comes as
+`fullscreenState` shows the request (below). For a page not already let
+in (no `Entered` reported since its last `Left`), each entry into 1
+(entering), from whatever state, or into 2 straight from 0, is a request:
+`allow` is asked, and a refusal logged, once for each, whatever came of
+the request before it, so a page that WebKit takes from leaving (3) back
+to entering without passing 0 is asked about again. As the state first
+leaves 0 the watch reports `Asked`, before `allow` is asked, so that
+`main.rs` notes where the keyboard is before WebKit moves it (below). A
+refused page is asked to leave (`exit_full_screen`, below) at each state
+of 1 or 2 until the state is back at 0 or a new request is allowed, and
+nothing of the refusal is reported as `Entered` or `Left`. Back at 0 the
+watch reports `Refused`, and `main.rs` arranges the views again, since
+WebKit may have begun moving the view into its full-screen window: the
+refused view is placed where its row has it, and the keyboard goes back
+to where it was at `Asked` (under "Full screen" in `main.md`). That is
+needed because, by reading WebKit's `WKFullScreenWindowController`, WebKit
+makes its full-screen window key with the page as its first responder as
+it enters, and as it puts the view back makes the page the main window's
+first responder and the main window key, so at `Refused` the refused view
+nearly always holds the keyboard, wherever the user was. The main
+window's first responder, which `has_keyboard` reads, is not changed by
+WebKit's window becoming key, so `main.rs`, handling `Asked` through the
+event loop's queue, still reads where the user was, provided it does so
+before WebKit puts the view back (inferred from AppKit's first responder
+being each window's own; unchecked on a Mac).
+The page sees full screen begin, and end if WebKit carries out the exit.
+Unchecked on a Mac: all of it; whether the refused page shows full screen
+on the screen before it is taken out (a flash is possible). An unchecked
+risk: the page is asked to leave only as the state changes to 1 or 2. By
+reading WebKit's controller, an exit asked while it is still entering is
+deferred and carried out once the enter has finished, so that WebKit
+ignores the exit at both 1 and 2 is unlikely. What remains is the exit
+itself: it is the document's own `exitFullscreen()`, which rejects if the
+document isn't full screen yet as it runs. If the exits asked at 1 and at
+2 are both rejected so, nothing asks again: the refused page stays full
+screen in WebKit's window, and `main.rs`, told nothing of it, leaves it
+there until the user leaves full screen (Esc), which brings the state
+back to 0 and reports `Refused`.
 
 **Following the state.** WKWebView publishes `fullscreenState` (macOS 13
 and later, which the browser needs): 0 not full screen, 1 entering, 2 full screen, 3 leaving. It is
 followed with KVO, by an observer of the same class the address watch uses
-(`MakoUrlObserver`, below), which reports `Entered` when the state
-leaves 0 (entering or full screen) and `Left` when it is back to 0. From
+(`MakoUrlObserver`, below), which reports `Entered` at a request `allow`
+lets in and `Left` when the state is back to 0; for a refused page,
+`Refused` when it is back to 0. The watch keeps the last state it saw, to
+tell a request (above) from a later state of the same one. From
 the moment WebKit starts moving the page into its full-screen window until
 it has put it back, the page's view is WebKit's, and while it moves it is
 in no window at all; reporting the whole span keeps `main.rs` from placing
@@ -2297,19 +2328,36 @@ impl Container {
         let webview: Retained<WKWebView> = Retained::into_super(view.webview());
         let main = content_view(&self.window).map(|v| objc2::rc::Weak::from_retained(&v));
         let active = std::cell::Cell::new(false);
+        let refusing = std::cell::Cell::new(false);
+        let last = std::cell::Cell::new(0isize);
         let watched = webview.clone();
         let main_here = main.clone();
         let on_change = move || {
             let state: isize = unsafe { msg_send![&*watched, fullscreenState] };
+            let before = last.replace(state);
+            let request = (state == 1 && before != 1) || (state == 2 && before == 0);
+            if before == 0 && state != 0 {
+                on(FullScreen::Asked);
+            }
             if let Some(main) = main_here.as_ref().and_then(|m| m.load()) {
                 follow_own_window(&watched, &main);
             }
             refollow_shield(&watched);
             match state {
-                1 | 2 if !active.get() && !allow() => exit_full_screen(&watched),
-                1 | 2 if !active.get() => {
-                    active.set(true);
-                    on(FullScreen::Entered);
+                1 | 2 if !active.get() && (request || !refusing.get()) => {
+                    if allow() {
+                        refusing.set(false);
+                        active.set(true);
+                        on(FullScreen::Entered);
+                    } else {
+                        refusing.set(true);
+                        exit_full_screen(&watched);
+                    }
+                }
+                1 | 2 if refusing.get() => exit_full_screen(&watched),
+                0 if refusing.get() => {
+                    refusing.set(false);
+                    on(FullScreen::Refused);
                 }
                 0 if active.get() => {
                     active.set(false);

@@ -162,12 +162,14 @@ class _XEvent(ctypes.Union):
 _ERROR_HANDLER = ctypes.CFUNCTYPE(c_int, c_void_p, c_void_p)(lambda d, e: 0)
 SUBSTRUCTURE_NOTIFY = 1 << 19
 WINDOW_EVENTS = {16: "created", 17: "destroyed", 18: "unmapped", 19: "mapped"}
+CONFIGURE_NOTIFY = 22
 DAMAGE_REPORT_DELTA_RECTANGLES = 1
 
 
 class X:
     """One connection to the display `name`, watching the root window: its
-    top-level windows (created, mapped, unmapped, destroyed), through the
+    top-level windows (created, mapped, unmapped, destroyed, and each new
+    geometry the server gives one: `configured`), through the
     Damage extension every drawing on the screen, and through the XFixes
     extension every change of the CLIPBOARD selection's owner. Any of these
     wakes a wait that has this connection among its sources. It also reads
@@ -222,6 +224,10 @@ class X:
         # latest ones, and how many there have been in all.
         import collections
         self.drawn, self.drawn_count = collections.deque(maxlen=100000), 0
+        # (time, window, (x, y, width, height)) for each geometry the X
+        # server gave a top-level window (ConfigureNotify), as it reports it:
+        # one that lasted only until the next is kept.
+        self.configured = collections.deque(maxlen=100000)
 
     def fileno(self):
         return self.x.XConnectionNumber(self.d)
@@ -241,6 +247,11 @@ class X:
                 words = ctypes.cast(byref(ev), POINTER(c_ulong))
                 # .window is the sixth word.
                 self.windows.append((time.time(), WINDOW_EVENTS[ev.type], words[5]))
+            if ev.type == CONFIGURE_NOTIFY:
+                words = ctypes.cast(byref(ev), POINTER(c_ulong))
+                ints = ctypes.cast(byref(ev), POINTER(c_int))
+                # .window is the sixth word; x, y, width and height follow it.
+                self.configured.append((time.time(), words[5], (ints[12], ints[13], ints[14], ints[15])))
             if ev.type == self.damage_event:
                 shorts = ctypes.cast(byref(ev), POINTER(ctypes.c_short))
                 self.drawn.append((shorts[32], shorts[33], shorts[34] & 0xFFFF, shorts[35] & 0xFFFF))

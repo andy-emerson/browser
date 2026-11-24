@@ -54,7 +54,7 @@ use gtk::{gdk, gio, glib};
 use tao::platform::unix::WindowExtUnix;
 use tao::window::Window;
 use mako::ui::{Chord, Command, DownloadEvent, DownloadState, Holder, Key, Mods, Outline, Rect, Route, System};
-use webkit2gtk::{DownloadExt, SettingsExt, URIResponseExt, WebContextExt, WebViewExt};
+use webkit2gtk::{DownloadExt, URIResponseExt, WebContextExt, WebViewExt};
 use wry::{WebView, WebViewBuilder, WebViewBuilderExtUnix, WebViewExtUnix};
 
 use super::FullScreen;
@@ -398,9 +398,7 @@ since `main.rs` navigates it only later.
 A new page's view is built on its opener's (WebKitGTK's related view,
 which wry 0.57.1 needs for a view it hands back to WebKit): it shares the
 opener's web process, which keeps the page's link to its opener, and its
-site-data store (D126). It has settings of its own, as every view here
-must, since full screen is allowed by a setting, for the focused page only
-(`allow_full_screen`). WebKitGTK shares the opener's settings object only
+site-data store (D126). It has settings of its own. WebKitGTK shares the opener's settings object only
 with a view made by `webkit_web_view_new_with_related_view`; wry 0.57.1
 makes the view with the related view and a content manager of its own,
 and no settings, and WebKit then gives it new ones. A probe built both
@@ -2350,22 +2348,20 @@ whole window from the one the user is looking at. WebKit grants a request
 made within about a second and a half of a click or key in the page, so
 without this a page could ask just after the user moved on.
 
-The refusal is WebKit's `enable-fullscreen` setting, which `main.rs`
-turns on only for the view of the page that may go full screen
-(`allow_full_screen`). With it off, WebKit refuses the page's request
-before anything happens, and the page sees an error (the
-`fullscreen-focus` integration scenario checks this, and that nothing of
-the browser's changes). The page's `requestFullscreen` stays defined, as
-it was when the page loaded, so a page can't tell a refusal from any
-other.
-
-```rust
-pub fn allow_full_screen(view: &WebView, on: bool) {
-    if let Some(settings) = WebViewExt::settings(&view.webview()) {
-        settings.set_enable_fullscreen(on);
-    }
-}
-```
+WebKit's `enable-fullscreen` setting stays on (its default) for every
+view, so a page always sees full screen as supported
+(`document.fullscreenEnabled`), whichever page had the focus as it read
+it: a page that reads it once, as it loads (as YouTube's player seems to:
+inferred, unchecked), and is told no never offers full screen. The
+browser refuses a page that isn't the shown, focused page when it asks
+(`watch_full_screen`, below), by taking it straight out: the page sees
+full screen begin and end. WebKitGTK 2.52.6 has no public way to refuse
+before the page is in: `enter-fullscreen` is emitted after the page is
+full screen. The `fullscreen-focus` integration scenario checks that a
+page asking without the focus ends out of full screen, that its refusal
+is logged once and nothing of it is reported, that the main window never
+goes full screen, and that a page loaded without the focus goes full
+screen once it has it.
 
 What `main.rs` hears of full screen is a `FullScreen` (`wrapper/mod.md`).
 The handlers live as long as the view, so, as with `UrlWatch`, the
@@ -2387,13 +2383,15 @@ leaves full screen on Esc, `f` and `F`, before the page sees the key
 (`webkitWebViewBaseKeyPressEvent` in WebKit's `WebKitWebViewBase.cpp`), and
 the page may leave by its own `document.exitFullscreen()`.
 
-The setting reaches the page's process a moment after it is changed, so
-the handler here asks `allow` again, which `main.rs` answers from what is
-on screen. Returning `true` doesn't refuse the page (WebKit has already let
-it in; it only keeps the window as it is), so a request `allow` turns down
-here is taken out again at once (`exit_full_screen`, below) and not
-reported: nothing of the browser's changes. An allowed one is reported as
-`Entered`; leaving is reported as `Left`. Both return `false`, so WebKit's
+The handler here asks `allow`, which `main.rs` answers from what is
+on screen; WebKit emits `enter-fullscreen` once per request, so `allow` is
+asked, and a refusal logged, once. Returning `true` doesn't refuse the
+page (WebKit has already let it in; it only keeps the window as it is), so
+a request `allow` turns down here is taken out again at once
+(`exit_full_screen`, below) and not reported: the view stays where it is
+in the main window, and nothing of the browser's changes (WebKit then
+emits `leave-fullscreen` for it, which isn't reported either). An allowed one is
+reported as `Entered`; leaving it is reported as `Left`. Both return `false`, so WebKit's
 own handling goes on. `main.rs` then gives the page the whole window and
 hides everything of the browser's.
 
@@ -2408,16 +2406,21 @@ impl Container {
         let webview = view.webview();
         let on = Rc::new(on);
         let on_enter = on.clone();
+        let active = Rc::new(std::cell::Cell::new(false));
+        let entered = active.clone();
         webview.connect_enter_fullscreen(move |webview| {
             if !allow() {
                 exit_full_screen(webview);
                 return true;
             }
+            entered.set(true);
             on_enter(FullScreen::Entered);
             false
         });
         webview.connect_leave_fullscreen(move |_| {
-            on(FullScreen::Left);
+            if active.replace(false) {
+                on(FullScreen::Left);
+            }
             false
         });
     }
@@ -4565,7 +4568,7 @@ deprecated, in the 2.52 headers).
 #[cfg(feature = "test-hooks")]
 pub fn mock_capture(view: &WebView) {
     if let Some(settings) = WebViewExt::settings(&view.webview()) {
-        settings.set_enable_mock_capture_devices(true);
+        webkit2gtk::SettingsExt::set_enable_mock_capture_devices(&settings, true);
     }
 }
 ```

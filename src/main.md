@@ -278,10 +278,12 @@ once the loop has ended, when there is no one left to tell.
 - `backgrounds`, the background the engine last reported for each view
   that has one read, by page id, or `error ` and the page id for an error
   page, for the outline's grey (D176; "The outline's grey");
-- `full_screen`, the page that is full screen, if one is (D20), and
+- `full_screen`, the page that is full screen, if one is (D20),
   `may_full_screen`, the one page that may go full screen now: the shown,
-  focused page, kept by `arrange`. It is shared with each page's
-  full-screen watch, which asks it when the page requests full screen;
+  focused page, kept by `arrange`, shared with each page's
+  full-screen watch, which asks it when the page requests full screen,
+  and `full_screen_asked`, where the keyboard was as each page's pending
+  request was first seen (macOS; under "Full screen");
 - `maker`, which builds content views and new pages' views (`Maker`,
   below), and holds the compiled content rules and the generation the
   next view gets;
@@ -334,6 +336,7 @@ struct Browser {
     from_launcher: std::collections::HashSet<String>,
     full_screen: Option<String>,
     may_full_screen: Rc<RefCell<Option<String>>>,
+    full_screen_asked: HashMap<String, KeyboardWas>,
     maker: Maker,
     file: ui::NavigatorFile,
     history: ui::History,
@@ -699,6 +702,7 @@ impl Browser {
             from_launcher: Default::default(),
             full_screen: None,
             may_full_screen: Rc::default(),
+            full_screen_asked: HashMap::new(),
             maker,
             file,
             history,
@@ -3002,6 +3006,7 @@ impl Browser {
         self.appended(id, appended);
         self.maker.governing.borrow_mut().remove(id);
         self.backgrounds.remove(id);
+        self.full_screen_asked.remove(id);
         self.ui.set_icon(id, None);
         let was = self.running.remove(id);
         let typed_on_launcher = matches!(was, Some(Running::Launcher(_)))
@@ -3201,7 +3206,13 @@ fn close_watch(view: &WebView, to: &wrapper::ViewSender) -> wrapper::CloseWatch 
 impl Browser {
     fn full_screen_watch(&self, view: &WebView, id: &str, to: &wrapper::ViewSender) -> wrapper::FullScreenWatch {
         let (may, me) = (self.may_full_screen.clone(), id.to_string());
-        let allow = move || may.borrow().as_deref() == Some(me.as_str());
+        let allow = move || {
+            let allowed = may.borrow().as_deref() == Some(me.as_str());
+            if !allowed {
+                testlog::event!("full-screen-refused", { "entry": me, "may": may.borrow().clone() });
+            }
+            allowed
+        };
         let (to, page_id) = (to.clone(), id.to_string());
         self.container.watch_full_screen(view, allow, move |change| {
             testlog::event!("full-screen", { "entry": page_id, "change": format!("{change:?}") });
@@ -4171,14 +4182,24 @@ Leaving full screen arranges the views as before (`arrange`), since nothing
 about the layout was changed but where the views were put: the pane's
 state, the selected row and the split are as they were.
 
-`allow_full_screen` records the one page that may go full screen, and
-turns full screen on in the engine for that page's view alone
-(`wrapper::allow_full_screen`), and for the page that is full screen now,
-if another: turning it off there would keep that page from leaving. A
-page whose view has it off is refused at once by the engine when it asks,
-and sees an error, as for any refused request. The engine's setting is the
-refusal; the full-screen watch checks `may_full_screen` again when a
-request arrives, in case one comes before the engine has the new setting.
+`allow_full_screen` records the one page that may go full screen. The
+engine's own setting for element full screen stays on for every page's
+view, so every page sees full screen as supported (`document.fullscreenEnabled`)
+whenever it reads it, whichever page had the focus then: a page that reads
+it once, as it loads or builds its player (as YouTube's seems to:
+inferred, unchecked), and is told no never offers full screen.
+
+The browser refuses a page that isn't the shown, focused page when it
+asks. Neither engine has a public way to refuse before the page is in:
+WebKitGTK emits `enter-fullscreen` after the page is full screen, and on
+macOS the request shows only as a change of WKWebView's `fullscreenState`
+(which changes are requests is in `wrapper/macos.md`).
+So the full-screen watch asks `may_full_screen` once per request, a page
+it doesn't name is logged as `full-screen-refused` and taken straight out
+of full screen (`Container::watch_full_screen`), and nothing of it is
+reported as `Entered` or `Left`. The refused page sees full screen begin
+and end; nothing of the browser's changes, and the main window never goes
+full screen (the `fullscreen-focus` integration scenario, on Linux).
 
 ```rust
 impl Browser {
@@ -4204,29 +4225,67 @@ impl Browser {
     }
 
     fn allow_full_screen(&mut self, page: Option<String>) {
-        for (id, running) in &self.running {
-            if let Running::Page(p) = running {
-                let on = page.as_ref() == Some(id) || self.full_screen.as_ref() == Some(id);
-                wrapper::allow_full_screen(&p.view, on);
-            }
-        }
         *self.may_full_screen.borrow_mut() = page;
     }
 }
 ```
 
 `full_screen_changed` acts on what the page's view reported. Only the page
-`may_full_screen` names gets as far as `Entered`: the platform refuses any
-other's request. Going full screen records the page, closes the
+`may_full_screen` names gets as far as `Entered`: the full-screen watch
+takes any other out again at once. Going full screen records the page, closes the
 downloads panel (D172) and the popup, and arranges the views for it;
 leaving it arranges the views as before, the panel still closed. Leaving is the
 engine's (`Container::watch_full_screen`).
+
+`Asked` and `Refused` come only on macOS. `Asked` comes as a page's
+request is first seen, before WebKit moves anything, and the browser notes
+there, by page (`full_screen_asked`), where the keyboard is: in the bar,
+in the pane, or elsewhere (`KeyboardWas`, read with
+`wrapper::has_keyboard`). `Refused` comes once WebKit has put a refused
+page's view back (`fullscreenState` at 0 again). WebKit may have begun
+moving it into its full-screen window, so the views are arranged again,
+which places the refused view where its row has it (off the window if the
+row is hidden). Where the keyboard is by then says nothing of where the
+user was: WebKit gives the refused view the keyboard as it puts it back
+(`wrapper/macos.md`). So the keyboard goes back to where the note says. If
+it was in the bar or the pane (the user typing in the address field, or in
+the pane), the views are arranged without giving it (`arrange_for`, with
+`keyboard` false) and that view is given it again, unless the downloads
+panel or the popup is open, which the arrangement gives it. Otherwise,
+or with no note, the arrangement gives it as it always does: to the
+focused page, its error page, or the find bar. `Entered` and `Left` drop
+the note. Only the view is given the keyboard again: the bar's address
+field closes as its view loses the keyboard, as it does when the window
+loses it (its `blur` handler, unless the bar is a launcher's; by reading,
+unchecked), and isn't opened again.
+
+On Linux a refused page's view never leaves its place in the main window,
+so nothing is reported and nothing is arranged; a key typed after the
+refusal reached the focused page in a one-off probe of the
+`fullscreen-focus` cases, which no check keeps. The
+`fullscreen-refused-keyboard` integration scenario hands this method an
+`Asked` and then a `Refused` on Linux (the live steps
+`full-screen-asked` and `full-screen-refused`, the second first giving the
+refused view the keyboard, as WebKit does), so what it does with the
+keyboard is checked there, for the address field and for the page; the
+pane's case is not, and the macOS watch that reports both is not run.
 
 ```rust
 impl Browser {
     fn full_screen_changed(&mut self, id: &str, change: wrapper::FullScreen) {
         match change {
+            wrapper::FullScreen::Asked => {
+                let was = if wrapper::has_keyboard(&self.bar) {
+                    KeyboardWas::Bar
+                } else if wrapper::has_keyboard(&self.pane) {
+                    KeyboardWas::Pane
+                } else {
+                    KeyboardWas::Elsewhere
+                };
+                self.full_screen_asked.insert(id.to_string(), was);
+            }
             wrapper::FullScreen::Entered => {
+                self.full_screen_asked.remove(id);
                 self.full_screen = Some(id.to_string());
                 let closed = self.ui.close_panels();
                 self.arrange();
@@ -4235,14 +4294,37 @@ impl Browser {
                 }
             }
             wrapper::FullScreen::Left => {
+                self.full_screen_asked.remove(id);
                 if self.full_screen.as_deref() == Some(id) {
                     self.full_screen = None;
                     self.arrange();
                     self.push_bar("");
                 }
             }
+            wrapper::FullScreen::Refused => {
+                let was = self.full_screen_asked.remove(id).unwrap_or(KeyboardWas::Elsewhere);
+                if was == KeyboardWas::Elsewhere {
+                    self.arrange();
+                    return;
+                }
+                self.arrange_for(false);
+                if self.ui.downloads.is_open() || self.ui.popup().is_some() {
+                    return;
+                }
+                let _ = if was == KeyboardWas::Bar { self.bar.focus() } else { self.pane.focus() };
+                testlog::event!("full-screen-keyboard", { "entry": id, "to": format!("{was:?}") });
+            }
         }
     }
+}
+```
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyboardWas {
+    Bar,
+    Pane,
+    Elsewhere,
 }
 ```
 
@@ -6161,6 +6243,15 @@ message goes through. The targets are:
   with none open it does nothing.
 - `settings-rects`: logs where the settings page's elements are
   (`log_rects`), in its own coordinates; with none open, nothing.
+- `full-screen-asked`: the page the message names is handled as having
+  asked for full screen (`full_screen_changed` with `Asked`), as macOS's
+  full-screen watch reports it; Linux never does, so this is how its
+  handling is checked there.
+- `full-screen-refused`: the page the message names is given the keyboard
+  (`wrapper::focus`), as WebKit gives a refused view it on macOS, logged as
+  `full-screen-handback` with whether the view then holds it, and is then
+  handled as refused full screen (`full_screen_changed` with `Refused`),
+  as macOS's watch reports it; Linux never does.
 - `clear`: clears what its message names, `history`, `cookies` (with
   site data) or `cache`, as Clear Browsing Data… does (D180, under "Trust"); any other
   message does nothing.
@@ -6240,6 +6331,20 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
         "settings-rects" => {
             if let Some((_, view)) = browser.settings_page() {
                 log_rects(&view.view, "settings-rects", message.as_str().unwrap_or("").to_string(), None);
+            }
+        }
+        "full-screen-asked" => {
+            if let Some(id) = message.as_str() {
+                browser.full_screen_changed(id, wrapper::FullScreen::Asked);
+            }
+        }
+        "full-screen-refused" => {
+            if let Some(id) = message.as_str() {
+                if let Some(running) = browser.running.get(id) {
+                    wrapper::focus(running.view());
+                    testlog::event!("full-screen-handback", { "entry": id, "keyboard": wrapper::has_keyboard(running.view()) });
+                }
+                browser.full_screen_changed(id, wrapper::FullScreen::Refused);
             }
         }
         "clear" => match message.as_str() {

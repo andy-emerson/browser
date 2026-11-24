@@ -104,7 +104,7 @@ its `build`, `outline`, `arranging`, `add_divider`, `set_focusable`, `on_command
 `harden_content_view`,
 `forget_sign_ins`, `DOWNLOAD_HOOKS_ON_CONTEXT`,
 `on_close` and `CloseWatch`, `on_process_ended`,
-`allow_full_screen`, `FullScreenWatch`, `FULL_SCREEN_OWN_WINDOW`,
+`FullScreenWatch`, `FULL_SCREEN_OWN_WINDOW`,
 `in_own_full_screen_window`,
 `install_url_watch` and
 `UrlWatch`, `current_url`, `load_url`, `read_background`, `Icons` (with its `new`), `IconWatch`,
@@ -195,13 +195,19 @@ pub enum Fetched {
 ### What the platforms report
 
 `FullScreen` is what `main.rs` hears of full screen: a page entering it,
-and leaving it.
+leaving it, and, on macOS only, a page's request first seen (`Asked`) and
+a refused page's view put back by WebKit (`Refused`), both under "Full
+screen" in `macos.md`.
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FullScreen {
+    #[allow(dead_code)]
+    Asked,
     Entered,
     Left,
+    #[allow(dead_code)]
+    Refused,
 }
 ```
 
@@ -366,7 +372,8 @@ What a page's view or shell reports:
   changed, including changes made without loading (`history.pushState`, a
   hash change).
 - `Title`: a page's title changed.
-- `FullScreen`: a page went full screen or left it (`FullScreen`, above).
+- `FullScreen`: a page asked for full screen, went full screen or left it,
+  or its refusal ended (`FullScreen`, above).
 - `Closed`: the page closed its window (`window.close()`), which the
   engine allowed (D113).
 - `PtyOutput`: a shell wrote output.
