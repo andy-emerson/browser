@@ -8136,7 +8136,7 @@ shape:
   steps a page's zoom for Zoom In, Zoom Out or Actual Size and gives the
   new level if it changed; `Ui::zoom_of(page)` is a page's level, each
   page its own; `Ui::forget_closed()` drops the levels of pages that are
-  gone.
+  gone, or are no longer web pages (Home made them the launcher).
 - `Ui::find` is the find bar (`FindBar`): `open(page, view)` opens it
   for a page's view (and gives it the keyboard), `close()` closes it and
   gives the page it was for, `page()` is that page while open and
@@ -8196,6 +8196,13 @@ fn zoom_steps_through_the_browsers_levels_per_page() {
     ui.forget_closed();
     assert_eq!(ui.zoom_of("e3"), 1.0, "a closed page's level is gone");
     assert_eq!(ui.zoom_of("e1"), 1.5, "a living page's is kept");
+
+    // M5's review (B5): a page that becomes the launcher (Home) is no
+    // longer the page that was zoomed; the next page typed there starts
+    // at the default.
+    assert!(ui.rows.home("e1"));
+    ui.forget_closed();
+    assert_eq!(ui.zoom_of("e1"), 1.0, "Home drops the page's level");
 }
 ```
 

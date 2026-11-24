@@ -5541,8 +5541,10 @@ row"), held only while the page lives: zoom isn't saved across restarts
 (D180's Default zoom, under "The settings", is the level a new page
 starts at). `zoom` steps a page's level and gives the
 new level if it changed; `zoom_of` is a page's level; `forget_closed`
-drops the levels of pages the navigator no longer holds, which main calls
-as it applies a change to the rows. A page at the default holds no level,
+drops the levels of pages the navigator no longer holds as web pages,
+which main calls as it applies a change to the rows: a page closed, or
+one that became the launcher (Home) or a terminal, so the next web page
+in its place starts at the default. A page at the default holds no level,
 so a new default reaches it.
 
 ```rust
@@ -5567,7 +5569,7 @@ impl Ui {
 
     pub fn forget_closed(&mut self) {
         let rows = &self.rows;
-        self.zooms.retain(|id, _| rows.page(id).is_some());
+        self.zooms.retain(|id, _| rows.page(id).is_some_and(|p| p.kind == Kind::Page));
     }
 }
 ```
