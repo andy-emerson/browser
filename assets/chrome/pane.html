@@ -265,10 +265,10 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // placeholder is alone in its row (a new row, or a lone page's own;
   // a row dragged by its grip is always alone); the rows drawn just above
   // and below it in its folder (null at the folder's ends), each with
-  // whether it has room for the page (never, for a row's drag) and the
-  // middles (x) of its pills; and, in a row of several, the middles of
-  // the pills just left and right of it (null at the row's ends) and half
-  // the placeholder's width (`half`).
+  // whether it has room for the page (never, for a row's drag), its
+  // portions' span (`span`, below) and its number of pages; and, in a row
+  // of several, that row's span, its number of places (`n`, the
+  // placeholder's among them) and the placeholder's place (`at`).
   //
   // Up and down, q is a quarter of the row's height (D179's edge band):
   //   - in a row of several, the copy's middle above the row's top quarter
@@ -293,16 +293,29 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // below takes the placeholder's place, while one joining the row above
   // moves up into it.)
   //
-  // Sideways, in a row of several, the copy's leading edge past the middle
-  // of the pill beside the placeholder swaps them (as literate.online's
-  // notebook swaps cells): half a pill of travel. The edge is taken at the
-  // placeholder's width, so a copy wider than the row's pills (from a row
-  // of one) moves like them, and can't pass both neighbours at once. After
-  // a swap the copy's middle is still on its own side of the pill it
-  // passed, so the swap back needs its other edge past that pill's new
-  // middle: the 4 px between pills further. Joining a row, the page's
-  // place in it is the number of its pills whose middles are left of the
-  // copy's.
+  // Sideways, the Human's rule: a page's place in a row is the portion of
+  // the row the copy's middle is in. The row is divided into equal
+  // portions, one per place it has with the page in it: a row of three
+  // the placeholder is in, or a pair it joins, into thirds; a pair it is
+  // in, or a row of one it joins, into halves. Only the copy's middle
+  // counts, never its width, so a copy wider than the row's pills (from a
+  // row of one) lands and moves as theirs do. Joining a row, the page
+  // takes the place of the portion its middle is in. In a row of several,
+  // the placeholder moves one place when the copy's middle is more than
+  // BAND past the boundary into the next portion (a fast move, one place
+  // at a time: `follow` asks again).
+  //
+  // BAND is 4 px, the gap between pills (GAP). A boundary is the middle of
+  // a gap, so BAND past it the copy's middle is over the next pill itself,
+  // not the gap; and the boundary has a dead band 2 * BAND (8 px) wide:
+  // after a move the copy's middle is BAND inside its new portion and
+  // must go back 2 * BAND to move back, so a pointer that doesn't move
+  // never flips the place, and one that wavers by less than 8 px never
+  // does. The first change sideways comes after about half a pill (from a
+  // pill's middle, half a pill and BAND plus half a gap). A join has no
+  // band: there is no place in the row to keep yet, and the place it
+  // takes is the portion the middle is in, which a row's own band then
+  // keeps (so `follow` never moves it on, the pointer still).
   const GAP = 4;
   const BAND = 4;
   function crossing(g) {
@@ -373,6 +386,13 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     return rows;
   }
 
+  // A row's portions' span [left, right]: its content box right of its
+  // grip (where its pills are, a row of several's 4 px gaps among them,
+  // one after the grip), moved right by half a gap. A row of n places then
+  // holds n pills and n gaps, so each portion is one pill with half a gap
+  // either side, and every boundary is the middle of a gap. It is the same
+  // for every row, whatever it holds, so a row joined is divided as it
+  // will be drawn with the page in it.
   const span = (el) => {
     const right = el.getBoundingClientRect().right - parseFloat(getComputedStyle(el).paddingRight);
     return [el.querySelector(".grip").getBoundingClientRect().right + GAP / 2, right + GAP / 2];
