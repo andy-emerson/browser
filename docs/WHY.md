@@ -18,7 +18,7 @@ Security can't be judged until what's trusted is stated. For this project:
 - **Trusted:**
   - our own code (Rust, D2);
   - the engine the operating system supplies (D1, D49);
-  - the packages on the trusted list: the dependencies in `code/Cargo.toml` (the latest added by D69 and D70), and xterm.js in `code/assets/terminal/vendor`. A package is trusted for its stable features; its experimental and deprecated features count as untrusted (D9, D20, D68);
+  - the packages on the trusted list: the dependencies in `Cargo.toml` (the latest added by D191: `muda` on macOS, `javascriptcore-rs` on Linux), and xterm.js in `assets/terminal/vendor`. A package is trusted for its stable features; its experimental and deprecated features count as untrusted (D9, D20, D68). A deprecated item a dependency uses inside its own code doesn't count against it (D191);
   - the tools the tests run outside `Cargo.toml` (cargo-mutants, Xvfb, xdotool, tesseract, xclip and the like), as part of the user's own machine. [Human to rule: trust test tools this way, or record each as a decision like a package.]
   - the user, and their own machine, including the shell in the terminal.
 - **Untrusted:** outside data, wherever it travels: web pages and what they carry, the contents of files, and program output.
@@ -27,7 +27,7 @@ Security can't be judged until what's trusted is stated. For this project:
 
 | Level | What | How it gets there | What it gets |
 |---|---|---|---|
-| 1. Built in | Our own interface: the bar, the pane, the terminal's page | Only by being ours, never by a toggle | What only our own views may do, such as talking to the browser |
+| 1. Built in | Our own interface: the bar, the rows pane, the launcher, the panels over the page, the settings and error pages, the terminal's page | Only by being ours, never by a toggle | What only our own views may do, such as talking to the browser. The one exception is two narrow handlers for our own scripts in a web page's isolated worlds (D184) |
 | 2. Trusted | Sites the user trusts | Only the user's opt-in | Security relaxed for function, keeping the protections that guard it from untrusted content. Never level 1's powers |
 | 3. Untrusted | Everything else, local apps included | The default | Every protection |
 
@@ -63,15 +63,21 @@ Where the platforms differ, a question can get a different answer on each platfo
 
 | Principle | Comes from | What it means | Guides | Evidence |
 |---|---|---|---|---|
-| **Simplicity** | The root: only the things | Focusing on the one thing keeps the code small, with fewer bugs, and easier to build and maintain. | The Simplicity tree | Through Minimalism and Familiarity, and directly D3, D5, D13, D27, D28, D31, D52, D55, D57, D58, D61, D62, D63, D71, D72, D73, D74, D80, D81, D84, D85, D86, D91, D93, D94, D98, D103, D105, D106, D107, D108, D109, D110, D111, D115, D116, D117, D119, D120, D121, D124, D125, D129, D132, D134, D135, D137, D138, D140, D144, D146, D149, D150, D158 |
+| **Simplicity** | The root: only the things | Focusing on the one thing keeps the code small, with fewer bugs, and easier to build and maintain. | The Simplicity tree | Through Minimalism and Familiarity, and directly D3, D5, D13, D27, D28, D31, D52, D55, D57, D58, D61, D62, D63, D71, D72, D73, D74, D80, D81, D84, D85, D86, D91, D93, D94, D98, D103, D105, D106, D107, D108, D109, D110, D111, D115, D116, D117, D119, D120, D121, D124, D125, D129, D132, D134, D135, D137, D138, D140, D144, D146, D149, D150, D158, D163, D164, D166, D168, D173, D175, D179, D180, D181, D182, D185, D186, D188, D192, D193, D195 |
 | **Security** | The root: all of the things | Keep the trusted from being corrupted by the untrusted. | The Security tree | Through Trust |
-| **Minimalism** | Simplicity | Build less: nothing the project doesn't need, and nothing before the milestone that needs it. | Drop it, Defer it | D6, D15, D16, D18, D19, D20, D22, D36, D42, D43, D47, D49, D50, D51, D54, D59, D64, D65, D72, D75, D79, D80, D89, D104, D109, D118, D126, D130, D131, D142 |
-| **Familiarity** | Simplicity | Do what people expect. Developers don't invent anything new, and users don't learn anything new. | Meet expectations | D12, D17, D20, D27, D30, D32, D35, D38, D39, D40, D41, D45, D53, D56, D66, D76, D77, D78, D83, D87, D88, D90, D94, D95, D96, D97, D98, D99, D100, D101, D102, D104, D105, D112, D113, D114, D118, D121, D122, D123, D126, D128, D131, D136, D139, D141, D142, D143, D144, D145, D158, D159, D160. Made against it: D42, D127 |
-| **Trust** | Simplicity and Security | Rely on trusted parts to do their job, without rebuilding or second-guessing them. Where we must do the job ourselves, we're asking the user to trust our code instead, so we earn that trust and say plainly what remains. | Let it do its job, Leave it alone, Keep it apart, Harden it | D1, D2, D3, D7, D8, D9, D11, D12, D18, D19, D20, D21, D28, D30, D36, D44, D45, D46, D47, D48, D49, D50, D58, D60, D65, D66, D67, D68, D69, D70, D75, D76, D77, D82, D86, D87, D88, D93, D97, D102, D103, D106, D107, D110, D111, D158, D160. Made against it: D92 |
+| **Minimalism** | Simplicity | Build less: nothing the project doesn't need, and nothing before the milestone that needs it. | Drop it, Defer it | D6, D15, D16, D18, D19, D20, D22, D36, D42, D43, D47, D49, D50, D51, D54, D59, D64, D65, D72, D75, D79, D80, D89, D104, D109, D118, D126, D130, D131, D142, D172, D181, D188 |
+| **Familiarity** | Simplicity | Do what people expect. Developers don't invent anything new, and users don't learn anything new. | Meet expectations | D12, D17, D20, D27, D30, D32, D35, D38, D39, D40, D41, D45, D53, D56, D66, D76, D77, D78, D83, D87, D88, D90, D94, D95, D96, D97, D98, D99, D100, D101, D102, D104, D105, D112, D113, D114, D118, D121, D122, D123, D126, D128, D131, D136, D139, D141, D142, D143, D144, D145, D158, D159, D160, D161, D164, D166, D167, D168, D169, D170, D171, D172, D174, D176, D177, D178, D179, D180, D183, D188, D190, D192, D193, D194. Made against it: D42, D127, D189 |
+| **Trust** | Simplicity and Security | Rely on trusted parts to do their job, without rebuilding or second-guessing them. Where we must do the job ourselves, we're asking the user to trust our code instead, so we earn that trust and say plainly what remains. | Let it do its job, Leave it alone, Keep it apart, Harden it | D1, D2, D3, D7, D8, D9, D11, D12, D18, D19, D20, D21, D28, D30, D36, D44, D45, D46, D47, D48, D49, D50, D58, D60, D65, D66, D67, D68, D69, D70, D75, D76, D77, D82, D86, D87, D88, D93, D97, D102, D103, D106, D107, D110, D111, D158, D160, D162, D167, D170, D182, D183, D191, D195. Made against it: D92; D184 (an exception to D7, to be revisited after its test) |
 
-**Familiarity applied to the engine** (the Human, 2026-11-10): the engine's own behaviour is what people expect, because the browsers built on it behave that way. So it's where every feature starts. We depart from it only to optimize for the niche, which the engine isn't built for, or where it proves insufficient, and say why. Evidence: D20's list of what is left to WebKit, D45, D66, D76, D87, D95, D96, D99, D100, D101, D102. Made against it, for loaded pages: D97.
+**Familiarity applied to the engine** (the Human, 2026-11-10): the engine's own behaviour is what people expect, because the browsers built on it behave that way. So it's where every feature starts. We depart from it only to optimize for the niche, which the engine isn't built for, or where it proves insufficient, and say why. Evidence: D20's list of what is left to WebKit, D45, D66, D76, D87, D95, D96, D99, D100, D101, D102, D159, D174, D189, D197. Made against it, for loaded pages: D97; for our dialogs on Linux: D114 as changed (one rule on both systems, over WebKitGTK's own box).
 
 **Goals, not solutions** (proposed; the Human to rule): a design is judged by the goals it serves, not by how the code reaches them today. When something underneath changes, such as the engine, a different way to reach the same goal counts as reaching it, and nothing built is kept for its own sake. Comes from the Human's rule for the Servo spikes (2026-11-15). Evidence: D92, D93, and the spike plan's rule for judging results.
+
+**The Brave principle** (the Human, 2026-11-20; closed by the Human, 2026-11-23): **we implement the feature, not Brave.** A list rule is skipped only when WebKit can't run it or the browser doesn't need it, never because Brave skips it. Brave is a reference for the feature, not something to copy. Evidence: D110 (our own converter), D125 (as changed), D162 (redirect filters converted, not skipped), the Q6 and Q46 rulings (pop-up and `$domain=` rules converted), and the audit of every converter skip against WebKit (T21 part B).
+
+**The colour rule** (the Human, 2026-11-19 and 2026-11-20; closed by the Human, 2026-11-23): **what we make is grey; what we use keeps its own colour.** The browser adds no colour of its own anywhere in its interface, and removes none from what it uses: a terminal program's output keeps its colours, and WebKit's own text selection and focus rings, and AppKit's own push buttons, are the engine's and the system's. Evidence: D130 (the shield), Q11 (the pane's greys), D165 (the logo), D176 (the outline), D188 (the ☰ menu drawn by us, not GTK's blue), and `tests/no_colour.rs` (every shipped page of ours). Open: AppKit's dialog buttons in the system's colour, accepted for now (2026-11-21), to be revisited near the end.
+
+**The shield's one rule** (the Human, 2026-11-23, R1; closed by the Human, 2026-11-23): **everything tied to the shield follows one rule, for now.** Untrusted, nothing outlives the page's store: cookies, site data, sign-ins and icons go at the first of its row closing, quitting and a flip, and no visit is recorded. Trusted, they are kept. Each may later become an option the user sets. Evidence: D167, D168, D170, D182.
 
 Optimization isn't a principle. It's the one justified exception to Simplicity, and the root itself guides it: being better at the one thing. Evidence: D5, D11, D13, D31, D32, D37, D43, D44.
 
@@ -103,6 +109,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Principles:** Trust.
 - **Changed by:** D49, for Windows.
 - **Reopen trigger:** Not recorded.
+- **Reopened for study:** by M5.5 (D187, the Human, 2026-11-23). A probe of Chromium through CEF, as a second engine; D1 stands unless the Human rules otherwise after it.
 
 ### D2. Application language
 - **Question:** What language is the browser's own code written in?
@@ -157,6 +164,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Strategy:** Keep it apart.
 - **Principles:** Trust.
 - **Reopen trigger:** Not recorded.
+- **Changed by:** D127 (our anchoring script in untrusted pages, isolated, with no bridge); D184 (two narrow script-message handlers, in isolated worlds only, for our own scripts).
 
 ### D8. Address bar source
 - **Question:** Where does the address field get its URL?
@@ -207,11 +215,12 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 ### D13. Minimal navigation bar and menu pane
 - **Question:** What controls are always on screen, and where does everything else live?
 - **Options:** (A) A pane toggle for the pane's lists, plus a separate menu button for other features. (B) One menu button that opens a pane holding everything that isn't navigation.
-- **Decision:** B. The navigation bar holds the menu button, back, forward, reload/stop, and the address field. (A collapse button was dropped with D16.) The menu pane holds the page navigator (D37). [Human to rule: drop the macOS menu bar from this decision (this draft), or keep "On macOS, rarely used actions and their shortcuts also appear in the macOS menu bar" as intended design, under M5 and G16.]
+- **Decision:** B. The navigation bar holds the menu button, back, forward, reload/stop, and the address field. (A collapse button was dropped with D16.) The menu pane holds the page navigator (D37).
 - **Why:** One control and one place for everything that isn't navigation, instead of two of each. It also avoids drawing a dropdown menu over a content view, which A needs: either a native menu or another trusted view stacked on top. The cost is that actions take two clicks and opening the pane shifts the page sideways; keyboard shortcuts avoid both.
 - **Strategy:** Optimize for the niche.
 - **Principles:** One thing well, Simplicity.
 - **Reopen trigger:** Not recorded.
+- **Changed by:** D171 (the bar's order), D180 (the rows-pane button is "Rows", a sidebar icon, and opens the rows pane; Linux's ☰ is a menu; macOS has a menu bar, which settles this entry's "[Human to rule]" on the macOS menu bar). The pane is called the rows pane.
 
 ### D14. Collapsed pane fully hidden
 - **Question:** What does the menu pane leave on screen when collapsed?
@@ -276,7 +285,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
   - **Left to WebKit:** pages can't open `file:` or `data:` URLs, launch other apps, open pop-ups without a click, or load plain-HTTP parts on HTTPS pages.
   - **The local network:** a public page's own requests (images, scripts, fetches, frames, WebSockets) to the local machine or local network are refused. Going to a local page is allowed: a link, a redirect or a sign-in callback opens it as its own untrusted page. Local apps may reach the local network and public servers. The local addresses are `localhost`, loopback, the unspecified address, the private, link-local and carrier-grade NAT ranges (and IPv6 unique and link local, and IPv4-mapped forms of all of these), single-label names and the local suffixes (`.localhost`, `.local`, `.internal`, `.lan`, `.home.arpa`).
   - **Kept:** a typed `javascript:` URL is refused: a typed address never runs as code. A saved address is judged by the engine's hook only, so a `javascript:` URL hand-written into `navigator.toml` runs in its new, empty page; the browser never saves one, and the file is the user's own (the Human, 2026-11-10). URLs carrying credentials (`user:pass@host`) are refused: WebKit opens them, and they disguise where a link goes.
-  - **Full screen:** the page that is shown and focused may go full screen, each engine's way (D66, D77). Any other page's request is refused by the engine's own setting.
+  - **Full screen:** the page that is shown and focused may go full screen, each engine's way (D66, D77). Any other page's request is refused by the browser when the page asks (D77).
   - **Typed `file:` URLs open,** as WebKit opens them. Its default settings keep a file page from reading other files, and a file page counts as public to the local-network guard.
   - **Typed `data:` and `mailto:` URLs open,** as other browsers allow typed (the Human, 2026-11-10).
 - **Why:** Over A, about 450 lines mostly repeated what WebKit refuses by itself, blanked PDFs (B11), and claimed more than they did (B19). Over C, it keeps the protections WebKit doesn't give: the local-network guard, whose WebKit setting is experimental, the typed-`javascript:` block, which other browsers keep too, and the credentials refusal, which costs a few lines and real sites rarely hit. Full screen is allowed because browser apps use it, and with the collapsible bar dropped (D16) it's how a page gets the whole window. In full screen nothing on screen is ours, so a page can draw a fake address bar; how that is met is D66's.
@@ -303,7 +312,8 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Why:** The menu pane holds only what is absolutely needed. An opinionated design means few settings.
 - **Strategy:** Defer it.
 - **Principles:** Minimalism.
-- **Reopen trigger:** v1 is complete.
+- **Reopen trigger:** v1 is complete, or a setting is proposed (approved case by case, as before).
+- **Changed by:** D180 (a few settings, each approved in its table: the Home address, the Downloads folder, the Default zoom, Option as Meta).
 
 ### D23. Launch view (replaced by D54)
 - **Question:** What does the browser show when it opens with no page requested?
@@ -408,14 +418,15 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Principles:** Replaced; see its replacement.
 - **Reopen trigger:** Not recorded.
 
-### D34. Where the code lives
-- **Question:** With no repository, where is the code kept?
+### D34. Where the code and the documents live (rewritten)
+- **Question:** Where are the code and the project's documents kept?
 - **Options:** A repository on a hosting service; the Human's computer; the Claude Project.
-- **Decision:** In the Claude Project under `code/`. During a session the Agent keeps a git repository in its cloud workspace for diffs and review, and writes the code to the project after each earned task. For macOS checks the Agent sends the Human a zip at the end of a milestone.
-- **Why:** There is no hosted repository, and the Human's computer is not to be used. The project lasts between chats. [Human to rule: the workspace repository at `/home/claude/browser` has kept its history across sessions since 2026-11-07, so "git history lasts only for a session" may no longer hold. Keep D34 as it is, reword it to name that repository, or reopen it under its trigger.] Costs: the project keeps no history, so git history lasts only for a session; each write resets cached context for the project's chats, so code is written in batches per earned task.
+- **Decision** (the Human, 2026-11-21): the GitHub repository `github.com/andy-emerson/browser` is the source of both the code and the documents (README.md at its root; WHAT, WHY, HOW, the plans, reviews and research under `docs/`). The Claude Project holds copies, kept in step, so each chat can read them; AGENTS.md stays the Project's own instructions. The Human is the author of every commit; Claude is its committer (`Claude <noreply@anthropic.com>`) and a co-author (a `Co-Authored-By` line) (the Human, 2026-11-22, option A: the author of record stays the Human, as AGENTS.md says; the commits pushed before then are left as they are). The history from before the repository was rewritten to say so, its old commit names mapped to the new in `docs/commit-map.txt`.
+- **Why:** The reopen trigger was met: a repository was created. A repository keeps history across sessions, which the Project can't, and gives the Mac a branch to fetch instead of a zip. The Human is the author of record of anything that leaves the conversation (AGENTS.md).
 - **Strategy:** None: a constraint set by the Human.
 - **Principles:** None.
-- **Reopen trigger:** A repository is created.
+- **Changes:** D34 as first recorded (the code in the Project under `code/`).
+- **Reopen trigger:** Not recorded.
 
 ### D35. Address field display
 - **Question:** Which part of the address is emphasized in the address field?
@@ -426,15 +437,15 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Principles:** Familiarity.
 - **Reopen trigger:** Not recorded.
 
-### D36. Pastes with line breaks are refused
+### D36. Pastes into the terminal (rewritten; was "Pastes with line breaks are refused")
 - **Question:** Should a paste into the terminal ever run anything, and should a paste be changed instead of refused?
-- **Options:** (A) Refuse any paste with a line break, or with hidden, look-alike or control characters. (B) Drop invisible characters and turn look-alike spaces into normal ones. (C) Show them as visible markers. (D) Join lines into one. Separately: bracketed paste, so a multi-line paste reaches the prompt without running.
-- **Decision:** A. A paste never runs anything. Bracketed paste and changing pastes (B preferred over C) are future features.
-- **Why:** A is the simplest path to a working vertical slice, and it holds in every shell, not only those that turn on bracketed paste. B and C would let more pastes through, but add rules about how text is changed. D changes meaning (heredocs, quoted text). Bracketed paste was built in M2 and removed for this decision.
-- **Strategy:** Harden it. Bracketed paste: Defer it.
-- **Principles:** Trust, Minimalism.
-- **Changed by:** D83 (better pastes placed in M7).
-- **Reopen trigger:** Bracketed paste is taken up; B and bracketed paste are reopened together.
+- **Options:** As first recorded: (A) refuse a paste with a line break or with hidden, look-alike or control characters; (B) drop invisible characters and turn look-alike spaces into normal ones; (C) show them as markers; (D) join the lines. Separately: bracketed paste.
+- **Decision** (the Human, 2026-11-20, reopened under Q16): a paste with line breaks is allowed. Where the shell has turned bracketed paste on, the paste is sent bracketed, so it waits at the prompt. Where it hasn't, the paste is sent as it is, and its lines run. Hidden, look-alike and control characters: B. They are removed, and look-alike spaces are made normal spaces; the paste isn't refused. Built in M5 (T23, moved from M7). A paste over 1 MiB is still refused, with a notice (VP-P8).
+- **Why:** Refusing every multi-line paste got in the way of ordinary use, and bracketed paste, which every current shell offers, makes a multi-line paste safe where it is on. Where the shell has it off, the user has chosen that. B keeps the protection against characters the user can't see without refusing the paste. Bracketed paste also fixes zsh's slow paste of long lines (B37).
+- **Strategy:** Harden it (characters); Meet expectations (bracketed paste, the shell's own).
+- **Principles:** Familiarity, Security.
+- **Changes:** D36 as first recorded (A); D83 (better pastes placed in M7).
+- **Reopen trigger:** The race just after a shell turns bracketed paste off, in which the markers can reach a program, is ruled (open in HOW).
 
 ### D37. Rows in the navigator
 - **Question:** How does the navigator choose what's on screen, now that two pages can share it?
@@ -445,6 +456,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Principles:** One thing well.
 - **Replaces:** D25, and D29's "the last two clicked".
 - **Reopen trigger:** [Human to rule: M3's review phase has passed; confirm it kept this decision, and set the new trigger. Draft: planning G23 (two chrome modes) or folders (M8), which change what a row shows.]
+- **Changed by:** D177 (up to three pages per row).
 
 ### D38. The focused view
 - **Question:** In a split, which page do the keys, the address bar and back, forward and reload act on?
@@ -464,6 +476,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Strategy:** Meet expectations.
 - **Principles:** Familiarity.
 - **Reopen trigger:** [Human to rule: M3's review phase has passed; confirm it kept this decision, and set the new trigger. Draft: the divider proves wrong in use, or G23 changes the split.]
+- **Changed by:** D177 (a divider between each pair of neighbours; one of three moves only its two neighbours).
 
 ### D40. Rearranging rows and pages
 - **Question:** How does the user reorder rows, pair pages and unpair them?
@@ -472,7 +485,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Why:** Dragging is how people expect to arrange such a list, and each gesture does one thing.
 - **Strategy:** Meet expectations.
 - **Principles:** Familiarity.
-- **Reopen trigger:** The Human's macOS check: how pages leave a pair (dragging a pill out of its row, instead of the unpair button) is reopened then.
+- **Reopen trigger:** Met (the Human's macOS check). **Replaced by** D178 and D179, and the mechanism by D185: there is no unpair button.
 
 ### D41. Closing a page
 - **Question:** What does closing do, now that a row can hold two pages?
@@ -524,6 +537,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Principles:** Trust, Familiarity.
 - **Changes:** D7, narrowed.
 - **Reopen trigger:** Planning M7: drops onto the terminal, checked like pastes.
+- **Changed by:** D185. The pane's drags are its own pointer events, not the system's drag and drop, so the pane takes no drop of any kind. The rule "drops from outside are ignored" holds without a check.
 
 ### D46. A site-data store per page, in memory
 - **Question:** Where do pages keep cookies and site data?
@@ -533,7 +547,8 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Strategy:** Keep it apart.
 - **Principles:** Trust.
 - **Replaces:** D10 and D26. D28 shrinks to the browser's own files.
-- **Reopen trigger:** Planning M6. [Human to rule: confirm M3's review phase, the trigger's first half, kept this decision.]
+- **Reopen trigger:** Planning M6 (passwords). The trigger's first half is settled by D167.
+- **Changed by:** D167 (trusted pages share WebKit's saved store; untrusted pages keep this decision), D182 (an untrusted page's sign-ins go with its store).
 
 ### D47. Markdown display (future feature)
 - **Question:** When the browser opens Markdown files, how are they shown?
@@ -575,6 +590,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Replaces:** D24.
 - **Reopen trigger:** A history feature is proposed that clearly benefits this browser's users.
 - **Reopened:** by the Human, 2026-11-15, with the pane-as-tabs idea (G26).
+- **Changed by:** D168 (the browser records trusted visits in `history.toml`; Show History and a branching history are still future features).
 
 ### D51. Logins until M6
 - **Question:** Until M6 is built, how does a user log in to pages that are isolated with in-memory stores (D46)?
@@ -584,6 +600,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Strategy:** Defer it.
 - **Principles:** Minimalism.
 - **Reopen trigger:** Planning M6.
+- **Changed by:** D167 (trusted logins survive a restart, kept by WebKit's saved store; the browser still saves and fills no passwords).
 
 ### D52. Literate source (changed by D63)
 - **Question:** Where do the explanations of the code live, and how are they reviewed?
@@ -753,7 +770,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Principles:** Trust, Familiarity.
 - **Known risk:** In full screen a page can draw a fake address bar, with no notice of ours (B20).
 - **Known risk:** On Linux, typing `f` in a full-screen page's text field leaves full screen (B34).
-- **Accepted gap:** Before macOS 13 nothing reports full screen, so there is no backstop to the engine setting (B33).
+- **Accepted gap:** Before macOS 13 nothing reports full screen, so nothing refuses an unfocused page's request (B33; macOS 13 is the minimum, D155).
 - **Closes:** G21 (the window's design: can the split view keep its features while full screen and the like lean on the engine).
 - **Reopen trigger:** WebKitGTK gains a stable way to move a view between windows without losing its picture; or the macOS check shows WebKit's own window conflicts with ours, or WebKit's way out proves insufficient; or WebKitGTK's `f`/`F` exit proves a problem in use.
 
@@ -849,14 +866,15 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Reopen trigger:** The engine's answer proves wrong in use.
 
 ### D77. Only the shown, focused page may go full screen
-- **Question:** WebKit grants a full-screen request made up to about a second and a half after a click or key in the page. Which pages may go full screen?
-- **Options:** (A) Any page the engine allows. (B) Only the page that is shown and focused.
-- **Decision:** B (from the Simplify T6 review). The engine's own setting refuses every other page (WebKitGTK's `enable-fullscreen`, WKWebView's element full screen), and a backstop takes out a request that slips past it.
-- **Why:** A page out of sight, or the other page of a pair, could otherwise take the whole window from the page the user is looking at, just after the user moved on. The refusal is the engine's, so the page sees an ordinary error.
-- **Strategy:** Let it do its job (the engine's setting).
+- **Question:** WebKit grants a full-screen request made up to about a second and a half after a click or key in the page. Which pages may go full screen, and how is any other refused?
+- **Options:** (A) Any page the engine allows. (B) Only the page that is shown and focused. For how B refuses (2026-11-23): keep the engine's own setting off for every other page, as first decided; on Linux only, turn the setting off per page; a script in the page's world; keep the setting on for every page and take a refused page straight out when it asks.
+- **Decision:** B (from the Simplify T6 review). **Amended** (the Human, 2026-11-23 22:50 and 23:28): element full screen stays on in the engine for every page. Mako refuses a page that isn't the shown, focused page when it asks, by taking it straight out, on both systems. The page sees full screen begin and end, and nothing of the browser's changes. Neither engine has a public refusal before the page is in: WebKitGTK 2.52.6 emits `enter-fullscreen` after the page is full screen, and on macOS the request shows only as `fullscreenState` leaves 0. On macOS a brief flash is possible (unchecked).
+- **Why:** A page out of sight, or another page of its row, could otherwise take the whole window from the page the user is looking at, just after the user moved on. The engine's setting was the wrong place for the refusal: a page reads `document.fullscreenEnabled` as it loads, so one loaded while it wasn't focused read false and kept it, and YouTube offered no full screen once it had the focus (M5's Mac session, 2026-11-23). Over keeping D77 as it was: YouTube stays broken. Over the setting per page on Linux only: the bug returns on Linux. Over a script in the page's world: it works against the engine instead of following it.
+- **Strategy:** Let it do its job (the engine's full screen); the refusal is ours.
 - **Principles:** Trust, Familiarity.
-- **Known gap:** Before macOS 13 there's no backstop (B33).
-- **Reopen trigger:** The engine starts limiting full screen to the focused view itself.
+- **Known gap:** Before macOS 13 nothing reports full screen, so nothing refuses an unfocused page's request (B33; macOS 13 is the minimum, D155).
+- **Status:** built on `m5/fsfix2`, not yet merged (`HOW.md`).
+- **Reopen trigger:** The engine starts limiting full screen to the focused view itself, or gains a public way to refuse a request before the page is in.
 
 ### D78. A typed address without a scheme gets `http://` when its host is local
 - **Question:** Which scheme does a typed address without one get?
@@ -911,8 +929,9 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Why:** The everyday features are designed into the window together, so they don't each reshape it. Splitting by part keeps each milestone's review within one part (D62).
 - **Strategy:** Meet expectations (everyday features first).
 - **Principles:** Familiarity.
-- **Changes:** D18 (the queue in M8, permission prompts in M6), D36 (better pastes in M7), D47 (Markdown in M9). v1 is the version ready for public release and includes M7–M9 (the Human, 2026-11-11), so D18, D36 and D47 no longer call these features beyond v1.
+- **Changes:** D18 (the queue in M8, permission prompts in M6), D47 (Markdown in M9). v1 is the version ready for public release and includes M7–M9 (the Human, 2026-11-11), so D18 and D47 no longer call these features beyond v1.
 - **Reopen trigger:** G23 (two chrome modes) changes what M5 holds.
+- **Changed by:** D36 (better pastes built in M5, not M7); D177 and D179 (rows of three and leaving a row by dragging, built in M5, not M8); D186 (M6 opens with the refactor); D187 (M5.5, outside v1).
 
 ### D84. The unit tests run on Linux and macOS
 - **Question:** The unit tests read Linux's `/proc` to check processes, threads and signal masks. How do they run on a Mac?
@@ -1006,6 +1025,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Principles:** Trust, Simplicity; Goals, not solutions (proposed).
 - **Evidence:** the Servo research pass, the HPC survey, the WebKit vs Servo comparison, the Ladybird survey and the built-in AI research (all 2026-11-15).
 - **Reopen trigger:** v1 is released.
+- **Reopened for study:** M5.5 (D187) probes Chromium through CEF before v1. It weighs a second engine against this decision, with criteria set in advance; D93 stands unless the Human rules otherwise after the probe.
 
 ### D94. Where downloads go
 - **Question:** Where do downloads go, and how is one shown (G9)?
@@ -1034,7 +1054,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Principles:** Familiarity applied to the engine.
 - **Changes:** D12 (M5's banner adds allowing the rest); D46 (a pop-up shares its opener's store).
 - **Closes:** G2.
-- **Changed by:** D105 (by how much is asked for; new pages wait unloaded).
+- **Changed by:** D105 (by how much is asked for; new pages wait unloaded); D183 (on macOS, a link opened behind needs a real press in its view first).
 - **Reopen trigger:** In M5, if pop-ups opened by a click prove a nuisance.
 
 ### D97. Files dropped onto pages
@@ -1104,6 +1124,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Why:** Every browser has one. Kept in memory, it keeps D50 (no history).
 - **Principles:** Familiarity, Minimalism.
 - **Changes:** D94.
+- **Changed by:** D172 (the list is a panel dropping from its button, over the page).
 
 ### D105. Pop-ups, by how much is asked for
 - **Question:** How does a pop-up open?
@@ -1147,14 +1168,24 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Principles:** Minimalism, Simplicity.
 - **Changes:** D12. The banner comes off M5.
 
-### D110. The block-list converter: Brave's, taken into our code
+### D110. The block-list converter (rewritten: our own)
 - **Question:** What turns EasyList and EasyPrivacy into WebKit's content rules?
-- **Options:** (A) Our own. (B) Brave's converter source (MPL-2.0), copied into our code, with the crash fixed and without `itertools`. (C) AdGuard's SafariConverterLib (Swift). (D) Older projects (abp2blocklist, Adios, ab2cb). (E) Brave's `adblock` crate as a package. T7 found two problems with E: it brings in a deprecated feature (`either`'s `use_std`, through `itertools`), and one malformed list line crashes the conversion (`content_blocking.rs:477`).
-- **Decision:** B (the Human, 2026-11-15). The one-line fix is offered back to Brave, by the Human.
-- **Why:** Nothing deprecated comes with it, and the crash is fixed at its cause (D86). It starts from code that already converts today's lists. Over A: less to write, and fewer quirks to rediscover. Over C: no Swift toolchain. Over E: the trust rule, which counts deprecated features as untrusted.
-- **Principles:** Trust, Simplicity.
-- **Changes:** D102, which named the crate.
-- **Reopen trigger:** Brave's crate drops the deprecated dependency and fixes the crash, or the MPL files don't fit the project's license.
+- **Options:** As first recorded: (A) our own; (B) Brave's converter source (MPL-2.0) copied into our code; (C) AdGuard's SafariConverterLib (Swift); (D) older projects; (E) Brave's `adblock` crate.
+- **Decision** (the Human, 2026-11-21): A, our own, replacing the Brave code taken in under B. It is built (M5 T24) and written from the lists' documented syntax and WebKit's documented rule format, not from Brave's code, and `src/blocklist.md` is under the project's licence (D161). It keeps every recorded decision about what a filter becomes:
+  - from M4: D117, D119, D120, D125 (as changed), D129, D134, D146, D156;
+  - from M5: D162, D163;
+  - the Human's rulings of 2026-11-19 and 20:
+    - every exception naming documents is placed after the page blocks (Q5);
+    - pop-up rules are converted through WebKit's pop-up type (Q6);
+    - `$domain=` is an anchored top-page condition (Q46);
+    - element hiding applies (T21 part A);
+    - the skips that existed only because Brave skips them are converted where WebKit can (part B).
+
+  The Agent's readings of the lists' syntax for the test writer (2026-11-21, by the Human's standing rules, vetoable) are in the rulings log.
+- **Why:** Brave's code led the work astray more than once: rules were skipped because Brave skips them, not because WebKit can't run them (the Brave principle, below). EasyList and EasyPrivacy are written to be converted, and WebKit's rules are documented, so the converter needs only what WebKit and the two lists need. It also removes the one file under another licence. Over C: still no Swift toolchain.
+- **Principles:** Simplicity, Trust; the Brave principle.
+- **Changes:** D110 as first recorded (B); D102, which named Brave's crate.
+- **Reopen trigger:** Not recorded.
 
 ### D111. The trust file
 - **Question:** How are trusted sites kept (D106)?
@@ -1183,11 +1214,12 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Principles:** Familiarity.
 - **Changes:** D105 (what a self-closing pop-up leaves).
 
-### D114. Dialogs follow the engine
-- **Decision** (the Human, 2026-11-15): D105's "only ever from a click" is for new pages. Dialogs (alert, confirm, prompt, a sign-in box) show as WebKit shows them, with or without a click, as in every browser.
-- **Why:** Nothing in the niche justifies differing from every other browser here.
-- **Principles:** Familiarity applied to the engine.
+### D114. Dialogs follow the engine (changed on Linux)
+- **Decision** (the Human, 2026-11-15): D105's "only ever from a click" is for new pages. Dialogs (alert, confirm, prompt, a sign-in box) show as WebKit shows them, with or without a click, as in every browser. **Changed** (the Human, 2026-11-19, Q20, provisional, built in M5): on Linux the browser draws them itself inside the page's view, as on macOS (D152), with GTK's standard widgets, because WebKitGTK gives a host no public way to take its own box down, so a navigation the user starts couldn't end the page's dialog (D159).
+- **Why:** Nothing in the niche justifies differing from every other browser in when dialogs show. Where they are drawn: one rule on both systems, with no private names, over reaching WebKit's private widget (the probe that worked, kept only as a stopgap) or accepting the wait.
+- **Principles:** Familiarity applied to the engine (when); Simplicity (one rule on both systems; made against Familiarity applied to the engine for who draws them).
 - **Changes:** D105.
+- **Changed by:** D186 (in M6 the dialogs become one page of ours on both systems).
 
 ### D115. Signing up for lifecycle checks is not a trigger
 - **Decision** (the Human, 2026-11-15): A feature that registers a check with D108's place gets it run at the next trigger (launch or waking), never because it registered.
@@ -1260,10 +1292,10 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Principles:** Simplicity.
 - **Reopen trigger:** wry exposes these calls.
 
-### D125. The converter writes "any address" for a pattern that reduces to nothing
-- **Decision:** A pattern that is empty once `*` and a trailing `^` are dropped (`^$image`, `*^`, `^*`) is written as "any address" (`^https?://`), as the converter already does for an empty pattern, instead of Brave's empty url-filter, which makes WebKit refuse the whole rule set (the Human, 2026-11-15). A known difference from Brave.
-- **Why:** Keeps the filter's meaning (D86), and keeps blocking on.
-- **Principles:** Simplicity.
+### D125. "Any address" for a filter with no pattern (rewritten)
+- **Decision:** A pattern that is empty once `*` and a trailing `^` are dropped (`^$image`, `*^`, `^*`) is written as "any address", as for an empty pattern, instead of an empty url-filter, which makes WebKit refuse the whole rule set (the Human, 2026-11-15). **Changed** (the Human, 2026-11-22, option C): "any address" is `^wss?://` for the WebSocket type and `^https?://` for every other type, written as two rules when a filter names both.
+- **Why:** Keeps the filter's meaning (D86) and keeps blocking on. C keeps a WebSocket filter from matching every web address and a web filter from missing WebSockets. A probe found WebKitGTK 2.52.6 applies rules to `blob:` loads and not to `data:` loads.
+- **Principles:** Simplicity; the Brave principle.
 - **Changes:** D110, D120.
 
 ### D126. New pages: the link decides, and a row opened in the background waits
@@ -1283,7 +1315,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Why:** A general fix for "what you clicked isn't what you saw" on pages. Over A: nothing experimental or private, and it anchors to what the user is pointing at.
 - **Principles:** Security, Familiarity (made against it: no browser does this yet).
 - **Changes:** D7 (a narrow exception: our script in untrusted pages, isolated, with no bridge).
-- **Changed by:** D158 (named pointer anchoring; held only over what you'd click, beside the engine's own scroll anchoring).
+- **Changed by:** D158 (rewritten: held over what you'd click, beside our own scroll anchoring); D184 (the widget guard's channel, an exception to "no channel to the browser").
 
 ### D128. An interrupted download
 - **Question:** WebKitGTK reports a download whose connection was cut as finished, so the list showed "Finished, 20 KB of 100 KB" (found by T2).
@@ -1313,6 +1345,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Why:** One side for every control; the shield inside the field ties it to the address. Brave puts its shield at the right, among its right-hand buttons; we have none there.
 - **Principles:** Minimalism, Familiarity.
 - **Changes:** D13 (the bar's layout), D106.
+- **Replaced by:** D171.
 
 ### D132. Scroll anchoring: what stays still
 - **Decision** (the Human, 2026-11-15), refining D127 by the rule "if the mouse isn't moving, neither is the thing it's on":
@@ -1451,13 +1484,20 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Principles:** Simplicity.
 - **Changes:** D149.
 
-### D152. Dialogs on macOS are drawn inside the page's view, as WebKitGTK does
-- **Question:** On macOS, WebKit leaves alert, confirm, prompt and the HTTP sign-in box to the app, and wry draws none, so D114's "as WebKit shows them" shows nothing there (B49). WebKitGTK, on Linux, draws them itself inside the page's own view.
+### D152. Dialogs are drawn inside the page's view (rewritten)
+- **Question:** On macOS, WebKit leaves alert, confirm, prompt and the HTTP sign-in box to the app, and wry draws none, so D114's "as WebKit shows them" shows nothing there (B49).
 - **Options:** Show nothing (WebKit's macOS default); the system's standard dialog boxes (NSAlert), which block the whole browser and can show a hidden row's dialog over another page; a hidden row's dialog held until the row is shown; drawn inside the page's own view, as WebKitGTK does.
-- **Decision** (the Human, 2026-11-16, 2026-11-17): On macOS the browser draws all four inside the page's own view, as WebKitGTK does on Linux: the dialog belongs to its page, and the rest of the browser stays usable. A sign-in password is kept in memory only until quit (G28).
-- **Why:** D114 decided dialogs follow the engine; where the engine on macOS draws nothing, the engine's own behaviour on Linux is the one to follow, and it makes the two systems alike. A standard dialog box blocked every row and could appear over another site's page; showing nothing breaks pages silently. A password used once and dropped would be asked for at every protected request.
+- **Decision** (the Human, 2026-11-16, 2026-11-17): the browser draws all four inside the page's own view. The dialog belongs to its page, and the rest of the browser stays usable. Since Q20 (D114, changed) this is the rule on Linux too.
+- **Sign-ins kept** (the Human, 2026-11-19, T18; 2026-11-21, F5; 2026-11-23, R1):
+  - A name and password typed in a sign-in box are kept in memory, never written, and answer the next request for the same protection space with no box.
+  - Trusted ones last until quit, in any trusted view, as Safari keeps one entered without "Remember". Clear cookies forgets them.
+  - Untrusted ones last only as long as their page's store (D182).
+  - Trusted and untrusted sign-ins are kept apart (Q24, the Agent's default, by D154's separation).
+  - Within one view WebKit itself also sends a kept sign-in to the signed-in page's folder and below, whatever the realm. This is WebKit's own, and kept (F5, ruled B).
+- **Why:** D114 decided dialogs follow the engine. Where the engine on macOS draws nothing, the engine's own behaviour on Linux is the one to follow, and it makes the two systems alike. A standard dialog box blocked every row and could appear over another site's page, and showing nothing breaks pages silently. A password used once and dropped would be asked for at every protected request.
 - **Principles:** Familiarity applied to the engine.
 - **Changes:** D114.
+- **Changed by:** D164 (the text's cap and breaks), D182 (untrusted sign-ins), D186 (one shared page in M6).
 
 ### D153. One round of list checks at a time
 - **Question:** A trigger (launch, waking, a page load) can come while a round of list checks is under way, for example while a changed list compiles (D137). Launch and waking ended a running compile and started again; a page load didn't (T11's stop).
@@ -1475,6 +1515,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Principles:** Simplicity.
 - **Reopen if:** In use, one switch is too coarse; rows by trust is then the next step.
 - **Changes:** D107, D111, D130, D140, D149, D151; D103's swap "for the next page load" stands for living untrusted views.
+- **Changed by:** D167 and D182 (what the switch governs besides blocking), D195 (a flip ends each page in the engine before its view is dropped).
 
 ### D155. The minimum macOS is 13
 - **Question:** Which macOS versions the browser supports; the code already needed 11.3 (`WKDownload`) and kept workarounds below 13 (the M4 code review, WR-P4).
@@ -1498,14 +1539,18 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Why:** One version to build, test and explain.
 - **Principles:** Simplicity, Minimalism.
 
-### D158. Scroll anchoring, and pointer anchoring over what you'd click
-- **Question:** D127 holds what's under the pointer still. Engines now have scroll anchoring of their own (Chrome 56, Firefox 66, Safari 27, per caniuse), which holds what you're reading. When the two disagree (content inserted between the line you read and a resting pointer), which wins?
-- **Options:** (1) The pointer always wins. (2) The pointer wins only over something clickable. (3) The pointer wins only if it moved recently. (4) The engine's alone, with the click guard.
-- **Decision** (the Human, 2026-11-18): 2. Every page keeps the engine's scroll anchoring, untouched. While the pointer rests on something clickable (a link, a button, a field, an element with a click handler), what's under it is held still: the engine's anchoring runs, and ours corrects whatever it leaves. Anywhere else, the engine's alone. One record, set when the pointer stops: the point and the element at it; if the element goes, the anchor is re-found from the point. D127's feature is named pointer anchoring.
-- **Why:** Resting on a control suggests a click; on text, reading. The click guard (D135, D140) blocks any click after a change under the pointer, so a wrong guess costs comfort, never a misclick. Over 1: an idle pointer doesn't disturb reading. Over 3: no arbitrary time. Over 4: keeps the feature. The engine can't be told its anchor, and switching it off would change styles the page can see, so both run; the spec applies the engine's adjustment before any script reads layout, so ours measures after it.
-- **Principles:** Familiarity (the engine's feature where it has one), Security, Simplicity.
-- **Reopen trigger:** on either engine, a page scrolled from the top shows a double jump, the pointed element moves, or the next click fails after an insertion: fall back to pointer anchoring alone, as built in M4.
-- **Changes:** D127; the code-review proposal CA-P4 (A replaced).
+### D158. Our own anchoring: pointer anchoring and scroll anchoring (rewritten)
+- **Question:** D127 holds what's under the pointer still. Engines have scroll anchoring of their own, which holds what you're reading. When the two disagree, which wins, and whose scroll anchoring is it?
+- **Options:** (1) The pointer always wins. (2) The pointer wins only over something clickable. (3) The pointer wins only if it moved recently. (4) The engine's alone, with the click guard. For the reading anchor: the engine's (as first decided, 2026-11-18) or our own.
+- **Decision:** 2 (the Human, 2026-11-18), with our own scroll anchoring in place of the engine's (the Human, 2026-11-19 08:05, Q1). One script of ours keeps two anchors:
+  - **The pointer.** With the pointer resting on something clickable, what's under it stays still.
+  - **What you're reading.** Otherwise, the element you're reading stays still, chosen as the CSS scroll-anchoring spec chooses its anchor.
+
+  No third-party code, and no check for the engine's own anchoring. Clickable is the list the Human narrowed (Q30, 2026-11-19, and round 3, 2026-11-21): links, buttons and fields, editable regions, `label`, `summary`, media with controls, interactive ARIA roles, a `tabindex` of 0 or more, and `onclick`. A pointer cursor alone doesn't count, and frames don't. WebKit has no `overflow-anchor`, so a page can't opt out (Q31, the Agent's default, accepted for now). D127's feature is named pointer anchoring.
+- **Why:** Resting on a control suggests a click, and resting on text suggests reading. The click guard (D135, D140) blocks any click after a change under the pointer, so a wrong guess costs comfort, never a misclick. Our own scroll anchoring instead of the engine's: WebKitGTK has it only as an experimental feature, off by default, and WKWebView doesn't have it, so waiting for the engines would leave both systems without it.
+- **Principles:** Familiarity (the spec's anchor choice), Security, Simplicity.
+- **Reopen trigger** (the Agent's draft): a page that breaks because it can't opt out (Q31: "watch for pages that break"); the engines' own scroll anchoring becoming stable on both systems.
+- **Changes:** D127; CA-P4.
 
 ### D159. When a dialog ends
 - **Question:** A dialog on macOS (D152) can outlive what asked for it: an alert over a page the user has left, or a sign-in box for an abandoned load. When does each end?
@@ -1523,3 +1568,379 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Principles:** Familiarity, Security (no private API; the request policy holds).
 - **Reopen trigger:** Apple makes the call public, or the Mac check shows the menu's request isn't of type "other".
 - **Changes:** D142.
+
+### D161. The licence
+- **Question:** Under what licence is the project published?
+- **Options:** MIT alone; Apache-2.0 alone; MIT OR Apache-2.0 (Rust's own custom); MPL-2.0 throughout, to match the converter taken from Brave.
+- **Decision** (the Human, 2026-11-21): MIT OR Apache-2.0, at the user's choice (`LICENSE`, `LICENSE-MIT`, `LICENSE-APACHE`; `Cargo.toml`'s `license`). Since our own converter replaced Brave's (D110, T24), every file is under it, and the MPL exception has gone from `LICENSE`.
+- **Why:** It is the Rust ecosystem's usual pair, so the project's code fits with the packages it uses. Apache-2.0 adds a patent grant MIT lacks, and MIT stays for compatibility with GPL-2.0 projects. MPL-2.0 throughout was needed only for one file, which has been replaced.
+- **Principles:** Familiarity.
+- **Closes:** G25's licence. How a binary carries the licences of the packages it includes is still to check before release (HOW's open work).
+- **Reopen trigger:** Not recorded.
+
+### D162. A redirect filter
+- **Question:** A `$redirect` filter tells an ad blocker to answer a request with a stand-in resource. WebKit's rules have no redirect. What becomes of such a filter?
+- **Options:** (A) skip it, as Brave does; (B) build stand-ins; (C) convert a filter that isn't `$important` as a plain block, and skip an `$important` one.
+- **Decision** (the Human, 2026-11-20): C.
+- **Why:** A plain block does what the filter is for, less the stand-in. An `$important` redirect overrides an exception the list made because blocking broke the site, so blocking instead would break it again. Over A: A skipped rules WebKit can run (the Brave principle). Over B: stand-ins are a feature of their own.
+- **Principles:** Simplicity; the Brave principle.
+- **Reopen trigger:** A site broken by a redirect filter converted to a block.
+
+### D163. The rules in separate lists
+- **Question:** WebKit caps a compiled rule list at 150,000 rules, and a list's rules apply in order, so a page exception (`$document`) or `$generichide` must undo rules from both lists. How are the rules grouped?
+- **Decision** (the Human, 2026-11-20): split them into separate lists, blocking and hiding at least, and more ways if that helps. A set of lists is installed and swept as one (the record names each list).
+- **Why:** Two lists of about 135,000 rules each were close to the cap. Apart, each list's exceptions undo what they must within it, which fixes `$generichide` and page exceptions.
+- **Principles:** Simplicity.
+- **Reopen trigger:** A list near WebKit's cap.
+
+### D164. A dialog's words
+- **Question:** A page's dialog can hold any text. GTK's text view lays out each line in one piece of work, and one unbroken 2,000-character word froze the browser for 456 ms. How much is shown, and how is it broken?
+- **Options:** cap lengths 1,000 to 10,000,000 measured; line lengths 50, 100, 200; breaks at exactly the line length, or after the last space or `/`.
+- **Decision** (the Human, 2026-11-21): the total stays capped at 2,000 characters (as Chromium caps it on Windows and macOS), for a dialog's message, a sign-in's realm and a prompt's default text (Q34, Q38).
+  - **Breaking.** Before the words go into the view, every stretch longer than 100 characters without a line break is broken after the last space or `/` within each 100. Only where there is neither is it broken at exactly 100, on a code point, as Chromium's `ElideRectangleString` breaks a long word.
+  - **The breaks are only for showing:** they aren't counted in the cap, and never put in a prompt's default text.
+  - **The evidence** is `docs/measurements-m5-dialog-text.md`. macOS is still to be measured, and the smaller of the two systems' figures sets the cap.
+- **Why:** Breaking long stretches fixes the freeze at its cause. 2,000 is the largest total measured under a 16 ms frame on the checks made (one prose run in ten reached 18.7 ms). Breaking at spaces and `/` keeps words and paths whole, and a code-point break keeps to what Chromium does, with no Unicode library.
+- **Principles:** Familiarity, Simplicity.
+- **Reopen trigger:** The Mac's measurement; a dialog that freezes below the cap.
+
+### D165. The name
+- **Question:** What is the browser called?
+- **Options:** Untitled Browser (the working name); Diktyo; Neko (taken by an open-source virtual browser); Kitsune (fox names read as Firefox's kin; a fashion brand); Mako.
+- **Decision** (the Human, 2026-11-22): **Mako**, at makobrowser.org. The package, binary and command are `mako-browser` (the library crate is `mako`), because Linux already has a `mako` (the Wayland notification daemon, packaged as `mako` on Arch, Gentoo and Guix). The macOS apps are `Mako.app` and `Mako Debug.app`, with bundle identifiers `org.makobrowser.mako` and `org.makobrowser.mako.debug`. The data folders are `~/Library/Application Support/org.makobrowser.mako` on macOS (a plain `Mako` could be another product's, and APFS ignores case) and `~/.local/share/mako-browser` on Linux. The logo's first draft is the wordmark drawn as a shark, in one grey (#292929).
+- **Why:** The Human's choice. Not checked: trademarks.
+- **Principles:** The colour rule (the logo is grey).
+- **Reopen trigger:** A trademark conflict; the domain unavailable.
+- **Closes:** G29.
+
+### D166. Keyboard shortcuts (G16)
+- **Question:** Browsers and terminals each have a traditional set of keys, and they overlap. Which wins, and how do the other viewers (PDF, markdown, table, the launcher) fit?
+- **Options:** Ctrl+Shift for browser commands in a terminal (rejected: browsers already give Ctrl+Shift keys their own meanings, so it trades one set of clashes for another); new keys of our own; the rule below.
+- **Decision** (the Human, 2026-11-22):
+  - A key that exists in one place only, or means the same in both, stays what it is and acts on the active viewer (find, zoom, copy, paste, print).
+  - On a clash, the active viewer wins: our own viewers (the terminal now; the markdown and table viewers when built) over the browser.
+  - The web and PDF viewers and the launcher use the browser's keys. A web page may take any key except the set browsers reserve for themselves (new, close, next and previous, reopen closed; the exact list per Chrome and Safari when built).
+  - The terminal gets even the reserved keys while it is active (Ctrl+W deletes a word).
+  - The Option key on macOS keeps the terminal's convention (it types characters; "Option as Meta" is a possible setting).
+  - Middle-click and Ctrl/⌘-click on a link keep their browser meanings (open in the background; D126: such a row waits until shown).
+  - Because the same key can do different things in different viewers, the active viewer is made obvious: an outline on it, the bar showing its kind, the pane marking its row or half, and a caret only in it (not dimming the others, not name strips). The design is mocked up, and built as soon as it is approved.
+- **Why:** Familiarity: each viewer keeps its own users' habits; pages behave as in every browser.
+- **Principles:** Familiarity, Simplicity.
+- **Reopen trigger:** A new viewer whose conventions clash with the browser's reserved keys; users missing a keyboard route out of a terminal on Linux.
+- **Closes:** G16.
+- **As built (approved by the Human, 2026-11-23; follow the engine, Familiarity):**
+  - **The reserved set** is Chromium's (`IsReservedCommandOrKey`: new, close, reopen closed, next and previous tab). Safari publishes none.
+  - **Linux:** Back, Forward and Home are also the browser's before the page, because WebKitGTK's scrolling swallows them otherwise (Epiphany does the same). Escape is Stop only from a page. Commands map by physical key.
+  - **The Mac:** wry hands every ⌘ key to the menus first, so a page can take none of Mako's command keys. Next and Previous row are greyed in a terminal, so ⌃Tab reaches it.
+  - **Reopen closed row** keeps 10 user-closed web pages, in memory.
+  - **Opening behind:** links opened behind go after the page's row, in click order. Ctrl/⌘+Return on a focused link opens it behind (Chrome).
+  - **Full screen:** in a page's full screen, commands that change what's shown do nothing.
+  - **Home's keys:** ⇧⌘H on the Mac (Safari), Alt+Home on Linux (Firefox).
+- **Reopen trigger reached:** on Linux a terminal takes every key, Ctrl+Tab included, so there is no keyboard way out of a terminal (the Agent's question, 2026-11-23; G33 in HOW).
+
+### D167. What the trust switch keeps: cookies (G28)
+- **Question:** Where do trusted pages keep cookies and site data, and when are an untrusted page's new cookies cleared?
+- **Options:** Clear untrusted cookies when the row closes; when the browser quits; when the row is flipped to trusted; at the first of the three. Trusted: our own saved store, or WebKit's own saved store.
+- **Decision** (the Human, 2026-11-22): untrusted pages keep D46's store in memory, and their new cookies go at the first of: the row closes, the browser quits, or the row is flipped to trusted. Trusted pages use WebKit's own saved website-data store (WebKit chooses its place and format: under `~/Library/WebKit` on macOS, a folder we name on Linux).
+- **Why:** Untrusted mode will be read as close to private browsing, so nothing of it outlives the session. Trusted mode is for sites you keep, so their logins stay. WebKit already stores site data; we don't write our own.
+- **Principles:** Trust, Familiarity.
+- **Changes:** D46 (trusted pages now keep a saved store).
+- **Reopen trigger:** The secrets manager (M6).
+- **Changed by:** D182 (untrusted sign-ins go as cookies do).
+- **As built (approved by the Human, 2026-11-23):**
+  - **What goes:** an untrusted store lives until the last view on it goes, so a pop-up whose opener's row has closed keeps it until its own row closes. A running download keeps what it needs of the store until it ends.
+  - **Where trusted data lives:** on Linux the trusted store is `web-data` in the data folder (wry's one folder, cookies as SQLite). On macOS it is WebKit's default store, because a store by identifier needs macOS 14 (D155).
+  - **Sign-ins:** trusted pages share HTTP sign-ins for the session.
+- **Closes:** G28, with D168 and D182.
+
+### D168. History while trusted
+- **Question:** G28 says history is recorded while trusted. In what format?
+- **Options:** WebKit's own (there is none: WebKit keeps only each view's back and forward); TOML rewritten whole; TOML appended.
+- **Decision** (the Human, 2026-11-22): a TOML file, one `[[visit]]` table appended per visit, recorded only for trusted pages; nothing is rewritten.
+- **Why:** Same format as `navigator.toml`; appending keeps a growing history cheap (an appended array of tables is valid TOML).
+- **Principles:** Simplicity, Familiarity.
+- **Changes:** D50 (the browser now keeps a history, trusted pages only).
+- **The file (approved by the Human, 2026-11-23).** It freezes a format.
+  - **Layout:** `history.toml` begins with `version = 1`, then one `[[visit]]` table per visit: `url`, `title` (the first non-empty one), and `time`, a TOML date-time in UTC to the second.
+  - **What is a visit:** only `http`, `https` and `file` pages are recorded. Fragments and `pushState` aren't visits; reloads and Back/Forward are. The switch at the commit decides.
+  - **Writing it:** a visit is written at its first title, its view's end, its page's next commit or quit. Titles and addresses are bounded as the rows bound them (the review's fix, 2026-11-23).
+  - **Reading and clearing it:** the file is checked strictly at launch, and set aside if damaged. Clear history deletes it, and its damaged copies.
+- **Closes:** G28, with D167.
+
+### D169. Home
+- **Question:** What does the Home button do, and what is home?
+- **Decision** (the Human, 2026-11-22): Home turns the active viewer into home. Home defaults to the launcher, and can be set to any valid address in the menu (one of the settings).
+- **Principles:** Familiarity.
+
+### D170. Favicons
+- **Question:** Where do pills' icons come from, and where are they kept?
+- **Options (macOS):** (A) WebKit's private icon hook, as Safari; (B1) our own request; (B2) WebKit's public download call on the page's own view; (C) none.
+- **Options (macOS), after the probe:** (B3) a hidden view per trust mode, sharing the page's store and block lists, loads a page holding only the icon as an image, and its snapshot is the icon.
+- **Decision** (the Human, 2026-11-22): Linux uses WebKitGTK's favicon database. macOS: first B2, subject to a Mac probe that the block lists and trust apply to it. The probe (M5 part 2 T0, 2026-11-22, on the Human's Mac) found that WebKit's download call isn't judged by the view's block lists (a blocked icon was fetched; the same rule stopped the page's own image), though it carries the view's cookies, and that it always writes a file. Then B3 (the Human, 2026-11-22): in the probe the blocked icon was never asked for, the allowed one was asked for with the page's cookies, and the snapshot came back in memory. WebKit on macOS fetches no icon by itself, so the icon's address is read from the page's `<link rel=icon>`, else `/favicon.ico`. Trusted pages' icons are kept on disk; untrusted pages' icons in memory only, cleared with untrusted cookies, and never written to the trusted cache.
+- **Why:** A: no private API (D160, D155, Q1). B2 escapes the block lists and writes to disk; B1 would rebuild the blocking ourselves; B3 is public, lets WebKit judge the icon as it judges the page's images (Trust), and keeps untrusted icons in memory, at the cost of one hidden view per trust mode. Untrusted icons on disk would be a history (G28) and a known tracking vector (favicon-cache supercookies, NDSS 2021).
+- **Principles:** Familiarity, Trust.
+- **As built (approved by the Human, 2026-11-23):**
+  - **macOS:** one hidden view per page, not per trust mode, released after its snapshot, so each untrusted page keeps its own store (D167). The snapshot is drawn on the pane's background, since transparency would need a private setting (D160).
+  - **Linux:** untrusted icons are kept in memory by pointing WebKitGTK's database at a folder that can't exist.
+  - **Clearing:** Clear history also deletes the kept trusted icons, because they reveal visited sites (Chrome drops favicons with history).
+  - **Known limit:** a trusted page opened offline loses its kept icon.
+
+### D171. The bar's layout (changes D131)
+- **Question:** Which side of the address field do the buttons go on?
+- **Decision** (the Human, 2026-11-22, after the mockup): New, back, forward and reload stay left; the shield and Downloads sit right of the field, the shield first. The shield leaves the field.
+- **Why:** Familiarity: every browser puts Downloads right of the address. The shield is the one trust switch (D154), not a setting of the address in the field, so inside the field it read as per-site; browser-wide toggles sit right of the address in other browsers.
+- **Principles:** Familiarity.
+- **Changes:** D131 (one side for every control; the shield inside the field).
+- **As built (approved by the Human, 2026-11-23):** left to right, Rows (the rows-pane button, a sidebar icon), Back, Forward, Reload, Home, New, the field, the shield and Downloads; on Linux, the ☰ menu last. Home sits right after Reload (Chrome's place); D171 didn't place it. The keyboard's order is the order seen.
+
+### D172. The downloads panel
+- **Decision** (the Human, 2026-11-22, the mockup "Bar and downloads panel"): the list drops from its button as a small panel, about 380 px wide, over the page rather than pushing it down; each download shows its name, progress and Pause, Resume and Cancel (greyed when they don't apply). The button never goes away.
+- **Principles:** Familiarity.
+- **Changes:** D104's look.
+
+### D173. No system bus on Linux (G30)
+- **Decision** (the Human, 2026-11-22): accepted as built: with no system bus, or once it's lost, the browser runs on with wake checks off; launch checks and page-load checks still keep the lists current.
+- **Principles:** Simplicity.
+- **Closes:** G30.
+
+### D174. A refused or failed load shows an error page (O7)
+- **Question:** When a load is refused (the block lists, a bad certificate) or fails, the old page stayed on screen with no message, and the address went back.
+- **Decision** (the Human, 2026-11-22): show an error page, as for "This isn't an address", saying what happened, with the address kept in the field.
+- **Principles:** Familiarity, No surprises.
+- **As built (approved by the Human, 2026-11-23; follow the engine):**
+  - A failed load's error page goes when the page under it commits, because WebKit's own page was replaced at commit. A refused address's error page stays (D190).
+  - Back on an error page is decided at the press.
+  - Reload retries a failed load. A known limit: it retries a failed form submission as a plain load.
+
+### D175. Unused rule stores are swept on macOS too (F6)
+- **Decision** (the Human, 2026-11-22): at launch, macOS removes content-rule stores the browser no longer uses (about 130 MB had piled up from old builds), as Linux does since T21. Changed the same day, after the build's review: the 130 MB was in WebKit's default stores under the old names (`~/Library/WebKit/untitled-browser`, `local.untitled-browser.checklist`, `.debug`), which Mako never writes to, since each data folder has its own store (`7e47bb5`), swept as on Linux. So no default-store sweep: the old folders were deleted by hand once, on the Human's Mac (2026-11-22, about 128 MB).
+- **Principles:** Simplicity.
+
+### D176. Showing the active viewer (part of D166)
+- **Decision** (the Human, 2026-11-22, the mockup "Active viewer"): a grey outline around the active viewer; the bar's field shows the active viewer's kind (a terminal or page icon); the pane marks the active row or half; a live caret only in the active viewer (the terminal's block hollow when not active). Not dimming the others; not name strips. Built first in M5 part 2.
+- **Principles:** Familiarity, No surprises.
+- **The outline's grey adapts** (the Human, 2026-11-23): dark on a light background, light on a dark one, from the background the engine reports (macOS `underPageBackgroundColor`; Linux the page's computed background). It isn't two-toned. The launcher's kind icon is a dashed empty square (the Human).
+- **As built (approved by the Human, 2026-11-23):**
+  - The outline is drawn on single-page rows too.
+  - The active pill is marked only in rows of two or three.
+  - The empty view and error pages show the globe.
+  - A web page's kind icon is the globe, whatever the scheme.
+
+### D177. Rows of up to three pages (changes D37, D39, D40; moved from M8 to M5)
+- **Question:** How many pages can a row hold?
+- **Options:** Two, as now; up to three; up to four, as Arc allows.
+- **Decision** (the Human, 2026-11-22): up to three, built in M5 part 2, looking and working as rows do now with three places instead of two. The row's width starts in equal shares, with a divider between each pair of neighbours, reset as D39 says. `navigator.toml` goes to version 4 (version 3 is UB-P1's, with the launcher's kind), each row's pages a list, and versions 1 to 3 are read and converted. How pages join, move and leave is D178 and D179.
+- **Why:** Three fits the five viewers (a page, its docs and a terminal side by side) and, done now, the active viewer, the keys and M6's features are built for it once instead of reworked. More than three makes every page narrower than most sites' phone layout on a laptop.
+- **Principles:** Familiarity; Optimization (being better at the one thing).
+
+### D178. Reordering the pages in a row
+- **Question:** How does the user change a page's place within its row?
+- **Decision** (the Human, 2026-11-22; part of the original design, missing from D40): dragging a pill sideways within its row moves it to the place where it's dropped. Built with D177.
+- **Principles:** Familiarity.
+
+### D179. Where a dragged pill goes (changes D40; closes M8's "leaving a pair by dragging")
+- **Question:** When a pill is dragged out of its place, does it make a new row or join another row, and how does a page leave a row?
+- **Options:** (A) By where it's dropped, as a file tree does: onto a row joins it, between rows makes a new row. (B) The divider dragged to the edge. (C) The unpair button splits off the clicked page. (D) A "Move to new row" menu item.
+- **Decision** (the Human, 2026-11-22): A, with one rule. A dropped pill makes a new row between the two rows nearest the drop, unless both hold: the drop is inside a row's inner area, not its top or bottom edge band, and that row has room (fewer than three pages). Then it joins that row at the place where it lands. A full row therefore only ever offers above and below another page; the new row goes in the nearer gap (the lower half of a row means below it). The place within a row is set by the pill the drop lands on: its left half before it, its right half after it. A page can still be moved within its own row when the row is full (D178). Out-of-range places are clamped, as rows are. The page moved or joined takes the focus; a page leaving the selected row leaves the row selected, with the focus on the page now at its place, or the last. Dragging one of three dividers moves only its two neighbours. While dragging, a line in the gap shows a new row, and a highlighted row shows joining. The unpair button is removed. The row's grip still moves a whole row.
+- **Why:** One gesture for everything a pill does (move within its row, join a row, leave as a new row), told apart by where it lands, as file trees tell "into" from "between". One rule covers the full row without a special case. The button did one thing badly (the Human: "I don't like what works") and dragging now does it.
+- **Principles:** Familiarity, Simplicity.
+- **Reopen trigger:** In use, the edge bands are too thin or too wide to hit reliably.
+- **Changed by:** D185: how the drag is made, and where in a row a page lands (the portion of the row the pointer is in, not the half of a pill), with a moving placeholder in place of the line and the highlight. Its outcomes are unchanged.
+
+### D180. Menus and settings (M5 part 2's named stop; the table "Mako menus and settings")
+- **Question:** Which menus and items Mako has on each system, which settings, and where they are kept.
+- **Decision** (the Human, 2026-11-22, the table's recommendations except where he said otherwise):
+  - **Familiar to each system.** macOS: the menu bar only (as Safari), no menu button on the bar. Linux: no menu bar; a ☰ menu button at the right end of the bar holds what the Mac menu bar holds (as GNOME's apps, Firefox and Chrome there). The bar's rows-pane button gets a sidebar icon on both systems, so Linux has one ☰.
+  - **Menus (macOS):** Mako (About, Settings… ⌘,, Services, Hide/Hide Others/Show All, Quit, and macOS's own Quit and Keep Windows); File (New row, Reopen closed row, Open address, Close row, Print…; Open file… later; no New window, Share or Save as yet); Edit (Undo, Redo, Cut, Copy, Paste, Paste and Match Style, Select All, Find…, Find Next/Previous, Use Selection for Find, and the items macOS adds itself); View (rows pane, Downloads, Reload, Stop, Zoom In/Out/Actual Size, Enter Full Screen; Web Inspector later); History (Back, Forward, Home, Clear Browsing Data…; Show History later); Window (macOS's own items, plus Next row and Previous row, as Safari's tabs); Help (menu search, Keyboard Shortcuts).
+  - **Every Mako command with a key has a menu item;** an item that doesn't apply to the active viewer is greyed. Later viewers add their own commands the same way. The shell's own keys aren't Mako's and get no items: a **Keyboard Shortcuts** window lists Mako's keys per viewer and the shell's common keys, marked as the shell's.
+  - **Clear Browsing Data…** is one item with three choices, history, cookies and cache (as Chrome and Firefox; Safari clears all three in one), in place of separate clear items. Untrusted pages keep nothing on disk, so it clears what trusted pages kept.
+  - **Settings:** Home address (D169), Downloads folder, Default zoom, Terminal: Option as Meta (macOS, off by default, D166), block lists' "Check for updates now" with when they last updated. Later: which block lists, the terminal's shell and font size, the secrets manager's own settings. None: light or dark (follows the system), searching from the field (Mako doesn't search), restoring rows (always).
+  - **Kept in** `settings.toml` in the data folder, beside `navigator.toml`.
+  - **Bookmarks:** not dropped. How they'd live in the rows pane is open: a new gate, moved to M6 (the Human, 2026-11-22); no Bookmarks menu until then.
+- **Why:** Familiarity per system; one place to find every command and its key.
+- **Principles:** Familiarity, Simplicity.
+- **Settings and Keyboard Shortcuts as built:** see D188. Clear Browsing Data's semantics: see D188.
+
+### D181. The rows pane's width
+- **Question:** With rows of up to three pages, how wide is the rows pane?
+- **Options:** (A) wider and fixed, about 300 px; (B) resizable by dragging its edge, remembered; (C) 240 px with compact pills (favicon and short title).
+- **Decision** (the Human, 2026-11-22): A, 300 px, fixed, for now.
+- **Why:** The simplest change that gives a row of three room; B is familiar (Safari, Edge, Arc) but adds a handle and a saved setting.
+- **Principles:** Simplicity.
+- **Reopen trigger:** A doesn't work as well as hoped in use; B is the next option.
+- **As built (approved by the Human, 2026-11-23):** the window's minimum width goes from 480 to 500, so the content keeps its 200 px beside the 300 px pane.
+### D182. Untrusted sign-ins go as cookies do (amends D167, D152)
+- **Question:** T18 kept a sign-in typed in a sign-in box until quit, apart by trust (Q24). D167, written after it, clears untrusted state at the first of the row closing, quitting and a flip. An untrusted sign-in was answered automatically in any later untrusted row, after its row closed and across a flip, which links sessions as a cookie does (M5's code review, R1).
+- **Options:** (a) forget them at the first of row close, quit and a flip, as D167 does for cookies; (b) keep "until quit" and record it as an exception to D167.
+- **Decision** (the Human, 2026-11-23 20:28, R1): (a). Everything tied to the shield follows one rule for now, since each will become a user-set option.
+  - **As built:** an untrusted sign-in is answered only on the store of the view that was asked (its own, and a page it opened), and goes when the last view on that store goes. That is per page, which is stricter than per row.
+  - **Unchecked on macOS:** whether WebKit frees the store at once.
+- **Why:** Untrusted mode is read as close to private browsing (D167). A credential sent with no box is a link between sessions, so it must go when the cookies go.
+- **Principles:** Trust; the shield's one rule.
+- **Changes:** D152 (T18's "until quit" now holds for trusted sign-ins only), D167.
+- **Reopen trigger:** The shield's settings are split into user-set options.
+
+### D183. A link opened behind on macOS needs a real press (D96)
+- **Question:** On macOS a page's script could fire a ⌘-click or middle-click on a link and open a background row with no user action. WebKit publishes no "user initiated" for a navigation action (`_isUserInitiated` is private, D160), while Linux has `is_user_gesture()` (M5's code review, R2).
+- **Options:** (a) record it as a known gap; (b) honour a background open only after a real press or key in that view since the last one, counting events, with no timer; (c) open behind only from native events Mako saw itself.
+- **Decision** (the Human, 2026-11-23 20:28, R2): (b). As built:
+  - The platform counts the presses and keys it sees in the view before the engine does. One that could open a link behind adds one, and any other sets the count to none.
+  - A link the engine reports as opened behind spends one. The view's main-frame commit clears the count.
+  - **The cap** (approved by the Human, 2026-11-23): the count is held to two, so two quick ⌘-clicks reported late both open, but a run of ⌘-clicks that open nothing leaves a page at most two opens.
+  - **The fallback** (approved by the Human, 2026-11-23): a page-made ⌘-click that isn't honoured falls through to an ordinary navigation of the page, as on Linux.
+- **Why:** D96: only the user opens a page. Counting the user's own presses is public and needs no timer (D57). A cap of two keeps what a page can spend small without refusing a real double click.
+- **Stated limit:** a page that isn't replaced (a single-page app changing its address in place) keeps unspent presses until the next ordinary press or key.
+- **Principles:** Security, Familiarity, Simplicity.
+- **Changes:** D96.
+- **Status:** built (`ad5626d`); its on-screen check on the Mac is open (`HOW.md`).
+
+### D184. Our scripts' channel to the browser (an exception to D7 and D127)
+- **Question:** The widget guard (Q37: a press held back before the engine sees it, against a page that rewrites itself with `document.open()`) needs the anchoring script to tell the browser whether a press would land on something new. Linux's outline grey needs to hear a page's colour scheme change. Both are messages from a content view, which D7 and D127 say has no channel to the browser. Nothing recorded this (M5's code review, R3).
+- **Options:** A WHY entry recording the exception and its limits, with `no_bridge` naming the two handlers as the only ones allowed; remove the channels (losing the widget guard, Q37).
+- **Decision** (the Human, 2026-11-23 20:34, R3): keep the channel, record it, test it, and revisit it after the test ("not test and forget"). As built:
+  - **Two script-message handlers, on Linux only:** `makoGuard`, for the anchoring script's world, and `makoBackground`, for a world of its own. Each is registered only in its isolated world, so the page's own scripts can't reach it.
+  - **What they read:** `makoGuard` reads a 0 or 1 and a place on the screen; `makoBackground` reads nothing of the message, and re-reads the colour.
+  - **macOS:** neither is registered there, and the widget guard isn't built.
+  - **The check:** `tests/no_bridge.rs` fails on any other handler, and on either one outside an isolated world.
+- **Why:** The widget guard closes a hole the script can't close from inside the page. The worst a forged message could do is hold presses back, and a page can't reach an isolated world in the first place.
+- **Principles:** Security (the guard); made against Trust's Keep it apart (D7), as a narrow, tested exception.
+- **Changes:** D7, D127.
+- **Reopen trigger:** After its test (the Human's words): the review of the probe that a pop-up's messages don't reach its opener's guard (HOW), and the widget guard on macOS.
+
+### D185. The pane's drag is the pointer's own (supersedes the HTML-drag designs)
+- **Question:** The rows pane's drag was built on HTML drag and drop, first with an insertion marker, then with a live preview, then rebuilt so that nothing moves up or down and the release does what's shown. On the Mac it proved fragile: a hidden 200×200 view at the window's corner took drags, and macOS draws its own drag image. Rebuilt, where in a row does a page land, and how is its copy drawn?
+- **Options:** Fix the HTML drag again; rebuild it on the pointer's own events. Where a page lands in a row: the half of the pill under the pointer (D179's wording); the copy's leading edge past its neighbour's middle (about half a pill); the portion of the row the copy's middle is in. The copy: unchanged, with the pointer deciding; fitted to the row it is over.
+- **Decision** (the Human, 2026-11-23 21:11): rebuild it on pointer events, with no HTML drag and drop, in literate.online's pattern: a floating copy, a placeholder that moves, and swaps by crossing, within and between rows. D177's and D178's rules are unchanged, and every outcome of D179's is reachable; D179's wording changes as below (approved by the Human, 2026-11-23).
+  - **Up and down:** the placeholder moves as the copy's middle crosses a row's edge band (a quarter of its height, D179): the page leaves for a new row in the gap, or joins the row above or below if it has room. The thresholds that undo a move lie apart, so a still pointer never moves the placeholder again, and where a lone page joins depends on the way it comes (the row below after about 11 px, the row above after about 33 px).
+  - **Sideways** (the Human, 2026-11-23 22:26): a page's place in a row is the portion of the row its copy's middle, the pointer's x, is in, one equal portion per place the row would have with the page in it. Within a row the place changes only 4 px past a boundary, so a still or wavering pointer doesn't flip it.
+  - **The copy** (the Human, 2026-11-23 22:50): fitted to the row it is over, as wide as its place there, and centred on the pointer.
+  - **The Agent's (approved by the Human, 2026-11-23):**
+    - the copy is held inside the list, so near the pane's edge it stops at the edge while the place still follows the pointer;
+    - the list always keeps its scroll bar's room (`overflow-y: scroll`; WebKitGTK 2.52 accepts `scrollbar-gutter: stable` but keeps no room), so a scroll bar coming or going after a join never moves a page;
+    - the drag doesn't end on blur, because focus moving between Mako's own views fires blur. A lost button is caught by the next move's button check, `pointercancel`, and lost pointer capture.
+- **Why:** The system's drag brings the system's behaviour with it (the drag image, the drop targets of every view in the window), which the pane doesn't need. A drag inside one page needs only that page's pointer events, and the pane then takes no drop from outside at all (D45). The portion rule is one rule for moves within a row and for joins, whatever the copy's width; over the leading edge past the neighbour's middle, which depended on the copy's width and changed where a page joining a pair lands. A copy fitted to its place shows where the page will land; over the pointer deciding with the copy unchanged, where the copy didn't show it. The scroll bar's room: a page that moves under a still pointer is a wrong drop, at the cost of an empty track with classic scroll bars.
+- **Principles:** Simplicity, Familiarity (the floating copy and moving placeholder of list editors).
+- **Changes:** the HTML-drag designs of 2026-11-22 and 23 (the Agent's decision log); D45; D179's wording.
+- **Reopen trigger:** The empty scroll-bar track found ugly (then re-measure the row after the join's redraw instead); D179's own: the edge bands too thin or too wide in use.
+
+### D186. M6 opens with the refactor
+- **Decision** (the Human, 2026-11-23 20:34; the dialogs part first ruled "now", 20:28): the refactor toward a thinner platform layer opens M6, losing no feature:
+  - the page dialogs become one page of ours shared by both systems;
+  - the dividers and the active viewer's outline are shared;
+  - with the small moves that go with them.
+- **Why:** Each of these is written twice today (GTK and AppKit), and the two copies drift. Done first in M6, M6's features are built on the shared versions.
+- **Principles:** Simplicity.
+- **Changes:** D83 (M6's order); D114 and D152 (who draws the dialogs).
+
+### D187. M5.5: a probe of Chromium (CEF) as a second engine
+- **Question:** Two WebKits that differ (WKWebView and WebKitGTK), with WebView2 to come, make each change two or three changes, and WebKit keeps lacking things Mako needs: favicons on macOS, a count in macOS's find, and downloads, dialogs and full screen done twice. Is Chromium through CEF, one engine on all three systems, worth its costs (size, our own security updates, macOS helper apps and notarization, Google's defaults)?
+- **Decision** (the Human, 2026-11-23 20:42): approve the M5.5 plan (`docs/plans/M5.5-draft.md`). It is a 1–2 day probe on a throwaway branch, on Linux and the Mac, answering P1–P8 with measurements.
+  - **Pass:** it passes only if all of these hold: no private interfaces or patched CEF; at least five of seven pain points the same on both systems; blocking at request time; and at least half the platform code gone.
+  - **Fail:** it fails if macOS packaging is unreliable, a Chromium update costs more than about a day, or Chromium makes contact that can't be turned off.
+  - **Size and lines** are reported, not judged.
+  - **After a pass:** only a pass plus the Human's go starts step 2 (parity, behind `src/wrapper/`, chosen at build time).
+- **Why:** The trade may be even, and the criteria are set before the probe so its result isn't read through frustration.
+- **Principles:** Goals, not solutions (proposed); Trust.
+- **Changes:** D1, D49, D93 (reopened for study, not changed).
+- **Reopen trigger:** The probe's report.
+
+### D188. Settings, Keyboard Shortcuts and Clear Browsing Data as built
+- **Question:** D180 decided the menus' items and the settings. Where do Settings…, Keyboard Shortcuts and Clear Browsing Data… show, in a one-window browser, and what does each clear?
+- **Options:** a window of their own (Safari's Settings); a page in a row (Chrome's and Firefox's settings tab); a panel over the page.
+- **Decision** (the Agent, 2026-11-23, T9a and T9b, approved by the Human, 2026-11-23; Simplicity: one window; Familiarity: Chrome, Firefox):
+  - **The settings page** shows in a row of its own. There is at most one at a time, and it is never saved in `navigator.toml`, which stays at version 4.
+  - **Keyboard Shortcuts and Clear Browsing Data…** are panels over the page: they are read and dismissed. A row's page would be a new viewer kind saved in the navigator's format, which outlives the change.
+  - **Linux's ☰ menu** is a trusted view of ours, not GTK's menu or popover, which would draw in the theme's blue and be out of the tests' reach. It uses sections, not submenus.
+  - **Clear Browsing Data…** starts with all three choices checked (Chrome), and Clear is greyed with none checked.
+    - "Cookies" clears all site data, not the cache.
+    - HSTS is never cleared, on either system, because macOS has no public type for it.
+    - Clearing cookies also drops Mako's remembered trusted sign-ins.
+    - Linux: WebKitGTK's own session copy of a sign-in lasts until quit, because there is no public call to clear it. Follow the engine: option C (B78). Rejected: (A) answer trusted sign-ins without WebKit's session copy, against the F5 ruling and unprobed; (B) end every trusted page and start a fresh saved store on Clear cookies.
+  - **The settings file:**
+    - a bad value falls back alone;
+    - a damaged file is left until the first change, then set aside before being written;
+    - a downloads folder missing at launch isn't damage;
+    - a new default zoom leaves open pages at their level;
+    - Option as Meta is kept on Linux but not shown or applied;
+    - "Last updated" is the older of the two lists' last good checks;
+    - Ctrl+, opens Settings on Linux;
+    - the folder chooser is GTK's own, not the portal's, so tests can drive it.
+- **Why:** One window, and the familiar form for each: a settings page, a panel for what is read and closed.
+- **Principles:** Simplicity, Familiarity, Minimalism.
+- **Changes:** D180.
+
+### D189. The find bar's count
+- **Question:** Chrome, Firefox and Epiphany show "2 of 3". WebKitGTK's found-text gives a count only, and WebKit moves the page's selection itself, so a position we count can disagree with where the engine is (it did, in tests). macOS's find gives no count.
+- **Options:** the count only; a script in the page that works out the current match's number (approximate).
+- **Decision** (the Agent, 2026-11-23, T5, approved by the Human, 2026-11-23): the count only on Linux ("3 matches", "More than 1000 matches", "No matches"). On macOS, "No matches" or nothing. Both systems use Mako's own find bar, because macOS's own find bar for WKWebView is iOS-only or private (D160).
+- **Why:** Follow the engine over Familiarity: a number the engine doesn't give could be wrong.
+- **Principles:** Familiarity applied to the engine; made against Familiarity.
+- **Reopen trigger:** M5.5's probe shows a count with a position on one engine for both systems.
+
+### D190. The error page and the notice icon (T9's choices)
+- **Question:** D141 moved notices out of the field, "the familiar way". Which way, for which notice?
+- **Decision:**
+  - **The look** (the Human, 2026-11-19, Q19; the Agent's recommendation): an error page in the view for a refused address, what browsers do. For the rest, an icon at the field's right end that explains on click, always present and greyed when there's no notice (the standing rule). Only the existing notices were moved: a blocked pop-up and a started download get none.
+  - **The details** (the Agent's, under the 2026-11-19 go-ahead, approved by the Human, 2026-11-23; Q39):
+    1. A refused address typed with nothing selected shows the error page with no row made, and Back returns to the empty view.
+    2. Reload and Forward are greyed on the error page.
+    3. The error page lasts per page across row changes and trust flips, and goes on Back, a new typed address, or the page's close.
+    4. A partly refused launcher drop goes behind the icon, not an error page.
+    5. Drops on the error page do nothing.
+    6. A page's own refused navigation goes behind the icon.
+    7. Dropped text that isn't an address goes behind the icon, naming none of it (Q40, confirmed by the Human 2026-11-20).
+- **Why:** Addresses belong in the address bar (D141). An error page is what every browser shows for a refused address. A page's own text never reaches the field or our page.
+- **Principles:** Familiarity, Security.
+- **Changes:** D141.
+
+### D191. muda on the trusted list
+- **Question:** Native menus on macOS (B40) need a menu library tao doesn't give.
+- **Decision** (the Human, 2026-11-19 02:20): `muda` 0.21.2 (Tauri's, made for tao 0.37 and wry 0.57, Apache-2.0 OR MIT) is trusted, with no default features (its GTK backend is unused). The trust review (`m5/muda-trust-review.md`) found ten new macOS packages and no network use. The trust rule's scope: a deprecated item used inside a dependency's own code doesn't count against it. `javascriptcore-rs` 1.1.2, already in the tree through webkit2gtk, is named directly for the widget guard's messages (D184).
+- **Why:** One familiar library for the menu bar, from the same project as tao and wry.
+- **Principles:** Trust.
+
+### D192. The launcher is a kind of its own (the Human, Q3; Q17; Q32)
+- **Decision:**
+  - **Its kind** (the Human, 2026-11-19 08:41, Q3, option 4): the launcher is its own kind of viewer, recorded as such in `navigator.toml`, like a terminal, not inferred from a missing address. "A launcher is a page with no address", not the converse.
+  - **The file's version** (the Agent's default, by D31's own use of the version, ruled 2026-11-20 19:42): the format went to version 3 for it, so a page with no address in an old file is read as a launcher only in versions 1 and 2. Version 4 is D177's.
+  - **Its pill** (the Human, 2026-11-20, Q17 (a)): it reads "New", with the detail "Launcher".
+- **Why:** A pop-up saved before its first commit has no address too, and would otherwise come back a launcher. A kind word in the detail matches "Terminal" and "Local file" (D90).
+- **Principles:** Simplicity, Familiarity.
+- **Changes:** D118, D31's version history.
+
+### D193. After a row closes, a neighbour is selected (Q27)
+- **Decision** (the Agent's default, by the Human's standing rules, 2026-11-20 19:42; approved by the Human, 2026-11-23): when the selected row closes, the row that takes its place is selected, or the last row. When a page closes its own window (a sign-in window), its opener's row is selected.
+- **Why:** As tabs do; a self-closing pop-up's user came from its opener.
+- **Principles:** Familiarity.
+- **Closes:** B54.
+
+### D194. Drops on the address field (Q10, Q13, Q14)
+- **Decision:**
+  - **What opens** (the Human, 2026-11-19 23:15, Q10): anything with an address dropped on the address field opens as if typed, files included, with the same checks (D20, D147).
+  - **Where it counts** (the Human, 2026-11-20 14:40, Q13): a drop anywhere on the bar counts as one on the field, for now.
+  - **macOS** (the Human, 2026-11-20 14:41, Q14): the bar's drop is native, as the launcher's is, and tells a page's `file:` link by the drag's source.
+- **Why:** As browsers do with a link dropped on the address bar.
+- **Principles:** Familiarity, Security (D147's refusals hold).
+- **Reopen trigger:** After use (Q13: the whole bar as the target).
+
+### D195. A flip ends each page in the engine first (Q23, Q33)
+- **Question:** After a flip, the old page ran on for about 0.4 s after its view was dropped, until WebKit's process handled the close, so some of its listed requests reached the server under the old setting, against D154.
+- **Decision** (the Agent, by the Human's standing rules, 2026-11-20 19:42: fix the leak, D154 and D86; the Mac's method by measurement; approved by the Human, 2026-11-23):
+  - **Linux:** each page is ended in the engine before its view is dropped, by ending its web process. Then no request a page asks for after the flip reaches the server (`trust-switch-loads`).
+  - **macOS:** no public call stops a page at once, so a page ends when its view is freed. Freeing the view needed the F8 fix (a retain cycle of ours through wry's delegate). Flipped views were freed within about 60 ms on the Mac (2026-11-22). How many requests leave in that moment isn't counted (Q33, open in HOW).
+- **Why:** D154 says a flip sends nothing more under the old setting. Fixing the cause beats rewording the decision.
+- **Principles:** Security, Trust.
+- **Changes:** D154.
+
+### D196. Folders aren't opened on macOS (Q26)
+- **Decision** (the Agent's default under the 2026-11-19 go-ahead, approved by the Human, 2026-11-23): on macOS a folder, or a package (an app or a bundle), dropped on the launcher or the bar, or typed as a `file:` address, is refused before WebKit is asked, behind the notice icon. WebKit shows nothing for one, and the field stayed empty (B53).
+- **Options:** (a) show the address asked for with nothing committed; (b) refuse with a notice; (c) draw our own listing.
+- **Why:** (b) for now; a listing is a feature.
+- **Principles:** Familiarity applied to the engine (WebKit shows nothing), Minimalism.
+- **Changes:** D143 ("a folder opens as WebKit shows it" now holds on Linux only).
+
+### D197. A dialog shown after a navigation starts stays (Q21)
+- **Question:** D159 ends a page's dialogs when a navigation starts. What of one the page shows after that, before the new page commits?
+- **Decision** (the Agent's default, reversed by evidence, approved by the Human, 2026-11-23): it is shown, as any dialog is. Ending each new dialog at once made a page that alerts in a loop spin both processes with nothing shown, and Reload still couldn't go. Each press of Reload ends one more.
+- **Principles:** Familiarity applied to the engine.
+- **Changes:** D159.
