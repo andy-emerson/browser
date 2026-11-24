@@ -2105,9 +2105,44 @@ pub fn in_own_full_screen_window(view: &WebView) -> bool {
 }
 ```
 
+**The view in WebKit's window.** wry builds every view here as a child
+of the window with a fixed size (`setAutoresizingMask:` with only
+`ViewMinYMargin`, in its `wkwebview/mod.rs`, so that its own
+`set_bounds` alone sizes it), and WebKit moves that same view, mask and
+all, into its full-screen window, whose frame it then animates from the
+page's place on the screen to the whole screen, sizing its content with
+the window. A view of a fixed size doesn't follow: it keeps the size it
+had as the animation starts, the page's place below the bar, so for the
+whole animation the strip the bar's height takes is left empty, and is
+filled only when WebKit sizes the view again at the end (M5's F11: two
+stages, seen on a Mac; the cause by reading, unchecked). So while WebKit
+holds the view in a window of its own (its superview isn't the main
+window's content view), it is made to follow its superview's size
+(`ViewWidthSizable` and `ViewHeightSizable`), and given that superview's
+bounds, once, as it gets there; back in the main window it has wry's
+fixed size again (`follow_own_window`), and main places it. This is done
+at each change of the state (above), and as WebKit's window begins its
+animation into full screen (AppKit's `NSWindowWillEnterFullScreenNotification`
+for the view's window, which WebKit's full-screen window posts as it
+enters full screen with AppKit's own `toggleFullScreen:`; unchecked on a
+Mac), whichever finds the view in WebKit's window first: WebKit's
+source sets the entering state after the view is moved, but that order
+isn't documented. Both follow the engine, and no clock is involved.
+Unchecked on a Mac: all of it; that the page now fills the screen in
+one stage as full screen begins (the manual check's step 65, a video's
+own full screen).
+
+A dialog's drag shield (`Over`, under "Dialogs"), a sibling of the
+view, follows the view into WebKit's window and back
+(`refollow_shield`, at each change of the state, and `follow`, at each
+change of the view's frame), so that it stays over the page and isn't
+left in the main window, refusing drags over whatever is shown there
+(the review's L3).
+
 ```rust
 pub struct FullScreenWatch {
     observer: Retained<UrlObserver>,
+    entering: Retained<objc2::runtime::ProtocolObject<dyn NSObjectProtocol>>,
 }
 ```
 
@@ -2116,6 +2151,8 @@ impl Drop for FullScreenWatch {
     fn drop(&mut self) {
         unsafe {
             self.observer.ivars().webview.removeObserver_forKeyPath(&self.observer, &NSString::from_str("fullscreenState"));
+            let center = objc2_foundation::NSNotificationCenter::defaultCenter();
+            let _: () = msg_send![&*center, removeObserver: &*self.entering];
         }
     }
 }
@@ -2130,10 +2167,16 @@ impl Container {
         on: impl Fn(FullScreen) + 'static,
     ) -> FullScreenWatch {
         let webview: Retained<WKWebView> = Retained::into_super(view.webview());
+        let main = content_view(&self.window).map(|v| objc2::rc::Weak::from_retained(&v));
         let active = std::cell::Cell::new(false);
         let watched = webview.clone();
+        let main_here = main.clone();
         let on_change = move || {
             let state: isize = unsafe { msg_send![&*watched, fullscreenState] };
+            if let Some(main) = main_here.as_ref().and_then(|m| m.load()) {
+                follow_own_window(&watched, &main);
+            }
+            refollow_shield(&watched);
             match state {
                 1 | 2 if !active.get() && !allow() => exit_full_screen(&watched),
                 1 | 2 if !active.get() => {
@@ -2158,7 +2201,54 @@ impl Container {
                 std::ptr::null_mut(),
             );
         }
-        FullScreenWatch { observer }
+        let followed = objc2::rc::Weak::from_retained(&webview);
+        let block = RcBlock::new(move |note: NonNull<objc2_foundation::NSNotification>| {
+            let (Some(webview), Some(main)) = (followed.load(), main.as_ref().and_then(|m| m.load())) else { return };
+            let window: *mut AnyObject = unsafe { msg_send![&*webview, window] };
+            let entering: *mut AnyObject = unsafe { msg_send![note.as_ref(), object] };
+            if !window.is_null() && window == entering {
+                follow_own_window(&webview, &main);
+            }
+        });
+        let center = objc2_foundation::NSNotificationCenter::defaultCenter();
+        let entering = unsafe {
+            center.addObserverForName_object_queue_usingBlock(
+                Some(objc2_app_kit::NSWindowWillEnterFullScreenNotification),
+                None,
+                None,
+                &block,
+            )
+        };
+        FullScreenWatch { observer, entering }
+    }
+}
+```
+
+`follow_own_window` gives the view the size rule for where it is (above):
+in the main window's content view (`main`), wry's fixed size; anywhere
+else, WebKit's window's size, and the superview's bounds the first time.
+
+```rust
+fn follow_own_window(webview: &WKWebView, main: &NSView) {
+    let Some(parent) = (unsafe { webview.superview() }) else { return };
+    let follows = NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable;
+    if std::ptr::eq(&*parent, main) {
+        webview.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinYMargin);
+    } else if webview.autoresizingMask() != follows {
+        webview.setAutoresizingMask(follows);
+        webview.setFrame(parent.bounds());
+    }
+}
+```
+
+`refollow_shield` moves the view's dialog shield, if it has one, to where
+the view is (`follow`).
+
+```rust
+fn refollow_shield(webview: &WKWebView) {
+    let Some(panel) = panel_of(webview) else { return };
+    if let Some(over) = panel.ivars().shield.borrow().as_ref() {
+        follow(&over.view, webview);
     }
 }
 ```
@@ -4935,7 +5025,10 @@ dragging methods are wry's. wry places each view by setting its frame
 (`set_bounds`, D30's moving a hidden row off the window among them), and
 AppKit posts `NSViewFrameDidChangeNotification` for each change
 (`postsFrameChangedNotifications`, on), so an observer sets the sibling's
-frame from the web view's each time; it holds both views weakly. A web
+frame from the web view's each time (`follow`); it holds both views
+weakly. Should the web view be in another superview by then (WebKit's
+full-screen window, "Full screen"), the sibling is moved there first,
+just above it. A web
 view not yet in a superview gets none (`None`). Dropping the `Over` takes
 the observer off and the view out of the superview. AppKit's drag lookup
 takes a view with no `hitTest:` (it goes by the views' frames and
@@ -4962,7 +5055,7 @@ impl Over {
         let followed = objc2::rc::Weak::from_retained(&webview.retain());
         let block = RcBlock::new(move |_: NonNull<objc2_foundation::NSNotification>| {
             if let (Some(v), Some(w)) = (follower.load(), followed.load()) {
-                v.setFrame(w.frame());
+                follow(&v, &w);
             }
         });
         let object: &AnyObject = webview;
@@ -4977,6 +5070,17 @@ impl Over {
         };
         Some(Over { view, observer })
     }
+}
+
+fn follow(follower: &NSView, followed: &NSView) {
+    if let Some(now) = unsafe { followed.superview() } {
+        let was = unsafe { follower.superview() };
+        if !was.is_some_and(|was| std::ptr::eq(&*was, &*now)) {
+            follower.removeFromSuperview();
+            now.addSubview_positioned_relativeTo(follower, objc2_app_kit::NSWindowOrderingMode::Above, Some(followed));
+        }
+    }
+    follower.setFrame(followed.frame());
 }
 
 impl Drop for Over {
