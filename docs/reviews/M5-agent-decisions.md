@@ -68,3 +68,22 @@ From the panedrag5 review: a scroll bar appearing or vanishing after a join chan
 
 ## Pane drag: a page joining a pair has a copy a third wide
 The Agent's brief said "half over a pair it would join"; that contradicted the Human's portion rule (the slots the row would have with the page in it). The writer followed the rule: a third. The brief was the error.
+
+## Approved by the Human, 2026-11-23 23:35
+The Human reviewed the decisions resting on the Agent's own reasoning or on one principle over another, and approved them all ("seems fine to me"):
+- find count on Linux;
+- clear cookies follows the engine;
+- Settings as a page in a row;
+- the 500 px minimum window;
+- the downloads panel above the outline;
+- Home's place and keys;
+- Home over an error page;
+- the Linux ☰ menu choices;
+- the drag rebuild and its edge bands;
+- R2's fall-through and cap of two;
+- no drag end on blur;
+- the drag's departure from D179's wording;
+- the list's scroll-bar room;
+- the copy held inside the list.
+
+They go into WHY as approved by the Human.
