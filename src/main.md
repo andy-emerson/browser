@@ -1087,8 +1087,11 @@ impl Browser {
                 // The pane's drag diagnostic (wrapper/mod.md, `pane_test_hooks`):
                 // where the page was told the drag is, beside where the system
                 // has the pointer, in the pane's own coordinates.
+                // At a drag's first sample, the window's views, each of ours
+                // named (`wrapper::window_views`; macOS only).
                 let native = wrapper::pointer_in(&self.pane).map(|(x, y)| [x, y]);
-                testlog::event!("drag-sample", { "sample": sample, "native": native });
+                let views = sample.is_enter().then(|| self.named_window_views());
+                testlog::event!("drag-sample", { "sample": sample, "native": native, "views": views });
             }
             Event::UserEvent(AppEvent::View { key, event }) if self.is_error_view(&key) => {
                 self.error_view_event(&key.page, event);
@@ -6371,6 +6374,38 @@ fn pane_drag(browser: &Browser, message: serde_json::Value) {
         let answer: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
         testlog::event!("pane-drag", { "label": label, "answer": answer });
     });
+}
+```
+
+`named_window_views` is the window's views (`wrapper::window_views`),
+each web view of ours given its name: `bar`, `pane`, `downloads`,
+`popup`, `find`, a page's id, or `error` and its page's.
+
+```rust
+#[cfg(feature = "test-hooks")]
+impl Browser {
+    fn named_window_views(&self) -> Vec<serde_json::Value> {
+        let mut names: Vec<(usize, String)> = [
+            (&self.bar, "bar"),
+            (&self.pane, "pane"),
+            (&self.panel, "downloads"),
+            (&self.popup, "popup"),
+            (&self.finder, "find"),
+        ]
+        .into_iter()
+        .map(|(v, n)| (wrapper::view_ptr(v), n.to_string()))
+        .collect();
+        names.extend(self.running.iter().map(|(id, r)| (wrapper::view_ptr(r.view()), id.clone())));
+        names.extend(self.refusals.iter().map(|(slot, e)| (wrapper::view_ptr(&e.view), format!("error {slot}"))));
+        let mut views = wrapper::window_views(&self.window);
+        for v in &mut views {
+            let ptr = v["ptr"].as_u64().unwrap_or(0) as usize;
+            if let Some((_, name)) = names.iter().find(|(p, _)| *p == ptr) {
+                v["name"] = serde_json::json!(name);
+            }
+        }
+        views
+    }
 }
 ```
 

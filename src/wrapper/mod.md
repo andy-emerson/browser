@@ -832,6 +832,13 @@ pub struct DragSample {
 }
 
 #[cfg(feature = "test-hooks")]
+impl DragSample {
+    pub fn is_enter(&self) -> bool {
+        self.event == "enter"
+    }
+}
+
+#[cfg(feature = "test-hooks")]
 fn drag_sample(raw: &str) -> Option<DragSample> {
     if raw.len() > 4096 {
         return None;

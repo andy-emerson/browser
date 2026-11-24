@@ -4106,6 +4106,21 @@ pub fn has_keyboard(view: &WebView) -> bool {
 }
 ```
 
+In a test-hooks build, `window_views` and `view_ptr` are macOS's, for
+the pane's drag diagnostic (`macos.md`): here they list nothing.
+
+```rust
+#[cfg(feature = "test-hooks")]
+pub fn window_views(_window: &tao::window::Window) -> Vec<serde_json::Value> {
+    Vec::new()
+}
+
+#[cfg(feature = "test-hooks")]
+pub fn view_ptr(_view: &WebView) -> usize {
+    0
+}
+```
+
 In a test-hooks build, `pointer_in` says where the pointer is in a
 view's own coordinates, as GTK has it (the toplevel's pointer position
 moved into the view's), for the pane's drag diagnostic (`mod.md`,

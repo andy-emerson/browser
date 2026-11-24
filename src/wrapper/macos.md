@@ -134,6 +134,27 @@ pub struct Container {
 }
 ```
 
+Each web view is built off the window (`UNPLACED`, far left of it), and
+comes onto it only where main places it. Built with wry's own bounds, a
+child view starts at the window's top left, 200 by 200 (wry's default),
+in front of every view built before it, and stays there until main
+places it: so a view main hasn't placed (or no longer places) lies over
+the bar and the pane's top left, and takes the drags there. In M5's Mac
+session of 2026-11-23 (the drag diagnostic, `7d5b9b7`) the pane got no
+drag event at all in exactly that square, the window's top left 200 by
+200, its points 0 to 200 across and to 156 down (the pane starts 44 down,
+under the bar): a pill's or a grip's drag was seen only right of it or
+below it, and the crosshair stopped at its edge. Which view lay there is
+for the diagnostic's view list to say (`window_views`, test-hooks
+builds).
+
+```rust
+const UNPLACED: wry::Rect = wry::Rect {
+    position: wry::dpi::Position::Logical(wry::dpi::LogicalPosition { x: -100_000.0, y: 0.0 }),
+    size: wry::dpi::Size::Logical(wry::dpi::LogicalSize { width: 200.0, height: 200.0 }),
+};
+```
+
 ```rust
 impl Container {
     pub fn new(window: &Rc<Window>) -> Container {
@@ -141,7 +162,7 @@ impl Container {
     }
 
     pub fn build(&self, builder: WebViewBuilder) -> wry::Result<WebView> {
-        builder.build_as_child(&*self.window)
+        builder.with_bounds(UNPLACED).build_as_child(&*self.window)
     }
 
     pub fn keep_clear(&self, _clear: [Option<Rect>; 3]) {}
@@ -5367,6 +5388,48 @@ included (`holds_focus`). Unchecked on a Mac.
 pub fn has_keyboard(view: &WebView) -> bool {
     let webview: Retained<WKWebView> = Retained::into_super(view.webview());
     holds_focus(&webview)
+}
+```
+
+In a test-hooks build, `window_views` lists the window's content view's
+subviews (the web views, the drop targets and shields over them, the
+outline, the dividers), back to front: each one's address (`view_ptr` is
+a web view's, so main can name its own), its class, its frame from the
+top left in points, whether it is hidden, and how many drag types it is
+registered for. For the pane's drag diagnostic: what lies where the
+pane takes no drag. Unchecked on a Mac.
+
+```rust
+#[cfg(feature = "test-hooks")]
+pub fn window_views(window: &Window) -> Vec<serde_json::Value> {
+    let parent = window.ns_view() as *mut AnyObject;
+    if parent.is_null() {
+        return Vec::new();
+    }
+    let subviews: Retained<objc2_foundation::NSArray<NSView>> = unsafe { msg_send![parent, subviews] };
+    let flipped: bool = unsafe { msg_send![parent, isFlipped] };
+    let bounds: NSRect = unsafe { msg_send![parent, bounds] };
+    subviews
+        .iter()
+        .map(|v| {
+            let f = v.frame();
+            let y = if flipped { f.origin.y } else { bounds.size.height - f.origin.y - f.size.height };
+            let class = unsafe { std::ffi::CStr::from_ptr(objc2::ffi::class_getName(v.class())) }.to_string_lossy().into_owned();
+            let types: Retained<objc2_foundation::NSArray<AnyObject>> = unsafe { msg_send![&*v, registeredDraggedTypes] };
+            serde_json::json!({
+                "ptr": Retained::as_ptr(&v) as usize,
+                "class": class,
+                "frame": [f.origin.x, y, f.size.width, f.size.height],
+                "hidden": v.isHidden(),
+                "drag_types": types.count(),
+            })
+        })
+        .collect()
+}
+
+#[cfg(feature = "test-hooks")]
+pub fn view_ptr(view: &WebView) -> usize {
+    Retained::as_ptr(&view.webview()) as usize
 }
 ```
 
