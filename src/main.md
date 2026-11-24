@@ -1082,6 +1082,14 @@ impl Browser {
             Event::UserEvent(AppEvent::Lists(event)) => self.handle_lists(event),
             #[cfg(feature = "test-hooks")]
             Event::UserEvent(AppEvent::Step(target, message)) => return run_live_step(self, &target, message),
+            #[cfg(feature = "test-hooks")]
+            Event::UserEvent(AppEvent::DragSample(sample)) => {
+                // The pane's drag diagnostic (wrapper/mod.md, `pane_test_hooks`):
+                // where the page was told the drag is, beside where the system
+                // has the pointer, in the pane's own coordinates.
+                let native = wrapper::pointer_in(&self.pane).map(|(x, y)| [x, y]);
+                testlog::event!("drag-sample", { "sample": sample, "native": native });
+            }
             Event::UserEvent(AppEvent::View { key, event }) if self.is_error_view(&key) => {
                 self.error_view_event(&key.page, event);
             }

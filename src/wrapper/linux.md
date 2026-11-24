@@ -4106,6 +4106,25 @@ pub fn has_keyboard(view: &WebView) -> bool {
 }
 ```
 
+In a test-hooks build, `pointer_in` says where the pointer is in a
+view's own coordinates, as GTK has it (the toplevel's pointer position
+moved into the view's), for the pane's drag diagnostic (`mod.md`,
+`pane_test_hooks`), beside where the page is told a drag is. None when
+the view isn't in a shown window.
+
+```rust
+#[cfg(feature = "test-hooks")]
+pub fn pointer_in(view: &WebView) -> Option<(f64, f64)> {
+    let webview = view.webview();
+    let top = webview.toplevel()?;
+    let window = top.window()?;
+    let pointer = window.display().default_seat()?.pointer()?;
+    let (_, x, y, _) = window.device_position_double(&pointer);
+    let (vx, vy) = webview.translate_coordinates(&top, 0, 0)?;
+    Some((x - vx as f64, y - vy as f64))
+}
+```
+
 ### The box
 
 The box is sized by `fit` and put in the middle of the panel by `centre`.

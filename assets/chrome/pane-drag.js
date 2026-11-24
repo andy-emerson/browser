@@ -59,6 +59,11 @@
       configurable: true, writable: true,
       value(m) {
         const { seq, ...message } = JSON.parse(String(m));
+        // The drag diagnostic's samples (pane-drag-diag.js) go on to Rust.
+        if (message.type === "drag-sample") {
+          real.call(ipc, m);
+          return;
+        }
         sent.push(message);
         seqs.push(seq ?? null);
         if (live) real.call(ipc, m);

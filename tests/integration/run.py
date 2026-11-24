@@ -11127,6 +11127,17 @@ def scenario_rows_drops():
           msgs("grip") == ['Move { row: "e4", to: 3 }'], msgs("grip"))
     check("rows drops: ... e4 is last, with its three pages", (rows_after("grip") or [(None, None)])[-1] == ("e4", ["e11", "e3", "e9"]),
           rows_after("grip"))
+    # The pane's drag diagnostic (test-hooks builds; wrapper/mod.md,
+    # pane_test_hooks): samples of where the page was told the drags were,
+    # each logged with the pointer's place as GTK has it.
+    samples = [e["detail"] for e in ev if e["event"] == "drag-sample"]
+    drops = [s for s in samples if s["sample"]["event"] == "drop"]
+    check("rows drops: the drag diagnostic logged samples (a drop's among them), each with the pointer's own place",
+          bool(drops) and all(isinstance(s.get("native"), list) and len(s["native"]) == 2 for s in samples),
+          (len(samples), len(drops), samples[:2]))
+    print("rows drops: drag samples (page x, y; pointer x, y):",
+          [(s["sample"]["event"], round(s["sample"]["x"]), round(s["sample"]["y"]),
+            *[round(c) for c in s.get("native") or []]) for s in samples][:40])
     nav = nav_shape(read_nav(data))
     check(f"rows drops: navigator.toml (version {NAV_VERSION}) holds the rows as the pane last showed them",
           nav is not None and (read_nav(data) or {}).get("version") == NAV_VERSION

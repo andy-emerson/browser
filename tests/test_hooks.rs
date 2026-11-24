@@ -175,6 +175,8 @@ const HOOKS: &[&str] = &[
     "MAKO_TEST_FOLDER_CHOICE",
     // The pane's drag step and its script (main.md, `pane_drag`).
     "pane-drag",
+    // The pane's drag diagnostic and its samples (wrapper/mod.md, `pane_test_hooks`).
+    "drag-sample",
 ];
 
 fn contains(hay: &[u8], needle: &str) -> bool {

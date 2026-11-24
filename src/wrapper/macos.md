@@ -5370,6 +5370,32 @@ pub fn has_keyboard(view: &WebView) -> bool {
 }
 ```
 
+In a test-hooks build, `pointer_in` says where the pointer is in a
+view's own coordinates, in points from its top left, as AppKit has it
+(`NSEvent.mouseLocation`, on the screen from its bottom left, moved into
+the view's window and then the view, flipped unless the view is), for the
+pane's drag diagnostic (`mod.md`, `pane_test_hooks`), beside where the
+page is told a drag is. None when the view is in no window. Unchecked on
+a Mac.
+
+```rust
+#[cfg(feature = "test-hooks")]
+pub fn pointer_in(view: &WebView) -> Option<(f64, f64)> {
+    let webview: Retained<WKWebView> = Retained::into_super(view.webview());
+    let mouse: NSPoint = unsafe { msg_send![objc2::class!(NSEvent), mouseLocation] };
+    let window: *mut AnyObject = unsafe { msg_send![&*webview, window] };
+    if window.is_null() {
+        return None;
+    }
+    let in_window: NSPoint = unsafe { msg_send![window, convertPointFromScreen: mouse] };
+    let nil: *mut AnyObject = std::ptr::null_mut();
+    let at: NSPoint = unsafe { msg_send![&*webview, convertPoint: in_window, fromView: nil] };
+    let flipped: bool = unsafe { msg_send![&*webview, isFlipped] };
+    let bounds: NSRect = unsafe { msg_send![&*webview, bounds] };
+    Some((at.x, if flipped { at.y } else { bounds.size.height - at.y }))
+}
+```
+
 ### The box
 
 The box is a fixed width, as tall as what it holds, and put in the
