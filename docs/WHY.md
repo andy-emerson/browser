@@ -66,7 +66,7 @@ Where the platforms differ, a question can get a different answer on each platfo
 | **Simplicity** | The root: only the things | Focusing on the one thing keeps the code small, with fewer bugs, and easier to build and maintain. | The Simplicity tree | Through Minimalism and Familiarity, and directly D3, D5, D13, D27, D28, D31, D52, D55, D57, D58, D61, D62, D63, D71, D72, D73, D74, D80, D81, D84, D85, D86, D91, D93, D94, D98, D103, D105, D106, D107, D108, D109, D110, D111, D115, D116, D117, D119, D120, D121, D124, D125, D129, D132, D134, D135, D137, D138, D140, D144, D146, D149, D150, D158, D163, D164, D166, D168, D173, D175, D179, D180, D181, D182, D185, D186, D188, D192, D193, D195 |
 | **Security** | The root: all of the things | Keep the trusted from being corrupted by the untrusted. | The Security tree | Through Trust |
 | **Minimalism** | Simplicity | Build less: nothing the project doesn't need, and nothing before the milestone that needs it. | Drop it, Defer it | D6, D15, D16, D18, D19, D20, D22, D36, D42, D43, D47, D49, D50, D51, D54, D59, D64, D65, D72, D75, D79, D80, D89, D104, D109, D118, D126, D130, D131, D142, D172, D181, D188 |
-| **Familiarity** | Simplicity | Do what people expect. Developers don't invent anything new, and users don't learn anything new. | Meet expectations | D12, D17, D20, D27, D30, D32, D35, D38, D39, D40, D41, D45, D53, D56, D66, D76, D77, D78, D83, D87, D88, D90, D94, D95, D96, D97, D98, D99, D100, D101, D102, D104, D105, D112, D113, D114, D118, D121, D122, D123, D126, D128, D131, D136, D139, D141, D142, D143, D144, D145, D158, D159, D160, D161, D164, D166, D167, D168, D169, D170, D171, D172, D174, D176, D177, D178, D179, D180, D183, D188, D190, D192, D193, D194. Made against it: D42, D127, D189 |
+| **Familiarity** | Simplicity | Do what people expect. Developers don't invent anything new, and users don't learn anything new. | Meet expectations | D12, D17, D20, D27, D30, D32, D35, D38, D39, D40, D41, D45, D53, D56, D66, D76, D77, D78, D83, D87, D88, D90, D94, D95, D96, D97, D98, D99, D100, D101, D102, D104, D105, D112, D113, D114, D118, D121, D122, D123, D126, D128, D131, D136, D139, D141, D142, D143, D144, D145, D158, D159, D160, D161, D164, D166, D167, D168, D169, D170, D171, D172, D174, D176, D177, D178, D179, D180, D183, D188, D190, D192, D193, D194, D198. Made against it: D42, D127, D189 |
 | **Trust** | Simplicity and Security | Rely on trusted parts to do their job, without rebuilding or second-guessing them. Where we must do the job ourselves, we're asking the user to trust our code instead, so we earn that trust and say plainly what remains. | Let it do its job, Leave it alone, Keep it apart, Harden it | D1, D2, D3, D7, D8, D9, D11, D12, D18, D19, D20, D21, D28, D30, D36, D44, D45, D46, D47, D48, D49, D50, D58, D60, D65, D66, D67, D68, D69, D70, D75, D76, D77, D82, D86, D87, D88, D93, D97, D102, D103, D106, D107, D110, D111, D158, D160, D162, D167, D170, D182, D183, D191, D195. Made against it: D92; D184 (an exception to D7, to be revisited after its test) |
 
 **Familiarity applied to the engine** (the Human, 2026-11-10): the engine's own behaviour is what people expect, because the browsers built on it behave that way. So it's where every feature starts. We depart from it only to optimize for the niche, which the engine isn't built for, or where it proves insufficient, and say why. Evidence: D20's list of what is left to WebKit, D45, D66, D76, D87, D95, D96, D99, D100, D101, D102, D159, D174, D189, D197. Made against it, for loaded pages: D97; for our dialogs on Linux: D114 as changed (one rule on both systems, over WebKitGTK's own box).
@@ -873,7 +873,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Strategy:** Let it do its job (the engine's full screen); the refusal is ours.
 - **Principles:** Trust, Familiarity.
 - **Known gap:** Before macOS 13 nothing reports full screen, so nothing refuses an unfocused page's request (B33; macOS 13 is the minimum, D155).
-- **Status:** built on `m5/fsfix2`, not yet merged (`HOW.md`).
+- **Status:** merged (`1886189`, 2026-11-24); its checks are in `HOW.md`.
 - **Reopen trigger:** The engine starts limiting full screen to the focused view itself, or gains a public way to refuse a request before the page is in.
 
 ### D78. A typed address without a scheme gets `http://` when its host is local
@@ -1769,6 +1769,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Principles:** Simplicity.
 - **Reopen trigger:** A doesn't work as well as hoped in use; B is the next option.
 - **As built (approved by the Human, 2026-11-23):** the window's minimum width goes from 480 to 500, so the content keeps its 200 px beside the 300 px pane.
+- **Changed by:** D198 (the minimum width becomes 600 px, built in M6).
 ### D182. Untrusted sign-ins go as cookies do (amends D167, D152)
 - **Question:** T18 kept a sign-in typed in a sign-in box until quit, apart by trust (Q24). D167, written after it, clears untrusted state at the first of the row closing, quitting and a flip. An untrusted sign-in was answered automatically in any later untrusted row, after its row closed and across a flip, which links sessions as a cookie does (M5's code review, R1).
 - **Options:** (a) forget them at the first of row close, quit and a flip, as D167 does for cookies; (b) keep "until quit" and record it as an exception to D167.
@@ -1868,6 +1869,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Why:** One window, and the familiar form for each: a settings page, a panel for what is read and closed.
 - **Principles:** Simplicity, Familiarity, Minimalism.
 - **Changes:** D180.
+- **Changed by:** D198 (Settings becomes a panel from a bar button, built in M6).
 
 ### D189. The find bar's count
 - **Question:** Chrome, Firefox and Epiphany show "2 of 3". WebKitGTK's found-text gives a count only, and WebKit moves the page's selection itself, so a position we count can disagree with where the engine is (it did, in tests). macOS's find gives no count.
@@ -1944,3 +1946,12 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Decision** (the Agent's default, reversed by evidence, approved by the Human, 2026-11-23): it is shown, as any dialog is. Ending each new dialog at once made a page that alerts in a loop spin both processes with nothing shown, and Reload still couldn't go. Each press of Reload ends one more.
 - **Principles:** Familiarity applied to the engine.
 - **Changes:** D159.
+
+### D198. Settings on the bar, as a panel (G34; amends D181, D188)
+- **Question:** Settings is a page in a row of its own, reachable only from the menus (D188). On the Mac (request 75, 2026-11-24) the Human found it unfamiliar. Where should Settings live?
+- **Options:** (a) keep Settings a page reachable from the menus only; (b) an entry in the launcher; (c) a dialog; (d) a bar button with a panel like the downloads panel (D172).
+- **Decision** (the Human, 2026-11-24): (d). Settings is a bar button beside Downloads, opening a downloads-style panel, on both systems. ⌘, (Ctrl+, on Linux) and the menus' Settings… open the same panel. The window's minimum width becomes 600 px, replacing D181's 500 px. Both are built in M6.
+- **Why:** A button on the bar with a panel is a familiar place and pattern, the same as Downloads beside it. It is reachable without the menus, and ⌘, and the menus open the same panel, so there is one Settings. Over (a): it is reachable without the menus. Over (b) and (c): the bar's panel is the place and pattern Mako already uses for Downloads.
+- **Principles:** Familiarity.
+- **Changes:** D181 (the minimum width), D188 (the settings page).
+- **Reopen trigger:** The panel can't hold the settings without scrolling at 600 px.

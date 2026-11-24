@@ -621,7 +621,7 @@ Run this first on a Mac: if any of it fails, the rest of the check waits for the
 | 34 | Both | Click the left page, then the right page. | The page clicked last is focused: the bar shows its address, and it alone has the grey outline; the other page isn't dimmed (D176). |
 | 35 | Both | Click into the text field on the right page and type. Press Tab six times and type again. Try a page's own `window.focus()` too, if you have a page that calls it. | Linux: all the text goes to the right page; Tab never moves the keys to the left page, the bar or the pane. macOS: the focus hold isn't built (B31): note where the keys go. |
 | 36 | Both | With the right page focused, click Back, Forward and Reload. | Each acts on the right page only. |
-| 37 | Linux | Drag the divider between the pages left and right, well over each page. Then try with the right mouse button. | Both pages follow the pointer, and neither gets narrower than its minimum. The right button does nothing. (macOS: there is no divider; a pair stays 50/50.) |
+| 37 | Both | Drag the divider between the pages left and right, well over each page. Then try with the right mouse button. | Both pages follow the pointer, and neither gets narrower than its minimum. The right button does nothing. macOS: the resize cursor shows over the divider. |
 | 38 | Linux | Click New, which adds a second row (a launcher). Then select the pair's row again. | The divider is back at 50/50. |
 | 39 | Both | Look at the pills, without hovering. | Every pill shows its close button all the time, not only on hover (M5 VP-P1). A running page shows a dot. |
 | 40 | Both | Drag the terminal's row by its grip above the pair's row. | The rows change places. |
@@ -676,7 +676,7 @@ Run this first on a Mac: if any of it fails, the rest of the check waits for the
 | 69 | Both | Open `localhost:8000/popup.html`. Click the link; go back to the pop-ups row and click the window.open button. Then click "window.open in 10 seconds" and wait. | The link and the button each open "Arrived" as a new row right after the pop-ups row, shown and focused at once (D126). No window of its own opens. The late one opens nothing and the page says "refused": only a click opens a page (D96). No banner or notice (D109). |
 | 70 | Both | On the pop-ups row, click "window.open() with no address", then "window.open('')". | Each opens a new row right after, with an empty page. It is a web page, never the launcher: its pill doesn't read "New" and "Launcher", the field doesn't open for typing, and the bar shows no launcher hint (M5 UB-P1). macOS: note the address the field shows for each (WebKit gives the address itself), and anything odd; a crash here is wry failing on an empty address. |
 | 71 | Both | On the test index, click "download". | `file.bin` is saved in your Downloads folder, and listed under the Downloads button (step 90). No notice (D94). |
-| 72 | Both | Open `localhost:8000/mic.html` and click both buttons. | Linux: "refused: NotAllowedError" for each, and no prompt (the engine refuses; prompts are M6). macOS: there is no fake device to test with (D75), so try both with real devices attached; with no handler set, wry may grant them (B21), so the page may say "GRANTED", or macOS may ask for access. Before calling a failure a bug, look in System Settings › Privacy & Security › Microphone and Camera. Record what happens. |
+| 72 | Both | Open `localhost:8000/mic.html` and click both buttons. | Linux: "refused: NotAllowedError" for each, and no prompt (the engine refuses; prompts are M6). macOS: there is no fake device to test with (D75), so try both with real devices attached; with no handler set, wry may grant them (B21), so the page may say "GRANTED", or macOS may ask for access. Record what happens; step 221 repeats this with access granted. |
 
 ### The terminal
 
@@ -977,6 +977,13 @@ macOS keys are given. On Linux read ⌘ as Ctrl, except: Back and Forward are Al
 | 217 | macOS | Open each menu: Mako, File, Edit, View, History, Window, Help. In Help, type `zoom`. Open Window. | The items D180 lists, each with its key, greyed where it doesn't apply (Zoom, Find, Print on a terminal; Home on the launcher unless Home is set). Help's search finds View ▸ Zoom In. Window lists Mako's window and has Next Row, Previous Row, Bring All to Front. No Show Tab Bar or tab items anywhere. |
 | 218 | Linux | Click ☰. Use Up, Down, Home, End, Return, Escape. | A grey menu under ☰ in sections, each item with its key, greyed where it doesn't apply; the keys move and choose; Escape closes it and gives ☰ the keyboard back. |
 | 219 | macOS | In Settings tick Option as Meta. In a terminal press Option-B and Option-F after typing words. | With it on, Option moves by word as the shell's Meta; off, Option types the Mac's characters (∫, ƒ). |
+
+### From M5's review
+
+| # | On | Do | Expect |
+|---|---|---|---|
+| 220 | Both | Pair `localhost:8000/fullscreen.html` with another page. Click "Full screen in 1 second", then at once click the other page, press ⌘L (Ctrl+L), and type `exam`; wait 2 seconds and type `ple`. | Nothing goes full screen, and the main window doesn't (D77). The address field stays open the whole time and reads `example`: none of the typing is lost. The full-screen page may briefly show full screen beginning and ending. |
+| 221 | macOS | In System Settings › Privacy & Security, turn Camera and Microphone on for Mako (the build you run). If Mako isn't listed there (macOS lists only apps that have asked), note it, and do the rest anyway. Restart Mako, open `localhost:8000/mic.html`, and click both buttons. | Each says "refused: …" or "no access: …", never "GRANTED", and the menu bar shows no camera or microphone in use: the page gets no access (B21). |
 
 ### A known limitation
 

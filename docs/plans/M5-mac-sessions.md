@@ -1,4 +1,4 @@
-# M5 part 1: the Agent's record of the Mac sessions
+# M5: the Agent's record of the Mac sessions
 
 ## Mac session 2026-11-21 evening (debug app, build at session start)
 - 180/181 sleep: PASS (wake trigger, both due, helper 8s, installed).
@@ -139,3 +139,102 @@
 - MAKO_START_URL checks with a fresh data folder: `https://no-such-host.invalid/` → error page "This site can't be reached / The site's server couldn't be found"; `http://127.0.0.1:59999/` → NSURLErrorDomain -1004, error page "Couldn't connect to the server".
 - F10: `https://self-signed.badssl.com/` and `https://expired.badssl.com/` → "This page couldn't be loaded / A TLS error caused the secure connection to fail." (-1200), not "This connection isn't private".
 - O13: `http://127.0.0.1:9/` → WebKit loads about:blank, no failure callback, nothing shown.
+
+## 2026-11-22 night: the Human's in-person steps (merge build fdd276a+)
+- 65 (video full screen): pass. F11: on entering full screen, the bar's area stays reserved (empty) until full screen is reached, then goes: two visible stages.
+- 131 (file drop under an alert): pass; log `drag-on-dialog-shield`.
+- 134 (Force Touch): unchecked, no Force Touch trackpad.
+- 137 (NTLM): unchecked, no server.
+- 201 (VoiceOver): not yet run.
+- O12: not reproduced: each click on New opened one launcher (e143, e145, e147, about 1 s apart).
+- 201 (VoiceOver, via System Settings): VoiceOver reads the bar as "You are currently on a group…"; the Back button isn't announced as a button by its name, and interacting (Ctrl-Opt-Shift-Down) did nothing. F12.
+- The Human approved the sidebar icon for the rows-pane button (D180).
+
+## 2026-11-22 night: Claude's steps on the merge build (computer use and scripts)
+- 203 (old data folder): PASS. `untitled-browser` (2 rows) → `org.makobrowser.mako`, moved once (`data-folder-moved`), rows shown, no notice.
+- 176: block lists compiled and installed in 9 s on the Mac mini (109,333 blocking, 24,338 hiding).
+- 165: PASS (quit by AppleScript during the compile helper's run: no helper left; block-lists held no downloaded list).
+- 200: PASS for TERM, INT, HUP after a page loaded (exit 0, saved, `quit` logged, title in the file); a TERM at once, before the handler is installed, exits 143 (the default action).
+- 159: PASS by keys in Wikipedia's search field (⌘A, ⌘C, ⌘X, ⌘Z, ⇧⌘Z, ⌘V); the Edit menu lists Undo, Redo, Cut, Copy, Paste, Select All and macOS's own four; Select All from the menu works (the tool refuses clipboard items from the menu).
+- 161: PASS. ⌘C copies a terminal selection; ⌘V waits at the prompt; a zero-width-space paste shows `echo hi` with no notice; ⌘A and ⌘Z do nothing visible.
+- O16: after choosing Terminal in a launcher, nothing had the keyboard (the tool reported no focused element) until the terminal was clicked.
+- Not doable by the tool: drags from other apps (TextEdit text drags didn't start with synthetic input): 53, 132, 142, 143, 148, 149, 152, 156. Left for the Human or later: 50 (real sign-in), 66, 85, 86, 125, 133, 150, 151, 163, 166, 168, 169 and 171 (both change with part 2's bar and rows), 188, 202.
+
+## 2026-11-22 night: the Human's drag steps
+- 156: PASS.
+- 149, 148, 53 (text), 152: not run: TextEdit text drags didn't start for the Human.
+- 143: web and data links PASS; blob as expected; O17: "a file link" dragged onto the launcher did nothing (expected the refusal page).
+- 142: folder alone PASS (Refuse(Folder), launcher stays, notice). F15: folder + pixel.svg: the notice "This can't be opened here" is set and then cleared at once as pixel.svg loads (seq 38→39), so the folder's refusal isn't shown. Apps (Preview, Safari, Clock): Refuse(Folder) and the notice icon set; the Human saw "nothing happen" (the notice icon is easy to miss). No Back after a refused drop: the launcher never left (expected).
+- 53: a link and pixel.svg dropped on the pane or a terminal: nothing happens.
+- F14: clicking the right page's pill of a pair shows the left page's address in the bar.
+- 132: not yet (dialogs.html mistyped as dialog.html: 404).
+- 149 (with press-and-hold): PASS. 148: PASS ("Got: no files text: example.com"). 53: text onto a terminal: nothing happens. 152: PASS.
+- 132: the alert shows well under a second, before a drag can be started; the page keeps loading (by design). First half not checkable by hand that way.
+- 166: ⌘Q (AppleScript quit): one exit save after the page's own saves, no `quit` line: PASS. kill -TERM: saved, but `quit` logged twice, 1.2 s apart (O18). Window close: not run (osascript lacks assistive access).
+- 85: PASS (exit in the only terminal: the empty view, no new terminal; New → Terminal works).
+- 163 (launcher and pane, ⌘C/⌘V): no beep loop, no crash: PASS (full-screen part not run).
+- 151 (part): right-click on the field shows WebKit's text menu, with macOS's Look Up, Translate, "Search with DuckDuckGo", Writing Tools, Services and Share (O19: system items in our field's menu; Safari's field shows a similar set).
+- Note: the rows-drops-suite run on Linux was cut short by the Agent deleting /tmp/mako-it-* (22:26) and restarted.
+- The Human, 23:02, preview build (rows + bar): the bar's new order and rows of three work. The join marker (one dashed box) doesn't show where in the row the page will land: an insertion line added to T1.
+- F16: no divider on macOS: the code says "Not done on macOS" (a stub since M3); rows stay in equal shares. Being built (m5/macdivider).
+- F16 fixed: m5/macdivider 5cbbdd6 builds clean (cargo test, Clippy) on the Mac; the Human: the ↔ cursor shows and dragging resizes ("it works").
+- The Human, 00:04, preview of T1: reordering within a row fails moving right and into a pair's third place; the insertion line looks poor (wants a live preview); the two-tone outline only a little more visible; pills 2 and 3 have a ragged left border. Everything else confirmed.
+
+## 2026-11-23 ~00:30: T1 round 2 preview on the Mac (request 48; m5/merge + m5/active c9449c8)
+- Builds, cargo test, Clippy: clean (OutlineView, underPageBackgroundColor compiled first time).
+- Adaptive outline: example.com in dark mode → grey 0.8 (light); Wikipedia (light) → 0.35 (dark), from the log's `outline` events.
+- Live preview while dragging: joining a pair shows the row rearranged with the lifted pill; drop makes it real. Moving a page right within its row: works. Dropping into a pair's third place: works. Pill borders even in a row of three.
+
+## 2026-11-23 ~00:40: m5/bugs e852842 on the Mac (request 49)
+- Builds, cargo test, Clippy: clean.
+- F10 fixed: self-signed, expired and wrong-host badssl.com pages each show "This connection isn't private / Refused: the site's certificate isn't valid".
+- O18 not reproduced: a SIGTERM after a page loaded logs one "quit", exit 0. The earlier double came from the Agent's step-166 script (its "close" run was killed and the next run started at once).
+- O17: engine behaviour on both systems (WebKit won't start a drag of a file: link out of an http page); manual-check step 143/144's expectation for the file link to be corrected.
+- F11: no fix yet; the cause needs timing logs on the Mac (which full screen: the Human's step 65 was a video's own full screen).
+
+## 2026-11-23 ~02:00: the merge with T1 (9e450d5) built on the Mac (request 54)
+- Builds, cargo test, Clippy: clean. The Mac's screen then locked, so the on-screen checks (O16: typing into a new terminal without a click; the outline and pane on the merged build) wait for the Human. The running Mako Debug is an older build: quit and reopen it.
+
+## 2026-11-23 ~02:45: m5/favicons on the Mac (requests 56, 58–61)
+- First builds failed: a `Fetch` name clash (fixed by the writer: `IconFetch`), then a `&str`/`String` mismatch and a moved `address` (fixed by the Agent, 2 commits). Then clean: builds, cargo test, Clippy.
+- B3 works on the Mac: untrusted runs of Wikipedia and GitHub each logged a `page-icon` (648 and 716 bytes, PNG); example.com none (placeholder). No icon files in the data folder.
+
+## 2026-11-23 ~03:00: m5/favicons round 2 on the Mac (requests 63–65)
+- 63: builds, cargo test, Clippy clean; then Mako crashed (exit 134) at the first page load: NSInvalidArgumentException '-[WKWebpagePreferences copyWithZone:]: unrecognized selector' in IconFetch::start (WKWebpagePreferences can't be copied). Fixed by the Agent: new preferences instead (ea…, pushed).
+- 65: builds, cargo test, Clippy clean; then the run of Wikipedia stalled right after the load started (log stops at 10:01:49 UTC, `ipc-dropped`; no commit, MAKO_EXIT_AFTER_MS never fired), and the loop is stuck waiting on it. Cause unknown (the icon code runs only after a load ends; the screen was locked). The Human: Ctrl-C the loop and restart it; then run that Mako again by hand to see whether it hangs.
+- Request 65's stall, by reading (the T8 round-2 reviewer, unchecked): no icon code runs before a load ends and nothing in it blocks the main thread, so the icon code is unlikely to be the cause; the locked screen (App Nap throttling the web process, and tao's timer the timed exit depends on) fits better. To tell on the Mac: rerun with the screen unlocked; if it stalls, `sample <pid>` during the stall.
+
+## 2026-11-23 ~07:55: the merged build on the Mac (requests 66, 67)
+- 66: builds and signs clean (all of the night's unbuilt macOS code: keys, favicons, find/zoom/print, Home, settings, menus); `cargo test` 429 passed, 1 failed (a settings test used /proc, absent on macOS); Clippy 1.96 three style warnings. Fixed; 67: builds, `cargo test` and Clippy clean.
+- The Human, 08:11, on 67: favicons appear once a row's page is shown (example.com has none; launchers and terminals none): as designed. Drag and drop in the rows pane is wrong: moving left within a row never works; dropping into a row's first or second place mostly fails while the last place works; the new-row marker shows where a drop doesn't land (he had to go two rows lower); dragging out only works to the very bottom; the rows shift up mid-drag when the source row empties. The log shows failed drops sent no message at all (the pane's own drop logic). Under diagnosis; the Human asks whether to rebuild it from scratch.
+
+## 2026-11-23 23:xx: request 73, the Agent's own checks (computer control, background)
+- O16 (B83): PASS. After choosing Terminal in a launcher, typing reached the new terminal with no click.
+- Help ▸ Keyboard Shortcuts: PASS once the find bar was not focused. Panel lists every menu command with its key, centred on the window.
+- History ▸ Clear Browsing Data… (215): panel shows the three choices + Cancel/Clear. Cancelled (no data cleared — Human's profile).
+- Settings (212): opens as a page in a new row. Home address set to en.wikipedia.org → stored as https://en.wikipedia.org/ → Home button opens it. Restored to empty ("New (the launcher)"). Default zoom, Downloads Choose…, Option as Meta, block lists shown; not changed.
+- Bar order (211): sidebar, back, forward, reload, Home, + , field, shield, downloads. PASS.
+- RETRACTED, not a bug (was: find bar steals focus from panels): with the find bar focused, a menu command that opens a panel (Clear Browsing Data, Keyboard Shortcuts) opens it and closes it within ~30 ms. debug.log: command → find-focus → popup open → popup-focus → find-focus → popup null. Find bar retakes focus, panel closes on blur. Not yet fixed.
+- Keys via menu (209 partial): Window ▸ Previous Row selected the previous row; View ▸ Hide Rows / Show Rows work. PASS.
+- Favicons (213): Wikipedia rows show the Wikipedia favicon; github row shows GitHub's. PASS (seen).
+- Stopped at ~23:58: the Human began using the window (window-focused, + clicked, row selected), so the Agent stopped driving it.
+- Not done by the Agent: 210 background opens (needs ⌘-click), 219 Option as Meta (terminal typing), 208 outline, 214 real sign-ins.
+- Retraction: the full unfiltered log shows `window-focused false` ~25 ms after each panel opened, and every close followed one. The Agent's background-control tool makes the window key for an instant, then hands key back to the front app. Mako closes panels when its window loses key status, as designed. The find bar was coincidental: panels that opened while the window was already not key stayed open. No code change. Branch m5/findfocus deleted unused.
+
+## 2026-11-24 00:16: request 75 (m5/merge 49c1453+docs + m5/fsfix2 42d8b9d, unmerged build), the Human
+- "Looks good, works well" (drag and full screen as tried). Specific steps not itemised.
+- Settings feels unfamiliar: its own viewer in a row, reachable only from a menu. Open design question raised (button? launcher? dialog?).
+
+## 2026-11-24 00:51: request 76 (1886189, the merge of D77's amendment), the Human
+- YouTube full screen (65): works as before; Esc leaves.
+- F11 / B67 STILL SEEN: entering full screen first fills the screen less its top strip, then jumps to true full screen. The F11 fix (in code since the review fixes) does not remove it on the Mac. B67 stays open.
+- 01:16 request 77 frames log (YouTube, e34): at state 1 and WillEnterFullScreen, view and WebKit's window already 3440x1440, window not yet in full-screen mode, contentLayoutRect 1408 tall, view top safe-area inset 32 pt; at DidEnterFullScreen (~0.5 s later) inset 0. Cause of B67: the view's top safe-area inset (menu bar) during the entry animation.
+
+## 2026-11-24 morning (request 78's build, m5/f11 on 1886189)
+- Request 78 (01:24 MST): both apps build; `cargo test` 508 passed, 0 failed, 3 ignored; Clippy passes.
+- Step 65 / B67 (the Human): YouTube full screen in one stage, flush after Esc, the same on a second entry; main window apparently unmoved. Log: obscured_top 0 at every event of both entries; view_safe_top 32 until DidEnterFullScreen; main window frame (1120,433,1200,832) after each exit.
+- Keyboard after refusal (the Agent, full-screen control, real key events):
+  - Shown, focused page; button "in 1 second", then ⌘L and typing: the page stays the focused page (focus e18), so it is let in (Asked, Entered) as D77 allows. Not a refusal case.
+  - Pair (fullscreen.html | github): button, click the other page (focus e5), ⌘L, "exam", 2 s, "ple": the page reports "refused: TypeError"; no full-screen event reached the browser (WebKit refused it itself before entry); nothing went full screen; the field stayed open and read "example". Step 64's expectation holds on this build.
+  - Hidden page (button, then ⌃⇧Tab to the previous row, ⌘L, typing): the page never asked within the test (no full-screen event); the field read "example".
+  - Observed, not diagnosed: twice a click on a pane row ~0.2 s after a click in the page was not received (no pane-message); a click on the other page of a pair 0.28 s after was. May be the tool's timing.
