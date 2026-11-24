@@ -368,8 +368,8 @@ impl Divider {
 
 `wrapper/mod.md` hands over a content view's builder, the downloads to follow, `opener`, given for a new page a page
 opened, `nav`, the view's navigator, `trusted`, the trust switch as the
-view is made (for the sign-in passwords kept until quit, apart by trust,
-under "Dialogs"), `navigate`, which judges every navigation,
+view is made (for the sign-in passwords kept, by trust, under
+"Dialogs"), `navigate`, which judges every navigation,
 `behind`, which opens a link in the background, and `on_link`, which
 logs a link's action (all under "Navigations"), `judge`, how a download chosen from
 the link menu is judged (under "Downloading from the link menu"), and `on_failed`, what to do when the main frame's load fails, given the
@@ -3008,8 +3008,8 @@ enum Reply {
 - a prompt answers its field (`webkit_script_dialog_prompt_set_text`, then
   `close`), or, cancelled, nothing is set and the page gets `null`;
 - a sign-in answers a credential made from its two fields
-  (`webkit_authentication_request_authenticate`), which is also kept until
-  quit (`SignInKey::keep`), or, cancelled,
+  (`webkit_authentication_request_authenticate`), which is also kept
+  (`SignInKey::keep`), or, cancelled,
   no credential: the load goes on without one and the server's own 401
   page shows, as WebKit's own Cancel does (`WebKitAuthenticationDialog.cpp`).
 
@@ -3021,9 +3021,9 @@ untrusted view's store is its own and goes with it (D46, D126); a
 trusted view's is the saved store all trusted views share (D167, "The
 saved store"), so WebKit's copy of a trusted sign-in reaches every
 trusted page until quit, and a clear of cookies doesn't end it. The
-browser keeps it beyond the view too, until quit, or for a trusted
-sign-in until such a clear (M5
-T18, G28; "Kept until quit", below).
+browser keeps it too: a trusted one beyond the view, until quit or such
+a clear; an untrusted one as long as the view's store (M5 T18, R1;
+"Kept", below).
 
 ```rust
 impl Reply {
@@ -3213,20 +3213,25 @@ fn is_sign_in(request: &webkit2gtk::AuthenticationRequest) -> bool {
 }
 ```
 
-**Kept until quit** (M5 T18, as on macOS). A name and password entered in
-a sign-in box are used again for the same server and realm until the
-browser quits, in any view, and are never written anywhere, except that
-clearing cookies forgets the trusted ones (`forget_sign_ins`, below). An
-untrusted view's site-data store is its own and goes with it (D46), so
-WebKit's own keeping (ForSession) ends with the view; a trusted view's
-is the shared saved store's (D167), so WebKit's keeping lasts until quit
-for every trusted view. Mako's own keeping covers both kinds of view.
-`SignInKey` is what a password is for, as a protection space is on
-macOS: the server's protocol, host and port, its realm, the sign-in
-scheme, and whether it is a proxy, read from WebKit's request; and the
-trust of the view that was asked (`Dialogs`' `trusted`, which never
-changes in a living view, D154). A trusted view's sign-ins and an
-untrusted view's are kept apart (Q24's default, as on macOS).
+**Kept** (M5 T18; the review's R1): a name and password entered in a
+sign-in box are used again for the same server and realm, with no box,
+by the rule written once for both systems (`mod.md`, "The kept
+sign-ins"): a trusted view's until quit, in any trusted view, but that
+clearing cookies forgets them; an untrusted view's only on its own
+store, and so at the first of its row closing, quit and a flip, as its
+cookies go. They are never written anywhere. WebKit's own keeping
+(ForSession) is the view's store's: an untrusted view's goes with it
+(D46), a trusted view's is the shared saved store's (D167) and lasts
+until quit for every trusted view.
+
+What is kept here is the key and the credential. The key's protection
+space (`Space`) is read from WebKit's request: the server's protocol,
+host and port, its realm, the sign-in scheme, and whether it is a proxy.
+Where it may be answered is the view's trust (`Dialogs`' `trusted`, which
+never changes in a living view, D154) and, untrusted, its store: the
+view's WebKit context (`Store`, held weakly), an untrusted view's own
+(wry makes an ephemeral one for each), which a pop-up built on its
+opener shares (WebKitGTK's related view).
 
 Within one view, WebKit also sends a password it has been given before
 any box, on its own (ruled by the Human, 2026-11-21, F5: kept as
@@ -3235,19 +3240,13 @@ copy in the view's store and attaches it, without waiting to be asked,
 to every request whose path is in the signed-in page's folder or below,
 whatever realm that page's server names: signed in at `/auth`, a first
 request to `/auth-strict` on the same server carries it. So "for that
-server and realm" is what our keeping (`KEPT_SIGN_INS`) means across
-views; inside one view WebKit's own goes further, within the one
-server. Seen at M5's Mac session of 2026-11-21 (F5); no test here holds
-it, on either system.
-
-`KEPT_SIGN_INS` holds them, for the browser's run: a thread-local list,
-since every request and every answer comes on the main thread, and
-nothing else reads it. It is never saved, and goes with the process.
+server and realm" is what our keeping means across views; inside one
+view WebKit's own goes further, within the one server. Seen at M5's Mac
+session of 2026-11-21 (F5); no test here holds it, on either system.
 
 ```rust
 #[derive(Clone, PartialEq)]
-struct SignInKey {
-    trusted: bool,
+struct Space {
     protocol: Option<String>,
     host: Option<String>,
     port: u32,
@@ -3255,107 +3254,85 @@ struct SignInKey {
     scheme: webkit2gtk::AuthenticationScheme,
     proxy: bool,
 }
-```
 
-```rust
-struct KeptSignIn {
-    key: SignInKey,
-    name: String,
-    password: String,
+type Store = glib::WeakRef<webkit2gtk::WebContext>;
+type SignInKey = super::SignInKey<Space, Store>;
+
+impl super::SignInSpace for Space {
+    fn same_as(&self, other: &Self) -> bool {
+        self == other
+    }
 }
-```
 
-```rust
+impl super::SignInStore for Store {
+    fn alive(&self) -> bool {
+        self.upgrade().is_some()
+    }
+
+    fn same_as(&self, other: &Self) -> bool {
+        matches!((self.upgrade(), other.upgrade()), (Some(a), Some(b)) if a == b)
+    }
+}
+
 thread_local! {
-    static KEPT_SIGN_INS: RefCell<Vec<KeptSignIn>> = const { RefCell::new(Vec::new()) };
+    static KEPT_SIGN_INS: super::KeptSignIns<Space, Store, (String, String)> = const { super::KeptSignIns::new() };
 }
 ```
 
-`of` is a request's key in a view of trust `trusted`; `keep` keeps a name
-and password the user gave in a box, in place of any kept before; `kept`
-finds them; `forget` drops them.
+`sign_in_key` is a request's key in `webview`, of trust `trusted`; `keep`
+keeps a name and password the user gave in a box; `answer_from_kept` is
+the credential the request is answered with, if one is kept (`mod.md`'s
+`answer`): a request that comes after a failure (WebKit's `is_retry`)
+is taken as the kept one's failure if WebKit proposes that very
+credential, or none (then which one failed can't be told).
+`forget_sign_ins` is `mod.md`'s `forget`, for the saved store's clear
+("The saved store"). WebKit's own copy of a sign-in for the session is
+not ours to forget, and stays until quit (the coordinator's option C,
+2026-11-23, following F5: kept as WebKit does it), so every trusted page
+meeting the same protection space, a view made after the clear
+included, is still sent the credentials, with no box: a documented
+limit on Linux, which `clear-data` checks as it is.
 
 ```rust
+fn sign_in_key(request: &webkit2gtk::AuthenticationRequest, webview: &webkit2gtk::WebView, trusted: bool) -> SignInKey {
+    use webkit2gtk::{AuthenticationRequestExt, WebViewExt};
+    let text = |s: Option<glib::GString>| s.map(|s| s.to_string());
+    let holder = if trusted {
+        super::SignInHolder::Trusted
+    } else {
+        super::SignInHolder::Untrusted(webview.context().map(|c| c.downgrade()).unwrap_or_default())
+    };
+    let space = Space {
+        protocol: request.security_origin().and_then(|o| text(o.protocol())),
+        host: text(request.host()),
+        port: request.port(),
+        realm: text(request.realm()),
+        scheme: request.scheme(),
+        proxy: request.is_for_proxy(),
+    };
+    super::SignInKey { holder, space }
+}
+
 impl SignInKey {
-    fn of(request: &webkit2gtk::AuthenticationRequest, trusted: bool) -> SignInKey {
-        use webkit2gtk::AuthenticationRequestExt;
-        let text = |s: Option<glib::GString>| s.map(|s| s.to_string());
-        SignInKey {
-            trusted,
-            protocol: request.security_origin().and_then(|o| text(o.protocol())),
-            host: text(request.host()),
-            port: request.port(),
-            realm: text(request.realm()),
-            scheme: request.scheme(),
-            proxy: request.is_for_proxy(),
-        }
+    fn keep(self, name: &str, password: &str) {
+        KEPT_SIGN_INS.with(|k| k.keep(self, (name.to_string(), password.to_string())));
     }
 
-    fn keep(&self, name: &str, password: &str) {
-        KEPT_SIGN_INS.with_borrow_mut(|all| {
-            all.retain(|k| k.key != *self);
-            all.push(KeptSignIn { key: self.clone(), name: name.to_string(), password: password.to_string() });
-        });
-    }
-
-    fn kept(&self) -> Option<(String, String)> {
-        KEPT_SIGN_INS.with_borrow(|all| all.iter().find(|k| k.key == *self).map(|k| (k.name.clone(), k.password.clone())))
-    }
-
-    fn forget(&self) {
-        KEPT_SIGN_INS.with_borrow_mut(|all| all.retain(|k| k.key != *self));
-    }
-}
-```
-
-`forget_sign_ins` forgets every kept sign-in of one trust: the trusted
-ones when the saved store's cookies are cleared (D180, "The saved
-store"). It logs how many it forgot and how many of that trust are left
-(`sign-ins-forgotten`), for the `clear-data` scenario. WebKit's own copy
-of a sign-in for the session is not ours to forget, and stays until quit
-(the coordinator's option C, 2026-11-23, following F5: kept as WebKit
-does it), so every trusted page meeting the same protection space, a
-view made after
-the clear included, is still sent the credentials, with no box: a
-documented limit on Linux, which `clear-data` checks as it is.
-
-```rust
-pub fn forget_sign_ins(trusted: bool) {
-    let (forgotten, left) = KEPT_SIGN_INS.with_borrow_mut(|all| {
-        let before = all.len();
-        all.retain(|k| k.key.trusted != trusted);
-        (before - all.len(), all.iter().filter(|k| k.key.trusted == trusted).count())
-    });
-    crate::testlog::event!("sign-ins-forgotten", { "trusted": trusted, "forgotten": forgotten, "left": left });
-}
-```
-
-`answer_from_kept` is the credential a request is answered with, with no
-box, if one is kept for its key. A request that comes after a failure
-(the server refused what it was given: WebKit's `is_retry`) is not
-answered from the kept one if WebKit proposes that very credential, or
-none (then which one failed can't be told): the kept one is forgotten and
-the box is shown. So a refusal is never answered from the kept password
-twice running, and can't loop. A failure that proposes another credential
-(one WebKit held for the view from before) is answered with the kept one,
-once: if that fails too, the next request proposes it. A password typed in
-a box is kept as it is given, before the server has answered, so a wrong
-one is kept, refused, forgotten, and the box shows again.
-
-```rust
-impl SignInKey {
     fn answer_from_kept(&self, request: &webkit2gtk::AuthenticationRequest) -> Option<webkit2gtk::Credential> {
         use webkit2gtk::AuthenticationRequestExt;
-        let (name, password) = self.kept()?;
-        let proposes_kept = |mut c: webkit2gtk::Credential| {
-            c.username().is_some_and(|u| u == name.as_str()) && c.password().is_some_and(|p| p == password.as_str())
+        let failed = |(name, password): &(String, String)| {
+            let proposes_kept = |mut c: webkit2gtk::Credential| {
+                c.username().is_some_and(|u| u == name.as_str()) && c.password().is_some_and(|p| p == password.as_str())
+            };
+            request.is_retry() && request.proposed_credential().is_none_or(proposes_kept)
         };
-        if request.is_retry() && request.proposed_credential().is_none_or(proposes_kept) {
-            self.forget();
-            return None;
-        }
+        let (name, password) = KEPT_SIGN_INS.with(|k| k.answer(self, failed))?;
         Some(webkit2gtk::Credential::new(&name, &password, webkit2gtk::CredentialPersistence::ForSession))
     }
+}
+
+pub fn forget_sign_ins(trusted: bool) {
+    KEPT_SIGN_INS.with(|k| k.forget(trusted));
 }
 ```
 
@@ -3483,10 +3460,10 @@ fn watch_dialogs(view: &WebView, fixed: &gtk::Fixed, trusted: bool) {
         true
     });
     let me = Rc::downgrade(&dialogs);
-    webview.connect_authenticate(move |_, request| {
+    webview.connect_authenticate(move |webview, request| {
         use webkit2gtk::AuthenticationRequestExt;
         let Some(dialogs) = me.upgrade().filter(|_| is_sign_in(request)) else { return false };
-        let key = SignInKey::of(request, dialogs.trusted);
+        let key = sign_in_key(request, webview, dialogs.trusted);
         if let Some(credential) = key.answer_from_kept(request) {
             authenticate(request, Some(&credential));
             return true;

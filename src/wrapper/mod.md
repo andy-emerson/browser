@@ -1028,8 +1028,8 @@ read on each system.
 The platform builds the view with the
 downloads to follow it for, `opener` for a new page a page opened (D126,
 below), the navigator, in which the platform marks an address dropped on
-the page (below), the view's trust, for the sign-in passwords kept
-until quit, apart by trust (`macos.md`, "The sign-in box"; `linux.md`,
+the page (below), the view's trust, for the sign-in passwords kept by
+trust ("The kept sign-ins", below; `macos.md`, "The sign-in box"; `linux.md`,
 "Dialogs"), how a download chosen from the link menu is judged
 (on Linux WebKit starts it without asking the navigation hook, B61; on
 macOS WebKit's own item does nothing, D160): as a navigation is (`allowed`, below),
@@ -1505,6 +1505,141 @@ fn allowed(to: &ViewSender, url: String) -> bool {
             to.send(ViewEvent::Refused(reason.notice()));
             false
         }
+    }
+}
+```
+
+### The kept sign-ins
+
+A name and password typed in a page's sign-in box (HTTP Basic or
+Digest) are kept in memory, never written, and answer the next request
+for the same protection space with no box (M5 T18): the server's
+protocol, host and port, its realm, the sign-in scheme, and whether it
+is a proxy, which each platform reads from its engine (`linux.md`,
+"Dialogs"; `macos.md`, "The sign-in box"). How long, and where they may
+be answered, is the switch's (G28), as for cookies (D167; the Human's
+ruling R1 at M5's review, 2026-11-23):
+
+- **Trusted**, until quit, in any trusted view, as Safari keeps one
+  entered without "Remember", but that clearing cookies forgets them
+  (`forget`, D180).
+- **Untrusted**, only in the views on the store of the view that was
+  asked: its own, and a page it opened, which shares it (D126). They go
+  with the store, so at the first of its row closing, the browser
+  quitting and a flip of the switch, as its cookies do. A kept one whose
+  store has ended is never answered, and is dropped at the next keep,
+  answer or clear.
+
+A trusted view's sign-ins and an untrusted view's are kept apart (Q24):
+no decision says a password typed in one mode is used in the other.
+
+This is the one copy of the rule. The platforms give a key
+(`SignInKey`): where it may be answered (`SignInHolder`: trusted, or the
+untrusted store, held weakly, `SignInStore`) and its protection space
+(`SignInSpace`); and they keep the list (`KeptSignIns`, theirs a
+thread-local, since every request and every answer comes on the main
+thread). Each keeps its own credential type.
+
+```rust
+enum SignInHolder<S> {
+    Trusted,
+    Untrusted(S),
+}
+
+trait SignInSpace {
+    fn same_as(&self, other: &Self) -> bool;
+}
+
+trait SignInStore {
+    fn alive(&self) -> bool;
+    fn same_as(&self, other: &Self) -> bool;
+}
+
+struct SignInKey<P, S> {
+    holder: SignInHolder<S>,
+    space: P,
+}
+
+impl<P: SignInSpace, S: SignInStore> SignInKey<P, S> {
+    fn is(&self, other: &Self) -> bool {
+        self.space.same_as(&other.space)
+            && match (&self.holder, &other.holder) {
+                (SignInHolder::Trusted, SignInHolder::Trusted) => true,
+                (SignInHolder::Untrusted(a), SignInHolder::Untrusted(b)) => a.alive() && a.same_as(b),
+                _ => false,
+            }
+    }
+
+    fn trusted(&self) -> bool {
+        matches!(self.holder, SignInHolder::Trusted)
+    }
+
+    fn lives(&self) -> bool {
+        match &self.holder {
+            SignInHolder::Trusted => true,
+            SignInHolder::Untrusted(store) => store.alive(),
+        }
+    }
+}
+
+struct KeptSignIns<P, S, C> {
+    all: RefCell<Vec<(SignInKey<P, S>, C)>>,
+}
+```
+
+`keep` keeps a credential the user gave in a box for its key, in place
+of any kept before. `answer` is the credential a request is answered
+with, with no box, if one is kept for its key. A request that comes
+after a failure of the kept one (the server refused it: the password was
+changed, or the name has no access), which the platform tells from what
+its engine proposes (`failed`), is not answered from it: the kept one is
+forgotten and the box is shown. So a refusal is never answered from the
+kept one twice running, and can't loop. A password typed in a box is
+kept as it is given, before the server has answered, so a wrong one is
+kept, refused, forgotten, and the box shows again.
+
+`forget` forgets every kept sign-in of one trust: the trusted ones when
+the saved store's cookies are cleared. It logs how many it forgot and how
+many a view of that trust could still be answered from, read again after
+(`sign-ins-forgotten`'s `left`), for the `clear-data` scenario.
+
+```rust
+impl<P: SignInSpace, S: SignInStore, C: Clone> KeptSignIns<P, S, C> {
+    const fn new() -> Self {
+        KeptSignIns { all: RefCell::new(Vec::new()) }
+    }
+
+    fn keep(&self, key: SignInKey<P, S>, credential: C) {
+        let mut all = self.all.borrow_mut();
+        all.retain(|(k, _)| k.lives() && !k.is(&key));
+        all.push((key, credential));
+    }
+
+    fn answer(&self, key: &SignInKey<P, S>, failed: impl FnOnce(&C) -> bool) -> Option<C> {
+        let mut all = self.all.borrow_mut();
+        all.retain(|(k, _)| k.lives());
+        let at = all.iter().position(|(k, _)| k.is(key))?;
+        if failed(&all[at].1) {
+            all.remove(at);
+            return None;
+        }
+        Some(all[at].1.clone())
+    }
+
+    fn answerable(&self, trusted: bool) -> usize {
+        self.all.borrow().iter().filter(|(k, _)| k.lives() && k.trusted() == trusted).count()
+    }
+
+    fn forget(&self, trusted: bool) {
+        let forgotten = {
+            let mut all = self.all.borrow_mut();
+            all.retain(|(k, _)| k.lives());
+            let before = all.len();
+            all.retain(|(k, _)| k.trusted() != trusted);
+            before - all.len()
+        };
+        let left = self.answerable(trusted);
+        crate::testlog::event!("sign-ins-forgotten", { "trusted": trusted, "forgotten": forgotten, "left": left });
     }
 }
 ```

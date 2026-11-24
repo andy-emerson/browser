@@ -1641,8 +1641,7 @@ def scenario_dialog_box():
     dialog_box_greys_run()
     dialog_box_leave_run()
     dialog_box_process_end_run()
-    dialog_box_kept_password_run()
-    dialog_box_wrong_password_run()
+
 
 
 def dialog_parts(after):
@@ -2303,11 +2302,12 @@ def dialog_box_process_end_run():
 
 
 def dialog_box_kept_password_run():
-    """M5 T18 on Linux: a password lasts until quit, beyond its view. Two
-    rows, each a link to /auth. In e2, the user signs in; e2's page is
-    closed (its view, and its site-data store, go); then e4's page, a new
-    view, follows its link: the server gets the password, and no box is
-    drawn."""
+    """M5 T18 on Linux, trusted: a password lasts until quit, beyond its
+    view. Two rows, each a link to /auth, the switch flipped to trusted
+    first. In e2, the user signs in; e2's page is closed (its view goes);
+    then e4's page, a new view, follows its link: the server gets the
+    password, and no box is drawn. (Untrusted, the review's R1 ruling:
+    dialog_box_untrusted_sign_in_run.)"""
     reset_server_log()
     data = WORK / f"dialog-box-{time.time_ns()}"
     link = "https://public.test:8443/link?to=/auth"
@@ -2316,6 +2316,9 @@ def dialog_box_kept_password_run():
     want = "Basic dWItdXNlcjp1Yi1wYXNz"
 
     def drive(st):
+        if not (bar_ready() and flip(st, True)):
+            return
+        seen["trusted"] = True
         wid = select_e2(st)
         if not wid:
             return
@@ -2323,10 +2326,7 @@ def dialog_box_kept_password_run():
         xdo("mousemove", "--window", wid, *map(str, DR_MID), "click", "1")
         if not dialog_box_event(t, "sign-in"):
             return
-        xdo("type", "ub-user")
-        xdo("key", "Tab")
-        xdo("type", "ub-pass")
-        xdo("key", "Return")
+        sign_in_typed()
         seen["first"] = wait_server(lambda p: p == "/auth", "the first sign-in", after=t) and \
             finished("https://public.test:8443/auth", after=t)
         tc = time.time()
@@ -2345,14 +2345,106 @@ def dialog_box_kept_password_run():
                                     alive=CURRENT.get("proc"))
         seen["loaded"] = finished("https://public.test:8443/auth", after=t2)
     steps_run(None, drive, data_dir=data)
-    label = "dialog box: a password kept until quit"
-    check(f"{label}: control: the user signed in in e2, and e2's page was closed",
-          bool(seen.get("first")) and bool(seen.get("closed")))
+    label = "dialog box: a trusted password kept until quit"
+    check(f"{label}: control: trusted, the user signed in in e2, and e2's page was closed",
+          bool(seen.get("trusted")) and bool(seen.get("first")) and bool(seen.get("closed")))
     t2 = seen.get("t2")
     boxes = [e for e in events(CURRENT.get("log")) if t2 and e["event"] == "dialog-box" and e["t"] >= t2]
     check(f"{label}: another view's request for the same realm is answered with it: the server gets it, the page loads",
           bool(seen.get("second")) and seen["second"]["auth"] == want and bool(seen.get("loaded")), seen.get("second"))
     check(f"{label}: ... and no box is drawn for it", bool(t2) and boxes == [], boxes)
+
+
+def scenario_sign_ins():
+    """M5 T18 and the review's R1: what is kept of a sign-in typed in the
+    box. Trusted, until quit, beyond its view; untrusted, until its row
+    closes or the switch flips; a refused one is forgotten at once."""
+    dialog_box_kept_password_run()
+    dialog_box_untrusted_sign_in_run()
+    dialog_box_wrong_password_run()
+
+
+def sign_in_typed():
+    """Types /auth's name and password into the sign-in box shown, and OKs it."""
+    xdo("type", "ub-user")
+    xdo("key", "Tab")
+    xdo("type", "ub-pass")
+    xdo("key", "Return")
+
+
+def dialog_box_untrusted_sign_in_run():
+    """The review's R1, as the Human ruled it (2026-11-23): a password typed
+    in an untrusted view is forgotten at the first of its row closing, the
+    browser quitting and a flip to trusted, as an untrusted page's cookies
+    are (D167). Two rows, each a link to /auth, untrusted. In e2, the user
+    signs in; e2's page is closed; e4's page follows its link: the box is
+    asked for again, and nothing is sent before it. The user signs in
+    there (e4's page is now /auth; on the code before the ruling it is
+    answered with no box, and the run goes on). Then the switch is flipped to trusted
+    and back: e4's page, in a new view, loads /auth again, and the box is
+    asked for once more, with nothing sent before it. Fails on the code
+    before the ruling, which answered both from the password kept until
+    quit."""
+    reset_server_log()
+    data = WORK / f"dialog-box-{time.time_ns()}"
+    link = "https://public.test:8443/link?to=/auth"
+    write_rows(data, [("e2", ("e1", link, "page"), None), ("e4", ("e3", link, "page"), None)])
+    seen = {}
+
+    def drive(st):
+        wid = select_e2(st)
+        if not wid:
+            return
+        t = time.time()
+        xdo("mousemove", "--window", wid, *map(str, DR_MID), "click", "1")
+        if not dialog_box_event(t, "sign-in"):
+            return
+        sign_in_typed()
+        seen["first"] = wait_server(lambda p: p == "/auth", "the first sign-in", after=t) and \
+            finished("https://public.test:8443/auth", after=t)
+        tc = time.time()
+        if not handled(st, "pane", {"type": "close", "page": "e1"}) or \
+                not logged(is_event("entry-stopped", entry="e1"), "e2's page closed, its view stopped", after=tc):
+            return
+        seen["closed"] = True
+        ts = time.time()
+        if not handled(st, "pane", {"type": "select", "row": "e4"}) or \
+                not logged(loaded("e3"), "e4's page loaded", after=ts):
+            return
+        t2 = seen["t2"] = time.time()
+        xdo("mousemove", "--window", wid, *map(str, DR_MID), "click", "1")
+        seen["closed box"] = dialog_box_event(t2, "sign-in")
+        if seen["closed box"]:
+            sign_in_typed()
+        # Asked or not, e4's page is now signed in, and the flip is tried.
+        seen["again"] = wait_until(lambda: next((x for x in server_log() if x["path"] == "/auth" and x["auth"]
+                                                 and x["t"] >= t2), None), "e4's sign-in", alive=CURRENT.get("proc")) \
+            and finished("https://public.test:8443/auth", after=t2)
+        if not (seen["again"] and flip(st, True)):
+            return
+        back = flip(st, False)
+        if not back:
+            return
+        t3 = seen["t3"] = back["t"]
+        seen["flipped box"] = dialog_box_event(t3, "sign-in")
+        seen["t4"] = time.time()
+        xdo("key", "Escape")
+    steps_run(None, drive, data_dir=data)
+    label = "dialog box: an untrusted password forgotten (R1, D167)"
+    check(f"{label}: control: the user signed in in e2, and e2's page was closed",
+          bool(seen.get("first")) and bool(seen.get("closed")))
+    t2, t3, t4 = seen.get("t2"), seen.get("t3"), seen.get("t4")
+    box = seen.get("closed box")
+    sent = [x["auth"] for x in server_log() if t2 and box and x["path"] == "/auth" and x["auth"] and t2 <= x["t"] < box["t"]]
+    check(f"{label}: after its row closed, another view's request for the same realm asks again, the box drawn",
+          bool(box), box and box["detail"])
+    check(f"{label}: ... and the password isn't sent before it", bool(box) and sent == [], sent)
+    check(f"{label}: control: e4's page signed in", bool(seen.get("again")))
+    box = seen.get("flipped box")
+    sent = [x["auth"] for x in server_log() if t3 and t4 and x["path"] == "/auth" and x["auth"] and t3 <= x["t"] < t4]
+    check(f"{label}: after a flip to trusted and back, e4's page, loaded again, asks again, the box drawn",
+          bool(box), box and box["detail"])
+    check(f"{label}: ... and the password isn't sent before it", bool(box) and sent == [], sent)
 
 
 def dialog_box_wrong_password_run():
@@ -24132,7 +24224,7 @@ def scenario_clear_data():
     tc = g.get("cleared") and g["cleared"]["t"]
     forgot = [e["detail"] for e in ev if e["event"] == "sign-ins-forgotten" and tc and e["t"] <= tc]
     check(f"{label}: clearing cookies empties the browser's own kept trusted sign-ins (sign-ins-forgotten: "
-          "some forgotten, none left)",
+          "some forgotten, and none left, as read again after the clear)",
           len(forgot) == 1 and forgot[0]["trusted"] is True and forgot[0]["forgotten"] >= 1 and forgot[0]["left"] == 0,
           forgot)
     asked = g.get("asked after") or []
@@ -25025,6 +25117,7 @@ SCENARIOS = {
     "dialogs": scenario_dialogs,
     "dialog-reload": scenario_dialog_reload,
     "dialog-box": scenario_dialog_box,
+    "sign-ins": scenario_sign_ins,
     "dialog-hidden-row": scenario_dialog_hidden_row,
     "close-self": scenario_close_self,
     "local-network": scenario_local_network_guard,

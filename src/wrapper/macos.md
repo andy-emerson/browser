@@ -578,9 +578,9 @@ click opened a page. So each content view has it turned off, as Linux has
 it by default. (A pop-up's view has its own copy of the preferences,
 above, so it is turned off in that copy too.)
 
-The view's trust (`trusted`) is for the sign-in passwords kept until
-quit, apart by trust ("The sign-in box", M5 T18), as Linux keeps them
-(`linux.md`, "Dialogs").
+The view's trust (`trusted`) is for the sign-in passwords kept, by
+trust ("The sign-in box", M5 T18, R1), by the rule both systems share
+(`mod.md`, "The kept sign-ins").
 
 ```rust
 #[allow(clippy::too_many_arguments)]
@@ -3652,7 +3652,7 @@ define_class!(
             if !is_sign_in(challenge) {
                 return done.call((NSURLSessionAuthChallengeDisposition::PerformDefaultHandling, std::ptr::null_mut()));
             }
-            let key = SignInKey { trusted: self.ivars().trusted, space: challenge.protectionSpace() };
+            let key = sign_in_key(webview, self.ivars().trusted, challenge);
             if let Some(kept) = key.answer_from_kept(challenge) {
                 return done.call((NSURLSessionAuthChallengeDisposition::UseCredential, Retained::as_ptr(&kept) as *mut NSURLCredential));
             }
@@ -4210,13 +4210,13 @@ enum Reply {
 whether OK was pressed; a prompt answers its field, or `null` if
 cancelled; a sign-in answers a credential made from its two fields.
 
-A sign-in's name and password are kept until the browser quits, in its
-memory only, never on disk (M5 T18, the Human's ruling; G28: "kept in
-memory only until quit in both modes for now"; saving them is M6), as
-Safari keeps one entered without "Remember": the browser keeps the
-credential for its protection space, and answers that space's next
-challenge from it, in any view, before a box is shown (`SignInKey`,
-under "The sign-in box"). The credential also has persistence
+A sign-in's name and password are kept in the browser's memory only,
+never on disk (M5 T18; saving them is M6): a trusted one until quit, an
+untrusted one as long as its view's store (the review's R1). The browser
+keeps the credential for its protection space, and answers that space's
+next challenge from it, in a view of the same trust (untrusted, on the
+same store), before a box is shown (`SignInKey`, under "The sign-in
+box"). The credential also has persistence
 ForSession, so WebKit keeps a copy in the view's own site-data store, in
 memory, and the page's own requests (its images, a reload) don't each
 ask: WebKit's copy goes with the view (a trust flip, D154, or a row
@@ -5506,22 +5506,23 @@ fn is_sign_in(challenge: &NSURLAuthenticationChallenge) -> bool {
 }
 ```
 
-**Kept until quit** (M5 T18). A name and password entered in a sign-in
-box are used again for the same protection space until the browser
-quits, as Safari does with one entered without "Remember", and are
+**Kept** (M5 T18; the review's R1): a name and password entered in a
+sign-in box are used again for the same protection space, with no box,
+by the rule written once for both systems (`mod.md`, "The kept
+sign-ins"): a trusted view's until quit, in any trusted view, as Safari
+does with one entered without "Remember", but that clearing cookies
+forgets them; an untrusted view's only on its own store, and so at the
+first of its row closing, quit and a flip, as its cookies go. They are
 never written anywhere. A protection space is Foundation's own name for
 what a credential is for: the server's protocol, host and port, its
 realm, the sign-in method, and whether it is a proxy
-(`NSURLProtectionSpace`, compared with its own `isEqual:`). `SignInKey`
-is a challenge's space, with the trust of the view that was asked
-(`FrontDelegate`'s `trusted`, which never changes in a living view,
-D154). A trusted view's sign-ins and an untrusted view's are kept apart:
-trust decides what a page may keep (G28; M6 will save a trusted mode's
-passwords and not an untrusted one's), no decision says that a password
-entered in one mode is used in the other, and apart is the narrower
-choice (to the Human, M5 T18). So a page that signed in, its view ended
-by a flip of the switch, asks once more in the other mode, and not again
-in either until quit.
+(`NSURLProtectionSpace`, compared with its own `isEqual:`). Where it may
+be answered is the view's trust (`FrontDelegate`'s `trusted`, which
+never changes in a living view, D154) and, untrusted, its store: the
+view's configuration's website data store (held weakly), an untrusted
+view's own, non-persistent one, which a page it opened is given with the
+configuration WebKit hands for it (unchecked on a Mac: that the pop-up's
+store is the same object).
 
 Within one view, WebKit also sends a password it has been given before
 any box, on its own (ruled by the Human, 2026-11-21, F5: kept as
@@ -5530,103 +5531,75 @@ copy in the view's store and attaches it, without waiting to be asked,
 to every request whose path is in the signed-in page's folder or below,
 whatever realm that page's server names: signed in at `/auth`, a first
 request to `/auth-strict` on the same server carries it. So "for that
-server and realm" is what our keeping (`KEPT_SIGN_INS`) means across
-views; inside one view WebKit's own goes further, within the one
-server. Seen on macOS at M5's Mac session of 2026-11-21 (step 121) and
-probed on Linux (WebKitGTK 2.52.6).
-
-`KEPT_SIGN_INS` holds them, for the browser's run: a thread-local list,
-since every challenge and every answer comes on the main thread, and
-nothing else ever reads it. It is never saved, and goes with the process.
+server and realm" is what our keeping means across views; inside one
+view WebKit's own goes further, within the one server. Seen on macOS at
+M5's Mac session of 2026-11-21 (step 121) and probed on Linux (WebKitGTK
+2.52.6).
 
 ```rust
-struct SignInKey {
-    trusted: bool,
-    space: Retained<NSURLProtectionSpace>,
+type DataStore = objc2::rc::Weak<AnyObject>;
+type SignInKey = super::SignInKey<Retained<NSURLProtectionSpace>, DataStore>;
+
+impl super::SignInSpace for Retained<NSURLProtectionSpace> {
+    fn same_as(&self, other: &Self) -> bool {
+        let other: &AnyObject = other;
+        self.isEqual(Some(other))
+    }
 }
 
-struct KeptSignIn {
-    trusted: bool,
-    space: Retained<NSURLProtectionSpace>,
-    credential: Retained<NSURLCredential>,
+impl super::SignInStore for DataStore {
+    fn alive(&self) -> bool {
+        self.load().is_some()
+    }
+
+    fn same_as(&self, other: &Self) -> bool {
+        matches!((self.load(), other.load()), (Some(a), Some(b)) if Retained::as_ptr(&a) == Retained::as_ptr(&b))
+    }
 }
 
 thread_local! {
-    static KEPT_SIGN_INS: RefCell<Vec<KeptSignIn>> = const { RefCell::new(Vec::new()) };
+    static KEPT_SIGN_INS: super::KeptSignIns<Retained<NSURLProtectionSpace>, DataStore, Retained<NSURLCredential>> =
+        const { super::KeptSignIns::new() };
 }
 ```
 
-`keep` keeps a credential the user gave in a box for its key, in place
-of any kept before; `kept` finds it; `forget` drops it.
+`sign_in_key` is a challenge's key in `webview`, of trust `trusted`;
+`keep` keeps a credential the user gave in a box; `answer_from_kept` is
+the credential the challenge is answered with, if one is kept (`mod.md`'s
+`answer`): a challenge after a failure (WebKit counts them,
+`previousFailureCount`) is taken as the kept one's failure if WebKit
+proposes that very credential, or none, and then the box is shown, the
+name filled in. `forget_sign_ins` is `mod.md`'s `forget`, for the saved
+store's clear. Whether WebKit's own session copy of a sign-in survives
+the clear on macOS is unchecked.
 
 ```rust
+fn sign_in_key(webview: &WKWebView, trusted: bool, challenge: &NSURLAuthenticationChallenge) -> SignInKey {
+    let holder = if trusted {
+        super::SignInHolder::Trusted
+    } else {
+        let configuration: Retained<AnyObject> = unsafe { msg_send![webview, configuration] };
+        let store: Retained<AnyObject> = unsafe { msg_send![&*configuration, websiteDataStore] };
+        super::SignInHolder::Untrusted(objc2::rc::Weak::from_retained(&store))
+    };
+    super::SignInKey { holder, space: challenge.protectionSpace() }
+}
+
 impl SignInKey {
-    fn is(&self, kept: &KeptSignIn) -> bool {
-        let space: &AnyObject = &self.space;
-        kept.trusted == self.trusted && kept.space.isEqual(Some(space))
+    fn keep(self, credential: &NSURLCredential) {
+        KEPT_SIGN_INS.with(|k| k.keep(self, credential.retain()));
     }
 
-    fn keep(&self, credential: &NSURLCredential) {
-        KEPT_SIGN_INS.with_borrow_mut(|all| {
-            all.retain(|k| !self.is(k));
-            all.push(KeptSignIn { trusted: self.trusted, space: self.space.clone(), credential: credential.retain() });
-        });
-    }
-
-    fn kept(&self) -> Option<Retained<NSURLCredential>> {
-        KEPT_SIGN_INS.with_borrow(|all| all.iter().find(|k| self.is(k)).map(|k| k.credential.clone()))
-    }
-
-    fn forget(&self) {
-        KEPT_SIGN_INS.with_borrow_mut(|all| all.retain(|k| !self.is(k)));
-    }
-}
-```
-
-`forget_sign_ins` forgets every kept sign-in of one trust: the trusted
-ones when the saved store's cookies are cleared (D180, "The saved
-store"), logging how many it forgot and how many of that trust are left
-(`sign-ins-forgotten`), as on Linux. Whether WebKit's own session copy
-of a sign-in survives the clear on macOS is unchecked.
-
-```rust
-pub fn forget_sign_ins(trusted: bool) {
-    let (forgotten, left) = KEPT_SIGN_INS.with_borrow_mut(|all| {
-        let before = all.len();
-        all.retain(|k| k.trusted != trusted);
-        (before - all.len(), all.iter().filter(|k| k.trusted == trusted).count())
-    });
-    crate::testlog::event!("sign-ins-forgotten", { "trusted": trusted, "forgotten": forgotten, "left": left });
-}
-```
-
-`answer_from_kept` is the credential a challenge is answered with, with
-no box, if one is kept for its key. A challenge that comes after the
-kept credential failed (the server refused it: the password was changed,
-or the name has no access) is not answered from it: WebKit counts the
-failures (`previousFailureCount`) and proposes the credential that
-failed. Then the kept one is forgotten and the box is shown, the name
-filled in. A failure that proposes no credential at all is taken the
-same way, since which credential failed can't be told: so a refusal can
-never be answered from the kept one twice in a row, and never loops. A
-failure that proposes another credential (one WebKit held for the view
-from before) is answered with the kept one, once: if that fails too, the
-next challenge proposes it, and the box comes. A password typed in a box
-is kept as it is given, before the server has answered, so a wrong one
-is kept, refused, forgotten, and the box shows again.
-
-```rust
-impl SignInKey {
     fn answer_from_kept(&self, challenge: &NSURLAuthenticationChallenge) -> Option<Retained<NSURLCredential>> {
-        let kept = self.kept()?;
-        let failed = challenge.previousFailureCount() > 0
-            && challenge.proposedCredential().is_none_or(|p| same_credential(&p, &kept));
-        if failed {
-            self.forget();
-            return None;
-        }
-        Some(kept)
+        let failed = |kept: &Retained<NSURLCredential>| {
+            challenge.previousFailureCount() > 0 && challenge.proposedCredential().is_none_or(|p| same_credential(&p, kept))
+        };
+        KEPT_SIGN_INS.with(|k| k.answer(self, failed))
     }
+}
+
+pub fn forget_sign_ins(trusted: bool) {
+    KEPT_SIGN_INS.with(|k| k.forget(trusted));
 }
 
 fn same_credential(a: &NSURLCredential, b: &NSURLCredential) -> bool {

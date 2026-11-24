@@ -10,8 +10,9 @@ same name, through WebKit. These tests are the body of the `tests` module
 inside `wrapper`, so `super::*` is the wrapper, private items included.
 
 They were written for M4's mutation gaps (M5 T7): mutants of these three
-that no test noticed. Each test says which. One more tests what the bar
-does with a drop (`bar_drops`) without a window (below).
+that no test noticed. Each test says which. Others test what the bar
+does with a drop (`bar_drops`) without a window, the chosen downloads
+folder, and the kept sign-ins' rule (below).
 
 ```rust
 use super::*;
@@ -305,5 +306,88 @@ fn a_download_goes_to_the_folder_the_user_chose() {
     assert!(!path.starts_with(&gone), "a folder that is gone is passed over: {path:?}");
     set_downloads_folder(None);
     assert_ne!(downloads_folder().as_deref(), Some(gone.as_path()));
+}
+```
+
+## The kept sign-ins
+
+The rule both systems share (`KeptSignIns`, R1, D167), with a stand-in
+protection space (a number) and a stand-in store (a weak handle, alive
+while its owner is): a trusted sign-in is answered in any trusted view
+and never in an untrusted one; an untrusted one only on its own store,
+never on another's or in a trusted view, and not once its store has
+ended (its row closed, a flip, quit), when it is also dropped. Keeping a
+second one for the same key replaces the first. A request the platform
+says follows the kept one's failure isn't answered, and the kept one is
+forgotten. Clearing the trusted ones forgets those alone, and `left`
+reads what a trusted view could still be answered from. This fails if a
+sign-in reaches a view it is not kept for.
+
+```rust
+#[derive(PartialEq)]
+struct TestSpace(u8);
+
+impl SignInSpace for TestSpace {
+    fn same_as(&self, other: &Self) -> bool {
+        self == other
+    }
+}
+
+struct TestStore(std::rc::Weak<()>);
+
+impl SignInStore for TestStore {
+    fn alive(&self) -> bool {
+        self.0.upgrade().is_some()
+    }
+
+    fn same_as(&self, other: &Self) -> bool {
+        std::rc::Weak::ptr_eq(&self.0, &other.0)
+    }
+}
+
+fn trusted_key(space: u8) -> SignInKey<TestSpace, TestStore> {
+    SignInKey { holder: SignInHolder::Trusted, space: TestSpace(space) }
+}
+
+fn untrusted_key(space: u8, store: &Rc<()>) -> SignInKey<TestSpace, TestStore> {
+    SignInKey { holder: SignInHolder::Untrusted(TestStore(Rc::downgrade(store))), space: TestSpace(space) }
+}
+
+#[test]
+fn a_kept_sign_in_is_answered_only_where_its_trust_and_store_allow() {
+    let kept: KeptSignIns<TestSpace, TestStore, &str> = KeptSignIns::new();
+    let (a, b) = (Rc::new(()), Rc::new(()));
+    kept.keep(trusted_key(1), "trusted");
+    kept.keep(untrusted_key(1, &a), "a's");
+    let never = |_: &&str| false;
+    assert_eq!(kept.answer(&trusted_key(1), never), Some("trusted"), "any trusted view");
+    assert_eq!(kept.answer(&trusted_key(2), never), None, "another protection space");
+    assert_eq!(kept.answer(&untrusted_key(1, &a), never), Some("a's"), "its own store (a page it opened)");
+    assert_eq!(kept.answer(&untrusted_key(1, &b), never), None, "another untrusted store");
+    kept.keep(untrusted_key(1, &a), "a's again");
+    assert_eq!(kept.answer(&untrusted_key(1, &a), never), Some("a's again"), "kept in place of the first");
+    assert_eq!(kept.all.borrow().len(), 2);
+
+    drop(a);
+    let again = Rc::new(());
+    assert_eq!(kept.answer(&untrusted_key(1, &again), never), None, "its store ended: never answered");
+    assert_eq!(kept.all.borrow().len(), 1, "and dropped");
+
+    assert_eq!(kept.answer(&trusted_key(1), |c| *c == "trusted"), None, "its failure isn't answered from it");
+    assert_eq!(kept.answer(&trusted_key(1), never), None, "and it is forgotten");
+}
+
+#[test]
+fn clearing_forgets_the_trusted_sign_ins_only() {
+    let kept: KeptSignIns<TestSpace, TestStore, &str> = KeptSignIns::new();
+    let a = Rc::new(());
+    kept.keep(trusted_key(1), "one");
+    kept.keep(trusted_key(2), "two");
+    kept.keep(untrusted_key(1, &a), "a's");
+    assert_eq!(kept.answerable(true), 2, "control: two a trusted view could be answered from");
+    kept.forget(true);
+    assert_eq!(kept.answerable(true), 0);
+    assert_eq!(kept.answer(&trusted_key(1), |_| false), None);
+    assert_eq!(kept.answer(&untrusted_key(1, &a), |_| false), Some("a's"), "the untrusted one stays");
 }
 ```
