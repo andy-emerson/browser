@@ -2181,11 +2181,15 @@ supported (`document.fullscreenEnabled`): a page that reads it once, as
 it loads (YouTube's player seems to: inferred, unchecked), and is told no
 never offers full screen. The browser refuses a page that isn't the
 shown, focused page when it asks, by taking it straight out. WKWebView has
-no public way to refuse before the page is in, so the refusal comes when
-`fullscreenState` leaves 0 (below): `allow` is asked, and a refusal
-logged, once per request; the page is asked to leave (`exit_full_screen`,
-below) at each state of 1 or 2 until the state is back at 0, and nothing
-is reported as `Entered` or `Left`. Back at 0 the watch reports
+no public way to refuse before the page is in, so the refusal comes as
+`fullscreenState` shows the request (below). Each entry into 1 (entering),
+from whatever state, or into 2 straight from 0, is a request: `allow` is
+asked, and a refusal logged, once for each, whatever came of the request
+before it, so a page that WebKit takes from leaving (3) back to entering
+without passing 0 is asked about again. A refused page is asked to leave
+(`exit_full_screen`, below) at each state of 1 or 2 until the state is back
+at 0 or a new request is allowed, and nothing of the refusal is reported
+as `Entered` or `Left`. Back at 0 the watch reports
 `Refused`, and `main.rs` arranges the views again, since WebKit may have
 begun moving the view into its full-screen window: the refused view is
 placed where its row has it, and the keyboard is left where it is unless
@@ -2197,9 +2201,10 @@ taken out (a flash is possible).
 **Following the state.** WKWebView publishes `fullscreenState` (macOS 13
 and later, which the browser needs): 0 not full screen, 1 entering, 2 full screen, 3 leaving. It is
 followed with KVO, by an observer of the same class the address watch uses
-(`MakoUrlObserver`, below), which reports `Entered` when the state
-leaves 0 (entering or full screen) and `Left` when it is back to 0, for a
-page `allow` lets in; for a refused one, `Refused` when it is back to 0. From
+(`MakoUrlObserver`, below), which reports `Entered` at a request `allow`
+lets in and `Left` when the state is back to 0; for a refused page,
+`Refused` when it is back to 0. The watch keeps the last state it saw, to
+tell a request (above) from a later state of the same one. From
 the moment WebKit starts moving the page into its full-screen window until
 it has put it back, the page's view is WebKit's, and while it moves it is
 in no window at all; reporting the whole span keeps `main.rs` from placing

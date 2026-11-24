@@ -4187,7 +4187,8 @@ inferred, unchecked), and is told no never offers full screen.
 The browser refuses a page that isn't the shown, focused page when it
 asks. Neither engine has a public way to refuse before the page is in:
 WebKitGTK emits `enter-fullscreen` after the page is full screen, and on
-macOS the request shows only as WKWebView's `fullscreenState` leaves 0.
+macOS the request shows only as a change of WKWebView's `fullscreenState`
+(which changes are requests is in `wrapper/macos.md`).
 So the full-screen watch asks `may_full_screen` once per request, a page
 it doesn't name is logged as `full-screen-refused` and taken straight out
 of full screen (`Container::watch_full_screen`), and nothing of it is
