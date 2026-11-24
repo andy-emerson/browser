@@ -25083,7 +25083,11 @@ def scenario_settings_controls():
     opens the page; then, each by real input at its place on screen:
 
     1. Home: a click in the field, its text selected, an address typed and
-       Return: the page sends it, and it is taken and saved.
+       Return: the page sends it, and it is taken and saved. Then another
+       typed and left by Tab (the field's change event alone). Return is
+       sent by the page's Enter handler; WebKit also fires change on
+       Return, so that handler alone removed can't fail this (the change
+       handler removed fails the Tab check).
     2. Default zoom: a click on the select opens its list; Down and Return
        choose the next level, 110%: the page sends it, and it is taken.
     3. Check for updates now: a click: the page sends it, and the lists'
@@ -25142,6 +25146,16 @@ def scenario_settings_controls():
         s["home"] = message("Home", t)
         s["home state"] = settings_state(t, lambda d: d.get("home") == SETTINGS_HOME, "the home address taken")
         s["home saved"] = logged(is_event("settings-saved"), "settings.toml written", after=t)
+        # 1b. Home again, left by Tab (the field's change, with no Return).
+        t = time.time()
+        click(wid, at, rect("input#home"))
+        s["field focused again"] = focused_on(st, "input#home")
+        xdo("key", "ctrl+a")
+        xdo("type", "--delay", "15", SETTINGS_HOME + "-tab")  # --delay: input pacing, not a wait
+        xdo("key", "Tab")
+        s["home tab"] = message("Home", t)
+        s["home tab state"] = settings_state(t, lambda d: d.get("home") == SETTINGS_HOME + "-tab",
+                                             "the address left by Tab taken")
         # 2. The default zoom.
         t = time.time()
         click(wid, at, rect("select#zoom"))
@@ -25169,6 +25183,9 @@ def scenario_settings_controls():
     check(f"{label}: Home typed and Return: the page sends the address, which is taken and saved",
           bool(s.get("home")) and bool(s.get("home state")) and bool(s.get("home saved")),
           s.get("home") and s["home"]["detail"])
+    check(f"{label}: Home typed and left by Tab: the page sends the address (its change), which is taken",
+          s.get("field focused again") is True and bool(s.get("home tab")) and bool(s.get("home tab state")),
+          s.get("home tab") and s["home tab"]["detail"])
     check(f"{label}: the zoom chosen from its list: the page sends 110%, which is taken",
           bool(s.get("zoom")) and bool(s.get("zoom state")), s.get("zoom") and s["zoom"]["detail"])
     check(f"{label}: Check for updates now clicked: the page sends it, and the lists' check runs",
