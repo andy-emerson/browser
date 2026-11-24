@@ -26,8 +26,8 @@ after a press", the full-screen view following WebKit's window and the
 dialog shield following the view, the overlays' accessibility hits, the
 browser's own menus without web search, and the full-screen frames log)
 compiled on a Mac as of `a22de6d` (the record's request 78), `fix_insets`
-(under "Full screen") among them; `fix_insets` has not been run on a
-Mac's screen.
+(under "Full screen") among them; `fix_insets` has been run on a Mac's
+screen (request 78, 2026-11-24).
 
 The browser needs macOS 13 (Ventura) or later (D155): this file uses
 what macOS 13 has without asking whether it is there (the full-screen
@@ -2173,8 +2173,8 @@ the check below, telling `main.rs`, and the view's size and insets while
 it is in WebKit's window. The manual check's full-screen steps 59 to 61
 and 62's Esc passed on a Mac (M5's session of 2026-11-21) with an
 earlier refusal, which turned the setting off for pages without the
-focus; none of the Mac's full-screen steps has been run with the refusal
-below; 65 (a video's own full screen) has been run with `fix_insets`
+focus; with the refusal below, 64 passed (request 78's build,
+2026-11-24: WebKit refused the unfocused page itself, before entry); 65 (a video's own full screen) has been run with `fix_insets`
 (below; the record's request 78, 2026-11-24) and filled the screen in
 one stage, twice; and 62's switch to
 the main window and 66 have not been run at all.
@@ -2609,7 +2609,7 @@ back to the same frame after each exit. The log reads the view's pending
 value, so at the state-1 event 0 is by construction; that 32 or 1 never
 reached the page is seen on screen, not measured (a probe in the page
 recording `innerHeight` at each animation frame would measure it).
-Unchecked: macOS 14 and 15.
+Unchecked: macOS 13, 14 and 15.
 
 ```rust
 fn fix_insets(webview: &WKWebView) {

@@ -240,7 +240,7 @@ Open entries only. The closed line follows the table.
   - B66 (step 97, no crash).
 - **M5's own Mac finds, closed:**
   - F1, F4, F5, F8 and F9 (T25; passing 2026-11-22);
-  - B67 (F11: `m5/f11`, merged `2f3841d`; `fix_insets` in `949c361` sets the full-screen view's top obscured inset to 0). On the Human's screen, 2026-11-24 (request 78's build): one stage, flush after Esc, the same on a second entry; the debug log shows `obscured_top` 0 at every event of both entries, and the main window back at the same frame after each exit. Unchecked on macOS 14 and 15;
+  - B67 (F11: `m5/f11`, merged `2f3841d`; `fix_insets` in `949c361` sets the full-screen view's top obscured inset to 0). On the Human's screen, 2026-11-24 (request 78's build): one stage, flush after Esc, the same on a second entry; the debug log shows `obscured_top` 0 at every event of both entries, and the main window back at the same frame after each exit. Unchecked on macOS 13, 14 and 15;
   - F10 (checked 2026-11-23);
   - B83 (O16: the ready handoff, `a6366ec`, `882548b`; checked on the Mac by the Agent, before request 73);
   - F14 (T1, `37beb66`);

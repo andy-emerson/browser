@@ -1,6 +1,6 @@
 # Manual check
 
-One check for M1 to M4 and M5 part 1 together. It is what a person runs on macOS, and it can be run on Linux too. On Linux the automated suite (`tests/integration/run.py`) covers most of it already; this check is for what a person has to see or do, or what needs a real Mac, a real sleep and wake, or another app.
+One check for M1 to M5 together. It is what a person runs on macOS, and it can be run on Linux too. On Linux the automated suite (`tests/integration/run.py`) covers most of it already; this check is for what a person has to see or do, or what needs a real Mac, a real sleep and wake, or another app.
 
 Run the steps in order. Each step says which system it is for (**On**: Both, Linux or macOS): skip the rows that aren't for yours. A macOS row sits where it belongs in the order, so a Mac session runs from top to bottom without going back. Each step says what to do, what you should see, and the decision or ruling it checks. Write down every step that doesn't match, with what you saw instead. The latest results are in `HOW.md`.
 
