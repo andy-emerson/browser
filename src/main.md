@@ -3006,6 +3006,7 @@ impl Browser {
         self.appended(id, appended);
         self.maker.governing.borrow_mut().remove(id);
         self.backgrounds.remove(id);
+        self.full_screen_asked.remove(id);
         self.ui.set_icon(id, None);
         let was = self.running.remove(id);
         let typed_on_launcher = matches!(was, Some(Running::Launcher(_)))
