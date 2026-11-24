@@ -32,7 +32,7 @@ button { flex: none; display: flex; align-items: center; justify-content: center
   background: transparent; color: var(--muted); font: inherit; cursor: pointer; }
 /* The keyboard's focus ring in the text's grey, not the engine's accent. */
 button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-#list { position: relative; flex: 1; overflow-y: auto; padding: 8px 6px 12px; }
+#list { position: relative; flex: 1; overflow-y: scroll; padding: 8px 6px 12px; }
 .heading { padding: 10px 8px 4px; font-size: 12px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
 .row { position: relative; display: flex; align-items: center; min-height: 44px; margin-bottom: 2px; padding-right: 2px;
   border-radius: 8px; cursor: pointer; }
@@ -498,12 +498,14 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // top or bottom edge each move scrolls the list a little (no timer:
   // a pointer held still there doesn't scroll).
   function moved(x, y) {
-    drag.copy.style.left = `${x - drag.dx}px`;
-    drag.copy.style.top = `${y - drag.dy}px`;
     const l = list.getBoundingClientRect();
     if (y < l.top + 16) list.scrollTop -= 8;
     else if (y > l.bottom - 16) list.scrollTop += 8;
-    follow(x - drag.dx + drag.w / 2, y - drag.dy + drag.h / 2);
+    const page = drag.model.kind === "page";
+    const top = y - drag.dy;
+    follow(page ? x : x - drag.dx + drag.w / 2, top + drag.h / 2);
+    const w = page ? list.querySelector(".placeholder").getBoundingClientRect().width : drag.w;
+    Object.assign(drag.copy.style, { width: `${w}px`, left: `${page ? x - w / 2 : x - drag.dx}px`, top: `${top}px` });
   }
 
   // The copy and the pointer's capture go; the release's click is the drag's.
