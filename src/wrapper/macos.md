@@ -276,7 +276,17 @@ the bar's buttons or the page (M5's F12, where VoiceOver read the bar as
 unchecked). So each overlay answers an accessibility hit with the
 answer of the view under it at that point (`accessibility_below`): the
 shown sibling below it, in its superview, whose frame holds the point,
-or none. Unchecked on a Mac: all of it.
+or none; over a page with a dialog, the dialog's own panel (a native
+view inside the page's view, whose fields and buttons WebKit's own hit
+test, which answers for the page's content, could pass over) when the
+point is over it. And each overlay is taken out of the accessibility
+tree (`hidden_from_assistive`), so that an assistive app going through
+the window's elements one by one (VoiceOver's own keys) never meets it
+among the window's children. By reading, none of them was in that tree
+before (an `NSView` isn't an element by default, and these have no
+children to put there), so this makes explicit what was so already,
+and isn't expected to be F12's cause: the cause of its "a group" whose
+inside can't be reached is still not found by reading. Unchecked on a Mac: all of it.
 
 ```rust
 fn accessibility_below(own: &NSView, point: NSPoint) -> *mut AnyObject {
@@ -294,9 +304,34 @@ fn accessibility_below(own: &NSView, point: NSPoint) -> *mut AnyObject {
         let within = at.x >= f.origin.x && at.x < f.origin.x + f.size.width && at.y >= f.origin.y && at.y < f.origin.y + f.size.height;
         !s.isHidden() && within
     });
-    match under {
-        Some(view) => unsafe { msg_send![&**view, accessibilityHitTest: point] },
-        None => std::ptr::null_mut(),
+    let Some(view) = under else { return std::ptr::null_mut() };
+    if let Some(panel) = panel_of(view).filter(|p| !p.isHidden()) {
+        let on_panel = panel.convertPoint_fromView(in_window, None);
+        let b = panel.bounds();
+        let within = on_panel.x >= b.origin.x
+            && on_panel.x < b.origin.x + b.size.width
+            && on_panel.y >= b.origin.y
+            && on_panel.y < b.origin.y + b.size.height;
+        if within {
+            return unsafe { msg_send![&*panel, accessibilityHitTest: point] };
+        }
+    }
+    unsafe { msg_send![&**view, accessibilityHitTest: point] }
+}
+```
+
+`hidden_from_assistive` takes one of the overlays out of the
+accessibility tree: not an element (`setAccessibilityElement:` NO, an
+`NSView`'s default, said here so that no later default changes it), and
+hidden, with everything under it (`setAccessibilityHidden:` YES), so it
+is never one of its superview's accessibility children over the bar or
+a page.
+
+```rust
+fn hidden_from_assistive(view: &NSView) {
+    unsafe {
+        let _: () = msg_send![view, setAccessibilityElement: false];
+        let _: () = msg_send![view, setAccessibilityHidden: true];
     }
 }
 ```
@@ -340,6 +375,7 @@ impl OutlineView {
         let view = mtm.alloc::<OutlineView>().set_ivars(OutlineIvars { grey: Cell::new(mako::ui::OUTLINE_ON_LIGHT) });
         let view: Retained<OutlineView> = unsafe { msg_send![super(view), initWithFrame: NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0))] };
         view.setWantsLayer(true);
+        hidden_from_assistive(&view);
         view
     }
 }
@@ -1533,6 +1569,7 @@ fn take_natively(view: &WebView, takes: super::Drops) {
     let target: Retained<DropTarget> = unsafe { msg_send![super(target), initWithFrame: webview.frame()] };
     let types = unsafe { [NSPasteboardTypeURL, NSPasteboardTypeFileURL, NSPasteboardTypeString] };
     target.registerForDraggedTypes(&objc2_foundation::NSArray::from_slice(&types));
+    hidden_from_assistive(&target);
     let Some(over) = Over::lay(&webview, Retained::into_super(target)) else { return };
     let held = OverHeld::alloc().set_ivars(over);
     let held: Retained<OverHeld> = unsafe { msg_send![super(held), init] };
@@ -5114,6 +5151,7 @@ impl DragShield {
         let shield = mtm.alloc::<DragShield>().set_ivars(());
         let shield: Retained<DragShield> = unsafe { msg_send![super(shield), initWithFrame: webview.frame()] };
         shield.registerForDraggedTypes(&webview.registeredDraggedTypes());
+        hidden_from_assistive(&shield);
         Over::lay(webview, Retained::into_super(shield))
     }
 }
