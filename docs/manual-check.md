@@ -959,6 +959,25 @@ One script of ours, in a world of its own that pages can't see (D127, D132, D135
 | 206 | Both | On the same page, press ⌘= (Ctrl+=) three times, ⌘- once, then open a second row, look, and come back. Then ⌘0. Then flip the shield twice. | Each ⌘= makes the page larger, ⌘- smaller; the second row is at its own size; coming back keeps the first row's size; ⌘0 sets it back; the flips keep it. macOS: View's Zoom In greys at 300%, Zoom Out at 50%, Actual Size at 100%. |
 | 207 | Both | Press ⌘P (Ctrl+P). Cancel. macOS: press ⌘P twice quickly. | The system's print dialog (macOS: a sheet on the window) opens for the page; Cancel closes it and the page is as it was. macOS: only one sheet opens. In a terminal and in the launcher, ⌘P, ⌘F and the zoom keys do nothing Mako's own (macOS: the menu items greyed). |
 
+### The rest of M5 part 2 (T1–T4, T6–T9)
+
+macOS keys are given; on Linux read ⌘ as Ctrl (Home is Alt+Home there, and Settings Ctrl+,).
+
+| # | On | Do | Expect |
+|---|---|---|---|
+| 208 | Both | Open two rows, one a pair. Click each page, the terminal, the launcher in turn. | A grey outline (shaded to suit what it's around) marks the page with the keyboard; the field shows its kind; the pane marks its row and place. Nothing else dims. |
+| 209 | Both | In a page: ⌘T, ⌘W, ⌘⇧T, ⌘R, ⌘[, ⌘], ⌘L, Control-Tab and Control-Shift-Tab. Then the same in a terminal. | In a page each does its browser job (new row, close, reopen, reload, back, forward, the field, next and previous row). In a terminal the keys go to the shell (except the Mac's menu keys, which the menus take). |
+| 210 | Both | On a page with links, middle-click one, then ⌘-click another. | Each opens in a new row below, not shown; the current row stays. Opening that row shows the page loading then, not before. |
+| 211 | Both | Look at the bar's order; click Home on a page, on a terminal, on one half of a pair. | Left to right: New, back, forward, reload, Home, the field, the shield, Downloads (Linux: then ☰). Home turns the page with the keyboard into a launcher in its place; the other half of the pair stays. |
+| 212 | Both | Settings… (⌘,): set Home to `example.com`; press ⇧⌘H on a page. Type `javascript:x` as Home. Change Default zoom to 125%, open a new row. Choose… a Downloads folder, download a file. Quit and reopen; open Settings again. | Settings opens as a page in a new row. Home goes to example.com. The javascript address is refused with the field's notice, and the old Home kept. A new page opens at 125%; open pages keep theirs. The download lands in the chosen folder. After reopening, every setting is as set. macOS: Terminal "Option as Meta" shows; Linux: it doesn't. |
+| 213 | Both | Open a few sites (Wikipedia, GitHub). Flip one row's shield to trusted and back. | Each pill shows its site's icon once the page has loaded (example.com has none). |
+| 214 | Both | Trusted: sign in to a site, quit, reopen it. Untrusted: sign in to another, close that row, reopen the site in a new untrusted row. | The trusted sign-in is still signed in after the restart. The untrusted one is signed out again. Trusted visits appear in History; untrusted ones never do. |
+| 215 | Both | History ▸ Clear Browsing Data… (Linux: ☰ ▸ Clear Browsing Data…). Untick Cookies, Clear. Then all three. | A small panel over the page with History, Cookies, Cache all ticked; Clear greys with none ticked. Only the ticked kinds are cleared (trusted sign-ins survive the first, not the second). |
+| 216 | Both | Help ▸ Keyboard Shortcuts (Linux: ☰ ▸ Keyboard Shortcuts). | A panel listing Mako's keys for pages, the launcher and terminals, and the shell's own keys marked as the shell's. Escape closes it. |
+| 217 | macOS | Open each menu: Mako, File, Edit, View, History, Window, Help. In Help, type `zoom`. Open Window. | The items D180 lists, each with its key, greyed where it doesn't apply (Zoom, Find, Print on a terminal; Home on the launcher unless Home is set). Help's search finds View ▸ Zoom In. Window lists Mako's window and has Next Row, Previous Row, Bring All to Front. No Show Tab Bar or tab items anywhere. |
+| 218 | Linux | Click ☰. Use Up, Down, Home, End, Return, Escape. | A grey menu under ☰ in sections, each item with its key, greyed where it doesn't apply; the keys move and choose; Escape closes it and gives ☰ the keyboard back. |
+| 219 | macOS | In Settings tick Option as Meta. In a terminal press Option-B and Option-F after typing words. | With it on, Option moves by word as the shell's Meta; off, Option types the Mac's characters (∫, ƒ). |
+
 ### A known limitation
 
 A page that navigates many times a second can cancel your own navigation away from it inside WebKit, so you may need to try again (B2). It reaches nothing it isn't allowed to.
