@@ -2302,6 +2302,7 @@ left in the main window, refusing drags over whatever is shown there
 pub struct FullScreenWatch {
     observer: Retained<UrlObserver>,
     entering: Retained<objc2::runtime::ProtocolObject<dyn NSObjectProtocol>>,
+    frames: Vec<Retained<objc2::runtime::ProtocolObject<dyn NSObjectProtocol>>>,
 }
 ```
 
@@ -2312,6 +2313,9 @@ impl Drop for FullScreenWatch {
             self.observer.ivars().webview.removeObserver_forKeyPath(&self.observer, &NSString::from_str("fullscreenState"));
             let center = objc2_foundation::NSNotificationCenter::defaultCenter();
             let _: () = msg_send![&*center, removeObserver: &*self.entering];
+            for frames in &self.frames {
+                let _: () = msg_send![&*center, removeObserver: &**frames];
+            }
         }
     }
 }
@@ -2343,6 +2347,7 @@ impl Container {
                 follow_own_window(&watched, &main);
             }
             refollow_shield(&watched);
+            log_frames(&watched, main_here.as_ref().and_then(|m| m.load()).as_deref(), "fullscreenState");
             match state {
                 1 | 2 if !active.get() && (request || !refusing.get()) => {
                     if allow() {
@@ -2378,12 +2383,14 @@ impl Container {
             );
         }
         let followed = objc2::rc::Weak::from_retained(&webview);
+        let main_frames = main.clone();
         let block = RcBlock::new(move |note: NonNull<objc2_foundation::NSNotification>| {
             let (Some(webview), Some(main)) = (followed.load(), main.as_ref().and_then(|m| m.load())) else { return };
             let window: *mut AnyObject = unsafe { msg_send![&*webview, window] };
             let entering: *mut AnyObject = unsafe { msg_send![note.as_ref(), object] };
             if !window.is_null() && window == entering {
                 follow_own_window(&webview, &main);
+                log_frames(&webview, Some(&main), "NSWindowWillEnterFullScreenNotification");
             }
         });
         let center = objc2_foundation::NSNotificationCenter::defaultCenter();
@@ -2395,8 +2402,96 @@ impl Container {
                 &block,
             )
         };
-        FullScreenWatch { observer, entering }
+        let frames = if crate::testlog::enabled() { watch_frames(&webview, main_frames) } else { Vec::new() };
+        FullScreenWatch { observer, entering, frames }
     }
+}
+```
+
+```rust
+fn watch_frames(
+    webview: &Retained<WKWebView>,
+    main: Option<objc2::rc::Weak<NSView>>,
+) -> Vec<Retained<objc2::runtime::ProtocolObject<dyn NSObjectProtocol>>> {
+    let logged = objc2::rc::Weak::from_retained(webview);
+    let block = RcBlock::new(move |note: NonNull<objc2_foundation::NSNotification>| {
+        let Some(webview) = logged.load() else { return };
+        let state: isize = unsafe { msg_send![&*webview, fullscreenState] };
+        if state == 0 {
+            return;
+        }
+        let object: *mut AnyObject = unsafe { msg_send![note.as_ref(), object] };
+        let window: *mut AnyObject = unsafe { msg_send![&*webview, window] };
+        let me: &AnyObject = &webview;
+        if object.is_null() || !(std::ptr::eq(object, me) || object == window) {
+            return;
+        }
+        let name = unsafe { note.as_ref() }.name();
+        log_frames(&webview, main.as_ref().and_then(|m| m.load()).as_deref(), &name.to_string());
+    });
+    let center = objc2_foundation::NSNotificationCenter::defaultCenter();
+    let me: &AnyObject = webview;
+    let watched = unsafe {
+        [
+            (objc2_app_kit::NSViewFrameDidChangeNotification, Some(me)),
+            (objc2_app_kit::NSWindowDidResizeNotification, None),
+            (objc2_app_kit::NSWindowDidEnterFullScreenNotification, None),
+        ]
+    };
+    watched
+        .into_iter()
+        .map(|(name, object)| unsafe { center.addObserverForName_object_queue_usingBlock(Some(name), object, None, &block) })
+        .collect()
+}
+```
+
+```rust
+fn log_frames(webview: &WKWebView, main: Option<&NSView>, why: &str) {
+    if !crate::testlog::enabled() {
+        return;
+    }
+    let rect = |f: NSRect| serde_json::json!([f.origin.x, f.origin.y, f.size.width, f.size.height]);
+    let state: isize = unsafe { msg_send![webview, fullscreenState] };
+    let frame: NSRect = unsafe { msg_send![webview, frame] };
+    let mask: usize = unsafe { msg_send![webview, autoresizingMask] };
+    let view_safe: objc2_foundation::NSEdgeInsets = unsafe { msg_send![webview, safeAreaInsets] };
+    let parent = unsafe { webview.superview() };
+    let in_main = matches!((parent.as_deref(), main), (Some(p), Some(m)) if std::ptr::eq(p, m));
+    let parent_bounds = parent.as_ref().map(|p| {
+        let b: NSRect = unsafe { msg_send![&**p, bounds] };
+        rect(b)
+    });
+    let window: Option<Retained<NSObject>> = unsafe { msg_send![webview, window] };
+    let window_detail = window.as_ref().map(|w| {
+        let frame: NSRect = unsafe { msg_send![&**w, frame] };
+        let layout: NSRect = unsafe { msg_send![&**w, contentLayoutRect] };
+        let style: usize = unsafe { msg_send![&**w, styleMask] };
+        let number: isize = unsafe { msg_send![&**w, windowNumber] };
+        let screen: Option<Retained<NSObject>> = unsafe { msg_send![&**w, screen] };
+        let screen = screen.map(|s| {
+            let frame: NSRect = unsafe { msg_send![&*s, frame] };
+            let visible: NSRect = unsafe { msg_send![&*s, visibleFrame] };
+            let safe: objc2_foundation::NSEdgeInsets = unsafe { msg_send![&*s, safeAreaInsets] };
+            serde_json::json!({ "frame": rect(frame), "visible": rect(visible), "safe_top": safe.top })
+        });
+        serde_json::json!({
+            "number": number,
+            "frame": rect(frame),
+            "layout": rect(layout),
+            "full": style & (1 << 14) != 0,
+            "screen": screen,
+        })
+    });
+    crate::testlog::event!("full-screen-frames", {
+        "why": why,
+        "state": state,
+        "in_main": in_main,
+        "view": rect(frame),
+        "mask": mask,
+        "view_safe_top": view_safe.top,
+        "parent": parent_bounds,
+        "window": window_detail,
+    });
 }
 ```
 
