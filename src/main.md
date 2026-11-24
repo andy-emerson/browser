@@ -4233,11 +4233,18 @@ engine's (`Container::watch_full_screen`). `Refused` comes only on macOS,
 once WebKit has put a refused page's view back (`fullscreenState` at 0
 again): WebKit may have begun moving it into its full-screen window, so
 the views are arranged again, which places the refused view where its row
-has it (off the window if the row is hidden) and gives the focused page
-the keyboard. On Linux a refused page's view never leaves its place in
-the main window, so nothing is reported and nothing is arranged; a key
-typed after the refusal reached the focused page in a one-off probe of
-the `fullscreen-focus` cases, which no check keeps.
+has it (off the window if the row is hidden). The keyboard stays where it
+is (`arrange_for`, with `keyboard` false: the user may be typing in the
+address field, or be in the pane), unless the refused view holds it
+(`wrapper::has_keyboard`, asked before the views are moved): then the
+arrangement gives it as it always does, to the focused page. On Linux a
+refused page's view never leaves its place in the main window, so nothing
+is reported and nothing is arranged; a key typed after the refusal
+reached the focused page in a one-off probe of the `fullscreen-focus`
+cases, which no check keeps. The `fullscreen-refused-keyboard` integration
+scenario hands this method a `Refused` on Linux (the live step
+`full-screen-refused`), so what it does with the keyboard is checked
+there; the macOS watch that reports it is not.
 
 ```rust
 impl Browser {
@@ -6182,6 +6189,10 @@ message goes through. The targets are:
   with none open it does nothing.
 - `settings-rects`: logs where the settings page's elements are
   (`log_rects`), in its own coordinates; with none open, nothing.
+- `full-screen-refused`: the page the message names is handled as
+  refused full screen (`full_screen_changed` with `Refused`), as macOS's
+  full-screen watch reports it; Linux never does, so this is how its
+  handling is checked there.
 - `clear`: clears what its message names, `history`, `cookies` (with
   site data) or `cache`, as Clear Browsing Data… does (D180, under "Trust"); any other
   message does nothing.

@@ -2188,7 +2188,8 @@ below) at each state of 1 or 2 until the state is back at 0, and nothing
 is reported as `Entered` or `Left`. Back at 0 the watch reports
 `Refused`, and `main.rs` arranges the views again, since WebKit may have
 begun moving the view into its full-screen window: the refused view is
-placed where its row has it, and the focused page is given the keyboard.
+placed where its row has it, and the keyboard is left where it is unless
+the refused view holds it (under "Full screen" in `main.md`).
 The page sees full screen begin and end. Unchecked on a Mac: all of it;
 whether the refused page shows full screen on the screen before it is
 taken out (a flash is possible).
