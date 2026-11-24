@@ -87,3 +87,6 @@ The Human reviewed the decisions resting on the Agent's own reasoning or on one 
 - the copy held inside the list.
 
 They go into WHY as approved by the Human.
+
+## Full screen: after a refusal, the bar gets the keyboard back but its address field may be closed
+When a refused page's keyboard returns to the bar, the bar's field has likely closed already (its blur deactivates it), so a user typing an address gets the bar back with the field closed. Left as is and recorded as unchecked; the alternative is to reopen the field as Open Address does. Decide after request 76's Mac check (manual check: ⌘L, type, a hidden page asks for full screen). Rare path: a refused request while typing.
