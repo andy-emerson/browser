@@ -202,6 +202,25 @@ pub struct Container {
 }
 ```
 
+Each web view is built off the window (`UNPLACED`, far left of it), and
+comes onto it only where main places it. Built with wry's own bounds, a
+child view starts at the window's top left, 200 by 200 (wry's default),
+in front of every view built before it, and stays there until main
+places it: so a view main hasn't placed (or no longer places) lies over
+the bar and the pane's top left, and takes the drags there. In M5's Mac
+session of 2026-11-23 (the drag diagnostic, `7d5b9b7`) the pane got no
+drag event at all in exactly that square, the window's top left 200 by
+200, its points 0 to 200 across and to 156 down (the pane starts 44 down,
+under the bar): a pill's or a grip's drag was seen only right of it or
+below it. Which view lay there was not confirmed.
+
+```rust
+const UNPLACED: wry::Rect = wry::Rect {
+    position: wry::dpi::Position::Logical(wry::dpi::LogicalPosition { x: -100_000.0, y: 0.0 }),
+    size: wry::dpi::Size::Logical(wry::dpi::LogicalSize { width: 200.0, height: 200.0 }),
+};
+```
+
 ```rust
 impl Container {
     pub fn new(window: &Rc<Window>) -> Container {
@@ -209,7 +228,7 @@ impl Container {
     }
 
     pub fn build(&self, builder: WebViewBuilder) -> wry::Result<WebView> {
-        builder.build_as_child(&*self.window)
+        builder.with_bounds(UNPLACED).build_as_child(&*self.window)
     }
 
     pub fn keep_clear(&self, _clear: [Option<Rect>; 3]) {}

@@ -5,8 +5,8 @@
 <title>Menu pane</title>
 <style>
 /* Greys only (no colour in our interface): the selected row is a darker
-   grey than a hovered one, a drag's new row is a line in the text's grey,
-   the running dot in a middle grey (in the light scheme a dark dot ran into
+   grey than a hovered one, a drag's placeholder a dashed grey outline, the
+   running dot in a middle grey (in the light scheme a dark dot ran into
    the title beside it when the title was read), and the notice is a grey
    box. A page's icon (D170) is the site's own picture, the page's content
    as the page itself is, and is drawn in its own colours; the placeholder
@@ -25,7 +25,8 @@
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
-  font: 14px/1.3 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, system-ui, sans-serif; user-select: none; }
+  font: 14px/1.3 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, system-ui, sans-serif;
+  -webkit-user-select: none; user-select: none; }
 body { display: flex; flex-direction: column; border-right: 1px solid var(--line); }
 button { flex: none; display: flex; align-items: center; justify-content: center; padding: 0; border: 0;
   background: transparent; color: var(--muted); font: inherit; cursor: pointer; }
@@ -42,8 +43,7 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .grip:hover { opacity: 1; }
 .grip svg { width: 10px; height: 16px; fill: currentColor; stroke: none; }
 /* Every pill is the same box, 4 px inside its row's top and bottom, so a
-   row of one and a row of several are the same height and a drag's edge
-   bands (a quarter of the pill's box, D179) are the same in both. In a row
+   row of one and a row of several are the same height. In a row
    of two or three, each pill's border is drawn, full and even, 4 px from
    its neighbour, its close button inside it: a shared edge let one pill's
    close button sit on the next one's border. Alone, the border is there
@@ -68,18 +68,23 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .close { width: 26px; height: 26px; border-radius: 6px; }
 .close:hover { background: var(--line); color: var(--text); }
 svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-/* While dragging, the pane shows the drop it would make (the preview), and
-   nothing in it moves up or down: what is dragged stays in its place,
-   dimmed (.dragged); a page joining a row, or moving in its own, is a
-   faint copy (.preview) at its new place there, the row's other pills
-   moved aside (in its own row the page itself leaves its place, .away);
-   and a new row, or a row moved, is a line in the gap (.gap), drawn over
-   the rows, taking no room. Greys only. */
-.dragged { opacity: 0.4; }
-.away { display: none !important; }
-.preview { opacity: 0.6; pointer-events: none; }
-.gap { position: absolute; left: 6px; right: 6px; height: 12px; display: flex; align-items: center; }
-.gap::after { content: ""; flex: 1; height: 2px; border-radius: 1px; background: var(--accent); }
+/* While dragging (D178, D179), what is dragged is a copy of it that
+   follows the pointer (.copy: raised, a grey shadow, taking no pointer
+   events, above everything), and its place in the list is a placeholder
+   (.placeholder: a dashed grey outline, its contents hidden) that moves
+   through the rows as the copy does, so the list shows what the release
+   does. Every row stays the same height. Greys only. */
+.placeholder { background: transparent !important; border-color: transparent !important;
+  outline: 1px dashed var(--muted); outline-offset: -1px; }
+.placeholder > * { visibility: hidden; }
+.copy { position: fixed; margin: 0; pointer-events: none; z-index: 2147483647; opacity: 0.92;
+  background: var(--raised); border: 1px solid var(--raised-line); border-radius: 7px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.3); }
+#list.dragging .row:hover:not(.selected) { background: transparent; }
+body.dragging, body.dragging * { cursor: grabbing !important; }
+/* Nothing in the pane is dragged by the engine: no image, no text. */
+* { -webkit-user-drag: none; }
+.pill, .grip { touch-action: none; }
 #notice { margin: 8px; padding: 8px 10px; border-radius: 8px; background: var(--notice-bg); color: var(--notice-text); font-size: 13px; }
 </style>
 </head>
@@ -88,11 +93,11 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
 <nav id="list" aria-label="Page navigator"></nav>
 <template id="row">
   <div class="row">
-    <span class="grip" draggable="true" title="Drag to move"><svg viewBox="0 0 10 16" aria-hidden="true"><circle cx="3" cy="3" r="1.4"/><circle cx="7" cy="3" r="1.4"/><circle cx="3" cy="8" r="1.4"/><circle cx="7" cy="8" r="1.4"/><circle cx="3" cy="13" r="1.4"/><circle cx="7" cy="13" r="1.4"/></svg></span>
+    <span class="grip" title="Drag to move"><svg viewBox="0 0 10 16" aria-hidden="true"><circle cx="3" cy="3" r="1.4"/><circle cx="7" cy="3" r="1.4"/><circle cx="3" cy="8" r="1.4"/><circle cx="7" cy="8" r="1.4"/><circle cx="3" cy="13" r="1.4"/><circle cx="7" cy="13" r="1.4"/></svg></span>
   </div>
 </template>
 <template id="pill">
-  <div class="pill" draggable="true">
+  <div class="pill">
     <span class="slot"></span>
     <span class="icon"></span>
     <span class="text"><span class="title"></span><span class="detail"></span></span>
@@ -115,38 +120,44 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
   // The state as drawn: Rust's last state, unless one came during a drag.
   let drawnState = { rows: [] };
 
-  // A drag (D178, D179) is in one of three phases:
-  //   - idle: no drag of ours.
-  //   - dragging: a row by its grip, or a page by its pill, started here
-  //     (`drag`: its kind, its id and its element). The rows aren't
-  //     redrawn while it lasts (WebKit loses a drag whose element is
-  //     removed), so the drawn state is the drag's model: a state Rust
-  //     sends meanwhile waits in `pending`, is drawn when the drag ends
-  //     without a drop, and is used only to say the drop shown in its
-  //     places at the release (`inState`). `shown` is the drop
-  //     the preview shows: its message, and for a new row or a row moved
-  //     the gap it goes in.
-  //   - sent: the drop sent `shown`'s message; its preview stays until
-  //     Rust's answer redraws the list, and no new drag starts (its places
-  //     would be worked out from rows about to be replaced). The list is
-  //     marked busy (aria-busy) meanwhile. Rust answers every pane message
-  //     with the pane's state (`main.md`), so this lasts only until Rust
-  //     has handled the drop, whatever it made of it (a drop it refused is
-  //     answered too). Each drop is numbered (`seq`, counted from 1 by
-  //     each page of the pane: Rust counts again when the page says it is
-  //     ready), and every state says the number of the last drop Rust has
-  //     handled (`handled`): the answer is the first state whose `handled`
-  //     is the drop's number or more. A state Rust sent before it handled
-  //     the drop (a title changed, say) waits in `pending` too, so the old
-  //     rows don't flash back; the answer, newer, is drawn in its place.
-  // Drags from anywhere else never reach the page on Linux ("Refusing
-  // drags from outside", wrapper/linux.md; not on macOS); with no drag of
-  // ours, a drop is ignored all the same.
+  // A drag (D178, D179) is made of the pointer's own events, not the
+  // engine's drag and drop: a press on a pill (a page) or a grip (a row),
+  // and a move past THRESHOLD, begin it; the release ends it. Its phases:
+  //   - idle: no press of ours.
+  //   - pressed: the button went down on a pill or a grip (`press`) and
+  //     hasn't moved past THRESHOLD: a release now is a click, which
+  //     selects as ever.
+  //   - dragging: `drag` holds the drag's model (below). The list is
+  //     drawn from it, the placeholder where the drag would drop, so a
+  //     state Rust sends meanwhile waits in `pending`; it is drawn when the
+  //     drag ends without a drop, and is used only to say the drop shown
+  //     in its places at the release (`inState`).
+  //   - sent: the release sent the drop's message; the rows stay as they
+  //     were shown until Rust's answer redraws the list, and no new drag
+  //     starts (its places would be worked out from rows about to be
+  //     replaced). The list is marked busy (aria-busy) meanwhile. Rust
+  //     answers every pane message with the pane's state (`main.md`), so
+  //     this lasts only until Rust has handled the drop, whatever it made of
+  //     it (a drop it refused is answered too). Each drop is numbered
+  //     (`seq`, counted from 1 by each page of the pane: Rust counts again
+  //     when the page says it is ready), and every state says the number of
+  //     the last drop Rust has handled (`handled`): the answer is the first
+  //     state whose `handled` is the drop's number or more. A state Rust
+  //     sent before it handled the drop (a title changed, say) waits in
+  //     `pending` too, so the old rows don't flash back; the answer, newer,
+  //     is drawn in its place.
   let phase = "idle";
+  let press = null;
   let drag = null;
-  let shown = null;
   let pending = null;
   let seq = 0;
+  // The click a drag's release makes is the drag's, not a select.
+  let swallowClick = false;
+
+  // How far the pointer moves, held, before a press is a drag (px, either way).
+  const THRESHOLD = 4;
+  // The most pages a row holds (D177; ui::MAX_PAGES).
+  const MAX_PAGES = 3;
 
   // A page's pill: a dot while it runs, its icon (D170), its title (or its
   // detail, while it has no title), its detail, and a close button, always
@@ -155,8 +166,8 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
   // set as text, never as markup. The rows' elements have no ids of their
   // own, so each carries a data-mako naming it and its page or row ("pill
   // e3"), by which the tests find it; the rest of the page is found by its
-  // ids.
-  function pill(page, r) {
+  // ids. A drag's placeholder is named "placeholder e3" instead.
+  function pill(page, r, mark) {
     const el = make("pill");
     el.dataset.mako = "pill " + page.id;
     // The active viewer (D176), marked in a row of several.
@@ -193,11 +204,11 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
     close.dataset.mako = "close " + page.id;
     close.setAttribute("aria-label", "Close " + name);
     button(close, { type: "close", page: page.id });
-    el.addEventListener("dragstart", (e) => {
-      if (!start(e, el, { kind: "page", id: page.id })) return;
-      // The page's name, beside the pointer, so the place it would go stays in view.
-      e.dataTransfer.setDragImage(el.querySelector(".text"), -16, -12);
-    });
+    el.addEventListener("pointerdown", (e) => pressed(e, { kind: "page", id: page.id }));
+    if (mark === page.id) {
+      el.classList.add("placeholder");
+      el.dataset.mako = "placeholder " + page.id;
+    }
     return el;
   }
 
@@ -206,282 +217,307 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
   // the focus on that pill's page; a click anywhere else on it selects it.
   // There is no unpair button: a page leaves its row by being dragged out
   // of it (D179).
-  function row(r) {
+  function row(r, mark) {
     const el = make("row");
     el.dataset.mako = "row " + r.id;
-    el.classList.toggle("selected", r.selected);
+    el.classList.toggle("selected", r.selected === true);
     el.setAttribute("aria-current", r.selected ? "page" : "false");
     rowOf.set(el, r);
     const grip = el.querySelector(".grip");
     grip.dataset.mako = "grip " + r.id;
-    grip.addEventListener("dragstart", (e) => {
-      if (!start(e, el, { kind: "row", id: r.id })) return;
-      e.dataTransfer.setDragImage(el, e.offsetX, e.offsetY);
-    });
+    grip.addEventListener("pointerdown", (e) => pressed(e, { kind: "row", id: r.id }));
     el.classList.toggle("several", r.pages.length > 1);
-    for (const page of r.pages) el.appendChild(pill(page, r));
+    for (const page of r.pages) el.appendChild(pill(page, r, mark && mark.page));
     el.addEventListener("click", () => send({ type: "select", row: r.id }));
+    if (mark && mark.row === r.id) {
+      el.classList.add("placeholder");
+      el.dataset.mako = "placeholder " + r.id;
+    }
     return el;
   }
 
-  // A drag starts only from idle: while a drop is unanswered (sent) it is
-  // refused. A drag still in progress when another starts lost its end
-  // (WebKit can lose it): its preview goes first, but the list isn't
-  // redrawn, which would take this drag's element away; a state waiting is
-  // drawn when this drag ends. Returns whether the drag started.
-  function start(e, el, what) {
-    if (phase === "sent") {
-      e.preventDefault();
-      return false;
+  // The rows drawn in the list, in order, with a folder's heading where its
+  // rows start; `mark` names the drag's placeholder ({ page } or { row }),
+  // or is null. The rows come in the order they are shown, top-level rows
+  // first, then each folder's together (the navigator keeps them so,
+  // `ui.md`), so the list is drawn in one pass.
+  function drawRows(rows, mark) {
+    list.replaceChildren();
+    let folder = "";
+    for (const r of rows) {
+      if (r.folder !== folder) {
+        folder = r.folder;
+        const h = document.createElement("div");
+        h.className = "heading";
+        h.dataset.mako = "heading " + folder;
+        h.textContent = folder;
+        list.appendChild(h);
+      }
+      list.appendChild(row(r, mark));
     }
-    if (phase === "dragging") {
-      show(null);
-      drag.el.classList.remove("dragged");
-    }
-    // Empty text, so a page the drag passes over is given nothing.
-    e.dataTransfer.setData("text/plain", "");
-    e.dataTransfer.effectAllowed = "move";
-    phase = "dragging";
-    drag = { ...what, el };
-    return true;
   }
 
-  // The drawn row elements, in the order of the drawn state's rows (the
-  // list isn't redrawn during a drag, so they are the same rows).
-  const rowEls = () => [...list.querySelectorAll(".row")];
-
-  // A faint copy of a page's pill for the preview, named for the tests
-  // ("preview e3"), with the names of what is inside it taken off, so
-  // nothing in it passes for the original.
-  function copyOf(el, page) {
-    const c = el.cloneNode(true);
-    c.classList.remove("away", "dragged", "active");
-    c.classList.add("preview");
-    c.removeAttribute("aria-current");
-    c.dataset.mako = "preview " + page;
-    for (const inner of c.querySelectorAll("[data-mako]")) delete inner.dataset.mako;
-    return c;
-  }
-
-  // What the preview shows now, on screen: the page's copy, or the new
-  // row's line; or null.
-  const shownEl = () => list.querySelector(".preview");
-
-  // Shows the drop `t` would make (`target`), or with null, none. Each
-  // time from the list as drawn: copies taken out, every pill back in its
-  // place and every row's look (one or several) as drawn. Nothing moves up
-  // or down:
-  //   - A new row (a page moved out) or a row moved by its grip: a line in
-  //     the gap it goes in, over the rows, taking no room.
-  //   - A page joining another row: its copy at its place there, the row's
-  //     pills moved aside, the page dimmed where it is.
-  //   - A page moving within its own row: it leaves its place (.away) and
-  //     its copy stands at the new one.
-  function show(t) {
-    if ((t && JSON.stringify(t.msg)) === (shown && JSON.stringify(shown.msg))) return;
-    shown = t;
-    for (const c of list.querySelectorAll(".preview")) c.remove();
-    for (const a of list.querySelectorAll(".away")) a.classList.remove("away");
-    for (const el of rowEls()) el.classList.toggle("several", rowOf.get(el).pages.length > 1);
-    if (!t) return;
-    const m = t.msg;
-    if (m.type === "move" || m.type === "move-out") {
-      const line = document.createElement("div");
-      line.className = "gap preview";
-      line.dataset.mako = "preview-row";
-      line.style.top = `${gapY(t.gap, t.folder) - 6}px`;
-      list.appendChild(line);
-      return;
-    }
-    const into = rowEls().find((el) => rowOf.get(el).id === m.row);
-    const others = [...into.querySelectorAll(".pill")].filter((p) => p !== drag.el);
-    into.insertBefore(copyOf(drag.el, m.page), others[m.at] || null);
-    into.classList.add("several");
-    if (drag.el.parentElement === into) drag.el.classList.add("away");
-  }
-
-  // Where gap `g` of the drawn state, in folder `folder`, is in the list's
-  // own coordinates (it scrolls with the rows): just above the folder's
-  // row that takes index g, or else just below the one before it.
-  function gapY(g, folder) {
-    const rows = drawnState.rows;
-    const els = rowEls();
-    const top = list.getBoundingClientRect().top - list.scrollTop;
-    if (g < rows.length && rows[g].folder === folder) return els[g].getBoundingClientRect().top - 1 - top;
-    return els[g - 1].getBoundingClientRect().bottom + 1 - top;
-  }
-
-  // The drag is over without a drop (Escape, a release outside the pane
-  // or where nothing would change, or a lost end): the list is put back as
-  // it was, and the state that waited is drawn.
-  function finish() {
-    show(null);
-    if (drag) drag.el.classList.remove("dragged");
-    phase = "idle";
-    drag = null;
-    if (pending) draw(pending);
-    pending = null;
-  }
-
-  // The most pages a row holds (D177; ui::MAX_PAGES).
-  const MAX_PAGES = 3;
-
-  // Where point (x, y) is in the list, as it is on screen now: over a row,
-  // with the row's element, its box and its index in the drawn state, and
-  // which band of it: the top or bottom edge band, a quarter of the row's
-  // pills' box each, or the inner area between (D179); or in a gap between
-  // rows (or above the first or below the last), by the index a row put
-  // there would take. With no rows at all, nowhere.
-  function spot(y) {
-    const drawn = rowEls().map((el, at) => ({ el, at, box: el.getBoundingClientRect() }));
-    if (!drawn.length) return null;
-    const over = drawn.find((d) => y >= d.box.top && y < d.box.bottom);
-    if (over) {
-      const pill = [...over.el.querySelectorAll(".pill")].map((p) => p.getBoundingClientRect()).find((b) => b.height > 0);
-      const band = (pill || over.box).height / 4;
-      const top = (pill || over.box).top;
-      const bottom = (pill || over.box).bottom;
-      const where = y < top + band ? "top" : y >= bottom - band ? "bottom" : "inner";
-      return { ...over, where };
-    }
-    const next = drawn.find((d) => d.box.top > y);
-    return { gap: next ? next.at : drawn.length, drawn };
-  }
-
-  // Whether gap `g` is offered to a drag of folder `folder`: by the row the
-  // pointer is over (its edge bands or halves), which must be of that
-  // folder, or, in a gap between rows, by a row beside it of that folder.
-  // Not where no row of the folder offers it: a drag stays within its
-  // folder, as the navigator requires of a page's move (G15) and the pane
-  // of a row's.
-  function gapFor(s, g, folder) {
-    const rows = drawnState.rows;
-    if (!s.drawn) return rows[s.at].folder === folder;
-    return [g, g - 1].some((at) => at >= 0 && at < rows.length && rows[at].folder === folder);
-  }
-
-  // The place a page dropped at x takes in the row drawn as `el`: one past
-  // each of the row's pills on screen now whose middle is left of x, the
-  // dragged page's own pill and the preview's copy left out. So a drop on a
-  // pill's left half goes before it and on its right half after it (D179),
-  // counted in the row as it ends up.
-  function placeIn(el, x) {
-    return [...el.querySelectorAll(".pill:not(.preview)")]
-      .filter((p) => p !== drag.el)
-      .filter((p) => { const b = p.getBoundingClientRect(); return b.left + b.width / 2 < x; }).length;
-  }
-
-  // D179's rule: where a drag at point (x, y) of the list as it is on
-  // screen would drop, and the message the drop sends, or null for a drop
-  // that would change nothing or isn't allowed: the message, and for a new
-  // row or a row moved the gap of the drawn state it goes in (`gap`) and
-  // its folder, for the preview.
+  // D179's rule, as the copy crosses what is drawn: where the placeholder
+  // goes next, given the drawn geometry `g`, or null for nowhere (it
+  // stays). Pure: it reads nothing but `g`, so the tests call it too
+  // (window.mako.crossing). `g` holds the copy's centre (x, y); the box
+  // of the placeholder's row as drawn (top, bottom); whether the
+  // placeholder is alone in its row (a new row, or a lone page's own;
+  // a row dragged by its grip is always alone); the rows drawn just above
+  // and below it in its folder (null at the folder's ends), each with
+  // whether it has room for the page (never, for a row's drag) and the
+  // middles (x) of its pills; and, in a row of several, the middles of
+  // the pills just left and right of it (null at the row's ends).
   //
-  // A row, by its grip, goes above a row dropped on its top half and below
-  // one dropped on its bottom half, or into the gap it is dropped in.
+  // Up and down, q is a quarter of the row's height (D179's edge band):
+  //   - in a row of several, the copy's middle above the row's top quarter
+  //     line takes the page out to a new row just above the row (the row
+  //     moves down; the placeholder stays where it is), and more than q
+  //     below the row's bottom edge, to a new row just below it;
+  //   - alone, the copy's middle more than q above the row's top edge
+  //     joins the row above, if it has room, or else passes it (the
+  //     placeholder takes its place, and it moves down); within q of the
+  //     row's bottom edge joins the row below if it has room (that row
+  //     moves up into the placeholder's place), and, if it is full, more
+  //     than q below the edge passes it.
+  // Each move leaves the copy's middle inside the stretch that keeps the
+  // new place, the thresholds that undo a move lying 2q less the 2 px
+  // between rows (20 px) or more apart; so a pointer that doesn't move
+  // never moves the placeholder again, and one that wavers by less than
+  // that never flips it. (In a row of
+  // several the placeholder keeps its place while the copy's middle is
+  // from q below the row's top to q below its bottom; alone, from q above
+  // its top to q above its bottom: the row's whole height, shifted. The
+  // shift is what keeps the alternation stable: a page joining the row
+  // below takes the placeholder's place, while one joining the row above
+  // moves up into it.)
   //
-  // A page, by its pill (D178, D179), joins the row it is dropped on, at
-  // the place the pill it lands on sets (`placeIn`), when the drop is in the
-  // row's inner area and the row has room; in its own row the same moves it
-  // within the row, full or not. Anywhere else it makes a new row of its
-  // own, in the gap nearest the drop: a row's top band means above it and
-  // its bottom band below it, a full row's inner area its nearer half's
-  // gap, and a gap itself. A page alone in its row is already a row of its
-  // own, so a new row next to its own changes nothing, as does a move to
-  // the place it is at.
-  //
-  // Either stays within its folder (`gapFor`). Places are counted in the
-  // list or the row as it ends up, as the navigator counts them.
-  function target(x, y) {
-    const s = spot(y);
-    if (!s) return null;
-    const rows = drawnState.rows;
-    const half = (d) => d.at + (y >= d.box.top + d.box.height / 2 ? 1 : 0);
-    if (drag.kind === "row") {
-      const from = rows.findIndex((r) => r.id === drag.id);
-      if (from < 0) return null;
-      const g = s.drawn ? s.gap : half(s);
-      if (!gapFor(s, g, rows[from].folder)) return null;
-      const to = g > from ? g - 1 : g;
-      if (to === from) return null;
-      return { gap: g, folder: rows[from].folder, msg: { type: "move", row: drag.id, to } };
+  // Sideways, in a row of several, the copy's middle past the middle of
+  // the pill beside the placeholder swaps them: the copy's edge crossing
+  // that pill's far edge, the copy at the pills' width. Joining a row, the
+  // page's place in it is the number of its pills whose middles are left
+  // of the copy's.
+  function crossing(g) {
+    const q = (g.bottom - g.top) / 4;
+    const at = (xs) => xs.filter((m) => m < g.x).length;
+    if (g.alone) {
+      if (g.above && g.y < g.top - q) return g.above.room ? { to: "join-above", at: at(g.above.xs) } : { to: "pass-above" };
+      if (g.below && g.below.room && g.y > g.bottom - q) return { to: "join-below", at: at(g.below.xs) };
+      if (g.below && !g.below.room && g.y > g.bottom + q) return { to: "pass-below" };
+      return null;
     }
-    const from = rows.findIndex((r) => r.pages.some((p) => p.id === drag.id));
+    if (g.y < g.top + q) return { to: "new-above" };
+    if (g.y > g.bottom + q) return { to: "new-below" };
+    if (g.left !== null && g.x < g.left) return { to: "left" };
+    if (g.right !== null && g.x > g.right) return { to: "right" };
+    return null;
+  }
+
+  // The drag's model. `base` is the drawn rows without what is dragged: a
+  // row dragged by its grip taken out, a page taken out of its row (and a
+  // row it leaves empty gone). `pos` is where it would drop, in `base`'s
+  // places: { gap } a row of its own (the row dragged, a lone page's row,
+  // or a new row) put at index `gap` of `base`, or { join, at } the page
+  // at place `at` of `base[join]`. `home` is where it started. `lo` and
+  // `hi` bound the gaps of its folder: a drag stays within its folder, as
+  // the navigator requires of a page's move (G15) and the pane of a row's.
+  function model(p) {
+    const rows = drawnState.rows;
+    const from = p.kind === "row" ? rows.findIndex((r) => r.id === p.id)
+                                  : rows.findIndex((r) => r.pages.some((pg) => pg.id === p.id));
     if (from < 0) return null;
     const own = rows[from];
-    let g;
-    if (s.drawn) {
-      g = s.gap;
-    } else if (s.where !== "inner") {
-      g = s.at + (s.where === "bottom" ? 1 : 0);
+    const m = { kind: p.kind, id: p.id, folder: own.folder, own };
+    if (p.kind === "row" || own.pages.length === 1) {
+      m.base = rows.filter((_, i) => i !== from);
+      m.home = { gap: from };
     } else {
-      const t = rows[s.at];
-      if (t === own) {
-        const at = placeIn(s.el, x);
-        // The place the page is at now: a move there changes nothing.
-        if (own.pages.length === 1 || own.pages[at].id === drag.id) return null;
-        return { msg: { type: "move-page", page: drag.id, row: t.id, at } };
-      }
-      if (t.folder !== own.folder) return null;
-      if (t.pages.length < MAX_PAGES) return { msg: { type: "move-page", page: drag.id, row: t.id, at: placeIn(s.el, x) } };
-      g = half(s);
+      m.base = rows.map((r, i) => (i === from ? { ...r, pages: r.pages.filter((pg) => pg.id !== p.id) } : r));
+      m.home = { join: from, at: own.pages.findIndex((pg) => pg.id === p.id) };
     }
-    if (!gapFor(s, g, own.folder)) return null;
-    let to = g;
-    if (own.pages.length === 1) {
-      if (g === from || g === from + 1) return null;
-      to = g > from ? g - 1 : g;
-    }
-    return { gap: g, folder: own.folder, msg: { type: "move-out", page: drag.id, to } };
+    m.page = p.kind === "page" ? own.pages.find((pg) => pg.id === p.id) : null;
+    const of = m.base.map((r, i) => (r.folder === m.folder ? i : -1)).filter((i) => i >= 0);
+    m.lo = of.length ? of[0] : from;
+    m.hi = of.length ? of[of.length - 1] + 1 : from;
+    m.pos = { ...m.home };
+    return m;
   }
 
-  // A motion of the drag at (x, y): a pointer over what the preview shows
-  // keeps it (so what is under the pointer is what the release does, and a
-  // pointer that doesn't move never changes it); anywhere else the
-  // preview shows what the rule says there, worked out from the list as it
-  // is on screen. A page's copy keeps it only in its inner area, the
-  // copy's box less its edge bands (a quarter of it at the top and at the
-  // bottom, as for every pill, D179), so leaving it up or down gives the
-  // new row above or below at the same band as from anywhere else. (The
-  // new row's line lies in the bands already.)
+  // The rows as the drag shows them: `base` with what is dragged at `pos`.
+  function shownRows(m) {
+    const rows = m.base.slice();
+    if (m.kind === "row") {
+      rows.splice(m.pos.gap, 0, m.own);
+    } else if (m.pos.join !== undefined) {
+      const r = rows[m.pos.join];
+      const pages = r.pages.slice();
+      pages.splice(m.pos.at, 0, m.page);
+      rows[m.pos.join] = { ...r, pages };
+    } else {
+      const lone = m.own.pages.length === 1;
+      rows.splice(m.pos.gap, 0, { id: lone ? m.own.id : "new", folder: m.folder, pages: [m.page], selected: lone && m.own.selected });
+    }
+    return rows;
+  }
+
+  const mid = (el) => { const b = el.getBoundingClientRect(); return b.left + b.width / 2; };
+  const rowEl = (id) => [...list.querySelectorAll(".row")].find((el) => rowOf.get(el).id === id);
+
+  // The drawn geometry `crossing` reads, for the copy's middle at (x, y).
+  function geometry(x, y) {
+    const m = drag.model;
+    const ph = list.querySelector(".placeholder");
+    const r = ph.classList.contains("row") ? ph : ph.closest(".row");
+    const box = r.getBoundingClientRect();
+    const g = { x, y, top: box.top, bottom: box.bottom, alone: m.pos.join === undefined, above: null, below: null, left: null, right: null };
+    if (g.alone) {
+      const near = (i) => {
+        if (i < m.lo || i >= m.hi) return null;
+        const el = rowEl(m.base[i].id);
+        return { room: m.kind === "page" && m.base[i].pages.length < MAX_PAGES, xs: [...el.querySelectorAll(".pill")].map(mid) };
+      };
+      g.above = near(m.pos.gap - 1);
+      g.below = near(m.pos.gap);
+    } else {
+      const pills = [...r.querySelectorAll(".pill")];
+      const i = pills.indexOf(ph);
+      g.left = i > 0 ? mid(pills[i - 1]) : null;
+      g.right = i < pills.length - 1 ? mid(pills[i + 1]) : null;
+    }
+    return g;
+  }
+
+  // Moves the placeholder as `crossing` says, from the list as drawn, until
+  // it stays: a fast move may cross several places at once.
+  function follow(x, y) {
+    const m = drag.model;
+    for (let n = 0; n < 12; n++) {
+      const s = crossing(geometry(x, y));
+      if (!s) return;
+      const p = m.pos;
+      m.pos = s.to === "join-above" ? { join: p.gap - 1, at: s.at }
+        : s.to === "join-below" ? { join: p.gap, at: s.at }
+        : s.to === "pass-above" ? { gap: p.gap - 1 }
+        : s.to === "pass-below" ? { gap: p.gap + 1 }
+        : s.to === "new-above" ? { gap: p.join }
+        : s.to === "new-below" ? { gap: p.join + 1 }
+        : { join: p.join, at: p.at + (s.to === "left" ? -1 : 1) };
+      drawRows(shownRows(m), m.kind === "row" ? { row: m.id } : { page: m.id });
+    }
+  }
+
+  // A press on a pill (not its close button) or a grip, with the main
+  // button: a click, or a drag once it moves. Refused while a drop is
+  // unanswered (sent); a drag still going when another press comes (its
+  // release was lost) is ended first.
+  function pressed(e, what) {
+    if (e.button !== 0 || e.isPrimary === false || e.target.closest("button")) return;
+    // Nothing of the engine's own starts from the press: no selection, and
+    // no drag of anything selected (the click still comes).
+    e.preventDefault();
+    if (phase === "dragging") cancel();
+    if (phase === "sent") return;
+    phase = "pressed";
+    press = { ...what, x: e.clientX, y: e.clientY, pointer: e.pointerId };
+  }
+
+  // The drag begins: the copy made of what is pressed, as drawn, held at
+  // the place it was grabbed; the placeholder drawn in its place (the
+  // list looks the same, but for the outline); the pointer captured by the
+  // list, so the drag's moves and its release come here even outside the
+  // pane.
+  function begin() {
+    const m = model(press);
+    const el = m && list.querySelector(`[data-mako="${press.kind === "row" ? "row" : "pill"} ${press.id}"]`);
+    if (!el) {
+      phase = "idle";
+      press = null;
+      return;
+    }
+    const b = el.getBoundingClientRect();
+    const copy = el.cloneNode(true);
+    copy.classList.remove("selected", "active");
+    copy.classList.add("copy");
+    copy.removeAttribute("aria-current");
+    copy.setAttribute("aria-hidden", "true");
+    for (const inner of copy.querySelectorAll("[data-mako]")) delete inner.dataset.mako;
+    copy.dataset.mako = "copy " + press.id;
+    Object.assign(copy.style, { width: `${b.width}px`, height: `${b.height}px` });
+    document.body.appendChild(copy);
+    drag = { model: m, copy, dx: press.x - b.left, dy: press.y - b.top, w: b.width, h: b.height, pointer: press.pointer };
+    phase = "dragging";
+    press = null;
+    list.classList.add("dragging");
+    document.body.classList.add("dragging");
+    drawRows(shownRows(m), m.kind === "row" ? { row: m.id } : { page: m.id });
+    try {
+      list.setPointerCapture(drag.pointer);
+    } catch (err) {
+      // A pointer the engine doesn't know (a test's event): no capture.
+    }
+  }
+
+  // A move of the drag to (x, y): the copy follows the pointer, at the
+  // place it was grabbed, and the placeholder the copy. Near the list's
+  // top or bottom edge each move scrolls the list a little (no timer:
+  // a pointer held still there doesn't scroll).
   function moved(x, y) {
-    drag.el.classList.add("dragged");
-    const el = shownEl();
-    if (el) {
-      const b = el.getBoundingClientRect();
-      const band = el.classList.contains("gap") ? 0 : b.height / 4;
-      if (x >= b.left && x < b.right && y >= b.top + band && y < b.bottom - band) return;
-    }
-    show(target(x, y));
+    drag.copy.style.left = `${x - drag.dx}px`;
+    drag.copy.style.top = `${y - drag.dy}px`;
+    const l = list.getBoundingClientRect();
+    if (y < l.top + 16) list.scrollTop -= 8;
+    else if (y > l.bottom - 16) list.scrollTop += 8;
+    follow(x - drag.dx + drag.w / 2, y - drag.dy + drag.h / 2);
   }
 
-  // Every motion of a drag of ours says the drop may be taken ("move"),
-  // even where it would change nothing: the engine delivers a drop only if
-  // the last motion it reported took it, and that motion may lie behind
-  // the pointer (B45). A page dragged one place right crosses its own
-  // place, where nothing would change; when the last motion reported was
-  // there, the drop on the neighbour's right half never came (T1 round 2:
-  // reorder's one-right, on Linux; likely the Mac's "moving right doesn't
-  // work"). The drop itself sends nothing where nothing would change.
-  list.addEventListener("dragover", (e) => {
-    // Where the list last saw a motion, for the tests' answer (pane-rects):
-    // it tells a motion that lagged behind the pointer from a wrong place.
-    list.dataset.over = `${Math.round(e.clientX)},${Math.round(e.clientY)}`;
-    e.dataTransfer.dropEffect = phase === "dragging" ? "move" : "none";
-    if (phase === "dragging") moved(e.clientX, e.clientY);
-  });
+  // The copy and the pointer's capture go; the release's click is the drag's.
+  function letGo() {
+    drag.copy.remove();
+    try {
+      if (list.hasPointerCapture(drag.pointer)) list.releasePointerCapture(drag.pointer);
+    } catch (err) {
+      // Nothing captured.
+    }
+    list.classList.remove("dragging");
+    document.body.classList.remove("dragging");
+    swallowClick = true;
+  }
+
+  // The drag is over without a drop (Escape, the button lost, a release
+  // outside the pane or where it started): the list is put back as it
+  // was, and the state that waited is drawn.
+  function cancel() {
+    if (phase !== "dragging") return;
+    letGo();
+    drag = null;
+    phase = "idle";
+    draw(pending || drawnState);
+  }
+
+  // The drop the drag shows: its message, and for a row of its own the
+  // rows drawn just above and below it, and its folder, for `inState`; or
+  // null where it started.
+  function target(m) {
+    const p = m.pos;
+    const h = m.home;
+    if (p.join === undefined ? p.gap === h.gap && h.join === undefined : p.join === h.join && p.at === h.at) return null;
+    if (p.join !== undefined) return { msg: { type: "move-page", page: m.id, row: m.base[p.join].id, at: p.at } };
+    const msg = m.kind === "row" ? { type: "move", row: m.id, to: p.gap } : { type: "move-out", page: m.id, to: p.gap };
+    return { msg, folder: m.folder, above: m.base[p.gap - 1] || null, below: m.base[p.gap] || null };
+  }
+
   // The drop `t` shows, worked out on the drawn rows, as the message that
   // makes it in `state`, Rust's rows now (they may have changed during the
   // drag: a state that came meanwhile, `pending`). Messages name places by
   // index, so the same place is found again by its neighbours' ids: a new
-  // row, or a row moved, goes just below the row drawn above its gap (or,
-  // with that one gone, just above the row drawn below it), counted in
-  // `state` as the navigator counts (the row moved, or the page's own row
-  // if the page is alone in it, left out); a page joining or moving in a
-  // row goes to that row by its id, at its place clamped to the row's
-  // pages now. Null where the drop no longer means anything: the page or
-  // row dragged, or the row joined, gone; every neighbour gone; the row
-  // joined full now; or the drop would leave the rows now as they are.
+  // row, or a row moved, goes just below the row drawn above it (or, with
+  // that one gone, just above the row drawn below it), counted in `state`
+  // as the navigator counts (the row moved, or the page's own row if the
+  // page is alone in it, left out); a page joining or moving in a row goes
+  // to that row by its id, at its place clamped to the row's pages now.
+  // Null where the drop no longer means anything: the page or row dragged,
+  // or the row joined, gone; every neighbour gone; the row joined full
+  // now; or the drop would leave the rows now as they are.
   function inState(t, state) {
     const m = said(t, state);
     if (!m) return null;
@@ -496,7 +532,6 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
   // `t` said in `state`'s places (`inState`), or null where it can't be.
   function said(t, state) {
     const m = t.msg;
-    const drawn = drawnState.rows;
     const rows = state.rows;
     const rowOfPage = (page) => rows.find((r) => r.pages.some((p) => p.id === page));
     if (m.type === "move-page") {
@@ -517,71 +552,109 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
     }
     // A drawn row's index in `left`, if it is there, in the drag's folder.
     const near = (r) => (r && r.folder === t.folder ? left.findIndex((l) => l.id === r.id && l.folder === t.folder) : -1);
-    const above = near(drawn[t.gap - 1]);
+    const above = near(t.above);
     if (above >= 0) return { ...m, to: above + 1 };
-    const below = near(drawn[t.gap]);
+    const below = near(t.below);
     return below >= 0 ? { ...m, to: below } : null;
   }
 
-  // A release is a last motion at its own place (the motion before may lie
-  // behind it, B45), and then sends what the preview shows, which stays on
-  // screen until Rust's answer redraws the list; or, with nothing shown,
-  // or nothing the drop still means in Rust's rows now (`inState`), sends
-  // nothing and puts the list back, drawing the state that waited.
-  list.addEventListener("drop", (e) => {
-    if (phase !== "dragging") return;
-    moved(e.clientX, e.clientY);
-    delete list.dataset.over;
-    const msg = shown && (pending ? inState(shown, pending) : shown.msg);
+  // The release at (x, y): the drop shown at that moment is sent (no last
+  // move, scroll or step of the placeholder: what is seen is what is
+  // done), as said in Rust's rows now if they changed, and the rows stay
+  // as shown until Rust's answer redraws the list; or, released outside
+  // the pane, where it started, or where the drop no longer means
+  // anything, nothing is sent and the list is put back.
+  function release(x, y) {
+    const outside = x < 0 || y < 0 || x >= innerWidth || y >= innerHeight;
+    const m = drag.model;
+    const t = outside ? null : target(m);
+    const msg = t && (pending ? inState(t, pending) : t.msg);
     if (!msg) {
-      finish();
+      cancel();
       return;
     }
-    phase = "sent";
+    letGo();
     drag = null;
     pending = null;
+    phase = "sent";
+    drawRows(shownRows(m), null);
     list.setAttribute("aria-busy", "true");
     seq += 1;
     send({ ...msg, seq });
+  }
+
+  // The pointer's events, wherever they land (the list holds the capture
+  // during a drag): a move past THRESHOLD begins a drag, a move with the
+  // button no longer down loses it, and the release ends it.
+  window.addEventListener("pointermove", (e) => {
+    if (!(e.buttons & 1)) swallowClick = false;
+    if (phase === "pressed" && e.pointerId === press.pointer) {
+      if (!(e.buttons & 1)) {
+        phase = "idle";
+        press = null;
+      } else if (Math.abs(e.clientX - press.x) > THRESHOLD || Math.abs(e.clientY - press.y) > THRESHOLD) {
+        begin();
+      }
+    }
+    if (phase === "dragging" && e.pointerId === drag.pointer) {
+      if (e.buttons & 1) moved(e.clientX, e.clientY);
+      else cancel();
+    }
   });
-  // WebKit gives dragleave no relatedTarget, so leaving the pane is told by
-  // where the pointer went: the list then shows no drop, and the drag goes
-  // on (it may come back).
-  document.addEventListener("dragleave", (e) => {
-    if (phase === "dragging" && (e.clientX <= 0 || e.clientY <= 0 || e.clientX >= innerWidth || e.clientY >= innerHeight)) show(null);
+  window.addEventListener("pointerup", (e) => {
+    if (phase === "pressed" && e.pointerId === press.pointer) {
+      phase = "idle";
+      press = null;
+    } else if (phase === "dragging" && e.pointerId === drag.pointer) {
+      release(e.clientX, e.clientY);
+    }
   });
-  // The drag's end: after a drop that was sent, nothing (the answer
-  // redraws); otherwise (Escape, a release outside the pane) the list is
-  // put back.
-  document.addEventListener("dragend", () => {
-    delete list.dataset.over;
-    if (phase === "dragging") finish();
-  });
+  const lost = () => {
+    if (phase === "pressed") {
+      phase = "idle";
+      press = null;
+    }
+    cancel();
+  };
+  // Not the window's blur: the keyboard moving between the browser's own
+  // views (a page given it as it loads, say) blurs the pane too, and
+  // mustn't end a drag. A release lost elsewhere is caught by the button
+  // check on the next move, pointercancel or the capture lost; so a drag
+  // whose release went to another window (and no pointercancel came)
+  // stays shown, copy and placeholder, until the pointer next moves over
+  // the pane, which then puts the list back.
+  window.addEventListener("pointercancel", lost);
+  list.addEventListener("lostpointercapture", () => cancel());
+  window.addEventListener("keydown", (e) => {
+    swallowClick = false;
+    if (e.key === "Escape" && phase === "dragging") {
+      e.preventDefault();
+      e.stopPropagation();
+      cancel();
+    }
+  }, true);
+  // A click the release didn't bring (the release went elsewhere) isn't
+  // the drag's: the next press, key (but the Escape that ends a drag, whose
+  // release is still to come) or move with the button up ends the
+  // swallowing, so a click made with the keyboard later still acts.
+  window.addEventListener("pointerdown", () => { swallowClick = false; }, true);
+
+  document.addEventListener("selectstart", (e) => e.preventDefault());
+  document.addEventListener("click", (e) => {
+    if (!swallowClick) return;
+    swallowClick = false;
+    e.preventDefault();
+    e.stopPropagation();
+  }, true);
 
   // Draws the rows and the notice, and ends a drop that was sent: Rust's
-  // answer. The rows come in the order they are shown, top-level rows
-  // first, then each folder's together (the navigator keeps them so,
-  // `ui.md`), so the list is drawn in one pass, with a folder's heading
-  // where its rows start.
+  // answer.
   function draw(state) {
     drawnState = state;
-    shown = null;
     pending = null;
     if (phase === "sent") phase = "idle";
     list.removeAttribute("aria-busy");
-    list.replaceChildren();
-    let folder = "";
-    for (const r of state.rows) {
-      if (r.folder !== folder) {
-        folder = r.folder;
-        const h = document.createElement("div");
-        h.className = "heading";
-        h.dataset.mako = "heading " + folder;
-        h.textContent = folder;
-        list.appendChild(h);
-      }
-      list.appendChild(row(r));
-    }
+    drawRows(state.rows, null);
     notice.textContent = state.notice;
     notice.hidden = !state.notice;
   }
@@ -595,11 +668,18 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
       if (phase === "dragging" || (phase === "sent" && !(state.handled >= seq))) pending = state;
       else draw(state);
     },
+    // The rule, for the tests to check as a function.
+    crossing,
   };
 
-  // WebKit lets a drag drop only where its dragenter and dragover were
-  // cancelled; and nothing dropped here is ever opened or inserted.
-  for (const ev of ["dragenter", "dragover", "drop"]) document.addEventListener(ev, (e) => e.preventDefault(), true);
+  // Nothing is ever dropped here from outside, nor opened or inserted:
+  // the engine's drags are refused (the pane's own drag is the pointer's).
+  for (const ev of ["dragenter", "dragover", "drop"]) {
+    document.addEventListener(ev, (e) => {
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "none";
+    }, true);
+  }
   send({ type: "ready" });
 })();
 </script>

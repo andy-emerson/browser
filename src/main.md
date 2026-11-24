@@ -1710,7 +1710,7 @@ is applied, so a notice the action itself brings (a page that couldn't be
 opened) still shows. This adds no message from the bar: the pane's message
 was validated by the UI (`ui.md`) like every other. An action that changes
 nothing is still answered with the pane's state, unchanged: the pane keeps
-the preview of a drop it sent until that answer redraws it (T1). A
+the rows as a drop it sent showed them until that answer redraws them (T1). A
 message's number (`seq`, the pane numbers its drops) is recorded as
 handled before the answer is sent, so the answer says it is one
 (`PaneState::handled`); the pane's page saying it is ready starts the
@@ -6119,8 +6119,8 @@ message goes through. The targets are:
 - `bar` and `pane`: a message as if from the bar or the pane.
 - `pane-rects` and `bar-rects`: log where the pane's or the bar's elements
   are (`log_rects`).
-- `pane-drag`: makes drags in the pane of the page's own drag events and
-  logs what the pane showed and sent (`pane_drag`).
+- `pane-drag`: makes drags in the pane of the pointer's own events, fired
+  in the page, and logs what the pane showed and sent (`pane_drag`).
 - `downloads-rects`: logs where the downloads panel's elements are, in the
   window's coordinates (`log_rects`, the panel's place added; D172). While
   the panel is closed it has no place, and its elements are logged where
