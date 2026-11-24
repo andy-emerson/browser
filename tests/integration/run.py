@@ -15888,8 +15888,9 @@ SHORTCUT_PAGE_KEYS = [
     ("zoom-in", "Ctrl++"), ("zoom-out", "Ctrl+-"), ("actual-size", "Ctrl+0"), ("back", "Alt+Left"),
     ("forward", "Alt+Right"), ("home", "Alt+Home"), ("next-row", "Ctrl+Tab"), ("previous-row", "Ctrl+Shift+Tab"),
 ]
+# Home is among them (d097dd6): while home is an address it opens it there.
 SHORTCUT_LAUNCHER = ["settings", "new-row", "reopen-closed-row", "open-address", "close-row", "toggle-rows", "show-downloads",
-                     "next-row", "previous-row"]
+                     "home", "next-row", "previous-row"]
 
 
 def scenario_shortcuts():
