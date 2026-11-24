@@ -602,7 +602,10 @@ it builds the bar, the pane, the downloads panel (D172), the popup (D180), the f
 motion of a drag of it to the event loop with its place, and a press on it, and the downloads, which send what the engine
 reports of each to the event loop. Generations start at 1.
 
-At launch nothing is selected and nothing runs: the empty view (D54). If
+At launch nothing is selected and nothing runs: the empty view (D54). The
+selection and focus the file holds stay in the navigator, unrestored
+(`ui::Navigator::take_restore`), and are written back until the user
+selects a row. If
 reading the file left a notice, the pane opens so that the user sees it.
 The views are placed; the bar and the pane are sent their state when
 their pages say they are ready. The block lists aren't asked for here:
@@ -1851,7 +1854,8 @@ impl Browser {
 
 A click on one of the selected row's views focuses that page, by its place
 in the row (D38), and the views are arranged again for it; the bar shows
-it, and the pane, when the focus moved, marks it (D176). A press on any
+it, and the pane, when the focus moved, marks it (D176) and the navigator
+is saved, since the file holds the focus (`ui.md`, "The file"). A press on any
 of them closes the downloads panel too (D172), in the same arrangement,
 so the page clicked is handed the keyboard once. A click on a view that isn't shown
 changes nothing more. When a shell ends, its terminal closes as its
@@ -1886,6 +1890,7 @@ impl Browser {
             self.panels_closed();
         }
         if self.focused() != was {
+            self.save();
             self.push_pane();
         }
     }
@@ -4189,8 +4194,13 @@ impl Browser {
 
 Each motion of a drag moves that divider's place in the split
 (`ui::Ui::drag_divider`, the divider named by its place, 0 the leftmost),
-and if it moved, the views are arranged again, which logs `arrange`. The
-split is not saved, so nothing is written (D39).
+the selected row's split, and if it moved, the views are arranged again,
+which logs `arrange`. Nothing is written on a motion: the file holds the
+row's split (`ui.md`, "The file"), but a drag sends its motions and its
+press and nothing at its end, so writing at the end would need a release
+from both wrappers. The split dragged is written with the next save
+instead: the user's next action, a navigation the user started
+committing, quit or a termination signal (under "Saving the navigator").
 
 ```rust
 impl Browser {
@@ -4589,10 +4599,11 @@ impl Browser {
 
 The navigator is saved to its file (`ui::NavigatorFile::save`), and the
 browser uses no timer to save it (D58). `save` is called right after each of
-the user's actions (`apply`), when a navigation the user started commits, at
-quit and on a termination signal. A change a page makes by itself (its
+the user's actions (`apply`), after a click that moves the focus
+(`clicked`), when a navigation the user started commits, at quit and on a
+termination signal. A change a page makes by itself (its
 address, its title) only changes the rows in memory, so it is written with
-the next save. An unchanged navigator is never rewritten. A write that
+the next save, and so is a divider's drag (under "Dragging a divider"). An unchanged navigator is never rewritten. A write that
 fails is reported on standard error and in the test log, and the first
 failure of a run in the pane.
 

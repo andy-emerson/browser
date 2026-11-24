@@ -3285,25 +3285,37 @@ def read_nav(data):
     return parse_nav(f.read_text()) if f.exists() else None
 
 
-# The navigator file's version the browser writes. M5 part 2's T0b (D177,
-# rows of up to three pages) made it 4, a row's pages a list of
-# [[row.page]] tables, in order; before it, UB-P1's version 3 (the
-# launcher's own kind) in version 2's shape, a `left` page and an optional
-# `right` one. D177's text names the new version 3, which UB-P1 had
-# already taken: 4 is the tests' guess, for the Human to confirm. The
-# scenarios' own files are written in version 2 (write_rows), which the
-# browser reads too.
-NAV_VERSION = 4
+# The navigator file's version the browser writes. M6's T1 made it 5: the
+# list as items, each a loose row or a section with its rows, and the
+# selection, the focus and each row's split; version 4 (D177, rows of up to
+# three pages as [[row.page]] tables) and the versions before it are read
+# and converted. The scenarios' own files are written in version 2
+# (write_rows), which the browser reads too.
+NAV_VERSION = 5
+
+
+def nav_row_tables(nav):
+    """A parsed file's row tables, in the list's order: version 5's loose
+    rows and sections' rows, or an older file's [[row]] tables."""
+    if not isinstance(nav, dict):
+        return []
+    if nav.get("version") != NAV_VERSION:
+        return [r for r in nav.get("row", []) if isinstance(r, dict)]
+    out = []
+    for item in nav.get("item", []):
+        if isinstance(item, dict):
+            out += [item] if item.get("kind") == "row" else [r for r in item.get("row", []) if isinstance(r, dict)]
+    return out
 
 
 def nav_rows(nav):
-    """A parsed version-2, -3 or -4 file's rows as (row id, [page, ...]),
+    """A parsed version-2 to -5 file's rows as (row id, [page, ...]),
     first on the left; each page a dict with id, title, url and kind. None
     if `nav` is none of them."""
-    if not nav or nav.get("version") not in (2, 3, NAV_VERSION):
+    if not nav or nav.get("version") not in (2, 3, 4, NAV_VERSION):
         return None
-    if nav.get("version") == NAV_VERSION:
-        return [(r.get("id"), list(r.get("page") or [])) for r in nav.get("row", [])]
+    if nav.get("version") in (4, NAV_VERSION):
+        return [(r.get("id"), list(r.get("page") or [])) for r in nav_row_tables(nav)]
     return [(r.get("id"), [r["left"]] + ([r["right"]] if r.get("right") else [])) for r in nav.get("row", [])]
 
 
@@ -3316,12 +3328,12 @@ def saved_page(r, i):
 
 
 def nav_pages(nav):
-    """Every page in a parsed version-2, -3 or -4 file, in row order, first on the left."""
+    """Every page in a parsed version-2 to -5 file, in row order, first on the left."""
     return [p for _, pages in (nav_rows(nav) or []) for p in pages]
 
 
 def nav_shape(nav):
-    """A version-2, -3 or -4 file's rows as [(row id, [page id, ...])], or None."""
+    """A version-2 to -5 file's rows as [(row id, [page id, ...])], or None."""
     rows = nav_rows(nav)
     return None if rows is None else [(r, [p.get("id") for p in pages]) for r, pages in rows]
 
@@ -4840,15 +4852,16 @@ def latest_log(before):
 
 
 def scenario_navigator_writes():
-    """navigator.toml (version 4: rows of up to three pages, D177) is written when its text changes, and
+    """navigator.toml (version 5: the rows, sections, the selection, the
+    focus and the splits, M6 T1) is written when its text changes, and
     only then: after each structural action (a page moved into a row, a
     page moved out of it into a new row, a row moved, a page closed; the
     first two were pairing and unpairing before D179) the
     file holds the rows as they now are; selecting rows and clicking views,
-    which change only the selection and the focus, don't rewrite it; exit
-    with nothing pending doesn't either (that quitting writes what is
-    pending is page-changes'). Observed from outside, by the file's stat
-    and text."""
+    which change the selection and the focus, rewrite it too, and it then
+    holds them; exit with nothing pending doesn't (that quitting writes
+    what is pending is page-changes'). Observed from outside, by the
+    file's stat and text."""
     data = WORK / f"writes-{time.time_ns()}"
     f = data / "navigator.toml"
     states = FileStates(f)  # (wall time, stat, text) while the browser runs
@@ -4862,8 +4875,8 @@ def scenario_navigator_writes():
         # (watch_on): what the checks observe is that nothing is written in
         # them, and only a clock makes a span of quiet. After the selects,
         # real clicks on the right view of the selected pair, then (once it
-        # has the focus) its left view, which move the focus (D38) and
-        # change nothing in the file.
+        # has the focus) its left view, which move the focus (D38), which
+        # the file holds.
         states.start()
         wid = window_id()
         if not wid:
@@ -4958,9 +4971,15 @@ def scenario_navigator_writes():
           [p for t, p in clicks if clicked and t >= clicked["right"]][:2] == ["e3", "e1"], (clicks, clicked))
     check("writes: control: the clicks moved the focus (to e3, then to e1)", focus[:2] == ["e3", "e1"], focus)
 
-    # The claim, quiet part: selects and clicks don't rewrite the file.
+    # The claim: selects and clicks rewrite the file, which then holds the
+    # last selection and focus (e2, its left page e1).
     n = changes(t_select, t_unpair) if ok else None
-    check("selecting rows and clicking views doesn't rewrite navigator.toml", n == 0, f"{n} rewrites")
+    check("selecting rows and clicking views rewrites navigator.toml", n is not None and n >= 1, f"{n} rewrites")
+    texts = [x for tt, _, x in polls if ok and tt < t_unpair]
+    at_unpair = parse_nav(texts[-1]) if texts else None
+    check("after the selects and clicks, the file holds the selection and focus: e2, focused on e1",
+          at_unpair is not None and (at_unpair.get("selected"), at_unpair.get("focused")) == ("e2", "e1"),
+          at_unpair and (at_unpair.get("selected"), at_unpair.get("focused")))
     # The claim, structural part: each action rewrites the file, which then
     # holds the version the browser writes, with the rows as they now are.
     for label, t, want in [
@@ -7280,7 +7299,8 @@ def terminal_ready_address_field():
 
 def scenario_keys_terminal():
     """M5 part 2 T4 (D166): the terminal gets every key while it holds the
-    keyboard, the browser's reserved ones included. Ctrl+W deletes a word
+    keyboard, the browser's reserved ones included, but the way out
+    (Ctrl+Page Down and Up, G33: keys-way-out). Ctrl+W deletes a word
     in the shell (bash): "echo abc def", Ctrl+W, "X" prints "abc X". Then
     each of the browser's keys pressed in the terminal reaches it (its
     page sends the shell their bytes, logged as terminal-input, where
@@ -7337,6 +7357,123 @@ def scenario_keys_terminal():
           a is not None and not moved and not opened and not panes and not lists, (moved, opened, panes, len(lists)))
     check("keys in the terminal: the terminal still has the keyboard after them (a command typed runs)",
           "done-2" in (seen.get("done") or "").replace("echo done-$((1+1))", ""), (seen.get("done") or "")[-200:])
+
+
+def scenario_keys_way_out():
+    """M6 T7 (G33): Ctrl+Page Down is Next row and Ctrl+Page Up Previous
+    row from anywhere on Linux, a terminal included, and the view holding
+    the keyboard never gets them. Row e2 is page P, which takes every key
+    it sees; row e4 a terminal (bash). Each step's control shows first
+    that the view the key is pressed in holds the keyboard:
+
+    - in the terminal (typed text shows; Ctrl+Tab reaches it, logged as
+      its input, and is no command): Ctrl+Page Down is Next row, to P;
+    - in P (it reports Ctrl+R, which it takes): Ctrl+Page Up is Previous
+      row, back to the terminal; P never reports Page Up or Page Down;
+    - in the terminal again (Ctrl+Tab reaches it): Ctrl+Page Up is
+      Previous row, wrapping round to P;
+    - in the launcher made by Ctrl+T from P: Ctrl+Page Down is Next row,
+      wrapping round to P, and Ctrl+Page Up from P Previous row, back to
+      the launcher.
+
+    The terminal logs no input from the press of a way-out key until the
+    next press, or a second after the last (xterm.js sends Ctrl+Page Down's bytes, ESC [6;5~,
+    when it has the key). Fails on the code before T7: no command, and
+    the terminal takes both keys."""
+    reset_server_log()
+    data = WORK / f"keys-way-out-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", KEYS_P, "page"), None), ("e4", ("e3", "", "terminal"), None)])
+    seen = {"marks": {}, "out": []}
+
+    def arranged(pred, what, after):
+        return logged(lambda e: e["event"] == "arrange" and pred(e["detail"]), what, after=after)
+
+    def shows(row, page, what, after):
+        return arranged(lambda a: a["selected"] == row and a["focus"] == page, what, after)
+
+    def terminal_has_keys(label):
+        t = time.time()
+        seen["marks"][label] = t
+        xdo("key", "ctrl+Tab")
+        got = logged(is_event("terminal-input", entry="e3"), f"Ctrl+Tab to reach the terminal ({label})", after=t)
+        watch_on(t, 0.5)  # Ctrl+Tab's command, if it were one, logged by then
+        seen[label] = bool(got) and not [e for e in events(CURRENT["log"]) if e["event"] == "command" and e["t"] >= t]
+        return seen[label]
+
+    def way_out(label, keys, command):
+        t = time.time()
+        seen["marks"][label] = t
+        xdo("key", keys)
+        seen["out"].append(t)
+        return logged(is_command(command), f"{command} from {label}", after=t) and t
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(is_event("terminal-ready", entry="e3"), "the terminal ready")):
+            return
+        t = time.time()
+        xdo("mousemove", "--window", wid, "600", "450", "click", "1")
+        xdo("type", "--delay", "40", "echo zq9")  # --delay: input pacing, not a wait
+        if "echo zq9" not in (screen_until(st, lambda s: "echo zq9" in s, "the typed text in the terminal") or ""):
+            return
+        if not terminal_has_keys("terminal first"):
+            return
+        t = way_out("the terminal", "ctrl+Page_Down", "next-row")
+        seen["terminal_next"] = bool(t and shows("e2", "e1", "P shown", t))
+        if not (seen["terminal_next"] and logged(loaded("e1"), "P to load")):
+            return
+        t = time.time()
+        seen["marks"]["P ctrl+r"] = t
+        xdo("key", "ctrl+r")
+        seen["p_has_keys"] = bool(keys_reported("P", ["r"], t))
+        t = way_out("P", "ctrl+Page_Up", "previous-row")
+        seen["page_previous"] = bool(t and shows("e4", "e3", "the terminal shown", t))
+        if not (seen["page_previous"] and terminal_has_keys("terminal again")):
+            return
+        t = way_out("the terminal again", "ctrl+Page_Up", "previous-row")
+        seen["terminal_previous"] = bool(t and shows("e2", "e1", "P shown, wrapping round", t))
+        if not seen["terminal_previous"]:
+            return
+        t = time.time()
+        xdo("key", "ctrl+t")
+        made = logged(is_command("new-row"), "New row", after=t) and \
+            logged(lambda e: e["event"] == "entry-opened" and e["detail"]["kind"] == "launcher", "the launcher", after=t)
+        launcher = made and made["detail"]["entry"]
+        shown = launcher and arranged(lambda a: a["shown"] == [launcher] and a["focus"] == launcher, "the launcher shown", t)
+        if not (shown and logged(is_event("launcher-ready", entry=launcher), "the launcher ready", after=t)):
+            return
+        row = shown["detail"]["selected"]
+        t = way_out("the launcher", "ctrl+Page_Down", "next-row")
+        seen["launcher_next"] = bool(t and shows("e2", "e1", "P shown from the launcher, wrapping round", t))
+        if not seen["launcher_next"]:
+            return
+        t = way_out("P to the launcher", "ctrl+Page_Up", "previous-row")
+        seen["launcher_previous"] = bool(t and shows(row, launcher, "the launcher shown again", t))
+        watch_on(seen["out"][-1], 1.0)  # the last press's terminal input, if any, logged by then
+        seen["end"] = time.time()
+
+    log = steps_run(None, with_setup([("pane", {"type": "select", "row": "e4"})], drive), data_dir=data,
+                    extra={"MAKO_TEST_SHELL": BASH})
+    ev = events(log)
+    label = "keys, the way out"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen["marks"]))
+    check(f"{label}: control: the terminal had the keyboard, Ctrl+Tab its own (its input, no command), both times",
+          seen.get("terminal first") and seen.get("terminal again"), seen)
+    check(f"{label}: Ctrl+Page Down in a terminal is Next row", seen.get("terminal_next"), seen)
+    check(f"{label}: control: page P had the keyboard (it reported Ctrl+R)", seen.get("p_has_keys"), seen)
+    check(f"{label}: Ctrl+Page Up in a page that takes every key is Previous row", seen.get("page_previous"), seen)
+    check(f"{label}: Ctrl+Page Up in a terminal is Previous row", seen.get("terminal_previous"), seen)
+    check(f"{label}: in the launcher, Ctrl+Page Down is Next row, and Ctrl+Page Up back to it Previous row",
+          seen.get("launcher_next") and seen.get("launcher_previous"), seen)
+    presses = sorted(seen["marks"].values())
+    spans = [(t, min([p for p in presses if p > t] + [t + 1.0])) for t in seen["out"]]
+    inputs = [e["t"] for e in ev if e["event"] == "terminal-input" and e["detail"].get("entry") == "e3"
+              and any(a <= e["t"] < b for a, b in spans)]
+    check(f"{label}: the terminal never got a way-out key (no input logged from one until the next press)",
+          seen.get("end") is not None and not inputs, inputs)
+    p_keys = key_reports(server_log(), "P", min(seen["marks"].values(), default=None), seen.get("end"))
+    check(f"{label}: page P never saw Page Up or Page Down", seen.get("end") is not None
+          and not {"PageUp", "PageDown"} & set(p_keys), p_keys)
 
 
 BEHIND = "http://localhost:8080/behind"
@@ -9485,7 +9622,7 @@ def scenario_outside_drops():
     saved = (data / "navigator.toml").read_text() if (data / "navigator.toml").exists() else ""
     try:
         import tomllib
-        saved_rows = tomllib.loads(saved).get("row", [])
+        saved_rows = nav_row_tables(tomllib.loads(saved))
     except Exception as e:  # noqa: BLE001  (a damaged file is a failed check, below)
         saved_rows = [str(e)]
     saved_e8 = [saved_page(r, 0) for r in saved_rows if isinstance(r, dict) and r.get("id") == "e8"]
@@ -10771,14 +10908,18 @@ def scenario_pane_ui_refresh():
 
 
 def scenario_pane_folders():
-    """VP-PN19 (a bug): one order for the rows. A navigator.toml written by
-    hand (G15) interleaves a folder: e2 (top level), e4 (folder Work), e6
-    (top level). The pane shows the top level first, then each folder, so
-    e2, e6, Work: e4; the navigator must keep its rows in that same order,
-    since the pane works out a drop's place from the list. Pane open.
+    """VP-PN19 (a bug): one order for the rows. A version-2 navigator.toml
+    holds loose rows e2 and e6, then e4 and e8 in folder Work, which reads
+    as the section Work (M6 T1). The pane draws the list in the
+    navigator's order, the section's rows under its heading, and works out
+    a drop's place from it, so the two must agree. Pane open. (A file that
+    interleaves a folder is read with the section where its first row was,
+    `interleaved_folders_become_one_section_each_where_they_first_appear`
+    in ui.tests.md; the pane's drag between loose rows a section separates
+    is the drag into sections' task, M6.)
 
-    A. The pane is told the rows grouped: e2, e6, e4 (today: the file's
-       order, e2, e4, e6).
+    A. The pane is told the rows in that order, e2, e6, e4, e8, the last
+       two with the section's id and its name, Work.
     B. A real drag of e2's grip over the lower half of e6 shows e2 below
        e6 (control). Moved back to where it was pressed, its placeholder is
        back in its place, right above e6. Released there, nothing is sent
@@ -10799,7 +10940,7 @@ def scenario_pane_folders():
     data.mkdir(parents=True, exist_ok=True)
     q = json.dumps
     out = ["version = 2", ""]
-    for row, folder, page, path in [("e2", "", "e1", "pn19-a"), ("e4", "Work", "e3", "pn19-b"), ("e6", "", "e5", "pn19-c"),
+    for row, folder, page, path in [("e2", "", "e1", "pn19-a"), ("e6", "", "e5", "pn19-c"), ("e4", "Work", "e3", "pn19-b"),
                                     ("e8", "Work", "e7", "pn19-d")]:
         out += ["[[row]]", f"id = {q(row)}", f"folder = {q(folder)}", "",
                 "[row.left]", f"id = {q(page)}", 'title = ""', f"url = {q('http://localhost:8080/' + path)}",
@@ -10903,11 +11044,14 @@ def scenario_pane_folders():
     # A.
     first = next((e["detail"] for e in ev if e["event"] == "pane"), None)
     check("pane folders: control: the pane answered where its elements are", bool(R.get("start")), sorted(R))
-    check("pane folders: control: the pane was told the four rows, e4 and e8 in folder Work",
-          first and sorted(order(first)) == ["e2", "e4", "e6", "e8"]
-          and {r.get("id"): r.get("folder") for r in first.get("rows", [])} == {"e2": "", "e4": "Work", "e6": "", "e8": "Work"},
+    rows = (first or {}).get("rows", [])
+    work = {r.get("section") for r in rows if r.get("id") in ("e4", "e8")}
+    check("pane folders: control: the pane was told the four rows, e4 and e8 in one section named Work",
+          first and sorted(order(first)) == ["e2", "e4", "e6", "e8"] and len(work) == 1 and "" not in work
+          and {r.get("id"): r.get("heading") for r in rows} == {"e2": "", "e4": "Work", "e6": "", "e8": "Work"}
+          and {r.get("section") for r in rows if r.get("id") in ("e2", "e6")} == {""},
           first)
-    check("pane folders: the rows of a file that interleaves a folder are kept top level first: e2, e6, e4, e8",
+    check("pane folders: the rows are told in the list's order: e2, e6, then the section's e4, e8",
           order(first) == ["e2", "e6", "e4", "e8"], order(first))
     # B.
     check("pane folders: control: dragging e2 over e6's lower half shows it below e6",
@@ -12579,8 +12723,9 @@ def scenario_rows_dividers():
     divider between each two neighbours; real xdotool drags of divider 1
     (to x 900) and then of divider 0 (to x 300) each move only that
     divider, centred on the pointer, the third page and the other divider
-    staying where they were; selecting e6 and e2 again gives equal shares
-    again (D39); and navigator.toml is not rewritten by the drags."""
+    staying where they were; selecting e6 and e2 again keeps the row's
+    shares (the split is the row's own, M6 T1); navigator.toml is not
+    rewritten by the drags, and at quit it holds the row's split."""
     reset_server_log()
     data = WORK / f"t0b-dividers-{time.time_ns()}"
     f = data / "navigator.toml"
@@ -12662,13 +12807,18 @@ def scenario_rows_dividers():
           bool(moved) and missed == [], (len(moved), missed[:5]))
     t_sel6 = first_time(ev, is_pane_msg('Select { row: "e6"'))
     again = [d for t, d in rows3 if t_sel6 and t > t_sel6]
-    check("rows dividers: selecting another row and this one again gives equal shares again (D39)",
-          bool(again) and arranged_pages(again[0]) == [rect(0, 396), rect(402, 396), rect(804, 396)],
+    check("rows dividers: selecting another row and this one again keeps the row's shares (e1 297, e3 594, e5 297)",
+          bool(again) and arranged_pages(again[0]) == [rect(0, 297), rect(303, 594), rect(903, 297)],
           again[:1] and arranged_pages(again[0]))
     fb, fa = seen.get("file_before"), seen.get("file_after")
     check("rows dividers: control: before the drags the file held the row of three",
           fb and nav_shape(parse_nav(fb)) == [("e2", ["e1", "e3", "e5"]), ("e6", ["e7"])], fb)
     check("rows dividers: the drags don't rewrite navigator.toml", fb is not None and fa is not None and fb == fa, (fb, fa))
+    shares = 1200 - 2 * DIVIDER_WIDTH
+    e2 = next((r for r in nav_row_tables(read_nav(data)) if r.get("id") == "e2"), {})
+    split = [round(d * shares) for d in e2.get("dividers") or []]
+    check("rows dividers: at quit navigator.toml holds the row's split (its pages' edges at 297 and 891 of 1188)",
+          split == [297, 891], (split, e2.get("dividers")))
 
 
 def rgb_at(wid, points):
@@ -12749,10 +12899,12 @@ def scenario_divider():
     over both content views: the `arrange` event's left and right
     rectangles follow the pointer (the divider centred on it), never
     narrower than MIN_PAGE_WIDTH; the screen shows the pages where the log
-    says. A click on a page after the drag keeps the split (the control
-    for the reset); selecting another row and this one again resets it to
-    50/50. A drag that starts on a page, not the divider, moves nothing.
-    navigator.toml is unchanged by the drags."""
+    says. A click on a page after the drag keeps the split; selecting
+    another row and this one again keeps it too, since the split is the
+    row's own (M6 T1). A drag that starts on a page, not the divider,
+    moves nothing. navigator.toml is unchanged by the drags themselves;
+    the click after them, which moves the focus, saves, and the file then
+    holds the split; so does the file at quit."""
     reset_server_log()
     data = WORK / f"divider-{time.time_ns()}"
     f = data / "navigator.toml"
@@ -12801,7 +12953,11 @@ def scenario_divider():
         x2 = MIN_PAGE_WIDTH + DIVIDER_WIDTH // 2
         seen["drags"]["back"] = pointer_drag([x2] + list(range(x2 + 50, 501, 50)) + [500], y, seen)
         screenshot("divider-500")
-        # Control: a click on the right page (focus moves; the views are placed again).
+        # The file 0.8 s from the last drag's release: the drags wrote nothing.
+        watch_on(seen["drags"]["back"][1], 0.8)
+        seen["file_after"] = (file_stat(f), f.read_text() if f.exists() else "")
+        # Control: a click on the right page (focus moves, which is saved
+        # with the split; the views are placed again).
         seen["t_click"] = input_handled(wid, at=(900, y))
         # A drag that starts on the left page, not the divider; then a click
         # handled after it, so any motion of the split it caused is logged.
@@ -12810,7 +12966,7 @@ def scenario_divider():
         seen["t_after_page"] = input_handled(wid, at=(900, y))
         # The file is read 0.8 s from the release (54ff932: 0.8 s).
         watch_on(seen["drags"]["page"][1], 0.8)
-        seen["file_after"] = (file_stat(f), f.read_text() if f.exists() else "")
+        seen["file_clicked"] = (file_stat(f), f.read_text() if f.exists() else "")
         seen["t_done"] = time.time()
 
     def drive_and_reselect(st):
@@ -12914,19 +13070,31 @@ def scenario_divider():
     other = [a for t, a in timed if t_sel6 and t >= t_sel6 and (t_sel2 is None or t < t_sel2)]
     check("divider: control: selecting row e6 shows its page alone", other and other[-1]["shown"] == ["e5"], other[-1:])
     again = [a for t, a in pair if t_sel2 and t >= t_sel2]
-    check("divider: selecting another row and this one again resets the split to 50/50",
-          again and arranged_at(again[0], 0) == [0, 44, available // 2, below]
-          and arranged_at(again[0], 1) == [available // 2 + DIVIDER_WIDTH, 44, available - available // 2, below],
+    check("divider: selecting another row and this one again keeps the row's split (at 497)",
+          again and arranged_at(again[0], 0) == [0, 44, expect(500), below]
+          and arranged_at(again[0], 1) == [expect(500) + DIVIDER_WIDTH, 44, available - expect(500), below],
           again[:1])
     # Not saved.
     fb, fa = seen.get("file_before"), seen.get("file_after")
     check("divider: control: before the drags the file held the pair (the pair rewrote it)",
           fb and nav_shape(parse_nav(fb[1])) == [("e2", ["e1", "e3"]), ("e6", ["e5"])], fb and fb[1])
     check("divider: the drags don't rewrite navigator.toml", fb and fa and fb == fa, (fb and fb[0], fa and fa[0]))
+
+    def split_of(nav, row):
+        """The split a parsed file holds for `row`, as the left page's width in pixels, or None."""
+        r = next((r for r in nav_row_tables(nav) if r.get("id") == row), None)
+        d = (r or {}).get("dividers")
+        return round(d[0] * available) if isinstance(d, list) and len(d) == 1 else None
+    fc = seen.get("file_clicked")
+    clicked_nav = parse_nav(fc[1]) if fc else None
+    check("divider: the click after the drags saves, with the split dragged (497) and the focus on e3",
+          fc and fa and fc != fa and split_of(clicked_nav, "e2") == expect(500)
+          and (clicked_nav or {}).get("selected") == "e2" and (clicked_nav or {}).get("focused") == "e3",
+          fc and (split_of(clicked_nav, "e2"), (clicked_nav or {}).get("selected"), (clicked_nav or {}).get("focused")))
     nav = read_nav(data)
-    extra = sorted({k for k in (nav or {}) if k not in ("version", "row")}
-                   | {k for r in (nav or {}).get("row", []) for k in r if k not in ("id", "folder", "page")})
-    check("divider: the file keeps no divider (only version and rows)", nav is not None and extra == [], extra)
+    check("divider: at quit the file holds the pair's split and its selection (e2, focused on e1 after the reselect)",
+          split_of(nav, "e2") == expect(500) and (nav or {}).get("selected") == "e2" and (nav or {}).get("focused") == "e1",
+          (split_of(nav, "e2"), (nav or {}).get("selected"), (nav or {}).get("focused")))
     divider_buttons()
     divider_repair()
 
@@ -15899,8 +16067,11 @@ SHORTCUT_PAGE_KEYS = [
     ("print", "Ctrl+P"), ("find", "Ctrl+F"), ("find-next", "Ctrl+G"), ("find-previous", "Ctrl+Shift+G"),
     ("toggle-rows", "Ctrl+Shift+L"), ("show-downloads", "Ctrl+J"), ("reload", "Ctrl+R"), ("stop", "Esc"),
     ("zoom-in", "Ctrl++"), ("zoom-out", "Ctrl+-"), ("actual-size", "Ctrl+0"), ("back", "Alt+Left"),
-    ("forward", "Alt+Right"), ("home", "Alt+Home"), ("toggle-favorite", "Ctrl+D"), ("next-row", "Ctrl+Tab"), ("previous-row", "Ctrl+Shift+Tab"),
+    ("forward", "Alt+Right"), ("home", "Alt+Home"), ("toggle-favorite", "Ctrl+D"), ("next-row", "Ctrl+Tab or Ctrl+Page Down"),
+    ("previous-row", "Ctrl+Shift+Tab or Ctrl+Page Up"),
 ]
+# In a terminal on Linux only the way out reaches Mako (G33).
+SHORTCUT_TERMINAL_KEYS = [("next-row", "Ctrl+Page Down"), ("previous-row", "Ctrl+Page Up")]
 # Home is among them (d097dd6): while home is an address it opens it there.
 SHORTCUT_LAUNCHER = ["settings", "new-row", "reopen-closed-row", "open-address", "close-row", "toggle-rows", "show-downloads",
                      "home", "next-row", "previous-row"]
@@ -15913,8 +16084,8 @@ def scenario_shortcuts():
     keys per viewer, from the bindings: for web pages and PDFs every bound
     key, in order, as SHORTCUT_PAGE_KEYS (each row's key read from the
     page); for the launcher the keys that act there (SHORTCUT_LAUNCHER);
-    for a terminal none on Linux (every key is the terminal's, D166), said
-    in words; and the shell's common keys (Ctrl+C, Ctrl+D, Ctrl+Z, Ctrl+L,
+    for a terminal on Linux the way out alone (SHORTCUT_TERMINAL_KEYS:
+    every other key is the terminal's, D166, G33), said in words; and the shell's common keys (Ctrl+C, Ctrl+D, Ctrl+Z, Ctrl+L,
     Ctrl+R, Tab) under a heading marking them as the shell's. Escape closes
     it.
 
@@ -15958,8 +16129,9 @@ def scenario_shortcuts():
     check(f"{label}: the launcher: the keys that act there", listed("launcher") == SHORTCUT_LAUNCHER,
           listed("launcher"))
     note = (items.get("p#shortcuts-terminal-note") or {}).get("text") or ""
-    check(f"{label}: a terminal: none on Linux, said in words (every key is the terminal's)",
-          listed("terminal") == [] and "terminal" in note.lower(), (listed("terminal"), note))
+    terminal = [(c, (items.get(f"shortcut-key-terminal-{c}") or {}).get("text")) for c in listed("terminal")]
+    check(f"{label}: a terminal: the way out alone on Linux, said in words (every other key is the terminal's)",
+          terminal == SHORTCUT_TERMINAL_KEYS and "Ctrl+Page Down" in note, (terminal, note))
     shell = [(items.get(k) or {}).get("text") for k in sorted((k for k in items if isinstance(k, str)
                                                                 and k.startswith("shell-key-")),
                                                                key=lambda k: int(k.rsplit("-", 1)[1]))]
@@ -19102,7 +19274,7 @@ def scenario_home():
           and rows[1] == ("e4", "New", "Launcher"), rows)
     nav = read_nav(data) or {}
     saved = {r.get("id"): [(p.get("id"), p.get("kind"), p.get("url", "")) for p in
-                           [saved_page(r, i) for i in range(3)] if p] for r in nav.get("row", []) if isinstance(r, dict)}
+                           [saved_page(r, i) for i in range(3)] if p] for r in nav_row_tables(nav)}
     check(f"{label}: navigator.toml keeps it: e5 holds e3 (a page) and e4 (the launcher), e2 the page typed",
           saved.get("e5") == [("e3", "page", HOME_B), ("e4", "launcher", "")]
           and saved.get("e2") == [("e1", "page", HOME_TYPED)], saved)
@@ -26371,6 +26543,7 @@ SCENARIOS = {
     "keys-terminal": scenario_keys_terminal,
     "terminal-ready-panel": scenario_terminal_ready_panel,
     "keys-click-terminal": scenario_keys_click_terminal,
+    "keys-way-out": scenario_keys_way_out,
     "open-behind": scenario_open_behind,
     "find": scenario_find,
     "find-follows": scenario_find_follows,

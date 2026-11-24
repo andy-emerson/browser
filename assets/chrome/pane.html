@@ -244,21 +244,21 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     return el;
   }
 
-  // The rows drawn in the list, in order, with a folder's heading where its
+  // The rows drawn in the list, in order, with a section's heading where its
   // rows start; `mark` names the drag's placeholder ({ page } or { row }),
-  // or is null. The rows come in the order they are shown, top-level rows
-  // first, then each folder's together (the navigator keeps them so,
-  // `ui.md`), so the list is drawn in one pass.
+  // or is null. The rows come in the order they are shown, each section's
+  // together (the navigator keeps them so, `ui.md`), so the list is drawn
+  // in one pass.
   function drawRows(rows, mark) {
     list.replaceChildren();
-    let folder = "";
+    let section = "";
     for (const r of rows) {
-      if (r.folder !== folder) {
-        folder = r.folder;
+      if (r.section !== section) {
+        section = r.section;
         const h = document.createElement("div");
         h.className = "heading";
-        h.dataset.mako = "heading " + folder;
-        h.textContent = folder;
+        h.dataset.mako = "heading " + r.heading;
+        h.textContent = r.heading;
         list.appendChild(h);
       }
       list.appendChild(row(r, mark));
@@ -273,7 +273,7 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // of the placeholder's row as drawn (top, bottom); whether the
   // placeholder is alone in its row (a new row, or a lone page's own;
   // a row dragged by its grip is always alone); the rows drawn just above
-  // and below it in its folder (null at the folder's ends), each with
+  // and below it in its section (null at the section's ends), each with
   // whether it has room for the page (never, for a row's drag), its
   // portions' span (`span`, below) and its number of pages; and, in a row
   // of several, that row's span, its number of places (`n`, the
@@ -355,15 +355,15 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // places: { gap } a row of its own (the row dragged, a lone page's row,
   // or a new row) put at index `gap` of `base`, or { join, at } the page
   // at place `at` of `base[join]`. `home` is where it started. `lo` and
-  // `hi` bound the gaps of its folder: a drag stays within its folder, as
-  // the navigator requires of a page's move (G15) and the pane of a row's.
+  // `hi` bound the gaps of its section: a drag stays within its section, as
+  // the navigator keeps a row moved by its index (`move_row`, `move_out`).
   function model(p) {
     const rows = drawnState.rows;
     const from = p.kind === "row" ? rows.findIndex((r) => r.id === p.id)
                                   : rows.findIndex((r) => r.pages.some((pg) => pg.id === p.id));
     if (from < 0) return null;
     const own = rows[from];
-    const m = { kind: p.kind, id: p.id, folder: own.folder, own };
+    const m = { kind: p.kind, id: p.id, section: own.section, own };
     if (p.kind === "row" || own.pages.length === 1) {
       m.base = rows.filter((_, i) => i !== from);
       m.home = { gap: from };
@@ -372,7 +372,7 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
       m.home = { join: from, at: own.pages.findIndex((pg) => pg.id === p.id) };
     }
     m.page = p.kind === "page" ? own.pages.find((pg) => pg.id === p.id) : null;
-    const of = m.base.map((r, i) => (r.folder === m.folder ? i : -1)).filter((i) => i >= 0);
+    const of = m.base.map((r, i) => (r.section === m.section ? i : -1)).filter((i) => i >= 0);
     m.lo = of.length ? of[0] : from;
     m.hi = of.length ? of[of.length - 1] + 1 : from;
     m.pos = { ...m.home };
@@ -391,7 +391,7 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
       rows[m.pos.join] = { ...r, pages };
     } else {
       const lone = m.own.pages.length === 1;
-      rows.splice(m.pos.gap, 0, { id: lone ? m.own.id : "new", folder: m.folder, pages: [m.page], selected: lone && m.own.selected });
+      rows.splice(m.pos.gap, 0, { id: lone ? m.own.id : "new", section: m.section, pages: [m.page], selected: lone && m.own.selected });
     }
     return rows;
   }
@@ -557,7 +557,7 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   }
 
   // The drop the drag shows: its message, and for a row of its own the
-  // rows drawn just above and below it, and its folder, for `inState`; or
+  // rows drawn just above and below it, and its section, for `inState`; or
   // null where it started.
   function target(m) {
     const p = m.pos;
@@ -565,7 +565,7 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     if (p.join === undefined ? p.gap === h.gap && h.join === undefined : p.join === h.join && p.at === h.at) return null;
     if (p.join !== undefined) return { msg: { type: "move-page", page: m.id, row: m.base[p.join].id, at: p.at } };
     const msg = m.kind === "row" ? { type: "move", row: m.id, to: p.gap } : { type: "move-out", page: m.id, to: p.gap };
-    return { msg, folder: m.folder, above: m.base[p.gap - 1] || null, below: m.base[p.gap] || null };
+    return { msg, section: m.section, above: m.base[p.gap - 1] || null, below: m.base[p.gap] || null };
   }
 
   // The drop `t` shows, worked out on the drawn rows, as the message that
@@ -612,8 +612,8 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
       if (!own) return null;
       left = own.pages.length === 1 ? rows.filter((r) => r !== own) : rows;
     }
-    // A drawn row's index in `left`, if it is there, in the drag's folder.
-    const near = (r) => (r && r.folder === t.folder ? left.findIndex((l) => l.id === r.id && l.folder === t.folder) : -1);
+    // A drawn row's index in `left`, if it is there, in the drag's section.
+    const near = (r) => (r && r.section === t.section ? left.findIndex((l) => l.id === r.id && l.section === t.section) : -1);
     const above = near(t.above);
     if (above >= 0) return { ...m, to: above + 1 };
     const below = near(t.below);
