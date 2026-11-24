@@ -2356,7 +2356,8 @@ the view is (`follow`).
 ```rust
 fn refollow_shield(webview: &WKWebView) {
     let Some(panel) = panel_of(webview) else { return };
-    if let Some(over) = panel.ivars().shield.borrow().as_ref() {
+    let shield = panel.ivars().shield.borrow();
+    if let Some(over) = shield.as_ref() {
         follow(&over.view, webview);
     }
 }
