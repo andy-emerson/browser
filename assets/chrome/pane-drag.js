@@ -1,56 +1,56 @@
 // The `pane-drag` test hook (test-hooks builds only; `main.md`, "Test
-// hooks"): drags in the rows pane made of the page's own DragEvents, fired
-// at points in the pane's coordinates, so a test sees exactly what the pane
-// is given and what it does, with no real pointer between (the Xvfb and
-// xdotool setup holds a real drag's motions back, rows-drops). It is a
-// script of the browser's, not the pane's: the pane is the real one, drawn
-// from Rust's state, and what it sends goes through the real IPC.
+// hooks"): drags in the rows pane made of the pointer's own events, as a
+// mouse makes them (pointerdown, pointermove with the button held,
+// pointerup and the click after it), fired in the page at points in the
+// pane's coordinates, so a test sees exactly what the pane is given and
+// what it does. It is a script of the browser's, not the pane's: the pane
+// is the real one, drawn from Rust's state, and what it sends goes through
+// the real IPC. (The same drags made with the real mouse, xdotool, are the
+// scenarios' held drags.)
 //
 // Called as (state, program), `state` the pane's state as Rust has it now
-// and `program` the step's message: { runs: [run, ...] }, each run one drag
-// from a pane drawn afresh from `state` (any drag left over is ended
+// and `program` the step's message: { runs: [run, ...] }, each run one
+// drag from a pane drawn afresh from `state` (any drag left over is ended
 // first), or with `fresh: false` from the pane as it is. A run is
-// { ops: [op, ...], live: bool, fresh: bool } or a sweep or a chase
-// (below). Ops:
-//   ["start", name]   dragstart at the centre of the element named (its
-//                     data-mako: "pill e3", "grip e4"), the drag's source.
-//   ["over", point]   dragover at the point, fired at what is there.
-//   ["drop", point]   drop at the point, then dragend at the source, as a
-//                     release over the pane gives.
-//   ["end"]           dragend at the source with no drop: Escape, or a
-//                     release outside the pane.
-//   ["leave"]         dragleave just outside the pane's left edge.
-//   ["update", state] the pane is given `state` mid-drag, as Rust's push.
-// A point is [x, y], or { on: name, fx, fy }: the point at (fx, fy) of the
-// live box of the element named, or of what the preview shows when the
-// name is "shown" (the new row's line if one shows, else the page's copy);
-// or "here", the point of the last dragover or drop: a pointer that hasn't
-// moved, whatever has moved under it; or { from: "here", dx, dy }, that
-// point moved by (dx, dy).
+// { ops: [op, ...], live: bool, fresh: bool }, or { rule: [g, ...] }: the
+// pane's rule (window.mako.crossing) called with each drawn geometry g,
+// its answers returned. Ops:
+//   ["press", point]    the button pressed at the point, on what is there.
+//   ["move", point]     the pointer moved to the point, the button held.
+//   ["glide", point, n] n moves along the line from where it is to the point.
+//   ["release", point]  the button released at the point, and the click
+//                       a browser fires after it, on what is there.
+//   ["lose", point]     a move with the button no longer held (its release
+//                       went elsewhere).
+//   ["cancel"]          pointercancel.
+//   ["escape"]          Escape pressed.
+//   ["blur"]            the window loses the keyboard.
+//   ["update", state]   the pane is given `state` mid-drag, as Rust's push.
+//   ["seek", rows, [dx, dy], n]  moves by (dx, dy) at a time, at most n
+//                       times, until the list is drawn as `rows` (as
+//                       logged, below); `found` says whether it was.
+// A point is [x, y]; { on: name, fx, fy }, the point at (fx, fy) of the
+// live box of the element named (its data-mako: "pill e3", "grip e4",
+// "placeholder e5", "row e8"); "here", where the pointer last was; or
+// { from: "here", dx, dy }, that moved by (dx, dy).
 //
 // A run that isn't live keeps what the pane sends: each message is noted
 // and not passed on, so many drops can be made against one state. A live
 // run's messages go on to Rust too (only one live drop a step: Rust's
 // answer comes after the step).
 //
-// What is logged for each op: `shown`, the preview as drawn (`shownNow`),
-// `sent`, the messages the op made the pane send, each without its number
-// (the pane numbers its drops, `seq`), and `seq`, their numbers. A sweep
-// { sweep: { start, hold, nx, ny } } holds the drag at `hold`, notes what
-// is shown and its box (a page's copy less its edge bands), and then for
-// each of an nx by ny grid of points inside that box makes the same drag
-// again, moves it on to the point and drops it there, noting what it sent. A chase { chase: { start, aim,
-// moves } } aims a drag at a target as drawn now (`aim`: { row, place }, a
-// place in a row, or { above, below }, a new row in a gap) and, after
-// each move, aims again at where it is drawn then, `moves` times, noting
-// what is shown after each.
+// What is logged for each op: `rows`, the list as drawn, each row as
+// "ROW:PAGE|PAGE" with the placeholder starred ("e4:e3|*e5"; a row being
+// dragged "*e4:e3|e5"; a new row "new:*e5"), `at` the point, `copy` the
+// copy's box (or null), `sent`, the messages the op made the pane send,
+// each without its number, `seq`, their numbers, `busy`, and with a third
+// element "drawn" every row's and pill's box.
 ((STATE, PROG) => {
   const list = document.getElementById("list");
   const handlers = window.webkit && window.webkit.messageHandlers;
   const ipc = handlers && handlers.ipc;
   const real = ipc && ipc.postMessage;
   let live = false;
-  // What the pane sent, each message without its number, and the numbers.
   let sent = [];
   const seqs = [];
   let kept = false;
@@ -59,11 +59,6 @@
       configurable: true, writable: true,
       value(m) {
         const { seq, ...message } = JSON.parse(String(m));
-        // The drag diagnostic's samples (pane-drag-diag.js) go on to Rust.
-        if (message.type === "drag-sample") {
-          real.call(ipc, m);
-          return;
-        }
         sent.push(message);
         seqs.push(seq ?? null);
         if (live) real.call(ipc, m);
@@ -81,97 +76,87 @@
   window.addEventListener("error", caught);
 
   const byName = (name) => [...document.querySelectorAll("[data-mako]")].find((el) => el.dataset.mako === name);
-  const seen = (el) => {
-    const r = el.getBoundingClientRect();
-    return r.width > 0 && r.height > 0 && el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
-  };
   const box = (el) => { const r = el.getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; };
-  const named = (prefix) => [...list.querySelectorAll("[data-mako]")].filter((el) => el.dataset.mako.startsWith(prefix) && seen(el));
-  // What the preview shows, as drawn: the new row's line (or a new row's
-  // copy) named "preview-row", else a page's copy, "preview PAGE".
-  const shownEl = () => named("preview-row")[0] || named("preview ")[0] || null;
-  const realRows = () => [...list.querySelectorAll(".row")].filter((el) => el.dataset.mako && el.dataset.mako.startsWith("row ") && seen(el));
-  // The preview, described by what is drawn, not by the pane's own state:
-  // a new row as the real rows drawn just above and below it (null at an
-  // end), or a page's copy as the row it is in and its place there, the
-  // number of the row's other visible pills left of it.
-  function shownNow() {
-    const s = shownEl();
-    if (!s) return null;
-    const b = s.getBoundingClientRect();
-    const mid = b.top + b.height / 2;
-    if (s.dataset.mako === "preview-row") {
-      const rows = realRows().map((el) => [el.dataset.mako.slice(4), el.getBoundingClientRect()]);
-      const above = rows.filter(([, r]) => r.top + r.height / 2 < mid).pop();
-      const below = rows.find(([, r]) => r.top + r.height / 2 >= mid);
-      return { above: above ? above[0] : null, below: below ? below[0] : null };
-    }
-    const row = s.closest(".row");
-    const others = [...row.querySelectorAll(".pill")].filter((p) => p !== s && seen(p));
-    return { row: (row.dataset.mako || "").slice(4), place: others.filter((p) => p.getBoundingClientRect().left < b.left).length,
-             page: s.dataset.mako.slice(8) };
+  const tail = (el) => el.dataset.mako.replace(/^\S+ /, "");
+  function rows() {
+    return [...list.querySelectorAll(".row")].map((r) => {
+      const star = r.classList.contains("placeholder") ? "*" : "";
+      const pills = [...r.querySelectorAll(".pill")].map((p) => (p.classList.contains("placeholder") ? "*" : "") + tail(p));
+      return `${star}${tail(r)}:${pills.join("|")}`;
+    });
   }
-  // Every row and pill as drawn, top to bottom and left to right, and the
-  // preview's elements: for checks of what moved.
   function drawn() {
-    return {
-      rows: realRows().map((el) => ({ name: el.dataset.mako, box: box(el),
-        pills: [...el.querySelectorAll(".pill")].filter(seen).sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left)
-          .map((p) => ({ name: p.dataset.mako || null, box: box(p), opacity: getComputedStyle(p).opacity })) })),
-      preview: [...list.querySelectorAll("[data-mako^='preview']")].filter(seen).map((el) => ({ name: el.dataset.mako, box: box(el) })),
-    };
+    return [...list.querySelectorAll(".row")].map((r) => ({
+      name: r.dataset.mako, box: box(r),
+      pills: [...r.querySelectorAll(".pill")].map((p) => ({ name: p.dataset.mako, box: box(p) })),
+    }));
   }
-  let here = null;
+  let here = [0, 0];
   function point(p) {
     if (p === "here") return here;
-    if (p.from === "here") return here && [here[0] + (p.dx || 0), here[1] + (p.dy || 0)];
+    if (p.from === "here") return [here[0] + (p.dx || 0), here[1] + (p.dy || 0)];
     if (Array.isArray(p)) return p;
-    const el = p.on === "shown" ? shownEl() : byName(p.on);
+    const el = byName(p.on);
     if (!el) return null;
     const r = el.getBoundingClientRect();
     return [r.left + r.width * (p.fx ?? 0.5), r.top + r.height * (p.fy ?? 0.5)];
   }
-  function fire(type, x, y, at) {
-    const dt = new DataTransfer();
-    const e = new DragEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, dataTransfer: dt });
-    (at || document.elementFromPoint(x, y) || document.body).dispatchEvent(e);
+  function fire(type, [x, y], buttons) {
+    const at = document.elementFromPoint(x, y) || document.body;
+    const init = { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, button: type === "pointermove" ? -1 : 0,
+                   buttons, pointerId: 1, pointerType: "mouse", isPrimary: true, view: window };
+    at.dispatchEvent(type === "click" ? new MouseEvent(type, init) : new PointerEvent(type, init));
   }
-  let source = null;
-  // The pane drawn afresh from STATE. A drop kept from Rust leaves the
-  // pane waiting for Rust's answer, which holds back STATE (Rust handled
-  // no such drop): a state that says it answers every message, with no
-  // rows, ends the wait first.
   function reset() {
-    if (source) fire("dragend", 0, 0, source);
-    source = null;
+    window.dispatchEvent(new PointerEvent("pointercancel", { pointerId: 1, isPrimary: true }));
     window.mako.update({ ...STATE, rows: [], handled: Number.MAX_SAFE_INTEGER });
     window.mako.update(STATE);
   }
   function op(o) {
     const n = sent.length;
-    const [kind, arg] = o;
+    const [kind, arg, extra] = o;
     let at = null;
-    if (kind === "start") {
-      source = byName(arg);
-      if (source) { const r = source.getBoundingClientRect(); fire("dragstart", r.left + r.width / 2, r.top + r.height / 2, source); }
-    } else if (kind === "over" || kind === "drop") {
+    if (kind === "press" || kind === "move" || kind === "release" || kind === "lose") {
       at = point(arg);
-      here = at;
       if (at) {
-        fire(kind === "over" ? "dragover" : "drop", at[0], at[1]);
-        if (kind === "drop" && source) { fire("dragend", at[0], at[1], source); source = null; }
+        here = at;
+        if (kind === "press") fire("pointerdown", at, 1);
+        else if (kind === "move") fire("pointermove", at, 1);
+        else if (kind === "lose") fire("pointermove", at, 0);
+        else { fire("pointerup", at, 0); fire("click", at, 0); }
       }
-    } else if (kind === "end") {
-      if (source) fire("dragend", 0, 0, source);
-      source = null;
-    } else if (kind === "leave") {
-      fire("dragleave", -1, 100, document.body);
+    } else if (kind === "glide") {
+      const to = point(arg);
+      const from = here;
+      const steps = typeof extra === "number" ? extra : 10;
+      if (to) {
+        for (let i = 1; i <= steps; i++) {
+          here = [from[0] + ((to[0] - from[0]) * i) / steps, from[1] + ((to[1] - from[1]) * i) / steps];
+          fire("pointermove", here, 1);
+        }
+        at = to;
+      }
+    } else if (kind === "seek") {
+      const want = JSON.stringify(arg);
+      for (let i = 0; i < o[3] && JSON.stringify(rows()) !== want; i++) {
+        here = [here[0] + extra[0], here[1] + extra[1]];
+        fire("pointermove", here, 1);
+      }
+      at = here;
+    } else if (kind === "cancel") {
+      fire("pointercancel", here, 0);
+    } else if (kind === "escape") {
+      (document.activeElement || document.body).dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    } else if (kind === "blur") {
+      window.dispatchEvent(new FocusEvent("blur"));
     } else if (kind === "update") {
       window.mako.update(arg);
     }
+    const copy = document.querySelector(".copy");
     const e = errors.splice(0);
-    return { op: kind, at, shown: shownNow(), sent: sent.slice(n), seq: seqs.slice(n), ...(e.length ? { errors: e } : {}),
-             ...(o[2] === "drawn" ? { drawn: drawn() } : {}) };
+    return { op: kind, at, rows: rows(), ...(kind === "seek" ? { found: JSON.stringify(rows()) === JSON.stringify(arg) } : {}), copy: copy ? box(copy) : null, sent: sent.slice(n), seq: seqs.slice(n),
+             busy: list.getAttribute("aria-busy") === "true", ...(e.length ? { errors: e } : {}),
+             ...(o[o.length - 1] === "drawn" ? { drawn: drawn() } : {}) };
   }
   function ops(r) {
     if (r.fresh !== false) reset();
@@ -180,77 +165,8 @@
     live = false;
     return { ops: out };
   }
-  function sweep({ start, hold, nx, ny }) {
-    reset();
-    op(["start", start]);
-    const held = op(["over", hold]);
-    const s = shownEl();
-    // A page's copy, less its edge bands (a quarter of it at the top and
-    // the bottom, D179), which offer the new row above or below; the new
-    // row's line whole.
-    const r = s && s.getBoundingClientRect();
-    const band = r && s.dataset.mako !== "preview-row" ? r.height / 4 : 0;
-    const b = r && { left: r.left, top: r.top + band, width: r.width, height: r.height - 2 * band };
-    const out = { held: held.shown, at: held.at, box: b ? [b.left, b.top, b.width, b.height] : null, points: [] };
-    if (!b) return out;
-    for (let j = 0; j < ny; j++) {
-      for (let i = 0; i < nx; i++) {
-        const x = b.left + 1 + (b.width - 2) * (nx > 1 ? i / (nx - 1) : 0.5);
-        const y = b.top + 1 + (b.height - 2) * (ny > 1 ? j / (ny - 1) : 0.5);
-        reset();
-        op(["start", start]);
-        op(["over", hold]);
-        const moved = op(["over", [x, y]]);
-        const dropped = op(["drop", [x, y]]);
-        out.points.push({ at: [x, y], shown: moved.shown, sent: dropped.sent });
-      }
-    }
-    return out;
-  }
-  // Where the target is drawn now: a place in a row at the left quarter of
-  // the row's visible pill now at that place (not the dragged one or a
-  // copy), or the right quarter of its last; a gap midway between the rows
-  // drawn on either side of it. Where the preview already shows it, its
-  // middle.
-  function aimAt(aim) {
-    const now = shownNow();
-    const same = now && (aim.row !== undefined ? now.row === aim.row && now.place === aim.place
-                                               : now.above === aim.above && now.below === aim.below);
-    if (same) return point({ on: "shown" });
-    if (aim.row !== undefined) {
-      const row = byName("row " + aim.row);
-      const pills = [...row.querySelectorAll(".pill")].filter((p) => seen(p) && !p.classList.contains("preview")
-        && (!source || p !== source) && getComputedStyle(p).opacity === "1")
-        .sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
-      if (!pills.length) return null;
-      const p = pills[Math.min(aim.place, pills.length - 1)].getBoundingClientRect();
-      const fx = aim.place < pills.length ? 0.25 : 0.75;
-      return [p.left + p.width * fx, p.top + p.height / 2];
-    }
-    const a = aim.above && byName("row " + aim.above);
-    const b = aim.below && byName("row " + aim.below);
-    const ra = a && a.getBoundingClientRect();
-    const rb = b && b.getBoundingClientRect();
-    const x = list.getBoundingClientRect().left + list.clientWidth / 2;
-    if (ra && rb) return [x, (ra.bottom + rb.top) / 2];
-    if (ra) return [x, ra.bottom + 6];
-    if (rb) return [x, rb.top - 6];
-    return null;
-  }
-  function chase({ start, aim, moves }) {
-    reset();
-    op(["start", start]);
-    const out = [];
-    for (let i = 0; i < moves; i++) {
-      const p = aimAt(aim);
-      if (!p) break;
-      out.push(op(["over", p]));
-    }
-    op(["end"]);
-    return { moves: out };
-  }
   try {
-    const runs = PROG.runs.map((r) => (r.sweep ? sweep(r.sweep) : r.chase ? chase(r.chase) : ops(r)));
+    const runs = PROG.runs.map((r) => (r.rule ? { rule: r.rule.map((g) => (window.mako.crossing ? window.mako.crossing(g) : "no rule")) } : ops(r)));
     return { runs };
   } catch (e) {
     return { error: String((e && e.stack) || e) };

@@ -144,9 +144,7 @@ session of 2026-11-23 (the drag diagnostic, `7d5b9b7`) the pane got no
 drag event at all in exactly that square, the window's top left 200 by
 200, its points 0 to 200 across and to 156 down (the pane starts 44 down,
 under the bar): a pill's or a grip's drag was seen only right of it or
-below it, and the crosshair stopped at its edge. Which view lay there is
-for the diagnostic's view list to say (`window_views`, test-hooks
-builds).
+below it. Which view lay there was not confirmed.
 
 ```rust
 const UNPLACED: wry::Rect = wry::Rect {
@@ -5388,74 +5386,6 @@ included (`holds_focus`). Unchecked on a Mac.
 pub fn has_keyboard(view: &WebView) -> bool {
     let webview: Retained<WKWebView> = Retained::into_super(view.webview());
     holds_focus(&webview)
-}
-```
-
-In a test-hooks build, `window_views` lists the window's content view's
-subviews (the web views, the drop targets and shields over them, the
-outline, the dividers), back to front: each one's address (`view_ptr` is
-a web view's, so main can name its own), its class, its frame from the
-top left in points, whether it is hidden, and how many drag types it is
-registered for. For the pane's drag diagnostic: what lies where the
-pane takes no drag. Unchecked on a Mac.
-
-```rust
-#[cfg(feature = "test-hooks")]
-pub fn window_views(window: &Window) -> Vec<serde_json::Value> {
-    let parent = window.ns_view() as *mut AnyObject;
-    if parent.is_null() {
-        return Vec::new();
-    }
-    let subviews: Retained<objc2_foundation::NSArray<NSView>> = unsafe { msg_send![parent, subviews] };
-    let flipped: bool = unsafe { msg_send![parent, isFlipped] };
-    let bounds: NSRect = unsafe { msg_send![parent, bounds] };
-    subviews
-        .iter()
-        .map(|v| {
-            let f = v.frame();
-            let y = if flipped { f.origin.y } else { bounds.size.height - f.origin.y - f.size.height };
-            let class = unsafe { std::ffi::CStr::from_ptr(objc2::ffi::class_getName(v.class())) }.to_string_lossy().into_owned();
-            let types: Retained<objc2_foundation::NSArray<AnyObject>> = unsafe { msg_send![&*v, registeredDraggedTypes] };
-            serde_json::json!({
-                "ptr": Retained::as_ptr(&v) as usize,
-                "class": class,
-                "frame": [f.origin.x, y, f.size.width, f.size.height],
-                "hidden": v.isHidden(),
-                "drag_types": types.count(),
-            })
-        })
-        .collect()
-}
-
-#[cfg(feature = "test-hooks")]
-pub fn view_ptr(view: &WebView) -> usize {
-    Retained::as_ptr(&view.webview()) as usize
-}
-```
-
-In a test-hooks build, `pointer_in` says where the pointer is in a
-view's own coordinates, in points from its top left, as AppKit has it
-(`NSEvent.mouseLocation`, on the screen from its bottom left, moved into
-the view's window and then the view, flipped unless the view is), for the
-pane's drag diagnostic (`mod.md`, `pane_test_hooks`), beside where the
-page is told a drag is. None when the view is in no window. Unchecked on
-a Mac.
-
-```rust
-#[cfg(feature = "test-hooks")]
-pub fn pointer_in(view: &WebView) -> Option<(f64, f64)> {
-    let webview: Retained<WKWebView> = Retained::into_super(view.webview());
-    let mouse: NSPoint = unsafe { msg_send![objc2::class!(NSEvent), mouseLocation] };
-    let window: *mut AnyObject = unsafe { msg_send![&*webview, window] };
-    if window.is_null() {
-        return None;
-    }
-    let in_window: NSPoint = unsafe { msg_send![window, convertPointFromScreen: mouse] };
-    let nil: *mut AnyObject = std::ptr::null_mut();
-    let at: NSPoint = unsafe { msg_send![&*webview, convertPoint: in_window, fromView: nil] };
-    let flipped: bool = unsafe { msg_send![&*webview, isFlipped] };
-    let bounds: NSRect = unsafe { msg_send![&*webview, bounds] };
-    Some((at.x, if flipped { at.y } else { bounds.size.height - at.y }))
 }
 ```
 

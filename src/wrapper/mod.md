@@ -313,8 +313,6 @@ pub enum AppEvent {
     Lists(ListsEvent),
     #[cfg(feature = "test-hooks")]
     Step(String, serde_json::Value),
-    #[cfg(feature = "test-hooks")]
-    DragSample(DragSample),
 }
 ```
 
@@ -654,18 +652,12 @@ fn bar_drops(send: impl Fn(AppEvent) + 'static) -> Drops {
 The pane also reports a press on it (`wrapper::on_click`, as a page's
 view does) as `PaneClicked`, which closes the downloads panel, as a press
 anywhere outside it does (D172); its page sends no message for a press
-that changes nothing. In a test-hooks build its setup script is the drag
-diagnostic (`pane_test_hooks`, below), whose samples come as
-`DragSample`s.
+that changes nothing.
 
 ```rust
 pub fn build_pane(container: &Container, proxy: EventLoopProxy<AppEvent>) -> wry::Result<WebView> {
     let to = proxy.clone();
-    let view = build_trusted_view(container, PANE_PAGE, "pane", proxy, pane_test_hooks(), None, |raw| {
-        #[cfg(feature = "test-hooks")]
-        if let Some(sample) = drag_sample(raw) {
-            return Some(AppEvent::DragSample(sample));
-        }
+    let view = build_trusted_view(container, PANE_PAGE, "pane", proxy, None, None, |raw| {
         ui::parse_pane_numbered(raw).map(|(message, seq)| AppEvent::Pane(message, seq))
     })?;
     // Fails only once the event loop has ended; nothing to do then.
@@ -793,60 +785,6 @@ pub fn build_error_page(container: &Container, to: &ViewSender, refusal: &ui::Re
     })?;
     report_clicks(&view, to);
     Ok(view)
-}
-```
-
-In a test-hooks build the pane's setup script is its drag diagnostic
-(`assets/chrome/pane-drag-diag.js`, which says what it does: a crosshair
-where the page is told a drag is, the target it shows outlined, and
-samples sent to Rust). A sample is read only as a whole JSON object of
-its exact fields, at most 4 KiB, its two texts at most 128 bytes and its
-event one of three; main logs it (`drag-sample`) with the pointer's place
-as the system has it (`pointer_in`). A plain build has no setup script
-for the pane, and no sample.
-
-```rust
-fn pane_test_hooks() -> Option<String> {
-    #[cfg(feature = "test-hooks")]
-    return Some(include_str!("../../assets/chrome/pane-drag-diag.js").to_string());
-    #[cfg(not(feature = "test-hooks"))]
-    return None;
-}
-
-#[cfg(feature = "test-hooks")]
-#[derive(Debug, serde::Deserialize, serde::Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct DragSample {
-    #[serde(rename = "type")]
-    kind: String,
-    event: String,
-    x: f64,
-    y: f64,
-    sx: f64,
-    sy: f64,
-    w: f64,
-    h: f64,
-    dpr: f64,
-    row: Option<String>,
-    shown: Option<String>,
-}
-
-#[cfg(feature = "test-hooks")]
-impl DragSample {
-    pub fn is_enter(&self) -> bool {
-        self.event == "enter"
-    }
-}
-
-#[cfg(feature = "test-hooks")]
-fn drag_sample(raw: &str) -> Option<DragSample> {
-    if raw.len() > 4096 {
-        return None;
-    }
-    let s: DragSample = serde_json::from_str(raw).ok()?;
-    let short = |t: &Option<String>| t.as_ref().is_none_or(|t| t.len() <= 128);
-    (s.kind == "drag-sample" && ["enter", "change", "drop"].contains(&s.event.as_str()) && short(&s.row) && short(&s.shown))
-        .then_some(s)
 }
 ```
 

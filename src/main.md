@@ -1082,17 +1082,6 @@ impl Browser {
             Event::UserEvent(AppEvent::Lists(event)) => self.handle_lists(event),
             #[cfg(feature = "test-hooks")]
             Event::UserEvent(AppEvent::Step(target, message)) => return run_live_step(self, &target, message),
-            #[cfg(feature = "test-hooks")]
-            Event::UserEvent(AppEvent::DragSample(sample)) => {
-                // The pane's drag diagnostic (wrapper/mod.md, `pane_test_hooks`):
-                // where the page was told the drag is, beside where the system
-                // has the pointer, in the pane's own coordinates.
-                // At a drag's first sample, the window's views, each of ours
-                // named (`wrapper::window_views`; macOS only).
-                let native = wrapper::pointer_in(&self.pane).map(|(x, y)| [x, y]);
-                let views = sample.is_enter().then(|| self.named_window_views());
-                testlog::event!("drag-sample", { "sample": sample, "native": native, "views": views });
-            }
             Event::UserEvent(AppEvent::View { key, event }) if self.is_error_view(&key) => {
                 self.error_view_event(&key.page, event);
             }
@@ -1719,7 +1708,7 @@ is applied, so a notice the action itself brings (a page that couldn't be
 opened) still shows. This adds no message from the bar: the pane's message
 was validated by the UI (`ui.md`) like every other. An action that changes
 nothing is still answered with the pane's state, unchanged: the pane keeps
-the preview of a drop it sent until that answer redraws it (T1). A
+the rows as a drop it sent showed them until that answer redraws them (T1). A
 message's number (`seq`, the pane numbers its drops) is recorded as
 handled before the answer is sent, so the answer says it is one
 (`PaneState::handled`); the pane's page saying it is ready starts the
@@ -6117,8 +6106,8 @@ message goes through. The targets are:
 - `bar` and `pane`: a message as if from the bar or the pane.
 - `pane-rects` and `bar-rects`: log where the pane's or the bar's elements
   are (`log_rects`).
-- `pane-drag`: makes drags in the pane of the page's own drag events and
-  logs what the pane showed and sent (`pane_drag`).
+- `pane-drag`: makes drags in the pane of the pointer's own events, fired
+  in the page, and logs what the pane showed and sent (`pane_drag`).
 - `downloads-rects`: logs where the downloads panel's elements are, in the
   window's coordinates (`log_rects`, the panel's place added; D172). While
   the panel is closed it has no place, and its elements are logged where
@@ -6374,38 +6363,6 @@ fn pane_drag(browser: &Browser, message: serde_json::Value) {
         let answer: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
         testlog::event!("pane-drag", { "label": label, "answer": answer });
     });
-}
-```
-
-`named_window_views` is the window's views (`wrapper::window_views`),
-each web view of ours given its name: `bar`, `pane`, `downloads`,
-`popup`, `find`, a page's id, or `error` and its page's.
-
-```rust
-#[cfg(feature = "test-hooks")]
-impl Browser {
-    fn named_window_views(&self) -> Vec<serde_json::Value> {
-        let mut names: Vec<(usize, String)> = [
-            (&self.bar, "bar"),
-            (&self.pane, "pane"),
-            (&self.panel, "downloads"),
-            (&self.popup, "popup"),
-            (&self.finder, "find"),
-        ]
-        .into_iter()
-        .map(|(v, n)| (wrapper::view_ptr(v), n.to_string()))
-        .collect();
-        names.extend(self.running.iter().map(|(id, r)| (wrapper::view_ptr(r.view()), id.clone())));
-        names.extend(self.refusals.iter().map(|(slot, e)| (wrapper::view_ptr(&e.view), format!("error {slot}"))));
-        let mut views = wrapper::window_views(&self.window);
-        for v in &mut views {
-            let ptr = v["ptr"].as_u64().unwrap_or(0) as usize;
-            if let Some((_, name)) = names.iter().find(|(p, _)| *p == ptr) {
-                v["name"] = serde_json::json!(name);
-            }
-        }
-        views
-    }
 }
 ```
 
