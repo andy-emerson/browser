@@ -961,12 +961,12 @@ One script of ours, in a world of its own that pages can't see (D127, D132, D135
 
 ### The rest of M5 part 2 (T1–T4, T6–T9)
 
-macOS keys are given; on Linux read ⌘ as Ctrl (Home is Alt+Home there, and Settings Ctrl+,).
+macOS keys are given. On Linux read ⌘ as Ctrl, except: Back and Forward are Alt+Left and Alt+Right, Home is Alt+Home, Downloads is Ctrl+J, Stop is Escape; next and previous row are Control-Tab and Control-Shift-Tab on both.
 
 | # | On | Do | Expect |
 |---|---|---|---|
 | 208 | Both | Open two rows, one a pair. Click each page, the terminal, the launcher in turn. | A grey outline (shaded to suit what it's around) marks the page with the keyboard; the field shows its kind; the pane marks its row and place. Nothing else dims. |
-| 209 | Both | In a page: ⌘T, ⌘W, ⌘⇧T, ⌘R, ⌘[, ⌘], ⌘L, Control-Tab and Control-Shift-Tab. Then the same in a terminal. | In a page each does its browser job (new row, close, reopen, reload, back, forward, the field, next and previous row). In a terminal the keys go to the shell (except the Mac's menu keys, which the menus take). |
+| 209 | Both | In a page: ⌘T, ⌘W, ⇧⌘T, ⌘R, ⌘[, ⌘], ⌘L, ⇧⌘L, Control-Tab and Control-Shift-Tab. Then the same in a terminal. | In a page each does its browser job (new row, close, reopen, reload, back, forward, the field, the rows pane, next and previous row). In a terminal the keys go to the shell (except the Mac's menu keys, which the menus take). |
 | 210 | Both | On a page with links, middle-click one, then ⌘-click another. | Each opens in a new row below, not shown; the current row stays. Opening that row shows the page loading then, not before. |
 | 211 | Both | Look at the bar's order; click Home on a page, on a terminal, on one half of a pair. | Left to right: New, back, forward, reload, Home, the field, the shield, Downloads (Linux: then ☰). Home turns the page with the keyboard into a launcher in its place; the other half of the pair stays. |
 | 212 | Both | Settings… (⌘,): set Home to `example.com`; press ⇧⌘H on a page. Type `javascript:x` as Home. Change Default zoom to 125%, open a new row. Choose… a Downloads folder, download a file. Quit and reopen; open Settings again. | Settings opens as a page in a new row. Home goes to example.com. The javascript address is refused with the field's notice, and the old Home kept. A new page opens at 125%; open pages keep theirs. The download lands in the chosen folder. After reopening, every setting is as set. macOS: Terminal "Option as Meta" shows; Linux: it doesn't. |
