@@ -20,11 +20,14 @@ The whole file, as of M5 part 2's `640cda9`, was built on a Mac (the
 record's requests 66 to 69, 2026-11-23: it built, and `cargo test` and
 Clippy passed, request 68). So "unchecked" below means built and not
 yet seen working on a Mac; a note says so where something was seen.
-The parts written after `640cda9` are unbuilt: M5's review fixes
-("Small helpers", the outline below the raised views and `raise`,
-"Opened behind only after a press", the full-screen view following
-WebKit's window and the dialog shield following the view, the overlays'
-accessibility hits, the browser's own menus without web search).
+The parts written after `640cda9` (M5's review fixes: "Small helpers",
+the outline below the raised views and `raise`, "Opened behind only
+after a press", the full-screen view following WebKit's window and the
+dialog shield following the view, the overlays' accessibility hits, the
+browser's own menus without web search, and the full-screen frames log)
+compiled on a Mac as of `a22de6d` (the record's request 78), `fix_insets`
+(under "Full screen") among them; `fix_insets` has not been run on a
+Mac's screen.
 
 The browser needs macOS 13 (Ventura) or later (D155): this file uses
 what macOS 13 has without asking whether it is there (the full-screen
@@ -2166,12 +2169,14 @@ A page may go full screen (D20), but only the page that is shown and has
 the focus, as on Linux. WebKit does the work (D66): on macOS it moves the
 page's view into a full-screen window of its own, and back when full
 screen ends, and leaves full screen on Esc itself. The browser adds
-nothing to that but the check below and telling `main.rs`. The manual
-check's full-screen steps 59 to 61 and 62's Esc passed on a Mac (M5's
-session of 2026-11-21) with an earlier refusal, which turned the setting
-off for pages without the focus; none of the Mac's full-screen steps has
-been run with the refusal below, and 62's switch to the main window, 65
-and 66 have not been run at all.
+the check below, telling `main.rs`, and the view's size and insets while
+it is in WebKit's window. The manual check's full-screen steps 59 to 61
+and 62's Esc passed on a Mac (M5's session of 2026-11-21) with an
+earlier refusal, which turned the setting off for pages without the
+focus; none of the Mac's full-screen steps has been run with the refusal
+below; 65 (a video's own full screen) has been run only as far as F11's
+two stages (under `fix_insets`, below); and 62's switch to
+the main window and 66 have not been run at all.
 
 **Only the shown, focused page.** Element full screen stays on in every
 view's preferences (wry turns it on), so a page always sees full screen as
@@ -2270,11 +2275,7 @@ of the window with a fixed size (`setAutoresizingMask:` with only
 `set_bounds` alone sizes it), and WebKit moves that same view, mask and
 all, into its full-screen window, whose frame it then animates from the
 page's place on the screen to the whole screen, sizing its content with
-the window. A view of a fixed size doesn't follow: it keeps the size it
-had as the animation starts, the page's place below the bar, so for the
-whole animation the strip the bar's height takes is left empty, and is
-filled only when WebKit sizes the view again at the end (M5's F11: two
-stages, seen on a Mac; the cause by reading, unchecked). So while WebKit
+the window. A view of a fixed size wouldn't follow. So while WebKit
 holds the view in a window of its own (its superview isn't the main
 window's content view), it is made to follow its superview's size
 (`ViewWidthSizable` and `ViewHeightSizable`), and given that superview's
@@ -2283,13 +2284,17 @@ fixed size again (`follow_own_window`), and main places it. This is done
 at each change of the state (above), and as WebKit's window begins its
 animation into full screen (AppKit's `NSWindowWillEnterFullScreenNotification`
 for the view's window, which WebKit's full-screen window posts as it
-enters full screen with AppKit's own `toggleFullScreen:`; unchecked on a
-Mac), whichever finds the view in WebKit's window first: WebKit's
-source sets the entering state after the view is moved, but that order
-isn't documented. Both follow the engine, and no clock is involved.
-Unchecked on a Mac: all of it; that the page now fills the screen in
-one stage as full screen begins (the manual check's step 65, a video's
-own full screen).
+enters full screen with AppKit's own `toggleFullScreen:`), whichever
+finds the view in WebKit's window first: WebKit's source sets the
+entering state after the view is moved, but that order isn't
+documented. Both follow the engine, and no clock is involved. Seen in
+the debug log on a Mac (`full-screen-frames`, below; a video's own full
+screen on a 3440 × 1440 screen; the record's request 77, 2026-11-24):
+at state 1 and at the notification the
+view, in WebKit's window, is [0, 0, 3440, 1440], and so is the window's
+frame. As the view gets there it is also given fixed obscured insets
+(`fix_insets`, below), meant to keep the page from filling the screen
+in two stages (M5's F11; unchecked on a Mac's screen).
 
 A dialog's drag shield (`Over`, under "Dialogs"), a sibling of the
 view, follows the view into WebKit's window and back
@@ -2302,6 +2307,7 @@ left in the main window, refusing drags over whatever is shown there
 pub struct FullScreenWatch {
     observer: Retained<UrlObserver>,
     entering: Retained<objc2::runtime::ProtocolObject<dyn NSObjectProtocol>>,
+    frames: Vec<Retained<objc2::runtime::ProtocolObject<dyn NSObjectProtocol>>>,
 }
 ```
 
@@ -2312,6 +2318,9 @@ impl Drop for FullScreenWatch {
             self.observer.ivars().webview.removeObserver_forKeyPath(&self.observer, &NSString::from_str("fullscreenState"));
             let center = objc2_foundation::NSNotificationCenter::defaultCenter();
             let _: () = msg_send![&*center, removeObserver: &*self.entering];
+            for frames in &self.frames {
+                let _: () = msg_send![&*center, removeObserver: &**frames];
+            }
         }
     }
 }
@@ -2343,6 +2352,7 @@ impl Container {
                 follow_own_window(&watched, &main);
             }
             refollow_shield(&watched);
+            log_frames(&watched, main_here.as_ref().and_then(|m| m.load()).as_deref(), "fullscreenState");
             match state {
                 1 | 2 if !active.get() && (request || !refusing.get()) => {
                     if allow() {
@@ -2378,12 +2388,14 @@ impl Container {
             );
         }
         let followed = objc2::rc::Weak::from_retained(&webview);
+        let main_frames = main.clone();
         let block = RcBlock::new(move |note: NonNull<objc2_foundation::NSNotification>| {
             let (Some(webview), Some(main)) = (followed.load(), main.as_ref().and_then(|m| m.load())) else { return };
             let window: *mut AnyObject = unsafe { msg_send![&*webview, window] };
             let entering: *mut AnyObject = unsafe { msg_send![note.as_ref(), object] };
             if !window.is_null() && window == entering {
                 follow_own_window(&webview, &main);
+                log_frames(&webview, Some(&main), "NSWindowWillEnterFullScreenNotification");
             }
         });
         let center = objc2_foundation::NSNotificationCenter::defaultCenter();
@@ -2395,8 +2407,116 @@ impl Container {
                 &block,
             )
         };
-        FullScreenWatch { observer, entering }
+        let frames = if crate::testlog::enabled() { watch_frames(&webview, main_frames) } else { Vec::new() };
+        FullScreenWatch { observer, entering, frames }
     }
+}
+```
+
+**What the log records (F11).** With the test log on, the watch also
+records the geometry of each step, as `full-screen-frames`: at each
+change of the state, at `NSWindowWillEnterFullScreenNotification`, and,
+while the state isn't 0, at each change of the view's frame and each
+resize and entry into full screen of the view's window (`watch_frames`,
+whose observers are made only when the log is on, and removed with the
+watch). Each event (`log_frames`) names what prompted it and gives the
+state; whether the view is in the main window; the view's frame,
+autoresizing mask, top safe-area inset (`view_safe_top`) and top
+obscured inset (`obscured_top`, WebKit's, null where the view doesn't
+answer it); its superview's bounds; and its window's number, frame,
+content layout rect, full-screen style bit and screen (frame, visible
+frame and top safe-area inset), all in AppKit's points, y up. Read in
+order from `Asked` to state 2, they show where the page's size comes
+from at each step: the view's, its window's, or an inset (F11's cause,
+under `fix_insets`, was read from them).
+
+```rust
+fn watch_frames(
+    webview: &Retained<WKWebView>,
+    main: Option<objc2::rc::Weak<NSView>>,
+) -> Vec<Retained<objc2::runtime::ProtocolObject<dyn NSObjectProtocol>>> {
+    let logged = objc2::rc::Weak::from_retained(webview);
+    let block = RcBlock::new(move |note: NonNull<objc2_foundation::NSNotification>| {
+        let Some(webview) = logged.load() else { return };
+        let state: isize = unsafe { msg_send![&*webview, fullscreenState] };
+        if state == 0 {
+            return;
+        }
+        let object: *mut AnyObject = unsafe { msg_send![note.as_ref(), object] };
+        let window: *mut AnyObject = unsafe { msg_send![&*webview, window] };
+        let me: &AnyObject = &webview;
+        if object.is_null() || !(std::ptr::eq(object, me) || object == window) {
+            return;
+        }
+        let name = unsafe { note.as_ref() }.name();
+        log_frames(&webview, main.as_ref().and_then(|m| m.load()).as_deref(), &name.to_string());
+    });
+    let center = objc2_foundation::NSNotificationCenter::defaultCenter();
+    let me: &AnyObject = webview;
+    let watched = unsafe {
+        [
+            (objc2_app_kit::NSViewFrameDidChangeNotification, Some(me)),
+            (objc2_app_kit::NSWindowDidResizeNotification, None),
+            (objc2_app_kit::NSWindowDidEnterFullScreenNotification, None),
+        ]
+    };
+    watched
+        .into_iter()
+        .map(|(name, object)| unsafe { center.addObserverForName_object_queue_usingBlock(Some(name), object, None, &block) })
+        .collect()
+}
+```
+
+```rust
+fn log_frames(webview: &WKWebView, main: Option<&NSView>, why: &str) {
+    if !crate::testlog::enabled() {
+        return;
+    }
+    let rect = |f: NSRect| serde_json::json!([f.origin.x, f.origin.y, f.size.width, f.size.height]);
+    let state: isize = unsafe { msg_send![webview, fullscreenState] };
+    let frame: NSRect = unsafe { msg_send![webview, frame] };
+    let mask: usize = unsafe { msg_send![webview, autoresizingMask] };
+    let view_safe: objc2_foundation::NSEdgeInsets = unsafe { msg_send![webview, safeAreaInsets] };
+    let has_obscured: bool = unsafe { msg_send![webview, respondsToSelector: sel!(obscuredContentInsets)] };
+    let obscured_top = has_obscured.then(|| unsafe { webview.obscuredContentInsets() }.top);
+    let parent = unsafe { webview.superview() };
+    let in_main = matches!((parent.as_deref(), main), (Some(p), Some(m)) if std::ptr::eq(p, m));
+    let parent_bounds = parent.as_ref().map(|p| {
+        let b: NSRect = unsafe { msg_send![&**p, bounds] };
+        rect(b)
+    });
+    let window: Option<Retained<NSObject>> = unsafe { msg_send![webview, window] };
+    let window_detail = window.as_ref().map(|w| {
+        let frame: NSRect = unsafe { msg_send![&**w, frame] };
+        let layout: NSRect = unsafe { msg_send![&**w, contentLayoutRect] };
+        let style: usize = unsafe { msg_send![&**w, styleMask] };
+        let number: isize = unsafe { msg_send![&**w, windowNumber] };
+        let screen: Option<Retained<NSObject>> = unsafe { msg_send![&**w, screen] };
+        let screen = screen.map(|s| {
+            let frame: NSRect = unsafe { msg_send![&*s, frame] };
+            let visible: NSRect = unsafe { msg_send![&*s, visibleFrame] };
+            let safe: objc2_foundation::NSEdgeInsets = unsafe { msg_send![&*s, safeAreaInsets] };
+            serde_json::json!({ "frame": rect(frame), "visible": rect(visible), "safe_top": safe.top })
+        });
+        serde_json::json!({
+            "number": number,
+            "frame": rect(frame),
+            "layout": rect(layout),
+            "full": style & (1 << 14) != 0,
+            "screen": screen,
+        })
+    });
+    crate::testlog::event!("full-screen-frames", {
+        "why": why,
+        "state": state,
+        "in_main": in_main,
+        "view": rect(frame),
+        "mask": mask,
+        "view_safe_top": view_safe.top,
+        "obscured_top": obscured_top,
+        "parent": parent_bounds,
+        "window": window_detail,
+    });
 }
 ```
 
@@ -2413,6 +2533,93 @@ fn follow_own_window(webview: &WKWebView, main: &NSView) {
     } else if webview.autoresizingMask() != follows {
         webview.setAutoresizingMask(follows);
         webview.setFrame(parent.bounds());
+        fix_insets(webview);
+    }
+}
+```
+
+`fix_insets` keeps WebKit's own top inset off the page in WebKit's
+full-screen window (F11). The cause is in the debug log on a Mac
+(`full-screen-frames`, the record's request 77, 2026-11-24: a 3440 × 1440
+screen whose menu bar leaves a visible frame 1410 high): at state 1 and at
+`NSWindowWillEnterFullScreenNotification`, the view, its superview and
+WebKit's window are all [0, 0, 3440, 1440], but the window isn't yet in
+full screen, its content layout rect is [0, 0, 3440, 1408], and the
+view's top safe-area inset is 32; about half a second later, at
+`NSWindowDidEnterFullScreenNotification`, the window is in full screen,
+its content layout rect is the whole 1440 and the inset is 0. The page
+fills the screen less a 32 pt strip at the top until then. By reading
+WebKit, the page isn't laid out in AppKit's safe area, which WebKit
+doesn't read on macOS, but below WKWebView's own obscured top inset,
+worked out from the same rect: WKWebView adjusts its obscured content
+insets automatically unless its owner sets them, and for a view in a
+titled window with a full-size content view and a title bar that isn't
+transparent, the top inset is how far the window's content layout rect
+starts below the view's top (`PageClientImpl::computeAutomaticTopObscuredInset`),
+worked out again whenever the content layout rect changes. WebKit's
+full-screen window is such a window (`WebViewImpl::fullScreenWindow`;
+its title bar is hidden by its alpha, not made transparent), and
+WebKit's controller clears the insets as it moves the view in but
+leaves the automatic adjustment on, so the inset comes back as 32 until
+the window is in full screen.
+
+So, as the view reaches WebKit's window, `fix_insets` sets WKWebView's
+public `obscuredContentInsets`, which, by reading WebKit's main branch,
+turns the automatic adjustment off (the public header doesn't say so).
+The property is WebKit's, which updates with Safari, not with macOS:
+WebKit from Safari 26 has it, on macOS 26 and on macOS 14 and 15 with
+Safari 26, so `fix_insets` asks the view at run time
+(`respondsToSelector:`) rather than the macOS version. The setter
+returns without turning the adjustment off when the value is unchanged
+(`WKWebView.mm`), and the inset is 0 then, so it sets a 1 pt top inset
+and then 0. By reading, only 0 reaches the page: the setter stores a
+pending value that WebKit sends to the page on the next turn of the
+main run loop (`WebPageProxyMac.mm`), so 1 then 0 in one turn sends
+only 0; and `fix_insets` runs at the state's change to 1, which by
+reading comes in the same run-loop turn as WebKit moving the view into
+its window (`WKFullScreenWindowController`'s
+`_continueEnteringFullscreenAfterPostingNotification:`, its completion
+handler, then `WebFullScreenManagerProxy::enterFullScreen`), ahead of
+WebKit's queued automatic-inset update. That order is read, not run: if
+the coroutine that follows the state resumed in a later turn, the page
+could still be laid out below 32 pt briefly. Where WebKit lacks the
+property (macOS 13, or macOS 14 and 15 without Safari 26), nothing is
+set, and the page there is still inset until the window is in full
+screen (by reading; unchecked on 14 and 15). Not chosen:
+AppKit's `additionalSafeAreaInsets`, since WebKit doesn't read the safe
+area; making WebKit's window's title bar transparent, which the same
+computation excludes, since that restyles WebKit's window, whose title
+bar WebKit shows in full screen; and WebKit's private
+`_automaticallyAdjustsContentInsets`.
+
+As full screen ends WebKit puts back the insets it saved at entry, 0 in
+the main window. There is no public way to hand the adjustment back to
+WebKit, so the view keeps fixed insets of 0 from its first full screen
+on. In the main window that is what the adjustment gives: tao's window
+has no full-size content view (tao 0.37.2, by reading), so there is no
+automatic inset there to lose. Unchecked on a Mac's screen: all of
+`fix_insets` until the next run. The debug log can show only part of
+it. Its `obscured_top` reads the view's pending value, so at the state-1
+event it is 0 by construction; 0 at the later events (the view's frame
+changes, `NSWindowDidResizeNotification` and
+`NSWindowDidEnterFullScreenNotification`) shows the automatic adjustment
+stayed off, while `view_safe_top` should still be 32 until the window is
+in full screen (the fix leaves AppKit's safe area as it is). The log
+can't show whether 32 or 1 ever reached the page; a probe in the page
+that records `innerHeight` at each animation frame can, and should see
+only the screen's full height from the first frame in WebKit's window,
+with the page filling the screen in one stage.
+
+```rust
+fn fix_insets(webview: &WKWebView) {
+    let settable: bool = unsafe { msg_send![webview, respondsToSelector: sel!(setObscuredContentInsets:)] };
+    if !settable {
+        return;
+    }
+    let inset = |top| objc2_foundation::NSEdgeInsets { top, left: 0.0, bottom: 0.0, right: 0.0 };
+    unsafe {
+        webview.setObscuredContentInsets(inset(1.0));
+        webview.setObscuredContentInsets(inset(0.0));
     }
 }
 ```
