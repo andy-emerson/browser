@@ -14098,10 +14098,19 @@ def root_ocr(name):
     return ocr(shot)
 
 
+def fsd(path):
+    """An /fs-delayed page's report path without its number (&k=, last)."""
+    return re.sub(r"&k=\d+$", "", path)
+
+
 def late_reports(name, a=None):
-    """The /fs-delayed page `name`'s reports at or after time a, as paths."""
-    return [e["path"] for e in server_log() if e["path"].startswith("/report/fsd-") and f"n={name}" in e["path"]
+    """The /fs-delayed page `name`'s reports at or after time a, as paths
+    without their numbers, in the order the page made them (its &k=): the
+    server may be reached in another (server.py, /fs-delayed)."""
+    reps = [e["path"] for e in server_log() if e["path"].startswith("/report/fsd-") and f"n={name}" in e["path"]
             and (a is None or e["t"] >= a)]
+    k = lambda p: int(m.group(1)) if (m := re.search(r"&k=(\d+)$", p)) else 0  # noqa: E731
+    return [fsd(p) for p in sorted(reps, key=k)]
 
 
 def late_run(case):
@@ -14158,7 +14167,7 @@ def late_run(case):
         if not isinstance(target, list):
             return
         xdo("mousemove", "--window", wid, str(target[0] + 100), str(target[1] + 200), "click", "1")
-        clicked = wait_server(lambda p: p == "/report/fsd-clicked?n=A", "the page to report the click",
+        clicked = wait_server(lambda p: fsd(p) == "/report/fsd-clicked?n=A", "the page to report the click",
                               after=seen["t_click"])
         if clicked and case == "hidden":
             # Row e4, the pane's second row (PANE_FIRST_ENTRY, 40 px down: inside it, see there).
@@ -14171,20 +14180,20 @@ def late_run(case):
             xdo("mousemove", "--window", wid, str(right[0] + 100), str(right[1] + 200), "click", "1")
             wait_for(before, is_event("focus", page="e3"), "the click to focus e3", after=seen["t_click_other"])
         # What came of the request, as the page reports it.
-        outcome = wait_server(lambda p: p in ("/report/fsd-granted?n=A", "/report/fsd-refused?n=A"),
+        outcome = wait_server(lambda p: fsd(p) in ("/report/fsd-granted?n=A", "/report/fsd-refused?n=A"),
                               "the page to report what came of its request", after=seen["t_click"])
         # A refused case's page may see its request granted, then be taken
         # out at once by the browser: the main window isn't waited for then.
         refusing = case in ("hidden", "pair-unfocused")
-        if outcome and outcome["path"] == "/report/fsd-granted?n=A" and not refusing:
+        if outcome and fsd(outcome["path"]) == "/report/fsd-granted?n=A" and not refusing:
             wait_until(lambda: full_screen_x(wid), "the main window full screen", x=True)
         # Read over 3 s from the click (54ff932: clicked at 4 s, read at 7 s):
         # nothing may go full screen in the refused cases.
         seen["wins"], seen["fs"], seen["full"] = windows_over(wid, seen["t_click"], 3.0)
         t = time.time()
         xdo("key", "Escape")
-        if outcome and outcome["path"] == "/report/fsd-granted?n=A" and not refusing:
-            wait_server(lambda p: p == "/report/fsd-state?in=0&n=A", "the page out of full screen after Esc", after=t)
+        if outcome and fsd(outcome["path"]) == "/report/fsd-granted?n=A" and not refusing:
+            wait_server(lambda p: fsd(p) == "/report/fsd-state?in=0&n=A", "the page out of full screen after Esc", after=t)
             wait_until(lambda: not full_screen_x(wid), "the main window out of full screen", x=True)
         seen["wins_after"], seen["fs_after"], seen["full_after"] = windows_over(wid, t, 2.0)  # 54ff932: 2 s after Esc
         # A refused request must stay refused (no grant, no full screen in
@@ -15710,18 +15719,18 @@ def scenario_menu_full_screen():
             return
         o["hidden before open"] = popup_hidden(st, "before the menu opens")
         t = click_window(wid, 300, 300)
-        if not wait_server(lambda p: p == "/report/fsd-clicked?n=M", "the page's click", after=t):
+        if not wait_server(lambda p: fsd(p) == "/report/fsd-clicked?n=M", "the page's click", after=t):
             return
         arr, _ = open_menu(st, wid, "before full screen")
         o["open"] = arr
         o["hidden open"] = arr and popup_hidden(st, "the menu open")
-        o["granted"] = wait_server(lambda p: p == "/report/fsd-granted?n=M", "full screen granted", after=t)
+        o["granted"] = wait_server(lambda p: fsd(p) == "/report/fsd-granted?n=M", "full screen granted", after=t)
         o["full"] = logged(lambda e: e["event"] == "arrange-full-screen", "the page arranged full screen", after=t)
         o["closed"] = popup_closed(t, "by full screen")
         if o["full"]:
             o["hidden full"] = popup_hidden(st, "full screen")
         xdo("key", "Escape")
-        wait_server(lambda p: p == "/report/fsd-state?in=0&n=M", "the page out of full screen", after=t)
+        wait_server(lambda p: fsd(p) == "/report/fsd-state?in=0&n=M", "the page out of full screen", after=t)
 
     with fullscreen_wm():
         steps_run(None, drive, data_dir=data)
@@ -18034,17 +18043,17 @@ def downloads_panel_full_screen():
                 and logged(loaded("e1"), "e1 to load")):
             return
         t = click_window(wid, 300, 300)
-        if not wait_server(lambda p: p == "/report/fsd-clicked?n=A", "the page's click", after=t):
+        if not wait_server(lambda p: fsd(p) == "/report/fsd-clicked?n=A", "the page's click", after=t):
             return
         t_open = time.time()
         o["open"] = panel_open(st, wid, "before full screen", o)
         o["opened"] = logged(lambda e: e["event"] == "downloads" and e["detail"]["open"] is True, "the panel open",
                              after=t_open)
-        o["granted"] = wait_server(lambda p: p == "/report/fsd-granted?n=A", "full screen granted", after=t)
+        o["granted"] = wait_server(lambda p: fsd(p) == "/report/fsd-granted?n=A", "full screen granted", after=t)
         o["full"] = logged(lambda e: e["event"] == "arrange-full-screen", "the page arranged full screen", after=t)
         o["closed"] = o["opened"] and panel_closed(o["opened"]["t"], "by full screen")
         xdo("key", "Escape")
-        wait_server(lambda p: p == "/report/fsd-state?in=0&n=A", "the page out of full screen", after=t)
+        wait_server(lambda p: fsd(p) == "/report/fsd-state?in=0&n=A", "the page out of full screen", after=t)
 
     with fullscreen_wm():
         steps_run(None, drive, data_dir=data)
