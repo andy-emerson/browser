@@ -4112,7 +4112,9 @@ failed address.
 The error page goes in front of the page it was asked for, the focused
 page (or the launcher it was dropped on), which is left as it was,
 running, under it; with nothing selected, it fills the empty view (D54),
-and no row is made. So the row shows the error page; Back leaves it
+and no row is made. So the row shows the error page, and its pill in the
+pane names the error page's host and kind, with no icon, as Chrome's tab
+does (`ui.md`, "The pill over an error page"); Back leaves it
 (`leave_refusal`) and shows the page under it again, as it was, the way
 Back from an error page returns to the page before; and since the
 navigator never hears of it, the page's saved address is the one it had,
@@ -4165,7 +4167,9 @@ enum Back {
 
 `show_error_page` shows `refusal`'s error page in `slot`'s place, replacing
 any there, logs it (`error-page`), and arranges the views and tells the
-bar. A view that couldn't be built is reported as any view is, and the
+bar; the page's pill then reads as the error page does (`ui::error_pill`,
+`ui.md`, "The pill over an error page"), so the pane is sent its state
+if that changed it. A view that couldn't be built is reported as any view is, and the
 reason then goes behind the bar's notice icon instead, so the user still
 learns why.
 
@@ -4187,9 +4191,13 @@ impl Browser {
         );
         match wrapper::build_error_page(&self.container, &to, &refusal) {
             Ok(view) => {
+                let pill = self.ui.set_error(&slot, Some(ui::error_pill(&refusal)));
                 self.refusals.insert(slot, ErrorPage { gen, view, address: refusal.address, retry });
                 self.arrange();
                 self.push_bar("");
+                if pill {
+                    self.push_pane();
+                }
             }
             Err(e) => {
                 open_failed(&slot, "error page view failed", e);
@@ -4202,12 +4210,16 @@ impl Browser {
 
 `clear_refusal` drops `slot`'s error page, if it has one, and says
 whether it had (logged as `error-page-gone`); the caller arranges the views.
+The page's pill is its own again, and the pane is sent it, unless the
+page has left the rows (`apply`, which sends the pane its state after).
 `focused_slot` is the place the bar's buttons act on: the focused page,
 or with nothing selected the empty view. `shows_refusal` says whether
 that place shows an error page, `back_of` is where Back from `slot`'s
 error page goes now (above), and `leave_refusal` is Back from it: the
 page under it is shown again, as it was; or the page is made the launcher
-again, its view dropped and the launcher's built by `apply`; or, with
+again (before the error page goes, so its pill goes from the error page's
+straight to the launcher's), its view dropped and the launcher's built by
+`apply`; or, with
 nothing before it, nothing is done, and Back is still taken (the engine's
 Back isn't asked: the page has nothing to go back to). `retry_refusal` is
 Reload on a failed load's: the error page goes and the address is loaded
@@ -4221,6 +4233,9 @@ impl Browser {
         let had = self.refusals.remove(slot).is_some();
         if had {
             testlog::event!("error-page-gone", { "entry": slot });
+        }
+        if self.ui.set_error(slot, None) && self.ui.rows.page(slot).is_some() {
+            self.push_pane();
         }
         had
     }
@@ -4255,8 +4270,9 @@ impl Browser {
                 self.push_bar("");
             }
             Back::Launcher => {
+                let made = self.ui.rows.back_to_launcher(&slot);
                 self.clear_refusal(&slot);
-                if self.ui.rows.back_to_launcher(&slot) {
+                if made {
                     self.stop(&slot);
                 }
                 self.apply();

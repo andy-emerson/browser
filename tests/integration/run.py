@@ -5515,7 +5515,11 @@ def scenario_refusal_pages():
        from the page's text), e1's own view still running under it, the
        field holding the refused address with `refused` and no notice
        until Back, the saved file unchanged while it shows; Back shows
-       /bright again with no load of e1.
+       /bright again with no load of e1. While it shows, e1's pill names
+       the refused address's host, or the address whole when it has none,
+       and the error page's heading, with no icon (M6 T27); after Back it
+       is e1's own again ("bright", localhost). The empty view's error
+       page in 1 gives no pill: no page in the pane reads as an error.
     Then the run quits (saving): the file holds e2 (e1, /bright) only.
 
     Fails on the code before T9: no error page is shown (error-page is
@@ -5533,6 +5537,11 @@ def scenario_refusal_pages():
              # on the page; the rest as typed.
              ("typed text with a right-to-left override", "abc\u202edef.moc", "abc%E2%80%AEdef.moc",
               "This isn't an address", NOT_AN_ADDRESS_SENTENCE)]
+    # e1's pill over each one's error page (M6 T27): the host, or with
+    # none the address as the error page shows it.
+    pill_titles = {"a typed non-address": "hello", "a typed javascript: URL": "javascript:alert(1)",
+                   "a typed public http:// address": "public.test",
+                   "typed text with a right-to-left override": "abc%E2%80%AEdef.moc"}
     seen = {"cases": {}}
 
     error_bg = css_colour("error/error.html", "--bg")
@@ -5632,6 +5641,10 @@ def scenario_refusal_pages():
     rows = [e["detail"]["rows"] for e in between(em.get("t"), em.get("back"), lambda e: e["event"] == "pane")]
     check(f"{label}, empty view: the navigator still holds its one row (none made for the refusal)",
           all(len(r) == 1 for r in rows), rows[-1:])
+    headings = {c[3] for c in cases}
+    pills = [(p.get("id"), p.get("detail")) for r in rows for row in r for p in row_pages(row)]
+    check(f"{label}, empty view: its error page gives no pill (no page in the pane reads as an error)",
+          sh is not None and not any(d in headings for _, d in pills), pills)
     after = em.get("after")
     check(f"{label}, empty view: Back leaves the error page, to the empty view (nothing selected, no error page)",
           bool(gone) and bool(after) and after["detail"]["url"] == ""
@@ -5670,6 +5683,13 @@ def scenario_refusal_pages():
                         and e["detail"].get("entry") == "e1")
         check(f"{name}: Back leaves it and shows e1 as it was ({T9_PAGE}, no load, not stopped or rebuilt)",
               bool(gone) and bool(c.get("after")) and loads == [], [(e["event"], e["detail"]) for e in loads])
+        pill = (pill_titles[case_label], heading, "")
+        over = pane_pills(ev, sh and sh["t"], gone and gone["t"], "e1")
+        check(f"{name}: while it shows, e1's pill reads {pill[:2]}, with no icon",
+              bool(over) and all(p == pill for p in over), over)
+        back = pane_pills(ev, gone and gone["t"], None, "e1")
+        check(f"{name}: after Back, e1's pill is its own again (bright, localhost)",
+              bool(back) and back[0][:2] == ("bright", "localhost"), back[:1])
     check(f"{label}: control: e1's view was built once, at its row's selection", len(first_open) == 1,
           [e["detail"] for e in first_open])
     refused = [a for _, _, a, _, _ in cases] + ["hello", "\u202e"]
@@ -22990,11 +23010,18 @@ def scenario_load_failures():
       notice; it never goes back to /bright while the error page shows;
     - WebKit's own error page never loads in e1 (no commit at the failed
       address), and the page asked for never reached the server;
+    - e1's pill, while the error page shows, names the failed host (with
+      its port when the address names one) and the error page's heading,
+      with no icon, as Chrome's tab does (M6 T27, the Human's ruling of
+      2026-11-24); before it shows and after it goes, the pill is e1's
+      own, "bright" and localhost, so the navigator never held the failed
+      address, even briefly;
     - Back leaves it and shows /bright again, with no load of e1.
 
     Fails on the code before O7: no error page is shown (error-page is
     never logged), WebKit's own error page commits in e1 instead, and
-    main-load-failed has no domain or code."""
+    main-load-failed has no domain or code. Fails on the code before T27
+    at the pill: it stayed "bright" and localhost over the error page."""
     reset_server_log()
     label = "load-failures"
     name = f"lf-{time.time_ns()}"
@@ -23067,9 +23094,17 @@ def scenario_load_failures():
         check(f"{n}: while the error page shows, the file holds e1's committed address, not the failed one",
               during is not None and [(p.get("id"), p.get("url")) for p in nav_pages(during)] == [("e1", T9_PAGE)],
               during)
-        details = pane_details(ev, c.get("t"), c.get("after") and c["after"]["t"], "e1")
-        check(f"{n}: the navigator never holds the failed address for e1, even briefly (the pane's line for it "
-              "stays localhost's)", bool(details) and set(details) == {"localhost"}, details)
+        host = urllib.parse.urlsplit(url).netloc
+        error, own = (host, heading, ""), ("bright", "localhost")
+        a, b = c.get("t"), c.get("after") and c["after"]["t"]
+        over = pane_pills(ev, sh and sh["t"], gone and gone["t"], "e1")
+        check(f"{n}: while the error page shows, e1's pill names {host} and the error page's heading, with no icon",
+              bool(over) and all(p == error for p in over), over)
+        outside = pane_pills(ev, a, sh and sh["t"], "e1") + pane_pills(ev, gone and gone["t"], b, "e1")
+        check(f"{n}: before the error page and after Back, e1's pill is its own (bright, localhost): the navigator "
+              "never holds the failed address for e1, even briefly", bool(sh) and bool(gone)
+              and all(p[:2] == own for p in outside) and bool(pane_pills(ev, gone and gone["t"], b, "e1")),
+              outside)
     nav = read_nav(data)
     check(f"{label}: the file holds e2 (e1, {T9_PAGE}) at the end, no failed address",
           nav is not None and [(p.get("id"), p.get("url")) for p in nav_pages(nav)] == [("e1", T9_PAGE)], nav)
@@ -23100,9 +23135,11 @@ def scenario_untitled_after_titled():
        until a title comes, or until the page, its load ended, is found
        to have none). Back again to /bright.
     2. A load that fails before it commits (nothing on localhost:8999):
-       the error page shows over /bright, and e1's pill keeps "bright"
-       and localhost (the page under the error page; no title came while
-       nothing committed). Back leaves it.
+       the error page shows over /bright, and e1's pill names the failed
+       host and the error page's kind ("localhost:8999", "This site can't
+       be reached"), as Chrome's tab does (M6 T27, the Human's ruling of
+       2026-11-24), never "bright" beside the failed address. Back leaves
+       it, and the pill is "bright" and localhost again.
     3. A page of the same site with no title (/untitled): the pill ends
        with no title and localhost, once the page is found to have none
        (its load ended, its document asked).
@@ -23197,10 +23234,16 @@ def scenario_untitled_after_titled():
     check(f"{label}: titled to titled (a typed page, Back, Forward, Back): the pill goes from title to title and "
           "is never sent with no title", bool(s.get("swapped")) and ("download", "localhost") in swaps
           and all(p is not None and p[0] for p in swaps), swaps)
-    over = [pill(e) for e in ev if e["event"] == "pane" and s.get("t fail") and s.get("t back")
-            and s["t fail"] <= e["t"] < s["t back"]]
-    check(f"{label}: over a failed load's error page, e1's pill keeps bright and localhost (the page under it)",
-          bool(s.get("shown")) and all(p == ("bright", "localhost") for p in over), over)
+    sh = s.get("shown")
+    over = [pill(e) for e in ev if e["event"] == "pane" and sh and s.get("t back") and sh["t"] <= e["t"] < s["t back"]]
+    before = [pill(e) for e in ev if e["event"] == "pane" and sh and s.get("t fail") and s["t fail"] <= e["t"] < sh["t"]]
+    check(f"{label}: over a failed load's error page, e1's pill names localhost:8999 and the error page's kind, "
+          "never bright", bool(over) and all(p == ("localhost:8999", "This site can't be reached") for p in over)
+          and all(p == ("bright", "localhost") for p in before), (before, over))
+    gone = s.get("gone")
+    back = [pill(e) for e in ev if e["event"] == "pane" and gone and e["t"] >= gone["t"]]
+    check(f"{label}: Back from the error page: e1's pill is bright and localhost again",
+          bool(back) and back[0] == ("bright", "localhost"), back[:1])
     check(f"{label}: a page of the same site with no title: e1's pill ends with no title and localhost",
           bool(s.get("same untitled")), s.get("same untitled") and s["same untitled"]["detail"])
     oc = s.get("other commit")
@@ -23216,14 +23259,14 @@ def scenario_untitled_after_titled():
           bool(s.get("own blanked")), s.get("own") and s["own"]["detail"])
 
 
-def pane_details(ev, a, b, page):
-    """The detail line (the host) the pane was sent for `page` in each pane
-    event in [a, b): what the navigator held for it then."""
+def pane_pills(ev, a, b, page):
+    """The pill the pane was sent for `page` in each pane event in [a, b),
+    as (title, detail, icon)."""
     out = []
     for e in ev:
         if a is None or e["t"] < a or (b is not None and e["t"] >= b) or e["event"] != "pane":
             continue
-        out += [p.get("detail") for p in pane_pages(e["detail"]) if p.get("id") == page]
+        out += [(p.get("title"), p.get("detail"), p.get("icon")) for p in pane_pages(e["detail"]) if p.get("id") == page]
     return out
 
 
@@ -23253,10 +23296,13 @@ def scenario_refused_port():
        page shows for e1, the generic failed load's ("This page couldn't
        be loaded", "The page couldn't be loaded": the engine gave no
        reason), its text naming the address; the field holds
-       http://localhost:9/, refused, with no notice, while it shows.
+       http://localhost:9/, refused, with no notice, while it shows, and
+       e1's pill reads as over any failed load's error page (M6 T27):
+       "localhost:9" and "This page couldn't be loaded", with no icon.
     2. Back, as on a failed load's error page: the error page goes, and
        the page under it shows, as it is: the blank page that replaced
-       /bright (as in Chrome, the page before is replaced), with no load.
+       /bright (as in Chrome, the page before is replaced), with no load;
+       e1's pill is the blank page's own (no title, "Empty").
        Back again is the engine's: /bright shows. Forward then goes to
        the blank history entry: about:blank commits with no error page
        (history is no load the browser asked an address for).
@@ -23268,7 +23314,8 @@ def scenario_refused_port():
     4. A path besides typing, end to end: with no rows, New's launcher
        lists one favorite, http://localhost:9/ (favorites.toml written
        here); a real click on it opens it in the launcher's place, and
-       the same error page shows for that page (e1), naming it.
+       the same error page shows for that page (e1), naming it, and its
+       pill reads "localhost:9" and "This page couldn't be loaded".
 
     Not here: a page's own navigation to the port (/nav sending itself to
     http://localhost:9/, probed in T23) never reached the navigation
@@ -23360,6 +23407,13 @@ def scenario_refused_port():
                     and e["detail"].get("entry") == "e1")
     check(f"{label}: Back leaves it and shows the blank page under it, as it is (no load)",
           bool(gone) and bool(under) and loads == [], [(e["event"], e["detail"]) for e in loads])
+    error = ("localhost:9", "This page couldn't be loaded", "")
+    over = pane_pills(ev, sh and sh["t"], gone and gone["t"], "e1")
+    check(f"{label}: while the error page shows, e1's pill names localhost:9 and the generic kind, with no icon",
+          bool(over) and all(p == error for p in over), over)
+    back = pane_pills(ev, gone and gone["t"], None, "e1")
+    check(f"{label}: Back from it: e1's pill is the blank page's own (no title, Empty)",
+          bool(back) and back[0][:2] == ("", "Empty"), back[:1])
     check(f"{label}: Back again is the engine's, to {T9_PAGE}", bool(s.get("engine back")))
     fwd = between(s.get("t forward"), s.get("t typed"), lambda e: e["event"] in ("blank-swap", "error-page"))
     check(f"{label}: Forward to the blank history entry commits about:blank with no error page and no swap",
@@ -23392,12 +23446,15 @@ def scenario_refused_port():
         f["swap"] = logged(is_event("blank-swap", entry="e1", url=url), "the swap of the favorite", after=f["t"])
         f["shown"] = logged(is_error_page("e1", url), "the error page for the favorite", after=f["t"])
 
-    steps_run(None, fav, data_dir=data)
+    fev = events(steps_run(None, fav, data_dir=data))
     sh = f.get("shown")
     check(f"{label}: a favorite on the refused port, opened from the launcher, shows the same error page for e1",
           bool(f.get("msg")) and bool(f.get("swap")) and bool(sh)
           and sh["detail"] == {"entry": "e1", "address": url, "heading": "This page couldn't be loaded",
                                "reason": "The page couldn't be loaded"}, sh and sh["detail"])
+    over = pane_pills(fev, sh and sh["t"], None, "e1")
+    check(f"{label}: ... and its pill names localhost:9 and the generic kind, with no icon",
+          bool(over) and all(p == error for p in over), over)
 
 
 def scenario_blank_over_slow():
@@ -23680,7 +23737,10 @@ def scenario_load_failure_reload():
     connection is refused and the error page shows, Reload not greyed.
     Then a server comes up on that port (PortUp), and Reload: the error
     page goes, the address loads in e1 (it commits and finishes there,
-    the server is asked for it), and the bar shows it, loaded.
+    the server is asked for it), and the bar shows it, loaded. e1's pill
+    names public.test:8444 and "This site can't be reached" while the
+    error page shows (M6 T27), and once the address commits it is the
+    page's own (public.test, never the error page's nor "bright").
 
     Fails on the code before round 1: Reload is greyed on the error page,
     and its message changes nothing."""
@@ -23729,6 +23789,13 @@ def scenario_load_failure_reload():
     # once the page loads, since T8).
     asked = [p for p in up.get("paths", []) if p != "/favicon.ico"]
     check(f"{label}: the server was asked for it", asked == ["/lf-reload"], up.get("paths"))
+    sh, gone = s.get("shown"), s.get("gone")
+    over = pane_pills(ev, sh and sh["t"], gone and gone["t"], "e1")
+    check(f"{label}: while the error page shows, e1's pill names public.test:8444 and the error page's kind",
+          bool(over) and all(p == ("public.test:8444", "This site can't be reached", "") for p in over), over)
+    after = pane_pills(ev, commit[0]["t"] if commit else None, None, "e1")
+    check(f"{label}: once Reload's load commits, e1's pill is the page's own (public.test, not bright)",
+          bool(after) and all(p[1] == "public.test" and p[0] != "bright" for p in after), after)
 
 
 
@@ -23780,7 +23847,8 @@ def scenario_error_page_back():
        launcher e1, the address typed there fails, then "hello" over it.
        Back is not greyed, and goes back to the launcher (e1's launcher view
        opened again, the bar in the launcher's state, the file holds e1 as a
-       launcher).
+       launcher); e1's pill goes from the error page's straight to the
+       launcher's (M6 T27).
     3. A trust flip over a failed page from the launcher: as 2, but the
        switch flipped instead of "hello": the page's view is rebuilt and
        its load fails again (a new error page). Back is still not greyed,
@@ -23857,6 +23925,11 @@ def scenario_error_page_back():
         check(f"{label}, {n}: Back goes back to the launcher (the error page goes, e1's launcher view opens, the bar "
               "is the launcher's)", bool(c.get("gone")) and bool(c.get("opened")) and bool(c.get("empty")),
               (c.get("gone"), c.get("opened"), c.get("empty")))
+        gone = c.get("gone")
+        pills = pane_pills(ev, gone and gone["t"], None, "e1")
+        check(f"{label}, {n}: from the error page's pill, e1's goes straight to the launcher's (New, Launcher), never "
+              "the failed page's own (M6 T27)", bool(pills) and all(p[:2] == ("New", "Launcher") for p in pills),
+              pills)
         nav = read_nav(data)
         check(f"{label}, {n}: the file holds e1 as a launcher at the end",
               nav is not None and [(p.get("id"), p.get("kind")) for p in nav_pages(nav)] == [("e1", "launcher")], nav)
