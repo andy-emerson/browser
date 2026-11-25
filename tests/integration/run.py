@@ -29970,6 +29970,9 @@ def launcher_items(st, what):
 #   appearance {appearance, dark}   the appearance given to the platform, at
 #                                   launch and at each change; dark: GTK's
 #                                   gtk-application-prefer-dark-theme after it
+#   system-theme {system_dark, appearance, dark}  tao's report that the
+#                                   system's changed (the portal's signal),
+#                                   and the appearance after it is given again
 # and `dark` in each answer of log_rects (bar-rects, pane-rects,
 # downloads-rects, popup-rects, settings-rects) and in each ui-rects item:
 # whether the engine prefers dark for that view's page, which our pages'
@@ -29991,11 +29994,36 @@ def scheme_colour(page, name, dark):
     return tuple(int(m.group(1)[i:i + 2], 16) for i in (0, 2, 4)) if m else None
 
 
+def portal_scheme(scheme):
+    """Emulates the desktop portal telling the browser's session that the
+    system's colour scheme changed (org.freedesktop.portal.Settings
+    SettingChanged, org.freedesktop.appearance color-scheme: 1 dark, 2
+    light), as a desktop's portal does; tao 0.37 listens for it on the
+    session bus. Sent on the browser's own session bus (dbus-run-session's,
+    read from the browser's environment). Returns the time just before,
+    or None if it couldn't be sent."""
+    pid = CURRENT.get("proc") and browser_pid(CURRENT["proc"].pid)
+    try:
+        env = dict(kv.split("=", 1) for kv in open(f"/proc/{pid}/environ").read().split("\0") if "=" in kv)
+    except (OSError, TypeError):
+        return None
+    bus = env.get("DBUS_SESSION_BUS_ADDRESS")
+    if not bus:
+        return None
+    t = time.time()
+    done = subprocess.run(["dbus-send", "--session", "--type=signal", "/org/freedesktop/portal/desktop",
+                           "org.freedesktop.portal.Settings.SettingChanged", "string:org.freedesktop.appearance",
+                           "string:color-scheme", f"variant:uint32:{scheme}"],
+                          env={"DBUS_SESSION_BUS_ADDRESS": bus, "PATH": "/usr/bin:/bin"}, capture_output=True)
+    return t if done.returncode == 0 else None
+
+
 def scenario_appearance():
     """M6 T34: the Appearance setting (light, dark, or the system's, the
-    default), on Linux, where the system's (Xvfb's GTK, no desktop portal)
-    is light. Rows from a file: e2 (e1, a page with no colour scheme of
-    its own; e3, a page with a dark scheme of its own).
+    default), on Linux, where the system's (Xvfb's GTK, no desktop portal
+    answering) is light unless GTK's settings.ini says dark. Rows from a
+    file: e2 (e1, a page with no colour scheme of its own; e3, a page with
+    a dark scheme of its own).
 
     1. No settings.toml: the appearance is the system's, logged at launch
        light; every page of ours read (the bar, the pane, the downloads
@@ -30004,20 +30032,30 @@ def scenario_appearance():
        are drawn in the light scheme's grey; the window shows "system".
     2. Dark, chosen in the window: applied live, logged dark; each of our
        pages told dark, the launcher's ground and the Settings window's
-       now the dark scheme's grey on screen, with no restart and no page
-       loaded again; saved as appearance = "dark".
+       now the dark scheme's grey on screen, with no restart; saved.
     3. e2 selected, while dark: the page with a dark scheme of its own
        shows it (web pages see the browser's preference); the one with
        none stays white (nothing forced dark).
-    4. Light: logged light, every page light, the Settings window's
-       ground light again, e3 white; saved. Then the system's: light
-       here, saved as "system".
-    5. Dark again, and a relaunch: applied at launch, before our pages
-       draw, so the launcher's first drawing is dark; the window shows
-       "dark".
+    4. Straight from Dark to the system's: light (the system's, not the
+       last choice), saved as "system".
+    5. The system turning dark while the browser runs (the desktop
+       portal's signal, emulated): the system's follows it, dark, on
+       screen. Light chosen then holds when the system says dark again;
+       the system's chosen after is dark (the system's as it is now, not
+       as it was at launch). Dark chosen holds when the system turns
+       light. No web page loads again for any of it.
+    6. A relaunch with Dark: applied at launch, before our pages draw;
+       the window shows "dark". The first pixel of the launcher's ground,
+       read as the window shows with no wait, is printed, not checked: it
+       is GTK's light window ground in every run, a dark system's too.
+    7. A launch whose system is dark (GTK's settings.ini,
+       gtk-application-prefer-dark-theme=1) and no settings.toml: the
+       system's gives dark; Light, then the system's, gives dark again.
 
     Fails on the code before T34: there is no appearance message (the
-    step is dropped) and nothing turns dark."""
+    step is dropped) and nothing turns dark. Fails on the code before the
+    review's fix: the system's change overrides Dark, and the system's
+    chosen after it gives the launch's light."""
     reset_server_log()
     label = "appearance"
     data = WORK / f"appearance-{time.time_ns()}"
@@ -30059,9 +30097,19 @@ def scenario_appearance():
         return {"t": m and m["t"], "applied": a and a["detail"], "saved": bool(saved), "state": bool(state),
                 "file": settings_file(data)}
 
+    def system_turns(scheme, what):
+        """The portal's signal, and the browser's answer (system-theme)."""
+        t = portal_scheme(scheme)
+        e = t and logged(lambda e: e["event"] == "system-theme" and e["detail"]["system_dark"] is (scheme == 1),
+                         f"the system's change taken ({what})", after=t)
+        return e and e["detail"]
+
     def run1(st):
         wid = window_id()
-        if not (wid and bar_ready() and terminal_button(st, "the empty view's launcher")):
+        if not wid:
+            return
+        s["first pixel"] = rgb_at(wid, [ground])[0]  # no wait: the control for run 2's
+        if not (bar_ready() and terminal_button(st, "the empty view's launcher")):
             return
         t0 = time.time()
         s["launch"] = next((e["detail"] for e in events(CURRENT["log"]) if e["event"] == "appearance"), None)
@@ -30090,23 +30138,32 @@ def scenario_appearance():
         if not pages:
             return
         mid = [(int(p[0] + p[2] / 2), int(p[1] + p[3] / 2)) for p in pages[:2]]
-        s["mid"] = mid
         s["plain dark"] = pixel(wid, mid[0], (255, 255, 255), "the page with no scheme white, while dark")
         s["own dark"] = pixel(wid, mid[1], (0, 0, 0), "the page with a dark scheme of its own dark")
-        # 4. Light, then the system's.
+        s["t_live"] = time.time()
+        # 4. Straight from Dark to the system's.
         xdo("windowfocus", "--sync", sid)
-        c = s["light"] = choose(st, "light")
-        if not c["t"]:
-            return
-        s["light told 2"] = told(st, "light")
-        s["light settings 2"] = pixel(sid, under_lists, settings_bg[False], "the Settings window's ground light again")
-        s["own light"] = pixel(wid, mid[1], (255, 255, 255), "the page with a dark scheme of its own light again")
         s["system"] = choose(st, "system")
-        s["system told"] = told(st, "system again")
-        # 5. Dark again, for the relaunch.
+        s["system told"] = told(st, "system from dark")
+        s["system settings"] = pixel(sid, under_lists, settings_bg[False], "the Settings window light, the system's")
+        # 5. The system turns dark while the browser runs.
+        s["turn dark"] = system_turns(1, "dark, following")
+        s["turn dark told"] = told(st, "the system turned dark")
+        s["turn dark settings"] = pixel(sid, under_lists, settings_bg[True], "the Settings window dark, following")
+        s["turn dark own"] = pixel(wid, mid[1], (0, 0, 0), "the page with a dark scheme dark, following")
+        s["light"] = choose(st, "light")
+        s["light settings 2"] = pixel(sid, under_lists, settings_bg[False], "the Settings window light, Light chosen")
+        s["hold light"] = system_turns(1, "dark again, Light chosen")
+        s["hold light told"] = told(st, "Light held")
+        s["hold light settings"] = pixel(sid, under_lists, settings_bg[False], "the Settings window still light")
+        s["system now"] = choose(st, "system")
+        s["system now told"] = told(st, "the system's, now dark")
         s["dark again"] = choose(st, "dark")
+        s["hold dark"] = system_turns(2, "light, Dark chosen")
+        s["hold dark told"] = told(st, "Dark held")
+        s["hold dark settings"] = pixel(sid, under_lists, settings_bg[True], "the Settings window still dark")
         s["loads"] = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "page-load"
-                      and e["detail"].get("started") and e["t"] >= s["light"]["t"]]
+                      and e["detail"].get("started") and e["t"] >= s["t_live"]]
 
     log = steps_run(None, run1, data_dir=data)
     ev = events(log)
@@ -30118,14 +30175,22 @@ def scenario_appearance():
           s.get("launch") == {"appearance": "system", "dark": False}, s.get("launch"))
     check(f"{label}: ... and the window shows the system's", (s.get("first") or {}).get("appearance") == "system",
           (s.get("first") or {}).get("appearance"))
+
+    def all_told(got, want, launcher_shown):
+        return all(got.get(t) is want for t in APPEARANCE_VIEWS) and \
+            got.get("launcher") == ([want] if launcher_shown else [])
     # The empty view's launcher is on screen, and so read, until e2 is selected (step 3).
-    for name, want, launcher_shown in (("light told", False, True), ("dark told", True, True),
-                                       ("light told 2", False, False), ("system told", False, False)):
+    for name, want, launcher_shown, what in (
+            ("light told", False, True, "the system's at launch"), ("dark told", True, True, "Dark"),
+            ("system told", False, False, "the system's, straight from Dark"),
+            ("turn dark told", True, False, "the system's, the system turned dark"),
+            ("hold light told", False, False, "Light, the system dark again"),
+            ("system now told", True, False, "the system's again, the system dark"),
+            ("hold dark told", True, False, "Dark, the system turned light")):
         got = s.get(name) or {}
-        check(f"{label}: {name.split(' told')[0]}: each of our pages is told {'dark' if want else 'light'} "
+        check(f"{label}: {what}: each of our pages is told {'dark' if want else 'light'} "
               f"(bar, pane, downloads, popup, Settings{', launcher' if launcher_shown else ''})",
-              all(got.get(t) is want for t in APPEARANCE_VIEWS)
-              and got.get("launcher") == ([want] if launcher_shown else []), got)
+              all_told(got, want, launcher_shown), got)
     check(f"{label}: light: the launcher's ground and the Settings window's drawn light",
           near_rgb(s.get("light ground"), launcher[False]) and near_rgb(s.get("light settings"), settings_bg[False]),
           (s.get("light ground"), s.get("light settings")))
@@ -30140,16 +30205,34 @@ def scenario_appearance():
           near_rgb(s.get("own dark"), (0, 0, 0)), s.get("own dark"))
     check(f"{label}: ... and one with none stays white: nothing is forced dark",
           near_rgb(s.get("plain dark"), (255, 255, 255)), s.get("plain dark"))
-    li = s.get("light") or {}
-    check(f"{label}: Light chosen: applied light, saved, the Settings window's ground and the page light again",
-          li.get("applied") == {"appearance": "light", "dark": False} and li.get("saved")
-          and 'appearance = "light"' in (li.get("file") or "") and near_rgb(s.get("light settings 2"), settings_bg[False])
-          and near_rgb(s.get("own light"), (255, 255, 255)), (li, s.get("light settings 2"), s.get("own light")))
     sy = s.get("system") or {}
-    check(f"{label}: the system's chosen: applied (light under Xvfb), saved as system",
+    check(f"{label}: straight from Dark, the system's: light (the system's, not the last choice), drawn light, "
+          "saved as system",
           sy.get("applied") == {"appearance": "system", "dark": False} and sy.get("saved")
-          and 'appearance = "system"' in (sy.get("file") or ""), sy)
-    check(f"{label}: no web page loaded again for three changes (light, the system's, dark): each applies live",
+          and 'appearance = "system"' in (sy.get("file") or "") and near_rgb(s.get("system settings"), settings_bg[False]),
+          (sy, s.get("system settings")))
+    check(f"{label}: the system turning dark while the browser runs (the portal's signal): the system's follows, "
+          "dark, drawn dark, a web page's own dark scheme too",
+          s.get("turn dark") == {"system_dark": True, "appearance": "system", "dark": True}
+          and near_rgb(s.get("turn dark settings"), settings_bg[True]) and near_rgb(s.get("turn dark own"), (0, 0, 0)),
+          (s.get("turn dark"), s.get("turn dark settings"), s.get("turn dark own")))
+    li = s.get("light") or {}
+    check(f"{label}: Light chosen then: applied light, saved, drawn light",
+          li.get("applied") == {"appearance": "light", "dark": False} and li.get("saved")
+          and 'appearance = "light"' in (li.get("file") or "") and near_rgb(s.get("light settings 2"), settings_bg[False]),
+          (li, s.get("light settings 2")))
+    check(f"{label}: ... and it holds when the system says dark again: still light, drawn light",
+          s.get("hold light") == {"system_dark": True, "appearance": "light", "dark": False}
+          and near_rgb(s.get("hold light settings"), settings_bg[False]), (s.get("hold light"), s.get("hold light settings")))
+    sn = s.get("system now") or {}
+    check(f"{label}: the system's chosen after: dark, the system's as it is now, not light as at launch",
+          sn.get("applied") == {"appearance": "system", "dark": True}, sn)
+    check(f"{label}: Dark chosen holds when the system turns light: still dark, drawn dark",
+          (s.get("dark again") or {}).get("applied") == {"appearance": "dark", "dark": True}
+          and s.get("hold dark") == {"system_dark": False, "appearance": "dark", "dark": True}
+          and near_rgb(s.get("hold dark settings"), settings_bg[True]),
+          (s.get("dark again"), s.get("hold dark"), s.get("hold dark settings")))
+    check(f"{label}: no web page loaded again for any change of the choice or the system's (each applies live)",
           s.get("loads") == [], s.get("loads"))
 
     r = {}
@@ -30158,6 +30241,7 @@ def scenario_appearance():
         wid = window_id()
         if not wid:
             return
+        r["first pixel"] = rgb_at(wid, [ground])[0]  # no wait: as the window first shows
         if not (bar_ready() and terminal_button(st, "the launcher after a relaunch")):
             return
         t = time.time()
@@ -30179,6 +30263,56 @@ def scenario_appearance():
     ready = next((e for e in ev if e["event"] == "chrome-message" and e["detail"]["message"] == "Ready"), None)
     check(f"{label}: ... applied before our pages draw: logged before the bar's page says it is ready",
           bool(first and ready) and first["t"] <= ready["t"], (first, ready and ready["t"]))
+    # Measured, not checked (the coordinator's review, item 3): the first
+    # pixel read as the window shows, with no wait, was GTK's light window
+    # ground (#f6f5f4) in every run, light, Dark and a system dark by
+    # GTK's own settings.ini (run 3) alike, and setting the appearance
+    # before the window was made didn't change it; so it isn't this
+    # setting's, and a check would fail on what it can't change.
+    print(f"     appearance: the first pixel at the launcher's ground, read with no wait: run 1 (light) "
+          f"{s.get('first pixel')}, run 2 (Dark) {r.get('first pixel')}")
+
+    q = {}
+    dark_data = WORK / f"appearance-dark-{time.time_ns()}"
+    write_rows(dark_data, [("e2", ("e1", APPEARANCE_PLAIN, "page"), None)])
+    config = WORK / f"appearance-config-{time.time_ns()}"
+    (config / "gtk-3.0").mkdir(parents=True)
+    (config / "gtk-3.0" / "settings.ini").write_text("[Settings]\ngtk-application-prefer-dark-theme=1\n")
+
+    def choose_dark_system(st, appearance):
+        t = st.send("settings", {"type": "appearance", "appearance": appearance})
+        a = logged(is_event("appearance", appearance=appearance), f"{appearance} applied (a dark system)", after=t)
+        return a and a["detail"]
+
+    def run3(st):
+        wid = window_id()
+        if not wid:
+            return
+        q["first pixel"] = rgb_at(wid, [ground])[0]  # no wait, for comparison with run 2's
+        if not (bar_ready() and terminal_button(st, "the launcher, a dark system")):
+            return
+        q["launch"] = next((e["detail"] for e in events(CURRENT["log"]) if e["event"] == "appearance"), None)
+        q["told"] = told(st, "a dark system")
+        q["ground"] = pixel(wid, ground, launcher[True], "the launcher's ground dark, a dark system")
+        q["light"] = choose_dark_system(st, "light")
+        q["light ground"] = pixel(wid, ground, launcher[False], "the launcher's ground light, Light on a dark system")
+        q["system"] = choose_dark_system(st, "system")
+        q["system ground"] = pixel(wid, ground, launcher[True], "the launcher's ground dark again, the system's")
+
+    steps_run(None, run3, data_dir=dark_data, extra={"XDG_CONFIG_HOME": str(config)})
+    print(f"     appearance: the first pixel at the launcher's ground, read with no wait, a dark system: "
+          f"{q.get('first pixel')}")
+    check(f"{label}: a dark system (settings.ini), no settings.toml: the system's is dark at launch, every page "
+          "told dark, drawn dark",
+          q.get("launch") == {"appearance": "system", "dark": True}
+          and all_told(q.get("told") or {}, True, True) and near_rgb(q.get("ground"), launcher[True]),
+          (q.get("launch"), q.get("told"), q.get("ground")))
+    check(f"{label}: ... Light there is light, drawn light",
+          q.get("light") == {"appearance": "light", "dark": False} and near_rgb(q.get("light ground"), launcher[False]),
+          (q.get("light"), q.get("light ground")))
+    check(f"{label}: ... and the system's after it is dark again (the system's, not light), drawn dark",
+          q.get("system") == {"appearance": "system", "dark": True} and near_rgb(q.get("system ground"), launcher[True]),
+          (q.get("system"), q.get("system ground")))
 
 
 def scenario_favorites():

@@ -123,8 +123,8 @@ its `build`, `outline`, `arranging`, `add_divider`, `set_focusable`, `on_command
 `watch_icon`, `Downloads` (with its `new`,
 `cancel`, `pause` and `resume`), `download_hooks`, `CAN_PAUSE`, `is_loading`, `focus`, `has_keyboard`, `end_page_dialogs`, `fetch`, `stop`, only when the `test-hooks` feature is on `wake_at`
 and `mock_capture`, and
-`catch_termination` (with its `Termination`), `set_appearance` and
-`appearance_is_dark`, `watch_wake`, `menu_bar`
+`catch_termination` (with its `Termination`), `set_appearance`,
+`system_appearance_changed` and `appearance_is_dark`, `watch_wake`, `menu_bar`
 (with its `MenuBar` and its `show`), and `ViewWindow` (with its `new`,
 `build`, `window`, `show` and `choose_folder`). Where a platform can't do
 what an item asks, the item does less, and its file says so. What the

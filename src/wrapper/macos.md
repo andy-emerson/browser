@@ -6838,7 +6838,11 @@ system's, which the application then follows live, as before the
 setting. tao 0.37 sets it so (`Window::set_theme`, whose macOS code sets
 `NSApp.appearance`, public since macOS 10.14; tao's own words: the theme
 "is app-wide and not specific to this window"), so the window passed
-only reaches it. `appearance_is_dark` is tao's reading of the theme now:
+only reaches it. `system_appearance_changed` (tao's `ThemeChanged`,
+which on the Mac comes as a window's effective appearance changes, by
+the system or by this setting) does nothing: an appearance set holds
+over the system's, and with none the application follows the system by
+itself. `appearance_is_dark` is tao's reading of the theme now:
 the one set, or for the system's the application's effective
 appearance as tao read it then.
 
@@ -6855,6 +6859,8 @@ pub fn set_appearance(window: &Window, appearance: mako::ui::Appearance) {
         mako::ui::Appearance::Dark => Some(Theme::Dark),
     });
 }
+
+pub fn system_appearance_changed(_window: &Window, _dark: bool, _appearance: mako::ui::Appearance) {}
 
 pub fn appearance_is_dark(window: &Window) -> bool {
     window.theme() == tao::window::Theme::Dark

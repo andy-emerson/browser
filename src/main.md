@@ -1136,6 +1136,9 @@ browser ends:
   (whether the window is active again when the dismissal comes, and
   whether a menu's grab is reported as a focus loss at all); seen only
   on X11 (Xvfb).
+- tao's report that the system's light or dark changed
+  (`ThemeChanged`, from any window) goes to `system_theme_changed`
+  ("The settings").
 - Messages from the bar, the pane, the downloads panel, the Settings
   window and the popup go to their handlers, a press on the pane closes the downloads panel
   (`close_panels`, under "The downloads panel"), what was
@@ -1161,6 +1164,7 @@ impl Browser {
             self.end_drag_here("elsewhere");
         }
         match event {
+            Event::WindowEvent { event: WindowEvent::ThemeChanged(theme), .. } => self.system_theme_changed(theme),
             Event::WindowEvent { window_id, event, .. } if window_id == self.settings_window.window().id() => {
                 self.settings_window_event(event);
             }
@@ -3437,6 +3441,28 @@ impl Browser {
         }
         self.push_bar("");
         ends
+    }
+}
+```
+
+The system's light or dark can change while the browser runs. On Linux
+tao (0.37, its `dbus` feature) listens for the desktop portal's
+colour scheme changing, and on each change sets GTK's
+`gtk-application-prefer-dark-theme` to it itself, over the user's
+choice, and then reports `ThemeChanged`; on the Mac tao reports it as a
+window's effective appearance changes. `system_theme_changed` gives the
+platform the system's new value and the user's choice again
+(`wrapper::system_appearance_changed`), so Light and Dark hold and the
+system's follows the system. It is logged as `system-theme`, with the
+theme tao reported and whether the appearance is dark after.
+
+```rust
+impl Browser {
+    fn system_theme_changed(&mut self, theme: tao::window::Theme) {
+        let dark = theme == tao::window::Theme::Dark;
+        let appearance = self.ui.settings.appearance;
+        wrapper::system_appearance_changed(&self.window, dark, appearance);
+        testlog::event!("system-theme", { "system_dark": dark, "appearance": appearance, "dark": wrapper::appearance_is_dark(&self.window) });
     }
 }
 ```

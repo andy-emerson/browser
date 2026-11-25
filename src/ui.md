@@ -5893,7 +5893,15 @@ by its style sheet (`prefers-color-scheme`), as it follows the
 system's, so none of them is told the choice: the bar, the pane, the
 launcher, the Settings window, the downloads panel, the popup, the error
 page, the find bar and the placeholder cards turn as the engine's
-preference does, live, with no reload. The terminal is dark in either
+preference does, live, with no reload. Two things drawn from a page
+keep the old scheme on the Mac until that page's next load, as they do
+after a change of the system's (`wrapper/macos.md`): the active
+viewer's outline, whose grey is read from WebKit's under-page colour at
+each load, and a page's icon in the pane, a snapshot on the pane's
+ground. On Linux the outline is read again as the preference changes.
+A change of the system's while the browser runs is followed by "the
+system's", and Light and Dark hold over it (`main.md`,
+`system_theme_changed`). The terminal is dark in either
 (its page declares `dark` only, and has no light theme). The windows'
 own parts follow too, where the platform draws them from that setting:
 the Mac's title bars, menus and sheets; on Linux GTK's own widgets,

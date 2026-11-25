@@ -4995,11 +4995,17 @@ The system's is the value the setting held before this browser first
 set it (`SYSTEM_DARK`, read once): what GTK read from the desktop, or
 what tao set from the desktop portal's colour scheme as each of the
 browser's windows was made (tao 0.37, its `dbus` feature), which is why
-main sets it only once both windows exist. A change of the system's
-while the browser runs isn't followed, as it wasn't before the setting:
-GTK 3 doesn't follow the portal, and tao reads it only as a window is
-made. A theme named dark by the user (`GTK_THEME=Adwaita:dark`) is dark
-whatever the setting.
+main sets it only once both windows exist. While the browser runs, tao
+also listens for the portal's colour scheme changing, and on each
+change sets the setting to it itself, over the user's choice, then
+reports `ThemeChanged` (`main.md`, `system_theme_changed`).
+`system_appearance_changed` takes that: the system's is now the
+portal's new value, and the user's choice is given again, so Light and
+Dark hold (after a moment at the system's, between tao's write and the
+event reaching the loop, which the tests don't look for) and the system's follows. Only the portal's change is
+followed: GTK 3 itself follows nothing of it, and a desktop without the
+portal tells nothing. A theme named dark by the user
+(`GTK_THEME=Adwaita:dark`) is dark whatever the setting.
 
 `appearance_is_dark` is the setting as GTK holds it now, for the log.
 
@@ -5016,6 +5022,11 @@ pub fn set_appearance(_window: &Window, appearance: mako::ui::Appearance) {
         dark
     });
     settings.set_gtk_application_prefer_dark_theme(appearance.dark(system));
+}
+
+pub fn system_appearance_changed(window: &Window, dark: bool, appearance: mako::ui::Appearance) {
+    SYSTEM_DARK.with(|s| s.set(Some(dark)));
+    set_appearance(window, appearance);
 }
 
 pub fn appearance_is_dark(_window: &Window) -> bool {
