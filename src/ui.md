@@ -4515,7 +4515,7 @@ such a row is refused, with the file, as damaged.
 ```rust
 fn check_rows<'a>(mut rows: impl Iterator<Item = &'a Row>) -> Result<(), Damaged> {
     match rows.find(|r| !(1..=MAX_PAGES).contains(&r.pages.len())) {
-        Some(r) => Err(Damaged(format!("row {:?} holds {} pages, not 1 to {MAX_PAGES}", r.id, r.pages.len()))),
+        Some(r) => Err(Damaged(format!("lane {:?} holds {} pages, not 1 to {MAX_PAGES}", r.id, r.pages.len()))),
         None => Ok(()),
     }
 }
@@ -6635,7 +6635,7 @@ impl Ui {
 
     fn title(&self, command: Command) -> &'static str {
         match command {
-            Command::ToggleRows if self.pane_open() => "Hide Rows",
+            Command::ToggleRows if self.pane_open() => "Hide Sidebar",
             Command::ShowDownloads if self.downloads.is_open() => "Hide Downloads",
             Command::ToggleFavorite if self.last_bar.as_ref().is_some_and(|b| b.starred) => "Remove from Favorites",
             _ => title(command),
@@ -6651,19 +6651,19 @@ Shortcuts window lists them by, the toggles as "Show or Hide".
 ```rust
 fn title(command: Command) -> &'static str {
     match command {
-        Command::NewRow => "New Row",
-        Command::ReopenClosedRow => "Reopen Closed Row",
+        Command::NewRow => "New Lane",
+        Command::ReopenClosedRow => "Reopen Closed Lane",
         Command::OpenAddress => "Open Address",
-        Command::CloseRow => "Close Row",
-        Command::ToggleRows => "Show Rows",
+        Command::CloseRow => "Close Lane",
+        Command::ToggleRows => "Show Sidebar",
         Command::ShowDownloads => "Show Downloads",
         Command::Reload => "Reload Page",
         Command::Stop => "Stop",
         Command::Back => "Back",
         Command::Forward => "Forward",
         Command::Home => "Home",
-        Command::NextRow => "Next Row",
-        Command::PreviousRow => "Previous Row",
+        Command::NextRow => "Next Lane",
+        Command::PreviousRow => "Previous Lane",
         Command::Print => "Print…",
         Command::Find => "Find…",
         Command::FindNext => "Find Next",
@@ -6826,7 +6826,7 @@ pub fn shortcuts(system: System) -> Shortcuts {
                 (!reach.is_empty()).then(|| Shortcut {
                     command: c,
                     title: match c {
-                        Command::ToggleRows => "Show or Hide Rows",
+                        Command::ToggleRows => "Show or Hide Sidebar",
                         Command::ShowDownloads => "Show or Hide Downloads",
                         Command::ToggleFavorite => "Add to or Remove from Favorites",
                         _ => title(c),
@@ -6838,7 +6838,7 @@ pub fn shortcuts(system: System) -> Shortcuts {
             .collect()
     };
     let terminal_note = match system {
-        System::Linux => "While a terminal is active every other key is the terminal's, Mako's included (Ctrl+W deletes a word): Ctrl+Page Down and Ctrl+Page Up leave it for the next or previous row, or click the bar or the rows pane.",
+        System::Linux => "While a terminal is active every other key is the terminal's, Mako's included (Ctrl+W deletes a word): Ctrl+Page Down and Ctrl+Page Up leave it for the next or previous lane, or click the bar or the sidebar.",
         System::Mac => "While a terminal is active its Control keys are the terminal's, ⌃Tab included; ⌘ keys are Mako's.",
     };
     let viewers = vec![

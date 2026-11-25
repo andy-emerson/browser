@@ -16253,7 +16253,7 @@ def scenario_bar_order():
     keeps its job); a terminal focused; the launcher (its field open for
     typing). Buttons don't appear or disappear (D121), so the same nine
     are there in each. The rows-pane button, as the bar's page ships it,
-    is named "Rows" (not "Menu": D180 gives Linux a ☰ menu of its own) and
+    is named "Sidebar" (T15; not "Menu": D180 gives Linux a ☰ menu of its own) and
     its icon is a sidebar, not ☰ (rows_button_icon).
 
     What fails on the code before T2: the first button is button#menu,
@@ -16306,7 +16306,7 @@ def scenario_bar_order():
     check(f"{label}: a real click on the rows-pane button opens the pane (its job is unchanged)",
           bool(seen.get("pane")), seen.get("t_rows"))
     name, sidebar, shapes = rows_button_icon()
-    check(f"{label}: the rows-pane button is named \"Rows\" (aria-label)", name == "Rows", name)
+    check(f"{label}: the rows-pane button is named \"Sidebar\" (aria-label)", name == "Sidebar", name)
     check(f"{label}: its icon is a sidebar (a window outline with a panel down its left side), not ☰ (D180)",
           sidebar, shapes)
 
