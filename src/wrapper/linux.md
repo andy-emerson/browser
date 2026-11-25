@@ -78,7 +78,7 @@ the browser's keys (under "The keys").
 pub struct Container {
     fixed: gtk::Fixed,
     outline: Painted<Outline>,
-    clear: Painted<[Option<Rect>; 4]>,
+    clear: Painted<[Option<Rect>; 3]>,
     focused: Focused,
     keys: Rc<Keys>,
 }
@@ -122,9 +122,9 @@ view put in the `Fixed` after a panel, as a page's view is (the panels
 are made at launch), is drawn over the panel wherever WebKit's drawing of
 the page reaches, while the pointer goes to the panel. How far that is
 depends on the sizes, for reasons in WebKit's drawing not looked into:
-at 600 by 400 it hides the settings and downloads panels' lower rows, at
-1200 by 800 none of them (the panels' on-screen checks, `settings` and
-`downloads-panel` in the integration tests).
+at 600 by 400 it hides a panel's lower rows, at 1200 by 800 none of
+them (the downloads panel's on-screen check, `downloads-panel` in the
+integration tests).
 
 So the container draws its children itself, as `GtkContainer` does: in
 the stacking order of their windows, lowest first, and a child without a
@@ -180,8 +180,8 @@ under the pointer and then looks only up its parents (B42, found with the
 dimming that was here before, D148). No other view is dimmed (D176).
 
 Painted over the views, it would be painted over the downloads panel too
-(D172), the settings panel (D198), the find bar (D139) and the popup
-(D180), the views that lie over a page: they are
+(D172), the find bar (D139) and the popup (D180), the views that lie
+over a page: they are
 the browser's own, drawn above the page and its outline (the
 coordinator's ruling, T3). So while they are shown their places are left
 out of the painting (`clear`): a clip of the whole container less those
@@ -203,9 +203,9 @@ or the place left out, or none.
 ```rust
 type Painted<T> = Rc<Cell<Option<T>>>;
 
-fn new_outline(fixed: &gtk::Fixed) -> (Painted<Outline>, Painted<[Option<Rect>; 4]>) {
+fn new_outline(fixed: &gtk::Fixed) -> (Painted<Outline>, Painted<[Option<Rect>; 3]>) {
     let outline: Painted<Outline> = Rc::default();
-    let clear: Painted<[Option<Rect>; 4]> = Rc::default();
+    let clear: Painted<[Option<Rect>; 3]> = Rc::default();
     let (shown, kept) = (outline.clone(), clear.clone());
     fixed.connect_draw(move |fixed, cr| {
         draw_stacked(fixed, cr);
@@ -249,12 +249,12 @@ fn bands(r: Rect, b: f64) -> [(f64, f64, f64, f64); 4] {
 ```
 
 `outline` sets the outline to paint, none for none, and `keep_clear` the
-places it leaves out, the shown find bar's, downloads panel's, settings
-panel's and popup's, each or none; each has the `Fixed` drawn again where it changed.
+places it leaves out, the shown find bar's, downloads panel's and
+popup's, each or none; each has the `Fixed` drawn again where it changed.
 
 ```rust
 impl Container {
-    pub fn keep_clear(&self, clear: [Option<Rect>; 4]) {
+    pub fn keep_clear(&self, clear: [Option<Rect>; 3]) {
         let clear = clear.iter().any(Option::is_some).then_some(clear);
         if self.clear.get() != clear {
             self.clear.set(clear);
@@ -299,8 +299,7 @@ pub fn place(view: &WebView, x: i32, y: i32, width: i32, height: i32, seen: bool
 ### Over the others
 
 The views tile the window (`ui.md`), all but the ones over the pages:
-the downloads panel (D172), the settings panel (D198), the find bar and
-the popup. GTK stacks a widget's window made later over
+the downloads panel (D172), the find bar and the popup. GTK stacks a widget's window made later over
 its siblings, and a page's view, a dialog's panel and a divider can be
 made after a panel's view, which is made at launch, so `raise` puts a
 view's window over every sibling's, which puts the view on top both for
@@ -1026,12 +1025,12 @@ pub fn on_click(view: &WebView, on: impl Fn() + 'static) {
 `watch_menus` follows a view's own menus (WebKit's, for our views):
 whether one is up. Its right-click menu, from WebKit's `context-menu` (as
 it is about to show; returning `false` lets it show) to
-`context-menu-dismissed`; and a list's menu (a `<select>`'s, the settings
-panel's Default zoom, D198), from `show-option-menu` (returning `false`
+`context-menu-dismissed`; and a list's menu (a `<select>`'s), from
+`show-option-menu` (returning `false`
 lets WebKit show its own) to that menu's `close`. Each menu takes GTK's grab, and the window is then reported as having
 lost the keyboard (tao's `Focused(false)`; seen in T3's review, round 3,
-on a right-click in the downloads panel, and in M6 T8 on the Default
-zoom's list in the settings panel), so main asks this before it
+on a right-click in the downloads panel, and in M6 T8 on a `<select>`'s
+list in a view over the page), so main asks this before it
 takes a focus loss for the user leaving the window. The dismissal is
 logged (`menu-dismissed`) with whether the window is active then
 (`gtk::Window::is_active`). That can't tell the user leaving for another
@@ -1525,11 +1524,70 @@ pub fn print(view: &WebView, id: &str) {
 }
 ```
 
-## The folder chooser
+## The Settings window
+
+The Settings window (D198, a window since the Human's ruling of
+2026-11-25) is a second tao window, which main describes
+(`main.md`, "The settings") and this makes: transient for the browser's
+window (`with_transient_for`), as GNOME's preferences windows are, so
+the window manager keeps it over the browser's window and puts it by
+it, and it goes when the browser does. Its one view is built into the
+window's own vertical box, which wry fills with it
+(`build_gtk` on a `gtk::Box` packs it to fill). None of the container's
+handlers are on it: it holds no outline, no focus lock and no browser
+keys, so every key goes to its page, which passes on those that may
+close it (`ui::closes_settings`).
+
+`show` puts the window at `at`, if given, in GTK's own coordinates,
+which are logical pixels, before it is mapped, so it never appears
+where the window manager would put it and then jumps; then shows it
+and gives it the keyboard, GTK's own way (`present`, which also brings
+back a minimized window), at once: tao's `set_visible` and `set_focus` are requests
+it carries out later, and its `set_focus` does nothing to a window not
+yet visible, so the two in a row left the window shown without the
+keyboard (seen under Xvfb, M6 T25). With no window manager, GDK gives it
+the X server's input focus itself.
+
+```rust
+pub struct ViewWindow {
+    window: Window,
+}
+
+impl ViewWindow {
+    pub fn new(
+        event_loop: &tao::event_loop::EventLoopWindowTarget<super::AppEvent>,
+        builder: tao::window::WindowBuilder,
+        parent: &Window,
+    ) -> ViewWindow {
+        use tao::platform::unix::WindowBuilderExtUnix;
+        let window = builder.with_transient_for(parent.gtk_window()).build(event_loop).expect("settings window");
+        ViewWindow { window }
+    }
+
+    pub fn window(&self) -> &Window {
+        &self.window
+    }
+
+    pub fn show(&self, at: Option<tao::dpi::LogicalPosition<i32>>) {
+        let window = self.window.gtk_window();
+        if let Some(at) = at {
+            window.move_(at.x, at.y);
+        }
+        window.show_all();
+        window.present_with_time(gdk::ffi::GDK_CURRENT_TIME as u32);
+    }
+
+    pub fn build(&self, builder: WebViewBuilder) -> wry::Result<WebView> {
+        builder.build_gtk(self.window.default_vbox().expect("tao provides a default vbox"))
+    }
+}
+```
+
+### Its folder chooser
 
 The settings' Downloads folder (D180) is chosen with GTK's own folder
 chooser (`GtkFileChooserDialog`, choosing a folder, with a button to make
-a new one), over the browser's window and modal to it, as a GTK app asks
+a new one), over the Settings window and modal to it, as a GTK app asks
 for a folder. It is shown, not run: `show`, not `run`, so it needs no
 main loop of its own, and the browser's events go on being handled while
 it is up (unlike print's `run_dialog`). Its answer comes through its
@@ -1548,17 +1606,17 @@ thread_local! {
     static CHOOSING: Cell<bool> = const { Cell::new(false) };
 }
 
-impl Container {
+impl ViewWindow {
     pub fn choose_folder(&self, title: &str, start: Option<&Path>, done: impl Fn(mako::ui::FolderChoice) + 'static) {
         use mako::ui::FolderChoice;
         if CHOOSING.with(Cell::get) {
             crate::testlog::event!("folder-chooser", { "state": "skipped" });
             return;
         }
-        let parent = self.fixed.toplevel().and_then(|w| w.downcast::<gtk::Window>().ok());
+        let parent: &gtk::Window = self.window.gtk_window().upcast_ref();
         let dialog = gtk::FileChooserDialog::with_buttons(
             Some(title),
-            parent.as_ref(),
+            Some(parent),
             gtk::FileChooserAction::SelectFolder,
             &[("_Cancel", gtk::ResponseType::Cancel), ("_Select", gtk::ResponseType::Accept)],
         );

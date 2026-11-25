@@ -9171,8 +9171,10 @@ fn the_popups_messages_are_a_closed_set() {
     assert_eq!(parse_popup(r#"{"type":"close","x":1}"#), None);
     assert_eq!(parse_popup(r#"{"type":"toggle-downloads"}"#), None, "not the bar's messages");
     assert_eq!(parse(r#"{"type":"toggle-menu"}"#), Some(ChromeMessage::ToggleMenu {}));
-    assert_eq!(parse(r#"{"type":"toggle-settings"}"#), Some(ChromeMessage::ToggleSettings {}));
-    assert_eq!(parse(r#"{"type":"toggle-settings","x":1}"#), None);
+    assert_eq!(parse(r#"{"type":"open-settings"}"#), Some(ChromeMessage::OpenSettings {}));
+    assert_eq!(parse(r#"{"type":"open-settings","x":1}"#), None);
+    assert_eq!(parse(r#"{"type":"toggle-settings"}"#), None, "Settings is a window now: the Mac's ☰ only opens it");
+    assert_eq!(parse(r#"{"type":"close-settings"}"#), None, "nothing hangs from the ☰ button to close");
     assert_eq!(parse(r#"{"type":"close-popup"}"#), Some(ChromeMessage::ClosePopup {}));
     assert_eq!(parse(r#"{"type":"command","command":"new-row"}"#), None, "the bar has no menu items");
 }
@@ -9728,10 +9730,10 @@ their code (M5 part 2, T9 part b), against this shape:
 - `Ui::settings` holds them; `Ui::start_with` takes the settings read at
   launch, and `Ui::set_settings` a change, after which a new default zoom
   applies to new pages only: a page that exists keeps the level it is at.
-- `settings_panel` places the settings panel under the bar's Settings
-  button (D198), and `Ui::open_settings` and `Ui::close_settings` open
-  and close it, one panel at a time.
-- `parse_settings` reads the settings panel's messages
+- `settings_size` is the Settings window's size (D198, a window since
+  the Human's ruling of 2026-11-25), and `closes_settings` which keys
+  close it, on each system.
+- `parse_settings` reads the Settings window's messages
   (`SettingsMessage`).
 
 `settings_folder` makes an empty folder of its own for a test, as
@@ -9878,7 +9880,7 @@ A downloads folder that isn't there at launch (a drive not plugged in)
 is still the user's choice (review round 3): it is read with no problem,
 so the file isn't damaged, and a change of another setting writes it
 back as it was, with no copy set aside. Downloads meanwhile go to the
-system's folder, which the settings panel says. This fails if an
+system's folder, which the Settings window says. This fails if an
 unplugged drive costs the user their folder.
 
 ```rust
@@ -10234,60 +10236,174 @@ fn a_new_default_zoom_applies_to_new_pages_only() {
 }
 ```
 
-### The settings panel
+### The Settings window
 
-The settings panel (D198) drops from the bar's last button, ☰, on both
-systems (the Human, 2026-11-24: the bars the same; the Mac's ☰ opens the
-panel, Linux's menu's Settings… does), as the downloads panel drops from its own: its top at the bar's bottom, its
-right edge under that button's, `DOWNLOADS_INSET` from the window's, the
-☰ menu's edge (`popup_panel`), one `BUTTON_STEP` out from the downloads
-panel's, `SETTINGS_WIDTH` wide and as tall as its rows (`settings_height`, the Mac's one row taller for Option
-as Meta). Nothing else moves while it is open: the bar keeps its height
-and the pane and the pages their places. It fits below the bar at the
-minimum size, inside the window, and a smaller window is laid out as the
-minimum. Opening it is a change once, closes the downloads panel, the
-popup and the notice panel (one panel at a time), and the popup or the
-panels closing (`close_panels`) close it too. This fails if it is placed
-anywhere but under its button, anything under it moves, it doesn't fit
-at the minimum size, or two panels can be open at once.
+The Settings window (D198, a window of its own since the Human's ruling
+of 2026-11-25) is `SETTINGS_WIDTH` wide and as tall as its rows, with
+`SETTINGS_PADDING` above and below and no heading (its title bar has
+it); the Mac's is one row taller, for Option as Meta. It is no panel of
+the main window: the layout gives it no place, and the panels closing
+(`close_panels`) or the popup opening leave the downloads panel's rule
+as it was, one panel at a time. This fails if the window's size isn't
+its rows', or a panel's place is given to it.
 
 ```rust
 #[test]
-fn the_settings_panel_drops_from_its_button() {
-    for system in [System::Linux, System::Mac] {
-        let downloads = downloads_panel(1200);
-        let r = settings_panel(system, 1200);
-        assert_eq!(r.x + r.width, 1200 - DOWNLOADS_INSET, "under the bar's last button ({system:?})");
-        assert_eq!(r.x + r.width, downloads.x + downloads.width + BUTTON_STEP, "the button right of Downloads ({system:?})");
-        let menu = popup_panel(Popup::Menu, 1200, 800);
-        assert_eq!(r.x + r.width, menu.x + menu.width, "the ☰ menu's edge, its way there ({system:?})");
-        assert_eq!((r.y, r.width, r.height), (BAR_HEIGHT, SETTINGS_WIDTH, settings_height(system)));
-        let small = settings_panel(system, MIN_WIDTH);
-        assert!(small.y + small.height <= MIN_HEIGHT, "it fits below the bar at the minimum height ({system:?})");
-        assert!(small.x >= DOWNLOADS_INSET, "it fits across the minimum width ({system:?})");
-        assert_eq!(settings_panel(system, 10), small, "a tiny window is laid out as the minimum");
-    }
-    assert_eq!(settings_height(System::Linux), SETTINGS_TITLE + 3 * SETTINGS_ROW + SETTINGS_LISTS_ROW + SETTINGS_PADDING);
-    assert_eq!(settings_height(System::Mac), settings_height(System::Linux) + SETTINGS_ROW, "Option as Meta's row");
+fn the_settings_window_is_as_big_as_its_rows() {
+    let rows = |n: u32| SETTINGS_PADDING + n * SETTINGS_ROW + SETTINGS_LISTS_ROW + SETTINGS_PADDING;
+    assert_eq!(settings_size(System::Linux), (SETTINGS_WIDTH, rows(3)), "Home, Downloads, zoom, then the lists");
+    assert_eq!(settings_size(System::Mac), (SETTINGS_WIDTH, rows(4)), "and Option as Meta's row");
+    assert_eq!(settings_size(System::Linux), (400, 204), "the page's CSS has these numbers");
 
     let mut ui = sample_ui();
-    let closed = ui.layout(1200, 800);
-    assert_eq!(closed.settings, None, "closed, it has no place");
-    assert!(ui.open_settings(), "opening it is a change");
-    assert!(!ui.open_settings(), "open already: none");
-    let open = ui.layout(1200, 800);
-    assert_eq!(open.settings, Some(settings_panel(SYSTEM, 1200)));
-    assert_eq!(Arrangement { settings: None, ..open }, closed, "nothing else moves");
-    assert!(ui.close_settings() && !ui.close_settings(), "closing it says whether it was open");
-
     assert!(ui.downloads.toggle());
-    assert!(ui.set_notice_open(true));
-    assert!(ui.open_settings());
-    assert!(!ui.downloads.is_open() && !ui.notice_open(), "it closes the downloads panel and the notice panel");
-    assert!(ui.open_popup(Popup::Shortcuts) && !ui.settings_open(), "the popup opening closes it");
-    assert!(ui.open_settings() && ui.popup().is_none(), "it closes the popup");
-    assert!(ui.close_panels() && !ui.settings_open(), "it is one of the panels");
-    assert!(!ui.close_panels());
+    assert!(ui.open_popup(Popup::Shortcuts) && !ui.downloads.is_open(), "one panel at a time, as before");
+    assert!(ui.close_panels() && !ui.close_panels());
+}
+```
+
+The window opens first in the middle of the browser's window's outer
+frame, wherever that is, a screen left of the primary (a negative
+corner) included; then where it last was. All in logical pixels, so a
+second screen at another scale puts it where its numbers say. Either
+place is put on a screen there is: a remembered place on a screen since
+unplugged comes onto the primary, and the middle of a browser window
+mostly off its screen comes back inside it; a browser window smaller
+than it puts it a little left of and above the browser's. With no
+screens known it is left where it is. This fails if it is put anywhere
+but the middle the first time, or a remembered place is lost, or it can
+end off every screen.
+
+```rust
+#[test]
+fn the_settings_window_opens_over_the_browsers_then_where_it_was() {
+    let screens = [Frame { x: 0, y: 0, width: 1920, height: 1080 }, Frame { x: -1600, y: 0, width: 1600, height: 900 }];
+    let at = |f: Frame| (f.x, f.y, f.width, f.height);
+    let main = Frame { x: 100, y: 50, width: 1200, height: 800 };
+    assert_eq!(at(settings_frame(None, main, (400, 232), &screens)), (500, 334, 400, 232), "the middle, outer on outer");
+    let left = Frame { x: -1500, y: 20, width: 600, height: 320 };
+    assert_eq!(at(settings_frame(None, left, (400, 248), &screens)), (-1400, 56, 400, 248), "on the left screen");
+    let small = Frame { x: 400, y: 300, width: 300, height: 100 };
+    assert_eq!(at(settings_frame(None, small, (400, 204), &screens)), (350, 248, 400, 204), "a smaller window: the middles meet");
+    let kept = Frame { x: 60, y: 70, width: 1, height: 1 };
+    assert_eq!(at(settings_frame(Some(kept), main, (400, 204), &screens)), (60, 70, 400, 204), "where it was, at its size");
+    let gone = Frame { x: 5000, y: 100, width: 400, height: 204 };
+    assert_eq!(at(settings_frame(Some(gone), main, (400, 204), &screens)), (1520, 100, 400, 204), "a screen unplugged: onto the primary");
+    let off = Frame { x: 1800, y: 1000, width: 1200, height: 800 };
+    let f = settings_frame(None, off, (400, 204), &screens);
+    assert!(f.x + 400 <= 1920 && f.y + 204 <= 1080, "the middle of a window off its screen, brought onto it: {f:?}");
+    let far = Frame { x: i32::MAX, y: i32::MIN, width: u32::MAX, height: 0 };
+    assert_eq!(at(settings_frame(None, far, (400, 204), &[])), (i32::MAX, i32::MIN, 400, 204), "no overflow, no screens: as it is");
+}
+```
+
+Which window has the keyboard is followed from each window's own
+reports (`KeyWindows`), driven here as the Mac's would come. Settings
+opened: the browser's window resigns, Settings becomes key. Its
+chooser's sheet: Settings resigns, the chooser is up, and Settings still
+has the keyboard; the answer ends it. The browser's print sheet, or the
+About panel, or another app: the browser's window resigns and Settings
+doesn't become key, so the keyboard is nowhere of Settings'. In each
+state the commands route as the Mac's windows take them: with Settings
+key, Close row closes it, Settings… is Settings', and every other
+command acts on the browser's window, brought to the front; with the
+chooser up, Close row does nothing (no Settings hidden under a sheet);
+anywhere else, and with Settings closed, and always on Linux, every
+command acts as ever. Close row is judged as the command, never by its
+key: Stop (plain Escape on Linux) is just another command. And Close
+row's item is enabled while the Settings window is key, though the
+browser's window shows nothing (its greyed state); with the browser's
+window key it is greyed as ever. This fails if ⌘W can close a row while
+Settings or its sheet is key, can hide Settings while its sheet is up or
+while the print sheet, the About panel or another app has the keyboard,
+if another command is taken for a close, or if a command acting on the
+browser's window leaves Settings in front.
+
+```rust
+#[test]
+fn commands_go_where_the_key_window_says_while_settings_is_open() {
+    use SettingsRoute as R;
+    let route = |keys: KeyWindows, command| settings_route(System::Mac, command, true, keys);
+    let mut keys = KeyWindows { browser: true, ..KeyWindows::default() };
+    assert_eq!(route(keys, Command::CloseRow), R::Act { to_front: false }, "the browser's window key: its row");
+
+    keys.apply(KeyEvent::Browser(false));
+    keys.apply(KeyEvent::Settings(true));
+    assert!(keys.settings_key());
+    assert_eq!(route(keys, Command::CloseRow), R::CloseSettings, "Settings key: ⌘W closes it");
+    assert_eq!(route(keys, Command::Settings), R::Act { to_front: false }, "Settings… is Settings'");
+    for command in Command::ALL.into_iter().filter(|c| !matches!(c, Command::CloseRow | Command::Settings)) {
+        assert_eq!(route(keys, command), R::Act { to_front: true }, "{command:?}: the browser's, in front");
+        assert_eq!(settings_route(System::Mac, command, false, keys), R::Act { to_front: false }, "{command:?}, closed");
+        assert_eq!(settings_route(System::Linux, command, true, keys), R::Act { to_front: false }, "{command:?}, Linux");
+    }
+    assert_eq!(route(keys, Command::Stop), R::Act { to_front: true }, "Escape's Stop is no close");
+    assert_eq!(settings_route(System::Linux, Command::CloseRow, true, keys), R::Act { to_front: false }, "Linux: as ever");
+
+    keys.apply(KeyEvent::Chooser(true));
+    keys.apply(KeyEvent::Settings(false));
+    assert!(keys.settings_key(), "its sheet counts as Settings'");
+    assert_eq!(route(keys, Command::CloseRow), R::Ignore, "no Settings hidden under its sheet");
+    assert_eq!(route(keys, Command::NewRow), R::Act { to_front: true });
+    keys.apply(KeyEvent::Chooser(false));
+    keys.apply(KeyEvent::Settings(true));
+    assert_eq!(route(keys, Command::CloseRow), R::CloseSettings, "the sheet answered: Settings key again");
+
+    for (elsewhere, browser) in [("the print sheet", false), ("the About panel", false), ("another app", false)] {
+        let mut k = keys;
+        k.apply(KeyEvent::Settings(false));
+        k.apply(KeyEvent::Browser(browser));
+        assert!(!k.settings_key(), "{elsewhere}");
+        assert_eq!(route(k, Command::CloseRow), R::Act { to_front: false }, "{elsewhere}: Settings untouched");
+    }
+
+    let ui = Ui::new(Navigator::new(), String::new());
+    let greyed = ui.menu_items(System::Mac);
+    let close = |items: &[MenuItemState]| items.iter().find(|i| i.command == Command::CloseRow).map(|i| i.enabled);
+    assert_eq!(close(&greyed), Some(false), "control: nothing shown, Close row is greyed");
+    let keyed = with_settings_key(greyed.clone(), true);
+    assert_eq!(close(&keyed), Some(true), "Settings key: Close row enabled, so ⌘W reaches it");
+    assert!(keyed.iter().zip(&greyed).all(|(a, b)| a.command == Command::CloseRow || a == b), "nothing else changes");
+    assert_eq!(with_settings_key(greyed.clone(), false), greyed, "elsewhere: as ever");
+}
+```
+
+The keys that close the window are each system's (Familiarity): the
+system's close-window key, Close row's (⌘W on the Mac, Ctrl+W on Linux),
+on both, and Escape on Linux only (GNOME's preferences windows close on
+it; Safari's Settings doesn't). The page passes Escape and W on with
+their modifiers, and the key is read as a chord; ⌘W on the Mac comes as
+the menu bar's Close row, judged by its chord the same way. Nothing else
+closes it: W alone (typed in the Home field), Escape with a modifier,
+the other system's close key. This fails if either system's window
+closes on a key its own windows don't close on, or doesn't on one they
+do.
+
+```rust
+#[test]
+fn the_settings_window_closes_on_each_systems_keys() {
+    use SettingsKey as K;
+    let key = |k: K, ctrl, shift, alt, meta| k.chord(ctrl, shift, alt, meta);
+    let escape = key(K::Escape, false, false, false, false);
+    let (ctrl_w, cmd_w) = (key(K::W, true, false, false, false), key(K::W, false, false, false, true));
+    assert!(closes_settings(System::Linux, escape) && closes_settings(System::Linux, ctrl_w));
+    assert!(!closes_settings(System::Linux, cmd_w), "Super+W isn't Linux's close key");
+    assert!(closes_settings(System::Mac, cmd_w), "⌘W, as Safari's Settings");
+    assert!(!closes_settings(System::Mac, escape), "Safari's Settings stays open on Escape");
+    assert!(!closes_settings(System::Mac, ctrl_w));
+    for system in [System::Linux, System::Mac] {
+        assert_eq!(Some(if system == System::Mac { cmd_w } else { ctrl_w }), chord(system, Command::CloseRow), "Close row's key ({system:?})");
+        for other in [
+            key(K::W, false, false, false, false),
+            key(K::W, true, true, false, false),
+            key(K::W, false, true, false, true),
+            key(K::Escape, false, true, false, false),
+            key(K::Escape, true, false, false, false),
+            key(K::Escape, false, false, true, false),
+        ] {
+            assert!(!closes_settings(system, other), "{other:?} on {system:?}");
+        }
+    }
 }
 ```
 
@@ -10312,11 +10428,11 @@ fn the_bar_fits_at_the_minimum_width() {
 
 The bar's last button is ☰ on both systems, and works as each expects
 (`MenuButton`; the Human, 2026-11-24). On Linux it is the menu's: named
-Menu, it takes `toggle-menu` and not `toggle-settings`, so the settings
-open only from its menu's Settings… (or Ctrl+,). On the Mac it is
-Settings: named so, its tooltip giving the Mac's key for Settings… as the
-Mac writes it, it takes `toggle-settings` and not `toggle-menu`, so no ☰
-menu opens there. Every other bar message is taken on both. The bar's
+Menu, it takes `toggle-menu` and not `open-settings`, so the Settings
+window opens only from its menu's Settings… (or Ctrl+,). On the Mac it
+is Settings: named so, its tooltip giving the Mac's key for Settings… as
+the Mac writes it, it takes `open-settings` and not `toggle-menu`, so no
+☰ menu opens there. Every other bar message is taken on both. The bar's
 state carries it, whatever the bar shows, and serializes as the page
 reads it (`menuButton`, with `opens`, `label` and `title`). This fails if
 either system's ☰ opens the other's, or the Mac's name or tooltip isn't
@@ -10334,10 +10450,10 @@ fn the_menu_button_works_as_each_system_expects() {
     let key = key_label(System::Mac, chord(System::Mac, Command::Settings).expect("Settings… has a key"));
     assert_eq!(mac.title, format!("Settings ({key})"), "the key table's, not a copy of it");
 
-    let (menu, settings) = (ChromeMessage::ToggleMenu {}, ChromeMessage::ToggleSettings {});
-    assert!(MenuButton::Menu.takes(&menu) && !MenuButton::Menu.takes(&settings), "Linux: the menu, no panel from ☰ itself");
-    assert!(MenuButton::Settings.takes(&settings) && !MenuButton::Settings.takes(&menu), "the Mac: the panel, no ☰ menu");
-    for other in [ChromeMessage::CloseSettings {}, ChromeMessage::ClosePopup {}, ChromeMessage::ToggleDownloads {}, ChromeMessage::Back {}] {
+    let (menu, settings) = (ChromeMessage::ToggleMenu {}, ChromeMessage::OpenSettings {});
+    assert!(MenuButton::Menu.takes(&menu) && !MenuButton::Menu.takes(&settings), "Linux: the menu, no Settings from ☰ itself");
+    assert!(MenuButton::Settings.takes(&settings) && !MenuButton::Settings.takes(&menu), "the Mac: the Settings window, no ☰ menu");
+    for other in [ChromeMessage::ClosePopup {}, ChromeMessage::ToggleDownloads {}, ChromeMessage::Back {}] {
         assert!(MenuButton::Menu.takes(&other) && MenuButton::Settings.takes(&other), "{other:?} is taken on both");
     }
 
@@ -10350,20 +10466,29 @@ fn the_menu_button_works_as_each_system_expects() {
 }
 ```
 
-### The settings panel's messages
+### The Settings window's messages
 
-The settings panel's messages are its own, of a closed set: it is ready,
-it asks to close (its Escape), a Home address typed (any text: Rust checks it), a default zoom (one of
-the steps only), Option as Meta on or off, Choose… for the downloads
-folder, and Check for updates now. This fails if another view's message,
-an unknown field, or a zoom that isn't a step is taken.
+The Settings window's messages are its own, of a closed set: it is
+ready, a key that may close it (Escape or W, with all four modifiers
+given), a Home address typed (any text: Rust checks it), a default zoom
+(one of the steps only), Option as Meta on or off, Choose… for the
+downloads folder, and Check for updates now. This fails if another
+view's message, an unknown field or key, or a zoom that isn't a step is
+taken.
 
 ```rust
 #[test]
-fn the_settings_panels_messages_are_its_own() {
+fn the_settings_windows_messages_are_its_own() {
     use SettingsMessage as M;
     assert_eq!(parse_settings(r#"{"type":"ready"}"#), Some(M::Ready {}));
-    assert_eq!(parse_settings(r#"{"type":"close"}"#), Some(M::Close {}));
+    assert_eq!(
+        parse_settings(r#"{"type":"key","key":"escape","ctrl":false,"shift":false,"alt":false,"meta":false}"#),
+        Some(M::Key { key: SettingsKey::Escape, ctrl: false, shift: false, alt: false, meta: false })
+    );
+    assert_eq!(
+        parse_settings(r#"{"type":"key","key":"w","ctrl":true,"shift":false,"alt":false,"meta":false}"#),
+        Some(M::Key { key: SettingsKey::W, ctrl: true, shift: false, alt: false, meta: false })
+    );
     assert_eq!(parse_settings(r#"{"type":"home","address":"hello"}"#), Some(M::Home { address: "hello".into() }));
     assert_eq!(parse_settings(r#"{"type":"home","address":""}"#), Some(M::Home { address: String::new() }));
     assert_eq!(parse_settings(r#"{"type":"zoom","level":1.25}"#), Some(M::Zoom { level: 1.25 }));
@@ -10377,6 +10502,10 @@ fn the_settings_panels_messages_are_its_own() {
         r#"{"type":"choose-downloads","path":"/etc"}"#,
         r#"{"type":"navigate","input":"x"}"#,
         r#"{"type":"option-as-meta","on":1}"#,
+        r#"{"type":"close"}"#,
+        r#"{"type":"key","key":"q","ctrl":true,"shift":false,"alt":false,"meta":false}"#,
+        r#"{"type":"key","key":"escape"}"#,
+        r#"{"type":"key","key":"escape","ctrl":false,"shift":false,"alt":false,"meta":false,"x":1}"#,
         "{",
     ] {
         assert_eq!(parse_settings(bad), None, "{bad}");
