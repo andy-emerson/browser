@@ -701,7 +701,8 @@ pub fn build_downloads(container: &Container, proxy: EventLoopProxy<AppEvent>) -
 
 The settings panel (D198) is the user's settings, in a view of its own
 built as the downloads panel's is, which main places over the pages,
-under the bar's Settings button, while it is open (`ui::settings_panel`).
+under the bar's last button (the Mac's Settings gear, Linux's ☰), while
+it is open (`ui::settings_panel`).
 Its messages are its own (`ui::parse_settings`, which refuses a zoom that
 isn't one of the levels): it can't send the bar's or the downloads
 panel's. It is given no path and sends none: the downloads folder comes

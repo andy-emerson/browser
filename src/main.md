@@ -1269,11 +1269,12 @@ depending on whether a hidden page runs the scripts it is sent, which is
 unchecked. The downloads panel opens and closes the same
 way (`toggle_downloads`), and closes on a press in the bar outside its
 button (`close-downloads`, `close_panels`, under "The downloads
-panel"), and so does the settings panel, with the Settings button
+panel"), and so does the settings panel, with the Mac's Settings gear
 (`toggle_settings`, `close-settings`, under "The settings"). On Linux the ☰ button opens and closes the menu
 (`toggle_menu`, under "The popup"), and a press elsewhere in the bar
 closes it, or a panel it opened (`close-popup`), as for the downloads
-panel. The shield's toggle goes to `toggle_trust` (see "Trust"), and the star's
+panel; while the settings panel hangs from it (Linux has no gear), the
+☰ button closes that instead (`close-settings`). The shield's toggle goes to `toggle_trust` (see "Trust"), and the star's
 to Add to / Remove from Favorites (`toggle_favorite`, under "The
 favorites"). The notice
 icon's panel (D141) opens and closes in the bar's view, made taller for
@@ -1530,7 +1531,8 @@ told. The panel had the keyboard (`arrange`), and where it goes next
 (`Handover`) depends on what closed it. Escape gives it to the Downloads
 button, where it was before the panel opened, for a keyboard user
 (Space or Return opens the panel again), the settings panel's Escape to
-the Settings button, and the ☰ menu's Escape to the ☰ button; a panel the menu opened has no button, and gives it to the
+the button it hangs from (the bar's page picks the Mac's gear or Linux's
+☰), and the ☰ menu's Escape to the ☰ button; a panel the menu opened has no button, and gives it to the
 page. A press in the bar or the pane
 has already given that view the keyboard, and the arrangement leaves it
 there: given back to the page, it would be taken from the address field
@@ -2882,22 +2884,27 @@ fn finder(view: &WebView, to: &wrapper::ViewSender) -> wrapper::Finder {
 
 ## The settings
 
-The settings (D180) are a panel from the bar (D198): the Settings button,
-left of Downloads, opens one of our own views, built at launch
-(`wrapper::build_settings`, `assets/chrome/settings.html`), over the page
-under the button, as the Downloads button opens the downloads panel
-(D172; `ui::settings_panel`). A panel from the bar is the familiar place:
-the user finds Settings beside Downloads, with no menu to look through.
-Settings… (⌘, on the Mac, in the Mako menu; Ctrl+, on Linux; and the
-☰ menu's item) opens the same panel (`open_settings`), so there is one
-Settings. The button opens it or, open, closes it (`toggle_settings`),
-as the Downloads button does its panel; Settings… only opens it, as
-Safari's Settings… shows its window whether or not it is showing.
+The settings (D180) are a panel from the bar (D198): one of our own
+views, built at launch (`wrapper::build_settings`,
+`assets/chrome/settings.html`), over the page under the bar's last
+button, as the Downloads button opens the downloads panel (D172;
+`ui::settings_panel`). On the Mac that button is the Settings gear,
+right of Downloads: a panel from the bar is the familiar place, and the
+user finds Settings there with no menu to look through. Linux has no
+gear: its ☰ menu is last on the bar and already holds Settings…, so the
+panel hangs from the ☰ button instead (menu and settings combined on
+Linux, separate on the Mac; the Human, 2026-11-24). Settings… (⌘, on the
+Mac, in the Mako menu; Ctrl+, on Linux; and the ☰ menu's item) opens the
+same panel (`open_settings`), so there is one Settings. The gear opens
+it or, open, closes it (`toggle_settings`), as the Downloads button does
+its panel, and the ☰ button closes it while it hangs there; Settings…
+only opens it, as Safari's Settings… shows its window whether or not it
+is showing.
 
 The panel follows the downloads panel's rules, with that panel's code
 (`close_panels`, `Handover`, `arrange`; "The downloads panel"): it has
 the keyboard while open; Escape in it closes it (`close`) and gives the
-keyboard to the Settings button; a press anywhere outside it, the
+keyboard to the button it hangs from; a press anywhere outside it, the
 button again, the window losing the keyboard, a page going full screen
 or asking a dialog close it; a press in it closes nothing; and only one
 of it, the downloads panel, the popup and the notice panel is open at a
@@ -2950,7 +2957,8 @@ state after (`push_settings`):
 
 - **Ready**: logged (`settings-ready`), and in a test-hooks build
   recorded, the first time with the test hooks' navigation (`ready_once`).
-- **Close** (its Escape): closes it, the keyboard to the Settings button.
+- **Close** (its Escape): closes it, the keyboard to the button it hangs
+  from (the Mac's gear, Linux's ☰).
 - **Home**: the address typed, checked as the address field checks a
   typed one (`ui::home_setting`): taken if valid, as the field writes it,
   and empty for the launcher; refused with the field's own reason

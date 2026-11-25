@@ -7773,10 +7773,10 @@ bar's view keeps its own height, the pane and the pages keep exactly the
 places they have with the panel closed (the page isn't pushed down), and
 the panel is `DOWNLOADS_WIDTH` (about 380 px) wide and `DOWNLOADS_HEIGHT`
 tall, its top at the bar's bottom, its right edge under the Downloads
-button's: the bar's last control on the Mac, `DOWNLOADS_INSET` (the bar's
-padding) from the window's right edge, and on Linux one button further
-in (`BUTTON_STEP`, a button and the gap after it), the ☰ menu's being
-last there (D180, M5 part 2 T9). It is placed the same with the pane open,
+button's: one button (`BUTTON_STEP`, a button and the gap after it) in
+from the bar's end, `DOWNLOADS_INSET` (the bar's padding) from the
+window's right edge, on both systems, the last button being the Mac's
+Settings gear (D198) and Linux's ☰ menu (D180; the Human, 2026-11-24). It is placed the same with the pane open,
 with a row of pages shown, and at the minimum size, where it still fits
 below the bar; a window smaller than that is laid out as the minimum.
 Closed, it has no place at all; closing it (`close`) says whether it was
@@ -7790,8 +7790,7 @@ fn the_downloads_panel_drops_over_the_page() {
     assert_eq!(DOWNLOADS_WIDTH, 380);
     assert_eq!(DOWNLOADS_INSET, 8, "the bar's own padding at its right end (index.html's nav)");
     const { assert!(DOWNLOADS_HEIGHT <= MIN_HEIGHT - BAR_HEIGHT, "it fits below the bar at the minimum height") };
-    let menu = if SYSTEM == System::Linux { BUTTON_STEP } else { 0 };
-    let panel = |w: u32| Rect { x: w - DOWNLOADS_INSET - menu - DOWNLOADS_WIDTH, y: BAR_HEIGHT, width: DOWNLOADS_WIDTH, height: DOWNLOADS_HEIGHT };
+    let panel = |w: u32| Rect { x: w - DOWNLOADS_INSET - BUTTON_STEP - DOWNLOADS_WIDTH, y: BAR_HEIGHT, width: DOWNLOADS_WIDTH, height: DOWNLOADS_HEIGHT };
     let rows = vec![row("r1", page("p1", Kind::Page), Some(page("p2", Kind::Page)))];
     for (w, h, pane, nav) in [
         (1200, 800, false, Navigator::from_rows(Vec::new())),
@@ -8889,9 +8888,9 @@ own, `MENU_WIDTH` wide, its right edge `DOWNLOADS_INSET` from the
 window's, its top the bar's bottom, as tall as its items
 (`menu_height`: rows of `MENU_ROW`, a `MENU_SEPARATOR` between sections,
 `MENU_PADDING` above and below), or as fits below the bar, when it
-scrolls; and the downloads panel's right edge moves in by a button
-(`BUTTON_STEP`) to stay under its own. The Mac has no ☰ button, and its
-downloads panel stays at the bar's end. Clear Browsing Data… and
+scrolls; and the downloads panel's right edge is a button
+(`BUTTON_STEP`) in, under its own. The Mac has no ☰ button; its gear is
+last there (D198), so its downloads panel is a button in too. Clear Browsing Data… and
 Keyboard Shortcuts are panels over the page, centred across the window
 and `PANEL_GAP` below the bar, as a Mac sheet drops from a window's top:
 Clear `CLEAR_WIDTH` by `CLEAR_HEIGHT`, Shortcuts `SHORTCUTS_WIDTH` wide
@@ -8915,8 +8914,7 @@ fn the_menu_drops_from_its_button_and_the_panels_over_the_page() {
     assert_eq!(popup_panel(System::Linux, Popup::Menu, 1200, 800), menu(1200, 800));
     assert_eq!(popup_panel(System::Linux, Popup::Menu, 1200, 800).height, menu_height(System::Linux), "it fits: no scrolling");
     assert_eq!(popup_panel(System::Linux, Popup::Menu, 10, 10), menu(MIN_WIDTH, MIN_HEIGHT), "the minimum: it scrolls");
-    assert_eq!(downloads_panel(System::Linux, 1200).x, 1200 - DOWNLOADS_INSET - BUTTON_STEP - DOWNLOADS_WIDTH);
-    assert_eq!(downloads_panel(System::Mac, 1200).x, 1200 - DOWNLOADS_INSET - DOWNLOADS_WIDTH);
+    assert_eq!(downloads_panel(1200).x, 1200 - DOWNLOADS_INSET - BUTTON_STEP - DOWNLOADS_WIDTH);
     for system in [System::Linux, System::Mac] {
         let clear = popup_panel(system, Popup::ClearData, 1200, 800);
         assert_eq!(clear, Rect { x: (1200 - CLEAR_WIDTH) / 2, y: BAR_HEIGHT + PANEL_GAP, width: CLEAR_WIDTH, height: CLEAR_HEIGHT });
@@ -10066,11 +10064,13 @@ fn a_new_default_zoom_applies_to_new_pages_only() {
 
 ### The settings panel
 
-The settings panel (D198) drops from the bar's Settings button, left of
-Downloads, as the downloads panel drops from its own: its top at the
-bar's bottom, its right edge under the Settings button's, one
-`BUTTON_STEP` in from the downloads panel's, `SETTINGS_WIDTH` wide and as
-tall as its rows (`settings_height`, the Mac's one row taller for Option
+The settings panel (D198) drops from the bar's last button, the Mac's
+Settings gear right of Downloads or Linux's ☰ (the Human, 2026-11-24:
+menu and settings combined on Linux, separate on the Mac), as the
+downloads panel drops from its own: its top at the bar's bottom, its
+right edge under that button's, `DOWNLOADS_INSET` from the window's, the
+☰ menu's edge (`popup_panel`), one `BUTTON_STEP` out from the downloads
+panel's, `SETTINGS_WIDTH` wide and as tall as its rows (`settings_height`, the Mac's one row taller for Option
 as Meta). Nothing else moves while it is open: the bar keeps its height
 and the pane and the pages their places. It fits below the bar at the
 minimum size, inside the window, and a smaller window is laid out as the
@@ -10084,9 +10084,12 @@ at the minimum size, or two panels can be open at once.
 #[test]
 fn the_settings_panel_drops_from_its_button() {
     for system in [System::Linux, System::Mac] {
-        let downloads = downloads_panel(system, 1200);
+        let downloads = downloads_panel(1200);
         let r = settings_panel(system, 1200);
-        assert_eq!(r.x + r.width, downloads.x + downloads.width - BUTTON_STEP, "under the button left of Downloads ({system:?})");
+        assert_eq!(r.x + r.width, 1200 - DOWNLOADS_INSET, "under the bar's last button ({system:?})");
+        assert_eq!(r.x + r.width, downloads.x + downloads.width + BUTTON_STEP, "the button right of Downloads ({system:?})");
+        let menu = popup_panel(System::Linux, Popup::Menu, 1200, 800);
+        assert_eq!(r.x + r.width, menu.x + menu.width, "the ☰ menu's edge, Linux's way to it ({system:?})");
         assert_eq!((r.y, r.width, r.height), (BAR_HEIGHT, SETTINGS_WIDTH, settings_height(system)));
         let small = settings_panel(system, MIN_WIDTH);
         assert!(small.y + small.height <= MIN_HEIGHT, "it fits below the bar at the minimum height ({system:?})");
@@ -10117,11 +10120,12 @@ fn the_settings_panel_drops_from_its_button() {
 }
 ```
 
-The bar fits at the minimum width with the Settings button (D198): by
-the bar's CSS (`assets/chrome/index.html`: 34 px buttons, 4 px gaps, 8 px
-of padding each side, the field's own 4 px margins), the address field
-keeps at least 190 px between its buttons on both systems, the Mac's nine
-buttons and Linux's ten (the ☰ menu's, D180). Computed from the CSS's
+The bar fits at the minimum width (D198): by the bar's CSS
+(`assets/chrome/index.html`: 34 px buttons, 4 px gaps, 8 px of padding
+each side, the field's own 4 px margins), the address field keeps at
+least 190 px between its buttons on both systems, nine buttons each, the
+last the Mac's Settings gear or Linux's ☰ menu (D180), which has no gear
+(the Human, 2026-11-24). Computed from the CSS's
 numbers, not measured (the `settings` integration scenario measures the
 bar at 600 px). This fails if the minimum width is lowered, or a button
 joins the bar, without room for the field.
@@ -10130,9 +10134,8 @@ joins the bar, without room for the field.
 #[test]
 fn the_bar_fits_at_the_minimum_width() {
     let field = |buttons: u32| MIN_WIDTH - 2 * DOWNLOADS_INSET - buttons * BUTTON_STEP - 8;
-    assert_eq!(field(9), 234, "the Mac: rows, back, forward, reload, home, new, shield, settings, downloads");
-    assert_eq!(field(10), 196, "Linux: and the ☰ menu");
-    assert!(field(10) >= 190);
+    assert_eq!(field(9), 234, "rows, back, forward, reload, home, new, shield, downloads, and settings or ☰");
+    assert!(field(9) >= 190);
 }
 ```
 

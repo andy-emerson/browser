@@ -1873,8 +1873,9 @@ An arrangement is a rectangle for every view on screen:
   bar's Downloads button over the pages (and the pane), which keep their
   places (`downloads_panel`).
 - `settings`: the settings panel (D198), a trusted view of its own that
-  drops from the bar's Settings button as the downloads panel drops from
-  its own, or `None` while it is closed (`settings_panel`). It is never
+  drops from the bar's last button (the Mac's gear, Linux's ☰) as the
+  downloads panel drops from its own, or `None` while it is closed
+  (`settings_panel`). It is never
   open with the downloads panel or the popup.
 - `find`: the find bar (D139), a trusted view of its own over the top
   right of the page it finds in, or `None` while it is closed (`find_bar`,
@@ -1978,14 +1979,14 @@ The downloads panel (D172) drops from the bar's Downloads button, over
 the page rather than pushing it down, as other browsers' downloads
 panels do: a view of its own (`assets/chrome/downloads.html`), its top
 at the bar's bottom, `DOWNLOADS_WIDTH` wide and `DOWNLOADS_HEIGHT` tall,
-its right edge under the button's. On the Mac that is the bar's last
-control (D171), `DOWNLOADS_INSET` (the bar's own padding, the `nav` rule
-in `index.html`) from the window's right edge; on Linux the ☰ menu's
-button comes after it (D180), so the panel's edge is one button further
-in (`BUTTON_STEP`: a 34 px button and the 4 px gap before the next). The
-Settings button is left of Downloads (D198), so it moves nothing of the
-downloads panel's place. Nothing else moves while it is
-open. It is placed by the window's width alone, laid out as the minimum
+its right edge under the button's. One button comes after Downloads on
+both systems, the last control: Settings' gear on the Mac (D198) and the
+☰ menu's button on Linux (D180), whose Settings… stands for the gear
+there (the Human, 2026-11-24). So the panel's edge is one button
+(`BUTTON_STEP`: a 34 px button and the 4 px gap before the next) in from
+the bar's end, which is `DOWNLOADS_INSET` (the bar's own padding, the
+`nav` rule in `index.html`) from the window's right edge. Nothing else
+moves while it is open. It is placed by the window's width alone, laid out as the minimum
 for a smaller window, like everything else; it fits below the bar at the
 minimum size, so it is never cut. Its height is fixed, not its list's:
 a view can't be shorter than what it would grow to without a message
@@ -1997,10 +1998,9 @@ pub const DOWNLOADS_HEIGHT: u32 = 240;
 pub const DOWNLOADS_INSET: u32 = 8;
 pub const BUTTON_STEP: u32 = 38;
 
-pub fn downloads_panel(system: System, window_width: u32) -> Rect {
+pub fn downloads_panel(window_width: u32) -> Rect {
     let width = window_width.max(MIN_WIDTH);
-    let menu = if system == System::Linux { BUTTON_STEP } else { 0 };
-    Rect { x: width - DOWNLOADS_INSET - menu - DOWNLOADS_WIDTH, y: BAR_HEIGHT, width: DOWNLOADS_WIDTH, height: DOWNLOADS_HEIGHT }
+    Rect { x: width - DOWNLOADS_INSET - BUTTON_STEP - DOWNLOADS_WIDTH, y: BAR_HEIGHT, width: DOWNLOADS_WIDTH, height: DOWNLOADS_HEIGHT }
 }
 ```
 
@@ -2013,11 +2013,14 @@ of a row of three have room.
 pub const PANE_WIDTH: u32 = 300;
 ```
 
-The settings panel (D198) drops from the bar's Settings button, the
-button left of Downloads, as the downloads panel drops from its own: a
-view of its own (`assets/chrome/settings.html`), its top at the bar's
-bottom, its right edge under the Settings button's, one `BUTTON_STEP` in
-from the downloads panel's edge, `SETTINGS_WIDTH` wide. It is as tall as
+The settings panel (D198) drops from the bar's last button, as the
+downloads panel drops from its own: on the Mac the Settings gear, right
+of Downloads; on Linux the ☰ button, whose Settings… opens it, there
+being no gear (menu and settings combined on Linux, separate on the Mac;
+the Human, 2026-11-24). Either way it is a view of its own
+(`assets/chrome/settings.html`), its top at the bar's bottom, its right
+edge under that button's, `DOWNLOADS_INSET` from the window's (where
+the ☰ menu's is), `SETTINGS_WIDTH` wide. It is as tall as
 its rows (`settings_height`: `SETTINGS_TITLE` for its heading, a
 `SETTINGS_ROW` for each of Home address, Downloads folder and Default
 zoom, and on the Mac for Terminal's Option as Meta, then
@@ -2042,9 +2045,8 @@ pub fn settings_height(system: System) -> u32 {
 }
 
 pub fn settings_panel(system: System, window_width: u32) -> Rect {
-    let downloads = downloads_panel(system, window_width);
-    let right = downloads.x + downloads.width - BUTTON_STEP;
-    Rect { x: right - SETTINGS_WIDTH, y: BAR_HEIGHT, width: SETTINGS_WIDTH, height: settings_height(system) }
+    let width = window_width.max(MIN_WIDTH);
+    Rect { x: width - DOWNLOADS_INSET - SETTINGS_WIDTH, y: BAR_HEIGHT, width: SETTINGS_WIDTH, height: settings_height(system) }
 }
 ```
 
@@ -2052,9 +2054,9 @@ The layout is designed for windows no smaller than 600 by 320 (D198,
 which made it 600 from D181's 500 for the Settings button): with the pane
 open (300 wide, D181) the content keeps at least 300 pixels. At 600 the
 bar's address field is narrowest: by the bar's CSS (nine 34-pixel
-buttons on the Mac, 4-pixel gaps, 8 pixels of padding each side and the
-field's own 4-pixel margins) it is 234 pixels wide, and on Linux 196, 38
-fewer for the ☰ button (D180); computed, not measured. Main gives
+buttons on both systems, the Mac's gear or Linux's ☰ last, 4-pixel gaps,
+8 pixels of padding each side and the field's own 4-pixel margins) it is
+234 pixels wide; computed, not measured. Main gives
 the window this as its minimum size, but a minimum size is only a request
 to the window system (on X11 a hint a window manager may ignore), so
 `arrange` lays out any smaller window as described above rather than rely
@@ -2212,11 +2214,13 @@ It may also open or close the
 downloads panel with its button (`toggle-downloads`), and close it
 (`close-downloads`), which a press anywhere in the bar but on that
 button does while it is open (D172). The panel's own controls are the
-panel's messages, below. The Settings button opens and closes the
+panel's messages, below. The Mac's Settings gear opens and closes the
 settings panel the same way (`toggle-settings`, `close-settings`, D198);
 its controls are its own messages too ("The settings"). On Linux the ☰ button opens or closes the menu
 (`toggle-menu`, D180), and a press anywhere else in the bar while the
-menu, or a panel it opened, is open closes it (`close-popup`). The
+menu, or a panel it opened, is open closes it (`close-popup`). Linux has
+no gear: the settings panel hangs from the ☰ button, which closes it
+while it is open (`close-settings`) rather than opening the menu. The
 menu's items are the popup's messages, below: the bar can't choose one.
 The notice icon at the field's right end (D141) asks for its panel, which
 shows the notice, to open or close (`notice-panel`, with `open`); main
@@ -3182,7 +3186,7 @@ impl Ui {
         };
         let open = self.downloads.is_open();
         let bar = bar_height(window_height, self.notice_open && !open && !self.settings_open && self.popup.is_none());
-        let downloads = open.then(|| downloads_panel(SYSTEM, window_width));
+        let downloads = open.then(|| downloads_panel(window_width));
         let settings = self.settings_open.then(|| settings_panel(SYSTEM, window_width));
         let popup = self.popup.map(|p| popup_panel(SYSTEM, p, window_width, window_height));
         let a = arrange_under(bar, window_width, window_height, self.pane_open(), content);
@@ -5471,7 +5475,7 @@ Size goes to it. Home follows `settings.home` (`can_go_home`).
 
 Whether the settings panel is open (D198) is the UI's too, as the
 downloads list's is (`DownloadList::is_open`). `open_settings` opens it
-(the Settings button, Settings… and its key), and says whether anything
+(the Mac's Settings gear, Settings… and its key), and says whether anything
 changed; opening it closes the downloads panel, the popup and the
 notice panel: one is open at a time, and only one panel drops from the
 bar's right end. `close_settings` closes it and says whether it was
