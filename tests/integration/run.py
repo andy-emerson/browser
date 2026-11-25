@@ -12271,12 +12271,21 @@ def held_drops(label, rows, drops, held_ok=None, tail=None):
             if held_ok:
                 seen["held"][name] = settled(rects, f"{name}-held", dst, lambda r, name=name: held_ok(name, r), mark,
                                              lambda since: drawn_after(PANE_AREA, f"the pane redrawn for {name}", since))
+            since = mark()
             if how == "escape":
                 xdo("key", "Escape")
             pane_release(began)
             if how != "drop":
-                # Nothing is sent: the pane is asked once the drag has
-                # ended, and answers in order, after any message it sent.
+                # Nothing is sent, so there is no message to wait for: the
+                # pane is asked once it has been redrawn since the drag's
+                # end (its placeholder taken away), and answers in order.
+                # Asked at once, the step could reach the pane before the
+                # release did (xdotool returns once X has the event, which
+                # GTK and the pane's page handle later): seen under --jobs 2
+                # as a placeholder "left" by no-change. A placeholder truly
+                # left draws nothing, so the wait fails and the check after
+                # it still reads the placeholder.
+                drawn_after(PANE_AREA, f"the pane redrawn after {name}'s drag ended", since)
                 now = f"{name}-after"
                 rects(now)
                 continue
