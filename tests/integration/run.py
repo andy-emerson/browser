@@ -940,7 +940,9 @@ def popup_opens_run(label, opener_url, target_path, report_ok=None, ask=None, no
     its row selected, its page on screen, asked for and its view built with
     no select. With `no_opener`, the page has no opener (browsers cut the
     link for a target=_blank link and for noopener); otherwise whether it
-    has one is the engine's, and only reported."""
+    has one is the engine's, and only reported. No error page shows: the
+    new page's load, at an address, is the page's, not one the browser
+    asked for, so it is never taken for a refused page's swap (T23)."""
     reset_server_log()
     data = popup_rows_data(opener_url)
     seen = {}
@@ -983,6 +985,9 @@ def popup_opens_run(label, opener_url, target_path, report_ok=None, ask=None, no
     check(f"{label}: ... and its view is built",
           bool(page) and any(e["event"] == "entry-opened" and e["detail"]["entry"] == page for e in later),
           [e["detail"] for e in later if e["event"] == "entry-opened"])
+    wrong = [(e["event"], e["detail"]) for e in later if e["event"] in ("blank-swap", "error-page")]
+    check(f"{label}: no error page: the new page's load is the page's, not one the browser asked for (T23)",
+          wrong == [], wrong)
     if no_opener:
         check(f"{label}: the new page has no opener (its link was cut, as browsers do)",
               any(x.startswith("/report/opener-check?") and "opener=0" in x for x in p), p)
@@ -22975,11 +22980,11 @@ def scenario_refused_port():
     about:blank with no error page; the Human's ruling of 2026-11-24):
     WebKit refuses a page on a port it won't load from (one of the Fetch
     standard's bad ports) by committing about:blank in the page's place,
-    with no failure reported. The browser tells that swap from the
-    engine's own events, with no list of ports of its own (ui.md, "A page
-    swapped for a blank one"): the main frame's load started for a real
-    address, nothing failed, and about:blank committed. It then shows the
-    failed load's error page over the blank page, naming the address.
+    with no failure reported. The browser tells that swap with no list of
+    ports of its own (ui.md, "A page swapped for a blank one"): it asked
+    the view to load a real address, nothing ended that load, and
+    about:blank committed. It then shows the failed load's error page
+    over the blank page, naming the address.
     Rows from a file, e2 (e1, /bright), e1 loaded:
 
     1. "localhost:9/" typed: about:blank commits in e1 (the engine's
@@ -22991,7 +22996,9 @@ def scenario_refused_port():
     2. Back, as on a failed load's error page: the error page goes, and
        the page under it shows, as it is: the blank page that replaced
        /bright (as in Chrome, the page before is replaced), with no load.
-       Back again is the engine's: /bright shows.
+       Back again is the engine's: /bright shows. Forward then goes to
+       the blank history entry: about:blank commits with no error page
+       (history is no load the browser asked an address for).
     3. Control: the user typing about:blank (a real navigation to it)
        commits about:blank with no error page and no blank-swap.
 
@@ -23036,6 +23043,11 @@ def scenario_refused_port():
             and bar_shows(T9_PAGE, after=s["t back"])
         if not s["engine back"]:
             return
+        s["t forward"] = time.time()
+        s["forward"] = handled(st, "bar", {"type": "forward"}) and blank_commit(s["t forward"]) \
+            and bar_shows("about:blank", after=s["t forward"])
+        if not s["forward"]:
+            return
         s["t typed"] = st.send("bar", {"type": "navigate", "input": "about:blank"})
         s["typed blank"] = blank_commit(s["t typed"]) and bar_shows("about:blank", after=s["t typed"])
 
@@ -23069,10 +23081,62 @@ def scenario_refused_port():
     check(f"{label}: Back leaves it and shows the blank page under it, as it is (no load)",
           bool(gone) and bool(under) and loads == [], [(e["event"], e["detail"]) for e in loads])
     check(f"{label}: Back again is the engine's, to {T9_PAGE}", bool(s.get("engine back")))
+    fwd = between(s.get("t forward"), s.get("t typed"), lambda e: e["event"] in ("blank-swap", "error-page"))
+    check(f"{label}: Forward to the blank history entry commits about:blank with no error page and no swap",
+          bool(s.get("forward")) and fwd == [], [(e["event"], e["detail"]) for e in fwd])
     typed = s.get("typed blank")
     after_typed = between(s.get("t typed"), None, lambda e: e["event"] in ("blank-swap", "error-page"))
     check(f"{label}: control: about:blank typed commits with no error page and no swap",
           bool(typed) and after_typed == [], [(e["event"], e["detail"]) for e in after_typed])
+
+
+def scenario_blank_over_slow():
+    """M6 T23's review: the swap of a refused page for about:blank is told
+    only for a load the browser asked for, and a page's own navigation
+    to about:blank ends that load, so it is no swap. Rows from a file, e2
+    (e1, public.test's /nav, which sends itself to about:blank 1.5 s
+    after it loads):
+
+    1. Once /nav has loaded, localhost's /slow (2 s to answer) is typed.
+    2. Before /slow answers, the page sends itself to about:blank, which
+       commits in e1.
+    Then: no blank-swap and no error page, from the typed address on.
+    The slow load's end, as WebKit reports it, is logged and not checked.
+
+    The review's case against T23's first cut, which read WebKitGTK's
+    address at each load's start (not run on that cut)."""
+    label = "blank-over-slow"
+    data = WORK / f"blank-over-slow-{time.time_ns()}"
+    page = "https://public.test:8443/nav?after=1500&to=about%3Ablank"
+    slow = "http://localhost:8080/slow"
+    write_rows(data, [("e2", ("e1", page, "page"), None)])
+    s = {}
+
+    def drive(st):
+        if not bar_ready():
+            return
+        t = time.time()
+        if not (handled(st, "pane", {"type": "select", "row": "e2"}) and finished(page, after=t)):
+            return
+        s["t"] = st.send("bar", {"type": "navigate", "input": slow})
+        s["blank"] = logged(lambda e: e["event"] == "page-load" and e["detail"]["entry"] == "e1"
+                            and e["detail"]["started"] and e["detail"]["url"] == "about:blank",
+                            "the page's own about:blank to commit in e1", after=s["t"])
+        s["shown"] = s["blank"] and bar_shows("about:blank", after=s["blank"]["t"])
+
+    log = steps_run(None, drive, data_dir=data)
+    ev = events(log)
+    t = s.get("t")
+    later = [e for e in ev if t is not None and e["t"] >= t]
+    slow_commits = [e["t"] for e in later if e["event"] == "page-load" and e["detail"]["started"]
+                    and e["detail"]["url"] == slow]
+    blank = s.get("blank")
+    check(f"{label}: the page's own about:blank commits in e1 while {slow} is still loading (before any commit of it)",
+          bool(blank) and all(c > blank["t"] for c in slow_commits), (bool(blank), slow_commits))
+    print(f"     (reported, not checked) {label}: the slow load's end: "
+          f"{[e['detail'] for e in later if e['event'] == 'main-load-failed']}")
+    wrong = [(e["event"], e["detail"]) for e in later if e["event"] in ("blank-swap", "error-page")]
+    check(f"{label}: no blank-swap and no error page", bool(s.get("shown")) and wrong == [], wrong)
 
 
 def scenario_load_failure_new_row():
@@ -28362,6 +28426,7 @@ SCENARIOS = {
     "load-failures": scenario_load_failures,
     "untitled-after-titled": scenario_untitled_after_titled,
     "refused-port": scenario_refused_port,
+    "blank-over-slow": scenario_blank_over_slow,
     "load-failure-new-row": scenario_load_failure_new_row,
     "load-failure-launcher": scenario_load_failure_launcher,
     "load-failure-reload": scenario_load_failure_reload,

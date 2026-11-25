@@ -3817,7 +3817,10 @@ impl Browser {
 `user_navigates` is the one place where a navigation the user starts in a
 web page's view begins: an address typed or dropped on the bar, a saved
 page opened, Back, Forward and Reload. It marks the navigation as the
-user's in the page's navigator, with its address when the user gave one, so its commit saves the navigator (D58).
+user's in the page's navigator, with its address when the user gave one, so its commit saves the navigator (D58),
+and records it as the browser's own load (`ViewNavigator::asked`, none
+for Back, Forward and Reload), from which a page WebKit swaps for a blank
+one is told (`ui.md`, "A page swapped for a blank one").
 Then it ends the page's dialogs showing (`wrapper::end_page_dialogs`),
 answered as cancelled, and only then asks the engine to navigate. A
 page's dialog holds its web process, so a navigation asked for while one
@@ -3834,7 +3837,10 @@ saved page opened this ends nothing.
 ```rust
 impl PageView {
     fn user_navigates(&self, url: Option<&str>, go: impl FnOnce(&WebView) -> wry::Result<()>) {
-        self.nav.borrow_mut().user_started(url);
+        let mut nav = self.nav.borrow_mut();
+        nav.user_started(url);
+        nav.asked(url);
+        drop(nav);
         wrapper::end_page_dialogs(&self.view);
         let _ = go(&self.view);
     }

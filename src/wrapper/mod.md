@@ -1523,9 +1523,9 @@ known as soon as the engine has it. The event then goes to the event loop
 as well, saying whether the navigator took the commit for that of a
 navigation the user started.
 
-A commit that is WebKit swapping the page asked for for a blank one (a
-page on a port the engine won't load from, `ViewNavigator::swapped_for`,
-`ui.md`) is a load that failed, though the engine reported no failure:
+A commit that is WebKit swapping a page the browser asked for for a
+blank one (a page on a port the engine won't load from,
+`ViewNavigator::swapped_for`, `ui.md`) is a load that failed, though the engine reported no failure:
 after the commit, which main records as any (the blank page is what the
 view shows, and the page before is gone, as in Chrome), the failure is
 sent as a failed load's (`LoadFailed`), so main shows the failed load's

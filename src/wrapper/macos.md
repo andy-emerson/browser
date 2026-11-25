@@ -759,10 +759,9 @@ frame's load fails, before or after its commit, as Linux's `load-failed`
 does ("In front of wry's delegates"; D174): so the user's mark of a
 failed load ends then, as on Linux, where before O7 it lasted until the
 next commit (`ui.md`, B9). The front piece is given the view's navigator
-too, which it tells the address each main-frame load starts for
-(`navigation_started`, under "In front of wry's delegates"), so a page
-WebKit swaps for a blank one is told as on Linux (`ui.md`, "A page
-swapped for a blank one"). The anchoring script is described in `wrapper/mod.md`
+too, which it tells when the page's web process ends (`process_ended`,
+under "In front of wry's delegates"; `ViewNavigator::ended`), as Linux
+does. The anchoring script is described in `wrapper/mod.md`
 (D127).
 
 A new page's view (`opener`, D126) is built on the configuration WebKit
@@ -833,7 +832,7 @@ pub fn build_content(
     let navigate: Rc<dyn Fn(String) -> bool> = Rc::new(navigate);
     let built: Rc<std::cell::OnceCell<objc2::rc::Weak<WKWebView>>> = Rc::default();
     let wry_judges = navigate.clone();
-    let started = nav.clone();
+    let ended = nav.clone();
     let builder = builder
         .with_navigation_handler(move |url| wry_judges(url))
         .with_drag_drop_handler(watch_drop(nav, built.clone()));
@@ -858,7 +857,7 @@ pub fn build_content(
     let pressed = Rc::new(mako::ui::PressSeen::default());
     watch_presses(&view, pressed.clone());
     let behind = Behind { navigate, open: Box::new(behind), log: Box::new(on_link), pressed };
-    front_delegates(&view, downloads, trusted, judge, behind, on_failed, started);
+    front_delegates(&view, downloads, trusted, judge, behind, on_failed, ended);
     if opener.is_none() {
         add_anchoring(&view)?;
     }
@@ -4025,7 +4024,7 @@ menu"), and the view's trust, which never changes in a living view
 (D154), for the sign-in passwords ("The sign-in box"), and what to do when
 the main frame's load fails (`on_failed`, from `build_content`), and how a link opened in the
 background is judged and opened (`behind`, below), and the view's
-navigator, told the address each main-frame load starts for (`nav`).
+navigator, told when the page's web process ends (`nav`).
 
 ```rust
 struct FrontDelegateIvars {
@@ -4179,16 +4178,16 @@ load calls other than the commit are logged for the manual check too
 (`report_failure`, "What the engine says of a page's loads"), the first
 as before the commit, the second as after it; WebKit draws no error page
 of its own on macOS, so what `on_failed` answers changes nothing here.
-The navigation's start tells the view's navigator the address the load
-started for (`ViewNavigator::load_started`, `ui.md`, "A page swapped for
-a blank one"): the view's `URL` then, as on Linux. Unchecked on a Mac:
-that it is the address asked for there when the browser asked (a typed
-address), and that WebKit swaps a page on a port it
-won't load from (`http://localhost:9/`) for `about:blank` with no
-failure, as WebKitGTK does, rather than failing its load (WebKit's
-"restricted port" error, 103 of `WebKitErrorDomain`, which would show the
-error page as any failure of kind `Other` does, with the engine's
-message). The UI delegate's request for a new window is answered
+The web process ending also ends the browser's own load in the view's
+navigator (`ViewNavigator::ended`). Whether a commit is WebKit swapping
+a page for a blank one is decided from what the browser asked and the
+commit, the same on both systems (`ui.md`, "A page swapped for a blank
+one"), with nothing read here. Unchecked on a Mac: that WebKit swaps a
+page on a port it won't load from (`http://localhost:9/`) for
+`about:blank` with no failure, as WebKitGTK does, and so shows the error
+page, rather than failing its load (WebKit's "restricted port" error,
+103 of `WebKitErrorDomain`, which would show the error page as any
+failure of kind `Other` does, with the engine's message). The UI delegate's request for a new window is answered
 here too: when the link menu's Download item asked for it, it becomes a
 download and no window (`download_instead`); otherwise it is passed on to
 wry's UI delegate, which answers it as before (D126). And the menu's
@@ -4348,8 +4347,6 @@ define_class!(
         #[unsafe(method(webView:didStartProvisionalNavigation:))]
         fn navigation_started(&self, webview: &WKWebView, navigation: Option<&AnyObject>) {
             log_load(webview, "started", None);
-            let url = unsafe { webview.URL() }.and_then(|u| u.absoluteString()).map(|s| s.to_string());
-            self.ivars().nav.borrow_mut().load_started(&url.unwrap_or_default());
             end_dialogs_of(webview, Gone::Page);
             if let Some(wry) = self.navigation_answering(sel!(webView:didStartProvisionalNavigation:)) {
                 let _: () = unsafe { msg_send![&*wry, webView: webview, didStartProvisionalNavigation: navigation] };
@@ -4388,6 +4385,7 @@ define_class!(
         #[unsafe(method(webViewWebContentProcessDidTerminate:))]
         fn process_ended(&self, webview: &WKWebView) {
             end_dialogs_of(webview, Gone::Page);
+            self.ivars().nav.borrow_mut().ended();
             if let Some(wry) = self.navigation_answering(sel!(webViewWebContentProcessDidTerminate:)) {
                 let _: () = unsafe { msg_send![&*wry, webViewWebContentProcessDidTerminate: webview] };
             }

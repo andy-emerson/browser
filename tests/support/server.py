@@ -2633,8 +2633,12 @@ def make_handler(port):
                 return
             if path.startswith("/nav"):
                 # /nav?to=<url>: navigate the top-level page to <url> after load;
-                # /nav?post=1&to=<url>: submit a POST form to <url> instead.
+                # /nav?post=1&to=<url>: submit a POST form to <url> instead;
+                # /nav?after=<ms>&to=<url>: after <ms> ms, not 300 (`after`
+                # before `to`, which takes the rest of the query).
                 target = self.path.split("to=", 1)[1] if "to=" in self.path else ""
+                from urllib.parse import parse_qs, urlsplit
+                after = int(parse_qs(urlsplit(self.path.split("to=", 1)[0]).query).get("after", ["300"])[0])
                 from urllib.parse import unquote
                 go = (f"location.href = {json.dumps(unquote(target))};" if "post=1" not in self.path else
                       "const f = document.createElement('form'); f.method = 'post'; "
@@ -2642,7 +2646,7 @@ def make_handler(port):
                 body = (
                     "<!doctype html><title>nav</title><body><script>"
                     "fetch('/report/nav-ran');"
-                    f"setTimeout(() => {{ {go} }}, 300);"
+                    f"setTimeout(() => {{ {go} }}, {after});"
                     "</script>"
                 )
                 self._send(200, "text/html", body.encode())

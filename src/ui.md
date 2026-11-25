@@ -3838,8 +3838,10 @@ with no mark waits for the next save.
   a mouse button or a key (`pressed`), so a page that took the drop can
   still be sent to that address by the user's click or keys.
 
-- **The address the main frame's load started for** (`load_started`),
-  the engine's address as the load starts, which the platform reads. It is how a page swapped for a blank one is told (below).
+- **The address of the browser's own load** (`asked`): the address the
+  browser last asked the view to load, from the user's navigation
+  (`asked`, below), until that load commits, fails or is stopped. It is
+  how a page swapped for a blank one is told (below).
 
 ```rust
 #[derive(Default)]
@@ -3847,22 +3849,25 @@ pub struct ViewNavigator {
     committed: Option<String>,
     user: Vec<Option<String>>,
     dropped: Option<String>,
-    started: Option<String>,
+    asked: Option<String>,
 }
 ```
 
 When a load commits, its URL is the page showing, and every mark is used
 up: a commit means the loads before it are over, whether or not the engine
-reported them failed, and so is the load that started. `commit` returns whether the commit is taken as the
+reported them failed, and so is the browser's own load (`asked`). `commit` returns whether the commit is taken as the
 user's: a mark was set, or this is the view's first commit. A page's own
 navigation that commits while the user's is still pending is reported as
 the user's too; the caller only saves the navigator for it, which is
 harmless. `user_started` sets a mark, with the navigation's address if
-known. `cancel` clears every mark, for the user's stop, which ends every
-load. `failed` ends the mark of a load that failed at `url`, as above, and the
-started load's address, when the failure is that load's (its address, or
-none given, as macOS can give none). `committed` gives the page showing, if
-any.
+known. `cancel` is the user's stop, which ends every load: it clears
+every mark and the browser's own load. `failed` ends the mark of a load
+that failed at `url`, as above, and the browser's own load whatever the
+address: a failure after a redirect is reported at the redirected
+address, and a page's own navigation that ends the browser's load
+reports that load failed, so no failure leaves it standing. `ended` is
+the page's web process ending, which ends its loads too. `committed`
+gives the page showing, if any.
 
 ```rust
 impl ViewNavigator {
@@ -3871,7 +3876,7 @@ impl ViewNavigator {
         self.committed = Some(url.to_string());
         let marked = !self.user.is_empty();
         self.user.clear();
-        self.started = None;
+        self.asked = None;
         marked || first
     }
 
@@ -3882,6 +3887,7 @@ impl ViewNavigator {
 
     pub fn cancel(&mut self) {
         self.user.clear();
+        self.asked = None;
     }
 
     pub fn failed(&mut self, url: &str) {
@@ -3890,9 +3896,11 @@ impl ViewNavigator {
         if let Some(i) = mark {
             self.user.remove(i);
         }
-        if url.as_deref() == Some("") || self.started.as_deref().map(standard) == url {
-            self.started = None;
-        }
+        self.asked = None;
+    }
+
+    pub fn ended(&mut self) {
+        self.asked = None;
     }
 
     pub fn committed(&self) -> Option<&str> {
@@ -3911,37 +3919,41 @@ on WebKitGTK 2.52.6 (the `refused-port` scenario) and, as the Human saw
 it, on the Mac (2026-11-24). The page that was there is gone, replaced by
 the blank one. So the swap is told from the engine's own events, with no
 list of addresses of our own (the Human's ruling of 2026-11-24, as D122
-follows the engine's list): the main frame's load started for a real
-address (`load_started`, given the engine's address as the load starts
-by the platform: `linux.md`, "Building a content view"; `macos.md`,
-`navigation_started`); no failure of that load was reported (`failed`
-ends it); and what commits is `about:blank` (`swapped_for`, asked before
-the commit is recorded). Then the browser shows the failed load's error
-page over the blank page (`wrapper/mod.md`, `record_page_load`).
+follows the engine's list), for a load the browser itself asked for: the
+browser asked the view to load a real address, not `about:blank` itself
+(`asked`, from `main.md`'s `user_navigates`, the one place the user's
+navigations in a view begin: an address typed or dropped, a launcher's
+or a favorite's, a saved page opened, Reload on a failed load's error
+page); no commit, failure, stop or end of the page's process came since;
+and what commits is `about:blank` (`swapped_for`, asked before the
+commit is recorded). Then the browser shows the failed load's error page
+over the blank page (`wrapper/mod.md`, `record_page_load`).
 
-A real address is one that isn't `about:blank` and isn't the committed
-page's own, the same address or one of its site (`same_site`). The
-engine's address as a load starts is the one asked for when the browser
-asked (a typed address, Reload), but when a page sends itself somewhere,
-WebKitGTK 2.52.6 still gives the page's own address then: a page sending
-itself to `about:blank` started at its own address (`blank-field`
-scenario, T23). So a start at the committed page's site is taken for
-that, and is no swap. Nothing is lost by it: a port the engine won't
-load from is never the committed page's, since no page on it commits. A
-page that really goes to `about:blank` (a script, a link, the user
-typing it, history) so starts at `about:blank` or at its own address,
-and is no swap. `about:blank` is read by the URL parser: the `about`
-scheme with the path `blank`, whatever query or fragment it has.
+A page's own navigations are never recorded, nor are Back, Forward and
+the bar's Reload, whose address the engine chooses (`asked(None)`, which
+also ends a load of ours that one supersedes). So a page that really goes
+to `about:blank` (a script, a link, a pop-up's `window.open`, history) is
+no swap, and the decision is the same on both systems, made from what the
+browser asked, not from what each engine reports as a load starts
+(WebKitGTK 2.52.6 gives a page's own navigation's start at the page's
+old address, T23). The case this gives up: a page on a refused port that
+a page's own link opens. WebKitGTK refuses that inside the page, which
+stays as it was, with nothing loaded (probed in T23), so there was no
+swap to tell there. A second, smaller one: an address of ours that
+supersedes another of ours still loading may have the first one's
+failure reported after it starts, which ends it, so a refused port typed
+over a load still under way can show the blank page as before.
+`about:blank` is read by the URL parser: the `about` scheme with the path
+`blank`, whatever query or fragment it has.
 
 ```rust
 impl ViewNavigator {
-    pub fn load_started(&mut self, url: &str) {
-        self.started = Some(url.to_string());
+    pub fn asked(&mut self, url: Option<&str>) {
+        self.asked = url.map(str::to_string);
     }
 
     pub fn swapped_for(&self, committed: &str) -> Option<String> {
-        let own = |a: &str| self.committed.as_deref().is_some_and(|c| c == a || same_site(c, a));
-        let asked = self.started.as_deref().filter(|a| !a.is_empty() && !is_blank(a) && !own(a))?;
+        let asked = self.asked.as_deref().filter(|a| !a.is_empty() && !is_blank(a))?;
         is_blank(committed).then(|| asked.to_string())
     }
 }
