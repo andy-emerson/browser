@@ -10848,6 +10848,8 @@ def scenario_pane_ui():
             seen["rects"][label] = pane_items([hit], label) if hit else None
             seen.setdefault("current", {})[label] = {i.get("mako"): i.get("current") for i in hit["detail"]["items"]
                                                      if isinstance(i, dict)} if hit else None
+            seen.setdefault("scheme", {})[label] = {i.get("mako"): i.get("scheme") for i in hit["detail"]["items"]
+                                                    if isinstance(i, dict)} if hit else None
             return seen["rects"][label]
 
         def at(label, name, fx=0.5, fy=0.5):
@@ -10985,6 +10987,13 @@ def scenario_pane_ui():
           bool(hover) and all(shown_in_pane(hover, u) for u in closes), {u: (hover or {}).get(u) for u in closes})
     check("pane ui: after the pointer leaves e5's pill, every close button still shows",
           bool(nohover) and all(shown_in_pane(nohover, u) for u in closes), {u: (nohover or {}).get(u) for u in closes})
+    # The list's scroll bar is drawn in the scheme (the bug of 0dd29a8: a
+    # page with no color-scheme is light to the engine, and a classic
+    # scroll bar's track was a white strip in the dark scheme). How the
+    # engine then draws it, on a Mac above all, isn't read here.
+    schemes = (seen.get("scheme") or {}).get("start") or {}
+    check("pane ui: the list (and so its scroll bar) has the color-scheme light dark",
+          schemes.get("nav#list") == "light dark", schemes.get("nav#list"))
     # The running dot. Control: a page not running has none, and gets one once it runs.
     check("pane ui: the running page e1 shows a dot", shown_in_pane(start, "dot e1"), (start or {}).get("dot e1"))
     check("pane ui: pages not running show no dot (e3, e5, e7)",

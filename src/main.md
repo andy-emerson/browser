@@ -7523,8 +7523,10 @@ the user types, T9b review round 1),
 and its computed `outline-style` (`ring`), which is `solid` where our
 pages draw the keyboard's focus ring (the engine's own ring is `auto`),
 its `aria-expanded` (`expanded`: the ☰ button's while its menu is open,
-M6 T20) and its computed `background-color` (`ground`: the ☰ button's
-grey while its menu is open).
+M6 T20), its computed `background-color` (`ground`: the ☰ button's
+grey while its menu is open) and its computed `color-scheme` (`scheme`:
+the schemes the engine draws its own parts of it in, a scroll bar's
+track among them).
 Beside the items it gives whether the view itself is hidden, as the
 engine tells the page (`document.hidden`: true while the view isn't on
 screen, `set_visible(false)`; a view put off the window is still shown).
@@ -7550,6 +7552,7 @@ fn log_rects(view: &WebView, event: &'static str, label: String, at: Option<Rect
                       value: el.tagName === 'INPUT' ? el.value : null, \
                       ring: getComputedStyle(el).outlineStyle, \
                       expanded: el.getAttribute('aria-expanded'), ground: getComputedStyle(el).backgroundColor, \
+                      scheme: getComputedStyle(el).colorScheme, \
                       text: el.hasAttribute('data-mako-text') ? el.textContent : null }}; }}) }})"
     );
     let _ = view.evaluate_script_with_callback(&script, move |json| {
