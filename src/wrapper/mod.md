@@ -1523,13 +1523,31 @@ known as soon as the engine has it. The event then goes to the event loop
 as well, saying whether the navigator took the commit for that of a
 navigation the user started.
 
+A commit that is WebKit swapping the page asked for for a blank one (a
+page on a port the engine won't load from, `ViewNavigator::swapped_for`,
+`ui.md`) is a load that failed, though the engine reported no failure:
+after the commit, which main records as any (the blank page is what the
+view shows, and the page before is gone, as in Chrome), the failure is
+sent as a failed load's (`LoadFailed`), so main shows the failed load's
+error page over the blank page, naming the address asked for, with
+Back and Reload as on any failed load's error page (`main.md`, "Refused
+addresses"). It is logged (`blank-swap`). Its kind is `Other`, the
+generic one, with no message of the engine's, since the engine gave
+none: the page says the page couldn't be loaded, and guesses no reason
+from the address.
+
 ```rust
 fn record_page_load(to: &ViewSender, nav: &Rc<RefCell<ViewNavigator>>) -> impl Fn(PageLoadEvent, String) + 'static {
     let (to, nav) = (to.clone(), nav.clone());
     move |event, url| {
         let started = matches!(event, PageLoadEvent::Started);
+        let swapped = if started { nav.borrow().swapped_for(&url) } else { None };
         let user = started && nav.borrow_mut().commit(&url);
         to.send(ViewEvent::PageLoad { started, user, url });
+        if let Some(asked) = swapped {
+            testlog::event!("blank-swap", { "entry": to.key.page, "url": asked });
+            to.send(ViewEvent::LoadFailed { url: asked, kind: ui::Failure::Other, message: String::new() });
+        }
     }
 }
 ```

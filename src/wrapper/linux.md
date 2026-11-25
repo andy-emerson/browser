@@ -516,6 +516,16 @@ handler is connected after the dialogs' (`watch_dialogs`, under
 "Dialogs"), whose own handler, which ends a sign-in box with its load
 (D159) and returns `false`, must run for every failure.
 
+The start of each main-frame load (`load-changed`'s `Started`) gives the
+view's navigator the view's `uri` then: the address asked for when the
+browser asked, though still the page's own when the page sends itself
+somewhere (`ViewNavigator::load_started`, `ui.md`, "A page swapped for a
+blank one", which allows for that): WebKitGTK 2.52.6 starts a page on a
+port it won't load from at that address, then commits `about:blank` with
+no failure (the `refused-port` scenario), and the started address is what
+tells that swap from a page's own `about:blank`. It is the main frame's
+only, as `load-changed` is.
+
 An untrusted view not opened by another has a context of its own, which
 wry makes ephemeral (incognito): its icons are kept in memory only
 (`keep_icons_in_memory`, under "A page's icon"), before it loads
@@ -553,6 +563,12 @@ pub fn build_content(
         keep_icons_in_memory(&view);
     }
     add_anchoring(&view)?;
+    let started = nav.clone();
+    view.webview().connect_load_changed(move |webview, event| {
+        if event == webkit2gtk::LoadEvent::Started {
+            started.borrow_mut().load_started(&webview.uri().unwrap_or_default());
+        }
+    });
     watch_drops(&view, nav);
     watch_dialogs(&view, &container.fixed, trusted);
     view.webview().connect_load_failed(move |_webview, event, uri, error| {

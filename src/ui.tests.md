@@ -5473,6 +5473,69 @@ fn a_failure_ends_only_its_own_loads_mark() {
 }
 ```
 
+A commit of `about:blank` is WebKit's swap of a page for a blank one
+(a page on a port the engine won't load from, `http://localhost:9/`) only
+when the main frame's load started for a real address and no failure of
+that load was reported; it names the address asked for. A page really
+going to `about:blank` (its load started there, with a fragment too), a
+commit with no start seen (a new view's first blank page), a commit of
+the address asked for, or of another (a redirect), a start whose load
+failed (by its address in another form, or by none, as macOS can give),
+a start with no address, and a start at the committed page's own address
+or site (a page sending itself to `about:blank`, whose start WebKitGTK
+gives at the page's own address; a `data:` page by its same address) are
+no swap, while a start at another site, or with only a blank page
+committed, is one; a failure of another load (a
+superseded one) leaves the start, and a commit ends it. This fails if a
+real navigation to `about:blank` is taken for a swap, or a swap is
+missed.
+
+```rust
+#[test]
+fn a_blank_commit_after_a_real_start_with_no_failure_is_a_swap() {
+    let mut n = ViewNavigator::default();
+    assert_eq!(n.swapped_for("about:blank"), None, "nothing started: a new view's first blank page");
+    n.load_started("http://localhost:9/");
+    assert_eq!(n.swapped_for("about:blank"), Some("http://localhost:9/".into()), "the swap");
+    assert_eq!(n.swapped_for("about:blank#x"), Some("http://localhost:9/".into()), "a blank page with a fragment");
+    assert_eq!(n.swapped_for("http://localhost:9/"), None, "the page asked for committed");
+    assert_eq!(n.swapped_for("https://other.example/"), None, "another page committed");
+    n.commit("about:blank");
+    assert_eq!(n.swapped_for("about:blank"), None, "the commit ended the start");
+
+    for real in ["about:blank", "about:blank#top", "about:blank?x"] {
+        n.load_started(real);
+        assert_eq!(n.swapped_for("about:blank"), None, "a real navigation to {real}");
+    }
+    n.load_started("");
+    assert_eq!(n.swapped_for("about:blank"), None, "a start with no address");
+
+    n.load_started("http://LOCALHOST:9");
+    n.failed("http://localhost:9/");
+    assert_eq!(n.swapped_for("about:blank"), None, "the started load failed");
+    n.load_started("http://localhost:9/");
+    n.failed("");
+    assert_eq!(n.swapped_for("about:blank"), None, "a failure with no address ends it");
+    n.load_started("http://localhost:9/");
+    n.failed("https://a.example/slow");
+    assert_eq!(n.swapped_for("about:blank"), Some("http://localhost:9/".into()), "another load's failure");
+
+    n.commit("https://public.test:8443/nav?to=about%3Ablank");
+    n.load_started("https://public.test:8443/nav?to=about%3Ablank");
+    assert_eq!(n.swapped_for("about:blank"), None, "the page's own address: its own navigation to about:blank");
+    n.load_started("https://public.test:8443/pushed");
+    assert_eq!(n.swapped_for("about:blank"), None, "its site (an address it pushed)");
+    n.load_started("https://public.test:9/");
+    assert_eq!(n.swapped_for("about:blank"), Some("https://public.test:9/".into()), "another port is another site");
+    n.commit("data:text/html,x");
+    n.load_started("data:text/html,x");
+    assert_eq!(n.swapped_for("about:blank"), None, "a data: page's own address");
+    n.commit("about:blank");
+    n.load_started("http://localhost:9/");
+    assert_eq!(n.swapped_for("about:blank"), Some("http://localhost:9/".into()), "over a blank page (Reload)");
+}
+```
+
 The bar shows the engine's URL before anything commits, but `about:blank`
 as nothing. After a commit it shows the engine's URL only when that has the
 committed page's origin and no load is under way; otherwise the committed
