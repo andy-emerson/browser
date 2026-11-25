@@ -27139,7 +27139,15 @@ def scenario_favorites():
        nothing (D166: a page has the browser's keys first but the
        reserved ones).
     6. A terminal: Ctrl+D reaches the shell (a `read` at its prompt ends
-       on end of input), and no command is given; the star is greyed."""
+       on end of input), and no command is given; the star is greyed.
+    7. The launcher's cards (M6 T17), from a hand-written list of five
+       untitled favorites (two pages on one site, two files of one name in
+       two folders, the site's root) and a titled one, with no test shell:
+       the Tab order is Terminal, then each favorite's card and its Remove
+       (the page's document order, and no tabindex anywhere in it); each
+       untitled card is named by its address and every card's and every
+       Remove's name is distinct; and Terminal's card names the shell that
+       a terminal made from it says it is ($0), "in ~"."""
     reset_server_log()
     label = "favorites"
     name, in_field = star_button()
@@ -27417,6 +27425,52 @@ def scenario_favorites():
     favs = [e["detail"] for e in ev if e["event"] == "favorite"]
     check(f"{label}: ... and gives no command, stars nothing", b is not None and not commands and not favs, (commands, favs))
     check(f"{label}: nothing was written for the terminal's run", not (data / "favorites.toml").exists())
+
+    # 7. The launcher's cards (M6 T17), with the user's own shell (no test shell).
+    data = WORK / f"favorites-cards-{time.time_ns()}"
+    data.mkdir(parents=True, exist_ok=True)
+    cards = ["https://public.test/a", "https://public.test/b?x=1", "file:///tmp/one/notes.html",
+             "file:///tmp/two/notes.html", "https://public.test/"]
+    (data / "favorites.toml").write_text("version = 1\n" + "".join(f'\n[[favorite]]\nurl = "{u}"\ntitle = ""\n' for u in cards)
+                                         + '\n[[favorite]]\nurl = "https://other.test/"\ntitle = "Other"\n')
+    seen = {}
+
+    def run4(st):
+        if not (window_id() and bar_ready() and handled(st, "bar", {"type": "new"})
+                and logged(is_event("launcher-ready", entry="e1"), "the launcher ready")):
+            return
+        items = launcher_items(st, "cards")
+        seen["items"] = [i for i in items or [] if i.get("view") == "launcher"]
+        t = press_terminal_button(st, "cards terminal")
+        if not (t and logged(is_event("terminal-ready", entry="e1"), "the terminal ready", after=t)):
+            return
+        # The shell's own name for itself ($0, "-bash" for a login shell).
+        xdo("type", "--delay", "40", "printf 'sh-%s-ell\\n' \"${0#-}\"")  # --delay: input pacing, not a wait
+        xdo("key", "Return")
+        seen["screen"] = screen_until(st, lambda s: re.search(r"sh-([A-Za-z0-9_.+/-]+)-ell", s), "the shell to name itself")
+
+    steps_run(None, run4, data_dir=data)
+    items = seen.get("items") or []
+    focusable = [i for i in items if i.get("mako") == LAUNCHER_TERMINAL or str(i.get("mako")).startswith("favorite-")]
+    want = [LAUNCHER_TERMINAL] + [f"favorite-{k}-{n}" for n in range(len(cards) + 1) for k in ("open", "remove")]
+    check(f"{label}: the launcher's Tab order is Terminal, then each favorite and its Remove, in the list's order "
+          "(document order, and no element of the page sets a tabindex)",
+          [i.get("mako") for i in focusable] == want and all(i.get("tabindex") is None for i in items)
+          and "tabindex" not in (ROOT / "assets/launcher/launcher.html").read_text(),
+          [(i.get("mako"), i.get("tabindex")) for i in focusable])
+    names = {i.get("mako"): i.get("name") for i in focusable}
+    opens = [names.get(f"favorite-open-{n}") for n in range(len(cards) + 1)]
+    removes = [names.get(f"favorite-remove-{n}") for n in range(len(cards) + 1)]
+    check(f"{label}: untitled favorites are named by their address, each card and each Remove distinctly",
+          opens[:5] == ["/a public.test", "/b?x=1 public.test", "notes.html /tmp/one", "notes.html /tmp/two",
+                        "public.test https://public.test"]
+          and opens[5] == "Other other.test" and len(set(opens)) == len(opens) and len(set(removes)) == len(removes)
+          and removes[0] == "Remove /a, public.test, from Favorites", (opens, removes))
+    detail = next((i.get("name") for i in items if i.get("mako") == "span#terminal-detail"), None)
+    m = re.search(r"sh-([A-Za-z0-9_.+/-]+)-ell", seen.get("screen") or "")
+    runs = m and Path(m.group(1)).name
+    check(f"{label}: Terminal's card names the shell a terminal made from it runs, in the home folder",
+          bool(runs) and detail == f"{runs} in ~", (detail, runs))
 
 
 

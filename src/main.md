@@ -3373,8 +3373,10 @@ click each. **Start** holds the things it makes, Terminal now, naming the
 shell and the folder it starts in ("zsh in ~"); a kind added later is a card
 there, and none is shown before it is built. **Favorites** holds the starred
 pages (M6 T16), each a card that opens it in the launcher's place, with a
-small control to remove it; with none, a dashed outline says how one is
-added. Every card's face is a small picture of what it opens: Terminal's is
+small control to remove it. A favorite is shown by its title over its
+site; one with no title by its address (its path over its host, a file's
+name over its folder), so no two untitled ones look alike. With none, a dashed outline
+says how one is added. Every card's face is a small picture of what it opens: Terminal's is
 a terminal, in the terminal's own colours, font and cursor; a favorite's is
 a page under a strip standing for the bar, with its site's initial (a
 site's icon is kept only while its page is open, D170, so an initial is
@@ -3382,8 +3384,8 @@ what every favorite can show). Why this layout: the launcher is where
 anything starts, so the things to start come first and look like what they
 start, and a card's place doesn't depend on which kinds exist or how many
 favorites there are. The cards fill as many columns as the lane has room
-for, from a lane of a 600 px window to a wide screen's, in a column no
-wider than 1180 px; every card and remove control is a button, reached
+for, from a 600 px window with the rows pane open (one column) to a
+3440 px screen (eight), in a column no wider than 1180 px; every card and remove control is a button, reached
 by Tab in the order seen and pressed by Enter. Greys only, and no
 favorite's order changes here (no dragging).
 
@@ -6759,7 +6761,10 @@ The `ui-rects` step (below) reads each view's elements with a script of
 the browser's own, not the view's page's (`RECTS`): each element the page
 names, by its `data-mako` or as `<tag>#<id>`, its rectangle as
 `[x, y, width, height]`, whether it can be seen, and its `aria-current`,
-as `log_rects` reads them.
+as `log_rects` reads them; its `tabindex`, if it sets one; and its name
+as the page gives it (`name`): its `aria-label`, or else its text outside
+any child marked `aria-hidden`, which is what a screen reader reads for
+the launcher's cards.
 
 ```rust
 #[cfg(feature = "test-hooks")]
@@ -6767,8 +6772,10 @@ const RECTS: &str = "[...document.querySelectorAll('[data-mako], [id]')].map((el
     const r = el.getBoundingClientRect(); \
     const seen = r.width > 0 && r.height > 0 \
         && el.checkVisibility({ opacityProperty: true, visibilityProperty: true }); \
+    const shown = [...el.childNodes].filter((n) => !(n.nodeType === 1 && n.getAttribute('aria-hidden') === 'true')); \
     return { mako: el.dataset.mako || el.tagName.toLowerCase() + '#' + el.id, rect: [r.x, r.y, r.width, r.height], \
-             visible: seen, current: el.getAttribute('aria-current') }; })";
+             visible: seen, current: el.getAttribute('aria-current'), tabindex: el.getAttribute('tabindex'), \
+             name: el.getAttribute('aria-label') || shown.map((n) => n.textContent.trim()).filter(Boolean).join(' ') }; })";
 ```
 
 `ui-rects` logs these for each of our own views on screen at once (D118):

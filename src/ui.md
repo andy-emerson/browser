@@ -5753,7 +5753,8 @@ impl Ui {
 
 The launcher is sent its state (`LauncherState`) when its page is ready
 and whenever the list changes: the favorites, which it shows each by its
-title, or its site where it has none, with a control to remove it; and
+title, or by its address where it has none (`main.md`, "The launcher"),
+with a control to remove it; and
 for its Terminal card the shell a terminal runs (`shell`, its program's
 name) and the folder it starts in (`folder`, as the bar shows a
 terminal's, `folder_shown`), both main's to find (`main.md`,

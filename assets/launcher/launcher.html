@@ -4,21 +4,25 @@
 <meta charset="utf-8">
 <title>New</title>
 <style>
-/* The launcher (D118, M6 T17), in the bar's greys (assets/chrome/index.html)
-   and two of the terminal's own (assets/terminal/terminal.html): no colour
-   of our own (the colour rule). --page is a page's ground on a favorite's
-   face: white in the light, and in the dark a grey lighter than the
-   launcher's, so a page and the terminal, darkest of all, are told apart.
-   --screen and --screen-text are the terminal's ground and text, the same
-   in both schemes, as the terminal is. */
+/* The launcher's greys (D118, M6 T17; the colour rule: greys only). From
+   the bar (assets/chrome/index.html), the same values in both schemes:
+   --bg, --line, --text, --muted, --hover and --focus, and in the light
+   --page, which is the bar's field (white). From the terminal
+   (assets/terminal/terminal.html): --screen and --screen-text, its ground
+   and text, the same in both schemes, as the terminal is. The launcher's
+   own: --quiet (a favorite's initial and its remove control, lighter than
+   --muted), --strip (the bar's strip on a favorite's face), --dash (the
+   empty list's dashed outline), and in the dark --page, a grey lighter
+   than the launcher's ground rather than the bar's darker field, so a
+   page and the terminal, darkest of all, are told apart. */
 :root {
-  --bg: #f4f4f4; --line: #dcdcdc; --text: #1e1e1e; --muted: #5f5f5f; --quiet: #8a8a8a; --hover: #e8e8e8;
+  --bg: #f4f4f4; --line: #dcdcdc; --text: #1e1e1e; --muted: #5f5f5f; --quiet: #8a8a8a; --hover: #e6e6e6;
   --page: #ffffff; --strip: #ececec; --dash: #c2c2c2; --focus: #5e5e5e;
   --screen: #181818; --screen-text: #dadada;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #242424; --line: #3a3a3a; --text: #ededed; --muted: #a4a4a4; --quiet: #8c8c8c; --hover: #303030;
+    --bg: #242424; --line: #363636; --text: #ededed; --muted: #a4a4a4; --quiet: #8c8c8c; --hover: #333333;
     --page: #2e2e2e; --strip: #383838; --dash: #4c4c4c; --focus: #a4a4a4;
   }
 }
@@ -91,7 +95,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 
     <section aria-labelledby="start-heading">
       <h2 id="start-heading">Start</h2>
-      <ul class="cards">
+      <ul class="cards" aria-labelledby="start-heading">
         <li>
           <button id="terminal" class="card" type="button">
             <span class="face screen" aria-hidden="true"><span id="terminal-face"></span><span class="cursor"></span></span>
@@ -136,16 +140,38 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     return svg;
   };
 
-  // Where a favorite is, for its card's second line: the site's host
-  // without "www.", or "Local file" for a file (the pill's word, D90).
-  const where = (url) => {
+  // A favorite's card: its name, the line under it, and the text its
+  // initial is taken from. A titled favorite is its title over its site
+  // (the host without "www.", or "Local file", the pill's word, D90). An
+  // untitled one is named by its address, so two untitled favorites never
+  // look alike: a page by its path (and query) over its host, or by its
+  // host over its origin at the site's root; a file by its file name over
+  // its folder.
+  const decoded = (text) => {
     try {
-      const u = new URL(url);
-      if (u.protocol === "file:") return "Local file";
-      return u.host.replace(/^www\./, "") || url;
+      return decodeURIComponent(text);
     } catch (_) {
-      return url;
+      return text;
     }
+  };
+  const describe = (f) => {
+    let u;
+    try {
+      u = new URL(f.url);
+    } catch (_) {
+      return { name: f.title || f.url, detail: f.url, from: f.title || f.url };
+    }
+    if (u.protocol === "file:") {
+      const path = decoded(u.pathname);
+      const cut = path.lastIndexOf("/");
+      const file = path.slice(cut + 1) || path;
+      if (f.title) return { name: f.title, detail: "Local file", from: f.title };
+      return { name: file, detail: path.slice(0, cut) || "/", from: file };
+    }
+    const host = u.host.replace(/^www\./, "") || f.url;
+    if (f.title) return { name: f.title, detail: host, from: host };
+    const path = decoded(u.pathname + u.search);
+    return path === "/" ? { name: host, detail: u.origin, from: host } : { name: path, detail: host, from: host };
   };
   const initial = (text) => (text.match(/[\p{L}\p{N}]/u) || [""])[0].toUpperCase();
 
@@ -164,21 +190,20 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   function showFavorites(favorites) {
     document.getElementById("favorites-empty").hidden = favorites.length > 0;
     list.replaceChildren(...favorites.map((f, i) => {
-      const host = where(f.url);
-      const name = f.title || host;
+      const { name, detail, from } = describe(f);
       const open = el("button", "card");
       open.type = "button";
       open.dataset.mako = `favorite-open-${i}`;
       open.title = f.url;
       const face = el("span", "face site");
       face.setAttribute("aria-hidden", "true");
-      face.append(el("span", "initial", initial(host === "Local file" ? name : host)));
-      open.append(face, el("span", "name", name), el("span", "detail", host));
+      face.append(el("span", "initial", initial(from)));
+      open.append(face, el("span", "name", name), el("span", "detail", detail));
       open.addEventListener("click", () => send({ type: "open-favorite", url: f.url }));
       const remove = el("button", "remove");
       remove.type = "button";
       remove.dataset.mako = `favorite-remove-${i}`;
-      remove.setAttribute("aria-label", `Remove ${name} from Favorites`);
+      remove.setAttribute("aria-label", `Remove ${name}, ${detail}, from Favorites`);
       remove.title = "Remove from Favorites";
       remove.append(icon("M6 6l12 12M18 6L6 18"));
       remove.addEventListener("click", () => send({ type: "remove-favorite", url: f.url }));
