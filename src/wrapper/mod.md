@@ -1352,7 +1352,9 @@ numbered there is numbered afresh in the folder the file is saved to
 (`numbered`): wry gave "name (k).ext" only because "name.ext" and "name
 (1).ext" to "name (k-1).ext" were all in its folder (it tries them in
 turn), so a name of that shape whose forerunners are all there is taken
-for wry's numbering of "name.ext", and any other name is the site's own.
+for wry's numbering of "name.ext", and any other name is the site's
+own: wry writes its number with no leading zero, so "name (01).ext" is
+the site's.
 wry puts the number before the suggested name's first dot, and the part
 before that dot has none, so the number sits before the first dot of
 the name wry gave. A name that isn't UTF-8 is left as it is. A site
@@ -1366,7 +1368,7 @@ fn unnumbered(wry_folder: &Path, name: &OsStr) -> OsString {
     let Some(text) = name.to_str() else { return name.to_os_string() };
     let (stem, ext) = text.split_once('.').map_or((text, String::new()), |(s, e)| (s, format!(".{e}")));
     let Some((base, n)) = stem.strip_suffix(')').and_then(|s| s.rsplit_once(" (")) else { return name.to_os_string() };
-    let Some(k) = n.parse::<u32>().ok().filter(|k| *k >= 1 && n.bytes().all(|b| b.is_ascii_digit())) else {
+    let Some(k) = n.parse::<u32>().ok().filter(|k| *k >= 1 && !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit())) else {
         return name.to_os_string();
     };
     let forerunner = |i: u32| if i == 0 { format!("{base}{ext}") } else { format!("{base} ({i}){ext}") };

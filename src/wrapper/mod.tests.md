@@ -340,6 +340,24 @@ fn a_name_numbered_in_the_system_folder_is_numbered_afresh_in_the_chosen_one() {
 }
 ```
 
+wry writes its number as a plain count, with no leading zero, so a name
+whose number starts with one is the site's, even with the name and the
+lower numbers all in wry's folder (`file.bin` there): `file (01).bin`
+is kept as it is. This fails if a zero-led number is taken for wry's.
+
+```rust
+#[test]
+fn a_number_with_a_leading_zero_is_the_sites_own() {
+    let wry = Folder::with("wry-zero", &["file.bin", "file (1).bin", "file (2).bin"]);
+    let empty = Folder::with("chosen-zero", &[]);
+    for name in ["file (01).bin", "file (02).bin", "file (00).bin", "file (0).bin"] {
+        let mut path = wry.0.join(name);
+        assert!(placed(&mut path, Some(&wry.0), &empty.0));
+        assert_eq!(path, empty.0.join(name), "{name}");
+    }
+}
+```
+
 ## The kept sign-ins
 
 The rule both systems share (`KeptSignIns`, R1, D167), with a stand-in
