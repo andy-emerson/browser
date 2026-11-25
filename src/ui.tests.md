@@ -8782,8 +8782,11 @@ Mac (⌘P, ⌘F, ⌘G, ⇧⌘G, ⌘E for Use Selection for Find, ⌘= for Zoom I
 Ctrl+Shift+G, Ctrl+=, Ctrl+- and Ctrl+0), where Use selection for find
 has none. T9's Settings… is ⌘, on the Mac (every Mac app's) and Ctrl+,
 on Linux (M5 part 2 T9b's brief). Add to / Remove from Favorites (M6
-T16) is ⌘D and Ctrl+D, Safari's, Chrome's and Firefox's. This fails if
-any key is other than these.
+T16) is ⌘D and Ctrl+D, Safari's, Chrome's and Firefox's. M6 T36's: Show
+History ⌘Y (Safari's) and Ctrl+H (Firefox's and Chrome's), Show
+Favorites ⌥⌘B (Safari's Show Bookmarks) and Ctrl+B (Firefox's bookmarks
+sidebar), Add Lane to Favorites ⇧⌘D and Ctrl+Shift+D (Chrome's and
+Firefox's Bookmark All Tabs). This fails if any key is other than these.
 
 ```rust
 #[test]
@@ -8813,6 +8816,9 @@ fn each_command_has_its_key_on_each_system() {
         (ActualSize, k(c('0'), "ctrl")),
         (Settings, k(c(','), "ctrl")),
         (ToggleFavorite, k(c('d'), "ctrl")),
+        (ShowHistory, k(c('h'), "ctrl")),
+        (ShowFavorites, k(c('b'), "ctrl")),
+        (ToggleLaneFavorite, k(c('d'), "ctrl+shift")),
     ];
     let mac = [
         (NewRow, k(c('t'), "cmd")),
@@ -8838,6 +8844,9 @@ fn each_command_has_its_key_on_each_system() {
         (ActualSize, k(c('0'), "cmd")),
         (Settings, k(c(','), "cmd")),
         (ToggleFavorite, k(c('d'), "cmd")),
+        (ShowHistory, k(c('y'), "cmd")),
+        (ShowFavorites, k(c('b'), "cmd+alt")),
+        (ToggleLaneFavorite, k(c('d'), "cmd+shift")),
     ];
     assert_eq!(mac.len(), Command::ALL.len() - 2, "the menus' own two items have no key (T9)");
     assert_eq!(linux.len(), Command::ALL.len() - 3, "nor has Use selection for find on Linux");
@@ -9187,7 +9196,8 @@ the Mac: File (New row, Reopen closed row, Open address, Close row,
 Print…), Edit (Find…, Find Next, Find Previous, Use Selection for Find,
 after the Mac's own editing items), View (the rows pane, Downloads,
 Reload, Stop, Zoom In, Zoom Out, Actual Size), History (Back, Forward,
-Home, Add to Favorites (M6 T16), Clear Browsing Data…), Window (Next and Previous row) and Help
+Home; Show History and Show Favorites, M6 T36; Add to Favorites, M6 T16,
+and Add Lane to Favorites, T36; Clear Browsing Data…), Window (Next and Previous row) and Help
 (Settings… and Keyboard Shortcuts, Linux; the Mac's Settings… is the
 app menu's, `APP_MENU`, T9b). Linux's ☰ menu holds the same items in the same
 groups, each a section of the one menu, with no separator inside a
@@ -9214,7 +9224,7 @@ fn the_menus_are_d180s_on_each_system() {
             ("File", vec![NewRow, ReopenClosedRow, OpenAddress, CloseRow, Print]),
             ("Edit", vec![Find, FindNext, FindPrevious, UseSelectionForFind]),
             ("View", vec![ToggleRows, ShowDownloads, Reload, Stop, ZoomIn, ZoomOut, ActualSize]),
-            ("History", vec![Back, Forward, Home, ToggleFavorite, ClearBrowsingData]),
+            ("History", vec![Back, Forward, Home, ShowHistory, ShowFavorites, ToggleFavorite, ToggleLaneFavorite, ClearBrowsingData]),
             ("Window", vec![NextRow, PreviousRow]),
             ("Help", vec![KeyboardShortcuts]),
         ]
@@ -9225,7 +9235,7 @@ fn the_menus_are_d180s_on_each_system() {
             ("File", vec![NewRow, ReopenClosedRow, OpenAddress, CloseRow, Print]),
             ("Edit", vec![Find, FindNext, FindPrevious]),
             ("View", vec![ToggleRows, ShowDownloads, Reload, Stop, ZoomIn, ZoomOut, ActualSize]),
-            ("History", vec![Back, Forward, Home, ToggleFavorite, ClearBrowsingData]),
+            ("History", vec![Back, Forward, Home, ShowHistory, ShowFavorites, ToggleFavorite, ToggleLaneFavorite, ClearBrowsingData]),
             ("Window", vec![NextRow, PreviousRow]),
             ("Help", vec![Settings, KeyboardShortcuts]),
         ]
@@ -9364,7 +9374,11 @@ fn the_shortcuts_list_every_key_from_the_bindings() {
             assert!(!k.title.is_empty());
         }
         let launcher: Vec<Command> = s.viewers[1].keys.iter().map(|k| k.command).collect();
-        assert_eq!(launcher, [Settings, NewRow, ReopenClosedRow, OpenAddress, CloseRow, ToggleRows, ShowDownloads, Home, NextRow, PreviousRow], "{system:?}");
+        assert_eq!(
+            launcher,
+            [Settings, NewRow, ReopenClosedRow, OpenAddress, CloseRow, ToggleRows, ShowDownloads, Home, ShowHistory, ShowFavorites, NextRow, PreviousRow],
+            "{system:?}"
+        );
         let terminal: Vec<Command> = s.viewers[2].keys.iter().map(|k| k.command).collect();
         match system {
             System::Linux => {
@@ -9375,7 +9389,10 @@ fn the_shortcuts_list_every_key_from_the_bindings() {
                 let page = s.viewers[0].keys.iter().find(|k| k.command == NextRow).map(|k| k.key.as_str());
                 assert_eq!(page, Some("Ctrl+Tab or Ctrl+Page Down"));
             }
-            System::Mac => assert_eq!(terminal, [Settings, NewRow, ReopenClosedRow, OpenAddress, CloseRow, ToggleRows, ShowDownloads, Home]),
+            System::Mac => assert_eq!(
+                terminal,
+                [Settings, NewRow, ReopenClosedRow, OpenAddress, CloseRow, ToggleRows, ShowDownloads, Home, ShowHistory, ShowFavorites]
+            ),
         }
         let ctrl = |c: char| key_label(system, Chord { key: Key::Char(c), mods: Mods { ctrl: true, ..Mods::default() } });
         let shell: Vec<&str> = s.shell.iter().map(|k| k.key.as_str()).collect();
@@ -9394,7 +9411,8 @@ One rule says which commands can act on each kind of viewer at all
 Shortcuts window's lists come from it (T9a's review, round 1: the
 shortcuts had filters of their own): a command that can't act on the
 launcher or a terminal is greyed while it is active, whatever else holds
-(Add to Favorites, M6 T16, acts on a web page only),
+(Add to Favorites, M6 T16, and Add Lane to Favorites, T36, act on a web
+page only),
 and a viewer's shortcuts are exactly the commands with a key that reaches
 the browser there (`routed`) and that can act on it. On the launcher,
 not what acts on a web page only (Home can: with an address as home it
@@ -9409,6 +9427,7 @@ fn the_greying_and_the_shortcuts_follow_one_rule() {
     use Command::*;
     let web = [
         Reload, Stop, Back, Forward, Print, Find, FindNext, FindPrevious, UseSelectionForFind, ZoomIn, ZoomOut, ActualSize, ToggleFavorite,
+        ToggleLaneFavorite,
     ];
     for system in [System::Linux, System::Mac] {
         for c in Command::ALL {
@@ -9542,7 +9561,7 @@ view under it moves.
 #[test]
 fn the_menu_drops_from_its_button_and_the_panels_over_the_page() {
     assert_eq!(BUTTON_STEP, 38, "a 34 px button and the bar's 4 px gap (index.html)");
-    assert_eq!(menu_height(), 2 * MENU_PADDING + 24 * MENU_ROW + 5 * MENU_SEPARATOR, "24 items in 6 sections");
+    assert_eq!(menu_height(), 2 * MENU_PADDING + 27 * MENU_ROW + 5 * MENU_SEPARATOR, "27 items in 6 sections");
     let menu = |w: u32, h: u32| Rect {
         x: w - DOWNLOADS_INSET - MENU_WIDTH,
         y: BAR_HEIGHT,
@@ -9688,14 +9707,17 @@ only with something shown, and Home not on the launcher; Reopen only
 with a page to reopen; Next and Previous only with a row to go to among
 the rows the pane draws (a collapsed section's hidden rows don't count,
 from outside it or from its selected row drawn under its header), and, on the Mac, not in a terminal (whose key they are then); New row, Open
-address, the rows pane, the downloads and Settings… (T9b) always. This fails if an item
+address, the rows pane, the downloads and Settings… (T9b) always, and
+Show History and Show Favorites (M6 T36); Add Lane to Favorites only on
+a lane of two or three web pages (under "The favorites"). This fails if an item
 is enabled where it does nothing, or greyed where it acts.
 
 ```rust
 #[test]
 fn an_item_is_greyed_where_it_does_not_apply() {
     use Command::*;
-    let always: HashSet<Command> = [NewRow, OpenAddress, ToggleRows, ShowDownloads, ClearBrowsingData, KeyboardShortcuts, Settings].into();
+    let always: HashSet<Command> =
+        [NewRow, OpenAddress, ToggleRows, ShowDownloads, ClearBrowsingData, KeyboardShortcuts, Settings, ShowHistory, ShowFavorites].into();
     let mut ui = sample_ui();
     assert_eq!(enabled(&ui, System::Mac), always.iter().copied().chain([NextRow, PreviousRow]).collect(), "nothing shown");
 
@@ -11267,23 +11289,55 @@ fn favorites_are_added_removed_and_toggled_by_their_address() {
 
 ### The file's text
 
-The list is written as its version and one `[[favorite]]` table each,
-in order, and read back as it was; an empty list is the version alone.
-This fails if the round trip loses a favorite, its title or its place.
+The list is written as its version, 2, and one `[[favorite]]` table
+each, in order, a one-page favorite as its `url` and `title`, a lane as
+its `[[favorite.page]]` tables (M6 T36), and read back as it was; an
+empty list is the version alone. This fails if the round trip loses a
+favorite, a page of a lane, a title or a place.
 
 ```rust
 #[test]
 fn the_favorites_file_round_trips() {
     let mut f = Favorites::default();
     assert_eq!(Favorites::from_toml(&f.to_toml()), Ok(Favorites::default()));
-    assert_eq!(f.to_toml().trim(), "version = 1");
+    assert_eq!(f.to_toml().trim(), "version = 2");
     f.add("https://b.example/", "B \"quoted\"");
+    let lane = [("https://l1.example/".to_string(), "L1".to_string()), ("file:///tmp/l2.html".to_string(), String::new())];
+    assert_eq!(f.toggle_lane(&lane), Some(true));
     f.add("https://a.example/", "A");
     let text = f.to_toml();
-    assert!(text.starts_with("version = 1\n"), "{text}");
-    assert_eq!(text.matches("[[favorite]]").count(), 2, "{text}");
-    assert!(text.find("b.example").unwrap() < text.find("a.example").unwrap(), "in the list's order");
+    assert!(text.starts_with("version = 2\n"), "{text}");
+    assert_eq!(text.matches("[[favorite]]").count(), 3, "{text}");
+    assert_eq!(text.matches("[[favorite.page]]").count(), 2, "{text}");
+    assert!(text.find("b.example").unwrap() < text.find("l1.example").unwrap(), "in the list's order");
+    assert!(text.find("l2.html").unwrap() < text.find("a.example").unwrap(), "in the list's order");
     assert_eq!(Favorites::from_toml(&text), Ok(f));
+}
+```
+
+A version-1 file (M6 T16's, one-page favorites only) is read as it was
+written, each a one-page favorite in its order; the next save writes
+version 2, which reads back the same. This fails if an old file is
+refused, or loses a favorite.
+
+```rust
+#[test]
+fn a_version_1_favorites_file_is_read() {
+    let v1 = "version = 1\n\n[[favorite]]\nurl = \"https://a.example/\"\ntitle = \"A\"\n\n[[favorite]]\nurl = \"file:///tmp/b.html\"\ntitle = \"\"\n";
+    let f = Favorites::from_toml(v1).expect("an old file reads");
+    assert_eq!(
+        f.list(),
+        [
+            Favorite { url: "https://a.example/".into(), title: "A".into() },
+            Favorite { url: "file:///tmp/b.html".into(), title: String::new() },
+        ]
+    );
+    assert_eq!(f.entries().len(), 2);
+    let v2 = f.to_toml();
+    assert!(v2.starts_with("version = 2\n") && !v2.contains("[[favorite.page]]"), "{v2}");
+    assert_eq!(Favorites::from_toml(&v2), Ok(f));
+    assert!(Favorites::from_toml("version = 1\n[[favorite]]\n[[favorite.page]]\nurl = \"https://a.example/\"\ntitle = \"\"\n").is_err(),
+        "version 1 has no lanes");
 }
 ```
 
@@ -11292,17 +11346,35 @@ version, a key the format doesn't have (at the top or in a favorite), a
 favorite missing its title, an address that can't be starred or isn't in
 its starred form, or one address twice. This fails if a file edited by
 hand to hold a `javascript:` address, or anything else the list can't
-hold, is read.
+hold, is read. A lane (version 2) is damaged with one page or four, with
+a `url` or `title` of its own beside its pages, with a page that can't
+be starred, or twice; a page and a lane of it, or two lanes of the same
+pages in two orders, are not twice.
 
 ```rust
 #[test]
 fn a_favorites_file_the_list_cant_hold_is_damaged() {
     let fav = |url: &str| format!("version = 1\n[[favorite]]\nurl = \"{url}\"\ntitle = \"t\"\n");
-    assert!(Favorites::from_toml(&fav("https://a.example/")).is_ok(), "control");
+    let lane = |urls: &[&str]| {
+        urls.iter().fold("\n[[favorite]]\n".to_string(), |s, u| format!("{s}[[favorite.page]]\nurl = \"{u}\"\ntitle = \"t\"\n"))
+    };
+    let (a, b) = ("https://a.example/", "https://b.example/");
+    assert!(Favorites::from_toml(&fav(a)).is_ok(), "control");
+    let both = format!("version = 2\n{}{}{}", fav(a).replace("version = 1\n", ""), lane(&[a, b]), lane(&[b, a]));
+    assert_eq!(Favorites::from_toml(&both).map(|f| f.entries().len()), Ok(3), "control: a page and its lanes are three");
     for bad in [
         "not toml [".to_string(),
         "[[favorite]]\nurl = \"https://a.example/\"\ntitle = \"\"\n".to_string(),
-        "version = 2\n".to_string(),
+        "version = 3\n".to_string(),
+        format!("version = 2\n{}", lane(&[a])),
+        format!("version = 2\n{}", lane(&[a, b, a, b])),
+        format!("version = 2\n{}", lane(&[a, "javascript:alert(1)"])),
+        format!("version = 2\n{}", lane(&[a, "https://b.example/#f"])),
+        format!("version = 2\n{}{}", lane(&[a, b]), lane(&[a, b])),
+        format!("version = 2\n{}", lane(&[a, b]).replace("[[favorite]]\n", "[[favorite]]\nurl = \"https://a.example/\"\n")),
+        format!("version = 2\n{}", lane(&[a, b]).replace("[[favorite]]\n", "[[favorite]]\ntitle = \"x\"\n")),
+        format!("version = 2\n{}", lane(&[a, b]).replacen("title = \"t\"\n", "title = \"t\"\nzoom = 1.0\n", 1)),
+        "version = 2\n[[favorite]]\nurl = \"https://a.example/\"\n".to_string(),
         "version = 1\nextra = 1\n".to_string(),
         "version = 1\n[[favorite]]\nurl = \"https://a.example/\"\ntitle = \"\"\norder = 1\n".to_string(),
         "version = 1\n[[favorite]]\nurl = \"https://a.example/\"\n".to_string(),
@@ -11558,5 +11630,503 @@ fn the_favorites_messages_are_closed_and_their_addresses_checked() {
     }
     assert_eq!(parse(r#"{"type":"open-favorite","url":"https://a.example/"}"#), None, "not the bar's");
     assert_eq!(parse_pane(r#"{"type":"remove-favorite","url":"https://a.example/"}"#), None, "not the pane's");
+}
+```
+
+## The pane's tabs (M6 T36)
+
+These check the pane's three tabs (`ui.md`, "The pane's History and
+Favorites tabs", the Human's ruling of 2026-11-25): the tab kept over a
+restart, favorites that are whole lanes, a lane opened from an item, the
+history kept in memory, its items by day, the days' and times' words,
+the filter, the paging, what the pane is sent, removing items, and the
+tabs' messages.
+
+`at` is a time in Unix seconds from a date and a time in UTC, for the
+tests to write days by (`rfc3339`'s inverse, `unix_of`, through a TOML
+date-time).
+
+```rust
+fn at(when: &str) -> u64 {
+    let t: toml::value::Datetime = when.parse().expect("a TOML date-time");
+    unix_of(&t).expect("a full date-time")
+}
+```
+
+### The tab is kept over a restart
+
+The navigator's file keeps the tab shown (`tab`, left out while it is
+Open), and a relaunch shows it (the Human's ruling: nothing changes over
+a restart); a tab that isn't one of the three reads as Open, the rest of
+the file kept; a trial of the rows keeps it too. This fails if the tab is
+lost, or a bad one costs the rows.
+
+```rust
+#[test]
+fn the_tab_is_saved_and_read_back() {
+    let mut n = Navigator::from_rows(vec![row("e2", page("e1", Kind::Page), None), row("e4", page("e3", Kind::Terminal), None)]);
+    assert_eq!(n.tab(), Tab::Open);
+    assert!(!n.to_toml().contains("tab ="), "Open is left out");
+    assert!(n.set_tab(Tab::History));
+    assert!(!n.set_tab(Tab::History), "no change");
+    let text = n.to_toml();
+    assert!(text.contains("tab = \"history\""), "{text}");
+    let back = Navigator::from_toml(&text).expect("reads");
+    assert_eq!(back.tab(), Tab::History);
+    assert_eq!(back.rows().len(), n.rows().len());
+    assert_eq!(n.trial().tab(), Tab::History);
+    for bad in ["tab = \"downloads\"", "tab = 3", "tab = { x = 1 }"] {
+        let odd = text.replace("tab = \"history\"", bad);
+        let read = Navigator::from_toml(&odd).unwrap_or_else(|e| panic!("{bad}: {e:?}"));
+        assert_eq!(read.tab(), Tab::Open, "{bad}");
+        assert_eq!(read.rows().len(), n.rows().len(), "{bad}: the rows kept");
+    }
+    n.set_tab(Tab::Favorites);
+    assert_eq!(Navigator::from_toml(&n.to_toml()).unwrap().tab(), Tab::Favorites);
+}
+```
+
+### Favorites that are lanes
+
+A lane of two or three pages that can be starred is one favorite,
+toggled whole, by its addresses in their starred form and in their
+order; a page alone, a lane of four, or a lane holding an address that
+can't be starred is none. A lane and a page of it are two favorites:
+the star's toggle and the launcher's list leave lanes alone. `find`,
+`remove_entry` and `move_entry` name any favorite by its addresses; a
+place past the end is the end. This fails if a lane is a page's
+favorite, or a lane's order is lost.
+
+```rust
+#[test]
+fn a_lane_is_one_favorite_of_its_pages_in_order() {
+    let pages = |urls: &[&str]| -> Vec<(String, String)> { urls.iter().map(|u| (u.to_string(), format!("T {u}"))).collect() };
+    let urls = |list: &[&str]| -> Vec<String> { list.iter().map(|u| u.to_string()).collect() };
+    let (a, b, c) = ("https://a.example/", "https://b.example/x#frag", "file:///tmp/c.html");
+    let mut f = Favorites::default();
+    assert!(f.add(a, "A"));
+    assert_eq!(f.toggle_lane(&pages(&[a])), None, "a page alone is the star's");
+    assert_eq!(f.toggle_lane(&pages(&[a, b, c, a])), None, "four pages");
+    assert_eq!(f.toggle_lane(&pages(&[a, "about:blank"])), None, "a page that can't be starred");
+    assert_eq!(f.toggle_lane(&pages(&[a, b])), Some(true));
+    assert_eq!(f.entries().len(), 2);
+    let lane = urls(&[a, "https://b.example/x"]);
+    assert!(f.contains_lane(&lane));
+    assert!(f.contains_lane(&urls(&[a, b])), "the fragment is dropped");
+    assert!(!f.contains_lane(&urls(&["https://b.example/x", a])), "another order is another lane");
+    assert!(!f.contains_lane(&urls(&[a])), "a page is no lane");
+    assert_eq!(f.find(&lane).map(|e| e.iter().map(|p| p.title.as_str()).collect::<Vec<_>>()), Some(vec!["T https://a.example/", "T https://b.example/x#frag"]));
+    assert_eq!(f.list(), [Favorite { url: a.into(), title: "A".into() }], "the launcher's list is the one-page favorites");
+    assert!(f.contains(a), "the page is still its own favorite");
+    assert_eq!(f.toggle(a, "A"), Some(false), "the star takes off the page, not the lane");
+    assert!(f.contains_lane(&lane));
+    assert_eq!(f.toggle_lane(&pages(&[a, b, c])), Some(true), "three is another lane");
+    assert!(f.add(c, "C"));
+    let order = |f: &Favorites| f.entries().iter().map(|e| e.len()).collect::<Vec<_>>();
+    assert_eq!(order(&f), [2, 3, 1]);
+    assert!(f.move_entry(&urls(&[c]), 0));
+    assert_eq!(order(&f), [1, 2, 3]);
+    assert!(f.move_entry(&lane, 9), "past the end is the end");
+    assert_eq!(order(&f), [1, 3, 2]);
+    assert!(!f.move_entry(&lane, 2), "already there");
+    assert!(!f.move_entry(&urls(&[b]), 0), "not in the list");
+    assert!(f.remove_entry(&lane));
+    assert!(!f.remove_entry(&lane));
+    assert_eq!(f.toggle_lane(&pages(&[a, b, c])), Some(false), "toggled off");
+    assert_eq!(order(&f), [1]);
+}
+```
+
+Add Lane to Favorites (`Ui::toggle_lane_favorite`) stars the selected
+lane, all its pages, each with the title it reported at its address, and
+its menu item says so, and Remove Lane from Favorites once it is one; on
+a lane of one, a lane holding a terminal, or nothing selected, it is
+greyed and does nothing. This fails if a lane is starred without one of
+its pages, or the item disagrees with the list.
+
+```rust
+#[test]
+fn the_selected_lane_is_starred_whole() {
+    let mut ui = sample_ui();
+    let item = |ui: &Ui| items(ui, System::Linux)[&Command::ToggleLaneFavorite].clone();
+    assert!(!item(&ui).enabled, "nothing selected");
+    assert_eq!(ui.toggle_lane_favorite(), None);
+    assert!(ui.rows.select("r4"));
+    assert!(!item(&ui).enabled, "a lane of one is the star's");
+    assert!(ui.rows.select("r2"));
+    ui.title_seen("e1");
+    assert!(item(&ui).enabled);
+    assert_eq!(item(&ui).title, "Add Lane to Favorites");
+    let lane = vec!["https://e1.example/".to_string(), "https://e2.example/".to_string()];
+    assert_eq!(ui.toggle_lane_favorite(), Some((lane.clone(), true)));
+    let titles: Vec<&str> = ui.favorites.find(&lane).unwrap().iter().map(|f| f.title.as_str()).collect();
+    assert_eq!(titles, ["e1", ""], "e2 reported no title at its address");
+    assert_eq!(item(&ui).title, "Remove Lane from Favorites");
+    assert!(ui.favorites.list().is_empty(), "no one-page favorite");
+    assert_eq!(ui.toggle_lane_favorite(), Some((lane, false)));
+    assert!(ui.favorites.entries().is_empty());
+
+    let mut mixed = Ui::new(Navigator::from_rows(vec![row("x1", page("x2", Kind::Page), Some(page("x3", Kind::Terminal)))]), String::new());
+    assert!(mixed.rows.select("x1"));
+    assert!(!items(&mixed, System::Mac)[&Command::ToggleLaneFavorite].enabled, "a lane holding a terminal");
+    assert_eq!(mixed.toggle_lane_favorite(), None);
+}
+```
+
+### An item opens as a new lane
+
+`fill` makes New's launcher the item's lane: its first address in the
+launcher's place and the others after it in the same row, a new lane
+placed as New places one and selected, never an open lane replaced; at
+most three pages; only a launcher, and only with an address. This fails
+if an item replaces a lane, or a favorite lane opens as lanes of one.
+
+```rust
+#[test]
+fn an_item_opens_as_one_new_lane() {
+    let mut n = sample();
+    assert!(n.select("r4"));
+    let before = n.rows().len();
+    let id = n.new_launcher();
+    let urls: Vec<String> = ["https://a.example/", "https://b.example/", "https://c.example/", "https://d.example/"].iter().map(|u| u.to_string()).collect();
+    assert!(n.fill(&id, &urls[..3]));
+    assert_eq!(n.rows().len(), before + 1, "one new lane");
+    let row = n.rows().into_iter().find(|r| r.pages[0].id == id).unwrap().clone();
+    assert_eq!(n.selected(), Some(row.id.as_str()), "selected, as New's is");
+    assert_eq!(row.pages.iter().map(|p| p.url.as_str()).collect::<Vec<_>>(), &urls[..3]);
+    assert!(row.pages.iter().all(|p| p.kind == Kind::Page && p.title.is_empty()));
+    assert_eq!(n.focused_page().map(|p| p.id.as_str()), Some(id.as_str()), "the first page has the focus");
+    assert_eq!(n.page("p2").map(|p| p.url.as_str()), Some("https://p2.example/"), "the lane that was shown is as it was");
+    assert!(!n.fill(&id, &urls), "a web page now, not a launcher");
+    assert!(!n.fill("p2", &urls), "never an open page");
+    let id = n.new_launcher();
+    assert!(!n.fill(&id, &[]), "no address");
+    assert!(n.fill(&id, &urls), "four given");
+    assert_eq!(n.rows().into_iter().find(|r| r.pages[0].id == id).unwrap().pages.len(), MAX_PAGES, "three taken");
+}
+```
+
+### The history is kept in memory
+
+The visits the file holds are read at launch, with their titles and
+times, in the file's order, and each visit written since is kept too;
+`clear` empties the list as it removes the file. A damaged file's visits
+aren't read. `unix_of` is `rfc3339`'s inverse, and reads an offset
+date-time other than UTC by its offset. This fails if the History tab
+could miss a visit written, or show one cleared.
+
+```rust
+#[test]
+fn the_visits_are_read_at_launch_and_kept_as_written() {
+    let dir = folder("history-kept");
+    let text = format!(
+        "version = 1\n\n[[visit]]\nurl = \"https://a.example/\"\ntitle = \"A\"\ntime = {}\n\n[[visit]]\nurl = \"file:///tmp/b.html\"\ntime = 2026-11-24T10:00:00+01:00\n",
+        rfc3339(1_795_428_930)
+    );
+    std::fs::write(dir.join("history.toml"), &text).unwrap();
+    let (mut history, aside) = History::open(&dir);
+    assert!(aside.is_none());
+    assert_eq!(
+        history.visits(),
+        [
+            Visit { url: "https://a.example/".into(), title: Some("A".into()), at: 1_795_428_930 },
+            Visit { url: "file:///tmp/b.html".into(), title: None, at: at("2026-11-24T09:00:00Z") },
+        ]
+    );
+    assert!(matches!(history.commit("e1", "https://c.example/", true, 1_795_500_000), Appended::Nothing));
+    assert_eq!(history.visits().len(), 2, "a visit waiting isn't shown yet");
+    assert!(matches!(history.title("e1", "C"), Appended::Written(_)));
+    assert_eq!(history.visits().last(), Some(&Visit { url: "https://c.example/".into(), title: Some("C".into()), at: 1_795_500_000 }));
+    history.clear().unwrap();
+    assert!(history.visits().is_empty());
+    for secs in [0, 951_868_799, 4_107_542_400, 1_795_428_930] {
+        assert_eq!(at(&rfc3339(secs)), secs);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let dir = folder("history-kept-damaged");
+    std::fs::write(dir.join("history.toml"), "version = 1\n[[visit]]\nurl = \"https://a.example/\"\n").unwrap();
+    let (history, aside) = History::open(&dir);
+    assert!(aside.is_some() && history.visits().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+```
+
+### A history item is an address on a day
+
+The visits are listed newest first, one item per address per local day:
+the last visit's time, and the title of the last that has one. A day is
+the user's, by the offset given: a visit at 23:30 UTC is the next day
+two hours east of UTC. Two visits in one second keep the file's order,
+the later first. This fails if a reload makes a second line, two days'
+visits make one, or the day is UTC's rather than the user's.
+
+```rust
+#[test]
+fn the_history_is_one_item_per_address_per_day_newest_first() {
+    let v = |url: &str, title: Option<&str>, when: &str| Visit { url: url.into(), title: title.map(str::to_string), at: at(when) };
+    let visits = [
+        v("https://a.example/", Some("A old"), "2026-11-23T09:00:00Z"),
+        v("https://a.example/", Some("A"), "2026-11-24T09:00:00Z"),
+        v("https://a.example/", None, "2026-11-24T10:00:00Z"),
+        v("https://b.example/", Some("B"), "2026-11-24T23:30:00Z"),
+        v("https://c.example/", Some("C"), "2026-11-24T23:30:00Z"),
+    ];
+    let utc = |_: u64| 0;
+    let items = history_items(&visits, &utc);
+    let shown: Vec<(&str, Option<&str>, i64)> = items.iter().map(|i| (i.url, i.title, i.day)).collect();
+    let day = |d: &str| local_day(at(&format!("{d}T12:00:00Z")), 0);
+    assert_eq!(
+        shown,
+        [
+            ("https://c.example/", Some("C"), day("2026-11-24")),
+            ("https://b.example/", Some("B"), day("2026-11-24")),
+            ("https://a.example/", Some("A"), day("2026-11-24")),
+            ("https://a.example/", Some("A old"), day("2026-11-23")),
+        ]
+    );
+    assert_eq!(items[2].at, at("2026-11-24T10:00:00Z"), "the last visit's time, the title of the last that has one");
+    let east = |_: u64| 2 * 3_600;
+    let items = history_items(&visits, &east);
+    assert_eq!(items[0].day, day("2026-11-25"), "23:30 UTC is the next day two hours east");
+    assert_eq!(local_day(0, -7_200), -1, "the epoch, two hours west, is the day before");
+}
+```
+
+### Days and times in words
+
+A day is "Today", "Yesterday", or its weekday, day and month, with the
+year when it isn't this year's; a day after today is a date. A time is
+the local hour and minute on the 24-hour clock. This fails if a weekday
+or a month is off, or the year shows for this year.
+
+```rust
+#[test]
+fn days_and_times_are_written_for_people() {
+    let day = |d: &str| local_day(at(&format!("{d}T12:00:00Z")), 0);
+    let today = day("2026-11-25");
+    assert_eq!(day_label(today, today), "Today");
+    assert_eq!(day_label(day("2026-11-24"), today), "Yesterday");
+    assert_eq!(day_label(day("2026-11-23"), today), "Monday 23 November");
+    assert_eq!(day_label(day("2026-01-01"), today), "Thursday 1 January");
+    assert_eq!(day_label(day("2025-12-31"), today), "Wednesday 31 December 2025");
+    assert_eq!(day_label(day("2024-02-29"), today), "Thursday 29 February 2024");
+    assert_eq!(day_label(day("2026-11-27"), today), "Friday 27 November", "after today: a date");
+    assert_eq!(day_label(0, 0), "Today");
+    assert_eq!(day_label(0, 2), "Thursday 1 January");
+    assert_eq!(day_label(0, 400), "Thursday 1 January 1970");
+    assert_eq!(clock_time(at("2026-11-25T14:05:59Z"), 0), "14:05");
+    assert_eq!(clock_time(at("2026-11-25T23:30:00Z"), 3_600), "00:30");
+    assert_eq!(clock_time(at("2026-11-25T00:15:00Z"), -3_600), "23:15");
+}
+```
+
+### The filter
+
+Each word of the filter must be in the item's titles or addresses,
+ignoring case; an empty filter matches all. This fails if one word is
+enough, or case matters.
+
+```rust
+#[test]
+fn every_word_of_the_filter_is_matched() {
+    assert!(matches("", &["anything"]));
+    assert!(matches("  ", &[]));
+    assert!(matches("DOCS rust", &["https://doc.rust-lang.org/", "Rust Docs"]));
+    assert!(matches("lang docs", &["https://doc.rust-lang.org/", "Rust Docs"]), "words in either text");
+    assert!(!matches("docs python", &["https://doc.rust-lang.org/", "Rust Docs"]));
+    assert!(matches("É", &["é"]), "case beyond ASCII");
+}
+```
+
+### What the pane is sent for each tab
+
+The pane's state says the tab, and carries the Favorites tab's list on
+that tab only, and never the history's, which main adds. The history's
+list is the items that match the filter, by day, each day headed, at
+most `HISTORY_PAGE` items and `more` while there are more; Show more
+adds a page; a new filter starts again at one page and says how many
+items the whole history has. A history item's pill is its title (or its
+address), its host and time; a page open at the same address lends its
+icon from memory, and a page not open has none. The favorites' list
+is in the user's order, each with its addresses and a pill per page,
+and filtered on all of a lane's pages. This fails if a long history is
+sent whole, a list goes to the wrong tab, or an icon is shown that no
+open page holds.
+
+```rust
+#[test]
+fn each_tab_is_sent_its_own_list() {
+    let mut ui = sample_ui();
+    let state = ui.pane(|_| false);
+    assert_eq!((state.tab, state.history.is_none(), state.favorites.is_none()), (Tab::Open, true, true));
+    ui.favorites.add("https://p2.example/", "P2");
+    assert_eq!(ui.favorites.toggle_lane(&[("https://e1.example/".into(), "E1".into()), ("https://e2.example/".into(), "E2".into())]), Some(true));
+    assert!(ui.rows.set_tab(Tab::Favorites));
+    let f = ui.pane(|_| false).favorites.expect("the Favorites tab's list");
+    assert_eq!(f.total, 2);
+    assert_eq!(f.items.iter().map(|i| i.urls.len()).collect::<Vec<_>>(), [1, 2]);
+    assert_eq!(f.items[1].pages[0], PaneItemPage { title: "E1".into(), detail: "e1.example".into(), icon: String::new() });
+    assert!(ui.set_filter(Tab::Favorites, "e2"));
+    let f = ui.favorites_pane();
+    assert_eq!((f.items.len(), f.items[0].urls.len(), f.filter.as_str()), (1, 2, "e2"), "a lane matches on any of its pages");
+    assert!(!ui.set_filter(Tab::Open, "x"), "the Open tab has no filter");
+
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\nrest";
+    assert!(ui.set_icon("e1", Some(PNG)));
+    let f = ui.favorites_pane();
+    assert!(f.items[0].pages[0].icon.starts_with("data:image/png;base64,"), "an open page's icon, from memory");
+    assert!(f.items[0].pages[1].icon.is_empty(), "e2 has none");
+
+    assert!(ui.rows.set_tab(Tab::History));
+    assert!(ui.pane(|_| false).history.is_none(), "main adds the history");
+    let base = at("2026-11-25T08:00:00Z");
+    let mut visits: Vec<Visit> =
+        (0..250).map(|n| Visit { url: format!("https://site{n}.example/"), title: None, at: base + n as u64 * 60 }).collect();
+    visits.push(Visit { url: "https://e1.example/#top".into(), title: Some("E1 page".into()), at: base - 86_400 });
+    let utc = |_: u64| 0;
+    let now = at("2026-11-25T18:00:00Z");
+    let h = ui.history_pane(&visits, now, &utc);
+    assert_eq!((h.total, h.more), (251, true));
+    assert_eq!(h.days.len(), 1);
+    assert_eq!((h.days[0].label.as_str(), h.days[0].items.len()), ("Today", HISTORY_PAGE));
+    assert_eq!(h.days[0].items[0].url, "https://site249.example/", "newest first");
+    assert_eq!(
+        h.days[0].items[0].page,
+        PaneItemPage { title: "https://site249.example/".into(), detail: "site249.example · 12:09".into(), icon: String::new() },
+        "no title: the address; the host and the time"
+    );
+    ui.more_history();
+    ui.more_history();
+    let h = ui.history_pane(&visits, now, &utc);
+    assert!(!h.more);
+    assert_eq!(h.days.iter().map(|d| d.label.as_str()).collect::<Vec<_>>(), ["Today", "Yesterday"]);
+    let e1 = &h.days[1].items[0];
+    assert_eq!(e1.page.title, "E1 page");
+    assert!(e1.page.icon.starts_with("data:image/png;base64,"), "e1 is open at that address, the fragment aside");
+    assert_eq!(e1.day, local_day(base - 86_400, 0), "named by its day, for the pane's messages");
+    assert!(ui.set_filter(Tab::History, "site1"));
+    let h = ui.history_pane(&visits, now, &utc);
+    let shown: usize = h.days.iter().map(|d| d.items.len()).sum();
+    assert_eq!((shown, h.more, h.total, h.filter.as_str()), (HISTORY_PAGE, true, 251, "site1"), "a new filter starts at one page again");
+    assert!(ui.set_filter(Tab::History, "nothing matches this"));
+    let h = ui.history_pane(&visits, now, &utc);
+    assert!(h.days.is_empty() && !h.more && h.total == 251);
+}
+```
+
+### Removing a history item
+
+`remove` takes off every visit to the address on the local day named,
+and a visit of it still waiting, and writes the visits left over the
+file whole, which reads back as those; another day's visit to it stays;
+an item not there changes nothing and writes nothing. With recording off
+(a damaged file that couldn't be moved aside) nothing is written. This
+fails if a removed visit comes back after a restart, or another day's
+goes.
+
+```rust
+#[test]
+fn a_history_item_is_removed_from_the_file() {
+    let dir = folder("history-remove");
+    let (mut history, _) = History::open(&dir);
+    let utc = |_: u64| 0;
+    for (n, (url, when)) in [
+        ("https://a.example/", "2026-11-24T09:00:00Z"),
+        ("https://a.example/", "2026-11-25T09:00:00Z"),
+        ("https://b.example/", "2026-11-25T09:30:00Z"),
+        ("https://a.example/", "2026-11-25T10:00:00Z"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        history.commit(&format!("e{n}"), url, true, at(when));
+        assert!(matches!(history.end(&format!("e{n}")), Appended::Written(_)));
+    }
+    history.commit("e9", "https://a.example/", true, at("2026-11-25T11:00:00Z"));
+    let today = local_day(at("2026-11-25T12:00:00Z"), 0);
+    assert!(matches!(history.remove("https://c.example/", today, &utc), Saved::Unchanged));
+    assert!(matches!(history.remove("https://a.example/", today, &utc), Saved::Written));
+    let left = |h: &History| h.visits().iter().map(|v| (v.url.clone(), rfc3339(v.at))).collect::<Vec<_>>();
+    let want = vec![
+        ("https://a.example/".to_string(), "2026-11-24T09:00:00Z".to_string()),
+        ("https://b.example/".to_string(), "2026-11-25T09:30:00Z".to_string()),
+    ];
+    assert_eq!(left(&history), want);
+    assert!(matches!(history.end("e9"), Appended::Nothing), "the visit waiting went with it");
+    let (again, aside) = History::open(&dir);
+    assert!(aside.is_none(), "the file written is a history this browser reads");
+    assert_eq!(left(&again), want, "read back without them");
+    assert!(hist_text(&dir).unwrap().starts_with("version = 1\n"));
+    assert!(matches!(history.remove("https://b.example/", today, &utc), Saved::Written));
+    assert!(matches!(history.remove("https://a.example/", today - 1, &utc), Saved::Written));
+    assert!(history.visits().is_empty());
+    assert_eq!(hist_text(&dir).unwrap().trim(), "version = 1");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+```
+
+### The tabs' messages
+
+The tabs' messages are closed as the pane's others are: a tab by its
+name; a filter only for History or Favorites, within the title's length
+and with no control character; a history item by an address the history
+records and its day; a favorite by one to three addresses in their
+starred form; no field beside their own; a drop of a favorite numbered
+as a lane's drop is. A preview can't name one. This fails if a message
+can carry a `javascript:` address, an unbounded or multi-line filter, or
+a field it doesn't have.
+
+```rust
+#[test]
+fn the_tabs_messages_are_closed() {
+    let ok = |raw: &str| parse_pane(raw).unwrap_or_else(|| panic!("{raw}"));
+    assert_eq!(ok(r#"{"type":"show-tab","tab":"history"}"#), PaneMessage::ShowTab { tab: Tab::History });
+    assert_eq!(parse_pane_numbered(r#"{"type":"show-tab","tab":"open","seq":4}"#), Some((PaneMessage::ShowTab { tab: Tab::Open }, Some(4))));
+    assert_eq!(ok(r#"{"type":"filter","tab":"favorites","text":"rust docs"}"#), PaneMessage::Filter { tab: Tab::Favorites, text: "rust docs".into() });
+    assert_eq!(ok(r#"{"type":"more-history"}"#), PaneMessage::MoreHistory {});
+    assert_eq!(ok(r#"{"type":"open-history","url":"file:///tmp/a.html"}"#), PaneMessage::OpenHistory { url: "file:///tmp/a.html".into() });
+    assert_eq!(
+        ok(r#"{"type":"remove-history","url":"https://a.example/#x","day":20417}"#),
+        PaneMessage::RemoveHistory { url: "https://a.example/#x".into(), day: 20417 }
+    );
+    let urls = vec!["https://a.example/".to_string(), "https://b.example/".to_string()];
+    assert_eq!(ok(r#"{"type":"open-favorite","urls":["https://a.example/","https://b.example/"]}"#), PaneMessage::OpenFavorite { urls: urls.clone() });
+    assert_eq!(ok(r#"{"type":"remove-favorite","urls":["https://a.example/"]}"#), PaneMessage::RemoveFavorite { urls: urls[..1].to_vec() });
+    assert_eq!(
+        parse_pane_numbered(r#"{"type":"move-favorite","urls":["https://a.example/","https://b.example/"],"at":0,"seq":7}"#),
+        Some((PaneMessage::MoveFavorite { urls, at: 0 }, Some(7)))
+    );
+    let long = "x".repeat(MAX_TITLE_CHARS + 1);
+    let long_url = format!("https://a.example/{}", "a".repeat(MAX_URL));
+    for raw in [
+        r#"{"type":"show-tab","tab":"settings"}"#.to_string(),
+        r#"{"type":"show-tab"}"#.to_string(),
+        r#"{"type":"show-tab","tab":"open","row":"e1"}"#.to_string(),
+        r#"{"type":"filter","tab":"open","text":"x"}"#.to_string(),
+        r#"{"type":"filter","tab":"history","text":"two\nlines"}"#.to_string(),
+        format!(r#"{{"type":"filter","tab":"history","text":"{long}"}}"#),
+        r#"{"type":"filter","tab":"history"}"#.to_string(),
+        r#"{"type":"more-history","n":2}"#.to_string(),
+        r#"{"type":"open-history","url":"javascript:alert(1)"}"#.to_string(),
+        r#"{"type":"open-history","url":"about:blank"}"#.to_string(),
+        format!(r#"{{"type":"open-history","url":"{long_url}"}}"#),
+        r#"{"type":"remove-history","url":"https://a.example/"}"#.to_string(),
+        r#"{"type":"remove-history","url":"https://a.example/","day":"today"}"#.to_string(),
+        r#"{"type":"open-favorite","urls":[]}"#.to_string(),
+        r#"{"type":"open-favorite","urls":["https://a.example/#f"]}"#.to_string(),
+        r#"{"type":"open-favorite","urls":["data:text/html,x"]}"#.to_string(),
+        r#"{"type":"open-favorite","urls":["a","b","c","d"]}"#.to_string(),
+        r#"{"type":"open-favorite","urls":["https://a.example/","https://a.example/","https://a.example/","https://a.example/"]}"#.to_string(),
+        r#"{"type":"open-favorite","url":"https://a.example/"}"#.to_string(),
+        r#"{"type":"remove-favorite","urls":["javascript:alert(1)"]}"#.to_string(),
+        r#"{"type":"move-favorite","urls":["https://a.example/"]}"#.to_string(),
+        r#"{"type":"move-favorite","urls":["https://a.example/"],"at":-1}"#.to_string(),
+        r#"{"type":"preview","drop":{"type":"move-favorite","urls":["https://a.example/"],"at":0}}"#.to_string(),
+    ] {
+        assert_eq!(parse_pane(&raw), None, "{raw}");
+    }
+    assert_eq!(parse(r#"{"type":"show-tab","tab":"history"}"#), None, "not the bar's");
+    assert_eq!(parse_launcher(r#"{"type":"open-favorite","urls":["https://a.example/"]}"#), None, "not the launcher's");
 }
 ```
