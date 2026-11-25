@@ -10434,11 +10434,24 @@ fn the_toggle_stars_the_focused_page_with_its_own_title() {
 }
 ```
 
+The launcher's Terminal card names the shell by its program's file name.
+This fails if the path is shown, or a bare name is lost.
+
+```rust
+#[test]
+fn a_shell_is_named_by_its_programs_file_name() {
+    assert_eq!(shell_shown("/bin/zsh"), "zsh");
+    assert_eq!(shell_shown("/usr/local/bin/fish"), "fish");
+    assert_eq!(shell_shown("bash"), "bash");
+    assert_eq!(shell_shown(""), "");
+}
+```
+
 A launcher's ask is done only for an address in the list
 (`Ui::favorite_asked`): opening one answers it, removing one takes it
 off; an address not in the list, though well formed (it passed
 `parse_launcher`), opens nothing and removes nothing. The launcher's
-state is the list. This fails if a launcher can open or change anything
+state holds the list. This fails if a launcher can open or change anything
 outside the list.
 
 ```rust
@@ -10453,7 +10466,14 @@ fn a_launcher_acts_only_on_a_favorite_in_the_list() {
     assert_eq!(ui.favorites.list().len(), 1, "nothing removed");
     assert_eq!(ui.favorite_asked(&LauncherMessage::Terminal {}), None);
     assert_eq!(ui.favorite_asked(&open("https://a.example/")), Some(Asked::Open("https://a.example/".into())));
-    assert_eq!(ui.launcher(), LauncherState { favorites: vec![Favorite { url: "https://a.example/".into(), title: "A".into() }] });
+    assert_eq!(
+        ui.launcher("zsh", "~"),
+        LauncherState {
+            favorites: vec![Favorite { url: "https://a.example/".into(), title: "A".into() }],
+            shell: "zsh".into(),
+            folder: "~".into()
+        }
+    );
     assert_eq!(ui.favorite_asked(&remove("https://a.example/")), Some(Asked::Removed));
     assert!(ui.favorites.list().is_empty());
     assert_eq!(ui.favorite_asked(&open("https://a.example/")), None, "gone, so not opened");

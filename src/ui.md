@@ -5878,23 +5878,37 @@ impl Ui {
 }
 ```
 
-The launcher is sent the list (`LauncherState`) when its page is ready
-and whenever the list changes, and shows each favorite by its title, or
-its address where it has none, with a control to remove it. It only
-shows it: what it may ask is `open-favorite` and `remove-favorite`,
-naming a favorite by its address (under "The messages from the trusted
-views").
+The launcher is sent its state (`LauncherState`) when its page is ready
+and whenever the list changes: the favorites, which it shows each by its
+title, or by its address where it has none (`main.md`, "The launcher"),
+with a control to remove it; and
+for its Terminal card the shell a terminal runs (`shell`, its program's
+name) and the folder it starts in (`folder`, as the bar shows a
+terminal's, `folder_shown`), both main's to find (`main.md`,
+`push_launcher`). It only shows them: what it may ask is
+`open-favorite` and `remove-favorite`, naming a favorite by its address
+(under "The messages from the trusted views").
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LauncherState {
     pub favorites: Vec<Favorite>,
+    pub shell: String,
+    pub folder: String,
 }
 
 impl Ui {
-    pub fn launcher(&self) -> LauncherState {
-        LauncherState { favorites: self.favorites.list.clone() }
+    pub fn launcher(&self, shell: &str, folder: &str) -> LauncherState {
+        LauncherState { favorites: self.favorites.list.clone(), shell: shell.to_string(), folder: folder.to_string() }
     }
+}
+```
+
+A shell is named by its program's file name: `/bin/zsh` is `zsh`.
+
+```rust
+pub fn shell_shown(program: &str) -> String {
+    std::path::Path::new(program).file_name().map_or_else(|| program.to_string(), |n| n.to_string_lossy().into_owned())
 }
 ```
 
