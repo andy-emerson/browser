@@ -1679,6 +1679,7 @@ type OnCommand = Rc<dyn Fn(Command)>;
 struct Keys {
     marked: RefCell<Vec<(glib::WeakRef<gtk::Widget>, Holder)>>,
     on: RefCell<Option<OnCommand>>,
+    sent: RefCell<std::collections::VecDeque<(KeySeen, glib::WeakRef<gtk::Widget>)>>,
 }
 
 impl Keys {
@@ -1727,17 +1728,32 @@ terminal's page, or a web page, hears of it.
 
 ```rust
 fn take_keys(window: &Window, keys: Rc<Keys>) {
-    window.gtk_window().connect_key_press_event(move |w, event| {
-        let Some(chord) = chord_of(event.keyval(), event.hardware_keycode(), event.state()) else {
-            return glib::Propagation::Proceed;
-        };
-        let holder = keys.holder_of(w.focused_widget().as_ref());
-        if let Some((command, Route::Now)) = mako::ui::routed(System::Linux, holder, chord) {
-            keys.send(command);
-            glib::Propagation::Stop
-        } else {
-            glib::Propagation::Proceed
+    let released = keys.clone();
+    window.gtk_window().connect_key_release_event(move |w, event| {
+        let seen = KeySeen::of(event, true);
+        match released.pass(w.focused_widget(), event, seen) {
+            Pass::HandedBack => return glib::Propagation::Stop,
+            Pass::First => released.remember(w.focused_widget(), seen),
+            Pass::Second => {}
         }
+        glib::Propagation::Proceed
+    });
+    window.gtk_window().connect_key_press_event(move |w, event| {
+        let seen = KeySeen::of(event, false);
+        let pass = keys.pass(w.focused_widget(), event, seen);
+        if pass == Pass::HandedBack {
+            return glib::Propagation::Stop;
+        }
+        let route = chord_of(event.keyval(), event.hardware_keycode(), event.state())
+            .and_then(|chord| mako::ui::routed(System::Linux, keys.holder_of(w.focused_widget().as_ref()), chord));
+        if let Some((command, Route::Now)) = route {
+            keys.send(command);
+            return glib::Propagation::Stop;
+        }
+        if pass == Pass::First {
+            keys.remember(w.focused_widget(), seen);
+        }
+        glib::Propagation::Proceed
     });
 }
 ```
@@ -1770,6 +1786,91 @@ fn keys_after_page(view: &WebView, keys: Rc<Keys>) {
         }
         Some(command.is_some().to_value())
     });
+}
+```
+
+WebKitGTK's second pass of a key has a flaw the browser must make up
+for. The view marks itself to let the next key it is given go by (its
+`shouldForwardNextKeyEvent`, one flag for presses and releases: from
+memory of WebKit's code; the behaviour is what the `find-late-key`
+scenario shows) and gives the key to GTK again, which hands it to whatever has the focus
+*then*. If the keyboard moved between the key and the page's answer, as
+it does when a key opens a panel and the page answers late (a busy
+machine), another view gets that key and the view's flag stays set: the
+next key the user gives that view is let go by, and never reaches its
+page. Seen in the `find` scenario under CPU load: Ctrl+J in the find bar,
+whose Ctrl the bar's page answered only after J had opened the
+downloads panel and given it the keyboard; once the panel closed, the
+Escape that should close the find bar was lost (M6 T31).
+
+So each key the window passes on to a web view is remembered with that
+view (`KeySeen`: whether it is a release, its time, its key and its
+modifiers, which WebKit's copy keeps), and when the same key comes
+round again (its second pass) while another widget has the focus, it is
+given to the view it was first given to (`gtk_widget_event`), which
+uses its flag on it, and nothing else gets it. Its second pass is then
+as it would have been with the keyboard kept: a key the page didn't
+take reaches the view's own handlers after WebKit's (`keys_after_page`).
+The second pass with the focus where it was goes on as before
+(`Pass::Second`), and isn't remembered again. A key the
+page took never comes round, so only the last few are remembered
+(`KEYS_REMEMBERED`). Logged (`key-handed-back`) with the key's name.
+
+```rust
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct KeySeen {
+    release: bool,
+    time: u32,
+    keycode: u16,
+    keyval: u32,
+    state: u32,
+}
+
+const KEYS_REMEMBERED: usize = 32;
+
+impl KeySeen {
+    fn of(event: &gdk::EventKey, release: bool) -> KeySeen {
+        KeySeen {
+            release,
+            time: event.time(),
+            keycode: event.hardware_keycode(),
+            keyval: *event.keyval(),
+            state: event.state().bits(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pass {
+    First,
+    Second,
+    HandedBack,
+}
+
+impl Keys {
+    fn pass(&self, focus: Option<gtk::Widget>, event: &gdk::EventKey, seen: KeySeen) -> Pass {
+        let first = {
+            let mut sent = self.sent.borrow_mut();
+            let Some(i) = sent.iter().position(|(k, _)| *k == seen) else { return Pass::First };
+            sent.remove(i).and_then(|(_, view)| view.upgrade())
+        };
+        let Some(first) = first.filter(|f| Some(f) != focus.as_ref()) else {
+            return Pass::Second;
+        };
+        crate::testlog::event!("key-handed-back", { "key": event.keyval().name().map(|n| n.to_string()), "release": seen.release });
+        first.event(event);
+        Pass::HandedBack
+    }
+
+    fn remember(&self, focus: Option<gtk::Widget>, seen: KeySeen) {
+        if let Some(view) = focus.filter(|f| f.is::<webkit2gtk::WebView>()) {
+            let mut sent = self.sent.borrow_mut();
+            if sent.len() == KEYS_REMEMBERED {
+                sent.pop_front();
+            }
+            sent.push_back((seen, view.downgrade()));
+        }
+    }
 }
 ```
 

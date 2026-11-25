@@ -72,9 +72,11 @@ svg { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width:
     // The find bar's state: the text searched and what the bar says
     // (ui::FindState::status). The field keeps what the user is typing:
     // it is set only when the text comes from elsewhere (Use Selection
-    // for Find).
+    // for Find, or this page new), which `fill` says (ui::FindView). The
+    // state sent for a search can come after the next key has changed
+    // the field, and its text would then undo that key.
     find(state) {
-      if (field.value !== state.text) field.value = state.text;
+      if (state.fill && field.value !== state.text) field.value = state.text;
       $("status").textContent = state.status;
     },
     // The bar opened or asked for again (Find…): the field takes the

@@ -8280,19 +8280,27 @@ impl FindState {
 }
 ```
 
-What the find bar's page is sent (`window.mako.find`): the text and
-what the bar says. Strings only, so it can't fail to serialize.
+What the find bar's page is sent (`window.mako.find`): the text, what
+the bar says, and whether its field is to be set to the text (`fill`).
+The field is the user's while they type: each change is sent as a search,
+and the state sent back for it can come after the next key has changed
+the field (a busy machine: the field said "app", a late "ap" put it back,
+and "apple" was found as "aple"). So the field is set only where the text
+comes from elsewhere than the field (Use Selection for Find, or the bar's
+page new and asking for its state); every other state sent leaves it
+as the user has it. Strings and a flag, so it can't fail to serialize.
 
 ```rust
 #[derive(Debug, Serialize)]
 pub struct FindView {
     pub text: String,
     pub status: String,
+    pub fill: bool,
 }
 
 impl FindState {
-    pub fn view(&self) -> FindView {
-        FindView { text: self.text.clone(), status: self.status() }
+    pub fn view(&self, fill: bool) -> FindView {
+        FindView { text: self.text.clone(), status: self.status(), fill }
     }
 }
 ```
