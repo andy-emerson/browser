@@ -4597,6 +4597,118 @@ fn a_failed_loads_page_says_what_happened() {
 }
 ```
 
+The pill over an error page (`error_pill`) is titled with the host of the
+error page's address, with its port when the address names one, and its
+detail is the error page's heading, for each kind the error page shows:
+each failed load's, the refused port's (the generic failure's), and each
+refused address's. A default port is not written; an international name
+reads in its ASCII form, as the pill's detail line gives a host; a
+username and password are never part of it. An address with no host, or
+a `file:` one, is the title whole, as the error page shows it, made safe
+as it is there, and cut to a title's length. This fails if a kind's
+detail isn't its heading, a port is lost or a default one added, the
+title shows anything but the host for an address with one, or a long
+address isn't cut.
+
+```rust
+#[test]
+fn the_pill_over_an_error_page_names_its_host_and_kind() {
+    let failed = |url: &str, kind| error_pill(&load_refusal(url, kind, "what the engine said"));
+    let pill = |title: &str, detail: &str| ErrorPill { title: title.into(), detail: detail.into() };
+    let cases = [
+        (Failure::Blocked, "https://public.test:8443/ub-unlisted.html", "public.test:8443", "This page was blocked"),
+        (Failure::BadCertificate, "https://bad.test:8443/lf-cert", "bad.test:8443", "This connection isn't private"),
+        (Failure::CantConnect, "https://public.test:8444/lf-refused", "public.test:8444", "This site can't be reached"),
+        (Failure::HostNotFound, "https://no-such-host.test/lf-host", "no-such-host.test", "This site can't be reached"),
+        (Failure::Other, "http://localhost:9/", "localhost:9", "This page couldn't be loaded"),
+        (Failure::Other, "https://example.com:443/a", "example.com", "This page couldn't be loaded"),
+        (Failure::CantConnect, "http://[::1]:9/", "[::1]:9", "This site can't be reached"),
+        (Failure::CantConnect, "https://b\u{fc}cher.example/", "xn--bcher-kva.example", "This site can't be reached"),
+        (Failure::Other, "file:///home/me/gone.html", "file:///home/me/gone.html", "This page couldn't be loaded"),
+    ];
+    for (kind, url, title, detail) in cases {
+        assert_eq!(failed(url, kind), pill(title, detail), "{kind:?} at {url}");
+    }
+    let refused = |input: &str, why| error_pill(&refusal(input, why));
+    assert_eq!(refused("  hello world ", Refused::NotAnAddress), pill("hello world", "This isn't an address"));
+    assert_eq!(refused("", Refused::NotAnAddress), pill("", "This isn't an address"));
+    assert_eq!(
+        refused("https://user:pw@bank.example/", Refused::Policy(crate::viewer::Reason::Credentials)),
+        pill("bank.example", "This address was refused"),
+    );
+    assert_eq!(
+        refused("http://example.com", Refused::Policy(crate::viewer::Reason::PlainHttp)),
+        pill("example.com", "This address was refused"),
+    );
+    assert_eq!(refused("data:text/html,x", Refused::FromPage), pill("data:text/html,x", "This link was refused"));
+    assert_eq!(refused("abc\u{202E}def", Refused::NotAnAddress).title, "abc%E2%80%AEdef");
+    let long = "x".repeat(MAX_URL);
+    assert_eq!(refused(&long, Refused::NotAnAddress).title.chars().count(), MAX_TITLE_CHARS);
+}
+```
+
+While main keeps a page's error pill (`set_error`), the pane is sent the
+pill's title and detail for that page, whatever its kind, and no icon,
+and every other page as it was; taking it off (the error page gone, by
+Back, a Reload that loads or a new address) sends the page's own title,
+host and icon again, unchanged by the error page. Each answer says
+whether the pane's state changed. The empty view's error page (the
+empty id) and a page the rows don't have get no pill, and a page that
+closes takes its pill with it. This fails if the page under an error
+page shows its own title, host or icon while it shows (one site's title
+or icon beside another's address), or if its own don't come back.
+
+```rust
+#[test]
+fn a_page_under_an_error_page_shows_its_pill_until_it_goes() {
+    let pills = |ui: &Ui| -> Vec<(String, String, String, String)> {
+        ui.pane(|_| true)
+            .rows
+            .iter()
+            .flat_map(|r| &r.pages)
+            .map(|p| (p.id.clone(), p.title.clone(), p.detail.clone(), p.icon.clone()))
+            .collect()
+    };
+    let mut ui = Ui::new(three(), String::new());
+    assert!(ui.rows.set_url("a1", "https://bank.example/"));
+    assert!(ui.rows.set_title("a1", "Bank"));
+    assert!(ui.set_icon("a1", Some(PNG)));
+    let before = pills(&ui);
+    let own = before.iter().find(|p| p.0 == "a1").cloned().expect("a1 is sent");
+    assert_eq!((own.1.as_str(), own.2.as_str(), own.3.as_str()), ("Bank", "bank.example", icon_url(PNG).as_str()));
+    let error = error_pill(&load_refusal("https://evil.example:8443/", Failure::CantConnect, ""));
+    assert!(ui.set_error("a1", Some(error.clone())), "the error page's pill changes the state");
+    for p in pills(&ui) {
+        let want = if p.0 == "a1" {
+            ("a1".to_string(), "evil.example:8443".to_string(), "This site can't be reached".to_string(), String::new())
+        } else {
+            before.iter().find(|b| b.0 == p.0).cloned().expect("the same pages")
+        };
+        assert_eq!(p, want, "{}", want.0);
+    }
+    assert!(!ui.set_error("a1", Some(error.clone())), "the same pill again changes nothing");
+    assert!(ui.rows.set_title("a1", "Bank again"), "the page under it may change");
+    assert_eq!(pills(&ui).iter().find(|p| p.0 == "a1").map(|p| p.1.clone()).as_deref(), Some("evil.example:8443"));
+    assert!(ui.set_error("a1", None), "the error page gone changes the state");
+    assert_eq!(pills(&ui).iter().find(|p| p.0 == "a1").cloned(), Some((
+        "a1".to_string(), "Bank again".to_string(), "bank.example".to_string(), icon_url(PNG),
+    )), "its own title, host and icon come back");
+    assert!(!ui.set_error("a1", None), "none again changes nothing");
+
+    assert!(!ui.set_error("", Some(error.clone())), "the empty view's error page has no pill");
+    assert!(!ui.set_error("nowhere", Some(error.clone())), "nor a page the rows don't have");
+    assert!(ui.set_error("b1", Some(error.clone())));
+    assert!(ui.rows.close("b1"));
+    assert!(pills(&ui).iter().all(|p| p.0 != "b1"), "a closed page's pill is sent with no row");
+
+    let mut ui = Ui::new(sample(), String::new());
+    let refused = error_pill(&refusal("hello", Refused::NotAnAddress));
+    assert!(ui.set_error("p1", Some(refused)), "over a terminal too");
+    let p1 = ui.pane(|_| true).rows.iter().flat_map(|r| r.pages.clone()).find(|p| p.id == "p1").expect("p1 is sent");
+    assert_eq!((p1.title.as_str(), p1.detail.as_str()), ("hello", "This isn't an address"));
+}
+```
+
 The one decision for every way an address comes from the user (M5 Q26):
 `user_address` is what the launcher's drop, the bar's drop and an
 address typed all go through (`main.md`). Where the engine shows no

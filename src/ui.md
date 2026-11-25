@@ -3015,7 +3015,9 @@ running, which the pane shows as a dot, whether it is the active
 viewer (`active`, D176: the selected row's focused page), whose pill the
 pane marks in a row of two or three, and its `icon` (D170): the icon its
 view last reported, as a `data:` address of a PNG (`icon_url`), or empty
-for none, when the pane draws its placeholder.
+for none, when the pane draws its placeholder. A page shown under an
+error page is sent the error page's pill instead (`error_pill`, under "A
+load that failed"), with no icon.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -3298,6 +3300,54 @@ pub fn load_refusal(url: &str, kind: Failure, message: &str) -> Refusal {
 }
 ```
 
+### The pill over an error page
+
+While an error page shows in a page's place, the page's pill in the pane
+reads as the error page does, as Chrome's tab does over its own error
+page (the Human, 2026-11-24): its title is where the load was going and
+its detail what happened. The title is the host of the address on the
+error page, with its port when the address names one (`localhost:9`,
+`public.test:8443`), as the url parser writes it (an international name
+in its ASCII form, as the pill's detail line gives any page's host). An
+address with no host, or a `file:` one, is shown whole, as the error page
+shows it (text typed that isn't an address, a `data:` link refused, a
+local file that failed), cut to a title's length. The detail is the error
+page's heading, its kind in the error page's own words: "This page was
+blocked", "This connection isn't private", "This site can't be reached"
+(both no connection and an unknown host, as the error page's heading
+reads for both), "This page couldn't be loaded" (any other failure, and
+a page WebKit swapped for a blank one), "This isn't an address", "This
+address was refused" and "This link was refused". Nothing in it comes
+from a page or from the engine's message.
+
+So the pill never shows one site's title beside another's address: the
+bar's field holds the error page's address while it shows (`main.md`,
+"Refused addresses"), and the pill names the same place. For the same
+reason it shows no icon: the page under it may be another site's. When
+the error page goes (Back, a Reload that loads, a new address taken, a
+commit under a failed load's) the pill is the page's own again. The
+empty view's error page has no pill: it has no row.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ErrorPill {
+    pub title: String,
+    pub detail: String,
+}
+
+pub fn error_pill(refusal: &Refusal) -> ErrorPill {
+    let title = match Url::parse(&refusal.address) {
+        Ok(u) if u.scheme() != "file" => match (u.host_str(), u.port()) {
+            (Some(host), Some(port)) => format!("{host}:{port}"),
+            (Some(host), None) => host.to_string(),
+            (None, _) => refusal.address.clone(),
+        },
+        _ => refusal.address.clone(),
+    };
+    ErrorPill { title: bounded_title(&title), detail: refusal.heading.to_string() }
+}
+```
+
 `refuses_folder` says whether an address the user asked for is a
 folder the engine would show nothing for: a `file:` URL naming a folder
 on disk, where the platform's engine loads no folder (`loads_folders`
@@ -3399,6 +3449,8 @@ bar's state are computed with:
   while it is open, the downloads panel shows it (`downloads_panel`).
 - `icons`, each page's icon (D170) as the pane is sent it, by page id: in
   memory only, for as long as the page's view keeps it (`set_icon`).
+- `errors`, the pill of each page shown under an error page (`ErrorPill`),
+  by page id, for as long as main shows the error page (`set_error`).
 - `popup`, which of the ☰ menu, Clear Browsing Data… and Keyboard
   Shortcuts is open, if one is (D180; `open_popup`, under "The keys").
 - `settings`, what the user set in the Settings window (D180, D198,
@@ -3442,6 +3494,7 @@ pub struct Ui {
     notice_open: bool,
     pub find: FindBar,
     icons: std::collections::HashMap<String, String>,
+    errors: std::collections::HashMap<String, ErrorPill>,
     popup: Option<Popup>,
     pub settings: Settings,
     pub favorites: Favorites,
@@ -3463,6 +3516,7 @@ impl Ui {
             notice_open: false,
             find: FindBar::default(),
             icons: std::collections::HashMap::new(),
+            errors: std::collections::HashMap::new(),
             popup: None,
             settings: Settings::default(),
             favorites: Favorites::default(),
@@ -3822,6 +3876,9 @@ its detail, the second line, where a web page shows its host, says what
 kind of thing it is, "Launcher", as "Terminal" and "Local file" do (D90;
 M5's Q17, as the Human ruled it). Both follow its kind, not its page's
 title. Each page's icon is the one `set_icon` last kept for it, or none.
+A page main shows an error page for is sent the error page's pill
+instead, whatever its kind: its title and detail, and no icon
+(`set_error`, below; "The pill over an error page").
 
 `set_icon` keeps a page's icon, as its view reported it (D170), or with
 none (`None`: the view reported none, or the view is gone) takes it off,
@@ -3835,6 +3892,20 @@ the rows don't have: the pane is never sent an address of another kind.
 An icon left for a page whose row then closes is sent with no row, so
 the pane never shows it.
 
+`set_error` keeps the pill of a page main shows an error page for
+(`error_pill`), or with none takes it off when the error page goes, and
+says whether the pane's state changed, as `set_icon` does. A pill for a
+page the rows don't have is not kept: the empty view's error page (the
+empty id) has none. While it is kept, the pane is sent it as the page's
+title and detail, and no icon; the page's own title, address and icon
+are kept as they were, so they are sent again once it is taken off.
+Main alone takes a pill off, when its error page goes (`clear_refusal`
+in `main.md`), as main alone takes off a page's icon when its view
+ends: a page closes by many paths, and every one ends in main's `apply`,
+which drops each error page whose page has left the rows, and its pill
+with it. Until then a closed page's pill is sent with no row, so the
+pane never shows it.
+
 ```rust
 impl Ui {
     pub fn set_icon(&mut self, page: &str, png: Option<&[u8]>) -> bool {
@@ -3843,6 +3914,13 @@ impl Ui {
         match url {
             Some(url) => self.icons.insert(page.to_string(), url.clone()).as_deref() != Some(url.as_str()),
             None => self.icons.remove(page).is_some(),
+        }
+    }
+
+    pub fn set_error(&mut self, page: &str, pill: Option<ErrorPill>) -> bool {
+        match pill.filter(|_| self.rows.page(page).is_some()) {
+            Some(pill) => self.errors.insert(page.to_string(), pill.clone()).as_ref() != Some(&pill),
+            None => self.errors.remove(page).is_some(),
         }
     }
 }
@@ -3885,13 +3963,20 @@ impl Ui {
 
     pub fn pane(&self, running: impl Fn(&str) -> bool) -> PaneState {
         let active = self.rows.focused_page().map(|p| p.id.clone());
-        let page = |p: &Page| PanePage {
-            id: p.id.clone(),
-            title: pill_title(p),
-            detail: pill_detail(p),
-            running: running(&p.id),
-            active: active.as_deref() == Some(p.id.as_str()),
-            icon: self.icons.get(&p.id).cloned().unwrap_or_default(),
+        let own = |p: &Page| (pill_title(p), pill_detail(p), self.icons.get(&p.id).cloned().unwrap_or_default());
+        let page = |p: &Page| {
+            let (title, detail, icon) = match self.errors.get(&p.id) {
+                Some(error) => (error.title.clone(), error.detail.clone(), String::new()),
+                None => own(p),
+            };
+            PanePage {
+                id: p.id.clone(),
+                title,
+                detail,
+                running: running(&p.id),
+                active: active.as_deref() == Some(p.id.as_str()),
+                icon,
+            }
         };
         let mut rows = Vec::new();
         let mut sections = Vec::new();
@@ -3915,9 +4000,11 @@ impl Ui {
 }
 ```
 
-A pill's title and the line under it, which a page's placeholder card
-shows too (`card`): a launcher's title is "New", and the line is the
-page's kind or where it is from, as `PanePage` says.
+A page's own title and the line under it, which its pill shows unless an
+error page is over it, and its placeholder card always shows (`card`; a
+page with an error page has that page in its place, never a card): a
+launcher's title is "New", and the line is the page's kind or where it
+is from, as `PanePage` says.
 
 ```rust
 fn pill_title(p: &Page) -> String {
