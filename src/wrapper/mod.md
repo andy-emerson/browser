@@ -372,6 +372,14 @@ What a page's view or shell reports:
   changed, including changes made without loading (`history.pushState`, a
   hash change).
 - `Title`: a page's title changed.
+- `LoadEnded`: the page's load failed after its commit (a Stop, or the
+  connection lost mid-page). macOS reports no finish for such a load
+  (wry's `PageLoadEvent::Finished` comes only from
+  `didFinishNavigation:`), so main takes this for its end (`main.md`,
+  `title_changed`); WebKitGTK reports a finish too, and the second end
+  changes nothing.
+- `TitleRead`: the page's document's own title, as `wrapper::read_title`
+  read it when main asked (`main.md`, `title_changed`).
 - `FullScreen`: a page asked for full screen, went full screen or left it,
   or its refusal ended (`FullScreen`, above).
 - `Closed`: the page closed its window (`window.close()`), which the
@@ -406,6 +414,8 @@ pub enum ViewEvent {
     LoadFailed { url: String, kind: ui::Failure, message: String },
     UrlChanged,
     Title(String),
+    TitleRead(String),
+    LoadEnded,
     FullScreen(FullScreen),
     Closed,
     PtyOutput(Vec<u8>),
@@ -479,7 +489,7 @@ the viewer's checks.
 ```rust
 use std::borrow::Cow;
 use std::cell::{RefCell, RefMut};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -1112,6 +1122,9 @@ pub fn build_content_view(
             );
             nav.borrow_mut().failed(&f.url);
             let shown = ui::failure(&f.domain, f.code, f.peer_trust).filter(|_| f.before_commit && !f.url.is_empty());
+            if !f.before_commit {
+                failed.send(ViewEvent::LoadEnded);
+            }
             if let Some(kind) = shown {
                 failed.send(ViewEvent::LoadFailed { url: f.url, kind, message: f.message });
             }
@@ -1311,12 +1324,17 @@ and wry's folder is the Downloads folder, is left
 as it is: wry's name and numbering stand. The comparison is of the text of
 the path, not of its parts, which would take `x/.` and `x/` for `x`.
 Otherwise the file gets wry's plain name, or `download`, in the Downloads
-folder, numbered there as wry numbers names (`numbered`). Last, the path is
+folder, with any number wry gave it in its own folder taken off
+(`unnumbered`, below), and numbered afresh there as wry numbers names
+(`numbered`): a name wry numbered because the system's folder had it is
+numbered only if the folder it is saved to has it too. Last, the path is
 checked the same way to be a plain name directly in the Downloads folder
 (`directly_in`). The hook says whether the download may go ahead: not when
 there is no home folder or `~/Downloads` can't be made, nor when that last
 check fails, so a download never lands anywhere else. wry then cancels it,
-and the list shows it failed: the user didn't cancel it.
+and the list shows it failed: the user didn't cancel it. `placed` does
+all this for wry's folder and the Downloads folder as given, so the
+tests can give their own.
 
 ```rust
 pub fn in_downloads_folder(path: &mut PathBuf) -> bool {
@@ -1324,12 +1342,50 @@ pub fn in_downloads_folder(path: &mut PathBuf) -> bool {
     let wry_folder = set.clone().or_else(|| std::env::current_dir().ok());
     let chosen = CHOSEN_DOWNLOADS.with(|c| c.borrow().clone()).filter(|d| d.is_dir());
     let Some(folder) = chosen.or_else(|| set.filter(|d| d.is_dir())).or_else(home_downloads) else { return false };
-    let name = wry_folder.as_deref().and_then(|w| directly_in(path, w)).map(OsStr::to_os_string);
-    let too_long = name.as_ref().is_some_and(|n| n.len() > MAX_NAME);
-    if name.is_none() || too_long || wry_folder.as_deref() != Some(folder.as_path()) {
-        *path = numbered(&folder, name.as_deref().unwrap_or(OsStr::new("download")));
+    placed(path, wry_folder.as_deref(), &folder)
+}
+
+fn placed(path: &mut PathBuf, wry_folder: Option<&Path>, folder: &Path) -> bool {
+    let name = wry_folder.and_then(|w| directly_in(path, w).map(|n| (w, n.to_os_string())));
+    let too_long = name.as_ref().is_some_and(|(_, n)| n.len() > MAX_NAME);
+    if name.is_none() || too_long || wry_folder != Some(folder) {
+        let name = name.map_or_else(|| OsString::from("download"), |(w, n)| unnumbered(w, &n));
+        *path = numbered(folder, &name);
     }
-    directly_in(path, &folder).is_some()
+    directly_in(path, folder).is_some()
+}
+```
+
+`unnumbered` undoes wry's numbering of `name` in wry's folder, so a name
+numbered there is numbered afresh in the folder the file is saved to
+(`numbered`): wry gave "name (k).ext" only because "name.ext" and "name
+(1).ext" to "name (k-1).ext" were all in its folder (it tries them in
+turn), so a name of that shape whose forerunners are all there is taken
+for wry's numbering of "name.ext", and any other name is the site's
+own: wry writes its number with no leading zero, so "name (01).ext" is
+the site's.
+wry puts the number before the suggested name's first dot, and the part
+before that dot has none, so the number sits before the first dot of
+the name wry gave. A name that isn't UTF-8 is left as it is. A site
+that suggests a numbered name itself ("notes (3).txt") while its
+forerunners happen to all be in the system's folder is saved as
+"notes.txt" (numbered if need be): the one case this can't tell apart,
+and the file is still saved under a free name.
+
+```rust
+fn unnumbered(wry_folder: &Path, name: &OsStr) -> OsString {
+    let Some(text) = name.to_str() else { return name.to_os_string() };
+    let (stem, ext) = text.split_once('.').map_or((text, String::new()), |(s, e)| (s, format!(".{e}")));
+    let Some((base, n)) = stem.strip_suffix(')').and_then(|s| s.rsplit_once(" (")) else { return name.to_os_string() };
+    let Some(k) = n.parse::<u32>().ok().filter(|k| *k >= 1 && !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit())) else {
+        return name.to_os_string();
+    };
+    let forerunner = |i: u32| if i == 0 { format!("{base}{ext}") } else { format!("{base} ({i}){ext}") };
+    if (0..k).all(|i| wry_folder.join(forerunner(i)).exists()) {
+        OsString::from(forerunner(0))
+    } else {
+        name.to_os_string()
+    }
 }
 ```
 

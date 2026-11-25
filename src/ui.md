@@ -1462,7 +1462,12 @@ pane needs its state again. An unknown id is no change. A URL over the limit is
 refused whole, not cut, and the page keeps its old one. So is an empty URL:
 a page that has an address keeps it. A title is trimmed
 and cut before it is compared, so a long title that keeps arriving counts as
-changed only once, and one that is empty after trimming is ignored. Both
+changed only once. One that is empty after trimming means the page has
+no title, and the pane then shows the page's detail line in its place,
+as a browser's tab shows the address of a page with no title. When a
+blank title is given is main's: WebKit blanks the title at every commit,
+so main gives a blank one only once the page is found to have none, its
+load over, or when the page blanks its own (`title_changed`, `main.md`). Both
 find the page with an id, at any place of any row, with `page_mut`.
 
 ```rust
@@ -1480,7 +1485,7 @@ impl Navigator {
     pub fn set_title(&mut self, id: &str, title: &str) -> bool {
         let title = bounded_title(title);
         match self.page_mut(id) {
-            Some(p) if !title.is_empty() && p.title != title => {
+            Some(p) if p.title != title => {
                 p.title = title;
                 true
             }
@@ -1490,6 +1495,22 @@ impl Navigator {
 
     fn page_mut(&mut self, id: &str) -> Option<&mut Page> {
         self.all_mut().flat_map(|r| &mut r.pages).find(|p| p.id == id)
+    }
+}
+```
+
+`same_site` says whether two addresses are of one site, for whether a
+page keeps its old title through a navigation (`main.md`,
+`title_changed`): the same scheme, host and port, the URL standard's
+origin. Addresses with no such origin (`data:`, `about:blank`, `file:`,
+one that doesn't parse) are each a site of their own, so a page going to
+or from one keeps nothing.
+
+```rust
+pub fn same_site(a: &str, b: &str) -> bool {
+    match (Url::parse(a), Url::parse(b)) {
+        (Ok(a), Ok(b)) => a.origin().is_tuple() && a.origin() == b.origin(),
+        _ => false,
     }
 }
 ```
@@ -5849,10 +5870,12 @@ impl Ui {
 }
 ```
 
-`title_seen` is told each title a page's view reports, after the
-navigator has it (`main.md`, "Events from a page's view"): it notes the
-page's address then, in its starred form, as the address the title is
-for (`titled`), or forgets it where the address can't be starred.
+`title_seen` is told each title main applies to a page, after the
+navigator has it: a title the page's view reported, or the blank main
+gives once the page is found to have none or on a commit to another
+site (`main.md`, `title_changed`). It notes the page's address then, in
+its starred form, as the address the title is for (`titled`), or
+forgets it where the address can't be starred.
 
 What a launcher's favorites' controls ask (`favorite_asked`) is done only
 for an address in the list: `open-favorite` answers the address to open

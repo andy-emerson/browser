@@ -22582,6 +22582,147 @@ def scenario_load_failures():
           nav is not None and [(p.get("id"), p.get("url")) for p in nav_pages(nav)] == [("e1", T9_PAGE)], nav)
 
 
+
+UNTITLED_PAGE = "data:text/html,untitled"
+TITLED_PAGE = "http://localhost:8080/download-page"  # titled "download"
+SAME_SITE_UNTITLED = "http://localhost:8080/untitled"  # no title, the same site as /bright
+OTHER_SITE_TITLED = "https://public.test:8443/download-page"  # titled "download", another site
+# A page that titles itself, then blanks its own title half a second later.
+SELF_BLANKED_PAGE = ("data:text/html,%3Ctitle%3Eown%3C/title%3E%3Cscript%3EsetTimeout(function()"
+                     "{document.title=''},500)%3C/script%3E")
+
+
+def scenario_untitled_after_titled():
+    """M6 T11 (the Mac, 2026-11-24: a pill read "Full s…" over a page with
+    no title, its detail "Empty"): a page with no title that commits over
+    a titled one takes the old title away, so its pill reads its detail,
+    as a browser's tab shows the address of a page with no title. Rows
+    from a file, e2 (e1, /bright):
+
+    1. e1 loads /bright: its pill is titled "bright". A titled page of
+       the same site (/download-page, "download") then replaces it, and
+       Back and Forward go between the two: WebKit blanks the title at
+       each commit, but the pill goes from one title to the other and is
+       never sent e1 with no title (within a site the old title is kept
+       until a title comes, or until the page, its load ended, is found
+       to have none). Back again to /bright.
+    2. A load that fails before it commits (nothing on localhost:8999):
+       the error page shows over /bright, and e1's pill keeps "bright"
+       and localhost (the page under the error page; no title came while
+       nothing committed). Back leaves it.
+    3. A page of the same site with no title (/untitled): the pill ends
+       with no title and localhost, once the page is found to have none
+       (its load ended, its document asked).
+    4. Back to /bright, then a titled page of another site
+       (public.test's /download-page): from its commit on, the pill never
+       shows "bright" (the old site's title is cleared at the commit), and
+       it ends titled "download" with public.test.
+    5. A page with no title and no site (a typed data: address): its
+       pill has no title, and its detail is "Empty", the line a page with
+       no host shows.
+    6. A page that titles itself ("own") and blanks its own title after
+       its load: the pill goes to "own", then to no title.
+
+    Fails on the code before T11 at 3: a blank title was ignored, so the
+    pill kept "bright" over the untitled page; on T11's first fix
+    (2c0dcc4) at 1: the pill was sent e1 with no title at each commit."""
+    label = "untitled-after-titled"
+    data = WORK / f"untitled-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", T9_PAGE, "page"), None)])
+    failed = "http://localhost:8999/"
+    s = {}
+
+    def pill(e):
+        return next(((p.get("title"), p.get("detail")) for p in pane_pages(e["detail"]) if p.get("id") == "e1"), None)
+
+    def pane_pill(want, what, after):
+        return logged(lambda e: e["event"] == "pane" and pill(e) == want, what, after=after)
+
+    def drive(st):
+        if not bar_ready():
+            return
+        t = time.time()
+        if not (handled(st, "pane", {"type": "select", "row": "e2"}) and finished(T9_PAGE, after=t)):
+            return
+        s["titled"] = pane_pill(("bright", "localhost"), "e1's pill titled bright", t)
+        if not s["titled"]:
+            return
+        s["t swap"] = time.time()
+        steps = [({"type": "navigate", "input": TITLED_PAGE}, TITLED_PAGE, "download"),
+                 ({"type": "back"}, T9_PAGE, "bright"), ({"type": "forward"}, TITLED_PAGE, "download"),
+                 ({"type": "back"}, T9_PAGE, "bright")]
+        for n, (msg, url, title) in enumerate(steps):
+            t = time.time()
+            handled(st, "bar", msg)
+            if not (finished(url, after=t) and pane_pill((title, "localhost"), f"e1's pill {title} ({n})", t)
+                    and bar_shows(url, after=t)):
+                return
+        s["swapped"] = time.time()
+        s["t fail"] = st.send("bar", {"type": "navigate", "input": failed})
+        s["shown"] = logged(is_error_page("e1", failed), "the error page for the failed load", after=s["t fail"])
+        held = s["shown"] and logged(field_holds(failed), f"the bar to hold {failed}", after=s["shown"]["t"])
+        if not (held and bar_ran(held)):
+            return
+        s["t back"], s["gone"] = back_from_refusal(st, "e1", "the failed load")
+        if not (s["gone"] and bar_shows(T9_PAGE, after=s["gone"]["t"])):
+            return
+        t = st.send("bar", {"type": "navigate", "input": SAME_SITE_UNTITLED})
+        s["same untitled"] = finished(SAME_SITE_UNTITLED, after=t) and pane_pill(
+            ("", "localhost"), "e1's pill with no title, localhost", t)
+        if not s["same untitled"]:
+            return
+        t = time.time()
+        handled(st, "bar", {"type": "back"})
+        if not (finished(T9_PAGE, after=t) and pane_pill(("bright", "localhost"), "e1's pill bright again", t)
+                and bar_shows(T9_PAGE, after=t)):
+            return
+        t = st.send("bar", {"type": "navigate", "input": OTHER_SITE_TITLED})
+        s["t other"] = t
+        s["other commit"] = logged(lambda e: e["event"] == "page-load" and e["detail"]["started"]
+                                   and e["detail"]["url"] == OTHER_SITE_TITLED, "the other site's commit", after=t)
+        s["other titled"] = s["other commit"] and pane_pill(("download", "public.test"), "e1's pill download, "
+                                                            "public.test", s["other commit"]["t"])
+        if not (s["other titled"] and bar_shows(OTHER_SITE_TITLED, after=t)):
+            return
+        s["other end"] = time.time()
+        t = st.send("bar", {"type": "navigate", "input": UNTITLED_PAGE})
+        s["t untitled"] = t
+        if not finished(UNTITLED_PAGE, after=t):
+            return
+        s["untitled"] = pane_pill(("", "Empty"), "e1's pill with no title, detail Empty", t)
+        t = st.send("bar", {"type": "navigate", "input": SELF_BLANKED_PAGE})
+        s["t own"] = t
+        s["own"] = pane_pill(("own", "Empty"), "e1's pill titled own", t)
+        s["own blanked"] = s["own"] and pane_pill(("", "Empty"), "e1's pill blanked by the page", s["own"]["t"])
+        s["end"] = time.time()
+
+    log = steps_run(None, drive, data_dir=data)
+    ev = events(log)
+    check(f"{label}: control: e1's pill is titled bright, with localhost", bool(s.get("titled")))
+    swaps = [pill(e) for e in ev if e["event"] == "pane" and s.get("t swap") and s.get("swapped")
+             and s["t swap"] <= e["t"] <= s["swapped"]]
+    check(f"{label}: titled to titled (a typed page, Back, Forward, Back): the pill goes from title to title and "
+          "is never sent with no title", bool(s.get("swapped")) and ("download", "localhost") in swaps
+          and all(p is not None and p[0] for p in swaps), swaps)
+    over = [pill(e) for e in ev if e["event"] == "pane" and s.get("t fail") and s.get("t back")
+            and s["t fail"] <= e["t"] < s["t back"]]
+    check(f"{label}: over a failed load's error page, e1's pill keeps bright and localhost (the page under it)",
+          bool(s.get("shown")) and all(p == ("bright", "localhost") for p in over), over)
+    check(f"{label}: a page of the same site with no title: e1's pill ends with no title and localhost",
+          bool(s.get("same untitled")), s.get("same untitled") and s["same untitled"]["detail"])
+    oc = s.get("other commit")
+    other = [pill(e) for e in ev if e["event"] == "pane" and oc and s.get("other end")
+             and oc["t"] <= e["t"] <= s["other end"]]
+    check(f"{label}: a titled page of another site: from its commit the pill never shows the old site's title, "
+          "and ends titled download with public.test", bool(s.get("other titled")) and other
+          and all(p is not None and p[0] != "bright" for p in other), other)
+    after = [pill(e) for e in ev if e["event"] == "pane" and s.get("t untitled") and e["t"] >= s["t untitled"]]
+    check(f"{label}: a page with no title over a titled one: e1's pill has no title, its detail Empty",
+          bool(s.get("untitled")) and ("", "Empty") in after, after)
+    check(f"{label}: a page that blanks its own title after its load: the pill goes to own, then to no title",
+          bool(s.get("own blanked")), s.get("own") and s["own"]["detail"])
+
+
 def pane_details(ev, a, b, page):
     """The detail line (the host) the pane was sent for `page` in each pane
     event in [a, b): what the navigator held for it then."""
@@ -26565,7 +26706,11 @@ def scenario_settings():
        is made at 1.25. Option as Meta is kept in the file (not shown on
        Linux). Choose… (MAKO_TEST_FOLDER_CHOICE): a network place and /proc
        are refused with a notice, a writable folder is taken and saved, and
-       the next download lands in it. With the hook's answers used up, the
+       the next download lands in it, under the site's name: the
+       system's folder holds that name and its "(1)", so wry numbers it
+       "(2)" there, and the number is undone in the chosen folder, which
+       has neither (M6 T11; the code before it saved "settings (2).txt").
+       With the hook's answers used up, the
        system's folder chooser opens over the window, and the panel stays
        open while the chooser has the keyboard; Escape cancels it, and the
        folder stays. With the chosen folder gone, the panel says so.
@@ -26821,6 +26966,10 @@ def scenario_settings():
             return
         seen["chosen"] = settings_state(t, lambda d: d.get("downloads") == str(chosen), "the chosen folder taken")
         seen["file chosen"] = settings_file(data)
+        # M6 T11: the system's folder holds the name and its "(1)", so wry
+        # numbers it "(2)" there; the chosen folder has neither.
+        for taken in ("settings.txt", "settings (1).txt"):
+            (system_folder / taken).write_bytes(b"there already\n")
         seen["download"] = download(st, dl_url("file", "settings.txt", 3000, "S"), "a download after the choice")
         # The real chooser, over the window: the panel stays open (open
         # since "for the downloads folder").
@@ -26980,6 +27129,9 @@ def scenario_settings():
     it = seen.get("download") or {}
     check(f"{label}: the next download lands in the chosen folder", under(it.get("path"), chosen)
           and file_text(it.get("path")) == dl_body("S", 3000), it.get("path"))
+    check(f"{label}: named as the site named it, numbered in the chosen folder only (settings.txt there, though "
+          "the system's folder holds settings.txt and settings (1).txt)",
+          it.get("path") == str(chosen / "settings.txt"), it.get("path"))
     check(f"{label}: with the hook's answers used up, the system's folder chooser opens", bool(seen.get("chooser window")))
     check(f"{label}: control: the chooser took the window's keyboard (a focus loss, the case the panel rides out)",
           bool(seen.get("chooser focus")))
@@ -27818,6 +27970,7 @@ SCENARIOS = {
     "notices": scenario_notices,
     "refusal-pages": scenario_refusal_pages,
     "load-failures": scenario_load_failures,
+    "untitled-after-titled": scenario_untitled_after_titled,
     "load-failure-new-row": scenario_load_failure_new_row,
     "load-failure-launcher": scenario_load_failure_launcher,
     "load-failure-reload": scenario_load_failure_reload,

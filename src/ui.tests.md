@@ -2591,9 +2591,13 @@ fn set_url_refuses_an_empty_url() {
 ```
 
 A title is trimmed, then set; the same title again, with or without the
-spaces, is no change. A title that is empty after trimming is ignored, and
-the page keeps its old one. This fails if the title is compared before
-trimming, or if a blank title replaces a real one.
+spaces, is no change. A title that is empty after trimming says the page
+now has none (main gives one when a page's load ends with no title, or
+the page blanks its own), so the old title goes; a second blank is no
+change.
+This fails if the title is compared before trimming, or if a blank title
+leaves the old page's title in place (the pill that read "Full s…" over
+`about:blank`, the Mac, 2026-11-24).
 
 ```rust
 #[test]
@@ -2604,12 +2608,40 @@ fn set_title_trims_and_only_a_new_value_changes_it() {
     assert!(!saves(&mut n, |n| n.set_title("e2", "Docs")));
     assert!(!saves(&mut n, |n| n.set_title("e2", "\tDocs\n")));
     for blank in ["", "   ", "\n\t "] {
-        assert!(!saves(&mut n, |n| n.set_title("e2", blank)), "{blank:?}");
-        assert_eq!(title_of(&n, "e2"), "Docs");
+        assert!(saves(&mut n, |n| n.set_title("e2", blank)), "{blank:?}");
+        assert_eq!(title_of(&n, "e2"), "", "{blank:?}");
+        assert!(!saves(&mut n, |n| n.set_title("e2", blank)), "{blank:?} again");
+        assert!(saves(&mut n, |n| n.set_title("e2", "Docs")));
     }
     assert!(saves(&mut n, |n| n.set_title("p1", "Terminal")));
     assert_eq!(title_of(&n, "p1"), "Terminal");
     assert_eq!(title_of(&n, "e1"), "e1", "only that page changed");
+}
+```
+
+Two addresses are one site when their scheme, host and port are the
+same, whatever their paths; another host, scheme or port is another
+site, and an address with no origin of that kind is no site's. This
+fails if an old title is held across sites, or dropped within one.
+
+```rust
+#[test]
+fn same_site_is_scheme_host_and_port() {
+    assert!(same_site("https://bank.example/a", "https://bank.example/b?x#y"));
+    assert!(same_site("http://localhost:8080/bright", "http://localhost:8080/download-page"));
+    assert!(same_site("https://bank.example/", "https://bank.example:443/"));
+    for (a, b) in [
+        ("https://bank.example/", "https://evil.example/"),
+        ("https://bank.example/", "http://bank.example/"),
+        ("http://localhost:8080/", "http://localhost:8081/"),
+        ("https://bank.example/", "https://www.bank.example/"),
+        ("data:text/html,a", "data:text/html,a"),
+        ("about:blank", "about:blank"),
+        ("file:///a.html", "file:///b.html"),
+        ("", "https://bank.example/"),
+    ] {
+        assert!(!same_site(a, b), "{a} {b}");
+    }
 }
 ```
 
