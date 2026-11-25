@@ -5274,7 +5274,10 @@ def notice_pixel_run(label, point, trigger, notice_seen, action, hold, setup=(),
 # middle, x 1096) starts at x 1090, so x 1086 at the bar's middle is on
 # the grey, clear of the glyph. The terminal's notice ends 12 px from the
 # content view's right and bottom.
-BAR_NOTICE_POINT = (1086 - 38, 22)  # M5 part 2 T9a: the ☰ button (34 px and a 4 px gap) after Downloads
+# M5 part 2 T9a: the ☰ button (34 px and a 4 px gap) after Downloads; M6
+# T8 (D198): the Settings button, as wide, left of Downloads. So the icon
+# is at x 1007 to 1033, and the point 3 px inside its left edge.
+BAR_NOTICE_POINT = (1086 - 38 - 38, 22)
 # The first row in the open pane, as the pane is laid out today: the pane
 # starts below the bar (44 px); the list's padding takes 8 px, and a row is
 # at least 44 px tall, with 2 px below it (pane.html), so y 72 is inside the
