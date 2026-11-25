@@ -12,7 +12,8 @@
    SETTINGS_LISTS_ROW (the Trust section's heading and each of its
    members a SETTINGS_ROW too), so the settings fit without scrolling; a notice
    makes its row taller, and the page then scrolls. Greys only,
-   in light and dark as the system is; the familiar form controls, with
+   in light and dark as the engine prefers (the Appearance setting, or
+   the system's: ui.md, "The appearance"); the familiar form controls, with
    the keyboard's focus rings and the checkbox in greys of our own, never
    the engine's accent colour (B56). */
 /* The engine's own drawing (a scroll bar, a control) in the scheme too. */
@@ -78,6 +79,14 @@ button:focus-visible, input[type="checkbox"]:focus-visible { outline: 2px solid 
     <label class="name" for="zoom">Default zoom</label>
     <div class="control"><select id="zoom" title="For pages opened from now on. Pages open keep their own."></select></div>
   </div>
+  <!-- The option values are ui.md's Appearance. -->
+  <div class="setting">
+    <label class="name" for="appearance">Appearance</label>
+    <div class="control"><select id="appearance" title="For the browser's own pages and windows. Websites that have a dark look of their own follow it too.">
+      <option value="system">Follow the system</option>
+      <option value="light">Light</option>
+      <option value="dark">Dark</option></select></div>
+  </div>
   <div class="setting" id="option-row">
     <span class="name">Terminal</span>
     <div class="control"><label class="check" title="Off, Option types characters, as in other Mac terminals.">
@@ -127,7 +136,7 @@ button:focus-visible, input[type="checkbox"]:focus-visible { outline: 2px solid 
 (() => {
   const $ = (id) => document.getElementById(id);
   const send = (msg) => window.ipc.postMessage(JSON.stringify(msg));
-  const home = $("home"), zoom = $("zoom"), meta = $("option-as-meta");
+  const home = $("home"), zoom = $("zoom"), appearance = $("appearance"), meta = $("option-as-meta");
   let state = null;
 
   // The Home address goes to Rust when the user is done with it (Return,
@@ -137,6 +146,7 @@ button:focus-visible, input[type="checkbox"]:focus-visible { outline: 2px solid 
   home.addEventListener("change", sendHome);
   home.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); sendHome(); } });
   zoom.addEventListener("change", () => send({ type: "zoom", level: Number(zoom.value) }));
+  appearance.addEventListener("change", () => send({ type: "appearance", appearance: appearance.value }));
   meta.addEventListener("change", () => send({ type: "option-as-meta", on: meta.checked }));
   // The folder comes from the system's chooser, never from this page.
   $("choose-downloads").addEventListener("click", () => send({ type: "choose-downloads" }));
@@ -204,6 +214,7 @@ button:focus-visible, input[type="checkbox"]:focus-visible { outline: 2px solid 
         zoom.replaceChildren(...next.zooms.map((l) => new Option(Math.round(l * 100) + "%", String(l))));
       }
       zoom.value = String(next.zoom);
+      appearance.value = next.appearance;
       $("option-row").hidden = !next.showsOptionAsMeta;
       meta.checked = next.optionAsMeta;
       for (const [member, link] of next.trust) {

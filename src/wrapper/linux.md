@@ -4981,6 +4981,59 @@ impl Termination {
 }
 ```
 
+## The appearance
+
+The appearance the user chose (`ui::Appearance`, M6 T34) is GTK's
+`gtk-application-prefer-dark-theme`, the application's own, which GTK
+draws its widgets by (Adwaita's dark variant) and WebKitGTK gives every
+view's page as its `prefers-color-scheme` (measured: the `appearance`
+scenario). It is one setting for the whole process, so it can't be one
+window's or one view's: the window passed is unused here (the Mac's
+setting is the application's too).
+
+The system's is the value the setting held before this browser first
+set it (`SYSTEM_DARK`, read once): what GTK read from the desktop, or
+what tao set from the desktop portal's colour scheme as each of the
+browser's windows was made (tao 0.37, its `dbus` feature), which is why
+main sets it only once both windows exist. While the browser runs, tao
+also listens for the portal's colour scheme changing, and on each
+change sets the setting to it itself, over the user's choice, then
+reports `ThemeChanged` (`main.md`, `system_theme_changed`).
+`system_appearance_changed` takes that: the system's is now the
+portal's new value, and the user's choice is given again, so Light and
+Dark hold (after a moment at the system's, between tao's write and the
+event reaching the loop, which the tests don't look for) and the system's follows. Only the portal's change is
+followed: GTK 3 itself follows nothing of it, and a desktop without the
+portal tells nothing. A theme named dark by the user
+(`GTK_THEME=Adwaita:dark`) is dark whatever the setting.
+
+`appearance_is_dark` is the setting as GTK holds it now, for the log.
+
+```rust
+thread_local! {
+    static SYSTEM_DARK: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+pub fn set_appearance(_window: &Window, appearance: mako::ui::Appearance) {
+    let Some(settings) = gtk::Settings::default() else { return };
+    let system = SYSTEM_DARK.with(|s| {
+        let dark = s.get().unwrap_or_else(|| settings.is_gtk_application_prefer_dark_theme());
+        s.set(Some(dark));
+        dark
+    });
+    settings.set_gtk_application_prefer_dark_theme(appearance.dark(system));
+}
+
+pub fn system_appearance_changed(window: &Window, dark: bool, appearance: mako::ui::Appearance) {
+    SYSTEM_DARK.with(|s| s.set(Some(dark)));
+    set_appearance(window, appearance);
+}
+
+pub fn appearance_is_dark(_window: &Window) -> bool {
+    gtk::Settings::default().is_some_and(|s| s.is_gtk_application_prefer_dark_theme())
+}
+```
+
 ## Waking from sleep
 
 On Linux the system's word that it has woken comes from logind: before

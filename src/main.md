@@ -659,7 +659,12 @@ it builds the bar, the pane, the downloads panel (D172), the popup (D180), the f
 motion of a drag of it to the event loop with its place, and a press on it, and the downloads, which send what the engine
 reports of each to the event loop. It opens the Settings window, hidden
 until Settings… shows it, and builds its page's view in it
-(`open_settings_window`, "The settings"). Generations start at 1.
+(`open_settings_window`, "The settings"). The appearance the settings
+name is given to the platform once both windows exist, before the
+event loop runs and so before any of our pages has loaded
+(`wrapper::set_appearance`, "The settings"): no page is first drawn in
+the other scheme. It is logged (`appearance`, with
+whether it is dark). Generations start at 1.
 
 Every launch starts untrusted at the launcher, with nothing loaded (D54
 as the Human ruled it on 2026-11-24, D154): nothing is selected, so the
@@ -723,6 +728,8 @@ impl Browser {
         let panel = wrapper::build_downloads(&container, proxy.clone()).expect("downloads panel");
         let panel_menu = wrapper::watch_menus(&panel);
         let settings_window = open_settings_window(event_loop, &window);
+        wrapper::set_appearance(&window, settings.appearance);
+        testlog::event!("appearance", { "appearance": settings.appearance, "dark": wrapper::appearance_is_dark(&window) });
         let settings_view = wrapper::build_settings(&settings_window, proxy.clone()).expect("settings window's page");
         let popup = wrapper::build_popup(&container, proxy.clone()).expect("popup");
         let finder = wrapper::build_find(&container, proxy.clone()).expect("find bar");
@@ -1129,6 +1136,9 @@ browser ends:
   (whether the window is active again when the dismissal comes, and
   whether a menu's grab is reported as a focus loss at all); seen only
   on X11 (Xvfb).
+- tao's report that the system's light or dark changed
+  (`ThemeChanged`, from any window) goes to `system_theme_changed`
+  ("The settings").
 - Messages from the bar, the pane, the downloads panel, the Settings
   window and the popup go to their handlers, a press on the pane closes the downloads panel
   (`close_panels`, under "The downloads panel"), what was
@@ -1154,6 +1164,7 @@ impl Browser {
             self.end_drag_here("elsewhere");
         }
         match event {
+            Event::WindowEvent { event: WindowEvent::ThemeChanged(theme), .. } => self.system_theme_changed(theme),
             Event::WindowEvent { window_id, event, .. } if window_id == self.settings_window.window().id() => {
                 self.settings_window_event(event);
             }
@@ -3280,6 +3291,8 @@ its state after (`push_settings`):
   otherwise, the old value kept and nothing saved (D169).
 - **Zoom**: the default zoom, one of the levels (the parser refused any
   other), for new pages (`ui::Ui::set_settings`).
+- **Appearance**: light, dark or the system's (`change_settings`, which
+  applies it).
 - **Option as Meta**: on or off.
 - **Choose…**: the system's folder chooser (`choose_downloads`).
 - **Check for updates now**: the block lists' updater asks about both
@@ -3329,6 +3342,7 @@ impl Browser {
                 }
             },
             M::Zoom { level } => self.change_settings(ui::Settings { zoom: level, ..self.ui.settings.clone() }),
+            M::Appearance { appearance } => self.change_settings(ui::Settings { appearance, ..self.ui.settings.clone() }),
             M::OptionAsMeta { on } => self.change_settings(ui::Settings { option_as_meta: on, ..self.ui.settings.clone() }),
             M::ChooseDownloads {} => {
                 self.choose_downloads();
@@ -3362,7 +3376,10 @@ impl Browser {
 
 `change_settings` takes a change: the UI holds it (a new default zoom for
 new pages only, `ui::Ui::set_settings`), the download hooks are given a
-new folder (`wrapper::set_downloads_folder`), the terminals are told a new
+new folder (`wrapper::set_downloads_folder`), the platform a new
+appearance (`wrapper::set_appearance`, logged as `appearance`, with
+whether it is dark now: every page of ours and the windows follow it
+live, "The settings" in `ui.md`), the terminals are told a new
 Option key, and the file is written (`ui::SettingsFile::save`, logged as
 `settings-saved`, or `settings-save-failed` with the pane told once, as a
 failed save of the navigator is). The bar and the menus follow, since
@@ -3400,6 +3417,10 @@ impl Browser {
         if self.ui.settings.downloads != was.downloads {
             wrapper::set_downloads_folder(self.ui.settings.downloads.clone());
         }
+        if self.ui.settings.appearance != was.appearance {
+            wrapper::set_appearance(&self.window, self.ui.settings.appearance);
+            testlog::event!("appearance", { "appearance": self.ui.settings.appearance, "dark": wrapper::appearance_is_dark(&self.window) });
+        }
         if self.ui.settings.option_as_meta != was.option_as_meta {
             self.tell_option_as_meta(None);
         }
@@ -3420,6 +3441,28 @@ impl Browser {
         }
         self.push_bar("");
         ends
+    }
+}
+```
+
+The system's light or dark can change while the browser runs. On Linux
+tao (0.37, its `dbus` feature) listens for the desktop portal's
+colour scheme changing, and on each change sets GTK's
+`gtk-application-prefer-dark-theme` to it itself, over the user's
+choice, and then reports `ThemeChanged`; on the Mac tao reports it as a
+window's effective appearance changes. `system_theme_changed` gives the
+platform the system's new value and the user's choice again
+(`wrapper::system_appearance_changed`), so Light and Dark hold and the
+system's follows the system. It is logged as `system-theme`, with the
+theme tao reported and whether the appearance is dark after.
+
+```rust
+impl Browser {
+    fn system_theme_changed(&mut self, theme: tao::window::Theme) {
+        let dark = theme == tao::window::Theme::Dark;
+        let appearance = self.ui.settings.appearance;
+        wrapper::system_appearance_changed(&self.window, dark, appearance);
+        testlog::event!("system-theme", { "system_dark": dark, "appearance": appearance, "dark": wrapper::appearance_is_dark(&self.window) });
     }
 }
 ```
@@ -3558,7 +3601,7 @@ impl Browser {
 `push_settings` sends the Settings window's page its state
 (`ui::SettingsState`), open or closed, as the downloads panel is sent
 its list, so it is current when it opens: the settings, the folder downloads go to now
-(`wrapper::downloads_folder`), the zoom's levels, whether Option as Meta
+(`wrapper::downloads_folder`), the zoom's levels, the appearance, whether Option as Meta
 is shown (the Mac only), when the block lists last updated (the older of
 the two lists' last good checks, a download or a 304, so the time both
 were known current; none until both have one) and whether a round is
@@ -3581,6 +3624,7 @@ impl Browser {
             downloads: wrapper::downloads_folder().map(|d| d.display().to_string()).unwrap_or_default(),
             zoom: s.zoom,
             zooms: ui::ZOOM_LEVELS.to_vec(),
+            appearance: s.appearance,
             option_as_meta: s.option_as_meta,
             shows_option_as_meta: ui::SYSTEM == ui::System::Mac,
             lists_updated,
@@ -3602,7 +3646,7 @@ impl Browser {
             "settings",
             {
                 "open": open, "home": state.home, "downloads": state.downloads, "zoom": state.zoom,
-                "option_as_meta": state.option_as_meta, "lists_updated": state.lists_updated,
+                "appearance": state.appearance, "option_as_meta": state.option_as_meta, "lists_updated": state.lists_updated,
                 "checking": state.checking, "notice": state.notice, "trust": state.trust,
             },
         );
@@ -7529,7 +7573,10 @@ the schemes the engine draws its own parts of it in, a scroll bar's
 track among them).
 Beside the items it gives whether the view itself is hidden, as the
 engine tells the page (`document.hidden`: true while the view isn't on
-screen, `set_visible(false)`; a view put off the window is still shown).
+screen, `set_visible(false)`; a view put off the window is still shown),
+and whether the engine prefers dark for the page (`dark`: the
+`prefers-color-scheme: dark` our pages' style sheets follow, so the
+appearance they are drawn in, M6 T34).
 
 ```rust
 #[cfg(feature = "test-hooks")]
@@ -7537,7 +7584,8 @@ fn log_rects(view: &WebView, event: &'static str, label: String, at: Option<Rect
     let (dx, dy) = at.map_or((0, 0), |r| (r.x, r.y));
     let selector = if event == "bar-rects" { "[data-mako], [id], button" } else { "[data-mako], [id]" };
     let script = format!(
-        "({{ hidden: document.hidden, items: [...document.querySelectorAll('{selector}')].map((el) => {{ \
+        "({{ hidden: document.hidden, dark: matchMedia('(prefers-color-scheme: dark)').matches, \
+           items: [...document.querySelectorAll('{selector}')].map((el) => {{ \
             const r = el.getBoundingClientRect(); \
             const seen = r.width > 0 && r.height > 0 \
                 && el.checkVisibility({{ opacityProperty: true, visibilityProperty: true }}); \
@@ -7557,7 +7605,7 @@ fn log_rects(view: &WebView, event: &'static str, label: String, at: Option<Rect
     );
     let _ = view.evaluate_script_with_callback(&script, move |json| {
         let answer: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
-        testlog::event!(event, { "label": label, "items": answer["items"], "hidden": answer["hidden"] });
+        testlog::event!(event, { "label": label, "items": answer["items"], "hidden": answer["hidden"], "dark": answer["dark"] });
     });
 }
 ```
@@ -7588,10 +7636,11 @@ The `ui-rects` step (below) reads each view's elements with a script of
 the browser's own, not the view's page's (`RECTS`): each element the page
 names, by its `data-mako` or as `<tag>#<id>`, its rectangle as
 `[x, y, width, height]`, whether it can be seen, and its `aria-current`,
-as `log_rects` reads them; its `tabindex`, if it sets one; and its name
+as `log_rects` reads them; its `tabindex`, if it sets one; its name
 as the page gives it (`name`): its `aria-label`, or else its text outside
 any child marked `aria-hidden`, which is what a screen reader reads for
-the launcher's cards.
+the launcher's cards; and whether the engine prefers dark for its page
+(`dark`, as `log_rects` gives it for the view).
 
 ```rust
 #[cfg(feature = "test-hooks")]
@@ -7602,6 +7651,7 @@ const RECTS: &str = "[...document.querySelectorAll('[data-mako], [id]')].map((el
     const shown = [...el.childNodes].filter((n) => !(n.nodeType === 1 && n.getAttribute('aria-hidden') === 'true')); \
     return { mako: el.dataset.mako || el.tagName.toLowerCase() + '#' + el.id, rect: [r.x, r.y, r.width, r.height], \
              visible: seen, current: el.getAttribute('aria-current'), tabindex: el.getAttribute('tabindex'), \
+             dark: matchMedia('(prefers-color-scheme: dark)').matches, \
              name: el.getAttribute('aria-label') || shown.map((n) => n.textContent.trim()).filter(Boolean).join(' ') }; })";
 ```
 
