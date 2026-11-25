@@ -159,7 +159,12 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
 <script>
 "use strict";
 (() => {
-  const send = (msg) => window.ipc.postMessage(JSON.stringify(msg));
+  // Any message but a preview ends a drag in Rust (S4, `main.md`), so
+  // after one the drop shown is said again at the next move (`preview`).
+  const send = (msg) => {
+    if (msg.type !== "preview") previewed = "";
+    window.ipc.postMessage(JSON.stringify(msg));
+  };
   const list = document.getElementById("list");
   const notice = document.getElementById("notice");
   const make = (id) => document.getElementById(id).content.firstElementChild.cloneNode(true);
@@ -209,6 +214,10 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   let drag = null;
   let pending = null;
   let seq = 0;
+  // The drop last said to Rust as the one the drag shows (`preview`), as
+  // JSON ("null" for none), or "" where Rust has been told nothing of the
+  // drag since its last other message.
+  let previewed = "";
   // The click a drag's release makes is the drag's, not a select.
   let swallowClick = false;
 
@@ -966,6 +975,7 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     drag = { model: m, copy, dx: press.x - b.left, dy: press.y - b.top, w: b.width, h: tall, pointer: press.pointer };
     phase = "dragging";
     press = null;
+    preview(null);
     list.classList.add("dragging");
     document.body.classList.add("dragging");
     drawLines(shownLines(m), markOf(m));
@@ -1000,6 +1010,8 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     const page = drag.model.kind === "page";
     const top = y - drag.dy;
     follow(page ? x : x - drag.dx + drag.w / 2, top + drag.h / 2);
+    drag.out = outsidePane(x, y);
+    preview(showing(drag));
     const place = list.querySelector(".placeholder") || list.querySelector(".target");
     const w = page ? place.getBoundingClientRect().width : drag.w;
     const lo = l.left + list.clientLeft;
@@ -1028,7 +1040,51 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     letGo();
     drag = null;
     phase = "idle";
+    send({ type: "end-press" });
     draw(pending || drawnState);
+  }
+
+  // Rust ended the press or the drag on its own (the window lost the
+  // keyboard, or the user acted elsewhere: `main.md`, "Messages from the
+  // pane"), and has built what it shows: the pane ends it too, as Escape
+  // does, but sends nothing, Rust having heard the end already. The
+  // release still to come is the drag's (its click swallowed) or a press's
+  // that selects nothing more.
+  function endedByRust() {
+    chose = null;
+    previewed = "";
+    if (phase === "pressed") {
+      phase = "idle";
+      press = null;
+    } else if (phase === "dragging") {
+      letGo();
+      drag = null;
+      phase = "idle";
+      return true;
+    }
+    return false;
+  }
+
+  // While a drag goes on, Rust is told which drop it shows, as it begins
+  // (none yet) and each time that changes, so the viewers show what the
+  // drop would make (the Human's ruling S4, `main.md`, "Messages from the
+  // pane"): the message its release would send now (`showing`: `target`,
+  // said in Rust's rows if a state came during the drag, as `release`
+  // says it), or null where the release would send nothing (back where it
+  // started, the pointer outside the pane, or a drop that no longer means
+  // anything). A drag ended without a drop sends `end-press` (`cancel`),
+  // and Rust then builds what it shows; a drop ends the drag in Rust by
+  // itself. The preview is never numbered: Rust doesn't answer it.
+  function showing(d) {
+    if (d.out) return null;
+    const t = target(d.model);
+    return (t && (pending ? inState(t, pending) : t.msg)) || null;
+  }
+  function preview(drop) {
+    const json = JSON.stringify(drop);
+    if (json === previewed) return;
+    previewed = json;
+    send({ type: "preview", drop });
   }
 
   // The members of a section, or of the list itself (`sec` null), in
@@ -1172,8 +1228,9 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // as shown until Rust's answer redraws the list; or, released outside
   // the pane, where it started, or where the drop no longer means
   // anything, nothing is sent and the list is put back.
+  const outsidePane = (x, y) => x < 0 || y < 0 || x >= innerWidth || y >= innerHeight;
   function release(x, y) {
-    const outside = x < 0 || y < 0 || x >= innerWidth || y >= innerHeight;
+    const outside = outsidePane(x, y);
     const m = drag.model;
     const t = outside ? null : target(m);
     const msg = t && (pending ? inState(t, pending) : t.msg);
@@ -1211,10 +1268,19 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // The pointer's events, wherever they land (the list holds the capture
   // during a drag): a move past THRESHOLD begins a drag, a move with the
   // button no longer down loses it, and the release ends it.
+  // A press whose select wasn't sent, over without a drag (the button
+  // lost, released off its row, or a press beside the pills released
+  // elsewhere): Rust is told (`end-press`), so it builds the row the press
+  // selected, as the select would have (S4: the press builds nothing).
+  function forget() {
+    if (!chose) return;
+    chose = null;
+    if (phase !== "dragging") send({ type: "end-press" });
+  }
   window.addEventListener("pointermove", (e) => {
     if (!(e.buttons & 1)) {
       swallowClick = false;
-      chose = null;
+      forget();
       downOn = null;
     }
     if (phase === "pressed" && e.pointerId === press.pointer) {
@@ -1237,8 +1303,11 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   window.addEventListener("pointerup", (e) => {
     const over = e.target && e.target.closest ? e.target.closest(".row") : null;
     const on = over && rowOf.get(over);
-    if (chose && phase !== "dragging" && (phase === "pressed" || (on && on.id === chose.row))) send(chose);
-    chose = null;
+    if (chose && phase !== "dragging" && (phase === "pressed" || (on && on.id === chose.row))) {
+      send(chose);
+      chose = null;
+    }
+    forget();
     if (phase === "pressed" && e.pointerId === press.pointer) {
       phase = "idle";
       press = null;
@@ -1248,7 +1317,7 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     held = false;
   });
   const lost = () => {
-    chose = null;
+    forget();
     if (phase === "pressed") {
       phase = "idle";
       press = null;
@@ -1268,7 +1337,7 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     flush();
   });
   list.addEventListener("lostpointercapture", () => {
-    chose = null;
+    forget();
     cancel();
   });
   window.addEventListener("keydown", (e) => {
@@ -1285,7 +1354,7 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // swallowing, so a click made with the keyboard later still acts.
   window.addEventListener("pointerdown", (e) => {
     swallowClick = false;
-    chose = null;
+    forget();
     downOn = null;
     flush();
     if (e.button === 0) held = true;
@@ -1305,11 +1374,13 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // the row is selected at the press, and its release sends its own
   // message, not its click. A release lost elsewhere ends the hold at the
   // next move with the button up, or when the window loses the keyboard.
-  // Losing the keyboard ends neither a press nor a drag (as above): the
-  // press's select may build the row's views, and a view takes the
-  // keyboard as it is built (Rust gives it back, `main.md`, "Messages
-  // from the pane"). A press whose release was lost ends at the next move
-  // with the button up, its select with it.
+  // The page losing the keyboard ends neither a press nor a drag (as
+  // above): the keyboard moves among the browser's own views. A press
+  // whose release was lost ends at the next move with the button up,
+  // which says so to Rust (`forget`: `end-press`, so Rust builds the row
+  // it selected); the browser's window losing the keyboard ends a press
+  // or a drag in Rust, which then says so in the next state it sends
+  // (`ended`, `endedByRust`).
   let held = false;
   function flush() {
     if (pending && !held && (phase === "idle" || (phase === "sent" && pending.handled >= seq))) draw(pending);
@@ -1366,8 +1437,16 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     // state that says it has handled the drop (`handled`); otherwise it is
     // drawn.
     update(state) {
+      // A drag Rust ended is put back at once (as Escape puts it back),
+      // the button still down or not.
+      if (state.ended && endedByRust()) {
+        draw(state);
+        return;
+      }
       if (phase === "dragging" || held || (phase === "sent" && !(state.handled >= seq))) pending = state;
       else draw(state);
+      // The drop shown, said in the rows Rust has now.
+      if (phase === "dragging") preview(showing(drag));
     },
     // Rust's word that section `id` is new (`main.md`): its name is
     // edited at once, selected, so typing replaces it.

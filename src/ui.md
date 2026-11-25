@@ -1070,6 +1070,45 @@ impl Navigator {
 }
 ```
 
+`apply_drop` makes the move a drag's release sends (`PaneMessage::is_drop`),
+as main does when the drop comes, and says whether it was made; any other
+message is no drop, and changes nothing. A drag's preview (S4) is the same
+call made on a `trial`: a copy of the navigator that shares nothing with
+it, its ids counted from where the navigator's are but on a counter of
+its own, so a new row the preview makes takes no id from the navigator.
+What the viewers show during a drag is then what the drop will make, by
+the very rules the drop is made by: there is no second account of where a
+page lands or which row ends up selected. The copy keeps no openers and
+nothing to reopen, which no drop reads.
+
+```rust
+impl Navigator {
+    pub fn apply_drop(&mut self, message: &PaneMessage) -> bool {
+        match message {
+            PaneMessage::Move { row, to } => self.move_row(row, *to),
+            PaneMessage::MovePage { page, row, at } => self.move_page(page, row, *at),
+            PaneMessage::MoveOut { page, to } => self.move_out(page, *to),
+            PaneMessage::MoveTo { row, section, at } => self.move_row_to(row, section.as_deref(), *at),
+            PaneMessage::MoveOutTo { page, section, at } => self.move_out_to(page, section.as_deref(), *at),
+            PaneMessage::MoveSection { section, at } => self.move_section(section, *at),
+            _ => false,
+        }
+    }
+
+    pub fn trial(&self) -> Navigator {
+        Navigator {
+            items: self.items.clone(),
+            selected: self.selected.clone(),
+            pane: self.pane,
+            frame: self.frame,
+            openers: std::collections::HashMap::new(),
+            reopenable: Vec::new(),
+            next: Ids(std::rc::Rc::new(std::cell::Cell::new(self.next.0.get()))),
+        }
+    }
+}
+```
+
 Closing removes a page, and with it a row left empty. If that row was
 the selected one, `close` selects its neighbour (Q27): the row that took
 its place, the next, or, if it was the last, the one before it, among the
@@ -2327,7 +2366,7 @@ pub fn edge_at(window_width: u32, pane_open: bool, edges: &[f64], divider: usize
 The browser's own interface is made of web views: the navigation bar, the
 rows pane, the launcher (D118), each terminal, the downloads panel, the
 Settings window's page, the popup (the ☰ menu, Clear Browsing Data… and Keyboard
-Shortcuts), the find bar and the error page. These trusted views talk to
+Shortcuts), the find bar, the error page and the placeholder cards. These trusted views talk to
 Rust by posting JSON strings. This section defines the messages the bar,
 the pane and the launcher may send and how they are parsed, and the first
 step every view's parser takes, the terminal's included (`viewer.md`); the
@@ -2472,6 +2511,19 @@ with `collapsed`, true to collapse and false to open it; and
 `move-section`, to place `at` of the list's items, counted as the list ends
 up (the drag of a section by its header).
 
+While a drag goes on, the pane says which drop it shows (`preview`, the
+Human's ruling S4 of 2026-11-24): `drop` is the message its release would
+send now (`move-page`, `move-to`, `move-out-to` or `move-section`; `move`
+and `move-out` too, read as those are), or null where the release would
+send nothing (the drag back where it started, or the pointer outside the
+pane, where a release drops nothing). The viewers then show what that
+drop would make (`Ui::preview_drop`, under "The UI's state"), and nothing
+of the navigator changes: the drop itself, when it comes, is the change.
+A press, or the drag it became, that ends with neither a `select` nor a
+drop says so (`end-press`: a drag cancelled, a press released off its
+row, the button lost), so main builds what is then shown, as a click
+would have (`main.md`, "Messages from the pane").
+
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
@@ -2508,6 +2560,30 @@ pub enum PaneMessage {
     DeleteSection { section: String },
     CollapseSection { section: String, collapsed: bool },
     MoveSection { section: String, at: usize },
+    Preview {
+        #[serde(default)]
+        drop: Option<Box<PaneMessage>>,
+    },
+    EndPress {},
+}
+```
+
+`is_drop` says whether a message is one a drag's release sends, the only
+kind a `preview` may name.
+
+```rust
+impl PaneMessage {
+    pub fn is_drop(&self) -> bool {
+        matches!(
+            self,
+            PaneMessage::Move { .. }
+                | PaneMessage::MovePage { .. }
+                | PaneMessage::MoveOut { .. }
+                | PaneMessage::MoveTo { .. }
+                | PaneMessage::MoveOutTo { .. }
+                | PaneMessage::MoveSection { .. }
+        )
+    }
 }
 ```
 
@@ -2539,6 +2615,18 @@ user leaves it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum ErrorPageMessage {
+    Ready {},
+}
+```
+
+A placeholder card (`assets/chrome/card.html`; "What the viewers show
+during a drag") may only say it has loaded (`ready`), so main sends it
+what it shows again.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum CardMessage {
     Ready {},
 }
 ```
@@ -2613,8 +2701,41 @@ struct Numbered {
 
 pub fn parse_pane_numbered(raw: &str) -> Option<(PaneMessage, Option<u64>)> {
     let Numbered { seq, message } = parse_within(raw, MAX_MESSAGE_BYTES)?;
-    let ids: Vec<&String> = match &message {
-        PaneMessage::Ready {} | PaneMessage::NewSection {} => vec![],
+    let named = match &message {
+        PaneMessage::RenameSection { name, .. } => {
+            name.chars().count() <= MAX_TITLE_CHARS && !name.chars().any(char::is_control)
+        }
+        PaneMessage::Preview { drop: Some(drop) } => seq.is_none() && drop.is_drop() && drop_is_object(raw),
+        PaneMessage::Preview { drop: None } | PaneMessage::EndPress {} => seq.is_none(),
+        _ => true,
+    };
+    (named && pane_ids(&message).iter().all(|id| valid_id(id))).then_some((message, seq))
+}
+```
+
+A preview's `drop` is read as the message it names, every id it carries
+checked as that message's would be, and it must be one a release sends
+(`is_drop`): a preview can't name a close, a select or another preview.
+A preview and an `end-press` are never numbered: the pane numbers only
+what Rust answers, so a numbered one is refused (and answered, by
+`refused_pane_seq`, as any refused numbered message is).
+It must be written as a JSON object with a string `type`, as a message
+itself must (`parse_within`'s second step, which looks only at the
+outside).
+
+```rust
+fn drop_is_object(raw: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(raw)
+        .ok()
+        .is_some_and(|v| v.get("drop").and_then(|d| d.get("type")).is_some_and(serde_json::Value::is_string))
+}
+
+fn pane_ids(message: &PaneMessage) -> Vec<&String> {
+    match message {
+        PaneMessage::Ready {} | PaneMessage::NewSection {} | PaneMessage::EndPress {} | PaneMessage::Preview { drop: None } => {
+            vec![]
+        }
+        PaneMessage::Preview { drop: Some(drop) } => pane_ids(drop),
         PaneMessage::Select { row, page: Some(page) } | PaneMessage::Press { row, page: Some(page) } => vec![row, page],
         PaneMessage::Select { row, page: None } | PaneMessage::Press { row, page: None } | PaneMessage::Move { row, .. } => {
             vec![row]
@@ -2628,14 +2749,7 @@ pub fn parse_pane_numbered(raw: &str) -> Option<(PaneMessage, Option<u64>)> {
         | PaneMessage::DeleteSection { section }
         | PaneMessage::CollapseSection { section, .. }
         | PaneMessage::MoveSection { section, .. } => vec![section],
-    };
-    let named = match &message {
-        PaneMessage::RenameSection { name, .. } => {
-            name.chars().count() <= MAX_TITLE_CHARS && !name.chars().any(char::is_control)
-        }
-        _ => true,
-    };
-    (named && ids.iter().all(|id| valid_id(id))).then_some((message, seq))
+    }
 }
 
 pub fn parse_pane(raw: &str) -> Option<PaneMessage> {
@@ -2673,10 +2787,14 @@ pub fn parse_launcher(raw: &str) -> Option<LauncherMessage> {
 }
 ```
 
-The error page's one message is read the same way.
+The error page's one message is read the same way, and so is a card's.
 
 ```rust
 pub fn parse_error_page(raw: &str) -> Option<ErrorPageMessage> {
+    parse_within(raw, MAX_MESSAGE_BYTES)
+}
+
+pub fn parse_card(raw: &str) -> Option<CardMessage> {
     parse_within(raw, MAX_MESSAGE_BYTES)
 }
 ```
@@ -2852,10 +2970,12 @@ impl MenuButton {
 ```
 
 The pane is sent the navigator's rows, each as the pane displays it, a
-notice, and the number of the last numbered pane message handled
+notice, the number of the last numbered pane message handled
 (`handled`, 0 for none since the pane's page last said it was ready; see
-`parse_pane_numbered`). The field names here are single words, so they
-need no renaming.
+`parse_pane_numbered`), and `ended`, set in the first state sent after
+main ended a press or a drag on its own (`Ui::end_drag_here`, S4), so the
+pane ends it too, sending nothing. The field names here are single
+words, so they need no renaming.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -2864,6 +2984,7 @@ pub struct PaneState {
     pub sections: Vec<PaneSection>,
     pub notice: String,
     pub handled: u64,
+    pub ended: bool,
 }
 ```
 
@@ -3357,7 +3478,11 @@ bar's state are computed with:
   page's title was reported at, which the star's title is checked by;
 - `pane_handled`, the number of the last numbered pane message handled,
   for the pane's state;
-- `find`, the find bar (under "The find bar").
+- `find`, the find bar (under "The find bar");
+- `drag`, whether a press or a drag in the pane is going on, as far as
+  main has heard, `preview`, the drop it shows, if it shows one (the
+  Human's ruling S4; `preview_drop`, below), and `told_end`, whether main
+  ended one the pane hasn't been told of yet (`end_drag_here`).
 
 A `Ui` starts from the navigator as read, with the pane as the file left
 it, and with the notice reading it left; if there is one, the pane opens
@@ -3390,6 +3515,9 @@ pub struct Ui {
     pub settings: Settings,
     pub favorites: Favorites,
     titled: std::collections::HashMap<String, String>,
+    drag: bool,
+    preview: Option<PaneMessage>,
+    told_end: std::cell::Cell<bool>,
 }
 
 impl Ui {
@@ -3411,6 +3539,9 @@ impl Ui {
             settings: Settings::default(),
             favorites: Favorites::default(),
             titled: std::collections::HashMap::new(),
+            drag: false,
+            preview: None,
+            told_end: std::cell::Cell::new(false),
         }
     }
 
@@ -3454,7 +3585,8 @@ notice panel is asked for too, and the notice panel's room is then not
 given, since main closes one when the other opens), the popup's open menu or panel over
 everything (`popup_panel`, for this system; the notice panel's room is
 not given then either), the pane if open, and the selected
-row's page, full width, or its pages
+row's page (the one a drag's drop would select, while the pane previews
+it: "What the viewers show during a drag", below), full width, or its pages
 side by side at the row's split (`Navigator::split`), the find bar over
 its page while it is open for the focused page (`find_bar`), with a
 divider between each two (D37, D39, D177). The split is the row's own: it
@@ -3476,18 +3608,20 @@ hidden, changes nothing.
 ```rust
 impl Ui {
     pub fn layout(&mut self, window_width: u32, window_height: u32) -> Arrangement {
-        let content = match self.rows.shown().len() {
+        let trial = self.previewed();
+        let rows = trial.as_ref().unwrap_or(&self.rows);
+        let content = match rows.shown().len() {
             0 => Content::None,
             1 => Content::Single,
-            _ => Content::Split { edges: self.rows.split() },
+            _ => Content::Split { edges: rows.split() },
         };
         let open = self.downloads.is_open();
         let bar = bar_height(window_height, self.notice_open && !open && self.popup.is_none());
         let downloads = open.then(|| downloads_panel(window_width));
         let popup = self.popup.map(|p| popup_panel(p, window_width, window_height));
         let a = arrange_under(bar, window_width, window_height, self.pane_open(), content);
-        let focused = self.rows.focused_page().map(|p| p.id.as_str());
-        let find = self.find.page().filter(|&p| Some(p) == focused).and_then(|_| self.rows.focus_at()).and_then(|(_, at)| a.pages.get(at)).map(|&r| find_bar(r));
+        let focused = rows.focused_page().map(|p| p.id.as_str());
+        let find = self.find.page().filter(|&p| Some(p) == focused).and_then(|_| rows.focus_at()).and_then(|(_, at)| a.pages.get(at)).map(|&r| find_bar(r));
         Arrangement { downloads, find, popup, ..a }
     }
 
@@ -3507,6 +3641,135 @@ after the k-th page at k/n. A single page, or none, has no edge.
 ```rust
 fn equal_edges(n: usize) -> Vec<f64> {
     (1..n).map(|k| k as f64 / n as f64).collect()
+}
+```
+
+### What the viewers show during a drag
+
+While a page or a lane is dragged in the pane, the viewers show what its
+drop would make (the Human's ruling S4, 2026-11-24): the pane says which
+drop it shows as the drag begins and each time that changes
+(`PaneMessage::Preview`), and `preview_drop` keeps it, or none while the
+drag shows none (back where it began, or the pointer outside the pane),
+and notes that a drag is going on (`dragging`); it says whether what
+the viewers show may have changed. A press on a row (S3) counts as one
+from the press on (`begin_press`, no drop shown): what it selected isn't
+built until it is over either. `end_drag` ends it, saying whether one
+was going on: main calls it for every other message from the pane (a
+drop, a drag ended without one, a refused drop, anything else).
+`end_drag_here` is main ending one on its own, the pane not having said
+so: when the window loses the keyboard, where a release may have gone
+unseen, and when the user acts anywhere but the pane (the bar, a
+command, a press elsewhere), which a press in the pane can't outlast,
+so no lost message can leave the keyboard withheld and nothing built.
+The pane is told in the next state it is sent (`PaneState::ended`, which
+main takes with `take_drag_ended`), and ends its drag as Escape would.
+While a drag goes on the keyboard isn't moved and no view is built
+(`main.md`); once it ends, main builds what is shown. `previewed` is the navigator the drop would
+make: a `trial` of the rows with the drop made on it
+(`Navigator::apply_drop`), or none while no drop is kept, or the one kept
+no longer applies (a page or row it names has gone since). It is worked
+out again from the rows at each arrangement, so a change to the rows
+during the drag (a page closing itself) is in it, and a drop that no
+longer applies shows the rows as they are. The layout, the outline and
+main's arrangement read it (`on_screen`: the pages shown, in order, and the
+one focused); nothing else does, so the pane, the bar, the keys and the
+file all go on with the rows as they are. The drop the pane sends at the
+release makes the same change on the rows themselves, so what was
+previewed is what is then shown; the preview ends with it.
+
+What the drop would make is the navigator's own rule (D179), and so is
+the row then shown: the pressed row is the selected one (S3), so a lone
+page joining another row shows that row with the page in its place, as
+the pair or row of three it would become; a page joining from a row of
+several, or going out of one into a new row, leaves that row selected,
+so it is shown without the page; a page reordered in its row shows the
+row in its new order; and a row or a section moved, or a lone page's row,
+shows the same row as before, which is still the one selected: a lane
+that isn't shown can't be dragged without being selected first.
+
+```rust
+impl Ui {
+    pub fn preview_drop(&mut self, drop: Option<PaneMessage>) -> bool {
+        let drop = drop.filter(PaneMessage::is_drop);
+        let changed = !self.drag || self.preview != drop;
+        self.drag = true;
+        self.preview = drop;
+        changed
+    }
+
+    pub fn begin_press(&mut self) {
+        self.drag = true;
+        self.preview = None;
+    }
+
+    pub fn end_drag(&mut self) -> bool {
+        let was = self.drag;
+        self.drag = false;
+        self.preview = None;
+        was
+    }
+
+    pub fn end_drag_here(&mut self) -> bool {
+        let was = self.end_drag();
+        if was {
+            self.told_end.set(true);
+        }
+        was
+    }
+
+    pub fn take_drag_ended(&self) -> bool {
+        self.told_end.replace(false)
+    }
+
+    pub fn dragging(&self) -> bool {
+        self.drag
+    }
+
+    pub fn previewed(&self) -> Option<Navigator> {
+        let drop = self.preview.as_ref()?;
+        let mut trial = self.rows.trial();
+        trial.apply_drop(drop).then_some(trial)
+    }
+
+    pub fn on_screen(&self) -> (Vec<String>, Option<String>) {
+        let trial = self.previewed();
+        let rows = trial.as_ref().unwrap_or(&self.rows);
+        (rows.shown(), rows.focused_page().map(|p| p.id.clone()))
+    }
+}
+```
+
+A shown page with no view of its own (one not run since launch: rows wait
+unloaded, D54; or one whose view couldn't be built) is drawn as a
+placeholder card in its place, so a drag never builds a view to show what
+its drop would make: a page or a shell starts only once the press or the
+drag is over (main builds what is then shown), never because a drag
+passed over it, so a card is up only during a press or a drag. `card_places` is each such
+place: the page and its rectangle, for the pages `viewless` names, in the
+order shown. A page under an error page has that page in its place, not
+a card. `card` is what its card shows (`Card`): the page's title and the
+line under it, as its pill has them (`pane`, under "The state sent to the
+views"). It has no icon: a page's icon is kept only while its view runs
+(D170, `set_icon`), and a page with a card has none, so the card draws
+the pill's empty square in its place, and nothing is fetched for it.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Card {
+    pub title: String,
+    pub detail: String,
+}
+
+pub fn card_places(shown: &[String], places: &[Rect], viewless: impl Fn(&str) -> bool) -> Vec<(String, Rect)> {
+    shown.iter().zip(places).filter(|(id, _)| viewless(id)).map(|(id, &r)| (id.clone(), r)).collect()
+}
+
+impl Ui {
+    pub fn card(&self, id: &str) -> Option<Card> {
+        let p = self.rows.page(id)?;
+        Some(Card { title: pill_title(p), detail: pill_detail(p) })
+    }
 }
 ```
 
@@ -3558,7 +3821,8 @@ pub struct Outline {
 ```rust
 impl Ui {
     pub fn outline(&self, a: &Arrangement, background: [u8; 3]) -> Option<Outline> {
-        let (_, at) = self.rows.focus_at()?;
+        let trial = self.previewed();
+        let (_, at) = trial.as_ref().unwrap_or(&self.rows).focus_at()?;
         Some(Outline { rect: *a.pages.get(at)?, grey: outline_grey(background) })
     }
 }
@@ -3759,22 +4023,7 @@ impl Ui {
 
     pub fn pane(&self, running: impl Fn(&str) -> bool) -> PaneState {
         let active = self.rows.focused_page().map(|p| p.id.clone());
-        let own = |p: &Page| {
-            let title = match p.kind {
-                Kind::Launcher => "New".to_string(),
-                Kind::Terminal | Kind::Page => p.title.clone(),
-            };
-            let detail = match p.kind {
-                Kind::Terminal => "Terminal".to_string(),
-                Kind::Launcher => "Launcher".to_string(),
-                Kind::Page => match Url::parse(&p.url) {
-                    Ok(u) if u.scheme() == "file" => "Local file".to_string(),
-                    Ok(u) => u.host_str().map_or_else(|| "Empty".to_string(), str::to_string),
-                    Err(_) => "Empty".to_string(),
-                },
-            };
-            (title, detail, self.icons.get(&p.id).cloned().unwrap_or_default())
-        };
+        let own = |p: &Page| (pill_title(p), pill_detail(p), self.icons.get(&p.id).cloned().unwrap_or_default());
         let page = |p: &Page| {
             let (title, detail, icon) = match self.errors.get(&p.id) {
                 Some(error) => (error.title.clone(), error.detail.clone(), String::new()),
@@ -3806,7 +4055,34 @@ impl Ui {
                 pages: r.pages.iter().map(page).collect(),
             }));
         }
-        PaneState { rows, sections, notice: self.pane_notice.clone(), handled: self.pane_handled }
+        PaneState { rows, sections, notice: self.pane_notice.clone(), handled: self.pane_handled, ended: false }
+    }
+}
+```
+
+A page's own title and the line under it, which its pill shows unless an
+error page is over it, and its placeholder card always shows (`card`; a
+page with an error page has that page in its place, never a card): a
+launcher's title is "New", and the line is the page's kind or where it
+is from, as `PanePage` says.
+
+```rust
+fn pill_title(p: &Page) -> String {
+    match p.kind {
+        Kind::Launcher => "New".to_string(),
+        Kind::Terminal | Kind::Page => p.title.clone(),
+    }
+}
+
+fn pill_detail(p: &Page) -> String {
+    match p.kind {
+        Kind::Terminal => "Terminal".to_string(),
+        Kind::Launcher => "Launcher".to_string(),
+        Kind::Page => match Url::parse(&p.url) {
+            Ok(u) if u.scheme() == "file" => "Local file".to_string(),
+            Ok(u) => u.host_str().map_or_else(|| "Empty".to_string(), str::to_string),
+            Err(_) => "Empty".to_string(),
+        },
     }
 }
 ```
