@@ -52,7 +52,7 @@ what it means:
 11. **The keys** (D166, D180) are which command each key is on each
    system, which a page may never take, the way out of a terminal on
    Linux, where a key goes by what holds the keyboard, the menus that carry them on each system (the Mac's
-   menu bar, its app menu's `APP_MENU` included, Linux's ☰ menu), how each system writes a key, the Keyboard
+   menu bar, its app menu's `APP_MENU` included, and the ☰ menu on both), how each system writes a key, the Keyboard
    Shortcuts window's lists, and the view that shows the ☰ menu and the
    panels it opens (`Command`, `way_out`, `routed`, `menus`, `key_label`,
    `shortcuts`, `Popup`).
@@ -1873,8 +1873,8 @@ An arrangement is a rectangle for every view on screen:
   bar's Downloads button over the pages (and the pane), which keep their
   places (`downloads_panel`).
 - `settings`: the settings panel (D198), a trusted view of its own that
-  drops from the bar's last button (the Mac's gear, Linux's ☰) as the
-  downloads panel drops from its own, or `None` while it is closed
+  drops from the bar's ☰ button as the downloads panel drops from its
+  own, or `None` while it is closed
   (`settings_panel`). It is never
   open with the downloads panel or the popup.
 - `find`: the find bar (D139), a trusted view of its own over the top
@@ -1980,9 +1980,8 @@ the page rather than pushing it down, as other browsers' downloads
 panels do: a view of its own (`assets/chrome/downloads.html`), its top
 at the bar's bottom, `DOWNLOADS_WIDTH` wide and `DOWNLOADS_HEIGHT` tall,
 its right edge under the button's. One button comes after Downloads on
-both systems, the last control: Settings' gear on the Mac (D198) and the
-☰ menu's button on Linux (D180), whose Settings… stands for the gear
-there (the Human, 2026-11-24). So the panel's edge is one button
+both systems, the last control: the ☰ menu's (D180; on the Mac too, the
+Human, 2026-11-24). So the panel's edge is one button
 (`BUTTON_STEP`: a 34 px button and the 4 px gap before the next) in from
 the bar's end, which is `DOWNLOADS_INSET` (the bar's own padding, the
 `nav` rule in `index.html`) from the window's right edge. Nothing else
@@ -2013,14 +2012,16 @@ of a row of three have room.
 pub const PANE_WIDTH: u32 = 300;
 ```
 
-The settings panel (D198) drops from the bar's last button, as the
-downloads panel drops from its own: on the Mac the Settings gear, right
-of Downloads; on Linux the ☰ button, whose Settings… opens it, there
-being no gear (menu and settings combined on Linux, separate on the Mac;
-the Human, 2026-11-24). Either way it is a view of its own
+The settings panel (D198) drops from the bar's last button, the ☰
+button, whose menu's Settings… opens it, as the downloads panel drops from
+its own: on both systems, with no Settings button of its own (the Human,
+2026-11-24: one design for both). It is a view of its own
 (`assets/chrome/settings.html`), its top at the bar's bottom, its right
-edge under that button's, `DOWNLOADS_INSET` from the window's (where
-the ☰ menu's is), `SETTINGS_WIDTH` wide. It is as tall as
+edge under the ☰ button's, `DOWNLOADS_INSET` from the window's (where
+the ☰ menu's is), `SETTINGS_WIDTH` wide. The alternative, kept: a
+Settings gear on the Mac's bar, right of Downloads, with the panel
+under it and Linux as here (`assets/chrome/icons/gear-a.svg`, and that
+design whole at commit de4266f); its place would be this one. It is as tall as
 its rows (`settings_height`: `SETTINGS_TITLE` for its heading, a
 `SETTINGS_ROW` for each of Home address, Downloads folder and Default
 zoom, and on the Mac for Terminal's Option as Meta, then
@@ -2054,9 +2055,10 @@ The layout is designed for windows no smaller than 600 by 320 (D198,
 which made it 600 from D181's 500 for the Settings button): with the pane
 open (300 wide, D181) the content keeps at least 300 pixels. At 600 the
 bar's address field is narrowest: by the bar's CSS (nine 34-pixel
-buttons on both systems, the Mac's gear or Linux's ☰ last, 4-pixel gaps,
+buttons on both systems, the ☰ menu's last, 4-pixel gaps,
 8 pixels of padding each side and the field's own 4-pixel margins) it is
-234 pixels wide; computed, not measured. Main gives
+234 pixels wide, computed (the `settings` integration scenario checks
+at least 190 and reports the width it measures). Main gives
 the window this as its minimum size, but a minimum size is only a request
 to the window system (on X11 a hint a window manager may ignore), so
 `arrange` lays out any smaller window as described above rather than rely
@@ -2214,13 +2216,12 @@ It may also open or close the
 downloads panel with its button (`toggle-downloads`), and close it
 (`close-downloads`), which a press anywhere in the bar but on that
 button does while it is open (D172). The panel's own controls are the
-panel's messages, below. The Mac's Settings gear opens and closes the
-settings panel the same way (`toggle-settings`, `close-settings`, D198);
-its controls are its own messages too ("The settings"). On Linux the ☰ button opens or closes the menu
+panel's messages, below. The ☰ button opens or closes the menu
 (`toggle-menu`, D180), and a press anywhere else in the bar while the
-menu, or a panel it opened, is open closes it (`close-popup`). Linux has
-no gear: the settings panel hangs from the ☰ button, which closes it
-while it is open (`close-settings`) rather than opening the menu. The
+menu, or a panel it opened, is open closes it (`close-popup`). The
+settings panel (D198) hangs from the ☰ button too: a press in the bar
+closes it (`close-settings`), and so does the ☰ button, rather than
+opening the menu; its controls are its own messages ("The settings"). The
 menu's items are the popup's messages, below: the bar can't choose one.
 The notice icon at the field's right end (D141) asks for its panel, which
 shows the notice, to open or close (`notice-panel`, with `open`); main
@@ -2246,7 +2247,6 @@ pub enum ChromeMessage {
     ToggleTrust {},
     ToggleDownloads {},
     CloseDownloads {},
-    ToggleSettings {},
     CloseSettings {},
     ToggleMenu {},
     ClosePopup {},
@@ -2566,11 +2566,6 @@ page reads (`assets/chrome/index.html`).
   pages; a refused address's has nothing to reload. Main sets it only for
   a failed load's error page, and the bar's page reads it only while
   `refused` is set: a page's own Reload it judges by its address.
-- `menu_button` is set where the bar has the ☰ menu's button at its
-  right end: on Linux, which has no menu bar (D180). The Mac's menus are
-  its menu bar's, and its bar has no such button. It is the system's, so
-  it never changes in a run: the button is there from the bar's first
-  state, and never comes or goes (D121).
 - `starrable` is set when the star at the address field's right (M6 T16,
   "The favorites") applies: the active viewer is a web page whose shown
   address can be starred (`favorite_address`): not a terminal, the
@@ -2599,7 +2594,6 @@ pub struct ChromeState {
     pub refused: bool,
     pub can_go_home: bool,
     pub can_reload: bool,
-    pub menu_button: bool,
     pub starrable: bool,
     pub starred: bool,
 }
@@ -3188,7 +3182,7 @@ impl Ui {
         let bar = bar_height(window_height, self.notice_open && !open && !self.settings_open && self.popup.is_none());
         let downloads = open.then(|| downloads_panel(window_width));
         let settings = self.settings_open.then(|| settings_panel(SYSTEM, window_width));
-        let popup = self.popup.map(|p| popup_panel(SYSTEM, p, window_width, window_height));
+        let popup = self.popup.map(|p| popup_panel(p, window_width, window_height));
         let a = arrange_under(bar, window_width, window_height, self.pane_open(), content);
         let focused = self.rows.focused_page().map(|p| p.id.as_str());
         let find = self.find.page().filter(|&p| Some(p) == focused).and_then(|_| self.rows.focus_at()).and_then(|(_, at)| a.pages.get(at)).map(|&r| find_bar(r));
@@ -3427,7 +3421,6 @@ impl Ui {
             refused: page.refused,
             can_go_home: self.can_go_home(page.refused),
             can_reload: page.can_reload,
-            menu_button: SYSTEM == System::Linux,
         };
         if notice.is_empty() && self.last_bar.as_ref() == Some(&state) {
             return None;
@@ -5475,7 +5468,7 @@ Size goes to it. Home follows `settings.home` (`can_go_home`).
 
 Whether the settings panel is open (D198) is the UI's too, as the
 downloads list's is (`DownloadList::is_open`). `open_settings` opens it
-(the Mac's Settings gear, Settings… and its key), and says whether anything
+(Settings…, in the ☰ menu and the Mac's menu bar, and its key), and says whether anything
 changed; opening it closes the downloads panel, the popup and the
 notice panel: one is open at a time, and only one panel drops from the
 bar's right end. `close_settings` closes it and says whether it was
@@ -5954,9 +5947,10 @@ Find, zoom and print (T5, D139) are commands like the others, with
 their keys and items; what they do is under "Find, zoom and printing",
 below. T9 adds the menus' other items the same way: Clear Browsing
 Data… and Keyboard Shortcuts (part a), each a `Command` with an item and
-no key, and Settings… (part b). Linux shows the same items in its ☰
-menu (D180), in a view of the browser's own ("The ☰ menu and the
-panels", below).
+no key, and Settings… (part b). The ☰ button shows the same items in
+its menu (D180), on both systems (on the Mac too, beside the menu bar:
+M6 T20), in a view of the browser's own ("The ☰ menu and the panels",
+below).
 
 ### The commands
 
@@ -6415,7 +6409,11 @@ items (sections of one menu, not submenus: every item one press away),
 and without Use Selection for Find, which has no key there (no Linux
 browser has the command); Settings… is first in its last section, before
 Keyboard Shortcuts, as GNOME's menus put Preferences beside Keyboard
-Shortcuts. Every command with a key has one item there (D180); the two
+Shortcuts. It is `BUTTON_MENU`, the ☰ button's, and the bar has that
+button on the Mac too (the Human, 2026-11-24: one design for both
+systems), where it repeats the menu bar's commands as Chrome's ⋮ menu
+does there, with the Mac's keys written as the Mac writes them; the
+menu bar stays as it is. Every command with a key has one item there (D180); the two
 without one open their panels. Add to / Remove from Favorites (M6 T16)
 is in History, after Home, on both: the menus have no Bookmarks menu
 (Safari's) while the favorites are one list with one command.
@@ -6469,7 +6467,7 @@ const MAC_MENUS: Menus = &[
     ("Help", &[Some(Command::KeyboardShortcuts)]),
 ];
 
-const LINUX_MENU: Menus = &[
+pub const BUTTON_MENU: Menus = &[
     ("File", &[Some(Command::NewRow), Some(Command::ReopenClosedRow), Some(Command::OpenAddress), Some(Command::CloseRow), Some(Command::Print)]),
     ("Edit", &[Some(Command::Find), Some(Command::FindNext), Some(Command::FindPrevious)]),
     (
@@ -6495,7 +6493,7 @@ const LINUX_MENU: Menus = &[
 pub fn menus(system: System) -> Menus {
     match system {
         System::Mac => MAC_MENUS,
-        System::Linux => LINUX_MENU,
+        System::Linux => BUTTON_MENU,
     }
 }
 ```
@@ -6633,7 +6631,8 @@ impl Ui {
 
     pub fn menu_applies(&self, system: System, command: Command) -> bool {
         let app = system == System::Mac && APP_MENU.contains(&command);
-        let shown = app || menus(system).iter().any(|(_, items)| items.contains(&Some(command)));
+        let held = |menus: Menus| menus.iter().any(|(_, items)| items.contains(&Some(command)));
+        let shown = app || held(menus(system)) || held(BUTTON_MENU);
         shown && self.menu_items(system).iter().any(|i| i.command == command && i.enabled)
     }
 
@@ -6879,8 +6878,8 @@ pub fn shortcuts(system: System) -> Shortcuts {
 ### The ☰ menu and the panels
 
 Three things show in one view of the browser's own over the page
-(`assets/chrome/popup.html`), one at a time (`Popup`): Linux's ☰ menu
-(D180), and the two panels the menus open on both systems, Clear
+(`assets/chrome/popup.html`), one at a time (`Popup`): the ☰ menu
+(D180; on both systems, M6 T20), and the two panels the menus open on both systems, Clear
 Browsing Data… and Keyboard Shortcuts. The view is built as the downloads
 panel's is, and for the same reasons (D172): a trusted view, placed over
 the pages, which keep their places; it has the keyboard while open; a
@@ -6952,7 +6951,7 @@ impl Ui {
 
 Where each goes (`popup_panel`), for a window of this size, laid out as
 the minimum for a smaller one, as everything else is. The ☰ menu drops
-from its button, the bar's last control on Linux, as the downloads
+from its button, the bar's last control on both systems, as the downloads
 panel does from its own: `MENU_WIDTH` wide, its right edge
 `DOWNLOADS_INSET` from the window's, its top the bar's bottom, and as
 tall as its items (`menu_height`: `MENU_PADDING` above and below, each
@@ -6976,13 +6975,13 @@ pub const CLEAR_HEIGHT: u32 = 240;
 pub const SHORTCUTS_WIDTH: u32 = 640;
 pub const SHORTCUTS_HEIGHT: u32 = 720;
 
-pub fn menu_height(system: System) -> u32 {
-    let menus = menus(system);
+pub fn menu_height() -> u32 {
+    let menus = BUTTON_MENU;
     let rows: usize = menus.iter().map(|(_, items)| items.iter().flatten().count()).sum();
     2 * MENU_PADDING + rows as u32 * MENU_ROW + (menus.len() as u32).saturating_sub(1) * MENU_SEPARATOR
 }
 
-pub fn popup_panel(system: System, popup: Popup, window_width: u32, window_height: u32) -> Rect {
+pub fn popup_panel(popup: Popup, window_width: u32, window_height: u32) -> Rect {
     let (w, h) = (window_width.max(MIN_WIDTH), window_height.max(MIN_HEIGHT));
     let top = BAR_HEIGHT + PANEL_GAP;
     match popup {
@@ -6990,7 +6989,7 @@ pub fn popup_panel(system: System, popup: Popup, window_width: u32, window_heigh
             x: w - DOWNLOADS_INSET - MENU_WIDTH,
             y: BAR_HEIGHT,
             width: MENU_WIDTH,
-            height: menu_height(system).min(h - BAR_HEIGHT - DOWNLOADS_INSET),
+            height: menu_height().min(h - BAR_HEIGHT - DOWNLOADS_INSET),
         },
         Popup::ClearData => Rect { x: (w - CLEAR_WIDTH) / 2, y: top, width: CLEAR_WIDTH, height: CLEAR_HEIGHT },
         Popup::Shortcuts => {
@@ -7046,7 +7045,7 @@ impl Ui {
                         enabled: item.is_some_and(|i| i.enabled),
                     }
                 };
-                let sections = menus(system).iter().map(|(_, entries)| entries.iter().flatten().map(|&c| entry(c)).collect()).collect();
+                let sections = BUTTON_MENU.iter().map(|(_, entries)| entries.iter().flatten().map(|&c| entry(c)).collect()).collect();
                 PopupState::Menu { sections }
             }
             Popup::ClearData => PopupState::ClearData { history: true, cookies: true, cache: true },

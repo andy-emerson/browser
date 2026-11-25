@@ -7775,8 +7775,8 @@ the panel is `DOWNLOADS_WIDTH` (about 380 px) wide and `DOWNLOADS_HEIGHT`
 tall, its top at the bar's bottom, its right edge under the Downloads
 button's: one button (`BUTTON_STEP`, a button and the gap after it) in
 from the bar's end, `DOWNLOADS_INSET` (the bar's padding) from the
-window's right edge, on both systems, the last button being the Mac's
-Settings gear (D198) and Linux's ☰ menu (D180; the Human, 2026-11-24). It is placed the same with the pane open,
+window's right edge, on both systems, the last button being the ☰
+menu's (D180; on the Mac too, the Human, 2026-11-24). It is placed the same with the pane open,
 with a row of pages shown, and at the minimum size, where it still fits
 below the bar; a window smaller than that is laid out as the minimum.
 Closed, it has no place at all; closing it (`close`) says whether it was
@@ -8568,8 +8568,10 @@ groups, each a section of the one menu, with no separator inside a
 section (T9a's choice, as GNOME's menus and Firefox's and Chrome's ☰
 menus on Linux group theirs: sections, not submenus), and without Use
 Selection for Find, which has no key there; Settings… first in its last
-section. The items of the Mac's own menus (About, Undo to Select All,
-Minimize and the rest) aren't the browser's commands, and aren't here.
+section; it is `BUTTON_MENU`, the ☰ button's on both systems (on the
+Mac it repeats the menu bar's commands, M6 T20). The items of the Mac's
+own menus (About, Undo to Select All, Minimize and the rest) aren't the
+browser's commands, and aren't here.
 This fails if a menu is missing, misplaced or holds an item D180 doesn't
 put there.
 
@@ -8603,7 +8605,8 @@ fn the_menus_are_d180s_on_each_system() {
         ]
     );
     assert_eq!(APP_MENU, [Settings], "the Mac's Settings… is the app menu's (D180: Mako, About, Settings…)");
-    for (name, items) in menus(System::Linux) {
+    assert_eq!(menus(System::Linux), BUTTON_MENU, "Linux's menu is the ☰ button's, which the Mac's bar has too");
+    for (name, items) in BUTTON_MENU {
         assert!(items.iter().all(Option::is_some), "a section of the ☰ menu has no separator inside it ({name})");
     }
 }
@@ -8826,7 +8829,8 @@ A menu item runs only if it is in this system's menus and applies now
 (`Ui::menu_applies`, which main asks before it acts on the popup's
 `command`): a greyed item doesn't, nor does a command the system's menus
 don't hold, such as Use Selection for Find from Linux's ☰ menu, even on
-a web page, where the Mac's runs it. This fails if a message can run
+a web page, where the Mac's menu bar runs it; the Mac's ☰ menu holds
+nothing its menu bar doesn't. This fails if a message can run
 what the menu greys or doesn't show.
 
 ```rust
@@ -8843,6 +8847,12 @@ fn a_menu_item_runs_only_where_the_menu_shows_it_enabled() {
     assert!(ui.menu_applies(System::Mac, UseSelectionForFind), "the Mac's Edit menu holds it");
     assert!(ui.menu_applies(System::Mac, Settings), "the Mac's app menu holds Settings…");
     assert!(ui.menu_applies(System::Linux, Settings), "Linux's ☰ menu holds it");
+    for (_, items) in BUTTON_MENU {
+        for &command in items.iter().flatten() {
+            let item = ui.menu_items(System::Mac).into_iter().find(|i| i.command == command).expect("an item");
+            assert_eq!(ui.menu_applies(System::Mac, command), item.enabled, "the Mac's ☰ menu: {command:?}");
+        }
+    }
 }
 ```
 
@@ -8882,15 +8892,15 @@ fn one_panel_is_open_at_a_time() {
 ```
 
 Where each goes (`popup_panel`), and the downloads panel with it
-(`downloads_panel`): on Linux the ☰ button is the bar's last control
-(D180), so the menu drops from it as the downloads panel does from its
-own, `MENU_WIDTH` wide, its right edge `DOWNLOADS_INSET` from the
+(`downloads_panel`): the ☰ button is the bar's last control on both
+systems (D180; on the Mac too, the Human, 2026-11-24), so the menu drops
+from it as the downloads panel does from its own, `MENU_WIDTH` wide, its right edge `DOWNLOADS_INSET` from the
 window's, its top the bar's bottom, as tall as its items
 (`menu_height`: rows of `MENU_ROW`, a `MENU_SEPARATOR` between sections,
 `MENU_PADDING` above and below), or as fits below the bar, when it
 scrolls; and the downloads panel's right edge is a button
-(`BUTTON_STEP`) in, under its own. The Mac has no ☰ button; its gear is
-last there (D198), so its downloads panel is a button in too. Clear Browsing Data… and
+(`BUTTON_STEP`) in, under its own. The popups' places are the same on
+both systems. Clear Browsing Data… and
 Keyboard Shortcuts are panels over the page, centred across the window
 and `PANEL_GAP` below the bar, as a Mac sheet drops from a window's top:
 Clear `CLEAR_WIDTH` by `CLEAR_HEIGHT`, Shortcuts `SHORTCUTS_WIDTH` wide
@@ -8904,42 +8914,42 @@ view under it moves.
 #[test]
 fn the_menu_drops_from_its_button_and_the_panels_over_the_page() {
     assert_eq!(BUTTON_STEP, 38, "a 34 px button and the bar's 4 px gap (index.html)");
-    assert_eq!(menu_height(System::Linux), 2 * MENU_PADDING + 24 * MENU_ROW + 5 * MENU_SEPARATOR, "24 items in 6 sections");
+    assert_eq!(menu_height(), 2 * MENU_PADDING + 24 * MENU_ROW + 5 * MENU_SEPARATOR, "24 items in 6 sections");
     let menu = |w: u32, h: u32| Rect {
         x: w - DOWNLOADS_INSET - MENU_WIDTH,
         y: BAR_HEIGHT,
         width: MENU_WIDTH,
-        height: menu_height(System::Linux).min(h - BAR_HEIGHT - DOWNLOADS_INSET),
+        height: menu_height().min(h - BAR_HEIGHT - DOWNLOADS_INSET),
     };
-    assert_eq!(popup_panel(System::Linux, Popup::Menu, 1200, 800), menu(1200, 800));
-    assert_eq!(popup_panel(System::Linux, Popup::Menu, 1200, 800).height, menu_height(System::Linux), "it fits: no scrolling");
-    assert_eq!(popup_panel(System::Linux, Popup::Menu, 10, 10), menu(MIN_WIDTH, MIN_HEIGHT), "the minimum: it scrolls");
+    assert_eq!(popup_panel(Popup::Menu, 1200, 800), menu(1200, 800));
+    assert_eq!(popup_panel(Popup::Menu, 1200, 800).height, menu_height(), "it fits: no scrolling");
+    assert_eq!(popup_panel(Popup::Menu, 10, 10), menu(MIN_WIDTH, MIN_HEIGHT), "the minimum: it scrolls");
     assert_eq!(downloads_panel(1200).x, 1200 - DOWNLOADS_INSET - BUTTON_STEP - DOWNLOADS_WIDTH);
-    for system in [System::Linux, System::Mac] {
-        let clear = popup_panel(system, Popup::ClearData, 1200, 800);
-        assert_eq!(clear, Rect { x: (1200 - CLEAR_WIDTH) / 2, y: BAR_HEIGHT + PANEL_GAP, width: CLEAR_WIDTH, height: CLEAR_HEIGHT });
-        let keys = popup_panel(system, Popup::Shortcuts, 1200, 800);
-        let height = SHORTCUTS_HEIGHT.min(800 - BAR_HEIGHT - 2 * PANEL_GAP);
-        assert_eq!(keys, Rect { x: (1200 - SHORTCUTS_WIDTH) / 2, y: BAR_HEIGHT + PANEL_GAP, width: SHORTCUTS_WIDTH, height });
-        let small = popup_panel(system, Popup::Shortcuts, MIN_WIDTH, MIN_HEIGHT);
-        assert_eq!(small, Rect { x: PANEL_GAP, y: BAR_HEIGHT + PANEL_GAP, width: MIN_WIDTH - 2 * PANEL_GAP, height: MIN_HEIGHT - BAR_HEIGHT - 2 * PANEL_GAP });
-        let clear = popup_panel(system, Popup::ClearData, MIN_WIDTH, MIN_HEIGHT);
-        assert!(clear.x + clear.width <= MIN_WIDTH && clear.y + clear.height <= MIN_HEIGHT, "Clear fits at the minimum");
-    }
+    let clear = popup_panel(Popup::ClearData, 1200, 800);
+    assert_eq!(clear, Rect { x: (1200 - CLEAR_WIDTH) / 2, y: BAR_HEIGHT + PANEL_GAP, width: CLEAR_WIDTH, height: CLEAR_HEIGHT });
+    let keys = popup_panel(Popup::Shortcuts, 1200, 800);
+    let height = SHORTCUTS_HEIGHT.min(800 - BAR_HEIGHT - 2 * PANEL_GAP);
+    assert_eq!(keys, Rect { x: (1200 - SHORTCUTS_WIDTH) / 2, y: BAR_HEIGHT + PANEL_GAP, width: SHORTCUTS_WIDTH, height });
+    let small = popup_panel(Popup::Shortcuts, MIN_WIDTH, MIN_HEIGHT);
+    assert_eq!(small, Rect { x: PANEL_GAP, y: BAR_HEIGHT + PANEL_GAP, width: MIN_WIDTH - 2 * PANEL_GAP, height: MIN_HEIGHT - BAR_HEIGHT - 2 * PANEL_GAP });
+    let clear = popup_panel(Popup::ClearData, MIN_WIDTH, MIN_HEIGHT);
+    assert!(clear.x + clear.width <= MIN_WIDTH && clear.y + clear.height <= MIN_HEIGHT, "Clear fits at the minimum");
     let mut ui = sample_ui();
     let closed = ui.layout(1200, 800);
     assert_eq!(closed.popup, None);
     for popup in [Popup::Menu, Popup::ClearData, Popup::Shortcuts] {
         assert!(ui.open_popup(popup));
         let open = ui.layout(1200, 800);
-        assert_eq!(open.popup, Some(popup_panel(SYSTEM, popup, 1200, 800)), "{popup:?}");
+        assert_eq!(open.popup, Some(popup_panel(popup, 1200, 800)), "{popup:?}");
         assert_eq!(Arrangement { popup: None, ..open }, closed, "nothing else moves ({popup:?})");
     }
 }
 ```
 
 What the view is sent (`Ui::popup_state`), nothing while none is open:
-for the menu, its sections as `menus` gives them, each item with its
+for the menu, its sections as `BUTTON_MENU` gives them, the same on both
+systems (the ☰ menu repeats the Mac's menu bar's commands, as Chrome's
+⋮ menu does there), each item with its
 command's name, the title and the greying `menu_items` gives it now, and
 its key as the system writes it (none for an item without one); for
 Clear Browsing Data…, which of the three are checked to start with: all
@@ -8956,7 +8966,7 @@ fn the_popup_is_sent_the_items_with_their_keys_and_greying() {
         assert!(ui.open_popup(Popup::Menu) || ui.popup() == Some(Popup::Menu));
         let Some(PopupState::Menu { sections }) = ui.popup_state(system) else { panic!("the menu's state") };
         let names: Vec<Vec<&str>> = sections.iter().map(|s| s.iter().map(|e| e.command).collect()).collect();
-        let want: Vec<Vec<&str>> = menus(system).iter().map(|(_, items)| items.iter().flatten().map(|c| c.name()).collect()).collect();
+        let want: Vec<Vec<&str>> = BUTTON_MENU.iter().map(|(_, items)| items.iter().flatten().map(|c| c.name()).collect()).collect();
         assert_eq!(names, want, "{system:?}");
         let items = items(&ui, system);
         for entry in sections.iter().flatten() {
@@ -10064,10 +10074,9 @@ fn a_new_default_zoom_applies_to_new_pages_only() {
 
 ### The settings panel
 
-The settings panel (D198) drops from the bar's last button, the Mac's
-Settings gear right of Downloads or Linux's ☰ (the Human, 2026-11-24:
-menu and settings combined on Linux, separate on the Mac), as the
-downloads panel drops from its own: its top at the bar's bottom, its
+The settings panel (D198) drops from the bar's last button, the ☰ (the
+Human, 2026-11-24: one design for both systems, Settings… in its menu),
+as the downloads panel drops from its own: its top at the bar's bottom, its
 right edge under that button's, `DOWNLOADS_INSET` from the window's, the
 ☰ menu's edge (`popup_panel`), one `BUTTON_STEP` out from the downloads
 panel's, `SETTINGS_WIDTH` wide and as tall as its rows (`settings_height`, the Mac's one row taller for Option
@@ -10088,8 +10097,8 @@ fn the_settings_panel_drops_from_its_button() {
         let r = settings_panel(system, 1200);
         assert_eq!(r.x + r.width, 1200 - DOWNLOADS_INSET, "under the bar's last button ({system:?})");
         assert_eq!(r.x + r.width, downloads.x + downloads.width + BUTTON_STEP, "the button right of Downloads ({system:?})");
-        let menu = popup_panel(System::Linux, Popup::Menu, 1200, 800);
-        assert_eq!(r.x + r.width, menu.x + menu.width, "the ☰ menu's edge, Linux's way to it ({system:?})");
+        let menu = popup_panel(Popup::Menu, 1200, 800);
+        assert_eq!(r.x + r.width, menu.x + menu.width, "the ☰ menu's edge, its way there ({system:?})");
         assert_eq!((r.y, r.width, r.height), (BAR_HEIGHT, SETTINGS_WIDTH, settings_height(system)));
         let small = settings_panel(system, MIN_WIDTH);
         assert!(small.y + small.height <= MIN_HEIGHT, "it fits below the bar at the minimum height ({system:?})");
@@ -10124,8 +10133,8 @@ The bar fits at the minimum width (D198): by the bar's CSS
 (`assets/chrome/index.html`: 34 px buttons, 4 px gaps, 8 px of padding
 each side, the field's own 4 px margins), the address field keeps at
 least 190 px between its buttons on both systems, nine buttons each, the
-last the Mac's Settings gear or Linux's ☰ menu (D180), which has no gear
-(the Human, 2026-11-24). Computed from the CSS's
+last the ☰ menu's (D180; on the Mac too, with no Settings button: the
+Human, 2026-11-24). Computed from the CSS's
 numbers, not measured (the `settings` integration scenario measures the
 bar at 600 px). This fails if the minimum width is lowered, or a button
 joins the bar, without room for the field.
@@ -10134,7 +10143,7 @@ joins the bar, without room for the field.
 #[test]
 fn the_bar_fits_at_the_minimum_width() {
     let field = |buttons: u32| MIN_WIDTH - 2 * DOWNLOADS_INSET - buttons * BUTTON_STEP - 8;
-    assert_eq!(field(9), 234, "rows, back, forward, reload, home, new, shield, downloads, and settings or ☰");
+    assert_eq!(field(9), 234, "rows, back, forward, reload, home, new, shield, downloads, ☰");
     assert!(field(9) >= 190);
 }
 ```

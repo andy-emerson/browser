@@ -27,7 +27,7 @@ button:disabled { opacity: 0.35; cursor: default; }
 /* The keyboard's focus rings are greys of our own, never the engine's,
    which is drawn in the system's accent colour (blue on a Mac; B56):
    no colour in our interface. */
-button:focus-visible, #downloads.keyboard:focus, #settings.keyboard:focus, #menu.keyboard:focus { outline: 2px solid var(--focus); outline-offset: -2px; }
+button:focus-visible, #downloads.keyboard:focus, #menu.keyboard:focus { outline: 2px solid var(--focus); outline-offset: -2px; }
 #rows[aria-expanded="true"] { background: var(--hover); }
 /* The shield (D130, D154, D171), a button of the bar right of the address
    field, the first there: the trust switch for the whole open web, not a
@@ -95,31 +95,24 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
    (assets/chrome/downloads.html; ui.md, downloads_panel), not part of
    this page. */
 #downloads[aria-expanded="true"] { background: var(--hover); }
-/* Settings (D198) on the Mac: a gear, the bar's last control, right of
-   Downloads (the Human, 2026-11-24). The settings it opens are a panel of
-   their own, a view that drops from it over the page as the downloads
-   panel does (assets/chrome/settings.html; ui.md, settings_panel). Linux
-   has no gear: the ☰ menu's Settings… opens the same panel, which hangs
-   from the ☰ button (`hangs`), the last control there. Which of the two
-   is shown is the system's (menuButton), so neither comes or goes in a
-   run. The gear's teeth are six, wide apart, so the gaps between them
-   stay open at the bar's 18 px. */
-#settings[aria-expanded="true"] { background: var(--hover); }
-/* The ☰ menu (D180): the bar's last control on Linux, which has no menu
-   bar; the menu it opens is a view of its own over the page
-   (assets/chrome/popup.html; ui.md, popup_panel). The Mac's bar has none:
-   its menus are the menu bar's. Whether it is there is the system's
-   (menuButton), so it never comes or goes in a run. */
+/* The ☰ menu (D180): the bar's last control, on both systems (on the
+   Mac too, beside its menu bar: the Human, 2026-11-24, one design for
+   both); the menu it opens is a view of its own over the page
+   (assets/chrome/popup.html; ui.md, popup_panel). Its Settings… opens
+   the settings panel (D198), which hangs from this button (`hangs`), the
+   button showing it open by its ground, and aria-expanded saying so to
+   a screen reader, as for its menu. A Settings gear right of Downloads, the Mac's alone, was the
+   design before (assets/chrome/icons/gear-a.svg keeps its icon). */
 #menu[aria-expanded="true"], #menu.hangs { background: var(--hover); }
 [hidden] { display: none !important; }
 </style>
 </head>
 <body>
 <!-- The bar, left to right (D171): the rows-pane button, Back, Forward,
-     Reload, Home, New, the address field, the shield, Downloads, and last
-     Settings on the Mac (D198) or the ☰ menu on Linux (D180), whose
-     Settings… is Linux's way to the settings. The document's order is
-     the bar's, so the keyboard reaches them in the order seen. -->
+     Reload, Home, New, the address field, the shield, Downloads, and the
+     ☰ menu (D180), whose Settings… is the bar's way to the settings
+     (D198). The document's order is the bar's, so the keyboard reaches
+     them in the order seen. -->
 <nav aria-label="Navigation bar">
   <!-- The rows pane's button (D180): a sidebar, a window outline with a
        panel down its left side (as Safari's sidebar button), not ☰, which
@@ -173,10 +166,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   <button id="downloads" type="button" aria-label="Downloads" aria-expanded="false">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>
   </button>
-  <button id="settings" type="button" aria-label="Settings" title="Settings" aria-expanded="false">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.67 5.61L9.86 2.74A9.5 9.5 0 0 1 14.14 2.74L14.33 5.61A6.8 6.8 0 0 1 16.37 6.79L18.95 5.52A9.5 9.5 0 0 1 21.08 9.22L18.70 10.82A6.8 6.8 0 0 1 18.70 13.18L21.08 14.78A9.5 9.5 0 0 1 18.95 18.48L16.37 17.21A6.8 6.8 0 0 1 14.33 18.39L14.14 21.26A9.5 9.5 0 0 1 9.86 21.26L9.67 18.39A6.8 6.8 0 0 1 7.63 17.21L5.05 18.48A9.5 9.5 0 0 1 2.92 14.78L5.30 13.18A6.8 6.8 0 0 1 5.30 10.82L2.92 9.22A9.5 9.5 0 0 1 5.05 5.52L7.63 6.79A6.8 6.8 0 0 1 9.67 5.61Z"/><circle cx="12" cy="12" r="3"/></svg>
-  </button>
-  <button id="menu" type="button" aria-label="Menu" title="Menu" aria-haspopup="menu" aria-expanded="false" hidden>
+  <button id="menu" type="button" aria-label="Menu" title="Menu" aria-haspopup="menu" aria-expanded="false">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14"/><path d="M5 12h14"/><path d="M5 17h14"/></svg>
   </button>
 </nav>
@@ -196,14 +186,14 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   const [before, domain, after] = display.children;
   let state = { url: "", before: "", domain: "", after: "", loading: false, canGoBack: false, canGoForward: false,
     notice: "", paneOpen: false, terminal: false, folder: "", emptyPage: false, nothingShown: false, trusted: false,
-    refused: false, canReload: false, canGoHome: false, menuButton: false,
+    refused: false, canReload: false, canGoHome: false,
     starrable: false, starred: false };
   // Whether the downloads panel is open (`window.mako.downloadsOpen`),
   // and the settings panel (`window.mako.settingsOpen`).
   let downloadsOpen = false, settingsOpen = false;
-  // The button the settings panel hangs from: the gear on the Mac, the ☰
-  // button on Linux, which has no gear (D198, the Human, 2026-11-24).
-  const settingsButton = () => $(state.menuButton ? "menu" : "settings");
+  // The ☰ button is expanded while its menu, or the settings panel that
+  // hangs from it, is open.
+  const expanded = () => $("menu").setAttribute("aria-expanded", String(popupOpen === "menu" || settingsOpen));
   // What the popup shows, if anything (`window.mako.popupOpen`): "menu",
   // "clear-data" or "shortcuts", or null.
   let popupOpen = null;
@@ -259,8 +249,6 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     const kind = state.terminal ? "terminal" : state.emptyPage ? "launcher" : "page";
     for (const k of ["page", "terminal", "launcher"]) $("kind-" + k).toggleAttribute("hidden", k !== kind);
     $("rows").setAttribute("aria-expanded", String(state.paneOpen));
-    $("menu").hidden = !state.menuButton;
-    $("settings").hidden = state.menuButton;
     $("back").disabled = !state.canGoBack;
     $("forward").disabled = !state.canGoForward;
     $("home").disabled = !state.canGoHome;
@@ -325,25 +313,20 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
       b.classList.add("keyboard");
       b.focus();
     },
-    // Whether the settings panel is open (D198), and its Escape: as for
-    // the downloads panel, on the button it hangs from. On Linux that is
-    // the ☰ button, which keeps aria-expanded for its menu and shows the
-    // panel under it by its ground alone (`hangs`).
+    // Whether the settings panel is open (D198), hanging from the ☰
+    // button, which shows it by its ground (`hangs`) and, to a screen
+    // reader, by aria-expanded, as it shows its menu (`expanded`). Its
+    // Escape gives the keyboard to the ☰ button (focusMenu).
     settingsOpen(open) {
       settingsOpen = open;
-      $("settings").setAttribute("aria-expanded", String(open && !state.menuButton));
-      $("menu").classList.toggle("hangs", open && state.menuButton);
-    },
-    focusSettings() {
-      const b = settingsButton();
-      b.classList.add("keyboard");
-      b.focus();
+      $("menu").classList.toggle("hangs", open);
+      expanded();
     },
     // What the popup shows (D180), as Rust holds it: the ☰ button shows
     // whether its menu is open, and a press elsewhere in the bar closes it.
     popupOpen(open) {
       popupOpen = open;
-      $("menu").setAttribute("aria-expanded", String(open === "menu"));
+      expanded();
     },
     // The menu closed on Escape: the keyboard comes back to its button,
     // with its ring, as for the downloads panel (focusDownloads).
@@ -434,7 +417,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   // button, the button's own click opens or closes it instead.
   document.addEventListener("pointerdown", (e) => {
     if (downloadsOpen && !$("downloads").contains(e.target)) send({ type: "close-downloads" });
-    if (settingsOpen && !settingsButton().contains(e.target)) send({ type: "close-settings" });
+    if (settingsOpen && !$("menu").contains(e.target)) send({ type: "close-settings" });
     // And so the open popup: the ☰ menu on a press anywhere but its
     // button, whose click closes it itself, and a panel it opened on any.
     if (popupOpen && !(popupOpen === "menu" && $("menu").contains(e.target))) send({ type: "close-popup" });
@@ -443,11 +426,9 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   $("rows").addEventListener("click", () => send({ type: "toggle-pane" }));
   $("downloads").addEventListener("click", () => send({ type: "toggle-downloads" }));
   $("downloads").addEventListener("blur", () => $("downloads").classList.remove("keyboard"));
-  $("settings").addEventListener("click", () => send({ type: "toggle-settings" }));
-  $("settings").addEventListener("blur", () => $("settings").classList.remove("keyboard"));
-  // On Linux the settings panel hangs from the ☰ button: pressed while
-  // it is open, the button closes it, as the Mac's gear does, rather than
-  // swapping it for the menu.
+  // The settings panel hangs from the ☰ button: pressed while it is
+  // open, the button closes it, as a button closes the panel it opened,
+  // rather than swapping it for the menu.
   $("menu").addEventListener("click", () => send({ type: settingsOpen ? "close-settings" : "toggle-menu" }));
   $("menu").addEventListener("blur", () => $("menu").classList.remove("keyboard"));
   $("new").addEventListener("click", () => send({ type: "new" }));

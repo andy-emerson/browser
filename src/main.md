@@ -307,7 +307,7 @@ once the loop has ended, when there is no one left to tell.
 - the bar and pane views, the downloads panel's view (`panel`, D172) and
   whether its right-click menu is up (`panel_menu`, `wrapper::watch_menus`),
   the settings panel's view (`settings_panel`, D198; "The settings") and
-  whether one of its own menus is up (`settings_menu`), the popup's view (`popup`, D180: Linux's ☰ menu, Clear Browsing Data…
+  whether one of its own menus is up (`settings_menu`), the popup's view (`popup`, D180: the ☰ menu, Clear Browsing Data…
   and Keyboard Shortcuts; "The popup"), the state and size it was last
   sent (`popup_sent`), that state's number (`popup_seq`), whether its
   page has applied it, so it is on screen (`popup_shown`), and whether
@@ -1269,12 +1269,12 @@ depending on whether a hidden page runs the scripts it is sent, which is
 unchecked. The downloads panel opens and closes the same
 way (`toggle_downloads`), and closes on a press in the bar outside its
 button (`close-downloads`, `close_panels`, under "The downloads
-panel"), and so does the settings panel, with the Mac's Settings gear
-(`toggle_settings`, `close-settings`, under "The settings"). On Linux the ☰ button opens and closes the menu
+panel"). The ☰ button, on both systems, opens and closes the menu
 (`toggle_menu`, under "The popup"), and a press elsewhere in the bar
 closes it, or a panel it opened (`close-popup`), as for the downloads
-panel; while the settings panel hangs from it (Linux has no gear), the
-☰ button closes that instead (`close-settings`). The shield's toggle goes to `toggle_trust` (see "Trust"), and the star's
+panel; the settings panel hangs from it (under "The settings"), and a
+press in the bar, the ☰ button's included, closes that
+(`close-settings`). The shield's toggle goes to `toggle_trust` (see "Trust"), and the star's
 to Add to / Remove from Favorites (`toggle_favorite`, under "The
 favorites"). The notice
 icon's panel (D141) opens and closes in the bar's view, made taller for
@@ -1304,7 +1304,6 @@ impl Browser {
             ChromeMessage::New {} => self.act(ui::Command::NewRow),
             ChromeMessage::Home {} => self.act(ui::Command::Home),
             ChromeMessage::ToggleDownloads {} => self.act(ui::Command::ShowDownloads),
-            ChromeMessage::ToggleSettings {} => self.toggle_settings(),
             ChromeMessage::CloseDownloads {} | ChromeMessage::CloseSettings {} | ChromeMessage::ClosePopup {} => {
                 self.close_panels(Handover::Kept)
             }
@@ -1530,10 +1529,10 @@ change is acted on: the views are arranged and the panel and the bar
 told. The panel had the keyboard (`arrange`), and where it goes next
 (`Handover`) depends on what closed it. Escape gives it to the Downloads
 button, where it was before the panel opened, for a keyboard user
-(Space or Return opens the panel again), the settings panel's Escape to
-the button it hangs from (the bar's page picks the Mac's gear or Linux's
-☰), and the ☰ menu's Escape to the ☰ button; a panel the menu opened has no button, and gives it to the
-page. A press in the bar or the pane
+(Space or Return opens the panel again), and the settings panel's Escape
+and the ☰ menu's to the ☰ button, which both hang from; a panel the menu
+opened (Clear Browsing Data…, Keyboard Shortcuts) has no button, and
+gives it to the page. A press in the bar or the pane
 has already given that view the keyboard, and the arrangement leaves it
 there: given back to the page, it would be taken from the address field
 just clicked into. Anything else gives it back to the focused page, as
@@ -1566,8 +1565,7 @@ impl Browser {
         }
         let button = match to {
             Handover::Button if downloads => Some("focusDownloads"),
-            Handover::Button if settings => Some("focusSettings"),
-            Handover::Button if menu => Some("focusMenu"),
+            Handover::Button if settings || menu => Some("focusMenu"),
             _ => None,
         };
         self.arrange_for(matches!(to, Handover::Page) || (matches!(to, Handover::Button) && button.is_none()));
@@ -1612,7 +1610,7 @@ impl Browser {
 ## The popup
 
 The popup (D180, `ui::Popup`) is one view of the browser's own that shows
-Linux's ☰ menu, or one of the two panels the menus open on both systems,
+the ☰ menu (on both systems, M6 T20), or one of the two panels the menus open on both systems,
 Clear Browsing Data… and Keyboard Shortcuts, over the page, as the
 downloads panel is shown (D172): it has the keyboard while open, and
 whatever closes the downloads panel closes it too (`close_panels`, above:
@@ -1787,7 +1785,7 @@ impl Browser {
 
     fn push_popup(&self) {
         let (w, h) = size(&self.window);
-        let place = self.ui.popup().map(|p| ui::popup_panel(ui::SYSTEM, p, w, h));
+        let place = self.ui.popup().map(|p| ui::popup_panel(p, w, h));
         let state = self.ui.popup_state(ui::SYSTEM);
         let sent = (state, place);
         if self.popup_sent.borrow().as_ref() == Some(&sent) {
@@ -2581,7 +2579,7 @@ full screen), `panels_closed` then tells the bar's page, the panels and
 the popup their state and the menus theirs, so the Mac's Show/Hide Downloads item
 follows (review round 3). The menus' state shown is logged for the tests
 (`menus`, each item's command, title and whether it is enabled). While
-Linux's ☰ menu is open it is sent its items too (`push_popup`), so it
+the ☰ menu is open it is sent its items too (`push_popup`), so it
 greys as the active viewer changes under it.
 
 ```rust
@@ -2887,24 +2885,20 @@ fn finder(view: &WebView, to: &wrapper::ViewSender) -> wrapper::Finder {
 The settings (D180) are a panel from the bar (D198): one of our own
 views, built at launch (`wrapper::build_settings`,
 `assets/chrome/settings.html`), over the page under the bar's last
-button, as the Downloads button opens the downloads panel (D172;
-`ui::settings_panel`). On the Mac that button is the Settings gear,
-right of Downloads: a panel from the bar is the familiar place, and the
-user finds Settings there with no menu to look through. Linux has no
-gear: its ☰ menu is last on the bar and already holds Settings…, so the
-panel hangs from the ☰ button instead (menu and settings combined on
-Linux, separate on the Mac; the Human, 2026-11-24). Settings… (⌘, on the
-Mac, in the Mako menu; Ctrl+, on Linux; and the ☰ menu's item) opens the
-same panel (`open_settings`), so there is one Settings. The gear opens
-it or, open, closes it (`toggle_settings`), as the Downloads button does
-its panel, and the ☰ button closes it while it hangs there; Settings…
-only opens it, as Safari's Settings… shows its window whether or not it
-is showing.
+button, the ☰ button, as the Downloads button opens the downloads panel
+(D172; `ui::settings_panel`). The ☰ menu's Settings… opens it, on both
+systems: one design for both, with no Settings button of its own (the
+Human, 2026-11-24; a gear on the Mac's bar is the alternative kept,
+`ui::settings_panel`). Settings… (⌘, on the Mac, in the Mako menu, the
+menu bar as it was; Ctrl+, on Linux; and the ☰ menu's item) opens the
+same panel (`open_settings`), so there is one Settings. The ☰ button
+closes it while it hangs there; Settings… only opens it, as Safari's
+Settings… shows its window whether or not it is showing.
 
 The panel follows the downloads panel's rules, with that panel's code
 (`close_panels`, `Handover`, `arrange`; "The downloads panel"): it has
 the keyboard while open; Escape in it closes it (`close`) and gives the
-keyboard to the button it hangs from; a press anywhere outside it, the
+keyboard to the ☰ button it hangs from; a press anywhere outside it, the
 button again, the window losing the keyboard, a page going full screen
 or asking a dialog close it; a press in it closes nothing; and only one
 of it, the downloads panel, the popup and the notice panel is open at a
@@ -2918,14 +2912,6 @@ the panel under it would leave its answer nowhere to show.
 
 ```rust
 impl Browser {
-    fn toggle_settings(&mut self) {
-        if self.ui.settings_open() {
-            self.close_panels(Handover::Page);
-        } else {
-            self.open_settings();
-        }
-    }
-
     fn open_settings(&mut self) {
         let (downloads, popup, notice) = (self.ui.downloads.is_open(), self.ui.popup().is_some(), self.ui.notice_open());
         if !self.ui.open_settings() {
@@ -2957,8 +2943,8 @@ state after (`push_settings`):
 
 - **Ready**: logged (`settings-ready`), and in a test-hooks build
   recorded, the first time with the test hooks' navigation (`ready_once`).
-- **Close** (its Escape): closes it, the keyboard to the button it hangs
-  from (the Mac's gear, Linux's ☰).
+- **Close** (its Escape): closes it, the keyboard to the ☰ button it
+  hangs from.
 - **Home**: the address typed, checked as the address field checks a
   typed one (`ui::home_setting`): taken if valid, as the field writes it,
   and empty for the launcher; refused with the field's own reason
@@ -6853,7 +6839,10 @@ marks `data-mako-text` (the notice panel's text, its live region) its text,
 for a text field its text (`value`, the settings panel's Home field as
 the user types, T9b review round 1),
 and its computed `outline-style` (`ring`), which is `solid` where our
-pages draw the keyboard's focus ring (the engine's own ring is `auto`).
+pages draw the keyboard's focus ring (the engine's own ring is `auto`),
+its `aria-expanded` (`expanded`: the ☰ button's while its menu or the
+settings panel is open, M6 T20) and its computed `background-color`
+(`ground`: the ☰ button's grey while the settings panel hangs from it).
 Beside the items it gives whether the view itself is hidden, as the
 engine tells the page (`document.hidden`: true while the view isn't on
 screen, `set_visible(false)`; a view put off the window is still shown).
@@ -6877,6 +6866,7 @@ fn log_rects(view: &WebView, event: &'static str, label: String, at: Option<Rect
                       focused: el === document.activeElement, \
                       value: el.tagName === 'INPUT' ? el.value : null, \
                       ring: getComputedStyle(el).outlineStyle, \
+                      expanded: el.getAttribute('aria-expanded'), ground: getComputedStyle(el).backgroundColor, \
                       text: el.hasAttribute('data-mako-text') ? el.textContent : null }}; }}) }})"
     );
     let _ = view.evaluate_script_with_callback(&script, move |json| {
