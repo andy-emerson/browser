@@ -1044,6 +1044,27 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     draw(pending || drawnState);
   }
 
+  // Rust ended the press or the drag on its own (the window lost the
+  // keyboard, or the user acted elsewhere: `main.md`, "Messages from the
+  // pane"), and has built what it shows: the pane ends it too, as Escape
+  // does, but sends nothing, Rust having heard the end already. The
+  // release still to come is the drag's (its click swallowed) or a press's
+  // that selects nothing more.
+  function endedByRust() {
+    chose = null;
+    previewed = "";
+    if (phase === "pressed") {
+      phase = "idle";
+      press = null;
+    } else if (phase === "dragging") {
+      letGo();
+      drag = null;
+      phase = "idle";
+      return true;
+    }
+    return false;
+  }
+
   // While a drag goes on, Rust is told which drop it shows, as it begins
   // (none yet) and each time that changes, so the viewers show what the
   // drop would make (the Human's ruling S4, `main.md`, "Messages from the
@@ -1353,11 +1374,13 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // the row is selected at the press, and its release sends its own
   // message, not its click. A release lost elsewhere ends the hold at the
   // next move with the button up, or when the window loses the keyboard.
-  // Losing the keyboard ends neither a press nor a drag (as above): the
-  // press's select may build the row's views, and a view takes the
-  // keyboard as it is built (Rust gives it back, `main.md`, "Messages
-  // from the pane"). A press whose release was lost ends at the next move
-  // with the button up, its select with it.
+  // The page losing the keyboard ends neither a press nor a drag (as
+  // above): the keyboard moves among the browser's own views. A press
+  // whose release was lost ends at the next move with the button up,
+  // which says so to Rust (`forget`: `end-press`, so Rust builds the row
+  // it selected); the browser's window losing the keyboard ends a press
+  // or a drag in Rust, which then says so in the next state it sends
+  // (`ended`, `endedByRust`).
   let held = false;
   function flush() {
     if (pending && !held && (phase === "idle" || (phase === "sent" && pending.handled >= seq))) draw(pending);
@@ -1414,6 +1437,12 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     // state that says it has handled the drop (`handled`); otherwise it is
     // drawn.
     update(state) {
+      // A drag Rust ended is put back at once (as Escape puts it back),
+      // the button still down or not.
+      if (state.ended && endedByRust()) {
+        draw(state);
+        return;
+      }
       if (phase === "dragging" || held || (phase === "sent" && !(state.handled >= seq))) pending = state;
       else draw(state);
       // The drop shown, said in the rows Rust has now.

@@ -1141,6 +1141,9 @@ browser ends:
 ```rust
 impl Browser {
     fn handle_event(&mut self, event: Event<'_, AppEvent>) -> bool {
+        if acts_elsewhere(&event) {
+            self.end_drag_here("elsewhere");
+        }
         match event {
             Event::WindowEvent { window_id, event, .. } if window_id == self.settings_window.window().id() => {
                 self.settings_window_event(event);
@@ -1192,8 +1195,8 @@ impl Browser {
                 } else if !self.panel_menu.get() {
                     self.close_panels(Handover::Page);
                 }
-                if !focused && self.ui.end_drag() {
-                    self.apply_for(false);
+                if !focused {
+                    self.end_drag_here("window");
                 }
             }
             Event::UserEvent(AppEvent::BarDropped { item, from_view }) => self.bar_dropped(&item, from_view),
@@ -1913,6 +1916,19 @@ on a section's header) ends the drag in main while the pane goes on
 with it; the pane then says its drop again at its next move (its
 `preview`, `assets/chrome/pane.html`).
 
+A press counts as a drag from the press on (`ui::Ui::begin_press`), so
+it too keeps the keyboard and builds nothing until it ends. Main also
+ends one on its own (`end_drag_here`, logged as `drag-ended-here` with
+its cause), building what is shown, and tells the pane in the next state
+it sends (`PaneState::ended`), which then ends its drag as Escape does,
+sending nothing: when the window loses the keyboard (`window`), and when
+the user acts anywhere but the pane (`elsewhere`, `acts_elsewhere`): a
+message from the bar but its page saying it is ready, a command (a key
+or a menu item), a press in the bar, the find bar, a divider or a view,
+or a drop on the bar. A press in the pane can't go on while the user
+acts elsewhere, so this bounds a press or a drag whose end the pane never
+sent (a lost `end-press`) by the user's next action, with no timer.
+
 A new section (the pane's "+ Section", M6) is named "New Section" and goes
 at the top of the list, where it is in sight whatever is selected and
 wherever the list is scrolled to (the pane scrolls to it), as Arc puts a
@@ -1989,9 +2005,11 @@ impl Browser {
             },
             PaneMessage::Press { row, page } => {
                 if self.ui.rows.choose(&row, page.as_deref()) == ui::Chosen::Changed {
+                    self.ui.begin_press();
                     self.apply_as(false, false);
                 } else {
                     self.answer(ended);
+                    self.ui.begin_press();
                 }
                 return;
             }
@@ -2020,12 +2038,34 @@ impl Browser {
         }
     }
 
+    fn end_drag_here(&mut self, cause: &str) {
+        if self.ui.end_drag_here() {
+            testlog::event!("drag-ended-here", { "cause": cause });
+            self.apply_for(false);
+        }
+    }
+
     fn answer(&mut self, drag_ended: bool) {
         if drag_ended {
             self.apply_for(false);
         } else {
             self.push_pane();
         }
+    }
+}
+
+fn acts_elsewhere(event: &Event<'_, AppEvent>) -> bool {
+    match event {
+        Event::UserEvent(AppEvent::Chrome(m)) => !matches!(m, ui::ChromeMessage::Ready {}),
+        Event::UserEvent(
+            AppEvent::Command(_)
+            | AppEvent::BarPressed
+            | AppEvent::FindPressed
+            | AppEvent::DividerPressed
+            | AppEvent::BarDropped { .. }
+            | AppEvent::View { event: ViewEvent::Clicked, .. },
+        ) => true,
+        _ => false,
     }
 }
 ```
@@ -5237,7 +5277,8 @@ impl Browser {
             self.pane_waiting.set(true);
             return;
         }
-        let state = self.ui.pane(|id| self.running.contains_key(id));
+        let mut state = self.ui.pane(|id| self.running.contains_key(id));
+        state.ended = self.ui.take_drag_ended();
         testlog::event!("pane", state);
         let json = serde_json::to_string(&state).expect("the pane's state serializes");
         let _ = self.pane.evaluate_script(&format!("window.mako && window.mako.update({json});"));

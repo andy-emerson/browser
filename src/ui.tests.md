@@ -4203,10 +4203,14 @@ fn a_preview_names_a_drop_or_nothing() {
         parse_pane(r#"{"type":"preview","drop":{"type":"move-section","section":"e9","at":0}}"#),
         drop(PaneMessage::MoveSection { section: "e9".into(), at: 0 })
     );
-    assert_eq!(
-        parse_pane_numbered(r#"{"type":"preview","drop":null,"seq":3}"#),
-        Some((PaneMessage::Preview { drop: None }, Some(3)))
-    );
+    for raw in [
+        r#"{"type":"preview","drop":null,"seq":3}"#,
+        r#"{"type":"preview","drop":{"type":"move-to","row":"e2","at":4},"seq":3}"#,
+        r#"{"type":"end-press","seq":3}"#,
+    ] {
+        assert_eq!(parse_pane_numbered(raw), None, "never numbered: {raw}");
+        assert_eq!(refused_pane_seq(raw), Some(3), "but answered: {raw}");
+    }
     for raw in [
         r#"{"type":"preview","drop":{"type":"select","row":"e2"}}"#,
         r#"{"type":"preview","drop":{"type":"press","row":"e2"}}"#,
@@ -5216,6 +5220,33 @@ fn a_drag_shows_its_drop_until_it_ends() {
     assert!(ui.end_drag(), "the drag ends");
     assert!(!ui.dragging() && !ui.end_drag(), "once");
     assert_eq!(ui.on_screen(), rows);
+}
+```
+
+A press counts as a drag (S3, S4): from `begin_press` the keyboard is
+kept and nothing built (`dragging`), with no drop shown, until it ends.
+Main ending one on its own (`end_drag_here`) tells the pane once, in the
+next state it takes (`take_drag_ended`); ending none tells it nothing,
+and a drag the pane ended itself (`end_drag`) isn't told back. This
+fails if a press weren't a drag, or the pane were told of an end twice,
+of one that didn't happen, or of its own.
+
+```rust
+#[test]
+fn main_ends_a_press_or_a_drag_and_says_so_once() {
+    let mut ui = Ui::new(three(), String::new());
+    assert!(ui.rows.select("t2"));
+    assert!(!ui.end_drag_here() && !ui.take_drag_ended(), "nothing to end");
+    ui.begin_press();
+    assert!(ui.dragging() && ui.previewed().is_none(), "a press is a drag showing no drop");
+    assert!(ui.end_drag_here());
+    assert!(!ui.dragging());
+    assert!(ui.take_drag_ended(), "the pane is told");
+    assert!(!ui.take_drag_ended(), "once");
+    assert!(!ui.pane(|_| false).ended, "the state built says nothing by itself (main sets it as it sends)");
+    assert!(ui.preview_drop(Some(PaneMessage::MoveOutTo { page: "b1".into(), section: None, at: 0 })));
+    assert!(ui.end_drag(), "the pane ends it");
+    assert!(!ui.take_drag_ended(), "the pane isn't told of its own end");
 }
 ```
 

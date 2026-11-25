@@ -2705,7 +2705,8 @@ pub fn parse_pane_numbered(raw: &str) -> Option<(PaneMessage, Option<u64>)> {
         PaneMessage::RenameSection { name, .. } => {
             name.chars().count() <= MAX_TITLE_CHARS && !name.chars().any(char::is_control)
         }
-        PaneMessage::Preview { drop: Some(drop) } => drop.is_drop() && drop_is_object(raw),
+        PaneMessage::Preview { drop: Some(drop) } => seq.is_none() && drop.is_drop() && drop_is_object(raw),
+        PaneMessage::Preview { drop: None } | PaneMessage::EndPress {} => seq.is_none(),
         _ => true,
     };
     (named && pane_ids(&message).iter().all(|id| valid_id(id))).then_some((message, seq))
@@ -2715,6 +2716,9 @@ pub fn parse_pane_numbered(raw: &str) -> Option<(PaneMessage, Option<u64>)> {
 A preview's `drop` is read as the message it names, every id it carries
 checked as that message's would be, and it must be one a release sends
 (`is_drop`): a preview can't name a close, a select or another preview.
+A preview and an `end-press` are never numbered: the pane numbers only
+what Rust answers, so a numbered one is refused (and answered, by
+`refused_pane_seq`, as any refused numbered message is).
 It must be written as a JSON object with a string `type`, as a message
 itself must (`parse_within`'s second step, which looks only at the
 outside).
@@ -2966,10 +2970,12 @@ impl MenuButton {
 ```
 
 The pane is sent the navigator's rows, each as the pane displays it, a
-notice, and the number of the last numbered pane message handled
+notice, the number of the last numbered pane message handled
 (`handled`, 0 for none since the pane's page last said it was ready; see
-`parse_pane_numbered`). The field names here are single words, so they
-need no renaming.
+`parse_pane_numbered`), and `ended`, set in the first state sent after
+main ended a press or a drag on its own (`Ui::end_drag_here`, S4), so the
+pane ends it too, sending nothing. The field names here are single
+words, so they need no renaming.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -2978,6 +2984,7 @@ pub struct PaneState {
     pub sections: Vec<PaneSection>,
     pub notice: String,
     pub handled: u64,
+    pub ended: bool,
 }
 ```
 
@@ -3472,9 +3479,10 @@ bar's state are computed with:
 - `pane_handled`, the number of the last numbered pane message handled,
   for the pane's state;
 - `find`, the find bar (under "The find bar");
-- `drag`, whether a drag in the pane is going on, as far as main has
-  heard, and `preview`, the drop it shows, if it shows one (the Human's
-  ruling S4; `preview_drop`, below).
+- `drag`, whether a press or a drag in the pane is going on, as far as
+  main has heard, `preview`, the drop it shows, if it shows one (the
+  Human's ruling S4; `preview_drop`, below), and `told_end`, whether main
+  ended one the pane hasn't been told of yet (`end_drag_here`).
 
 A `Ui` starts from the navigator as read, with the pane as the file left
 it, and with the notice reading it left; if there is one, the pane opens
@@ -3509,6 +3517,7 @@ pub struct Ui {
     titled: std::collections::HashMap<String, String>,
     drag: bool,
     preview: Option<PaneMessage>,
+    told_end: std::cell::Cell<bool>,
 }
 
 impl Ui {
@@ -3532,6 +3541,7 @@ impl Ui {
             titled: std::collections::HashMap::new(),
             drag: false,
             preview: None,
+            told_end: std::cell::Cell::new(false),
         }
     }
 
@@ -3642,10 +3652,18 @@ drop it shows as the drag begins and each time that changes
 (`PaneMessage::Preview`), and `preview_drop` keeps it, or none while the
 drag shows none (back where it began, or the pointer outside the pane),
 and notes that a drag is going on (`dragging`); it says whether what
-the viewers show may have changed. `end_drag` ends it, saying whether one
+the viewers show may have changed. A press on a row (S3) counts as one
+from the press on (`begin_press`, no drop shown): what it selected isn't
+built until it is over either. `end_drag` ends it, saying whether one
 was going on: main calls it for every other message from the pane (a
-drop, a drag ended without one, a refused drop, anything else) and when
-the window loses the keyboard, where a release may have gone unseen.
+drop, a drag ended without one, a refused drop, anything else).
+`end_drag_here` is main ending one on its own, the pane not having said
+so: when the window loses the keyboard, where a release may have gone
+unseen, and when the user acts anywhere but the pane (the bar, a
+command, a press elsewhere), which a press in the pane can't outlast,
+so no lost message can leave the keyboard withheld and nothing built.
+The pane is told in the next state it is sent (`PaneState::ended`, which
+main takes with `take_drag_ended`), and ends its drag as Escape would.
 While a drag goes on the keyboard isn't moved and no view is built
 (`main.md`); once it ends, main builds what is shown. `previewed` is the navigator the drop would
 make: a `trial` of the rows with the drop made on it
@@ -3680,11 +3698,28 @@ impl Ui {
         changed
     }
 
+    pub fn begin_press(&mut self) {
+        self.drag = true;
+        self.preview = None;
+    }
+
     pub fn end_drag(&mut self) -> bool {
         let was = self.drag;
         self.drag = false;
         self.preview = None;
         was
+    }
+
+    pub fn end_drag_here(&mut self) -> bool {
+        let was = self.end_drag();
+        if was {
+            self.told_end.set(true);
+        }
+        was
+    }
+
+    pub fn take_drag_ended(&self) -> bool {
+        self.told_end.replace(false)
     }
 
     pub fn dragging(&self) -> bool {
@@ -4020,7 +4055,7 @@ impl Ui {
                 pages: r.pages.iter().map(page).collect(),
             }));
         }
-        PaneState { rows, sections, notice: self.pane_notice.clone(), handled: self.pane_handled }
+        PaneState { rows, sections, notice: self.pane_notice.clone(), handled: self.pane_handled, ended: false }
     }
 }
 ```
