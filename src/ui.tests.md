@@ -289,8 +289,8 @@ fn a_row_never_holds_more_than_three_pages() {
 ### At most one row is selected
 
 A new navigator and one made from items have nothing selected (D54), and
-the latter keeps its rows as given (a navigator read from a file has the
-file's selection, under "The file"). With nothing selected, `focus` is 0.
+the latter keeps its rows as given (so does one read from a file, which
+holds no selection, under "The file"). With nothing selected, `focus` is 0.
 `select` of a known row selects it, and selecting another replaces it; an
 unknown row returns false and leaves the selection alone. This fails if a
 navigator starts with a row selected, or if `select` accepts an unknown row
@@ -4916,12 +4916,14 @@ between ending and reloading on a trust flip, D154), so main gives the bar
 the default page; and not a page another page opened with no address
 (`window.open()`, which WebKitGTK hands over with an empty URL), which is a
 web page with an empty address until its first commit, whatever its view
-reports. A terminal, or nothing selected, is not the empty page either;
-`terminal` and `nothing_shown` say which. This fails if `empty_page` is
-worked out from the view's state instead of the navigator's (the old five
-terms made `r4` with the default page the empty page), from a page having
-no address (then the born page is the launcher), or if a terminal or the
-empty view counts as the launcher.
+reports. A terminal is not the empty page either; `terminal` says so.
+Nothing selected is, with `nothing_shown` too, since the empty view shows
+the launcher (D54 as the Human ruled it on 2026-11-24). This fails if
+`empty_page` is worked out from the view's state instead of the
+navigator's (the old five terms made `r4` with the default page the empty
+page), from a page having no address (then the born page is the
+launcher), if a terminal counts as the launcher, or if the empty view
+doesn't.
 
 ```rust
 #[test]
@@ -4958,7 +4960,7 @@ fn the_empty_page_is_the_launcher() {
     let s = bar_of(Some("r1"), BarPage::default());
     assert!(!s.empty_page && s.terminal && !s.nothing_shown, "a terminal: {s:?}");
     let s = bar_of(None, BarPage::default());
-    assert!(!s.empty_page && !s.terminal && s.nothing_shown, "nothing selected: {s:?}");
+    assert!(s.empty_page && !s.terminal && s.nothing_shown, "nothing selected, the empty view's launcher: {s:?}");
 }
 ```
 
@@ -5549,20 +5551,27 @@ fn reload(n: &Navigator) -> Navigator {
 }
 ```
 
-`place` is the selection and the focus as the file writes them: the
-selected row's id and its focused page's. `held` is what a navigator
-holds for the file: that, beside the items, the pane and the frame, so
-two navigators hold the same when `held` is the same.
+`held` is what a navigator holds for the file: the items, each row
+evenly split (`unsplit`: a split is kept until a restart, not over it,
+D39), the pane and the frame, so two navigators hold the same when `held`
+is the same. The selection and the focus aren't among them (D54).
 
 ```rust
-fn place(n: &Navigator) -> Option<(String, String)> {
-    n.selected().map(|r| (r.to_string(), focused(n).unwrap()))
+fn unsplit(items: &[Item]) -> Vec<Item> {
+    let mut items = items.to_vec();
+    for item in &mut items {
+        match item {
+            Item::Row(r) => r.dividers.clear(),
+            Item::Section(s) => s.rows.iter_mut().for_each(|r| r.dividers.clear()),
+        }
+    }
+    items
 }
 
-type Held = (Vec<Item>, Option<(String, String)>, bool, Option<Frame>);
+type Held = (Vec<Item>, bool, Option<Frame>);
 
 fn held(n: &Navigator) -> Held {
-    (n.items().to_vec(), place(n), n.pane(), n.frame())
+    (unsplit(n.items()), n.pane(), n.frame())
 }
 ```
 
@@ -5665,9 +5674,10 @@ The file sample, an empty navigator, a single new launcher and a single
 terminal chosen from one each come back from the file with identical
 items: ids, sections and pages, in order. Writing what was read gives the
 same text again, so a navigator read from the file and not changed is
-never found to differ from it. What was selected and focused is so after
-reading, nothing if nothing was. This fails if any field is lost or
-changed on the way through the file.
+never found to differ from it. Nothing is selected after reading, whatever
+was before (D54: every launch starts at the launcher). This fails if any
+field is lost or changed on the way through the file, or a selection
+comes back.
 
 ```rust
 #[test]
@@ -5680,21 +5690,18 @@ fn hand_made_rows_survive_the_file() {
     for n in [file_sample(), Navigator::new(), launcher, terminal] {
         let again = reload(&n);
         assert_eq!(held(&again), held(&n));
-        assert_eq!(again.selected(), n.selected());
+        assert_eq!(again.selected(), None);
         assert_eq!(again.to_toml(), n.to_toml());
     }
 }
 ```
 
 `VERSION_5` is a version-5 file as the browser writes it, the example
-`ui.md` gives under "The file": a pair with its split dragged, selected,
-its terminal focused, its web page zoomed, the pane open, the window's
-frame, and a section holding a row.
+`ui.md` gives under "The file": a pair whose web page is zoomed, the pane
+open, the window's frame, and a section holding a row.
 
 ```rust
 const VERSION_5: &str = r#"version = 5
-selected = "e2"
-focused = "e3"
 pane = true
 
 [window]
@@ -5706,7 +5713,6 @@ height = 800
 [[item]]
 kind = "row"
 id = "e2"
-dividers = [0.4]
 
 [[item.page]]
 id = "e1"
@@ -5739,17 +5745,20 @@ kind = "page"
 ```
 
 It is written, to the byte, by the navigator it describes: made with the
-operations, the split dragged, the row selected and its terminal clicked,
-the page zoomed, the pane opened and the frame set. Read back, it holds
-the same, with the row selected and the terminal focused (the Human's
-ruling of 2026-11-24: a relaunch shows what was shown), and writes the
-same text again. This fails if the format drifts from what `ui.md` shows,
-or the selection, the focus, the split, the zoom, the pane, the frame or
-a section is lost or changed through the file.
+operations, the row selected, its terminal clicked and its split dragged,
+the page zoomed, the pane opened and the frame set. The selection, the
+focus and the split aren't written. Read back, it holds the same rows,
+zoom, pane and frame, with nothing selected, nothing shown and the row
+evenly split (the Human's rulings of 2026-11-24: every launch starts at
+the launcher, D54; a split is kept until a restart, not over it, D39),
+and writes the same text again. This fails if the format drifts from
+what `ui.md` shows, if the zoom, the pane, the frame or a section is lost
+or changed through the file, or if the selection, the focus or the split
+is written or comes back.
 
 ```rust
 #[test]
-fn a_version_5_file_holds_what_was_shown_and_how() {
+fn a_version_5_file_holds_the_rows_and_the_window_but_not_where_the_user_was() {
     let docs = Page { id: "e1".into(), title: "Docs".into(), url: "https://docs.example/".into(), kind: Kind::Page, zoom: None };
     let terminal = Page { id: "e3".into(), title: String::new(), url: String::new(), kind: Kind::Terminal, zoom: None };
     let notes = Page { id: "e5".into(), title: "Notes".into(), url: "http://localhost:5173/".into(), kind: Kind::Page, zoom: None };
@@ -5763,13 +5772,14 @@ fn a_version_5_file_holds_what_was_shown_and_how() {
     assert!(n.set_zoom("e1", Some(1.25)));
     n.set_pane(true);
     n.set_frame(Frame { x: 40, y: 30, width: 1200, height: 800 });
+    assert_eq!((n.selected(), n.split()), (Some("e2"), vec![0.4]), "control: selected, and split in memory");
     assert_eq!(n.to_toml(), VERSION_5);
 
     let again = Navigator::from_toml(VERSION_5).unwrap_or_else(|d| panic!("{d:?}"));
-    assert_eq!(again.items(), n.items());
-    assert_eq!(place(&again), Some(("e2".to_string(), "e3".to_string())), "selected and focused as saved");
-    assert_eq!(again.shown(), ["e1", "e3"]);
-    assert_eq!(again.split(), [0.4], "the split is the row's");
+    assert_eq!(again.items(), unsplit(n.items()));
+    assert_eq!(again.selected(), None, "nothing selected: the launcher (D54)");
+    assert!(again.shown().is_empty() && again.focused_page().is_none(), "nothing shown or focused");
+    assert!(again.rows()[0].dividers.is_empty(), "the row evenly split (D39)");
     assert_eq!(again.page("e1").unwrap().zoom, Some(1.25));
     assert!(again.pane());
     assert_eq!(again.frame(), Some(Frame { x: 40, y: 30, width: 1200, height: 800 }));
@@ -5778,8 +5788,7 @@ fn a_version_5_file_holds_what_was_shown_and_how() {
 ```
 
 A version-5 file without `pane`, `[window]` and `zoom` reads with the
-selection and focus it names, the pane closed, no frame and every page at
-the default, and it writes the same text again, holding none of them.
+pane closed, no frame and every page at the default, and it writes the same text again, holding none of them.
 This fails if a file without those keys is refused or read with any of
 them set.
 
@@ -5789,7 +5798,7 @@ fn a_version_5_file_without_the_pane_frame_and_zoom_reads() {
     let text = VERSION_5.replace("pane = true\n\n[window]\nx = 40\ny = 30\nwidth = 1200\nheight = 800\n", "").replace("zoom = 1.25\n", "");
     assert!(!text.contains("pane") && !text.contains("window") && !text.contains("zoom"), "{text}");
     let n = Navigator::from_toml(&text).unwrap_or_else(|d| panic!("{d:?}\n{text}"));
-    assert_eq!(place(&n), Some(("e2".to_string(), "e3".to_string())));
+    assert_eq!(n.rows().len(), 2);
     assert!(!n.pane());
     assert_eq!(n.frame(), None);
     assert!(n.rows().iter().flat_map(|r| &r.pages).all(|p| p.zoom.is_none()));
@@ -5819,7 +5828,7 @@ fn a_bad_frame_is_no_frame() {
         let text = VERSION_5.replace(good, &window);
         let n = Navigator::from_toml(&text).unwrap_or_else(|d| panic!("{what}: {d:?}\n{text}"));
         assert_eq!(n.frame().is_some(), kept, "{what}");
-        assert_eq!(place(&n), Some(("e2".to_string(), "e3".to_string())), "{what}: the rest reads");
+        assert_eq!(n.rows().len(), 2, "{what}: the rest reads");
         assert!(n.pane(), "{what}: the rest reads");
     }
     let not_a_table = VERSION_5.replace(good, "").replace("pane = true\n", "pane = true\nwindow = 5\n");
@@ -5827,34 +5836,33 @@ fn a_bad_frame_is_no_frame() {
 }
 ```
 
-What is selected after reading is what the navigator does with it, as
-with any selection: another selected is written instead, and a selected
-row that closes selects its neighbour as a close always does. This fails
-if the file's selection outlives one made since, or a close of it leaves
-nothing selected while rows remain.
+Where the user is never changes the file: selecting a row, clicking a
+page in it and dragging its split, read from the file, write the same
+text as before; and a row chosen after reading is shown as any row is,
+focused on its first page and evenly split. So main, which saves only
+changed text, writes nothing for them. This fails if the selection, the
+focus or a split reaches the file, or a row read can't be chosen.
 
 ```rust
 #[test]
-fn the_files_selection_is_the_navigators() {
+fn where_the_user_is_never_changes_the_file() {
     let mut n = Navigator::from_toml(VERSION_5).unwrap();
     assert!(n.select("e6"));
-    let text = n.to_toml();
-    assert!(text.contains("selected = \"e6\"\nfocused = \"e5\"\n"), "{text}");
-    let mut n = Navigator::from_toml(VERSION_5).unwrap();
-    assert!(n.close("e1") && n.close("e3"));
-    let text = n.to_toml();
-    assert!(text.contains("selected = \"e6\"\nfocused = \"e5\"\n"), "the neighbour selected\n{text}");
-    let mut n = Navigator::from_toml(VERSION_5).unwrap();
-    assert!(n.close("e3"));
-    let text = n.to_toml();
-    assert!(text.contains("selected = \"e2\"\nfocused = \"e1\"\n"), "the focus on the page left\n{text}");
-    assert_eq!(place(&Navigator::from_toml(&text).unwrap()), Some(("e2".to_string(), "e1".to_string())));
+    assert_eq!(n.to_toml(), VERSION_5, "a selection");
+    assert!(n.select("e2"));
+    assert_eq!((n.shown(), focused(&n)), (vec!["e1".to_string(), "e3".to_string()], Some("e1".to_string())), "shown as any row is");
+    assert_eq!(n.split(), equal_edges(2), "evenly split");
+    n.click(1);
+    assert_eq!(n.to_toml(), VERSION_5, "a focus");
+    assert!(n.set_split(vec![0.3]));
+    assert_eq!(n.split(), [0.3], "control: the split is the row's in memory");
+    assert_eq!(n.to_toml(), VERSION_5, "a split");
 }
 ```
 
 The launcher is written with its own kind (UB-P1): a version-5 loose row
 whose one page is `kind = "launcher"` with an empty `url` and `title`,
-selected and focused, and it reads back as the launcher. This fails if
+and it reads back as the launcher. This fails if
 the launcher is written as a web page, or with any other key or value, or
 in any other version or shape.
 
@@ -5866,7 +5874,7 @@ fn the_launcher_is_written_with_its_own_kind() {
     let row = n.selected().unwrap().to_string();
     let text = n.to_toml();
     let want = format!(
-        "version = 5\nselected = \"{row}\"\nfocused = \"{id}\"\n\n[[item]]\nkind = \"row\"\nid = \"{row}\"\n\n[[item.page]]\nid = \"{id}\"\ntitle = \"\"\nurl = \"\"\nkind = \"launcher\"\n"
+        "version = 5\n\n[[item]]\nkind = \"row\"\nid = \"{row}\"\n\n[[item.page]]\nid = \"{id}\"\ntitle = \"\"\nurl = \"\"\nkind = \"launcher\"\n"
     );
     assert_eq!(text, want);
     assert!(reload(&n).page(&id).unwrap().is_launcher());
@@ -5940,10 +5948,10 @@ fn hostile_text_survives_the_file() {
 
 Every navigator a fixed-seed sequence of random operations passes through,
 starting empty and starting from the file sample, survives the file
-holding the same, with nothing selected, and writes the same text after
-reading. This fails on any reachable navigator that the file doesn't carry
-whole, such as one whose ids `from_toml` would refuse or renew, a split
-it would even, or a name it would cut.
+holding the same but its splits, with nothing selected, and writes the
+same text after reading. This fails on any reachable navigator that the
+file doesn't carry whole, such as one whose ids `from_toml` would refuse
+or renew, or a name it would cut.
 
 ```rust
 #[test]
@@ -5955,7 +5963,7 @@ fn rows_made_by_random_operations_survive_the_file() {
             random_op(&mut n, &mut rng);
             let again = reload(&n);
             assert_eq!(held(&again), held(&n), "step {step}");
-            assert_eq!(again.selected(), n.selected(), "step {step}");
+            assert_eq!(again.selected(), None, "step {step}");
             assert_eq!(again.to_toml(), n.to_toml(), "step {step}");
         }
     }
@@ -6004,10 +6012,10 @@ fn a_page_with_no_address_stays_a_page_from_version_3_on() {
 ### Nothing else is written
 
 `assert_only_v5` checks that a file's text is version 5, first, and holds
-only the keys version 5 names: `version`, `selected`, `focused` and `item`
-at the top; `kind`, `id`, `dividers` and `page` in a row item, and `kind`,
-`id`, `name`, `collapsed` and `row` in a section; `id`, `dividers` and
-`page` in a section's row; `page` a list of one to three pages, and `id`,
+only the keys version 5 writes for converted rows: `version` and `item`
+at the top; `kind`, `id` and `page` in a row item, and `kind`, `id`,
+`name`, `collapsed` and `row` in a section; `id` and `page` in a
+section's row; `page` a list of one to three pages, and `id`,
 `title`, `url` and `kind` in a page. It reads the text as TOML, so it
 doesn't depend on how the writer lays it out. The conversion tests below
 use it.
@@ -6032,17 +6040,17 @@ fn assert_only_v5(text: &str) {
             only(p.as_table().expect("a page is a table"), &["id", "title", "url", "kind"], &["id", "title", "url", "kind"], "a page");
         }
     };
-    only(&file, &["version", "selected", "focused", "item"], &["version"], "the file");
+    only(&file, &["version", "item"], &["version"], "the file");
     assert_eq!(file["version"].as_integer(), Some(5));
     let Some(items) = file.get("item") else { return };
     for i in items.as_array().expect("item is an array") {
         let i = i.as_table().expect("an item is a table");
         match i["kind"].as_str() {
-            Some("row") => row(i, &["kind", "id", "dividers", "page"], &["kind", "id", "page"]),
+            Some("row") => row(i, &["kind", "id", "page"], &["kind", "id", "page"]),
             Some("section") => {
                 only(i, &["kind", "id", "name", "collapsed", "row"], &["kind", "id", "name", "collapsed"], "a section");
                 for r in i.get("row").and_then(|r| r.as_array()).into_iter().flatten() {
-                    row(r.as_table().expect("a row is a table"), &["id", "dividers", "page"], &["id", "page"]);
+                    row(r.as_table().expect("a row is a table"), &["id", "page"], &["id", "page"]);
                 }
             }
             other => panic!("an item of kind {other:?}:\n{text}"),
@@ -6431,80 +6439,44 @@ fn interleaved_folders_become_one_section_each_where_they_first_appear() {
 
 ### What can be put right on reading is
 
-A version-5 file whose selection names no row, a page, or a section has
-no selection; one whose focus names no page of the selected row is
-focused on its first page; a focus with no selection is dropped. Each
-reads, nothing is refused. This fails if any of these makes the file
-damaged, or a selection names what isn't a row.
+A version-5 file written before the Human's rulings of 2026-11-24 may
+hold `selected` and `focused` at the top and `dividers` in a row. They
+are ignored, whatever they hold: a row and its page, names of nothing,
+a section's id, a number, a list, text, or a split good, of the wrong
+length, out of order or not a number. Each such file reads with nothing
+selected and every row evenly split, holds the rows `VERSION_5` holds,
+and writes `VERSION_5`, without them. This fails if one of these keys
+damages the file, is kept, or is written again.
 
 ```rust
 #[test]
-fn an_unknown_selection_or_focus_is_put_right() {
-    let with = |selected: &str, focused: &str| {
-        let mut text = "version = 5\n".to_string();
-        if !selected.is_empty() {
-            text += &format!("selected = \"{selected}\"\n");
-        }
-        if !focused.is_empty() {
-            text += &format!("focused = \"{focused}\"\n");
-        }
-        text + &VERSION_5["version = 5\nselected = \"e2\"\nfocused = \"e3\"\n".len()..]
-    };
-    for (selected, focused, want) in [
-        ("e9", "e3", None),
-        ("e3", "e3", None),
-        ("e4", "", None),
-        ("", "e3", None),
-        ("e2", "e5", Some(("e2", "e1"))),
-        ("e2", "e9", Some(("e2", "e1"))),
-        ("e6", "", Some(("e6", "e5"))),
-        ("e2", "e1", Some(("e2", "e1"))),
+fn an_earlier_version_5_files_selection_focus_and_splits_are_ignored() {
+    let row = "[[item]]\nkind = \"row\"\nid = \"e2\"\n";
+    let section_row = "[[item.row]]\nid = \"e6\"\n";
+    assert!(VERSION_5.contains(row) && VERSION_5.contains(section_row));
+    let want = Navigator::from_toml(VERSION_5).unwrap();
+    for (selected, focused) in [
+        ("\"e2\"", "\"e3\""),
+        ("\"e6\"", "\"e9\""),
+        ("\"e9\"", "\"e1\""),
+        ("\"e4\"", "\"e5\""),
+        ("1", "[\"e2\"]"),
+        ("true", "{ id = \"e3\" }"),
     ] {
-        let text = with(selected, focused);
-        let n = Navigator::from_toml(&text).unwrap_or_else(|d| panic!("{selected} {focused}: {d:?}\n{text}"));
-        let want = want.map(|(r, p)| (r.to_string(), p.to_string()));
-        assert_eq!(place(&n), want, "selected {selected:?}, focused {focused:?}");
-        assert_eq!(n.shown().is_empty(), want.is_none(), "the empty view (D54) when nothing is: {selected:?}");
-    }
-}
-```
-
-A row's split read from a version-5 file is kept when it is one the
-operations could make, and evened otherwise: one of the wrong length, a
-divider at or past 0 or 1, not a number, or out of order. A split that is
-kept is laid out as read. This fails if any of these is kept, if a good
-one is evened, or if one makes the file damaged.
-
-```rust
-#[test]
-fn a_split_that_cannot_be_is_evened_on_reading() {
-    let three = |dividers: &str| {
-        format!(
-            "version = 5\nselected = \"e1\"\n{}dividers = {dividers}\n{}{}{}",
-            item_toml("e1"),
-            page_toml("[item.page]", "e2", "page"),
-            page_toml("[item.page]", "e3", "page"),
-            page_toml("[item.page]", "e4", "page")
-        )
-    };
-    for (dividers, kept) in [
-        ("[0.2, 0.7]", true),
-        ("[0.5]", false),
-        ("[0.2, 0.5, 0.7]", false),
-        ("[0.0, 0.5]", false),
-        ("[0.5, 1.0]", false),
-        ("[-0.1, 0.5]", false),
-        ("[0.7, 0.2]", false),
-        ("[0.5, 0.5]", false),
-        ("[nan, 0.5]", false),
-        ("[0.2, inf]", false),
-    ] {
-        let text = three(dividers);
-        let n = Navigator::from_toml(&text).unwrap_or_else(|d| panic!("{dividers}: {d:?}"));
-        assert_eq!(n.selected(), Some("e1"));
-        let want = if kept { vec![0.2, 0.7] } else { equal_edges(3) };
-        assert_eq!(n.split(), want, "{dividers}");
-        assert_eq!(n.rows()[0].dividers.is_empty(), !kept, "{dividers}");
+        for dividers in ["[0.4]", "[0.2, 0.7]", "[0.7, 0.2]", "[nan]", "[1.5]", "\"0.5\"", "[]"] {
+            let text = VERSION_5
+                .replacen("version = 5\n", &format!("version = 5\nselected = {selected}\nfocused = {focused}\n"), 1)
+                .replace(row, &format!("{row}dividers = {dividers}\n"))
+                .replace(section_row, &format!("{section_row}dividers = {dividers}\n"));
+            let what = format!("selected {selected}, focused {focused}, dividers {dividers}");
+            let n = Navigator::from_toml(&text).unwrap_or_else(|d| panic!("{what}: {d:?}\n{text}"));
+            assert_eq!(n.selected(), None, "{what}: nothing selected (D54)");
+            assert!(n.shown().is_empty(), "{what}: nothing shown");
+            assert!(n.rows().iter().all(|r| r.dividers.is_empty()), "{what}: every row evenly split (D39)");
+            assert_eq!(n.items(), want.items(), "{what}: the rows as written");
+            assert_eq!((n.pane(), n.frame()), (want.pane(), want.frame()), "{what}: the pane and the frame as written");
+            assert_eq!(n.to_toml(), VERSION_5, "{what}: written without them");
+        }
     }
 }
 ```
@@ -6512,7 +6484,7 @@ fn a_split_that_cannot_be_is_evened_on_reading() {
 An id repeated in a version-5 file, of a page, a row or a section, or
 shared between them, is renewed: its first holder keeps it, and each later
 one gets a new id, one no other holder has and the file can continue
-from; a selection names the first holder. A section's name longer than a
+from. A section's name longer than a
 title is cut as one is. Each such file reads, holding every page. This
 fails if a repeated id makes the file damaged, or is left repeated.
 
@@ -6526,7 +6498,7 @@ fn repeated_ids_are_renewed_on_reading() {
     let cases = [
         ("a page in a row", format!("version = 5\n{}{}", item_toml("e1"), pages("e2", "e2"))),
         ("a page across rows", format!("version = 5\n{}{}{}{}", item_toml("e1"), pages("e2", "e3"), item_toml("e4"), pages("e5", "e2"))),
-        ("a row", format!("version = 5\nselected = \"e1\"\n{}{}{}{}", item_toml("e1"), pages("e2", "e3"), item_toml("e1"), pages("e5", "e6"))),
+        ("a row", format!("version = 5\n{}{}{}{}", item_toml("e1"), pages("e2", "e3"), item_toml("e1"), pages("e5", "e6"))),
         ("a row and a page", format!("version = 5\n{}{}", item_toml("e1"), pages("e1", "e3"))),
         ("a section and a row", format!("version = 5\n{}{}{}", item_toml("e1"), pages("e2", "e3"), section("e1", "e5", "e6"))),
         ("in a section", format!("version = 5\n{}{}{}", item_toml("e1"), pages("e2", "e3"), section("e4", "e1", "e3"))),
@@ -6537,9 +6509,6 @@ fn repeated_ids_are_renewed_on_reading() {
         assert!(all_ids(&n).iter().all(|id| valid_id(id)), "{what}: {:?}", all_ids(&n));
         assert_eq!(n.rows().iter().map(|r| r.pages.len()).sum::<usize>(), text.matches("[[item.page]]").count() + text.matches("[[item.row.page]]").count(), "{what}: every page kept");
         assert!(n.items().iter().all(|i| !matches!(i, Item::Section(s) if s.name.chars().count() > MAX_TITLE_CHARS)), "{what}: the name is bounded");
-        if what == "a row" {
-            assert_eq!(place(&n), Some(("e1".to_string(), "e2".to_string())), "the selection names the first holder");
-        }
         assert!(Navigator::from_toml(&n.to_toml()).is_ok_and(|again| again.items() == n.items()), "{what}: it saves and reads again as it is");
     }
 }
@@ -6560,8 +6529,7 @@ version-2 checks again (keys, kinds, repeated and bad ids) on rows of
 three; version 4's list of pages in a version-2 or version-3 file; and in
 version 5, an unknown key at the top, in an item, a section, a section's
 row or a page, a `folder`, an item of another kind or of none, a section
-in a section, a section with no name, a row of no pages or of four, a
-selection or a split of the wrong type, an id `valid_id` refuses for a
+in a section, a section with no name, a row of no pages or of four, an id `valid_id` refuses for a
 page, a row or a section, and version 4's rows. The "left as a list" case
 writes `[[row.left]]` twice, an array of two pages where one table is
 expected; it is valid TOML, so only the format refuses it. This fails if
@@ -6633,7 +6601,7 @@ fn damaged_files_are_reported() {
         ("v4 a page as text", v4(format!("{}page = [\"e2\"]\n", row_toml("e1")))),
         ("v3 pages as a list", format!("version = 3\n{}{}", row_toml("e1"), page_toml("[row.page]", "e2", "page"))),
         ("v2 pages as a list", v2(format!("{}{}", row_toml("e1"), page_toml("[row.page]", "e2", "page")))),
-        // Version 5: items, sections, the selection, the focus and splits.
+        // Version 5: items and sections.
         ("v5 unknown top key", format!("{}surprise = 1\n", v5(String::new()))),
         ("v5 unknown item key", v5(format!("{}colour = 1\n{}", item_toml("e1"), page_toml("[item.page]", "e2", "page")))),
         ("v5 folder in a row", v5(format!("{}folder = \"A\"\n{}", item_toml("e1"), page_toml("[item.page]", "e2", "page")))),
@@ -6650,9 +6618,6 @@ fn damaged_files_are_reported() {
         ("v5 no pages", v5(item_toml("e1"))),
         ("v5 no pages in a section's row", v5(section("e1", "[[item.row]]\nid = \"e2\"\npage = []\n"))),
         ("v5 four pages", v5(format!("{}{}{}{}", item("e1", "e2"), page_toml("[item.page]", "e3", "page"), page_toml("[item.page]", "e4", "page"), page_toml("[item.page]", "e5", "page")))),
-        ("v5 selection as a number", format!("version = 5\nselected = 1\n{}", item("e1", "e2"))),
-        ("v5 focus as a list", format!("version = 5\nfocused = [\"e2\"]\n{}", item("e1", "e2"))),
-        ("v5 split as text", v5(format!("{}dividers = \"0.5\"\n{}", item_toml("e1"), page_toml("[item.page]", "e2", "page")))),
         ("v5 v4's rows", v5(format!("{}{}", row_toml("e1"), page_toml("[row.page]", "e2", "page")))),
         ("v5 id of too many digits", v5(item("e1", "e9999999999"))),
     ];
@@ -6884,7 +6849,8 @@ fn every_file_that_loads_can_save_its_first_new_row() {
 
 Main writes the file only when `to_toml` gives text other than what the
 file holds, so the text must change exactly when what it holds does: the
-items, the selection, the focus or a split. Every refused operation
+items, the pane or the frame, not the selection, the focus or a split
+(`where_the_user_is_never_changes_the_file`). Every refused operation
 leaves the text as it was, and so do a select of the row already selected
 and a click on the page already focused. This fails if a refused
 operation changes something, or the text depends on anything else.
@@ -6915,8 +6881,7 @@ page, over a terminal and with nothing selected, a move to another place,
 a page joining a row at its start, at its end, and across sections, a
 reorder of a pair and of a row of three, a page moved out of a pair and
 out of a row of three, closing a single row's page, one page of a pair,
-and one of a row of three; and now selecting a row, clicking another
-page, dragging a split, and making, naming, collapsing, moving and
+and one of a row of three; and making, naming, collapsing, moving and
 deleting a section, and moving a row into one. Each starts from the file
 sample, read from its file. This fails if a change isn't written, so main
 would never save it.
@@ -6927,7 +6892,7 @@ fn every_change_to_what_the_file_holds_changes_what_is_written() {
     let fresh = || Navigator::from_toml(&file_sample().to_toml()).unwrap();
     let text = fresh().to_toml();
     type Change = fn(&mut Navigator) -> bool;
-    let cases: [(&str, Change); 25] = [
+    let cases: [(&str, Change); 22] = [
         ("new", |n| !n.new_launcher().is_empty()),
         ("typed, nothing selected", |n| !n.typed("https://t.example/").is_empty()),
         ("typed over a page", |n| n.select("e6") && !n.typed("https://t.example/").is_empty()),
@@ -6943,12 +6908,6 @@ fn every_change_to_what_the_file_holds_changes_what_is_written() {
         ("close a single row", |n| n.close("e2")),
         ("close half a pair", |n| n.close("e5")),
         ("close one of three", |n| n.close("e18")),
-        ("select", |n| n.select("e6")),
-        ("click", |n| n.select("e3") && n.to_toml().contains("focused = \"e4\"") && {
-            n.click(1);
-            true
-        }),
-        ("split", |n| n.select("e20") && n.set_split(vec![0.2, 0.5])),
         ("new section", |n| !n.new_section(0, "New").is_empty()),
         ("rename", |n| n.rename_section("e30", "Elsewhere")),
         ("collapse", |n| n.set_collapsed("e30", true)),
@@ -6960,14 +6919,9 @@ fn every_change_to_what_the_file_holds_changes_what_is_written() {
     for (what, op) in cases {
         let mut n = fresh();
         let before = held(&n);
-        let mut selected = fresh();
         assert!(op(&mut n), "{what} was refused");
         assert_ne!(held(&n), before, "{what} changed nothing held");
         assert_ne!(n.to_toml(), text, "{what} changed what is held but not the text");
-        if what == "click" {
-            assert!(selected.select("e3"));
-            assert_ne!(n.to_toml(), selected.to_toml(), "the click is written, not only the select");
-        }
     }
 }
 ```

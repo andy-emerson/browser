@@ -247,9 +247,10 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     // An address typed over a terminal replaces it with a web page (D42).
     input.placeholder = state.nothingShown ? NOTHING_SHOWN_HINT : state.terminal ? "Type an address to open a page" : "";
     // The active viewer's kind (D176): SVG elements have no `hidden`
-    // property, so the attribute itself is set. The globe otherwise: a web
-    // page, the empty view (nothingShown), and an error page (refused),
-    // whatever it is over.
+    // property, so the attribute itself is set. The launcher's for the
+    // empty view too (nothingShown, which shows the launcher, D54, so
+    // emptyPage is set with it). The globe otherwise: a web page, and an
+    // error page (refused), whatever it is over.
     const kind = state.terminal ? "terminal" : state.emptyPage ? "launcher" : "page";
     for (const k of ["page", "terminal", "launcher"]) $("kind-" + k).toggleAttribute("hidden", k !== kind);
     $("rows").setAttribute("aria-expanded", String(state.paneOpen));
