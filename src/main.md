@@ -1934,7 +1934,13 @@ sending nothing: when the window loses the keyboard (`window`), and when
 the user acts anywhere but the pane (`elsewhere`, `acts_elsewhere`): a
 message from the bar but its page saying it is ready, a command (a key
 or a menu item), a press in the bar, the find bar, a divider or a view,
-or a drop on the bar. A press in the pane can't go on while the user
+or a drop on the bar; and a setting changed in the Settings window
+(`handle_settings`, any of its messages but its page saying it is ready
+and a key it passes on, ended there so the test hooks' `settings` step
+ends it too). There the drag is ended first and what it left shown is
+built only after the setting is taken, so a Trust setting that ends
+every web page (`change_settings`) builds each page once, with the new
+setting, never first with the old. A press in the pane can't go on while the user
 acts elsewhere, so this bounds a press or a drag whose end the pane never
 sent (a lost `end-press`) by the user's next action, with no timer.
 
@@ -3291,6 +3297,10 @@ impl Browser {
         if !matches!(message, M::Key { .. }) {
             self.settings_notice = Default::default();
         }
+        let drag_ended = !matches!(message, M::Key { .. } | M::Ready {}) && self.ui.end_drag_here();
+        if drag_ended {
+            testlog::event!("drag-ended-here", { "cause": "elsewhere" });
+        }
         match message {
             M::Key { key, ctrl, shift, alt, meta } => {
                 if ui::closes_settings(ui::SYSTEM, key.chord(ctrl, shift, alt, meta)) {
@@ -3314,6 +3324,9 @@ impl Browser {
             M::Trust { member, link } => {
                 self.change_settings(ui::Settings { trust: self.ui.settings.trust.with(member, link), ..self.ui.settings.clone() })
             }
+        }
+        if drag_ended {
+            self.apply_for(false);
         }
         self.push_settings();
     }

@@ -28911,9 +28911,11 @@ def scenario_trust_settings():
     has a list for each member and its note, inside the window. Untrusted:
     history set to never record: saved in [trust], and nothing ends (it
     applies live); site data fixed safer: nothing ends either (untrusted,
-    it is safer already). Blocking fixed looser: a view made now would
-    take no lists, so every web page ends and e1 loads again
-    (trust-links ends_pages, entry-stopped). Flipped to trusted: the pages
+    it is safer already). Blocking fixed looser: no lists are installed
+    (none is served), so no view has any to lose and nothing ends. Site
+    data fixed looser: a view made now would be on the saved store, so
+    every web page ends and e1 loads again (trust-links ends_pages,
+    entry-stopped). Flipped to trusted: the pages
     load again as ever (D154, unchanged). The shield's words (its
     aria-label and tooltip) are the usual ones while every member follows
     the switch, and, once one is fixed, add that some trust settings are
@@ -28962,8 +28964,15 @@ def scenario_trust_settings():
         if not m:
             return
         s["blocking links"] = trust_links(m["t"], "blocking's change logged")
-        s["blocking stopped"] = logged(is_event("entry-stopped", entry="e1"), "e1 ended by the change", after=m["t"])
-        s["blocking again"] = finished(url, m["t"])
+        watch_on(m["t"], 0.5)  # the subject: with no lists installed, no page ends
+        s["blocking stopped"] = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "entry-stopped"
+                                 and e["t"] >= m["t"]]
+        m = trust_step(st, "site-data", "always-looser")
+        if not m:
+            return
+        s["keep links"] = trust_links(m["t"], "site data's change logged")
+        s["keep stopped"] = logged(is_event("entry-stopped", entry="e1"), "e1 ended by the change", after=m["t"])
+        s["keep again"] = finished(url, m["t"])
         f = flip(st, True)
         s["flip again"] = f and finished(url, f["t"])
         s["shield trusted"] = f and shows(lambda: shield_words(st, "the shield, trusted, members fixed"),
@@ -28995,10 +29004,13 @@ def scenario_trust_settings():
           s.get("file 1") == {"blocking": "follow-trust", "site-data": "always-safer", "history": "always-safer"},
           s.get("file 1"))
     bl = s.get("blocking links") or {}
-    check(f"{label}: blocking fixed looser while untrusted ends every web page, as a flip does",
-          bl.get("ends_pages") is True and bool(s.get("blocking stopped")) and bool(s.get("blocking again")), bl)
-    check(f"{label}: ... and blocking is looser now, untrusted",
-          (bl.get("members") or {}).get("blocking") == {"link": "always-looser", "looser": True}, bl)
+    check(f"{label}: blocking fixed looser while untrusted, with no lists installed: looser now, and no page ends "
+          "(no view has lists to lose)",
+          (bl.get("members") or {}).get("blocking") == {"link": "always-looser", "looser": True}
+          and bl.get("ends_pages") is False and s.get("blocking stopped") == [], (bl, s.get("blocking stopped")))
+    kl = s.get("keep links") or {}
+    check(f"{label}: site data fixed looser while untrusted ends every web page, as a flip does",
+          kl.get("ends_pages") is True and bool(s.get("keep stopped")) and bool(s.get("keep again")), kl)
     check(f"{label}: the switch still flips, and the page loads again (D154)", bool(s.get("flip again")))
     check(f"{label}: the shield's words, every member following, are the usual ones, its icon untrusted",
           s.get("shield before") == ("Blocking: click to trust the web", "Blocking: click to trust the web", "false"),
@@ -29026,7 +29038,7 @@ def scenario_trust_settings():
 
     log = steps_run(None, run2, data_dir=data)
     ev = events(log)
-    want = [["blocking", "always-looser"], ["site-data", "always-safer"], ["history", "always-safer"]]
+    want = [["blocking", "always-looser"], ["site-data", "always-looser"], ["history", "always-safer"]]
     check(f"{label}: after a relaunch the members are as set, with no damage",
           (r.get("state") or {}).get("trust") == want and not any(e["event"] == "settings-damaged" for e in ev),
           (r.get("state") or {}).get("trust"))
@@ -29315,6 +29327,61 @@ def scenario_trust_fixed_blocking():
     check(f"{label}: set to always block while trusted: every web page ends (trust-links ends_pages)",
           links.get("ends_pages") is True, links)
     check(f"{label}: ... and the page loads again blocked, while trusted", blocked_ok(s.get("always")), s.get("always"))
+
+
+def scenario_trust_during_drag():
+    """M6 T28 with S4: a Trust setting that ends every web page, changed
+    while a drag is held in the pane, ends the drag first (drag-ended-here,
+    elsewhere), as a flip from the shield does, and the pages are then
+    built for what the drag left shown, on the new store. Rows e2: e1
+    (running), e4: e3, e6: e5; e5 held over e3's left half (the viewers
+    previewing e4 as two cards), then site data set to always keep (the
+    Settings message): the browser ends the drag, tells the pane, ends e1,
+    and builds e5, the lane the press selected, with no card left and no
+    store of its own (the saved store); the release after it sends no
+    drop."""
+    rows = [("e2", ("e1", "http://localhost:8080/bright?n=1", "page"), None),
+            ("e4", ("e3", "http://localhost:8080/bright?n=3", "page"), None),
+            ("e6", ("e5", "http://localhost:8080/bright?n=5", "page"), None)]
+    drops = [("held", "e5", "e3", 0.25, "escape")]
+
+    def held(name, r):
+        return preview_at(r, "e4", "e5", 0)
+
+    def during(name, wid, seen, st):
+        T = seen["t"]
+        T["trust"] = time.time()
+        m = trust_step(st, "site-data", "always-looser")
+        seen["links"] = m and trust_links(m["t"], "site data set to always keep")
+        seen["ended-here"] = logged(is_event("drag-ended-here", cause="elsewhere"), "the browser ending the drag",
+                                    after=T["trust"])
+        seen["told"] = logged(lambda e: e["event"] == "pane" and e["detail"]["ended"] is True,
+                              "the pane told the drag ended", after=T["trust"])
+        seen["stopped"] = logged(is_event("entry-stopped", entry="e1"), "e1 ended by the change", after=T["trust"])
+        seen["built"] = logged(lambda e: e["event"] == "entry-opened" and e["detail"]["entry"] == "e5",
+                               "e5 built once the drag ended", after=T["trust"])
+        seen["loaded"] = finished("http://localhost:8080/bright?n=5", T["trust"])
+        T["trust-end"] = time.time()
+
+    ev, seen = held_drops("trust-during-drag", rows, drops, held, None, during)
+    T = seen["t"]
+    check("trust during drag: control: the drag was held where it would drop", seen["held"].get("held") is True,
+          seen["held"])
+    check("trust during drag: the change ends every web page (trust-links ends_pages)",
+          (seen.get("links") or {}).get("ends_pages") is True, seen.get("links"))
+    check("trust during drag: ... and ends the drag first (drag-ended-here, elsewhere), telling the pane",
+          bool(seen.get("ended-here")) and bool(seen.get("told")) and bool(seen.get("stopped"))
+          and seen["ended-here"]["t"] <= seen["stopped"]["t"], (bool(seen.get("ended-here")), bool(seen.get("told"))))
+    a, b = T.get("trust"), T.get("trust-end")
+    arr = [e["detail"] for e in ev if e["event"] == "arrange" and a and b and a <= e["t"] <= b]
+    own = [e["detail"] for e in ev if e["event"] == "untrusted-store" and a and e["t"] >= a]
+    check("trust during drag: ... then builds e5, the lane the press selected: shown with no card, loaded, on the "
+          "saved store (no store of its own)",
+          bool(seen.get("built")) and bool(seen.get("loaded")) and bool(arr) and arr[-1]["preview"] is False
+          and arr[-1]["shown"] == ["e5"] and arr[-1]["cards"] == {} and own == [], (arr[-1:], own))
+    drops_sent = [e["detail"]["message"] for e in ev if e["event"] == "pane-message" and b and e["t"] >= b
+                  and e["detail"]["message"].startswith("Move")]
+    check("trust during drag: ... and the release after it drops nothing", drops_sent == [], drops_sent)
 
 
 # ------------------------------------------------------------------ M6 T16: favorites
@@ -29974,6 +30041,7 @@ SCENARIOS = {
     "trust-fixed-history": scenario_trust_fixed_history,
     "trust-fixed-site-data": scenario_trust_fixed_site_data,
     "trust-fixed-blocking": scenario_trust_fixed_blocking,
+    "trust-during-drag": scenario_trust_during_drag,
     "settings-controls": scenario_settings_controls,
     "blocklists": scenario_blocklists,
     "blocklists-document": scenario_blocklists_document,
