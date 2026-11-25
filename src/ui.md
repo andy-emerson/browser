@@ -52,7 +52,7 @@ what it means:
 11. **The keys** (D166, D180) are which command each key is on each
    system, which a page may never take, the way out of a terminal on
    Linux, where a key goes by what holds the keyboard, the menus that carry them on each system (the Mac's
-   menu bar, its app menu's `APP_MENU` included, and the ☰ menu on both), how each system writes a key, the Keyboard
+   menu bar, its app menu's `APP_MENU` included, Linux's ☰ menu), how each system writes a key, the Keyboard
    Shortcuts window's lists, and the view that shows the ☰ menu and the
    panels it opens (`Command`, `way_out`, `routed`, `menus`, `key_label`,
    `shortcuts`, `Popup`).
@@ -2008,8 +2008,8 @@ the page rather than pushing it down, as other browsers' downloads
 panels do: a view of its own (`assets/chrome/downloads.html`), its top
 at the bar's bottom, `DOWNLOADS_WIDTH` wide and `DOWNLOADS_HEIGHT` tall,
 its right edge under the button's. One button comes after Downloads on
-both systems, the last control: the ☰ menu's (D180; on the Mac too, the
-Human, 2026-11-24). So the panel's edge is one button
+both systems, the last control: the ☰ button (D180; on the Mac too, the
+Human, 2026-11-24, where it opens the settings, `MenuButton`). So the panel's edge is one button
 (`BUTTON_STEP`: a 34 px button and the 4 px gap before the next) in from
 the bar's end, which is `DOWNLOADS_INSET` (the bar's own padding, the
 `nav` rule in `index.html`) from the window's right edge. Nothing else
@@ -2041,9 +2041,10 @@ pub const PANE_WIDTH: u32 = 300;
 ```
 
 The settings panel (D198) drops from the bar's last button, the ☰
-button, whose menu's Settings… opens it, as the downloads panel drops from
-its own: on both systems, with no Settings button of its own (the Human,
-2026-11-24: one design for both). It is a view of its own
+button, as the downloads panel drops from its own, on both systems: on
+the Mac the button opens it, and on Linux its menu's Settings… does
+(`MenuButton`; the Human, 2026-11-24: the bars the same, each working as
+its system expects). It is a view of its own
 (`assets/chrome/settings.html`), its top at the bar's bottom, its right
 edge under the ☰ button's, `DOWNLOADS_INSET` from the window's (where
 the ☰ menu's is), `SETTINGS_WIDTH` wide. The alternative, kept: a
@@ -2244,12 +2245,15 @@ It may also open or close the
 downloads panel with its button (`toggle-downloads`), and close it
 (`close-downloads`), which a press anywhere in the bar but on that
 button does while it is open (D172). The panel's own controls are the
-panel's messages, below. The ☰ button opens or closes the menu
+panel's messages, below. On Linux the ☰ button opens or closes the menu
 (`toggle-menu`, D180), and a press anywhere else in the bar while the
 menu, or a panel it opened, is open closes it (`close-popup`). The
 settings panel (D198) hangs from the ☰ button too: a press in the bar
 closes it (`close-settings`), and so does the ☰ button, rather than
-opening the menu; its controls are its own messages ("The settings"). The
+opening the menu; its controls are its own messages ("The settings"). On
+the Mac the ☰ button opens and closes the settings panel itself
+(`toggle-settings`), as the Downloads button does its panel; it has no
+menu there (`MenuButton`, under "The state sent to the views"). The
 menu's items are the popup's messages, below: the bar can't choose one.
 The notice icon at the field's right end (D141) asks for its panel, which
 shows the notice, to open or close (`notice-panel`, with `open`); main
@@ -2275,6 +2279,7 @@ pub enum ChromeMessage {
     ToggleTrust {},
     ToggleDownloads {},
     CloseDownloads {},
+    ToggleSettings {},
     CloseSettings {},
     ToggleMenu {},
     ClosePopup {},
@@ -2614,6 +2619,9 @@ page reads (`assets/chrome/index.html`).
   `data:` or `about:` page. The star is greyed otherwise, never hidden
   (D121's rule). `starred` is set when that address is in the favorites,
   and the star is filled.
+- `menu_button` is what the bar's last button, ☰, does on this system
+  (`menu_button`, below), and the name and tooltip it has for it. It is
+  the system's, so it never changes in a run.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -2637,6 +2645,66 @@ pub struct ChromeState {
     pub can_reload: bool,
     pub starrable: bool,
     pub starred: bool,
+    pub menu_button: MenuButtonState,
+}
+```
+
+The bar's last button is ☰ on both systems, in the same place with the
+same look, and works as each system expects (the Human, 2026-11-24: the
+bars identical, each working as its system's users expect). On Linux,
+which has no menu bar, it opens the ☰ menu (D180), whose Settings… opens
+the settings panel (D198), which then hangs from it. On the Mac the menus
+are the menu bar's, so ☰ opens no menu: it opens the settings panel
+directly, and closes it, as the Downloads button does its panel (D172);
+its name is Settings, and its tooltip gives Settings…'s key as the Mac
+writes it (`key_label`: "Settings (⌘,)"). The menu bar's Settings… and
+⌘, open the same panel. `menu_button` says which, for a system, and
+`takes` which of the bar's messages that allows: the ☰ button's message
+the other system's button sends is refused (main asks before it acts),
+so the Mac has no ☰ menu and Linux's ☰ button opens no panel by itself.
+The alternative design, a gear right of Downloads on the Mac, is kept
+at commit de4266f (`assets/chrome/icons/gear-a.svg`).
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MenuButton {
+    Menu,
+    Settings,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MenuButtonState {
+    pub opens: MenuButton,
+    pub label: &'static str,
+    pub title: String,
+}
+
+pub fn menu_button(system: System) -> MenuButton {
+    match system {
+        System::Mac => MenuButton::Settings,
+        System::Linux => MenuButton::Menu,
+    }
+}
+
+pub fn menu_button_state(system: System) -> MenuButtonState {
+    match menu_button(system) {
+        MenuButton::Menu => MenuButtonState { opens: MenuButton::Menu, label: "Menu", title: "Menu".to_string() },
+        MenuButton::Settings => {
+            let key = chord(system, Command::Settings).map(|c| format!(" ({})", key_label(system, c))).unwrap_or_default();
+            MenuButtonState { opens: MenuButton::Settings, label: "Settings", title: format!("Settings{key}") }
+        }
+    }
+}
+
+impl MenuButton {
+    pub fn takes(self, message: &ChromeMessage) -> bool {
+        match message {
+            ChromeMessage::ToggleMenu {} => self == MenuButton::Menu,
+            ChromeMessage::ToggleSettings {} => self == MenuButton::Settings,
+            _ => true,
+        }
+    }
 }
 ```
 
@@ -3462,6 +3530,7 @@ impl Ui {
             refused: page.refused,
             can_go_home: self.can_go_home(page.refused),
             can_reload: page.can_reload,
+            menu_button: menu_button_state(SYSTEM),
         };
         if notice.is_empty() && self.last_bar.as_ref() == Some(&state) {
             return None;
@@ -5509,7 +5578,7 @@ Size goes to it. Home follows `settings.home` (`can_go_home`).
 
 Whether the settings panel is open (D198) is the UI's too, as the
 downloads list's is (`DownloadList::is_open`). `open_settings` opens it
-(Settings…, in the ☰ menu and the Mac's menu bar, and its key), and says whether anything
+(Settings…, in Linux's ☰ menu and the Mac's menu bar, and its key; the Mac's ☰ button), and says whether anything
 changed; opening it closes the downloads panel, the popup and the
 notice panel: one is open at a time, and only one panel drops from the
 bar's right end. `close_settings` closes it and says whether it was
@@ -5988,9 +6057,8 @@ Find, zoom and print (T5, D139) are commands like the others, with
 their keys and items; what they do is under "Find, zoom and printing",
 below. T9 adds the menus' other items the same way: Clear Browsing
 Data… and Keyboard Shortcuts (part a), each a `Command` with an item and
-no key, and Settings… (part b). The ☰ button shows the same items in
-its menu (D180), on both systems (on the Mac too, beside the menu bar:
-M6 T20), in a view of the browser's own ("The ☰ menu and the panels",
+no key, and Settings… (part b). Linux shows the same items in its ☰
+menu (D180), in a view of the browser's own ("The ☰ menu and the panels",
 below).
 
 ### The commands
@@ -6450,11 +6518,10 @@ items (sections of one menu, not submenus: every item one press away),
 and without Use Selection for Find, which has no key there (no Linux
 browser has the command); Settings… is first in its last section, before
 Keyboard Shortcuts, as GNOME's menus put Preferences beside Keyboard
-Shortcuts. It is `BUTTON_MENU`, the ☰ button's, and the bar has that
-button on the Mac too (the Human, 2026-11-24: one design for both
-systems), where it repeats the menu bar's commands as Chrome's ⋮ menu
-does there, with the Mac's keys written as the Mac writes them; the
-menu bar stays as it is. Every command with a key has one item there (D180); the two
+Shortcuts. It is `BUTTON_MENU`, the ☰ button's: the Mac's bar has that
+button too, but there it opens the settings panel, not a menu
+(`MenuButton`; the Human, 2026-11-24), since the menu bar holds the
+menus. Every command with a key has one item there (D180); the two
 without one open their panels. Add to / Remove from Favorites (M6 T16)
 is in History, after Home, on both: the menus have no Bookmarks menu
 (Safari's) while the favorites are one list with one command.
@@ -6615,7 +6682,8 @@ and is Remove from Favorites while the shown page is starred
 (the Mac's app menu's included) and applies now: what main asks before
 it runs an item the ☰ menu's page names (`main.md`, "The popup"), so a
 message can't run what the menu greys or doesn't hold (Use Selection for
-Find isn't in Linux's).
+Find isn't in Linux's). The Mac has no ☰ menu (`MenuButton`), so its
+answer is its menu bar's.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -6672,8 +6740,7 @@ impl Ui {
 
     pub fn menu_applies(&self, system: System, command: Command) -> bool {
         let app = system == System::Mac && APP_MENU.contains(&command);
-        let held = |menus: Menus| menus.iter().any(|(_, items)| items.contains(&Some(command)));
-        let shown = app || held(menus(system)) || held(BUTTON_MENU);
+        let shown = app || menus(system).iter().any(|(_, items)| items.contains(&Some(command)));
         shown && self.menu_items(system).iter().any(|i| i.command == command && i.enabled)
     }
 
@@ -6919,8 +6986,8 @@ pub fn shortcuts(system: System) -> Shortcuts {
 ### The ☰ menu and the panels
 
 Three things show in one view of the browser's own over the page
-(`assets/chrome/popup.html`), one at a time (`Popup`): the ☰ menu
-(D180; on both systems, M6 T20), and the two panels the menus open on both systems, Clear
+(`assets/chrome/popup.html`), one at a time (`Popup`): Linux's ☰ menu
+(D180; the Mac's ☰ button opens no menu, `MenuButton`), and the two panels the menus open on both systems, Clear
 Browsing Data… and Keyboard Shortcuts. The view is built as the downloads
 panel's is, and for the same reasons (D172): a trusted view, placed over
 the pages, which keep their places; it has the keyboard while open; a
@@ -6992,7 +7059,7 @@ impl Ui {
 
 Where each goes (`popup_panel`), for a window of this size, laid out as
 the minimum for a smaller one, as everything else is. The ☰ menu drops
-from its button, the bar's last control on both systems, as the downloads
+from its button, the bar's last control, as the downloads
 panel does from its own: `MENU_WIDTH` wide, its right edge
 `DOWNLOADS_INSET` from the window's, its top the bar's bottom, and as
 tall as its items (`menu_height`: `MENU_PADDING` above and below, each

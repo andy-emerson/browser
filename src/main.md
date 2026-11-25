@@ -1269,12 +1269,16 @@ depending on whether a hidden page runs the scripts it is sent, which is
 unchecked. The downloads panel opens and closes the same
 way (`toggle_downloads`), and closes on a press in the bar outside its
 button (`close-downloads`, `close_panels`, under "The downloads
-panel"). The ☰ button, on both systems, opens and closes the menu
+panel"). The ☰ button is the bar's last on both systems, and does what
+each system expects (`ui::MenuButton`; a message the other system's
+button sends is refused, `takes`). On Linux it opens and closes the menu
 (`toggle_menu`, under "The popup"), and a press elsewhere in the bar
 closes it, or a panel it opened (`close-popup`), as for the downloads
 panel; the settings panel hangs from it (under "The settings"), and a
 press in the bar, the ☰ button's included, closes that
-(`close-settings`). The shield's toggle goes to `toggle_trust` (see "Trust"), and the star's
+(`close-settings`). On the Mac, whose menus are the menu bar's, it opens
+and closes the settings panel itself (`toggle_settings`), as the
+Downloads button does its panel. The shield's toggle goes to `toggle_trust` (see "Trust"), and the star's
 to Add to / Remove from Favorites (`toggle_favorite`, under "The
 favorites"). The notice
 icon's panel (D141) opens and closes in the bar's view, made taller for
@@ -1289,6 +1293,9 @@ address's error page: the page they would act on is hidden under it.
 impl Browser {
     fn handle_chrome(&mut self, message: ChromeMessage) {
         testlog::event!("chrome-message", { "message": format!("{message:?}") });
+        if !ui::menu_button(ui::SYSTEM).takes(&message) {
+            return;
+        }
         match message {
             ChromeMessage::Ready {} => {
                 #[cfg(feature = "test-hooks")]
@@ -1304,6 +1311,7 @@ impl Browser {
             ChromeMessage::New {} => self.act(ui::Command::NewRow),
             ChromeMessage::Home {} => self.act(ui::Command::Home),
             ChromeMessage::ToggleDownloads {} => self.act(ui::Command::ShowDownloads),
+            ChromeMessage::ToggleSettings {} => self.toggle_settings(),
             ChromeMessage::CloseDownloads {} | ChromeMessage::CloseSettings {} | ChromeMessage::ClosePopup {} => {
                 self.close_panels(Handover::Kept)
             }
@@ -1610,7 +1618,8 @@ impl Browser {
 ## The popup
 
 The popup (D180, `ui::Popup`) is one view of the browser's own that shows
-the ☰ menu (on both systems, M6 T20), or one of the two panels the menus open on both systems,
+Linux's ☰ menu (the Mac's ☰ button opens the settings instead,
+`ui::MenuButton`), or one of the two panels the menus open on both systems,
 Clear Browsing Data… and Keyboard Shortcuts, over the page, as the
 downloads panel is shown (D172): it has the keyboard while open, and
 whatever closes the downloads panel closes it too (`close_panels`, above:
@@ -1673,7 +1682,7 @@ it is logged as `popup-message`.
   waits for one: such a popup stays open off the window until something
   closes it (a press outside, the window losing the keyboard).
 
-`toggle_menu` is the ☰ button: it opens the menu, or closes it if it is
+`toggle_menu` is Linux's ☰ button: it opens the menu, or closes it if it is
 open, as the Downloads button does its panel (the keyboard then back to
 the page, as an arrangement gives it). `open_popup` opens one, arranges
 the views for it (the popup placed off the window, waiting for its
@@ -2938,14 +2947,17 @@ The settings (D180) are a panel from the bar (D198): one of our own
 views, built at launch (`wrapper::build_settings`,
 `assets/chrome/settings.html`), over the page under the bar's last
 button, the ☰ button, as the Downloads button opens the downloads panel
-(D172; `ui::settings_panel`). The ☰ menu's Settings… opens it, on both
-systems: one design for both, with no Settings button of its own (the
-Human, 2026-11-24; a gear on the Mac's bar is the alternative kept,
-`ui::settings_panel`). Settings… (⌘, on the Mac, in the Mako menu, the
-menu bar as it was; Ctrl+, on Linux; and the ☰ menu's item) opens the
-same panel (`open_settings`), so there is one Settings. The ☰ button
-closes it while it hangs there; Settings… only opens it, as Safari's
-Settings… shows its window whether or not it is showing.
+(D172; `ui::settings_panel`). The bar is the same on both systems, and
+the button works as each system expects (the Human, 2026-11-24;
+`ui::MenuButton`): on the Mac, whose menus are the menu bar's, ☰ is
+Settings, and opens the panel or, open, closes it (`toggle_settings`);
+on Linux it opens the ☰ menu, whose Settings… opens the panel, and
+closes the panel while it hangs there. Settings… (⌘, on the Mac, in the
+Mako menu; Ctrl+, on Linux; and Linux's ☰ menu's item) opens the same
+panel (`open_settings`), so there is one Settings; Settings… only opens
+it, as Safari's Settings… shows its window whether or not it is
+showing. A gear on the Mac's bar, right of Downloads, is the
+alternative kept (`ui::settings_panel`).
 
 The panel follows the downloads panel's rules, with that panel's code
 (`close_panels`, `Handover`, `arrange`; "The downloads panel"): it has
@@ -2964,6 +2976,14 @@ the panel under it would leave its answer nowhere to show.
 
 ```rust
 impl Browser {
+    fn toggle_settings(&mut self) {
+        if self.ui.settings_open() {
+            self.close_panels(Handover::Page);
+        } else {
+            self.open_settings();
+        }
+    }
+
     fn open_settings(&mut self) {
         let (downloads, popup, notice) = (self.ui.downloads.is_open(), self.ui.popup().is_some(), self.ui.notice_open());
         if !self.ui.open_settings() {

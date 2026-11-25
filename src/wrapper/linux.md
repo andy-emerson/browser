@@ -4868,7 +4868,7 @@ pub fn watch_wake(woke: impl Fn() + Send + 'static, listening: impl FnOnce(&'sta
 
 ## The menu bar
 
-Linux has no menu bar (D180): its menu is the ☰ menu, at the bar's right end (as on the Mac), a view of the browser's own (`main.md`, "The popup").
+Linux has no menu bar (D180): its menu is the ☰ menu, at the bar's right end (where the Mac's bar has ☰ for Settings, `ui::MenuButton`), a view of the browser's own (`main.md`, "The popup").
 The browser's keys are taken by the container itself (under "The keys"),
 and the keyboard's copy, paste and select-all need no menu here:
 WebKitGTK takes Ctrl+C, Ctrl+V and the rest itself. So `menu_bar` makes
