@@ -18,7 +18,9 @@ scenarios outside RUN_ALONE, is one process, as before.
 Exits non-zero if any check fails. Screenshots and crash logs go to the
 run's own artifacts folder, which the run prints: kept (moved to
 /tmp/mako-artifacts/<run>) if a check failed, removed if all passed. Set
-$MAKO_ARTIFACTS to choose the folder; it is then always kept. Callers need no lock: run it as it is, as many
+$MAKO_ARTIFACTS to choose the folder; it is then always kept. Set
+$MAKO_SHOTS_DIR to have the favorites scenario copy its shots of the star
+and the launcher's list there too (off by default). Callers need no lock: run it as it is, as many
 times at once as wanted, alongside builds and `cargo test`.
 
 The browser's test hooks (MAKO_TEST_SCRIPT, MAKO_EXIT_AFTER_MS and the rest) are
@@ -15286,8 +15288,8 @@ def bar_field(items):
 
 def bar_order(items):
     """D171 in a bar-rects answer: the bar's visible controls (every visible
-    button, the shield and the address field), but the notice icon, which
-    is inside the field (D141), read left to right by their left edges,
+    button, the shield and the address field), but the notice icon and the
+    favorites star, which are inside the field (D141, M6 T16), read left to right by their left edges,
     are BAR_ORDER, the shield named "shield" whatever its state; each ends
     before the next begins (none overlaps the next), and all are on the
     bar's line (inside its top 44 px). Returns (ok, what was seen: the
@@ -15301,7 +15303,7 @@ def bar_order(items):
             continue
         if name.startswith("shield "):
             seen.append(("shield", r))
-        elif name != "button#notice" and (name.startswith("button#") or name in BAR_MAKO_BUTTONS):
+        elif name not in ("button#notice", "button#star") and (name.startswith("button#") or name in BAR_MAKO_BUTTONS):
             seen.append((name, r))
     seen.sort(key=lambda s: s[1][0])
     names = [n for n, _ in seen]
@@ -15475,7 +15477,7 @@ MENU_SECTIONS = [
     ["new-row", "reopen-closed-row", "open-address", "close-row", "print"],
     ["find", "find-next", "find-previous"],
     ["toggle-rows", "show-downloads", "reload", "stop", "zoom-in", "zoom-out", "actual-size"],
-    ["back", "forward", "home", "clear-browsing-data"],
+    ["back", "forward", "home", "toggle-favorite", "clear-browsing-data"],
     ["next-row", "previous-row"],
     ["settings", "keyboard-shortcuts"],
 ]
@@ -15486,17 +15488,19 @@ MENU_KEYS = {
     "print": "Ctrl+P", "find": "Ctrl+F", "find-next": "Ctrl+G", "find-previous": "Ctrl+Shift+G",
     "toggle-rows": "Ctrl+Shift+L", "show-downloads": "Ctrl+J", "reload": "Ctrl+R", "stop": "Esc",
     "zoom-in": "Ctrl++", "zoom-out": "Ctrl+-", "actual-size": "Ctrl+0", "back": "Alt+Left", "forward": "Alt+Right",
-    "home": "Alt+Home", "clear-browsing-data": "", "next-row": "Ctrl+Tab", "previous-row": "Ctrl+Shift+Tab",
+    "home": "Alt+Home", "toggle-favorite": "Ctrl+D", "clear-browsing-data": "", "next-row": "Ctrl+Tab", "previous-row": "Ctrl+Shift+Tab",
     "settings": "Ctrl+,", "keyboard-shortcuts": "",
 }
-# 300 px wide under the ☰ button, as tall as its 23 items (28 px), 5
-# separators (9 px) and 6 px above and below: 701 (ui.md, menu_height).
-MENU_PANEL = [1200 - 8 - 300, 44, 300, 701]
+# 300 px wide under the ☰ button, as tall as its 24 items (28 px; M6 T16
+# added Add to Favorites), 5 separators (9 px) and 6 px above and below:
+# 729 (ui.md, menu_height).
+MENU_PANEL = [1200 - 8 - 300, 44, 300, 729]
 CLEAR_PANEL = [(1200 - 360) // 2, 44 + 12, 360, 240]
 SHORTCUTS_PANEL = [(1200 - 640) // 2, 44 + 12, 640, 720]
 # Greyed with nothing shown (the empty view): what acts on a viewer.
 MENU_EMPTY_GREYED = {"reopen-closed-row", "close-row", "print", "find", "find-next", "find-previous", "reload", "stop",
-                     "zoom-in", "zoom-out", "actual-size", "back", "forward", "home", "next-row", "previous-row"}
+                     "zoom-in", "zoom-out", "actual-size", "back", "forward", "home", "toggle-favorite", "next-row",
+                     "previous-row"}
 
 POPUP_READS = {"n": 0}
 
@@ -16065,7 +16069,7 @@ SHORTCUT_PAGE_KEYS = [
     ("print", "Ctrl+P"), ("find", "Ctrl+F"), ("find-next", "Ctrl+G"), ("find-previous", "Ctrl+Shift+G"),
     ("toggle-rows", "Ctrl+Shift+L"), ("show-downloads", "Ctrl+J"), ("reload", "Ctrl+R"), ("stop", "Esc"),
     ("zoom-in", "Ctrl++"), ("zoom-out", "Ctrl+-"), ("actual-size", "Ctrl+0"), ("back", "Alt+Left"),
-    ("forward", "Alt+Right"), ("home", "Alt+Home"), ("next-row", "Ctrl+Tab or Ctrl+Page Down"),
+    ("forward", "Alt+Right"), ("home", "Alt+Home"), ("toggle-favorite", "Ctrl+D"), ("next-row", "Ctrl+Tab or Ctrl+Page Down"),
     ("previous-row", "Ctrl+Shift+Tab or Ctrl+Page Up"),
 ]
 # In a terminal on Linux only the way out reaches Mako (G33).
@@ -26083,6 +26087,467 @@ def scenario_settings_lists():
     check(f"{label}: ... in its text", shown.get("visible") is True and bool(shown.get("text")), shown)
 
 
+# ------------------------------------------------------------------ M6 T16: favorites
+#
+# The favorites (M6 T16; ui.md, "The favorites"): the bar's star, at the
+# address field's right just left of the notice icon (button#star,
+# aria-pressed "true" while the shown page is a favorite, disabled where
+# the active viewer can't be starred), stars or unstars the shown page;
+# its message is the bar's `toggle-favorite` (chrome-message
+# "ToggleFavorite"), and Ctrl+D is the same command where a web page holds
+# the keyboard (command "toggle-favorite"), the terminal's own where a
+# terminal does. The list is favorites.toml in the data folder; the
+# launcher shows it (data-mako favorite-open-<n> and favorite-remove-<n>,
+# in the list's order) and asks to open or remove one by its address. The
+# browser logs
+#   favorite {url, starred}         a toggle, with the address as starred
+#   favorites-saved {}              favorites.toml written
+#   launcher-state {entry, favorites}  the list sent to a launcher
+#   launcher-message {entry, message: "OpenFavorite"|"RemoveFavorite", url}
+# and the `address` event carries the star's `starrable` and `starred`.
+
+FAV_A = "http://localhost:8080/hist?n=fava"
+FAV_B = "http://localhost:8080/hist?n=favb"
+FAV_CRED = "https://user:pw@public.test:8443/fav-cred"
+FAV_TAKES = "http://localhost:8080/keys?name=FD&prevent=1"
+BAR_STAR = "button#star"
+# Where the favorites scenario also copies its shots, for a record outside
+# the run: only when $MAKO_SHOTS_DIR names a folder; by default nowhere.
+SHOTS = Path(os.environ["MAKO_SHOTS_DIR"]) if os.environ.get("MAKO_SHOTS_DIR") else None
+
+
+def read_favorites(data):
+    """favorites.toml in `data`, parsed, or None."""
+    import tomllib
+    f = data / "favorites.toml"
+    try:
+        return tomllib.loads(f.read_text()) if f.exists() else None
+    except tomllib.TOMLDecodeError:
+        return None
+
+
+def star_state(raw):
+    """What a bar_raw answer shows of the star: "on", "off", "disabled",
+    "hidden" or "missing"."""
+    item = (raw or {}).get(BAR_STAR)
+    if not item:
+        return "missing"
+    if item.get("visible") is not True:
+        return "hidden"
+    if item.get("disabled"):
+        return "disabled"
+    return {"true": "on", "false": "off"}.get(item.get("pressed"), f"pressed={item.get('pressed')}")
+
+
+def star_button():
+    """The star as the bar's page ships it: its aria-label, and whether it
+    is inside the address field's div.field (the notice icon's place, D141)."""
+    from html.parser import HTMLParser
+
+    class Find(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.stack, self.label, self.in_field = [], None, False
+
+        def handle_starttag(self, tag, attrs):
+            a = dict(attrs)
+            if tag == "button" and a.get("id") == "star":
+                self.label = a.get("aria-label")
+                self.in_field = any("field" in (c or "").split() for c in self.stack)
+            if tag not in ("path", "circle", "rect", "input", "svg"):
+                self.stack.append(a.get("class"))
+
+        def handle_endtag(self, tag):
+            if tag not in ("path", "circle", "rect", "input", "svg") and self.stack:
+                self.stack.pop()
+    f = Find()
+    f.feed((ROOT / "assets/chrome/index.html").read_text())
+    return f.label, f.in_field
+
+
+def fav_click(wid, r, origin=None):
+    """A real click at the middle of `r` (window coordinates, or the
+    screen's with `origin`), then the pointer moved into the content area."""
+    t = time.time()
+    if origin:
+        xdo("mousemove", str(origin[0] + int(r[0] + r[2] / 2)), str(origin[1] + int(r[1] + r[3] / 2)), "click", "1")
+    else:
+        xdo("mousemove", "--window", wid, str(int(r[0] + r[2] / 2)), str(int(r[1] + r[3] / 2)), "click", "1")
+    xdo("mousemove", "--window", wid, "700", "500")
+    return t
+
+
+def click_star(st, wid, label):
+    """A real click on the star where the bar's page says it is. Returns
+    (the click's time or None, the raw items)."""
+    raw = bar_raw(st, label)
+    item = (raw or {}).get(BAR_STAR) or {}
+    r = item.get("rect")
+    if not (item.get("visible") is True and isinstance(r, list) and len(r) == 4):
+        return None, raw
+    return fav_click(wid, r), raw
+
+
+def starred_sent(starred, what, after):
+    """Waits for the bar to be sent a state with the star `starred` and
+    to have run it. Returns the address event, or None."""
+    sent = logged(lambda e: e["event"] == "address" and e["detail"].get("starred") is starred
+                  and e["detail"].get("starrable") is True, what, after=after)
+    return sent if sent and bar_ran(sent) else None
+
+
+def titled(page, title):
+    """A predicate: a pane state in which `page` has `title`."""
+    return lambda e: e["event"] == "pane" and any(
+        p.get("id") == page and p.get("title") == title for r in e["detail"].get("rows", []) for p in row_pages(r))
+
+
+def save_shot(shot, name):
+    """Copies an artifact shot to SHOTS, for the record (M6 T16's brief),
+    if $MAKO_SHOTS_DIR set one; otherwise does nothing."""
+    if SHOTS is None:
+        return
+    try:
+        SHOTS.mkdir(parents=True, exist_ok=True)
+        if shot and Path(shot).exists():
+            shutil.copy(shot, SHOTS / f"{name}.png")
+    except OSError:
+        pass
+
+
+def fav_shot(name, rect, least):
+    """A shot of the whole screen (the window is at 0, 0), taken again
+    after each drawing until the part `rect` holds at least `least`
+    colours (something is drawn there). Returns the shot's path."""
+    def take():
+        screenshot(name)
+        return ART / f"{name}.png"
+    return shows(take, lambda p: colours(crop(p, tuple(rect), f"{name}-part")) >= least, f"the shot {name} to show its part")
+
+
+def launcher_items(st, what):
+    """Waits for a launcher's favorites to show: asks our views for their
+    elements, again after each drawing, until favorite-open-0 is visible
+    or nothing more is drawn. Returns the ui-rects items, or None."""
+    deadline = time.monotonic() + WAIT
+    while True:
+        XCONN.drain()
+        since = XCONN.drawn_count
+        UI_ASKS["n"] += 1
+        items = ui_rects(st, f"{what} {UI_ASKS['n']}")
+        if items is None or ui_shown(items, "favorite-open-0"):
+            return items
+        left = deadline - time.monotonic()
+        if left <= 0 or not wait_until(lambda: XCONN.drawn_in(since, WINDOW_AREA), f"a drawing that may show the favorites ({what})",
+                                       timeout=left, x=True, alive=CURRENT.get("proc")):
+            check(f"waited for the launcher's favorites to show ({what})", False, "not seen")
+            return None
+
+
+def scenario_favorites():
+    """M6 T16: the favorites star, by real clicks and keys.
+
+    1. Rows from a file: e2 (e1, FAV_A#top) and e4 (e3, FAV_B). e2 selected
+       and loaded, its title known: the star is in the address field (the
+       page's markup: inside div.field, aria-label "Add to Favorites"),
+       visible, enabled, not pressed; the bar's order of controls is still
+       D171's (the star, like the notice icon, is inside the field). A real
+       click on it sends the bar's toggle-favorite; the browser stars FAV_A
+       without its fragment, writes favorites.toml (one favorite, FAV_A,
+       titled "hist fava"), and the bar shows it pressed. Ctrl+D with the
+       page holding the keyboard (clicked) is the command toggle-favorite:
+       it unstars, and again stars (the file follows).
+    2. New: the launcher (e5) is sent the list and shows it; the star is
+       greyed there. A real click on the favorite opens FAV_A in the
+       launcher's place (e5 a web page loading it), and the star there is
+       pressed. A second New (e7): a real click on its remove control takes
+       FAV_A off (favorites.toml empty, the launcher sent the empty list);
+       back on e2 the star is no longer pressed. A click on the star on e4
+       stars FAV_B.
+    3. Relaunched on the same data folder: e4 shows FAV_B starred, and a
+       New launcher lists FAV_B.
+    4. A favorites.toml written by hand with an address holding
+       credentials: the launcher lists it, and opening it is refused as a
+       typed address is (Refuse(Credentials), the error page in the
+       launcher's place), nothing loaded.
+    5. A page that takes every key (/keys?prevent=1): Ctrl+D reaches it
+       (it reports the key) and, taken, gives no command and stars
+       nothing (D166: a page has the browser's keys first but the
+       reserved ones).
+    6. A terminal: Ctrl+D reaches the shell (a `read` at its prompt ends
+       on end of input), and no command is given; the star is greyed."""
+    reset_server_log()
+    label = "favorites"
+    name, in_field = star_button()
+    check(f"{label}: the bar's page has a star in the address field, aria-label \"Add to Favorites\"",
+          name == "Add to Favorites" and in_field, (name, in_field))
+    data = WORK / f"favorites-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", FAV_A + "#top", "page"), None), ("e4", ("e3", FAV_B, "page"), None)])
+    seen = {}
+
+    def run1(st):
+        wid = window_id()
+        t = time.time()
+        if not (wid and bar_ready() and handled(st, "pane", {"type": "select", "row": "e2"})
+                and logged(loaded("e1"), "e1 to load", after=t) and logged(titled("e1", "hist fava"), "e1's title")
+                and bar_shows(FAV_A + "#top", after=t)):
+            return
+        seen["off"] = bar_raw(st, "fav off")
+        seen["order"] = bar_rects(st, "fav order")
+        star_r = ((seen.get("off") or {}).get(BAR_STAR) or {}).get("rect") or [0, 0, 1, 1]
+        star_r = [int(x) for x in star_r]
+        seen["shot off"] = fav_shot("favorites-star-off", star_r, 2)
+        t, _ = click_star(st, wid, "fav click")
+        seen["t_click"] = t
+        if t is None:
+            return
+        seen["fav on"] = logged(is_event("favorite", url=FAV_A, starred=True), "the click to star FAV_A", after=t)
+        seen["saved on"] = logged(is_event("favorites-saved"), "favorites.toml written", after=t)
+        if not starred_sent(True, "the bar told the star is on", after=t):
+            return
+        seen["on"] = shows(lambda: bar_raw(st, f"fav on {time.time_ns()}"), lambda r: star_state(r) == "on", "the star pressed")
+        seen["file on"] = read_favorites(data)
+        seen["shot on"] = fav_shot("favorites-star-on", star_r, 2)
+        # Ctrl+D with the page holding the keyboard.
+        t = time.time()
+        xdo("mousemove", "--window", wid, "600", "450", "click", "1")
+        if not logged(is_event("view-clicked", page="e1"), "the click on the page", after=t):
+            return
+        seen["t_key"] = t = time.time()
+        xdo("key", "ctrl+d")
+        seen["key off"] = logged(is_event("favorite", url=FAV_A, starred=False), "Ctrl+D to unstar", after=t)
+        if not (seen["key off"] and starred_sent(False, "the bar told the star is off", after=t)):
+            return
+        seen["file key off"] = read_favorites(data)
+        t = time.time()
+        xdo("key", "ctrl+d")
+        seen["key on"] = logged(is_event("favorite", url=FAV_A, starred=True), "Ctrl+D to star again", after=t)
+        if not (seen["key on"] and starred_sent(True, "the bar told the star is on again", after=t)):
+            return
+        seen["t_key_end"] = time.time()
+        # 2. The launcher lists it.
+        t = time.time()
+        if not (handled(st, "bar", {"type": "new"}) and made_home("e5", t, "New's launcher")):
+            return
+        seen["state"] = logged(lambda e: e["event"] == "launcher-state" and e["detail"]["entry"] == "e5",
+                               "the launcher sent the list")
+        sent = logged(lambda e: e["event"] == "address" and e["detail"]["empty"] is True, "the bar told the launcher", after=t)
+        seen["launcher star"] = sent and bar_ran(sent) and bar_raw(st, "fav launcher")
+        items = launcher_items(st, "fav list")
+        if not items:
+            return
+        r = ui_shown(items, "favorite-open-0")[0].get("rect")
+        seen["shot list"] = fav_shot("favorites-launcher-list", [int(x) for x in r], 3)
+        t = fav_click(wid, r, window_origin(wid))
+        seen["t_open"] = t
+        seen["open msg"] = logged(lambda e: e["event"] == "launcher-message" and e["detail"]["message"] == "OpenFavorite"
+                                  and e["detail"]["url"] == FAV_A, "the launcher's open-favorite", after=t)
+        seen["opened"] = logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"] and e["detail"]["entry"] == "e5"
+                                and e["detail"]["url"] == FAV_A, "FAV_A to load in e5", after=t)
+        seen["opened star"] = seen["opened"] and starred_sent(True, "the star pressed on the favorite opened", after=t)
+        # A second launcher removes it.
+        t = time.time()
+        if not (handled(st, "bar", {"type": "new"}) and made_home("e7", t, "a second launcher")):
+            return
+        items = launcher_items(st, "fav list 2")
+        if not items:
+            return
+        r = ui_shown(items, "favorite-remove-0")[0].get("rect")
+        t = fav_click(wid, r, window_origin(wid))
+        seen["t_remove"] = t
+        seen["remove msg"] = logged(lambda e: e["event"] == "launcher-message" and e["detail"]["message"] == "RemoveFavorite"
+                                    and e["detail"]["url"] == FAV_A, "the launcher's remove-favorite", after=t)
+        seen["removed saved"] = logged(is_event("favorites-saved"), "favorites.toml written again", after=t)
+        seen["removed state"] = logged(lambda e: e["event"] == "launcher-state" and e["detail"]["entry"] == "e7"
+                                       and e["detail"]["favorites"] == [], "the launcher sent the empty list", after=t)
+        seen["file removed"] = read_favorites(data)
+        t = time.time()
+        if not (handled(st, "pane", {"type": "select", "row": "e2"}) and bar_shows(FAV_A + "#top", after=t)):
+            return
+        seen["after remove"] = bar_raw(st, "fav after remove")
+        t = time.time()
+        if not (handled(st, "pane", {"type": "select", "row": "e4"}) and logged(loaded("e3"), "e3 to load", after=t)
+                and logged(titled("e3", "hist favb"), "e3's title") and bar_shows(FAV_B, after=t)):
+            return
+        t, _ = click_star(st, wid, "fav click b")
+        seen["fav b"] = t and logged(is_event("favorite", url=FAV_B, starred=True), "the click to star FAV_B", after=t)
+        seen["saved b"] = t and logged(is_event("favorites-saved"), "favorites.toml written with FAV_B", after=t)
+        seen["t_end"] = time.time()
+
+    log = steps_run(None, run1, data_dir=data)
+    ev = events(log)
+    ok, what = bar_order(seen.get("order"))
+    check(f"{label}: the bar's order of controls is D171's, the star inside the field", ok, what)
+    check(f"{label}: on a web page the star is there, enabled and not pressed", star_state(seen.get("off")) == "off",
+          star_state(seen.get("off")))
+    field = (seen.get("off") or {}).get(BAR_FIELD, {}).get("rect")
+    star = (seen.get("off") or {}).get(BAR_STAR, {}).get("rect")
+    notice = (seen.get("off") or {}).get("button#notice", {}).get("rect")
+    check(f"{label}: the star is at the field's right, inside it, just left of the notice icon",
+          all(isinstance(x, list) and len(x) == 4 for x in (field, star, notice))
+          and field[0] + field[2] / 2 < star[0] and star[0] + star[2] <= notice[0] + 0.5 and notice[0] + notice[2] <= field[0] + field[2] + 0.5
+          and field[1] <= star[1] and star[1] + star[3] <= field[1] + field[3] + 0.5, (field, star, notice))
+    t = seen.get("t_click")
+    msgs = [e["detail"]["message"] for e in ev if e["event"] == "chrome-message" and t is not None
+            and t <= e["t"] < (seen.get("t_key") or float("inf"))]
+    check(f"{label}: a click on the star sends the bar's toggle-favorite, and only it", msgs == ["ToggleFavorite"], msgs)
+    check(f"{label}: ... which stars the page, without its fragment, and writes favorites.toml",
+          bool(seen.get("fav on")) and bool(seen.get("saved on")))
+    check(f"{label}: favorites.toml holds the page and its title as starred",
+          (seen.get("file on") or {}).get("version") == 1
+          and (seen.get("file on") or {}).get("favorite") == [{"url": FAV_A, "title": "hist fava"}], seen.get("file on"))
+    check(f"{label}: the star then shows pressed", star_state(seen.get("on")) == "on", star_state(seen.get("on")))
+    a, b = seen.get("t_key"), seen.get("t_key_end")
+    commands = [e["detail"]["command"] for e in ev if e["event"] == "command" and a is not None and b is not None and a <= e["t"] < b]
+    check(f"{label}: Ctrl+D in the page is the command toggle-favorite, twice", commands == ["toggle-favorite"] * 2, commands)
+    check(f"{label}: ... which unstars and stars again", bool(seen.get("key off")) and bool(seen.get("key on")))
+    check(f"{label}: ... the file following (no favorite after the first)", (seen.get("file key off") or {}).get("favorite", []) == []
+          and (seen.get("file key off") or {}).get("version") == 1, seen.get("file key off"))
+    st_ = seen.get("state") or {}
+    check(f"{label}: New's launcher is sent the list", (st_.get("detail") or {}).get("favorites") == [{"url": FAV_A, "title": "hist fava"}],
+          st_.get("detail"))
+    check(f"{label}: the star is greyed on the launcher, still there (D121)", star_state(seen.get("launcher star")) == "disabled",
+          star_state(seen.get("launcher star")))
+    check(f"{label}: a real click on the launcher's favorite asks to open it", bool(seen.get("open msg")))
+    check(f"{label}: ... and it opens in the launcher's place (e5 loads it)", bool(seen.get("opened")))
+    check(f"{label}: ... with the star pressed there", bool(seen.get("opened star")))
+    check(f"{label}: a real click on a launcher's remove control asks to remove it", bool(seen.get("remove msg")))
+    check(f"{label}: ... which writes favorites.toml without it and sends the launcher the empty list",
+          bool(seen.get("removed saved")) and bool(seen.get("removed state"))
+          and (seen.get("file removed") or {}).get("favorite", []) == [], seen.get("file removed"))
+    check(f"{label}: ... and the star on its page is no longer pressed", star_state(seen.get("after remove")) == "off",
+          star_state(seen.get("after remove")))
+    check(f"{label}: a click on the star on another page stars it", bool(seen.get("fav b")) and bool(seen.get("saved b")))
+    # The window (at 0, 0, 1200 by 800) and the bar's line, for the record.
+    for key, name in (("shot off", "favorites-star-off"), ("shot on", "favorites-star-on"), ("shot list", "favorites-launcher-list")):
+        if seen.get(key):
+            save_shot(crop(seen[key], WINDOW_AREA, f"{name}-window"), name)
+    for name in ("off", "on"):
+        if seen.get(f"shot {name}"):
+            save_shot(crop(seen[f"shot {name}"], (0, 0, 1200, 44), f"favorites-bar-{name}"), f"favorites-bar-{name}")
+
+    # 3. Relaunched.
+    seen = {}
+
+    def run2(st):
+        t = time.time()
+        if not (window_id() and bar_ready() and handled(st, "pane", {"type": "select", "row": "e4"})
+                and logged(loaded("e3"), "e3 to load", after=t)):
+            return
+        seen["starred"] = starred_sent(True, "the bar told FAV_B is starred", after=t)
+        seen["raw"] = seen["starred"] and bar_raw(st, "fav relaunch")
+        if not handled(st, "bar", {"type": "new"}):
+            return
+        seen["state"] = logged(lambda e: e["event"] == "launcher-state", "the launcher sent the list")
+
+    steps_run(None, run2, data_dir=data)
+    check(f"{label}: after a relaunch the starred page shows its star pressed",
+          bool(seen.get("starred")) and star_state(seen.get("raw")) == "on", star_state(seen.get("raw")))
+    check(f"{label}: ... and the launcher lists it", ((seen.get("state") or {}).get("detail") or {}).get("favorites")
+          == [{"url": FAV_B, "title": "hist favb"}], seen.get("state"))
+
+    # 4. A favorite edited by hand to hold credentials is refused when opened.
+    data = WORK / f"favorites-cred-{time.time_ns()}"
+    data.mkdir(parents=True, exist_ok=True)
+    (data / "favorites.toml").write_text(f'version = 1\n\n[[favorite]]\nurl = "{FAV_CRED}"\ntitle = "cred"\n')
+    reset_server_log()
+    seen = {}
+
+    def run5(st):
+        wid = window_id()
+        t = time.time()
+        if not (wid and bar_ready() and handled(st, "bar", {"type": "new"}) and made_home("e1", t, "New's launcher")):
+            return
+        seen["state"] = logged(lambda e: e["event"] == "launcher-state" and e["detail"]["entry"] == "e1", "the list sent")
+        items = launcher_items(st, "fav cred")
+        if not items:
+            return
+        t = fav_click(wid, ui_shown(items, "favorite-open-0")[0].get("rect"), window_origin(wid))
+        seen["t"] = t
+        seen["msg"] = logged(lambda e: e["event"] == "launcher-message" and e["detail"]["url"] == FAV_CRED,
+                             "the launcher's open-favorite", after=t)
+        seen["refused"] = logged(lambda e: e["event"] == "navigation" and e["detail"].get("decision") == "Refuse(Credentials)",
+                                 "the address refused as typed", after=t)
+        seen["error"] = logged(is_event("error-page", entry="e1"), "the error page in the launcher's place", after=t)
+
+    log = steps_run(None, run5, data_dir=data)
+    ev = events(log)
+    t = seen.get("t")
+    check(f"{label}: a favorite edited by hand to hold credentials is read (its address can be starred)",
+          ((seen.get("state") or {}).get("detail") or {}).get("favorites") == [{"url": FAV_CRED, "title": "cred"}],
+          seen.get("state"))
+    check(f"{label}: ... and opening it is refused as typed (credentials), with the error page in the launcher's place",
+          bool(seen.get("msg")) and bool(seen.get("refused")) and bool(seen.get("error")))
+    loads = [e["detail"] for e in ev if e["event"] == "page-load" and t is not None and e["t"] >= t]
+    asked = [x for x in paths() if "fav-cred" in x]
+    check(f"{label}: ... nothing loads and the server is never asked", t is not None and not loads and not asked, (loads, asked))
+
+    # 5. A page that takes Ctrl+D keeps it: the page has the key first (D166).
+    data = WORK / f"favorites-taken-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", FAV_TAKES, "page"), None)])
+    reset_server_log()
+    seen = {}
+
+    def run6(st):
+        wid = window_id()
+        t = time.time()
+        if not (wid and bar_ready() and handled(st, "pane", {"type": "select", "row": "e2"})
+                and logged(loaded("e1"), "the page that takes keys to load", after=t) and bar_shows(FAV_TAKES, after=t)):
+            return
+        t = time.time()
+        xdo("mousemove", "--window", wid, "600", "450", "click", "1")
+        if not logged(is_event("view-clicked", page="e1"), "the click on the page", after=t):
+            return
+        seen["t"] = t = time.time()
+        xdo("key", "ctrl+d")
+        seen["seen"] = wait_server(lambda x: x.startswith("/key?name=FD&") and x.endswith("&k=d"), "the page to see Ctrl+D",
+                                   after=t)
+        watch_on(t, 1.0)  # the subject: no toggle comes in that span
+        seen["end"] = time.time()
+
+    log = steps_run(None, run6, data_dir=data)
+    ev = events(log)
+    a, b = seen.get("t"), seen.get("end")
+    during = [(e["event"], e["detail"]) for e in ev if a is not None and b is not None and a <= e["t"] <= b
+              and e["event"] in ("command", "favorite", "favorites-saved")]
+    check(f"{label}: a page has Ctrl+D first: it sees it", bool(seen.get("seen")))
+    check(f"{label}: ... and, taking it, keeps it: no command, nothing starred",
+          b is not None and during == [] and not (data / "favorites.toml").exists(), during)
+
+    # 6. A terminal's Ctrl+D is the shell's.
+    data = WORK / f"favorites-terminal-{time.time_ns()}"
+    data.mkdir(parents=True, exist_ok=True)
+    seen = {}
+
+    def run3(st):
+        if not (window_id() and bar_ready() and new_terminal(st, "e1")):
+            return
+        sent = logged(lambda e: e["event"] == "address" and e["detail"]["terminal"] is True, "the bar told the terminal")
+        seen["raw"] = sent and bar_ran(sent) and bar_raw(st, "fav terminal")
+        seen["start"] = time.time()
+        # The marker is printed by the command line itself, once readline
+        # has handed it over and the terminal is back in canonical mode, so
+        # the Ctrl+D after it is the read's end of input.
+        xdo("type", "--delay", "40", "echo wait-$((2+2)); read -r x; echo eof-$((1+$?))")  # --delay: input pacing, not a wait
+        xdo("key", "Return")
+        seen["ready"] = screen_until(st, lambda s: "wait-4" in s, "the read waiting")
+        xdo("key", "ctrl+d")
+        seen["eof"] = screen_until(st, lambda s: "eof-2" in s.replace("echo eof-$((1+$?))", ""), "Ctrl+D to end the read")
+        seen["end"] = time.time()
+
+    log = steps_run(None, run3, data_dir=data, extra={"MAKO_TEST_SHELL": BASH})
+    ev = events(log)
+    a, b = seen.get("start"), seen.get("end")
+    check(f"{label}: the star is greyed on a terminal", star_state(seen.get("raw")) == "disabled", star_state(seen.get("raw")))
+    check(f"{label}: Ctrl+D in a terminal reaches the shell (a read ends on end of input)",
+          "eof-2" in (seen.get("eof") or "").replace("echo eof-$((1+$?))", ""), (seen.get("eof") or "")[-200:])
+    commands = [e["detail"] for e in ev if e["event"] == "command" and a is not None and b is not None and a <= e["t"] <= b]
+    favs = [e["detail"] for e in ev if e["event"] == "favorite"]
+    check(f"{label}: ... and gives no command, stars nothing", b is not None and not commands and not favs, (commands, favs))
+    check(f"{label}: nothing was written for the terminal's run", not (data / "favorites.toml").exists())
+
+
+
 SCENARIOS = {
     "lifecycle": scenario_lifecycle,
     "logind-wake": scenario_logind_wake,
@@ -26206,6 +26671,7 @@ SCENARIOS = {
     "bar-drops": scenario_bar_drops,
     "new-on-bar": scenario_new_on_bar,
     "home": scenario_home,
+    "favorites": scenario_favorites,
     "settings": scenario_settings,
     "settings-lists": scenario_settings_lists,
     "settings-controls": scenario_settings_controls,
