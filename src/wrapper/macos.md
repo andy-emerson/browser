@@ -1368,13 +1368,22 @@ documentation and wry's source; among it, whether AppKit lists the
 window in the Window menu (Safari's Settings isn't listed), and what
 it does over the browser's window full screen.
 
-`show` places it at `at`, if given (logical points, tao's
-`set_outer_position`: AppKit's screen coordinates are points whatever a
-screen's scale, so a second screen at another scale is no matter), brings it
-back if it was minimized (it can't be, `with_minimizable(false)`, but
-AppKit's Window menu or a script could), and shows it and makes it the
-key window: tao's `set_minimized`, `set_visible` and `set_focus`, which
-on macOS act at once (`deminiaturize:`, `makeKeyAndOrderFront:`).
+`show` places it at `at`, if given, before showing it: logical points,
+with y down from the top of the primary screen, as tao's positions are,
+turned into AppKit's, whose origin is the primary screen's bottom left
+with y up (the first of `NSScreen`'s `screens` is the primary; its
+height less `at`'s y), and sent straight to the window
+(`setFrameTopLeftPoint:`), at once. Not tao's `set_outer_position`,
+which on macOS queues that call on the main queue (tao 0.37.2,
+`set_frame_top_left_point_async`), so a window shown right after it
+appeared at its old place and then moved. Points are the same whatever
+a screen's scale, so a second screen at another scale is no matter.
+Then it brings it back if it was minimized (it can't be,
+`with_minimizable(false)`, but AppKit's Window menu or a script could)
+and shows it and makes it the key window: tao's `set_minimized`
+(`deminiaturize:`), `set_visible` and `set_focus`, which are calls made
+at once; `set_focus` does nothing to a window still minimized, hence
+the order.
 
 ```rust
 pub struct ViewWindow {
@@ -1396,7 +1405,19 @@ impl ViewWindow {
 
     pub fn show(&self, at: Option<tao::dpi::LogicalPosition<i32>>) {
         if let Some(at) = at {
-            self.window.set_outer_position(at);
+            let window = self.window.ns_window() as *mut AnyObject;
+            // SAFETY: the window is tao's, alive while `self` is; NSScreen's
+            // `screens` and `frame` and NSWindow's `setFrameTopLeftPoint:` are
+            // public AppKit, called on the main thread, as tao is.
+            unsafe {
+                let screens: *mut AnyObject = msg_send![objc2::class!(NSScreen), screens];
+                let first: *mut AnyObject = if screens.is_null() { std::ptr::null_mut() } else { msg_send![screens, firstObject] };
+                if !first.is_null() {
+                    let primary: NSRect = msg_send![first, frame];
+                    let top_left = NSPoint::new(f64::from(at.x), primary.origin.y + primary.size.height - f64::from(at.y));
+                    let _: () = msg_send![window, setFrameTopLeftPoint: top_left];
+                }
+            }
         }
         self.window.set_minimized(false);
         self.window.set_visible(true);
@@ -6942,9 +6963,10 @@ menu, a view of the browser's own (D180; `main.md`, "The popup"). The
 Mac's bar has the ☰ button too, but its menus are this menu bar's: there
 ☰ opens the Settings window, as Settings… here does (`ui::MenuButton`).
 While the Settings window has the keyboard, the menu bar still sends
-its commands to main, which acts on the browser's window as before but
-for Close row's ⌘W, which closes the Settings window, as Safari's ⌘W
-closes its Settings (`main.md`, "The settings"; unchecked on a Mac).
+its commands to main, which acts on the browser's window, bringing it
+to the front, but for Close row's ⌘W, which closes the Settings window,
+as Safari's ⌘W closes its Settings, and does nothing while its folder
+chooser's sheet is up (`ui::settings_route`; unchecked on a Mac).
 
 The Window and Help menus are made AppKit's windows menu and help menu
 only once the menu bar is the application's (`init_for_nsapp`): muda

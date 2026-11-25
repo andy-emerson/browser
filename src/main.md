@@ -303,9 +303,11 @@ once the loop has ended, when there is no one left to tell.
 - the Settings window (`settings_window`, D198, a window of its own since
   the Human's ruling of 2026-11-25; "The settings") and its page's view
   (`settings_view`), whether it is open (`settings_open`), where it was
-  when it last closed (`settings_at`, in logical pixels), and whether
-  the browser's own window is the key window (`browser_keyboard`), for
-  the commands' routing while Settings is open;
+  when it last closed (`settings_at`, in logical pixels), whether it has
+  been on the display yet (`settings_shown`), and which of the
+  browser's window, the Settings window and its folder chooser has the
+  keyboard (`keys`, `ui::KeyWindows`), for the commands' routing while
+  Settings is open;
 - the event loop proxy, which every view and shell is given to send events;
 - the menu bar (`wrapper::MenuBar`; none on Linux), whose items the
   browser greys where they don't apply (D180, "The browser's commands");
@@ -380,7 +382,8 @@ struct Browser {
     settings_view: WebView,
     settings_open: bool,
     settings_at: Option<ui::Frame>,
-    browser_keyboard: bool,
+    settings_shown: bool,
+    keys: ui::KeyWindows,
     proxy: EventLoopProxy<AppEvent>,
     menus: wrapper::MenuBar,
     bar: WebView,
@@ -758,7 +761,8 @@ impl Browser {
             settings_view,
             settings_open: false,
             settings_at: None,
-            browser_keyboard: false,
+            settings_shown: false,
+            keys: ui::KeyWindows::default(),
             lists,
             proxy,
             menus,
@@ -1170,7 +1174,7 @@ impl Browser {
             }
             Event::WindowEvent { event: WindowEvent::Focused(focused), .. } => {
                 testlog::event!("window-focused", { "focused": focused });
-                self.browser_keyboard = focused;
+                self.keys.apply(ui::KeyEvent::Browser(focused));
                 if self.settings_open {
                     self.show_menus();
                 }
@@ -2534,14 +2538,15 @@ row, D176):
 - **Settings…** opens the Settings window, or brings it to the front
   (D198, "The settings").
 
-While the Settings window is open and the browser's window isn't key,
-a command goes by `ui::settings_route`: Close row closes Settings (⌘W
-with Settings or its folder chooser key, as Safari's), and any other
-command acts on the browser's window, which is brought to the front
-first (`Window::set_focus`). That is the Mac's case: its menu bar sends
-commands whichever window is key. On Linux every command comes from the
-browser's window (its keys, its ☰ menu), so it counts as key
-(`browser_key`), and its commands act as ever.
+While the Settings window is open and it, or its folder chooser, has
+the keyboard (`keys`), a command goes by `ui::settings_route`: Close
+row closes Settings (⌘W, as Safari's), or does nothing while the
+chooser is up; and any other command acts on the browser's window,
+which is first brought back if minimized and to the front
+(`Window::set_minimized`, then `set_focus`, which on the Mac does
+nothing to a minimized window). That is the Mac's case: its menu bar
+sends commands whichever window is key. On Linux every command comes
+from the browser's window (its keys, its ☰ menu), and acts as ever.
 - **Add to / Remove from Favorites** (M6 T16) stars or unstars the
   active web page, as the bar's star does (`toggle_favorite`, under "The
   favorites").
@@ -2567,16 +2572,16 @@ Stop, Back and Forward act on it.
 impl Browser {
     fn command(&mut self, command: ui::Command) {
         testlog::event!("command", { "command": command.name() });
-        match ui::settings_route(command, self.settings_open, self.browser_key()) {
+        match ui::settings_route(ui::SYSTEM, command, self.settings_open, self.keys) {
             ui::SettingsRoute::CloseSettings => return self.close_settings(),
-            ui::SettingsRoute::Act { to_front: true } => self.window.set_focus(),
+            ui::SettingsRoute::Ignore => return,
+            ui::SettingsRoute::Act { to_front: true } => {
+                self.window.set_minimized(false);
+                self.window.set_focus();
+            }
             ui::SettingsRoute::Act { to_front: false } => {}
         }
         self.act(command);
-    }
-
-    fn browser_key(&self) -> bool {
-        ui::SYSTEM == ui::System::Linux || self.browser_keyboard
     }
 
     fn act(&mut self, command: ui::Command) {
@@ -2690,7 +2695,8 @@ greys as the active viewer changes under it.
 ```rust
 impl Browser {
     fn show_menus(&self) {
-        let items = ui::with_settings_key(self.ui.menu_items(ui::SYSTEM), self.settings_open && !self.browser_key());
+        let settings_key = self.settings_open && self.keys.settings && !self.keys.chooser;
+        let items = ui::with_settings_key(self.ui.menu_items(ui::SYSTEM), settings_key);
         testlog::event!(
             "menus",
             { "items": items.iter().map(|i| serde_json::json!({ "command": i.command.name(), "title": i.title, "enabled": i.enabled })).collect::<Vec<_>>() },
@@ -3012,7 +3018,7 @@ The window is as the platforms and Safari have theirs, kept simple:
 - **Where it opens**: the first time, in the middle of the browser's
   window, and from then on where it was when it last closed
   (`settings_at`), for the run, each put on a screen there is now
-  (`ui::settings_frame`, in logical pixels; the screens as at launch,
+  (`ui::settings_frame`, in logical pixels; the current screens,
   `screens`). It is placed before it is shown, so it never appears
   elsewhere first (`ViewWindow::show`). On Linux it is transient for
   the browser's window, so a window manager may place it itself, as it
@@ -3052,16 +3058,24 @@ fn open_settings_window(event_loop: &EventLoop<AppEvent>, parent: &Window) -> wr
 
 `open_settings` shows the window and gives it, and its page, the
 keyboard (`ViewWindow::show`, which also brings it to the front, placed
-as above if it was closed, logged as `settings-place`). A size a window
-doesn't know yet is its inner one: tao on Linux learns a window's outer
-frame only once the window is on the display, so a hidden one's is
-none, and the Settings window's own is then its rows' size; `close_settings` hides it. Each is logged as
+as above if it was closed, logged as `settings-place`). The Settings
+window's outer size is never read on Linux before it has been on the
+display (`settings_shown`): tao 0.37 seeds a window's outer size from
+its position (`root_origin`) until GTK first reports its frame, so an
+unshown window's is a position, not a size; its rows' size stands in,
+which under no window manager is its outer size too, and with one
+leaves out only the title bar. On the Mac AppKit knows a hidden
+window's frame, so it is read. And the browser's window's outer size
+is its inner one where tao has none: on Linux tao reads it from GDK's
+frame extents, which are empty with no window manager (seen under
+Xvfb: 0 by 0, which centred Settings on the browser's corner); `close_settings` hides it. Each is logged as
 `settings-window`, with whether it is open (and on opening, whether it
 was), and the page is sent its state (`push_settings`), so it puts back
 a half-typed Home address as it closes; the menus follow, for Close
 row's item (`show_menus`). Its own window events
 (`settings_window_event`): its close button closes it, and its gaining
-or losing the keyboard is logged (`settings-window-focused`).
+or losing the keyboard is kept (`keys`) and logged
+(`settings-window-focused`), and the menus follow, for Close row's item.
 
 ```rust
 impl Browser {
@@ -3070,13 +3084,15 @@ impl Browser {
         let at = (!was).then(|| {
             let (main, own) = (&self.window, self.settings_window.window());
             let corner = main.outer_position().map(|p| p.to_logical::<i32>(main.scale_factor())).unwrap_or_default();
-            let known = |outer: PhysicalSize<u32>, inner: PhysicalSize<u32>, scale| -> (u32, u32) {
-                let size: LogicalSize<u32> = if outer.width > 0 && outer.height > 0 { outer } else { inner }.to_logical(scale);
-                (size.width, size.height)
+            let outer = main.outer_size();
+            let outer: LogicalSize<u32> = if outer.width > 0 && outer.height > 0 { outer } else { main.inner_size() }.to_logical(main.scale_factor());
+            let (width, height) = (outer.width, outer.height);
+            let size = if self.settings_shown || ui::SYSTEM == ui::System::Mac {
+                let own: LogicalSize<u32> = own.outer_size().to_logical(own.scale_factor());
+                (own.width, own.height)
+            } else {
+                ui::settings_size(ui::SYSTEM)
             };
-            let (width, height) = known(main.outer_size(), main.inner_size(), main.scale_factor());
-            let size = known(own.outer_size(), own.inner_size(), own.scale_factor());
-            let size = if size.0 > 0 && size.1 > 0 { size } else { ui::settings_size(ui::SYSTEM) };
             let frame = ui::Frame { x: corner.x, y: corner.y, width, height };
             let screens = screens(main.primary_monitor(), main.available_monitors());
             let f = ui::settings_frame(self.settings_at, frame, size, &screens);
@@ -3087,6 +3103,7 @@ impl Browser {
             self.settings_notice = Default::default();
         }
         self.settings_window.show(at);
+        self.settings_shown = true;
         wrapper::focus(&self.settings_view);
         testlog::event!("settings-window", { "open": true, "was": was, "at": at.map(|p| [p.x, p.y]) });
         self.push_settings();
@@ -3103,6 +3120,7 @@ impl Browser {
             ui::Frame { x: p.x, y: p.y, width: 0, height: 0 }
         });
         window.set_visible(false);
+        self.keys.apply(ui::KeyEvent::Settings(false));
         self.window.set_focus();
         testlog::event!("settings-window", { "open": false });
         self.push_settings();
@@ -3112,7 +3130,11 @@ impl Browser {
     fn settings_window_event(&mut self, event: WindowEvent<'_>) {
         match event {
             WindowEvent::CloseRequested => self.close_settings(),
-            WindowEvent::Focused(focused) => testlog::event!("settings-window-focused", { "focused": focused }),
+            WindowEvent::Focused(focused) => {
+                testlog::event!("settings-window-focused", { "focused": focused });
+                self.keys.apply(ui::KeyEvent::Settings(focused));
+                self.show_menus();
+            }
             _ => {}
         }
     }
@@ -3262,7 +3284,8 @@ the event loop as the real chooser's answer is, and logged as
 chooser shows (the system's dialog can't be scripted through its file
 list from outside; the print dialog's run is the model: the tests see it
 open, and cancel it). The chooser is modal to the Settings window,
-which stays open under it; a Choose… while it is up is the platform's to
+which stays open under it, and counts as Settings' for the keyboard
+from its showing to its answer (`keys`, for Close row); a Choose… while it is up is the platform's to
 skip (`folder-chooser` `skipped`), and the first chooser's answer ends
 it.
 
@@ -3277,6 +3300,7 @@ impl Browser {
             send(answer);
             return;
         }
+        self.keys.apply(ui::KeyEvent::Chooser(true));
         self.settings_window.choose_folder("Choose a Downloads Folder", wrapper::downloads_folder().as_deref(), send);
     }
 }
@@ -3316,6 +3340,8 @@ user chose it.
 ```rust
 impl Browser {
     fn folder_chosen(&mut self, choice: ui::FolderChoice) {
+        self.keys.apply(ui::KeyEvent::Chooser(false));
+        self.show_menus();
         let (folder, checked) = match choice {
             ui::FolderChoice::Cancelled => return,
             ui::FolderChoice::NotLocal => (None, Err("it isn't a folder on this computer".to_string())),

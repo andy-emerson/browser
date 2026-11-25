@@ -2076,7 +2076,8 @@ the Settings window's outer size, its title bar included where the
 system draws one), as GNOME puts a window over the one it belongs to
 and AppKit's `center` puts a new one; from then on, where it was when
 it last closed (`remembered`). Either way it is then put on a screen
-there is now (`on_screen`, as the browser's own window is at launch),
+there is now (`on_screen`, given the current screens, as the browser's own window is
+at launch),
 so a screen unplugged since, or a browser window mostly off its
 screen, can't leave it where it can't be seen. A browser window
 smaller than it gives it a corner left of or above the browser's.
@@ -2095,49 +2096,102 @@ pub fn settings_frame(remembered: Option<Frame>, main: Frame, size: (u32, u32), 
 }
 ```
 
+Which of the browser's own windows has the keyboard (`KeyWindows`) is
+followed from each window's own reports, never inferred from another's:
+the browser's window and the Settings window each report gaining and
+losing it (tao's `Focused`, from AppKit's `windowDidBecomeKey:` and
+`windowDidResignKey:` on the Mac, GTK's focus on Linux), and the folder
+chooser is marked up from its showing to its answer (`chooser`), since
+it is no window of tao's. While the chooser is up the Settings window
+reports it has lost the keyboard: on the Mac a sheet becomes the key
+window and its parent resigns key (AppKit's documented behaviour of
+sheets; tao passes `windowDidResignKey:` on as `Focused(false)`, its
+`window_delegate.rs`), and on Linux the chooser is a dialog window of
+its own (seen under Xvfb). So the chooser counts as Settings'. The
+browser's window losing the keyboard says nothing of where it went: to
+Settings, or to its print sheet, the About panel, or another app.
+
+```rust
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct KeyWindows {
+    pub browser: bool,
+    pub settings: bool,
+    pub chooser: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyEvent {
+    Browser(bool),
+    Settings(bool),
+    Chooser(bool),
+}
+
+impl KeyWindows {
+    pub fn apply(&mut self, event: KeyEvent) {
+        match event {
+            KeyEvent::Browser(on) => self.browser = on,
+            KeyEvent::Settings(on) => self.settings = on,
+            KeyEvent::Chooser(on) => self.chooser = on,
+        }
+    }
+
+    pub fn settings_key(self) -> bool {
+        self.settings || self.chooser
+    }
+}
+```
+
 A command (a key or a menu item) that comes while the Settings window
-is open and the browser's window isn't the key window (Settings is, or
-its folder chooser, a sheet on the Mac and a dialog over it on Linux)
-goes as each system's windows take it (`settings_route`):
+is open and Settings has the keyboard (the window, or its chooser) goes
+as the Mac's windows take it (`settings_route`):
 
 - **Close row** closes the Settings window, as ⌘W closes Safari's
   Settings: the key window is the one a close closes. It is
   `Command::CloseRow` itself, not its key, that is judged, so no other
   command sharing a key (plain Escape is Stop on Linux) is taken for it.
+  With the chooser up it does nothing (`Ignore`): Settings isn't hidden
+  under a running sheet, as AppKit greys Close for a window with a
+  sheet; ending the sheet first was the other way, and needs more.
 - **Settings…** brings Settings to the front again (main's
   `open_settings`).
 - **Every other command** acts on the browser's window, which is
-  brought to the front first, so what is typed next goes where the
-  command acted, as a Mac app's menu acts on its main window and shows
-  it.
+  brought to the front first (and back from the Dock if minimized), so
+  what is typed next goes where the command acted, as a Mac app's menu
+  acts on its main window and shows it.
 
-With the browser's window key, or Settings closed, every command acts
-as ever. On Linux the commands come from the browser's window's own
-keys and its ☰ menu, so its window is always key then; the rule is the
-Mac's, where the menu bar sends commands whichever window is key.
+Otherwise (Settings closed, or the browser's window key, or the
+keyboard elsewhere: the browser's print sheet, the About panel, another
+app) every command acts as ever, Settings untouched. On Linux the
+commands come from the browser's window's own keys and its ☰ menu, so
+they act as ever there too.
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsRoute {
     CloseSettings,
+    Ignore,
     Act { to_front: bool },
 }
 
-pub fn settings_route(command: Command, settings_open: bool, browser_key: bool) -> SettingsRoute {
-    match (settings_open && !browser_key, command) {
-        (true, Command::CloseRow) => SettingsRoute::CloseSettings,
-        (true, Command::Settings) => SettingsRoute::Act { to_front: false },
-        (true, _) => SettingsRoute::Act { to_front: true },
-        (false, _) => SettingsRoute::Act { to_front: false },
+pub fn settings_route(system: System, command: Command, settings_open: bool, keys: KeyWindows) -> SettingsRoute {
+    if system == System::Linux || !settings_open || !keys.settings_key() {
+        return SettingsRoute::Act { to_front: false };
+    }
+    match command {
+        Command::CloseRow if keys.chooser => SettingsRoute::Ignore,
+        Command::CloseRow => SettingsRoute::CloseSettings,
+        Command::Settings => SettingsRoute::Act { to_front: false },
+        _ => SettingsRoute::Act { to_front: true },
     }
 }
 ```
 
-So that Close row reaches Settings by its key in every state, its menu
-item is enabled while that rule applies (`with_settings_key`), whatever
-the browser's window shows: greyed (nothing selected, the launch's
-state), AppKit would pass ⌘W to the view instead, which no Mac has been
-seen to give the page. Its title stays the same.
+So that Close row reaches Settings by its key whenever it would close
+it, its menu item is enabled while the Settings window itself is key,
+chooser down, with Settings open (`with_settings_key`, given that),
+whatever the browser's window shows: greyed (nothing selected, the
+launch's state), AppKit would pass ⌘W to the view instead, which no Mac
+has been seen to give the page. Its title stays the same.
 
 ```rust
 pub fn with_settings_key(mut items: Vec<MenuItemState>, settings_key: bool) -> Vec<MenuItemState> {
@@ -5804,8 +5858,8 @@ own. Each system closes it as its own windows close (Familiarity):
 - the system's close key, Close row's (`chord`: ⌘W on the Mac, Ctrl+W on
   Linux), closes it, as ⌘W closes Safari's Settings and Ctrl+W a GNOME
   app's preferences window. On the Mac ⌘W is the menu bar's key, so it
-  comes as the Close row command, which closes Settings while Settings
-  is key (`settings_route`, below), its item enabled then whatever the
+  comes as the Close row command, which closes Settings while the
+  Settings window is key (`settings_route`, below), its item enabled then whatever the
   browser's window shows (`with_settings_key`); the page passing ⌘W on
   is a second way, for a key no menu item took;
 - Escape closes it on Linux, as GNOME's preferences windows close on

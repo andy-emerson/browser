@@ -10297,33 +10297,65 @@ fn the_settings_window_opens_over_the_browsers_then_where_it_was() {
 }
 ```
 
-While the Settings window is open and the browser's window isn't key
-(Settings is, or its folder chooser), Close row closes Settings,
-Settings… is Settings', and every other command acts on the browser's
-window, brought to the front; with the browser's window key, or Settings
-closed, every command acts as ever. Close row is judged as the command,
-never by its key: Stop (plain Escape on Linux) is just another command.
-And Close row's item is enabled while that rule applies, though the
-browser's window shows nothing (its greyed state), so ⌘W reaches the
-menu bar; with the browser's window key it is greyed as ever. This
-fails if ⌘W can close a row while Settings or its sheet is key, if
-another command is taken for a close, or if a command acting on the
+Which window has the keyboard is followed from each window's own
+reports (`KeyWindows`), driven here as the Mac's would come. Settings
+opened: the browser's window resigns, Settings becomes key. Its
+chooser's sheet: Settings resigns, the chooser is up, and Settings still
+has the keyboard; the answer ends it. The browser's print sheet, or the
+About panel, or another app: the browser's window resigns and Settings
+doesn't become key, so the keyboard is nowhere of Settings'. In each
+state the commands route as the Mac's windows take them: with Settings
+key, Close row closes it, Settings… is Settings', and every other
+command acts on the browser's window, brought to the front; with the
+chooser up, Close row does nothing (no Settings hidden under a sheet);
+anywhere else, and with Settings closed, and always on Linux, every
+command acts as ever. Close row is judged as the command, never by its
+key: Stop (plain Escape on Linux) is just another command. And Close
+row's item is enabled while the Settings window is key, though the
+browser's window shows nothing (its greyed state); with the browser's
+window key it is greyed as ever. This fails if ⌘W can close a row while
+Settings or its sheet is key, can hide Settings while its sheet is up or
+while the print sheet, the About panel or another app has the keyboard,
+if another command is taken for a close, or if a command acting on the
 browser's window leaves Settings in front.
 
 ```rust
 #[test]
 fn commands_go_where_the_key_window_says_while_settings_is_open() {
     use SettingsRoute as R;
-    assert_eq!(settings_route(Command::CloseRow, true, false), R::CloseSettings, "Settings or its sheet is key");
-    assert_eq!(settings_route(Command::CloseRow, true, true), R::Act { to_front: false }, "the browser's window is key");
-    assert_eq!(settings_route(Command::CloseRow, false, false), R::Act { to_front: false }, "Settings closed");
-    assert_eq!(settings_route(Command::Settings, true, false), R::Act { to_front: false }, "Settings… is Settings'");
+    let route = |keys: KeyWindows, command| settings_route(System::Mac, command, true, keys);
+    let mut keys = KeyWindows { browser: true, ..KeyWindows::default() };
+    assert_eq!(route(keys, Command::CloseRow), R::Act { to_front: false }, "the browser's window key: its row");
+
+    keys.apply(KeyEvent::Browser(false));
+    keys.apply(KeyEvent::Settings(true));
+    assert!(keys.settings_key());
+    assert_eq!(route(keys, Command::CloseRow), R::CloseSettings, "Settings key: ⌘W closes it");
+    assert_eq!(route(keys, Command::Settings), R::Act { to_front: false }, "Settings… is Settings'");
     for command in Command::ALL.into_iter().filter(|c| !matches!(c, Command::CloseRow | Command::Settings)) {
-        assert_eq!(settings_route(command, true, false), R::Act { to_front: true }, "{command:?}: the browser's, in front");
-        assert_eq!(settings_route(command, true, true), R::Act { to_front: false }, "{command:?}");
-        assert_eq!(settings_route(command, false, true), R::Act { to_front: false }, "{command:?}");
+        assert_eq!(route(keys, command), R::Act { to_front: true }, "{command:?}: the browser's, in front");
+        assert_eq!(settings_route(System::Mac, command, false, keys), R::Act { to_front: false }, "{command:?}, closed");
+        assert_eq!(settings_route(System::Linux, command, true, keys), R::Act { to_front: false }, "{command:?}, Linux");
     }
-    assert_eq!(settings_route(Command::Stop, true, false), R::Act { to_front: true }, "Escape's Stop is no close");
+    assert_eq!(route(keys, Command::Stop), R::Act { to_front: true }, "Escape's Stop is no close");
+    assert_eq!(settings_route(System::Linux, Command::CloseRow, true, keys), R::Act { to_front: false }, "Linux: as ever");
+
+    keys.apply(KeyEvent::Chooser(true));
+    keys.apply(KeyEvent::Settings(false));
+    assert!(keys.settings_key(), "its sheet counts as Settings'");
+    assert_eq!(route(keys, Command::CloseRow), R::Ignore, "no Settings hidden under its sheet");
+    assert_eq!(route(keys, Command::NewRow), R::Act { to_front: true });
+    keys.apply(KeyEvent::Chooser(false));
+    keys.apply(KeyEvent::Settings(true));
+    assert_eq!(route(keys, Command::CloseRow), R::CloseSettings, "the sheet answered: Settings key again");
+
+    for (elsewhere, browser) in [("the print sheet", false), ("the About panel", false), ("another app", false)] {
+        let mut k = keys;
+        k.apply(KeyEvent::Settings(false));
+        k.apply(KeyEvent::Browser(browser));
+        assert!(!k.settings_key(), "{elsewhere}");
+        assert_eq!(route(k, Command::CloseRow), R::Act { to_front: false }, "{elsewhere}: Settings untouched");
+    }
 
     let ui = Ui::new(Navigator::new(), String::new());
     let greyed = ui.menu_items(System::Mac);
@@ -10332,7 +10364,7 @@ fn commands_go_where_the_key_window_says_while_settings_is_open() {
     let keyed = with_settings_key(greyed.clone(), true);
     assert_eq!(close(&keyed), Some(true), "Settings key: Close row enabled, so ⌘W reaches it");
     assert!(keyed.iter().zip(&greyed).all(|(a, b)| a.command == Command::CloseRow || a == b), "nothing else changes");
-    assert_eq!(with_settings_key(greyed.clone(), false), greyed, "the browser's window key: as ever");
+    assert_eq!(with_settings_key(greyed.clone(), false), greyed, "elsewhere: as ever");
 }
 ```
 
