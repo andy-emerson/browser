@@ -12118,7 +12118,7 @@ fn each_tab_is_sent_its_own_list() {
     visits.push(Visit { url: "https://e1.example/#top".into(), title: Some("E1 page".into()), at: base - 86_400 });
     let utc = |_: u64| 0;
     let now = at("2026-11-25T18:00:00Z");
-    let h = ui.history_pane(&visits, now, &utc);
+    let h = ui.history_pane(&visits, 1, now, &utc);
     assert_eq!((h.total, h.more), (251, true));
     assert_eq!(h.days.len(), 1);
     assert_eq!((h.days[0].label.as_str(), h.days[0].items.len()), ("Today", HISTORY_PAGE));
@@ -12130,7 +12130,7 @@ fn each_tab_is_sent_its_own_list() {
     );
     ui.more_history();
     ui.more_history();
-    let h = ui.history_pane(&visits, now, &utc);
+    let h = ui.history_pane(&visits, 1, now, &utc);
     assert!(!h.more);
     assert_eq!(h.days.iter().map(|d| d.label.as_str()).collect::<Vec<_>>(), ["Today", "Yesterday"]);
     let e1 = &h.days[1].items[0];
@@ -12138,11 +12138,11 @@ fn each_tab_is_sent_its_own_list() {
     assert!(e1.page.icon.starts_with("data:image/png;base64,"), "e1 is open at that address, the fragment aside");
     assert_eq!(e1.day, local_day(base - 86_400, 0), "named by its day, for the pane's messages");
     assert!(ui.set_filter(Tab::History, "site1"));
-    let h = ui.history_pane(&visits, now, &utc);
+    let h = ui.history_pane(&visits, 1, now, &utc);
     let shown: usize = h.days.iter().map(|d| d.items.len()).sum();
     assert_eq!((shown, h.more, h.total, h.filter.as_str()), (HISTORY_PAGE, true, 251, "site1"), "a new filter starts at one page again");
     assert!(ui.set_filter(Tab::History, "nothing matches this"));
-    let h = ui.history_pane(&visits, now, &utc);
+    let h = ui.history_pane(&visits, 1, now, &utc);
     assert!(h.days.is_empty() && !h.more && h.total == 251);
 }
 ```
@@ -12177,8 +12177,12 @@ fn a_history_item_is_removed_from_the_file() {
     }
     history.commit("e9", "https://a.example/", true, at("2026-11-25T11:00:00Z"));
     let today = local_day(at("2026-11-25T12:00:00Z"), 0);
+    let generation = history.generation();
+    assert_eq!(generation, 4, "each visit written moves it on");
     assert!(matches!(history.remove("https://c.example/", today, &utc), Saved::Unchanged));
+    assert_eq!(history.generation(), generation, "nothing removed, nothing changed");
     assert!(matches!(history.remove("https://a.example/", today, &utc), Saved::Written));
+    assert_eq!(history.generation(), generation + 1, "a removal moves it on");
     let left = |h: &History| h.visits().iter().map(|v| (v.url.clone(), rfc3339(v.at))).collect::<Vec<_>>();
     let want = vec![
         ("https://a.example/".to_string(), "2026-11-24T09:00:00Z".to_string()),
@@ -12194,6 +12198,9 @@ fn a_history_item_is_removed_from_the_file() {
     assert!(matches!(history.remove("https://a.example/", today - 1, &utc), Saved::Written));
     assert!(history.visits().is_empty());
     assert_eq!(hist_text(&dir).unwrap().trim(), "version = 1");
+    let before = history.generation();
+    history.clear().unwrap();
+    assert_eq!(history.generation(), before + 1, "clearing moves it on");
     let _ = std::fs::remove_dir_all(&dir);
 }
 ```
@@ -12260,5 +12267,98 @@ fn the_tabs_messages_are_closed() {
     }
     assert_eq!(parse(r#"{"type":"show-tab","tab":"history"}"#), None, "not the bar's");
     assert_eq!(parse_launcher(r#"{"type":"open-favorite","urls":["https://a.example/"]}"#), None, "not the launcher's");
+}
+```
+
+### The History tab's list is kept
+
+The list is worked out once and kept: with ten thousand visits, a
+thousand states sent for the same visits (the same generation), the
+same filter and page and the same day take the list kept, so a visit
+added without moving the generation on doesn't show, which it would if
+the list were worked out again; an icon, which isn't the visits', shows
+at once. A new generation, a new filter, Show more and the next day each
+work it out again. This fails if a state sent for a title or a
+selection reads the whole history again, or if the list kept goes stale
+when what it is made from changes.
+
+```rust
+#[test]
+fn the_history_list_is_worked_out_only_when_what_it_is_made_from_changes() {
+    let mut ui = sample_ui();
+    let base = at("2026-11-25T08:00:00Z");
+    let mut visits: Vec<Visit> =
+        (0..10_000).map(|n| Visit { url: format!("https://site{n}.example/"), title: None, at: base + n as u64 }).collect();
+    visits.push(Visit { url: "https://p2.example/".into(), title: Some("P2".into()), at: base + 10_000 });
+    let utc = |_: u64| 0;
+    let now = base + 20_000;
+    let first = ui.history_pane(&visits, 1, now, &utc);
+    assert_eq!((first.total, first.days[0].items[0].url.as_str()), (10_001, "https://p2.example/"));
+    visits.push(Visit { url: "https://new.example/".into(), title: None, at: now });
+    for _ in 0..1_000 {
+        assert_eq!(ui.history_pane(&visits, 1, now, &utc), first, "the list kept, not worked out again");
+    }
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\nrest";
+    assert!(ui.set_icon("p2", Some(PNG)));
+    let iconed = ui.history_pane(&visits, 1, now, &utc);
+    assert!(iconed.days[0].items[0].page.icon.starts_with("data:image/png;base64,"), "an icon shows from the list kept");
+    assert_eq!(iconed.total, 10_001, "still the list kept");
+    let next = ui.history_pane(&visits, 2, now, &utc);
+    assert_eq!((next.total, next.days[0].items[0].url.as_str()), (10_002, "https://new.example/"), "a new generation");
+    assert!(ui.set_filter(Tab::History, "site9999"));
+    let filtered = ui.history_pane(&visits, 2, now, &utc);
+    assert_eq!(filtered.days.iter().map(|d| d.items.len()).sum::<usize>(), 1, "a new filter");
+    assert!(ui.set_filter(Tab::History, ""));
+    ui.more_history();
+    assert_eq!(ui.history_pane(&visits, 2, now, &utc).days.iter().map(|d| d.items.len()).sum::<usize>(), 2 * HISTORY_PAGE, "Show more");
+    assert_eq!(ui.history_pane(&visits, 2, now + 86_400, &utc).days[0].label, "Yesterday", "the next day");
+}
+```
+
+### The tabs' items act only on their lists
+
+`tab_asked` opens a history item only for an address the history holds,
+and a favorite, or removes or moves one, only where the list holds it;
+a favorite is moved only while the Favorites tab isn't filtered. Each of
+these is checked with an item the list does hold first, so the refusals
+are the checks', not a message that does nothing anyway. This fails if
+a message can open an address the user never visited or starred, or
+move a favorite to a place counted in a filtered list.
+
+```rust
+#[test]
+fn the_tabs_items_act_only_on_what_their_lists_hold() {
+    let mut ui = sample_ui();
+    let visits = [Visit { url: "https://seen.example/".into(), title: None, at: 1_795_428_930 }];
+    let urls = |list: &[&str]| -> Vec<String> { list.iter().map(|u| u.to_string()).collect() };
+    let open_h = |url: &str| PaneMessage::OpenHistory { url: url.into() };
+    assert_eq!(ui.tab_asked(&open_h("https://seen.example/"), &visits), TabAsked::Open(urls(&["https://seen.example/"])), "control");
+    assert_eq!(ui.tab_asked(&open_h("https://never.example/"), &visits), TabAsked::Nothing, "never visited");
+    assert_eq!(ui.tab_asked(&open_h("https://seen.example/"), &[]), TabAsked::Nothing, "the history cleared");
+
+    ui.favorites.add("https://a.example/", "A");
+    ui.favorites.add("https://b.example/", "B");
+    let lane = [("https://c.example/".to_string(), "C".to_string()), ("https://d.example/".to_string(), "D".to_string())];
+    assert_eq!(ui.favorites.toggle_lane(&lane), Some(true));
+    let lane = urls(&["https://c.example/", "https://d.example/"]);
+    let open_f = |u: &[String]| PaneMessage::OpenFavorite { urls: u.to_vec() };
+    assert_eq!(ui.tab_asked(&open_f(&lane), &[]), TabAsked::Open(lane.clone()), "control");
+    assert_eq!(ui.tab_asked(&open_f(&lane[..1]), &[]), TabAsked::Nothing, "a page of a lane isn't a favorite");
+    assert_eq!(ui.tab_asked(&open_f(&urls(&["https://x.example/"])), &[]), TabAsked::Nothing, "never starred");
+    let remove = |u: &[String]| PaneMessage::RemoveFavorite { urls: u.to_vec() };
+    assert_eq!(ui.tab_asked(&remove(&urls(&["https://x.example/"])), &[]), TabAsked::Nothing);
+    assert_eq!(ui.favorites.entries().len(), 3, "nothing removed");
+
+    let move_to = |u: &[String], at| PaneMessage::MoveFavorite { urls: u.to_vec(), at };
+    assert!(ui.set_filter(Tab::Favorites, "c"));
+    assert_eq!(ui.tab_asked(&move_to(&lane, 0), &[]), TabAsked::Nothing, "filtered: refused");
+    assert_eq!(ui.favorites.entries()[2].len(), 2, "the lane where it was");
+    assert!(ui.set_filter(Tab::Favorites, ""));
+    assert_eq!(ui.tab_asked(&move_to(&lane, 0), &[]), TabAsked::Changed, "unfiltered: moved");
+    assert_eq!(ui.favorites.entries()[0].len(), 2);
+    assert_eq!(ui.tab_asked(&move_to(&urls(&["https://x.example/"]), 0), &[]), TabAsked::Nothing, "not in the list");
+    assert_eq!(ui.tab_asked(&remove(&lane), &[]), TabAsked::Changed, "control");
+    assert_eq!(ui.tab_asked(&remove(&lane), &[]), TabAsked::Nothing, "gone");
+    assert_eq!(ui.tab_asked(&PaneMessage::MoreHistory {}, &visits), TabAsked::Nothing);
 }
 ```

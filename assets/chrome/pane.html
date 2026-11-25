@@ -1558,22 +1558,26 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   }
 
   // A list's item, a row of its pages' pills (`kind` "visit" or
-  // "favorite", the `n`-th drawn): the pills are one button, which opens
+  // "favorite"), named by what it is (`key`: a visit's day and address,
+  // a favorite's addresses), not by its place, so the keyboard's focus,
+  // given back by name after a redraw (`redrawn`), stays on the same item
+  // when items come or go above it (a visit written while the list is
+  // shown): the pills are one button, which opens
   // the item as a new lane (`open`, the message), named by what it opens;
   // the ✕ after them removes it (`remove`), named by what it removes. A
   // favorite's row is pressed to drag it (`favPressed`), unless its list
   // is filtered.
-  function item(kind, n, pages, open, remove, removeName) {
+  function item(kind, key, pages, open, remove, removeName) {
     const el = make("row");
     el.querySelector(".grip").remove();
     el.classList.add("item");
     el.classList.toggle("several", pages.length > 1);
     el.setAttribute("role", "listitem");
-    el.dataset.mako = `${kind} ${n}`;
+    el.dataset.mako = `${kind} ${key}`;
     const go = document.createElement("button");
     go.type = "button";
     go.className = "open";
-    go.dataset.mako = `open-${kind} ${n}`;
+    go.dataset.mako = `open-${kind} ${key}`;
     const what = pages.map((p) => `${p.title}, ${p.detail}`).join("; ");
     go.setAttribute("aria-label", pages.length > 1 ? `Open the lane ${what}` : `Open ${what}`);
     for (const p of pages) go.appendChild(itemPill(p));
@@ -1582,7 +1586,7 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
       send(open);
     });
     const x = make("remove");
-    x.dataset.mako = `remove-${kind} ${n}`;
+    x.dataset.mako = `remove-${kind} ${key}`;
     x.setAttribute("aria-label", removeName);
     button(x, remove);
     el.append(go, x);
@@ -1616,7 +1620,6 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     if (!h) return;
     if (document.activeElement !== filters.history) filters.history.value = h.filter;
     redrawn(boxes.history, () => {
-      let n = 0;
       for (const d of h.days) {
         const head = document.createElement("div");
         head.className = "day";
@@ -1628,7 +1631,7 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
         group.setAttribute("role", "list");
         group.setAttribute("aria-label", d.label);
         for (const v of d.items) {
-          group.appendChild(item("visit", n++, [v.page], { type: "open-history", url: v.url },
+          group.appendChild(item("visit", `${v.day} ${v.url}`, [v.page], { type: "open-history", url: v.url },
             { type: "remove-history", url: v.url, day: v.day }, `Remove ${v.page.title}, ${v.page.detail}, from history`));
         }
         boxes.history.append(head, group);
@@ -1637,6 +1640,7 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
         const more = document.createElement("button");
         more.type = "button";
         more.id = "history-more";
+        more.dataset.mako = "history-more";
         more.textContent = "Show more";
         button(more, { type: "more-history" });
         boxes.history.appendChild(more);
@@ -1655,9 +1659,9 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
       favList = document.createElement("div");
       favList.setAttribute("role", "list");
       favList.setAttribute("aria-label", "Favorites");
-      f.items.forEach((fv, n) => {
+      f.items.forEach((fv) => {
         const what = fv.pages.map((p) => p.title).join(", ");
-        favList.appendChild(item("favorite", n, fv.pages, { type: "open-favorite", urls: fv.urls },
+        favList.appendChild(item("favorite", fv.urls.join(" "), fv.pages, { type: "open-favorite", urls: fv.urls },
           { type: "remove-favorite", urls: fv.urls }, `Remove ${what} from Favorites`));
       });
       boxes.favorites.appendChild(favList);

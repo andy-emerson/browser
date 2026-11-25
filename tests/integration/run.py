@@ -30798,7 +30798,14 @@ def scenario_sidebar_tabs():
     7. The tabs by the keyboard: a click on Open, then Right shows History,
        End shows Favorites, the tab moving with the keyboard.
     8. Relaunched: the pane opens on its Favorites tab, as it was left,
-       and lists the favorites as left."""
+       and lists the favorites as left.
+    9. With the history recording always and three visits, Tab from the
+       filter puts the keyboard on the second item's ✕ (beta's); a visit
+       written then (a held page let go) goes first in the list, and the
+       keyboard stays on beta's ✕, which Return then removes: items are
+       named by what they are, not their place.
+    10. A page that takes every key (/keys?prevent=1) sees Ctrl+H and
+       Ctrl+B and keeps them: no command, the pane stays closed."""
     reset_server_log()
     label = "sidebar tabs"
     u = lambda n: TABS_BASE + n  # noqa: E731
@@ -30851,7 +30858,7 @@ def scenario_sidebar_tabs():
         if not tab_sent("history", t, "beta again", lambda d: (d.get("history") or {}).get("filter") == "beta"):
             return
         raw = pane_raw(st, "tabs 3")
-        s["t_open"] = t = pane_click(wid, raw, "open-visit 0")
+        s["t_open"] = t = pane_click(wid, raw, f"open-visit {local_day(now - 86400)} {u('beta')}")
         if t is None:
             return
         s["opened"] = tab_sent("open", t, "the Open tab with beta's new lane", lambda d: any(
@@ -30868,9 +30875,10 @@ def scenario_sidebar_tabs():
         s["focus3"] = logged(is_event("pane-focus", tab="favorites"), "the pane given the keyboard for favorites", after=t)
         if not s["state3"]:
             return
-        raw = shows(lambda: pane_raw(st, f"tabs 4 {time.time_ns()}"), lambda r: pane_spot(r, "open-favorite 1") is not None,
+        name = f"open-favorite {lane[0]} {lane[1]}"
+        raw = shows(lambda: pane_raw(st, f"tabs 4 {time.time_ns()}"), lambda r: pane_spot(r, name) is not None,
                     "the lane favorite drawn")
-        s["t_lane"] = t = pane_click(wid, raw, "open-favorite 1")
+        s["t_lane"] = t = pane_click(wid, raw, name)
         if t is None:
             return
         s["lane state"] = tab_sent("open", t, "the lane opened", lambda d: any(
@@ -30896,9 +30904,10 @@ def scenario_sidebar_tabs():
         xdo("key", "ctrl+b")
         if not tab_sent("favorites", t, "the Favorites tab again", lambda d: favorites_shown(d)[-1:] == [lane]):
             return
-        raw = shows(lambda: pane_raw(st, f"tabs 5 {time.time_ns()}"), lambda r: pane_spot(r, "favorite 2") is not None,
+        name = f"favorite {lane[0]} {lane[1]}"
+        raw = shows(lambda: pane_raw(st, f"tabs 5 {time.time_ns()}"), lambda r: pane_spot(r, name) is not None,
                     "the favorites drawn")
-        a, top = pane_spot(raw, "favorite 2"), pane_spot(raw, "favorite 0", 0.0)
+        a, top = pane_spot(raw, name), pane_spot(raw, f"favorite {u('fav1')}", 0.0)
         o = window_origin(wid)
         if not (a and top and o):
             return
@@ -30908,7 +30917,7 @@ def scenario_sidebar_tabs():
         s["file moved"] = s["moved"] and logged(is_event("favorites-saved"), "the order written", after=t) and read_favorites(data)
         s["state moved"] = tab_sent("favorites", t, "the list in its new order", lambda d: favorites_shown(d)[:1] == [lane])
         raw = s["state moved"] and pane_raw(st, "tabs 6")
-        t = raw and pane_click(wid, raw, "remove-favorite 2")
+        t = raw and pane_click(wid, raw, f"remove-favorite {u('fav3')}")
         s["removed fav"] = t and logged(is_event("favorite-removed", urls=[u("fav3")]), "fav3 removed", after=t)
         s["file removed"] = s["removed fav"] and logged(is_event("favorites-saved"), "favorites.toml without fav3", after=t) \
             and read_favorites(data)
@@ -30926,7 +30935,7 @@ def scenario_sidebar_tabs():
         if not tab_sent("history", t, "the History tab whole", lambda d: history_shown(d) == want_items):
             return
         raw = pane_raw(st, "tabs 7")
-        s["t_rm"] = t = pane_click(wid, raw, "remove-visit 0")
+        s["t_rm"] = t = pane_click(wid, raw, f"remove-visit {want_items[0][1]} {want_items[0][0]}")
         s["removed visit"] = t and logged(is_event("history-removed", url=u("alpha"), day=want_items[0][1], file="written"),
                                           "today's alpha removed", after=t)
         s["state rm"] = t and tab_sent("history", t, "the list without it", lambda d: history_shown(d) == want_items[1:])
@@ -30976,7 +30985,9 @@ def scenario_sidebar_tabs():
     check(f"{label}: ... drawn: one row per item", len([k for k in (s.get("raw1") or {}) if str(k).startswith("visit ")]) == len(want_items))
     bd = (s.get("beta") or {}).get("detail") or {}
     check(f"{label}: typing in the filter sends it, and the list is beta's item alone",
-          history_shown(bd) == [(u("beta"), local_day(now - 86400))] and "visit 1" not in (s.get("raw2") or {}), history_shown(bd))
+          history_shown(bd) == [(u("beta"), local_day(now - 86400))]
+          and [k for k in (s.get("raw2") or {}) if str(k).startswith("visit ")] == [f"visit {local_day(now - 86400)} {u('beta')}"],
+          history_shown(bd))
     check(f"{label}: Escape empties the filter and the list is whole again",
           history_shown((s.get("whole") or {}).get("detail") or {}) == want_items)
     t = s.get("t_open")
@@ -31047,6 +31058,95 @@ def scenario_sidebar_tabs():
     check(f"{label}: after a relaunch the pane shows the Favorites tab, as left, with the favorites as left",
           sel.get("favorites") == "true" and favorites_shown((r.get("state") or {}).get("detail") or {}) == [lane, [u("fav1")]]
           and ((r.get("raw") or {}).get("div#favorites") or {}).get("visible") is True, sel)
+
+    # 9. The keyboard's focus stays on its item while a visit written
+    # moves the list down (the review of 2a1d481): the history records
+    # always (Trust's history fixed looser, so the run can stay untrusted
+    # and no flip moves the keyboard), and e1's page is held by the server
+    # until the ✕ has the keyboard.
+    data = WORK / f"sidebar-tabs-focus-{time.time_ns()}"
+    gate = f"t36-{time.time_ns()}"
+    held = f"http://localhost:8080/held-page?gate={gate}&tag=t36"
+    write_rows(data, [("e2", ("e1", held, "page"), None)])
+    write_trust_settings(data, history="always-looser")
+    now = int(time.time())
+    (data / "history.toml").write_text("version = 1\n" + "".join(
+        f'\n[[visit]]\nurl = "{u(n)}"\ntitle = "hist {n}"\ntime = {stamp(now - k)}\n'
+        for n, k in (("alpha", 300), ("beta", 200), ("gamma", 100))))
+    beta = f"remove-visit {local_day(now - 200)} {u('beta')}"
+    f = {}
+
+    def run3(st):
+        wid = window_id()
+        if not (wid and bar_ready() and handled(st, "pane", {"type": "select", "row": "e2"})
+                and wait_server(lambda x: x == "/held-page-answered?tag=t36", "the held page answered")):
+            return
+        click_field(wid)
+        t = time.time()
+        xdo("key", "ctrl+h")
+        if not (tab_sent("history", t, "the History tab", lambda d: len(history_shown(d)) == 3)
+                and logged(is_event("pane-focus", tab="history"), "the filter given the keyboard", after=t)):
+            return
+        for _ in range(4):
+            xdo("key", "Tab")
+        focused = lambda r: [k for k, i in (r or {}).items() if i.get("focused")]  # noqa: E731
+        f["before"] = focused(shows(lambda: pane_raw(st, f"focus 1 {time.time_ns()}"), lambda r: focused(r) == [beta],
+                                    "beta's ✕ given the keyboard by Tab"))
+        t = time.time()
+        direct_get(f"http://127.0.0.1:8080/release/{gate}")
+        f["visit"] = logged(lambda e: e["event"] == "history-visit" and e["detail"]["url"] == held, "the held page's visit", after=t)
+        f["state"] = f["visit"] and tab_sent("history", t, "the list with the visit first",
+                                             lambda d: (history_shown(d) or [("", 0)])[0][0] == held)
+        if not f["state"]:
+            return
+        f["after"] = focused(shows(lambda: pane_raw(st, f"focus 2 {time.time_ns()}"),
+                                   lambda r: any(str(k).startswith(f"visit {local_day(now)} {held}") for k in (r or {})),
+                                   "the visit drawn"))
+        t = time.time()
+        xdo("key", "Return")
+        f["removed"] = logged(lambda e: e["event"] == "history-removed", "Return on the ✕", after=t)
+
+    steps_run(None, run3, data_dir=data)
+    check(f"{label}: Tab from the filter reaches the second item's ✕ (beta's)", f.get("before") == [beta], f.get("before"))
+    check(f"{label}: a visit written while the list is shown puts it first", bool(f.get("state")))
+    check(f"{label}: ... and the keyboard stays on beta's ✕, its place in the list moved", f.get("after") == [beta], f.get("after"))
+    rm = (f.get("removed") or {}).get("detail") or {}
+    check(f"{label}: ... so Return removes beta, not what is now in its old place",
+          rm.get("url") == u("beta") and rm.get("day") == local_day(now - 200) and rm.get("file") == "written", rm)
+
+    # 10. On Linux a page that takes Ctrl+H and Ctrl+B keeps them (D166:
+    # a page has the browser's keys first, but the reserved ones).
+    data = WORK / f"sidebar-tabs-taken-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", FAV_TAKES, "page"), None)])
+    reset_server_log()
+    k = {}
+
+    def run4(st):
+        wid = window_id()
+        t = time.time()
+        if not (wid and bar_ready() and handled(st, "pane", {"type": "select", "row": "e2"})
+                and logged(loaded("e1"), "the page that takes keys to load", after=t) and bar_shows(FAV_TAKES, after=t)):
+            return
+        t = time.time()
+        xdo("mousemove", "--window", wid, "600", "450", "click", "1")
+        if not logged(is_event("view-clicked", page="e1"), "the click on the page", after=t):
+            return
+        k["t"] = t = time.time()
+        xdo("key", "ctrl+h")
+        k["h"] = wait_server(lambda x: x.startswith("/key?name=FD&") and x.endswith("&k=h"), "the page to see Ctrl+H", after=t)
+        xdo("key", "ctrl+b")
+        k["b"] = wait_server(lambda x: x.startswith("/key?name=FD&") and x.endswith("&k=b"), "the page to see Ctrl+B", after=t)
+        watch_on(time.time(), 1.0)  # the subject: no command comes in that span
+        k["end"] = time.time()
+
+    log = steps_run(None, run4, data_dir=data)
+    ev = events(log)
+    a, b = k.get("t"), k.get("end")
+    during = [(e["event"], e["detail"]) for e in ev if a and b and a <= e["t"] <= b and e["event"] in ("command", "pane-focus")]
+    opened = [e["detail"]["pane"] for e in ev if a and b and a <= e["t"] <= b and e["event"] == "arrange"]
+    check(f"{label}: a page that takes Ctrl+H and Ctrl+B sees them", bool(k.get("h")) and bool(k.get("b")))
+    check(f"{label}: ... and keeps them: no command, the pane not opened", b is not None and during == [] and True not in opened,
+          (during, opened))
 
 
 SCENARIOS = {

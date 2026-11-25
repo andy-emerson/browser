@@ -3637,8 +3637,9 @@ bar's state are computed with:
   star's title is checked by;
 - `history_filter`, `history_limit` and `favorites_filter`, the pane's
   History and Favorites tabs' filters and how much of the history it is
-  sent (M6 T36, under "The pane's History and Favorites tabs"), in
-  memory only;
+  sent, and `history_cache`, the History tab's list as last worked out
+  (M6 T36, under "The pane's History and Favorites tabs"), in memory
+  only;
 - `pane_handled`, the number of the last numbered pane message handled,
   for the pane's state;
 - `find`, the find bar (under "The find bar");
@@ -3680,6 +3681,7 @@ pub struct Ui {
     titled: std::collections::HashMap<String, String>,
     history_filter: String,
     history_limit: usize,
+    history_cache: std::cell::RefCell<Option<(HistoryKey, PaneHistory)>>,
     favorites_filter: String,
     drag: bool,
     preview: Option<PaneMessage>,
@@ -3707,6 +3709,7 @@ impl Ui {
             titled: std::collections::HashMap::new(),
             history_filter: String::new(),
             history_limit: HISTORY_PAGE,
+            history_cache: std::cell::RefCell::new(None),
             favorites_filter: String::new(),
             drag: false,
             preview: None,
@@ -5677,14 +5680,18 @@ disk; a visit still waiting when the browser crashes is lost.
 `History` holds the folder; whether visits are recorded, which is off for
 this run when a damaged file couldn't be moved aside, so it is never
 appended to; the visits the file holds, in its order, read at launch,
-with each written since (`visits`); the visit waiting for each page, by
-page id; and whether a failed write has been reported yet.
+with each written since (`visits`), and `generation`, a count that moves
+on with every change to them (a visit written, a removal, clearing), by
+which the pane's list knows it must be worked out again; the visit
+waiting for each page, by page id; and whether a failed write has been
+reported yet.
 
 ```rust
 pub struct History {
     dir: PathBuf,
     recording: bool,
     visits: Vec<Visit>,
+    generation: u64,
     waiting: std::collections::HashMap<String, Visit>,
     failure_reported: bool,
 }
@@ -5722,6 +5729,7 @@ impl History {
             dir: dir.to_path_buf(),
             recording,
             visits,
+            generation: 0,
             waiting: std::collections::HashMap::new(),
             failure_reported: false,
         };
@@ -5737,6 +5745,10 @@ impl History {
 
     pub fn visits(&self) -> &[Visit] {
         &self.visits
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 }
 ```
@@ -5944,6 +5956,7 @@ impl History {
         match append_visit(&self.dir, &visit) {
             Ok(()) => {
                 self.visits.push(visit.clone());
+                self.generation += 1;
                 Appended::Written(visit)
             }
             Err(error) => {
@@ -6018,6 +6031,7 @@ impl History {
     pub fn clear(&mut self) -> std::io::Result<()> {
         self.waiting.clear();
         self.visits.clear();
+        self.generation += 1;
         let aside = format!("{HISTORY_FILE}.damaged-");
         let mut result = match std::fs::remove_file(self.dir.join(HISTORY_FILE)) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -6070,6 +6084,7 @@ impl History {
         if self.visits.len() == before || !self.recording {
             return Saved::Unchanged;
         }
+        self.generation += 1;
         let text: String = std::iter::once("version = 1\n".to_string()).chain(self.visits.iter().map(visit_toml)).collect();
         match write_file(&self.dir, HISTORY_FILE, &text) {
             Ok(()) => Saved::Written,
@@ -7443,9 +7458,9 @@ pane"): it never replaces an open lane. Each item can be removed; a
 favorite can be dragged to another place in its list.
 
 What the pane is sent for them is under "The state sent to the views"
-(`PaneHistory`, `PaneFavorites`): only for the tab shown, so the Open
-tab's states carry neither list, and a long history costs nothing until
-it is looked at.
+(`PaneHistory`, `PaneFavorites`): only for the tab shown, and the
+history's only while the pane is open, so the Open tab's states carry
+neither list, and a long history costs nothing until it is looked at.
 
 ### A history item
 
@@ -7502,10 +7517,12 @@ pub fn history_items<'a>(visits: &'a [Visit], offset: &dyn Fn(u64) -> i64) -> Ve
 
 ### Days and times
 
-A day's heading is "Today", "Yesterday", or the day as the Mac's and
-GNOME's lists write a date in English: its weekday, its day of the
-month and its month ("Monday 23 November"), with the year where it
-isn't this year's. A day after today (the clock set back) is written as
+A day's heading is "Today", "Yesterday", or the day in English: its
+weekday, its day of the month and its month ("Monday 23 November"),
+with the year where it isn't this year's. That is British English's
+order; American English writes "Monday, November 23". Mako writes the
+one form on both systems, whatever the locale, as it writes the times
+(the Agent's choice, flagged). A day after today (the clock set back) is written as
 a date. An item's time is the local time of its last visit, to the
 minute, on the 24-hour clock ("14:05"): the pane's script can't read a
 clock or the user's locale (`tests/no_timers.rs` refuses `new Date` in
@@ -7562,10 +7579,12 @@ sent at most `history_limit` of its items: `HISTORY_PAGE` at first, and
 the list's Show more button at its end), so a history of thousands of
 visits costs a page's worth of lines in the pane, however long it is.
 A new filter starts again at one page. What the pane is sent says
-whether there are more (`more`). The list is worked out again from the
-visits each time the History tab's state is sent, which reads every
-visit, so its cost grows with the history; the pane draws only the
-items sent.
+whether there are more (`more`). Working the list out reads every
+visit, so its cost grows with the history; it is done only while the
+pane is open on its History tab (`main.md`, `push_pane`), and then only
+when the visits, the filter, the page or the day change (the list is
+kept between: under "The lists sent"). The pane draws only the items
+sent.
 
 ```rust
 pub const HISTORY_PAGE: usize = 100;
@@ -7671,24 +7690,19 @@ pub struct PaneFavorites {
 }
 
 impl Ui {
-    pub fn history_pane(&self, visits: &[Visit], now: u64, offset: &dyn Fn(u64) -> i64) -> PaneHistory {
-        let icons = self.icons_by_address();
-        let items = history_items(visits, offset);
-        let total = items.len();
-        let mut shown = items.into_iter().filter(|i| matches(&self.history_filter, &[i.url, i.title.unwrap_or("")]));
-        let page: Vec<HistoryItem> = shown.by_ref().take(self.history_limit).collect();
-        let more = shown.next().is_some();
+    pub fn history_pane(&self, visits: &[Visit], generation: u64, now: u64, offset: &dyn Fn(u64) -> i64) -> PaneHistory {
         let today = local_day(now, offset(now));
-        let mut days: Vec<PaneDay> = Vec::new();
-        for i in page {
-            let detail = format!("{} · {}", from_where(i.url), clock_time(i.at, offset(i.at)));
-            let visit = PaneVisit { url: i.url.to_string(), day: i.day, page: item_page(i.url, i.title, detail, &icons) };
-            match days.last_mut() {
-                Some(d) if d.day == i.day => d.items.push(visit),
-                _ => days.push(PaneDay { day: i.day, label: day_label(i.day, today), items: vec![visit] }),
-            }
+        let key = HistoryKey { generation, filter: self.history_filter.clone(), limit: self.history_limit, today };
+        let mut cache = self.history_cache.borrow_mut();
+        if cache.as_ref().is_none_or(|(k, _)| *k != key) {
+            *cache = Some((key, history_list(visits, &self.history_filter, self.history_limit, today, offset)));
         }
-        PaneHistory { filter: self.history_filter.clone(), days, more, total }
+        let mut list = cache.as_ref().expect("just made").1.clone();
+        let icons = self.icons_by_address();
+        for v in list.days.iter_mut().flat_map(|d| &mut d.items) {
+            v.page.icon = favorite_address(&v.url).and_then(|a| icons.get(&a).cloned()).unwrap_or_default();
+        }
+        list
     }
 
     pub fn favorites_pane(&self) -> PaneFavorites {
@@ -7706,6 +7720,87 @@ impl Ui {
             })
             .collect();
         PaneFavorites { filter: self.favorites_filter.clone(), items, total: entries.len() }
+    }
+}
+```
+
+The list is worked out from the visits once and kept (`history_cache`,
+`HistoryKey`), and worked out again only when what it is made from
+changes: the visits (the history's `generation`, which every visit
+written, removal and clearing moves on), the filter, how many items are
+asked for, or the day (a day's heading is "Today" until midnight). A
+state sent for anything else (a title, an icon, a selection) takes the
+list kept, and puts in the icons, which are the open pages' and change
+without the visits (`history_pane`, above). The offset is taken as the
+same throughout a run; a change of the system's time zone while it runs
+shows in the list's times and days only once the visits or the filter
+change (the Agent's choice, flagged).
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryKey {
+    generation: u64,
+    filter: String,
+    limit: usize,
+    today: i64,
+}
+
+fn history_list(visits: &[Visit], filter: &str, limit: usize, today: i64, offset: &dyn Fn(u64) -> i64) -> PaneHistory {
+    let items = history_items(visits, offset);
+    let total = items.len();
+    let mut shown = items.into_iter().filter(|i| matches(filter, &[i.url, i.title.unwrap_or("")]));
+    let page: Vec<HistoryItem> = shown.by_ref().take(limit).collect();
+    let more = shown.next().is_some();
+    let none = std::collections::HashMap::new();
+    let mut days: Vec<PaneDay> = Vec::new();
+    for i in page {
+        let detail = format!("{} · {}", from_where(i.url), clock_time(i.at, offset(i.at)));
+        let visit = PaneVisit { url: i.url.to_string(), day: i.day, page: item_page(i.url, i.title, detail, &none) };
+        match days.last_mut() {
+            Some(d) if d.day == i.day => d.items.push(visit),
+            _ => days.push(PaneDay { day: i.day, label: day_label(i.day, today), items: vec![visit] }),
+        }
+    }
+    PaneHistory { filter: filter.to_string(), days, more, total }
+}
+```
+
+### What the tabs' items ask
+
+What a History or Favorites item's controls ask (`tab_asked`) is done
+only for an item its list holds, as a launcher's favorite is
+(`favorite_asked`): `open-history` answers the address to open
+(`TabAsked::Open`) only if a visit to it is in the history (`visits`),
+and `open-favorite` the favorite's addresses only if the list holds it;
+`remove-favorite` takes off a favorite the list holds, and
+`move-favorite` moves one, answering `Changed`. A favorite is moved only
+while the Favorites tab's filter is empty: a filtered list's places
+aren't the list's, so the drop of one would put the favorite elsewhere
+than it was shown. The pane doesn't drag a filtered list, and Rust
+refuses one all the same (`Nothing`). Anything else, an item not in its
+list among it, asks for `Nothing`. A history item's removal is the
+history's (`History::remove`), which changes nothing for an item it
+doesn't hold.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TabAsked {
+    Open(Vec<String>),
+    Changed,
+    Nothing,
+}
+
+impl Ui {
+    pub fn tab_asked(&mut self, message: &PaneMessage, visits: &[Visit]) -> TabAsked {
+        match message {
+            PaneMessage::OpenHistory { url } if visits.iter().any(|v| v.url == *url) => TabAsked::Open(vec![url.clone()]),
+            PaneMessage::OpenFavorite { urls } if self.favorites.find(urls).is_some() => TabAsked::Open(urls.clone()),
+            PaneMessage::RemoveFavorite { urls } if self.favorites.remove_entry(urls) => TabAsked::Changed,
+            PaneMessage::MoveFavorite { urls, at } if self.favorites_filter.is_empty() && self.favorites.move_entry(urls, *at) => {
+                TabAsked::Changed
+            }
+            _ => TabAsked::Nothing,
+        }
     }
 }
 ```

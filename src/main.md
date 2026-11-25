@@ -1873,7 +1873,10 @@ changes something is applied; one naming a row or page the navigator
 doesn't know changes nothing. The pane's page saying it is ready is sent the
 pane's state, and in a test-hooks build the first time given the test
 hooks' navigation, as the bar is. Any action other than the pane saying it is
-ready is the user acting, so it clears the pane's notice and the bar's: the
+ready is the user acting, so it clears the pane's notice and the bar's,
+but for looking (M6 T36's choosing a tab, a filter's keystroke and Show
+more, which change only what the pane shows, so a notice stays to be
+read while the user types or looks): the
 bar is told to hide its notice (`window.mako.clearNotice`) before the action
 is applied, so a notice the action itself brings (a page that couldn't be
 opened) still shows. This adds no message from the bar: the pane's message
@@ -2002,7 +2005,8 @@ impl Browser {
         if let Some(n) = seq {
             self.ui.set_pane_handled(n);
         }
-        if !matches!(message, PaneMessage::Ready {}) {
+        let looks = matches!(message, PaneMessage::Filter { .. } | PaneMessage::ShowTab { .. } | PaneMessage::MoreHistory {});
+        if !matches!(message, PaneMessage::Ready {}) && !looks {
             self.ui.set_pane_notice(String::new());
             let _ = self.bar.evaluate_script("window.mako && window.mako.clearNotice();");
         }
@@ -2106,9 +2110,10 @@ the day and what the file then did; a failure on standard error and in
 the pane's notice). Removing or moving a favorite changes the list, and
 follows as any change of it does (`favorites_changed`, under "The
 favorites"). Opening an item (`open_lane`, below) opens it as a new lane
-of the Open tab. Each acts only on an item its list holds: an address
-the history doesn't hold, or a favorite the list doesn't, does nothing
-but the answer.
+of the Open tab. Each acts only on an item its list holds, and a
+favorite moves only while its tab isn't filtered (`ui::Ui::tab_asked`):
+an address the history doesn't hold, or a favorite the list doesn't,
+does nothing but the answer.
 
 ```rust
 impl Browser {
@@ -2123,10 +2128,6 @@ impl Browser {
                 self.ui.set_filter(tab, &text);
             }
             PaneMessage::MoreHistory {} => self.ui.more_history(),
-            PaneMessage::OpenHistory { url } if self.history.visits().iter().any(|v| v.url == url) => {
-                self.ui.end_drag();
-                return self.open_lane(&[url]);
-            }
             PaneMessage::RemoveHistory { url, day } => {
                 let saved = self.history.remove(&url, day, &local_offset);
                 let done = match &saved {
@@ -2140,18 +2141,30 @@ impl Browser {
                     self.ui.set_pane_notice(notice.unwrap_or_default());
                 }
             }
-            PaneMessage::OpenFavorite { urls } if self.ui.favorites.find(&urls).is_some() => return self.open_lane(&urls),
-            PaneMessage::RemoveFavorite { urls } if self.ui.favorites.remove_entry(&urls) => {
-                testlog::event!("favorite-removed", { "urls": urls });
-                return self.favorites_changed();
-            }
-            PaneMessage::MoveFavorite { urls, at } if self.ui.favorites.move_entry(&urls, at) => {
-                testlog::event!("favorite-moved", { "urls": urls, "at": at });
-                return self.favorites_changed();
-            }
-            _ => {}
+            asked => match self.ui.tab_asked(&asked, self.history.visits()) {
+                ui::TabAsked::Open(urls) => return self.open_lane(&urls),
+                ui::TabAsked::Changed => {
+                    match asked {
+                        PaneMessage::MoveFavorite { urls, at } => testlog::event!("favorite-moved", { "urls": urls, "at": at }),
+                        _ => testlog::event!("favorite-removed", { "urls": asked_urls(&asked) }),
+                    }
+                    return self.favorites_changed();
+                }
+                ui::TabAsked::Nothing => {}
+            },
         }
         self.answer(ended);
+    }
+}
+```
+
+`asked_urls` is the addresses a favorite's message names, for its log.
+
+```rust
+fn asked_urls(message: &PaneMessage) -> Vec<String> {
+    match message {
+        PaneMessage::OpenFavorite { urls } | PaneMessage::RemoveFavorite { urls } | PaneMessage::MoveFavorite { urls, .. } => urls.clone(),
+        _ => Vec::new(),
     }
 }
 ```
@@ -5582,9 +5595,12 @@ impl Browser {
 ```
 
 `push_pane` sends the pane its state (`ui::Ui::pane`), telling the UI which
-pages have a running view, with, while the pane shows its History tab,
-the history's list (`ui::Ui::history_pane`, given the visits, the time
-now, `visit_time`, and the local time's offset, `local_offset`). It too is strings and flags. In a test-hooks
+pages have a running view, with, while the pane is open on its History
+tab, the history's list (`ui::Ui::history_pane`, given the visits and
+their generation, the time now, `visit_time`, and the local time's
+offset, `local_offset`; worked out again only when the visits, the
+filter, the page or the day changed). Closed, or on another tab, the
+pane is sent no history, and none is worked out. It too is strings and flags. In a test-hooks
 build a test may hold the pane's state back (`hold-pane`, under "Live
 steps"): it is then neither logged nor sent, only noted, and the latest
 is sent when the hold ends.
@@ -5599,8 +5615,8 @@ impl Browser {
         }
         let mut state = self.ui.pane(|id| self.running.contains_key(id));
         state.ended = self.ui.take_drag_ended();
-        if state.tab == ui::Tab::History {
-            state.history = Some(self.ui.history_pane(self.history.visits(), visit_time(), &local_offset));
+        if state.tab == ui::Tab::History && self.ui.pane_open() {
+            state.history = Some(self.ui.history_pane(self.history.visits(), self.history.generation(), visit_time(), &local_offset));
         }
         testlog::event!("pane", state);
         let json = serde_json::to_string(&state).expect("the pane's state serializes");
@@ -5650,7 +5666,7 @@ impl Browser {
 `favorites_changed` follows any change of the list: the file is written
 (`ui::FavoritesFile::save`, as the navigator's is: no timer, an unchanged
 list never rewritten, a failure on standard error, in the test log, and
-the first of a run in the pane), the bar is told its state, so the star
+the first of a run in the pane, sent with the state that follows), the bar is told its state, so the star
 follows (a launcher's removal of the shown page's favorite empties it),
 the pane is sent its state, whose Favorites tab shows the list, and
 every launcher running is sent the list (`push_launcher`).
@@ -5666,7 +5682,6 @@ impl Browser {
                 testlog::event!("favorites-save-failed", { "error": error.to_string() });
                 if let Some(notice) = notice {
                     self.ui.set_pane_notice(notice);
-                    self.push_pane();
                 }
             }
         }
