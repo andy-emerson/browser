@@ -264,7 +264,9 @@ sent through tao's proxy. They are defined here, beside the views that send
 them, so the wrapper never names anything of `main`'s. An event from a
 page's view or shell carries its view key (under "View keys").
 
-The bar's messages are `Chrome`, the pane's `Pane`, the downloads
+The bar's messages are `Chrome`, the pane's `Pane` (and `PaneRefused`, a
+numbered message of its that didn't parse, by its number:
+`ui::refused_pane_seq`), the downloads
 panel's `Downloads` (D172), the settings panel's `Settings` (D198), the popup's `Popup` (the ☰ menu and the
 panels it opens, D180) and the end of its web process `PopupEnded`, the find bar's `Find` (D139), a press in the
 find bar `FindPressed`, a press in the bar `BarPressed`, a press in the pane `PaneClicked`, and what a drag from
@@ -301,6 +303,7 @@ steps"), a target and its message; a plain build has no such event.
 pub enum AppEvent {
     Chrome(ChromeMessage),
     Pane(PaneMessage, Option<u64>),
+    PaneRefused(u64),
     Downloads(DownloadsMessage),
     Settings(SettingsMessage),
     Popup(PopupMessage),
@@ -619,7 +622,8 @@ fn deliver(
 
 The trusted views differ only in their page, their name, their
 parser, and the event their messages become. The bar's messages become
-`AppEvent::Chrome`, the pane's `AppEvent::Pane`. The bar also takes drops
+`AppEvent::Chrome`, the pane's `AppEvent::Pane`, or `AppEvent::PaneRefused`
+for a numbered one refused. The bar also takes drops
 from outside (M5 T12): anything with an address dropped on it, a link, a
 URL as text or a file (M5 Q10, the Human), opens in the focused row as
 that address typed would. It takes the first item of a drop
@@ -679,7 +683,9 @@ that changes nothing.
 pub fn build_pane(container: &Container, proxy: EventLoopProxy<AppEvent>) -> wry::Result<WebView> {
     let to = proxy.clone();
     let view = build_trusted_view(container, PANE_PAGE, "pane", proxy, None, None, |raw| {
-        ui::parse_pane_numbered(raw).map(|(message, seq)| AppEvent::Pane(message, seq))
+        ui::parse_pane_numbered(raw)
+            .map(|(message, seq)| AppEvent::Pane(message, seq))
+            .or_else(|| ui::refused_pane_seq(raw).map(AppEvent::PaneRefused))
     })?;
     // Fails only once the event loop has ended; nothing to do then.
     crate::wrapper::on_click(&view, move || drop(to.send_event(AppEvent::PaneClicked)));
