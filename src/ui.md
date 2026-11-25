@@ -2515,10 +2515,14 @@ While a drag goes on, the pane says which drop it shows (`preview`, the
 Human's ruling S4 of 2026-11-24): `drop` is the message its release would
 send now (`move-page`, `move-to`, `move-out-to` or `move-section`; `move`
 and `move-out` too, read as those are), or null where the release would
-send nothing (the drag back where it started, or ended without a drop).
-The viewers then show what that drop would make (`Ui::set_preview`,
-under "The UI's state"), and nothing of the navigator changes: the drop
-itself, when it comes, is the change.
+send nothing (the drag back where it started, or the pointer outside the
+pane, where a release drops nothing). The viewers then show what that
+drop would make (`Ui::preview_drop`, under "The UI's state"), and nothing
+of the navigator changes: the drop itself, when it comes, is the change.
+A press, or the drag it became, that ends with neither a `select` nor a
+drop says so (`end-press`: a drag cancelled, a press released off its
+row, the button lost), so main builds what is then shown, as a click
+would have (`main.md`, "Messages from the pane").
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -2560,6 +2564,7 @@ pub enum PaneMessage {
         #[serde(default)]
         drop: Option<Box<PaneMessage>>,
     },
+    EndPress {},
 }
 ```
 
@@ -2723,7 +2728,9 @@ fn drop_is_object(raw: &str) -> bool {
 
 fn pane_ids(message: &PaneMessage) -> Vec<&String> {
     match message {
-        PaneMessage::Ready {} | PaneMessage::NewSection {} | PaneMessage::Preview { drop: None } => vec![],
+        PaneMessage::Ready {} | PaneMessage::NewSection {} | PaneMessage::EndPress {} | PaneMessage::Preview { drop: None } => {
+            vec![]
+        }
         PaneMessage::Preview { drop: Some(drop) } => pane_ids(drop),
         PaneMessage::Select { row, page: Some(page) } | PaneMessage::Press { row, page: Some(page) } => vec![row, page],
         PaneMessage::Select { row, page: None } | PaneMessage::Press { row, page: None } | PaneMessage::Move { row, .. } => {
@@ -3465,8 +3472,9 @@ bar's state are computed with:
 - `pane_handled`, the number of the last numbered pane message handled,
   for the pane's state;
 - `find`, the find bar (under "The find bar");
-- `preview`, the drop a drag in the pane shows while it goes on (the
-  Human's ruling S4; `set_preview`, below), if one does.
+- `drag`, whether a drag in the pane is going on, as far as main has
+  heard, and `preview`, the drop it shows, if it shows one (the Human's
+  ruling S4; `preview_drop`, below).
 
 A `Ui` starts from the navigator as read, with the pane as the file left
 it, and with the notice reading it left; if there is one, the pane opens
@@ -3499,6 +3507,7 @@ pub struct Ui {
     pub settings: Settings,
     pub favorites: Favorites,
     titled: std::collections::HashMap<String, String>,
+    drag: bool,
     preview: Option<PaneMessage>,
 }
 
@@ -3521,6 +3530,7 @@ impl Ui {
             settings: Settings::default(),
             favorites: Favorites::default(),
             titled: std::collections::HashMap::new(),
+            drag: false,
             preview: None,
         }
     }
@@ -3628,10 +3638,16 @@ fn equal_edges(n: usize) -> Vec<f64> {
 
 While a page or a lane is dragged in the pane, the viewers show what its
 drop would make (the Human's ruling S4, 2026-11-24): the pane says which
-drop it shows each time that changes (`PaneMessage::Preview`), and
-`set_preview` keeps it, or forgets it (none: the drag is back where it
-began, or over, or another message from the pane came). It says whether
-that changed what is kept. `previewed` is the navigator the drop would
+drop it shows as the drag begins and each time that changes
+(`PaneMessage::Preview`), and `preview_drop` keeps it, or none while the
+drag shows none (back where it began, or the pointer outside the pane),
+and notes that a drag is going on (`dragging`); it says whether what
+the viewers show may have changed. `end_drag` ends it, saying whether one
+was going on: main calls it for every other message from the pane (a
+drop, a drag ended without one, a refused drop, anything else) and when
+the window loses the keyboard, where a release may have gone unseen.
+While a drag goes on the keyboard isn't moved and no view is built
+(`main.md`); once it ends, main builds what is shown. `previewed` is the navigator the drop would
 make: a `trial` of the rows with the drop made on it
 (`Navigator::apply_drop`), or none while no drop is kept, or the one kept
 no longer applies (a page or row it names has gone since). It is worked
@@ -3656,15 +3672,23 @@ that isn't shown can't be dragged without being selected first.
 
 ```rust
 impl Ui {
-    pub fn set_preview(&mut self, drop: Option<PaneMessage>) -> bool {
+    pub fn preview_drop(&mut self, drop: Option<PaneMessage>) -> bool {
         let drop = drop.filter(PaneMessage::is_drop);
-        let changed = self.preview != drop;
+        let changed = !self.drag || self.preview != drop;
+        self.drag = true;
         self.preview = drop;
         changed
     }
 
-    pub fn previewing(&self) -> bool {
-        self.preview.is_some()
+    pub fn end_drag(&mut self) -> bool {
+        let was = self.drag;
+        self.drag = false;
+        self.preview = None;
+        was
+    }
+
+    pub fn dragging(&self) -> bool {
+        self.drag
     }
 
     pub fn previewed(&self) -> Option<Navigator> {
@@ -3684,8 +3708,9 @@ impl Ui {
 A shown page with no view of its own (one not run since launch: rows wait
 unloaded, D54; or one whose view couldn't be built) is drawn as a
 placeholder card in its place, so a drag never builds a view to show what
-its drop would make: a page or a shell starts only when the user chooses
-its row, never because a drag passed over it. `card_places` is each such
+its drop would make: a page or a shell starts only once the press or the
+drag is over (main builds what is then shown), never because a drag
+passed over it, so a card is up only during a press or a drag. `card_places` is each such
 place: the page and its rectangle, for the pages `viewless` names, in the
 order shown. A page under an error page has that page in its place, not
 a card. `card` is what its card shows (`Card`): the page's title and the

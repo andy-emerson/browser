@@ -40,8 +40,8 @@
 //   ["blur"]            the window loses the keyboard.
 //   ["update", state]   the pane is given `state` mid-drag, as Rust's push.
 //   ["edit", id]        Rust's word that section `id` is new (window.mako.edit).
-//   ["spoil", fields]   the next message the pane sends (but a preview,
-//                       S4) has `fields` put over its own (a live run's
+//   ["spoil", fields]   the next message the pane sends (but a preview or
+//                       an end-press, S4) has `fields` put over its own (a live run's
 //                       goes on so to Rust: a message Rust refuses, as a
 //                       pane bug would make).
 //   ["seek", rows, [dx, dy], n]  moves by (dx, dy) at a time, at most n
@@ -76,7 +76,8 @@
 // copy's box (or null), `ph` the placeholder's box, its row's box and the
 // number of pills in that row (or null), `sent`, the messages the op made
 // the pane send, each without its number, but for its previews (S4),
-// which are `previews`, each the drop it named (or null), `seq`, the
+// which are `previews`, each the drop it named (or null, or "end" for an
+// end-press), `seq`, the
 // sent messages' numbers, `busy`,
 // and with a third element "drawn" every row's and pill's box.
 ((STATE, PROG) => {
@@ -88,21 +89,24 @@
   let spoil = null;
   let sent = [];
   const seqs = [];
-  // The drops the pane said it shows (S4's `preview`), kept apart from
-  // `sent`: they are no action, and the checks of what a drag sends read
-  // its actions alone.
+  // The drops the pane said it shows (S4's `preview`), and "end" for each
+  // `end-press` (a press or a drag over with no select and no drop), kept
+  // apart from `sent`: they are no action, and the checks of what a drag
+  // sends read its actions alone.
   const previews = [];
   let kept = false;
   try {
     Object.defineProperty(ipc, "postMessage", {
       configurable: true, writable: true,
       value(m) {
-        if (spoil && JSON.parse(String(m)).type !== "preview") {
+        const told = (t) => t === "preview" || t === "end-press";
+        if (spoil && !told(JSON.parse(String(m)).type)) {
           m = JSON.stringify({ ...JSON.parse(String(m)), ...spoil });
           spoil = null;
         }
         const { seq, ...message } = JSON.parse(String(m));
         if (message.type === "preview") previews.push(message.drop);
+        else if (message.type === "end-press") previews.push("end");
         else {
           sent.push(message);
           seqs.push(seq ?? null);

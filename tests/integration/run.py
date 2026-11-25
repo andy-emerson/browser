@@ -11486,6 +11486,12 @@ def scenario_pane_sections():
         m = answered(t, "the spoiled drop")
         lv["spoiled"] = m and (m["detail"]["message"] if m["event"] == "pane-message" else ("refused", m["detail"]["seq"]))
         lv["spoiled-handled"] = (last_pane(events(CURRENT.get("log")), t) or {}).get("handled")
+        # S4: the drag previewed its drop, and the refusal ends the preview.
+        if m:
+            arr = [e for e in events(CURRENT.get("log")) if e["event"] == "arrange" and e["t"] >= t]
+            lv["spoiled-previewed"] = any(e["detail"]["preview"] is True for e in arr if e["t"] < m["t"])
+            after = logged(lambda e: e["event"] == "arrange", "the arrangement after the refused drop", after=m["t"])
+            lv["spoiled-after"] = after and after["detail"]["preview"]
         lv["after-run"] = pane_drag(st, "after spoiled", [{"fresh": False, "ops": drag}])
         # That drop was kept from Rust, so the pane waits for its answer:
         # drawn afresh from Rust's state, for the real drags.
@@ -11876,6 +11882,9 @@ def scenario_pane_sections():
     check("pane sections: a numbered drop Rust refuses (spoiled, at -1) is answered with its number as handled",
           sp_seq is not None and lv.get("spoiled") == ("refused", sp_seq) and (lv.get("spoiled-handled") or 0) >= sp_seq,
           (lv.get("spoiled"), sp_seq, lv.get("spoiled-handled")))
+    check("pane sections: ... the drag had previewed its drop, and the refusal ends the preview (the next arrangement's "
+          "preview is false; S4)", lv.get("spoiled-previewed") is True and lv.get("spoiled-after") is False,
+          (lv.get("spoiled-previewed"), lv.get("spoiled-after")))
     check("pane sections: ... and the pane isn't left waiting: the next drag is made and sends its drop",
           lv_found("after") and hook_sent(lv_ops("after")) == [{"type": "move-to", "row": "e8", "section": "e20", "at": 2}],
           (hook_sent(lv_ops("after")), [o.get("busy") for o in lv_ops("after")]))
@@ -12472,7 +12481,7 @@ def scenario_drop_preview():
     # (clear of the outline and of the card's text).
     previewed = {"one-0": ["e9", "e3"], "one-1": ["e1", "e11"], "escape": ["e13", "e5"]}
 
-    def while_held(name, wid, seen):
+    def while_held(name, wid, seen, st):
         want = previewed.get(name)
         if not want:
             return
@@ -12568,7 +12577,7 @@ def viewers_previewed(ev, seen, previewed):
     def held_arrange(name):
         a, b = window(name)
         end = drop_of(name)
-        cut = end["t"] if end else next((e["t"] for e in between("pane-preview", a, b) if e["detail"]["drop"] is None), b)
+        cut = end["t"] if end else next((e["t"] for e in between("pane-end-press", a, b)), b)
         return ([e["detail"] for e in between("arrange", a, cut) if e["detail"]["preview"] is True] or [None])[-1]
 
     px = seen.get("pixels", {})
@@ -12616,13 +12625,13 @@ def viewers_previewed(ev, seen, previewed):
         first = next((e for e in between("pane-preview", a, b)), None)
         before = ([e["detail"]["shown"] for e in between("arrange", a, first["t"])] if first else [])
         h = held_arrange("escape")
-        ended = next((e for e in between("pane-preview", a, b) if e["detail"]["drop"] is None), None)
+        ended = next((e for e in between("pane-end-press", a, b)), None)
         back = [e["detail"] for e in between("arrange", ended["t"], b)] if ended else []
         check("drop preview, escape: control: the press selected e6, already running, shown e13 | e5 | e7 before the drag",
               before[-1:] == [["e13", "e5", "e7"]], before)
         check("drop preview, escape: held, the viewers show e6 without e7, e13 | e5, live (no card)",
               h is not None and h["shown"] == ["e13", "e5"] and h["cards"] == {}, h and (h["shown"], h["cards"]))
-        check("drop preview, escape: Escape ends the preview, and the viewers show what they did before the drag",
+        check("drop preview, escape: Escape ends the drag (end-press), and the viewers show what they did before it",
               bool(back) and back[0]["preview"] is False and back[0]["shown"] == ["e13", "e5", "e7"] and back[0]["cards"] == {},
               back[:1])
     # Nothing started, the keyboard not moved: from the drag's press as the
@@ -12641,6 +12650,78 @@ def viewers_previewed(ev, seen, previewed):
     opened = entries("entry-opened", T["one-0"], None)
     check("drop preview: control: the pages built by the drops are logged as opened (e9, e3 after one-0's drop)",
           {"e9", "e3"} <= set(opened), opened)
+
+
+def scenario_drag_ends():
+    """S4: a drag builds nothing, and once it is over the lane it selected
+    loads, as a click would: placeholder cards are up only during a drag.
+    Rows e2: e1, e4: e3, e6: e5, e8: e7; e2 selected (e1 runs), the others
+    not loaded.
+    1. cancel: e5 dragged onto e3's left half (the pane shows it there),
+       then Escape: the viewers previewed e4 as two cards, and once the
+       drag ends e6, the lane its press selected, is shown with e5 running,
+       no card left.
+    2. a sloppy click: a press beside e7's pill (no drag can begin there)
+       moved 3 px down, off its lane, and released: no select is sent, the
+       pane says the press is over (end-press), and e8 loads.
+    3. a drop Rust refuses ends the drag too (pane-sections, its spoiled
+       drop); moving outside the pane and a lost release are pane-drag's."""
+    rows = [("e2", ("e1", "http://localhost:8080/bright?n=1", "page"), None),
+            ("e4", ("e3", "http://localhost:8080/bright?n=3", "page"), None),
+            ("e6", ("e5", "http://localhost:8080/bright?n=5", "page"), None),
+            ("e8", ("e7", "http://localhost:8080/bright?n=7", "page"), None)]
+    drops = [("cancel", "e5", "e3", 0.25, "escape")]
+
+    def held(name, r):
+        return preview_at(r, "e4", "e5", 0)
+
+    def probe(name, wid, seen, st):
+        t = st.send("focus-probe", "held")
+        seen["probe"] = logged(lambda e: e["event"] == "focus-probe" and e["detail"]["label"] == "held",
+                                     "the focus probe", after=t)
+
+    def sloppy(st, rects, bo, seen):
+        if not rects("sloppy-start"):
+            return
+        p = pane_point(seen["rects"], bo, "sloppy-start", "row e8", 0.5, 0.96)
+        if not p:
+            return
+        seen["t"]["sloppy"] = time.time()
+        pane_release(pane_press(p[0], p[1], [(p[0], p[1] + 3)]))
+        logged(lambda e: e["event"] == "entry-opened" and e["detail"]["entry"] == "e7", "e7 built after the sloppy click",
+               after=seen["t"]["sloppy"])
+        seen["t"]["sloppy-end"] = time.time()
+    ev, seen = held_drops("drag-ends", rows, drops, held, sloppy, probe)
+    T = seen["t"]
+    check("drag ends: control: the drag was made, and held where it would drop", seen["steps"] == ["cancel"]
+          and seen["held"].get("cancel") is True, (seen["steps"], seen["held"]))
+
+    def between(kind, a, b=None):
+        return [e for e in ev if e["event"] == kind and a is not None and e["t"] >= a and (b is None or e["t"] < b)]
+    a, b = T.get("cancel"), T.get("tail")
+    end = next((e for e in between("pane-end-press", a, b)), None)
+    held_arr = [e["detail"] for e in between("arrange", a, end["t"] if end else b) if e["detail"]["preview"] is True]
+    check("drag ends, cancel: during the drag the viewers previewed e4 as e5 | e3, two cards, and nothing was built",
+          any(d["shown"] == ["e5", "e3"] and sorted(d["cards"]) == ["e3", "e5"] for d in held_arr)
+          and between("entry-opened", a, end["t"] if end else b) == [], [(d["shown"], d["cards"]) for d in held_arr])
+    after = [e["detail"] for e in between("arrange", end["t"], b)] if end else []
+    built = sorted(e["detail"]["entry"] for e in between("entry-opened", end["t"], b)) if end else []
+    check("drag ends, cancel: Escape ends the drag (end-press), and e6, the lane its press selected, loads: e5 built, "
+          "shown with no card", end is not None and built == ["e5"] and bool(after) and after[-1]["preview"] is False
+          and after[-1]["shown"] == ["e5"] and after[-1]["cards"] == {}, (end is not None, built, after[-1:]))
+    s0, s1 = T.get("sloppy"), T.get("sloppy-end")
+    msgs = [e["detail"]["message"] for e in between("pane-message", s0, s1)]
+    ended = between("pane-end-press", s0, s1)
+    arr = [e["detail"] for e in between("arrange", s0, s1)]
+    check("drag ends, sloppy click: the press selects e8 and sends no select (released off its lane)",
+          msgs == ['Press { row: "e8", page: None }'], msgs)
+    check("drag ends, sloppy click: ... the pane says the press is over, and e8 loads: e7 built, shown with no card",
+          len(ended) == 1 and sorted(e["detail"]["entry"] for e in between("entry-opened", s0, s1)) == ["e7"]
+          and bool(arr) and arr[-1]["shown"] == ["e7"] and arr[-1]["cards"] == {}, (len(ended), arr[-1:]))
+    probe = (seen.get("probe") or {}).get("detail") or {}
+    check("drag ends: no placeholder card holds the keyboard while two are shown (Linux: they can't take it)", bool(probe) and not str(probe.get("keyboard")).startswith("card"), probe.get("keyboard"))
+    check("drag ends: cards were up only during the drag or the press: none in any arrangement after each ended",
+          all(d["cards"] == {} for d in after[-1:] + arr[-1:]), (after[-1:], arr[-1:]))
 
 
 def place_names():
@@ -12663,7 +12744,7 @@ def held_drops(label, rows, drops, held_ok=None, tail=None, while_held=None):
     for: no check is made of it), and
     seen["rects"] every pane answer, and seen["raw"] its items as the hook
     gave them. `tail(st, rects, bo, seen)`, if given, runs after the
-    drops, in the same run. `while_held(name, wid, seen)`, if given, runs
+    drops, in the same run. `while_held(name, wid, seen, st)`, if given, runs
     once each drag is held where it will drop (after `held_ok`'s wait),
     before its release or Escape, with the window's id."""
     reset_server_log()
@@ -12718,7 +12799,7 @@ def held_drops(label, rows, drops, held_ok=None, tail=None, while_held=None):
                 seen["held"][name] = settled(rects, f"{name}-held", dst, lambda r, name=name: held_ok(name, r), mark,
                                              lambda since: drawn_after(PANE_AREA, f"the pane redrawn for {name}", since))
             if while_held:
-                while_held(name, wid, seen)
+                while_held(name, wid, seen, st)
             since = mark()
             if how == "escape":
                 xdo("key", "Escape")
@@ -13279,6 +13360,14 @@ def scenario_pane_drag():
             {"ops": [["el-click", on("pill e9", 0.4)]]},
             {"ops": [["el-click", on("row e8", 0.5, 0.97)]]},
             {"ops": [["el-click", on("close e11")]]}])
+        # S4's word to Rust: a drag moved outside the pane and released
+        # there; a drag whose drop Rust's rows, given mid-drag, no longer
+        # allow (e8 full there), then Escape.
+        full8 = rows_now(pane0, [("e2", ["e1"]), ("e4", ["e3", "e5"]), ("e8", ["e9", "e11", "e7"]), ("e10", ["e13"])])
+        seen["previews"] = pane_drag(st, "previews", [
+            {"ops": [["press", on("pill e9")], ["glide", {"from": "here", "dx": 0, "dy": 40}, 20], ["move", [-20, 120]],
+                     ["release", [-20, 120]]]},
+            {"ops": seek_ops("pill e1", (10, 0), (0, 2), 80, S2, [["update", full8], ["escape"], ["release", "here"]])}])
         seen["changed"] = pane_drag(st, "changed", [
             {"ops": seek_ops(src, first, step, 80, want, [["update", rows_now(pane0, shape)], ["move", "here"],
                                                           ["release", "here", "drawn"]])}
@@ -13445,8 +13534,8 @@ def scenario_pane_drag():
 
     def runs(name):
         return ((seen.get(name) or {}).get("runs") or []) if isinstance(seen.get(name), dict) else []
-    for name in ("rule", "rest", "gutter", "joins", "sweeps", "releases", "ends", "blur", "clicks", "presses", "changed", "sent",
-                 "refused", "live"):
+    for name in ("rule", "rest", "gutter", "joins", "sweeps", "releases", "ends", "blur", "clicks", "presses", "previews",
+                 "changed", "sent", "refused", "live"):
         a = seen.get(name)
         check(f"pane drag: control: the step answered ({name})", bool(runs(name)) and "error" not in a,
               a.get("error") if isinstance(a, dict) else "no answer")
@@ -13710,8 +13799,37 @@ def scenario_pane_drag():
         sent = hook_sent(ops)
         check(f"pane drag, clicks: {name}", sent == want, sent)
 
-    # Presses (S3): what each op sent, op by op.
+    # S4: what the pane tells Rust of each drag (the hook's `previews`: the
+    # drop shown, null for none, "end" for an end-press), op by op.
+    def told(run):
+        return [o.get("previews") or [] for o in (run or {}).get("ops") or []]
+
+    def flat(run):
+        return [p for ps in told(run) for p in ps]
+    en = runs("ends")
+    for i, (name, _) in enumerate(ENDS):
+        t = flat(en[i] if i < len(en) else None)
+        check(f"pane drag, previews: a drag ended by {name}: Rust is told the drag began (null), the drop shown "
+              "(e9 out to a new row), and its end, once, last",
+              len(t) >= 3 and t[0] is None and any(isinstance(p, dict) and p.get("type") == "move-out-to" for p in t)
+              and t[-1] == "end" and t.count("end") == 1, t)
+    pv = runs("previews")
+    out = told(pv[0] if pv else None)
+    check("pane drag, previews: moved outside the pane, the drop shown is none (a release there drops nothing), "
+          "and the release outside ends the drag",
+          len(out) == 4 and any(isinstance(p, dict) for p in out[1]) and out[2] == [None] and out[3] == ["end"], out)
+    upd = told(pv[1] if len(pv) > 1 else None)
+    check("pane drag, previews: Rust's rows given mid-drag, where the drop shown no longer applies (e8 full), "
+          "make the drop shown none; Escape then ends the drag",
+          len(upd) >= 4 and any(isinstance(p, dict) and p.get("type") == "move-page" for ps in upd[:-3] for p in ps)
+          and upd[-3] == [None] and upd[-2] == ["end"] and upd[-1] == [], upd)
     pr = runs("presses")
+    lose = flat(pr[5] if len(pr) > 5 else None)
+    check("pane drag, previews: a press whose release is lost (no drag) ends with an end-press, so Rust builds its row",
+          lose == ["end"], lose)
+    clicks = [flat(r) for r in pr[:4]]
+    check("pane drag, previews: a press released where it was pressed sends its select and no end-press",
+          all("end" not in c for c in clicks), clicks)
 
     def by_op(i):
         return [o.get("sent") for o in ((pr[i] if i < len(pr) else {}).get("ops") or [])]
@@ -29230,6 +29348,7 @@ SCENARIOS = {
     "divider": scenario_divider,
     "rows-drops": scenario_rows_drops,
     "drop-preview": scenario_drop_preview,
+    "drag-ends": scenario_drag_ends,
     "reorder": scenario_reorder,
     "pane-drag": scenario_pane_drag,
     "rows-dividers": scenario_rows_dividers,

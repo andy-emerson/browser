@@ -850,9 +850,11 @@ view of its own in the place the drag's drop would show it (the Human's
 ruling S4; `ui.md`, "What the viewers show during a drag"): one of ours,
 built at launch, one for each place the content area has
 (`ui::MAX_PAGES`), so a drag builds no view. Its one message is its own
-(`ui::parse_card`), carrying its place. It never takes the keyboard
-(`Container::set_focusable`), so a press on it leaves the keyboard where
-the drag left it.
+(`ui::parse_card`), carrying its place. A card is shown only while a
+drag goes on, with the pointer held by the pane, so it is never clicked.
+On Linux it can't take the keyboard either (`Container::set_focusable`),
+so Tab can't move the keyboard onto it; on macOS that call does nothing
+(B31), and nothing else keeps the keyboard off it (unchecked there).
 
 ```rust
 pub fn build_card(container: &Container, proxy: EventLoopProxy<AppEvent>, place: usize) -> wry::Result<WebView> {

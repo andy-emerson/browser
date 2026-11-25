@@ -5112,7 +5112,7 @@ fn previewing(row: &str, at: usize, drop: PaneMessage) -> Ui {
     let mut ui = Ui::new(three(), String::new());
     assert!(ui.rows.select(row));
     ui.rows.click(at);
-    assert!(ui.set_preview(Some(drop)), "control: the preview is kept");
+    assert!(ui.preview_drop(Some(drop)), "control: the preview is kept");
     ui
 }
 ```
@@ -5154,7 +5154,7 @@ fn a_preview_shows_what_its_drop_makes() {
         assert_eq!(seen, shown, "{name}: shown");
         assert_eq!(focused_seen.as_deref(), Some(focus), "{name}: focused");
         assert_eq!((shape(&ui.rows), ui.rows.shown(), focused(&ui.rows)), before, "{name}: the rows are unchanged");
-        assert!(ui.set_preview(None), "{name}: the preview ends");
+        assert!(ui.end_drag(), "{name}: the drag ends");
         assert!(ui.rows.apply_drop(&drop), "{name}: the drop applies");
         assert_eq!((ui.rows.shown(), focused(&ui.rows)), (seen, focused_seen), "{name}: the drop shows what was previewed");
     }
@@ -5179,30 +5179,55 @@ fn a_preview_takes_no_id() {
 }
 ```
 
-With nothing kept, or a message that is no drop, or a drop that no longer
-applies (a page gone since), the viewers show the rows as they are;
-`set_preview` says whether what is kept changed. This fails if a preview
-outlives its end, if a select or a close could be kept as one, or if a
-drop that can't be made showed anything else than the rows.
+A drag's state: `preview_drop` begins a drag, or changes the drop it
+shows, saying whether what is shown may have changed; a drag showing
+none, a message that is no drop, or a drop that no longer applies (a page
+gone since) shows the rows as they are, the drag still going on (so the
+keyboard is kept and nothing built); `end_drag` ends it, saying whether
+one was going on, once. This fails if a preview outlives its drag, if a
+select or a close could be kept as one, if a drag showing nothing weren't
+a drag, or if ending one twice said so twice (main would build twice).
 
 ```rust
 #[test]
-fn without_a_drop_that_applies_the_rows_are_shown() {
+fn a_drag_shows_its_drop_until_it_ends() {
     let mut ui = Ui::new(three(), String::new());
     assert!(ui.rows.select("t3"));
     let rows = (ui.rows.shown(), focused(&ui.rows));
-    assert_eq!(ui.on_screen(), rows, "nothing kept");
-    assert!(!ui.set_preview(None) && !ui.previewing(), "nothing kept, nothing to change");
-    assert!(!ui.set_preview(Some(PaneMessage::Close { page: "c1".into() })), "a close is no drop");
-    assert!(!ui.set_preview(Some(PaneMessage::Select { row: "t2".into(), page: None })), "a select is no drop");
-    assert!(!ui.previewing());
+    assert_eq!(ui.on_screen(), rows, "no drag");
+    assert!(!ui.dragging() && !ui.end_drag(), "no drag to end");
+    assert!(ui.preview_drop(None), "a drag begins, showing no drop");
+    assert!(ui.dragging() && ui.previewed().is_none());
+    assert_eq!(ui.on_screen(), rows, "a drag showing no drop shows the rows");
+    assert!(!ui.preview_drop(None), "still none: nothing changes");
+    assert!(!ui.preview_drop(Some(PaneMessage::Close { page: "c1".into() })), "a close is no drop");
+    assert!(!ui.preview_drop(Some(PaneMessage::Select { row: "t2".into(), page: None })), "a select is no drop");
+    assert!(!ui.preview_drop(Some(PaneMessage::EndPress {})), "an end-press is no drop");
     let drop = PaneMessage::MovePage { page: "b1".into(), row: "t3".into(), at: 0 };
-    assert!(ui.set_preview(Some(drop.clone())));
-    assert!(!ui.set_preview(Some(drop)), "the same drop again changes nothing");
+    assert!(ui.preview_drop(Some(drop.clone())));
+    assert_eq!(ui.on_screen().0, ["b1", "c1", "c2"].map(String::from).to_vec());
+    assert!(!ui.preview_drop(Some(drop.clone())), "the same drop again changes nothing");
+    assert!(ui.preview_drop(None), "back where it began (or outside the pane): the rows");
+    assert_eq!(ui.on_screen(), rows);
+    assert!(ui.preview_drop(Some(drop)));
     assert!(ui.rows.close("b1"));
     assert_eq!(ui.on_screen(), rows, "a drop of a page gone since shows the rows");
-    assert!(ui.previewed().is_none());
-    assert!(ui.set_preview(None) && !ui.previewing());
+    assert!(ui.previewed().is_none() && ui.dragging());
+    assert!(ui.end_drag(), "the drag ends");
+    assert!(!ui.dragging() && !ui.end_drag(), "once");
+    assert_eq!(ui.on_screen(), rows);
+}
+```
+
+An `end-press` names nothing. This fails if it takes a field, or if
+the pane couldn't send it.
+
+```rust
+#[test]
+fn an_end_press_names_nothing() {
+    assert_eq!(parse_pane(r#"{"type":"end-press"}"#), Some(PaneMessage::EndPress {}));
+    assert_eq!(parse_pane(r#"{"type":"end-press","row":"e2"}"#), None);
+    assert!(!PaneMessage::EndPress {}.is_drop());
 }
 ```
 
@@ -5220,7 +5245,7 @@ fn the_layout_and_the_outline_follow_the_preview() {
     assert_eq!(a.dividers.len(), 2);
     let outline = ui.outline(&a, [255, 255, 255]).expect("an outline");
     assert_eq!(outline.rect, a.pages[2], "on b1, at its place");
-    assert!(ui.set_preview(None));
+    assert!(ui.end_drag());
     let a = ui.layout(1200, 800);
     assert_eq!(a.pages.len(), 1, "t2 alone again");
     assert_eq!(ui.outline(&a, [255, 255, 255]).expect("an outline").rect, a.pages[0]);
