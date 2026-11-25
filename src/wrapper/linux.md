@@ -2072,9 +2072,10 @@ list and the hiding list of one set (T21 part C), compiled by a helper
 process into a store in the data folder (D137), and loaded from there by
 the browser. Each content view has its own user content manager (wry
 builds one per view), and `main.rs` adds the lists' filters to it as
-the view is made, while the browser is untrusted (D154), alongside the
+the view is made, while blocking takes its safer form (by default,
+while untrusted: D154; `main.md`, `Maker::blocking`), alongside the
 guard's, which every content view always has. A newer set of the lists
-is swapped into every living untrusted view, added before the older set
+is swapped into every living view that blocks, added before the older set
 is taken off; the guard's filter is never taken off. WebKit applies each
 filter on its own: a request is blocked if any filter blocks it, and an
 exception (`ignore-previous-rules`) in one filter never undoes another's
@@ -2444,8 +2445,9 @@ closed it (D113, `on_close` below), is connected after.
 WebKit's page cache is left on, as WebKit sets it: it was turned off only
 so that back and forward couldn't wake a page under another page's rules
 (D149). With one trust switch no trust change happens inside a living
-view, and a newer set of lists is swapped into every living untrusted
-view, whatever page it shows (D154). That this reaches a page woken
+view (a flip, or a change of a Trust setting that alters what a view
+takes, ends every web page), and a newer set of lists is swapped into
+every living view that blocks, whatever page it shows (D154). That this reaches a page woken
 from the cache is by reading, not tested.
 
 ```rust

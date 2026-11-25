@@ -1995,8 +1995,9 @@ view before it loads anything, and the browser exits if they don't compile.
 The block lists' rules, two lists of one set (blocking and hiding, T21
 part C), are compiled by the helper process into the same store (D137),
 each under its own identifier, and attached to each view as it is made,
-while the browser is untrusted (D154); a newer set is swapped into every
-living untrusted view, added before the older is taken off. A controller
+while blocking takes its safer form (by default, untrusted: D154;
+`main.md`, `Maker::blocking`); a newer set is swapped into every living
+view that blocks, added before the older is taken off. A controller
 holding several lists applies each on its own, as WebKitGTK's manager
 does with its filters (the same `ContentExtensionsBackend`). Everything
 under this heading mirrors `linux.md`. Checked on a Mac by the manual

@@ -42,11 +42,12 @@ what it means:
    window's frame. `NavigatorFile` reads it at
    launch, sets it aside when damaged, and writes it when what it holds
    changes.
-8. **The history** is `history.toml`, where trusted visits are appended
-   (`History`, D168).
+8. **The history** is `history.toml`, where visits are appended while
+   the history's setting says to record them (`History`, D168).
 9. **The settings** are `settings.toml`, what the user set in the
-   Settings window (`Settings`, `SettingsFile`, D180, D198), and the
-   window's size and keys (`settings_size`, `closes_settings`).
+   Settings window (`Settings`, `SettingsFile`, D180, D198), the trust
+   switch's members among them (`TrustLinks`), and the window's size and
+   keys (`settings_size`, `closes_settings`).
 10. **The favorites** are `favorites.toml`, the pages the user starred
    with the bar's star, which the launcher lists (`Favorites`,
    `FavoritesFile`, M6 T16).
@@ -64,7 +65,10 @@ what it means:
     wall-clock stamps for file names, visits and the test log (`Clock`).
 
 Trust is one switch for the whole open web (D154), which main holds and
-flips; the UI only shows it, in the bar's shield (`ChromeState`).
+flips; the UI shows it, in the bar's shield (`ChromeState`), and holds
+what it switches: each behaviour it governs, with the user's setting
+that links it to the switch or fixes it (`TrustLinks`, under "The
+settings").
 
 The sections below follow that order.
 
@@ -2085,8 +2089,9 @@ of its own, as Safari's, in place of a panel under the bar) is one view
 filling a window (`assets/chrome/settings.html`), which is sized here
 (`settings_size`): `SETTINGS_WIDTH` wide, and as tall as its rows,
 `SETTINGS_PADDING` above and below, a `SETTINGS_ROW` for each of Home
-address, Downloads folder and Default zoom, and on the Mac for
-Terminal's Option as Meta, then `SETTINGS_LISTS_ROW` for the block
+address, Downloads folder and Default zoom, on the Mac for Terminal's
+Option as Meta, for the Trust section's heading and for each member of
+the trust switch (`MEMBERS`), then `SETTINGS_LISTS_ROW` for the block
 lists, whose time goes under their button; the page's CSS gives the same
 sizes. So the settings fit without scrolling. The window isn't
 resizable, as Safari's Settings isn't: its size is its content's, and a
@@ -2102,7 +2107,8 @@ pub const SETTINGS_LISTS_ROW: u32 = 56;
 pub const SETTINGS_PADDING: u32 = 8;
 
 pub fn settings_size(system: System) -> (u32, u32) {
-    let rows = if system == System::Mac { 4 } else { 3 };
+    let settings = if system == System::Mac { 4 } else { 3 };
+    let rows = settings + 1 + MEMBERS.len() as u32;
     (SETTINGS_WIDTH, SETTINGS_PADDING + rows * SETTINGS_ROW + SETTINGS_LISTS_ROW + SETTINGS_PADDING)
 }
 ```
@@ -2861,6 +2867,11 @@ page reads (`assets/chrome/index.html`).
 - `trusted` is the trust switch (D154), which the shield right of the
   address field shows (D171), whatever is focused. The shield never
   hides and is never greyed out (D121, D154).
+- `shield` is the shield's label and tooltip (`shield_label`): what a
+  click does, and, while any member of the switch is fixed in Settings
+  (`Settings::trust` not every member following), that some are, so
+  the shield doesn't claim what a fixed member doesn't do. Its icon is
+  the switch's only.
 - `refused` is set when the focused page, or the empty view, shows the
   error page (D141): `url` is then the address that was refused, which the
   field keeps, Back goes back from it where something was there before
@@ -2901,12 +2912,32 @@ pub struct ChromeState {
     pub empty_page: bool,
     pub nothing_shown: bool,
     pub trusted: bool,
+    pub shield: String,
     pub refused: bool,
     pub can_go_home: bool,
     pub can_reload: bool,
     pub starrable: bool,
     pub starred: bool,
     pub menu_button: MenuButtonState,
+}
+```
+
+`shield_label` is the shield's words. With every member following the
+switch they are as ever: untrusted, the switch blocks, and a click trusts
+the web; trusted, a click blocks again. With any member fixed, the
+switch alone no longer says what is blocked or kept, so the words name
+it by the switch ("Untrusted", "Trusted", without "Blocking" or "block",
+which a fixed blocking would make false) and add that some trust
+settings are fixed in Settings.
+
+```rust
+pub fn shield_label(trusted: bool, fixed: bool) -> String {
+    match (trusted, fixed) {
+        (false, false) => "Blocking: click to trust the web".to_string(),
+        (true, false) => "Trusted: click to block again".to_string(),
+        (false, true) => "Untrusted: click to trust the web. Some trust settings are fixed in Settings".to_string(),
+        (true, true) => "Trusted: click to stop trusting the web. Some trust settings are fixed in Settings".to_string(),
+    }
 }
 ```
 
@@ -4009,6 +4040,7 @@ impl Ui {
             folder: if terminal { page.folder } else { String::new() },
             nothing_shown,
             trusted,
+            shield: shield_label(trusted, self.settings.trust != TrustLinks::default()),
             refused: page.refused,
             can_go_home: self.can_go_home(page.refused),
             can_reload: page.can_reload,
@@ -5436,12 +5468,14 @@ fn replace_file(dir: &Path, tmp: &Path, path: &Path, text: &str) -> std::io::Res
 
 ## The history
 
-While the browser is trusted, each page the user visits is recorded in
+While the history records, each page the user visits is recorded in
 `history.toml` in the data folder (D168): a TOML file, one `[[visit]]`
 table per visit, appended, never rewritten, so a growing history stays
-cheap to add to (an appended array of tables is still valid TOML).
-Untrusted visits are never written (D167: untrusted mode is read as close
-to private browsing). Nothing reads the file yet but the check at launch;
+cheap to add to (an appended array of tables is still valid TOML). The
+history is a member of the trust switch (`Member::History`): it records
+while trusted and never while untrusted (D167: untrusted mode is read as
+close to private browsing), unless the user fixed it at always or never
+recording. Nothing reads the file yet but the check at launch;
 Show History is later (D180).
 
 A visit is the commit of a top-level load of a web page's view, which
@@ -5600,20 +5634,22 @@ fn set_history_aside(dir: &Path, why: &str) -> SetAside {
 ```
 
 `commit` is told of each commit of a web page's view: the page's id, the
-address, whether the browser is trusted, and the time. It first writes
+address, whether the visit is to be recorded (`record`: the history's
+member's form, `TrustLinks::looser`), and the time. It first writes
 the visit waiting for the page, if one is (the page's next commit is one
-of its ends), and answers what that did. Then, if trusted and the address
+of its ends), and answers what that did. Then, if recorded and the address
 is a web page's (`recorded`) and within the rows' bound (`MAX_URL`: one
 over it is refused whole, as `set_url` refuses it), the new visit waits
 for its title.
-Untrusted, nothing waits, so nothing of an untrusted visit can reach the
-file later.
+Not recorded, nothing waits, so nothing of that visit can reach the
+file later. A visit that waits when the setting changes is written at
+its end as any other: it was committed while recording.
 
 ```rust
 impl History {
-    pub fn commit(&mut self, page: &str, url: &str, trusted: bool, at: u64) -> Appended {
+    pub fn commit(&mut self, page: &str, url: &str, record: bool, at: u64) -> Appended {
         let before = self.end(page);
-        if trusted && url.len() <= MAX_URL && recorded(url) {
+        if record && url.len() <= MAX_URL && recorded(url) {
             self.waiting.insert(page.to_string(), Visit { url: url.to_string(), title: None, at });
         }
         before
@@ -5808,6 +5844,8 @@ What the user sets in the Settings window (D180, D198), kept in
   characters as Mac terminals' convention has it (D166). It is the Mac's
   only: read and kept on Linux too, so one file means the same anywhere,
   but shown and applied only on the Mac.
+- **Trust** (`trust`): what the trust switch switches, each behaviour
+  with its own setting (`TrustLinks`, below).
 
 The block lists' "Check for updates now", and when they last updated, are
 in the panel too, but are the lists' own state (`main.md`, "Block lists"),
@@ -5820,11 +5858,153 @@ pub struct Settings {
     pub downloads: Option<PathBuf>,
     pub zoom: f64,
     pub option_as_meta: bool,
+    pub trust: TrustLinks,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { home: String::new(), downloads: None, zoom: DEFAULT_ZOOM, option_as_meta: false }
+        Settings { home: String::new(), downloads: None, zoom: DEFAULT_ZOOM, option_as_meta: false, trust: TrustLinks::default() }
+    }
+}
+```
+
+### What the trust switch switches
+
+The trust switch is a master switch the user can customize (the Human's
+principle, 2026-11-25): it owns no behaviour of its own, but switches a
+set of behaviours, its members, each of which has a safer form and a
+looser one. Untrusted gives a member its safer form, trusted its looser
+one, unless the user fixed it. The members (`Member`), each with where
+main applies it:
+
+- **Blocking** (`Blocking`): safer, the block lists' rules are in force in
+  a web page's view, beside the local-network guard's; looser, the
+  guard's only (D154; `main.md`, `Maker::blocking`).
+- **Site data** (`SiteData`): safer, a web page's view keeps its
+  cookies, site data, sign-ins and icons in a store of its own in memory,
+  which goes at the first of its row closing, quitting and the switch
+  flipping; looser, in the saved store every such page shares, kept over
+  a restart (D167, D182, D170; `main.md`, `Maker::content_view`). They
+  are one member because they are one store: sign-ins are answered and
+  icons kept by the store a view is on, and the shield's one rule keeps
+  them together.
+- **History** (`History`): safer, no visit is recorded; looser, each is
+  appended to `history.toml` (D168; `main.md`, `committed`).
+
+What isn't a member: the pages loading again at a flip, which follows
+from each web page's view taking its rules once, as it is made (D154);
+the local-network guard (D133), in force whatever the switch; and our
+own views, which the switch never touches.
+
+Each member's setting (`Link`) is one of three: it follows the switch
+(the default), or is fixed at its safer form, or at its looser one,
+whatever the switch says. A new member, with its safer and looser forms,
+joins the set following the switch.
+
+The one open question within the principle (the Human's, 2026-11-25) is
+whether a member that doesn't follow the switch is fixed at one form,
+as here, or has a form of its own for each side of the switch. Those
+four pairs are this setting's three and one more (safer while trusted,
+looser while untrusted), so a fourth value would add it with no change
+to the file's format.
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Member {
+    Blocking,
+    SiteData,
+    History,
+}
+
+pub const MEMBERS: [Member; 3] = [Member::Blocking, Member::SiteData, Member::History];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Link {
+    #[default]
+    #[serde(rename = "follow-trust")]
+    Follows,
+    #[serde(rename = "always-safer")]
+    Safer,
+    #[serde(rename = "always-looser")]
+    Looser,
+}
+
+impl Link {
+    pub fn looser(self, trusted: bool) -> bool {
+        match self {
+            Link::Follows => trusted,
+            Link::Safer => false,
+            Link::Looser => true,
+        }
+    }
+}
+```
+
+`TrustLinks` is every member's setting. `looser` says which form a
+member takes now, given the switch. Blocking and site data are each
+given to a web page's view once, as it is made, and never changed in a
+living view (D154), so a change to either applies to the pages on screen
+only by their loading again in new views, as at a flip; the history's
+applies from the next visit on (`Member::applies_live`). `views_differ`
+says whether a change of the settings, from `self` to `to`, with the
+switch at `trusted`, changes what a web page's view made now would take:
+main then ends every web page, as a flip does, and only then. With no
+block lists installed yet (`lists` false: a first launch before its
+download) a view takes none either way, so blocking's form changes
+nothing a view takes; once a set comes into force it is swapped into
+every living view that blocks by then (`main.md`, `refresh_blocking`),
+which a view made while it didn't has no lists to lose.
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TrustLinks {
+    pub blocking: Link,
+    pub site_data: Link,
+    pub history: Link,
+}
+
+impl Member {
+    pub fn key(self) -> &'static str {
+        match self {
+            Member::Blocking => "blocking",
+            Member::SiteData => "site-data",
+            Member::History => "history",
+        }
+    }
+
+    pub fn applies_live(self) -> bool {
+        self == Member::History
+    }
+}
+
+impl TrustLinks {
+    pub fn get(&self, member: Member) -> Link {
+        match member {
+            Member::Blocking => self.blocking,
+            Member::SiteData => self.site_data,
+            Member::History => self.history,
+        }
+    }
+
+    pub fn with(mut self, member: Member, link: Link) -> TrustLinks {
+        match member {
+            Member::Blocking => self.blocking = link,
+            Member::SiteData => self.site_data = link,
+            Member::History => self.history = link,
+        }
+        self
+    }
+
+    pub fn looser(&self, member: Member, trusted: bool) -> bool {
+        self.get(member).looser(trusted)
+    }
+
+    pub fn views_differ(&self, to: &TrustLinks, trusted: bool, lists: bool) -> bool {
+        MEMBERS
+            .into_iter()
+            .filter(|&m| !m.applies_live() && (lists || m != Member::Blocking))
+            .any(|m| self.looser(m, trusted) != to.looser(m, trusted))
     }
 }
 ```
@@ -5834,7 +6014,10 @@ impl Default for Settings {
 The file is TOML, as `navigator.toml` is, with its format's version first
 (D31's way), then every setting, each as one line a user can read and
 edit by hand: `home` and `downloads` as text (empty for the default),
-`zoom` as a number, `option-as-meta` as `true` or `false`. A folder is
+`zoom` as a number, `option-as-meta` as `true` or `false`, then a table,
+`[trust]`, with a line for each member, by its key (`blocking`,
+`site-data`, `history`), whose value is its setting: `"follow-trust"`,
+`"always-safer"` or `"always-looser"`. A folder is
 written as its path's text; one whose path isn't valid UTF-8 is never
 chosen (`main.md`, "The settings"), so none is lost here.
 
@@ -5849,13 +6032,16 @@ struct SettingsText<'a> {
     zoom: f64,
     #[serde(rename = "option-as-meta")]
     option_as_meta: bool,
+    trust: std::collections::BTreeMap<&'static str, Link>,
 }
 
 impl Settings {
     pub fn to_toml(&self) -> String {
         let downloads = self.downloads.as_deref().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
-        let text = SettingsText { version: SETTINGS_VERSION, home: &self.home, downloads, zoom: self.zoom, option_as_meta: self.option_as_meta };
-        toml::to_string(&text).expect("the settings are strings, a number and a flag")
+        let trust = MEMBERS.into_iter().map(|m| (m.key(), self.trust.get(m))).collect();
+        let text =
+            SettingsText { version: SETTINGS_VERSION, home: &self.home, downloads, zoom: self.zoom, option_as_meta: self.option_as_meta, trust };
+        toml::to_string(&text).expect("the settings are strings, a number, a flag and a table of strings")
     }
 }
 ```
@@ -5880,6 +6066,12 @@ found, one line each, naming its key:
   of the wrong type. A key missing is its default, unreported (a
   file from before a setting existed). A key the format doesn't have is
   reported, and changes nothing.
+- `[trust]` is read line by line in the same way (`read_trust`): a
+  member's setting that isn't one of the three is "follow-trust", and a
+  key that isn't a member is reported, each as `trust.<key>`. A file
+  from before the members existed has no table, and every member follows
+  the switch; `trust` that isn't a table is reported, and every member
+  follows it too.
 
 A downloads folder edited by hand is checked as one chosen is (review
 round 1), unless it is not found: only that, the system's own "not
@@ -5912,6 +6104,11 @@ impl Settings {
         for (key, value) in &table {
             let why = match (key.as_str(), value) {
                 ("version", _) => None,
+                ("trust", toml::Value::Table(t)) => {
+                    s.trust = read_trust(t, &mut problems);
+                    None
+                }
+                ("trust", _) => Some("not a table".to_string()),
                 ("home", toml::Value::String(h)) => match home_setting(h, loads_folders) {
                     Ok(h) => {
                         s.home = h;
@@ -5955,6 +6152,25 @@ impl Settings {
         }
         (s, problems)
     }
+}
+```
+
+`read_trust` reads the `[trust]` table: each member's setting, and a
+problem for each line it can't use.
+
+```rust
+fn read_trust(table: &toml::Table, problems: &mut Vec<String>) -> TrustLinks {
+    let mut links = TrustLinks::default();
+    for (key, value) in table {
+        let member = MEMBERS.into_iter().find(|m| m.key() == key);
+        let link = value.clone().try_into::<Link>();
+        match (member, link) {
+            (Some(m), Ok(link)) => links = links.with(m, link),
+            (Some(_), Err(_)) => problems.push(format!("trust.{key} ({value} isn't follow-trust, always-safer or always-looser)")),
+            (None, _) => problems.push(format!("trust.{key} (not a member of the trust switch this browser has)")),
+        }
+    }
+    links
 }
 ```
 
@@ -6190,9 +6406,14 @@ address typed (any text: main checks it, `home_setting`), a default zoom
 chosen (one of the levels only: another is dropped as the message is
 read, `zoom_step`), Option as Meta turned on or off, Choose… pressed for
 the downloads folder (the folder comes from the system's chooser, never
-from the page), and Check for updates now. It names nothing else: there
-is one Settings window, and main knows it by the view the message came
-through.
+from the page), Check for updates now, and a member of the trust
+switch set (`trust`: a member and its setting, each only one of those
+this browser has, `Member` and `Link`, or the message is dropped as it
+is read). It names nothing else: there is one Settings window, and main
+knows it by the view the message came through. Only the Settings
+window's view has a bridge for these messages (`wrapper/mod.md`,
+"Trusted views"); a web page has none, so no page can fix a member at
+its looser form.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -6205,6 +6426,7 @@ pub enum SettingsMessage {
     OptionAsMeta { on: bool },
     ChooseDownloads {},
     CheckLists {},
+    Trust { member: Member, link: Link },
 }
 
 pub fn parse_settings(raw: &str) -> Option<SettingsMessage> {
@@ -6264,9 +6486,11 @@ chosen), the zoom's levels for its list, whether Option as Meta is shown
 the Unix epoch, which the page writes in the user's own way, or none
 before a first download) and whether a check is under way, and a notice,
 with the setting it is about (`home` or `downloads`): why what the user
-set was refused; and whether the window is open (`open`), so that it puts
-an unfinished Home address back as it closes, whatever closed it. Every field is a string, a number or a flag, so it
-always serializes.
+set was refused; whether the window is open (`open`), so that it puts
+an unfinished Home address back as it closes, whatever closed it; and
+each member of the trust switch with its setting (`trust`, in `MEMBERS`'
+order, each a pair of keys). Every field is a string, a number, a flag
+or a list of them, so it always serializes.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -6283,6 +6507,7 @@ pub struct SettingsState {
     pub checking: bool,
     pub notice: String,
     pub notice_for: String,
+    pub trust: Vec<(Member, Link)>,
 }
 ```
 

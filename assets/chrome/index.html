@@ -276,7 +276,9 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     // The trust switch (D154): it never hides and is never greyed out.
     const shield = $("shield"), trusted = state.trusted;
     shield.setAttribute("aria-pressed", String(trusted));
-    const label = trusted ? "Trusted: click to block again" : "Blocking: click to trust the web";
+    // Its words are Rust's (ui.md, shield_label): they say so while a
+    // member of the switch is fixed in Settings.
+    const label = state.shield;
     shield.setAttribute("aria-label", label);
     shield.title = label;
     // The star (M6 T16): it says what a click will do, as the menu item does.

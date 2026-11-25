@@ -456,10 +456,13 @@ can't be reached. So what building a content view takes is kept apart, in
   `Browser::adopt` takes;
 - `saved`, the store trusted pages keep their site data in, saved in the
   data folder (`wrapper::SavedStore`, D167, under "Trust");
-- `trusted`, the trust switch (D154, under "Trust"), and `lists`, the
-  block lists' rules in force (under "Block lists"), shared with the
-  browser's own, so that every content view, a new page's too, takes its
-  rules from the switch as it is made (`Maker::content_view`);
+- `trusted`, the trust switch (D154, under "Trust"), `links`, what the
+  user set for each behaviour it switches (`ui::TrustLinks`, the
+  settings' `trust`, kept the same as the UI's by `change_settings`), and
+  `lists`, the block lists' rules in force (under "Block lists"), shared
+  with the browser's own, so that every content view, a new page's too,
+  takes its rules from the switch and the settings as it is made
+  (`Maker::content_view`);
 - `stores`, every rule store that governs a living web view (`Store`,
   under "Block lists"), held weakly, for the swap of a newer set, and
   `governing`, the store that governs each page's view, by page id, held
@@ -479,6 +482,7 @@ struct Maker {
     born: Rc<RefCell<Vec<Born>>>,
     saved: Rc<wrapper::SavedStore>,
     trusted: Rc<std::cell::Cell<bool>>,
+    links: Rc<std::cell::Cell<ui::TrustLinks>>,
     lists: Rc<RefCell<Option<Rc<RuleSet>>>>,
     stores: Rc<RefCell<Vec<std::rc::Weak<Store>>>>,
     governing: Rc<RefCell<HashMap<String, std::rc::Weak<Store>>>>,
@@ -643,10 +647,11 @@ are the UI's from the start (`ui::Ui::start_with`), and the downloads
 folder they name is given to the download hooks
 (`wrapper::set_downloads_folder`) before any page can download. The
 store trusted pages keep their site data in (`wrapper::SavedStore`) is
-named here, in the data folder, and made only when a trusted page or a
-clear first needs it, so a run that is never trusted writes nothing of
-it. The
+named here, in the data folder, and made only when a page that keeps its
+site data or a clear first needs it, so a run that never keeps any
+writes nothing of it. The
 trust switch starts untrusted, at every launch: it is never stored (D154).
+What it switches is the settings' (`trust`), read with them.
 The container is told to send the browser's
 commands from their keys to the event loop (`Container::on_command`; on
 Linux, "The browser's commands"). Then
@@ -756,6 +761,7 @@ impl Browser {
             born: Rc::default(),
             saved: Rc::new(wrapper::SavedStore::new(&data, &downloads)),
             trusted: Rc::new(std::cell::Cell::new(false)),
+            links: Rc::new(std::cell::Cell::new(ui.settings.trust)),
             lists: lists.installed.clone(),
             stores: Rc::default(),
             governing: Rc::default(),
@@ -841,9 +847,12 @@ folder. If the system gives no data folder (`dirs::data_dir`, which fails
 only without a home folder), the folder is the same name in the current
 folder, and nothing is moved: an old folder there isn't known to be the
 user's. The integration tests set `MAKO_DATA_DIR` so that each run starts
-from a folder of its own. Untrusted pages keep nothing there (D46);
-trusted pages keep their site data there on Linux (`web-data`, D167), and
-their visits (`history.toml`, D168).
+from a folder of its own. What is kept there follows the trust switch's
+members (under "Trust"): a page whose site data is kept (by default, a
+trusted one) keeps it there on Linux (`web-data`, D167), and a visit
+made while the history records (by default, a trusted one) is appended
+there (`history.toml`, D168); a page whose site data isn't kept keeps
+nothing there (D46).
 
 `data_dir` gives the folder, and the notice for the pane if the folder
 from before the name couldn't be moved (below).
@@ -1925,7 +1934,13 @@ sending nothing: when the window loses the keyboard (`window`), and when
 the user acts anywhere but the pane (`elsewhere`, `acts_elsewhere`): a
 message from the bar but its page saying it is ready, a command (a key
 or a menu item), a press in the bar, the find bar, a divider or a view,
-or a drop on the bar. A press in the pane can't go on while the user
+or a drop on the bar; and a setting changed in the Settings window
+(`handle_settings`, any of its messages but its page saying it is ready
+and a key it passes on, ended there so the test hooks' `settings` step
+ends it too). There the drag is ended first and what it left shown is
+built only after the setting is taken, so a Trust setting that ends
+every web page (`change_settings`) builds each page once, with the new
+setting, never first with the old. A press in the pane can't go on while the user
 acts elsewhere, so this bounds a press or a drag whose end the pane never
 sent (a lost `end-press`) by the user's next action, with no timer.
 
@@ -2227,8 +2242,8 @@ nothing. An address the page changed while it loaded is shown only once
 the load finishes (see `shown_url`), so `finished` records it then. The
 cookie probe, a test hook, runs when a load finishes. Each commit is a
 page load, and a trigger of the block lists' check (D150, `check_lists`).
-Each commit is told to the history, with the switch and the time (under
-"Trust").
+Each commit is told to the history, with whether it records
+(`Maker::looser` of the history, under "Trust") and the time.
 
 ```rust
 impl Browser {
@@ -2247,7 +2262,7 @@ impl Browser {
     fn committed(&mut self, id: &str, user: bool, url: &str) {
         self.loads.insert(id.to_string());
         let other_site = self.ui.rows.page(id).is_some_and(|p| !ui::same_site(&p.url, url));
-        let appended = self.history.commit(id, url, self.maker.trusted.get(), visit_time());
+        let appended = self.history.commit(id, url, self.maker.looser(ui::Member::History), visit_time());
         self.appended(id, appended);
         self.from_launcher.remove(id);
         let cleared = self.commit_clears(id);
@@ -3271,6 +3286,8 @@ its state after (`push_settings`):
   does. Logged as the updater's round is (`blocklist-update`), with the
   trigger `settings`. While a round is under way it asks nothing more
   (D153), and the window says a check is under way until it ends.
+- **Trust**: a member of the trust switch linked to it or fixed
+  (`change_settings`, which applies it).
 
 ```rust
 impl Browser {
@@ -3279,6 +3296,10 @@ impl Browser {
         testlog::event!("settings-message", { "message": format!("{message:?}") });
         if !matches!(message, M::Key { .. }) {
             self.settings_notice = Default::default();
+        }
+        let drag_ended = !matches!(message, M::Key { .. } | M::Ready {}) && self.ui.end_drag_here();
+        if drag_ended {
+            testlog::event!("drag-ended-here", { "cause": "elsewhere" });
         }
         match message {
             M::Key { key, ctrl, shift, alt, meta } => {
@@ -3300,6 +3321,12 @@ impl Browser {
             M::OptionAsMeta { on } => self.change_settings(ui::Settings { option_as_meta: on, ..self.ui.settings.clone() }),
             M::ChooseDownloads {} => self.choose_downloads(),
             M::CheckLists {} => self.check_lists_now(),
+            M::Trust { member, link } => {
+                self.change_settings(ui::Settings { trust: self.ui.settings.trust.with(member, link), ..self.ui.settings.clone() })
+            }
+        }
+        if drag_ended {
+            self.apply_for(false);
         }
         self.push_settings();
     }
@@ -3320,11 +3347,34 @@ Option key, and the file is written (`ui::SettingsFile::save`, logged as
 failed save of the navigator is). The bar and the menus follow, since
 Home and Actual Size depend on the settings (`push_bar`).
 
+A change of the trust switch's members is given to `Maker` (`links`) and
+logged (`trust-links`, each member's setting and whether it is looser
+now). The history's applies from the next visit. Blocking and site data
+are each given to a web page's view once, as it is made (D154), so a
+change that alters what a view made now takes, with the switch as it is
+(`ui::TrustLinks::views_differ`), ends every web page as a flip does
+(`end_web_pages`), after the file is written: the pages on screen load
+again in views made with the new settings, and every other row waits
+unloaded until it is selected. A change that alters nothing for the
+switch as it is (fixing site data at its safer form while untrusted)
+ends nothing, and takes effect at the next flip; so does a change of
+blocking while no lists are installed (the first launch before they
+are), since no view has any to take or lose. So every living web
+view always has the forms a view made now would get, which
+`refresh_blocking` and the shared stores rely on. The Settings window
+says so beside the members.
+
 ```rust
 impl Browser {
     fn change_settings(&mut self, new: ui::Settings) {
         let was = self.ui.settings.clone();
         self.ui.set_settings(new);
+        let trust = self.ui.settings.trust;
+        let ends = was.trust.views_differ(&trust, self.maker.trusted.get(), self.maker.lists.borrow().is_some());
+        if trust != was.trust {
+            self.maker.links.set(trust);
+            testlog::event!("trust-links", { "members": trust_log(&trust, self.maker.trusted.get()), "ends_pages": ends });
+        }
         if self.ui.settings.downloads != was.downloads {
             wrapper::set_downloads_folder(self.ui.settings.downloads.clone());
         }
@@ -3343,8 +3393,24 @@ impl Browser {
                 }
             }
         }
+        if ends {
+            self.end_web_pages(false);
+        }
         self.push_bar("");
     }
+}
+```
+
+`trust_log` is the members as `trust-links` logs them: by key, each
+with its setting and whether it takes its looser form now.
+
+```rust
+fn trust_log(trust: &ui::TrustLinks, trusted: bool) -> serde_json::Value {
+    ui::MEMBERS
+        .into_iter()
+        .map(|m| (m.key().to_string(), serde_json::json!({ "link": trust.get(m), "looser": trust.looser(m, trusted) })))
+        .collect::<serde_json::Map<_, _>>()
+        .into()
 }
 ```
 
@@ -3471,7 +3537,8 @@ its list, so it is current when it opens: the settings, the folder downloads go 
 is shown (the Mac only), when the block lists last updated (the older of
 the two lists' last good checks, a download or a 304, so the time both
 were known current; none until both have one) and whether a round is
-under way, and the window's notice. While the folder chosen isn't there
+under way, the window's notice, and each member of the trust switch with
+its setting. While the folder chosen isn't there
 (a drive unplugged since), and nothing else is to be said, the notice
 says so, and where downloads go meanwhile (review round 1): the window
 doesn't only show the system's folder as if it were the choice. It is
@@ -3495,6 +3562,7 @@ impl Browser {
             checking: !matches!(self.lists.stage, Stage::Idle),
             notice_for: notice.0.clone(),
             notice: notice.1.clone(),
+            trust: ui::MEMBERS.into_iter().map(|m| (m, s.trust.get(m))).collect(),
         };
         let mut state = state;
         if let Some(chosen) = s.downloads.as_ref().filter(|d| !d.is_dir() && notice.1.is_empty()) {
@@ -3510,7 +3578,7 @@ impl Browser {
             {
                 "open": open, "home": state.home, "downloads": state.downloads, "zoom": state.zoom,
                 "option_as_meta": state.option_as_meta, "lists_updated": state.lists_updated,
-                "checking": state.checking, "notice": state.notice,
+                "checking": state.checking, "notice": state.notice, "trust": state.trust,
             },
         );
         let json = serde_json::to_string(&state).expect("the settings' state serializes");
@@ -3704,20 +3772,25 @@ checked again here, only by the engine's navigation hook, like any other
 navigation (see "Loading what the user asked for"). The content view is
 built by `wrapper::build_content_view`. Before it loads anything it is
 hardened (`wrapper::harden_content_view`) and given the content rules: the
-local-network guard's, and, while the browser is untrusted, the block
-lists' in force (D154; "Block lists"), which only a newer set of lists
-replaces (`refresh_blocking`). The guard's go to the view's own rule store
+local-network guard's, and, while blocking takes its safer form (by
+default, while untrusted), the block lists' in force (D154; "Block lists"), which only a newer set of lists
+replaces (`refresh_blocking`); the lists are a member of the switch, so
+"while untrusted" is while blocking takes its safer form
+(`Maker::blocking`). The guard's go to the view's own rule store
 (`wrapper::rule_store`), as the lists' go to the store that governs it; a
-view with no rule store of its own is not used. The view is told the
-switch as it is made, which it keeps for its life (its sign-in
-passwords are kept apart by it; `wrapper::build_content_view`). `content_view` returns the
+view with no rule store of its own is not used. The view is told, as
+it is made, whether it keeps its site data (`kept`: the site-data
+member's form, `Maker::keeps`), which it keeps for its life (its sign-in
+passwords are kept apart by it; the wrapper calls it the view's trust,
+`wrapper::build_content_view`). `content_view` returns the
 view with the rule store that governs it (`Maker::store_for`). Content views are built by
 `Maker` (above), a new page's too (`opener`, under "New pages"), and
 `maker.gen` hands out the generations. The view's site data is kept as
-the switch says (D167, `wrapper::build_content_view`): trusted, in the
-saved store all trusted pages share (`saved`); untrusted, in a store of
-its own in memory (D46), whose end a test-hooks build logs
-(`watch_store`, under "Test hooks"); a new page's, in its opener's.
+the site-data member says (D167, `wrapper::build_content_view`): looser
+(by default, trusted), in the saved store all such pages share
+(`saved`); safer (by default, untrusted), in a store of its own in
+memory (D46), whose end a test-hooks build logs (`watch_store`, under
+"Test hooks"); a new page's, in its opener's.
 
 ```rust
 impl Browser {
@@ -3759,8 +3832,8 @@ impl Maker {
         opener: Option<(&str, &NewWindowFeatures)>,
     ) -> Option<(WebView, Rc<Store>)> {
         let features = opener.map(|(_, f)| f);
-        let trusted = self.trusted.get();
-        let view = match wrapper::build_content_view(&self.container, to, nav.clone(), &self.downloads, &self.saved, features, self.new_window(id), trusted) {
+        let kept = self.keeps();
+        let view = match wrapper::build_content_view(&self.container, to, nav.clone(), &self.downloads, &self.saved, features, self.new_window(id), kept) {
             Ok(v) => v,
             Err(e) => {
                 open_failed(id, "content view failed", e);
@@ -3769,7 +3842,7 @@ impl Maker {
         };
         wrapper::harden_content_view(&view);
         mock_capture(&view);
-        if !trusted && opener.is_none() {
+        if !kept && opener.is_none() {
             watch_store(&view, id);
         }
         let own = match wrapper::rule_store(&view) {
@@ -3806,18 +3879,19 @@ takes off wry's own answer to a close.
 
 The icon watch (`wrapper::watch_icon`, D170) sends `Icon` with the view's
 key whenever the page's icon changes, as the bytes of a PNG or none. The
-view is given its trust, which the switch had as it was made (a flip ends
-every web page, so it is still the switch's), and the browser's `icons`.
+watch is given whether the page keeps its site data (`Maker::keeps`,
+the same as its view was made with: a flip, or a change of the setting
+that changes it, ends every web page), and the browser's `icons`.
 The engine fetches the icon as one of the page's images, with the page's
-block lists and its trust's store; an untrusted page's icon is kept only
-in memory, in the pane's state (`ui::Ui::set_icon`), until the page's view
-ends (`stop`).
+block lists and its store; the icon of a page that keeps nothing is kept
+only in memory, in the pane's state (`ui::Ui::set_icon`), until the
+page's view ends (`stop`).
 
 ```rust
 impl Browser {
     fn icon_watch(&self, view: &WebView, to: &wrapper::ViewSender) -> wrapper::IconWatch {
         let to = to.clone();
-        wrapper::watch_icon(view, self.maker.trusted.get(), &self.icons, move |png| to.send(ViewEvent::Icon(png)))
+        wrapper::watch_icon(view, self.maker.keeps(), &self.icons, move |png| to.send(ViewEvent::Icon(png)))
     }
 }
 ```
@@ -5196,6 +5270,7 @@ impl Browser {
                 "loading": state.loading, "empty": state.empty_page, "refused": state.refused, "seq": seq,
                 "starrable": state.starrable, "starred": state.starred,
                 "trust": if state.trusted { "trusted" } else { "untrusted" },
+                "shield": state.shield,
             },
         );
         update_bar(&self.bar, &format!("window.mako && window.mako.update({json});"), seq);
@@ -5407,13 +5482,37 @@ Trust is one switch for the whole open web, levels 2 and 3 (D154), shown
 by the shield, a button of the bar right of the address field (D171),
 whose click sends `toggle-trust`. The browser starts untrusted at every launch, and
 the switch is never stored. Each web page's view takes its rules from the
-switch once, when it is made (`Maker::content_view`): untrusted, the block
-lists' rules in force alongside the local-network guard's; trusted, the
-guard's only. No trust change happens inside a living view. The one change
-inside a living view is a newer set of lists, swapped into every living
-untrusted view (`refresh_blocking`, under "Block lists").
+switch once, when it is made (`Maker::content_view`). No trust change
+happens inside a living view. The one change inside a living view is a
+newer set of lists, swapped into every living view that blocks
+(`refresh_blocking`, under "Block lists").
 
-So `toggle_trust` flips the switch, logs it, and ends every web page:
+The switch owns no behaviour itself: it switches its members (blocking,
+site data, history; `ui::TrustLinks`), each to its safer form while
+untrusted and its looser one while trusted, unless the user fixed it in
+Settings (the Trust section). `Maker::looser` is the form a member takes
+now, from the switch and the settings, and `keeps` the site data's:
+whether a web page's view made now keeps its site data in the saved
+store.
+
+```rust
+impl Maker {
+    fn looser(&self, member: ui::Member) -> bool {
+        self.links.get().looser(member, self.trusted.get())
+    }
+
+    fn keeps(&self) -> bool {
+        self.looser(ui::Member::SiteData)
+    }
+}
+```
+
+So `toggle_trust` flips the switch, logs it, and ends every web page
+(`end_web_pages`), whatever the members' settings: every page loads
+again, so what holds for a flip holds with every member fixed too.
+`end_web_pages` ends them, and gives the focused page the keyboard
+(`keyboard`) after a flip, the shield being in the browser's window, but
+not after a change in the Settings window, which keeps it:
 each web page is ended in the engine at once (`wrapper::end_page`; on
 Linux its web process is ended, since a dropped view's page runs on until
 its process handles the close; on macOS WebKit has no public call for it,
@@ -5426,7 +5525,7 @@ may still ask for requests for a moment after the flip. At M5's Mac
 session of 2026-11-22 (`docs/plans/M5-mac-sessions.md`) the flood page's
 requests stopped when its row closed, and flipped views were freed within
 about 60 ms. Q33 still open: how many requests a page asks for in that
-moment wasn't counted. Then the event loop's `apply` gives each
+moment wasn't counted. Then `apply_for` gives each
 page on screen a new view at once, loading the page's address as the navigator holds it; every
 other row waits unloaded until it is selected, as any row without a view
 does. Every web view goes together, so a pop-up and its opener, which
@@ -5444,6 +5543,10 @@ impl Browser {
         let trusted = !self.maker.trusted.get();
         self.maker.trusted.set(trusted);
         testlog::event!("trust-changed", { "trusted": trusted });
+        self.end_web_pages(true);
+    }
+
+    fn end_web_pages(&mut self, keyboard: bool) {
         self.take_born();
         let pages: Vec<String> =
             self.running.iter().filter(|(_, r)| matches!(r, Running::Page(_))).map(|(id, _)| id.clone()).collect();
@@ -5455,14 +5558,17 @@ impl Browser {
         for id in pages {
             self.stop(&id);
         }
-        self.apply();
+        self.apply_for(keyboard);
     }
 }
 ```
 
 ### What trusted mode keeps
 
-The switch also decides what a page keeps (D167, D168). Untrusted, each
+The switch also decides what a page keeps (D167, D168), through the
+site-data and history members; below, "untrusted" and "trusted" are
+their safer and looser forms, which the switch gives them unless the
+user fixed them. Untrusted, each
 web page's view keeps its site data in a store of its own, in memory
 (D46), and a page it opens shares it (D126). The store goes with the last
 view that holds it, so an untrusted page's cookies go at the first of
@@ -5488,10 +5594,11 @@ share theirs: a sign-in one trusted page answers is kept for the session,
 and is there for other trusted pages of the same site (ruled fine, the
 coordinator, 2026-11-23: that is the trusted store's meaning).
 
-While trusted, each visit is appended to the history (`ui::History`,
-D168): main tells it of every commit of a web page's view with the
-switch and the time (`visit_time`), of every title, and of the end of
-every view; untrusted visits are never written. What it wrote
+While the history records (by default, while trusted), each visit is
+appended to it (`ui::History`, D168): main tells it of every commit of a
+web page's view with whether it records (`Maker::looser`) and the time
+(`visit_time`), of every title, and of the end of every view; a visit
+made while it doesn't record is never written. What it wrote
 is logged (`history-visit`), and an append that failed is reported on
 standard error and in the test log, and the first failure of a run in the
 pane, as a failed save of the navigator is.
@@ -5532,8 +5639,10 @@ Clear Browsing Data… (D180) clears any of three things, each on its own:
 the history, the cookies and site data (together, with the sign-ins
 remembered for the session but not HSTS: the coordinator's rulings,
 2026-11-23; `wrapper::WebData`), or the cache.
-Untrusted pages keep nothing on disk, so each clears what trusted pages
-kept. `clear_history` removes the
+Each clears what was kept on disk: by default only trusted pages keep
+anything, but the Trust settings can keep an untrusted page's site data
+or visits too, and those are in the same saved store and history, so
+they are cleared alike (the popup's panel says so). `clear_history` removes the
 history's file (`ui::History::clear`), and the trusted pages' kept icons
 with it (`wrapper::SavedStore::forget_icons`, D170): they too say which
 sites were visited, and Chrome drops favicons with the history (the
@@ -5574,8 +5683,9 @@ impl Browser {
 
 ## Block lists
 
-The browser blocks ads and trackers while it is untrusted (D154) with
-EasyList and EasyPrivacy, enforced by WebKit (D102, D103, D107). The lists
+The browser blocks ads and trackers while blocking takes its safer form
+(by default, while untrusted: D154; the blocking member of the trust
+switch, under "Trust") with EasyList and EasyPrivacy, enforced by WebKit (D102, D103, D107). The lists
 are downloaded by the browser itself, with the system's networking
 (`wrapper::fetch`), converted to WebKit's rules by the converter
 (`viewer::blocklist`, `blocklist.md`), and compiled by WebKit in a helper
@@ -5600,7 +5710,7 @@ it, so the next launch loads it from the store before any page loads, and
 blocks from its first page. A first launch has nothing kept: the lists
 are downloaded at once, and pages load unblocked by them until the first
 set is ready (D103's known risk); from then on they are blocked, living
-untrusted pages included (D154).
+pages that block included (D154; by default, the untrusted ones).
 
 The lists stay current by checking with their server (D103, D150, "When
 the lists are checked", below): at launch and on waking (the lifecycle
@@ -5641,7 +5751,8 @@ added none.
 
 - `dir`, the `block-lists` folder;
 - `installed`, the compiled rules in force, if any, shared with `Maker`,
-  which gives them to every content view made while untrusted, and
+  which gives them to every content view made while blocking takes its
+  safer form (by default, untrusted), and
   swapped into the living ones (`refresh_blocking`);
 - `kept`, what `installed.toml` names: the number of the set in force (or
   of the last one kept, if the store couldn't load it at launch), its rule
@@ -5976,13 +6087,14 @@ fn delete_other_texts(dir: &Path, keep: Option<u64>) {
 ### Each page's view
 
 `blocking` is the block lists' rules a content view made now takes
-(`content_view`): none while the browser is trusted (D154) or before any
-lists are ready, and the rules in force otherwise.
+(`content_view`): none while blocking takes its looser form (by
+default, trusted; D154) or before any lists are ready, and the rules in
+force otherwise.
 
 ```rust
 impl Maker {
     fn blocking(&self) -> Option<Rc<RuleSet>> {
-        if self.trusted.get() { None } else { self.lists.borrow().clone() }
+        if self.looser(ui::Member::Blocking) { None } else { self.lists.borrow().clone() }
     }
 }
 ```
@@ -6031,9 +6143,10 @@ impl Maker {
 `refresh_blocking` swaps the set in force into every store that governs a
 living web view, a closed opener's that still governs a page it opened
 included, when a newer set comes into force (D154's one change inside a
-living view). It does nothing while the browser is trusted: every living
-web view was then made trusted (a flip ends every web page), and is left
-alone, as our own views always are. A view made before the first set had
+living view). It does nothing while blocking takes its looser form: every
+living web view was then made without the lists (a flip, and a change of
+the blocking setting that changes its form, ends every web page), and is
+left alone, as our own views always are. A view made before the first set had
 none, and is blocked from its next request. In each store the new set is
 added before the old is taken off, so blocking never lifts: every list of
 the new set is added (`RuleSet::add_to`), then every list of the old is
@@ -6587,8 +6700,9 @@ goes with hiding from another. First its texts are kept in
 its own folder, with their checks (`keep_texts`). Then it is written to
 `installed.toml` (through a new file renamed over the old, so a crash
 leaves one or the other), and becomes the rules every content view made
-from then on takes while the browser is untrusted (`Maker::blocking`), and
-is swapped into every living untrusted view (`refresh_blocking`, D154).
+from then on takes while blocking takes its safer form (by default,
+untrusted; `Maker::blocking`), and is swapped into every living view that
+blocks (`refresh_blocking`, D154).
 Then every other compiled list is removed from the store (`sweep_store`),
 the set it replaced and anything else, and the old set's texts, and the
 new set is logged, with each list's rule count. If `installed.toml`
@@ -7362,6 +7476,7 @@ fn log_rects(view: &WebView, event: &'static str, label: String, at: Option<Rect
                       rect: [r.x + {dx}, r.y + {dy}, r.width, r.height], visible: seen, \
                       pressed: el.getAttribute('aria-pressed'), current: el.getAttribute('aria-current'), \
                       busy: el.getAttribute('aria-busy'), over: el.dataset.over || null, \
+                      label: el.getAttribute('aria-label'), title: el.getAttribute('title'), \
                       tag: el.tagName.toLowerCase(), \
                       disabled: el.disabled === true, checked: el.checked === true, \
                       focused: el === document.activeElement, \

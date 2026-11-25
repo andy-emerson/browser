@@ -5332,6 +5332,41 @@ fn a_card_only_says_it_is_ready() {
 `bar_of` is the bar's state with `selected` selected (or nothing) and the
 page as given, from a fresh `Ui`, so nothing was sent before.
 
+The shield's words say what a click does, and, while any member of the
+trust switch is fixed in Settings, that some are, naming the switch
+rather than blocking (which a fixed member may not do); with every
+member following they are as before. The bar's state carries them from
+the UI's settings, and a fix sends the bar a new state. This fails if
+the shield claims blocking or the switch's whole say while a member is
+fixed, or a fix doesn't reach the bar.
+
+```rust
+#[test]
+fn the_shield_says_when_a_member_is_fixed() {
+    assert_eq!(shield_label(false, false), "Blocking: click to trust the web");
+    assert_eq!(shield_label(true, false), "Trusted: click to block again");
+    for trusted in [false, true] {
+        let fixed = shield_label(trusted, true);
+        assert!(fixed.ends_with("Some trust settings are fixed in Settings"), "{fixed}");
+        assert!(!fixed.contains("lock"), "no claim of blocking: {fixed}");
+        assert!(fixed.starts_with(if trusted { "Trusted:" } else { "Untrusted:" }), "{fixed}");
+    }
+    let mut ui = sample_ui();
+    let first = ui.bar(BarPage::default(), false, "").expect("the first state is sent");
+    assert_eq!(first.shield, shield_label(false, false));
+    for member in MEMBERS {
+        for link in [Link::Safer, Link::Looser] {
+            ui.set_settings(Settings { trust: TrustLinks::default().with(member, link), ..ui.settings.clone() });
+            let fixed = ui.bar(BarPage::default(), true, "").expect("a fix is a new state");
+            assert_eq!((fixed.shield, fixed.trusted), (shield_label(true, true), true), "{member:?} {link:?}");
+            ui.set_settings(Settings { trust: TrustLinks::default(), ..ui.settings.clone() });
+            let back = ui.bar(BarPage::default(), true, "").expect("following again is a new state");
+            assert_eq!(back.shield, shield_label(true, false));
+        }
+    }
+}
+```
+
 ```rust
 fn bar_of(selected: Option<&str>, page: BarPage) -> ChromeState {
     let mut ui = sample_ui();
@@ -10169,6 +10204,7 @@ fn the_settings_default_and_survive_their_file() {
         downloads: Some(somewhere.clone()),
         zoom: 1.25,
         option_as_meta: true,
+        trust: TrustLinks { blocking: Link::Looser, site_data: Link::Safer, history: Link::Follows },
     };
     let text = set.to_toml();
     for key in ["home", "downloads", "zoom", "option-as-meta"] {
@@ -10180,7 +10216,149 @@ fn the_settings_default_and_survive_their_file() {
     assert_eq!(read.zoom, set.zoom);
     assert_eq!(read.downloads, set.downloads);
     assert!(read.option_as_meta);
+    assert_eq!(read.trust, set.trust);
     let _ = std::fs::remove_dir_all(&somewhere);
+}
+```
+
+### The trust switch's members
+
+Each member of the trust switch (`Member`: blocking, site data,
+history) takes its looser form while trusted and its safer one while
+untrusted when it follows the switch (the default), and the one form it
+is fixed at otherwise, whatever the switch (`Link`, `TrustLinks::looser`).
+This fails if a fixed member follows the switch, a following one
+doesn't, or a member answers for another.
+
+```rust
+#[test]
+fn each_member_takes_the_form_its_setting_gives_for_each_side_of_the_switch() {
+    assert_eq!(MEMBERS, [Member::Blocking, Member::SiteData, Member::History]);
+    assert_eq!(TrustLinks::default(), TrustLinks { blocking: Link::Follows, site_data: Link::Follows, history: Link::Follows });
+    for member in MEMBERS {
+        for (link, untrusted, trusted) in [(Link::Follows, false, true), (Link::Safer, false, false), (Link::Looser, true, true)] {
+            let links = TrustLinks::default().with(member, link);
+            assert_eq!(links.get(member), link);
+            assert_eq!(links.looser(member, false), untrusted, "{member:?} {link:?}, untrusted");
+            assert_eq!(links.looser(member, true), trusted, "{member:?} {link:?}, trusted");
+            for other in MEMBERS.into_iter().filter(|&o| o != member) {
+                assert_eq!(links.get(other), Link::Follows, "{member:?} set leaves {other:?}");
+                assert!(!links.looser(other, false) && links.looser(other, true));
+            }
+        }
+    }
+    let keys: Vec<_> = MEMBERS.into_iter().map(Member::key).collect();
+    assert_eq!(keys, ["blocking", "site-data", "history"]);
+}
+```
+
+Blocking and site data are each given to a web page's view as it is
+made, so main ends every web page when a change of the settings changes
+the form a view made now would take, with the switch as it is
+(`views_differ`), and only then; the history applies live, so a change
+of it alone never does, and nor does blocking's while no lists are
+installed (no view has any to take or lose). This fails if a change that alters a living
+view's form leaves the pages, or one that alters nothing ends them.
+
+```rust
+#[test]
+fn only_a_change_a_view_made_now_would_feel_ends_the_pages() {
+    let d = TrustLinks::default();
+    for trusted in [false, true] {
+        for link in [Link::Follows, Link::Safer, Link::Looser] {
+            assert!(!d.views_differ(&d.with(Member::History, link), trusted, true), "the history never ends pages");
+        }
+        for member in [Member::Blocking, Member::SiteData] {
+            assert!(!d.views_differ(&d.with(member, Link::Follows), trusted, true));
+            // Untrusted, following is safer: fixing it safer changes nothing, looser does.
+            assert_eq!(d.views_differ(&d.with(member, Link::Safer), trusted, true), trusted, "{member:?} safer, trusted {trusted}");
+            assert_eq!(d.views_differ(&d.with(member, Link::Looser), trusted, true), !trusted, "{member:?} looser, trusted {trusted}");
+        }
+    }
+    let fixed = d.with(Member::SiteData, Link::Looser);
+    assert!(fixed.views_differ(&d, false, true) && !fixed.views_differ(&d, true, true), "back to following");
+    for trusted in [false, true] {
+        for link in [Link::Safer, Link::Looser] {
+            assert!(!d.views_differ(&d.with(Member::Blocking, link), trusted, false), "no lists: blocking changes nothing");
+        }
+        assert!(d.views_differ(&d.with(Member::SiteData, Link::Safer), true, false), "site data still does");
+    }
+}
+```
+
+In the file the members are a table, `[trust]`, one line each by its
+key, valued `follow-trust`, `always-safer` or `always-looser`, written
+whether or not they are at the default. A file from before the members
+(none of them, or no table) reads with every member following the
+switch and nothing reported, so the version stays 1; a member's value
+that isn't one of the three falls back to following alone, reported as
+`trust.<key>`; a key that isn't a member, and `trust` that isn't a
+table, are reported and change nothing. This fails if an old file costs
+the user a setting or reports damage, a bad value is kept, or a fixed
+member doesn't survive the file.
+
+```rust
+#[test]
+fn the_members_settings_survive_the_file_and_an_old_file_follows_the_switch() {
+    let text = Settings::default().to_toml();
+    assert!(text.contains("\n[trust]\n"), "{text}");
+    for key in ["blocking", "site-data", "history"] {
+        assert!(text.contains(&format!("\n{key} = \"follow-trust\"\n")), "{key} in\n{text}");
+    }
+    for (link, word) in [(Link::Safer, "always-safer"), (Link::Looser, "always-looser"), (Link::Follows, "follow-trust")] {
+        for member in MEMBERS {
+            let set = Settings { trust: TrustLinks::default().with(member, link), ..Settings::default() };
+            let text = set.to_toml();
+            assert!(text.contains(&format!("{} = \"{word}\"", member.key())), "{text}");
+            assert_eq!(Settings::from_toml(&text, false), (set, vec![]));
+        }
+    }
+
+    let old = "version = 1\nhome = \"\"\ndownloads = \"\"\nzoom = 1.0\noption-as-meta = false\n";
+    assert_eq!(Settings::from_toml(old, false), (Settings::default(), vec![]), "a file from before the members");
+
+    let partial = "version = 1\n[trust]\nhistory = \"always-safer\"\n";
+    let (s, problems) = Settings::from_toml(partial, false);
+    assert_eq!(problems, Vec::<String>::new());
+    assert_eq!(s.trust, TrustLinks::default().with(Member::History, Link::Safer), "a member missing follows");
+
+    let bad = "version = 1\nzoom = 1.5\n[trust]\nblocking = \"never\"\nsite-data = \"always-looser\"\nhistory = 3\npasswords = \"follow-trust\"\n";
+    let (s, problems) = Settings::from_toml(bad, false);
+    assert_eq!(s.zoom, 1.5, "the others are kept");
+    assert_eq!(s.trust, TrustLinks::default().with(Member::SiteData, Link::Looser));
+    assert_eq!(problems.len(), 3, "{problems:?}");
+    for (problem, key) in problems.iter().zip(["trust.blocking", "trust.history", "trust.passwords"]) {
+        assert!(problem.starts_with(key), "{problems:?}");
+    }
+
+    let (s, problems) = Settings::from_toml("version = 1\ntrust = \"always-looser\"\nzoom = 1.5\n", false);
+    assert_eq!((s.trust, s.zoom), (TrustLinks::default(), 1.5));
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].starts_with("trust ("), "{problems:?}");
+}
+```
+
+Saved and read again through `SettingsFile`, a fixed member is what the
+next launch starts with; an old file read at launch is no damage, and a
+change of a member writes the table beside its other settings, kept as
+they were. This fails if a member's setting is lost over a relaunch, or
+an old file is set aside.
+
+```rust
+#[test]
+fn a_members_setting_is_kept_over_a_relaunch() {
+    let dir = settings_folder("trust");
+    std::fs::write(dir.join("settings.toml"), "version = 1\nzoom = 1.5\n").unwrap();
+    let (mut file, s, notice) = SettingsFile::read(&dir, false);
+    assert_eq!((notice, s.trust), (None, TrustLinks::default()), "an old file is no damage");
+    let set = Settings { trust: s.trust.with(Member::SiteData, Link::Safer), ..s };
+    assert!(matches!(file.save(&set), Saved::Written));
+    let (_, again, notice) = SettingsFile::read(&dir, false);
+    assert_eq!(notice, None);
+    assert_eq!((again.zoom, again.trust), (1.5, TrustLinks::default().with(Member::SiteData, Link::Safer)));
+    let names: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    assert!(!names.iter().any(|n| n.contains("damaged")), "{names:?}");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 ```
 
@@ -10634,7 +10812,8 @@ fn a_new_default_zoom_applies_to_new_pages_only() {
 The Settings window (D198, a window of its own since the Human's ruling
 of 2026-11-25) is `SETTINGS_WIDTH` wide and as tall as its rows, with
 `SETTINGS_PADDING` above and below and no heading (its title bar has
-it); the Mac's is one row taller, for Option as Meta. It is no panel of
+it); the Mac's is one row taller, for Option as Meta. The Trust section
+is a row for its heading and one for each member. It is no panel of
 the main window: the layout gives it no place, and the panels closing
 (`close_panels`) or the popup opening leave the downloads panel's rule
 as it was, one panel at a time. This fails if the window's size isn't
@@ -10644,9 +10823,9 @@ its rows', or a panel's place is given to it.
 #[test]
 fn the_settings_window_is_as_big_as_its_rows() {
     let rows = |n: u32| SETTINGS_PADDING + n * SETTINGS_ROW + SETTINGS_LISTS_ROW + SETTINGS_PADDING;
-    assert_eq!(settings_size(System::Linux), (SETTINGS_WIDTH, rows(3)), "Home, Downloads, zoom, then the lists");
-    assert_eq!(settings_size(System::Mac), (SETTINGS_WIDTH, rows(4)), "and Option as Meta's row");
-    assert_eq!(settings_size(System::Linux), (400, 204), "the page's CSS has these numbers");
+    assert_eq!(settings_size(System::Linux), (SETTINGS_WIDTH, rows(7)), "Home, Downloads, zoom, Trust and its three, then the lists");
+    assert_eq!(settings_size(System::Mac), (SETTINGS_WIDTH, rows(8)), "and Option as Meta's row");
+    assert_eq!(settings_size(System::Linux), (400, 380), "the page's CSS has these numbers");
 
     let mut ui = sample_ui();
     assert!(ui.downloads.toggle());
@@ -10865,9 +11044,10 @@ The Settings window's messages are its own, of a closed set: it is
 ready, a key that may close it (Escape or W, with all four modifiers
 given), a Home address typed (any text: Rust checks it), a default zoom
 (one of the steps only), Option as Meta on or off, Choose… for the
-downloads folder, and Check for updates now. This fails if another
-view's message, an unknown field or key, or a zoom that isn't a step is
-taken.
+downloads folder, Check for updates now, and a member of the trust
+switch with its setting, each only one this browser has. This fails if
+another view's message, an unknown field or key, a zoom that isn't a
+step, or a member or setting that isn't one is taken.
 
 ```rust
 #[test]
@@ -10888,7 +11068,20 @@ fn the_settings_windows_messages_are_its_own() {
     assert_eq!(parse_settings(r#"{"type":"option-as-meta","on":true}"#), Some(M::OptionAsMeta { on: true }));
     assert_eq!(parse_settings(r#"{"type":"choose-downloads"}"#), Some(M::ChooseDownloads {}));
     assert_eq!(parse_settings(r#"{"type":"check-lists"}"#), Some(M::CheckLists {}));
+    for (member, key) in [(Member::Blocking, "blocking"), (Member::SiteData, "site-data"), (Member::History, "history")] {
+        for (link, word) in [(Link::Follows, "follow-trust"), (Link::Safer, "always-safer"), (Link::Looser, "always-looser")] {
+            let raw = format!(r#"{{"type":"trust","member":"{key}","link":"{word}"}}"#);
+            assert_eq!(parse_settings(&raw), Some(M::Trust { member, link }), "{raw}");
+        }
+    }
     for bad in [
+        r#"{"type":"trust","member":"passwords","link":"always-looser"}"#,
+        r#"{"type":"trust","member":"history","link":"looser"}"#,
+        r#"{"type":"trust","member":"history","link":"always-looser","trusted":true}"#,
+        r#"{"type":"trust","member":"site_data","link":"always-looser"}"#,
+        r#"{"type":"trust","link":"always-looser"}"#,
+        r#"{"type":"trust","member":"history"}"#,
+        r#"{"type":"trust","member":["history"],"link":"always-looser"}"#,
         r#"{"type":"zoom","level":1.3}"#,
         r#"{"type":"zoom","level":"1.25"}"#,
         r#"{"type":"home"}"#,
@@ -10905,6 +11098,35 @@ fn the_settings_windows_messages_are_its_own() {
     }
     let huge = format!(r#"{{"type":"home","address":"{}"}}"#, "a".repeat(MAX_MESSAGE_BYTES));
     assert_eq!(parse_settings(&huge), None, "over the size limit");
+}
+```
+
+The page's Trust section has a list for each member, `trust-<key>`,
+naming its member as the message does, with the three settings as the
+message writes them, following the switch first, so the page can only
+send what `parse_settings` takes. The state it is sent names each member
+and its setting the same way. This fails if a member has no list on the
+page, a list offers a setting Rust doesn't read, or the state's words
+aren't the page's.
+
+```rust
+#[test]
+fn the_pages_trust_lists_are_the_members() {
+    let page = include_str!("../assets/chrome/settings.html");
+    for member in MEMBERS {
+        let key = member.key();
+        let at = page.find(&format!(r#"<select id="trust-{key}" data-member="{key}""#)).unwrap_or_else(|| panic!("{key}'s list"));
+        let list = &page[at..at + page[at..].find("</select>").unwrap()];
+        let values: Vec<&str> = list.split(r#"<option value=""#).skip(1).map(|o| &o[..o.find('"').unwrap()]).collect();
+        assert_eq!(values, ["follow-trust", "always-safer", "always-looser"], "{key}");
+        for v in values {
+            let raw = format!(r#"{{"type":"trust","member":"{key}","link":"{v}"}}"#);
+            assert!(parse_settings(&raw).is_some(), "{raw}");
+        }
+    }
+    assert_eq!(page.matches("data-member=").count(), MEMBERS.len(), "no list for a member this browser hasn't");
+    let state = serde_json::to_value(MEMBERS.map(|m| (m, Link::Safer))).unwrap();
+    assert_eq!(state, serde_json::json!([["blocking", "always-safer"], ["site-data", "always-safer"], ["history", "always-safer"]]));
 }
 ```
 

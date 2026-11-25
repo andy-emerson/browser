@@ -27786,8 +27786,12 @@ def scenario_favicons():
 # browser window's minimum width is 600 (D198). The events the scenarios
 # read:
 #   settings {open, home, downloads, zoom, option_as_meta, lists_updated,
-#             checking, notice}         the state sent to the window's page,
-#                                       and whether the window is open
+#             checking, notice, trust}  the state sent to the window's page,
+#                                       and whether the window is open;
+#                                       trust: [[member, setting]] (M6 T28)
+#   trust-links {members, ends_pages}   a member of the trust switch set
+#                                       (members: {key: {link, looser}});
+#                                       ends_pages: every web page ended
 #   settings-window {open, was?}        the window shown (was: it was open
 #                                       already) or hidden
 #   settings-window-focused {focused}   the window gaining or losing the
@@ -27810,8 +27814,9 @@ SETTINGS_HOME = "http://localhost:8080/settings-home"
 # The alternative kept (M6 T20): a Settings gear, not on the bar.
 GEAR_ICON = ROOT / "assets" / "chrome" / "icons" / "gear-a.svg"
 # The Settings window's size on Linux (ui.md, settings_size): 8 px above
-# and below Linux's three settings' rows and the block lists'.
-SETTINGS_SIZE = (400, 8 + 3 * 44 + 56 + 8)
+# and below Linux's three settings' rows, the Trust section's heading and
+# its three members' rows, and the block lists'.
+SETTINGS_SIZE = (400, 8 + 7 * 44 + 56 + 8)
 SETTINGS_PLACE = [0, 0, *SETTINGS_SIZE]  # its page's place, in its own window
 
 
@@ -27996,7 +28001,12 @@ def inside_all(items, names, place):
 
 
 SETTINGS_CONTROLS = ("input#home", "span#downloads-folder", "button#choose-downloads", "select#zoom",
+                     "span#trust-note", "select#trust-blocking", "select#trust-site-data", "select#trust-history",
                      "button#check-lists", "span#lists-updated")
+# The trust switch's members (ui.md, MEMBERS), by their keys, and each
+# one's three settings as the file and the page's lists write them.
+TRUST_MEMBERS = ("blocking", "site-data", "history")
+TRUST_DEFAULTS = [[m, "follow-trust"] for m in TRUST_MEMBERS]
 
 
 def scenario_settings():
@@ -28150,9 +28160,9 @@ def scenario_settings():
             seen["button back"] = t and keyboard_back(t, "after its close button")
         # Tab goes round its controls and stays in it.
         sid = seen["for tabs"] = settings_by_key("for Tab")
-        names = ["input#home", "button#choose-downloads", "select#zoom", "button#check-lists"]
-        for key, want in (("Tab", names[0]), ("Tab", names[1]), ("Tab", names[2]), ("Tab", names[3]),
-                          ("Tab", names[0]), ("shift+Tab", names[3])):
+        names = ["input#home", "button#choose-downloads", "select#zoom", "select#trust-blocking",
+                 "select#trust-site-data", "select#trust-history", "button#check-lists"]
+        for key, want in [("Tab", n) for n in names] + [("Tab", names[0]), ("shift+Tab", names[-1])]:
             xdo("key", key)
             got = shows(lambda: focused_in(st, "settings-rects", "tab"), lambda v: v == want,
                         f"{key} to move the keyboard to {want}")
@@ -28406,9 +28416,10 @@ def scenario_settings():
     page = (ROOT / "assets" / "chrome" / "settings.html").read_text()
     check(f"{label}: its page has no heading of its own (its title bar says Settings)", "<h1" not in page)
     first = seen.get("first") or {}
-    check(f"{label}: it starts at the defaults: home the launcher, zoom 1, the system's Downloads folder, Option off",
+    check(f"{label}: it starts at the defaults: home the launcher, zoom 1, the system's Downloads folder, Option off, "
+          "every member of the trust switch following it",
           first.get("home") == "" and first.get("zoom") == 1.0 and first.get("downloads") == str(system_folder)
-          and first.get("option_as_meta") is False, first)
+          and first.get("option_as_meta") is False and first.get("trust") == TRUST_DEFAULTS, first)
     clear = "rgba(0, 0, 0, 0)"
     check(f"{label}: the ☰ button shows nothing of the window: aria-expanded false, no ground",
           seen.get("button") == ("false", clear), seen.get("button"))
@@ -28649,6 +28660,9 @@ def scenario_settings_controls():
        check runs for the settings (blocklist-update).
     4. Choose…: a click: the page sends it, and the folder the test hook's
        chooser answers (MAKO_TEST_FOLDER_CHOICE) is taken.
+    5. The Trust section's history list (M6 T28): a click opens it; Down
+       and Return choose "Never record": the page sends it, and it is
+       taken and saved.
 
     Fails if a control's handler in settings.html is gone or sends what
     Rust doesn't read."""
@@ -28679,7 +28693,8 @@ def scenario_settings_controls():
         if not items:
             return
         rect = lambda name: (items.get(name) or {}).get("rect")  # noqa: E731
-        if not all(rect(n) for n in ("input#home", "select#zoom", "button#check-lists", "button#choose-downloads")):
+        if not all(rect(n) for n in ("input#home", "select#zoom", "button#check-lists", "button#choose-downloads",
+                                     "select#trust-history")):
             s["missing"] = sorted(items)
             return
         # 1. Home. The click reaches the page a little after xdotool
@@ -28724,6 +28739,17 @@ def scenario_settings_controls():
         click_rect(wid, rect("button#choose-downloads"))
         s["choose"] = message("ChooseDownloads", t)
         s["chosen"] = settings_state(t, lambda d: d.get("downloads") == str(chosen), "the chosen folder taken")
+        # 5. A member of the trust switch (M6 T28): the history's list,
+        # Down and Return choose its next setting, never recording.
+        t = time.time()
+        click_rect(wid, rect("select#trust-history"))
+        s["trust focused"] = focused_on(st, "select#trust-history")
+        xdo("key", "Down")
+        xdo("key", "Return")
+        s["trust"] = message("Trust", t)
+        s["trust state"] = settings_state(t, lambda d: ["history", "always-safer"] in (d.get("trust") or []),
+                                          "the history fixed at never recording")
+        s["trust saved"] = logged(is_event("settings-saved"), "settings.toml written for the member", after=t)
 
     log = steps_run(None, drive, extra={"HOME": str(home_dir), "MAKO_TEST_FOLDER_CHOICE": json.dumps([str(chosen)])})
     ev = events(log)
@@ -28746,6 +28772,10 @@ def scenario_settings_controls():
           bool(s.get("check")) and bool(s.get("round")))
     check(f"{label}: Choose… clicked: the page sends it, and the chooser's folder is taken",
           bool(s.get("choose")) and bool(s.get("chosen")))
+    check(f"{label}: the history's list in the Trust section, its next choice taken: the page sends it, and the "
+          "history is fixed at never recording and saved",
+          s.get("trust focused") is True and bool(s.get("trust")) and bool(s.get("trust state"))
+          and bool(s.get("trust saved")), s.get("trust") and s["trust"]["detail"])
 
 
 def scenario_settings_lists():
@@ -28802,6 +28832,556 @@ def scenario_settings_lists():
     check(f"{label}: ... and the window shows the new time", bool(r.get("after")), r.get("after"))
     shown = (r.get("items") or {}).get("span#lists-updated") or {}
     check(f"{label}: ... in its text", shown.get("visible") is True and bool(shown.get("text")), shown)
+
+
+# ------------------------------------------------------------------ M6 T28: the trust switch's members
+#
+# The trust switch is a master switch (the Human's principle, 2026-11-25;
+# ui.md, "What the trust switch switches"): its members (blocking, site
+# data, history) each take their safer form untrusted and their looser one
+# trusted, unless the Settings window's Trust section fixes them
+# ("always-safer", "always-looser"; "follow-trust" by default). The
+# settings step's Trust message is the page's {type: "trust", member,
+# link}, logged as settings-message "Trust { member: <Member>, link:
+# <Link> }"; a change logs trust-links {members, ends_pages}, and ends
+# every web page, as a flip does, when it changes what a view made now
+# would take.
+
+TRUST_VARIANTS = {"blocking": "Blocking", "site-data": "SiteData", "history": "History",
+                  "follow-trust": "Follows", "always-safer": "Safer", "always-looser": "Looser"}
+
+
+def trust_step(st, member, link):
+    """Sends the Settings window's Trust message for `member` set to `link`
+    (the `settings` step) and waits for it to be handled; returns the
+    settings-message event, or None."""
+    t = st.send("settings", {"type": "trust", "member": member, "link": link})
+    want = f"Trust {{ member: {TRUST_VARIANTS[member]}, link: {TRUST_VARIANTS[link]} }}"
+    return logged(lambda e: e["event"] == "settings-message" and e["detail"]["message"] == want,
+                  f"the Trust section's {member} set to {link}", after=t)
+
+
+def trust_links(after, what):
+    """The trust-links event at or after `after`: its detail, or None."""
+    e = logged(is_event("trust-links"), what, after=after)
+    return e and e["detail"]
+
+
+def write_trust_settings(data, **links):
+    """Writes settings.toml into `data` with only a [trust] table: each
+    keyword a member (site_data for site-data) and its setting."""
+    data.mkdir(parents=True, exist_ok=True)
+    lines = [f'{k.replace("_", "-")} = "{v}"' for k, v in links.items()]
+    (data / "settings.toml").write_text("version = 1\n\n[trust]\n" + "\n".join(lines) + "\n")
+
+
+def trust_table(data):
+    """The [trust] table of data/settings.toml, or None."""
+    import tomllib
+    try:
+        return tomllib.loads((data / "settings.toml").read_text()).get("trust")
+    except (OSError, tomllib.TOMLDecodeError):
+        return None
+
+
+SHIELD_FIXED = "Some trust settings are fixed in Settings"
+
+
+def shield_words(st, label):
+    """The shield's aria-label and title as the bar's page has them now
+    (bar-rects), or None."""
+    b = next((i for i in our_items(st, "bar-rects", label) or [] if i.get("mako") == "button#shield"), None)
+    return b and (b.get("label"), b.get("title"), b.get("pressed"))
+
+
+def shield_after(after, pred, what):
+    """The bar's `address` state's shield words at or after `after` that
+    `pred` holds for, or None."""
+    e = logged(lambda e: e["event"] == "address" and pred(e["detail"].get("shield") or ""), what, after=after)
+    return e and e["detail"]["shield"]
+
+
+def scenario_trust_settings():
+    """M6 T28: the Settings window's Trust section, its file and when a
+    change ends the pages.
+
+    Run 1, rows e2 (e1, /seen?at=tsa), a settings.toml of before the
+    members (version 1, a zoom only): read with no damage, every member
+    following the switch, in the window's state; the page's Trust section
+    has a list for each member and its note, inside the window. Untrusted:
+    history set to never record: saved in [trust], and nothing ends (it
+    applies live); site data fixed safer: nothing ends either (untrusted,
+    it is safer already). Blocking fixed looser: no lists are installed
+    (none is served), so no view has any to lose and nothing ends. Site
+    data fixed looser: a view made now would be on the saved store, so
+    every web page ends and e1 loads again (trust-links ends_pages,
+    entry-stopped). Flipped to trusted: the pages
+    load again as ever (D154, unchanged). The shield's words (its
+    aria-label and tooltip) are the usual ones while every member follows
+    the switch, and, once one is fixed, add that some trust settings are
+    fixed in Settings, without claiming blocking; its icon (aria-pressed)
+    is the switch's alone.
+
+    Run 2, a relaunch: it starts untrusted (D154), the members as set, no
+    damage reported, the window's state showing them."""
+    reset_server_log()
+    label = "trust settings"
+    b = T6_BASE
+    url = f"{b}/seen?at=tsa"
+    data = WORK / f"trust-settings-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", url, "page"), None)])
+    (data / "settings.toml").write_text("version = 1\nzoom = 1.0\n")
+    s = {}
+
+    def run1(st):
+        if not bar_ready():
+            return
+        sel = handled(st, "pane", {"type": "select", "row": "e2"})
+        if not (sel and finished(url, sel["t"])):
+            return
+        t = time.time()
+        s["open"] = settings_by_key("for the Trust section")
+        s["first"] = s["open"] and settings_state(t, lambda d: d.get("open") is True, "the window's first state")
+        s["items"] = s["open"] and settings_items(st, "trust")
+        s["shield before"] = shield_words(st, "the shield, every member following")
+        for name, member, link in (("history", "history", "always-safer"), ("site data", "site-data", "always-safer")):
+            m = trust_step(st, member, link)
+            if not m:
+                return
+            s[f"{name} links"] = trust_links(m["t"], f"{name}'s change logged")
+            s[f"{name} state"] = settings_state(m["t"], lambda d, k=member, v=link: [k, v] in (d.get("trust") or []),
+                                                f"the window shown {name} {link}")
+            watch_on(m["t"], 0.5)  # the subject: no page ends on that change
+            s[f"{name} stopped"] = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "entry-stopped"
+                                    and e["t"] >= m["t"]]
+            if name == "history":
+                s["shield bar"] = shield_after(m["t"], lambda w: SHIELD_FIXED in w, "the bar sent the shield's new words")
+                s["shield fixed"] = shows(lambda: shield_words(st, "the shield, history fixed"),
+                                          lambda v: bool(v) and SHIELD_FIXED in (v[0] or ""),
+                                          "the shield's words to say a member is fixed")
+        s["file 1"] = trust_table(data)
+        m = trust_step(st, "blocking", "always-looser")
+        if not m:
+            return
+        s["blocking links"] = trust_links(m["t"], "blocking's change logged")
+        watch_on(m["t"], 0.5)  # the subject: with no lists installed, no page ends
+        s["blocking stopped"] = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "entry-stopped"
+                                 and e["t"] >= m["t"]]
+        m = trust_step(st, "site-data", "always-looser")
+        if not m:
+            return
+        s["keep links"] = trust_links(m["t"], "site data's change logged")
+        s["keep stopped"] = logged(is_event("entry-stopped", entry="e1"), "e1 ended by the change", after=m["t"])
+        s["keep again"] = finished(url, m["t"])
+        f = flip(st, True)
+        s["flip again"] = f and finished(url, f["t"])
+        s["shield trusted"] = f and shows(lambda: shield_words(st, "the shield, trusted, members fixed"),
+                                          lambda v: bool(v) and v[2] == "true" and SHIELD_FIXED in (v[0] or ""),
+                                          "the shield trusted, saying members are fixed")
+
+    log = steps_run(None, run1, data_dir=data)
+    ev = events(log)
+    check(f"{label}: a settings.toml from before the members is no damage", not any(e["event"] == "settings-damaged"
+                                                                                    for e in ev))
+    first = s.get("first") or {}
+    check(f"{label}: ... and every member follows the switch, in the window's state", first.get("trust") == TRUST_DEFAULTS,
+          first.get("trust"))
+    for n, ok, r in inside_all(s.get("items"), ("span#trust-note", "select#trust-blocking", "select#trust-site-data",
+                                                "select#trust-history"), SETTINGS_PLACE):
+        check(f"{label}: the Trust section has {n}, shown, inside the window", ok, r)
+    note = ((s.get("items") or {}).get("span#trust-note") or {}).get("text") or ""
+    check(f"{label}: ... its note says a change to blocking or site data may reload open pages",
+          "blocking or site data may reload open pages" in note, note)
+    for name in ("history", "site data"):
+        links = s.get(f"{name} links") or {}
+        check(f"{label}: {name} fixed safer while untrusted: logged, shown, and no page ends",
+              links.get("ends_pages") is False and bool(s.get(f"{name} state")) and s.get(f"{name} stopped") == [],
+              (links, s.get(f"{name} stopped")))
+    hist = ((s.get("history links") or {}).get("members") or {}).get("history") or {}
+    check(f"{label}: ... the history, never recording, is safer whatever the switch",
+          hist == {"link": "always-safer", "looser": False}, hist)
+    check(f"{label}: saved in settings.toml's [trust] table",
+          s.get("file 1") == {"blocking": "follow-trust", "site-data": "always-safer", "history": "always-safer"},
+          s.get("file 1"))
+    bl = s.get("blocking links") or {}
+    check(f"{label}: blocking fixed looser while untrusted, with no lists installed: looser now, and no page ends "
+          "(no view has lists to lose)",
+          (bl.get("members") or {}).get("blocking") == {"link": "always-looser", "looser": True}
+          and bl.get("ends_pages") is False and s.get("blocking stopped") == [], (bl, s.get("blocking stopped")))
+    kl = s.get("keep links") or {}
+    check(f"{label}: site data fixed looser while untrusted ends every web page, as a flip does",
+          kl.get("ends_pages") is True and bool(s.get("keep stopped")) and bool(s.get("keep again")), kl)
+    check(f"{label}: the switch still flips, and the page loads again (D154)", bool(s.get("flip again")))
+    check(f"{label}: the shield's words, every member following, are the usual ones, its icon untrusted",
+          s.get("shield before") == ("Blocking: click to trust the web", "Blocking: click to trust the web", "false"),
+          s.get("shield before"))
+    fixed = s.get("shield fixed") or (None, None, None)
+    check(f"{label}: one member fixed: the bar is sent words saying so, and the shield's label and tooltip say "
+          "it, naming the switch, not blocking; its icon still untrusted",
+          bool(s.get("shield bar")) and fixed[0] == fixed[1] and (fixed[0] or "").startswith("Untrusted:")
+          and "lock" not in (fixed[0] or "") and fixed[2] == "false", (s.get("shield bar"), fixed))
+    tr = s.get("shield trusted") or (None, None, None)
+    check(f"{label}: ... and flipped to trusted, the icon is trusted and the words still say it",
+          tr[2] == "true" and (tr[0] or "").startswith("Trusted:"), tr)
+
+    r = {}
+
+    def run2(st):
+        if not bar_ready():
+            return
+        t = time.time()
+        r["open"] = settings_by_key("after a relaunch")
+        r["state"] = r["open"] and settings_state(t, lambda d: d.get("open") is True, "the window's state")
+        r["address"] = logged(lambda e: e["event"] == "address", "the bar's state")
+        r["shield"] = shows(lambda: shield_words(st, "the shield after a relaunch"),
+                            lambda v: bool(v) and SHIELD_FIXED in (v[0] or ""), "the shield to say members are fixed")
+
+    log = steps_run(None, run2, data_dir=data)
+    ev = events(log)
+    want = [["blocking", "always-looser"], ["site-data", "always-looser"], ["history", "always-safer"]]
+    check(f"{label}: after a relaunch the members are as set, with no damage",
+          (r.get("state") or {}).get("trust") == want and not any(e["event"] == "settings-damaged" for e in ev),
+          (r.get("state") or {}).get("trust"))
+    check(f"{label}: ... the shield saying so from the start", SHIELD_FIXED in ((r.get("shield") or [""])[0] or ""),
+          r.get("shield"))
+    check(f"{label}: ... and the browser starts untrusted (D154)",
+          bool(r.get("address")) and r["address"]["detail"].get("trust") == "untrusted",
+          r.get("address") and r["address"]["detail"].get("trust"))
+
+
+def scenario_trust_fixed_history():
+    """M6 T28: the history's setting overrides the switch.
+
+    Rows e2 (e1, /hist?n=ha); settings.toml fixes the history at never
+    recording. Flipped to trusted, e1 loads again, then /hist?n=hb and
+    /hist?n=hc: no visit is written and there is no history.toml. Set to
+    always record (live: no page ends), flipped back to untrusted, e1
+    loads /hist?n=hd: that untrusted visit is written.
+
+    The control, on a data folder of its own with no settings.toml (every
+    member following the switch): the same trusted visits are written."""
+    reset_server_log()
+    label = "trust fixed history"
+    b = T6_BASE
+    data = WORK / f"trust-history-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", f"{b}/hist?n=ha", "page"), None)])
+    write_trust_settings(data, history="always-safer")
+    s = {}
+
+    def run(st):
+        if not bar_ready():
+            return
+        f = flip(st, True)
+        sel = f and handled(st, "pane", {"type": "select", "row": "e2"})
+        if not (sel and finished(f"{b}/hist?n=ha", sel["t"])):
+            return
+        s["t0"] = sel["t"]
+        if not (go(st, f"{b}/hist?n=hb") and go(st, f"{b}/hist?n=hc")):
+            return
+        watch_on(time.time(), 0.5)  # the subject: no visit is written for the last one's title
+        s["t1"] = time.time()
+        s["file while never"] = (data / "history.toml").exists()
+        m = trust_step(st, "history", "always-looser")
+        s["links"] = m and trust_links(m["t"], "the history's change logged")
+        f2 = m and flip(st, False)
+        if not (f2 and finished(f"{b}/hist?n=hc", f2["t"])):
+            return
+        t = go(st, f"{b}/hist?n=hd")
+        s["hd"] = t and logged(lambda e: e["event"] == "history-visit" and e["detail"]["url"] == f"{b}/hist?n=hd"
+                               and e["detail"]["title"] is not None, "the untrusted visit hd written", after=t)
+
+    log = steps_run(None, run, data_dir=data)
+    ev = events(log)
+    t0, t1 = s.get("t0"), s.get("t1")
+    written = [e["detail"]["url"] for e in ev if e["event"] == "history-visit" and t0 and t1 and t0 <= e["t"] <= t1]
+    check(f"{label}: control: the trusted visits were made", bool(t1))
+    check(f"{label}: never recording while trusted: no visit is written", bool(t1) and written == [], written)
+    check(f"{label}: ... and there is no history.toml", s.get("file while never") is False, s.get("file while never"))
+    links = s.get("links") or {}
+    check(f"{label}: set to always record: live, no page ended", links.get("ends_pages") is False, links)
+    visits, _ = history_visits(data)
+    urls = [u for u, _ in visits]
+    check(f"{label}: always recording while untrusted: the untrusted visit is written",
+          bool(s.get("hd")) and f"{b}/hist?n=hd" in urls, urls)
+    check(f"{label}: ... and nothing of the visits made while it never recorded",
+          not any(u in urls for u in (f"{b}/hist?n=ha", f"{b}/hist?n=hb")), urls)
+
+    control = WORK / f"trust-history-control-{time.time_ns()}"
+    write_rows(control, [("e2", ("e1", f"{b}/hist?n=ha", "page"), None)])
+    c = {}
+
+    def run_control(st):
+        if not bar_ready():
+            return
+        f = flip(st, True)
+        sel = f and handled(st, "pane", {"type": "select", "row": "e2"})
+        if not (sel and finished(f"{b}/hist?n=ha", sel["t"])):
+            return
+        t = go(st, f"{b}/hist?n=hb") and go(st, f"{b}/hist?n=hc")
+        c["hc"] = t and logged(lambda e: e["event"] == "history-visit" and e["detail"]["url"] == f"{b}/hist?n=hc"
+                               and e["detail"]["title"] is not None, "the trusted visit hc written", after=t)
+
+    steps_run(None, run_control, data_dir=control)
+    got = [u for u, _ in history_visits(control)[0]]
+    want = [f"{b}/hist?n=ha", f"{b}/hist?n=hb", f"{b}/hist?n=hc"]
+    check(f"{label}: control: following the switch, the same trusted visits are written", got == want, (got, want))
+
+
+def scenario_trust_fixed_site_data():
+    """M6 T28: the site data's setting overrides the switch.
+
+    Run 1: settings.toml fixes site data at never keeping. Flipped to
+    trusted before e1 is shown, e1 (/cookie-named?n=mksA) gets a store of
+    its own in memory (untrusted-store), and sends its cookie at
+    /seen?at=sd1 (the control: the store works). Run 2, a relaunch,
+    trusted: e1 sends no cookie: nothing was kept over the relaunch, and no
+    file in the data folder holds it.
+
+    Run 3: always keeping. Untrusted, e1 (/cookie-named?n=mksL) gets no
+    store of its own. Run 4, a relaunch, untrusted: e1 sends mksL at
+    /seen?at=sd4: kept over the relaunch while untrusted.
+
+    Run 2 follows the switch, so trusted it is on the saved store, where a
+    cookie run 1 had kept would show. Run 5, a live change from the
+    Settings message (below)."""
+    reset_server_log()
+    label = "trust fixed site data"
+    b = T6_BASE
+    data = WORK / f"trust-site-data-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", f"{b}/cookie-named?n=mksA", "page"), None)])
+    write_trust_settings(data, site_data="always-safer")
+    s = {}
+
+    def run1(st):
+        if not bar_ready():
+            return
+        f = flip(st, True)
+        sel = f and handled(st, "pane", {"type": "select", "row": "e2"})
+        if not (sel and finished(f"{b}/cookie-named?n=mksA", sel["t"])):
+            return
+        s["store"] = store_of("e1", sel["t"])
+        s["t1"] = go(st, f"{b}/seen?at=sd1")
+
+    steps_run(None, run1, data_dir=data)
+    sent = cookies_sent(f"{b}/seen?at=sd1", 0)
+    check(f"{label}: never keeping while trusted: the page's view has a store of its own (untrusted-store)",
+          s.get("store") is not None, s.get("store"))
+    check(f"{label}: control: the page sends the cookie it set", bool(sent) and all("mksA=yes" in c for c in sent), sent)
+
+    # Run 2 follows the switch, so trusted it is on the saved store, where
+    # a cookie run 1 had kept would be.
+    write_rows(data, [("e2", ("e1", f"{b}/seen?at=sd2", "page"), None)])
+    write_trust_settings(data, site_data="follow-trust")
+    r = {}
+
+    def run2(st):
+        if not bar_ready():
+            return
+        f = flip(st, True)
+        sel = f and handled(st, "pane", {"type": "select", "row": "e2"})
+        r["loaded"] = sel and finished(f"{b}/seen?at=sd2", sel["t"])
+
+    log = steps_run(None, run2, data_dir=data)
+    own = [e for e in events(log) if e["event"] == "untrusted-store"]
+    sent = cookies_sent(f"{b}/seen?at=sd2", 0)
+    check(f"{label}: control: after a relaunch following the switch, trusted, the page is on the saved store",
+          bool(r.get("loaded")) and own == [], own)
+    check(f"{label}: ... and sends no cookie: nothing of the never-keeping run was kept",
+          bool(r.get("loaded")) and bool(sent) and all("mksA" not in c for c in sent), sent)
+    # The history follows the switch, so it holds the trusted visit's
+    # address and title, which name the cookie; it is left out, as the
+    # rows' file is.
+    holding = files_holding(data, ["mksA"], skip=("navigator.toml", "history.toml"))
+    check(f"{label}: ... and no file in the data folder holds it", holding == [], holding)
+
+    write_rows(data, [("e2", ("e1", f"{b}/cookie-named?n=mksL", "page"), None)])
+    write_trust_settings(data, site_data="always-looser")
+    q = {}
+
+    def run3(st):
+        if not bar_ready():
+            return
+        sel = handled(st, "pane", {"type": "select", "row": "e2"})
+        q["loaded"] = sel and finished(f"{b}/cookie-named?n=mksL", sel["t"])
+        q["t"] = sel and sel["t"]
+
+    log = steps_run(None, run3, data_dir=data)
+    own = [e for e in events(log) if e["event"] == "untrusted-store"]
+    check(f"{label}: always keeping while untrusted: the page's view has no store of its own",
+          bool(q.get("loaded")) and own == [], own)
+
+    write_rows(data, [("e2", ("e1", f"{b}/seen?at=sd4", "page"), None)])
+    v = {}
+
+    def run4(st):
+        if not bar_ready():
+            return
+        sel = handled(st, "pane", {"type": "select", "row": "e2"})
+        v["loaded"] = sel and finished(f"{b}/seen?at=sd4", sel["t"])
+
+    steps_run(None, run4, data_dir=data)
+    sent = cookies_sent(f"{b}/seen?at=sd4", 0)
+    check(f"{label}: ... after a relaunch, untrusted, the page sends the cookie it set: kept",
+          bool(v.get("loaded")) and bool(sent) and all("mksL=yes" in c for c in sent), sent)
+
+    # Run 5, live, on a folder of its own with every member following:
+    # untrusted, e1 sets mksV in its own store and sends it at
+    # /seen?at=sv1. Set to always keep from the Settings message: every web
+    # page ends, and e1 loads /seen?at=sv1 again on the saved store, with
+    # no store of its own and without mksV. There it sets mksW and sends it
+    # at /seen?at=sv2; set to never keep: e1 loads /seen?at=sv2 again on a
+    # store of its own, without mksW.
+    live = WORK / f"trust-site-data-live-{time.time_ns()}"
+    write_rows(live, [("e2", ("e1", f"{b}/cookie-named?n=mksV", "page"), None)])
+    w = {}
+
+    def run5(st):
+        if not bar_ready():
+            return
+        sel = handled(st, "pane", {"type": "select", "row": "e2"})
+        if not (sel and finished(f"{b}/cookie-named?n=mksV", sel["t"])):
+            return
+        w["store 1"] = store_of("e1", sel["t"])
+        w["t sv1"] = go(st, f"{b}/seen?at=sv1")
+        m = w["t keep"] = w["t sv1"] and trust_step(st, "site-data", "always-looser")
+        if not m:
+            return
+        w["keep links"] = trust_links(m["t"], "site data set to always keep")
+        w["keep stopped"] = logged(is_event("entry-stopped", entry="e1"), "e1 ended by the change", after=m["t"])
+        w["keep freed"] = freed(w["store 1"], m["t"], "e1's own store freed by the change")
+        w["keep again"] = finished(f"{b}/seen?at=sv1", m["t"])
+        w["t mksW"] = go(st, f"{b}/cookie-named?n=mksW") and go(st, f"{b}/seen?at=sv2")
+        m2 = w["t forget"] = w["t mksW"] and trust_step(st, "site-data", "always-safer")
+        if not m2:
+            return
+        w["forget links"] = trust_links(m2["t"], "site data set to never keep")
+        w["forget store"] = store_of("e1", m2["t"])
+        w["forget again"] = finished(f"{b}/seen?at=sv2", m2["t"])
+
+    log = steps_run(None, run5, data_dir=live)
+    ev = events(log)
+    tk = w.get("t keep") and w["t keep"]["t"]
+    tf = w.get("t forget") and w["t forget"]["t"]
+    before = cookies_sent(f"{b}/seen?at=sv1", 0, tk) if tk else None
+    check(f"{label}: live: control: untrusted, on its own store, the page sends the cookie it set",
+          w.get("store 1") is not None and bool(before) and all("mksV=yes" in c for c in before), before)
+    kept_own = [e for e in ev if e["event"] == "untrusted-store" and tk and e["t"] >= tk and (not tf or e["t"] < tf)]
+    after = cookies_sent(f"{b}/seen?at=sv1", tk) if tk else None
+    check(f"{label}: live: set to always keep from Settings, every web page ends and the page loads again",
+          (w.get("keep links") or {}).get("ends_pages") is True and bool(w.get("keep stopped"))
+          and bool(w.get("keep again")), w.get("keep links"))
+    check(f"{label}: ... on the saved store: its own store freed, none made, and the cookie of its own store "
+          "not sent", bool(w.get("keep freed")) and kept_own == [] and bool(after)
+          and all("mksV" not in c for c in after), (kept_own, after))
+    on_saved = cookies_sent(f"{b}/seen?at=sv2", 0, tf) if tf else None
+    check(f"{label}: ... where it sets a cookie and sends it", bool(on_saved) and all("mksW=yes" in c for c in on_saved),
+          on_saved)
+    gone = cookies_sent(f"{b}/seen?at=sv2", tf) if tf else None
+    check(f"{label}: live: set to never keep, every web page ends and the page loads again on a store of its own, "
+          "without the saved store's cookie",
+          (w.get("forget links") or {}).get("ends_pages") is True and w.get("forget store") is not None
+          and bool(w.get("forget again")) and bool(gone) and all("mksW" not in c for c in gone), gone)
+
+
+def scenario_trust_fixed_blocking():
+    """M6 T28: blocking's setting overrides the switch, and a change of it
+    ends the pages.
+
+    The lists installed at a first launch; settings.toml fixes blocking at
+    never. Untrusted, e1 (a block-list page on public.test) loads with
+    every listed request reaching the server, the local-network guard
+    still holding. Flipped to trusted: the same (the control). Set to
+    always block while trusted: every web page ends, and e1 loads again
+    blocked."""
+    reset_server_log()
+    label = "trust fixed blocking"
+    name = f"tb-{time.time_ns()}"
+    write_lists(name)
+    data = WORK / f"trust-blocking-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", blocklist_page("public.test", "tb1"), "page"), None)])
+    write_trust_settings(data, blocking="always-looser")
+    s = {}
+
+    def drive(st):
+        if not (installed_after(0) and bar_ready()):
+            return
+        sel = handled(st, "pane", {"type": "select", "row": "e2"})
+        if not sel:
+            return
+        s["untrusted"] = settled_after("tb1", sel["t"], "e1 to settle, untrusted, never blocking")
+        f = flip(st, True)
+        if not f:
+            return
+        s["trusted"] = settled_after("tb1", f["t"], "e1 to settle, trusted")
+        m = trust_step(st, "blocking", "always-safer")
+        if not m:
+            return
+        s["links"] = trust_links(m["t"], "blocking's change logged")
+        s["always"] = settled_after("tb1", m["t"], "e1 to load again, always blocking")
+
+    steps_run(None, drive, data_dir=data, extra={"MAKO_TEST_LIST_BASE": list_base(name)})
+    check(f"{label}: never blocking while untrusted: nothing listed is blocked, the guard holding",
+          unblocked_ok(s.get("untrusted")), s.get("untrusted"))
+    check(f"{label}: control: trusted, nothing listed is blocked", unblocked_ok(s.get("trusted")), s.get("trusted"))
+    links = s.get("links") or {}
+    check(f"{label}: set to always block while trusted: every web page ends (trust-links ends_pages)",
+          links.get("ends_pages") is True, links)
+    check(f"{label}: ... and the page loads again blocked, while trusted", blocked_ok(s.get("always")), s.get("always"))
+
+
+def scenario_trust_during_drag():
+    """M6 T28 with S4: a Trust setting that ends every web page, changed
+    while a drag is held in the pane, ends the drag first (drag-ended-here,
+    elsewhere), as a flip from the shield does, and the pages are then
+    built for what the drag left shown, on the new store. Rows e2: e1
+    (running), e4: e3, e6: e5; e5 held over e3's left half (the viewers
+    previewing e4 as two cards), then site data set to always keep (the
+    Settings message): the browser ends the drag, tells the pane, ends e1,
+    and builds e5, the lane the press selected, with no card left and no
+    store of its own (the saved store); the release after it sends no
+    drop."""
+    rows = [("e2", ("e1", "http://localhost:8080/bright?n=1", "page"), None),
+            ("e4", ("e3", "http://localhost:8080/bright?n=3", "page"), None),
+            ("e6", ("e5", "http://localhost:8080/bright?n=5", "page"), None)]
+    drops = [("held", "e5", "e3", 0.25, "escape")]
+
+    def held(name, r):
+        return preview_at(r, "e4", "e5", 0)
+
+    def during(name, wid, seen, st):
+        T = seen["t"]
+        T["trust"] = time.time()
+        m = trust_step(st, "site-data", "always-looser")
+        seen["links"] = m and trust_links(m["t"], "site data set to always keep")
+        seen["ended-here"] = logged(is_event("drag-ended-here", cause="elsewhere"), "the browser ending the drag",
+                                    after=T["trust"])
+        seen["told"] = logged(lambda e: e["event"] == "pane" and e["detail"]["ended"] is True,
+                              "the pane told the drag ended", after=T["trust"])
+        seen["stopped"] = logged(is_event("entry-stopped", entry="e1"), "e1 ended by the change", after=T["trust"])
+        seen["built"] = logged(lambda e: e["event"] == "entry-opened" and e["detail"]["entry"] == "e5",
+                               "e5 built once the drag ended", after=T["trust"])
+        seen["loaded"] = finished("http://localhost:8080/bright?n=5", T["trust"])
+        T["trust-end"] = time.time()
+
+    ev, seen = held_drops("trust-during-drag", rows, drops, held, None, during)
+    T = seen["t"]
+    check("trust during drag: control: the drag was held where it would drop", seen["held"].get("held") is True,
+          seen["held"])
+    check("trust during drag: the change ends every web page (trust-links ends_pages)",
+          (seen.get("links") or {}).get("ends_pages") is True, seen.get("links"))
+    check("trust during drag: ... and ends the drag first (drag-ended-here, elsewhere), telling the pane",
+          bool(seen.get("ended-here")) and bool(seen.get("told")) and bool(seen.get("stopped"))
+          and seen["ended-here"]["t"] <= seen["stopped"]["t"], (bool(seen.get("ended-here")), bool(seen.get("told"))))
+    a, b = T.get("trust"), T.get("trust-end")
+    arr = [e["detail"] for e in ev if e["event"] == "arrange" and a and b and a <= e["t"] <= b]
+    own = [e["detail"] for e in ev if e["event"] == "untrusted-store" and a and e["t"] >= a]
+    check("trust during drag: ... then builds e5, the lane the press selected: shown with no card, loaded, on the "
+          "saved store (no store of its own)",
+          bool(seen.get("built")) and bool(seen.get("loaded")) and bool(arr) and arr[-1]["preview"] is False
+          and arr[-1]["shown"] == ["e5"] and arr[-1]["cards"] == {} and own == [], (arr[-1:], own))
+    drops_sent = [e["detail"]["message"] for e in ev if e["event"] == "pane-message" and b and e["t"] >= b
+                  and e["detail"]["message"].startswith("Move")]
+    check("trust during drag: ... and the release after it drops nothing", drops_sent == [], drops_sent)
 
 
 # ------------------------------------------------------------------ M6 T16: favorites
@@ -29457,6 +30037,11 @@ SCENARIOS = {
     "favorites": scenario_favorites,
     "settings": scenario_settings,
     "settings-lists": scenario_settings_lists,
+    "trust-settings": scenario_trust_settings,
+    "trust-fixed-history": scenario_trust_fixed_history,
+    "trust-fixed-site-data": scenario_trust_fixed_site_data,
+    "trust-fixed-blocking": scenario_trust_fixed_blocking,
+    "trust-during-drag": scenario_trust_during_drag,
     "settings-controls": scenario_settings_controls,
     "blocklists": scenario_blocklists,
     "blocklists-document": scenario_blocklists_document,

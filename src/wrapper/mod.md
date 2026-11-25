@@ -465,10 +465,11 @@ is kept apart from the browser's trusted code (D7). Views come in two kinds:
   bridge of any kind, so no website has a path to the Rust side, the
   toolbar or the shell. Every navigation they make goes through the request
   policy (D20, `viewer.md`), downloads go to the Downloads folder (D94),
-  and, while the browser is untrusted, each has a site-data store of its
-  own, in memory only (D46), except a new page a page opens, which shares
-  its opener's (D126); while trusted, they share WebKit's saved store
-  (D167, "The saved store", below).
+  and, while their site data isn't kept (by default, while the browser is
+  untrusted; the trust switch's site-data member), each has a site-data
+  store of its own, in memory only (D46), except a new page a page opens,
+  which shares its opener's (D126); while it is kept, they share WebKit's
+  saved store (D167, "The saved store", below).
 
 The bridge is made in one place only, `build_trusted_view`, and every
 trusted view above is built through it. `tests/no_bridge.rs`
@@ -492,8 +493,9 @@ they call, directly or through each other, so that work is checked too.
 Two more layers sit outside this section. `main.rs` hardens each content view
 (`wrapper::harden_content_view`) and attaches the content-blocking rules
 that keep a public page's own requests off the local network
-(`wrapper::ContentRules`, D60), and, while the browser is untrusted, the
-block lists' (D154), all before the view loads anything.
+(`wrapper::ContentRules`, D60), and, while blocking takes its safer form
+(by default, while untrusted), the block lists' (D154), all before the
+view loads anything.
 
 After the trusted views and the content views, the section names the
 views of pages by key, reports clicks on them, and last places views in
@@ -1048,12 +1050,18 @@ fn bundled(path: &str) -> Option<(&'static [u8], &'static str, &'static str)> {
 its view key, and `nav` is the navigator it shares with `main.rs`. It must never get a message
 handler. `opener` is given for a new page a page opened (below): what the
 engine gave about its opener, which the new view is built on. `open` is
-what to do when this view's page opens a new page. `trusted` is the trust
-switch as the view is made (D154), which the view keeps for its life: a
-flip ends every web page. `saved` is the store trusted pages keep their
-site data in (`SavedStore`, below).
+what to do when this view's page opens a new page. `trusted` is whether
+the view keeps its site data: the site-data member of the trust switch
+as the view is made (`ui::TrustLinks`; the switch itself unless the user
+fixed it in Settings, D154), which the view keeps for its life: a flip,
+or a change of that setting that changes it, ends every web page. A
+view's trust, here and in the platforms' files, means that: it decides
+the view's store, its kept sign-ins and where its icon is kept, never
+its blocking, which main gives it (`main.md`, `Maker::blocking`).
+`saved` is the store trusted pages keep their site data in (`SavedStore`,
+below).
 
-Where the view keeps its site data follows the switch (D167). Untrusted,
+Where the view keeps its site data follows that (D167). Untrusted,
 it is built incognito, which gives it a site-data store of its own, in
 memory only (D46; spike T4), which goes with the view. Trusted, it is
 built on the saved store's context, which every trusted page shares, and
