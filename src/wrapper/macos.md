@@ -1368,8 +1368,13 @@ documentation and wry's source; among it, whether AppKit lists the
 window in the Window menu (Safari's Settings isn't listed), and what
 it does over the browser's window full screen.
 
-`show` shows it and makes it the key window: tao's `set_visible` and
-`set_focus`, which on macOS act at once (`makeKeyAndOrderFront:`).
+`show` places it at `at`, if given (logical points, tao's
+`set_outer_position`: AppKit's screen coordinates are points whatever a
+screen's scale, so a second screen at another scale is no matter), brings it
+back if it was minimized (it can't be, `with_minimizable(false)`, but
+AppKit's Window menu or a script could), and shows it and makes it the
+key window: tao's `set_minimized`, `set_visible` and `set_focus`, which
+on macOS act at once (`deminiaturize:`, `makeKeyAndOrderFront:`).
 
 ```rust
 pub struct ViewWindow {
@@ -1389,7 +1394,11 @@ impl ViewWindow {
         &self.window
     }
 
-    pub fn show(&self) {
+    pub fn show(&self, at: Option<tao::dpi::LogicalPosition<i32>>) {
+        if let Some(at) = at {
+            self.window.set_outer_position(at);
+        }
+        self.window.set_minimized(false);
         self.window.set_visible(true);
         self.window.set_focus();
     }

@@ -27727,7 +27727,8 @@ def scenario_settings():
           bool(geo) and tuple(geo[2:]) == SETTINGS_SIZE, geo)
     check(f"{label}: ... in the middle of the browser's window, the first time (ui.md settings_at)",
           bool(geo) and bool(main) and geo[0] == main[0] + (main[2] - SETTINGS_SIZE[0]) // 2
-          and geo[1] == main[1] + (main[3] - SETTINGS_SIZE[1]) // 2, (geo, main))
+          and geo[1] == main[1] + (main[3] - SETTINGS_SIZE[1]) // 2,
+          (geo, main, next((e["detail"] for e in ev if e["event"] == "settings-place"), None)))
     hints = seen.get("hints") or ""
     size = f"{SETTINGS_SIZE[0]} by {SETTINGS_SIZE[1]}"
     check(f"{label}: ... not resizable: its size hints hold it at its size",
@@ -27899,6 +27900,40 @@ def scenario_settings():
     check(f"{label}: after a relaunch the settings are read back from settings.toml",
           s2.get("home") == SETTINGS_HOME and s2.get("zoom") == 1.25 and s2.get("downloads") == str(chosen), s2)
     check(f"{label}: ... and Home opens the address set", bool(again.get("home")))
+
+    # 6b. Quitting, and closing the browser's window, with Settings open:
+    # either ends the browser, the Settings window with it.
+    for how in ("quit", "close"):
+        ended = {}
+
+        def run_end(st):
+            wid = window_id()
+            if not (wid and bar_ready()):
+                return
+            xdo("windowfocus", "--sync", wid)
+            if not settings_by_key(f"before the browser {how}s"):
+                return
+            ended["open"] = True
+            proc = CURRENT.get("proc")
+            if how == "quit":
+                pid = proc and browser_pid(proc.pid)
+                if pid:
+                    os.kill(pid, signal.SIGTERM)
+            else:
+                close_button(wid)
+            ended["proc"] = proc
+            # Both windows off the display; run_browser then waits for the
+            # process itself, with no exit step sent, as it has ended.
+            ended["gone"] = wait_until(lambda: not (settings_windows() or xdo("search", "--onlyvisible", "--name", "Mako")),
+                                       f"the browser's windows gone ({how}, Settings open)", x=True)
+
+        ev_end = events(steps_run(None, run_end, data_dir=data, extra={"HOME": str(home_dir)}))
+        ended["code"] = ended["proc"].returncode if ended.get("proc") else None
+        what = {"quit": "quitting (a termination signal)", "close": "closing the browser's window"}[how]
+        check(f"{label}: {what} with Settings open ends the browser, status 0, the Settings window gone",
+              ended.get("open") is True and ended.get("code") == 0 and ended.get("gone") is True, ended)
+        if how == "quit":
+            check(f"{label}: ... and it saved and logged its quit", any(e["event"] == "quit" for e in ev_end))
 
     # 7. A damaged value, and a navigator file holding the old settings page.
     bad = WORK / f"settings-bad-{time.time_ns()}"

@@ -2060,19 +2060,85 @@ pub fn settings_size(system: System) -> (u32, u32) {
 }
 ```
 
-The first time it opens, the window is put in the middle of the
-browser's window (`settings_at`, given that window's frame, its outer
-corner and inner size, and the Settings window's size), as GNOME puts a
-window over the one it belongs to and AppKit's `center` puts a new one,
-and so wherever the browser's window is, on its screen. A browser
-window smaller than it gives it a corner left of or above the browser's.
+Where the window opens (`settings_frame`), in logical pixels, each
+window's own, so two screens at different scales can't put it in the
+wrong place: the first time, in the middle of the browser's window,
+outer frame on outer frame (the browser's outer corner and size, and
+the Settings window's outer size, its title bar included where the
+system draws one), as GNOME puts a window over the one it belongs to
+and AppKit's `center` puts a new one; from then on, where it was when
+it last closed (`remembered`). Either way it is then put on a screen
+there is now (`on_screen`, as the browser's own window is at launch),
+so a screen unplugged since, or a browser window mostly off its
+screen, can't leave it where it can't be seen. A browser window
+smaller than it gives it a corner left of or above the browser's.
 
 ```rust
-pub fn settings_at(main: Frame, size: (u32, u32)) -> (i32, i32) {
+pub fn settings_frame(remembered: Option<Frame>, main: Frame, size: (u32, u32), screens: &[Frame]) -> Frame {
     let half = |outer: u32, inner: u32| (i64::from(outer) - i64::from(inner)) / 2;
-    let x = i64::from(main.x) + half(main.width, size.0);
-    let y = i64::from(main.y) + half(main.height, size.1);
-    (x.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32, y.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32)
+    let fit = |v: i64| v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+    let centred = Frame {
+        x: fit(i64::from(main.x) + half(main.width, size.0)),
+        y: fit(i64::from(main.y) + half(main.height, size.1)),
+        width: size.0,
+        height: size.1,
+    };
+    on_screen(remembered.map_or(centred, |r| Frame { width: size.0, height: size.1, ..r }), screens)
+}
+```
+
+A command (a key or a menu item) that comes while the Settings window
+is open and the browser's window isn't the key window (Settings is, or
+its folder chooser, a sheet on the Mac and a dialog over it on Linux)
+goes as each system's windows take it (`settings_route`):
+
+- **Close row** closes the Settings window, as ⌘W closes Safari's
+  Settings: the key window is the one a close closes. It is
+  `Command::CloseRow` itself, not its key, that is judged, so no other
+  command sharing a key (plain Escape is Stop on Linux) is taken for it.
+- **Settings…** brings Settings to the front again (main's
+  `open_settings`).
+- **Every other command** acts on the browser's window, which is
+  brought to the front first, so what is typed next goes where the
+  command acted, as a Mac app's menu acts on its main window and shows
+  it.
+
+With the browser's window key, or Settings closed, every command acts
+as ever. On Linux the commands come from the browser's window's own
+keys and its ☰ menu, so its window is always key then; the rule is the
+Mac's, where the menu bar sends commands whichever window is key.
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsRoute {
+    CloseSettings,
+    Act { to_front: bool },
+}
+
+pub fn settings_route(command: Command, settings_open: bool, browser_key: bool) -> SettingsRoute {
+    match (settings_open && !browser_key, command) {
+        (true, Command::CloseRow) => SettingsRoute::CloseSettings,
+        (true, Command::Settings) => SettingsRoute::Act { to_front: false },
+        (true, _) => SettingsRoute::Act { to_front: true },
+        (false, _) => SettingsRoute::Act { to_front: false },
+    }
+}
+```
+
+So that Close row reaches Settings by its key in every state, its menu
+item is enabled while that rule applies (`with_settings_key`), whatever
+the browser's window shows: greyed (nothing selected, the launch's
+state), AppKit would pass ⌘W to the view instead, which no Mac has been
+seen to give the page. Its title stays the same.
+
+```rust
+pub fn with_settings_key(mut items: Vec<MenuItemState>, settings_key: bool) -> Vec<MenuItemState> {
+    if settings_key {
+        for item in items.iter_mut().filter(|i| i.command == Command::CloseRow) {
+            item.enabled = true;
+        }
+    }
+    items
 }
 ```
 
@@ -5710,11 +5776,10 @@ own. Each system closes it as its own windows close (Familiarity):
 - the system's close key, Close row's (`chord`: ⌘W on the Mac, Ctrl+W on
   Linux), closes it, as ⌘W closes Safari's Settings and Ctrl+W a GNOME
   app's preferences window. On the Mac ⌘W is the menu bar's key, so it
-  comes as the Close row command while the window has the keyboard
-  (`main.md`, "The settings"), and is judged here the same way; while
-  Close row is greyed (nothing shown in the browser's window), AppKit
-  passes ⌘W on to the view instead, whose page passes it on as a key
-  (unchecked on a Mac);
+  comes as the Close row command, which closes Settings while Settings
+  is key (`settings_route`, below), its item enabled then whatever the
+  browser's window shows (`with_settings_key`); the page passing ⌘W on
+  is a second way, for a key no menu item took;
 - Escape closes it on Linux, as GNOME's preferences windows close on
   Escape; on the Mac it doesn't, as Safari's Settings doesn't (a Mac
   window closes on Escape only when it is a dialog with a Cancel). On

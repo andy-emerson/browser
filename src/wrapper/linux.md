@@ -1538,8 +1538,11 @@ handlers are on it: it holds no outline, no focus lock and no browser
 keys, so every key goes to its page, which passes on those that may
 close it (`ui::closes_settings`).
 
-`show` shows the window and gives it the keyboard, GTK's own way
-(`present`), at once: tao's `set_visible` and `set_focus` are requests
+`show` puts the window at `at`, if given, in GTK's own coordinates,
+which are logical pixels, before it is mapped, so it never appears
+where the window manager would put it and then jumps; then shows it
+and gives it the keyboard, GTK's own way (`present`, which also brings
+back a minimized window), at once: tao's `set_visible` and `set_focus` are requests
 it carries out later, and its `set_focus` does nothing to a window not
 yet visible, so the two in a row left the window shown without the
 keyboard (seen under Xvfb, M6 T25). With no window manager, GDK gives it
@@ -1565,8 +1568,11 @@ impl ViewWindow {
         &self.window
     }
 
-    pub fn show(&self) {
+    pub fn show(&self, at: Option<tao::dpi::LogicalPosition<i32>>) {
         let window = self.window.gtk_window();
+        if let Some(at) = at {
+            window.move_(at.x, at.y);
+        }
         window.show_all();
         window.present_with_time(gdk::ffi::GDK_CURRENT_TIME as u32);
     }

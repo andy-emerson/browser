@@ -68,7 +68,7 @@ use std::rc::Rc;
 #[cfg(feature = "test-hooks")]
 use std::time::Instant;
 
-use tao::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
+use tao::dpi::{LogicalPosition, LogicalSize, PhysicalSize};
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoop, EventLoopBuilder, EventLoopProxy};
 use tao::window::{Window, WindowBuilder};
@@ -219,7 +219,7 @@ fn open_window(event_loop: &EventLoop<AppEvent>, frame: Option<ui::Frame>) -> Rc
         .with_min_inner_size(LogicalSize::new(ui::MIN_WIDTH as f64, ui::MIN_HEIGHT as f64));
     let builder = match frame {
         Some(f) => {
-            let f = ui::on_screen(f, &screens(event_loop));
+            let f = ui::on_screen(f, &screens(event_loop.primary_monitor(), event_loop.available_monitors()));
             builder
                 .with_inner_size(LogicalSize::new(f.width, f.height))
                 .with_position(LogicalPosition::new(f.x, f.y))
@@ -229,9 +229,8 @@ fn open_window(event_loop: &EventLoop<AppEvent>, frame: Option<ui::Frame>) -> Rc
     Rc::new(builder.build(event_loop).expect("window"))
 }
 
-fn screens(event_loop: &EventLoop<AppEvent>) -> Vec<ui::Frame> {
-    let primary = event_loop.primary_monitor();
-    let mut monitors: Vec<_> = event_loop.available_monitors().collect();
+fn screens(primary: Option<tao::monitor::MonitorHandle>, all: impl Iterator<Item = tao::monitor::MonitorHandle>) -> Vec<ui::Frame> {
+    let mut monitors: Vec<_> = all.collect();
     monitors.sort_by_key(|m| Some(m) != primary.as_ref());
     monitors
         .iter()
@@ -303,9 +302,10 @@ once the loop has ended, when there is no one left to tell.
 - the window, and the platform container the views are placed in;
 - the Settings window (`settings_window`, D198, a window of its own since
   the Human's ruling of 2026-11-25; "The settings") and its page's view
-  (`settings_view`), whether it is open (`settings_open`), whether it has
-  the keyboard (`settings_keyboard`) and where it was when it last
-  closed (`settings_at`);
+  (`settings_view`), whether it is open (`settings_open`), where it was
+  when it last closed (`settings_at`, in logical pixels), and whether
+  the browser's own window is the key window (`browser_keyboard`), for
+  the commands' routing while Settings is open;
 - the event loop proxy, which every view and shell is given to send events;
 - the menu bar (`wrapper::MenuBar`; none on Linux), whose items the
   browser greys where they don't apply (D180, "The browser's commands");
@@ -379,8 +379,8 @@ struct Browser {
     settings_window: wrapper::ViewWindow,
     settings_view: WebView,
     settings_open: bool,
-    settings_keyboard: bool,
-    settings_at: Option<PhysicalPosition<i32>>,
+    settings_at: Option<ui::Frame>,
+    browser_keyboard: bool,
     proxy: EventLoopProxy<AppEvent>,
     menus: wrapper::MenuBar,
     bar: WebView,
@@ -757,8 +757,8 @@ impl Browser {
             settings_window,
             settings_view,
             settings_open: false,
-            settings_keyboard: false,
             settings_at: None,
+            browser_keyboard: false,
             lists,
             proxy,
             menus,
@@ -1169,6 +1169,10 @@ impl Browser {
             }
             Event::WindowEvent { event: WindowEvent::Focused(focused), .. } => {
                 testlog::event!("window-focused", { "focused": focused });
+                self.browser_keyboard = focused;
+                if self.settings_open {
+                    self.show_menus();
+                }
                 if focused {
                     self.panel_menu.set(false);
                 } else if !self.panel_menu.get() {
@@ -2517,10 +2521,16 @@ row, D176):
   (`navigate_typed`), with its checks, the launcher included; New is
   still the launcher (D169: Home isn't New).
 - **Settings…** opens the Settings window, or brings it to the front
-  (D198, "The settings"). While the Settings window has the keyboard,
-  Close row's key closes it instead (on the Mac, ⌘W from the menu bar;
-  `ui::closes_settings`), as ⌘W closes Safari's Settings; every other
-  command acts on the browser's window as ever.
+  (D198, "The settings").
+
+While the Settings window is open and the browser's window isn't key,
+a command goes by `ui::settings_route`: Close row closes Settings (⌘W
+with Settings or its folder chooser key, as Safari's), and any other
+command acts on the browser's window, which is brought to the front
+first (`Window::set_focus`). That is the Mac's case: its menu bar sends
+commands whichever window is key. On Linux every command comes from the
+browser's window (its keys, its ☰ menu), so it counts as key
+(`browser_key`), and its commands act as ever.
 - **Add to / Remove from Favorites** (M6 T16) stars or unstars the
   active web page, as the bar's star does (`toggle_favorite`, under "The
   favorites").
@@ -2546,10 +2556,16 @@ Stop, Back and Forward act on it.
 impl Browser {
     fn command(&mut self, command: ui::Command) {
         testlog::event!("command", { "command": command.name() });
-        if self.settings_keyboard && ui::chord(ui::SYSTEM, command).is_some_and(|c| ui::closes_settings(ui::SYSTEM, c)) {
-            return self.close_settings();
+        match ui::settings_route(command, self.settings_open, self.browser_key()) {
+            ui::SettingsRoute::CloseSettings => return self.close_settings(),
+            ui::SettingsRoute::Act { to_front: true } => self.window.set_focus(),
+            ui::SettingsRoute::Act { to_front: false } => {}
         }
         self.act(command);
+    }
+
+    fn browser_key(&self) -> bool {
+        ui::SYSTEM == ui::System::Linux || self.browser_keyboard
     }
 
     fn act(&mut self, command: ui::Command) {
@@ -2663,7 +2679,7 @@ greys as the active viewer changes under it.
 ```rust
 impl Browser {
     fn show_menus(&self) {
-        let items = self.ui.menu_items(ui::SYSTEM);
+        let items = ui::with_settings_key(self.ui.menu_items(ui::SYSTEM), self.settings_open && !self.browser_key());
         testlog::event!(
             "menus",
             { "items": items.iter().map(|i| serde_json::json!({ "command": i.command.name(), "title": i.title, "enabled": i.enabled })).collect::<Vec<_>>() },
@@ -2978,20 +2994,25 @@ and gives it the keyboard, as Safari's Settings… does.
 The window is as the platforms and Safari have theirs, kept simple:
 
 - **Its title** is Settings, with no heading inside, and **its size** is
-  its rows' (`ui::settings_size`); it can't be resized or zoomed, as
-  Safari's Settings can't.
+  its rows' (`ui::settings_size`); it can't be resized, zoomed or
+  minimized. Safari's Settings can't be resized or zoomed; minimizing is
+  left out too, so it can't be lost to the Dock while Settings… only
+  brings it to the front (`show` still brings a minimized one back).
 - **Where it opens**: the first time, in the middle of the browser's
-  window (`ui::settings_at`); on Linux it is transient for the browser's
-  window, so a window manager may put it there itself, as it does a
-  GNOME app's preferences window. From then on it opens where it was
-  when it last closed (`settings_at`), for the run: a restart forgets
-  it. Safari keeps its Settings window's place over a restart; that is
+  window, and from then on where it was when it last closed
+  (`settings_at`), for the run, each put on a screen there is now
+  (`ui::settings_frame`, in logical pixels; the screens as at launch,
+  `screens`). It is placed before it is shown, so it never appears
+  elsewhere first (`ViewWindow::show`). On Linux it is transient for
+  the browser's window, so a window manager may place it itself, as it
+  does a GNOME app's preferences window. A restart forgets its place. Safari keeps its Settings window's place over a restart; that is
   one more thing saved, left out as the simpler choice (the Agent's,
   flagged).
 - **Closing it**: its close button, and the keys each system's own
   windows close on (`ui::closes_settings`): Escape and Ctrl+W on Linux,
   as GNOME's preferences windows; ⌘W on the Mac, which comes from the
-  menu bar as Close row while the window has the keyboard (`command`),
+  menu bar as Close row while Settings or its sheet is key (`command`,
+  `ui::settings_route`, its item enabled then, `ui::with_settings_key`),
   and not Escape, as Safari's Settings. Closing hides it: its page
   lives on, as the panel's did, so it is current when it opens again;
   and the browser's window is given the keyboard back
@@ -3012,43 +3033,53 @@ fn open_settings_window(event_loop: &EventLoop<AppEvent>, parent: &Window) -> wr
         .with_inner_size(LogicalSize::new(f64::from(width), f64::from(height)))
         .with_resizable(false)
         .with_maximizable(false)
+        .with_minimizable(false)
         .with_visible(false);
     wrapper::ViewWindow::new(event_loop, builder, parent)
 }
 ```
 
 `open_settings` shows the window and gives it, and its page, the
-keyboard (`ViewWindow::show`, which also brings it to the front); `close_settings` hides it. Each is logged as
+keyboard (`ViewWindow::show`, which also brings it to the front, placed
+as above if it was closed, logged as `settings-place`). A size a window
+doesn't know yet is its inner one: tao on Linux learns a window's outer
+frame only once the window is on the display, so a hidden one's is
+none, and the Settings window's own is then its rows' size; `close_settings` hides it. Each is logged as
 `settings-window`, with whether it is open (and on opening, whether it
 was), and the page is sent its state (`push_settings`), so it puts back
-a half-typed Home address as it closes. Its own window events
-(`settings_window_event`): its close button closes it, and whether it
-has the keyboard is kept (`settings_keyboard`, logged as
-`settings-window-focused`), for Close row's key.
+a half-typed Home address as it closes; the menus follow, for Close
+row's item (`show_menus`). Its own window events
+(`settings_window_event`): its close button closes it, and its gaining
+or losing the keyboard is logged (`settings-window-focused`).
 
 ```rust
 impl Browser {
     fn open_settings(&mut self) {
         let was = std::mem::replace(&mut self.settings_open, true);
-        let window = self.settings_window.window();
+        let at = (!was).then(|| {
+            let (main, own) = (&self.window, self.settings_window.window());
+            let corner = main.outer_position().map(|p| p.to_logical::<i32>(main.scale_factor())).unwrap_or_default();
+            let known = |outer: PhysicalSize<u32>, inner: PhysicalSize<u32>, scale| -> (u32, u32) {
+                let size: LogicalSize<u32> = if outer.width > 0 && outer.height > 0 { outer } else { inner }.to_logical(scale);
+                (size.width, size.height)
+            };
+            let (width, height) = known(main.outer_size(), main.inner_size(), main.scale_factor());
+            let size = known(own.outer_size(), own.inner_size(), own.scale_factor());
+            let size = if size.0 > 0 && size.1 > 0 { size } else { ui::settings_size(ui::SYSTEM) };
+            let frame = ui::Frame { x: corner.x, y: corner.y, width, height };
+            let screens = screens(main.primary_monitor(), main.available_monitors());
+            let f = ui::settings_frame(self.settings_at, frame, size, &screens);
+            testlog::event!("settings-place", { "main": [frame.x, frame.y, frame.width, frame.height], "size": [size.0, size.1], "at": [f.x, f.y] });
+            LogicalPosition::new(f.x, f.y)
+        });
         if !was {
-            let at = self.settings_at.or_else(|| {
-                let scale = self.window.scale_factor();
-                let corner = self.window.outer_position().ok()?.to_logical::<i32>(scale);
-                let size: LogicalSize<u32> = self.window.inner_size().to_logical(scale);
-                let main = ui::Frame { x: corner.x, y: corner.y, width: size.width, height: size.height };
-                let (x, y) = ui::settings_at(main, ui::settings_size(ui::SYSTEM));
-                Some(LogicalPosition::new(x, y).to_physical(scale))
-            });
-            if let Some(at) = at {
-                window.set_outer_position(at);
-            }
             self.settings_notice = Default::default();
         }
-        self.settings_window.show();
+        self.settings_window.show(at);
         wrapper::focus(&self.settings_view);
-        testlog::event!("settings-window", { "open": true, "was": was });
+        testlog::event!("settings-window", { "open": true, "was": was, "at": at.map(|p| [p.x, p.y]) });
         self.push_settings();
+        self.show_menus();
     }
 
     fn close_settings(&mut self) {
@@ -3056,21 +3087,21 @@ impl Browser {
             return;
         }
         let window = self.settings_window.window();
-        self.settings_at = window.outer_position().ok();
+        self.settings_at = window.outer_position().ok().map(|p| {
+            let p = p.to_logical::<i32>(window.scale_factor());
+            ui::Frame { x: p.x, y: p.y, width: 0, height: 0 }
+        });
         window.set_visible(false);
-        self.settings_keyboard = false;
         self.window.set_focus();
         testlog::event!("settings-window", { "open": false });
         self.push_settings();
+        self.show_menus();
     }
 
     fn settings_window_event(&mut self, event: WindowEvent<'_>) {
         match event {
             WindowEvent::CloseRequested => self.close_settings(),
-            WindowEvent::Focused(focused) => {
-                self.settings_keyboard = focused;
-                testlog::event!("settings-window-focused", { "focused": focused });
-            }
+            WindowEvent::Focused(focused) => testlog::event!("settings-window-focused", { "focused": focused }),
             _ => {}
         }
     }
@@ -3113,20 +3144,21 @@ impl Browser {
     fn handle_settings(&mut self, message: ui::SettingsMessage) {
         use ui::SettingsMessage as M;
         testlog::event!("settings-message", { "message": format!("{message:?}") });
-        if let M::Key { key, ctrl, shift, alt, meta } = message {
-            if ui::closes_settings(ui::SYSTEM, key.chord(ctrl, shift, alt, meta)) {
-                self.close_settings();
-            }
-            return;
+        if !matches!(message, M::Key { .. }) {
+            self.settings_notice = Default::default();
         }
-        self.settings_notice = Default::default();
         match message {
+            M::Key { key, ctrl, shift, alt, meta } => {
+                if ui::closes_settings(ui::SYSTEM, key.chord(ctrl, shift, alt, meta)) {
+                    self.close_settings();
+                }
+                return;
+            }
             M::Ready {} => {
                 #[cfg(feature = "test-hooks")]
                 ready_once(&mut self.settings_ready, &self.settings_view);
                 testlog::event!("settings-ready", {});
             }
-            M::Key { .. } => {}
             M::Home { address } => match ui::home_setting(&address, wrapper::LOADS_FOLDERS) {
                 Ok(home) => self.change_settings(ui::Settings { home, ..self.ui.settings.clone() }),
                 Err(why) => self.settings_notice = ("home".to_string(), why.reason().to_string()),

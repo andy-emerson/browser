@@ -10183,23 +10183,77 @@ fn the_settings_window_is_as_big_as_its_rows() {
 }
 ```
 
-The window opens first in the middle of the browser's window, wherever
-that is, a negative corner (a screen left of the primary) included, and
-a browser window smaller than it puts it a little left of and above
-the browser's. This fails if it is put anywhere but the middle.
+The window opens first in the middle of the browser's window's outer
+frame, wherever that is, a screen left of the primary (a negative
+corner) included; then where it last was. All in logical pixels, so a
+second screen at another scale puts it where its numbers say. Either
+place is put on a screen there is: a remembered place on a screen since
+unplugged comes onto the primary, and the middle of a browser window
+mostly off its screen comes back inside it; a browser window smaller
+than it puts it a little left of and above the browser's. With no
+screens known it is left where it is. This fails if it is put anywhere
+but the middle the first time, or a remembered place is lost, or it can
+end off every screen.
 
 ```rust
 #[test]
-fn the_settings_window_opens_over_the_browsers() {
+fn the_settings_window_opens_over_the_browsers_then_where_it_was() {
+    let screens = [Frame { x: 0, y: 0, width: 1920, height: 1080 }, Frame { x: -1600, y: 0, width: 1600, height: 900 }];
+    let at = |f: Frame| (f.x, f.y, f.width, f.height);
     let main = Frame { x: 100, y: 50, width: 1200, height: 800 };
-    assert_eq!(settings_at(main, (400, 204)), (100 + 400, 50 + 298));
-    let left = Frame { x: -1600, y: -20, width: 600, height: 320 };
-    assert_eq!(settings_at(left, (400, 248)), (-1500, 16));
-    let small = Frame { x: 0, y: 0, width: 300, height: 100 };
-    assert_eq!(settings_at(small, (400, 204)), (-50, -52), "a smaller window: the middles still meet");
+    assert_eq!(at(settings_frame(None, main, (400, 232), &screens)), (500, 334, 400, 232), "the middle, outer on outer");
+    let left = Frame { x: -1500, y: 20, width: 600, height: 320 };
+    assert_eq!(at(settings_frame(None, left, (400, 248), &screens)), (-1400, 56, 400, 248), "on the left screen");
+    let small = Frame { x: 400, y: 300, width: 300, height: 100 };
+    assert_eq!(at(settings_frame(None, small, (400, 204), &screens)), (350, 248, 400, 204), "a smaller window: the middles meet");
+    let kept = Frame { x: 60, y: 70, width: 1, height: 1 };
+    assert_eq!(at(settings_frame(Some(kept), main, (400, 204), &screens)), (60, 70, 400, 204), "where it was, at its size");
+    let gone = Frame { x: 5000, y: 100, width: 400, height: 204 };
+    assert_eq!(at(settings_frame(Some(gone), main, (400, 204), &screens)), (1520, 100, 400, 204), "a screen unplugged: onto the primary");
+    let off = Frame { x: 1800, y: 1000, width: 1200, height: 800 };
+    let f = settings_frame(None, off, (400, 204), &screens);
+    assert!(f.x + 400 <= 1920 && f.y + 204 <= 1080, "the middle of a window off its screen, brought onto it: {f:?}");
     let far = Frame { x: i32::MAX, y: i32::MIN, width: u32::MAX, height: 0 };
-    let (x, y) = settings_at(far, (400, 204));
-    assert!(x == i32::MAX && y == i32::MIN, "no overflow at the edges of the numbers");
+    assert_eq!(at(settings_frame(None, far, (400, 204), &[])), (i32::MAX, i32::MIN, 400, 204), "no overflow, no screens: as it is");
+}
+```
+
+While the Settings window is open and the browser's window isn't key
+(Settings is, or its folder chooser), Close row closes Settings,
+Settings… is Settings', and every other command acts on the browser's
+window, brought to the front; with the browser's window key, or Settings
+closed, every command acts as ever. Close row is judged as the command,
+never by its key: Stop (plain Escape on Linux) is just another command.
+And Close row's item is enabled while that rule applies, though the
+browser's window shows nothing (its greyed state), so ⌘W reaches the
+menu bar; with the browser's window key it is greyed as ever. This
+fails if ⌘W can close a row while Settings or its sheet is key, if
+another command is taken for a close, or if a command acting on the
+browser's window leaves Settings in front.
+
+```rust
+#[test]
+fn commands_go_where_the_key_window_says_while_settings_is_open() {
+    use SettingsRoute as R;
+    assert_eq!(settings_route(Command::CloseRow, true, false), R::CloseSettings, "Settings or its sheet is key");
+    assert_eq!(settings_route(Command::CloseRow, true, true), R::Act { to_front: false }, "the browser's window is key");
+    assert_eq!(settings_route(Command::CloseRow, false, false), R::Act { to_front: false }, "Settings closed");
+    assert_eq!(settings_route(Command::Settings, true, false), R::Act { to_front: false }, "Settings… is Settings'");
+    for command in Command::ALL.into_iter().filter(|c| !matches!(c, Command::CloseRow | Command::Settings)) {
+        assert_eq!(settings_route(command, true, false), R::Act { to_front: true }, "{command:?}: the browser's, in front");
+        assert_eq!(settings_route(command, true, true), R::Act { to_front: false }, "{command:?}");
+        assert_eq!(settings_route(command, false, true), R::Act { to_front: false }, "{command:?}");
+    }
+    assert_eq!(settings_route(Command::Stop, true, false), R::Act { to_front: true }, "Escape's Stop is no close");
+
+    let ui = Ui::new(Navigator::new(), String::new());
+    let greyed = ui.menu_items(System::Mac);
+    let close = |items: &[MenuItemState]| items.iter().find(|i| i.command == Command::CloseRow).map(|i| i.enabled);
+    assert_eq!(close(&greyed), Some(false), "control: nothing shown, Close row is greyed");
+    let keyed = with_settings_key(greyed.clone(), true);
+    assert_eq!(close(&keyed), Some(true), "Settings key: Close row enabled, so ⌘W reaches it");
+    assert!(keyed.iter().zip(&greyed).all(|(a, b)| a.command == Command::CloseRow || a == b), "nothing else changes");
+    assert_eq!(with_settings_key(greyed.clone(), false), greyed, "the browser's window key: as ever");
 }
 ```
 
