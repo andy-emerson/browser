@@ -78,8 +78,9 @@ platform (D49). Each platform's document takes these in this order:
 - the **menu bar**: on macOS an app menu (About, Quit) and an Edit menu,
   AppKit's own items, so the standard ⌘ keys work in every view (B40),
   and the browser's commands in File, View, History and Window (D180),
-  greyed where they don't apply (`show`); on Linux none: its menu is the
-  ☰ button's, drawn by the popup view (D180, `main.md`, "The popup").
+  greyed where they don't apply (`show`); on Linux none. On both, the
+  bar's ☰ button's menu, drawn by the popup view (D180, `main.md`, "The
+  popup"), holds the same commands.
 
 On Linux (`linux.md`) the engine is WebKitGTK; on macOS (`macos.md`) it is
 WKWebView. Windows is designed for but not built (D49): a Windows module
@@ -701,7 +702,8 @@ pub fn build_downloads(container: &Container, proxy: EventLoopProxy<AppEvent>) -
 
 The settings panel (D198) is the user's settings, in a view of its own
 built as the downloads panel's is, which main places over the pages,
-under the bar's Settings button, while it is open (`ui::settings_panel`).
+under the bar's last button (the Mac's Settings gear, Linux's ☰), while
+it is open (`ui::settings_panel`).
 Its messages are its own (`ui::parse_settings`, which refuses a zoom that
 isn't one of the levels): it can't send the bar's or the downloads
 panel's. It is given no path and sends none: the downloads folder comes
@@ -716,8 +718,8 @@ pub fn build_settings(container: &Container, proxy: EventLoopProxy<AppEvent>) ->
 }
 ```
 
-The popup (D180) is Linux's ☰ menu, and Clear Browsing Data… and
-Keyboard Shortcuts on both systems, in a view of its own that main places
+The popup (D180) is the ☰ menu, and Clear Browsing Data… and
+Keyboard Shortcuts, on both systems, in a view of its own that main places
 over the pages while one is open (`ui::popup_panel`), as the downloads
 panel is. Its messages are its own (`ui::parse_popup`): it can't send the
 bar's or the panel's.

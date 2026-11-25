@@ -6853,8 +6853,10 @@ others are (`show`); then a separator and AppKit's own items (above).
 
 `muda` is in `Cargo.toml` for macOS only, with none of its features: its
 one default feature is its GTK backend, for Linux, and its AppKit backend
-is always on, on macOS. Linux has no menu bar: its ☰ menu is a view of
-the browser's own (D180; `main.md`, "The popup").
+is always on, on macOS. Linux has no menu bar: its menu is the bar's ☰
+menu, a view of the browser's own (D180; `main.md`, "The popup"), which
+the Mac's bar has too, beside this menu bar (M6 T20), holding the same
+commands; its items run through `ui::Ui::menu_applies` as on Linux.
 
 The Window and Help menus are made AppKit's windows menu and help menu
 only once the menu bar is the application's (`init_for_nsapp`): muda

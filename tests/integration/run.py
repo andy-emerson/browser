@@ -5274,10 +5274,12 @@ def notice_pixel_run(label, point, trigger, notice_seen, action, hold, setup=(),
 # middle, x 1096) starts at x 1090, so x 1086 at the bar's middle is on
 # the grey, clear of the glyph. The terminal's notice ends 12 px from the
 # content view's right and bottom.
-# M5 part 2 T9a: the ☰ button (34 px and a 4 px gap) after Downloads; M6
-# T8 (D198): the Settings button, as wide, left of Downloads. So the icon
-# is at x 1007 to 1033, and the point 3 px inside its left edge.
-BAR_NOTICE_POINT = (1086 - 38 - 38, 22)
+# M5 part 2 T9a: the ☰ button (34 px and a 4 px gap) after Downloads. M6
+# T8 (D198) put a Settings button there too, and M6 T20 took it off the
+# bar (the Human, 2026-11-24: the ☰ menu's Settings… is the way to the
+# settings, on both systems). So the icon is at x 1045 to 1071, and the
+# point 3 px inside its left edge.
+BAR_NOTICE_POINT = (1086 - 38, 22)
 # The first row in the open pane, as the pane is laid out today: the pane
 # starts below the bar (44 px); the list's padding takes 8 px, and a row is
 # at least 44 px tall, with 2 px below it (pane.html), so y 72 is inside the
@@ -16146,8 +16148,10 @@ def shield_shown(items):
 # the bar outside the field, right of it, first; the notice icon stays
 # inside the field at its right end (D141; D171 doesn't move it). The
 # rows-pane button is button#rows; its icon is a sidebar (D180), not ☰.
+# The bar has no Settings button (M6 T20; the Human, 2026-11-24): the ☰
+# menu's Settings… is the way there, and ☰ is last on the Mac's bar too.
 BAR_ORDER = ["button#rows", "button#back", "button#forward", "button#reload", "button#home", "button#new", "field",
-             "shield", "button#settings", "button#downloads", "button#menu"]
+             "shield", "button#downloads", "button#menu"]
 
 
 def bar_field(items):
@@ -26584,11 +26588,13 @@ def scenario_favicons():
 
 
 # M6 T8 and T9 (D198, D180, D169, D166): the settings, a panel from the
-# bar. The Settings button, left of Downloads, named "Settings", a gear,
-# opens the settings panel, one of the browser's own views, which drops
-# from it over the page as the downloads panel drops from its own (D172);
-# Settings… (Ctrl+, on Linux; ⌘, on the Mac, in the Mako menu; and the ☰
-# menu's item) opens the same panel. It holds D180's settings, kept in
+# bar, one of the browser's own views, which drops from the bar's last
+# button over the page as the downloads panel drops from its own (D172).
+# M6 T20 (the Human, 2026-11-24: one design for both systems): that
+# button is the ☰ button, whose menu's Settings… opens it; there is no
+# Settings button (a gear, assets/chrome/icons/gear-a.svg, is the
+# alternative kept). Settings… (Ctrl+, on Linux; ⌘,
+# on the Mac, in the Mako menu; and the ☰ menu's item) opens the panel. It holds D180's settings, kept in
 # settings.toml in the data folder beside navigator.toml: the Home address
 # (empty for the launcher), the Downloads folder (with Choose…, the
 # system's folder chooser), the Default zoom (T5's steps), Terminal: Option
@@ -26615,13 +26621,13 @@ def scenario_favicons():
 # real chooser shows once they run out.
 
 SETTINGS_HOME = "http://localhost:8080/settings-home"
-SETTINGS_BUTTON = "button#settings"
+# The alternative kept (M6 T20): a Settings gear, not on the bar.
+GEAR_ICON = ROOT / "assets" / "chrome" / "icons" / "gear-a.svg"
 # Where the panel is in a 1200-wide window (ui.md, settings_panel): its
-# right edge under the Settings button's, one button (34 px and the 4 px
-# gap) in from the downloads panel's, which is one in from the bar's end
-# on Linux (the ☰ menu's); 400 wide, as tall as Linux's three settings'
-# rows and the block lists' (settings_height).
-SETTINGS_PANEL = [1200 - 8 - 38 - 38 - 400, 44, 400, 32 + 3 * 44 + 56 + 8]
+# right edge under the ☰ button's, the bar's last on Linux, at the bar's
+# 8 px padding from the window's (as the ☰ menu's is); 400 wide, as tall
+# as Linux's three settings' rows and the block lists' (settings_height).
+SETTINGS_PANEL = [1200 - 8 - 400, 44, 400, 32 + 3 * 44 + 56 + 8]
 
 
 def settings_step(st, message):
@@ -26686,10 +26692,19 @@ def settings_by_key(what):
     return t and settings_opened(t, what)
 
 
-def settings_by_button(st, wid, what):
-    """Opens (or closes) the panel by a real click on the Settings button;
-    returns the time of the click, or None if the button isn't seen."""
-    r = (bar_items_live(st, f"the Settings button, {what}") or {}).get(SETTINGS_BUTTON)
+def settings_by_menu(st, wid, what):
+    """Opens the panel as Linux's bar does (M6 T20): a real click on the ☰
+    button, then on its menu's Settings…. Returns the time just before
+    the item's click, or None if the menu or its item isn't seen."""
+    _, items = open_menu(st, wid, f"for Settings…, {what}")
+    r = (items or {}).get("item-settings", {}).get("rect")
+    return click_at(wid, r) if r else None
+
+
+def menu_button_click(st, wid, what):
+    """A real click on the ☰ button; returns its time, or None if the
+    button isn't seen."""
+    r = (bar_items_live(st, f"the ☰ button, {what}") or {}).get(MENU_BUTTON)
     if not (r and r[1] is True):
         return None
     t = time.time()
@@ -26721,15 +26736,20 @@ def settings_file(data):
         return None
 
 
-def settings_button_icon():
-    """The Settings button as the bar's page ships it
-    (assets/chrome/index.html): its aria-label, and its icon's shapes (each
-    an element name), drawn as the other icons are (no fill of its own)."""
-    text = (ROOT / "assets" / "chrome" / "index.html").read_text()
-    m = re.search(r'<button id="settings"[^>]*aria-label="([^"]*)"[^>]*>\s*<svg[^>]*>(.*?)</svg>', text, re.S)
-    if not m:
-        return None, []
-    return m.group(1), re.findall(r"<(\w+)[ />]", m.group(2)) + (["fill"] if "fill=" in m.group(2) else [])
+def gear_kept():
+    """The kept alternative (M6 T20): the gear's icon, drawn as the bar's
+    icons are (24-unit viewBox, currentColor strokes, no fill of its
+    own), and the bar's page without a Settings button. Returns (ok,
+    what was read)."""
+    try:
+        icon = GEAR_ICON.read_text()
+    except OSError:
+        icon = ""
+    bar = (ROOT / "assets" / "chrome" / "index.html").read_text()
+    shapes = re.findall(r"<(\w+)[ />]", icon.split("<svg", 1)[-1])
+    ok = ('viewBox="0 0 24 24"' in icon and 'stroke="currentColor"' in icon and 'fill="none"' in icon
+          and "path" in shapes and "circle" in shapes and 'id="settings"' not in bar)
+    return ok, (shapes, 'id="settings"' in bar)
 
 
 def inside_all(items, names, place):
@@ -26750,23 +26770,26 @@ SETTINGS_CONTROLS = ("input#home", "span#downloads-folder", "button#choose-downl
 def scenario_settings():
     """M6 T8 and T9 (D198): the settings panel, on Linux.
 
-    1. Rows from a file: e2 (e1, /find A). The bar's Settings button is
-       there, left of Downloads, named "Settings", a gear in the icons'
-       strokes, and the bar's order is D171's with it. A real click on it
-       opens the panel under it, its right edge the button's, its top the
-       bar's bottom (SETTINGS_PANEL), over the page (the page's area and
-       place unchanged), with the keyboard; its controls are inside it,
-       and it starts at the defaults: home empty (the launcher), the
-       system's Downloads folder, zoom 1, Option as Meta not shown (the
-       Mac's only). The button again closes it.
-    2. Opened by Ctrl+, and by the ☰ menu's Settings… (a real click on
-       its item); Ctrl+, again while it is open leaves it open.
+    1. Rows from a file: e2 (e1, /find A). The bar has no Settings
+       button (M6 T20): its order is D171's, the ☰ button last; the gear,
+       the alternative, is kept as an icon file. The ☰ menu's Settings…
+       (real clicks) opens the panel under the ☰ button, its right edge
+       the button's, its top the bar's bottom (SETTINGS_PANEL), over the
+       page (the page's area and place unchanged), with the keyboard;
+       the ☰ button shows it open (its grey ground, aria-expanded true)
+       and not once it closes; its controls are inside it, and it starts
+       at the defaults: home empty (the launcher), the system's Downloads
+       folder, zoom 1, Option as Meta not shown (the Mac's only). The ☰
+       button, pressed while the panel hangs from it, closes it and opens
+       no menu.
+    2. Opened by Ctrl+, and again by the ☰ menu's Settings…; Ctrl+,
+       again while it is open leaves it open.
     3. Closing as the downloads panel closes: Escape (the keyboard to the
-       Settings button, its ring drawn, where Space opens it again), a
-       click on the page, a click in the bar's field, a click in the rows
-       pane, and the window losing the keyboard. One panel at a time: the
-       Downloads button closes it and opens its own, and the other way
-       round; the ☰ menu closes it.
+       ☰ button, its ring drawn, where Space opens the ☰ menu), a click
+       on the page, a click in the bar's field, a click in the rows pane,
+       and the window losing the keyboard. One panel at a time: the
+       Downloads button closes it and opens its own, and Ctrl+, the
+       other way round.
     4. The settings: a Home address that isn't one is refused with the
        address field's own words, the old value kept and nothing saved; a
        valid one is kept and saved; what the user types in its field stays
@@ -26795,7 +26818,9 @@ def scenario_settings():
        page in a row) reads without it, not damaged.
 
     Fails on the code before T8: there is no Settings button, Settings…
-    opens a page in a row, and the minimum width is 500."""
+    opens a page in a row, and the minimum width is 500. Fails on the
+    code before T20: the bar has a Settings button left of Downloads,
+    and the panel hangs from it, two buttons in."""
     reset_server_log()
     DL_SEEN.clear()  # another scenario's download ids, in a run of several
     label = "settings"
@@ -26815,19 +26840,29 @@ def scenario_settings():
             return
         seen["a0"] = int(find_reports("A", "w")[-1])
         seen["before"] = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "arrange"][-1]
-        # 1. The button, and the panel it opens.
+        # 1. The ☰ menu's Settings…, and the panel it opens.
         seen["bar"] = bar_items_live(st, "the bar at 1200")
-        t = settings_by_button(st, wid, "to open")
-        seen["open"] = t and settings_opened(t, "by the button")
+        t = settings_by_menu(st, wid, "to open")
+        seen["open"] = t and settings_opened(t, "by the ☰ menu's Settings…")
         if not seen["open"]:
             return
         seen["first"] = settings_state(t, lambda d: d.get("open") is True, "the panel's first state")
         seen["drawn 1200"] = panel_bottom_drawn(wid, seen["open"].get("settings"), "at 1200 by 800")
         seen["items"] = settings_items(st, "open")
-        seen["button open"] = (bar_items_live(st, "the bar, panel open") or {}).get(SETTINGS_BUTTON)
-        t = settings_by_button(st, wid, "to close")
-        seen["closed button"] = t and settings_closed(t, "by the button")
-        # 2. Ctrl+, and the menu's item.
+        seen["button open"] = (bar_items_live(st, "the bar, panel open") or {}).get(MENU_BUTTON)
+        b = next((i for i in our_items(st, "bar-rects", "☰, panel open") or [] if i.get("mako") == MENU_BUTTON), {})
+        seen["hangs open"] = (b.get("expanded"), b.get("ground"))
+        t = menu_button_click(st, wid, "to close")
+        seen["closed button"] = t and settings_closed(t, "by the ☰ button")
+        if seen["closed button"]:
+            xdo("mousemove", "--window", wid, "600", "780")  # off the button: its :hover ground isn't the subject
+            b = next((i for i in our_items(st, "bar-rects", "☰, panel closed") or [] if i.get("mako") == MENU_BUTTON), {})
+            seen["hangs closed"] = (b.get("expanded"), b.get("ground"))
+        if t:
+            watch_on(t, 0.5)  # the subject: no menu opens on that press
+            seen["no menu"] = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "popup"
+                               and e["t"] >= t and e["detail"].get("open")]
+        # 2. Ctrl+, and the menu's item again.
         t = open_settings_key("from the page")
         seen["key"] = t and settings_opened(t, "by Ctrl+,")
         t = open_settings_key("while open")
@@ -26835,11 +26870,10 @@ def scenario_settings():
             watch_on(t, 0.5)  # the subject: Ctrl+, again doesn't close it
             seen["key again"] = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "settings"
                                  and e["t"] >= t and e["detail"].get("open") is False]
-        arr, items = open_menu(st, wid, "for Settings…")
-        seen["menu closed it"] = arr and settings_closed(seen["key"] and t or 0, "by the ☰ menu opening")
-        r = (items or {}).get("item-settings", {}).get("rect")
-        if r:
-            t = click_at(wid, r)
+        t = menu_button_click(st, wid, "to close it from Ctrl+,")
+        seen["menu closed it"] = t and settings_closed(t, "by the ☰ button")
+        t = settings_by_menu(st, wid, "again")
+        if t:
             seen["menu command"] = logged(is_command("settings"), "the menu's Settings…", after=t)
             seen["menu"] = settings_opened(t, "by the menu")
             seen["menu gone"] = popup_closed(t, "by its item")
@@ -26853,13 +26887,18 @@ def scenario_settings():
                                     "the panel's close, from Escape", after=t)
 
         def ring():
-            b = next((i for i in our_items(st, "bar-rects", "after Escape") or [] if i.get("mako") == SETTINGS_BUTTON), {})
+            b = next((i for i in our_items(st, "bar-rects", "after Escape") or [] if i.get("mako") == MENU_BUTTON), {})
             return (b.get("focused"), b.get("ring"))
         seen["escape focus"] = seen["escape"] and shows(ring, lambda v: v == (True, "solid"),
-                                                        "the keyboard on the Settings button, its ring drawn")
+                                                        "the keyboard on the ☰ button, its ring drawn")
+        # Space there is the ☰ button's: its menu, where Settings… is.
         t = time.time()
         xdo("key", "space")
-        seen["space"] = settings_opened(t, "by Space on the button")
+        seen["space"] = popup_opened("menu", t, "by Space on the ☰ button")
+        t = time.time()
+        xdo("key", "Escape")
+        if popup_closed(t, "by Escape"):
+            seen["space settings"] = settings_by_key("after the menu")
         # Tab goes round the panel's controls and stays in it.
         names = ["input#home", "button#choose-downloads", "select#zoom", "button#check-lists"]
         for key, want in (("Tab", names[0]), ("Tab", names[1]), ("Tab", names[2]), ("Tab", names[3]),
@@ -26906,13 +26945,13 @@ def scenario_settings():
                 seen["dl opened"] = logged(lambda e: e["event"] == "downloads" and e["detail"]["open"] is True,
                                            "the downloads panel open", after=t)
                 seen["dl closed settings"] = settings_closed(t, "by the Downloads button")
-                t = settings_by_button(st, wid, "over Downloads")
-                seen["settings over dl"] = t and settings_opened(t, "by the button, Downloads open")
+                t = open_settings_key("over Downloads")
+                seen["settings over dl"] = t and settings_opened(t, "by Ctrl+,, Downloads open")
                 seen["dl closed"] = t and logged(lambda e: e["event"] == "downloads" and e["detail"]["open"] is False,
                                                  "the downloads panel closed by Settings", after=t)
                 seen["one at a time"] = seen["settings over dl"]
-        # 4. The settings, the panel open (the Settings button opened it
-        # over Downloads, above). The Home address.
+        # 4. The settings, the panel open (Ctrl+, opened it over
+        # Downloads, above). The Home address.
         seen["t_refuse"] = time.time()
         if not settings_step(st, {"type": "home", "address": "hello"}):
             return
@@ -27103,17 +27142,16 @@ def scenario_settings():
     # 1. The button and the panel.
     bar = seen.get("bar") or {}
     ok, what = bar_order(bar)
-    check(f"{label}: the bar's order has Settings left of Downloads (D171, D198)", ok, what)
-    name, shapes = settings_button_icon()
-    check(f"{label}: the Settings button is named \"Settings\", its icon a gear drawn in strokes as the others",
-          name == "Settings" and "circle" in shapes and "path" in shapes and "fill" not in shapes, (name, shapes))
+    check(f"{label}: the bar's order is D171's, the ☰ button last, no Settings button (D198, M6 T20)", ok, what)
+    ok, what = gear_kept()
+    check(f"{label}: the gear, the alternative, is kept as an icon in the bar's style, off the bar (M6 T20)", ok, what)
     opn, before = seen.get("open") or {}, seen.get("before") or {}
-    check(f"{label}: a real click on the button opens the panel, with the keyboard", bool(opn))
-    check(f"{label}: the panel is placed under the button, 400 px wide, as tall as its rows (D198)",
+    check(f"{label}: the ☰ menu's Settings… (real clicks) opens the panel, with the keyboard", bool(opn))
+    check(f"{label}: the panel is placed under the ☰ button, 400 px wide, as tall as its rows (D198, M6 T20)",
           opn.get("settings") == SETTINGS_PANEL, opn.get("settings"))
     b = (seen.get("button open") or (None, None))[0]
     s = opn.get("settings")
-    check(f"{label}: its right edge is the Settings button's, and its top the bar's bottom, below the button",
+    check(f"{label}: its right edge is the ☰ button's, and its top the bar's bottom, below the button",
           isinstance(b, list) and isinstance(s, list) and abs((s[0] + s[2]) - (b[0] + b[2])) <= 1 and s[1] == 44
           and b[1] + b[3] <= s[1], (b, s))
     check(f"{label}: the page isn't pushed down: its area and its place are the same open as closed",
@@ -27128,18 +27166,25 @@ def scenario_settings():
     check(f"{label}: it starts at the defaults: home the launcher, zoom 1, the system's Downloads folder, Option off",
           first.get("home") == "" and first.get("zoom") == 1.0 and first.get("downloads") == str(system_folder)
           and first.get("option_as_meta") is False, first)
-    check(f"{label}: the button again closes it", bool(seen.get("closed button")))
+    clear = "rgba(0, 0, 0, 0)"
+    hangs, gone = seen.get("hangs open") or (None, None), seen.get("hangs closed") or (None, None)
+    check(f"{label}: the ☰ button shows the panel hanging from it: its grey ground, aria-expanded true",
+          hangs[0] == "true" and isinstance(hangs[1], str) and hangs[1] != clear, hangs)
+    check(f"{label}: ... and neither once it closes", gone == ("false", clear), gone)
+    check(f"{label}: the ☰ button, the panel hanging from it, closes it", bool(seen.get("closed button")))
+    check(f"{label}: ... and opens no menu", seen.get("no menu") == [], seen.get("no menu"))
     # 2. The key and the menu.
     check(f"{label}: Ctrl+, opens it", bool(seen.get("key")))
     check(f"{label}: Ctrl+, again while it is open leaves it open", seen.get("key again") == [], seen.get("key again"))
-    check(f"{label}: the ☰ menu opening closes it", bool(seen.get("menu closed it")))
-    check(f"{label}: the ☰ menu's Settings… opens it, the menu closed", bool(seen.get("menu command"))
+    check(f"{label}: the ☰ button closes it, opened by Ctrl+,", bool(seen.get("menu closed it")))
+    check(f"{label}: the ☰ menu's Settings… opens it again, the menu closed", bool(seen.get("menu command"))
           and bool(seen.get("menu")) and bool(seen.get("menu gone")))
     # 3. Closing.
     check(f"{label}: Escape closes it (the panel's own close)", bool(seen.get("escape")) and bool(seen.get("escape msg")))
-    check(f"{label}: ... and leaves the keyboard on the Settings button, its focus ring drawn",
+    check(f"{label}: ... and leaves the keyboard on the ☰ button it hangs from, its focus ring drawn",
           seen.get("escape focus") == (True, "solid"), seen.get("escape focus"))
-    check(f"{label}: ... where Space opens it again, with the keyboard", bool(seen.get("space")))
+    check(f"{label}: ... where Space opens the ☰ menu, Settings…'s place", bool(seen.get("space")))
+    check(f"{label}: control: Ctrl+, opened it again for the Tab checks", bool(seen.get("space settings")))
     for key, want, got in seen.get("tabs") or [("Tab", "?", None)]:
         check(f"{label}: {key} moves the keyboard to {want}, staying in the panel", got == want, got)
     check(f"{label}: a click on the page closes it", bool(seen.get("closed page")))
@@ -27148,7 +27193,7 @@ def scenario_settings():
     check(f"{label}: the window losing the keyboard closes it", bool(seen.get("closed window")))
     check(f"{label}: one panel at a time: the Downloads button closes it and opens its own",
           bool(seen.get("dl opened")) and bool(seen.get("dl closed settings")))
-    check(f"{label}: ... and the Settings button closes the downloads panel and opens the settings",
+    check(f"{label}: ... and Ctrl+, closes the downloads panel and opens the settings",
           bool(seen.get("settings over dl")) and bool(seen.get("dl closed")))
     # 4. The settings.
     refused = seen.get("refused") or {}
@@ -27232,6 +27277,8 @@ def scenario_settings():
     ends = [r for n, (r, v) in b600.items() if v is True and isinstance(r, list) and isinstance(n, str)
             and (n.startswith("button#") or n.startswith("shield"))]
     field = bar_field(b600)
+    print(f"     (reported) the address field at 600 wide, measured: {field and round(field[2])} px "
+          "(ui.md's 234 is computed from the CSS)")
     check(f"{label}: ... none cut at the window's right edge, and the field keeps its room (190 px or more)",
           bool(ends) and all(r[0] + r[2] <= 600 + 0.5 for r in ends) and bool(field) and field[2] >= 190,
           (field, max((r[0] + r[2] for r in ends), default=None)))
@@ -27240,8 +27287,10 @@ def scenario_settings():
     check(f"{label}: on screen, the panel is drawn down to its last row at 600 by 400",
           is_panel_ground(seen.get("drawn 600")), seen.get("drawn 600"))
     s600 = (seen.get("open 600") or {}).get("settings")
-    check(f"{label}: at 600 wide the panel opens inside the window, under its button",
-          isinstance(s600, list) and s600[0] >= 0 and s600[0] + s600[2] <= 600 - 8 - 38 - 38 and s600[1] == 44, s600)
+    m600 = (b600.get(MENU_BUTTON) or (None, None))[0]
+    check(f"{label}: at 600 wide the panel opens inside the window, under the ☰ button, its right edge the button's",
+          isinstance(s600, list) and isinstance(m600, list) and s600[0] >= 0 and s600[0] + s600[2] == 600 - 8
+          and abs((s600[0] + s600[2]) - (m600[0] + m600[2])) <= 1 and s600[1] == 44, (s600, m600))
     if isinstance(s600, list):
         for n, ok, r in inside_all(seen.get("items 600"), SETTINGS_CONTROLS, s600):
             check(f"{label}: at 600 wide {n} is inside the panel's place, by the page's own measure", ok, r)
