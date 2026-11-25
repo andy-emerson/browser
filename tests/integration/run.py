@@ -11395,6 +11395,64 @@ def scenario_pane_sections():
         "reset": {"ops": [["escape"]]},
     }
 
+    def answered(t, what):
+        """Rust's handling of a live drop sent after `t` (its MoveOutTo or
+        MoveTo, or its refusal), and the pane's state after it."""
+        m = logged(lambda e: (e["event"] == "pane-message" and e["detail"]["message"].startswith(("MoveOutTo", "MoveTo")))
+                   or e["event"] == "pane-refused", what, after=t)
+        if m:
+            logged(lambda e: e["event"] == "pane", f"the pane's state after {what}", after=m["t"])
+        return m
+
+    def live_shown(st):
+        """T24 round 3, live (the pane's drops go on to Rust): Work collapsed
+        with e4 (e3 | e5) selected, drawn under its header, e6 hidden. Pill
+        e5 dragged out onto Work's own header, then (put back) to just above
+        e4; then a drop the pane sends spoiled (at -1, refused by Rust) and
+        a drag after it. Rust's rows put back as they were after."""
+        lv = seen.setdefault("live", {})
+        if not (handled(st, "pane", {"type": "select", "row": "e4"})
+                and handled(st, "pane", {"type": "collapse-section", "section": "e20", "collapsed": True})):
+            return
+        logged(lambda e: e["event"] == "pane", "the pane's state, Work collapsed")
+        onto = ["e2:e1", "*§e20+", "  e4:e3", "e8:e9", "§e21", "  (empty)", "§e22+"]
+        above = ["e2:e1", "§e20+", "  new:*e5", "  e4:e3", "e8:e9", "§e21", "  (empty)", "§e22+"]
+
+        def up(*seeks):
+            ops = [["press", on("pill e5")], ["move", {"from": "here", "dx": 0, "dy": -6}]]
+            ops += [["seek", rows, [0, dy], 400] for rows, dy in seeks]
+            return {"live": True, "ops": ops + [["move", "here"], ["release", "here"]]}
+        # Just above e4 is reached from its header: out of e4, the page's
+        # new row is at once under the collapsed header, which takes it
+        # (a drop into it); back down 2 * BAND, it is just above e4.
+        for key, seeks in (("onto-header", [(onto, -1)]), ("above", [(onto, -1), (above, 1)])):
+            t = time.time()
+            lv[key + "-run"] = pane_drag(st, "live " + key, [up(*seeks)])
+            m = answered(t, f"the live drop {key}")
+            lv[key] = m and (m["detail"]["message"] if m["event"] == "pane-message" else ("refused", m["detail"]["seq"]))
+            pane = last_pane(events(CURRENT.get("log")), t)
+            lv[key + "-work"] = [r.get("id") for r in (pane or {}).get("rows", []) if r.get("section") == "e20"]
+            lv[key + "-new"] = next((r.get("id") for r in (pane or {}).get("rows", [])
+                                     if [p.get("id") for p in r.get("pages", [])] == ["e5"]), None)
+            handled(st, "pane", move_page("e5", "e4", 1))
+        handled(st, "pane", {"type": "collapse-section", "section": "e20", "collapsed": False})
+        # A drop Rust refuses (spoiled, at -1): answered all the same, so
+        # the pane takes the next drag.
+        logged(lambda e: e["event"] == "pane", "the pane's state, Work open")
+        t = time.time()
+        e8_in = ["e2:e1", "§e20", "  e4:e3|e5", "  e6:e7", "  *e8:e9", "§e21", "  (empty)", "§e22+"]
+        drag = [["press", on("grip e8")], ["move", {"from": "here", "dx": 0, "dy": -6}], ["seek", e8_in, [0, -1], 400],
+                ["move", "here"], ["release", "here"]]
+        # Spoiled after the press (whose own message is the press's).
+        lv["spoiled-run"] = pane_drag(st, "live spoiled", [{"live": True, "ops": [drag[0], ["spoil", {"at": -1}], *drag[1:]]}])
+        m = answered(t, "the spoiled drop")
+        lv["spoiled"] = m and (m["detail"]["message"] if m["event"] == "pane-message" else ("refused", m["detail"]["seq"]))
+        lv["spoiled-handled"] = (last_pane(events(CURRENT.get("log")), t) or {}).get("handled")
+        lv["after-run"] = pane_drag(st, "after spoiled", [{"fresh": False, "ops": drag}])
+        # That drop was kept from Rust, so the pane waits for its answer:
+        # drawn afresh from Rust's state, for the real drags.
+        pane_drag(st, "after spoiled reset", [{"ops": []}])
+
     def drive(st):
         wid = window_id()
         if not wid or not logged(lambda e: e["event"] == "pane-message" and e["detail"]["message"] == "Ready",
@@ -11466,12 +11524,17 @@ def scenario_pane_sections():
                                      ["move", {"from": "here", "dx": 0, "dy": -6}],
                                      ["seek", ["e2:e1", "§e20+", "  *e8:e9", "  e6:e7", "§e21", "  (empty)", "§e22+"], [0, -1], 400],
                                      ["move", "here"], ["release", "here"]]},
+            "shown-into": {"ops": [["update", variant(collapsed_on("e6"))], ["press", on("grip e8")],
+                                   ["move", {"from": "here", "dx": 0, "dy": -6}],
+                                   ["seek", ["e2:e1", "*§e20+", "  e6:e7", "§e21", "  (empty)", "§e22+"], [0, -1], 400],
+                                   ["move", "here"], ["release", "here"]]},
             "reset-again": {"ops": [["escape"]]},
         }
         seen["fix-state"] = bool(state.get("sections"))
         answer = pane_drag(st, "sections", [{"rule": [c for _, c, _ in RULE]}, *DRAGS.values(), *FIXES.values()])
         seen["drags"] = dict(zip(["rule", *DRAGS, *FIXES], (answer or {}).get("runs", []))) if answer else None
         seen["answer"] = answer
+        live_shown(st)
 
         def rects(label):
             t = st.send("pane-rects", label)
@@ -11747,10 +11810,37 @@ def scenario_pane_sections():
     check("pane sections: T24. e8 dragged up just above the shown e6 is in Work, and the release counts all Work's lanes (move-to e20 at 1)",
           found("shown-before") and run_sent("shown-before") == [{"type": "move-to", "row": "e8", "section": "e20", "at": 1}],
           (run_sent("shown-before"), errors("shown-before"), [o.get("rows") for o in k[3:5]]))
+    k = (D.get("shown-into") or {}).get("ops") or []
+    check("pane sections: T24. e8 dropped onto Work's collapsed header, e6 shown: drawn after e6, at Work's end, until Rust's answer",
+          found("shown-into") and len(k) == 6 and k[5]["rows"] == ["e2:e1", "§e20+", "  e6:e7", "  e8:e9", "§e21", "  (empty)", "§e22+"]
+          and run_sent("shown-into") == [{"type": "move-to", "row": "e8", "section": "e20", "at": 2}],
+          (k[5].get("rows") if len(k) == 6 else None, run_sent("shown-into")))
     k = (D.get("e2-later") or {}).get("ops") or []
     check("pane sections: T24. e2 dropped onto Later's header (its press selected it) is drawn under it until Rust's answer",
           len(k) == 5 and k[4]["rows"] == ["§e20", "  e4:e3|e5", "  e6:e7", "e8:e9", "§e21", "  (empty)", "§e22+", "  e2:e1"],
           k[4].get("rows") if len(k) == 5 else None)
+    lv = seen.get("live") or {}
+
+    def lv_ops(key):
+        return (((lv.get(key + "-run") or {}).get("runs") or [{}])[0].get("ops")) or []
+
+    def lv_found(key):
+        seeks = [o for o in lv_ops(key) if o.get("op") == "seek"]
+        return bool(seeks) and seeks[-1].get("found")
+    check("pane sections: T24. live: e5 out of the shown e4 onto Work's own header sends MoveOutTo at 2, Work's end (e4 stays)",
+          lv_found("onto-header") and lv.get("onto-header") == 'MoveOutTo { page: "e5", section: Some("e20"), at: 2 }'
+          and lv.get("onto-header-work") == ["e4", "e6", lv.get("onto-header-new")], (lv.get("onto-header"), lv.get("onto-header-work")))
+    check("pane sections: T24. live: e5 out of the shown e4 to just above it sends MoveOutTo at 0, before e4",
+          lv_found("above") and lv.get("above") == 'MoveOutTo { page: "e5", section: Some("e20"), at: 0 }'
+          and lv.get("above-work") == [lv.get("above-new"), "e4", "e6"], (lv.get("above"), lv.get("above-work")))
+    sp = lv_ops("spoiled")
+    sp_seq = next((s for o in sp for s in o.get("seq") or [] if s is not None), None)
+    check("pane sections: a numbered drop Rust refuses (spoiled, at -1) is answered with its number as handled",
+          sp_seq is not None and lv.get("spoiled") == ("refused", sp_seq) and (lv.get("spoiled-handled") or 0) >= sp_seq,
+          (lv.get("spoiled"), sp_seq, lv.get("spoiled-handled")))
+    check("pane sections: ... and the pane isn't left waiting: the next drag is made and sends its drop",
+          lv_found("after") and hook_sent(lv_ops("after")) == [{"type": "move-to", "row": "e8", "section": "e20", "at": 2}],
+          (hook_sent(lv_ops("after")), [o.get("busy") for o in lv_ops("after")]))
     check("pane sections: control: the last run draws the list as Rust's state has it, no field open",
           run_rows("reset-again") == SECTIONS_START and not (D.get("reset-again") or {}).get("ops", [{}])[-1].get("edit"),
           run_rows("reset-again"))

@@ -40,6 +40,9 @@
 //   ["blur"]            the window loses the keyboard.
 //   ["update", state]   the pane is given `state` mid-drag, as Rust's push.
 //   ["edit", id]        Rust's word that section `id` is new (window.mako.edit).
+//   ["spoil", fields]   the next message the pane sends has `fields` put
+//                       over its own (a live run's goes on so to Rust: a
+//                       message Rust refuses, as a pane bug would make).
 //   ["seek", rows, [dx, dy], n]  moves by (dx, dy) at a time, at most n
 //                       times, until the list is drawn as `rows` (as
 //                       logged, below); `found` says whether it was.
@@ -79,6 +82,7 @@
   const ipc = handlers && handlers.ipc;
   const real = ipc && ipc.postMessage;
   let live = false;
+  let spoil = null;
   let sent = [];
   const seqs = [];
   let kept = false;
@@ -86,6 +90,10 @@
     Object.defineProperty(ipc, "postMessage", {
       configurable: true, writable: true,
       value(m) {
+        if (spoil) {
+          m = JSON.stringify({ ...JSON.parse(String(m)), ...spoil });
+          spoil = null;
+        }
         const { seq, ...message } = JSON.parse(String(m));
         sent.push(message);
         seqs.push(seq ?? null);
@@ -225,6 +233,8 @@
       window.mako.update(arg);
     } else if (kind === "edit") {
       window.mako.edit(arg);
+    } else if (kind === "spoil") {
+      spoil = arg;
     } else if (kind === "style") {
       const st = document.createElement("style");
       st.dataset.paneDrag = "";

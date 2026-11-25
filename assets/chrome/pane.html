@@ -1062,9 +1062,14 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     let at;
     let above;
     let below;
+    // The section's rows now, less the row that moves (a row dragged, or
+    // a page alone in its row); a page out of a row of several leaves its
+    // row where it is, so it counts.
+    const moves = m.kind === "row" || m.own.pages.length === 1;
+    const rowsOf = (sec) => drawnState.rows.filter((r) => r.section === sec.id && !(moves && r.id === m.own.id)).map((r) => r.id);
     if (p.into) {
       sec = intoOf(m);
-      const of = drawnState.rows.filter((r) => r.section === sec.id && r.id !== m.own.id).map((r) => r.id);
+      const of = rowsOf(sec);
       at = of.length;
       above = of[of.length - 1] || null;
       below = null;
@@ -1078,7 +1083,7 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
       // In a collapsed section only its selected row is drawn, so the
       // place is counted among all its rows, from that row.
       if (sec && sec.collapsed) {
-        const of = drawnState.rows.filter((r) => r.section === sec.id && r.id !== m.own.id).map((r) => r.id);
+        const of = rowsOf(sec);
         at = above ? of.indexOf(above) + 1 : below ? of.indexOf(below) : of.length;
       }
     }
@@ -1189,13 +1194,16 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // The lines a drop into a collapsed section leaves until Rust's answer:
   // a page dragged out of a row of several is hidden in it; a row (or a
   // page alone in its row, which moves the row) is the row its press
-  // selected, so it is drawn under the header, as the answer will draw it.
+  // selected, so it is drawn under the header, at the section's end
+  // (after any row of it drawn still), where the answer will draw it.
   function dropped(m) {
     const lines = m.base.slice();
     if (m.kind === "row" || m.own.pages.length === 1) {
       const head = m.pos.into === "below" ? m.pos.gap : m.pos.gap - 1;
       const sec = lines[head].sec;
-      lines.splice(head + 1, 0, { kind: "row", row: { ...m.own, section: sec.id, selected: true }, sec });
+      let end = head + 1;
+      while (end < lines.length && lines[end].kind === "row" && lines[end].sec && lines[end].sec.id === sec.id) end++;
+      lines.splice(end, 0, { kind: "row", row: { ...m.own, section: sec.id, selected: true }, sec });
     }
     return lines;
   }

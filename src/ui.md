@@ -2477,6 +2477,15 @@ number is read with the message, from the same text, and the message's
 own fields are read as before, `deny_unknown_fields` and all.
 `parse_pane` is the message alone.
 
+`refused_pane_seq` is the number of a numbered message the pane sent that
+`parse_pane_numbered` refused (a drop with a place out of range, say): the
+pane waits for the state that says its drop was handled
+(`PaneState::handled`), so Rust answers a refused drop too, with that
+number and its state unchanged, or the pane would wait for ever and
+refuse every later drag. Only the number is read, a whole number, from a
+message within the size a message may have; a message that parses, or
+with no such number, has none.
+
 ```rust
 #[derive(Deserialize)]
 struct Numbered {
@@ -2515,6 +2524,17 @@ pub fn parse_pane_numbered(raw: &str) -> Option<(PaneMessage, Option<u64>)> {
 
 pub fn parse_pane(raw: &str) -> Option<PaneMessage> {
     parse_pane_numbered(raw).map(|(message, _)| message)
+}
+
+pub fn refused_pane_seq(raw: &str) -> Option<u64> {
+    #[derive(Deserialize)]
+    struct Seq {
+        seq: u64,
+    }
+    if raw.len() > MAX_MESSAGE_BYTES || parse_pane_numbered(raw).is_some() {
+        return None;
+    }
+    serde_json::from_str::<Seq>(raw).ok().map(|s| s.seq)
 }
 ```
 

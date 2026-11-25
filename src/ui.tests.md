@@ -3924,6 +3924,40 @@ fn a_pane_message_carries_its_number() {
 }
 ```
 
+A numbered message that is refused still has its number read
+(`refused_pane_seq`), so Rust can answer it and the pane doesn't wait
+for ever: a drop with a place out of range, an unknown type, an id not
+an id. A message that parses has none (it is answered as handled), nor
+has one whose number isn't a whole number, or that isn't JSON, or is
+longer than a message may be. This fails if a refused drop's number is
+lost, or a number is read from what isn't one.
+
+```rust
+#[test]
+fn a_refused_numbered_message_keeps_its_number() {
+    for (raw, seq) in [
+        (r#"{"seq":7,"type":"move-out-to","page":"e5","section":"e20","at":-1}"#, 7),
+        (r#"{"type":"no-such","seq":3}"#, 3),
+        (r#"{"type":"move-page","page":"x3","row":"e2","at":1,"seq":9}"#, 9),
+    ] {
+        assert_eq!(parse_pane_numbered(raw), None, "{raw}");
+        assert_eq!(refused_pane_seq(raw), Some(seq), "{raw}");
+    }
+    let long = format!(r#"{{"type":"move-page","seq":1,"page":"{}"}}"#, "e".repeat(MAX_MESSAGE_BYTES));
+    for none in [
+        r#"{"type":"move-page","page":"e3","row":"e2","at":1,"seq":7}"#,
+        r#"{"type":"move-out-to","page":"e5","at":-1}"#,
+        r#"{"type":"move-out-to","page":"e5","at":-1,"seq":-1}"#,
+        r#"{"type":"move-out-to","page":"e5","at":-1,"seq":"7"}"#,
+        r#"{"type":"move-out-to","page":"e5","at":-1,"seq":1.5}"#,
+        "not json",
+        long.as_str(),
+    ] {
+        assert_eq!(refused_pane_seq(none), None, "{none}");
+    }
+}
+```
+
 Every id a pane message carries, a row's or a page's, is checked by
 `valid_id`: `e` and one to nine digits, not starting with 0. `BAD_IDS` are
 ids it refuses.
@@ -9170,8 +9204,9 @@ a terminal or the launcher, or with nothing shown; Add to Favorites
 where the star applies (M6 T16: a web page that can be starred, not its
 error page); Close row and Home
 only with something shown, and Home not on the launcher; Reopen only
-with a page to reopen; Next and Previous only with a row to go to (a
-collapsed section's rows don't count from outside it), and, on the Mac, not in a terminal (whose key they are then); New row, Open
+with a page to reopen; Next and Previous only with a row to go to among
+the rows the pane draws (a collapsed section's hidden rows don't count,
+from outside it or from its selected row drawn under its header), and, on the Mac, not in a terminal (whose key they are then); New row, Open
 address, the rows pane, the downloads and Settings… (T9b) always. This fails if an item
 is enabled where it does nothing, or greyed where it acts.
 
@@ -9232,6 +9267,16 @@ fn an_item_is_greyed_where_it_does_not_apply() {
     assert!(two.rows.select("x3"));
     two.bar(BarPage { url: "https://x4.example/".into(), ..BarPage::default() }, false, "");
     assert!(enabled(&two, System::Linux).contains(&NextRow), "from inside it, the loose row is there to go to");
+
+    let items = vec![section("s1", "A", vec![row("x1", page("x2", Kind::Page), None), row("x3", page("x4", Kind::Page), None)])];
+    let mut shown = Ui::new(Navigator::from_items(items), String::new());
+    assert!(shown.rows.set_collapsed("s1", true) && shown.rows.select("x1"));
+    shown.bar(BarPage { url: "https://x2.example/".into(), ..BarPage::default() }, false, "");
+    let on = enabled(&shown, System::Linux);
+    assert!(
+        !on.contains(&NextRow) && !on.contains(&PreviousRow),
+        "the selected row drawn under its collapsed header, its sibling hidden, no other row: nowhere to go"
+    );
 }
 ```
 

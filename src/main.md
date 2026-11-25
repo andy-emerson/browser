@@ -1135,6 +1135,7 @@ impl Browser {
             }
             Event::UserEvent(AppEvent::Chrome(message)) => self.handle_chrome(message),
             Event::UserEvent(AppEvent::Pane(message, seq)) => self.handle_pane(message, seq),
+            Event::UserEvent(AppEvent::PaneRefused(seq)) => self.pane_refused(seq),
             Event::UserEvent(AppEvent::Downloads(message)) => self.handle_downloads(message),
             Event::UserEvent(AppEvent::Settings(message)) => self.handle_settings(message),
             Event::UserEvent(AppEvent::Popup(message)) => self.handle_popup(message),
@@ -1841,7 +1842,11 @@ the rows as a drop it sent showed them until that answer redraws them (T1). A
 message's number (`seq`, the pane numbers its drops) is recorded as
 handled before the answer is sent, so the answer says it is one
 (`PaneState::handled`); the pane's page saying it is ready starts the
-numbers again, as its new page counts from 1.
+numbers again, as its new page counts from 1. A numbered message that
+didn't parse (`ui::refused_pane_seq`) changes nothing and is answered all
+the same, its number recorded as handled and the pane's state sent
+unchanged (`pane_refused`), so the pane stops waiting for the answer to
+its drop and draws the rows as they are.
 
 A press on a row (`press`, the main button going down on it: the Human's
 ruling S3, 2026-11-24) selects it as `select` does, and its views are
@@ -1881,6 +1886,12 @@ section's drop (`move-section`) gives it to the page, as a row's does.
 const NEW_SECTION: &str = "New Section";
 
 impl Browser {
+    fn pane_refused(&mut self, seq: u64) {
+        testlog::event!("pane-refused", { "seq": seq });
+        self.ui.set_pane_handled(seq);
+        self.push_pane();
+    }
+
     fn handle_pane(&mut self, message: PaneMessage, seq: Option<u64>) {
         testlog::event!("pane-message", { "message": format!("{message:?}") });
         if matches!(message, PaneMessage::Ready {}) {
