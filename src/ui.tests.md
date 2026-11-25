@@ -1170,20 +1170,21 @@ fn section_rows(n: &Navigator, id: &str) -> Vec<String> {
 }
 ```
 
-Next row and Previous row walk the rows in the list's order, those in
-sections included, and pass over a collapsed section's rows, unless the
-selected row is in it: then its rows are walked too. A close of the
-selected row picks its neighbour the same way. With every row in
-collapsed sections and nothing selected, there is nowhere to go; a close
-of the last walkable row then selects nothing, the empty view, rather than
-a row the pane doesn't draw, here or in another collapsed section. This
-fails if a collapsed section's rows are stepped into from outside it, a
-close selects a row in one, or a row inside one can't step to its
-neighbours.
+Next row and Previous row walk the rows the pane draws, in the list's
+order: those in open sections included, a collapsed section's passed
+over but for the selected row, drawn under its header, from which they
+leave the section at once, either way. A close of the selected row picks
+its neighbour the same way, the next row drawn, never a hidden row of its
+section. With every row in collapsed sections and nothing selected, there
+is nowhere to go; a close of the last row drawn then selects nothing, the
+empty view (D54: no row the pane draws), rather than a hidden row, in its
+own collapsed section or another. This fails if a collapsed section's
+hidden rows are stepped into, from outside it or from its selected row,
+or a close selects one.
 
 ```rust
 #[test]
-fn next_row_passes_over_collapsed_sections_unless_inside() {
+fn next_row_walks_only_the_rows_the_pane_draws() {
     let mut n = sample();
     let walk = |n: &mut Navigator, forward: bool, steps: usize| {
         (0..steps).map(|_| {
@@ -1196,14 +1197,16 @@ fn next_row_passes_over_collapsed_sections_unless_inside() {
     assert_eq!(walk(&mut n, true, 3), ["r4", "r1", "r4"], "a collapsed section's rows are passed over");
     assert_eq!(walk(&mut n, false, 2), ["r1", "r4"]);
     assert!(n.select("r2"));
-    assert_eq!(walk(&mut n, true, 4), ["r3", "r1", "r4", "r1"], "inside a collapsed section its rows are walked, and passed over once out");
+    assert_eq!(walk(&mut n, true, 4), ["r1", "r4", "r1", "r4"], "from a collapsed section's selected row, Next leaves it at once: r3 stays hidden");
+    assert!(n.select("r3"));
+    assert_eq!(walk(&mut n, false, 4), ["r4", "r1", "r4", "r1"], "Previous row the same: r2 stays hidden");
 
     assert!(n.select("r1"));
     assert!(n.close("p1"));
     assert_eq!(n.selected(), Some("r4"), "a close passes over the collapsed section");
     assert!(n.select("r2"));
     assert!(n.close("e1") && n.close("e2"));
-    assert_eq!(n.selected(), Some("r3"), "a close inside the collapsed section stays in it");
+    assert_eq!(n.selected(), Some("r4"), "a close under the collapsed header goes to the next row drawn, not its hidden r3");
 
     let mut n = Navigator::from_items(vec![section("s1", "A", vec![row("r1", page("p1", Kind::Page), None)])]);
     assert!(n.set_collapsed("s1", true));
@@ -1220,6 +1223,13 @@ fn next_row_passes_over_collapsed_sections_unless_inside() {
     ]);
     assert!(n.set_collapsed("s1", true) && n.set_collapsed("s2", true) && n.select("r1") && n.close("p1"));
     assert_eq!(n.selected(), None, "the last row of a collapsed section closed: none from another collapsed one");
+    let mut n = Navigator::from_items(vec![section(
+        "s1",
+        "A",
+        vec![row("r1", page("p1", Kind::Page), None), row("r2", page("p2", Kind::Page), None)],
+    )]);
+    assert!(n.set_collapsed("s1", true) && n.select("r1") && n.close("p1"));
+    assert_eq!(n.selected(), None, "the shown row closed, only its hidden sibling left: the empty view, nothing drawn");
 }
 ```
 
@@ -3914,6 +3924,40 @@ fn a_pane_message_carries_its_number() {
 }
 ```
 
+A numbered message that is refused still has its number read
+(`refused_pane_seq`), so Rust can answer it and the pane doesn't wait
+for ever: a drop with a place out of range, an unknown type, an id not
+an id. A message that parses has none (it is answered as handled), nor
+has one whose number isn't a whole number, or that isn't JSON, or is
+longer than a message may be. This fails if a refused drop's number is
+lost, or a number is read from what isn't one.
+
+```rust
+#[test]
+fn a_refused_numbered_message_keeps_its_number() {
+    for (raw, seq) in [
+        (r#"{"seq":7,"type":"move-out-to","page":"e5","section":"e20","at":-1}"#, 7),
+        (r#"{"type":"no-such","seq":3}"#, 3),
+        (r#"{"type":"move-page","page":"x3","row":"e2","at":1,"seq":9}"#, 9),
+    ] {
+        assert_eq!(parse_pane_numbered(raw), None, "{raw}");
+        assert_eq!(refused_pane_seq(raw), Some(seq), "{raw}");
+    }
+    let long = format!(r#"{{"type":"move-page","seq":1,"page":"{}"}}"#, "e".repeat(MAX_MESSAGE_BYTES));
+    for none in [
+        r#"{"type":"move-page","page":"e3","row":"e2","at":1,"seq":7}"#,
+        r#"{"type":"move-out-to","page":"e5","at":-1}"#,
+        r#"{"type":"move-out-to","page":"e5","at":-1,"seq":-1}"#,
+        r#"{"type":"move-out-to","page":"e5","at":-1,"seq":"7"}"#,
+        r#"{"type":"move-out-to","page":"e5","at":-1,"seq":1.5}"#,
+        "not json",
+        long.as_str(),
+    ] {
+        assert_eq!(refused_pane_seq(none), None, "{none}");
+    }
+}
+```
+
 Every id a pane message carries, a row's or a page's, is checked by
 `valid_id`: `e` and one to nine digits, not starting with 0. `BAD_IDS` are
 ids it refuses.
@@ -5236,6 +5280,30 @@ fn the_pane_is_sent_the_rows_and_the_notice() {
             icon: String::new()
         }]
     );
+}
+```
+
+The pane draws a collapsed section's rows only while one is selected
+(the Human's ruling of 2026-11-24): that row, under the header, the
+section still collapsed. What it draws from is each row's `selected` and
+the section's `collapsed`, so a collapsed section's selected row is sent
+selected, and once another row is selected (Next row, which leaves the
+section at once) it is sent as the others are, and is tucked back. This fails if a collapsed section's rows lose the
+selection, or the section opens because its row is selected.
+
+```rust
+#[test]
+fn a_collapsed_sections_selected_row_is_sent_selected() {
+    let mut ui = Ui::new(Navigator::from_items(sample_items()), String::new());
+    assert!(ui.rows.select("r2") && ui.rows.set_collapsed("s1", true));
+    let shown = |ui: &Ui| {
+        let s = ui.pane(|_| false);
+        let selected: Vec<(String, String)> = s.rows.iter().filter(|r| r.selected).map(|r| (r.id.clone(), r.section.clone())).collect();
+        (selected, s.sections.iter().map(|x| x.collapsed).collect::<Vec<_>>())
+    };
+    assert_eq!(shown(&ui), (vec![("r2".to_string(), "s1".to_string())], vec![true]), "selected in its collapsed section");
+    assert!(ui.rows.select_next(true));
+    assert_eq!(shown(&ui), (vec![("r1".to_string(), String::new())], vec![true]), "Next row: the next row drawn, none of the section's");
 }
 ```
 
@@ -9138,8 +9206,9 @@ a terminal or the launcher, or with nothing shown; Add to Favorites
 where the star applies (M6 T16: a web page that can be starred, not its
 error page); Close row and Home
 only with something shown, and Home not on the launcher; Reopen only
-with a page to reopen; Next and Previous only with a row to go to (a
-collapsed section's rows don't count from outside it), and, on the Mac, not in a terminal (whose key they are then); New row, Open
+with a page to reopen; Next and Previous only with a row to go to among
+the rows the pane draws (a collapsed section's hidden rows don't count,
+from outside it or from its selected row drawn under its header), and, on the Mac, not in a terminal (whose key they are then); New row, Open
 address, the rows pane, the downloads and Settings… (T9b) always. This fails if an item
 is enabled where it does nothing, or greyed where it acts.
 
@@ -9200,6 +9269,16 @@ fn an_item_is_greyed_where_it_does_not_apply() {
     assert!(two.rows.select("x3"));
     two.bar(BarPage { url: "https://x4.example/".into(), ..BarPage::default() }, false, "");
     assert!(enabled(&two, System::Linux).contains(&NextRow), "from inside it, the loose row is there to go to");
+
+    let items = vec![section("s1", "A", vec![row("x1", page("x2", Kind::Page), None), row("x3", page("x4", Kind::Page), None)])];
+    let mut shown = Ui::new(Navigator::from_items(items), String::new());
+    assert!(shown.rows.set_collapsed("s1", true) && shown.rows.select("x1"));
+    shown.bar(BarPage { url: "https://x2.example/".into(), ..BarPage::default() }, false, "");
+    let on = enabled(&shown, System::Linux);
+    assert!(
+        !on.contains(&NextRow) && !on.contains(&PreviousRow),
+        "the selected row drawn under its collapsed header, its sibling hidden, no other row: nowhere to go"
+    );
 }
 ```
 

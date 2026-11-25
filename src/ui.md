@@ -81,8 +81,12 @@ The rules it implements:
 
 - **The list.** The list holds items, in order: a row of its own (a loose
   row) or a section. A section has a name and its rows, in order, none or
-  more, and is open or collapsed. Rows don't have to be in a section, and
-  a section holds rows only, never another section.
+  more, and is open or collapsed. A collapsed section's rows are out of
+  sight in the pane, but for the selected row, which the pane draws
+  under its header while it is selected and tucks back in once another
+  row is (the Human's ruling of 2026-11-24, as Arc does). Rows don't
+  have to be in a section, and a section holds rows only, never another
+  section.
 - **Rows.** A row holds one to three pages (`MAX_PAGES`), never none and
   never more. Its pages are in order, and first in the row is leftmost on
   screen (D37, D177). A row keeps the places of its dividers, the split of
@@ -124,17 +128,19 @@ The rules it implements:
 - **Closing.** Closing removes a page. A row left empty disappears (D41).
   If it was the selected row, a neighbouring row is selected, as tabs do:
   the next row, or the previous if it was the last, among the rows Next
-  row walks from it: a row closed inside a collapsed section may select
-  its neighbour there, which the pane doesn't draw, as Next row does from
-  inside one, but a row elsewhere never selects into one. With no such
-  row left the empty view shows (D54), even if rows are left in other
-  collapsed sections. A new page from a page that closes
+  row walks from it, the rows the pane draws: a row closed under a
+  collapsed section's header selects the next row drawn, never a hidden
+  row of its section. With no row the pane draws left the empty view
+  shows (D54), even if rows are left in collapsed sections. A new page
+  from a page that closes
   itself selects its opener's row instead, if the opener is still there
   (M5's Q27, as the Human ruled it).
-- **Next and previous row** walk the rows in the list's order, those in
-  sections included, and pass over the rows of a collapsed section unless
-  the selected row is in it, as a collapsed tab group's tabs are.
-  Choosing a neighbour on a close walks the same way.
+- **Next and previous row** walk the rows the pane draws, in the list's
+  order: those in open sections included, a collapsed section's rows
+  passed over but for the selected one drawn under its header, so from
+  that row they leave the section at once, and its hidden rows stay
+  hidden (keyboard order follows what is in sight, as in Finder's or
+  Arc's lists). Choosing a neighbour on a close walks the same way.
 - **Ids.** Every page, row and section has an id unique among them. A new
   id never repeats one already present.
 - **Titles, URLs and names** come from web pages or from the user, so they
@@ -680,20 +686,20 @@ impl Navigator {
 }
 ```
 
-`walkable` is the rows Next row and Previous row step through, in the
-list's order: every row but those of a collapsed section, except the
-section `open` (the selected row's).
+`walkable` is the rows Next row and Previous row step through, the rows
+the pane draws, in the list's order: every row but those of a collapsed
+section, except the row `shown` (the selected row, which the pane draws
+under its collapsed header).
 
 ```rust
 impl Navigator {
-    fn walkable(&self, open: Option<&str>) -> Vec<&Row> {
+    fn walkable(&self, shown: Option<&str>) -> Vec<&Row> {
         self.items
             .iter()
-            .filter(|i| match i {
-                Item::Section(s) => !s.collapsed || Some(s.id.as_str()) == open,
-                Item::Row(_) => true,
+            .flat_map(|i| {
+                let hidden = matches!(i, Item::Section(s) if s.collapsed);
+                i.rows().iter().filter(move |r| !hidden || Some(r.id.as_str()) == shown)
             })
-            .flat_map(Item::rows)
             .collect()
     }
 }
@@ -709,7 +715,8 @@ for nothing. `click` moves the focus to the place clicked; `refocus`
 then brings a place past the row's last page back to the last, so a click
 the row has no page for leaves nothing behind to decide the focus later.
 A row in a collapsed section can be selected; collapsing a section leaves
-the selection where it is. `choose` is the pane's select and press (`main.md`, "Messages from the
+the selection where it is, the row drawn under the header while it stays
+selected. `choose` is the pane's select and press (`main.md`, "Messages from the
 pane"): `select_page` with a page, `select` without, saying whether the
 row (or the page in it) is unknown, the selection was so already
 (`Same`: a press's release names what its press chose), or it changed.
@@ -1066,12 +1073,14 @@ impl Navigator {
 Closing removes a page, and with it a row left empty. If that row was
 the selected one, `close` selects its neighbour (Q27): the row that took
 its place, the next, or, if it was the last, the one before it, among the
-rows Next row walks from it (`walkable`, with the closed row's section
-open), so another collapsed section's rows are passed over, while a row
-closed inside a collapsed section goes to its neighbour there, hidden as
-the closed one was (the section it was selected in stays open to Next
-row too); with none of those left, nothing, the empty view (D54), rather
-than a row in another collapsed section, which the user didn't have open.
+rows Next row walks from it (`walkable`, the closed row among them, as
+the pane drew it), so a collapsed section's rows are passed over, its own
+included: a row closed under a collapsed section's header goes to the
+next row drawn, not to a hidden row of its section; with none of those
+left, nothing, the empty view (D54: no row the pane draws), rather than a
+row hidden in a collapsed section. (A row closed while not selected
+needn't be drawn: it counts as drawn for the walk, which then only
+leaves the selection alone.)
 `close_itself` is a
 page closing itself
 (`window.close()`, main's `page_closed`): the same, except that a new
@@ -1114,8 +1123,7 @@ impl Navigator {
         let Some(s) = self.spot_of(page) else { return false };
         let row = self.row(s).id.clone();
         let was_selected = self.is_selected(&row);
-        let open = self.section_id(s);
-        let i = self.walkable(open.as_deref()).iter().position(|r| r.id == row).expect("a row's own section is open to it");
+        let i = self.walkable(Some(&row)).iter().position(|r| r.id == row).expect("the row shown is walked");
         let (_, gone) = self.take(s, page);
         self.openers.remove(page);
         if was_selected && gone {
@@ -1123,7 +1131,7 @@ impl Navigator {
                 let r = self.row(self.spot_of(o)?);
                 Some((r.id.clone(), r.place_of(o)?))
             });
-            let rows = self.walkable(open.as_deref());
+            let rows = self.walkable(None);
             let neighbour = rows.get(i).or(rows.last()).map(|r| (r.id.clone(), 0));
             self.selected = to_opener.or(neighbour);
         }
@@ -1227,9 +1235,10 @@ The browser's keys (D166, "The keys" below) act on the rows through four
 operations of their own.
 
 `select_next` is Next row (`forward`) and Previous row: the row after or
-before the selected one, among the rows it walks (`walkable`: in the
-list's order, a collapsed section's rows passed over unless the selected
-row is in it), wrapping round at either end, as tabs do; with nothing
+before the selected one, among the rows it walks (`walkable`: the rows
+the pane draws, in the list's order, a collapsed section's passed over
+but for the selected row, so from that row it leaves the section),
+wrapping round at either end, as tabs do; with nothing
 selected, the first row or the last of them. The focus goes to the row's
 first page, as `select` puts it. It says whether the selection changed:
 with one row to walk, or none at all, there is nowhere to go.
@@ -1237,8 +1246,7 @@ with one row to walk, or none at all, there is nowhere to go.
 ```rust
 impl Navigator {
     pub fn select_next(&mut self, forward: bool) -> bool {
-        let open = self.focus_at().and_then(|(s, _)| self.section_id(s));
-        let rows = self.walkable(open.as_deref());
+        let rows = self.walkable(self.selected());
         let n = rows.len();
         if n == 0 {
             return false;
@@ -2531,6 +2539,15 @@ number is read with the message, from the same text, and the message's
 own fields are read as before, `deny_unknown_fields` and all.
 `parse_pane` is the message alone.
 
+`refused_pane_seq` is the number of a numbered message the pane sent that
+`parse_pane_numbered` refused (a drop with a place out of range, say): the
+pane waits for the state that says its drop was handled
+(`PaneState::handled`), so Rust answers a refused drop too, with that
+number and its state unchanged, or the pane would wait for ever and
+refuse every later drag. Only the number is read, a whole number, from a
+message within the size a message may have; a message that parses, or
+with no such number, has none.
+
 ```rust
 #[derive(Deserialize)]
 struct Numbered {
@@ -2569,6 +2586,17 @@ pub fn parse_pane_numbered(raw: &str) -> Option<(PaneMessage, Option<u64>)> {
 
 pub fn parse_pane(raw: &str) -> Option<PaneMessage> {
     parse_pane_numbered(raw).map(|(message, _)| message)
+}
+
+pub fn refused_pane_seq(raw: &str) -> Option<u64> {
+    #[derive(Deserialize)]
+    struct Seq {
+        seq: u64,
+    }
+    if raw.len() > MAX_MESSAGE_BYTES || parse_pane_numbered(raw).is_some() {
+        return None;
+    }
+    serde_json::from_str::<Seq>(raw).ok().map(|s| s.seq)
 }
 ```
 
@@ -2789,7 +2817,7 @@ A row has its id, the id of the section it is in (empty for a loose row),
 whether it is selected, and its pages, in order, one to three (D177): the
 pane draws a pill for each, the first on the left. The rows are every row,
 in the list's order (`Navigator::rows`), a collapsed section's too, which
-the pane doesn't draw.
+the pane doesn't draw but for the selected one, drawn under its header.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -6824,8 +6852,8 @@ shows them; Stop while a page loads. Before the bar's first state, none
 of those four applies. Close row needs something shown; Home is enabled where the bar's Home
 button is (`can_go_home`, below). Reopen needs a page kept
 (`can_reopen`). Next and Previous need a row to go to, among the rows
-they walk (`walkable`: a collapsed section's rows don't count from
-outside it), and on the Mac
+they walk (`walkable`: the rows the pane draws, a collapsed section's
+not counted but for the selected row), and on the Mac
 aren't the terminal's (`acts_on`). Find, zoom and print apply to a web page
 only (D139: with an address shown, not its error page), as Reload does;
 Zoom In not at the last zoom level, Zoom Out not at the first, and Actual
@@ -6863,8 +6891,7 @@ impl Ui {
             Some(p) if p.is_launcher() => Some(Viewer::Launcher),
             _ => None,
         };
-        let open = self.rows.focus_at().and_then(|(s, _)| self.rows.section_id(s));
-        let rows = self.rows.walkable(open.as_deref()).len();
+        let rows = self.rows.walkable(self.rows.selected()).len();
         let can_move = rows > 1 || (rows == 1 && self.rows.selected().is_none());
         Command::ALL
             .into_iter()
