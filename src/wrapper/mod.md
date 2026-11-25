@@ -289,6 +289,8 @@ panel (D172);
 `Download`, what the engine reports of a download, by the number
 `Downloads` gave it (`ui::DownloadEvent`), which is not a view's event
 because a download outlives the page that started it;
+`Card`, a validated message from the placeholder card at a place in the
+content area (`build_card`, below), by its place;
 `Born`, sent when a page has opened a new page and its view has been built
 (`build_content_view`, below), for main to give it a row;
 `Command`, one of the browser's commands (`ui::Command`, D166), from its
@@ -324,6 +326,7 @@ pub enum AppEvent {
     View { key: ViewKey, event: ViewEvent },
     Divider(usize, f64),
     Download { id: u64, event: DownloadEvent },
+    Card(usize, ui::CardMessage),
     Born,
     Command(ui::Command),
     FolderChosen(ui::FolderChoice),
@@ -844,6 +847,27 @@ pub fn build_error_page(container: &Container, to: &ViewSender, refusal: &ui::Re
 }
 ```
 
+A placeholder card shows, during a drag in the pane, a page that has no
+view of its own in the place the drag's drop would show it (the Human's
+ruling S4; `ui.md`, "What the viewers show during a drag"): one of ours,
+built at launch, one for each place the content area has
+(`ui::MAX_PAGES`), so a drag builds no view. Its one message is its own
+(`ui::parse_card`), carrying its place. A card is shown only while a
+drag goes on, with the pointer held by the pane, so it is never clicked.
+On Linux it can't take the keyboard either (`Container::set_focusable`),
+so Tab can't move the keyboard onto it; on macOS that call does nothing
+(B31), and nothing else keeps the keyboard off it (unchecked there).
+
+```rust
+pub fn build_card(container: &Container, proxy: EventLoopProxy<AppEvent>, place: usize) -> wry::Result<WebView> {
+    let view = build_trusted_view(container, CARD_PAGE, "card", proxy, None, None, move |raw| {
+        ui::parse_card(raw).map(|message| AppEvent::Card(place, message))
+    })?;
+    container.set_focusable(&view, false);
+    Ok(view)
+}
+```
+
 In a test-hooks build the setup script of each view that takes drops (the
 launcher and the bar) holds a drag listener, the tests' evidence that a
 drop on it never reaches its page: it sends `{"type":"test-saw-drag"}` on
@@ -938,6 +962,7 @@ const POPUP_PAGE: &str = "/popup.html";
 const LAUNCHER_PAGE: &str = "/launcher.html";
 const TERMINAL_PAGE: &str = "/terminal.html";
 const ERROR_PAGE: &str = "/error.html";
+const CARD_PAGE: &str = "/card.html";
 const SETTINGS_PAGE: &str = "/settings.html";
 ```
 
@@ -970,7 +995,8 @@ served with:
 
 - The bar, the pane, the downloads panel, the Settings window's page
   (`assets/chrome/settings.html`), the popup (D180), the find bar, the
-  launcher and the error page are single,
+  launcher, the error page and the placeholder card
+  (`assets/chrome/card.html`) are single,
   self-contained pages (the launcher's is `assets/launcher/launcher.html`,
   the error page's `assets/error/error.html`). Their policy,
   `PAGE_CSP`, allows nothing to load (`default-src 'none'`) except the
@@ -1005,6 +1031,7 @@ fn bundled(path: &str) -> Option<(&'static [u8], &'static str, &'static str)> {
         POPUP_PAGE => (include_bytes!("../../assets/chrome/popup.html"), HTML, PAGE_CSP),
         LAUNCHER_PAGE => (include_bytes!("../../assets/launcher/launcher.html"), HTML, PAGE_CSP),
         ERROR_PAGE => (include_bytes!("../../assets/error/error.html"), HTML, PAGE_CSP),
+        CARD_PAGE => (include_bytes!("../../assets/chrome/card.html"), HTML, PAGE_CSP),
         SETTINGS_PAGE => (include_bytes!("../../assets/chrome/settings.html"), HTML, PAGE_CSP),
         TERMINAL_PAGE => (include_bytes!("../../assets/terminal/terminal.html"), HTML, TERMINAL_CSP),
         "/terminal/xterm.js" => (include_bytes!("../../assets/terminal/vendor/xterm.js"), "text/javascript", TERMINAL_CSP),

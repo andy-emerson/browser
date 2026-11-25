@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Card</title>
+<style>
+/* A page's placeholder card (the Human's ruling S4): ours, never a
+   website's, shown in a page's place while a drag in the sidebar shows
+   what its drop would make and the page has no view of its own. It shows
+   the page's title and the line under it, as its pill does, with the
+   pill's empty square where an icon would be: a page with no view has no
+   icon (D170), and nothing is fetched for one. Greys only, no colour
+   (tests/no_colour.rs reads this page). What it shows comes from the
+   browser as data (window.mako.show) and is set as text, never as
+   markup. */
+:root { --bg: #f4f4f4; --text: #1e1e1e; --muted: #5f5f5f; --line: #dcdcdc; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #242424; --text: #ededed; --muted: #a4a4a4; --line: #363636; }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+  font: 15px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, system-ui, sans-serif;
+  -webkit-user-select: none; user-select: none; cursor: default; }
+body { display: flex; align-items: center; justify-content: center; padding: 24px; border: 1px solid var(--line); }
+main { display: flex; flex-direction: column; align-items: center; gap: 6px; min-width: 0; max-width: 100%; text-align: center; }
+.icon { width: 32px; height: 32px; margin-bottom: 6px; border: 2px solid var(--muted); border-radius: 8px; opacity: 0.6; }
+#title { max-width: 100%; font-size: 17px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#detail { max-width: 100%; font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+* { -webkit-user-drag: none; }
+</style>
+</head>
+<body>
+<main aria-hidden="true">
+  <div class="icon"></div>
+  <div id="title"></div>
+  <div id="detail"></div>
+</main>
+<script>
+"use strict";
+(() => {
+  // Called by the browser with what the card shows: { title, detail }. A
+  // page with no title shows its detail as its title, as its pill does.
+  const text = (id, value) => { document.getElementById(id).textContent = typeof value === "string" ? value : ""; };
+  window.mako = {
+    show(card) {
+      const c = card || {};
+      text("title", c.title || c.detail);
+      text("detail", c.detail);
+    },
+  };
+  // Nothing is ever dropped here (the browser refuses a drag from outside
+  // before the page sees it).
+  for (const ev of ["dragover", "drop"]) document.addEventListener(ev, (e) => e.preventDefault(), true);
+  window.ipc.postMessage(JSON.stringify({ type: "ready" }));
+})();
+</script>
+</body>
+</html>

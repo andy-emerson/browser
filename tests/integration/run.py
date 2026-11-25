@@ -11486,10 +11486,24 @@ def scenario_pane_sections():
         m = answered(t, "the spoiled drop")
         lv["spoiled"] = m and (m["detail"]["message"] if m["event"] == "pane-message" else ("refused", m["detail"]["seq"]))
         lv["spoiled-handled"] = (last_pane(events(CURRENT.get("log")), t) or {}).get("handled")
+        # S4: the drag previewed its drop, and the refusal ends the preview.
+        if m:
+            arr = [e for e in events(CURRENT.get("log")) if e["event"] == "arrange" and e["t"] >= t]
+            lv["spoiled-previewed"] = any(e["detail"]["preview"] is True for e in arr if e["t"] < m["t"])
+            after = logged(lambda e: e["event"] == "arrange", "the arrangement after the refused drop", after=m["t"])
+            lv["spoiled-after"] = after and after["detail"]["preview"]
         lv["after-run"] = pane_drag(st, "after spoiled", [{"fresh": False, "ops": drag}])
         # That drop was kept from Rust, so the pane waits for its answer:
         # drawn afresh from Rust's state, for the real drags.
         pane_drag(st, "after spoiled reset", [{"ops": []}])
+        # S4: a message the pane sends mid-drag (Enter on Work's header,
+        # which collapses it, and again, which opens it, so the pane's
+        # record of what it asked ends as Rust's state has it) ends the
+        # drag in Rust, so the pane says the drop it shows again at its
+        # next move.
+        lv["resaid-run"] = pane_drag(st, "resaid", [{"ops": [
+            ["press", on("pill e1")], ["move", {"from": "here", "dx": 0, "dy": 6}], ["move", {"from": "here", "dx": 0, "dy": 6}],
+            ["focus", on("head e20")], ["key", "Enter"], ["key", "Enter"], ["move", "here"], ["escape"], ["release", "here"]]}])
 
     def drive(st):
         wid = window_id()
@@ -11876,6 +11890,17 @@ def scenario_pane_sections():
     check("pane sections: a numbered drop Rust refuses (spoiled, at -1) is answered with its number as handled",
           sp_seq is not None and lv.get("spoiled") == ("refused", sp_seq) and (lv.get("spoiled-handled") or 0) >= sp_seq,
           (lv.get("spoiled"), sp_seq, lv.get("spoiled-handled")))
+    check("pane sections: ... the drag had previewed its drop, and the refusal ends the preview (the next arrangement's "
+          "preview is false; S4)", lv.get("spoiled-previewed") is True and lv.get("spoiled-after") is False,
+          (lv.get("spoiled-previewed"), lv.get("spoiled-after")))
+    rs = (((lv.get("resaid-run") or {}).get("runs") or [{}])[0].get("ops")) or []
+    check("pane sections: a message sent mid-drag (Enter on a header: collapse-section) is followed, at the next move, "
+          "by the drop shown said again (S4: Rust ended the drag on that message)",
+          len(rs) == 9 and any(m.get("type") == "collapse-section" for m in rs[4].get("sent") or [])
+          and any(m.get("type") == "collapse-section" for m in rs[5].get("sent") or [])
+          and len(rs[6].get("previews") or []) == 1 and (rs[1].get("previews") or rs[2].get("previews"))
+          and rs[7].get("previews") == ["end"],
+          [(o.get("op"), o.get("sent"), o.get("previews")) for o in rs])
     check("pane sections: ... and the pane isn't left waiting: the next drag is made and sends its drop",
           lv_found("after") and hook_sent(lv_ops("after")) == [{"type": "move-to", "row": "e8", "section": "e20", "at": 2}],
           (hook_sent(lv_ops("after")), [o.get("busy") for o in lv_ops("after")]))
@@ -12391,7 +12416,27 @@ def scenario_drop_preview():
     The drags are real (xdotool): each is held until the pane shows its
     placeholder where it will drop (settled), then released; the drops'
     messages, the rows they make and that no placeholder is left after
-    each are checked. The rule's every place and threshold is pane-drag's."""
+    each are checked. The rule's every place and threshold is pane-drag's.
+
+    The viewers preview the drop (the Human's ruling S4, 2026-11-24): while
+    a drag is held, the content area shows what its drop would make, from
+    the browser's log (the arrangement's `preview`, `shown`, `cards`,
+    `running`) and on the display. Only e1 runs at the start (e2 is
+    selected by the setup); each drag's press selects its row (S3) and
+    builds nothing.
+    - one-0, the placeholder case: e9 joining e4, neither running, shows
+      e4 as the pair e9 | e3, each a placeholder card (its grey on the
+      display, not a page's white).
+    - one-1, the live case: e11 joining e2 shows e1 | e11, e1's own view
+      (running, never loaded again: no load logged for it, nothing asked
+      of the server for it) beside e11's card.
+    - Each drop then shows what was previewed, its pages built only then.
+    - escape: e7 dragged out of e6 (e13 | e5 | e7, running since two-0's
+      drop) previews e6 as e13 | e5, live; Escape puts back what was shown
+      before the drag, e13 | e5 | e7.
+    - Nothing is started during any drag: no view is built (no
+      `entry-opened`, which a shell's start logs too) from its press to its
+      drop or its end, and the keyboard isn't moved (no `focus`)."""
     rows = [("e2", ("e1", "http://localhost:8080/bright?n=1", "page"), None),
             ("e4", ("e3", "http://localhost:8080/bright?n=3", "page"), None),
             ("e6", ("e5", "http://localhost:8080/bright?n=5", "page"), ("e7", "http://localhost:8080/bright?n=7", "page"))] \
@@ -12446,7 +12491,33 @@ def scenario_drop_preview():
             return alone_at(r)[0] is not None
         row, at = place[name]
         return preview_at(r, row, page_of[name], at)
-    ev, seen = held_drops("drop-preview", rows, drops, held, busy)
+
+    # What the viewers show while held (S4): the arrangement logged for the
+    # preview, and the display at each place, a little inside its corner
+    # (clear of the outline and of the card's text).
+    previewed = {"one-0": ["e9", "e3"], "one-1": ["e1", "e11"], "escape": ["e13", "e5"]}
+
+    def while_held(name, wid, seen, st):
+        want = previewed.get(name)
+        if not want:
+            return
+        hit = logged(lambda e: e["event"] == "arrange" and e["detail"]["preview"] is True and e["detail"]["shown"] == want,
+                     f"the viewers arranged for {name}'s preview", after=seen["t"][name])
+        if not hit:
+            return
+        pts = [(r[0] + 14, r[1] + 14) for r in hit["detail"]["pages"]]
+        cards = hit["detail"]["cards"] or {}
+        ok = lambda px: px is not None and all(  # noqa: E731
+            (p == CARD_GREY) == (page in cards) for p, page in zip(px, want))
+        px = None
+        for _ in range(20):
+            XCONN.drain()
+            since = XCONN.drawn_count
+            px = window_pixels(wid, pts)
+            if ok(px) or not drawn_after(CONTENT_SHOWN, f"the content area redrawn for {name}", since):
+                break
+        seen.setdefault("pixels", {})[name] = px
+    ev, seen = held_drops("drop-preview", rows, drops, held, busy, while_held)
     R = seen["rects"]
     check("drop preview: control: every drag was made", seen["steps"] == [d[0] for d in drops], seen["steps"])
     start = R.get("start") or {}
@@ -12493,9 +12564,259 @@ def scenario_drop_preview():
           "e6: e13 | e5 | e7)",
           ("e2", ["e11", "e17"]) in final and ("e4", ["e9", "e15", "e3"]) in final
           and ("e6", ["e13", "e5", "e7"]) in final, final)
+    viewers_previewed(ev, seen, previewed)
 
 
-def held_drops(label, rows, drops, held_ok=None, tail=None):
+# The placeholder card's grey on the display (assets/chrome/card.html's
+# --bg, the light scheme the virtual display has), and the content area
+# beside the open pane (ui::PANE_WIDTH) for its redraws, on the screen.
+CARD_GREY = "rgb(244,244,244)"
+CONTENT_SHOWN = (PANE_AT[0] + 300, PANE_AT[1], 900, 756)
+
+
+def viewers_previewed(ev, seen, previewed):
+    """drop-preview's checks of what the viewers showed (S4): `previewed`
+    is the pages each named drag's preview shows."""
+    T, steps = seen["t"], seen["steps"]
+
+    def window(name):
+        i = steps.index(name)
+        return T[name], T.get(steps[i + 1]) if i + 1 < len(steps) else T.get("tail")
+
+    def between(kind, a, b, pred=lambda d: True):
+        return [e for e in ev if e["event"] == kind and e["t"] >= a and (b is None or e["t"] < b) and pred(e["detail"])]
+
+    def drop_of(name):
+        a, b = window(name)
+        return next((e for e in between("pane-message", a, b) if act_message(e)), None)
+
+    def held_arrange(name):
+        a, b = window(name)
+        end = drop_of(name)
+        cut = end["t"] if end else next((e["t"] for e in between("pane-end-press", a, b)), b)
+        return ([e["detail"] for e in between("arrange", a, cut) if e["detail"]["preview"] is True] or [None])[-1]
+
+    px = seen.get("pixels", {})
+    # The placeholder case.
+    h = held_arrange("one-0") if "one-0" in steps else None
+    check("drop preview, one-0: held, the viewers show e4 as the pair it would be, e9 | e3, focused on e9 (S4)",
+          h is not None and h["shown"] == ["e9", "e3"] and h["focus"] == "e9", h and (h["shown"], h["focus"]))
+    check("drop preview, one-0: ... neither runs, so each is its placeholder card, in its place",
+          h is not None and sorted(h["cards"]) == ["e3", "e9"] and h["cards"]["e9"] == h["pages"][0]
+          and h["cards"]["e3"] == h["pages"][1] and not {"e9", "e3"} & set(h["running"]),
+          h and (h["cards"], h["pages"], h["running"]))
+    check(f"drop preview, one-0: ... and the display shows both cards' grey ({CARD_GREY}) there",
+          px.get("one-0") == [CARD_GREY, CARD_GREY], px.get("one-0"))
+    # The live case.
+    h = held_arrange("one-1") if "one-1" in steps else None
+    check("drop preview, one-1: held, the viewers show e2 as e1 | e11, e1 live (its own view, running), e11 a card",
+          h is not None and h["shown"] == ["e1", "e11"] and "e1" in h["running"] and list(h["cards"]) == ["e11"]
+          and h["cards"]["e11"] == h["pages"][1], h and (h["shown"], h["running"], h["cards"]))
+    shown_px = px.get("one-1")
+    check(f"drop preview, one-1: ... on the display, e1's white page at its place and e11's card grey ({CARD_GREY})",
+          bool(shown_px) and shown_px[0] == "rgb(255,255,255)" and shown_px[1] == CARD_GREY, shown_px)
+    if "one-1" in steps:
+        a, b = window("one-1")
+        loads = [e["detail"] for e in between("page-load", a, b, lambda d: d["entry"] == "e1")]
+        asked = pages_asked("/bright?n=1", a, b)
+        check("drop preview, one-1: e1, moved for the preview and by the drop, isn't loaded again (no load logged, "
+              "nothing asked of the server for it)", loads == [] and asked == [], (loads, asked))
+        check("drop preview, one-1: control: e1 was loaded at the start", bool(pages_asked("/bright?n=1", 0, a)),
+              pages_asked("/bright?n=1", 0, a))
+    # The drop makes the preview real.
+    for name in ("one-0", "one-1", "two-0", "two-1", "two-2"):
+        if name not in steps:
+            continue
+        h, d = held_arrange(name), drop_of(name)
+        a, b = window(name)
+        after = [e["detail"] for e in between("arrange", d["t"], b) if e["detail"]["preview"] is False] if d else []
+        built = entries("entry-opened", d["t"], b) if d else []
+        check(f"drop preview, {name}: the drop shows what was previewed, every page of it running, its cards gone",
+              h is not None and bool(after) and after[0]["shown"] == h["shown"] and after[0]["cards"] == {}
+              and set(h["cards"]) <= set(built), (h and h["shown"], after and after[0]["shown"], after and after[0]["cards"],
+                                                   h and sorted(h["cards"]), built))
+    # Cancelled.
+    if "escape" in steps:
+        a, b = window("escape")
+        first = next((e for e in between("pane-preview", a, b)), None)
+        before = ([e["detail"]["shown"] for e in between("arrange", a, first["t"])] if first else [])
+        h = held_arrange("escape")
+        ended = next((e for e in between("pane-end-press", a, b)), None)
+        back = [e["detail"] for e in between("arrange", ended["t"], b)] if ended else []
+        check("drop preview, escape: control: the press selected e6, already running, shown e13 | e5 | e7 before the drag",
+              before[-1:] == [["e13", "e5", "e7"]], before)
+        check("drop preview, escape: held, the viewers show e6 without e7, e13 | e5, live (no card)",
+              h is not None and h["shown"] == ["e13", "e5"] and h["cards"] == {}, h and (h["shown"], h["cards"]))
+        check("drop preview, escape: Escape ends the drag (end-press), and the viewers show what they did before it",
+              bool(back) and back[0]["preview"] is False and back[0]["shown"] == ["e13", "e5", "e7"] and back[0]["cards"] == {},
+              back[:1])
+    # Nothing started, the keyboard not moved: from the drag's press as the
+    # browser handles it (a state the browser was busy with before, such as
+    # the bar's page saying it is ready at launch, isn't the drag's) to its
+    # drop or the next drag.
+    for name in steps:
+        a, b = window(name)
+        press = next((e for e in between("pane-message", a, b) if e["detail"]["message"].startswith("Press")), None)
+        d = drop_of(name) if name in place_names() else None
+        start, end = (press["t"] if press else a), (d["t"] if d else b)
+        opened = [e["detail"] for e in between("entry-opened", start, end)]
+        moved = [e["detail"] for e in between("focus", start, end)]
+        check(f"drop preview, {name}: nothing is started during the drag (no view built, no shell), "
+              "and the keyboard isn't moved", press is not None and opened == [] and moved == [], (bool(press), opened, moved))
+    opened = entries("entry-opened", T["one-0"], None)
+    check("drop preview: control: the pages built by the drops are logged as opened (e9, e3 after one-0's drop)",
+          {"e9", "e3"} <= set(opened), opened)
+
+
+def scenario_drag_ends():
+    """S4: a drag builds nothing, and once it is over the lane it selected
+    loads, as a click would: placeholder cards are up only during a drag.
+    Rows e2: e1, e4: e3, e6: e5, e8: e7; e2 selected (e1 runs), the others
+    not loaded.
+    1. cancel: e5 dragged onto e3's left half (the pane shows it there),
+       then Escape: the viewers previewed e4 as two cards, and once the
+       drag ends e6, the lane its press selected, is shown with e5 running,
+       no card left.
+    2. a sloppy click: a press beside e7's pill (no drag can begin there)
+       moved 3 px down, off its lane, and released: no select is sent, the
+       pane says the press is over (end-press), and e8 loads.
+    3. the window losing the keyboard mid-drag (another window, the drop
+       receiver, given it): e9 held over e3's left half; the browser ends
+       the drag on its own (drag-ended-here, window), builds e10, the
+       lane the press selected, with no card left, and tells the pane,
+       which puts its list back with nothing sent (no drop, no end-press)
+       and the release after it sending nothing either.
+    4. a drop Rust refuses ends the drag too (pane-sections, its spoiled
+       drop); moving outside the pane and a lost release are pane-drag's."""
+    rows = [("e2", ("e1", "http://localhost:8080/bright?n=1", "page"), None),
+            ("e4", ("e3", "http://localhost:8080/bright?n=3", "page"), None),
+            ("e6", ("e5", "http://localhost:8080/bright?n=5", "page"), None),
+            ("e8", ("e7", "http://localhost:8080/bright?n=7", "page"), None),
+            ("e10", ("e9", "http://localhost:8080/bright?n=9", "page"), None)]
+    drops = [("cancel", "e5", "e3", 0.25, "escape")]
+
+    def held(name, r):
+        return preview_at(r, "e4", "e5", 0)
+
+    def probe(name, wid, seen, st):
+        t = st.send("focus-probe", "held")
+        seen["probe"] = logged(lambda e: e["event"] == "focus-probe" and e["detail"]["label"] == "held",
+                                     "the focus probe", after=t)
+
+    def sloppy(st, rects, bo, seen):
+        if not rects("sloppy-start"):
+            return
+        p = pane_point(seen["rects"], bo, "sloppy-start", "row e8", 0.5, 0.96)
+        if not p:
+            return
+        seen["t"]["sloppy"] = time.time()
+        pane_release(pane_press(p[0], p[1], [(p[0], p[1] + 3)]))
+        built = logged(lambda e: e["event"] == "entry-opened" and e["detail"]["entry"] == "e7", "e7 built after the sloppy click",
+                       after=seen["t"]["sloppy"])
+        if built:
+            logged(lambda e: e["event"] == "arrange" and e["detail"]["preview"] is False, "the arrangement after it",
+                   after=built["t"])
+        seen["t"]["sloppy-end"] = time.time()
+        focus_lost(st, rects, bo, seen)
+
+    def focus_lost(st, rects, bo, seen):
+        if not rects("focus-start"):
+            return
+        src = pane_point(seen["rects"], bo, "focus-start", "pill e9")
+        dst = pane_point(seen["rects"], bo, "focus-start", "pill e3", 0.25, 0.5)
+        wid = window_id()
+        if not (src and dst and wid):
+            return
+        rec = subprocess.Popen(["dbus-run-session", "--", str(DROP_RECEIVER)], env=clean_env({"RECEIVER_SECONDS": "60"}),
+                               cwd=str(WORK), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        try:
+            rid = wait_until(lambda: xdo("search", "--onlyvisible", "--name", "^drop-receiver$").split(),
+                             "the drop receiver's window", x=True, pids=[rec.pid])
+            xdo("windowfocus", "--sync", wid)
+            T = seen["t"]
+            T["focus"] = time.time()
+            pane_press(*src, [(src[0] + 3 * i, src[1]) for i in range(1, 6)]
+                       + [(src[0] + 15 + (dst[0] - src[0] - 15) * i // 10, src[1] + (dst[1] - src[1]) * i // 10)
+                          for i in range(1, 11)])
+            seen["focus-held"] = logged(lambda e: e["event"] == "arrange" and e["detail"]["preview"] is True
+                                        and e["detail"]["shown"] == ["e9", "e3"], "the viewers previewing e4 as e9 | e3",
+                                        after=T["focus"])
+            if rid and seen["focus-held"]:
+                T["unfocus"] = time.time()
+                xdo("windowfocus", "--sync", rid[0])
+                seen["ended-here"] = logged(is_event("drag-ended-here", cause="window"), "the browser ending the drag",
+                                            after=T["unfocus"])
+                seen["told"] = logged(lambda e: e["event"] == "pane" and e["detail"]["ended"] is True,
+                                      "the pane told the drag ended", after=T["unfocus"])
+                seen["built"] = logged(lambda e: e["event"] == "entry-opened" and e["detail"]["entry"] == "e9",
+                                       "e9 built once the drag ended", after=T["unfocus"])
+                rects("focus-ended")
+            T["focus-release"] = time.time()
+            pane_release(True)
+            xdo("windowfocus", "--sync", wid)
+            logged(is_event("window-focused", focused=True), "the browser's window focused again", after=T["focus-release"])
+            rects("focus-after")
+            T["focus-end"] = time.time()
+        finally:
+            os.killpg(rec.pid, signal.SIGTERM)
+            rec.wait()
+    ev, seen = held_drops("drag-ends", rows, drops, held, sloppy, probe)
+    T = seen["t"]
+    check("drag ends: control: the drag was made, and held where it would drop", seen["steps"] == ["cancel"]
+          and seen["held"].get("cancel") is True, (seen["steps"], seen["held"]))
+
+    def between(kind, a, b=None):
+        return [e for e in ev if e["event"] == kind and a is not None and e["t"] >= a and (b is None or e["t"] < b)]
+    a, b = T.get("cancel"), T.get("tail")
+    end = next((e for e in between("pane-end-press", a, b)), None)
+    held_arr = [e["detail"] for e in between("arrange", a, end["t"] if end else b) if e["detail"]["preview"] is True]
+    check("drag ends, cancel: during the drag the viewers previewed e4 as e5 | e3, two cards, and nothing was built",
+          any(d["shown"] == ["e5", "e3"] and sorted(d["cards"]) == ["e3", "e5"] for d in held_arr)
+          and between("entry-opened", a, end["t"] if end else b) == [], [(d["shown"], d["cards"]) for d in held_arr])
+    after = [e["detail"] for e in between("arrange", end["t"], b)] if end else []
+    built = sorted(e["detail"]["entry"] for e in between("entry-opened", end["t"], b)) if end else []
+    check("drag ends, cancel: Escape ends the drag (end-press), and e6, the lane its press selected, loads: e5 built, "
+          "shown with no card", end is not None and built == ["e5"] and bool(after) and after[-1]["preview"] is False
+          and after[-1]["shown"] == ["e5"] and after[-1]["cards"] == {}, (end is not None, built, after[-1:]))
+    s0, s1 = T.get("sloppy"), T.get("sloppy-end")
+    msgs = [e["detail"]["message"] for e in between("pane-message", s0, s1)]
+    ended = between("pane-end-press", s0, s1)
+    arr = [e["detail"] for e in between("arrange", s0, s1)]
+    check("drag ends, sloppy click: the press selects e8 and sends no select (released off its lane)",
+          msgs == ['Press { row: "e8", page: None }'], msgs)
+    check("drag ends, sloppy click: ... the pane says the press is over, and e8 loads: e7 built, shown with no card",
+          len(ended) == 1 and sorted(e["detail"]["entry"] for e in between("entry-opened", s0, s1)) == ["e7"]
+          and bool(arr) and arr[-1]["shown"] == ["e7"] and arr[-1]["cards"] == {}, (len(ended), arr[-1:]))
+    probe = (seen.get("probe") or {}).get("detail") or {}
+    check("drag ends: no placeholder card holds the keyboard while two are shown (Linux: they can't take it)", bool(probe) and not str(probe.get("keyboard")).startswith("card"), probe.get("keyboard"))
+    a, b = T.get("unfocus"), T.get("focus-end")
+    check("drag ends, focus lost: control: the drag was held, the viewers previewing e4 as e9 | e3",
+          bool(seen.get("focus-held")), None)
+    check("drag ends, focus lost: the browser ends the drag on its own (drag-ended-here, window) and tells the pane "
+          "(its state's ended)", bool(seen.get("ended-here")) and bool(seen.get("told")),
+          (bool(seen.get("ended-here")), bool(seen.get("told"))))
+    later = [e["detail"] for e in between("arrange", a, b)]
+    check("drag ends, focus lost: ... and builds e10, the lane its press selected: e9 running, shown with no card",
+          bool(seen.get("built")) and bool(later) and later[-1]["preview"] is False and later[-1]["shown"] == ["e9"]
+          and later[-1]["cards"] == {} and "e9" in later[-1]["running"], later[-1:])
+    sent = [e["detail"]["message"] for e in between("pane-message", a, b)] + [e["event"] for e in between("pane-end-press", a, b)]
+    check("drag ends, focus lost: the pane ends its drag too, sending nothing (no drop, no end-press), and the release "
+          "after it sends nothing", a is not None and sent == [], sent)
+    R = seen["rects"]
+    check("drag ends, focus lost: the pane's list is put back (no placeholder) once told, and after the release",
+          R.get("focus-ended") is not None and not preview_shown(R.get("focus-ended"))
+          and R.get("focus-after") is not None and not preview_shown(R.get("focus-after")),
+          (preview_shown(R.get("focus-ended")), preview_shown(R.get("focus-after"))))
+    check("drag ends: cards were up only during the drag or the press: none in any arrangement after each ended",
+          all(d["cards"] == {} for d in after[-1:] + arr[-1:]), (after[-1:], arr[-1:]))
+
+
+def place_names():
+    """drop-preview's drags that end in a drop."""
+    return ("one-0", "one-1", "two-0", "two-1", "two-2")
+
+
+def held_drops(label, rows, drops, held_ok=None, tail=None, while_held=None):
     """Real held drags of pills in the pane (as rows-drops makes them):
     rows from the file `rows`, e2 selected, the pane open. Each drop is
     (name, page, onto, fx): the pill of `page` dragged onto the point at
@@ -12510,7 +12831,9 @@ def held_drops(label, rows, drops, held_ok=None, tail=None):
     for: no check is made of it), and
     seen["rects"] every pane answer, and seen["raw"] its items as the hook
     gave them. `tail(st, rects, bo, seen)`, if given, runs after the
-    drops, in the same run."""
+    drops, in the same run. `while_held(name, wid, seen, st)`, if given, runs
+    once each drag is held where it will drop (after `held_ok`'s wait),
+    before its release or Escape, with the window's id."""
     reset_server_log()
     data = WORK / f"{label}-{time.time_ns()}"
     write_rows(data, rows)
@@ -12562,6 +12885,8 @@ def held_drops(label, rows, drops, held_ok=None, tail=None):
             if held_ok:
                 seen["held"][name] = settled(rects, f"{name}-held", dst, lambda r, name=name: held_ok(name, r), mark,
                                              lambda since: drawn_after(PANE_AREA, f"the pane redrawn for {name}", since))
+            if while_held:
+                while_held(name, wid, seen, st)
             since = mark()
             if how == "escape":
                 xdo("key", "Escape")
@@ -13122,6 +13447,14 @@ def scenario_pane_drag():
             {"ops": [["el-click", on("pill e9", 0.4)]]},
             {"ops": [["el-click", on("row e8", 0.5, 0.97)]]},
             {"ops": [["el-click", on("close e11")]]}])
+        # S4's word to Rust: a drag moved outside the pane and released
+        # there; a drag whose drop Rust's rows, given mid-drag, no longer
+        # allow (e8 full there), then Escape.
+        full8 = rows_now(pane0, [("e2", ["e1"]), ("e4", ["e3", "e5"]), ("e8", ["e9", "e11", "e7"]), ("e10", ["e13"])])
+        seen["previews"] = pane_drag(st, "previews", [
+            {"ops": [["press", on("pill e9")], ["glide", {"from": "here", "dx": 0, "dy": 40}, 20], ["move", [-20, 120]],
+                     ["release", [-20, 120]]]},
+            {"ops": seek_ops("pill e1", (10, 0), (0, 2), 80, S2, [["update", full8], ["escape"], ["release", "here"]])}])
         seen["changed"] = pane_drag(st, "changed", [
             {"ops": seek_ops(src, first, step, 80, want, [["update", rows_now(pane0, shape)], ["move", "here"],
                                                           ["release", "here", "drawn"]])}
@@ -13288,8 +13621,8 @@ def scenario_pane_drag():
 
     def runs(name):
         return ((seen.get(name) or {}).get("runs") or []) if isinstance(seen.get(name), dict) else []
-    for name in ("rule", "rest", "gutter", "joins", "sweeps", "releases", "ends", "blur", "clicks", "presses", "changed", "sent",
-                 "refused", "live"):
+    for name in ("rule", "rest", "gutter", "joins", "sweeps", "releases", "ends", "blur", "clicks", "presses", "previews",
+                 "changed", "sent", "refused", "live"):
         a = seen.get(name)
         check(f"pane drag: control: the step answered ({name})", bool(runs(name)) and "error" not in a,
               a.get("error") if isinstance(a, dict) else "no answer")
@@ -13553,8 +13886,37 @@ def scenario_pane_drag():
         sent = hook_sent(ops)
         check(f"pane drag, clicks: {name}", sent == want, sent)
 
-    # Presses (S3): what each op sent, op by op.
+    # S4: what the pane tells Rust of each drag (the hook's `previews`: the
+    # drop shown, null for none, "end" for an end-press), op by op.
+    def told(run):
+        return [o.get("previews") or [] for o in (run or {}).get("ops") or []]
+
+    def flat(run):
+        return [p for ps in told(run) for p in ps]
+    en = runs("ends")
+    for i, (name, _) in enumerate(ENDS):
+        t = flat(en[i] if i < len(en) else None)
+        check(f"pane drag, previews: a drag ended by {name}: Rust is told the drag began (null), the drop shown "
+              "(e9 out to a new row), and its end, once, last",
+              len(t) >= 3 and t[0] is None and any(isinstance(p, dict) and p.get("type") == "move-out-to" for p in t)
+              and t[-1] == "end" and t.count("end") == 1, t)
+    pv = runs("previews")
+    out = told(pv[0] if pv else None)
+    check("pane drag, previews: moved outside the pane, the drop shown is none (a release there drops nothing), "
+          "and the release outside ends the drag",
+          len(out) == 4 and any(isinstance(p, dict) for p in out[1]) and out[2] == [None] and out[3] == ["end"], out)
+    upd = told(pv[1] if len(pv) > 1 else None)
+    check("pane drag, previews: Rust's rows given mid-drag, where the drop shown no longer applies (e8 full), "
+          "make the drop shown none; Escape then ends the drag",
+          len(upd) >= 4 and any(isinstance(p, dict) and p.get("type") == "move-page" for ps in upd[:-3] for p in ps)
+          and upd[-3] == [None] and upd[-2] == ["end"] and upd[-1] == [], upd)
     pr = runs("presses")
+    lose = flat(pr[5] if len(pr) > 5 else None)
+    check("pane drag, previews: a press whose release is lost (no drag) ends with an end-press, so Rust builds its row",
+          lose == ["end"], lose)
+    clicks = [flat(r) for r in pr[:4]]
+    check("pane drag, previews: a press released where it was pressed sends its select and no end-press",
+          all("end" not in c for c in clicks), clicks)
 
     def by_op(i):
         return [o.get("sent") for o in ((pr[i] if i < len(pr) else {}).get("ops") or [])]
@@ -29586,6 +29948,7 @@ SCENARIOS = {
     "divider": scenario_divider,
     "rows-drops": scenario_rows_drops,
     "drop-preview": scenario_drop_preview,
+    "drag-ends": scenario_drag_ends,
     "reorder": scenario_reorder,
     "pane-drag": scenario_pane_drag,
     "rows-dividers": scenario_rows_dividers,

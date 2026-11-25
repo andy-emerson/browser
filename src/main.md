@@ -320,7 +320,9 @@ once the loop has ended, when there is no one left to tell.
   its web process has ended since its page last loaded (`popup_dead`),
   the find bar's view (`finder`, D139; "Find, zoom and printing"), and
   the dividers between the shown pages, one fewer than a row holds at
-  most (`ui::MAX_PAGES`), each placed or hidden as the layout says;
+  most (`ui::MAX_PAGES`), each placed or hidden as the layout says, and
+  the placeholder cards, one for each place a row has (`CardView`, under
+  "Arranging the views");
 - `ui`, what the UI holds (`ui::Ui`): the navigator's rows, the pane's
   state, the dividers' split and what the bar was last sent;
 - `running`, the running view of each page that has one, by page id;
@@ -397,6 +399,7 @@ struct Browser {
     popup_dead: std::cell::Cell<bool>,
     finder: WebView,
     dividers: Vec<wrapper::Divider>,
+    cards: Vec<CardView>,
     ui: ui::Ui,
     running: HashMap<String, Running>,
     refusals: HashMap<String, ErrorPage>,
@@ -736,6 +739,9 @@ impl Browser {
                 )
             })
             .collect();
+        let cards = (0..ui::MAX_PAGES)
+            .map(|i| CardView { view: wrapper::build_card(&container, proxy.clone(), i).expect("placeholder card"), shows: RefCell::new(None) })
+            .collect();
         let report = proxy.clone();
         let downloads = wrapper::Downloads::new(move |id, event| {
             let _ = report.send_event(AppEvent::Download { id, event });
@@ -783,6 +789,7 @@ impl Browser {
             popup_dead: std::cell::Cell::new(false),
             finder,
             dividers,
+            cards,
             ui,
             running: HashMap::new(),
             refusals: HashMap::new(),
@@ -1130,8 +1137,9 @@ browser ends:
   list (`download_changed`), a new page's view built to `adopt`
   (under "New pages"), a command from a key or a menu item to `command`
   (under "The browser's commands"), the folder chooser's answer to
-  `folder_chosen` (under "The settings"), and the block lists' progress to
-  `handle_lists`.
+  `folder_chosen` (under "The settings"), a placeholder card's saying it
+  is ready to `card_ready` (under "Arranging the views"), and the block
+  lists' progress to `handle_lists`.
 - An event from an error page's view (D141) is handled for the place it
   shows in, if that view is still the one shown there (`is_error_view`).
 - An event from a page's view or shell is handled for the page its key
@@ -1142,6 +1150,9 @@ browser ends:
 ```rust
 impl Browser {
     fn handle_event(&mut self, event: Event<'_, AppEvent>) -> bool {
+        if acts_elsewhere(&event) {
+            self.end_drag_here("elsewhere");
+        }
         match event {
             Event::WindowEvent { window_id, event, .. } if window_id == self.settings_window.window().id() => {
                 self.settings_window_event(event);
@@ -1163,6 +1174,7 @@ impl Browser {
             Event::UserEvent(AppEvent::Chrome(message)) => self.handle_chrome(message),
             Event::UserEvent(AppEvent::Pane(message, seq)) => self.handle_pane(message, seq),
             Event::UserEvent(AppEvent::PaneRefused(seq)) => self.pane_refused(seq),
+            Event::UserEvent(AppEvent::Card(place, ui::CardMessage::Ready {})) => self.card_ready(place),
             Event::UserEvent(AppEvent::Downloads(message)) => self.handle_downloads(message),
             Event::UserEvent(AppEvent::Settings(message)) => self.handle_settings(message),
             Event::UserEvent(AppEvent::Popup(message)) => self.handle_popup(message),
@@ -1191,6 +1203,9 @@ impl Browser {
                     self.panel_menu.set(false);
                 } else if !self.panel_menu.get() {
                     self.close_panels(Handover::Page);
+                }
+                if !focused {
+                    self.end_drag_here("window");
                 }
             }
             Event::UserEvent(AppEvent::BarDropped { item, from_view }) => self.bar_dropped(&item, from_view),
@@ -1865,13 +1880,19 @@ its drop and draws the rows as they are.
 
 A press on a row (`press`, the main button going down on it: the Human's
 ruling S3, 2026-11-24) selects it as `select` does, and its views are
-arranged, but the keyboard is left where it is (`apply_for`, with
+arranged, but the keyboard is left where it is (`apply_as`, with
 `keyboard` false), which is the pane, the press having given it the
 keyboard: while the button is down, Escape must still reach the pane, to
-end the drag the press may become. A view built for the row (a row not
-shown since launch waits unloaded) takes the keyboard as it is built, on
-Linux (wry grabs it for every new view), so the pane is given it back if
-it had it before. Where the keyboard ends up is where it
+end the drag the press may become. Nor does the press build a view (`apply_as`, with
+`build` false): the press may become a drag, and a drag never starts a
+page or a shell (the Human's ruling S4, 2026-11-24). A page of the row
+without a view (a row not shown since launch waits unloaded) is shown as
+its placeholder card until the release's `select`, which finds the row
+selected already (`ui::Chosen::Same`) with a page not running, and so is
+applied, building it; a drag's drop builds what it shows the same way,
+and so does a press or a drag that ends with neither (`end-press`,
+below), so the row loads once the press is over, as a click would.
+Where the keyboard ends up is where it
 did when the click selected: the release's `select` gives it to the
 selected page, as does the drop of a drag (each arranges, `apply`), and a
 drag ended without a drop leaves it in the pane. A press or a select that
@@ -1880,8 +1901,42 @@ naming what its press chose, or a press on the page focused already)
 isn't applied again, so a click saves and redraws once: the press is
 answered with the pane's state, and the select gives the focused page
 the keyboard (`arrange`), and is answered too. A select whose row
-shows a page with no view (one that couldn't be built) is applied, so
-the page is tried again (`NOT_OPENED`).
+shows a page with no view (one its press didn't build, or one that couldn't be built) is applied, so
+the page is built, or tried again (`NOT_OPENED`).
+
+While a drag goes on, the pane says which drop it shows (`preview`,
+S4), and the viewers show what that drop would make (`preview`, under
+"Arranging the views"), with nothing of the navigator changed. It isn't
+logged as the pane's other messages are (`pane-preview`, not
+`pane-message`): it is no action, so it clears no notice and isn't
+answered with the pane's state. Any other message from the pane ends the
+drag (`ui::Ui::end_drag`), and so does the window losing the keyboard, a
+fallback for a release the pane never saw (the pane's own pointer
+events never reach main, so a release is heard of only from the pane).
+A drag ended, by whatever path, builds what is then shown
+(`apply_for`, the keyboard left in the pane), so a placeholder card is
+only ever up during a drag, and the row pressed loads as a click would:
+a drop builds what it made; `end-press`, a press or a drag that ended
+with neither a select nor a drop (cancelled, released off its row, the
+button lost; logged as `pane-end-press`), builds the rows as they are;
+a refused drop (`pane_refused`) and a message that changes nothing build
+them too (`answer`). A message that comes in the middle of a drag (Enter
+on a section's header) ends the drag in main while the pane goes on
+with it; the pane then says its drop again at its next move (its
+`preview`, `assets/chrome/pane.html`).
+
+A press counts as a drag from the press on (`ui::Ui::begin_press`), so
+it too keeps the keyboard and builds nothing until it ends. Main also
+ends one on its own (`end_drag_here`, logged as `drag-ended-here` with
+its cause), building what is shown, and tells the pane in the next state
+it sends (`PaneState::ended`), which then ends its drag as Escape does,
+sending nothing: when the window loses the keyboard (`window`), and when
+the user acts anywhere but the pane (`elsewhere`, `acts_elsewhere`): a
+message from the bar but its page saying it is ready, a command (a key
+or a menu item), a press in the bar, the find bar, a divider or a view,
+or a drop on the bar. A press in the pane can't go on while the user
+acts elsewhere, so this bounds a press or a drag whose end the pane never
+sent (a lost `end-press`) by the user's next action, with no timer.
 
 A new section (the pane's "+ Section", M6) is named "New Section" and goes
 at the top of the list, where it is in sight whatever is selected and
@@ -1903,11 +1958,26 @@ const NEW_SECTION: &str = "New Section";
 impl Browser {
     fn pane_refused(&mut self, seq: u64) {
         testlog::event!("pane-refused", { "seq": seq });
+        self.ui.end_drag();
         self.ui.set_pane_handled(seq);
-        self.push_pane();
+        self.apply_for(false);
     }
 
     fn handle_pane(&mut self, message: PaneMessage, seq: Option<u64>) {
+        match message {
+            PaneMessage::Preview { drop } => {
+                self.preview(drop.map(|d| *d));
+                return;
+            }
+            PaneMessage::EndPress {} => {
+                testlog::event!("pane-end-press", {});
+                self.ui.end_drag();
+                self.apply_for(false);
+                return;
+            }
+            _ => {}
+        }
+        let ended = self.ui.end_drag();
         testlog::event!("pane-message", { "message": format!("{message:?}") });
         if matches!(message, PaneMessage::Ready {}) {
             self.ui.set_pane_handled(0);
@@ -1929,7 +1999,7 @@ impl Browser {
             PaneMessage::Ready {} => {
                 #[cfg(feature = "test-hooks")]
                 ready_once(&mut self.pane_ready, &self.pane);
-                self.push_pane();
+                self.answer(ended);
                 return;
             }
             PaneMessage::Select { row, page } => match self.ui.rows.choose(&row, page.as_deref()) {
@@ -1944,21 +2014,21 @@ impl Browser {
             },
             PaneMessage::Press { row, page } => {
                 if self.ui.rows.choose(&row, page.as_deref()) == ui::Chosen::Changed {
-                    let had = wrapper::has_keyboard(&self.pane);
-                    self.apply_for(false);
-                    if had && !wrapper::has_keyboard(&self.pane) {
-                        wrapper::focus(&self.pane);
-                    }
+                    self.ui.begin_press();
+                    self.apply_as(false, false);
                 } else {
-                    self.push_pane();
+                    self.answer(ended);
+                    self.ui.begin_press();
                 }
                 return;
             }
-            PaneMessage::Move { row, to } => self.ui.rows.move_row(&row, to),
-            PaneMessage::MovePage { page, row, at } => self.ui.rows.move_page(&page, &row, at),
-            PaneMessage::MoveOut { page, to } => self.ui.rows.move_out(&page, to),
-            PaneMessage::MoveTo { row, section, at } => self.ui.rows.move_row_to(&row, section.as_deref(), at),
-            PaneMessage::MoveOutTo { page, section, at } => self.ui.rows.move_out_to(&page, section.as_deref(), at),
+            drop @ (PaneMessage::Move { .. }
+            | PaneMessage::MovePage { .. }
+            | PaneMessage::MoveOut { .. }
+            | PaneMessage::MoveTo { .. }
+            | PaneMessage::MoveOutTo { .. }
+            | PaneMessage::MoveSection { .. }) => self.ui.rows.apply_drop(&drop),
+            PaneMessage::Preview { .. } | PaneMessage::EndPress {} => unreachable!("handled before the match"),
             PaneMessage::Close { page } => self.ui.rows.close(&page),
             PaneMessage::NewSection {} => {
                 let id = self.ui.rows.new_section(0, NEW_SECTION);
@@ -1969,13 +2039,42 @@ impl Browser {
             PaneMessage::RenameSection { section, name } => self.ui.rows.rename_section(&section, &name),
             PaneMessage::DeleteSection { section } => self.ui.rows.delete_section(&section),
             PaneMessage::CollapseSection { section, collapsed } => self.ui.rows.set_collapsed(&section, collapsed),
-            PaneMessage::MoveSection { section, at } => self.ui.rows.move_section(&section, at),
         };
         if changed {
             self.apply_for(!in_pane);
         } else {
+            self.answer(ended);
+        }
+    }
+
+    fn end_drag_here(&mut self, cause: &str) {
+        if self.ui.end_drag_here() {
+            testlog::event!("drag-ended-here", { "cause": cause });
+            self.apply_for(false);
+        }
+    }
+
+    fn answer(&mut self, drag_ended: bool) {
+        if drag_ended {
+            self.apply_for(false);
+        } else {
             self.push_pane();
         }
+    }
+}
+
+fn acts_elsewhere(event: &Event<'_, AppEvent>) -> bool {
+    match event {
+        Event::UserEvent(AppEvent::Chrome(m)) => !matches!(m, ui::ChromeMessage::Ready {}),
+        Event::UserEvent(
+            AppEvent::Command(_)
+            | AppEvent::BarPressed
+            | AppEvent::FindPressed
+            | AppEvent::DividerPressed
+            | AppEvent::BarDropped { .. }
+            | AppEvent::View { event: ViewEvent::Clicked, .. },
+        ) => true,
+        _ => false,
     }
 }
 ```
@@ -3486,7 +3585,12 @@ without a view gets one now, and so does the empty view's launcher while
 nothing is selected (`open_shown`). If a page's couldn't be built the bar
 says so (`NOT_OPENED`), and the next action that shows the page tries
 again; if the launcher's couldn't, the empty view is left empty until the
-next action.
+next action. A press on a row builds nothing (`apply_as`, with
+`build` false; "Messages from the pane"): its row's pages without a view
+are shown as their placeholder cards until the press is over. Nor does
+anything build a view while a drag goes on in the pane (S4): an action
+that comes then (a page opening a new one) leaves its pages to the end of
+the drag, which builds what is then shown.
 
 Then the views are arranged, the navigator saved, and the bar and the pane
 told what changed. The arrangement gives the focused page the keyboard
@@ -3523,6 +3627,10 @@ impl Browser {
     }
 
     fn apply_for(&mut self, keyboard: bool) {
+        self.apply_as(keyboard, true);
+    }
+
+    fn apply_as(&mut self, keyboard: bool, build: bool) {
         let selected = self.ui.rows.selected().is_some();
         let gone: Vec<String> = self
             .running
@@ -3542,7 +3650,7 @@ impl Browser {
         for slot in stale {
             self.clear_refusal(&slot);
         }
-        let failed = self.open_shown();
+        let failed = build && !self.ui.dragging() && self.open_shown();
         self.arrange_for(keyboard);
         self.save();
         self.push_pane();
@@ -4464,6 +4572,15 @@ closed it, which gives it to the Downloads button; see
 placed in the window, by the id of the page it is shown for, the empty id
 for the empty view's).
 
+While a drag in the pane goes on (`ui::Ui::preview_drop`, the
+Human's ruling S4), what is arranged is what the drop would make
+(`ui::Ui::on_screen`: its pages and its focused page, in its layout and
+outline), and the keyboard is left where it is, whatever the caller asked:
+the pane has it for the drag, and Escape must still reach it there. No
+page may go full screen then. The arrangement's log says so (`preview`).
+Each shown page with no view of its own has its placeholder card in its
+place (`place_cards`, below), logged by page (`cards`).
+
 While a page of the selected row is full screen in the main window (on
 Linux), the views are arranged for that instead (`arrange_full_screen`,
 under "Full screen"). Where the engine moves it to a window of its own (on
@@ -4481,7 +4598,9 @@ impl Browser {
     fn arrange_for(&mut self, keyboard: bool) {
         self.container.arranging();
         self.follow_find();
-        let shown = self.ui.rows.shown();
+        let previewing = self.ui.dragging();
+        let keyboard = keyboard && !previewing;
+        let (shown, focus) = self.ui.on_screen();
         if let Some(page) = self.full_screen.clone().filter(|p| shown.contains(p) && !wrapper::FULL_SCREEN_OWN_WINDOW) {
             self.arrange_full_screen(page);
             return;
@@ -4489,15 +4608,16 @@ impl Browser {
         let (w, h) = size(&self.window);
         let a = self.ui.layout(w, h);
         self.place_bar_and_pane(&a);
-        let focus = self.focused();
         self.place_pages(&shown, &a.pages, a.area, focus.as_ref());
-        let errors = self.place_refusals(&shown, &a.pages, a.area, shown.is_empty().then_some(a.area));
-        self.allow_full_screen(focus.clone().filter(|f| !self.refusals.contains_key(f)));
+        let errors = self.place_refusals(&shown, &a.pages, a.area, shown.is_empty().then_some(a.area), focus.as_ref());
+        let cards = self.place_cards(&shown, &a.pages);
+        self.allow_full_screen(focus.clone().filter(|f| !previewing && !self.refusals.contains_key(f)));
         let outline = self.draw_outline(&a);
         testlog::event!(
             "arrange",
             {
                 "pane": self.ui.pane_open(), "selected": self.ui.rows.selected(), "shown": shown, "focus": focus,
+                "preview": previewing, "cards": cards,
                 "outline": rect_json(outline.map(|o| o.rect)), "outline_grey": outline.map(|o| o.grey),
                 "running": self.running.keys().collect::<Vec<_>>(),
                 "area": rect_json(Some(a.area)),
@@ -4572,7 +4692,8 @@ the arrangement (the keyboard, the outline's clear places, the log's
 `place_refusals` then puts each error page where its page is, or for the
 empty view's, in the content area while nothing is shown (`empty`); an
 error page whose page isn't shown is moved off the window too. Only the
-focused page's error page may take the keyboard. It returns where each
+focused page's error page may take the keyboard (the page focused on
+screen, `focus`: the trial's during a drag, as everything arranged is). It returns where each
 was placed, for the log.
 
 ```rust
@@ -4658,8 +4779,8 @@ impl Browser {
         places: &[Rect],
         area: Rect,
         empty: Option<Rect>,
+        focus: Option<&String>,
     ) -> serde_json::Map<String, serde_json::Value> {
-        let focus = self.focused();
         let mut placed = serde_json::Map::new();
         for (slot, error) in &self.refusals {
             let place = if slot.is_empty() {
@@ -4674,9 +4795,88 @@ impl Browser {
                 }
                 None => wrapper::set_bounds_offscreen(&error.view, area),
             }
-            self.container.set_focusable(&error.view, focus.as_ref() == Some(slot));
+            self.container.set_focusable(&error.view, focus == Some(slot));
         }
         placed
+    }
+}
+```
+
+A placeholder card (`CardView`: `wrapper::build_card`,
+`assets/chrome/card.html`) is a view of ours that shows a page's title
+and the line under it (`ui::Card`), and what it was last sent to show (`shows`), sent again
+when its page says it is ready (`card_ready`), since a script run before
+the page has loaded is lost. There is one for each place a row has,
+built at launch, so showing one builds nothing. `place_cards` puts a
+card in the place of each shown page that has neither a view nor an
+error page (`ui::card_places`), in order, and hides the rest; given no
+pages, it hides them all (full screen). It returns where each was
+placed, by page, for the log. A view moved for a preview is only moved,
+as every placement does (`wrapper::set_bounds`): it is the same view, so
+its page goes on as it was, never loaded again.
+
+`preview` is the pane's word of the drop its drag shows, or none: it is
+kept (`ui::Ui::preview_drop`), logged (`pane-preview`), and the views
+arranged for it if that changed what is kept, the keyboard left where it
+is. Nothing is built, started or saved, and the pane isn't answered: its
+state is unchanged.
+
+```rust
+struct CardView {
+    view: WebView,
+    shows: RefCell<Option<ui::Card>>,
+}
+
+impl CardView {
+    fn show(&self, card: Option<ui::Card>) {
+        if *self.shows.borrow() != card {
+            *self.shows.borrow_mut() = card;
+            self.send();
+        }
+    }
+
+    fn send(&self) {
+        if let Some(card) = &*self.shows.borrow() {
+            let json = serde_json::to_string(card).expect("a card is strings");
+            let _ = self.view.evaluate_script(&format!("window.mako && window.mako.show({json});"));
+        } else {
+            let _ = self.view.evaluate_script("window.mako && window.mako.show(null);");
+        }
+    }
+}
+
+impl Browser {
+    fn place_cards(&self, shown: &[String], places: &[Rect]) -> serde_json::Map<String, serde_json::Value> {
+        let viewless = |id: &str| !self.running.contains_key(id) && !self.refusals.contains_key(id);
+        let at = ui::card_places(shown, places, viewless);
+        let mut placed = serde_json::Map::new();
+        for (i, card) in self.cards.iter().enumerate() {
+            match at.get(i) {
+                Some((id, r)) => {
+                    card.show(self.ui.card(id));
+                    wrapper::set_bounds(&card.view, *r);
+                    let _ = card.view.set_visible(true);
+                    placed.insert(id.clone(), rect_json(Some(*r)));
+                }
+                None => {
+                    let _ = card.view.set_visible(false);
+                }
+            }
+        }
+        placed
+    }
+
+    fn card_ready(&self, place: usize) {
+        if let Some(card) = self.cards.get(place) {
+            card.send();
+        }
+    }
+
+    fn preview(&mut self, drop: Option<PaneMessage>) {
+        testlog::event!("pane-preview", { "drop": drop.as_ref().map(|d| format!("{d:?}")) });
+        if self.ui.preview_drop(drop) {
+            self.arrange_for(false);
+        }
     }
 }
 ```
@@ -4724,7 +4924,7 @@ preference changes (`wrapper/linux.md`, "A view's background").
 ```rust
 impl Browser {
     fn active_background(&self) -> [u8; 3] {
-        let Some(id) = self.focused() else { return ui::VIEW_BACKGROUND };
+        let Some(id) = self.ui.on_screen().1 else { return ui::VIEW_BACKGROUND };
         if self.refusals.contains_key(&id) {
             return self.backgrounds.get(&format!("error {id}")).copied().unwrap_or(ui::VIEW_BACKGROUND);
         }
@@ -4883,9 +5083,10 @@ impl Browser {
         for divider in &self.dividers {
             divider.place(None);
         }
+        self.place_cards(&[], &[]);
         self.container.outline(None);
         self.place_pages(std::slice::from_ref(&page), &[whole], whole, Some(&page));
-        self.place_refusals(&[], &[], whole, None);
+        self.place_refusals(&[], &[], whole, None, Some(&page));
         self.allow_full_screen(Some(page.clone()));
         testlog::event!("arrange-full-screen", { "page": page, "area": rect_json(Some(whole)) });
         if let Some(running) = self.running.get(&page) {
@@ -5138,7 +5339,8 @@ impl Browser {
             self.pane_waiting.set(true);
             return;
         }
-        let state = self.ui.pane(|id| self.running.contains_key(id));
+        let mut state = self.ui.pane(|id| self.running.contains_key(id));
+        state.ended = self.ui.take_drag_ended();
         testlog::event!("pane", state);
         let json = serde_json::to_string(&state).expect("the pane's state serializes");
         let _ = self.pane.evaluate_script(&format!("window.mako && window.mako.update({json});"));
@@ -7395,8 +7597,9 @@ fn log_ui_rects(browser: &mut Browser, label: String) {
 
 `focus-probe` logs where the keyboard is (D176): `keyboard` names the one
 view the platform says has it (`wrapper::has_keyboard`), by its page's id,
-or `bar` or `pane`, or `error <id>` for an error page (D141), or is null
-when none of ours has it. `views` holds what each view's page says of
+or `bar` or `pane`, or `error <id>` for an error page (D141), or `card
+<place>` for a placeholder card (S4; never asked, as it has nothing to
+say), or is null when none of ours has it. `views` holds what each view's page says of
 itself, asked with a script of the browser's own (`FOCUS`): whether its
 document has the focus (`document.hasFocus()`, which is what WebKit draws
 a page's caret by), and for a terminal whether xterm.js has the keyboard
@@ -7422,6 +7625,9 @@ fn log_focus_probe(browser: &Browser, label: String) {
     let mut views: Vec<(String, &WebView, bool)> = Vec::new();
     views.push(("bar".to_string(), &browser.bar, browser.bar_ready));
     views.push(("pane".to_string(), &browser.pane, browser.pane_ready));
+    for (i, card) in browser.cards.iter().enumerate() {
+        views.push((format!("card {i}"), &card.view, false));
+    }
     for (id, running) in &browser.running {
         let ready = match running {
             Running::Page(p) => !wrapper::current_url(&p.view).is_empty(),
