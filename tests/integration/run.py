@@ -1250,13 +1250,21 @@ def scenario_save_failed():
     seen = {}
 
     def drive(st):
+        # The pane is opened before the write is made to fail: opening it
+        # saves too, since the file keeps whether the pane is open (D54 as
+        # the Human changed it on 2026-11-24), and the first failure must be
+        # New's, a bar action, which leaves the pane's notice alone.
         if not (window_id() and bar_ready()):
+            return
+        t = time.time()
+        if not (handled(st, "bar", {"type": "toggle-pane"})
+                and logged(is_event("navigator-saved"), "the pane's opening to be saved", after=t)):
             return
         f.unlink()
         f.mkdir()
         (f / "in-the-way").write_text("x")
         t = time.time()
-        if not (handled(st, "bar", {"type": "toggle-pane"}) and handled(st, "bar", {"type": "new"})):
+        if not handled(st, "bar", {"type": "new"}):
             return
         seen["fail1"] = logged(is_event("navigator-save-failed"), "the first save to fail", after=t)
         seen["pane1"] = logged(lambda e: e["event"] == "pane" and "couldn't be saved" in (e["detail"]["notice"] or ""),
@@ -5266,7 +5274,10 @@ def notice_pixel_run(label, point, trigger, notice_seen, action, hold, setup=(),
 # middle, x 1096) starts at x 1090, so x 1086 at the bar's middle is on
 # the grey, clear of the glyph. The terminal's notice ends 12 px from the
 # content view's right and bottom.
-BAR_NOTICE_POINT = (1086 - 38, 22)  # M5 part 2 T9a: the ☰ button (34 px and a 4 px gap) after Downloads
+# M5 part 2 T9a: the ☰ button (34 px and a 4 px gap) after Downloads; M6
+# T8 (D198): the Settings button, as wide, left of Downloads. So the icon
+# is at x 1007 to 1033, and the point 3 px inside its left edge.
+BAR_NOTICE_POINT = (1086 - 38 - 38, 22)
 # The first row in the open pane, as the pane is laid out today: the pane
 # starts below the bar (44 px); the list's padding takes 8 px, and a row is
 # at least 44 px tall, with 2 px below it (pane.html), so y 72 is inside the
@@ -10904,8 +10915,8 @@ def scenario_pane_ui_refresh():
         else (order_c.index("e8") if "e8" in order_c else None)
     check("pane refresh: control: before C's release, the pane showed its drop preview above e8",
           seen["settled"].get("c") is True, seen["settled"].get("c"))
-    check(f"pane refresh: C, a fresh drag of e4 above e8, sends Move {{ row: \"e4\", to: {want_to} }}",
-          T.get("c") and got == [f'Move {{ row: "e4", to: {want_to} }}'], (order_c, got))
+    check(f"pane refresh: C, a fresh drag of e4 above e8, sends MoveTo {{ row: \"e4\", section: None, at: {want_to} }}",
+          T.get("c") and got == [f'MoveTo {{ row: "e4", section: None, at: {want_to} }}'], (order_c, got))
     end = last_pane(ev, T.get("c") or 0)
     s = [r[0] for r in pane_shape(end)] if end else []
     check("pane refresh: after C, e4 is just above e8, and no drop preview is left",
@@ -12260,12 +12271,21 @@ def held_drops(label, rows, drops, held_ok=None, tail=None):
             if held_ok:
                 seen["held"][name] = settled(rects, f"{name}-held", dst, lambda r, name=name: held_ok(name, r), mark,
                                              lambda since: drawn_after(PANE_AREA, f"the pane redrawn for {name}", since))
+            since = mark()
             if how == "escape":
                 xdo("key", "Escape")
             pane_release(began)
             if how != "drop":
-                # Nothing is sent: the pane is asked once the drag has
-                # ended, and answers in order, after any message it sent.
+                # Nothing is sent, so there is no message to wait for: the
+                # pane is asked once it has been redrawn since the drag's
+                # end (its placeholder taken away), and answers in order.
+                # Asked at once, the step could reach the pane before the
+                # release did (xdotool returns once X has the event, which
+                # GTK and the pane's page handle later): seen under --jobs 2
+                # as a placeholder "left" by no-change. A placeholder truly
+                # left draws nothing, so the wait fails and the check after
+                # it still reads the placeholder.
+                drawn_after(PANE_AREA, f"the pane redrawn after {name}'s drag ended", since)
                 now = f"{name}-after"
                 rects(now)
                 continue
@@ -25101,7 +25121,10 @@ def scenario_list_updates_no_expiry():
     after the first lists are installed, with the clock not moved: a wake
     asks EasyPrivacy only, conditionally (304); then a page load asks
     EasyPrivacy again, and not EasyList. Run 2, a relaunch on the same data
-    folder: launch asks EasyPrivacy only."""
+    folder: launch asks EasyPrivacy only. The relaunch restores run 1's
+    selected row, so its page loads at launch (D54 as the Human changed it
+    on 2026-11-24), and that load is a trigger too (D150): it may ask
+    EasyPrivacy once more, and never EasyList."""
     reset_server_log()
     label = "list updates no expiry"
     name = f"ln-{time.time_ns()}"
@@ -25147,14 +25170,21 @@ def scenario_list_updates_no_expiry():
               reql == ["easyprivacy.txt"] and bool(r.get("unchangedl")), (reql, r.get("unchangedl")))
 
         def drive2(st):
-            r["u2"] = ListDrive(st).update("launch", 0, "a relaunch, EasyPrivacy with no expiry")
+            d = ListDrive(st)
+            r["u2"] = d.update("launch", 0, "a relaunch, EasyPrivacy with no expiry")
+            r["u2l"] = d.update("page-load", 0, "the restored page's load at the relaunch")
             watch_on(started(), 3.0)  # a request the launch might make
         t2 = time.time()
         steps_run(None, drive2, data_dir=data, extra=base)
         got2 = asked_between(name, t2)
+        u2, u2l = r.get("u2"), r.get("u2l")
         check(f"{label}: a relaunch: launch asks EasyPrivacy only",
-              bool(r.get("u2")) and r["u2"]["due"] == ["easyprivacy.txt"] and got2 == ["easyprivacy.txt"],
-              (r.get("u2"), got2))
+              bool(u2) and u2["due"] == ["easyprivacy.txt"] and u2["asked"] == ["easyprivacy.txt"], u2)
+        # The restored page's load asks EasyPrivacy too, unless launch's round
+        # is still under way; so one request per round asked, all EasyPrivacy.
+        check(f"{label}: a relaunch: the restored page's load asks EasyPrivacy only, and nothing else is asked",
+              bool(u2) and bool(u2l) and u2l["asked"] in ([], ["easyprivacy.txt"])
+              and got2 == ["easyprivacy.txt"] * (1 + len(u2l["asked"])), (u2l, got2))
         no_real_requests(real, label)
 
 
