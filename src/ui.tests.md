@@ -254,7 +254,7 @@ fn snap(n: &Navigator) -> Snapshot {
 A row's pages are a list, so its type no longer stops a fourth page or
 none: the operations must. Moving a page into the full row `t1`, at each of
 its places and past them, is refused and changes nothing; so is moving one
-into `t3` once it is full. Page and row are in the same folder, so the full
+into `t3` once it is full. Page and row are both loose, so the full
 row is the only reason. As a positive control, moving a page into the pair
 `t3` succeeds, making a row of three, and the full row still takes a
 reorder of its own pages (D178). This fails if `move_page` stops checking
@@ -503,11 +503,11 @@ fn a_pills_click_makes_its_page_the_active_viewer() {
 ### New
 
 New makes a launcher (D118) in a new single row after the last top-level row
-(PN19), at the top level (folder `""`), so before the folder's rows; it selects that row and focuses its page, and leaves the other
+(PN19), a loose row, so before the section's rows; it selects that row and focuses its page, and leaves the other
 rows alone. The launcher is a page of the launcher's kind, with no address
 and no title (`is_launcher`). It works on an empty navigator too. This
 fails if New makes a terminal or a web page, puts the row elsewhere, in a
-folder, or leaves the old selection or focus.
+section, or leaves the old selection or focus.
 
 ```rust
 #[test]
@@ -872,7 +872,7 @@ fn a_typed_url_navigates_the_focused_page_even_a_terminal() {
 ```
 
 With nothing selected, a typed URL makes a new page row after the last
-top-level row (PN19), at the top level (folder `""`), selected and focused, and leaves the other rows
+top-level row (PN19), a loose row, selected and focused, and leaves the other rows
 alone. This fails if `typed` with nothing selected changes an existing row
 or doesn't select the new one.
 
@@ -906,8 +906,8 @@ right after the last loose row, before a section that follows it, not at
 the very end of the list (PN19). With no loose rows it goes first. It is
 selected and focused as before. This fails if `push` appends the row
 after the sections, as it did before PN19: the list is then `[r1, Local:
-r2, r3, new]`, and a file converted from folders gets its new rows below
-them.
+r2, r3, new]`, and a file converted from an older version's folders gets
+its new rows below them.
 
 ```rust
 #[test]
@@ -1142,10 +1142,11 @@ sections included, and pass over a collapsed section's rows, unless the
 selected row is in it: then its rows are walked too. A close of the
 selected row picks its neighbour the same way. With every row in
 collapsed sections and nothing selected, there is nowhere to go; a close
-of the last walkable row then selects the first row left, so the empty
-view still shows only with no rows. This fails if a collapsed section's
-rows are stepped into from outside it, or a row inside one can't step to
-its neighbours.
+of the last walkable row then selects nothing, the empty view, rather than
+a row the pane doesn't draw, here or in another collapsed section. This
+fails if a collapsed section's rows are stepped into from outside it, a
+close selects a row in one, or a row inside one can't step to its
+neighbours.
 
 ```rust
 #[test]
@@ -1179,15 +1180,22 @@ fn next_row_passes_over_collapsed_sections_unless_inside() {
         section("s1", "A", vec![row("r2", page("p2", Kind::Page), None)]),
     ]);
     assert!(n.set_collapsed("s1", true) && n.select("r1") && n.close("p1"));
-    assert_eq!(n.selected(), Some("r2"), "only a collapsed row left: it is selected");
+    assert_eq!(n.selected(), None, "only a collapsed row left: nothing is selected");
+    let mut n = Navigator::from_items(vec![
+        section("s1", "A", vec![row("r1", page("p1", Kind::Page), None)]),
+        section("s2", "B", vec![row("r2", page("p2", Kind::Page), None)]),
+    ]);
+    assert!(n.set_collapsed("s1", true) && n.set_collapsed("s2", true) && n.select("r1") && n.close("p1"));
+    assert_eq!(n.selected(), None, "the last row of a collapsed section closed: none from another collapsed one");
 }
 ```
 
 Rows in sections take part in every other operation as loose rows do: a
 page from a loose row joins a row in a section, and one from a section's
 row joins a loose row, at the place given, the selection following as it
-does between loose rows. The rule that a page joined a row only in its own
-folder (G15) is gone with folders. A new page from a page, a link opened
+does between loose rows: a page joins any row with room, in whichever
+section (G15's rule of joining only within one's own group no longer
+holds). A new page from a page, a link opened
 behind, and Reopen closed row put their rows beside the opener's row, or
 back where the closed one was, in its section. This fails if a page can't
 join a row across sections, or a new row lands outside its section.
@@ -3936,6 +3944,71 @@ fn extra_or_missing_fields_are_refused() {
 }
 ```
 
+The drag's moves by section (`move-to`, `move-out-to`) and the sections'
+own messages (M6) parse into their variants: a move's `section` left out
+or null is the list, and an id there must have the navigator's form, as
+every id must. A rename's name may be empty or up to `MAX_TITLE_CHARS`
+characters, counted as characters, not bytes; one character more, or a
+control character (a line break, a tab), is refused. Each section message
+refuses a field it doesn't have and a missing one, as the others do. This
+fails if a message the pane sends for a section no longer parses, a name
+the pane's field can't make gets through, or a move by section carries an
+id of another form.
+
+```rust
+#[test]
+fn the_sections_messages_parse_and_are_checked() {
+    let move_to = |section: Option<&str>| PaneMessage::MoveTo { row: "e4".into(), section: section.map(Into::into), at: 2 };
+    assert_eq!(parse_pane(r#"{"type":"move-to","row":"e4","section":"e9","at":2}"#), Some(move_to(Some("e9"))));
+    assert_eq!(parse_pane(r#"{"type":"move-to","row":"e4","at":2}"#), Some(move_to(None)));
+    assert_eq!(parse_pane(r#"{"type":"move-to","row":"e4","section":null,"at":2}"#), Some(move_to(None)));
+    assert_eq!(
+        parse_pane(r#"{"type":"move-out-to","page":"e3","section":"e9","at":0}"#),
+        Some(PaneMessage::MoveOutTo { page: "e3".into(), section: Some("e9".into()), at: 0 })
+    );
+    assert_eq!(parse_pane(r#"{"type":"new-section"}"#), Some(PaneMessage::NewSection {}));
+    assert_eq!(
+        parse_pane(r#"{"type":"rename-section","section":"e9","name":"Work"}"#),
+        Some(PaneMessage::RenameSection { section: "e9".into(), name: "Work".into() })
+    );
+    assert_eq!(parse_pane(r#"{"type":"delete-section","section":"e9"}"#), Some(PaneMessage::DeleteSection { section: "e9".into() }));
+    assert_eq!(
+        parse_pane(r#"{"type":"collapse-section","section":"e9","collapsed":true}"#),
+        Some(PaneMessage::CollapseSection { section: "e9".into(), collapsed: true })
+    );
+    assert_eq!(
+        parse_pane(r#"{"type":"move-section","section":"e9","at":0,"seq":3}"#),
+        Some(PaneMessage::MoveSection { section: "e9".into(), at: 0 })
+    );
+    let rename = |name: &str| parse_pane(&serde_json::json!({ "type": "rename-section", "section": "e9", "name": name }).to_string());
+    assert!(rename("").is_some(), "an empty name: the pane decides how to show one");
+    assert!(rename(&"é".repeat(MAX_TITLE_CHARS)).is_some(), "the longest name, counted in characters");
+    for bad in [&"x".repeat(MAX_TITLE_CHARS + 1), "two\nlines", "a\ttab", "nul\u{0}"] {
+        assert_eq!(rename(bad), None, "{bad:?}");
+    }
+    for raw in [
+        r#"{"type":"move-to","row":"e4","section":"work","at":2}"#,
+        r#"{"type":"move-to","row":"r4","at":2}"#,
+        r#"{"type":"move-out-to","page":"e3","section":"","at":0}"#,
+        r#"{"type":"move-to","row":"e4","section":"e9"}"#,
+        r#"{"type":"move-to","row":"e4","section":"e9","at":-1}"#,
+        r#"{"type":"new-section","name":"x"}"#,
+        r#"{"type":"new-section","at":0}"#,
+        r#"{"type":"rename-section","section":"e9"}"#,
+        r#"{"type":"rename-section","section":"e9","name":7}"#,
+        r#"{"type":"rename-section","section":"s9","name":"x"}"#,
+        r#"{"type":"delete-section","section":"e9","rows":true}"#,
+        r#"{"type":"delete-section"}"#,
+        r#"{"type":"collapse-section","section":"e9"}"#,
+        r#"{"type":"collapse-section","section":"e9","collapsed":"yes"}"#,
+        r#"{"type":"move-section","section":"e9"}"#,
+        r#"{"type":"move-section","section":"x","at":0}"#,
+    ] {
+        assert_eq!(parse_pane(raw), None, "{raw}");
+    }
+}
+```
+
 The pane's old messages are gone: `show`, `new-page`, `new-terminal`,
 `delete`, `close` by `id`, and `pair` and `unpair` (D179), in the shapes
 the pane sent them. Their names in other cases, and the variant
@@ -5028,10 +5101,12 @@ file, `r6`, has "Local file", not "Empty", although it has no host either
 (D90); and a launcher, `r7`, is titled "New", whatever title its page
 holds, with the detail "Launcher", the kind of thing it is (Q17). All
 three are loose rows put between the sample's loose rows and its section.
-A row in a section is sent with the section's id and name, a loose row
-with both empty; an empty section sends no row. This fails if a row is
-marked wrongly, a detail line or a section is wrong, or the state is not
-the rows, in the list's order.
+A row in a section is sent with the section's id, a loose row with none;
+the sections are sent in the list's order, each with its name, whether it
+is collapsed and the index of the row where it starts, an empty one's
+the row after it. This fails if a row is marked wrongly, a detail line or
+a section is wrong, or the state is not the rows and sections in the
+list's order.
 
 ```rust
 #[test]
@@ -5057,9 +5132,17 @@ fn the_pane_is_sent_the_rows_and_the_notice() {
     };
     assert_eq!(s.rows[0].pages, [pane_page("p1", "Terminal", false, false)]);
     assert_eq!(s.rows[5].pages, [pane_page("e1", "e1.example", false, true), pane_page("e2", "e2.example", true, false)]);
-    assert_eq!((s.rows[5].section.as_str(), s.rows[5].heading.as_str()), ("s1", "Local"));
-    assert_eq!((s.rows[6].section.as_str(), s.rows[6].heading.as_str()), ("s1", "Local"));
-    assert_eq!((s.rows[0].section.as_str(), s.rows[0].heading.as_str()), ("", ""));
+    assert_eq!((s.rows[5].section.as_str(), s.rows[6].section.as_str(), s.rows[0].section.as_str()), ("s1", "s1", ""));
+    let section = |id: &str, name: &str, collapsed, at| PaneSection { id: id.into(), name: name.into(), collapsed, at };
+    assert_eq!(s.sections, [section("s1", "Local", false, 5), section("s9", "Empty", false, 7)]);
+    // A collapsed section's rows are still sent, with its state; an empty
+    // section first in the list starts at 0, as the row after it does.
+    assert!(ui.rows.set_collapsed("s1", true));
+    ui.rows.new_section(0, "First");
+    let s = ui.pane(|_| false);
+    assert_eq!(s.rows.len(), 7);
+    assert_eq!((s.sections[0].name.as_str(), s.sections[0].at), ("First", 0));
+    assert_eq!(s.sections[1], section("s1", "Local", true, 5));
     assert_eq!(s.rows[2].pages, [pane_page("p3", "Empty", false, false)]);
     assert_eq!(s.rows[3].pages, [pane_page("p4", "Local file", false, false)]);
     assert_eq!(

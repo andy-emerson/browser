@@ -115,8 +115,12 @@ The rules it implements:
   or tab group that is removed. Nothing is closed.
 - **Closing.** Closing removes a page. A row left empty disappears (D41).
   If it was the selected row, a neighbouring row is selected, as tabs do:
-  the next row, or the previous if it was the last; the empty view shows
-  only when no rows are left (D54). A new page from a page that closes
+  the next row, or the previous if it was the last, among the rows Next
+  row walks from it: a row closed inside a collapsed section may select
+  its neighbour there, which the pane doesn't draw, as Next row does from
+  inside one, but a row elsewhere never selects into one. With no such
+  row left the empty view shows (D54), even if rows are left in other
+  collapsed sections. A new page from a page that closes
   itself selects its opener's row instead, if the opener is still there
   (M5's Q27, as the Human ruled it).
 - **Next and previous row** walk the rows in the list's order, those in
@@ -881,14 +885,15 @@ impl Navigator {
 
 ### Rearranging and closing
 
-The pane's drag names the place a row or a new row drops at by its index
-among the rows the pane draws, all of them in the list's order
-(`assets/chrome/pane.html`), and the row stays where it is, in its section
-or loose: `move_row` and `move_out` take that index, counted in the list
-as it is after the row moved leaves it, and `flat_place` keeps it within
-the row's own section or the loose rows. `move_row_to` and `move_out_to`
-name the place by a section and a place in it, or `None` and a place in
-the list's items, which is how a row goes into a section or out of one.
+The pane's drag names the place a row or a new row drops at by a section
+and a place among its rows, or `None` and a place among the list's items
+(`move_row_to` and `move_out_to`; `assets/chrome/pane.html`), which is how
+a row goes into a section, out of one, or from one to another. `move_row`
+and `move_out` name it instead by an index among all the rows, in the
+list's order, counted in the list as it is after the row moved leaves it,
+and keep the row where it is, in its section or loose (`flat_place`): the
+pane's messages by index (`move`, `move-out`), which the tests' scripted
+steps send.
 
 `move_row` puts a row at index `to` among the rows after the move, kept
 within its section or the loose rows, and `move_row_to` puts it at place
@@ -1008,8 +1013,12 @@ Closing removes a page, and with it a row left empty. If that row was
 the selected one, `close` selects its neighbour (Q27): the row that took
 its place, the next, or, if it was the last, the one before it, among the
 rows Next row walks from it (`walkable`, with the closed row's section
-open), so a collapsed section's rows are passed over; with none of those
-left, the first row left; with no rows left, nothing. `close_itself` is a
+open), so another collapsed section's rows are passed over, while a row
+closed inside a collapsed section goes to its neighbour there, hidden as
+the closed one was (the section it was selected in stays open to Next
+row too); with none of those left, nothing, the empty view (D54), rather
+than a row in another collapsed section, which the user didn't have open.
+`close_itself` is a
 page closing itself
 (`window.close()`, main's `page_closed`): the same, except that a new
 page from a page selects its opener's row, focused on the opener, if the
@@ -1061,7 +1070,7 @@ impl Navigator {
                 Some((r.id.clone(), r.place_of(o)?))
             });
             let rows = self.walkable(open.as_deref());
-            let neighbour = rows.get(i).or(rows.last()).copied().or(self.all().next()).map(|r| (r.id.clone(), 0));
+            let neighbour = rows.get(i).or(rows.last()).map(|r| (r.id.clone(), 0));
             self.selected = to_opener.or(neighbour);
         }
         self.refocus();
@@ -2218,6 +2227,22 @@ navigator's to say. The pane had `pair` and `unpair` messages before
 (D40); they are gone with the unpair button (D179), and are refused as any
 unknown message is.
 
+The pane's drag names a row's place by its section, or none for the list
+itself, and its place there (`move-to`, `move-out-to`: the navigator's
+`move_row_to` and `move_out_to`), since a place among all the rows can't
+say whether a row dropped just below a section goes at its end or after it,
+nor name a place around an empty section. The pane sends these for every
+drop into a gap; `move` and `move-out`, by an index among all the rows,
+which keep a row in its own section, are still read, and are what the
+tests' scripted steps send. `section` left out, or null, is the list.
+
+The sections' own messages (M6): `new-section`, which names nothing, since
+main decides its name and place (`main.md`, "Messages from the pane");
+`rename-section` with its new `name`; `delete-section`; `collapse-section`,
+with `collapsed`, true to collapse and false to open it; and
+`move-section`, to place `at` of the list's items, counted as the list ends
+up (the drag of a section by its header).
+
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
@@ -2231,7 +2256,24 @@ pub enum PaneMessage {
     Move { row: String, to: usize },
     MovePage { page: String, row: String, at: usize },
     MoveOut { page: String, to: usize },
+    MoveTo {
+        row: String,
+        #[serde(default)]
+        section: Option<String>,
+        at: usize,
+    },
+    MoveOutTo {
+        page: String,
+        #[serde(default)]
+        section: Option<String>,
+        at: usize,
+    },
     Close { page: String },
+    NewSection {},
+    RenameSection { section: String, name: String },
+    DeleteSection { section: String },
+    CollapseSection { section: String, collapsed: bool },
+    MoveSection { section: String, at: usize },
 }
 ```
 
@@ -2302,7 +2344,11 @@ pub fn parse_downloads(raw: &str) -> Option<DownloadsMessage> {
 
 A pane message is dropped unless every id it carries has the form the
 navigator gives ids (`valid_id`: `e` followed by a number), so it can't
-carry a path or other text into Rust as an id.
+carry a path or other text into Rust as an id. A section's new name is
+the user's typing: it is dropped if it is longer than a name is kept
+(`MAX_TITLE_CHARS` characters, which the pane's field also holds it to)
+or holds a control character (a line break, say), which a one-line name
+never does; otherwise the navigator bounds it as it bounds every name.
 
 A pane message may also carry its number, `seq`, beside its own fields:
 the pane numbers each drop it sends, and every pane state says the number
@@ -2324,14 +2370,27 @@ struct Numbered {
 
 pub fn parse_pane_numbered(raw: &str) -> Option<(PaneMessage, Option<u64>)> {
     let Numbered { seq, message } = parse_within(raw, MAX_MESSAGE_BYTES)?;
-    let ids: &[&String] = match &message {
-        PaneMessage::Ready {} => &[],
-        PaneMessage::Select { row, page: Some(page) } => &[row, page],
-        PaneMessage::Select { row, page: None } | PaneMessage::Move { row, .. } => &[row],
-        PaneMessage::MovePage { page, row, .. } => &[page, row],
-        PaneMessage::MoveOut { page, .. } | PaneMessage::Close { page } => &[page],
+    let ids: Vec<&String> = match &message {
+        PaneMessage::Ready {} | PaneMessage::NewSection {} => vec![],
+        PaneMessage::Select { row, page: Some(page) } => vec![row, page],
+        PaneMessage::Select { row, page: None } | PaneMessage::Move { row, .. } => vec![row],
+        PaneMessage::MovePage { page, row, .. } => vec![page, row],
+        PaneMessage::MoveOut { page, .. } | PaneMessage::Close { page } => vec![page],
+        PaneMessage::MoveTo { row: id, section, .. } | PaneMessage::MoveOutTo { page: id, section, .. } => {
+            std::iter::once(id).chain(section).collect()
+        }
+        PaneMessage::RenameSection { section, .. }
+        | PaneMessage::DeleteSection { section }
+        | PaneMessage::CollapseSection { section, .. }
+        | PaneMessage::MoveSection { section, .. } => vec![section],
     };
-    ids.iter().all(|id| valid_id(id)).then_some((message, seq))
+    let named = match &message {
+        PaneMessage::RenameSection { name, .. } => {
+            name.chars().count() <= MAX_TITLE_CHARS && !name.chars().any(char::is_control)
+        }
+        _ => true,
+    };
+    (named && ids.iter().all(|id| valid_id(id))).then_some((message, seq))
 }
 
 pub fn parse_pane(raw: &str) -> Option<PaneMessage> {
@@ -2488,27 +2547,43 @@ need no renaming.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PaneState {
     pub rows: Vec<PaneRow>,
+    pub sections: Vec<PaneSection>,
     pub notice: String,
     pub handled: u64,
 }
 ```
 
-A row has its id, the id of the section it is in and that section's name
-(`heading`), both empty for a loose row, whether it is selected, and its
-pages, in order, one to three (D177): the pane draws a pill for each, the
-first on the left, and a heading with the name where a section's rows
-start. The rows are every row, in the list's order (`Navigator::rows`);
-an empty section, and whether a section is collapsed, aren't sent yet, so
-the pane shows neither.
+A row has its id, the id of the section it is in (empty for a loose row),
+whether it is selected, and its pages, in order, one to three (D177): the
+pane draws a pill for each, the first on the left. The rows are every row,
+in the list's order (`Navigator::rows`), a collapsed section's too, which
+the pane doesn't draw.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PaneRow {
     pub id: String,
     pub section: String,
-    pub heading: String,
     pub selected: bool,
     pub pages: Vec<PanePage>,
+}
+```
+
+A section has its id, its name, whether it is collapsed, and `at`, the
+index in `rows` where it starts: its first row's, or for an empty section
+that of the first row after it (the number of rows, at the end). The
+sections are in the list's order, so the pane puts the list back
+together from the two: a section's header goes before the row at its
+`at`, after any section before it with the same `at` (an empty one), and
+its rows are the ones with its id.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PaneSection {
+    pub id: String,
+    pub name: String,
+    pub collapsed: bool,
+    pub at: usize,
 }
 ```
 
@@ -3220,7 +3295,8 @@ refused address, whatever the page under it is: neither of these is set,
 nor is `terminal`.
 
 `pane` is the pane's state: every row, with its section, whether it is
-selected, and its pages; and the pane's notice. Each page has its title,
+selected, and its pages; every section, with its name, whether it is
+collapsed and where it starts among the rows; and the pane's notice. Each page has its title,
 a detail line (the page's host; "Local file" for any `file:` page, whatever
 its host, so that it doesn't read as a page with nothing loaded (D90);
 "Empty" for any other page with no host; or "Terminal") and whether it
@@ -3317,26 +3393,24 @@ impl Ui {
             active: active.as_deref() == Some(p.id.as_str()),
             icon: self.icons.get(&p.id).cloned().unwrap_or_default(),
         };
-        let rows = self
-            .rows
-            .items()
-            .iter()
-            .flat_map(|item| {
-                let (section, heading) = match item {
-                    Item::Section(s) => (s.id.as_str(), s.name.as_str()),
-                    Item::Row(_) => ("", ""),
-                };
-                item.rows().iter().map(move |r| (section, heading, r))
-            })
-            .map(|(section, heading, r)| PaneRow {
+        let mut rows = Vec::new();
+        let mut sections = Vec::new();
+        for item in self.rows.items() {
+            let section = match item {
+                Item::Section(s) => {
+                    sections.push(PaneSection { id: s.id.clone(), name: s.name.clone(), collapsed: s.collapsed, at: rows.len() });
+                    s.id.as_str()
+                }
+                Item::Row(_) => "",
+            };
+            rows.extend(item.rows().iter().map(|r| PaneRow {
                 id: r.id.clone(),
                 section: section.to_string(),
-                heading: heading.to_string(),
                 selected: Some(r.id.as_str()) == self.rows.selected(),
                 pages: r.pages.iter().map(page).collect(),
-            })
-            .collect();
-        PaneState { rows, notice: self.pane_notice.clone(), handled: self.pane_handled }
+            }));
+        }
+        PaneState { rows, sections, notice: self.pane_notice.clone(), handled: self.pane_handled }
     }
 }
 ```
