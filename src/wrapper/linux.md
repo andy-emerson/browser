@@ -137,10 +137,21 @@ decides both. `new_outline` calls it from the container's `draw` handler
 ```rust
 fn draw_stacked(fixed: &gtk::Fixed, cr: &gtk::cairo::Context) {
     let own = fixed.window();
-    let depth = |child: &gtk::Widget| match child.window() {
+    // Each parent's list of windows, read once per drawing, not once per child.
+    let mut lists: Vec<(gtk::gdk::Window, Vec<gtk::gdk::Window>)> = Vec::new();
+    let mut depth = |child: &gtk::Widget| match child.window() {
         Some(w) if Some(&w) != own.as_ref() => w
             .parent()
-            .and_then(|p| p.children().iter().position(|c| c == &w))
+            .and_then(|p| {
+                let at = match lists.iter().position(|(q, _)| q == &p) {
+                    Some(i) => i,
+                    None => {
+                        lists.push((p.clone(), p.children()));
+                        lists.len() - 1
+                    }
+                };
+                lists[at].1.iter().position(|c| c == &w)
+            })
             .map_or(-1, |i| i as i64),
         _ => i64::MAX,
     };
