@@ -289,8 +289,8 @@ fn a_row_never_holds_more_than_three_pages() {
 ### At most one row is selected
 
 A new navigator and one made from items have nothing selected (D54), and
-the latter keeps its rows as given (a navigator read from a file has the
-file's selection, under "The file"). With nothing selected, `focus` is 0.
+the latter keeps its rows as given (so does one read from a file, which
+holds no selection, under "The file"). With nothing selected, `focus` is 0.
 `select` of a known row selects it, and selecting another replaces it; an
 unknown row returns false and leaves the selection alone. This fails if a
 navigator starts with a row selected, or if `select` accepts an unknown row

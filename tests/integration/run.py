@@ -13486,7 +13486,9 @@ def scenario_rows_dividers():
     divider, centred on the pointer, the third page and the other divider
     staying where they were; selecting e6 and e2 again keeps the row's
     shares (the split is the row's own, M6 T1); navigator.toml is not
-    rewritten by the drags, and at quit it holds the row's split."""
+    rewritten by the drags, and at quit it holds the row of three but not
+    its split (D39 as the Human ruled it on 2026-11-24: kept until a
+    restart, not over it)."""
     reset_server_log()
     data = WORK / f"t0b-dividers-{time.time_ns()}"
     f = data / "navigator.toml"
@@ -23017,22 +23019,24 @@ REFUSED_PORT_URL = "https://public.test:8444/lf-{what}"
 
 
 def scenario_load_failure_new_row():
-    """O7 round 1 (D174; Familiarity): a load that fails with nothing before
-    it. With nothing selected, a typed address whose connection is refused
-    (nothing listens on public.test:8444) makes a new row, e2 (e1), whose
-    first load fails before it commits. As a browser's new tab does:
+    """O7 round 1 (D174; Familiarity), as D54 changed it (the Human,
+    2026-11-24: the empty view shows the launcher): a load that fails with
+    nothing before it but the empty view's launcher. With nothing
+    selected, a typed address whose connection is refused (nothing listens
+    on public.test:8444) makes a new row, e2 (e1), whose first load fails
+    before it commits. It was typed over the launcher, so it goes as an
+    address typed on a launcher row does (load-failure-launcher):
 
-    - the error page shows for e1, the field holding the address;
-    - Back is greyed (there is nothing to go back to), and a Back message
-      changes nothing: the error page stays;
-    - Reload is not greyed (it retries the address, scenario
-      load-failure-reload);
-    - the failed address is the row's address: the file holds e1 with it
-      while the error page shows and at the end (as Chrome restores a
-      failed tab to its failed address).
+    - the error page shows for e1, the field holding the address, with
+      Back and Reload not greyed;
+    - while it shows, the file holds e1 as a page with the failed address
+      (as Chrome restores a failed tab to its failed address);
+    - Back returns to the launcher: the error page goes, e1 is a launcher
+      in its row e2 (its view opened as one, the bar in the launcher's
+      state), and the file holds e1 as a launcher.
 
-    Fails on the code before round 1: Back is enabled, and Back leaves an
-    empty view; Reload is greyed."""
+    Fails on the code before T22's review: Back is greyed and does
+    nothing, unlike a favorite or a drop on the same launcher."""
     reset_server_log()
     label = "load-failure-new-row"
     url = REFUSED_PORT_URL.format(what="new-row")
@@ -23040,7 +23044,7 @@ def scenario_load_failure_new_row():
     s = {}
 
     def drive(st):
-        if not bar_ready():
+        if not (bar_ready() and logged(is_event("launcher-ready", entry=""), "the empty view's launcher")):
             return
         s["t"] = st.send("bar", {"type": "navigate", "input": url})
         s["shown"] = logged(is_error_page("e1", url), "the error page for the new row's failed load", after=s["t"])
@@ -23049,9 +23053,16 @@ def scenario_load_failure_new_row():
             return
         s["rects"] = bar_rects(st, "lf new row")
         s["nav_during"] = read_nav(data)
-        s["back"] = time.time()
-        handled(st, "bar", {"type": "back"})
-        s["rects after back"] = bar_rects(st, "lf new row after back")
+        s["back"], s["gone"] = back_from_refusal(st, "e1", "the new row's error page")
+        s["relaunched"] = s["gone"] and logged(
+            lambda e: e["event"] == "entry-opened" and e["detail"] == {"entry": "e1", "kind": "launcher"},
+            "e1's launcher view", after=s["back"])
+        s["arranged"] = s["gone"] and logged(
+            lambda e: e["event"] == "arrange" and e["detail"]["selected"] == "e2" and e["detail"]["shown"] == ["e1"],
+            "e2 shown with the launcher e1", after=s["back"])
+        s["empty"] = s["gone"] and logged(lambda e: e["event"] == "address" and e["detail"]["empty"] is True
+                                          and e["detail"]["refused"] is False, "the bar in the launcher's state",
+                                          after=s["gone"]["t"])
         s["end"] = time.time()
 
     log = steps_run(None, drive, data_dir=data)
@@ -23060,17 +23071,19 @@ def scenario_load_failure_new_row():
     check(f"{label}: the error page shows for the new row's page, e1, with the address",
           bool(sh) and sh["detail"]["address"] == url and sh["detail"]["heading"] == "This site can't be reached",
           sh and sh["detail"])
-    check(f"{label}: on the error page Back is greyed and Reload is not", buttons_on_error_page(ev, "lf new row")
-          == (True, False), buttons_on_error_page(ev, "lf new row"))
-    gone = [e for e in ev if e["event"] == "error-page-gone" and s.get("back") and e["t"] >= s["back"]]
-    check(f"{label}: a Back message changes nothing: the error page stays", gone == [] and buttons_on_error_page(
-        ev, "lf new row after back") == (True, False), (gone, buttons_on_error_page(ev, "lf new row after back")))
+    check(f"{label}: on the error page Back and Reload are both not greyed (typed over the empty view's launcher)",
+          buttons_on_error_page(ev, "lf new row") == (False, False), buttons_on_error_page(ev, "lf new row"))
     during = s.get("nav_during")
-    check(f"{label}: while the error page shows, the file holds e1 with the failed address",
-          during is not None and [(p.get("id"), p.get("url")) for p in nav_pages(during)] == [("e1", url)], during)
+    check(f"{label}: while the error page shows, the file holds e1 as a page with the failed address",
+          during is not None and [(p.get("id"), p.get("url"), p.get("kind")) for p in nav_pages(during)]
+          == [("e1", url, "page")], during)
+    check(f"{label}: Back returns to the launcher: the error page goes, e1's launcher view opens in its row e2, and "
+          "the bar is in the launcher's state",
+          bool(s.get("gone")) and bool(s.get("relaunched")) and bool(s.get("arranged")) and bool(s.get("empty")),
+          (s.get("gone"), s.get("relaunched"), s.get("arranged"), s.get("empty")))
     nav = read_nav(data)
-    check(f"{label}: at the end too", nav is not None and [(p.get("id"), p.get("url")) for p in nav_pages(nav)]
-          == [("e1", url)], nav)
+    check(f"{label}: the file holds e1 as a launcher at the end",
+          nav is not None and [(p.get("id"), p.get("kind")) for p in nav_pages(nav)] == [("e1", "launcher")], nav)
 
 
 def scenario_load_failure_launcher():
@@ -23271,9 +23284,11 @@ def scenario_error_page_back():
 
     1. A refused address over a failed new row: nothing selected, an
        address whose connection is refused makes e1 in a new row, and its
-       load fails; then "hello" typed over its error page. Back is greyed
-       on the refusal's error page too, and a Back message changes nothing
-       (the refusal's page stays; nothing is committed under it).
+       load fails; then "hello" typed over its error page. The address
+       was typed over the empty view's launcher (D54, the Human's ruling
+       of 2026-11-24), so it goes as 2 does: Back is not greyed, and goes
+       back to a launcher, e1 in its row (its launcher view opened, the
+       bar in the launcher's state, the file holds e1 as a launcher).
     2. A refused address over a failed page from the launcher: New's
        launcher e1, the address typed there fails, then "hello" over it.
        Back is not greyed, and goes back to the launcher (e1's launcher view
@@ -23284,8 +23299,7 @@ def scenario_error_page_back():
        its load fails again (a new error page). Back is still not greyed,
        and goes back to the launcher.
 
-    Fails on the code before round 3: in 1 Back is enabled on the refusal's
-    page and leaves a blank view; in 2 Back leaves a blank view, not the
+    Fails on the code before round 3: in 2 Back leaves a blank view, not the
     launcher; in 3 Back is greyed after the flip."""
     label = "error-page-back"
     s = {}
@@ -23300,19 +23314,19 @@ def scenario_error_page_back():
         if not refused_over(st, "over the new row"):
             return
         bar_rects(st, "epb1 refused")
-        s["back1"] = time.time()
-        handled(st, "bar", {"type": "back"})
-        bar_rects(st, "epb1 after back")
-        s["end1"] = time.time()
+        s["back1"], s["gone1"] = back_from_refusal(st, "e1", "run 1")
+        s["opened1"], s["empty1"] = launcher_shown_again(st, s["back1"], "run 1")
 
     ev = events(steps_run(None, drive1, data_dir=data1))
-    check(f"{label}, 1: on the refusal's error page over a failed new row, Back is greyed (Reload too: a refused "
-          "address has nothing to reload)", buttons_on_error_page(ev, "epb1 refused") == (True, True),
-          buttons_on_error_page(ev, "epb1 refused"))
-    gone = [e for e in ev if s.get("back1") and e["t"] >= s["back1"] and e["event"] == "error-page-gone"]
-    check(f"{label}, 1: a Back message changes nothing: the refusal's error page stays",
-          bool(s.get("end1")) and gone == [] and buttons_on_error_page(ev, "epb1 after back")[0] is True,
-          (gone, buttons_on_error_page(ev, "epb1 after back")))
+    check(f"{label}, 1: on the refusal's error page over a failed new row typed over the empty view's launcher, "
+          "Back is not greyed (Reload is: a refused address has nothing to reload)",
+          buttons_on_error_page(ev, "epb1 refused") == (False, True), buttons_on_error_page(ev, "epb1 refused"))
+    check(f"{label}, 1: Back goes back to a launcher (the error page goes, e1's launcher view opens, the bar is "
+          "the launcher's)", bool(s.get("gone1")) and bool(s.get("opened1")) and bool(s.get("empty1")),
+          (s.get("gone1"), s.get("opened1"), s.get("empty1")))
+    nav = read_nav(data1)
+    check(f"{label}, 1: the file holds e1 as a launcher at the end",
+          nav is not None and [(p.get("id"), p.get("kind")) for p in nav_pages(nav)] == [("e1", "launcher")], nav)
 
     # 2. and 3.
     for n, flip in ((2, False), (3, True)):
@@ -26698,9 +26712,9 @@ def scenario_favicons():
         if not bar_ready():
             return
         # The relaunch starts at the launcher with nothing loaded (D54 as
-        # the Human ruled it on 2026-11-24), so nothing of e1 is asked for
-        # before the flip, and what is asked for from it on is the trusted
-        # page's.
+        # the Human ruled it on 2026-11-24): what e1 asks for is asked
+        # after the flip, by the trusted page (checked below).
+        q["before_flip"] = list(paths())
         f = flip(st, True)
         sel = f and handled(st, "pane", {"type": "select", "row": "e2"})
         if not (sel and finished(kept, f["t"])):
@@ -26709,6 +26723,9 @@ def scenario_favicons():
         q["icon"] = icon_shown("e1", f["t"], "e1's kept icon")
 
     steps_run(None, run3, data_dir=data2)
+    check(f"{label}: after a relaunch, nothing of e1 (its page or its icon) is asked for before the flip (D54)",
+          "before_flip" in q and not any(p.startswith(("/icon-page", "/icon/")) for p in q["before_flip"]),
+          q.get("before_flip"))
     asked = paths_between(q["flip"]) if q.get("flip") else paths()
     check(f"{label}: after a relaunch, trusted, the page's pill shows its icon",
           near_rgb(png_pixel(q.get("icon") and icon_of(q["icon"]["detail"], "e1")), (255, 0, 255)), bool(q.get("icon")))

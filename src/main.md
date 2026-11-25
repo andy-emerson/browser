@@ -1409,7 +1409,12 @@ that failed (D174, "Refused addresses"). A web page with a view but
 nothing committed (one whose first load failed) loads it there too. Any other page is given a new view by
 `apply`, which loads the address the navigator gave it; so a terminal's view
 is dropped first, which ends its shell (D42), and so is a launcher's, so the
-page typed replaces the launcher in its row (D118).
+page typed replaces the launcher in its row (D118). With nothing selected
+the address is typed over the empty view's launcher (D54), so the new
+page is noted as typed on a launcher (`from_launcher`), as a page opened
+from that launcher by a favorite or a drop is (`dropped`): Back from its
+failed first load makes its row a launcher row, as for a launcher row's
+page.
 
 ```rust
 impl Browser {
@@ -1436,10 +1441,14 @@ impl Browser {
         };
         self.clear_refusal(&slot);
         let committed = |id: &String| matches!(self.running.get(id), Some(Running::Page(p)) if p.nav.borrow().committed().is_some());
+        let over_empty = self.focused().is_none();
         let page = match self.focused().filter(committed) {
             Some(page) => page,
             None => self.ui.rows.typed(&url),
         };
+        if over_empty {
+            self.from_launcher.insert(page.clone());
+        }
         if matches!(self.running.get(&page), Some(Running::Page(_))) {
             self.load_user(&page, &url);
         } else {
