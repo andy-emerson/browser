@@ -50,7 +50,7 @@ fn page(id: &str, kind: Kind) -> Page {
         Kind::Page => format!("https://{id}.example/"),
         Kind::Terminal | Kind::Launcher | Kind::Settings => String::new(),
     };
-    Page { id: id.to_string(), title: id.to_string(), url, kind }
+    Page { id: id.to_string(), title: id.to_string(), url, kind, zoom: None }
 }
 ```
 
@@ -288,8 +288,9 @@ fn a_row_never_holds_more_than_three_pages() {
 
 ### At most one row is selected
 
-A new navigator and a loaded one have nothing selected (D54), and a loaded
-one keeps its rows as given. With nothing selected, `focus` is 0.
+A new navigator and one made from items have nothing selected (D54), and
+the latter keeps its rows as given (a navigator read from a file has the
+file's selection, under "The file"). With nothing selected, `focus` is 0.
 `select` of a known row selects it, and selecting another replaces it; an
 unknown row returns false and leaves the selection alone. This fails if a
 navigator starts with a row selected, or if `select` accepts an unknown row
@@ -521,7 +522,7 @@ fn new_makes_a_selected_launcher_row_after_the_last_top_level_row() {
     assert_eq!(&n.items()[3..], &sample_items()[2..]);
     let last = n.rows()[2];
     assert_eq!(last.pages[0].id, id);
-    assert_eq!(last.pages[0], Page { id: id.clone(), title: String::new(), url: String::new(), kind: Kind::Launcher });
+    assert_eq!(last.pages[0], Page { id: id.clone(), title: String::new(), url: String::new(), kind: Kind::Launcher, zoom: None });
     assert!(last.pages[0].is_launcher());
     assert_eq!(section_of(&n, &last.id), None);
     assert!(last.pages.len() == 1);
@@ -544,7 +545,7 @@ the address, or takes a terminal for the launcher.
 ```rust
 #[test]
 fn only_the_launchers_kind_is_the_launcher() {
-    let launcher = Page { id: "e1".into(), title: String::new(), url: String::new(), kind: Kind::Launcher };
+    let launcher = Page { id: "e1".into(), title: String::new(), url: String::new(), kind: Kind::Launcher, zoom: None };
     assert!(launcher.is_launcher());
     assert!(!Page { kind: Kind::Page, ..launcher.clone() }.is_launcher(), "a web page with no address");
     assert!(!Page { kind: Kind::Page, url: "https://a.example/".into(), ..launcher.clone() }.is_launcher());
@@ -578,7 +579,7 @@ fn choosing_terminal_makes_only_the_launcher_a_terminal_in_its_row() {
     assert_eq!(&n.items()[3..], &before[3..]);
     let last = n.rows()[2];
     assert_eq!(last.id, row);
-    assert_eq!(last.pages[0], Page { id: id.clone(), title: String::new(), url: String::new(), kind: Kind::Terminal });
+    assert_eq!(last.pages[0], Page { id: id.clone(), title: String::new(), url: String::new(), kind: Kind::Terminal, zoom: None });
     assert_eq!(n.selected(), Some(row.as_str()));
     assert_eq!(focused(&n), Some(id.clone()));
 
@@ -613,7 +614,7 @@ fn a_page_goes_back_to_the_launcher_in_its_place() {
     assert_eq!(n.items().len(), before.len());
     assert_eq!(&n.items()[..2], &before[..2]);
     assert_eq!(n.rows()[2].id, row);
-    assert_eq!(n.rows()[2].pages[0], Page { id: id.clone(), title: String::new(), url: String::new(), kind: Kind::Launcher });
+    assert_eq!(n.rows()[2].pages[0], Page { id: id.clone(), title: String::new(), url: String::new(), kind: Kind::Launcher, zoom: None });
     assert_eq!(focused(&n), Some(id.clone()));
     let after = n.items().to_vec();
     assert!(!n.back_to_launcher(&id), "already a launcher");
@@ -645,7 +646,7 @@ moves the selection or the focus, or turns a launcher into anything.
 ```rust
 #[test]
 fn home_changes_only_that_page_in_each_place_of_a_row() {
-    let launcher = |id: &str| Page { id: id.to_string(), title: String::new(), url: String::new(), kind: Kind::Launcher };
+    let launcher = |id: &str| Page { id: id.to_string(), title: String::new(), url: String::new(), kind: Kind::Launcher, zoom: None };
     for (row, id) in [("r4", "p2"), ("r1", "p1"), ("r2", "e2"), ("r2", "e1")] {
         let mut n = sample();
         assert!(n.select_page(row, id), "{id}");
@@ -733,7 +734,7 @@ or the selection moves.
 #[test]
 fn what_is_dropped_on_the_launcher_opens_there_and_in_rows_after_it() {
     let mut items = sample_items();
-    let launcher = Page { id: "p5".into(), title: String::new(), url: String::new(), kind: Kind::Launcher };
+    let launcher = Page { id: "p5".into(), title: String::new(), url: String::new(), kind: Kind::Launcher, zoom: None };
     let Item::Section(local) = &mut items[2] else { panic!("the sample's section") };
     local.rows.insert(1, row("r5", launcher, None));
     let mut n = Navigator::from_items(items);
@@ -741,7 +742,7 @@ fn what_is_dropped_on_the_launcher_opens_there_and_in_rows_after_it() {
     let urls: Vec<String> = ["file:///a.html", "file:///b.html", "https://c.example/"].map(String::from).into();
     assert!(n.dropped("p5", &urls));
     assert_eq!(row_ids(&n), ["r1", "r4", "r2", "r5", "e5", "e7", "r3"]);
-    let page = |id: &str, url: &str| Page { id: id.into(), title: String::new(), url: url.into(), kind: Kind::Page };
+    let page = |id: &str, url: &str| Page { id: id.into(), title: String::new(), url: url.into(), kind: Kind::Page, zoom: None };
     assert_eq!(get(&n, "r5"), &row("r5", page("p5", "file:///a.html"), None));
     assert_eq!(get(&n, "e5"), &row("e5", page("e4", "file:///b.html"), None));
     assert_eq!(get(&n, "e7"), &row("e7", page("e6", "https://c.example/"), None));
@@ -5087,7 +5088,7 @@ fn the_bar_is_sent_a_state_only_when_it_changed_or_has_a_notice() {
     assert!(ui.bar(BarPage::default(), false, "").is_none(), "the same again");
     assert_eq!(ui.bar(BarPage::default(), false, "n").map(|s| s.notice), Some("n".to_string()));
     assert!(ui.bar(BarPage::default(), false, "n").is_some(), "the same notice again");
-    ui.pane_open = true;
+    ui.rows.set_pane(true);
     assert!(ui.bar(BarPage::default(), false, "").is_some_and(|s| s.pane_open), "changed");
 }
 ```
@@ -5471,16 +5472,20 @@ fn reload(n: &Navigator) -> Navigator {
 }
 ```
 
-`held` is what a navigator holds for the file: the selection and the
-focus as the file writes them (the selected row's id and its focused
-page's, or, with nothing selected, the selection kept from the file),
-beside the items. A navigator read back holds its selection kept, not
-selected, so two navigators hold the same when `held` is the same.
+`place` is the selection and the focus as the file writes them: the
+selected row's id and its focused page's. `held` is what a navigator
+holds for the file: that, beside the items, the pane and the frame, so
+two navigators hold the same when `held` is the same.
 
 ```rust
-fn held(n: &Navigator) -> (Vec<Item>, Option<(String, String)>) {
-    let place = n.selected().map(|r| (r.to_string(), focused(n).unwrap())).or(n.restore.clone());
-    (n.items().to_vec(), place)
+fn place(n: &Navigator) -> Option<(String, String)> {
+    n.selected().map(|r| (r.to_string(), focused(n).unwrap()))
+}
+
+type Held = (Vec<Item>, Option<(String, String)>, bool, Option<Frame>);
+
+fn held(n: &Navigator) -> Held {
+    (n.items().to_vec(), place(n), n.pane(), n.frame())
 }
 ```
 
@@ -5583,9 +5588,9 @@ The file sample, an empty navigator, a single new launcher and a single
 terminal chosen from one each come back from the file with identical
 items: ids, sections and pages, in order. Writing what was read gives the
 same text again, so a navigator read from the file and not changed is
-never found to differ from it. Nothing is selected after reading (D54):
-the selection is kept for main to restore. This fails if any field is
-lost or changed on the way through the file.
+never found to differ from it. What was selected and focused is so after
+reading, nothing if nothing was. This fails if any field is lost or
+changed on the way through the file.
 
 ```rust
 #[test]
@@ -5598,7 +5603,7 @@ fn hand_made_rows_survive_the_file() {
     for n in [file_sample(), Navigator::new(), launcher, terminal] {
         let again = reload(&n);
         assert_eq!(held(&again), held(&n));
-        assert_eq!(again.selected(), None);
+        assert_eq!(again.selected(), n.selected());
         assert_eq!(again.to_toml(), n.to_toml());
     }
 }
@@ -5606,12 +5611,20 @@ fn hand_made_rows_survive_the_file() {
 
 `VERSION_5` is a version-5 file as the browser writes it, the example
 `ui.md` gives under "The file": a pair with its split dragged, selected,
-its terminal focused, and a section holding a row.
+its terminal focused, its web page zoomed, the pane open, the window's
+frame, and a section holding a row.
 
 ```rust
 const VERSION_5: &str = r#"version = 5
 selected = "e2"
 focused = "e3"
+pane = true
+
+[window]
+x = 40
+y = 30
+width = 1200
+height = 800
 
 [[item]]
 kind = "row"
@@ -5623,6 +5636,7 @@ id = "e1"
 title = "Docs"
 url = "https://docs.example/"
 kind = "page"
+zoom = 1.25
 
 [[item.page]]
 id = "e3"
@@ -5648,19 +5662,20 @@ kind = "page"
 ```
 
 It is written, to the byte, by the navigator it describes: made with the
-operations, the split dragged, the row selected and its terminal clicked.
-Read back, it holds the same, nothing selected and the selection kept
-(`take_restore`, given once), and writes the same text again; and
-selecting what it keeps writes the same text too. This fails if the
-format drifts from what `ui.md` shows, or the selection, the focus, the
-split or a section is lost or changed through the file.
+operations, the split dragged, the row selected and its terminal clicked,
+the page zoomed, the pane opened and the frame set. Read back, it holds
+the same, with the row selected and the terminal focused (the Human's
+ruling of 2026-11-24: a relaunch shows what was shown), and writes the
+same text again. This fails if the format drifts from what `ui.md` shows,
+or the selection, the focus, the split, the zoom, the pane, the frame or
+a section is lost or changed through the file.
 
 ```rust
 #[test]
-fn a_version_5_file_holds_the_selection_the_focus_the_splits_and_sections() {
-    let docs = Page { id: "e1".into(), title: "Docs".into(), url: "https://docs.example/".into(), kind: Kind::Page };
-    let terminal = Page { id: "e3".into(), title: String::new(), url: String::new(), kind: Kind::Terminal };
-    let notes = Page { id: "e5".into(), title: "Notes".into(), url: "http://localhost:5173/".into(), kind: Kind::Page };
+fn a_version_5_file_holds_what_was_shown_and_how() {
+    let docs = Page { id: "e1".into(), title: "Docs".into(), url: "https://docs.example/".into(), kind: Kind::Page, zoom: None };
+    let terminal = Page { id: "e3".into(), title: String::new(), url: String::new(), kind: Kind::Terminal, zoom: None };
+    let notes = Page { id: "e5".into(), title: "Notes".into(), url: "http://localhost:5173/".into(), kind: Kind::Page, zoom: None };
     let mut n = Navigator::from_items(vec![
         loose(row("e2", docs, Some(terminal))),
         section("e4", "Work", vec![row("e6", notes, None)]),
@@ -5668,29 +5683,82 @@ fn a_version_5_file_holds_the_selection_the_focus_the_splits_and_sections() {
     assert!(n.select("e2"));
     n.click(1);
     assert!(n.set_split(vec![0.4]));
+    assert!(n.set_zoom("e1", Some(1.25)));
+    n.set_pane(true);
+    n.set_frame(Frame { x: 40, y: 30, width: 1200, height: 800 });
     assert_eq!(n.to_toml(), VERSION_5);
 
-    let mut again = Navigator::from_toml(VERSION_5).unwrap_or_else(|d| panic!("{d:?}"));
+    let again = Navigator::from_toml(VERSION_5).unwrap_or_else(|d| panic!("{d:?}"));
     assert_eq!(again.items(), n.items());
-    assert_eq!(again.selected(), None, "nothing selected on reading (D54)");
-    assert_eq!(again.to_toml(), VERSION_5, "the kept selection is written back");
-    assert_eq!(again.take_restore(), Some(("e2".to_string(), "e3".to_string())));
-    assert_eq!(again.take_restore(), None, "given once");
-    assert!(again.select_page("e2", "e3"));
-    assert_eq!(again.to_toml(), VERSION_5);
+    assert_eq!(place(&again), Some(("e2".to_string(), "e3".to_string())), "selected and focused as saved");
+    assert_eq!(again.shown(), ["e1", "e3"]);
     assert_eq!(again.split(), [0.4], "the split is the row's");
+    assert_eq!(again.page("e1").unwrap().zoom, Some(1.25));
+    assert!(again.pane());
+    assert_eq!(again.frame(), Some(Frame { x: 40, y: 30, width: 1200, height: 800 }));
+    assert_eq!(again.to_toml(), VERSION_5);
 }
 ```
 
-While nothing is selected, the selection read from the file is what is
-written, so a run that never selects keeps it. Once a row is selected,
-that is written instead; a kept selection whose row has closed is left
-out. This fails if a navigator read from the file and left alone writes
-no selection, or if the kept one outlives a selection made since.
+A version-5 file without `pane`, `[window]` and `zoom` reads with the
+selection and focus it names, the pane closed, no frame and every page at
+the default, and it writes the same text again, holding none of them.
+This fails if a file without those keys is refused or read with any of
+them set.
 
 ```rust
 #[test]
-fn the_files_selection_is_kept_until_another_is_made() {
+fn a_version_5_file_without_the_pane_frame_and_zoom_reads() {
+    let text = VERSION_5.replace("pane = true\n\n[window]\nx = 40\ny = 30\nwidth = 1200\nheight = 800\n", "").replace("zoom = 1.25\n", "");
+    assert!(!text.contains("pane") && !text.contains("window") && !text.contains("zoom"), "{text}");
+    let n = Navigator::from_toml(&text).unwrap_or_else(|d| panic!("{d:?}\n{text}"));
+    assert_eq!(place(&n), Some(("e2".to_string(), "e3".to_string())));
+    assert!(!n.pane());
+    assert_eq!(n.frame(), None);
+    assert!(n.rows().iter().flat_map(|r| &r.pages).all(|p| p.zoom.is_none()));
+    assert_eq!(n.to_toml(), text);
+}
+```
+
+A `[window]` that isn't a frame is no frame, and the rest of the file
+reads as written: a size below zero, a fractional place, a missing size,
+an unknown key, a table that isn't one. A good one is kept. This fails if
+a bad frame makes the file damaged or is kept, or a good one is lost.
+
+```rust
+#[test]
+fn a_bad_frame_is_no_frame() {
+    let good = "[window]\nx = 40\ny = 30\nwidth = 1200\nheight = 800\n";
+    assert!(VERSION_5.contains(good));
+    for (what, window, kept) in [
+        ("good", good.to_string(), true),
+        ("a negative width", good.replace("width = 1200", "width = -1200"), false),
+        ("a fractional x", good.replace("x = 40", "x = 40.5"), false),
+        ("no height", good.replace("height = 800\n", ""), false),
+        ("an unknown key", good.replace("height = 800\n", "height = 800\ndepth = 3\n"), false),
+        ("a string", good.replace("x = 40", "x = \"40\""), false),
+        ("a negative place", good.replace("x = 40", "x = -1600"), true),
+    ] {
+        let text = VERSION_5.replace(good, &window);
+        let n = Navigator::from_toml(&text).unwrap_or_else(|d| panic!("{what}: {d:?}\n{text}"));
+        assert_eq!(n.frame().is_some(), kept, "{what}");
+        assert_eq!(place(&n), Some(("e2".to_string(), "e3".to_string())), "{what}: the rest reads");
+        assert!(n.pane(), "{what}: the rest reads");
+    }
+    let not_a_table = VERSION_5.replace(good, "").replace("pane = true\n", "pane = true\nwindow = 5\n");
+    assert_eq!(Navigator::from_toml(&not_a_table).unwrap().frame(), None, "a window that isn't a table");
+}
+```
+
+What is selected after reading is what the navigator does with it, as
+with any selection: another selected is written instead, and a selected
+row that closes selects its neighbour as a close always does. This fails
+if the file's selection outlives one made since, or a close of it leaves
+nothing selected while rows remain.
+
+```rust
+#[test]
+fn the_files_selection_is_the_navigators() {
     let mut n = Navigator::from_toml(VERSION_5).unwrap();
     assert!(n.select("e6"));
     let text = n.to_toml();
@@ -5698,12 +5766,12 @@ fn the_files_selection_is_kept_until_another_is_made() {
     let mut n = Navigator::from_toml(VERSION_5).unwrap();
     assert!(n.close("e1") && n.close("e3"));
     let text = n.to_toml();
-    assert!(!text.contains("selected") && !text.contains("focused"), "{text}");
+    assert!(text.contains("selected = \"e6\"\nfocused = \"e5\"\n"), "the neighbour selected\n{text}");
     let mut n = Navigator::from_toml(VERSION_5).unwrap();
     assert!(n.close("e3"));
     let text = n.to_toml();
-    assert!(text.contains("selected = \"e2\"\n") && !text.contains("focused"), "the kept focus gone: the row's first page\n{text}");
-    assert_eq!(Navigator::from_toml(&text).unwrap().take_restore(), Some(("e2".to_string(), "e1".to_string())));
+    assert!(text.contains("selected = \"e2\"\nfocused = \"e1\"\n"), "the focus on the page left\n{text}");
+    assert_eq!(place(&Navigator::from_toml(&text).unwrap()), Some(("e2".to_string(), "e1".to_string())));
 }
 ```
 
@@ -5810,7 +5878,7 @@ fn rows_made_by_random_operations_survive_the_file() {
             random_op(&mut n, &mut rng);
             let again = reload(&n);
             assert_eq!(held(&again), held(&n), "step {step}");
-            assert_eq!(again.selected(), None, "step {step}");
+            assert_eq!(again.selected(), n.selected(), "step {step}");
             assert_eq!(again.to_toml(), n.to_toml(), "step {step}");
         }
     }
@@ -5956,7 +6024,7 @@ fn a_version_1_file_reads_as_one_row_per_entry() {
     ];
     assert_eq!(n.rows().len(), expected.len());
     for (r, (id, title, url, kind, name)) in n.rows().iter().zip(expected) {
-        assert_eq!(r.pages, [Page { id: id.into(), title: title.into(), url: url.into(), kind }]);
+        assert_eq!(r.pages, [Page { id: id.into(), title: title.into(), url: url.into(), kind, zoom: None }]);
         let section = n.items().iter().find(|i| i.rows().iter().any(|x| x.id == r.id)).and_then(|i| match i {
             Item::Section(s) => Some(s.name.as_str()),
             Item::Row(_) => None,
@@ -6076,7 +6144,7 @@ the damaged files.
 fn a_hand_written_version_2_file_reads() {
     let n = Navigator::from_toml(VERSION_2).unwrap();
     assert_eq!(n.selected(), None);
-    let p = |id: &str, title: &str, url: &str, kind| Page { id: id.into(), title: title.into(), url: url.into(), kind };
+    let p = |id: &str, title: &str, url: &str, kind| Page { id: id.into(), title: title.into(), url: url.into(), kind, zoom: None };
     let local = section_ids(&n).pop().expect("a section for the folder");
     assert_eq!(
         n.items(),
@@ -6146,7 +6214,7 @@ is written back in an old shape.
 fn a_version_3_file_is_converted_to_version_5() {
     let n = Navigator::from_toml(VERSION_3).unwrap_or_else(|d| panic!("{d:?}"));
     assert_eq!(n.selected(), None);
-    let p = |id: &str, title: &str, url: &str, kind| Page { id: id.into(), title: title.into(), url: url.into(), kind };
+    let p = |id: &str, title: &str, url: &str, kind| Page { id: id.into(), title: title.into(), url: url.into(), kind, zoom: None };
     assert_eq!(
         n.items(),
         [
@@ -6217,7 +6285,7 @@ section isn't where its row was.
 #[test]
 fn a_hand_written_version_4_file_reads_rows_of_three() {
     let n = Navigator::from_toml(VERSION_4).unwrap_or_else(|d| panic!("{d:?}"));
-    let p = |id: &str, title: &str, url: &str, kind| Page { id: id.into(), title: title.into(), url: url.into(), kind };
+    let p = |id: &str, title: &str, url: &str, kind| Page { id: id.into(), title: title.into(), url: url.into(), kind, zoom: None };
     assert_eq!(
         n.items(),
         [
@@ -6316,9 +6384,10 @@ fn an_unknown_selection_or_focus_is_put_right() {
         ("e2", "e1", Some(("e2", "e1"))),
     ] {
         let text = with(selected, focused);
-        let mut n = Navigator::from_toml(&text).unwrap_or_else(|d| panic!("{selected} {focused}: {d:?}\n{text}"));
+        let n = Navigator::from_toml(&text).unwrap_or_else(|d| panic!("{selected} {focused}: {d:?}\n{text}"));
         let want = want.map(|(r, p)| (r.to_string(), p.to_string()));
-        assert_eq!(n.take_restore(), want, "selected {selected:?}, focused {focused:?}");
+        assert_eq!(place(&n), want, "selected {selected:?}, focused {focused:?}");
+        assert_eq!(n.shown().is_empty(), want.is_none(), "the empty view (D54) when nothing is: {selected:?}");
     }
 }
 ```
@@ -6354,9 +6423,8 @@ fn a_split_that_cannot_be_is_evened_on_reading() {
         ("[0.2, inf]", false),
     ] {
         let text = three(dividers);
-        let mut n = Navigator::from_toml(&text).unwrap_or_else(|d| panic!("{dividers}: {d:?}"));
-        let (row, page) = n.take_restore().unwrap();
-        assert!(n.select_page(&row, &page));
+        let n = Navigator::from_toml(&text).unwrap_or_else(|d| panic!("{dividers}: {d:?}"));
+        assert_eq!(n.selected(), Some("e1"));
         let want = if kept { vec![0.2, 0.7] } else { equal_edges(3) };
         assert_eq!(n.split(), want, "{dividers}");
         assert_eq!(n.rows()[0].dividers.is_empty(), !kept, "{dividers}");
@@ -6387,13 +6455,13 @@ fn repeated_ids_are_renewed_on_reading() {
         ("in a section", format!("version = 5\n{}{}{}", item_toml("e1"), pages("e2", "e3"), section("e4", "e1", "e3"))),
     ];
     for (what, text) in cases {
-        let mut n = Navigator::from_toml(&text).unwrap_or_else(|d| panic!("{what}: {d:?}\n{text}"));
+        let n = Navigator::from_toml(&text).unwrap_or_else(|d| panic!("{what}: {d:?}\n{text}"));
         assert_ids_unique(&n);
         assert!(all_ids(&n).iter().all(|id| valid_id(id)), "{what}: {:?}", all_ids(&n));
         assert_eq!(n.rows().iter().map(|r| r.pages.len()).sum::<usize>(), text.matches("[[item.page]]").count() + text.matches("[[item.row.page]]").count(), "{what}: every page kept");
         assert!(n.items().iter().all(|i| !matches!(i, Item::Section(s) if s.name.chars().count() > MAX_TITLE_CHARS)), "{what}: the name is bounded");
         if what == "a row" {
-            assert_eq!(n.take_restore(), Some(("e1".to_string(), "e2".to_string())), "the selection names the first holder");
+            assert_eq!(place(&n), Some(("e1".to_string(), "e2".to_string())), "the selection names the first holder");
         }
         assert!(Navigator::from_toml(&n.to_toml()).is_ok_and(|again| again.items() == n.items()), "{what}: it saves and reads again as it is");
     }
@@ -9044,8 +9112,9 @@ shape:
   Actual Size goes back to and a page starts at. `Ui::zoom(page, command)`
   steps a page's zoom for Zoom In, Zoom Out or Actual Size and gives the
   new level if it changed; `Ui::zoom_of(page)` is a page's level, each
-  page its own; `Ui::forget_closed()` drops the levels of pages that are
-  gone, or are no longer web pages (Home made them the launcher).
+  page its own, held on the page (`Page::zoom`), so a page closed takes
+  it and one made anew in its place (Home made it the launcher) has none;
+  `Navigator::set_zoom` sets it, on web pages only.
 - `Ui::find` is the find bar (`FindBar`): `open(page, view)` opens it
   for a page's view (and gives it the keyboard), `close()` closes it and
   gives the page it was for, `page()` is that page while open and
@@ -9065,10 +9134,11 @@ shape:
 
 The zoom steps through Chrome's and Safari's levels, from half to three
 times, and stops at either end; Actual Size goes back to the default.
-Each page has its own level: zooming one leaves the others as they were.
-A level is held only while the page lives (not saved: D180's Default zoom
-is T9's). This fails if a step skips or repeats a level, goes past an
-end, or one page's zoom changes another's.
+Each web page has its own level: zooming one leaves the others as they
+were. A level goes with its page: a page closed takes it, and one made
+the launcher (Home) loses it; only a web page is zoomed. This fails if a
+step skips or repeats a level, goes past an end, one page's zoom changes
+another's, or a terminal holds a level.
 
 ```rust
 #[test]
@@ -9102,16 +9172,118 @@ fn zoom_steps_through_the_browsers_levels_per_page() {
     ui.settings.zoom = 1.0;
     assert_eq!(ui.zoom("e3", Command::ZoomIn), Some(1.1));
     assert!(ui.rows.close("e3"));
-    ui.forget_closed();
     assert_eq!(ui.zoom_of("e3"), 1.0, "a closed page's level is gone");
     assert_eq!(ui.zoom_of("e1"), 1.5, "a living page's is kept");
+    assert_eq!(ui.zoom("p1", Command::ZoomIn), None, "a terminal isn't zoomed");
+    assert_eq!(ui.rows.page("p1").unwrap().zoom, None);
 
     // M5's review (B5): a page that becomes the launcher (Home) is no
     // longer the page that was zoomed; the next page typed there starts
     // at the default.
     assert!(ui.rows.home("e1"));
-    ui.forget_closed();
     assert_eq!(ui.zoom_of("e1"), 1.0, "Home drops the page's level");
+    assert!(ui.rows.select("r2"));
+    assert_eq!(ui.rows.typed("https://a.example/"), "e1");
+    assert_eq!(ui.zoom_of("e1"), 1.0, "the page typed there starts at the default");
+    assert_eq!(ui.zoom("e1", Command::ZoomIn), Some(1.1));
+    assert_eq!(ui.rows.typed("https://b.example/"), "e1");
+    assert_eq!(ui.zoom_of("e1"), 1.1, "a web page keeps its level through a typed address");
+}
+```
+
+A page's level is saved with it (the Human's ruling of 2026-11-24): a
+zoomed page reads back from the file at its level, and one at the
+default with none. A zoom read that the operations couldn't have made is
+dropped on reading, the page at the default and the file read: on a
+terminal or a launcher, outside the levels' range, or not a number; and
+an older version's zoom is dropped too. This fails if a level is lost
+through the file, or a bad one is kept or makes the file damaged.
+
+```rust
+#[test]
+fn a_pages_zoom_is_saved_and_a_bad_one_dropped_on_reading() {
+    let mut ui = Ui::new(file_sample(), String::new());
+    assert_eq!(ui.zoom("e4", Command::ZoomOut), Some(0.9));
+    let again = Ui::new(reload(&ui.rows), String::new());
+    assert_eq!(again.zoom_of("e4"), 0.9);
+    assert_eq!(again.rows.page("e5").unwrap().zoom, None, "a page at the default holds none");
+    assert!(!again.rows.to_toml().contains("zoom = 1.0"), "nor is one written");
+
+    let one = |kind: &str, zoom: &str| format!("version = 5\n{}{}zoom = {zoom}\n", item_toml("e1"), page_toml("[item.page]", "e2", kind));
+    for (kind, zoom, kept) in [
+        ("page", "0.5", true),
+        ("page", "3.0", true),
+        ("page", "1.33", true),
+        ("page", "0.49", false),
+        ("page", "3.01", false),
+        ("page", "nan", false),
+        ("page", "inf", false),
+        ("terminal", "1.25", false),
+        ("launcher", "1.25", false),
+    ] {
+        let text = one(kind, zoom);
+        let n = Navigator::from_toml(&text).unwrap_or_else(|d| panic!("{kind} {zoom}: {d:?}\n{text}"));
+        assert_eq!(n.page("e2").unwrap().zoom.is_some(), kept, "{kind} at {zoom}");
+    }
+    let v4 = "version = 4\n[[row]]\nid = \"e1\"\nfolder = \"\"\n[[row.page]]\nid = \"e2\"\ntitle = \"\"\nurl = \"https://a.example/\"\nkind = \"page\"\nzoom = 1.25\n";
+    assert_eq!(Navigator::from_toml(v4).unwrap().page("e2").unwrap().zoom, None, "an older file holds no zoom");
+}
+```
+
+### The pane and the window's frame are saved
+
+Whether the pane is open is saved with the navigator, and so is the
+window's frame (the Human's ruling of 2026-11-24): a `Ui` from a
+navigator read back has the pane as it was, toggled either way, and the
+frame. A notice opens the pane whatever the file says. This fails if the
+pane or the frame is lost through the file, or the notice is hidden.
+
+```rust
+#[test]
+fn the_pane_and_the_frame_survive_the_file() {
+    let mut ui = Ui::new(file_sample(), String::new());
+    assert!(!ui.pane_open(), "a new navigator's pane is closed");
+    ui.toggle_pane();
+    ui.rows.set_frame(Frame { x: -1600, y: 20, width: 900, height: 700 });
+    let again = Ui::new(reload(&ui.rows), String::new());
+    assert!(again.pane_open());
+    assert_eq!(again.rows.frame(), Some(Frame { x: -1600, y: 20, width: 900, height: 700 }));
+    let mut closed = again;
+    closed.toggle_pane();
+    assert!(!Ui::new(reload(&closed.rows), String::new()).pane_open());
+    assert!(!closed.rows.to_toml().contains("pane"), "a closed pane is left out");
+    assert!(Ui::new(reload(&closed.rows), "a notice".into()).pane_open(), "a notice opens it");
+}
+```
+
+A frame is put on a screen (`on_screen`): one on a screen is left as it
+is, one partly off its screen moved in, one where no screen is now (an
+unplugged monitor's) put on the primary, the first, one larger than the
+screen it is put on made no larger, one across two screens kept on the
+one it overlaps most, and with no screens known it is left alone. This
+fails if a frame ends anywhere but wholly on a screen, or one already on
+a screen moves.
+
+```rust
+#[test]
+fn a_frame_is_put_on_a_screen() {
+    let f = |x, y, width, height| Frame { x, y, width, height };
+    let primary = f(0, 0, 1440, 900);
+    let left = f(-1920, -100, 1920, 1080);
+    let screens = [primary, left];
+    for (what, frame, want) in [
+        ("on the primary", f(40, 30, 1200, 800), f(40, 30, 1200, 800)),
+        ("on the left screen", f(-1800, 0, 1200, 800), f(-1800, 0, 1200, 800)),
+        ("past the primary's right", f(900, 30, 1200, 800), f(240, 30, 1200, 800)),
+        ("above the left screen", f(-1800, -400, 1200, 800), f(-1800, -100, 1200, 800)),
+        ("where no screen is", f(5000, 3000, 1200, 800), f(1440 - 1200, 900 - 800, 1200, 800)),
+        ("larger than its screen", f(0, 0, 2000, 1200), f(0, 0, 1440, 900)),
+        ("mostly on the left", f(-1000, 0, 1200, 800), f(-1200, 0, 1200, 800)),
+        ("mostly on the primary", f(-200, 0, 1200, 800), f(0, 0, 1200, 800)),
+    ] {
+        assert_eq!(on_screen(frame, &screens), want, "{what}");
+    }
+    assert_eq!(on_screen(f(5000, 3000, 1200, 800), &[]), f(5000, 3000, 1200, 800), "no screens known");
 }
 ```
 

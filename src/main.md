@@ -68,7 +68,7 @@ use std::rc::Rc;
 #[cfg(feature = "test-hooks")]
 use std::time::Instant;
 
-use tao::dpi::{LogicalSize, PhysicalSize};
+use tao::dpi::{LogicalPosition, LogicalSize, PhysicalSize};
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoop, EventLoopBuilder, EventLoopProxy};
 use tao::window::{Window, WindowBuilder};
@@ -147,7 +147,9 @@ commands (D180) send each command through the proxy (`AppEvent::Command`,
 (`MenuBar::show`).
 
 `main` keeps its own handles to the window, the menu bar and the proxy,
-and gives the browser clones of the window, the proxy and the menu bar. The loop never
+and gives the browser clones of the proxy and the menu bar; the browser
+opens the window (`launch`, since the window opens where the saved
+navigator says), and main keeps a clone of it. The loop never
 returns, so these handles are never dropped: the browser is dropped when
 the loop ends, and the window and the menu bar still live until the
 process exits, after the views and shells have gone.
@@ -166,8 +168,8 @@ fn main() {
     termination.on(move || {
         let _ = quit.send_event(AppEvent::Quit);
     });
-    let window = open_window(&event_loop);
-    let mut launched = Browser::launch(window.clone(), proxy.clone(), menu_bar.clone());
+    let mut launched = Browser::launch(&event_loop, proxy.clone(), menu_bar.clone());
+    let _window = launched.window.clone();
     let mut lifecycle = start_lifecycle(&proxy);
     lifecycle.announce(&mut launched, Trigger::Launch);
     let mut hooks = Hooks::start(&mut launched);
@@ -199,19 +201,64 @@ Quit.
 const NAME: &str = "Mako";
 ```
 
-The window opens at 1200 by 800, and can't be made smaller than the
-layout's minimum.
+The window opens with the frame the navigator's file keeps (the Human's
+ruling of 2026-11-24), put on one of the screens there are now
+(`ui::on_screen`, the primary first), or, with none saved, at 1200 by
+800 where the system puts it; it can't be made smaller than the layout's
+minimum. The screens are each monitor's place and size in logical
+pixels, each at its own scale. Only one screen has been seen (the tests'
+display): more than one, and screens at different scales, are unchecked,
+and so is a system that doesn't let a program place its window
+(Wayland), where the size alone is expected to be used.
 
 ```rust
-fn open_window(event_loop: &EventLoop<AppEvent>) -> Rc<Window> {
-    Rc::new(
-        WindowBuilder::new()
-            .with_title(NAME)
-            .with_inner_size(LogicalSize::new(1200.0, 800.0))
-            .with_min_inner_size(LogicalSize::new(ui::MIN_WIDTH as f64, ui::MIN_HEIGHT as f64))
-            .build(event_loop)
-            .expect("window"),
-    )
+fn open_window(event_loop: &EventLoop<AppEvent>, frame: Option<ui::Frame>) -> Rc<Window> {
+    let builder = WindowBuilder::new()
+        .with_title(NAME)
+        .with_inner_size(LogicalSize::new(1200.0, 800.0))
+        .with_min_inner_size(LogicalSize::new(ui::MIN_WIDTH as f64, ui::MIN_HEIGHT as f64));
+    let builder = match frame {
+        Some(f) => {
+            let f = ui::on_screen(f, &screens(event_loop));
+            builder
+                .with_inner_size(LogicalSize::new(f.width, f.height))
+                .with_position(LogicalPosition::new(f.x, f.y))
+        }
+        None => builder,
+    };
+    Rc::new(builder.build(event_loop).expect("window"))
+}
+
+fn screens(event_loop: &EventLoop<AppEvent>) -> Vec<ui::Frame> {
+    let primary = event_loop.primary_monitor();
+    let mut monitors: Vec<_> = event_loop.available_monitors().collect();
+    monitors.sort_by_key(|m| Some(m) != primary.as_ref());
+    monitors
+        .iter()
+        .map(|m| {
+            let at: LogicalPosition<i32> = m.position().to_logical(m.scale_factor());
+            let size: LogicalSize<u32> = m.size().to_logical(m.scale_factor());
+            ui::Frame { x: at.x, y: at.y, width: size.width, height: size.height }
+        })
+        .collect()
+}
+```
+
+`frame` is the window's frame now, for the file: its outer position and
+inner size in logical pixels, or none while it is full screen, maximized
+or minimized, so the frame the file keeps is the last one the user gave
+it. tao's outer position (tao 0.37) is an error only on platforms this browser isn't
+built for (on Linux and macOS it always answers), so the `ok()?` there
+never applies.
+
+```rust
+fn frame(window: &Window) -> Option<ui::Frame> {
+    if window.fullscreen().is_some() || window.is_maximized() || window.is_minimized() {
+        return None;
+    }
+    let at: LogicalPosition<i32> = window.outer_position().ok()?.to_logical(window.scale_factor());
+    let (width, height) = size(window);
+    Some(ui::Frame { x: at.x, y: at.y, width, height })
 }
 ```
 
@@ -577,11 +624,11 @@ struct TerminalView {
 ## Starting the browser
 
 `launch` gets everything the browser needs before it shows anything, in
-this order: the container for the views, the data folder with the old
-site-data folder deleted, the content rules, the block lists' rules kept
-from before (`Lists::open`), the navigator from its
-file (`ui::NavigatorFile::read`), logging a damaged file set aside,
-the history of trusted visits (`ui::History::open`), logging a damaged
+this order: the data folder with the old site-data folder deleted, the
+navigator from its file (`ui::NavigatorFile::read`), logging a damaged
+file set aside, the window, opened where the file says (`open_window`),
+the container for the views, the content rules, the block lists' rules
+kept from before (`Lists::open`), the history of trusted visits (`ui::History::open`), logging a damaged
 file set aside too, and the settings (`ui::SettingsFile::read`, D180),
 logging a file not wholly read (`settings-damaged`, with the notice), and
 the favorites (`ui::FavoritesFile::read`, M6 T16), logging a damaged file
@@ -602,10 +649,20 @@ it builds the bar, the pane, the downloads panel (D172), the popup (D180), the f
 motion of a drag of it to the event loop with its place, and a press on it, and the downloads, which send what the engine
 reports of each to the event loop. Generations start at 1.
 
-At launch nothing is selected and nothing runs: the empty view (D54). The
-selection and focus the file holds stay in the navigator, unrestored
-(`ui::Navigator::take_restore`), and are written back until the user
-selects a row. If
+At launch everything is as it was at quit but the pages, which load again
+(the Human's ruling of 2026-11-24, which changed D54's empty view at
+launch): the row the file has selected is shown, with its split, and its
+pages' views are built, so its web pages load, at their zoom, a terminal
+starts a new shell and a launcher shows; the pane is open or closed as it
+was, and the window has its frame. The focused page gets the keyboard
+when the views are arranged, as after any selection. The other rows
+stay unloaded until they are shown, as always. With no selection in the
+file, or one naming a row that isn't there, nothing is selected and
+nothing runs: the empty view (D54). A page whose view couldn't be built is
+left without one, the bar says so once it is ready (`NOT_OPENED`, as
+`apply` says it), and the next action that shows the page tries again. In
+a test-hooks build the start address (`MAKO_START_URL`) is opened first,
+in a row of its own (`start_address`, under "Test hooks"). If
 reading the file left a notice, the pane opens so that the user sees it.
 The views are placed; the bar and the pane are sent their state when
 their pages say they are ready. The block lists aren't asked for here:
@@ -618,20 +675,21 @@ living untrusted page is blocked by them from its next request
 
 ```rust
 impl Browser {
-    fn launch(window: Rc<Window>, proxy: EventLoopProxy<AppEvent>, menus: wrapper::MenuBar) -> Browser {
+    fn launch(event_loop: &EventLoop<AppEvent>, proxy: EventLoopProxy<AppEvent>, menus: wrapper::MenuBar) -> Browser {
+        let (data, move_notice) = data_dir();
+        delete_old_site_data(&data);
+        let (file, rows, aside) = ui::NavigatorFile::read(&data);
+        if let Some(a) = &aside {
+            testlog::event!("navigator-damaged", { "kept": a.kept, "saving": a.saving });
+        }
+        let window = open_window(event_loop, rows.frame());
         let container = wrapper::Container::new(&window);
         let commands = proxy.clone();
         container.on_command(move |command| {
             let _ = commands.send_event(AppEvent::Command(command));
         });
-        let (data, move_notice) = data_dir();
-        delete_old_site_data(&data);
         let rules = content_rules(&data);
         let lists = Lists::open(&data);
-        let (file, rows, aside) = ui::NavigatorFile::read(&data);
-        if let Some(a) = &aside {
-            testlog::event!("navigator-damaged", { "kept": a.kept, "saving": a.saving });
-        }
         let (history, history_aside) = ui::History::open(&data);
         if let Some(a) = &history_aside {
             testlog::event!("history-damaged", { "kept": a.kept, "recording": a.saving });
@@ -739,6 +797,13 @@ impl Browser {
             #[cfg(feature = "test-hooks")]
             pane_waiting: std::cell::Cell::new(false),
         };
+        #[cfg(feature = "test-hooks")]
+        start_address(&mut browser);
+        for id in browser.ui.rows.shown() {
+            if !browser.running.contains_key(&id) {
+                browser.open(&id);
+            }
+        }
         browser.arrange();
         browser
     }
@@ -1176,7 +1241,9 @@ fn applied_bounds(window: &Window, view: &WebView) -> Option<serde_json::Value> 
 ## Messages from the bar
 
 When the bar's page says it is ready, it is sent its state, even if that is
-the same as the last one sent, and the downloads list's; a new bar page
+the same as the last one sent, with `NOT_OPENED` as its notice while a
+shown page has no view (one whose view couldn't be built at launch) and
+none otherwise, and the downloads list's; a new bar page
 has its notice panel closed (`ui::Ui::forget_bar`), so the views are
 arranged again for the bar's own height; in a test-hooks
 build, the first time, it is also given the test hooks' navigation
@@ -1185,7 +1252,8 @@ build, the first time, it is also given the test hooks' navigation
 what their keys do (`act`, under "The browser's commands"): back,
 forward, reload and stop act on the focused page; New makes a launcher in a new row (`ui::Navigator::new_launcher`, D118),
 which `apply` builds and shows; Home (D169, right after Reload) makes the
-active viewer home (`go_home`). `toggle_pane` opens or closes the pane, which changes the layout, so the
+active viewer home (`go_home`). `toggle_pane` opens or closes the pane, which is saved (the file keeps
+it), and changes the layout, so the
 views are arranged again, and the bar shows the pane's new state. The pane
 is sent its state whichever way it went: that keeps it current without
 depending on whether a hidden page runs the scripts it is sent, which is
@@ -1216,7 +1284,8 @@ impl Browser {
                 ready_once(&mut self.bar_ready, &self.bar);
                 self.ui.forget_bar();
                 self.arrange();
-                self.push_bar("");
+                let missing = self.ui.rows.shown().iter().any(|id| !self.running.contains_key(id));
+                self.push_bar(if missing { NOT_OPENED } else { "" });
                 self.push_downloads();
             }
             ChromeMessage::TogglePane {} => self.act(ui::Command::ToggleRows),
@@ -1238,6 +1307,7 @@ impl Browser {
 
     fn toggle_pane(&mut self) {
         self.ui.toggle_pane();
+        self.save();
         self.arrange();
         self.push_bar("");
         self.push_pane();
@@ -2472,7 +2542,8 @@ the page's layout, not only its text, as browsers do. Each page has its
 own level; a view built for a page (a new page, a relaunch, a trust flip
 rebuilding it, D154) is set to the page's level (`set_zoom`, logged as
 `view-zoom`), so a page keeps it while it lives; a new page's is the
-Default zoom setting's (D180, `ui::Ui::set_settings`). The menus follow (Actual Size applies once
+Default zoom setting's (D180, `ui::Ui::set_settings`). The level is the
+page's, saved with it (`save`), so a relaunch builds the view at it. The menus follow (Actual Size applies once
 zoomed). Logged as `zoom` with the level set.
 
 **Print** runs the engine's print operation with the system's dialog
@@ -2503,6 +2574,7 @@ impl Browser {
             let _ = page.view.zoom(level);
         }
         testlog::event!("zoom", { "entry": id, "level": level });
+        self.save();
         self.show_menus();
     }
 }
@@ -3010,8 +3082,8 @@ has made the change. The views follow the rows: a page that is gone (closed,
 D41) has its view dropped (`stop`), and its error page, if it showed one
 (D141, "Refused addresses"); the empty view's error page goes once a row
 is selected. A shown page without a view gets one
-now. If it couldn't be built the bar says so, and the next action that
-shows the page tries again.
+now. If it couldn't be built the bar says so (`NOT_OPENED`), and the next
+action that shows the page tries again.
 
 Then the views are arranged, the navigator saved, and the bar and the pane
 told what changed. So every user action is saved at once. Dropping a
@@ -3037,6 +3109,8 @@ rebuilds it, D154), and ends when the page goes or is no longer a web
 page.
 
 ```rust
+const NOT_OPENED: &str = "This page couldn't be opened. Select its row to try again.";
+
 impl Browser {
     fn apply(&mut self) {
         let gone: Vec<String> = self.running.keys().filter(|id| self.ui.rows.page(id).is_none()).cloned().collect();
@@ -3059,11 +3133,10 @@ impl Browser {
                 failed = true;
             }
         }
-        self.ui.forget_closed();
         self.arrange();
         self.save();
         self.push_pane();
-        self.push_bar(if failed { "This page couldn't be opened. Select its row to try again." } else { "" });
+        self.push_bar(if failed { NOT_OPENED } else { "" });
     }
 
     fn stop(&mut self, id: &str) {
@@ -4622,8 +4695,12 @@ impl Browser {
 The navigator is saved to its file (`ui::NavigatorFile::save`), and the
 browser uses no timer to save it (D58). `save` is called right after each of
 the user's actions (`apply`), after a click that moves the focus
-(`clicked`), when a navigation the user started commits, at quit and on a
-termination signal. A change a page makes by itself (its
+(`clicked`), a zoom (`zoom`) and opening or closing the pane
+(`toggle_pane`), when a navigation the user started commits, at quit and
+on a termination signal. Each save first takes the window's frame
+(`frame`, kept as it was while the window is full screen, maximized or
+minimized), so a window moved or resized is written with the next save,
+at quit at the latest. A change a page makes by itself (its
 address, its title) only changes the rows in memory, so it is written with
 the next save, and so is a divider's drag (under "Dragging a divider"). An unchanged navigator is never rewritten. A write that
 fails is reported on standard error and in the test log, and the first
@@ -4632,6 +4709,9 @@ failure of a run in the pane.
 ```rust
 impl Browser {
     fn save(&mut self) {
+        if let Some(f) = frame(&self.window) {
+            self.ui.rows.set_frame(f);
+        }
         match self.file.save(&self.ui.rows) {
             ui::Saved::Unchanged => {}
             ui::Saved::Written => testlog::event!("navigator-saved", {}),
@@ -6206,7 +6286,8 @@ struct Hooks {
 `Hooks::start` is called once the browser has launched, and runs the hooks
 that act at start:
 
-- `MAKO_START_URL`: an address loaded at start, as if typed into the bar.
+- `MAKO_START_URL` is not read here: it is opened at launch, before the
+  restored row's views are built (`start_address`, below).
 - `MAKO_TEST_CHROME_NAV` is not read here: each of our views is told to load
   it as its page is ready, or a terminal's as it is built (`chrome_nav`,
   under "Our views' navigation").
@@ -6228,9 +6309,6 @@ because tao's GTK loop doesn't honour the deadline by itself (see
 #[cfg(feature = "test-hooks")]
 impl Hooks {
     fn start(browser: &mut Browser) -> Hooks {
-        if let Ok(start) = std::env::var("MAKO_START_URL") {
-            browser.handle_chrome(ChromeMessage::Navigate { input: start });
-        }
         listen_for_steps(browser.proxy.clone());
         let exit_at = std::env::var("MAKO_EXIT_AFTER_MS")
             .ok()
@@ -6291,6 +6369,23 @@ impl Hooks {
 
     fn pass(&mut self, _browser: &mut Browser) -> ControlFlow {
         ControlFlow::Wait
+    }
+}
+```
+
+`start_address` opens `MAKO_START_URL`, if it is set, as if typed into
+the bar with nothing selected: in a new row of its own, selected
+(`ui::Navigator::select_none`, then `navigate_typed`), as it did before a
+relaunch restored the selection, so a scenario's start address never
+lands in the row the file selected. It runs in `launch`, before the
+restored row's views are built, so they are never built for nothing.
+
+```rust
+#[cfg(feature = "test-hooks")]
+fn start_address(browser: &mut Browser) {
+    if let Ok(start) = std::env::var("MAKO_START_URL") {
+        browser.ui.rows.select_none();
+        browser.handle_chrome(ChromeMessage::Navigate { input: start });
     }
 }
 ```

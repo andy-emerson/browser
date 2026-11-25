@@ -45,8 +45,11 @@ own /etc/hosts holding the test hosts' line (public.test, other.test and a
 long look-alike name, all 127.0.0.1), and its own Xvfb, with its own X
 socket folder.
 
-At launch the browser shows the empty view (D54): nothing is selected and
-nothing runs. So a scenario that needs a terminal makes one first, with the
+A launch from a file that names no selection (no file, or the scenarios'
+own, written by write_rows) shows the empty view (D54): nothing is
+selected and nothing runs; a relaunch on a file the browser wrote shows
+what was shown at quit (M6 T3, the Human's ruling of 2026-11-24:
+relaunch-rows, relaunch-restores). So a scenario that needs a terminal makes one first, with the
 bar's `new` (M5 T13) and then the launcher's Terminal button (D118; make_terminal,
 new_terminal), and one that types an address with nothing selected gets a
 new page row (MAKO_START_URL does the same).
@@ -103,6 +106,7 @@ import subprocess
 import urllib.parse
 import sys
 import tempfile
+import textwrap
 import time
 from pathlib import Path
 
@@ -13988,14 +13992,18 @@ def scenario_old_launcher():
 
 
 def scenario_relaunch_rows():
-    """T12, D44, D54: rows, sides and order survive a relaunch, and the
-    relaunch shows the empty view. Run 1 pairs e3 into e2 on the LEFT and e7
-    into e6 on the right, moves e6 to the top, selects both rows (so every
-    page runs, the terminal e5 too) and quits. Run 2 launches on that file:
-    the pane is told the same rows, sides and order, nothing is selected,
-    nothing runs (no view, no request, no shell), and the file is not
-    rewritten. Run 3, the control: selecting e6 shows e5 on the left and e7
-    on the right, the page loads and the shell starts."""
+    """T12, D44, M6 T3: rows, sides and order survive a relaunch, and so
+    does the selection, so the relaunch shows the row selected at quit
+    (the Human's ruling of 2026-11-24, which changed D54's empty view at
+    launch: nothing changes over a restart but the pages reloading). Run 1
+    pairs e3 into e2 on the LEFT and e7 into e6 on the right, moves e6 to
+    the top, selects both rows (so every page runs, the terminal e5 too),
+    ending on e2, and quits. Run 2 launches on that file: the pane is told
+    the same rows, sides and order, e2 is selected and shown (e3 | e1),
+    its two pages load again, and nothing of the other row runs (no view,
+    no request, no shell), and the file is not rewritten. Run 3, the
+    control: selecting e6 shows e5 on the left and e7 on the right, the
+    page loads and the shell starts."""
     reset_server_log()
     data = WORK / f"relaunch-rows-{time.time_ns()}"
     pid1, pid2 = WORK / f"rr-pid1-{time.time_ns()}", WORK / f"rr-pid2-{time.time_ns()}"
@@ -14037,10 +14045,10 @@ def scenario_relaunch_rows():
         return [(r.get("id"), (page_at(r, 0) or {}).get("id"), (page_at(r, 0) or {}).get("title"),
                  (page_at(r, 1) or {}).get("id"), (page_at(r, 1) or {}).get("title")) for r in detail.get("rows", [])]
     reset_server_log()
-    # Kept timed: this run checks that nothing happens (no view, request,
-    # shell or write), and no event marks that nothing more will; the exit
-    # time bounds the observation: 4 s from start-up, as at 54ff932
-    # (unchanged).
+    # Kept timed: this run checks that nothing of the other row happens (no
+    # view, request, shell or write), and no event marks that nothing more
+    # will; the exit time bounds the observation: 4 s from start-up, as at
+    # 54ff932 (unchanged).
     log = run_browser(None, ms=4000, data_dir=data, extra={"MAKO_TEST_SHELL": shell_end(pid2, end_fifo())})
     ev2 = events(log)
     p2 = [e["detail"] for e in ev2 if e["event"] == "pane"]
@@ -14048,14 +14056,17 @@ def scenario_relaunch_rows():
     check("after a relaunch, the pane is told the same rows, sides and order (and titles)",
           p1 and p2 and titled(p2[0]) == titled(p1[-1]) and pane_shape(p2[0]) == [("e6", "e5", "e7"), ("e2", "e3", "e1")],
           (titled(p1[-1]) if p1 else None, titled(p2[0]) if p2 else None))
-    check("after a relaunch, no row is selected (the selection isn't saved)",
-          p2 and all(not r.get("selected") for r in p2[0].get("rows", [])) and a2 and all(a["selected"] is None for a in a2),
-          (p2[:1], a2[:1]))
-    check("after a relaunch, nothing is shown, running or focused",
-          a2 and all(a["shown"] == [] and a["running"] == [] and a["focus"] is None for a in a2), a2[:1])
-    check("after a relaunch, no view is built, no page is asked for, no shell starts",
-          not any(e["event"] == "entry-opened" for e in ev2) and server_log() == [] and not pid2.exists(),
-          ([e["detail"] for e in ev2 if e["event"] == "entry-opened"], paths(), pid2.exists()))
+    check("after a relaunch, the row selected at quit is selected (M6 T3: the selection is saved), from the first arrangement",
+          p2 and [r.get("id") for r in p2[0].get("rows", []) if r.get("selected")] == ["e2"]
+          and a2 and all(a["selected"] == "e2" for a in a2), (p2[:1], a2[:1]))
+    check("after a relaunch, that row's pages are shown, in their places, and run: e3 | e1, the focus on e3 (its first)",
+          a2 and all(a["shown"] == ["e3", "e1"] and sorted(a["running"]) == ["e1", "e3"] and a["focus"] == "e3" for a in a2),
+          a2[:1])
+    opened2 = sorted(e["detail"]["entry"] for e in ev2 if e["event"] == "entry-opened")
+    check("after a relaunch, the selected row's pages load again (their views built, both asked for)",
+          opened2 == ["e1", "e3"] and "/t12-a" in paths() and "/t12-b" in paths(), (opened2, paths()))
+    check("after a relaunch, nothing of the other row runs: no view, no request, no shell",
+          "/t12-c" not in paths() and not pid2.exists(), (paths(), pid2.exists()))
     check("the relaunch doesn't rewrite navigator.toml", stat1 and file_stat(f) == stat1 and f.read_text() == text1,
           (stat1, file_stat(f)))
     # Control: the sides are the sides on screen, and selecting starts them.
@@ -14071,6 +14082,288 @@ def scenario_relaunch_rows():
     check("relaunch rows: control: then the page loads and the shell starts (its PID file is written)",
           "/t12-c" in paths() and pid2.exists(), (paths(), pid2.exists()))
 
+
+
+def write_v5(data, text):
+    """Writes `text`, a version-5 navigator.toml, into `data`."""
+    data.mkdir(parents=True, exist_ok=True)
+    (data / "navigator.toml").write_text(text)
+
+
+def window_geometry(wid):
+    """The window's place and size on the screen, as the X server gives
+    them: (x, y, width, height), or None."""
+    m = re.search(r"Position: (-?\d+),(-?\d+).*?Geometry: (\d+)x(\d+)", xdo("getwindowgeometry", wid), re.S) if wid else None
+    return tuple(int(g) for g in m.groups()) if m else None
+
+
+# M6 T3: the rows and pages the relaunch-restores scenario starts from, a
+# version-5 file written by hand (sections can't be made from the pane
+# yet): a loose row e2 (e1), a collapsed section e10 holding e4 (e3), an
+# open section e11 holding e6 (e5), and a loose pair e8 (e7 | e9). Nothing
+# is selected in it.
+RESTORE_FILE = textwrap.dedent("""\
+    version = 5
+
+    [[item]]
+    kind = "row"
+    id = "e2"
+
+    [[item.page]]
+    id = "e1"
+    title = ""
+    url = "http://localhost:8080/t3r-a"
+    kind = "page"
+
+    [[item]]
+    kind = "section"
+    id = "e10"
+    name = "Work"
+    collapsed = true
+
+    [[item.row]]
+    id = "e4"
+
+    [[item.row.page]]
+    id = "e3"
+    title = ""
+    url = "http://localhost:8080/t3r-b"
+    kind = "page"
+
+    [[item]]
+    kind = "section"
+    id = "e11"
+    name = "Open"
+    collapsed = false
+
+    [[item.row]]
+    id = "e6"
+
+    [[item.row.page]]
+    id = "e5"
+    title = ""
+    url = "http://localhost:8080/t3r-c"
+    kind = "page"
+
+    [[item]]
+    kind = "row"
+    id = "e8"
+
+    [[item.page]]
+    id = "e7"
+    title = ""
+    url = "http://localhost:8080/t3r-d"
+    kind = "page"
+
+    [[item.page]]
+    id = "e9"
+    title = ""
+    url = "http://localhost:8080/t3r-e"
+    kind = "page"
+""")
+
+
+def scenario_relaunch_restores():
+    """M6 T3, the Human's ruling of 2026-11-24: after a relaunch everything
+    is as it was at quit, except that the pages load again. Run 1 starts
+    from RESTORE_FILE (nothing selected: the empty view, D54), selects the
+    pair e8, clicks its right page e9 (the focus), zooms e9 in (Ctrl+=, a
+    real key, to 1.1), drags the pair's divider to x 500 (a real drag),
+    opens the pane, and resizes and moves the window (xdotool: 1000 by 700
+    at 50, 40), and quits with the suite's exit step. Run 2 launches on
+    the file run 1 wrote: from its first arrangement e8 is selected,
+    e7 | e9 shown at run 1's last places and divider, the focus and the
+    keyboard on e9, the pane open; the window is where run 1 left it, at
+    its size; e9's view is built at 1.1 and e7's at the default; e7 and e9
+    are asked for again and no other row's page is (they stay unloaded
+    until shown); the pane shows the sections collapsed and open as
+    saved. Run 3, the
+    fallback: the same file with its selection naming a row that isn't
+    there shows the empty view, with nothing running. Runs 4 and 5: a
+    terminal's row selected at quit comes back with exactly one shell,
+    which has the keyboard (real keys typed reach it). Run 6: the test
+    hooks' start address on that file opens in a row of its own."""
+    reset_server_log()
+    data = WORK / f"relaunch-restores-{time.time_ns()}"
+    f = data / "navigator.toml"
+    write_v5(data, RESTORE_FILE)
+    seen = {"moves": []}
+    pages = ["/t3r-a", "/t3r-b", "/t3r-c", "/t3r-d", "/t3r-e"]
+
+    def pair(e):
+        return e["event"] == "arrange" and e["detail"]["shown"] == ["e7", "e9"]
+
+    def run1(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(loaded("e7"), "e7 to load") and logged(loaded("e9"), "e9 to load")):
+            return
+        seen["origin"] = window_origin(wid)
+        t = time.time()
+        xdo("mousemove", "--window", wid, *map(str, R_PAIR), "click", "1")
+        if not logged(lambda e: e["event"] == "arrange" and e["detail"]["focus"] == "e9", "e9 focused", after=t):
+            return
+        t = time.time()
+        xdo("key", "ctrl+equal")
+        seen["zoom"] = logged(lambda e: e["event"] == "zoom" and e["detail"]["entry"] == "e9", "e9 zoomed", after=t)
+        arr = logged(pair, "the pair arranged")
+        ds = arr and arranged_dividers(arr["detail"])
+        if not (seen["zoom"] and ds and seen["origin"]):
+            return
+        c0 = ds[0][0] + DIVIDER_WIDTH // 2
+        seen["drag"] = divider_drag(0, [c0] + list(range(c0 - 20, 500, -20)) + [500], 400, seen)
+        if not handled(st, "bar", {"type": "toggle-pane"}):
+            return
+        t = time.time()
+        xdo("windowsize", wid, "1000", "700")
+        xdo("windowmove", wid, "50", "40")
+        logged(lambda e: e["event"] == "arrange" and e["detail"]["area"] and e["detail"]["area"][2] + e["detail"]["area"][0] == 1000,
+               "the views arranged for a window 1000 wide", after=t)
+        seen["geometry"] = wait_until(lambda: window_geometry(wid) == (50, 40, 1000, 700) and window_geometry(wid),
+                                      "the window at 50, 40, 1000 by 700", x=True, alive=CURRENT.get("proc"))
+        seen["last"] = logged(lambda e: pair(e) and e["detail"]["pane"] and e["detail"]["area"][0] + e["detail"]["area"][2] == 1000,
+                              "the pair arranged with the pane open, 1000 wide", after=t)
+
+    log = steps_run(None, with_setup([("pane", {"type": "select", "row": "e8"})], run1), data_dir=data)
+    ev1 = events(log)
+    a1 = arranges(ev1)
+    nav1 = read_nav(data)
+    text1, stat1 = (f.read_text(), file_stat(f)) if f.exists() else ("", None)
+    check("relaunch restores: control: the first launch from a file with no selection shows the empty view (D54)",
+          a1 and a1[0]["selected"] is None and a1[0]["shown"] == [] and a1[0]["running"] == [], a1[:1])
+    check("relaunch restores: control: run 1 zoomed e9, dragged the divider, opened the pane and moved and resized the window",
+          seen.get("zoom") and seen.get("drag") and seen.get("geometry") and seen.get("last"), sorted(seen))
+    last1 = seen["last"]["detail"] if seen.get("last") else None
+    e8 = next((r for r in nav_row_tables(nav1) if r.get("id") == "e8"), {})
+    e9 = next((p for p in e8.get("page", []) if p.get("id") == "e9"), {})
+    check("relaunch restores: run 1's file holds the selection, the focus, the pane, the window, the split and the zoom",
+          nav1 and nav1.get("selected") == "e8" and nav1.get("focused") == "e9" and nav1.get("pane") is True
+          and nav1.get("window") == {"x": 50, "y": 40, "width": 1000, "height": 700}
+          and len(e8.get("dividers", [])) == 1 and e9.get("zoom") == 1.1, text1)
+
+    reset_server_log()
+    seen2 = {}
+
+    def run2(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(loaded("e7"), "e7 to load again") and logged(loaded("e9"), "e9 to load again")):
+            return
+        seen2["geometry"] = window_geometry(wid)
+        # The pages of the other rows must not be asked for: watched 2 s
+        # from the pair's loads (a span of this scenario's own).
+        watch_on(time.time(), 2.0)
+
+    log = steps_run(None, run2, data_dir=data)
+    ev2 = events(log)
+    a2 = arranges(ev2)
+    check("relaunch restores: from the first arrangement, the pair e8 is selected and shown, e7 | e9, the focus on e9",
+          a2 and all(a["selected"] == "e8" and a["shown"] == ["e7", "e9"] and a["focus"] == "e9" for a in a2), a2[:1])
+    check("relaunch restores: the pane is open as it was at quit", a2 and all(a["pane"] for a in a2), a2[:1])
+    check("relaunch restores: the pages and the divider are where run 1 left them (the dragged split, the pane, 1000 wide)",
+          last1 and a2 and arranged_pages(a2[-1]) == arranged_pages(last1) and arranged_dividers(a2[-1]) == arranged_dividers(last1),
+          (last1 and (arranged_pages(last1), arranged_dividers(last1)), a2 and (arranged_pages(a2[-1]), arranged_dividers(a2[-1]))))
+    check("relaunch restores: the window opens where run 1 left it, at its size (50, 40, 1000 by 700)",
+          seen2.get("geometry") == (50, 40, 1000, 700), seen2.get("geometry"))
+    focus2 = [e["detail"] for e in ev2 if e["event"] == "focus"]
+    check("relaunch restores: the keyboard is given to e9, the focused page", focus2 and focus2[-1].get("page") == "e9", focus2[-3:])
+    zooms2 = {e["detail"]["entry"]: e["detail"]["level"] for e in ev2 if e["event"] == "view-zoom"}
+    check("relaunch restores: e9's view is built at its zoom, 1.1, and e7's at the default", zooms2 == {"e7": 1.0, "e9": 1.1}, zooms2)
+    opened2 = sorted(e["detail"]["entry"] for e in ev2 if e["event"] == "entry-opened")
+    asked2 = [p for p in pages if p in paths()]
+    check("relaunch restores: the selected row's pages load again, and no other row's page is built or asked for",
+          opened2 == ["e7", "e9"] and asked2 == ["/t3r-d", "/t3r-e"], (opened2, asked2))
+    nav2 = read_nav(data)
+    collapsed = {i.get("id"): i.get("collapsed") for i in (nav2 or {}).get("item", []) if i.get("kind") == "section"}
+    # The file alone is no evidence (it is the one shown unchanged below);
+    # the pane's state after the relaunch is what the user sees (M6 T4's
+    # sections in the pane).
+    panes2 = [e["detail"] for e in ev2 if e["event"] == "pane"]
+    shown_sections = {sec.get("id"): sec.get("collapsed") for sec in (panes2[-1].get("sections") or [])} if panes2 else None
+    check("relaunch restores: the pane shows the sections collapsed and open as saved (e10 collapsed, e11 open)",
+          shown_sections == {"e10": True, "e11": False} and collapsed == {"e10": True, "e11": False},
+          (shown_sections, collapsed))
+    check("relaunch restores: the relaunch and its quit don't rewrite navigator.toml",
+          stat1 and file_stat(f) == stat1 and f.read_text() == text1, (stat1, file_stat(f)))
+
+    # Run 3: a selection naming a row that isn't there falls back to the
+    # empty view (D54).
+    write_v5(data, text1.replace('selected = "e8"', 'selected = "e99"'))
+    reset_server_log()
+    log = steps_run(None, lambda st: bar_ready(), data_dir=data)
+    a3 = arranges(events(log))
+    check("relaunch restores: a saved selection that names no row shows the empty view (D54): nothing selected, shown or running",
+          a3 and all(a["selected"] is None and a["shown"] == [] and a["running"] == [] for a in a3)
+          and not any(p in paths() for p in pages), (a3[:1], paths()))
+
+    # Runs 4 and 5: a terminal's row selected at quit. Every shell the
+    # browser starts runs `counting`, which appends its PID to `starts`
+    # and then becomes bash, so the number of lines is the number of
+    # shells started. Run 4 selects the terminal e1's row (e2) and quits
+    # once its shell is up; run 5, the relaunch, must start exactly one
+    # shell, e1's (not the unselected terminal e3's), and give it the
+    # keyboard: real keys typed into the window reach it.
+    tdata = WORK / f"relaunch-terminal-{time.time_ns()}"
+    starts = WORK / f"rt-starts-{time.time_ns()}"
+    counting = WORK / f"rt-shell-{time.time_ns()}.sh"
+    counting.write_text(f"#!/bin/sh\necho $$ >> {starts}\nexec {BASH}\n")
+    counting.chmod(0o755)
+    write_rows(tdata, [("e2", ("e1", "", "terminal"), None), ("e4", ("e3", "", "terminal"), None),
+                       ("e6", ("e5", "http://localhost:8080/t3r-f", "page"), None)])
+
+    def shells():
+        return starts.read_text().split() if starts.exists() else []
+
+    def run4(st):
+        if handled(st, "pane", {"type": "select", "row": "e2"}):
+            wait_until(lambda: len(shells()) == 1, "run 4's shell to start", alive=CURRENT.get("proc"))
+            logged(lambda e: e["event"] == "terminal-ready" and e["detail"]["entry"] == "e1", "e1 ready")
+
+    steps_run(None, run4, data_dir=tdata, extra={"MAKO_TEST_SHELL": str(counting)})
+    nav4 = read_nav(tdata)
+    check("relaunch restores: control: run 4 quit with the terminal's row selected, one shell started",
+          nav4 and nav4.get("selected") == "e2" and nav4.get("focused") == "e1" and len(shells()) == 1, (nav4, shells()))
+    starts.write_text("")
+    reset_server_log()
+    t5 = {}
+
+    def run5(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(lambda e: e["event"] == "terminal-ready" and e["detail"]["entry"] == "e1",
+                                              "e1's terminal ready after the relaunch")):
+            return
+        if not logged(lambda e: e["event"] == "focus" and e["detail"].get("page") == "e1", "the keyboard given to e1"):
+            return
+        xdo("type", "echo t3-$((40+2))")
+        xdo("key", "Return")
+        t5["screen"] = screen_until(st, lambda t: "t3-42" in t.replace("echo t3-$((40+2))", ""), "the typed command's output")
+        # A second shell must not start: watched 1 s after the output (a
+        # span of this scenario's own).
+        watch_on(time.time(), 1.0)
+
+    log = steps_run(None, run5, data_dir=tdata, extra={"MAKO_TEST_SHELL": str(counting)})
+    ev5 = events(log)
+    a5 = arranges(ev5)
+    check("relaunch restores: a terminal's row selected at quit is shown again, its terminal focused",
+          a5 and all(a["selected"] == "e2" and a["shown"] == ["e1"] and a["focus"] == "e1" for a in a5), a5[:1])
+    check("relaunch restores: exactly one shell starts after the relaunch, the selected terminal's (e1's view alone built)",
+          len(shells()) == 1 and sorted(e["detail"]["entry"] for e in ev5 if e["event"] == "entry-opened") == ["e1"],
+          (shells(), [e["detail"] for e in ev5 if e["event"] == "entry-opened"]))
+    check("relaunch restores: the restored terminal has the keyboard: real keys typed reach its shell (echo t3-42)",
+          "t3-42" in (t5.get("screen") or "").replace("echo t3-$((40+2))", ""), (t5.get("screen") or "")[-200:])
+    check("relaunch restores: no other row's page is asked for", "/t3r-f" not in paths(), paths())
+
+    # Run 6: the test hooks' start address (MAKO_START_URL) on that file,
+    # which selects the terminal's row, opens in a new row of its own, as
+    # it did before the selection was restored, and the restored row's
+    # views are never built (no shell starts).
+    starts.write_text("")
+    reset_server_log()
+    start = "http://localhost:8080/t3r-g"
+    log = steps_run(start, lambda st: logged(loaded("e7"), "the start address's page to load"),
+                    data_dir=tdata, extra={"MAKO_TEST_SHELL": str(counting)})
+    a6 = arranges(events(log))
+    check("relaunch restores: the start address opens in a new row (e8: e7), not in the restored row, and no shell starts",
+          a6 and a6[-1]["selected"] == "e8" and a6[-1]["shown"] == ["e7"] and "/t3r-g" in paths() and shells() == []
+          and not any("e1" in a["running"] for a in a6), (a6[:1], a6[-1:], shells()))
 
 def scenario_close_last():
     """T12, D41, D54: closing the last page shows the empty view. A pair of
@@ -25988,14 +26281,22 @@ def scenario_favicons():
     def run3(st):
         if not bar_ready():
             return
+        # M6 T3 (the Human's ruling of 2026-11-24): the relaunch shows e2
+        # again, as run 2 left it selected, so e1 loads untrusted first, at
+        # launch, and asks for its icon as any untrusted page does; that
+        # load and its icon are waited for before the flip, and only what
+        # is asked for from the flip on is the trusted page's.
+        if not (finished(kept) and icon_shown("e1", None, "e1's untrusted icon at launch")):
+            return
         f = flip(st, True)
         sel = f and handled(st, "pane", {"type": "select", "row": "e2"})
-        if not (sel and finished(kept, sel["t"])):
+        if not (sel and finished(kept, f["t"])):
             return
-        q["icon"] = icon_shown("e1", sel["t"], "e1's kept icon")
+        q["flip"] = f["t"]
+        q["icon"] = icon_shown("e1", f["t"], "e1's kept icon")
 
     steps_run(None, run3, data_dir=data2)
-    asked = paths()
+    asked = paths_between(q["flip"]) if q.get("flip") else paths()
     check(f"{label}: after a relaunch, trusted, the page's pill shows its icon",
           near_rgb(png_pixel(q.get("icon") and icon_of(q["icon"]["detail"], "e1")), (255, 0, 255)), bool(q.get("icon")))
     check(f"{label}: ... and its icon is never asked for again: it was kept across the restart",
@@ -26993,11 +27294,17 @@ def scenario_favorites():
     seen = {}
 
     def run2(st):
-        t = time.time()
+        # M6 T3 (the Human's ruling of 2026-11-24): the relaunch shows e4
+        # again, as run 1 left it selected, so e3 may load, and the bar be
+        # sent its star, before the bar's page is ready, and a state sent
+        # then is never run; the star is read from a state sent from the
+        # bar's Ready on, and e3's load from the launch. The select is the
+        # control that selecting it changes nothing.
         if not (window_id() and bar_ready() and handled(st, "pane", {"type": "select", "row": "e4"})
-                and logged(loaded("e3"), "e3 to load", after=t)):
+                and logged(loaded("e3"), "e3 to load")):
             return
-        seen["starred"] = starred_sent(True, "the bar told FAV_B is starred", after=t)
+        ready = logged(lambda e: e["event"] == "chrome-message" and e["detail"]["message"] == "Ready", "the bar's Ready")
+        seen["starred"] = ready and starred_sent(True, "the bar told FAV_B is starred", after=ready["t"])
         seen["raw"] = seen["starred"] and bar_raw(st, "fav relaunch")
         if not handled(st, "bar", {"type": "new"}):
             return
@@ -27222,6 +27529,7 @@ SCENARIOS = {
     "pane-drag": scenario_pane_drag,
     "rows-dividers": scenario_rows_dividers,
     "relaunch-rows": scenario_relaunch_rows,
+    "relaunch-restores": scenario_relaunch_restores,
     "old-launcher": scenario_old_launcher,
     "close-last": scenario_close_last,
     "trust-switch": scenario_trust_switch,
