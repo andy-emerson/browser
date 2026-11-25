@@ -5501,9 +5501,12 @@ def scenario_refusal_pages():
     the page as it was (not reloaded), and nothing of the refusal is saved.
     A navigator with one row, e2 (e1, /bright):
 
-    1. With nothing selected (the empty view, D54), "hello" (not an
-       address): the error page fills the content area; no row is made;
-       Back leaves it, to the empty view.
+    1. With nothing selected (the empty view, D54, which shows the
+       launcher), "hello" (not an address): the error page fills the
+       content area, over the launcher; no row is made; Back leaves it,
+       to the empty view, its launcher drawn again. The launcher's ground
+       is the error page's grey, so the screen is read at the middle of
+       its Terminal card's dark face.
     2. e2 selected, e1 showing /bright, then in turn: "hello", a typed
        `javascript:` URL, a public `http://` address, and (round 2) text
        holding a right-to-left override (U+202E), which the field and the
@@ -5534,6 +5537,11 @@ def scenario_refusal_pages():
 
     error_bg = css_colour("error/error.html", "--bg")
     white = "rgb(255,255,255)"
+    # The empty view shows the launcher (D54 as the Human ruled it on
+    # 2026-11-24), whose ground is the error page's own grey, so the two
+    # are told apart where the launcher draws something else: the middle
+    # of its Terminal card's face, the terminal's dark ground.
+    screen_bg = css_colour("launcher/launcher.html", "--screen")
 
     def drive(st):
         wid = window_id()
@@ -5544,15 +5552,26 @@ def scenario_refusal_pages():
             # The screen at ERROR_POINT, once it shows what `ok` says.
             return shows(lambda: window_pixels(wid, [ERROR_POINT]), ok, what)
 
-        # 1. The empty view.
+        # 1. The empty view, its launcher drawn first.
+        items = terminal_button(st, "the empty view's launcher")
+        card = (ui_shown(items, LAUNCHER_TERMINAL) or [{}])[0].get("rect") if items else None
+        face = (int(card[0] + card[2] / 2), int(card[1] + card[2] * 10 / 32)) if isinstance(card, list) else None
+        seen["face"] = face
+
+        def at_face(ok, what):
+            return shows(lambda: window_pixels(wid, [face]), ok, what) if face else None
+
+        seen["launcher"] = at_face(lambda v: v == [screen_bg], "the empty view's launcher drawn (its Terminal card)")
         r = refusal_run(st, "", "hello", "the empty view")
         seen["empty"] = {"t": r[0], "shown": r[1], "read": r[2], "held": r[3]}
         seen["empty"]["drawn"] = on_screen(lambda v: v == [error_bg], "the empty view's error page drawn")
+        seen["empty"]["covered"] = at_face(lambda v: v is not None and v != [screen_bg],
+                                           "the launcher's card covered by the error page")
         screenshot("t9-error-empty-view")
         tb, gone = back_from_refusal(st, "", "the empty view")
         seen["empty"].update(back=tb, gone=gone)
-        seen["empty"]["undrawn"] = on_screen(lambda v: v is not None and v != [error_bg],
-                                             "the empty view drawn again without the error page")
+        seen["empty"]["undrawn"] = at_face(lambda v: v == [screen_bg],
+                                           "the empty view's launcher drawn again without the error page")
         after = gone and logged(lambda e: e["event"] == "address" and e["detail"].get("refused") is False,
                                 "the bar's state after Back from the empty view's error page", after=gone["t"])
         seen["empty"]["after"] = after
@@ -5604,8 +5623,12 @@ def scenario_refusal_pages():
     held = between(sh and sh["t"], gone and gone["t"], lambda e: e["event"] == "address")
     check(f"{label}, empty view: the field holds the typed text throughout, with no notice",
           bool(held) and all(field_holds("hello")(e) for e in held), [e["detail"] for e in held])
-    check(f"{label}, empty view: on screen, the error page is drawn, and gone after Back",
-          em.get("drawn") == [error_bg] and em.get("undrawn") not in (None, [error_bg]), (em.get("drawn"), em.get("undrawn")))
+    check(f"{label}, empty view: control: before the refusal the empty view's launcher is drawn (its Terminal card's "
+          "dark face)", seen.get("launcher") == [screen_bg], (seen.get("face"), seen.get("launcher")))
+    check(f"{label}, empty view: on screen, the error page is drawn over the launcher, and gone after Back, the "
+          "launcher drawn again",
+          em.get("drawn") == [error_bg] and em.get("covered") not in (None, [screen_bg]) and em.get("undrawn") == [screen_bg],
+          (em.get("drawn"), em.get("covered"), em.get("undrawn")))
     rows = [e["detail"]["rows"] for e in between(em.get("t"), em.get("back"), lambda e: e["event"] == "pane")]
     check(f"{label}, empty view: the navigator still holds its one row (none made for the refusal)",
           all(len(r) == 1 for r in rows), rows[-1:])
