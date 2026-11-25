@@ -3792,7 +3792,7 @@ the wrapper (`wrapper/mod.md`). It judges nothing of the policy's: every
 navigation is checked by `viewer::check` alone, the same whoever started
 it, except that a typed `javascript:` URL is refused (D20), and except a
 dropped address's (below). It keeps
-three things the browser needs to know about a view:
+four things the browser needs to know about a view:
 
 - **The committed page**: the document actually showing. The address field
   shows it (D8), so a URL still loading, or one that was refused, is never
@@ -3838,25 +3838,36 @@ with no mark waits for the next save.
   a mouse button or a key (`pressed`), so a page that took the drop can
   still be sent to that address by the user's click or keys.
 
+- **The address of the browser's own load** (`asked`): the address the
+  browser last asked the view to load, from the user's navigation
+  (`asked`, below), until that load commits, fails or is stopped. It is
+  how a page swapped for a blank one is told (below).
+
 ```rust
 #[derive(Default)]
 pub struct ViewNavigator {
     committed: Option<String>,
     user: Vec<Option<String>>,
     dropped: Option<String>,
+    asked: Option<String>,
 }
 ```
 
 When a load commits, its URL is the page showing, and every mark is used
 up: a commit means the loads before it are over, whether or not the engine
-reported them failed. `commit` returns whether the commit is taken as the
+reported them failed, and so is the browser's own load (`asked`). `commit` returns whether the commit is taken as the
 user's: a mark was set, or this is the view's first commit. A page's own
 navigation that commits while the user's is still pending is reported as
 the user's too; the caller only saves the navigator for it, which is
 harmless. `user_started` sets a mark, with the navigation's address if
-known. `cancel` clears every mark, for the user's stop, which ends every
-load. `failed` ends the mark of a load that failed at `url`, as above.
-`committed` gives the page showing, if any.
+known. `cancel` is the user's stop, which ends every load: it clears
+every mark and the browser's own load. `failed` ends the mark of a load
+that failed at `url`, as above, and the browser's own load whatever the
+address: a failure after a redirect is reported at the redirected
+address, and a page's own navigation that ends the browser's load
+reports that load failed, so no failure leaves it standing. `ended` is
+the page's web process ending, which ends its loads too. `committed`
+gives the page showing, if any.
 
 ```rust
 impl ViewNavigator {
@@ -3865,6 +3876,7 @@ impl ViewNavigator {
         self.committed = Some(url.to_string());
         let marked = !self.user.is_empty();
         self.user.clear();
+        self.asked = None;
         marked || first
     }
 
@@ -3875,6 +3887,7 @@ impl ViewNavigator {
 
     pub fn cancel(&mut self) {
         self.user.clear();
+        self.asked = None;
     }
 
     pub fn failed(&mut self, url: &str) {
@@ -3883,11 +3896,114 @@ impl ViewNavigator {
         if let Some(i) = mark {
             self.user.remove(i);
         }
+        self.asked = None;
+    }
+
+    pub fn ended(&mut self) {
+        self.asked = None;
     }
 
     pub fn committed(&self) -> Option<&str> {
         self.committed.as_deref()
     }
+}
+```
+
+### A page swapped for a blank one
+
+WebKit refuses some addresses without reporting a failure: a page on a
+port the engine won't load from (`http://localhost:9/`, one of the Fetch
+standard's bad ports) starts its load at that address, and then
+`about:blank` commits in the page's place, with no failure reported,
+on WebKitGTK 2.52.6 (the `refused-port` scenario) and, as the Human saw
+it, on the Mac (2026-11-24). The page that was there is gone, replaced by
+the blank one. So the swap is told from the engine's own events, with no
+list of addresses of our own (the Human's ruling of 2026-11-24, as D122
+follows the engine's list), for a load the browser itself asked for: the
+browser asked the view to load a real address, not `about:blank` itself
+(`asked`, from `main.md`'s `user_navigates`, the one place the user's
+navigations in a view begin: an address typed or dropped, a launcher's
+or a favorite's, a saved page opened, Reload on a failed load's error
+page); no commit, failure, stop or end of the page's process came since;
+and what commits is `about:blank` (`swapped_for`, asked before the
+commit is recorded). Then the browser shows the failed load's error page
+over the blank page (`wrapper/mod.md`, `record_page_load`).
+
+A page's own navigations are never recorded, nor are Back, Forward and
+the bar's Reload, whose address the engine chooses (`asked(None, ..)`,
+which also ends a load of ours that one supersedes). So a page that
+really goes to `about:blank` (a script, a link, a pop-up's
+`window.open`, history) is no swap, and the decision is the same on both
+systems, made from what the browser asked, not from what each engine
+reports as a load starts (WebKitGTK 2.52.6 gives a page's own
+navigation's start at the page's old address, T23).
+
+Only a load that can end in a commit is recorded, since a load of ours
+that ends with neither a commit nor a failure would leave the record
+standing for a page's own `about:blank` later:
+
+- **An address that isn't `http:` or `https:`** is not recorded: a
+  saved `javascript:` address runs in the page and loads nothing, and a
+  port the engine refuses is a web address's.
+- **A same-document address** is not recorded: one that differs from
+  the address the view shows (`showing`, the engine's) only by its
+  fragment, and has one. WebKit only scrolls for it, with no commit and
+  no failure (WebKitGTK, T23's probe, where the page then sending itself
+  to `about:blank` showed a false error page; unchecked on a Mac). A refused port is
+  never the page showing, so nothing is lost.
+- **A 204 response and a download** need nothing here: WebKitGTK reports
+  each load failed (102 of its policy errors, T23's probe), which ends
+  the record; on macOS a navigation that became a download fails with
+  102 too (`macos.md`, "What the engine says of a page's loads").
+
+The record isn't ended at the engine's other changes of address, which
+would be the general rule: WebKitGTK changes the view's address to the
+one asked for as our load starts, before its commit, so that would end
+every load of ours before its swap could be seen.
+
+What this gives up, as T23's probe showed on WebKitGTK 2.52.6: a refused
+port typed while the view is still loading anything (a load of ours, a
+page's own navigation, or a committed page still loading what it holds)
+shows the blank page as before, with no error page. The engine reports
+the old load cancelled (302 of its network errors) after ours is asked
+for and before `about:blank` commits, and any failure ends the record.
+And a page's own link to a refused port: WebKitGTK refuses that inside
+the page, which stays as it was, with nothing loaded, so there is no
+swap to tell. A redirect from our address to a refused port is no swap
+either: WebKitGTK reports it failed (103 of its policy errors, "Not
+allowed to use restricted network port"), and the failed load's error
+page shows, naming the address redirected to, with the engine's message
+(T23's probe). `about:blank` is read by the URL parser: the `about`
+scheme with the path `blank`, whatever query or fragment it has.
+
+```rust
+impl ViewNavigator {
+    pub fn asked(&mut self, url: Option<&str>, showing: &str) {
+        self.asked = url.filter(|u| loads(u) && !same_document(u, showing)).map(str::to_string);
+    }
+
+    pub fn swapped_for(&self, committed: &str) -> Option<String> {
+        let asked = self.asked.as_deref().filter(|a| !a.is_empty() && !is_blank(a))?;
+        is_blank(committed).then(|| asked.to_string())
+    }
+}
+
+fn loads(url: &str) -> bool {
+    Url::parse(url).is_ok_and(|u| matches!(u.scheme(), "http" | "https"))
+}
+
+fn same_document(url: &str, showing: &str) -> bool {
+    let without = |u: &str| {
+        Url::parse(u).ok().map(|mut u| {
+            u.set_fragment(None);
+            u
+        })
+    };
+    Url::parse(url).is_ok_and(|u| u.fragment().is_some()) && without(url).is_some() && without(url) == without(showing)
+}
+
+fn is_blank(url: &str) -> bool {
+    Url::parse(url).is_ok_and(|u| u.scheme() == "about" && u.path() == "blank")
 }
 ```
 

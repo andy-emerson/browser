@@ -516,6 +516,11 @@ handler is connected after the dialogs' (`watch_dialogs`, under
 "Dialogs"), whose own handler, which ends a sign-in box with its load
 (D159) and returns `false`, must run for every failure.
 
+The end of the page's web process (`web-process-terminated`) ends the
+browser's own load in the view's navigator (`ViewNavigator::ended`,
+`ui.md`, "A page swapped for a blank one"), so a load that ended with
+the process is never taken for a swap later.
+
 An untrusted view not opened by another has a context of its own, which
 wry makes ephemeral (incognito): its icons are kept in memory only
 (`keep_icons_in_memory`, under "A page's icon"), before it loads
@@ -553,6 +558,8 @@ pub fn build_content(
         keep_icons_in_memory(&view);
     }
     add_anchoring(&view)?;
+    let ended = nav.clone();
+    view.webview().connect_web_process_terminated(move |_, _| ended.borrow_mut().ended());
     watch_drops(&view, nav);
     watch_dialogs(&view, &container.fixed, trusted);
     view.webview().connect_load_failed(move |_webview, event, uri, error| {

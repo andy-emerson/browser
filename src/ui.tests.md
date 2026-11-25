@@ -5475,6 +5475,87 @@ fn a_failure_ends_only_its_own_loads_mark() {
 }
 ```
 
+A commit of `about:blank` is WebKit's swap of a page for a blank one
+(a page on a port the engine won't load from, `http://localhost:9/`) only
+when the browser asked the view to load a real address and nothing has
+ended that load since; it names the address asked for, and over a blank
+page too (Reload on the error page). The browser asking for nothing (a
+new view's first blank page, a pop-up's), Back, Forward or Reload (no
+address), the browser asking for `about:blank` itself, and a commit of
+the address asked for, or of another (a redirect, a page's own
+navigation that committed), are no swap. A load of ours is ended by a
+commit, the user's stop (`cancel`), any failure whatever its address (a
+redirected load's, reported at its new address; a page's own navigation
+ending ours), the page's process ending, and another load of ours
+superseding it. A same-document address (only a fragment of the page
+showing, which WebKit only scrolls to) and an address that isn't a web
+address (a saved `javascript:` one) are never recorded. This fails if a
+real navigation to `about:blank` is taken for a swap, a stale load of
+ours is, or a swap is missed.
+
+```rust
+#[test]
+fn a_blank_commit_after_our_own_load_with_nothing_ending_it_is_a_swap() {
+    let swap = |n: &ViewNavigator| n.swapped_for("about:blank");
+    let mut n = ViewNavigator::default();
+    assert_eq!(swap(&n), None, "nothing asked: a new view's first blank page");
+    n.asked(Some("http://localhost:9/"), "");
+    assert_eq!(swap(&n), Some("http://localhost:9/".into()), "the swap");
+    assert_eq!(n.swapped_for("about:blank#x"), Some("http://localhost:9/".into()), "a blank page with a fragment");
+    assert_eq!(n.swapped_for("http://localhost:9/"), None, "the page asked for committed");
+    assert_eq!(n.swapped_for("https://other.example/"), None, "another page committed");
+    n.commit("about:blank");
+    assert_eq!(swap(&n), None, "the commit ended it");
+    n.asked(Some("http://localhost:9/"), "");
+    assert_eq!(swap(&n), Some("http://localhost:9/".into()), "over a blank page (Reload on the error page)");
+
+    for real in ["about:blank", "about:blank#top", "about:blank?x", ""] {
+        n.asked(Some(real), "");
+        assert_eq!(swap(&n), None, "the browser asked for {real:?}");
+    }
+
+    n.asked(Some("http://localhost:9/"), "");
+    n.asked(None, "");
+    assert_eq!(swap(&n), None, "superseded by Back, Forward or Reload");
+    n.asked(Some("http://localhost:8080/slow"), "");
+    n.asked(Some("https://a.example/"), "");
+    assert_eq!(swap(&n), Some("https://a.example/".into()), "superseded by another address of ours");
+
+    n.asked(Some("http://localhost:9/"), "");
+    n.cancel();
+    assert_eq!(swap(&n), None, "the user's stop");
+    n.asked(Some("https://a.example/moved"), "");
+    n.failed("https://b.example/new-place");
+    assert_eq!(swap(&n), None, "a failure after a redirect, at the redirected address");
+    n.asked(Some("http://localhost:8080/slow"), "");
+    n.failed("http://localhost:8080/slow");
+    assert_eq!(swap(&n), None, "its own failure (a page's own navigation ended it)");
+    n.asked(Some("http://localhost:9/"), "");
+    n.failed("");
+    assert_eq!(swap(&n), None, "a failure with no address");
+    n.asked(Some("http://localhost:9/"), "");
+    n.ended();
+    assert_eq!(swap(&n), None, "the page's process ended");
+
+    n.asked(Some("https://a.example/page#part"), "https://a.example/page");
+    assert_eq!(swap(&n), None, "a same-document address (only a scroll)");
+    n.asked(Some("https://a.example/page#other"), "https://a.example/page#part");
+    assert_eq!(swap(&n), None, "another fragment of the page showing");
+    n.asked(Some("https://a.example/page"), "https://a.example/page#part");
+    assert_eq!(swap(&n), Some("https://a.example/page".into()), "no fragment: a load");
+    n.asked(Some("https://a.example/other#part"), "https://a.example/page");
+    assert_eq!(swap(&n), Some("https://a.example/other#part".into()), "another page's fragment: a load");
+    for none in ["javascript:location='about:blank'", "data:text/html,x", "file:///tmp/a.html"] {
+        n.asked(Some(none), "https://a.example/page");
+        assert_eq!(swap(&n), None, "not a web address: {none}");
+    }
+
+    let mut popup = ViewNavigator::default();
+    popup.user_started(Some("http://localhost:9/"));
+    assert_eq!(swap(&popup), None, "a mark alone (a pop-up's window.open address) is no load of ours");
+}
+```
+
 The bar shows the engine's URL before anything commits, but `about:blank`
 as nothing. After a commit it shows the engine's URL only when that has the
 committed page's origin and no load is under way; otherwise the committed
