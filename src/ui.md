@@ -46,17 +46,20 @@ what it means:
    (`History`, D168).
 9. **The settings** are `settings.toml`, what the user set on the
    settings page (`Settings`, `SettingsFile`, D180).
-10. **The keys** (D166, D180) are which command each key is on each
-   system, which a page may never take, where a key goes by what holds
-   the keyboard, the menus that carry them on each system (the Mac's
+10. **The favorites** are `favorites.toml`, the pages the user starred
+   with the bar's star, which the launcher lists (`Favorites`,
+   `FavoritesFile`, M6 T16).
+11. **The keys** (D166, D180) are which command each key is on each
+   system, which a page may never take, the way out of a terminal on
+   Linux, where a key goes by what holds the keyboard, the menus that carry them on each system (the Mac's
    menu bar, its app menu's `APP_MENU` included, Linux's ☰ menu), how each system writes a key, the Keyboard
    Shortcuts window's lists, and the view that shows the ☰ menu and the
-   panels it opens (`Command`, `route`, `menus`, `key_label`,
+   panels it opens (`Command`, `way_out`, `routed`, `menus`, `key_label`,
    `shortcuts`, `Popup`).
-11. **Find, zoom and printing** (D139) are the zoom's steps and each
+12. **Find, zoom and printing** (D139) are the zoom's steps and each
     page's level, and the find bar's state, place and messages
     (`ZOOM_LEVELS`, `FindBar`, `FindAnswer`, `find_bar`, `FindMessage`).
-12. **The clock** is the one place the browser reads the time: the
+13. **The clock** is the one place the browser reads the time: the
     wall-clock stamps for file names, visits and the test log (`Clock`).
 
 Trust is one switch for the whole open web (D154), which main holds and
@@ -116,8 +119,12 @@ The rules it implements:
   or tab group that is removed. Nothing is closed.
 - **Closing.** Closing removes a page. A row left empty disappears (D41).
   If it was the selected row, a neighbouring row is selected, as tabs do:
-  the next row, or the previous if it was the last; the empty view shows
-  only when no rows are left (D54). A new page from a page that closes
+  the next row, or the previous if it was the last, among the rows Next
+  row walks from it: a row closed inside a collapsed section may select
+  its neighbour there, which the pane doesn't draw, as Next row does from
+  inside one, but a row elsewhere never selects into one. With no such
+  row left the empty view shows (D54), even if rows are left in other
+  collapsed sections. A new page from a page that closes
   itself selects its opener's row instead, if the opener is still there
   (M5's Q27, as the Human ruled it).
 - **Next and previous row** walk the rows in the list's order, those in
@@ -911,14 +918,15 @@ impl Navigator {
 
 ### Rearranging and closing
 
-The pane's drag names the place a row or a new row drops at by its index
-among the rows the pane draws, all of them in the list's order
-(`assets/chrome/pane.html`), and the row stays where it is, in its section
-or loose: `move_row` and `move_out` take that index, counted in the list
-as it is after the row moved leaves it, and `flat_place` keeps it within
-the row's own section or the loose rows. `move_row_to` and `move_out_to`
-name the place by a section and a place in it, or `None` and a place in
-the list's items, which is how a row goes into a section or out of one.
+The pane's drag names the place a row or a new row drops at by a section
+and a place among its rows, or `None` and a place among the list's items
+(`move_row_to` and `move_out_to`; `assets/chrome/pane.html`), which is how
+a row goes into a section, out of one, or from one to another. `move_row`
+and `move_out` name it instead by an index among all the rows, in the
+list's order, counted in the list as it is after the row moved leaves it,
+and keep the row where it is, in its section or loose (`flat_place`): the
+pane's messages by index (`move`, `move-out`), which the tests' scripted
+steps send.
 
 `move_row` puts a row at index `to` among the rows after the move, kept
 within its section or the loose rows, and `move_row_to` puts it at place
@@ -1038,8 +1046,12 @@ Closing removes a page, and with it a row left empty. If that row was
 the selected one, `close` selects its neighbour (Q27): the row that took
 its place, the next, or, if it was the last, the one before it, among the
 rows Next row walks from it (`walkable`, with the closed row's section
-open), so a collapsed section's rows are passed over; with none of those
-left, the first row left; with no rows left, nothing. `close_itself` is a
+open), so another collapsed section's rows are passed over, while a row
+closed inside a collapsed section goes to its neighbour there, hidden as
+the closed one was (the section it was selected in stays open to Next
+row too); with none of those left, nothing, the empty view (D54), rather
+than a row in another collapsed section, which the user didn't have open.
+`close_itself` is a
 page closing itself
 (`window.close()`, main's `page_closed`): the same, except that a new
 page from a page selects its opener's row, focused on the opener, if the
@@ -1091,7 +1103,7 @@ impl Navigator {
                 Some((r.id.clone(), r.place_of(o)?))
             });
             let rows = self.walkable(open.as_deref());
-            let neighbour = rows.get(i).or(rows.last()).copied().or(self.all().next()).map(|r| (r.id.clone(), 0));
+            let neighbour = rows.get(i).or(rows.last()).map(|r| (r.id.clone(), 0));
             self.selected = to_opener.or(neighbour);
         }
         self.refocus();
@@ -2179,7 +2191,10 @@ menu's items are the popup's messages, below: the bar can't choose one.
 The notice icon at the field's right end (D141) asks for its panel, which
 shows the notice, to open or close (`notice-panel`, with `open`); main
 decides, makes the bar's view tall enough for it, and tells the bar's
-page.
+page. The star beside it (M6 T16) stars or unstars the shown page
+(`toggle-favorite`), which names nothing: it acts on the active viewer,
+as Home does, and only where the bar's state says the star applies
+(`Ui::toggle_favorite`).
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -2200,6 +2215,7 @@ pub enum ChromeMessage {
     ToggleMenu {},
     ClosePopup {},
     NoticePanel { open: bool },
+    ToggleFavorite {},
 }
 ```
 
@@ -2244,6 +2260,22 @@ navigator's to say. The pane had `pair` and `unpair` messages before
 (D40); they are gone with the unpair button (D179), and are refused as any
 unknown message is.
 
+The pane's drag names a row's place by its section, or none for the list
+itself, and its place there (`move-to`, `move-out-to`: the navigator's
+`move_row_to` and `move_out_to`), since a place among all the rows can't
+say whether a row dropped just below a section goes at its end or after it,
+nor name a place around an empty section. The pane sends these for every
+drop into a gap; `move` and `move-out`, by an index among all the rows,
+which keep a row in its own section, are still read, and are what the
+tests' scripted steps send. `section` left out, or null, is the list.
+
+The sections' own messages (M6): `new-section`, which names nothing, since
+main decides its name and place (`main.md`, "Messages from the pane");
+`rename-section` with its new `name`; `delete-section`; `collapse-section`,
+with `collapsed`, true to collapse and false to open it; and
+`move-section`, to place `at` of the list's items, counted as the list ends
+up (the drag of a section by its header).
+
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
@@ -2257,14 +2289,35 @@ pub enum PaneMessage {
     Move { row: String, to: usize },
     MovePage { page: String, row: String, at: usize },
     MoveOut { page: String, to: usize },
+    MoveTo {
+        row: String,
+        #[serde(default)]
+        section: Option<String>,
+        at: usize,
+    },
+    MoveOutTo {
+        page: String,
+        #[serde(default)]
+        section: Option<String>,
+        at: usize,
+    },
     Close { page: String },
+    NewSection {},
+    RenameSection { section: String, name: String },
+    DeleteSection { section: String },
+    CollapseSection { section: String, collapsed: bool },
+    MoveSection { section: String, at: usize },
 }
 ```
 
 The launcher (D118) may say it has loaded (`ready`), or that the user chose
 `terminal`, which makes its row a terminal. It names no page: main knows
 which launcher sent the message from the view it came through, so the
-launcher can't name another page to turn into a terminal.
+launcher can't name another page to turn into a terminal. From its list
+of favorites (M6 T16) it may ask to open one in its place
+(`open-favorite`) or to remove one (`remove-favorite`), each naming the
+favorite by its address (`url`), which main acts on only if it is in the
+list.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -2272,6 +2325,8 @@ launcher can't name another page to turn into a terminal.
 pub enum LauncherMessage {
     Ready {},
     Terminal {},
+    OpenFavorite { url: String },
+    RemoveFavorite { url: String },
 }
 ```
 
@@ -2322,7 +2377,11 @@ pub fn parse_downloads(raw: &str) -> Option<DownloadsMessage> {
 
 A pane message is dropped unless every id it carries has the form the
 navigator gives ids (`valid_id`: `e` followed by a number), so it can't
-carry a path or other text into Rust as an id.
+carry a path or other text into Rust as an id. A section's new name is
+the user's typing: it is dropped if it is longer than a name is kept
+(`MAX_TITLE_CHARS` characters, which the pane's field also holds it to)
+or holds a control character (a line break, say), which a one-line name
+never does; otherwise the navigator bounds it as it bounds every name.
 
 A pane message may also carry its number, `seq`, beside its own fields:
 the pane numbers each drop it sends, and every pane state says the number
@@ -2344,14 +2403,27 @@ struct Numbered {
 
 pub fn parse_pane_numbered(raw: &str) -> Option<(PaneMessage, Option<u64>)> {
     let Numbered { seq, message } = parse_within(raw, MAX_MESSAGE_BYTES)?;
-    let ids: &[&String] = match &message {
-        PaneMessage::Ready {} => &[],
-        PaneMessage::Select { row, page: Some(page) } => &[row, page],
-        PaneMessage::Select { row, page: None } | PaneMessage::Move { row, .. } => &[row],
-        PaneMessage::MovePage { page, row, .. } => &[page, row],
-        PaneMessage::MoveOut { page, .. } | PaneMessage::Close { page } => &[page],
+    let ids: Vec<&String> = match &message {
+        PaneMessage::Ready {} | PaneMessage::NewSection {} => vec![],
+        PaneMessage::Select { row, page: Some(page) } => vec![row, page],
+        PaneMessage::Select { row, page: None } | PaneMessage::Move { row, .. } => vec![row],
+        PaneMessage::MovePage { page, row, .. } => vec![page, row],
+        PaneMessage::MoveOut { page, .. } | PaneMessage::Close { page } => vec![page],
+        PaneMessage::MoveTo { row: id, section, .. } | PaneMessage::MoveOutTo { page: id, section, .. } => {
+            std::iter::once(id).chain(section).collect()
+        }
+        PaneMessage::RenameSection { section, .. }
+        | PaneMessage::DeleteSection { section }
+        | PaneMessage::CollapseSection { section, .. }
+        | PaneMessage::MoveSection { section, .. } => vec![section],
     };
-    ids.iter().all(|id| valid_id(id)).then_some((message, seq))
+    let named = match &message {
+        PaneMessage::RenameSection { name, .. } => {
+            name.chars().count() <= MAX_TITLE_CHARS && !name.chars().any(char::is_control)
+        }
+        _ => true,
+    };
+    (named && ids.iter().all(|id| valid_id(id))).then_some((message, seq))
 }
 
 pub fn parse_pane(raw: &str) -> Option<PaneMessage> {
@@ -2359,13 +2431,22 @@ pub fn parse_pane(raw: &str) -> Option<PaneMessage> {
 }
 ```
 
-A launcher message carries no field, so reading it is all its check: within
-the same 16 KiB as the bar's and the pane's, of its closed set, with no
-field beside the type.
+A launcher message is read within the same 16 KiB as the bar's and the
+pane's, of its closed set, with no field beside its own. A favorite's
+address must be one the list could hold: an address that can be
+starred, in its starred form (`favorite_address`), so a message can't
+carry a `javascript:` address, or any other text, into Rust as one.
+Whether it is in the list is main's to ask.
 
 ```rust
 pub fn parse_launcher(raw: &str) -> Option<LauncherMessage> {
-    parse_within(raw, MAX_MESSAGE_BYTES)
+    let message = parse_within(raw, MAX_MESSAGE_BYTES)?;
+    match &message {
+        LauncherMessage::OpenFavorite { url } | LauncherMessage::RemoveFavorite { url } => {
+            (favorite_address(url).as_deref() == Some(url.as_str())).then_some(message)
+        }
+        LauncherMessage::Ready {} | LauncherMessage::Terminal {} => Some(message),
+    }
 }
 ```
 
@@ -2454,6 +2535,13 @@ page reads (`assets/chrome/index.html`).
   its menu bar's, and its bar has no such button. It is the system's, so
   it never changes in a run: the button is there from the bar's first
   state, and never comes or goes (D121).
+- `starrable` is set when the star at the address field's right (M6 T16,
+  "The favorites") applies: the active viewer is a web page whose shown
+  address can be starred (`favorite_address`): not a terminal, the
+  launcher, the settings page, the empty view or an error page, nor a
+  `data:` or `about:` page. The star is greyed otherwise, never hidden
+  (D121's rule). `starred` is set when that address is in the favorites,
+  and the star is filled.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -2477,6 +2565,8 @@ pub struct ChromeState {
     pub can_reload: bool,
     pub menu_button: bool,
     pub settings: bool,
+    pub starrable: bool,
+    pub starred: bool,
 }
 ```
 
@@ -2490,27 +2580,43 @@ need no renaming.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PaneState {
     pub rows: Vec<PaneRow>,
+    pub sections: Vec<PaneSection>,
     pub notice: String,
     pub handled: u64,
 }
 ```
 
-A row has its id, the id of the section it is in and that section's name
-(`heading`), both empty for a loose row, whether it is selected, and its
-pages, in order, one to three (D177): the pane draws a pill for each, the
-first on the left, and a heading with the name where a section's rows
-start. The rows are every row, in the list's order (`Navigator::rows`);
-an empty section, and whether a section is collapsed, aren't sent yet, so
-the pane shows neither.
+A row has its id, the id of the section it is in (empty for a loose row),
+whether it is selected, and its pages, in order, one to three (D177): the
+pane draws a pill for each, the first on the left. The rows are every row,
+in the list's order (`Navigator::rows`), a collapsed section's too, which
+the pane doesn't draw.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PaneRow {
     pub id: String,
     pub section: String,
-    pub heading: String,
     pub selected: bool,
     pub pages: Vec<PanePage>,
+}
+```
+
+A section has its id, its name, whether it is collapsed, and `at`, the
+index in `rows` where it starts: its first row's, or for an empty section
+that of the first row after it (the number of rows, at the end). The
+sections are in the list's order, so the pane puts the list back
+together from the two: a section's header goes before the row at its
+`at`, after any section before it with the same `at` (an empty one), and
+its rows are the ones with its id.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PaneSection {
+    pub id: String,
+    pub name: String,
+    pub collapsed: bool,
+    pub at: usize,
 }
 ```
 
@@ -2911,6 +3017,10 @@ bar's state are computed with:
   settings"), which main reads from `settings.toml` at launch
   (`start_with`) and changes there (`set_settings`); its zoom is the
   default zoom;
+- `favorites`, the pages the user starred (M6 T16, under "The
+  favorites"), which main reads from `favorites.toml` at launch and
+  changes from the star and the launcher, and `titled`, the address each
+  page's title was reported at, which the star's title is checked by;
 - `pane_handled`, the number of the last numbered pane message handled,
   for the pane's state;
 - `find`, the find bar (under "The find bar").
@@ -2943,6 +3053,8 @@ pub struct Ui {
     icons: std::collections::HashMap<String, String>,
     popup: Option<Popup>,
     pub settings: Settings,
+    pub favorites: Favorites,
+    titled: std::collections::HashMap<String, String>,
 }
 
 impl Ui {
@@ -2961,6 +3073,8 @@ impl Ui {
             icons: std::collections::HashMap::new(),
             popup: None,
             settings: Settings::default(),
+            favorites: Favorites::default(),
+            titled: std::collections::HashMap::new(),
         }
     }
 
@@ -3213,7 +3327,8 @@ refused address, whatever the page under it is: neither of these is set,
 nor is `terminal`.
 
 `pane` is the pane's state: every row, with its section, whether it is
-selected, and its pages; and the pane's notice. Each page has its title,
+selected, and its pages; every section, with its name, whether it is
+collapsed and where it starts among the rows; and the pane's notice. Each page has its title,
 a detail line (the page's host; "Local file" for any `file:` page, whatever
 its host, so that it doesn't read as a page with nothing loaded (D90);
 "Empty" for any other page with no host; or "Terminal") and whether it
@@ -3257,7 +3372,11 @@ impl Ui {
         let ours = !page.refused;
         let terminal = ours && self.rows.focused_page().is_some_and(|p| p.kind == Kind::Terminal);
         let nothing_shown = ours && self.rows.selected().is_none();
+        let star = self.star_target().filter(|_| ours && !page.url.is_empty());
+        let starrable = star.is_some();
         let state = ChromeState {
+            starred: star.is_some_and(|(url, _)| self.favorites.contains(&url)),
+            starrable,
             empty_page: ours && self.rows.focused_page().is_some_and(Page::is_launcher),
             display: display(&page.url),
             url: page.url,
@@ -3306,26 +3425,24 @@ impl Ui {
             active: active.as_deref() == Some(p.id.as_str()),
             icon: self.icons.get(&p.id).cloned().unwrap_or_default(),
         };
-        let rows = self
-            .rows
-            .items()
-            .iter()
-            .flat_map(|item| {
-                let (section, heading) = match item {
-                    Item::Section(s) => (s.id.as_str(), s.name.as_str()),
-                    Item::Row(_) => ("", ""),
-                };
-                item.rows().iter().map(move |r| (section, heading, r))
-            })
-            .map(|(section, heading, r)| PaneRow {
+        let mut rows = Vec::new();
+        let mut sections = Vec::new();
+        for item in self.rows.items() {
+            let section = match item {
+                Item::Section(s) => {
+                    sections.push(PaneSection { id: s.id.clone(), name: s.name.clone(), collapsed: s.collapsed, at: rows.len() });
+                    s.id.as_str()
+                }
+                Item::Row(_) => "",
+            };
+            rows.extend(item.rows().iter().map(|r| PaneRow {
                 id: r.id.clone(),
                 section: section.to_string(),
-                heading: heading.to_string(),
                 selected: Some(r.id.as_str()) == self.rows.selected(),
                 pages: r.pages.iter().map(page).collect(),
-            })
-            .collect();
-        PaneState { rows, notice: self.pane_notice.clone(), handled: self.pane_handled }
+            }));
+        }
+        PaneState { rows, sections, notice: self.pane_notice.clone(), handled: self.pane_handled }
     }
 }
 ```
@@ -5308,11 +5425,358 @@ pub struct SettingsState {
 }
 ```
 
+## The favorites
+
+The favorites (M6 T16, the Human's ruling of 2026-11-24) are the pages the
+user starred: a list kept in `favorites.toml` in the data folder, beside
+`navigator.toml`, in the order they were starred, each with its address
+and the title its page had when it was starred. The star that adds and
+removes them is the bar's, at the right of the address field, as Chrome's
+is; the list is shown in the launcher, where each opens in the
+launcher's place.
+
+A page is starred in untrusted mode too: starring is the user's own act,
+not a record the browser keeps of what was visited, as the history is
+(D167, D168). That is the Agent's choice, flagged for the Human.
+
+### Which addresses
+
+`favorite_address` is the address a page is starred under, or `None`
+where it can't be starred. What can be: a web page's `http:` or
+`https:` address and a local file's `file:` one, as every browser
+bookmarks them. Not a `data:` or `blob:` address (content a page made,
+D147's kind, which can't be opened again from a list as the user's), not
+`about:blank` or any other `about:` page, and nothing else a page's view
+may show. The address is the URL parser's standard form with its
+fragment (`#…`) taken off, so a page and a place in it are one favorite,
+the simplest rule people know from how a page is reloaded; nothing else
+of it is changed (its query is kept, so two searches are two favorites).
+One longer than an address the rows may hold (`MAX_URL`) can't be
+starred either. The star's state compares the shown page's address in
+this form with the list's, which are kept in it.
+
+```rust
+pub fn favorite_address(url: &str) -> Option<String> {
+    if url.len() > MAX_URL {
+        return None;
+    }
+    let mut u = Url::parse(url).ok()?;
+    if !matches!(u.scheme(), "http" | "https" | "file") {
+        return None;
+    }
+    u.set_fragment(None);
+    Some(u.into())
+}
+```
+
+### The list
+
+A favorite is its address, as `favorite_address` writes it, and its
+title: the page's title when it was starred (`bounded_title`, as the rows
+bound one), kept as it was, even if the page's title changes later: it
+is the name the user saw as they starred it. A page with no title yet is
+kept with none, and the launcher shows its address.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Favorite {
+    pub url: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Favorites {
+    list: Vec<Favorite>,
+}
+```
+
+`contains` says whether an address is starred, `add` stars it at the end
+of the list, `remove` takes it off, and `toggle` does whichever of the two
+it isn't, answering whether it is starred now. Each takes any address and
+finds it by its starred form, so a page with a fragment is its page's
+favorite; an address that can't be starred is never in the list, and
+`add` and `toggle` leave the list as it is for one (`add` false,
+`toggle` `None`). An address is in the list once: `add` of one there
+already changes nothing.
+
+```rust
+impl Favorites {
+    pub fn list(&self) -> &[Favorite] {
+        &self.list
+    }
+
+    pub fn contains(&self, url: &str) -> bool {
+        favorite_address(url).is_some_and(|a| self.list.iter().any(|f| f.url == a))
+    }
+
+    pub fn add(&mut self, url: &str, title: &str) -> bool {
+        let Some(url) = favorite_address(url) else { return false };
+        if self.list.iter().any(|f| f.url == url) {
+            return false;
+        }
+        self.list.push(Favorite { url, title: bounded_title(title) });
+        true
+    }
+
+    pub fn remove(&mut self, url: &str) -> bool {
+        let Some(url) = favorite_address(url) else { return false };
+        let before = self.list.len();
+        self.list.retain(|f| f.url != url);
+        self.list.len() != before
+    }
+
+    pub fn toggle(&mut self, url: &str, title: &str) -> Option<bool> {
+        favorite_address(url)?;
+        if self.remove(url) {
+            Some(false)
+        } else {
+            Some(self.add(url, title))
+        }
+    }
+}
+```
+
+### The file's text
+
+`favorites.toml` is TOML, as the browser's other files are, with its
+format's version first (D31's way), then one `[[favorite]]` table per
+favorite, in the list's order, each with its `url` and `title`, which a
+user can read and edit by hand; an empty list is the version alone.
+
+```rust
+pub const FAVORITES_VERSION: u32 = 1;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FavoritesText {
+    version: u32,
+    #[serde(default, rename = "favorite", skip_serializing_if = "Vec::is_empty")]
+    list: Vec<Favorite>,
+}
+
+impl Favorites {
+    pub fn to_toml(&self) -> String {
+        let text = FavoritesText { version: FAVORITES_VERSION, list: self.list.clone() };
+        toml::to_string(&text).expect("the favorites are strings")
+    }
+}
+```
+
+`from_toml` reads the file whole, as the navigator's is read: it stands or
+falls as one. A file that isn't TOML, has a version other than this
+browser's, a key the format doesn't have, or a favorite whose address
+can't be starred or isn't in its starred form (one edited by hand to
+`javascript:`, say, which the launcher would otherwise open as the
+user's), or is in the list twice, is damaged, with the reason.
+
+```rust
+impl Favorites {
+    pub fn from_toml(text: &str) -> Result<Favorites, Damaged> {
+        if toml::from_str::<Version>(text).map_err(damaged)?.version != FAVORITES_VERSION {
+            return Err(Damaged(format!("format version isn't {FAVORITES_VERSION}")));
+        }
+        let file: FavoritesText = toml::from_str(text).map_err(damaged)?;
+        let mut seen = std::collections::HashSet::new();
+        for f in &file.list {
+            if favorite_address(&f.url).as_deref() != Some(f.url.as_str()) {
+                return Err(Damaged(format!("{} isn't an address that can be a favorite", f.url)));
+            }
+            if !seen.insert(f.url.as_str()) {
+                return Err(Damaged(format!("{} is in the list twice", f.url)));
+            }
+        }
+        Ok(Favorites { list: file.list })
+    }
+}
+```
+
+### Reading and saving the file
+
+`FavoritesFile` is `favorites.toml` in the data folder, read and written
+as the navigator's file is (`NavigatorFile`): it holds the folder, or
+`None` when saving is off for this run (a damaged file that couldn't be
+moved aside, so it is never written over); `saved`, the text as the file
+last held it, so an unchanged list is never written; and whether a
+failed save has been reported yet.
+
+```rust
+pub struct FavoritesFile {
+    dir: Option<PathBuf>,
+    saved: Option<String>,
+    failure_reported: bool,
+}
+
+const FAVORITES_FILE: &str = "favorites.toml";
+```
+
+`read` reads the list at launch. No file is no favorites, and nothing is
+written until one is starred. A file that can't be read or is damaged
+(`from_toml`) is set aside as the navigator's is (D31): renamed
+`favorites.toml.damaged-<stamp>`, kept whole, the list starts empty, and
+the pane says so. If it can't even be moved aside, saving is off.
+
+```rust
+impl FavoritesFile {
+    pub fn read(dir: &Path) -> (FavoritesFile, Favorites, Option<SetAside>) {
+        let file = |saved, saving: bool| FavoritesFile { dir: saving.then(|| dir.to_path_buf()), saved, failure_reported: false };
+        let why = match std::fs::read_to_string(dir.join(FAVORITES_FILE)).map(|text| Favorites::from_toml(&text)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (file(None, true), Favorites::default(), None),
+            Err(e) => e.to_string(),
+            Ok(Err(damaged)) => damaged.0,
+            Ok(Ok(list)) => return (file(Some(list.to_toml()), true), list, None),
+        };
+        let aside = set_favorites_aside(dir, &why);
+        (file(None, aside.saving), Favorites::default(), Some(aside))
+    }
+}
+
+fn set_favorites_aside(dir: &Path, why: &str) -> SetAside {
+    let kept_name = format!("{FAVORITES_FILE}.damaged-{}", Clock::unix_nanos());
+    let kept = dir.join(&kept_name);
+    let (notice, saving) = match std::fs::rename(dir.join(FAVORITES_FILE), &kept) {
+        Ok(()) => (format!("Your favorites couldn't be read ({why}). The file was kept as {kept_name}, and the list starts empty."), true),
+        Err(e) => (
+            format!(
+                "Your favorites couldn't be read ({why}) or moved aside ({e}): \
+                 the list starts empty, and changes won't be saved until the browser restarts."
+            ),
+            false,
+        ),
+    };
+    SetAside { kept, saving, notice }
+}
+```
+
+`save` writes the list when it changed, atomically (`write_file`, as the
+navigator's file is written). A failure leaves the change in memory, for
+this run, and is reported once in the pane; the next save tries again.
+
+```rust
+impl FavoritesFile {
+    pub fn save(&mut self, favorites: &Favorites) -> Saved {
+        let text = favorites.to_toml();
+        let Some(dir) = &self.dir else { return Saved::Unchanged };
+        if self.saved.as_ref() == Some(&text) {
+            return Saved::Unchanged;
+        }
+        match write_file(dir, FAVORITES_FILE, &text) {
+            Ok(()) => {
+                self.saved = Some(text);
+                Saved::Written
+            }
+            Err(error) => {
+                let notice = (!self.failure_reported).then(|| format!("The favorites couldn't be saved ({error})."));
+                self.failure_reported = true;
+                Saved::Failed { error, notice }
+            }
+        }
+    }
+}
+```
+
+### The star and the launcher's list
+
+`Ui::favorites` holds the list, read at launch. What the star acts on is
+one thing, read from one place (`star_target`, M6 T16's review): the
+focused page, if it is a web page, its address as the navigator holds it
+(the address its view last committed or showed, `Navigator::set_url`) in
+its starred form, and its title, but only a title the page reported at
+that address (`title_seen`). Right after a navigation the page still
+holds the title of the page before until the new one reports its own;
+that title is then none, and the launcher shows the address. A change of
+the fragment alone keeps the title (the starred form is the same).
+
+Whether the star applies and whether it is filled are the bar's state
+(`ChromeState::starrable`, `starred`, under "The state sent to the
+views"), from the same target, while the bar shows an address and no
+error page; so the menu item's greying and title are read from the same
+state the star shows (`menu_items`). `toggle_favorite` is the star's
+click, Add to / Remove from Favorites and ⌘D / Ctrl+D
+(`Command::ToggleFavorite`): where the bar last said the star applies,
+it stars or unstars the target, and answers the address as starred and
+whether it is starred now, or `None` where nothing changed.
+
+```rust
+impl Ui {
+    fn star_target(&self) -> Option<(String, String)> {
+        let p = self.rows.focused_page().filter(|p| p.kind == Kind::Page)?;
+        let url = favorite_address(&p.url)?;
+        let titled = self.titled.get(&p.id).is_some_and(|at| *at == url);
+        Some((url, if titled { p.title.clone() } else { String::new() }))
+    }
+
+    pub fn title_seen(&mut self, page: &str) {
+        match self.rows.page(page).and_then(|p| favorite_address(&p.url)) {
+            Some(url) => self.titled.insert(page.to_string(), url),
+            None => self.titled.remove(page),
+        };
+    }
+
+    pub fn toggle_favorite(&mut self) -> Option<(String, bool)> {
+        self.last_bar.as_ref().filter(|b| b.starrable)?;
+        let (url, title) = self.star_target()?;
+        let starred = self.favorites.toggle(&url, &title)?;
+        Some((url, starred))
+    }
+}
+```
+
+`title_seen` is told each title a page's view reports, after the
+navigator has it (`main.md`, "Events from a page's view"): it notes the
+page's address then, in its starred form, as the address the title is
+for (`titled`), or forgets it where the address can't be starred.
+
+What a launcher's favorites' controls ask (`favorite_asked`) is done only
+for an address in the list: `open-favorite` answers the address to open
+(`Asked::Open`), and `remove-favorite` takes it off (`Asked::Removed`);
+for an address not in the list, however well formed, nothing is done and
+nothing answered.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Asked {
+    Open(String),
+    Removed,
+}
+
+impl Ui {
+    pub fn favorite_asked(&mut self, message: &LauncherMessage) -> Option<Asked> {
+        match message {
+            LauncherMessage::OpenFavorite { url } => self.favorites.contains(url).then(|| Asked::Open(url.clone())),
+            LauncherMessage::RemoveFavorite { url } => self.favorites.remove(url).then_some(Asked::Removed),
+            LauncherMessage::Ready {} | LauncherMessage::Terminal {} => None,
+        }
+    }
+}
+```
+
+The launcher is sent the list (`LauncherState`) when its page is ready
+and whenever the list changes, and shows each favorite by its title, or
+its address where it has none, with a control to remove it. It only
+shows it: what it may ask is `open-favorite` and `remove-favorite`,
+naming a favorite by its address (under "The messages from the trusted
+views").
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LauncherState {
+    pub favorites: Vec<Favorite>,
+}
+
+impl Ui {
+    pub fn launcher(&self) -> LauncherState {
+        LauncherState { favorites: self.favorites.list.clone() }
+    }
+}
+```
+
 ## The keys
 
 The browser's keys (D166) and, on the Mac, the menu items that carry them
 (D180). This section is the pure part: which command a key is on each
-system, which keys a web page may never take, where a key goes by what
+system, which keys a web page may never take, the keys that leave a
+terminal on Linux, where a key goes by what
 holds the keyboard, which clicks open a link behind, and the Mac's menus
 with what each item says and whether it applies. Main acts on a command
 (`main.md`, "The browser's commands"); the platform reads the keys
@@ -5361,10 +5825,11 @@ pub enum Command {
     ClearBrowsingData,
     KeyboardShortcuts,
     Settings,
+    ToggleFavorite,
 }
 
 impl Command {
-    pub const ALL: [Command; 24] = [
+    pub const ALL: [Command; 25] = [
         Command::Settings,
         Command::NewRow,
         Command::ReopenClosedRow,
@@ -5385,6 +5850,7 @@ impl Command {
         Command::Back,
         Command::Forward,
         Command::Home,
+        Command::ToggleFavorite,
         Command::ClearBrowsingData,
         Command::NextRow,
         Command::PreviousRow,
@@ -5417,6 +5883,7 @@ impl Command {
             Command::ClearBrowsingData => "clear-browsing-data",
             Command::KeyboardShortcuts => "keyboard-shortcuts",
             Command::Settings => "settings",
+            Command::ToggleFavorite => "toggle-favorite",
         }
     }
 
@@ -5474,6 +5941,8 @@ pub enum Key {
     Left,
     Right,
     Home,
+    PageUp,
+    PageDown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -5513,11 +5982,17 @@ Ctrl+0). No Linux browser has a key for Use selection for find, so it
 has none there (`None`); nor do Clear Browsing Data… and Keyboard
 Shortcuts, on either system. Settings… (T9b) is ⌘, on the Mac, every Mac
 app's, and Ctrl+, on Linux, where browsers agree on none (Chrome has no
-key for it; Firefox none either), so the Mac's is carried over. `command` is the command a key is, if any:
-exactly that key and those modifiers; and on Linux Ctrl with `+` too,
-with or without Shift, as Zoom In: Chrome and Firefox take Ctrl++ there,
-which is Ctrl+Shift+= on a US keyboard, the keypad's `+`, or a key of
-its own on other layouts.
+key for it; Firefox none either), so the Mac's is carried over. Add to /
+Remove from Favorites (M6 T16) is ⌘D on the Mac and Ctrl+D on Linux,
+Safari's, Chrome's and Firefox's bookmark key; no other command has D.
+In a terminal Ctrl+D is the shell's end of input, and stays the
+terminal's: on Linux a terminal keeps every key but its way out
+(`route`, `way_out`), and on the Mac only ⌘ keys are Mako's. `command` is the command a key is, if any:
+exactly that key and those modifiers, or the command's way out of a
+terminal (`way_out`, below); and on Linux Ctrl with `+` too, with or
+without Shift, as Zoom In: Chrome and Firefox take Ctrl++ there, which
+is Ctrl+Shift+= on a US keyboard, the keypad's `+`, or a key of its own
+on other layouts.
 
 ```rust
 pub fn chord(system: System, command: Command) -> Option<Chord> {
@@ -5553,6 +6028,7 @@ pub fn chord(system: System, command: Command) -> Option<Chord> {
         Command::ZoomOut => (Key::Char('-'), accel(false)),
         Command::ActualSize => (Key::Char('0'), accel(false)),
         Command::Settings => (Key::Char(','), accel(false)),
+        Command::ToggleFavorite => (Key::Char('d'), accel(false)),
     };
     Some(Chord { key, mods })
 }
@@ -5562,7 +6038,40 @@ pub fn command(system: System, key: Chord) -> Option<Command> {
     if system == System::Linux && key.key == Key::Char('+') && key.mods == plus {
         return Some(Command::ZoomIn);
     }
-    Command::ALL.into_iter().find(|&c| chord(system, c) == Some(key))
+    Command::ALL.into_iter().find(|&c| chord(system, c) == Some(key) || way_out(system, c) == Some(key))
+}
+```
+
+### The way out of a terminal
+
+On Linux Next and Previous row have a second key each, Ctrl+Page Down
+and Ctrl+Page Up (G33, the Human's ruling of 2026-11-24): GNOME
+Terminal's keys for its next and previous tab, and Chrome's beside
+Ctrl+Tab (its keyboard shortcuts page for Windows and Linux, checked
+2026-11-24). They are the browser's from anywhere, a
+terminal included (`routed`, below), so the keyboard can leave a
+terminal, which takes every other key (Ctrl+Tab too). Shells and
+terminal programs rarely use Ctrl with Page Up or Page Down; a program
+that does no longer hears them in Mako. The menus show each command's
+first key (`chord`); the Keyboard Shortcuts window lists both.
+
+The Mac has none: most of its keyboards have no Page Up or Page Down
+(Fn with an arrow types them); its browsers' tab keys are others
+(Chrome's page for the Mac lists ⌥⌘→ and ⌥⌘←, not Ctrl+Page Down;
+Safari's are ⌃Tab and ⇧⌘] and ⇧⌘[, from memory); and a Mac terminal
+already lets the ⌘ keys out (⌘L, ⌘T, ⌘W and the rest are the menu's
+there, "Where a key goes", below). Its menus carry one key per item,
+too. A key of the Mac's own to leave a terminal by row (⇧⌘] and ⇧⌘[,
+say) would be a decision of its own.
+
+```rust
+pub fn way_out(system: System, command: Command) -> Option<Chord> {
+    let ctrl = Mods { ctrl: true, ..Mods::default() };
+    match (system, command) {
+        (System::Linux, Command::NextRow) => Some(Chord { key: Key::PageDown, mods: ctrl }),
+        (System::Linux, Command::PreviousRow) => Some(Chord { key: Key::PageUp, mods: ctrl }),
+        _ => None,
+    }
 }
 ```
 
@@ -5583,12 +6092,18 @@ What holds the keyboard decides where a command's key goes (D166):
   its window, before the page; a page can't take them, as it can in
   Chrome.
 - `Holder::Terminal`: every key is the terminal's (`Route::Pass`), the
-  reserved ones included (Ctrl+W deletes a word).
+  reserved ones included (Ctrl+W deletes a word), but the way out
+  (Ctrl+Page Down and Ctrl+Page Up, above).
 - `Holder::Ours`, one of the browser's own views (the bar, which holds the
   keyboard for the launcher, D118; the pane; an error page; a page's
   dialog; the popup, D180): every key is the browser's at once, but
   Escape, which is the view's own (it ends the field's edit, answers a
   dialog, or closes the ☰ menu or its panel).
+
+A way-out key is the browser's at once wherever the keyboard is, before
+the terminal or the page sees it (`routed`): `route` says where a
+command's first key goes, and `routed` where a key goes, which the
+platform asks of each key it reads.
 
 That is Linux. On the Mac every command is a menu item, and the menu
 takes its key before any view does (wry's web view hands every ⌘ key to
@@ -5625,6 +6140,12 @@ pub fn route(system: System, holder: Holder, command: Command) -> Route {
         (System::Mac, Holder::Terminal) if matches!(command, Command::NextRow | Command::PreviousRow) => Route::Pass,
         _ => Route::Now,
     }
+}
+
+pub fn routed(system: System, holder: Holder, key: Chord) -> Option<(Command, Route)> {
+    let command = command(system, key)?;
+    let route = if way_out(system, command) == Some(key) { Route::Now } else { route(system, holder, command) };
+    Some((command, route))
 }
 ```
 
@@ -5727,7 +6248,9 @@ and without Use Selection for Find, which has no key there (no Linux
 browser has the command); Settings… is first in its last section, before
 Keyboard Shortcuts, as GNOME's menus put Preferences beside Keyboard
 Shortcuts. Every command with a key has one item there (D180); the two
-without one open their panels.
+without one open their panels. Add to / Remove from Favorites (M6 T16)
+is in History, after Home, on both: the menus have no Bookmarks menu
+(Safari's) while the favorites are one list with one command.
 
 ```rust
 pub const APP_MENU: &[Command] = &[Command::Settings];
@@ -5763,7 +6286,17 @@ const MAC_MENUS: Menus = &[
             Some(Command::ActualSize),
         ],
     ),
-    ("History", &[Some(Command::Back), Some(Command::Forward), Some(Command::Home), None, Some(Command::ClearBrowsingData)]),
+    (
+        "History",
+        &[
+            Some(Command::Back),
+            Some(Command::Forward),
+            Some(Command::Home),
+            Some(Command::ToggleFavorite),
+            None,
+            Some(Command::ClearBrowsingData),
+        ],
+    ),
     ("Window", &[Some(Command::NextRow), Some(Command::PreviousRow)]),
     ("Help", &[Some(Command::KeyboardShortcuts)]),
 ];
@@ -5783,7 +6316,10 @@ const LINUX_MENU: Menus = &[
             Some(Command::ActualSize),
         ],
     ),
-    ("History", &[Some(Command::Back), Some(Command::Forward), Some(Command::Home), Some(Command::ClearBrowsingData)]),
+    (
+        "History",
+        &[Some(Command::Back), Some(Command::Forward), Some(Command::Home), Some(Command::ToggleFavorite), Some(Command::ClearBrowsingData)],
+    ),
     ("Window", &[Some(Command::NextRow), Some(Command::PreviousRow)]),
     ("Help", &[Some(Command::Settings), Some(Command::KeyboardShortcuts)]),
 ];
@@ -5834,6 +6370,7 @@ impl Command {
                 | C::ZoomIn
                 | C::ZoomOut
                 | C::ActualSize
+                | C::ToggleFavorite
         );
         match viewer {
             Viewer::Page => true,
@@ -5863,7 +6400,9 @@ Size not at the default, as Safari greys them; and none applies where it
 can't act on the active viewer's kind (`acts_on`, above). The others always apply,
 Clear Browsing Data…, Keyboard Shortcuts and Settings… among them. The rows pane's
 and the downloads' items say what they will do, Show while closed and
-Hide while open, as the Mac's own Show and Hide items do.
+Hide while open, as the Mac's own Show and Hide items do. Add to Favorites applies where the bar's star does (`starrable`),
+and is Remove from Favorites while the shown page is starred
+(`starred`), as the star's own label says.
 
 `menu_applies` says whether a command's item is in this system's menus
 (the Mac's app menu's included) and applies now: what main asks before
@@ -5913,6 +6452,7 @@ impl Ui {
                     Command::Forward => bar.is_some_and(|b| b.can_go_forward),
                     Command::NextRow | Command::PreviousRow => can_move,
                     Command::Print | Command::Find | Command::FindNext | Command::FindPrevious | Command::UseSelectionForFind => web,
+                    Command::ToggleFavorite => bar.is_some_and(|b| b.starrable),
                     Command::ZoomIn | Command::ZoomOut | Command::ActualSize => {
                         web && focused.is_some_and(|p| next_zoom(self.zoom_of(&p.id), command, self.settings.zoom) != self.zoom_of(&p.id))
                     }
@@ -5933,6 +6473,7 @@ impl Ui {
         match command {
             Command::ToggleRows if self.pane_open() => "Hide Rows",
             Command::ShowDownloads if self.downloads.is_open() => "Hide Downloads",
+            Command::ToggleFavorite if self.last_bar.as_ref().is_some_and(|b| b.starred) => "Remove from Favorites",
             _ => title(command),
         }
     }
@@ -5970,6 +6511,7 @@ fn title(command: Command) -> &'static str {
         Command::ClearBrowsingData => "Clear Browsing Data…",
         Command::KeyboardShortcuts => "Keyboard Shortcuts",
         Command::Settings => "Settings…",
+        Command::ToggleFavorite => "Add to Favorites",
     }
 }
 ```
@@ -5980,11 +6522,13 @@ fn title(command: Command) -> &'static str {
 ☰ menu and the Keyboard Shortcuts window. On Linux, as GTK's, Firefox's
 and Chrome's menus there: the modifiers by name, Ctrl, Alt, Shift and
 Super in that order, then the key, joined with `+`; a letter in upper
-case, Escape as `Esc`, the arrows and Home by name; and Zoom In's `=`
+case, Escape as `Esc`, the arrows, Home, Page Up and Page Down by name (GTK
+writes the last two so); and Zoom In's `=`
 as `+`, since Ctrl++ is Zoom In there too (`command`) and Firefox writes
 it so (`=` is no other command's key). On the Mac, as AppKit draws a key
 equivalent in a menu: ⌃⌥⇧⌘ in that order, then the key, with Tab as ⇥,
-Escape as ⎋, the arrows as ← and →, and Home as ↖.
+Escape as ⎋, the arrows as ← and →, Home as ↖, and Page Up and Page
+Down as ⇞ and ⇟ (no Mac key uses them, `way_out`).
 
 ```rust
 pub fn key_label(system: System, chord: Chord) -> String {
@@ -5996,11 +6540,15 @@ pub fn key_label(system: System, chord: Chord) -> String {
         Key::Left if mac => "←".to_string(),
         Key::Right if mac => "→".to_string(),
         Key::Home if mac => "↖".to_string(),
+        Key::PageUp if mac => "⇞".to_string(),
+        Key::PageDown if mac => "⇟".to_string(),
         Key::Tab => "Tab".to_string(),
         Key::Escape => "Esc".to_string(),
         Key::Left => "Left".to_string(),
         Key::Right => "Right".to_string(),
         Key::Home => "Home".to_string(),
+        Key::PageUp => "Page Up".to_string(),
+        Key::PageDown => "Page Down".to_string(),
         Key::Char('=') if !mac => "+".to_string(),
         Key::Char(c) => c.to_uppercase().collect(),
     };
@@ -6021,7 +6569,9 @@ pub fn key_label(system: System, chord: Chord) -> String {
 ### The keyboard shortcuts
 
 The Keyboard Shortcuts window (D180) lists Mako's keys per viewer, made
-here from the bindings themselves (`chord` and `route`), so there is no
+here from the bindings themselves (`chord`, `way_out` and `routed`),
+each command with the keys of it that reach the browser there, joined
+by "or" (Next row is Ctrl+Tab or Ctrl+Page Down in a page), so there is no
 second list to drift from them, and the shell's common keys, marked as
 the shell's: they are the shell's own, not Mako's, and have no menu
 items (D180).
@@ -6036,9 +6586,9 @@ items (D180).
   listed: while home is an address it opens it there.
 - **A terminal**: the keys that reach the browser while it is active
   (`Holder::Terminal`) and can act on it (`acts_on`). On Linux
-  that is none (every key is the terminal's, D166), and the group says
-  so in words; on the Mac every ⌘ key is Mako's there, and ⌃Tab the
-  terminal's.
+  that is the way out alone, Ctrl+Page Down and Ctrl+Page Up (every
+  other key is the terminal's, D166), and the group says so in words; on
+  the Mac every ⌘ key is Mako's there, and ⌃Tab the terminal's.
 
 Each command is named by its title (`title`), the toggles by what they
 do either way. `Shortcuts` is what the window is sent.
@@ -6101,23 +6651,30 @@ pub fn shortcuts(system: System) -> Shortcuts {
     let keys = |holder: Holder, viewer: Viewer| -> Vec<Shortcut> {
         Command::ALL
             .into_iter()
-            .filter(|&c| c.acts_on(system, viewer) && route(system, holder, c) != Route::Pass)
+            .filter(|&c| c.acts_on(system, viewer))
             .filter_map(|c| {
-                chord(system, c).map(|k| Shortcut {
+                let reach: Vec<String> = [chord(system, c), way_out(system, c)]
+                    .into_iter()
+                    .flatten()
+                    .filter(|&k| routed(system, holder, k).is_some_and(|(_, r)| r != Route::Pass))
+                    .map(|k| key_label(system, k))
+                    .collect();
+                (!reach.is_empty()).then(|| Shortcut {
                     command: c,
                     title: match c {
                         Command::ToggleRows => "Show or Hide Rows",
                         Command::ShowDownloads => "Show or Hide Downloads",
+                        Command::ToggleFavorite => "Add to or Remove from Favorites",
                         _ => title(c),
                     },
-                    key: key_label(system, k),
+                    key: reach.join(" or "),
                     page_first: route(system, Holder::Page, c) == Route::AfterPage,
                 })
             })
             .collect()
     };
     let terminal_note = match system {
-        System::Linux => "While a terminal is active every key is the terminal's, Mako's included (Ctrl+W deletes a word): click the bar or the rows pane to use Mako's keys.",
+        System::Linux => "While a terminal is active every other key is the terminal's, Mako's included (Ctrl+W deletes a word): Ctrl+Page Down and Ctrl+Page Up leave it for the next or previous row, or click the bar or the rows pane.",
         System::Mac => "While a terminal is active its Control keys are the terminal's, ⌃Tab included; ⌘ keys are Mako's.",
     };
     let viewers = vec![

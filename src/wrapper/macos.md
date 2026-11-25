@@ -7002,7 +7002,10 @@ Shortcuts, as in Safari): the UI's chord
 (`ui::chord`, the Mac's), its modifiers as muda's (⌘ is `META`, muda's
 name for it), its key as the physical key that types it on a US layout
 (muda's `Code`; muda gives AppKit the character, so AppKit matches it on
-the user's layout).
+the user's layout). Every character a Mac chord uses has its arm here: a missing one
+would end the browser at launch as the menu bar is built, so
+`tests/mac_keys.rs` reads this block on any system and checks it against
+`ui::chord` (M6 T16's review: ⌘D had none).
 
 ```rust
 fn accelerator(command: mako::ui::Command) -> Option<muda::accelerator::Accelerator> {
@@ -7026,6 +7029,8 @@ fn accelerator(command: mako::ui::Command) -> Option<muda::accelerator::Accelera
         Key::Left => Code::ArrowLeft,
         Key::Right => Code::ArrowRight,
         Key::Home => Code::Home,
+        Key::PageUp => Code::PageUp,
+        Key::PageDown => Code::PageDown,
         Key::Char('t') => Code::KeyT,
         Key::Char('l') => Code::KeyL,
         Key::Char('w') => Code::KeyW,
@@ -7035,6 +7040,7 @@ fn accelerator(command: mako::ui::Command) -> Option<muda::accelerator::Accelera
         Key::Char('f') => Code::KeyF,
         Key::Char('g') => Code::KeyG,
         Key::Char('e') => Code::KeyE,
+        Key::Char('d') => Code::KeyD,
         Key::Char('=') => Code::Equal,
         Key::Char('-') => Code::Minus,
         Key::Char('0') => Code::Digit0,

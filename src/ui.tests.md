@@ -5,7 +5,7 @@ navigator, the address field, the layout, the messages, the state sent to
 the views, the UI's state, the user's navigation, the file, the history
 of trusted visits (written before its code, M5 part 2 T6), and the trust
 switch (written before its code, M4 T17), with the downloads list and a
-dialog's text after them. They are
+dialog's text after them, and the favorites (M6 T16) last. They are
 the body of the `tests` module inside `ui`, so `super::*` is the UI module,
 private items included.
 
@@ -254,7 +254,7 @@ fn snap(n: &Navigator) -> Snapshot {
 A row's pages are a list, so its type no longer stops a fourth page or
 none: the operations must. Moving a page into the full row `t1`, at each of
 its places and past them, is refused and changes nothing; so is moving one
-into `t3` once it is full. Page and row are in the same folder, so the full
+into `t3` once it is full. Page and row are both loose, so the full
 row is the only reason. As a positive control, moving a page into the pair
 `t3` succeeds, making a row of three, and the full row still takes a
 reorder of its own pages (D178). This fails if `move_page` stops checking
@@ -504,11 +504,11 @@ fn a_pills_click_makes_its_page_the_active_viewer() {
 ### New
 
 New makes a launcher (D118) in a new single row after the last top-level row
-(PN19), at the top level (folder `""`), so before the folder's rows; it selects that row and focuses its page, and leaves the other
+(PN19), a loose row, so before the section's rows; it selects that row and focuses its page, and leaves the other
 rows alone. The launcher is a page of the launcher's kind, with no address
 and no title (`is_launcher`). It works on an empty navigator too. This
 fails if New makes a terminal or a web page, puts the row elsewhere, in a
-folder, or leaves the old selection or focus.
+section, or leaves the old selection or focus.
 
 ```rust
 #[test]
@@ -873,7 +873,7 @@ fn a_typed_url_navigates_the_focused_page_even_a_terminal() {
 ```
 
 With nothing selected, a typed URL makes a new page row after the last
-top-level row (PN19), at the top level (folder `""`), selected and focused, and leaves the other rows
+top-level row (PN19), a loose row, selected and focused, and leaves the other rows
 alone. This fails if `typed` with nothing selected changes an existing row
 or doesn't select the new one.
 
@@ -907,8 +907,8 @@ right after the last loose row, before a section that follows it, not at
 the very end of the list (PN19). With no loose rows it goes first. It is
 selected and focused as before. This fails if `push` appends the row
 after the sections, as it did before PN19: the list is then `[r1, Local:
-r2, r3, new]`, and a file converted from folders gets its new rows below
-them.
+r2, r3, new]`, and a file converted from an older version's folders gets
+its new rows below them.
 
 ```rust
 #[test]
@@ -1143,10 +1143,11 @@ sections included, and pass over a collapsed section's rows, unless the
 selected row is in it: then its rows are walked too. A close of the
 selected row picks its neighbour the same way. With every row in
 collapsed sections and nothing selected, there is nowhere to go; a close
-of the last walkable row then selects the first row left, so the empty
-view still shows only with no rows. This fails if a collapsed section's
-rows are stepped into from outside it, or a row inside one can't step to
-its neighbours.
+of the last walkable row then selects nothing, the empty view, rather than
+a row the pane doesn't draw, here or in another collapsed section. This
+fails if a collapsed section's rows are stepped into from outside it, a
+close selects a row in one, or a row inside one can't step to its
+neighbours.
 
 ```rust
 #[test]
@@ -1180,15 +1181,22 @@ fn next_row_passes_over_collapsed_sections_unless_inside() {
         section("s1", "A", vec![row("r2", page("p2", Kind::Page), None)]),
     ]);
     assert!(n.set_collapsed("s1", true) && n.select("r1") && n.close("p1"));
-    assert_eq!(n.selected(), Some("r2"), "only a collapsed row left: it is selected");
+    assert_eq!(n.selected(), None, "only a collapsed row left: nothing is selected");
+    let mut n = Navigator::from_items(vec![
+        section("s1", "A", vec![row("r1", page("p1", Kind::Page), None)]),
+        section("s2", "B", vec![row("r2", page("p2", Kind::Page), None)]),
+    ]);
+    assert!(n.set_collapsed("s1", true) && n.set_collapsed("s2", true) && n.select("r1") && n.close("p1"));
+    assert_eq!(n.selected(), None, "the last row of a collapsed section closed: none from another collapsed one");
 }
 ```
 
 Rows in sections take part in every other operation as loose rows do: a
 page from a loose row joins a row in a section, and one from a section's
 row joins a loose row, at the place given, the selection following as it
-does between loose rows. The rule that a page joined a row only in its own
-folder (G15) is gone with folders. A new page from a page, a link opened
+does between loose rows: a page joins any row with room, in whichever
+section (G15's rule of joining only within one's own group no longer
+holds). A new page from a page, a link opened
 behind, and Reopen closed row put their rows beside the opener's row, or
 back where the closed one was, in its section. This fails if a page can't
 join a row across sections, or a new row lands outside its section.
@@ -3937,6 +3945,71 @@ fn extra_or_missing_fields_are_refused() {
 }
 ```
 
+The drag's moves by section (`move-to`, `move-out-to`) and the sections'
+own messages (M6) parse into their variants: a move's `section` left out
+or null is the list, and an id there must have the navigator's form, as
+every id must. A rename's name may be empty or up to `MAX_TITLE_CHARS`
+characters, counted as characters, not bytes; one character more, or a
+control character (a line break, a tab), is refused. Each section message
+refuses a field it doesn't have and a missing one, as the others do. This
+fails if a message the pane sends for a section no longer parses, a name
+the pane's field can't make gets through, or a move by section carries an
+id of another form.
+
+```rust
+#[test]
+fn the_sections_messages_parse_and_are_checked() {
+    let move_to = |section: Option<&str>| PaneMessage::MoveTo { row: "e4".into(), section: section.map(Into::into), at: 2 };
+    assert_eq!(parse_pane(r#"{"type":"move-to","row":"e4","section":"e9","at":2}"#), Some(move_to(Some("e9"))));
+    assert_eq!(parse_pane(r#"{"type":"move-to","row":"e4","at":2}"#), Some(move_to(None)));
+    assert_eq!(parse_pane(r#"{"type":"move-to","row":"e4","section":null,"at":2}"#), Some(move_to(None)));
+    assert_eq!(
+        parse_pane(r#"{"type":"move-out-to","page":"e3","section":"e9","at":0}"#),
+        Some(PaneMessage::MoveOutTo { page: "e3".into(), section: Some("e9".into()), at: 0 })
+    );
+    assert_eq!(parse_pane(r#"{"type":"new-section"}"#), Some(PaneMessage::NewSection {}));
+    assert_eq!(
+        parse_pane(r#"{"type":"rename-section","section":"e9","name":"Work"}"#),
+        Some(PaneMessage::RenameSection { section: "e9".into(), name: "Work".into() })
+    );
+    assert_eq!(parse_pane(r#"{"type":"delete-section","section":"e9"}"#), Some(PaneMessage::DeleteSection { section: "e9".into() }));
+    assert_eq!(
+        parse_pane(r#"{"type":"collapse-section","section":"e9","collapsed":true}"#),
+        Some(PaneMessage::CollapseSection { section: "e9".into(), collapsed: true })
+    );
+    assert_eq!(
+        parse_pane(r#"{"type":"move-section","section":"e9","at":0,"seq":3}"#),
+        Some(PaneMessage::MoveSection { section: "e9".into(), at: 0 })
+    );
+    let rename = |name: &str| parse_pane(&serde_json::json!({ "type": "rename-section", "section": "e9", "name": name }).to_string());
+    assert!(rename("").is_some(), "an empty name: the pane decides how to show one");
+    assert!(rename(&"é".repeat(MAX_TITLE_CHARS)).is_some(), "the longest name, counted in characters");
+    for bad in [&"x".repeat(MAX_TITLE_CHARS + 1), "two\nlines", "a\ttab", "nul\u{0}"] {
+        assert_eq!(rename(bad), None, "{bad:?}");
+    }
+    for raw in [
+        r#"{"type":"move-to","row":"e4","section":"work","at":2}"#,
+        r#"{"type":"move-to","row":"r4","at":2}"#,
+        r#"{"type":"move-out-to","page":"e3","section":"","at":0}"#,
+        r#"{"type":"move-to","row":"e4","section":"e9"}"#,
+        r#"{"type":"move-to","row":"e4","section":"e9","at":-1}"#,
+        r#"{"type":"new-section","name":"x"}"#,
+        r#"{"type":"new-section","at":0}"#,
+        r#"{"type":"rename-section","section":"e9"}"#,
+        r#"{"type":"rename-section","section":"e9","name":7}"#,
+        r#"{"type":"rename-section","section":"s9","name":"x"}"#,
+        r#"{"type":"delete-section","section":"e9","rows":true}"#,
+        r#"{"type":"delete-section"}"#,
+        r#"{"type":"collapse-section","section":"e9"}"#,
+        r#"{"type":"collapse-section","section":"e9","collapsed":"yes"}"#,
+        r#"{"type":"move-section","section":"e9"}"#,
+        r#"{"type":"move-section","section":"x","at":0}"#,
+    ] {
+        assert_eq!(parse_pane(raw), None, "{raw}");
+    }
+}
+```
+
 The pane's old messages are gone: `show`, `new-page`, `new-terminal`,
 `delete`, `close` by `id`, and `pair` and `unpair` (D179), in the shapes
 the pane sent them. Their names in other cases, and the variant
@@ -5029,10 +5102,12 @@ file, `r6`, has "Local file", not "Empty", although it has no host either
 (D90); and a launcher, `r7`, is titled "New", whatever title its page
 holds, with the detail "Launcher", the kind of thing it is (Q17). All
 three are loose rows put between the sample's loose rows and its section.
-A row in a section is sent with the section's id and name, a loose row
-with both empty; an empty section sends no row. This fails if a row is
-marked wrongly, a detail line or a section is wrong, or the state is not
-the rows, in the list's order.
+A row in a section is sent with the section's id, a loose row with none;
+the sections are sent in the list's order, each with its name, whether it
+is collapsed and the index of the row where it starts, an empty one's
+the row after it. This fails if a row is marked wrongly, a detail line or
+a section is wrong, or the state is not the rows and sections in the
+list's order.
 
 ```rust
 #[test]
@@ -5058,9 +5133,17 @@ fn the_pane_is_sent_the_rows_and_the_notice() {
     };
     assert_eq!(s.rows[0].pages, [pane_page("p1", "Terminal", false, false)]);
     assert_eq!(s.rows[5].pages, [pane_page("e1", "e1.example", false, true), pane_page("e2", "e2.example", true, false)]);
-    assert_eq!((s.rows[5].section.as_str(), s.rows[5].heading.as_str()), ("s1", "Local"));
-    assert_eq!((s.rows[6].section.as_str(), s.rows[6].heading.as_str()), ("s1", "Local"));
-    assert_eq!((s.rows[0].section.as_str(), s.rows[0].heading.as_str()), ("", ""));
+    assert_eq!((s.rows[5].section.as_str(), s.rows[6].section.as_str(), s.rows[0].section.as_str()), ("s1", "s1", ""));
+    let section = |id: &str, name: &str, collapsed, at| PaneSection { id: id.into(), name: name.into(), collapsed, at };
+    assert_eq!(s.sections, [section("s1", "Local", false, 5), section("s9", "Empty", false, 7)]);
+    // A collapsed section's rows are still sent, with its state; an empty
+    // section first in the list starts at 0, as the row after it does.
+    assert!(ui.rows.set_collapsed("s1", true));
+    ui.rows.new_section(0, "First");
+    let s = ui.pane(|_| false);
+    assert_eq!(s.rows.len(), 7);
+    assert_eq!((s.sections[0].name.as_str(), s.sections[0].at), ("First", 0));
+    assert_eq!(s.sections[1], section("s1", "Local", true, 5));
     assert_eq!(s.rows[2].pages, [pane_page("p3", "Empty", false, false)]);
     assert_eq!(s.rows[3].pages, [pane_page("p4", "Local file", false, false)]);
     assert_eq!(
@@ -8051,6 +8134,9 @@ before their code (M5 part 2, T4), against this shape:
   the browsers' own on Linux (G16), or none where the system's browsers
   have no key for it (T5: Use selection for find on Linux);
   `command(system, chord)` is the command a key is, if any.
+- `way_out(system, command)` is a command's second key on Linux, the
+  way out of a terminal (G33): Ctrl+Page Down for Next row and
+  Ctrl+Page Up for Previous row; none on the Mac.
 - `Command::reserved` says whether a web page may never take the key:
   the set Chrome reserves for itself, of the commands Mako has.
 - `route(system, holder, command)` says where the key goes, by what
@@ -8058,7 +8144,9 @@ before their code (M5 part 2, T4), against this shape:
   browser's own views): to the command at once (`Route::Now`), to the
   page first and to the command only if the page doesn't take it
   (`Route::AfterPage`), or to the view and never to the command
-  (`Route::Pass`).
+  (`Route::Pass`); `routed(system, holder, chord)` says it of a key: its
+  command and where it goes, a way-out key the browser's at once
+  wherever the keyboard is.
 - `opens_behind(system, button, mods)` says whether a click on a link
   opens it in a new row in the background (D126, D166).
 - `menus(system)` is the menus that hold these commands on each system
@@ -8086,7 +8174,9 @@ Mac (⌘P, ⌘F, ⌘G, ⇧⌘G, ⌘E for Use Selection for Find, ⌘= for Zoom I
 ⌘- and ⌘0) and Chrome's and Firefox's on Linux (Ctrl+P, Ctrl+F, Ctrl+G,
 Ctrl+Shift+G, Ctrl+=, Ctrl+- and Ctrl+0), where Use selection for find
 has none. T9's Settings… is ⌘, on the Mac (every Mac app's) and Ctrl+,
-on Linux (M5 part 2 T9b's brief). This fails if any key is other than these.
+on Linux (M5 part 2 T9b's brief). Add to / Remove from Favorites (M6
+T16) is ⌘D and Ctrl+D, Safari's, Chrome's and Firefox's. This fails if
+any key is other than these.
 
 ```rust
 #[test]
@@ -8115,6 +8205,7 @@ fn each_command_has_its_key_on_each_system() {
         (ZoomOut, k(c('-'), "ctrl")),
         (ActualSize, k(c('0'), "ctrl")),
         (Settings, k(c(','), "ctrl")),
+        (ToggleFavorite, k(c('d'), "ctrl")),
     ];
     let mac = [
         (NewRow, k(c('t'), "cmd")),
@@ -8139,6 +8230,7 @@ fn each_command_has_its_key_on_each_system() {
         (ZoomOut, k(c('-'), "cmd")),
         (ActualSize, k(c('0'), "cmd")),
         (Settings, k(c(','), "cmd")),
+        (ToggleFavorite, k(c('d'), "cmd")),
     ];
     assert_eq!(mac.len(), Command::ALL.len() - 2, "the menus' own two items have no key (T9)");
     assert_eq!(linux.len(), Command::ALL.len() - 3, "nor has Use selection for find on Linux");
@@ -8231,6 +8323,41 @@ fn the_reserved_keys_are_chromes() {
 }
 ```
 
+### The way out of a terminal
+
+On Linux Ctrl+Page Down is Next row and Ctrl+Page Up Previous row (G33,
+the Human's ruling of 2026-11-24), as in GNOME Terminal and Chrome,
+beside Ctrl+Tab and Ctrl+Shift+Tab, which stay; no other command has a
+second key, and the Mac has none (its menus carry one key per item).
+With Shift, Alt or Super added, or without Ctrl, Page Up and Page Down
+are no command (Ctrl+Shift+Page Down moves a tab in GNOME Terminal and
+Chrome, which Mako doesn't). This fails if the keys are missing, are
+other commands, or reach the Mac.
+
+```rust
+#[test]
+fn ctrl_page_down_and_up_are_next_and_previous_row_on_linux() {
+    use Command::*;
+    assert_eq!(way_out(System::Linux, NextRow), Some(k(Key::PageDown, "ctrl")));
+    assert_eq!(way_out(System::Linux, PreviousRow), Some(k(Key::PageUp, "ctrl")));
+    assert_eq!(super::command(System::Linux, k(Key::PageDown, "ctrl")), Some(NextRow));
+    assert_eq!(super::command(System::Linux, k(Key::PageUp, "ctrl")), Some(PreviousRow));
+    assert_eq!(chord(System::Linux, NextRow), Some(k(Key::Tab, "ctrl")), "Ctrl+Tab stays its first key");
+    for command in Command::ALL {
+        if !matches!(command, NextRow | PreviousRow) {
+            assert_eq!(way_out(System::Linux, command), None, "{command:?}");
+        }
+        assert_eq!(way_out(System::Mac, command), None, "{command:?} on the Mac");
+    }
+    for key in [Key::PageDown, Key::PageUp] {
+        for mods in ["", "ctrl+shift", "ctrl+alt", "ctrl+cmd", "alt", "shift"] {
+            assert_eq!(super::command(System::Linux, k(key, mods)), None, "{key:?} {mods}");
+        }
+        assert_eq!(super::command(System::Mac, k(key, "ctrl")), None, "{key:?} on the Mac");
+    }
+}
+```
+
 ### Where a key goes
 
 On Linux: with a web page holding the keyboard, a reserved key is the
@@ -8238,8 +8365,9 @@ browser's at once, so the page never sees it and can't take it, and so
 are Back, Forward and Home (Alt with an arrow or Home, which WebKitGTK
 itself takes from every page that leaves them, so they'd never come
 back; found by the `keys` scenario); any other goes to the page first
-and is the browser's only if the page doesn't take it. With a terminal holding it, every key is the terminal's, the
-reserved ones included (Ctrl+W deletes a word, D166). With one of the
+and is the browser's only if the page doesn't take it. With a terminal holding it, every command's key is the terminal's, the
+reserved ones included (Ctrl+W deletes a word, D166); the way out is
+the other key, below. With one of the
 browser's own views holding it (the bar, the pane, the launcher, an error
 page, a dialog), every key is the browser's at once, but Escape, which is
 the view's own (it closes the field's edit or a dialog). On the Mac every
@@ -8267,6 +8395,37 @@ fn a_key_goes_where_what_holds_the_keyboard_says() {
         let in_terminal = if matches!(command, NextRow | PreviousRow) { Route::Pass } else { Route::Now };
         assert_eq!(mac(Holder::Terminal), in_terminal, "{command:?} in a terminal, Mac");
     }
+}
+```
+
+A key goes where its command's does (`routed` is `route` for a
+command's first key), but a way-out key, which is the browser's at once
+wherever the keyboard is, a terminal and a web page included: so
+Ctrl+Page Down leaves a terminal for the next row while Ctrl+Tab stays
+the terminal's, and a page can't take it. A key that is no command is
+routed nowhere. This fails if the way out is the terminal's or a page's,
+or if a first key is routed otherwise than its command.
+
+```rust
+#[test]
+fn the_way_out_is_the_browsers_from_anywhere() {
+    use Command::*;
+    for system in [System::Linux, System::Mac] {
+        for holder in [Holder::Page, Holder::Terminal, Holder::Ours] {
+            for command in Command::ALL {
+                if let Some(key) = chord(system, command) {
+                    assert_eq!(routed(system, holder, key), Some((command, route(system, holder, command))), "{system:?} {holder:?} {command:?}");
+                }
+                if let Some(key) = way_out(system, command) {
+                    assert_eq!(routed(system, holder, key), Some((command, Route::Now)), "{system:?} {holder:?} {command:?}'s way out");
+                }
+            }
+            assert_eq!(routed(system, holder, k(Key::Char('c'), "ctrl")), None);
+        }
+    }
+    assert_eq!(routed(System::Linux, Holder::Terminal, k(Key::PageDown, "ctrl")), Some((NextRow, Route::Now)));
+    assert_eq!(routed(System::Linux, Holder::Terminal, k(Key::PageUp, "ctrl")), Some((PreviousRow, Route::Now)));
+    assert_eq!(routed(System::Linux, Holder::Terminal, k(Key::Tab, "ctrl")), Some((NextRow, Route::Pass)), "Ctrl+Tab stays the terminal's");
 }
 ```
 
@@ -8370,7 +8529,7 @@ the Mac: File (New row, Reopen closed row, Open address, Close row,
 Print…), Edit (Find…, Find Next, Find Previous, Use Selection for Find,
 after the Mac's own editing items), View (the rows pane, Downloads,
 Reload, Stop, Zoom In, Zoom Out, Actual Size), History (Back, Forward,
-Home, Clear Browsing Data…), Window (Next and Previous row) and Help
+Home, Add to Favorites (M6 T16), Clear Browsing Data…), Window (Next and Previous row) and Help
 (Settings… and Keyboard Shortcuts, Linux; the Mac's Settings… is the
 app menu's, `APP_MENU`, T9b). Linux's ☰ menu holds the same items in the same
 groups, each a section of the one menu, with no separator inside a
@@ -8395,7 +8554,7 @@ fn the_menus_are_d180s_on_each_system() {
             ("File", vec![NewRow, ReopenClosedRow, OpenAddress, CloseRow, Print]),
             ("Edit", vec![Find, FindNext, FindPrevious, UseSelectionForFind]),
             ("View", vec![ToggleRows, ShowDownloads, Reload, Stop, ZoomIn, ZoomOut, ActualSize]),
-            ("History", vec![Back, Forward, Home, ClearBrowsingData]),
+            ("History", vec![Back, Forward, Home, ToggleFavorite, ClearBrowsingData]),
             ("Window", vec![NextRow, PreviousRow]),
             ("Help", vec![KeyboardShortcuts]),
         ]
@@ -8406,7 +8565,7 @@ fn the_menus_are_d180s_on_each_system() {
             ("File", vec![NewRow, ReopenClosedRow, OpenAddress, CloseRow, Print]),
             ("Edit", vec![Find, FindNext, FindPrevious]),
             ("View", vec![ToggleRows, ShowDownloads, Reload, Stop, ZoomIn, ZoomOut, ActualSize]),
-            ("History", vec![Back, Forward, Home, ClearBrowsingData]),
+            ("History", vec![Back, Forward, Home, ToggleFavorite, ClearBrowsingData]),
             ("Window", vec![NextRow, PreviousRow]),
             ("Help", vec![Settings, KeyboardShortcuts]),
         ]
@@ -8487,6 +8646,9 @@ fn a_key_is_written_as_each_system_writes_it() {
     ] {
         assert_eq!(label(System::Mac, command).as_deref(), Some(want), "Mac {command:?}");
     }
+    assert_eq!(key_label(System::Linux, k(Key::PageDown, "ctrl")), "Ctrl+Page Down", "as GTK writes it");
+    assert_eq!(key_label(System::Linux, k(Key::PageUp, "ctrl")), "Ctrl+Page Up");
+    assert_eq!(key_label(System::Mac, k(Key::PageDown, "ctrl")), "⌃⇟");
     let super_t = Chord { key: Key::Char('t'), mods: Mods { ctrl: true, shift: true, alt: true, command: true } };
     assert_eq!(key_label(System::Linux, super_t), "Ctrl+Alt+Shift+Super+T");
     assert_eq!(key_label(System::Mac, super_t), "⌃⌥⇧⌘T");
@@ -8496,20 +8658,24 @@ fn a_key_is_written_as_each_system_writes_it() {
 ### The keyboard shortcuts (D180; M5 part 2 T9a)
 
 The Keyboard Shortcuts window lists Mako's keys per viewer, from the
-bindings themselves (`shortcuts`, from `chord` and `route`: no second
-list to drift), and the shell's common keys, marked as the shell's:
+bindings themselves (`shortcuts`, from `chord`, `way_out` and `routed`:
+no second list to drift), each command with every key of it that
+reaches the browser there, joined by "or", and the shell's common keys,
+marked as the shell's:
 
 - web pages and PDFs: every command with a key, in `Command::ALL`'s
-  order, each marked where a page may use the key first
-  (`page_first`, `Route::AfterPage`);
+  order, with its way out too where it has one (Next row is Ctrl+Tab or
+  Ctrl+Page Down on Linux), each marked where a page may use the key
+  first (`page_first`, `Route::AfterPage`);
 - the launcher: the keys that reach the browser there (Settings… first,
   in `Command::ALL`'s order), but those that act
   on a web page only (Reload, Stop, Back, Forward, Print, find and zoom);
   Home among them, which opens home there while home is an address;
 - a terminal: the keys that reach the browser while it is active, which on
-  Linux is none (every key is the terminal's, D166), and on the Mac all
-  but Next and Previous row (⌃Tab is the terminal's there) and those
-  acting on a web page;
+  Linux is the way out alone, Ctrl+Page Down and Ctrl+Page Up (every
+  other key is the terminal's, D166, G33), and on the Mac all but Next
+  and Previous row (⌃Tab is the terminal's there) and those acting on a
+  web page;
 - the shell's: Ctrl+C, Ctrl+D, Ctrl+Z, Ctrl+L, Ctrl+R and Tab at least,
   written as the system writes keys.
 
@@ -8525,8 +8691,11 @@ fn the_shortcuts_list_every_key_from_the_bindings() {
         let s = shortcuts(system);
         let viewers: Vec<&str> = s.viewers.iter().map(|g| g.viewer).collect();
         assert_eq!(viewers, ["page", "launcher", "terminal"], "{system:?}");
-        let want: Vec<(Command, String)> =
-            Command::ALL.into_iter().filter_map(|c| chord(system, c).map(|k| (c, key_label(system, k)))).collect();
+        let label = |c| {
+            let keys: Vec<String> = [chord(system, c), way_out(system, c)].into_iter().flatten().map(|k| key_label(system, k)).collect();
+            (!keys.is_empty()).then(|| keys.join(" or "))
+        };
+        let want: Vec<(Command, String)> = Command::ALL.into_iter().filter_map(|c| label(c).map(|k| (c, k))).collect();
         let got: Vec<(Command, String)> = s.viewers[0].keys.iter().map(|k| (k.command, k.key.clone())).collect();
         assert_eq!(got, want, "{system:?}: every bound key, in a page");
         for k in &s.viewers[0].keys {
@@ -8537,7 +8706,14 @@ fn the_shortcuts_list_every_key_from_the_bindings() {
         assert_eq!(launcher, [Settings, NewRow, ReopenClosedRow, OpenAddress, CloseRow, ToggleRows, ShowDownloads, Home, NextRow, PreviousRow], "{system:?}");
         let terminal: Vec<Command> = s.viewers[2].keys.iter().map(|k| k.command).collect();
         match system {
-            System::Linux => assert!(terminal.is_empty(), "every key is the terminal's (D166)"),
+            System::Linux => {
+                assert_eq!(terminal, [NextRow, PreviousRow], "every other key is the terminal's (D166, G33)");
+                let keys: Vec<&str> = s.viewers[2].keys.iter().map(|k| k.key.as_str()).collect();
+                assert_eq!(keys, ["Ctrl+Page Down", "Ctrl+Page Up"], "the way out alone, not Ctrl+Tab");
+                assert!(s.viewers[2].note.contains("Ctrl+Page Down"), "{}", s.viewers[2].note);
+                let page = s.viewers[0].keys.iter().find(|k| k.command == NextRow).map(|k| k.key.as_str());
+                assert_eq!(page, Some("Ctrl+Tab or Ctrl+Page Down"));
+            }
             System::Mac => assert_eq!(terminal, [Settings, NewRow, ReopenClosedRow, OpenAddress, CloseRow, ToggleRows, ShowDownloads, Home]),
         }
         let ctrl = |c: char| key_label(system, Chord { key: Key::Char(c), mods: Mods { ctrl: true, ..Mods::default() } });
@@ -8556,9 +8732,10 @@ One rule says which commands can act on each kind of viewer at all
 (`Command::acts_on`), and both the menus' greying and the Keyboard
 Shortcuts window's lists come from it (T9a's review, round 1: the
 shortcuts had filters of their own): a command that can't act on the
-launcher or a terminal is greyed while it is active, whatever else holds,
+launcher or a terminal is greyed while it is active, whatever else holds
+(Add to Favorites, M6 T16, acts on a web page only),
 and a viewer's shortcuts are exactly the commands with a key that reaches
-the browser there (`route`) and that can act on it. On the launcher,
+the browser there (`routed`) and that can act on it. On the launcher,
 not what acts on a web page only (Home can: with an address as home it
 opens it there, `can_go_home`); on a terminal, nothing
 acting on a web page only, and on the Mac not Next or Previous row
@@ -8569,7 +8746,9 @@ the rule changes.
 #[test]
 fn the_greying_and_the_shortcuts_follow_one_rule() {
     use Command::*;
-    let web = [Reload, Stop, Back, Forward, Print, Find, FindNext, FindPrevious, UseSelectionForFind, ZoomIn, ZoomOut, ActualSize];
+    let web = [
+        Reload, Stop, Back, Forward, Print, Find, FindNext, FindPrevious, UseSelectionForFind, ZoomIn, ZoomOut, ActualSize, ToggleFavorite,
+    ];
     for system in [System::Linux, System::Mac] {
         for c in Command::ALL {
             assert!(c.acts_on(system, Viewer::Page), "{system:?} {c:?}: everything can act on a web page");
@@ -8582,7 +8761,13 @@ fn the_greying_and_the_shortcuts_follow_one_rule() {
             let got: Vec<Command> = s.viewers[group].keys.iter().map(|k| k.command).collect();
             let want: Vec<Command> = Command::ALL
                 .into_iter()
-                .filter(|&c| chord(system, c).is_some() && route(system, holder, c) != Route::Pass && c.acts_on(system, viewer))
+                .filter(|&c| {
+                    let reaches = [chord(system, c), way_out(system, c)]
+                        .into_iter()
+                        .flatten()
+                        .any(|k| routed(system, holder, k).is_some_and(|(_, r)| r != Route::Pass));
+                    reaches && c.acts_on(system, viewer)
+                })
                 .collect();
             assert_eq!(got, want, "{system:?} {viewer:?}");
         }
@@ -8687,7 +8872,7 @@ view under it moves.
 #[test]
 fn the_menu_drops_from_its_button_and_the_panels_over_the_page() {
     assert_eq!(BUTTON_STEP, 38, "a 34 px button and the bar's 4 px gap (index.html)");
-    assert_eq!(menu_height(System::Linux), 2 * MENU_PADDING + 23 * MENU_ROW + 5 * MENU_SEPARATOR, "23 items in 6 sections");
+    assert_eq!(menu_height(System::Linux), 2 * MENU_PADDING + 24 * MENU_ROW + 5 * MENU_SEPARATOR, "24 items in 6 sections");
     let menu = |w: u32, h: u32| Rect {
         x: w - DOWNLOADS_INSET - MENU_WIDTH,
         y: BAR_HEIGHT,
@@ -8823,7 +9008,9 @@ An item is greyed where it doesn't apply to the active viewer (D180),
 judged from the bar's state last sent, which says what the active viewer
 is: Reload for a web page (or a failed load's error page), Back and
 Forward where the page can go, Stop while it loads; none of the four for
-a terminal or the launcher, or with nothing shown; Close row and Home
+a terminal or the launcher, or with nothing shown; Add to Favorites
+where the star applies (M6 T16: a web page that can be starred, not its
+error page); Close row and Home
 only with something shown, and Home not on the launcher; Reopen only
 with a page to reopen; Next and Previous only with a row to go to (a
 collapsed section's rows don't count from outside it), and, on the Mac, not in a terminal (whose key they are then); New row, Open
@@ -8844,7 +9031,7 @@ fn an_item_is_greyed_where_it_does_not_apply() {
     let page_only = [Print, Find, FindNext, FindPrevious, UseSelectionForFind, ZoomIn, ZoomOut];
     assert_eq!(
         on,
-        always.iter().copied().chain([CloseRow, Home, Reload, Back, NextRow, PreviousRow]).chain(page_only).collect(),
+        always.iter().copied().chain([CloseRow, Home, Reload, Back, NextRow, PreviousRow, ToggleFavorite]).chain(page_only).collect(),
         "a web page: Actual Size is greyed at actual size"
     );
     ui.bar(BarPage { url: "https://p2.example/".into(), loading: true, can_go_forward: true, ..BarPage::default() }, false, "");
@@ -8853,6 +9040,7 @@ fn an_item_is_greyed_where_it_does_not_apply() {
     ui.bar(BarPage { url: "https://p2.example/".into(), refused: true, can_reload: true, can_go_back: true, ..BarPage::default() }, false, "");
     let on = enabled(&ui, System::Linux);
     assert!(on.contains(&Reload) && on.contains(&Back) && !on.contains(&Stop), "a failed load's error page: {on:?}");
+    assert!(!on.contains(&ToggleFavorite), "nothing to star on an error page");
     ui.bar(BarPage { url: "https://p2.example/".into(), refused: true, ..BarPage::default() }, false, "");
     assert!(!enabled(&ui, System::Linux).contains(&Reload), "a refused address's error page");
 
@@ -9834,5 +10022,367 @@ fn the_settings_pages_messages_are_its_own() {
     }
     let huge = format!(r#"{{"type":"home","address":"{}"}}"#, "a".repeat(MAX_MESSAGE_BYTES));
     assert_eq!(parse_settings(&huge), None, "over the size limit");
+}
+```
+
+## The favorites (M6 T16)
+
+These check the favorites (`ui.md`, "The favorites"): which addresses can
+be starred and how one is matched, the list's add, remove and toggle,
+the file's text, its reading and saving, a damaged file set aside, the
+star's state in the bar, the star's toggle on the shown page, the menu
+item, and the launcher's messages. `favorites_folder` is a folder of its
+own for one test's file, as `settings_folder` is.
+
+```rust
+fn favorites_folder(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("mako-favorites-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+```
+
+### Which addresses can be starred
+
+A web page's `http:` or `https:` address and a local file's `file:` one
+can be starred, in the URL parser's standard form with the fragment
+taken off, the query kept; `data:`, `blob:`, `about:blank`,
+`javascript:`, text that isn't an address, and one longer than
+`MAX_URL` can't. This fails if a page and a place in it are two
+favorites, if two queries are one, or if an address that can't be opened
+again as the user's can be starred.
+
+```rust
+#[test]
+fn only_web_pages_and_local_files_can_be_starred_without_their_fragment() {
+    assert_eq!(favorite_address("https://example.com/a#part").as_deref(), Some("https://example.com/a"));
+    assert_eq!(favorite_address("https://EXAMPLE.com").as_deref(), Some("https://example.com/"), "the standard form");
+    assert_eq!(favorite_address("http://localhost:8080/x?q=1#f").as_deref(), Some("http://localhost:8080/x?q=1"));
+    assert_eq!(favorite_address("file:///tmp/a.html#top").as_deref(), Some("file:///tmp/a.html"));
+    assert_ne!(favorite_address("https://example.com/?q=1"), favorite_address("https://example.com/?q=2"));
+    let long = format!("https://example.com/{}", "a".repeat(MAX_URL));
+    for refused in ["data:text/html,hi", "blob:https://example.com/1", "about:blank", "about:", "javascript:alert(1)", "", "hello", &long] {
+        assert_eq!(favorite_address(refused), None, "{refused:.60}");
+    }
+}
+```
+
+### The list
+
+`add` stars an address at the end, once, with the page's title as
+the rows bound one; `contains` and `remove` find it by its starred form,
+so the same page with a fragment is it; `toggle` stars what isn't and
+unstars what is, and leaves the list as it is for an address that can't
+be starred. The title kept is the one given when starred. This fails if
+an address can be in the list twice, if the fragment matters, or if a
+refused address changes the list.
+
+```rust
+#[test]
+fn favorites_are_added_removed_and_toggled_by_their_address() {
+    let mut f = Favorites::default();
+    assert!(f.add("https://a.example/page#top", "  A page  "));
+    assert!(!f.add("https://a.example/page", "Again"), "once only");
+    assert!(f.add("file:///tmp/b.html", ""));
+    assert_eq!(
+        f.list(),
+        [
+            Favorite { url: "https://a.example/page".into(), title: "A page".into() },
+            Favorite { url: "file:///tmp/b.html".into(), title: String::new() },
+        ],
+        "in the order starred, the title bounded as the rows bound one"
+    );
+    assert!(f.contains("https://a.example/page#elsewhere"));
+    assert!(!f.contains("https://a.example/other"));
+    assert!(!f.contains("data:text/html,x"));
+    assert!(f.remove("https://a.example/page#x"));
+    assert!(!f.remove("https://a.example/page"), "gone already");
+    assert_eq!(f.toggle("https://c.example/", "C"), Some(true));
+    assert_eq!(f.toggle("https://c.example/#again", "C"), Some(false));
+    assert_eq!(f.toggle("about:blank", "Blank"), None);
+    assert!(!f.add("data:text/html,x", "x"));
+    assert_eq!(f.list().len(), 1, "only the local file is left");
+    let long = "x".repeat(MAX_TITLE_CHARS + 50);
+    assert!(f.add("https://d.example/", &long));
+    assert_eq!(f.list()[1].title.chars().count(), MAX_TITLE_CHARS);
+}
+```
+
+### The file's text
+
+The list is written as its version and one `[[favorite]]` table each,
+in order, and read back as it was; an empty list is the version alone.
+This fails if the round trip loses a favorite, its title or its place.
+
+```rust
+#[test]
+fn the_favorites_file_round_trips() {
+    let mut f = Favorites::default();
+    assert_eq!(Favorites::from_toml(&f.to_toml()), Ok(Favorites::default()));
+    assert_eq!(f.to_toml().trim(), "version = 1");
+    f.add("https://b.example/", "B \"quoted\"");
+    f.add("https://a.example/", "A");
+    let text = f.to_toml();
+    assert!(text.starts_with("version = 1\n"), "{text}");
+    assert_eq!(text.matches("[[favorite]]").count(), 2, "{text}");
+    assert!(text.find("b.example").unwrap() < text.find("a.example").unwrap(), "in the list's order");
+    assert_eq!(Favorites::from_toml(&text), Ok(f));
+}
+```
+
+A file is damaged, whole, when it isn't TOML, has no version or another
+version, a key the format doesn't have (at the top or in a favorite), a
+favorite missing its title, an address that can't be starred or isn't in
+its starred form, or one address twice. This fails if a file edited by
+hand to hold a `javascript:` address, or anything else the list can't
+hold, is read.
+
+```rust
+#[test]
+fn a_favorites_file_the_list_cant_hold_is_damaged() {
+    let fav = |url: &str| format!("version = 1\n[[favorite]]\nurl = \"{url}\"\ntitle = \"t\"\n");
+    assert!(Favorites::from_toml(&fav("https://a.example/")).is_ok(), "control");
+    for bad in [
+        "not toml [".to_string(),
+        "[[favorite]]\nurl = \"https://a.example/\"\ntitle = \"\"\n".to_string(),
+        "version = 2\n".to_string(),
+        "version = 1\nextra = 1\n".to_string(),
+        "version = 1\n[[favorite]]\nurl = \"https://a.example/\"\ntitle = \"\"\norder = 1\n".to_string(),
+        "version = 1\n[[favorite]]\nurl = \"https://a.example/\"\n".to_string(),
+        fav("javascript:alert(1)"),
+        fav("data:text/html,x"),
+        fav("https://a.example/#frag"),
+        fav("https://A.example"),
+        format!("{}[[favorite]]\nurl = \"https://a.example/\"\ntitle = \"again\"\n", fav("https://a.example/")),
+    ] {
+        assert!(Favorites::from_toml(&bad).is_err(), "{bad}");
+    }
+}
+```
+
+### Reading and saving the file
+
+No file is no favorites, and reading writes nothing; a change is
+written, atomically, with no temporary file left, and read back the same
+at the next launch; an unchanged list isn't written again. This fails if
+a missing file is taken as damaged, or the list isn't kept.
+
+```rust
+#[test]
+fn the_favorites_file_is_written_on_a_change_and_read_back() {
+    let dir = favorites_folder("saved");
+    let (mut file, mut f, aside) = FavoritesFile::read(&dir);
+    assert!(aside.is_none() && f.list().is_empty());
+    assert!(!dir.join("favorites.toml").exists(), "reading writes nothing");
+    assert!(matches!(file.save(&f), Saved::Written), "the first save writes the empty list");
+    assert!(matches!(file.save(&f), Saved::Unchanged));
+    f.add("https://a.example/", "A");
+    assert!(matches!(file.save(&f), Saved::Written));
+    assert!(matches!(file.save(&f), Saved::Unchanged));
+    let (_, again, aside) = FavoritesFile::read(&dir);
+    assert!(aside.is_none());
+    assert_eq!(again, f);
+    let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert_eq!(left, ["favorites.toml"], "no temporary file is left");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+```
+
+A damaged file is set aside as the navigator's is (D31): renamed
+`favorites.toml.damaged-<stamp>`, kept whole, the list empty, and a
+notice for the pane naming why and where it was kept; a save then writes
+a new file beside it. One that can't be read at all (a folder in its
+place) is set aside too. This fails if a damaged file is lost or written
+over.
+
+```rust
+#[test]
+fn a_damaged_favorites_file_is_kept_aside() {
+    let dir = favorites_folder("damaged");
+    let damaged = "version = 1\n[[favorite]]\nurl = \"javascript:alert(1)\"\ntitle = \"x\"\n";
+    std::fs::write(dir.join("favorites.toml"), damaged).unwrap();
+    let (mut file, mut f, aside) = FavoritesFile::read(&dir);
+    let aside = aside.expect("set aside");
+    assert!(aside.saving && f.list().is_empty());
+    assert!(aside.notice.contains("favorites couldn't be read") && aside.notice.contains("favorites.toml.damaged-"), "{}", aside.notice);
+    assert_eq!(std::fs::read_to_string(&aside.kept).unwrap(), damaged, "kept whole");
+    assert!(!dir.join("favorites.toml").exists());
+    f.add("https://a.example/", "A");
+    assert!(matches!(file.save(&f), Saved::Written));
+    assert_eq!(std::fs::read_to_string(&aside.kept).unwrap(), damaged, "never written over");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let dir = favorites_folder("folder");
+    std::fs::create_dir(dir.join("favorites.toml")).unwrap();
+    let (_, f, aside) = FavoritesFile::read(&dir);
+    let aside = aside.expect("a folder in its place is set aside too");
+    assert!(aside.kept.is_dir() && f.list().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+```
+
+### The star in the bar
+
+The star applies (`starrable`) only where the active viewer is a web
+page whose address, as the navigator holds it, can be starred, while the
+bar shows an address: not with nothing shown, a terminal, the launcher,
+the settings page, an error page over a page, or a `data:` or
+`about:blank` page; and it is filled (`starred`) when that address,
+fragment or not, is a favorite. This fails if the star can be pressed
+where it does nothing, or shows the wrong state.
+
+```rust
+#[test]
+fn the_star_applies_to_a_web_page_and_shows_whether_it_is_a_favorite() {
+    let shown = |ui: &mut Ui, url: &str| {
+        assert!(ui.rows.set_url("p2", url) || ui.rows.page("p2").is_some_and(|p| p.url == url));
+        let s = ui.bar(BarPage { url: url.into(), ..BarPage::default() }, false, "").unwrap();
+        (s.starrable, s.starred)
+    };
+    let star = |s: ChromeState| (s.starrable, s.starred);
+    let mut ui = sample_ui();
+    assert_eq!(star(ui.bar(BarPage::default(), false, "").unwrap()), (false, false), "nothing shown");
+    assert!(ui.rows.select("r4"));
+    assert_eq!(shown(&mut ui, "https://p2.example/a#x"), (true, false));
+    ui.favorites.add("https://p2.example/a", "P2");
+    assert_eq!(shown(&mut ui, "https://p2.example/a#y"), (true, true), "the fragment is ignored");
+    assert_eq!(shown(&mut ui, "file:///tmp/x.html"), (true, false), "a local file");
+    for url in ["data:text/html,x", "about:blank"] {
+        assert_eq!(shown(&mut ui, url), (false, false), "{url}");
+    }
+    assert!(ui.rows.set_url("p2", "https://p2.example/a"));
+    assert_eq!(star(ui.bar(BarPage::default(), false, "").unwrap()), (false, false), "the bar shows no address");
+    let refused = BarPage { url: "https://p2.example/a".into(), refused: true, can_reload: true, ..BarPage::default() };
+    assert_eq!(star(ui.bar(refused, false, "").unwrap()), (false, false), "an error page");
+    assert!(ui.rows.select("r1"));
+    assert_eq!(star(ui.bar(BarPage { folder: "~".into(), ..BarPage::default() }, false, "").unwrap()), (false, false), "a terminal");
+    ui.rows.new_launcher();
+    assert_eq!(star(ui.bar(BarPage::default(), false, "").unwrap()), (false, false), "the launcher");
+    ui.rows.open_settings();
+    assert_eq!(star(ui.bar(BarPage::default(), false, "").unwrap()), (false, false), "the settings page");
+}
+```
+
+The star's toggle (`Ui::toggle_favorite`) stars the focused page's
+address with the title it reported at that address, and unstars it the
+second time; where the bar said the star doesn't apply it changes
+nothing. The menu item applies where the star does and says what it will
+do. Right after a navigation, before the new page has reported its
+title, the old page's title is not taken: the favorite has none (M6
+T16's review); a change of fragment alone keeps the title. This fails if
+the toggle stars an address with another page's title, or the item
+disagrees with the star.
+
+```rust
+#[test]
+fn the_toggle_stars_the_focused_page_with_its_own_title() {
+    let mut ui = sample_ui();
+    assert_eq!(ui.toggle_favorite(), None, "nothing sent to the bar yet");
+    assert!(ui.rows.select("r4"));
+    assert!(ui.rows.set_url("p2", "https://p2.example/a#x"));
+    assert!(ui.rows.set_title("p2", "Page A"));
+    ui.title_seen("p2");
+    ui.bar(BarPage { url: "https://p2.example/a#x".into(), ..BarPage::default() }, false, "");
+    let item = |ui: &Ui| items(ui, System::Mac)[&Command::ToggleFavorite].clone();
+    assert!(item(&ui).enabled);
+    assert_eq!(item(&ui).title, "Add to Favorites");
+    assert_eq!(ui.toggle_favorite(), Some(("https://p2.example/a".to_string(), true)));
+    assert_eq!(ui.favorites.list(), [Favorite { url: "https://p2.example/a".into(), title: "Page A".into() }]);
+    ui.bar(BarPage { url: "https://p2.example/a#x".into(), ..BarPage::default() }, false, "");
+    assert_eq!(item(&ui).title, "Remove from Favorites");
+    assert_eq!(ui.toggle_favorite(), Some(("https://p2.example/a".to_string(), false)));
+    assert!(ui.favorites.list().is_empty());
+
+    assert!(ui.rows.set_url("p2", "https://p2.example/a#elsewhere"));
+    ui.bar(BarPage { url: "https://p2.example/a#elsewhere".into(), ..BarPage::default() }, false, "");
+    assert_eq!(ui.toggle_favorite(), Some(("https://p2.example/a".to_string(), true)));
+    assert_eq!(ui.favorites.list()[0].title, "Page A", "a fragment's change keeps the title");
+    assert!(ui.favorites.remove("https://p2.example/a"));
+
+    assert!(ui.rows.set_url("p2", "https://p2.example/b"));
+    ui.bar(BarPage { url: "https://p2.example/b".into(), ..BarPage::default() }, false, "");
+    assert_eq!(ui.toggle_favorite(), Some(("https://p2.example/b".to_string(), true)));
+    assert_eq!(
+        ui.favorites.list(),
+        [Favorite { url: "https://p2.example/b".into(), title: String::new() }],
+        "page A's title is not page B's"
+    );
+    ui.title_seen("p2");
+    assert!(ui.favorites.remove("https://p2.example/b"));
+    ui.bar(BarPage { url: "https://p2.example/b".into(), ..BarPage::default() }, false, "");
+    assert_eq!(ui.toggle_favorite(), Some(("https://p2.example/b".to_string(), true)));
+    assert_eq!(ui.favorites.list()[0].title, "Page A", "the title reported at b is taken (the same text here)");
+
+    assert!(ui.rows.select("r1"));
+    ui.bar(BarPage { folder: "~".into(), ..BarPage::default() }, false, "");
+    assert!(!item(&ui).enabled, "greyed on a terminal");
+    assert_eq!(ui.toggle_favorite(), None, "and does nothing there");
+}
+```
+
+A launcher's ask is done only for an address in the list
+(`Ui::favorite_asked`): opening one answers it, removing one takes it
+off; an address not in the list, though well formed (it passed
+`parse_launcher`), opens nothing and removes nothing. The launcher's
+state is the list. This fails if a launcher can open or change anything
+outside the list.
+
+```rust
+#[test]
+fn a_launcher_acts_only_on_a_favorite_in_the_list() {
+    let mut ui = sample_ui();
+    ui.favorites.add("https://a.example/", "A");
+    let open = |url: &str| LauncherMessage::OpenFavorite { url: url.into() };
+    let remove = |url: &str| LauncherMessage::RemoveFavorite { url: url.into() };
+    assert_eq!(ui.favorite_asked(&open("https://b.example/")), None);
+    assert_eq!(ui.favorite_asked(&remove("https://b.example/")), None);
+    assert_eq!(ui.favorites.list().len(), 1, "nothing removed");
+    assert_eq!(ui.favorite_asked(&LauncherMessage::Terminal {}), None);
+    assert_eq!(ui.favorite_asked(&open("https://a.example/")), Some(Asked::Open("https://a.example/".into())));
+    assert_eq!(ui.launcher(), LauncherState { favorites: vec![Favorite { url: "https://a.example/".into(), title: "A".into() }] });
+    assert_eq!(ui.favorite_asked(&remove("https://a.example/")), Some(Asked::Removed));
+    assert!(ui.favorites.list().is_empty());
+    assert_eq!(ui.favorite_asked(&open("https://a.example/")), None, "gone, so not opened");
+}
+```
+
+### The messages
+
+The bar's star sends `toggle-favorite`, naming nothing. The launcher may
+ask to open or remove a favorite by its address, which must be one the
+list could hold, in its starred form: not a `javascript:` or `data:`
+address, not one with a fragment, not text, and with no other field.
+Neither the bar nor the pane can send the launcher's. This fails if a
+message can carry an address the list can't hold, or a field beside it.
+
+```rust
+#[test]
+fn the_favorites_messages_are_closed_and_their_addresses_checked() {
+    assert_eq!(parse(r#"{"type":"toggle-favorite"}"#), Some(ChromeMessage::ToggleFavorite {}));
+    assert_eq!(parse(r#"{"type":"toggle-favorite","url":"https://a.example/"}"#), None, "it names nothing");
+    let url = "https://a.example/";
+    assert_eq!(
+        parse_launcher(r#"{"type":"open-favorite","url":"https://a.example/"}"#),
+        Some(LauncherMessage::OpenFavorite { url: url.into() })
+    );
+    assert_eq!(
+        parse_launcher(r#"{"type":"remove-favorite","url":"https://a.example/"}"#),
+        Some(LauncherMessage::RemoveFavorite { url: url.into() })
+    );
+    for raw in [
+        r#"{"type":"open-favorite","url":"javascript:alert(1)"}"#,
+        r#"{"type":"open-favorite","url":"data:text/html,x"}"#,
+        r#"{"type":"open-favorite","url":"https://a.example/#f"}"#,
+        r#"{"type":"open-favorite","url":"a.example"}"#,
+        r#"{"type":"open-favorite"}"#,
+        r#"{"type":"open-favorite","url":1}"#,
+        r#"{"type":"open-favorite","url":"https://a.example/","row":"e1"}"#,
+        r#"{"type":"remove-favorite","url":"about:blank"}"#,
+    ] {
+        assert_eq!(parse_launcher(raw), None, "{raw}");
+    }
+    assert_eq!(parse(r#"{"type":"open-favorite","url":"https://a.example/"}"#), None, "not the bar's");
+    assert_eq!(parse_pane(r#"{"type":"remove-favorite","url":"https://a.example/"}"#), None, "not the pane's");
 }
 ```

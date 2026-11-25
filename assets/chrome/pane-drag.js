@@ -26,8 +26,17 @@
 //   ["key-click", point] Enter pressed on what is there and the click it
 //                       makes there (a button activated by the keyboard).
 //   ["escape"]          Escape pressed.
+//   ["key", name]       the key `name` pressed (a keydown, as "Enter",
+//                       "Escape", "F2", " ") on what has the keyboard.
+//   ["focus", point]    the element at the point given the keyboard.
+//   ["type", text]      `text` put in the field that has the keyboard, as
+//                       typing replaces what is selected there (an input
+//                       event after it).
+//   ["click", point, n] a click at the point, the n-th of a run of clicks
+//                       (2: a double-click's second), without a press.
 //   ["blur"]            the window loses the keyboard.
 //   ["update", state]   the pane is given `state` mid-drag, as Rust's push.
+//   ["edit", id]        Rust's word that section `id` is new (window.mako.edit).
 //   ["seek", rows, [dx, dy], n]  moves by (dx, dy) at a time, at most n
 //                       times, until the list is drawn as `rows` (as
 //                       logged, below); `found` says whether it was.
@@ -48,7 +57,14 @@
 //
 // What is logged for each op: `rows`, the list as drawn, each row as
 // "ROW:PAGE|PAGE" with the placeholder starred ("e4:e3|*e5"; a row being
-// dragged "*e4:e3|e5"; a new row "new:*e5"), `at` the point, `copy` the
+// dragged "*e4:e3|e5"; a new row "new:*e5"), a section's header as
+// "§SECTION" ("§e9+" collapsed, "*§e9+" the target of a drop into it,
+// "*§e9" a section dragged by its header),
+// a row in a section indented by two spaces, an empty section's hint as
+// "  (empty)", `edit`, the field a section is renamed in ({ name, value,
+// focused, selected: [start, end] }, or null), `names`, the headers'
+// names as drawn, `focus`, what has the
+// keyboard (its data-mako, or null), `at` the point, `copy` the
 // copy's box (or null), `ph` the placeholder's box, its row's box and the
 // number of pills in that row (or null), `sent`, the messages the op made
 // the pane send, each without its number, `seq`, their numbers, `busy`,
@@ -87,11 +103,20 @@
   const box = (el) => { const r = el.getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; };
   const tail = (el) => el.dataset.mako.replace(/^\S+ /, "");
   function rows() {
-    return [...list.querySelectorAll(".row")].map((r) => {
-      const star = r.classList.contains("placeholder") ? "*" : "";
-      const pills = [...r.querySelectorAll(".pill")].map((p) => (p.classList.contains("placeholder") ? "*" : "") + tail(p));
-      return `${star}${tail(r)}:${pills.join("|")}`;
-    });
+    const out = [];
+    for (const el of list.children) {
+      if (el.classList.contains("head")) {
+        const star = el.classList.contains("target") || el.classList.contains("placeholder") ? "*" : "";
+        out.push(`${star}§${tail(el)}${el.classList.contains("collapsed") ? "+" : ""}`);
+      } else if (el.classList.contains("row")) {
+        const star = el.classList.contains("placeholder") ? "*" : "";
+        const pills = [...el.querySelectorAll(".pill")].map((p) => (p.classList.contains("placeholder") ? "*" : "") + tail(p));
+        out.push(`${el.classList.contains("in") ? "  " : ""}${star}${tail(el)}:${pills.join("|")}`);
+      } else if (el.classList.contains("end") && el.textContent) {
+        out.push("  (empty)");
+      }
+    }
+    return out;
   }
   function drawn() {
     return [...list.querySelectorAll(".row")].map((r) => ({
@@ -118,7 +143,7 @@
   function reset() {
     for (const el of document.querySelectorAll("style[data-pane-drag]")) el.remove();
     window.dispatchEvent(new PointerEvent("pointercancel", { pointerId: 1, isPrimary: true }));
-    window.mako.update({ ...STATE, rows: [], handled: Number.MAX_SAFE_INTEGER });
+    window.mako.update({ ...STATE, rows: [], sections: [], handled: Number.MAX_SAFE_INTEGER });
     window.mako.update(STATE);
   }
   function op(o) {
@@ -161,12 +186,35 @@
       }
     } else if (kind === "cancel") {
       fire("pointercancel", here, 0);
+    } else if (kind === "key") {
+      (document.activeElement || document.body).dispatchEvent(new KeyboardEvent("keydown", { key: arg, bubbles: true, cancelable: true }));
+    } else if (kind === "focus") {
+      at = point(arg);
+      const el = at && document.elementFromPoint(at[0], at[1]);
+      const f = el && el.closest("[tabindex], button, input");
+      if (f) f.focus();
+    } else if (kind === "type") {
+      const el = document.activeElement;
+      if (el && el.tagName === "INPUT") {
+        el.setRangeText(arg, el.selectionStart, el.selectionEnd, "end");
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    } else if (kind === "click") {
+      at = point(arg);
+      if (at) {
+        here = at;
+        const el = document.elementFromPoint(at[0], at[1]) || document.body;
+        el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, composed: true, clientX: at[0], clientY: at[1],
+                                                   detail: extra || 1, view: window }));
+      }
     } else if (kind === "escape") {
       (document.activeElement || document.body).dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
     } else if (kind === "blur") {
       window.dispatchEvent(new FocusEvent("blur"));
     } else if (kind === "update") {
       window.mako.update(arg);
+    } else if (kind === "edit") {
+      window.mako.edit(arg);
     } else if (kind === "style") {
       const st = document.createElement("style");
       st.dataset.paneDrag = "";
@@ -175,9 +223,14 @@
     }
     const copy = document.querySelector(".copy");
     const ph = list.querySelector(".placeholder");
-    const phRow = ph && (ph.classList.contains("row") ? ph : ph.closest(".row"));
+    const phRow = ph && (ph.classList.contains("row") || ph.classList.contains("head") ? ph : ph.closest(".row"));
     const e = errors.splice(0);
-    return { op: kind, at, rows: rows(), ...(kind === "seek" ? { found: JSON.stringify(rows()) === JSON.stringify(arg) } : {}), copy: copy ? box(copy) : null,
+    const input = list.querySelector("input");
+    const edit = input && { name: input.dataset.mako, value: input.value, focused: input === document.activeElement,
+                            selected: [input.selectionStart, input.selectionEnd] };
+    const active = document.activeElement;
+    const names = [...list.querySelectorAll(".head .name")].map((n) => n.textContent);
+    return { op: kind, at, rows: rows(), edit, names, focus: (active && active.dataset && active.dataset.mako) || null, ...(kind === "seek" ? { found: JSON.stringify(rows()) === JSON.stringify(arg) } : {}), copy: copy ? box(copy) : null,
              ph: ph ? { box: box(ph), row: box(phRow), n: phRow.querySelectorAll(".pill").length } : null, sent: sent.slice(n), seq: seqs.slice(n),
              lb: [list.getBoundingClientRect().left + list.clientLeft, list.getBoundingClientRect().left + list.clientLeft + list.clientWidth],
              busy: list.getAttribute("aria-busy") === "true", ...(e.length ? { errors: e } : {}),
