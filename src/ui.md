@@ -85,14 +85,16 @@ The rules it implements:
 - **Rows.** A row holds one to three pages (`MAX_PAGES`), never none and
   never more. Its pages are in order, and first in the row is leftmost on
   screen (D37, D177). A row keeps the places of its dividers, the split of
-  its pages (`dividers`), until its pages change.
+  its pages (`dividers`), until its pages change or the browser quits: the
+  split is kept in memory, shown again when the row is, and never saved,
+  so every row starts evenly split after a restart (D39 as the Human ruled
+  it on 2026-11-24).
 - **Selection.** At most one row is selected and shown. A new navigator has
-  none selected: the empty view (D54). One read from the file has the
-  file's selection and focus, so a relaunch shows what was shown at quit
-  (D54 as the Human's ruling of 2026-11-24 changed it: nothing changes
-  over a restart but the pages reloading); with no selection in the file,
-  or one naming a row that isn't there, it has none, and the empty view
-  shows.
+  none selected: the empty view (D54), where main shows the launcher. So
+  does one read from the file: every launch starts at the launcher with
+  nothing loaded, and every row as it was but none selected (D54 as the
+  Human ruled it on 2026-11-24). The selection is never saved, so nothing
+  records which row the user was in.
 - **Focus.** The focus is a place in the selected row, the page clicked
   last; a click past the row's last page focuses the last, so a single
   page is the whole row and its focus is the first place. Selecting
@@ -100,7 +102,8 @@ The rules it implements:
   selected row, or into it, takes the focus (D179). A page leaving the
   selected row, by a move or a close, leaves the focus on its page if
   that is still there, and otherwise on the page now at its place, or on
-  the last. The focus is saved with the selection (D38 as M6 changed it).
+  the last. The focus is the selected row's only, so it isn't saved
+  either.
 - **New.** New makes a launcher in a new loose row after the last loose
   row, selects it, and focuses it (D118). The launcher is a page of the
   launcher's kind, with no address; from it the user makes the row a terminal, or types an address in
@@ -227,8 +230,9 @@ page, in order.
 
 `dividers` is the row's split, as `Content::Split` lays it out: each
 divider's place, left to right, as its share of the width the pages
-share, one fewer than the pages. Empty is the even split (D39, D177), and
-is left out of the file. A drag of a divider sets it (`set_split`), and any
+share, one fewer than the pages. Empty is the even split (D39, D177). It
+lives only in memory, never in the file (D39 as the Human ruled it on
+2026-11-24: kept until a restart, not over it). A drag of a divider sets it (`set_split`), and any
 change to the row's pages (one joining, leaving, or moving within it)
 evens it again, since a split is the shares of the pages it was dragged
 for; a page changing its kind or address in its place keeps it. `split`
@@ -240,7 +244,7 @@ none.
 #[serde(deny_unknown_fields)]
 pub struct Row {
     pub id: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip)]
     pub dividers: Vec<f64>,
     #[serde(rename = "page")]
     pub pages: Vec<Page>,
@@ -703,10 +707,7 @@ for nothing. `click` moves the focus to the place clicked; `refocus`
 then brings a place past the row's last page back to the last, so a click
 the row has no page for leaves nothing behind to decide the focus later.
 A row in a collapsed section can be selected; collapsing a section leaves
-the selection where it is. `select_none` selects nothing, the empty view:
-the test hooks' start address uses it at launch, so that it makes a row
-of its own whatever the file selected (`main.md`, "Test hooks").
-`choose` is the pane's select and press (`main.md`, "Messages from the
+the selection where it is. `choose` is the pane's select and press (`main.md`, "Messages from the
 pane"): `select_page` with a page, `select` without, saying whether the
 row (or the page in it) is unknown, the selection was so already
 (`Same`: a press's release names what its press chose), or it changed.
@@ -722,10 +723,6 @@ pub enum Chosen {
 
 ```rust
 impl Navigator {
-    pub fn select_none(&mut self) {
-        self.selected = None;
-    }
-
     pub fn select(&mut self, row: &str) -> bool {
         let known = self.spot(row).is_some();
         if known {
@@ -2590,10 +2587,12 @@ page reads (`assets/chrome/index.html`).
   writes it. `folder` is empty for any other kind. The bar's kind icon
   (D176) is the terminal's when `terminal` is set, the launcher's when
   `empty_page` is, and the globe otherwise: so with nothing selected
-  (`nothing_shown`) the bar shows the globe, and so it does while an error
-  page shows (`refused`), even over a terminal or the launcher, since
-  neither flag is set then.
-- `empty_page` is set when the focused page is the launcher (D118), so the
+  (`nothing_shown`) the bar shows the launcher's, and it shows the globe
+  while an error page shows (`refused`), even over a terminal or the
+  launcher, since neither flag is set then.
+- `empty_page` is set when the focused page is the launcher (D118), or no
+  row is selected, since the empty view shows the launcher (D54 as the
+  Human ruled it on 2026-11-24; `main.md`, "The launcher"), so the
   address field asks for an address.
 - `nothing_shown` is set when no row is selected, the empty view (D54): the
   address field asks for an address, with a hint.
@@ -3455,9 +3454,10 @@ the same notice twice still shows. The address is split for display by
 - `empty_page`: the focused page is the launcher (D118), as its kind says
   (`Page::is_launcher`), whatever the view reports: a launcher has no web
   view, and a web page with no address yet (one a page opened with
-  `window.open()`) is not the launcher. The bar then opens its address
-  field, ready for typing, and main gives the bar the keyboard, so typing
-  needs no click.
+  `window.open()`) is not the launcher. It is set too with no row
+  selected, since the empty view shows the launcher (D54). The bar then
+  opens its address field, ready for typing, and main gives the bar the
+  keyboard, so typing needs no click.
 - `nothing_shown`: no row is selected, the empty view (D54). The bar then
   shows a hint instead of an address.
 
@@ -3515,7 +3515,7 @@ impl Ui {
         let state = ChromeState {
             starred: star.is_some_and(|(url, _)| self.favorites.contains(&url)),
             starrable,
-            empty_page: ours && self.rows.focused_page().is_some_and(Page::is_launcher),
+            empty_page: ours && (nothing_shown || self.rows.focused_page().is_some_and(Page::is_launcher)),
             display: display(&page.url),
             url: page.url,
             loading: page.loading,
@@ -3951,19 +3951,17 @@ impl ViewNavigator {
 ## The file
 
 The navigator is saved as `navigator.toml`, version 5 (M6, as the Human
-ruled it on 2026-11-24: nothing changes over a restart but the pages
-reloading). It holds:
+ruled it on 2026-11-24: the rows, their sections and the window are kept
+over a restart; every launch starts at the launcher, with nothing
+selected and nothing loaded, D54). It holds:
 
 - `version`, first;
-- `selected`, the selected row's id, and `focused`, the id of the page
-  that has the focus in it, each left out when there is none;
 - `pane`, whether the menu pane is open, left out while it is closed;
 - `[window]`, the window's frame (`x`, `y`, `width`, `height`, in logical
   pixels; "The window's frame", below), left out until one is known;
 - one `[[item]]` table per item of the list, in order: a loose row,
-  `kind = "row"`, or a section, `kind = "section"`. A row has its `id`,
-  its `dividers` (left out for the even split) and its pages, one to
-  three, as one `[[item.page]]` table each, in order, the first on the
+  `kind = "row"`, or a section, `kind = "section"`. A row has its `id`
+  and its pages, one to three, as one `[[item.page]]` table each, in order, the first on the
   left; a page is an `id`, a `title`, a `url` and a `kind` (`page`,
   `terminal` or `launcher`), and a web page zoomed away from the default
   has its `zoom`, the level (under "Zoom"). A section has its `id`, its `name`, whether
@@ -3973,8 +3971,6 @@ reloading). It holds:
 
 ```toml
 version = 5
-selected = "e2"
-focused = "e3"
 pane = true
 
 [window]
@@ -3986,7 +3982,6 @@ height = 800
 [[item]]
 kind = "row"
 id = "e2"
-dividers = [0.4]
 
 [[item.page]]
 id = "e1"
@@ -4017,13 +4012,22 @@ url = "http://localhost:5173/"
 kind = "page"
 ```
 
-So the file changes when the rows, the sections, the selection, the
-focus, a row's split, a page's zoom, the pane or the window's frame do,
-and only then: after a relaunch everything is as it was at quit but the
-pages, which load again (the Human's ruling of 2026-11-24). The openers
-and the pages Reopen closed row can bring back are runtime state, not
-saved; nor is what is open over the pages (the downloads panel, the
+So the file changes when the rows, the sections, a page's zoom, the
+pane or the window's frame do, and only then: after a relaunch the rows
+are as they were at quit, none selected and none loaded, and the window
+is where it was (the Human's ruling of 2026-11-24). The selection and
+the focus aren't saved (D54: nothing records where the user was), nor is
+a row's split (D39: kept until a restart, not over it); nor are the
+openers and the pages Reopen closed row can bring back, which are runtime
+state, nor what is open over the pages (the downloads panel, the
 settings panel, the find bar, a dialog).
+
+A version-5 file written before that ruling may hold `selected` and
+`focused` at the top and `dividers` in a row: they are read and ignored,
+whatever their values, so such a file opens at the launcher with every
+split even, and the next save that writes anything writes it without
+them. The version stays 5: no reader takes a file without them for
+anything but what it is, since each was optional.
 
 `pane`, `[window]` and `zoom` may each be left out: a file without them
 reads with the pane closed, no frame and every page at the default.
@@ -4036,9 +4040,8 @@ empty, which was never shown as one: a row in a folder becomes a row of
 the section of that name, the rows of one folder making one section, the
 sections in the order their folders first appear, each where its first
 row was; a row with an empty folder is a loose row. The new sections get
-new ids. Old files hold no selection, focus, split, zoom, pane or frame:
-nothing is selected, every split is even, every page is at the default
-zoom (a `zoom` an old file holds anyway, written by hand, is dropped), the
+new ids. Old files hold no zoom, pane or frame: every page is at the
+default zoom (a `zoom` an old file holds anyway, written by hand, is dropped), the
 pane is closed and the window opens at its first size.
 
 - Version 4 (D177) is version 5's rows as a flat list: one `[[row]]` table
@@ -4070,19 +4073,15 @@ The version written. Versions 1 to 4 are read too.
 pub const FORMAT_VERSION: u32 = 5;
 ```
 
-`to_toml` writes version 5, version first: the selection and focus, as
-ids, the pane and the frame, and the items. The data is strings, numbers,
-booleans and enums, so the `expect` treats a failure as a bug.
+`to_toml` writes version 5, version first: the pane and the frame, and
+the items, without their splits (`Row::dividers` isn't serialized). The
+data is strings, numbers, booleans and enums, so the `expect` treats a
+failure as a bug.
 
 ```rust
 impl Navigator {
     pub fn to_toml(&self) -> String {
-        let items = self.items.clone();
-        let place = self.focused_page().zip(self.selected());
-        let row = place.and_then(|(_, row)| items.iter().flat_map(Item::rows).find(|r| r.id == row));
-        let selected = row.map(|r| r.id.clone());
-        let focused = row.zip(place).and_then(|(r, (page, _))| r.place_of(&page.id).map(|_| page.id.clone()));
-        let file = File { version: FORMAT_VERSION, selected, focused, pane: self.pane, window: self.frame, items };
+        let file = File { version: FORMAT_VERSION, pane: self.pane, window: self.frame, items: self.items.clone() };
         toml::to_string(&file).expect("navigator serializes")
     }
 }
@@ -4096,8 +4095,7 @@ settings are the bar's settings panel now (D198), so every reader leaves
 such a page out (`ReadRow::row`, which is `without_settings` for one
 row), with a loose row it leaves empty; a section's row it leaves empty
 goes from the section, and the section stays. A row read with no pages at
-all isn't one it left empty, so it stays, for `check_rows` to refuse. A
-row that loses one has its split evened, since its pages changed. So the
+all isn't one it left empty, so it stays, for `check_rows` to refuse. So the
 file reads as if the page weren't there, rather than being damaged, and
 the next save that writes anything writes it without the page. It is
 dropped, not made a launcher in its place: a launcher would be a row the
@@ -4128,16 +4126,14 @@ of the old kind `settings` (`without_settings`). Every id must be one `valid_id`
 must hold one to three pages (`check_rows`), or the file is damaged. What
 can be put right is, rather than the file refused: an id that repeats one
 before it, of a page, a row or a section, gets a new id (`renew_ids`); a
-row's dividers that aren't one fewer than its pages, each between 0 and 1
-and in order (`good_split`), are evened; a section's name is bounded; a
+section's name is bounded; a
 zoom on a page that isn't a web page, or one outside the zoom's levels
 (`good_zoom`), is dropped; a `[window]` that isn't a frame (a key
 missing or unknown, a number of the wrong kind, a size below zero) is no
-frame (`lenient_frame`); a selection naming no row is dropped, leaving
-nothing selected (the empty view, D54), and a focus naming no page of the
-selected row is on its first page. The navigator then has the file's
-selection and focus (`restored`), its pane and its frame, as given: main
-puts the frame on a screen as it opens the window (`on_screen`).
+frame (`lenient_frame`). The navigator then has the file's pane and its
+frame, as given, and nothing selected, as a new one (D54): main puts the
+frame on a screen as it opens the window (`on_screen`), and shows the
+launcher.
 
 An older file (`from_old`) is read into rows with their folders
 (`converted`, `version_4`, `version_1`), without such a page, and
@@ -4175,9 +4171,6 @@ impl Navigator {
         check_rows(items.iter().flat_map(Item::rows))?;
         let mut n = Navigator::from_items(items);
         n.renew_ids();
-        for r in n.all_mut().filter(|r| !good_split(r)) {
-            r.dividers.clear();
-        }
         for item in &mut n.items {
             if let Item::Section(s) = item {
                 s.name = bounded_name(&s.name);
@@ -4186,7 +4179,6 @@ impl Navigator {
         for p in n.all_mut().flat_map(|r| &mut r.pages).filter(|p| !good_zoom(p)) {
             p.zoom = None;
         }
-        n.selected = n.restored(file.selected, file.focused);
         n.pane = file.pane;
         n.frame = file.window;
         continues(n)
@@ -4211,20 +4203,6 @@ impl Navigator {
         let mut n = Navigator::from_items(sectioned(rows));
         n.renew_ids();
         continues(n)
-    }
-}
-```
-
-`restored` is the selection a file names, as the navigator holds it: the
-row, if the file names one of its rows, with the focus on the focused
-page's place, if it is one of that row's, or else on its first.
-
-```rust
-impl Navigator {
-    fn restored(&self, selected: Option<String>, focused: Option<String>) -> Option<(String, usize)> {
-        let r = self.row(self.spot(&selected?)?);
-        let at = focused.and_then(|p| r.place_of(&p)).unwrap_or(0);
-        Some((r.id.clone(), at))
     }
 }
 ```
@@ -4288,22 +4266,21 @@ struct Version {
 }
 ```
 
-A version-5 file is the version, the selection and the focus, the pane,
-the window's frame, and the items, each written as an `[[item]]` table
+A version-5 file is the version, the pane, the window's frame, and the
+items, each written as an `[[item]]` table
 (`Item`, with its rows and pages as `Row` and `Page` write them, `File`);
 read, it is the same tables (`FileRead`, `ReadItem`, `ReadSection`,
 `ReadRow`, `ReadPage`), but that a page's kind may also be `settings`
-(`ReadKind`), which `without_settings` leaves out. Unknown keys are
-refused, at the top and in an item, a section, a row or a page.
+(`ReadKind`), which `without_settings` leaves out, and that the keys no
+longer written, `selected` and `focused` at the top and `dividers` in a
+row, are taken as any value and ignored (`serde::de::IgnoredAny`). Other
+unknown keys are refused, at the top and in an item, a section, a row or
+a page.
 
 ```rust
 #[derive(Serialize)]
 struct File {
     version: u32,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    selected: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    focused: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pane: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -4317,10 +4294,10 @@ struct File {
 struct FileRead {
     #[serde(rename = "version")]
     _version: u32,
-    #[serde(default)]
-    selected: Option<String>,
-    #[serde(default)]
-    focused: Option<String>,
+    #[serde(default, rename = "selected")]
+    _selected: serde::de::IgnoredAny,
+    #[serde(default, rename = "focused")]
+    _focused: serde::de::IgnoredAny,
     #[serde(default)]
     pane: bool,
     #[serde(default, deserialize_with = "lenient_frame")]
@@ -4351,8 +4328,8 @@ struct ReadSection {
 #[serde(deny_unknown_fields)]
 struct ReadRow {
     id: String,
-    #[serde(default)]
-    dividers: Vec<f64>,
+    #[serde(default, rename = "dividers")]
+    _dividers: serde::de::IgnoredAny,
     #[serde(rename = "page")]
     pages: Vec<ReadPage>,
 }
@@ -4379,7 +4356,9 @@ enum ReadKind {
 ```
 
 `ReadPage::page` is the page, or none for the kind `settings`;
-`ReadRow::row` is the row without such pages (`without_settings`, above).
+`ReadRow::row` is the row without such pages (`without_settings`, above),
+evenly split; `ReadRow::new` is a row read from an older version, which
+had no splits.
 
 ```rust
 impl ReadPage {
@@ -4395,13 +4374,14 @@ impl ReadPage {
 }
 
 impl ReadRow {
+    fn new(id: String, pages: Vec<ReadPage>) -> ReadRow {
+        ReadRow { id, _dividers: serde::de::IgnoredAny, pages }
+    }
+
     fn row(self) -> Option<Row> {
         let read = self.pages.len();
         let pages: Vec<Page> = self.pages.into_iter().filter_map(ReadPage::page).collect();
-        if pages.len() == read {
-            return Some(Row { id: self.id, dividers: self.dividers, pages });
-        }
-        (!pages.is_empty()).then_some(Row { id: self.id, dividers: Vec::new(), pages })
+        (pages.len() == read || !pages.is_empty()).then_some(Row { id: self.id, dividers: Vec::new(), pages })
     }
 }
 ```
@@ -4445,7 +4425,7 @@ struct Row4 {
 
 fn version_4(text: &str) -> Result<Vec<(String, ReadRow)>, Damaged> {
     let file: File4 = toml::from_str(text).map_err(damaged)?;
-    Ok(file.rows.into_iter().map(|r| (r.folder, ReadRow { id: r.id, dividers: Vec::new(), pages: r.pages })).collect())
+    Ok(file.rows.into_iter().map(|r| (r.folder, ReadRow::new(r.id, r.pages))).collect())
 }
 ```
 
@@ -4482,7 +4462,7 @@ page first, then the `right` page if there is one.
 ```rust
 fn converted(text: &str) -> Result<Vec<(String, ReadRow)>, Damaged> {
     let file: PairsFile = toml::from_str(text).map_err(damaged)?;
-    let row = |r: PairRow| (r.folder, ReadRow { id: r.id, dividers: Vec::new(), pages: std::iter::once(r.left).chain(r.right).collect() });
+    let row = |r: PairRow| (r.folder, ReadRow::new(r.id, std::iter::once(r.left).chain(r.right).collect()));
     Ok(file.rows.into_iter().map(row).collect())
 }
 ```
@@ -4522,7 +4502,7 @@ struct Entry {
 fn version_1(text: &str) -> Result<Vec<(String, ReadRow)>, Damaged> {
     let file: Version1 = toml::from_str(text).map_err(damaged)?;
     let page = |e: Entry| ReadPage { id: e.id, title: e.title, url: e.url, kind: e.kind, zoom: None };
-    let row = |e: Entry| (e.folder.clone(), ReadRow { id: String::new(), dividers: Vec::new(), pages: vec![page(e)] });
+    let row = |e: Entry| (e.folder.clone(), ReadRow::new(String::new(), vec![page(e)]));
     Ok(file.entries.into_iter().map(row).collect())
 }
 ```
@@ -4556,8 +4536,7 @@ fn check_ids<'a>(ids: impl Iterator<Item = &'a String>) -> Result<(), Damaged> {
 `renew_ids` gives a new id to every id that is empty (a section made from
 a folder, a version-1 row) or repeats one before it in the list's order, a
 section's own id first, then each of its rows' ids, a row's own first,
-then its pages'. The first holder of an id keeps it, and so does a file's
-selection or focus that names it. The new ids come from the counter, above
+then its pages'. The first holder of an id keeps it. The new ids come from the counter, above
 every id read, so none repeats one.
 
 ```rust
@@ -4582,18 +4561,6 @@ impl Navigator {
             }
         }
     }
-}
-```
-
-A row's split read from a file is used when it is one the operations
-could have made: one divider fewer than the row's pages, each a number
-between 0 and 1, left to right. An empty one is the even split.
-
-```rust
-fn good_split(r: &Row) -> bool {
-    let d = &r.dividers;
-    d.is_empty()
-        || (d.len() + 1 == r.pages.len() && d.iter().all(|x| *x > 0.0 && *x < 1.0) && d.windows(2).all(|w| w[0] < w[1]))
 }
 ```
 

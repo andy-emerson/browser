@@ -643,20 +643,18 @@ it builds the bar, the pane, the downloads panel (D172), the settings panel (D19
 motion of a drag of it to the event loop with its place, and a press on it, and the downloads, which send what the engine
 reports of each to the event loop. Generations start at 1.
 
-At launch everything is as it was at quit but the pages, which load again
-(the Human's ruling of 2026-11-24, which changed D54's empty view at
-launch): the row the file has selected is shown, with its split, and its
-pages' views are built, so its web pages load, at their zoom, a terminal
-starts a new shell and a launcher shows; the pane is open or closed as it
-was, and the window has its frame. The focused page gets the keyboard
-when the views are arranged, as after any selection. The other rows
-stay unloaded until they are shown, as always. With no selection in the
-file, or one naming a row that isn't there, nothing is selected and
-nothing runs: the empty view (D54). A page whose view couldn't be built is
-left without one, the bar says so once it is ready (`NOT_OPENED`, as
-`apply` says it), and the next action that shows the page tries again. In
-a test-hooks build the start address (`MAKO_START_URL`) is opened first,
-in a row of its own (`start_address`, under "Test hooks"). If
+Every launch starts untrusted at the launcher, with nothing loaded (D54
+as the Human ruled it on 2026-11-24, D154): nothing is selected, so the
+empty view shows the launcher (`open_shown`, "The launcher"), no web page
+loads and no shell starts until the user chooses, and every row is in the
+pane as it was, none of them marked as selected. Everything else is as it
+was at quit: the rows and their sections, each section open or
+collapsed, each page's zoom, the pane open or closed, and the window's
+frame. Choosing a row in the pane shows it and builds its pages' views,
+as at any time, each row evenly split (D39: a split is kept until a
+restart, not over it). In a test-hooks build the start address
+(`MAKO_START_URL`) is opened first, in a row of its own, which is then
+shown instead (`start_address`, under "Test hooks"). If
 reading the file left a notice, the pane opens so that the user sees it.
 The views are placed; the bar and the pane are sent their state when
 their pages say they are ready. The block lists aren't asked for here:
@@ -803,11 +801,7 @@ impl Browser {
         };
         #[cfg(feature = "test-hooks")]
         start_address(&mut browser);
-        for id in browser.ui.rows.shown() {
-            if !browser.running.contains_key(&id) {
-                browser.open(&id);
-            }
-        }
+        browser.open_shown();
         browser.arrange();
         browser
     }
@@ -2028,8 +2022,8 @@ impl Browser {
 
 A click on one of the selected row's views focuses that page, by its place
 in the row (D38), and the views are arranged again for it; the bar shows
-it, and the pane, when the focus moved, marks it (D176) and the navigator
-is saved, since the file holds the focus (`ui.md`, "The file"). A press on any
+it, and the pane, when the focus moved, marks it (D176); nothing is
+saved, since the file doesn't hold the focus (`ui.md`, "The file"). A press on any
 of them closes the downloads panel too (D172), in the same arrangement,
 so the page clicked is handed the keyboard once. A click on a view that isn't shown
 changes nothing more. When a shell ends, its terminal closes as its
@@ -2064,7 +2058,6 @@ impl Browser {
             self.panels_closed();
         }
         if self.focused() != was {
-            self.save();
             self.push_pane();
         }
     }
@@ -2264,7 +2257,9 @@ tests (`launcher-ready`); in a test-hooks build it is recorded in its
 running view and, the first time, the view is given the test hooks'
 navigation, as the bar and the pane are. The user choosing
 Terminal makes the launcher's page a terminal (`ui::Navigator::choose_terminal`,
-which keeps its id and its row). The launcher's view is then dropped and
+which keeps its id and its row); on the empty view's launcher, which has
+no page, it makes a new launcher row (`ui::Navigator::new_launcher`) and
+that its terminal. The launcher's view is then dropped and
 `apply` builds the terminal's in its place, as it builds any page's view,
 and saves. The choice is taken only from the page's current view, and only
 while that view is a launcher: `is_current` has already dropped a message
@@ -2303,7 +2298,8 @@ impl Browser {
             }
             LauncherMessage::Terminal {} => {
                 testlog::event!("launcher-message", { "entry": id, "message": "Terminal" });
-                if self.ui.rows.choose_terminal(id) {
+                let page = if id == EMPTY { self.ui.rows.new_launcher() } else { id.to_string() };
+                if self.ui.rows.choose_terminal(&page) {
                     let _ = self.bar.evaluate_script("window.mako && window.mako.clearNotice();");
                     self.stop(id);
                     self.apply();
@@ -2334,7 +2330,10 @@ none (macOS; `user_address`, M5 Q26), which is left out too, and said
 behind the bar's notice icon like text that isn't an address, since
 there is no page to put in the launcher's place. The navigator
 puts the first address in the launcher's row and each other in a new row
-of its own after it (`ui::Navigator::dropped`); the launcher's view is
+of its own after it (`ui::Navigator::dropped`), the empty view's launcher
+first getting a new launcher row to hold them, whose page is noted as
+typed on a launcher (`from_launcher`) as a launcher row's is; the
+launcher's view is
 dropped and `apply` builds the page's in its place, as for the Terminal
 button, and saves. The new rows' pages open when they are shown, as any
 row's do. If anything was left out, the first one left out says why
@@ -2365,7 +2364,11 @@ impl Browser {
                 }
             }
         }
-        if self.ui.rows.dropped(id, &urls) {
+        let into = if id == EMPTY && !urls.is_empty() { self.ui.rows.new_launcher() } else { id.to_string() };
+        if self.ui.rows.dropped(&into, &urls) {
+            if into != id {
+                self.from_launcher.insert(into);
+            }
             self.stop(id);
             self.apply();
             if let Some((_, why)) = refused {
@@ -3277,10 +3280,13 @@ impl Browser {
 Every user action on the rows comes through `apply`, after the navigator
 has made the change. The views follow the rows: a page that is gone (closed,
 D41) has its view dropped (`stop`), and its error page, if it showed one
-(D141, "Refused addresses"); the empty view's error page goes once a row
-is selected. A shown page without a view gets one
-now. If it couldn't be built the bar says so (`NOT_OPENED`), and the next
-action that shows the page tries again.
+(D141, "Refused addresses"); the empty view's error page, and its
+launcher (under "The launcher"), go once a row is selected. A shown page
+without a view gets one now, and so does the empty view's launcher while
+nothing is selected (`open_shown`). If a page's couldn't be built the bar
+says so (`NOT_OPENED`), and the next action that shows the page tries
+again; if the launcher's couldn't, the empty view is left empty until the
+next action.
 
 Then the views are arranged, the navigator saved, and the bar and the pane
 told what changed. The arrangement gives the focused page the keyboard
@@ -3317,11 +3323,16 @@ impl Browser {
     }
 
     fn apply_for(&mut self, keyboard: bool) {
-        let gone: Vec<String> = self.running.keys().filter(|id| self.ui.rows.page(id).is_none()).cloned().collect();
+        let selected = self.ui.rows.selected().is_some();
+        let gone: Vec<String> = self
+            .running
+            .keys()
+            .filter(|id| if id.is_empty() { selected } else { self.ui.rows.page(id).is_none() })
+            .cloned()
+            .collect();
         for id in gone {
             self.stop(&id);
         }
-        let selected = self.ui.rows.selected().is_some();
         let stale: Vec<String> = self
             .refusals
             .keys()
@@ -3331,12 +3342,7 @@ impl Browser {
         for slot in stale {
             self.clear_refusal(&slot);
         }
-        let mut failed = false;
-        for id in self.ui.rows.shown() {
-            if !self.running.contains_key(&id) && !self.open(&id) {
-                failed = true;
-            }
-        }
+        let failed = self.open_shown();
         self.arrange_for(keyboard);
         self.save();
         self.push_pane();
@@ -3375,20 +3381,45 @@ impl Browser {
 
 `open` starts a page's view, with a new generation, as a web page's, a
 launcher's (D118) or a terminal's, as the page's kind says, and makes the `wrapper::ViewSender` every event of the view is
-sent through, with the view's key. It returns false if the view couldn't
-be built.
+sent through, with the view's key. The empty id, which no page has, is
+the empty view's launcher ("The launcher"). It returns false if the view
+couldn't be built.
+
+`open_shown` builds the views that should be running and aren't: each
+shown page's, or with nothing selected the empty view's launcher. It
+returns true if a shown page's view couldn't be built.
 
 ```rust
 impl Browser {
     fn open(&mut self, id: &str) -> bool {
-        let Some(page) = self.ui.rows.page(id).cloned() else { return false };
+        let page = self.ui.rows.page(id).cloned();
+        if page.is_none() && !id.is_empty() {
+            return false;
+        }
         let gen = self.maker.gen();
         let to = wrapper::ViewSender::new(id, gen, self.proxy.clone());
-        match page.kind {
-            Kind::Launcher => self.open_launcher(id, gen, &to),
-            Kind::Page => self.open_page(id, gen, &to, &page.url),
-            Kind::Terminal => self.open_terminal(id, gen, &to),
+        match page {
+            None => self.open_launcher(id, gen, &to),
+            Some(page) => match page.kind {
+                Kind::Launcher => self.open_launcher(id, gen, &to),
+                Kind::Page => self.open_page(id, gen, &to, &page.url),
+                Kind::Terminal => self.open_terminal(id, gen, &to),
+            },
         }
+    }
+
+    fn open_shown(&mut self) -> bool {
+        let shown = self.ui.rows.shown();
+        if shown.is_empty() && !self.running.contains_key(EMPTY) {
+            self.open(EMPTY);
+        }
+        let mut failed = false;
+        for id in shown {
+            if !self.running.contains_key(&id) && !self.open(&id) {
+                failed = true;
+            }
+        }
+        failed
     }
 }
 ```
@@ -3594,10 +3625,32 @@ for, from a 600 px window with the rows pane open (one column) to a
 by Tab in the order seen and pressed by Enter. Greys only, and no
 favorite's order changes here (no dragging).
 
+The empty view, with no row selected, shows the launcher too: at every
+launch, and whenever nothing is left to show (D54 as the Human ruled it
+on 2026-11-24, one state for both, as D54 had it). It is the same view
+with no page of the navigator's behind it, running under the empty id
+(`EMPTY`, which no page has: ids are `e` and a number, as the empty
+view's error page is keyed), so no row is made for it and none piles up
+from launch to launch. It is placed in the content area while nothing is
+shown (`place_pages`) and gives the keyboard to the bar as a launcher's
+page does (`arrange_for`), and it goes once a row is selected (`apply`).
+What is chosen in it makes a row, since there is none to change: its
+Terminal a new row as New and then Terminal would (`handle_launcher`),
+and a favorite opened or addresses dropped on it a new row as New and
+then that drop would (`dropped`); an address refused there shows the
+empty view's error page, and no row is made. Both leave the empty view,
+so the new row is selected and its pages load, as when the user chooses
+a row in the pane.
+
 Once its page is ready it is told
 to load the test hooks' navigation (`ready_once`, a test-hooks build's),
 which it must refuse (D7).
-Its `entry-opened` event names its kind, `launcher`.
+Its `entry-opened` event names its kind, `launcher`, and its entry, the
+empty view's empty id or the page's.
+
+```rust
+const EMPTY: &str = "";
+```
 
 ```rust
 impl Browser {
@@ -4162,7 +4215,9 @@ D20), unless it is under an error page (D141); it is the active viewer,
 outlined in grey (`ui::Ui::outline`, drawn by `Container::outline`, D176),
 and nothing else is marked or dimmed; and the focused page is given the
 keyboard (or, for the launcher, the bar: `Running::focus`), or its error
-page is, when it shows one. The arrangement's log gives the outline's
+page is, when it shows one; with nothing selected, the empty view's
+launcher is given it as a launcher row's would be (the bar), unless the
+empty view's error page is over it, which is left as it was. The arrangement's log gives the outline's
 place (`outline`). The downloads panel, when shown, is drawn above the
 outline (`draw_outline`). While the downloads panel is open (D172) the
 panel has the keyboard instead, so Escape closes it and Tab reaches its
@@ -4249,7 +4304,10 @@ impl Browser {
             testlog::event!("focus", { "page": focus, "error": true });
             return;
         }
-        let focused = focus.and_then(|f| self.running.get(&f).map(|r| (f, r)));
+        let focused = match focus {
+            Some(f) => self.running.get(&f).map(|r| (f, r)),
+            None => self.running.get(EMPTY).filter(|_| !self.refusals.contains_key(EMPTY)).map(|r| (EMPTY.to_string(), r)),
+        };
         if let Some((page, running)) = focused.filter(|(_, r)| !wrapper::in_own_full_screen_window(r.view())) {
             running.focus(&self.bar);
             testlog::event!("focus", { "page": page });
@@ -4266,12 +4324,14 @@ panel and the settings panel, each put over every other view as it is
 shown (`wrapper::raise`), since views made later (a new page's, a
 dialog's panel) lie over them, the panels over the find bar
 (`place_bar_and_pane`). Then `place_pages` puts the
-selected row's pages in their places, in order. Every other running
+selected row's pages in their places, in order, or with nothing selected
+the empty view's launcher in the content area. Every other running
 view is moved off the window to the left rather than hidden: WebKit
 throttles a hidden page until it all but stops, and hidden pages must keep
 running (D30). A position left of the window doesn't make GTK's container
-ask for a larger window. Every page's view but the focused one is made
-unable to take the keyboard (`Container::set_focusable`), so Tab can't move
+ask for a larger window. Every page's view but the focused one (or the
+empty view's launcher, while it is shown) is made unable to take the
+keyboard (`Container::set_focusable`), so Tab can't move
 it to another page; the window's focus handler keeps it from moving to the
 bar or the pane (`wrapper/linux.md`, 'Keeping the focus'). On macOS neither
 is done (B31). A page under an error page (D141) is placed as a hidden
@@ -4354,11 +4414,17 @@ impl Browser {
                 continue;
             }
             let covered = self.refusals.contains_key(id);
-            match shown.iter().position(|s| s == id).and_then(|i| places.get(i)).filter(|_| !covered) {
-                Some(&r) => wrapper::set_bounds(running.view(), r),
+            let place = if id == EMPTY {
+                shown.is_empty().then_some(area)
+            } else {
+                shown.iter().position(|s| s == id).and_then(|i| places.get(i).copied())
+            };
+            match place.filter(|_| !covered) {
+                Some(r) => wrapper::set_bounds(running.view(), r),
                 None => wrapper::set_bounds_offscreen(running.view(), area),
             }
-            self.container.set_focusable(running.view(), Some(id) == focus && !covered);
+            let active = if id == EMPTY { shown.is_empty() } else { Some(id) == focus };
+            self.container.set_focusable(running.view(), active && !covered);
         }
     }
 
@@ -4532,12 +4598,10 @@ impl Browser {
 Each motion of a drag moves that divider's place in the split
 (`ui::Ui::drag_divider`, the divider named by its place, 0 the leftmost),
 the selected row's split, and if it moved, the views are arranged again,
-which logs `arrange`. Nothing is written on a motion: the file holds the
-row's split (`ui.md`, "The file"), but a drag sends its motions and its
-press and nothing at its end, so writing at the end would need a release
-from both wrappers. The split dragged is written with the next save
-instead: the user's next action, a navigation the user started
-committing, quit or a termination signal (under "Saving the navigator").
+which logs `arrange`. Nothing is written: the split is kept in memory
+for the row, shown again when the row is, until the browser quits, and
+never saved (D39 as the Human ruled it on 2026-11-24; `ui.md`, "The
+file").
 
 ```rust
 impl Browser {
@@ -4943,15 +5007,14 @@ impl Browser {
 
 The navigator is saved to its file (`ui::NavigatorFile::save`), and the
 browser uses no timer to save it (D58). `save` is called right after each of
-the user's actions (`apply`), after a click that moves the focus
-(`clicked`), a zoom (`zoom`) and opening or closing the pane
+the user's actions (`apply`), a zoom (`zoom`) and opening or closing the pane
 (`toggle_pane`), when a navigation the user started commits, at quit and
 on a termination signal. Each save first takes the window's frame
 (`frame`, kept as it was while the window is full screen, maximized or
 minimized), so a window moved or resized is written with the next save,
 at quit at the latest. A change a page makes by itself (its
 address, its title) only changes the rows in memory, so it is written with
-the next save, and so is a divider's drag (under "Dragging a divider"). An unchanged navigator is never rewritten. A write that
+the next save. An unchanged navigator is never rewritten. A write that
 fails is reported on standard error and in the test log, and the first
 failure of a run in the pane.
 
@@ -6536,7 +6599,7 @@ struct Hooks {
 that act at start:
 
 - `MAKO_START_URL` is not read here: it is opened at launch, before the
-  restored row's views are built (`start_address`, below).
+  empty view's launcher is built (`start_address`, below).
 - `MAKO_TEST_CHROME_NAV` is not read here: each of our views is told to load
   it as its page is ready, or a terminal's as it is built (`chrome_nav`,
   under "Our views' navigation").
@@ -6623,17 +6686,14 @@ impl Hooks {
 ```
 
 `start_address` opens `MAKO_START_URL`, if it is set, as if typed into
-the bar with nothing selected: in a new row of its own, selected
-(`ui::Navigator::select_none`, then `navigate_typed`), as it did before a
-relaunch restored the selection, so a scenario's start address never
-lands in the row the file selected. It runs in `launch`, before the
-restored row's views are built, so they are never built for nothing.
+the bar at launch, with nothing selected: in a new row of its own,
+selected (`navigate_typed`). It runs in `launch`, before the empty view's
+launcher would be built, so that is never built for nothing.
 
 ```rust
 #[cfg(feature = "test-hooks")]
 fn start_address(browser: &mut Browser) {
     if let Ok(start) = std::env::var("MAKO_START_URL") {
-        browser.ui.rows.select_none();
         browser.handle_chrome(ChromeMessage::Navigate { input: start });
     }
 }
@@ -7001,7 +7061,8 @@ const RECTS: &str = "[...document.querySelectorAll('[data-mako], [id]')].map((el
 `ui-rects` logs these for each of our own views on screen at once (D118):
 the bar, the pane while it is open, the downloads panel while it is open
 (D172), the settings panel while it is open (D198), the popup while it is
-open (D180), and each launcher shown in the selected row, each named
+open (D180), and each launcher shown in the selected row or in the empty
+view, each named
 (`bar`, `pane`, `downloads`, `settings`, `popup`, `launcher`) and its
 elements placed in the
 window's coordinates, the view's place from the layout added to each
@@ -7037,8 +7098,10 @@ fn log_ui_rects(browser: &mut Browser, label: String) {
     if let Some(r) = browser.shown_popup(&a).filter(|_| browser.popup_ready) {
         asked.push(("popup", &browser.popup, r));
     }
-    for (id, &r) in browser.ui.rows.shown().iter().zip(&a.pages) {
-        if let Some(Running::Launcher(l)) = browser.running.get(id) {
+    let (shown, empty) = (browser.ui.rows.shown(), EMPTY.to_string());
+    let places = shown.iter().zip(a.pages.iter().copied()).chain(shown.is_empty().then_some((&empty, a.area)));
+    for (id, r) in places {
+        if let Some(Running::Launcher(l)) = browser.running.get(id.as_str()) {
             if l.ready {
                 asked.push(("launcher", &l.view, r));
             }
