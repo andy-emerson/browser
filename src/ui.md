@@ -112,9 +112,12 @@ The rules it implements:
   or tab group that is removed. Nothing is closed.
 - **Closing.** Closing removes a page. A row left empty disappears (D41).
   If it was the selected row, a neighbouring row is selected, as tabs do:
-  the next row, or the previous if it was the last; the empty view shows
-  when no rows are left that the pane draws (D54): none at all, or only
-  rows in collapsed sections. A new page from a page that closes
+  the next row, or the previous if it was the last, among the rows Next
+  row walks from it: a row closed inside a collapsed section may select
+  its neighbour there, which the pane doesn't draw, as Next row does from
+  inside one, but a row elsewhere never selects into one. With no such
+  row left the empty view shows (D54), even if rows are left in other
+  collapsed sections. A new page from a page that closes
   itself selects its opener's row instead, if the opener is still there
   (M5's Q27, as the Human ruled it).
 - **Next and previous row** walk the rows in the list's order, those in
@@ -1007,10 +1010,12 @@ Closing removes a page, and with it a row left empty. If that row was
 the selected one, `close` selects its neighbour (Q27): the row that took
 its place, the next, or, if it was the last, the one before it, among the
 rows Next row walks from it (`walkable`, with the closed row's section
-open), so a collapsed section's rows are passed over; with none of those
-left, nothing, the empty view (D54), even if rows are left in collapsed
-sections: a row there isn't drawn, and selecting one would show a page
-whose row the pane hides. `close_itself` is a
+open), so another collapsed section's rows are passed over, while a row
+closed inside a collapsed section goes to its neighbour there, hidden as
+the closed one was (the section it was selected in stays open to Next
+row too); with none of those left, nothing, the empty view (D54), rather
+than a row in another collapsed section, which the user didn't have open.
+`close_itself` is a
 page closing itself
 (`window.close()`, main's `page_closed`): the same, except that a new
 page from a page selects its opener's row, focused on the opener, if the

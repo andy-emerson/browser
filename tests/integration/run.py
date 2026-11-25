@@ -11157,6 +11157,8 @@ def pane_items_shape(detail):
 
 
 SECTIONS_START = ["e2:e1", "§e20", "  e4:e3|e5", "  e6:e7", "e8:e9", "§e21", "  (empty)", "§e22+"]
+# Work's only lane, e6, dragged out just below it (e4 left out of the state).
+SECTIONS_SOLO_OUT = ["e2:e1", "§e20", "*e6:e7", "e8:e9", "§e21", "  (empty)", "§e22+"]
 
 
 def scenario_pane_sections():
@@ -11298,8 +11300,50 @@ def scenario_pane_sections():
             return
         xdo("mousemove", "--window", wid, "700", "600")
         bo = window_origin(wid)
-        answer = pane_drag(st, "sections", [{"rule": [c for _, c, _ in RULE]}, *DRAGS.values()])
-        seen["drags"] = dict(zip(["rule", *DRAGS], (answer or {}).get("runs", []))) if answer else None
+        # Rust's state now, and states made from it, given the pane mid-run
+        # as Rust's pushes (each a redraw).
+        state = last_pane(events(CURRENT.get("log")), 0) or {}
+        import copy as _copy
+
+        def variant(change):
+            v = _copy.deepcopy(state)
+            change(v)
+            return v
+
+        def renamed(v):
+            for sec in v.get("sections", []):
+                sec["name"] += "!"
+
+        def collapse_work(v):
+            next(sec for sec in v["sections"] if sec["id"] == "e20")["collapsed"] = True
+
+        def with_new(v):
+            v["sections"].insert(0, {"id": "e99", "name": "New Section", "collapsed": False, "at": 0})
+
+        def solo(v):
+            i = next(k for k, row in enumerate(v["rows"]) if row["id"] == "e4")
+            del v["rows"][i]
+            for sec in v["sections"]:
+                if sec["at"] > i:
+                    sec["at"] -= 1
+        FIXES = {
+            "rename-redraw": {"ops": [["focus", on("head e20", 0.6)], ["key", "F2"], ["type", "Pl"], ["update", state],
+                                      ["type", "ay"], ["key", "Enter"]]},
+            "held-lost": {"ops": [["press", on("pill e1")], ["update", variant(renamed)], ["lose", on("pill e1")]]},
+            "held-blur": {"ops": [["press", on("pill e1")], ["update", variant(renamed)], ["blur"]]},
+            "double-stale": {"ops": [["click", on("name e20", 0.3)], ["press", on("name e20", 0.3)], ["update", variant(collapse_work)],
+                                     ["release", on("name e20", 0.3)]]},
+            "edit-held": {"ops": [["press", on("pill e1")], ["edit", "e99"], ["update", variant(with_new)], ["lose", on("pill e1")]]},
+            "strip": {"ops": [["focus", on("head e20", 0.6)], ["key", "F2"], ["type", "a\tb\n"], ["key", "Enter"]]},
+            "click-away": {"ops": [["focus", on("head e20", 0.6)], ["key", "F2"], ["type", "Zed"], ["press", on("grip e2")],
+                                   ["release", on("grip e2")]]},
+            "solo-out": {"ops": [["update", variant(solo)], ["press", on("grip e6")], ["move", {"from": "here", "dx": 0, "dy": 6}],
+                                 ["seek", SECTIONS_SOLO_OUT, [0, 1], 400], ["escape"], ["release", "here"]]},
+            "reset-again": {"ops": [["escape"]]},
+        }
+        seen["fix-state"] = bool(state.get("sections"))
+        answer = pane_drag(st, "sections", [{"rule": [c for _, c, _ in RULE]}, *DRAGS.values(), *FIXES.values()])
+        seen["drags"] = dict(zip(["rule", *DRAGS, *FIXES], (answer or {}).get("runs", []))) if answer else None
         seen["answer"] = answer
 
         def rects(label):
@@ -11511,8 +11555,37 @@ def scenario_pane_sections():
                                  {"type": "collapse-section", "section": "e20", "collapsed": False}]
           and len(k) == 2 and (k[1]["edit"] or {}).get("name") == "edit e20", (run_sent("double"), k[-1].get("edit") if k else None))
     check("pane sections: no errors in the pane's handlers", not any(errors(n) for n in D), {n: errors(n) for n in D if errors(n)})
+    # Review fixes (M6 T4 round 2).
+    check("pane sections: control: Rust's state was read for the redraws", seen.get("fix-state"), None)
+    k = (D.get("rename-redraw") or {}).get("ops") or []
+    check("pane sections: a redraw while renaming keeps what was typed and the caret after it",
+          len(k) == 6 and k[3]["edit"] == {"name": "edit e20", "value": "Pl", "focused": True, "selected": [2, 2]},
+          k[3].get("edit") if len(k) > 3 else None)
+    check("pane sections: ... so typing goes on after it: renamed Play",
+          run_sent("rename-redraw") == [{"type": "rename-section", "section": "e20", "name": "Play"}], run_sent("rename-redraw"))
+    for name, how in (("held-lost", "a move with the button up"), ("held-blur", "the window losing the keyboard")):
+        k = (D.get(name) or {}).get("ops") or []
+        check(f"pane sections: a state held during a press whose release was lost is drawn at {how}",
+              len(k) == 3 and k[1]["names"] == ["Work", "Empty", "Later"] and k[2]["names"] == ["Work!", "Empty!", "Later!"],
+              [o.get("names") for o in k])
+    check("pane sections: a double-click whose second click lands on a header drawn before the first's answer ends open",
+          run_sent("double-stale") == [{"type": "collapse-section", "section": "e20", "collapsed": True},
+                                       {"type": "collapse-section", "section": "e20", "collapsed": False}], run_sent("double-stale"))
+    k = (D.get("edit-held") or {}).get("ops") or []
+    check("pane sections: Rust's edit for a section not drawn yet (its state held back) opens its field once it is drawn",
+          len(k) == 4 and k[1]["edit"] is None and (k[3]["edit"] or {}).get("name") == "edit e99" and k[3]["edit"]["focused"]
+          and k[3]["edit"]["value"] == "New Section", [o.get("edit") for o in k])
+    check("pane sections: control characters typed or pasted in a name are left out of what is sent",
+          run_sent("strip") == [{"type": "rename-section", "section": "e20", "name": "ab"}], run_sent("strip"))
+    sent = run_sent("click-away")
+    check("pane sections: a press on another lane's grip leaves the name field, setting the name",
+          sent[:1] == [{"type": "rename-section", "section": "e20", "name": "Zed"}], sent)
+    k = (D.get("solo-out") or {}).get("ops") or []
+    check("pane sections: a section's only lane dragged out leaves its short end, with no hint text in it",
+          found("solo-out") and k[3]["rows"] == SECTIONS_SOLO_OUT and run_sent("solo-out") == [], (k[3].get("rows") if len(k) > 3 else None))
     check("pane sections: control: the last run draws the list as Rust's state has it, no field open",
-          run_rows("reset") == SECTIONS_START and not (D.get("reset") or {}).get("ops", [{}])[-1].get("edit"), run_rows("reset"))
+          run_rows("reset-again") == SECTIONS_START and not (D.get("reset-again") or {}).get("ops", [{}])[-1].get("edit"),
+          run_rows("reset-again"))
     # E.
     check("pane sections: E. e2 held over Empty previews it in Empty, indented, below its header", seen.get("held-e2-empty"),
           layout_of(R.get("held-e2-empty")))

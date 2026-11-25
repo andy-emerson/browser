@@ -343,11 +343,14 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   }
 
   // Collapses or opens a section: the opposite of what was last asked for
-  // it, if Rust hasn't answered yet (a double-click's second click can
-  // come before the answer to its first), and otherwise of what is drawn.
+  // it, until a state from Rust says it is so (a double-click's second
+  // click can come before the answer to its first, or after it, on the
+  // header drawn before it), and otherwise of the state drawn now, not of
+  // the header clicked (`sec`), which may be one drawn before.
   const asked = new Map();
   function toggle(sec) {
-    const collapsed = !(asked.has(sec.id) ? asked.get(sec.id) : sec.collapsed);
+    const now = drawnState.sections.find((s) => s.id === sec.id) || sec;
+    const collapsed = !(asked.has(sec.id) ? asked.get(sec.id) : now.collapsed);
     asked.set(sec.id, collapsed);
     send({ type: "collapse-section", section: sec.id, collapsed });
   }
@@ -356,7 +359,8 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // (`editing`), kept to the length Rust keeps a name to (ui::MAX_TITLE_CHARS).
   // Enter, or the field losing the keyboard, sets the name; Escape leaves
   // it as it was. A name left empty, or only spaces, leaves it as it was
-  // too, as Finder does. Either way the field gives way to the name it has
+  // too, as Finder does; control characters (a pasted tab) are left out
+  // of what is sent. Either way the field gives way to the name it has
   // until Rust's answer brings the new one, in place: the list isn't drawn
   // again, so a click whose press took the keyboard from the field (on
   // another section's ✕, say) still lands on what it was pressed on. Enter
@@ -370,7 +374,9 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     input.value = editing.value ?? sec.name;
     const done = (keep, refocus) => {
       if (!editing || editing.id !== sec.id) return;
-      const name = input.value.trim();
+      // A pasted tab or line break isn't sent (Rust refuses a name holding
+      // one): control characters are taken out, as a one-line field would.
+      const name = input.value.replace(/[\u0000-\u001f\u007f-\u009f]/g, "").trim();
       editing = null;
       if (keep && name && name !== sec.name) send({ type: "rename-section", section: sec.id, name });
       const span = document.createElement("span");
@@ -381,7 +387,6 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
       if (refocus && header) header.focus();
     };
     input.addEventListener("input", () => { editing.value = input.value; });
-    input.addEventListener("select", () => { editing.start = input.selectionStart; editing.end = input.selectionEnd; });
     input.addEventListener("keydown", (e) => {
       e.stopPropagation();
       if (e.key === "Enter") {
@@ -403,20 +408,37 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
 
   // Begins renaming section `id`, its whole name selected so typing
   // replaces it, if it is drawn; the list is drawn again with the field.
+  // A section not drawn yet (a state held back during a click, or during
+  // a drag) is renamed once it is drawn (`asks`, taken up by `draw`).
+  let asks = null;
   function rename(id) {
-    if (!drawnState.sections.some((s) => s.id === id)) return;
-    editing = { id, value: null, start: 0, end: null };
+    if (!drawnState.sections.some((s) => s.id === id)) {
+      asks = id;
+      return;
+    }
+    asks = null;
+    editing = { id, value: null, start: 0, end: null, shown: false };
     redraw();
   }
 
   // The field, if one is drawn, given the keyboard with its text's
-  // selection as it was, and scrolled into sight.
+  // selection as it was (`keepField` keeps it, and what was typed, before
+  // each redraw), and scrolled into sight the first time it is drawn.
   function focusField() {
     const input = editing && list.querySelector("input");
     if (!input) return;
     input.focus();
     input.setSelectionRange(editing.start ?? 0, editing.end ?? input.value.length);
-    input.scrollIntoView({ block: "nearest" });
+    if (!editing.shown) input.scrollIntoView({ block: "nearest" });
+    editing.shown = true;
+  }
+
+  function keepField() {
+    const input = editing && list.querySelector("input");
+    if (!input) return;
+    editing.value = input.value;
+    editing.start = input.selectionStart;
+    editing.end = input.selectionEnd;
   }
 
   // The list as it is drawn, line by line, made from the rows and the
@@ -457,13 +479,16 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // section holds no row in Rust's state (`drawnState`), so it keeps its
   // height through a drag (a placeholder dropped into it, or its last row
   // dragged out, changes no line's height, which the rule for passing it
-  // needs), and shows the hint's text when no row is drawn in it. The
+  // needs), and, that tall, shows the hint's text when no row is drawn in
+  // it (a section whose last row is dragged out keeps its short end, and
+  // no text, until the drop makes it empty). The
   // keyboard's focus, on an element the list redraws, stays on its new
   // element; the field a section is renamed in keeps it.
   let drawnLines = [];
   let redrawing = false;
   function drawLines(lines, mark) {
     const focus = document.activeElement && list.contains(document.activeElement) ? document.activeElement.dataset.mako : null;
+    keepField();
     redrawing = true;
     list.replaceChildren();
     redrawing = false;
@@ -486,8 +511,9 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
         el = document.createElement("div");
         el.className = "end";
         el.dataset.mako = "end " + l.sec.id;
-        if (!drawnState.rows.some((r) => r.section === l.sec.id)) el.classList.add("hint");
-        if (lines[i - 1] && lines[i - 1].kind === "head") el.textContent = "Drag lanes here";
+        const empty = !drawnState.rows.some((r) => r.section === l.sec.id);
+        if (empty) el.classList.add("hint");
+        if (empty && lines[i - 1] && lines[i - 1].kind === "head") el.textContent = "Drag lanes here";
       }
       list.appendChild(el);
       return el;
@@ -835,7 +861,10 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   function pressed(e, what) {
     if (e.button !== 0 || e.isPrimary === false || e.target.closest("button, input")) return;
     // Nothing of the engine's own starts from the press: no selection, and
-    // no drag of anything selected (the click still comes).
+    // no drag of anything selected (the click still comes). That keeps the
+    // keyboard where it is too, so a section's name field is left here, as
+    // a press elsewhere leaves it, setting the name.
+    if (document.activeElement && document.activeElement.tagName === "INPUT") document.activeElement.blur();
     e.preventDefault();
     if (phase === "dragging") cancel();
     if (phase === "sent") return;
@@ -1168,13 +1197,27 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // that waited is drawn as the click begins (its way through the page is
   // fixed by then: the elements it was pressed on still get it), or, where
   // no click follows (the release was elsewhere, or a drag's), at the next
-  // move, press or key.
+  // move, press or key. A release lost elsewhere ends the hold at the next
+  // move with the button up, or when the window loses the keyboard (which
+  // ends a press not yet a drag too; a drag goes on, as above).
   let held = false;
   function flush() {
     if (pending && !held && (phase === "idle" || (phase === "sent" && pending.handled >= seq))) draw(pending);
   }
   window.addEventListener("click", () => flush(), true);
-  window.addEventListener("pointermove", (e) => { if (!(e.buttons & 1)) flush(); });
+  window.addEventListener("pointermove", (e) => {
+    if (e.buttons & 1) return;
+    held = false;
+    flush();
+  });
+  window.addEventListener("blur", () => {
+    held = false;
+    if (phase === "pressed") {
+      phase = "idle";
+      press = null;
+    }
+    flush();
+  });
   window.addEventListener("keydown", () => flush(), true);
 
   document.addEventListener("selectstart", (e) => { if (!e.target.closest || !e.target.closest("input")) e.preventDefault(); });
@@ -1197,7 +1240,14 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     if (phase === "sent") phase = "idle";
     list.removeAttribute("aria-busy");
     if (editing && !drawnState.sections.some((s) => s.id === editing.id)) editing = null;
-    asked.clear();
+    if (asks && drawnState.sections.some((s) => s.id === asks)) {
+      editing = { id: asks, value: null, start: 0, end: null, shown: false };
+      asks = null;
+    }
+    for (const [id, collapsed] of asked) {
+      const now = drawnState.sections.find((s) => s.id === id);
+      if (!now || now.collapsed === collapsed) asked.delete(id);
+    }
     drawLines(linesOf(drawnState.rows, drawnState.sections), null);
     notice.textContent = state.notice;
     notice.hidden = !state.notice;

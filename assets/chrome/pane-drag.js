@@ -36,6 +36,7 @@
 //                       (2: a double-click's second), without a press.
 //   ["blur"]            the window loses the keyboard.
 //   ["update", state]   the pane is given `state` mid-drag, as Rust's push.
+//   ["edit", id]        Rust's word that section `id` is new (window.mako.edit).
 //   ["seek", rows, [dx, dy], n]  moves by (dx, dy) at a time, at most n
 //                       times, until the list is drawn as `rows` (as
 //                       logged, below); `found` says whether it was.
@@ -61,7 +62,8 @@
 // "*§e9" a section dragged by its header),
 // a row in a section indented by two spaces, an empty section's hint as
 // "  (empty)", `edit`, the field a section is renamed in ({ name, value,
-// focused, selected: [start, end] }, or null), `focus`, what has the
+// focused, selected: [start, end] }, or null), `names`, the headers'
+// names as drawn, `focus`, what has the
 // keyboard (its data-mako, or null), `at` the point, `copy` the
 // copy's box (or null), `ph` the placeholder's box, its row's box and the
 // number of pills in that row (or null), `sent`, the messages the op made
@@ -211,6 +213,8 @@
       window.dispatchEvent(new FocusEvent("blur"));
     } else if (kind === "update") {
       window.mako.update(arg);
+    } else if (kind === "edit") {
+      window.mako.edit(arg);
     } else if (kind === "style") {
       const st = document.createElement("style");
       st.dataset.paneDrag = "";
@@ -225,7 +229,8 @@
     const edit = input && { name: input.dataset.mako, value: input.value, focused: input === document.activeElement,
                             selected: [input.selectionStart, input.selectionEnd] };
     const active = document.activeElement;
-    return { op: kind, at, rows: rows(), edit, focus: (active && active.dataset && active.dataset.mako) || null, ...(kind === "seek" ? { found: JSON.stringify(rows()) === JSON.stringify(arg) } : {}), copy: copy ? box(copy) : null,
+    const names = [...list.querySelectorAll(".head .name")].map((n) => n.textContent);
+    return { op: kind, at, rows: rows(), edit, names, focus: (active && active.dataset && active.dataset.mako) || null, ...(kind === "seek" ? { found: JSON.stringify(rows()) === JSON.stringify(arg) } : {}), copy: copy ? box(copy) : null,
              ph: ph ? { box: box(ph), row: box(phRow), n: phRow.querySelectorAll(".pill").length } : null, sent: sent.slice(n), seq: seqs.slice(n),
              lb: [list.getBoundingClientRect().left + list.clientLeft, list.getBoundingClientRect().left + list.clientLeft + list.clientWidth],
              busy: list.getAttribute("aria-busy") === "true", ...(e.length ? { errors: e } : {}),
