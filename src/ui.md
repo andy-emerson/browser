@@ -5386,13 +5386,15 @@ chosen), the zoom's levels for its list, whether Option as Meta is shown
 the Unix epoch, which the page writes in the user's own way, or none
 before a first download) and whether a check is under way, and a notice,
 with the setting it is about (`home` or `downloads`): why what the user
-set was refused. Every field is a string, a number or a flag, so it
+set was refused; and whether the panel is open (`open`), so that it puts
+an unfinished Home address back as it closes, whatever closed it. Every field is a string, a number or a flag, so it
 always serializes.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsState {
+    pub open: bool,
     pub home: String,
     pub downloads: String,
     pub zoom: f64,

@@ -112,8 +112,8 @@ button:focus-visible, input[type="checkbox"]:focus-visible { outline: 2px solid 
   // Escape closes the panel (D172's rule, D198). The panel has the
   // keyboard while it is open (main.md, arrange), so Escape comes here.
   // An unfinished Home address is put back first, as Escape ends an edit
-  // of the bar's address field without taking it: the field losing the
-  // keyboard as the panel closes then has nothing to send. Tab and
+  // of the bar's address field without taking it; so is it however else
+  // the panel closes (`update`, below). Tab and
   // Shift+Tab go round the panel's controls that can be used and stay in
   // the panel, as in a popover (the downloads panel's way).
   document.addEventListener("keydown", (e) => {
@@ -147,8 +147,13 @@ button:focus-visible, input[type="checkbox"]:focus-visible { outline: 2px solid 
       // The Home field keeps what the user is typing while it has the
       // keyboard, whatever else the state brings (the block lists' answers,
       // a folder chosen), until the setting itself changes, when it shows
-      // the address as kept (review round 1).
-      if (document.activeElement !== home || next.home !== was) home.value = next.home;
+      // the address as kept (review round 1). Closed, however it was
+      // closed (a click away, the button, the window left, full screen, a
+      // dialog), an unfinished address is put back, as Escape puts it
+      // back, and the field gives up the keyboard with nothing changed
+      // since it took it, so its change sends nothing, then or later.
+      if (document.activeElement !== home || next.home !== was || !next.open) home.value = next.home;
+      if (!next.open && document.activeElement === home) home.blur();
       showNotice($("home-notice"), next.noticeFor === "home" ? next.notice : "");
       const folder = next.downloads || "The system's Downloads folder";
       $("downloads-folder").textContent = folder;

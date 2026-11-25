@@ -3002,6 +3002,7 @@ impl Browser {
         let checked: Option<Vec<f64>> = self.lists.checks.iter().map(|c| c.as_ref().and_then(|c| c.checked)).collect();
         let lists_updated = checked.and_then(|c| c.into_iter().reduce(f64::min)).map(|secs| (secs * 1000.0).round());
         let state = ui::SettingsState {
+            open,
             home: s.home.clone(),
             downloads: wrapper::downloads_folder().map(|d| d.display().to_string()).unwrap_or_default(),
             zoom: s.zoom,

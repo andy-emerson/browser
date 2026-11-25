@@ -26188,6 +26188,20 @@ def settings_by_button(st, wid, what):
     return t
 
 
+def panel_bottom_drawn(wid, place, what):
+    """On screen, not only in the page's own measurements (the
+    coordinator's review: at 600 by 400 two rows were invisible while
+    settings-rects had them inside the panel): the panel's ground just
+    inside its bottom-left corner, in its last row, under the block
+    lists' name. Returns the pixel read last, or None."""
+    if not isinstance(place, list):
+        return None
+    point = (place[0] + 6, place[1] + place[3] - 6)
+    got = shows(lambda: rgb_at(wid, [point]), lambda v: bool(v[0]) and is_panel_ground(v[0]),
+                f"the settings panel's last row drawn on screen ({what})", timeout=10)
+    return got and got[0]
+
+
 def settings_file(data):
     try:
         return (data / "settings.toml").read_text()
@@ -26292,6 +26306,7 @@ def scenario_settings():
         if not seen["open"]:
             return
         seen["first"] = settings_state(t, lambda d: d.get("open") is True, "the panel's first state")
+        seen["drawn 1200"] = panel_bottom_drawn(wid, seen["open"].get("settings"), "at 1200 by 800")
         seen["items"] = settings_items(st, "open")
         seen["button open"] = (bar_items_live(st, "the bar, panel open") or {}).get(SETTINGS_BUTTON)
         t = settings_by_button(st, wid, "to close")
@@ -26417,6 +26432,31 @@ def scenario_settings():
         watch_on(time.time(), 0.5)  # the subject: no Home message after the Escape
         seen["typed sent"] = [e["detail"]["message"] for e in events(CURRENT["log"]) if e["event"] == "settings-message"
                               and e["t"] >= t and e["detail"]["message"].startswith("Home")]
+        # The coordinator's review: any other close puts it back too. Typed,
+        # then a click on the page; reopened, the field shows the address
+        # kept, and a Tab from it sends nothing.
+        seen["file before half"] = settings_file(data)
+        t_half = seen["t_half"] = time.time()
+        if settings_by_key("for a half-typed Home"):
+            r = ((settings_items(st, "home, half") or {}).get("input#home") or {}).get("rect")
+            if r:
+                click_rect(wid, r)
+                xdo("key", "ctrl+a")
+                xdo("type", "--delay", "30", "half")  # --delay: input pacing, not a wait
+                seen["half typed"] = shows(lambda: ((settings_items(st, f"half typed {time.time()}") or {})
+                                                    .get("input#home") or {}).get("value"),
+                                           lambda v: v == "half", "the half-typed address in the field")
+                t = click_window(wid, 300, 400)
+                seen["half closed"] = settings_closed(t, "by a click, with an address half typed")
+                if settings_by_key("after the half-typed close"):
+                    seen["half after"] = ((settings_items(st, "home after the close") or {}).get("input#home") or {}) \
+                        .get("value")
+                    xdo("key", "Tab")
+                    watch_on(time.time(), 0.5)  # the subject: no Home message from the Tab
+        seen["half sent"] = [e["detail"]["message"] for e in events(CURRENT["log"]) if e["event"] == "settings-message"
+                             and e["t"] >= t_half and e["detail"]["message"].startswith("Home")]
+        seen["file after half"] = settings_file(data)
+        xdo("key", "Escape")
         # The default zoom, before Home takes A's place.
         seen["t_zoom"] = t = time.time()
         if not settings_step(st, {"type": "zoom", "level": 1.25}):
@@ -26531,6 +26571,7 @@ def scenario_settings():
             xdo("windowfocus", "--sync", wid)
             seen["open 600"] = settings_by_key("at 600")
             seen["items 600"] = settings_items(st, "at 600")
+            seen["drawn 600"] = panel_bottom_drawn(wid, (seen.get("open 600") or {}).get("settings"), "at 600 by 400")
         seen["end1"] = time.time()
 
     log = steps_run(None, run1, data_dir=data, extra={"HOME": str(home_dir),
@@ -26604,6 +26645,13 @@ def scenario_settings():
           seen.get("typing") == "half-typ", seen.get("typing"))
     check(f"{label}: Escape while typing closes the panel and sends nothing of the unfinished address",
           bool(seen.get("typed escape")) and seen.get("typed sent") == [], seen.get("typed sent"))
+    check(f"{label}: control: an address half typed in the Home field, then a click on the page closed the panel",
+          seen.get("half typed") == "half" and bool(seen.get("half closed")), seen.get("half typed"))
+    check(f"{label}: reopened, the Home field shows the address kept, not the half-typed one",
+          seen.get("half after") == SETTINGS_HOME, seen.get("half after"))
+    check(f"{label}: ... and nothing of it was sent or saved, a Tab from the field included",
+          seen.get("half sent") == [] and seen.get("file after half") == seen.get("file before half")
+          and bool(seen.get("file after half")), seen.get("half sent"))
     check(f"{label}: the default zoom is taken", bool(seen.get("zoom")), seen.get("zoom"))
     bz = seen.get("b zoom")
     check(f"{label}: a page opened after is made at the new default", bool(bz) and bz["detail"]["level"] == 1.25
@@ -26664,12 +26712,16 @@ def scenario_settings():
     check(f"{label}: ... none cut at the window's right edge, and the field keeps its room (190 px or more)",
           bool(ends) and all(r[0] + r[2] <= 600 + 0.5 for r in ends) and bool(field) and field[2] >= 190,
           (field, max((r[0] + r[2] for r in ends), default=None)))
+    check(f"{label}: on screen, the panel is drawn down to its last row at 1200 by 800",
+          is_panel_ground(seen.get("drawn 1200")), seen.get("drawn 1200"))
+    check(f"{label}: on screen, the panel is drawn down to its last row at 600 by 400",
+          is_panel_ground(seen.get("drawn 600")), seen.get("drawn 600"))
     s600 = (seen.get("open 600") or {}).get("settings")
     check(f"{label}: at 600 wide the panel opens inside the window, under its button",
           isinstance(s600, list) and s600[0] >= 0 and s600[0] + s600[2] <= 600 - 8 - 38 - 38 and s600[1] == 44, s600)
     if isinstance(s600, list):
         for n, ok, r in inside_all(seen.get("items 600"), SETTINGS_CONTROLS, s600):
-            check(f"{label}: at 600 wide {n} is shown inside the panel, not cut", ok, r)
+            check(f"{label}: at 600 wide {n} is inside the panel's place, by the page's own measure", ok, r)
 
     # 6. A relaunch.
     again = {}
