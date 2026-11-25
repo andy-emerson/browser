@@ -2940,7 +2940,9 @@ Linux how many matches, each answer naming what it answers
 them (`ui::FindState`), and only them: what the bar says, "3 matches",
 is what the engine said, never ahead of it; it doesn't say which match
 the page shows, which neither engine tells (review round 1, A). The bar is
-sent its state as each answer comes (`push_find`, logged as `find`). An
+sent its state as each answer comes (`push_find`, logged as `find`),
+which sets its field only when the text came from elsewhere than the
+field (`fill`: Use Selection for Find, the bar's page new; `ui::FindView`). An
 answer from a page the bar isn't open for (closed since, or another
 page) changes nothing.
 
@@ -2985,7 +2987,7 @@ impl Browser {
         self.arrange();
         let _ = self.finder.evaluate_script("window.mako && window.mako.focus();");
         let text = self.ui.find.state.text().to_string();
-        self.search(&text);
+        self.search(&text, false);
     }
 
     fn focus_find(&self) {
@@ -2993,7 +2995,7 @@ impl Browser {
         testlog::event!("find-focus", {});
     }
 
-    fn search(&mut self, text: &str) {
+    fn search(&mut self, text: &str, fill: bool) {
         self.ui.find.state.search(text);
         if let Some(page) = self.find_view() {
             if text.is_empty() {
@@ -3002,7 +3004,7 @@ impl Browser {
                 page.finder.search(&page.view, text);
             }
         }
-        self.push_find();
+        self.push_find(fill);
     }
 
     fn find_step(&mut self, forward: bool) {
@@ -3024,8 +3026,8 @@ impl Browser {
     fn handle_find(&mut self, message: ui::FindMessage) {
         testlog::event!("find-message", { "message": format!("{message:?}") });
         match message {
-            ui::FindMessage::Ready {} => self.push_find(),
-            ui::FindMessage::Search { text } => self.search(&text),
+            ui::FindMessage::Ready {} => self.push_find(true),
+            ui::FindMessage::Search { text } => self.search(&text, false),
             ui::FindMessage::Next {} => self.find_step(true),
             ui::FindMessage::Previous {} => self.find_step(false),
             ui::FindMessage::Close {} => self.close_find(),
@@ -3037,7 +3039,7 @@ impl Browser {
             return;
         }
         self.ui.find.state.answer(answer);
-        self.push_find();
+        self.push_find(false);
     }
 
     fn use_selection(&mut self, id: &str, text: &str) {
@@ -3045,10 +3047,10 @@ impl Browser {
             return;
         }
         if self.ui.find.page() == Some(id) {
-            self.search(text);
+            self.search(text, true);
         } else {
             self.ui.find.state.search(text);
-            self.push_find();
+            self.push_find(true);
         }
     }
 
@@ -3056,7 +3058,7 @@ impl Browser {
         let Some(page) = self.ui.find.close() else { return };
         self.end_find(&page);
         self.arrange();
-        self.push_find();
+        self.push_find(false);
     }
 
     fn follow_find(&mut self) {
@@ -3070,7 +3072,7 @@ impl Browser {
         };
         if let Some(page) = page {
             self.end_find(&page);
-            self.push_find();
+            self.push_find(false);
         }
     }
 
@@ -3081,10 +3083,10 @@ impl Browser {
         testlog::event!("find-cleared", { "entry": id });
     }
 
-    fn push_find(&self) {
-        let view = self.ui.find.state.view();
-        testlog::event!("find", { "open": self.ui.find.page().is_some(), "entry": self.ui.find.page(), "text": view.text, "status": view.status });
-        let json = serde_json::to_string(&view).expect("the find bar's state is strings");
+    fn push_find(&self, fill: bool) {
+        let view = self.ui.find.state.view(fill);
+        testlog::event!("find", { "open": self.ui.find.page().is_some(), "entry": self.ui.find.page(), "text": view.text, "status": view.status, "fill": fill });
+        let json = serde_json::to_string(&view).expect("the find bar's state is strings and a flag");
         let _ = self.finder.evaluate_script(&format!("window.mako && window.mako.find({json});"));
     }
 }
@@ -7282,6 +7284,20 @@ message goes through. The targets are:
 - `wake`: a wake from sleep, sent to the event loop exactly as the
   system's wake is (`AppEvent::Wake`, see "Lifecycle triggers"), so every
   registered check runs once. Its message is ignored.
+- `find`: a message as if from the find bar's page, validated as its own
+  are (`ui::parse_find`) and handled as one (`handle_find`), so a test can
+  put the browser's text behind the field's, as a late message does on a
+  busy machine.
+- `find-probe`: runs a script in the find bar's page and logs
+  `find-probe` with the message (a label) once it has run: after
+  everything sent to that page before it, a key among them, so a test
+  knows the page has answered those keys.
+- `watch-keys`: in one of the browser's own views (`view`: `downloads`,
+  the downloads panel, or `find`, the find bar), with `read` false, has
+  its page note from then on each key it is given (`keydown`, by its
+  `key`) and logs `keys-watched` with `keys` null once set; with `read`
+  true, logs `keys-watched` with the keys noted so far. So a test can
+  see that a view's page never got a key.
 - `settings`: a message as if from the Settings window's page (D198),
   validated as its own are (`ui::parse_settings`), open or closed, as a
   message from its page is.
@@ -7367,6 +7383,32 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
         "lists-clock" => browser.lists.offset += message.as_f64().unwrap_or(0.0),
         "wake" => {
             let _ = browser.proxy.send_event(AppEvent::Wake);
+        }
+        "find" => {
+            if let Some(m) = ui::parse_find(&raw) {
+                browser.handle_find(m);
+            }
+        }
+        "watch-keys" => {
+            let name = message.get("view").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let view = match name.as_str() {
+                "downloads" => &browser.panel,
+                "find" => &browser.finder,
+                _ => return,
+            };
+            let script = if message.get("read").and_then(|r| r.as_bool()).unwrap_or(false) {
+                "window.__makoKeys || []"
+            } else {
+                "window.__makoKeys = []; addEventListener('keydown', (e) => window.__makoKeys.push(e.key), true); null"
+            };
+            let _ = view.evaluate_script_with_callback(script, move |json| {
+                let keys: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
+                testlog::event!("keys-watched", { "view": name, "keys": keys });
+            });
+        }
+        "find-probe" => {
+            let label = message.as_str().unwrap_or("").to_string();
+            let _ = browser.finder.evaluate_script_with_callback("0", move |_| testlog::event!("find-probe", { "label": label }));
         }
         "settings" => {
             if let Some(m) = ui::parse_settings(&raw) {

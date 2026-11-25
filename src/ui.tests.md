@@ -9036,6 +9036,57 @@ fn the_way_out_is_the_browsers_from_anywhere() {
 }
 ```
 
+A key coming round is its view's, found among the keys each view was
+given (`ui.md`, "Keys in flight"): a page's key comes round to it even
+after another view has been given keys since. Once it has, the keys
+that view was given before it are dropped (WebKit answers a view's keys
+in order, so those were taken), and the view's later keys are kept. A
+key never sent, or sent again after it came round, is no one's. A key
+with time 0 is never remembered or matched. A view ended takes its keys
+with it. A view keeps at most `KEYS_PER_VIEW`, the oldest dropped. This
+fails if a key comes round to the wrong view, if a taken key lingers
+after a later one came round, if a time of 0 matches, or if an ended
+view's key is still found.
+
+```rust
+#[test]
+fn a_key_coming_round_is_its_views() {
+    let key = |time, keyval| KeySeen { release: false, time, keycode: 30, keyval, state: 0 };
+    let up = |time, keyval| KeySeen { release: true, ..key(time, keyval) };
+    let mut keys = KeysInFlight::default();
+    keys.sent("a", key(10, 'x' as u32));
+    keys.sent("a", up(11, 'x' as u32));
+    keys.sent("a", key(12, '\r' as u32));
+    keys.sent("b", key(13, 'y' as u32));
+    keys.sent("b", key(14, 'z' as u32));
+    assert_eq!(keys.came_round(key(12, '\r' as u32)), Some("a"), "a's Return, after keys given to b");
+    assert_eq!(keys.waiting(&"a"), 0, "the x before it, press and release, were taken: dropped");
+    assert_eq!(keys.came_round(key(10, 'x' as u32)), None, "a taken key dropped is no one's");
+    assert_eq!(keys.came_round(key(13, 'y' as u32)), Some("b"));
+    assert_eq!(keys.waiting(&"b"), 1, "b's later key kept");
+    assert_eq!(keys.came_round(key(13, 'y' as u32)), None, "once only");
+    assert_eq!(keys.came_round(up(14, 'z' as u32)), None, "a release isn't its press");
+    assert_eq!(keys.came_round(key(99, 'z' as u32)), None, "never sent");
+
+    keys.sent("a", key(0, 'q' as u32));
+    assert_eq!(keys.waiting(&"a"), 0, "time 0 isn't remembered");
+    keys.sent("a", key(20, 'q' as u32));
+    assert_eq!(keys.came_round(key(0, 'q' as u32)), None, "time 0 never matches");
+    assert_eq!(keys.waiting(&"a"), 1);
+
+    keys.ended(&"a");
+    assert_eq!(keys.came_round(key(20, 'q' as u32)), None, "an ended view's keys go with it");
+    assert_eq!(keys.came_round(key(14, 'z' as u32)), Some("b"), "another view's stay");
+
+    for t in 1..=(KEYS_PER_VIEW as u32 + 1) {
+        keys.sent("c", key(t, 'k' as u32));
+    }
+    assert_eq!(keys.waiting(&"c"), KEYS_PER_VIEW);
+    assert_eq!(keys.came_round(key(1, 'k' as u32)), None, "past the cap, the oldest dropped");
+    assert_eq!(keys.came_round(key(2, 'k' as u32)), Some("c"));
+}
+```
+
 ### Opening a link behind
 
 A middle click on a link, or a click with Ctrl (Linux) or ⌘ (the Mac),

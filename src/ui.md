@@ -7251,6 +7251,95 @@ pub fn routed(system: System, holder: Holder, key: Chord) -> Option<(Command, Ro
 }
 ```
 
+### Keys in flight
+
+A web view's key the page didn't take comes round a second time: on
+Linux, WebKitGTK gives it to GTK again, to whatever has the focus then,
+and the view it came from lets its own next key go by. If the keyboard
+has moved in between, that key must go back to the view it was first
+given to (`wrapper/linux.md`, "The keys", which says why). So the
+platform remembers each key it passes on to a view (`sent`) and asks, of
+each key, whether it is one coming round, and whose (`came_round`).
+
+A key is known by what WebKit's copy keeps of it (`KeySeen`): press or
+release, its time, its key and its modifiers. A key with no time (0, as
+a synthetic event may have) can't be told from another, so it is never
+remembered and never matched: it goes on as any key did before.
+
+The keys are kept per view, in the order the view was given them. WebKit
+answers a view's keys in that order, so when one comes round, every
+key that view was given before it has been answered, taken by the page
+(a taken key never comes round): they are dropped with it. That is the
+only bound that matters, but a page that takes every press and every
+release never has a key come round, so a view keeps at most
+`KEYS_PER_VIEW`, far more than could be waiting on any page (a page
+that slow would be thousands of keys behind), and the oldest goes
+first. A view gone (`ended`) takes its keys with it.
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeySeen {
+    pub release: bool,
+    pub time: u32,
+    pub keycode: u16,
+    pub keyval: u32,
+    pub state: u32,
+}
+
+pub const KEYS_PER_VIEW: usize = 4096;
+
+#[derive(Debug)]
+pub struct KeysInFlight<V> {
+    views: Vec<(V, std::collections::VecDeque<KeySeen>)>,
+}
+
+impl<V> Default for KeysInFlight<V> {
+    fn default() -> Self {
+        KeysInFlight { views: Vec::new() }
+    }
+}
+
+impl<V: PartialEq + Clone> KeysInFlight<V> {
+    pub fn sent(&mut self, view: V, key: KeySeen) {
+        if key.time == 0 {
+            return;
+        }
+        let i = match self.views.iter().position(|(v, _)| *v == view) {
+            Some(i) => i,
+            None => {
+                self.views.push((view, std::collections::VecDeque::new()));
+                self.views.len() - 1
+            }
+        };
+        let keys = &mut self.views[i].1;
+        if keys.len() == KEYS_PER_VIEW {
+            keys.pop_front();
+        }
+        keys.push_back(key);
+    }
+
+    pub fn came_round(&mut self, key: KeySeen) -> Option<V> {
+        if key.time == 0 {
+            return None;
+        }
+        let (i, at) = self.views.iter().enumerate().find_map(|(i, (_, keys))| keys.iter().position(|k| *k == key).map(|at| (i, at)))?;
+        self.views[i].1.drain(..=at);
+        if self.views[i].1.is_empty() {
+            return Some(self.views.remove(i).0);
+        }
+        Some(self.views[i].0.clone())
+    }
+
+    pub fn ended(&mut self, view: &V) {
+        self.views.retain(|(v, _)| v != view);
+    }
+
+    pub fn waiting(&self, view: &V) -> usize {
+        self.views.iter().find(|(v, _)| v == view).map_or(0, |(_, keys)| keys.len())
+    }
+}
+```
+
 ### Opening a link behind
 
 A middle click on a link, or a click with Ctrl (Linux) or ⌘ (the Mac),
@@ -8280,19 +8369,27 @@ impl FindState {
 }
 ```
 
-What the find bar's page is sent (`window.mako.find`): the text and
-what the bar says. Strings only, so it can't fail to serialize.
+What the find bar's page is sent (`window.mako.find`): the text, what
+the bar says, and whether its field is to be set to the text (`fill`).
+The field is the user's while they type: each change is sent as a search,
+and the state sent back for it can come after the next key has changed
+the field (a busy machine: the field said "app", a late "ap" put it back,
+and "apple" was found as "aple"). So the field is set only where the text
+comes from elsewhere than the field (Use Selection for Find, or the bar's
+page new and asking for its state); every other state sent leaves it
+as the user has it. Strings and a flag, so it can't fail to serialize.
 
 ```rust
 #[derive(Debug, Serialize)]
 pub struct FindView {
     pub text: String,
     pub status: String,
+    pub fill: bool,
 }
 
 impl FindState {
-    pub fn view(&self) -> FindView {
-        FindView { text: self.text.clone(), status: self.status() }
+    pub fn view(&self, fill: bool) -> FindView {
+        FindView { text: self.text.clone(), status: self.status(), fill }
     }
 }
 ```

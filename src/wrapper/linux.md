@@ -97,7 +97,9 @@ impl Container {
         fixed.show_all();
         let (outline, clear) = new_outline(&fixed);
         let focused = hold_focus(window);
-        let keys = Rc::new(Keys::default());
+        let display = gdk::Display::default().map(|d| d.type_().name().to_string()).unwrap_or_default();
+        let keys = Rc::new(Keys { hand_back: hands_back_keys(&display), ..Keys::default() });
+        crate::testlog::event!("keys-hand-back", { "display": display, "on": keys.hand_back });
         take_keys(window, keys.clone());
         Container { fixed, outline, clear, focused, keys }
     }
@@ -1679,6 +1681,9 @@ type OnCommand = Rc<dyn Fn(Command)>;
 struct Keys {
     marked: RefCell<Vec<(glib::WeakRef<gtk::Widget>, Holder)>>,
     on: RefCell<Option<OnCommand>>,
+    hand_back: bool,
+    sent: RefCell<mako::ui::KeysInFlight<usize>>,
+    views: RefCell<HashMap<usize, glib::WeakRef<gtk::Widget>>>,
 }
 
 impl Keys {
@@ -1727,17 +1732,32 @@ terminal's page, or a web page, hears of it.
 
 ```rust
 fn take_keys(window: &Window, keys: Rc<Keys>) {
-    window.gtk_window().connect_key_press_event(move |w, event| {
-        let Some(chord) = chord_of(event.keyval(), event.hardware_keycode(), event.state()) else {
-            return glib::Propagation::Proceed;
-        };
-        let holder = keys.holder_of(w.focused_widget().as_ref());
-        if let Some((command, Route::Now)) = mako::ui::routed(System::Linux, holder, chord) {
-            keys.send(command);
-            glib::Propagation::Stop
-        } else {
-            glib::Propagation::Proceed
+    let released = keys.clone();
+    window.gtk_window().connect_key_release_event(move |w, event| {
+        let seen = key_seen(event, true);
+        match released.pass(w.focused_widget(), event, seen) {
+            Pass::HandedBack => return glib::Propagation::Stop,
+            Pass::First => Keys::remember(&released, w.focused_widget(), seen),
+            Pass::Second => {}
         }
+        glib::Propagation::Proceed
+    });
+    window.gtk_window().connect_key_press_event(move |w, event| {
+        let seen = key_seen(event, false);
+        let pass = keys.pass(w.focused_widget(), event, seen);
+        if pass == Pass::HandedBack {
+            return glib::Propagation::Stop;
+        }
+        let route = chord_of(event.keyval(), event.hardware_keycode(), event.state())
+            .and_then(|chord| mako::ui::routed(System::Linux, keys.holder_of(w.focused_widget().as_ref()), chord));
+        if let Some((command, Route::Now)) = route {
+            keys.send(command);
+            return glib::Propagation::Stop;
+        }
+        if pass == Pass::First {
+            Keys::remember(&keys, w.focused_widget(), seen);
+        }
+        glib::Propagation::Proceed
     });
 }
 ```
@@ -1770,6 +1790,129 @@ fn keys_after_page(view: &WebView, keys: Rc<Keys>) {
         }
         Some(command.is_some().to_value())
     });
+}
+```
+
+WebKitGTK's second pass of a key has a flaw the browser must make up
+for. The view marks itself to let the next key it is given go by (its
+`shouldForwardNextKeyEvent`, one flag for presses and releases: from
+memory of WebKit's code; the behaviour is what the `find-late-key` and
+`keys-late-page` scenarios show) and gives the key to GTK again, which
+hands it to whatever has the focus *then*. If the keyboard moved between
+the key and the page's answer, as it does when a key opens a panel or a
+click moves to another view and the page answers late (a busy machine),
+another view gets that key, and the first view's flag stays set: the
+next key the user gives that view is let go by, and never reaches its
+page. Seen in the `find` scenario under CPU load: Ctrl+J in the find bar,
+whose Ctrl the bar's page answered only after J had opened the
+downloads panel and given it the keyboard; once the panel closed, the
+Escape that should close the find bar was lost (M6 T31). The other view
+got a key that wasn't its own, too: a page's late Return could reach a
+terminal the user had clicked meanwhile, and run its line.
+
+So each key the window passes on to a web view is remembered with that
+view (`ui::KeysInFlight`, by the widget's address, with the view held
+weakly: `ui.md`, "Keys in flight", says how the keys are matched, kept in
+order per view and dropped, and why a key with time 0 is left alone).
+When a key comes round while another widget has the focus, it is given
+to the view it was first given to (`gtk_widget_event`), which uses its
+flag on it, and nothing else gets it (logged as `key-handed-back`, with
+the key's name). Its second pass is then as it would have been with the
+keyboard kept: a key the page didn't take reaches the view's own
+handlers after WebKit's (`keys_after_page`). A key coming round to the
+view with the focus goes on as before (`Pass::Second`). A view's keys
+are dropped when it is destroyed, so a later view at its address starts
+afresh (logged as `key-view-ended`, with how many were waiting).
+
+What this leaves as it was:
+
+- A command from a key handed back (a page's Reload, say, that the page
+  didn't take) is sent as any command is, and acts on the active viewer
+  now, not on the view the key came from: no worse than before, when the
+  key went to whatever had the focus.
+- Keys typed on after a shortcut that opens a panel, before the page
+  has answered the shortcut (type-ahead), went to the page, as it still
+  had the keyboard. Those it didn't take come round once the panel has
+  the keyboard, and are now given back to the page, where they end,
+  rather than reaching the panel as before: a key typed at the page
+  never acts in the panel.
+- On Wayland the hand-back is off (`hands_back_keys`), and every key goes
+  as it did before it, the flaw included: a known gap there. GTK 3's
+  Wayland backend makes a held key's repeats itself, and gives each the
+  time of the last real key event (`gdkdevice-wayland.c` in 3.24.41,
+  which the build links: `keyboard_handle_key` sets `seat->keyboard_time
+  = time`, and each repeat is `deliver_key_event (seat,
+  seat->keyboard_time, seat->repeat_key, 1, TRUE)`, whose event's
+  `key.time = time_`), and GTK 3's event says nothing of a repeat. So a
+  repeat is the same press, by every field kept, as the key held and as
+  WebKit's copy of it: held in one view with another clicked, the other's
+  repeats would be handed back to the first, and a repeat in the first
+  would match its own key and drop its keys still waiting. On X11 each
+  repeat is the X server's, with a time of its own. The hand-back is on
+  only on X11's display (`GdkX11Display`); any other backend, or none
+  known, takes the old way. Logged at start (`keys-hand-back`, with the
+  display's type).
+- While a GTK grab is up (WebKit's own right-click menu, a list's menu,
+  the modal folder chooser), GTK gives every key to the grab's widget,
+  so a second pass then never reaches the window's handlers and goes to
+  the grab, and the first view's flag stays set as before: a known gap,
+  unfixed. GTK's way to see keys before a grab, its key snoopers, is
+  deprecated.
+
+```rust
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pass {
+    First,
+    Second,
+    HandedBack,
+}
+
+fn key_seen(event: &gdk::EventKey, release: bool) -> mako::ui::KeySeen {
+    mako::ui::KeySeen {
+        release,
+        time: event.time(),
+        keycode: event.hardware_keycode(),
+        keyval: *event.keyval(),
+        state: event.state().bits(),
+    }
+}
+
+fn hands_back_keys(display: &str) -> bool {
+    display == "GdkX11Display"
+}
+
+impl Keys {
+    fn pass(&self, focus: Option<gtk::Widget>, event: &gdk::EventKey, seen: mako::ui::KeySeen) -> Pass {
+        if !self.hand_back {
+            return Pass::First;
+        }
+        let Some(id) = self.sent.borrow_mut().came_round(seen) else { return Pass::First };
+        let first = self.views.borrow().get(&id).and_then(|v| v.upgrade());
+        let Some(first) = first.filter(|f| Some(f) != focus.as_ref()) else {
+            return Pass::Second;
+        };
+        crate::testlog::event!("key-handed-back", { "key": event.keyval().name().map(|n| n.to_string()), "release": seen.release });
+        first.event(event);
+        Pass::HandedBack
+    }
+
+    fn remember(keys: &Rc<Keys>, focus: Option<gtk::Widget>, seen: mako::ui::KeySeen) {
+        let Some(view) = focus.filter(|f| keys.hand_back && f.is::<webkit2gtk::WebView>()) else { return };
+        let id = view.as_ptr() as usize;
+        if !keys.views.borrow().contains_key(&id) {
+            keys.views.borrow_mut().insert(id, view.downgrade());
+            let gone = Rc::downgrade(keys);
+            view.connect_destroy(move |_| {
+                if let Some(keys) = gone.upgrade() {
+                    let waiting = keys.sent.borrow().waiting(&id);
+                    crate::testlog::event!("key-view-ended", { "waiting": waiting });
+                    keys.sent.borrow_mut().ended(&id);
+                    keys.views.borrow_mut().remove(&id);
+                }
+            });
+        }
+        keys.sent.borrow_mut().sent(id, seen);
+    }
 }
 ```
 
