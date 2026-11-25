@@ -3139,7 +3139,7 @@ and gives it the keyboard, as Safari's Settings… does.
 The window is as the platforms and Safari have theirs, kept simple:
 
 - **Its title** is Settings, with no heading inside, and **its size** is
-  its rows' (`ui::settings_size`); it can't be resized, zoomed or
+  its groups', their headings and rows (`ui::settings_size`); it can't be resized, zoomed or
   minimized. Safari's Settings can't be resized or zoomed; minimizing is
   left out too, so it can't be lost to the Dock while Settings… only
   brings it to the front (`show` still brings a minimized one back).
@@ -5559,7 +5559,7 @@ newer set of lists, swapped into every living view that blocks
 The switch owns no behaviour itself: it switches its members (blocking,
 site data, history; `ui::TrustLinks`), each to its safer form while
 untrusted and its looser one while trusted, unless the user fixed it in
-Settings (the Trust section). `Maker::looser` is the form a member takes
+Settings (the Trust group). `Maker::looser` is the form a member takes
 now, from the switch and the settings, and `keeps` the site data's:
 whether a web page's view made now keeps its site data in the saved
 store.
@@ -7570,7 +7570,9 @@ its `aria-expanded` (`expanded`: the ☰ button's while its menu is open,
 M6 T20), its computed `background-color` (`ground`: the ☰ button's
 grey while its menu is open) and its computed `color-scheme` (`scheme`:
 the schemes the engine draws its own parts of it in, a scroll bar's
-track among them).
+track among them), and the labelled group it sits in (`group`: the id
+of the heading that labels its nearest `role=group`, the Settings
+window's groups, M6 T35; null outside one).
 Beside the items it gives whether the view itself is hidden, as the
 engine tells the page (`document.hidden`: true while the view isn't on
 screen, `set_visible(false)`; a view put off the window is still shown),
@@ -7601,6 +7603,7 @@ fn log_rects(view: &WebView, event: &'static str, label: String, at: Option<Rect
                       ring: getComputedStyle(el).outlineStyle, \
                       expanded: el.getAttribute('aria-expanded'), ground: getComputedStyle(el).backgroundColor, \
                       scheme: getComputedStyle(el).colorScheme, \
+                      group: el.closest('[role=group]')?.getAttribute('aria-labelledby') ?? null, \
                       text: el.hasAttribute('data-mako-text') ? el.textContent : null }}; }}) }})"
     );
     let _ = view.evaluate_script_with_callback(&script, move |json| {
