@@ -462,10 +462,11 @@ is kept apart from the browser's trusted code (D7). Views come in two kinds:
   bridge of any kind, so no website has a path to the Rust side, the
   toolbar or the shell. Every navigation they make goes through the request
   policy (D20, `viewer.md`), downloads go to the Downloads folder (D94),
-  and, while the browser is untrusted, each has a site-data store of its
-  own, in memory only (D46), except a new page a page opens, which shares
-  its opener's (D126); while trusted, they share WebKit's saved store
-  (D167, "The saved store", below).
+  and, while their site data isn't kept (by default, while the browser is
+  untrusted; the trust switch's site-data member), each has a site-data
+  store of its own, in memory only (D46), except a new page a page opens,
+  which shares its opener's (D126); while it is kept, they share WebKit's
+  saved store (D167, "The saved store", below).
 
 The bridge is made in one place only, `build_trusted_view`, and every
 trusted view above is built through it. `tests/no_bridge.rs`
@@ -489,8 +490,9 @@ they call, directly or through each other, so that work is checked too.
 Two more layers sit outside this section. `main.rs` hardens each content view
 (`wrapper::harden_content_view`) and attaches the content-blocking rules
 that keep a public page's own requests off the local network
-(`wrapper::ContentRules`, D60), and, while the browser is untrusted, the
-block lists' (D154), all before the view loads anything.
+(`wrapper::ContentRules`, D60), and, while blocking takes its safer form
+(by default, while untrusted), the block lists' (D154), all before the
+view loads anything.
 
 After the trusted views and the content views, the section names the
 views of pages by key, reports clicks on them, and last places views in

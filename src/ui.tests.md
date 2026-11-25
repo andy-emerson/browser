@@ -5051,6 +5051,41 @@ fn the_outline_the_pane_and_the_bar_follow_the_focus() {
 `bar_of` is the bar's state with `selected` selected (or nothing) and the
 page as given, from a fresh `Ui`, so nothing was sent before.
 
+The shield's words say what a click does, and, while any member of the
+trust switch is fixed in Settings, that some are, naming the switch
+rather than blocking (which a fixed member may not do); with every
+member following they are as before. The bar's state carries them from
+the UI's settings, and a fix sends the bar a new state. This fails if
+the shield claims blocking or the switch's whole say while a member is
+fixed, or a fix doesn't reach the bar.
+
+```rust
+#[test]
+fn the_shield_says_when_a_member_is_fixed() {
+    assert_eq!(shield_label(false, false), "Blocking: click to trust the web");
+    assert_eq!(shield_label(true, false), "Trusted: click to block again");
+    for trusted in [false, true] {
+        let fixed = shield_label(trusted, true);
+        assert!(fixed.ends_with("Some trust settings are fixed in Settings"), "{fixed}");
+        assert!(!fixed.contains("lock"), "no claim of blocking: {fixed}");
+        assert!(fixed.starts_with(if trusted { "Trusted:" } else { "Untrusted:" }), "{fixed}");
+    }
+    let mut ui = sample_ui();
+    let first = ui.bar(BarPage::default(), false, "").expect("the first state is sent");
+    assert_eq!(first.shield, shield_label(false, false));
+    for member in MEMBERS {
+        for link in [Link::Safer, Link::Looser] {
+            ui.set_settings(Settings { trust: TrustLinks::default().with(member, link), ..ui.settings.clone() });
+            let fixed = ui.bar(BarPage::default(), true, "").expect("a fix is a new state");
+            assert_eq!((fixed.shield, fixed.trusted), (shield_label(true, true), true), "{member:?} {link:?}");
+            ui.set_settings(Settings { trust: TrustLinks::default(), ..ui.settings.clone() });
+            let back = ui.bar(BarPage::default(), true, "").expect("following again is a new state");
+            assert_eq!(back.shield, shield_label(true, false));
+        }
+    }
+}
+```
+
 ```rust
 fn bar_of(selected: Option<&str>, page: BarPage) -> ChromeState {
     let mut ui = sample_ui();
@@ -9940,7 +9975,8 @@ Blocking and site data are each given to a web page's view as it is
 made, so main ends every web page when a change of the settings changes
 the form a view made now would take, with the switch as it is
 (`views_differ`), and only then; the history applies live, so a change
-of it alone never does. This fails if a change that alters a living
+of it alone never does, and nor does blocking's while no lists are
+installed (no view has any to take or lose). This fails if a change that alters a living
 view's form leaves the pages, or one that alters nothing ends them.
 
 ```rust
@@ -9949,17 +9985,23 @@ fn only_a_change_a_view_made_now_would_feel_ends_the_pages() {
     let d = TrustLinks::default();
     for trusted in [false, true] {
         for link in [Link::Follows, Link::Safer, Link::Looser] {
-            assert!(!d.views_differ(&d.with(Member::History, link), trusted), "the history never ends pages");
+            assert!(!d.views_differ(&d.with(Member::History, link), trusted, true), "the history never ends pages");
         }
         for member in [Member::Blocking, Member::SiteData] {
-            assert!(!d.views_differ(&d.with(member, Link::Follows), trusted));
+            assert!(!d.views_differ(&d.with(member, Link::Follows), trusted, true));
             // Untrusted, following is safer: fixing it safer changes nothing, looser does.
-            assert_eq!(d.views_differ(&d.with(member, Link::Safer), trusted), trusted, "{member:?} safer, trusted {trusted}");
-            assert_eq!(d.views_differ(&d.with(member, Link::Looser), trusted), !trusted, "{member:?} looser, trusted {trusted}");
+            assert_eq!(d.views_differ(&d.with(member, Link::Safer), trusted, true), trusted, "{member:?} safer, trusted {trusted}");
+            assert_eq!(d.views_differ(&d.with(member, Link::Looser), trusted, true), !trusted, "{member:?} looser, trusted {trusted}");
         }
     }
     let fixed = d.with(Member::SiteData, Link::Looser);
-    assert!(fixed.views_differ(&d, false) && !fixed.views_differ(&d, true), "back to following");
+    assert!(fixed.views_differ(&d, false, true) && !fixed.views_differ(&d, true, true), "back to following");
+    for trusted in [false, true] {
+        for link in [Link::Safer, Link::Looser] {
+            assert!(!d.views_differ(&d.with(Member::Blocking, link), trusted, false), "no lists: blocking changes nothing");
+        }
+        assert!(d.views_differ(&d.with(Member::SiteData, Link::Safer), true, false), "site data still does");
+    }
 }
 ```
 

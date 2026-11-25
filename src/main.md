@@ -840,9 +840,12 @@ folder. If the system gives no data folder (`dirs::data_dir`, which fails
 only without a home folder), the folder is the same name in the current
 folder, and nothing is moved: an old folder there isn't known to be the
 user's. The integration tests set `MAKO_DATA_DIR` so that each run starts
-from a folder of its own. Untrusted pages keep nothing there (D46);
-trusted pages keep their site data there on Linux (`web-data`, D167), and
-their visits (`history.toml`, D168).
+from a folder of its own. What is kept there follows the trust switch's
+members (under "Trust"): a page whose site data is kept (by default, a
+trusted one) keeps it there on Linux (`web-data`, D167), and a visit
+made while the history records (by default, a trusted one) is appended
+there (`history.toml`, D168); a page whose site data isn't kept keeps
+nothing there (D46).
 
 `data_dir` gives the folder, and the notice for the pane if the folder
 from before the name couldn't be moved (below).
@@ -3242,7 +3245,9 @@ change that alters what a view made now takes, with the switch as it is
 again in views made with the new settings, and every other row waits
 unloaded until it is selected. A change that alters nothing for the
 switch as it is (fixing site data at its safer form while untrusted)
-ends nothing, and takes effect at the next flip. So every living web
+ends nothing, and takes effect at the next flip; so does a change of
+blocking while no lists are installed (the first launch before they
+are), since no view has any to take or lose. So every living web
 view always has the forms a view made now would get, which
 `refresh_blocking` and the shared stores rely on. The Settings window
 says so beside the members.
@@ -3253,7 +3258,7 @@ impl Browser {
         let was = self.ui.settings.clone();
         self.ui.set_settings(new);
         let trust = self.ui.settings.trust;
-        let ends = was.trust.views_differ(&trust, self.maker.trusted.get());
+        let ends = was.trust.views_differ(&trust, self.maker.trusted.get(), self.maker.lists.borrow().is_some());
         if trust != was.trust {
             self.maker.links.set(trust);
             testlog::event!("trust-links", { "members": trust_log(&trust, self.maker.trusted.get()), "ends_pages": ends });
@@ -3646,8 +3651,8 @@ checked again here, only by the engine's navigation hook, like any other
 navigation (see "Loading what the user asked for"). The content view is
 built by `wrapper::build_content_view`. Before it loads anything it is
 hardened (`wrapper::harden_content_view`) and given the content rules: the
-local-network guard's, and, while the browser is untrusted, the block
-lists' in force (D154; "Block lists"), which only a newer set of lists
+local-network guard's, and, while blocking takes its safer form (by
+default, while untrusted), the block lists' in force (D154; "Block lists"), which only a newer set of lists
 replaces (`refresh_blocking`); the lists are a member of the switch, so
 "while untrusted" is while blocking takes its safer form
 (`Maker::blocking`). The guard's go to the view's own rule store
@@ -5051,6 +5056,7 @@ impl Browser {
                 "loading": state.loading, "empty": state.empty_page, "refused": state.refused, "seq": seq,
                 "starrable": state.starrable, "starred": state.starred,
                 "trust": if state.trusted { "trusted" } else { "untrusted" },
+                "shield": state.shield,
             },
         );
         update_bar(&self.bar, &format!("window.mako && window.mako.update({json});"), seq);
@@ -5373,10 +5379,11 @@ share theirs: a sign-in one trusted page answers is kept for the session,
 and is there for other trusted pages of the same site (ruled fine, the
 coordinator, 2026-11-23: that is the trusted store's meaning).
 
-While trusted, each visit is appended to the history (`ui::History`,
-D168): main tells it of every commit of a web page's view with the
-switch and the time (`visit_time`), of every title, and of the end of
-every view; untrusted visits are never written. What it wrote
+While the history records (by default, while trusted), each visit is
+appended to it (`ui::History`, D168): main tells it of every commit of a
+web page's view with whether it records (`Maker::looser`) and the time
+(`visit_time`), of every title, and of the end of every view; a visit
+made while it doesn't record is never written. What it wrote
 is logged (`history-visit`), and an append that failed is reported on
 standard error and in the test log, and the first failure of a run in the
 pane, as a failed save of the navigator is.
@@ -5417,8 +5424,10 @@ Clear Browsing Data… (D180) clears any of three things, each on its own:
 the history, the cookies and site data (together, with the sign-ins
 remembered for the session but not HSTS: the coordinator's rulings,
 2026-11-23; `wrapper::WebData`), or the cache.
-Untrusted pages keep nothing on disk, so each clears what trusted pages
-kept. `clear_history` removes the
+Each clears what was kept on disk: by default only trusted pages keep
+anything, but the Trust settings can keep an untrusted page's site data
+or visits too, and those are in the same saved store and history, so
+they are cleared alike (the popup's panel says so). `clear_history` removes the
 history's file (`ui::History::clear`), and the trusted pages' kept icons
 with it (`wrapper::SavedStore::forget_icons`, D170): they too say which
 sites were visited, and Chrome drops favicons with the history (the
@@ -5459,8 +5468,9 @@ impl Browser {
 
 ## Block lists
 
-The browser blocks ads and trackers while it is untrusted (D154) with
-EasyList and EasyPrivacy, enforced by WebKit (D102, D103, D107). The lists
+The browser blocks ads and trackers while blocking takes its safer form
+(by default, while untrusted: D154; the blocking member of the trust
+switch, under "Trust") with EasyList and EasyPrivacy, enforced by WebKit (D102, D103, D107). The lists
 are downloaded by the browser itself, with the system's networking
 (`wrapper::fetch`), converted to WebKit's rules by the converter
 (`viewer::blocklist`, `blocklist.md`), and compiled by WebKit in a helper
@@ -5485,7 +5495,7 @@ it, so the next launch loads it from the store before any page loads, and
 blocks from its first page. A first launch has nothing kept: the lists
 are downloaded at once, and pages load unblocked by them until the first
 set is ready (D103's known risk); from then on they are blocked, living
-untrusted pages included (D154).
+pages that block included (D154; by default, the untrusted ones).
 
 The lists stay current by checking with their server (D103, D150, "When
 the lists are checked", below): at launch and on waking (the lifecycle
@@ -5526,7 +5536,8 @@ added none.
 
 - `dir`, the `block-lists` folder;
 - `installed`, the compiled rules in force, if any, shared with `Maker`,
-  which gives them to every content view made while untrusted, and
+  which gives them to every content view made while blocking takes its
+  safer form (by default, untrusted), and
   swapped into the living ones (`refresh_blocking`);
 - `kept`, what `installed.toml` names: the number of the set in force (or
   of the last one kept, if the store couldn't load it at launch), its rule
@@ -6474,8 +6485,9 @@ goes with hiding from another. First its texts are kept in
 its own folder, with their checks (`keep_texts`). Then it is written to
 `installed.toml` (through a new file renamed over the old, so a crash
 leaves one or the other), and becomes the rules every content view made
-from then on takes while the browser is untrusted (`Maker::blocking`), and
-is swapped into every living untrusted view (`refresh_blocking`, D154).
+from then on takes while blocking takes its safer form (by default,
+untrusted; `Maker::blocking`), and is swapped into every living view that
+blocks (`refresh_blocking`, D154).
 Then every other compiled list is removed from the store (`sweep_store`),
 the set it replaced and anything else, and the old set's texts, and the
 new set is logged, with each list's rule count. If `installed.toml`
@@ -7249,6 +7261,7 @@ fn log_rects(view: &WebView, event: &'static str, label: String, at: Option<Rect
                       rect: [r.x + {dx}, r.y + {dy}, r.width, r.height], visible: seen, \
                       pressed: el.getAttribute('aria-pressed'), current: el.getAttribute('aria-current'), \
                       busy: el.getAttribute('aria-busy'), over: el.dataset.over || null, \
+                      label: el.getAttribute('aria-label'), title: el.getAttribute('title'), \
                       tag: el.tagName.toLowerCase(), \
                       disabled: el.disabled === true, checked: el.checked === true, \
                       focused: el === document.activeElement, \

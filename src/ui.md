@@ -2749,6 +2749,11 @@ page reads (`assets/chrome/index.html`).
 - `trusted` is the trust switch (D154), which the shield right of the
   address field shows (D171), whatever is focused. The shield never
   hides and is never greyed out (D121, D154).
+- `shield` is the shield's label and tooltip (`shield_label`): what a
+  click does, and, while any member of the switch is fixed in Settings
+  (`Settings::trust` not every member following), that some are, so
+  the shield doesn't claim what a fixed member doesn't do. Its icon is
+  the switch's only.
 - `refused` is set when the focused page, or the empty view, shows the
   error page (D141): `url` is then the address that was refused, which the
   field keeps, Back goes back from it where something was there before
@@ -2789,12 +2794,32 @@ pub struct ChromeState {
     pub empty_page: bool,
     pub nothing_shown: bool,
     pub trusted: bool,
+    pub shield: String,
     pub refused: bool,
     pub can_go_home: bool,
     pub can_reload: bool,
     pub starrable: bool,
     pub starred: bool,
     pub menu_button: MenuButtonState,
+}
+```
+
+`shield_label` is the shield's words. With every member following the
+switch they are as ever: untrusted, the switch blocks, and a click trusts
+the web; trusted, a click blocks again. With any member fixed, the
+switch alone no longer says what is blocked or kept, so the words name
+it by the switch ("Untrusted", "Trusted", without "Blocking" or "block",
+which a fixed blocking would make false) and add that some trust
+settings are fixed in Settings.
+
+```rust
+pub fn shield_label(trusted: bool, fixed: bool) -> String {
+    match (trusted, fixed) {
+        (false, false) => "Blocking: click to trust the web".to_string(),
+        (true, false) => "Trusted: click to block again".to_string(),
+        (false, true) => "Untrusted: click to trust the web. Some trust settings are fixed in Settings".to_string(),
+        (true, true) => "Trusted: click to stop trusting the web. Some trust settings are fixed in Settings".to_string(),
+    }
 }
 ```
 
@@ -3751,6 +3776,7 @@ impl Ui {
             folder: if terminal { page.folder } else { String::new() },
             nothing_shown,
             trusted,
+            shield: shield_label(trusted, self.settings.trust != TrustLinks::default()),
             refused: page.refused,
             can_go_home: self.can_go_home(page.refused),
             can_reload: page.can_reload,
@@ -5647,7 +5673,12 @@ only by their loading again in new views, as at a flip; the history's
 applies from the next visit on (`Member::applies_live`). `views_differ`
 says whether a change of the settings, from `self` to `to`, with the
 switch at `trusted`, changes what a web page's view made now would take:
-main then ends every web page, as a flip does, and only then.
+main then ends every web page, as a flip does, and only then. With no
+block lists installed yet (`lists` false: a first launch before its
+download) a view takes none either way, so blocking's form changes
+nothing a view takes; once a set comes into force it is swapped into
+every living view that blocks by then (`main.md`, `refresh_blocking`),
+which a view made while it didn't has no lists to lose.
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -5693,8 +5724,11 @@ impl TrustLinks {
         self.get(member).looser(trusted)
     }
 
-    pub fn views_differ(&self, to: &TrustLinks, trusted: bool) -> bool {
-        MEMBERS.into_iter().filter(|m| !m.applies_live()).any(|m| self.looser(m, trusted) != to.looser(m, trusted))
+    pub fn views_differ(&self, to: &TrustLinks, trusted: bool, lists: bool) -> bool {
+        MEMBERS
+            .into_iter()
+            .filter(|&m| !m.applies_live() && (lists || m != Member::Blocking))
+            .any(|m| self.looser(m, trusted) != to.looser(m, trusted))
     }
 }
 ```
