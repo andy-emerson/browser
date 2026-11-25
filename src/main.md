@@ -1831,13 +1831,32 @@ handled before the answer is sent, so the answer says it is one
 (`PaneState::handled`); the pane's page saying it is ready starts the
 numbers again, as its new page counts from 1.
 
+A press on a row (`press`, the main button going down on it: the Human's
+ruling S3, 2026-11-24) selects it as `select` does, and its views are
+arranged, but the keyboard is left where it is (`apply_for`, with
+`keyboard` false), which is the pane, the press having given it the
+keyboard: while the button is down, Escape must still reach the pane, to
+end the drag the press may become. A view built for the row (a row not
+shown since launch waits unloaded) takes the keyboard as it is built, on
+Linux (wry grabs it for every new view), so the pane is given it back if
+it had it before. Where the keyboard ends up is where it
+did when the click selected: the release's `select` gives it to the
+selected page, as does the drop of a drag (each arranges, `apply`), and a
+drag ended without a drop leaves it in the pane.
+
 A new section (the pane's "+ Section", M6) is named "New Section" and goes
 at the top of the list, where it is in sight whatever is selected and
 wherever the list is scrolled to (the pane scrolls to it), as Arc puts a
 new folder first; the pane is then told to start its name's editing
 (`window.mako.edit`, after the state that holds it), so the user types the
 name at once, as Finder's New Folder and Arc's do. Its name is the user's
-from then on: a rename the pane sends is applied as any change is.
+from then on: a rename the pane sends is applied as any change is. A
+section's own actions (new, rename, delete, collapse or open) leave the
+keyboard in the pane, as a press there gave it (`apply_for`, with
+`keyboard` false): the new section's name field must keep it to be typed
+in, a header renamed or collapsed keeps it for the next key (Enter, F2),
+and given to the selected page it would end the field at once. A
+section's drop (`move-section`) gives it to the page, as a row's does.
 
 ```rust
 const NEW_SECTION: &str = "New Section";
@@ -1855,6 +1874,13 @@ impl Browser {
             self.ui.set_pane_notice(String::new());
             let _ = self.bar.evaluate_script("window.mako && window.mako.clearNotice();");
         }
+        let in_pane = matches!(
+            message,
+            PaneMessage::NewSection {}
+                | PaneMessage::RenameSection { .. }
+                | PaneMessage::DeleteSection { .. }
+                | PaneMessage::CollapseSection { .. }
+        );
         let changed = match message {
             PaneMessage::Ready {} => {
                 #[cfg(feature = "test-hooks")]
@@ -1864,6 +1890,22 @@ impl Browser {
             }
             PaneMessage::Select { row, page: None } => self.ui.rows.select(&row),
             PaneMessage::Select { row, page: Some(page) } => self.ui.rows.select_page(&row, &page),
+            PaneMessage::Press { row, page } => {
+                let known = match page {
+                    Some(page) => self.ui.rows.select_page(&row, &page),
+                    None => self.ui.rows.select(&row),
+                };
+                if known {
+                    let had = wrapper::has_keyboard(&self.pane);
+                    self.apply_for(false);
+                    if had && !wrapper::has_keyboard(&self.pane) {
+                        wrapper::focus(&self.pane);
+                    }
+                } else {
+                    self.push_pane();
+                }
+                return;
+            }
             PaneMessage::Move { row, to } => self.ui.rows.move_row(&row, to),
             PaneMessage::MovePage { page, row, at } => self.ui.rows.move_page(&page, &row, at),
             PaneMessage::MoveOut { page, to } => self.ui.rows.move_out(&page, to),
@@ -1872,7 +1914,7 @@ impl Browser {
             PaneMessage::Close { page } => self.ui.rows.close(&page),
             PaneMessage::NewSection {} => {
                 let id = self.ui.rows.new_section(0, NEW_SECTION);
-                self.apply();
+                self.apply_for(false);
                 let _ = self.pane.evaluate_script(&format!("window.mako && window.mako.edit({});", serde_json::json!(id)));
                 return;
             }
@@ -1882,7 +1924,7 @@ impl Browser {
             PaneMessage::MoveSection { section, at } => self.ui.rows.move_section(&section, at),
         };
         if changed {
-            self.apply();
+            self.apply_for(!in_pane);
         } else {
             self.push_pane();
         }
@@ -3211,7 +3253,10 @@ now. If it couldn't be built the bar says so (`NOT_OPENED`), and the next
 action that shows the page tries again.
 
 Then the views are arranged, the navigator saved, and the bar and the pane
-told what changed. So every user action is saved at once. Dropping a
+told what changed. The arrangement gives the focused page the keyboard
+(`arrange`), but for a press on a row in the pane and a section's own
+actions there (`apply_for` with `keyboard` false; "Messages from the
+pane"). So every user action is saved at once. Dropping a
 page's view destroys it, and with it an untrusted page's store, which is
 the view's own (D46, D167: a closed row's cookies go with it), unless a
 page it opened, which shares it, still lives; a visit of the page still
@@ -3238,6 +3283,10 @@ const NOT_OPENED: &str = "This page couldn't be opened. Select its lane to try a
 
 impl Browser {
     fn apply(&mut self) {
+        self.apply_for(true);
+    }
+
+    fn apply_for(&mut self, keyboard: bool) {
         let gone: Vec<String> = self.running.keys().filter(|id| self.ui.rows.page(id).is_none()).cloned().collect();
         for id in gone {
             self.stop(&id);
@@ -3258,7 +3307,7 @@ impl Browser {
                 failed = true;
             }
         }
-        self.arrange();
+        self.arrange_for(keyboard);
         self.save();
         self.push_pane();
         self.push_bar(if failed { NOT_OPENED } else { "" });

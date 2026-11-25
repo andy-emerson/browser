@@ -64,7 +64,8 @@
 // "  (empty)", `edit`, the field a section is renamed in ({ name, value,
 // focused, selected: [start, end] }, or null), `names`, the headers'
 // names as drawn, `focus`, what has the
-// keyboard (its data-mako, or null), `at` the point, `copy` the
+// keyboard (its data-mako, or null), `selected`, the rows drawn
+// selected (their data-mako), `at` the point, `copy` the
 // copy's box (or null), `ph` the placeholder's box, its row's box and the
 // number of pills in that row (or null), `sent`, the messages the op made
 // the pane send, each without its number, `seq`, their numbers, `busy`,
@@ -230,7 +231,8 @@
                             selected: [input.selectionStart, input.selectionEnd] };
     const active = document.activeElement;
     const names = [...list.querySelectorAll(".head .name")].map((n) => n.textContent);
-    return { op: kind, at, rows: rows(), edit, names, focus: (active && active.dataset && active.dataset.mako) || null, ...(kind === "seek" ? { found: JSON.stringify(rows()) === JSON.stringify(arg) } : {}), copy: copy ? box(copy) : null,
+    const selected = [...list.querySelectorAll(".row.selected")].map((r) => r.dataset.mako);
+    return { op: kind, at, rows: rows(), selected, edit, names, focus: (active && active.dataset && active.dataset.mako) || null, ...(kind === "seek" ? { found: JSON.stringify(rows()) === JSON.stringify(arg) } : {}), copy: copy ? box(copy) : null,
              ph: ph ? { box: box(ph), row: box(phRow), n: phRow.querySelectorAll(".pill").length } : null, sent: sent.slice(n), seq: seqs.slice(n),
              lb: [list.getBoundingClientRect().left + list.clientLeft, list.getBoundingClientRect().left + list.clientLeft + list.clientWidth],
              busy: list.getAttribute("aria-busy") === "true", ...(e.length ? { errors: e } : {}),

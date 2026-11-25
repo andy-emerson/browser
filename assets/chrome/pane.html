@@ -164,8 +164,9 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // A button sends its own message and nothing else: not the row's select.
   const button = (el, msg) => el.addEventListener("click", (e) => { e.stopPropagation(); send(msg); });
 
-  // The row each row element shows.
+  // The row each row element shows, and the page each pill shows.
   const rowOf = new WeakMap();
+  const pageOf = new WeakMap();
 
   // The state as drawn: Rust's last state, unless one came during a drag.
   let drawnState = { rows: [], sections: [] };
@@ -178,9 +179,10 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // engine's drag and drop: a press on a pill (a page) or a grip (a row),
   // and a move past THRESHOLD, begin it; the release ends it. Its phases:
   //   - idle: no press of ours.
-  //   - pressed: the button went down on a pill or a grip (`press`) and
-  //     hasn't moved past THRESHOLD: a release now is a click, which
-  //     selects as ever.
+  //   - pressed: the button went down on a pill or a grip (`press`),
+  //     which selected its row then (`chosen`), and hasn't moved past
+  //     THRESHOLD: a release now sends its `select`, which gives the
+  //     selected page the keyboard.
   //   - dragging: `drag` holds the drag's model (below). The list is
   //     drawn from it, the placeholder where the drag would drop, so a
   //     state Rust sends meanwhile waits in `pending`; it is drawn when the
@@ -228,9 +230,7 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     const marked = page.active && r.pages.length > 1;
     el.classList.toggle("active", marked);
     if (marked) el.setAttribute("aria-current", "true");
-    // A click on the pill selects its row with the focus on its page, so
-    // that page is the active viewer (D176, F14), not the row's first.
-    el.addEventListener("click", (e) => { e.stopPropagation(); send({ type: "select", row: r.id, page: page.id }); });
+    pageOf.set(el, page);
     if (page.running) {
       const dot = document.createElement("span");
       dot.className = "dot";
@@ -268,9 +268,8 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
 
   // A row: its grip, and a pill for each of its pages, one to three, side
   // by side in their order (D177), indented in a section (`inside`). A
-  // click on a pill selects the row with the focus on that pill's page; a
-  // click anywhere else on it selects it. There is no unpair button: a
-  // page leaves its row by being dragged out of it (D179).
+  // press on it selects it (`chosen`). There is no unpair button: a page
+  // leaves its row by being dragged out of it (D179).
   function row(r, mark, inside) {
     const el = make("row");
     el.dataset.mako = "row " + r.id;
@@ -283,12 +282,42 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     grip.addEventListener("pointerdown", (e) => pressed(e, { kind: "row", id: r.id }));
     el.classList.toggle("several", r.pages.length > 1);
     for (const page of r.pages) el.appendChild(pill(page, r, mark && mark.page));
-    el.addEventListener("click", () => send({ type: "select", row: r.id }));
+    el.addEventListener("pointerdown", (e) => chosen(e, r));
     if (mark && mark.row === r.id) {
       el.classList.add("placeholder");
       el.dataset.mako = "placeholder " + r.id;
     }
     return el;
+  }
+
+  // A row is selected as the main button goes down on it, as a browser's
+  // tab is chosen as it is pressed (the Human's ruling S3, 2026-11-24),
+  // not at the release: on a pill, with the focus on that pill's page, so
+  // that page is the active viewer (D176, F14), not the row's first;
+  // anywhere else on it (its grip, beside its pills), with the focus on
+  // its first page. Not on a pill's ✕, whose click closes the page. The
+  // press sends `press`, and Rust selects the row and shows it, leaving
+  // the keyboard in the pane, so Escape still ends the drag the press
+  // may become; the release, if the press didn't become a drag, sends
+  // `select` (`chose`, sent by the release's handler, below), which gives
+  // the selected page the keyboard, as the click that selected did
+  // before (`main.md`, "Messages from the pane"). A drag's drop gives it
+  // the keyboard as ever, and a drag ended without one leaves it here. A
+  // press on the page already focused in the row selected sends nothing:
+  // it is so already. `pressed`, for a pill or a grip, runs first, so a
+  // name field the press leaves sends its name before the press. Rust's
+  // answer is drawn as it comes, with the button still down (`held`
+  // ends here): nothing of the row waits on the release's click, and a
+  // drag begun after it is worked out from the rows drawn then (`begin`).
+  let chose = null;
+  function chosen(e, r) {
+    if (e.button !== 0 || e.isPrimary === false || e.target.closest("button, input")) return;
+    const p = e.target.closest(".pill");
+    const page = p && pageOf.get(p);
+    chose = page ? { type: "select", row: r.id, page: page.id } : { type: "select", row: r.id };
+    const focus = page || r.pages[0];
+    if (!(r.selected && focus && focus.active)) send({ ...chose, type: "press" });
+    held = false;
   }
 
   // A section's header (M6): its chevron, its name (or, while it is being
@@ -904,6 +933,7 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     // A section's copy is its header, but where it goes is read from the
     // middle of all its lines, as if the copy were the whole section.
     const tall = m.kind === "section" ? drawnLines[m.home.gap + m.block.length - 1].getBoundingClientRect().bottom - b.top : b.height;
+    chose = null;
     drag = { model: m, copy, dx: press.x - b.left, dy: press.y - b.top, w: b.width, h: tall, pointer: press.pointer };
     phase = "dragging";
     press = null;
@@ -1126,7 +1156,10 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // during a drag): a move past THRESHOLD begins a drag, a move with the
   // button no longer down loses it, and the release ends it.
   window.addEventListener("pointermove", (e) => {
-    if (!(e.buttons & 1)) swallowClick = false;
+    if (!(e.buttons & 1)) {
+      swallowClick = false;
+      chose = null;
+    }
     if (phase === "pressed" && e.pointerId === press.pointer) {
       if (!(e.buttons & 1)) {
         phase = "idle";
@@ -1140,7 +1173,15 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
       else cancel();
     }
   });
+  // The release's select, for a press that didn't become a drag: one
+  // still a press (phase pressed), or, where no drag could begin (a drop
+  // unanswered, or a press beside the pills), one released on the row it
+  // was pressed on, as a click is a press and a release on one thing.
   window.addEventListener("pointerup", (e) => {
+    const over = e.target && e.target.closest ? e.target.closest(".row") : null;
+    const on = over && rowOf.get(over);
+    if (chose && phase !== "dragging" && (phase === "pressed" || (on && on.id === chose.row))) send(chose);
+    chose = null;
     if (phase === "pressed" && e.pointerId === press.pointer) {
       phase = "idle";
       press = null;
@@ -1150,6 +1191,7 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     held = false;
   });
   const lost = () => {
+    chose = null;
     if (phase === "pressed") {
       phase = "idle";
       press = null;
@@ -1158,7 +1200,7 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   };
   // Not the window's blur: the keyboard moving between the browser's own
   // views (a page given it as it loads, say) blurs the pane too, and
-  // mustn't end a drag. A release lost elsewhere is caught by the button
+  // mustn't end a press or a drag. A release lost elsewhere is caught by the button
   // check on the next move, pointercancel or the capture lost; so a drag
   // whose release went to another window (and no pointercancel came)
   // stays shown, copy and placeholder, until the pointer next moves over
@@ -1197,9 +1239,15 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // that waited is drawn as the click begins (its way through the page is
   // fixed by then: the elements it was pressed on still get it), or, where
   // no click follows (the release was elsewhere, or a drag's), at the next
-  // move, press or key. A release lost elsewhere ends the hold at the next
-  // move with the button up, or when the window loses the keyboard (which
-  // ends a press not yet a drag too; a drag goes on, as above).
+  // move, press or key. A press on a row ends the hold at once (`chosen`):
+  // the row is selected at the press, and its release sends its own
+  // message, not its click. A release lost elsewhere ends the hold at the
+  // next move with the button up, or when the window loses the keyboard.
+  // Losing the keyboard ends neither a press nor a drag (as above): the
+  // press's select may build the row's views, and a view takes the
+  // keyboard as it is built (Rust gives it back, `main.md`, "Messages
+  // from the pane"). A press whose release was lost ends at the next move
+  // with the button up, its select with it.
   let held = false;
   function flush() {
     if (pending && !held && (phase === "idle" || (phase === "sent" && pending.handled >= seq))) draw(pending);
@@ -1212,10 +1260,6 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   });
   window.addEventListener("blur", () => {
     held = false;
-    if (phase === "pressed") {
-      phase = "idle";
-      press = null;
-    }
     flush();
   });
   window.addEventListener("keydown", () => flush(), true);

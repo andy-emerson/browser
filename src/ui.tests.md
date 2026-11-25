@@ -3831,6 +3831,11 @@ fn each_pane_message_parses() {
         parse_pane(r#"{"type":"select","row":"e2","page":"e3"}"#),
         Some(PaneMessage::Select { row: "e2".into(), page: Some("e3".into()) })
     );
+    assert_eq!(parse_pane(r#"{"type":"press","row":"e2"}"#), Some(PaneMessage::Press { row: "e2".into(), page: None }));
+    assert_eq!(
+        parse_pane(r#"{"type":"press","row":"e2","page":"e3"}"#),
+        Some(PaneMessage::Press { row: "e2".into(), page: Some("e3".into()) })
+    );
     // Fields in another order are the same message.
     assert_eq!(
         parse_pane(r#"{"at":1,"row":"e2","page":"e3","type":"move-page"}"#),
@@ -3906,6 +3911,8 @@ fn every_id_field_is_checked() {
             format!(r#"{{"type":"move-out","page":{id},"to":0}}"#),
             format!(r#"{{"type":"close","page":{id}}}"#),
             format!(r#"{{"type":"select","row":"e2","page":{id}}}"#),
+            format!(r#"{{"type":"press","row":{id}}}"#),
+            format!(r#"{{"type":"press","row":"e2","page":{id}}}"#),
         ];
         for raw in &messages {
             assert_eq!(parse_pane(raw), None, "{raw}");
@@ -3917,6 +3924,8 @@ fn every_id_field_is_checked() {
     assert_eq!(parse_pane(r#"{"type":"close","page":["e1"]}"#), None);
     assert_eq!(parse_pane(r#"{"type":"move-out","page":3,"to":0}"#), None);
     assert_eq!(parse_pane(r#"{"type":"select","row":"e2","page":4}"#), None);
+    assert_eq!(parse_pane(r#"{"type":"press","row":2}"#), None);
+    assert_eq!(parse_pane(r#"{"type":"press","row":"e2","page":4}"#), None);
 }
 ```
 
@@ -3946,8 +3955,8 @@ fn a_bad_place_is_refused() {
 
 A message with a field its variant doesn't have is refused, the field-less
 `ready` included, and so is one missing a field it needs (a `select`
-may name a `page` since T1, D176, which `each_pane_message_parses`
-checks; nothing more). This
+may name a `page` since T1, D176, and so may a `press`, which
+`each_pane_message_parses` checks; nothing more). This
 fails if `deny_unknown_fields` is removed from the pane's messages, or
 `ready` is written without braces.
 
@@ -3958,6 +3967,9 @@ fn extra_or_missing_fields_are_refused() {
         r#"{"type":"ready","row":"e2"}"#,
         r#"{"type":"select","row":"e2","side":"left"}"#,
         r#"{"type":"select","row":"e2","page":"e1","at":0}"#,
+        r#"{"type":"press","row":"e2","page":"e1","at":0}"#,
+        r#"{"type":"press"}"#,
+        r#"{"type":"press","page":"e1"}"#,
         r#"{"type":"move","row":"e2","to":0,"folder":"x"}"#,
         r#"{"type":"move-page","page":"e3","row":"e2","at":0,"side":"left"}"#,
         r#"{"type":"move-page","page":"e3","row":"e2","at":0,"to":0}"#,

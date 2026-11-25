@@ -697,7 +697,7 @@ impl Navigator {
 
 `select` shows a row, with the focus on its first page, and says whether
 the row exists. `select_page` shows a row with the focus on one of its
-pages, the page whose pill was clicked (D176, F14), and says whether that
+pages, the page whose pill was pressed (D176, F14), and says whether that
 page is in that row: a pill drawn from a row that has changed since asks
 for nothing. `click` moves the focus to the place clicked; `refocus`
 then brings a place past the row's last page back to the last, so a click
@@ -2284,8 +2284,14 @@ pub enum DownloadsMessage {
 ```
 
 The menu pane's messages are the navigator's operations: it may say it is
-ready, `select` a row (from a click on one of its pages' pills, naming
-that `page` too, which then takes the focus: D176, F14), `move` a row to a place in the list, move a page to
+ready, `select` a row (as the main button goes up on it, the press not
+having become a drag; on one of its pages' pills, naming that `page`
+too, which then takes the focus: D176, F14), say the main button went
+down on a row (`press`, naming the row and the `page` pressed as
+`select` does: the row is selected then, as a browser's tab is chosen as
+it is pressed, the Human's ruling S3 of 2026-11-24, and the `select` of
+the release, or the drop of the drag it became, gives the page the
+keyboard: `main.md`, "Messages from the pane"), `move` a row to a place in the list, move a page to
 a place in a row (`move-page`: its own row, to reorder it, D178, or
 another, to join it, D179), move a page out of its row into a new row at a
 place in the list (`move-out`, D179), or `close` a page. Rows and pages are
@@ -2318,6 +2324,11 @@ up (the drag of a section by its header).
 pub enum PaneMessage {
     Ready {},
     Select {
+        row: String,
+        #[serde(default)]
+        page: Option<String>,
+    },
+    Press {
         row: String,
         #[serde(default)]
         page: Option<String>,
@@ -2441,8 +2452,10 @@ pub fn parse_pane_numbered(raw: &str) -> Option<(PaneMessage, Option<u64>)> {
     let Numbered { seq, message } = parse_within(raw, MAX_MESSAGE_BYTES)?;
     let ids: Vec<&String> = match &message {
         PaneMessage::Ready {} | PaneMessage::NewSection {} => vec![],
-        PaneMessage::Select { row, page: Some(page) } => vec![row, page],
-        PaneMessage::Select { row, page: None } | PaneMessage::Move { row, .. } => vec![row],
+        PaneMessage::Select { row, page: Some(page) } | PaneMessage::Press { row, page: Some(page) } => vec![row, page],
+        PaneMessage::Select { row, page: None } | PaneMessage::Press { row, page: None } | PaneMessage::Move { row, .. } => {
+            vec![row]
+        }
         PaneMessage::MovePage { page, row, .. } => vec![page, row],
         PaneMessage::MoveOut { page, .. } | PaneMessage::Close { page } => vec![page],
         PaneMessage::MoveTo { row: id, section, .. } | PaneMessage::MoveOutTo { page: id, section, .. } => {
