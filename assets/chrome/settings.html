@@ -9,7 +9,8 @@
    window (ui.md, settings_size). The window's title bar says Settings,
    so the page has no heading. Its sizes are ui.md's: SETTINGS_PADDING
    above and below, each setting's row SETTINGS_ROW, the block lists'
-   SETTINGS_LISTS_ROW, so the settings fit without scrolling; a notice
+   SETTINGS_LISTS_ROW (the Trust section's heading and each of its
+   members a SETTINGS_ROW too), so the settings fit without scrolling; a notice
    makes its row taller, and the page then scrolls. Greys only,
    in light and dark as the system is; the familiar form controls, with
    the keyboard's focus rings and the checkbox in greys of our own, never
@@ -30,6 +31,7 @@ main { height: 100%; overflow-y: auto; padding: 8px 12px; }
   min-height: 44px; padding: 6px 0; }
 .setting + .setting { border-top: 1px solid var(--line); }
 .setting.lists { min-height: 56px; padding: 4px 0; }
+.setting.trust-head .when { line-height: 1.25; }
 .name { font-weight: 600; }
 .control { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .line { display: flex; gap: 8px; align-items: center; min-width: 0; }
@@ -79,6 +81,37 @@ button:focus-visible, input[type="checkbox"]:focus-visible { outline: 2px solid 
     <div class="control"><label class="check" title="Off, Option types characters, as in other Mac terminals.">
       <input id="option-as-meta" type="checkbox"> Use Option as Meta</label></div>
   </div>
+  <!-- The trust switch's members (ui.md, "What the trust switch
+       switches"): each follows the shield, or is fixed at its safer or
+       looser form. The option values are ui.md's Link, the ids
+       trust-<Member::key>. -->
+  <div class="setting trust-head">
+    <span class="name">Trust</span>
+    <span id="trust-note" class="when" data-mako-text>What the shield switches. Changing blocking or site data may reload open pages.</span>
+  </div>
+  <div class="setting">
+    <label class="name" for="trust-blocking">Blocking</label>
+    <div class="control"><select id="trust-blocking" data-member="blocking"
+      title="Ads and trackers, blocked by the block lists.">
+      <option value="follow-trust">Follow the trust switch</option>
+      <option value="always-safer">Always block</option>
+      <option value="always-looser">Never block</option></select></div>
+  </div>
+  <div class="setting">
+    <label class="name" for="trust-site-data">Site data</label>
+    <div class="control"><select id="trust-site-data" data-member="site-data"
+      title="Cookies, site data, sign-ins and icons. Kept, they stay over a restart; not kept, they go when the page's lane closes.">
+      <option value="follow-trust">Follow the trust switch</option>
+      <option value="always-safer">Never keep</option>
+      <option value="always-looser">Always keep</option></select></div>
+  </div>
+  <div class="setting">
+    <label class="name" for="trust-history">History</label>
+    <div class="control"><select id="trust-history" data-member="history" title="The pages you visit, in history.toml.">
+      <option value="follow-trust">Follow the trust switch</option>
+      <option value="always-safer">Never record</option>
+      <option value="always-looser">Always record</option></select></div>
+  </div>
   <div class="setting lists">
     <span class="name">Block lists</span>
     <div class="control">
@@ -106,6 +139,8 @@ button:focus-visible, input[type="checkbox"]:focus-visible { outline: 2px solid 
   // The folder comes from the system's chooser, never from this page.
   $("choose-downloads").addEventListener("click", () => send({ type: "choose-downloads" }));
   $("check-lists").addEventListener("click", () => send({ type: "check-lists" }));
+  const members = [...document.querySelectorAll("select[data-member]")];
+  for (const m of members) m.addEventListener("change", () => send({ type: "trust", member: m.dataset.member, link: m.value }));
 
   // Escape and W go to Rust with their modifiers (`key`), which closes
   // the window on the keys the system's own windows close on (ui.md,
@@ -169,6 +204,10 @@ button:focus-visible, input[type="checkbox"]:focus-visible { outline: 2px solid 
       zoom.value = String(next.zoom);
       $("option-row").hidden = !next.showsOptionAsMeta;
       meta.checked = next.optionAsMeta;
+      for (const [member, link] of next.trust) {
+        const m = members.find((s) => s.dataset.member === member);
+        if (m) m.value = link;
+      }
       const check = $("check-lists");
       check.disabled = next.checking;
       check.textContent = next.checking ? "Checking…" : "Check for updates now";

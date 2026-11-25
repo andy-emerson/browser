@@ -1021,12 +1021,18 @@ fn bundled(path: &str) -> Option<(&'static [u8], &'static str, &'static str)> {
 its view key, and `nav` is the navigator it shares with `main.rs`. It must never get a message
 handler. `opener` is given for a new page a page opened (below): what the
 engine gave about its opener, which the new view is built on. `open` is
-what to do when this view's page opens a new page. `trusted` is the trust
-switch as the view is made (D154), which the view keeps for its life: a
-flip ends every web page. `saved` is the store trusted pages keep their
-site data in (`SavedStore`, below).
+what to do when this view's page opens a new page. `trusted` is whether
+the view keeps its site data: the site-data member of the trust switch
+as the view is made (`ui::TrustLinks`; the switch itself unless the user
+fixed it in Settings, D154), which the view keeps for its life: a flip,
+or a change of that setting that changes it, ends every web page. A
+view's trust, here and in the platforms' files, means that: it decides
+the view's store, its kept sign-ins and where its icon is kept, never
+its blocking, which main gives it (`main.md`, `Maker::blocking`).
+`saved` is the store trusted pages keep their site data in (`SavedStore`,
+below).
 
-Where the view keeps its site data follows the switch (D167). Untrusted,
+Where the view keeps its site data follows that (D167). Untrusted,
 it is built incognito, which gives it a site-data store of its own, in
 memory only (D46; spike T4), which goes with the view. Trusted, it is
 built on the saved store's context, which every trusted page shares, and
