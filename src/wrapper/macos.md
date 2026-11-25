@@ -7286,6 +7286,8 @@ fn accelerator(chord: mako::ui::Chord) -> muda::accelerator::Accelerator {
         Key::Char('g') => Code::KeyG,
         Key::Char('e') => Code::KeyE,
         Key::Char('d') => Code::KeyD,
+        Key::Char('y') => Code::KeyY,
+        Key::Char('b') => Code::KeyB,
         Key::Char('=') => Code::Equal,
         Key::Char('-') => Code::Minus,
         Key::Char('0') => Code::Digit0,

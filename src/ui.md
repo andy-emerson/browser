@@ -50,8 +50,11 @@ what it means:
    (`Appearance`), and the window's size and
    keys (`settings_size`, `closes_settings`).
 10. **The favorites** are `favorites.toml`, the pages the user starred
-   with the bar's star, which the launcher lists (`Favorites`,
-   `FavoritesFile`, M6 T16).
+   with the bar's star and the lanes starred whole, which the pane's
+   Favorites tab lists, and the launcher its one-page ones (`Favorites`,
+   `FavoritesFile`, M6 T16, T36); **the pane's History and Favorites
+   tabs** are what those two tabs show and how their lists are filtered,
+   paged and sent (`history_pane`, `favorites_pane`, M6 T36).
 11. **The keys** (D166, D180) are which command each key is on each
    system, which a page may never take, the second keys of Next and
    Previous lane (Linux's way out of a terminal), where a key goes by what holds the keyboard, the menus that carry them on each system (the Mac's
@@ -376,13 +379,42 @@ the list in that order and works out where a drag drops from it, and the
 two can't disagree. The selection and the focus are one `Option`, so with
 nothing selected there is no focus to go stale.
 
-`pane` is whether the menu pane is open, and `frame` the window's place
-and size (`Frame`, under "The window's frame"), if one is known: neither
+`pane` is whether the menu pane is open, `tab` which of its tabs it
+shows (`Tab`, below), and `frame` the window's place
+and size (`Frame`, under "The window's frame"), if one is known: none
 is the list's, but the file keeps them with it so that a relaunch opens
-the window as it was (the Human's ruling of 2026-11-24), and keeping them
+the window as it was (the Human's ruling of 2026-11-24: nothing changes
+over a restart), and keeping them
 here keeps one file and one save. `Ui` opens and closes the pane through
-`set_pane`; main sets the frame as it saves (`set_frame`) and reads it as
-it opens the window. A new navigator has the pane closed and no frame.
+`set_pane` and changes its tab through `set_tab`, which says whether it
+changed; main sets the frame as it saves (`set_frame`) and reads it as
+it opens the window. A new navigator has the pane closed, on its Open
+tab, and no frame.
+
+The pane has three tabs (M6 T36, the Human's ruling of 2026-11-25):
+**Open**, the list of lanes and sections this section is about;
+**History**, the visits recorded (under "The history"); and
+**Favorites**, the pages and lanes starred (under "The favorites"). They
+look and work alike; only how an item gets there differs: by opening
+it, by visiting it while the history records, or by the star. In the
+file the tab is written in lower case.
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Tab {
+    #[default]
+    Open,
+    History,
+    Favorites,
+}
+
+impl Tab {
+    pub fn is_open(&self) -> bool {
+        *self == Tab::Open
+    }
+}
+```
 
 `openers` names, for each new page from a page (`open_after`), the page
 that opened it, so that its row can be selected when it closes itself
@@ -397,6 +429,7 @@ pub struct Navigator {
     items: Vec<Item>,
     selected: Option<(String, usize)>,
     pane: bool,
+    tab: Tab,
     frame: Option<Frame>,
     openers: std::collections::HashMap<String, String>,
     reopenable: Vec<ClosedPage>,
@@ -454,6 +487,7 @@ impl Navigator {
             items,
             selected: None,
             pane: false,
+            tab: Tab::Open,
             frame: None,
             openers: std::collections::HashMap::new(),
             reopenable: Vec::new(),
@@ -467,6 +501,16 @@ impl Navigator {
 
     pub fn set_pane(&mut self, open: bool) {
         self.pane = open;
+    }
+
+    pub fn tab(&self) -> Tab {
+        self.tab
+    }
+
+    pub fn set_tab(&mut self, tab: Tab) -> bool {
+        let changed = self.tab != tab;
+        self.tab = tab;
+        changed
     }
 
     pub fn frame(&self) -> Option<Frame> {
@@ -949,6 +993,40 @@ impl Navigator {
 }
 ```
 
+`fill` is `dropped` for a lane (M6 T36): an item opened from the pane's
+History or Favorites tab, one page or a favorite lane of two or three,
+is opened in a new lane that New made (`new_launcher`), so it is placed
+as New places a lane, and never replaces one open already. The first
+URL takes the launcher's place, as in `dropped`, and the others join
+its row after it, in the order given, each with a new id: one lane,
+not a lane each. At most `MAX_PAGES` are taken, the rest left out, so
+the row is never over full. Only the launcher can be filled; any other
+page, or no URL, is left as it is and the call reports false. Checking
+the URLs is main's, as for a typed address.
+
+```rust
+impl Navigator {
+    pub fn fill(&mut self, id: &str, urls: &[String]) -> bool {
+        let Some((first, rest)) = urls.split_first() else { return false };
+        match self.page_mut(id) {
+            Some(p) if p.is_launcher() => {
+                p.url = first.clone();
+                p.kind = Kind::Page;
+            }
+            _ => return false,
+        }
+        let s = self.spot_of(id).expect("the launcher's row exists");
+        for url in rest.iter().take(MAX_PAGES - 1) {
+            let page = Page { id: self.new_id(), title: String::new(), url: url.clone(), kind: Kind::Page, zoom: None };
+            let r = self.row_mut(s);
+            let at = r.pages.len();
+            r.insert_page(at, page);
+        }
+        true
+    }
+}
+```
+
 ### Rearranging and closing
 
 The pane's drag names the place a row or a new row drops at by a section
@@ -1105,6 +1183,7 @@ impl Navigator {
             items: self.items.clone(),
             selected: self.selected.clone(),
             pane: self.pane,
+            tab: self.tab,
             frame: self.frame,
             openers: std::collections::HashMap::new(),
             reopenable: Vec::new(),
@@ -2542,6 +2621,16 @@ drop says so (`end-press`: a drag cancelled, a press released off its
 row, the button lost), so main builds what is then shown, as a click
 would have (`main.md`, "Messages from the pane").
 
+The tabs' messages (M6 T36, under "The pane's History and Favorites
+tabs"): `show-tab`, naming the tab the user chose; `filter`, what the
+user typed in the History or the Favorites tab's field (`tab`, `text`);
+`more-history`, the History list's Show more; `open-history` and
+`remove-history`, naming a history item by its address and its day;
+and `open-favorite`, `remove-favorite` and `move-favorite` (a
+favorite's drag, to place `at` of the list, counted as the list ends
+up), naming a favorite by its addresses, in order (`urls`). Main acts
+on an item only if its list holds it.
+
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
@@ -2583,6 +2672,14 @@ pub enum PaneMessage {
         drop: Option<Box<PaneMessage>>,
     },
     EndPress {},
+    ShowTab { tab: Tab },
+    Filter { tab: Tab, text: String },
+    MoreHistory {},
+    OpenHistory { url: String },
+    RemoveHistory { url: String, day: i64 },
+    OpenFavorite { urls: Vec<String> },
+    RemoveFavorite { urls: Vec<String> },
+    MoveFavorite { urls: Vec<String>, at: usize },
 }
 ```
 
@@ -2689,6 +2786,13 @@ the user's typing: it is dropped if it is longer than a name is kept
 (`MAX_TITLE_CHARS` characters, which the pane's field also holds it to)
 or holds a control character (a line break, say), which a one-line name
 never does; otherwise the navigator bounds it as it bounds every name.
+A filter is the user's typing too, held to the same: within
+`MAX_TITLE_CHARS` characters, no control character, and only for the
+History or the Favorites tab, which have a field. A history item's
+address must be one the history records (`recorded`, within `MAX_URL`),
+and a favorite's addresses ones the list could hold (`favorite_urls`),
+so neither can carry a `javascript:` address, or any other text, into
+Rust as one.
 
 A pane message may also carry its number, `seq`, beside its own fields:
 the pane numbers each drop it sends, and every pane state says the number
@@ -2725,6 +2829,13 @@ pub fn parse_pane_numbered(raw: &str) -> Option<(PaneMessage, Option<u64>)> {
         }
         PaneMessage::Preview { drop: Some(drop) } => seq.is_none() && drop.is_drop() && drop_is_object(raw),
         PaneMessage::Preview { drop: None } | PaneMessage::EndPress {} => seq.is_none(),
+        PaneMessage::Filter { tab, text } => {
+            !tab.is_open() && text.chars().count() <= MAX_TITLE_CHARS && !text.chars().any(char::is_control)
+        }
+        PaneMessage::OpenHistory { url } | PaneMessage::RemoveHistory { url, .. } => url.len() <= MAX_URL && recorded(url),
+        PaneMessage::OpenFavorite { urls } | PaneMessage::RemoveFavorite { urls } | PaneMessage::MoveFavorite { urls, .. } => {
+            favorite_urls(urls)
+        }
         _ => true,
     };
     (named && pane_ids(&message).iter().all(|id| valid_id(id))).then_some((message, seq))
@@ -2750,9 +2861,18 @@ fn drop_is_object(raw: &str) -> bool {
 
 fn pane_ids(message: &PaneMessage) -> Vec<&String> {
     match message {
-        PaneMessage::Ready {} | PaneMessage::NewSection {} | PaneMessage::EndPress {} | PaneMessage::Preview { drop: None } => {
-            vec![]
-        }
+        PaneMessage::Ready {}
+        | PaneMessage::NewSection {}
+        | PaneMessage::EndPress {}
+        | PaneMessage::Preview { drop: None }
+        | PaneMessage::ShowTab { .. }
+        | PaneMessage::Filter { .. }
+        | PaneMessage::MoreHistory {}
+        | PaneMessage::OpenHistory { .. }
+        | PaneMessage::RemoveHistory { .. }
+        | PaneMessage::OpenFavorite { .. }
+        | PaneMessage::RemoveFavorite { .. }
+        | PaneMessage::MoveFavorite { .. } => vec![],
         PaneMessage::Preview { drop: Some(drop) } => pane_ids(drop),
         PaneMessage::Select { row, page: Some(page) } | PaneMessage::Press { row, page: Some(page) } => vec![row, page],
         PaneMessage::Select { row, page: None } | PaneMessage::Press { row, page: None } | PaneMessage::Move { row, .. } => {
@@ -3017,8 +3137,11 @@ notice, the number of the last numbered pane message handled
 (`handled`, 0 for none since the pane's page last said it was ready; see
 `parse_pane_numbered`), and `ended`, set in the first state sent after
 main ended a press or a drag on its own (`Ui::end_drag_here`, S4), so the
-pane ends it too, sending nothing. The field names here are single
-words, so they need no renaming.
+pane ends it too, sending nothing; the tab it shows (`tab`, M6 T36), and
+the list of that tab, if it is History or Favorites (`history`,
+`favorites`, under "The pane's History and Favorites tabs"), and none
+for the other two, so a state carries at most one list. The field names
+here are single words, so they need no renaming.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -3028,6 +3151,9 @@ pub struct PaneState {
     pub notice: String,
     pub handled: u64,
     pub ended: bool,
+    pub tab: Tab,
+    pub history: Option<PaneHistory>,
+    pub favorites: Option<PaneFavorites>,
 }
 ```
 
@@ -3517,8 +3643,14 @@ bar's state are computed with:
   window (`main.md`, "The settings");
 - `favorites`, the pages the user starred (M6 T16, under "The
   favorites"), which main reads from `favorites.toml` at launch and
-  changes from the star and the launcher, and `titled`, the address each
-  page's title was reported at, which the star's title is checked by;
+  changes from the star, the launcher and the pane's Favorites tab, and
+  `titled`, the address each page's title was reported at, which the
+  star's title is checked by;
+- `history_filter`, `history_limit` and `favorites_filter`, the pane's
+  History and Favorites tabs' filters and how much of the history it is
+  sent, and `history_cache`, the History tab's list as last worked out
+  (M6 T36, under "The pane's History and Favorites tabs"), in memory
+  only;
 - `pane_handled`, the number of the last numbered pane message handled,
   for the pane's state;
 - `find`, the find bar (under "The find bar");
@@ -3558,6 +3690,10 @@ pub struct Ui {
     pub settings: Settings,
     pub favorites: Favorites,
     titled: std::collections::HashMap<String, String>,
+    history_filter: String,
+    history_limit: usize,
+    history_cache: std::cell::RefCell<Option<(HistoryKey, PaneHistory)>>,
+    favorites_filter: String,
     drag: bool,
     preview: Option<PaneMessage>,
     told_end: std::cell::Cell<bool>,
@@ -3582,6 +3718,10 @@ impl Ui {
             settings: Settings::default(),
             favorites: Favorites::default(),
             titled: std::collections::HashMap::new(),
+            history_filter: String::new(),
+            history_limit: HISTORY_PAGE,
+            history_cache: std::cell::RefCell::new(None),
+            favorites_filter: String::new(),
             drag: false,
             preview: None,
             told_end: std::cell::Cell::new(false),
@@ -3968,7 +4108,10 @@ nor is `terminal`.
 
 `pane` is the pane's state: every row, with its section, whether it is
 selected, and its pages; every section, with its name, whether it is
-collapsed and where it starts among the rows; and the pane's notice. Each page has its title,
+collapsed and where it starts among the rows; the pane's notice; its tab,
+and, on the Favorites tab, the favorites (`favorites_pane`). The
+History tab's list is main's to add (`history_pane`, given the visits,
+which main's history holds, and the clock), so it is none here. Each page has its title,
 a detail line (the page's host; "Local file" for any `file:` page, whatever
 its host, so that it doesn't read as a page with nothing loaded (D90);
 "Empty" for any other page with no host; or "Terminal") and whether it
@@ -4099,7 +4242,9 @@ impl Ui {
                 pages: r.pages.iter().map(page).collect(),
             }));
         }
-        PaneState { rows, sections, notice: self.pane_notice.clone(), handled: self.pane_handled, ended: false }
+        let tab = self.rows.tab();
+        let favorites = (tab == Tab::Favorites).then(|| self.favorites_pane());
+        PaneState { rows, sections, notice: self.pane_notice.clone(), handled: self.pane_handled, ended: false, tab, history: None, favorites }
     }
 }
 ```
@@ -4622,6 +4767,8 @@ selected and nothing loaded, D54). It holds:
 
 - `version`, first;
 - `pane`, whether the menu pane is open, left out while it is closed;
+- `tab`, which of the pane's tabs it shows (`Tab`, M6 T36), left out
+  while it is Open;
 - `[window]`, the window's frame (`x`, `y`, `width`, `height`, in logical
   pixels; "The window's frame", below), left out until one is known;
 - one `[[item]]` table per item of the list, in order: a loose row,
@@ -4637,6 +4784,7 @@ selected and nothing loaded, D54). It holds:
 ```toml
 version = 5
 pane = true
+tab = "history"
 
 [window]
 x = 40
@@ -4678,7 +4826,7 @@ kind = "page"
 ```
 
 So the file changes when the rows, the sections, a page's zoom, the
-pane or the window's frame do, and only then: after a relaunch the rows
+pane, its tab or the window's frame do, and only then: after a relaunch the rows
 are as they were at quit, none selected and none loaded, and the window
 is where it was (the Human's ruling of 2026-11-24). The selection and
 the focus aren't saved (D54: nothing records where the user was), nor is
@@ -4694,8 +4842,15 @@ split even, and the next save that writes anything writes it without
 them. The version stays 5: no reader takes a file without them for
 anything but what it is, since each was optional.
 
-`pane`, `[window]` and `zoom` may each be left out: a file without them
-reads with the pane closed, no frame and every page at the default.
+`pane`, `tab`, `[window]` and `zoom` may each be left out: a file
+without them reads with the pane closed on its Open tab, no frame and
+every page at the default. The tab came after version 5 was first
+written, in the same unreleased milestone, so it stays version 5, as
+the pane and the frame did (M6 T3): a build before it refuses a file
+holding it as a key it doesn't know (D31), and keeps the file aside. A
+`tab` that isn't one of the three is the Open tab (`lenient_tab`), as a
+`[window]` that isn't a frame is no frame: it is where the pane was
+looking, not the user's work.
 
 The versions before it are read and converted, and the next save that
 writes anything writes version 5; a browser built before version 5
@@ -4738,7 +4893,7 @@ The version written. Versions 1 to 4 are read too.
 pub const FORMAT_VERSION: u32 = 5;
 ```
 
-`to_toml` writes version 5, version first: the pane and the frame, and
+`to_toml` writes version 5, version first: the pane, its tab and the frame, and
 the items, without their splits (`Row::dividers` isn't serialized). The
 data is strings, numbers, booleans and enums, so the `expect` treats a
 failure as a bug.
@@ -4746,7 +4901,7 @@ failure as a bug.
 ```rust
 impl Navigator {
     pub fn to_toml(&self) -> String {
-        let file = File { version: FORMAT_VERSION, pane: self.pane, window: self.frame, items: self.items.clone() };
+        let file = File { version: FORMAT_VERSION, pane: self.pane, tab: self.tab, window: self.frame, items: self.items.clone() };
         toml::to_string(&file).expect("navigator serializes")
     }
 }
@@ -4795,7 +4950,8 @@ section's name is bounded; a
 zoom on a page that isn't a web page, or one outside the zoom's levels
 (`good_zoom`), is dropped; a `[window]` that isn't a frame (a key
 missing or unknown, a number of the wrong kind, a size below zero) is no
-frame (`lenient_frame`). The navigator then has the file's pane and its
+frame (`lenient_frame`), and a tab that isn't one is the Open tab
+(`lenient_tab`). The navigator then has the file's pane, its tab and its
 frame, as given, and nothing selected, as a new one (D54): main puts the
 frame on a screen as it opens the window (`on_screen`), and shows the
 launcher.
@@ -4845,6 +5001,7 @@ impl Navigator {
             p.zoom = None;
         }
         n.pane = file.pane;
+        n.tab = file.tab;
         n.frame = file.window;
         continues(n)
     }
@@ -4931,7 +5088,7 @@ struct Version {
 }
 ```
 
-A version-5 file is the version, the pane, the window's frame, and the
+A version-5 file is the version, the pane, its tab, the window's frame, and the
 items, each written as an `[[item]]` table
 (`Item`, with its rows and pages as `Row` and `Page` write them, `File`);
 read, it is the same tables (`FileRead`, `ReadItem`, `ReadSection`,
@@ -4948,6 +5105,8 @@ struct File {
     version: u32,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pane: bool,
+    #[serde(skip_serializing_if = "Tab::is_open")]
+    tab: Tab,
     #[serde(skip_serializing_if = "Option::is_none")]
     window: Option<Frame>,
     #[serde(rename = "item")]
@@ -4965,6 +5124,8 @@ struct FileRead {
     _focused: serde::de::IgnoredAny,
     #[serde(default)]
     pane: bool,
+    #[serde(default, deserialize_with = "lenient_tab")]
+    tab: Tab,
     #[serde(default, deserialize_with = "lenient_frame")]
     window: Option<Frame>,
     #[serde(default, rename = "item")]
@@ -5060,6 +5221,16 @@ file: the window then opens as it does with none.
 fn lenient_frame<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Frame>, D::Error> {
     let value = toml::Value::deserialize(d)?;
     Ok(Frame::deserialize(value).ok())
+}
+```
+
+`lenient_tab` reads `tab` the same way: as any TOML value, kept only if
+it names one of the pane's tabs, and otherwise the Open tab.
+
+```rust
+fn lenient_tab<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Tab, D::Error> {
+    let value = toml::Value::deserialize(d)?;
+    Ok(Tab::deserialize(value).unwrap_or_default())
 }
 ```
 
@@ -5487,8 +5658,10 @@ cheap to add to (an appended array of tables is still valid TOML). The
 history is a member of the trust switch (`Member::History`): it records
 while trusted and never while untrusted (D167: untrusted mode is read as
 close to private browsing), unless the user fixed it at always or never
-recording. Nothing reads the file yet but the check at launch;
-Show History is later (D180).
+recording. The file is read once, at launch, and its visits kept in
+memory with those written since, for the pane's History tab (M6 T36,
+under "The pane's History and Favorites tabs"), which shows them
+whatever the trust switch is: they are the user's own record.
 
 A visit is the commit of a top-level load of a web page's view, which
 main reports: a typed address, a link, back, forward, reload, a redirect's
@@ -5517,13 +5690,19 @@ disk; a visit still waiting when the browser crashes is lost.
 
 `History` holds the folder; whether visits are recorded, which is off for
 this run when a damaged file couldn't be moved aside, so it is never
-appended to; the visit waiting for each page, by page id; and whether a
-failed append has been reported yet.
+appended to; the visits the file holds, in its order, read at launch,
+with each written since (`visits`), and `generation`, a count that moves
+on with every change to them (a visit written, a removal, clearing), by
+which the pane's list knows it must be worked out again; the visit
+waiting for each page, by page id; and whether a failed write has been
+reported yet.
 
 ```rust
 pub struct History {
     dir: PathBuf,
     recording: bool,
+    visits: Vec<Visit>,
+    generation: u64,
     waiting: std::collections::HashMap<String, Visit>,
     failure_reported: bool,
 }
@@ -5545,31 +5724,42 @@ pub enum Appended {
 }
 ```
 
-`open` checks the file once, at launch (`check_history`), and reads
-nothing else of it. A file that can't be read, or isn't a history this
+`open` reads the file once, at launch (`check_history`), checking it and
+keeping its visits. A file that can't be read, or isn't a history this
 browser writes, is damaged, and is set aside as a damaged navigator file is
 (D31, D44): renamed with a timestamp, kept whole, and the pane says so;
-visits go on into a new file. If it can't even be moved aside, recording
-is off, so the file is never appended to. The check reads the whole file,
-so a launch takes longer the longer the history grows.
+visits go on into a new file, and the list starts empty. If it can't even
+be moved aside, recording is off, so the file is never appended to. The
+check reads the whole file, so a launch takes longer the longer the
+history grows.
 
 ```rust
 impl History {
     pub fn open(dir: &Path) -> (History, Option<SetAside>) {
-        let history = |recording: bool| History {
+        let history = |recording: bool, visits: Vec<Visit>| History {
             dir: dir.to_path_buf(),
             recording,
+            visits,
+            generation: 0,
             waiting: std::collections::HashMap::new(),
             failure_reported: false,
         };
         let why = match std::fs::read_to_string(dir.join(HISTORY_FILE)).map(|text| check_history(&text)) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (history(true), None),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (history(true, Vec::new()), None),
             Err(e) => e.to_string(),
             Ok(Err(why)) => why,
-            Ok(Ok(())) => return (history(true), None),
+            Ok(Ok(visits)) => return (history(true, visits), None),
         };
         let aside = set_history_aside(dir, &why);
-        (history(aside.saving), Some(aside))
+        (history(aside.saving, Vec::new()), Some(aside))
+    }
+
+    pub fn visits(&self) -> &[Visit] {
+        &self.visits
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 }
 ```
@@ -5578,11 +5768,13 @@ A history this browser writes is TOML whose top level holds only
 `version`, which is 1, and `visit`, a list of tables; each visit holds a
 `url`, a `time` that is a date-time with its offset, and maybe a `title`,
 the strings strings, and nothing else. An empty file is a history with
-nothing in it.
+nothing in it. Each visit is kept as it is read, its time as Unix
+seconds (`unix_of`), in the file's order.
 
 ```rust
-fn check_history(text: &str) -> Result<(), String> {
+fn check_history(text: &str) -> Result<Vec<Visit>, String> {
     let doc: toml::Table = toml::from_str(text).map_err(|e| damaged(e).0)?;
+    let mut out = Vec::new();
     for (key, value) in &doc {
         match key.as_str() {
             "version" if value.as_integer() == Some(1) => {}
@@ -5590,31 +5782,61 @@ fn check_history(text: &str) -> Result<(), String> {
             "visit" => {
                 let visits = value.as_array().ok_or("visit isn't a list of tables")?;
                 for visit in visits {
-                    check_visit(visit)?;
+                    out.push(check_visit(visit)?);
                 }
             }
             other => return Err(format!("unknown key {other}")),
         }
     }
-    Ok(())
+    Ok(out)
 }
 
-fn check_visit(visit: &toml::Value) -> Result<(), String> {
+fn check_visit(visit: &toml::Value) -> Result<Visit, String> {
     let visit = visit.as_table().ok_or("a visit isn't a table")?;
     for (key, value) in visit {
         let sound = match key.as_str() {
             "url" | "title" => value.is_str(),
-            "time" => value.as_datetime().is_some_and(|t| t.date.is_some() && t.time.is_some() && t.offset.is_some()),
+            "time" => value.as_datetime().and_then(unix_of).is_some(),
             _ => false,
         };
         if !sound {
             return Err(format!("a visit's {key} isn't one this browser writes"));
         }
     }
-    if !(visit.contains_key("url") && visit.contains_key("time")) {
-        return Err("a visit has no url or no time".to_string());
-    }
-    Ok(())
+    let url = visit.get("url").and_then(toml::Value::as_str);
+    let at = visit.get("time").and_then(toml::Value::as_datetime).and_then(unix_of);
+    let (Some(url), Some(at)) = (url, at) else { return Err("a visit has no url or no time".to_string()) };
+    let title = visit.get("title").and_then(toml::Value::as_str).map(str::to_string);
+    Ok(Visit { url: url.to_string(), title, at })
+}
+```
+
+`unix_of` is a TOML date-time with a date, a time and an offset as Unix
+seconds, the inverse of `rfc3339` (`days_from_civil`, Howard Hinnant's
+algorithm again, the other way), less its offset, and the fraction of a
+second dropped; a date-time missing any of the three, or before 1970, is
+none, so it isn't one this browser writes.
+
+```rust
+fn unix_of(t: &toml::value::Datetime) -> Option<u64> {
+    let (date, time, offset) = (t.date?, t.time?, t.offset?);
+    let minutes = match offset {
+        toml::value::Offset::Z => 0,
+        toml::value::Offset::Custom { minutes } => i64::from(minutes),
+    };
+    let days = days_from_civil(i64::from(date.year), i64::from(date.month), i64::from(date.day));
+    let secs = days * 86_400 + i64::from(time.hour) * 3_600 + i64::from(time.minute) * 60 + i64::from(time.second) - minutes * 60;
+    u64::try_from(secs).ok()
+}
+
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let mp = if m > 2 { m - 3 } else { m + 9 };
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
 }
 ```
 
@@ -5732,8 +5954,9 @@ damaged, and set aside at the next launch. Each table begins with an empty line,
 after a write cut short (a full disk) the next visit starts a line of its
 own; the file is then damaged, and set aside at the next launch. An
 append that fails is reported, with a notice the first time in a run, and
-the visit is not kept: the next one is tried as usual. With recording off,
-nothing is written.
+the visit is not kept: the next one is tried as usual. A visit written
+is kept in the list too (`visits`). With recording off, nothing is
+written.
 
 ```rust
 impl History {
@@ -5742,7 +5965,11 @@ impl History {
             return Appended::Nothing;
         }
         match append_visit(&self.dir, &visit) {
-            Ok(()) => Appended::Written(visit),
+            Ok(()) => {
+                self.visits.push(visit.clone());
+                self.generation += 1;
+                Appended::Written(visit)
+            }
             Err(error) => {
                 let notice = (!self.failure_reported).then(|| format!("A visit couldn't be added to your history ({error})."));
                 self.failure_reported = true;
@@ -5802,7 +6029,7 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
 ```
 
 `clear` empties the history (D180's Clear Browsing Data…): the visits
-waiting are dropped, the file is removed, so the next visit begins a new
+waiting are dropped, and so are those kept in memory, the file is removed, so the next visit begins a new
 one, and so is every damaged history set aside, this run's or an earlier
 one's (`history.toml.damaged-*`), since they hold old visits (T6 review,
 round 2). Nothing else in the folder is touched. With the file gone,
@@ -5814,6 +6041,8 @@ removed is the error, after the others have been tried.
 impl History {
     pub fn clear(&mut self) -> std::io::Result<()> {
         self.waiting.clear();
+        self.visits.clear();
+        self.generation += 1;
         let aside = format!("{HISTORY_FILE}.damaged-");
         let mut result = match std::fs::remove_file(self.dir.join(HISTORY_FILE)) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -5833,6 +6062,48 @@ impl History {
             }
         }
         result
+    }
+}
+```
+
+`remove` takes one item off the history (M6 T36, the Human's ruling of
+2026-11-25: items removed one by one, or all with Clear Browsing
+Data…). An item of the History tab is an address on a day (under "The
+pane's History and Favorites tabs"), so it takes off every visit to that
+address on that day, `day` a day as `local_day` counts it, with
+`offset` the local time's offset from UTC at a time, in seconds; a
+visit of it still waiting for its title is dropped too, so it doesn't
+come back when it is written. The visits left are then written over the
+file whole, atomically (`write_file`, as the navigator's file is), in
+their order, each as it was appended: removing is the one change that
+rewrites the history (D168's "nothing is rewritten" holds for visits,
+which are appended; a removal can't be appended without a new form in
+the file). Nothing removed is `Unchanged`, and so is a removal while
+recording is off (a damaged file that couldn't be moved aside, whose
+visits were never read): there is nothing in memory to remove, and the
+file is never written. A write that fails is reported with its notice
+each time: it is the user's own act that failed, and the visits stay
+off the list for this run.
+
+```rust
+impl History {
+    pub fn remove(&mut self, url: &str, day: i64, offset: &dyn Fn(u64) -> i64) -> Saved {
+        let on = |v: &Visit| v.url == url && local_day(v.at, offset(v.at)) == day;
+        self.waiting.retain(|_, v| !on(v));
+        let before = self.visits.len();
+        self.visits.retain(|v| !on(v));
+        if self.visits.len() == before || !self.recording {
+            return Saved::Unchanged;
+        }
+        self.generation += 1;
+        let text: String = std::iter::once("version = 1\n".to_string()).chain(self.visits.iter().map(visit_toml)).collect();
+        match write_file(&self.dir, HISTORY_FILE, &text) {
+            Ok(()) => Saved::Written,
+            Err(error) => {
+                let notice = Some(format!("The visit couldn't be removed from your history ({error})."));
+                Saved::Failed { error, notice }
+            }
+        }
     }
 }
 ```
@@ -6622,17 +6893,22 @@ pub struct SettingsState {
 
 ## The favorites
 
-The favorites (M6 T16, the Human's ruling of 2026-11-24) are the pages the
-user starred: a list kept in `favorites.toml` in the data folder, beside
-`navigator.toml`, in the order they were starred, each with its address
-and the title its page had when it was starred. The star that adds and
-removes them is the bar's, at the right of the address field, as Chrome's
-is; the list is shown in the launcher, where each opens in the
-launcher's place.
+The favorites (M6 T16, the Human's ruling of 2026-11-24; lanes, M6
+T36, the Human's ruling of 2026-11-25) are the pages and lanes the user
+starred: a list kept in `favorites.toml` in the data folder, beside
+`navigator.toml`, in the user's order (the order starred, until the
+user drags one to another place), each page with its address and the
+title it had when it was starred. The star that adds and removes a page
+is the bar's, at the right of the address field, as Chrome's is; a lane
+is added and removed with Add Lane to Favorites. The whole list is the
+pane's Favorites tab, where each opens as a new lane (under "The pane's
+History and Favorites tabs", below); the launcher shows the one-page
+favorites, each opening in the launcher's place.
 
-A page is starred in untrusted mode too: starring is the user's own act,
-not a record the browser keeps of what was visited, as the history is
-(D167, D168). That is the Agent's choice, flagged for the Human.
+A page is starred in untrusted mode too, and the list kept either way:
+starring is the user's own act, not a record the browser keeps of what
+was visited, as the history is (D167, D168; allowed by the Human's rulings of
+2026-11-24, 21:24 to 21:54).
 
 ### Which addresses
 
@@ -6666,11 +6942,18 @@ pub fn favorite_address(url: &str) -> Option<String> {
 
 ### The list
 
-A favorite is its address, as `favorite_address` writes it, and its
-title: the page's title when it was starred (`bounded_title`, as the rows
-bound one), kept as it was, even if the page's title changes later: it
-is the name the user saw as they starred it. A page with no title yet is
-kept with none, and the launcher shows its address.
+A favorite is one page, or a whole lane of two or three (M6 T36, the
+Human's ruling of 2026-11-25): the pages of the lane it was made from,
+in their order, the first on the left. The star in the bar makes a
+favorite of one page, the shown one, as before; Add Lane to Favorites
+(`Command::ToggleLaneFavorite`, under "The keys") makes one of the
+selected lane, all its pages. Each page of a favorite is its address,
+as `favorite_address` writes it, and its title: the page's title when it
+was starred (`bounded_title`, as the rows bound one), kept as it was,
+even if the page's title changes later: it is the name the user saw as
+they starred it. A page with no title yet is kept with none, and the
+lists show its address. `Favorite` is one such page, so a one-page
+favorite is one `Favorite`, as it was before lanes.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -6682,43 +6965,62 @@ pub struct Favorite {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Favorites {
-    list: Vec<Favorite>,
+    list: Vec<Vec<Favorite>>,
 }
 ```
 
-`contains` says whether an address is starred, `add` stars it at the end
-of the list, `remove` takes it off, and `toggle` does whichever of the two
-it isn't, answering whether it is starred now. Each takes any address and
-finds it by its starred form, so a page with a fragment is its page's
-favorite; an address that can't be starred is never in the list, and
-`add` and `toggle` leave the list as it is for one (`add` false,
-`toggle` `None`). An address is in the list once: `add` of one there
-already changes nothing.
+A favorite is known by its addresses, in order (`same`): a page and a
+lane holding it are two favorites, and so are two lanes of the same
+pages in another order. The list holds each once.
+
+```rust
+fn same(entry: &[Favorite], urls: &[String]) -> bool {
+    entry.len() == urls.len() && entry.iter().zip(urls).all(|(f, u)| f.url == *u)
+}
+```
+
+`entries` is the whole list, in the user's order: what the pane's
+Favorites tab shows. `list` is its one-page favorites, in the same
+order: what the launcher shows (it is left as it was, the Human's
+ruling of 2026-11-25, and a card opens one page in the launcher's
+place, which a lane can't be; the Agent's choice, flagged).
+
+`contains` says whether an address is a one-page favorite, `add` stars
+it at the end of the list, `remove` takes it off, and `toggle` does
+whichever of the two it isn't, answering whether it is starred now. Each
+takes any address and finds it by its starred form, so a page with a
+fragment is its page's favorite; an address that can't be starred is
+never in the list, and `add` and `toggle` leave the list as it is for
+one (`add` false, `toggle` `None`). An address is a one-page favorite
+once: `add` of one there already changes nothing. A lane holding the
+page is another favorite, which none of these touch: the star is the
+page's.
 
 ```rust
 impl Favorites {
-    pub fn list(&self) -> &[Favorite] {
+    pub fn entries(&self) -> &[Vec<Favorite>] {
         &self.list
     }
 
+    pub fn list(&self) -> Vec<Favorite> {
+        self.list.iter().filter(|e| e.len() == 1).map(|e| e[0].clone()).collect()
+    }
+
     pub fn contains(&self, url: &str) -> bool {
-        favorite_address(url).is_some_and(|a| self.list.iter().any(|f| f.url == a))
+        favorite_address(url).is_some_and(|a| self.find(&[a]).is_some())
     }
 
     pub fn add(&mut self, url: &str, title: &str) -> bool {
         let Some(url) = favorite_address(url) else { return false };
-        if self.list.iter().any(|f| f.url == url) {
+        if self.find(std::slice::from_ref(&url)).is_some() {
             return false;
         }
-        self.list.push(Favorite { url, title: bounded_title(title) });
+        self.list.push(vec![Favorite { url, title: bounded_title(title) }]);
         true
     }
 
     pub fn remove(&mut self, url: &str) -> bool {
-        let Some(url) = favorite_address(url) else { return false };
-        let before = self.list.len();
-        self.list.retain(|f| f.url != url);
-        self.list.len() != before
+        favorite_address(url).is_some_and(|a| self.remove_entry(&[a]))
     }
 
     pub fn toggle(&mut self, url: &str, title: &str) -> Option<bool> {
@@ -6732,56 +7034,185 @@ impl Favorites {
 }
 ```
 
+A lane's favorite is toggled whole (`toggle_lane`), given its pages'
+addresses and titles in order: two or three, each one that can be
+starred, or nothing changes (`None`). It is taken off where the list
+holds it, by those addresses in their starred form, and otherwise added
+at the end, the titles bounded; the answer is whether it is a favorite
+now. `contains_lane` says whether it is.
+
+`find` is the favorite with these addresses, written as the list holds
+them, if there is one; `remove_entry` takes it off, and `move_entry`
+puts it at place `at` of the list, counted as the list ends up, as the
+pane's drag names a place (a place past the end is the end). Each
+answers whether it changed anything: a favorite the list doesn't hold
+changes nothing.
+
+```rust
+impl Favorites {
+    pub fn toggle_lane(&mut self, pages: &[(String, String)]) -> Option<bool> {
+        if !(2..=MAX_PAGES).contains(&pages.len()) {
+            return None;
+        }
+        let urls: Vec<String> = pages.iter().map(|(u, _)| favorite_address(u)).collect::<Option<_>>()?;
+        if self.remove_entry(&urls) {
+            return Some(false);
+        }
+        let entry = urls.into_iter().zip(pages).map(|(url, (_, title))| Favorite { url, title: bounded_title(title) }).collect();
+        self.list.push(entry);
+        Some(true)
+    }
+
+    pub fn contains_lane(&self, urls: &[String]) -> bool {
+        let Some(urls) = urls.iter().map(|u| favorite_address(u)).collect::<Option<Vec<_>>>() else { return false };
+        urls.len() >= 2 && self.find(&urls).is_some()
+    }
+
+    pub fn find(&self, urls: &[String]) -> Option<&[Favorite]> {
+        self.list.iter().find(|e| same(e, urls)).map(Vec::as_slice)
+    }
+
+    pub fn remove_entry(&mut self, urls: &[String]) -> bool {
+        let before = self.list.len();
+        self.list.retain(|e| !same(e, urls));
+        self.list.len() != before
+    }
+
+    pub fn move_entry(&mut self, urls: &[String], at: usize) -> bool {
+        let Some(from) = self.list.iter().position(|e| same(e, urls)) else { return false };
+        let entry = self.list.remove(from);
+        let to = at.min(self.list.len());
+        self.list.insert(to, entry);
+        to != from
+    }
+}
+```
+
+What the pane names a favorite by, in its messages: its addresses, one
+to three (`MAX_PAGES`), each in its starred form (`favorite_address`), so
+a message can't carry a `javascript:` address, or any other text, into
+Rust as one (`favorite_urls`). Whether the list holds it is main's to ask.
+
+```rust
+pub fn favorite_urls(urls: &[String]) -> bool {
+    (1..=MAX_PAGES).contains(&urls.len()) && urls.iter().all(|u| favorite_address(u).as_deref() == Some(u.as_str()))
+}
+```
+
 ### The file's text
 
 `favorites.toml` is TOML, as the browser's other files are, with its
 format's version first (D31's way), then one `[[favorite]]` table per
-favorite, in the list's order, each with its `url` and `title`, which a
-user can read and edit by hand; an empty list is the version alone.
+favorite, in the list's order, which a user can read and edit by hand;
+an empty list is the version alone. A one-page favorite is its `url` and
+`title`, as in version 1; a lane is its pages, one `[[favorite.page]]`
+table each, in order, each with its `url` and `title`. A lane's form is
+new in version 2 (M6 T36), which is what is written.
+
+```toml
+version = 2
+
+[[favorite]]
+url = "https://docs.example/"
+title = "Docs"
+
+[[favorite]]
+
+[[favorite.page]]
+url = "https://app.example/"
+title = "App"
+
+[[favorite.page]]
+url = "http://localhost:5173/"
+title = "Notes"
+```
+
+A version-1 file (M6 T16) holds one-page favorites only, each a `url`
+and a `title`, and is read as such; the next change writes version 2. A
+build before version 2 refuses a version-2 file as a format version it
+doesn't know, and sets it aside (D31).
 
 ```rust
-pub const FAVORITES_VERSION: u32 = 1;
+pub const FAVORITES_VERSION: u32 = 2;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FavoritesText {
     version: u32,
     #[serde(default, rename = "favorite", skip_serializing_if = "Vec::is_empty")]
+    list: Vec<EntryText>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EntryText {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
+    #[serde(default, rename = "page", skip_serializing_if = "Vec::is_empty")]
+    pages: Vec<Favorite>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FavoritesTextV1 {
+    #[serde(rename = "version")]
+    _version: u32,
+    #[serde(default, rename = "favorite")]
     list: Vec<Favorite>,
 }
 
 impl Favorites {
     pub fn to_toml(&self) -> String {
-        let text = FavoritesText { version: FAVORITES_VERSION, list: self.list.clone() };
+        let entry = |e: &Vec<Favorite>| match e.as_slice() {
+            [one] => EntryText { url: Some(one.url.clone()), title: Some(one.title.clone()), pages: Vec::new() },
+            pages => EntryText { url: None, title: None, pages: pages.to_vec() },
+        };
+        let text = FavoritesText { version: FAVORITES_VERSION, list: self.list.iter().map(entry).collect() };
         toml::to_string(&text).expect("the favorites are strings")
     }
 }
 ```
 
 `from_toml` reads the file whole, as the navigator's is read: it stands or
-falls as one. A file that isn't TOML, has a version other than this
-browser's, a key the format doesn't have, or a favorite whose address
-can't be starred or isn't in its starred form (one edited by hand to
-`javascript:`, say, which the launcher would otherwise open as the
-user's), or is in the list twice, is damaged, with the reason.
+falls as one. A file that isn't TOML, has a version other than 1 or 2, a
+key the format doesn't have, a favorite that is neither one page (a
+`url` and a `title`, and no pages) nor a lane (two or three pages, and
+no `url` or `title` of its own), a page whose address can't be starred
+or isn't in its starred form (one edited by hand to `javascript:`, say,
+which the lists would otherwise open as the user's), or a favorite in
+the list twice, is damaged, with the reason.
 
 ```rust
 impl Favorites {
     pub fn from_toml(text: &str) -> Result<Favorites, Damaged> {
-        if toml::from_str::<Version>(text).map_err(damaged)?.version != FAVORITES_VERSION {
-            return Err(Damaged(format!("format version isn't {FAVORITES_VERSION}")));
-        }
-        let file: FavoritesText = toml::from_str(text).map_err(damaged)?;
-        let mut seen = std::collections::HashSet::new();
-        for f in &file.list {
-            if favorite_address(&f.url).as_deref() != Some(f.url.as_str()) {
+        let list: Vec<Vec<Favorite>> = match toml::from_str::<Version>(text).map_err(damaged)?.version {
+            1 => toml::from_str::<FavoritesTextV1>(text).map_err(damaged)?.list.into_iter().map(|f| vec![f]).collect(),
+            FAVORITES_VERSION => {
+                let file: FavoritesText = toml::from_str(text).map_err(damaged)?;
+                file.list.into_iter().map(entry_of).collect::<Result<_, _>>()?
+            }
+            v => return Err(Damaged(format!("format version {v} isn't 1 or {FAVORITES_VERSION}"))),
+        };
+        for (n, entry) in list.iter().enumerate() {
+            if let Some(f) = entry.iter().find(|f| favorite_address(&f.url).as_deref() != Some(f.url.as_str())) {
                 return Err(Damaged(format!("{} isn't an address that can be a favorite", f.url)));
             }
-            if !seen.insert(f.url.as_str()) {
-                return Err(Damaged(format!("{} is in the list twice", f.url)));
+            let urls: Vec<String> = entry.iter().map(|f| f.url.clone()).collect();
+            if list[..n].iter().any(|e| same(e, &urls)) {
+                return Err(Damaged(format!("{} is in the list twice", urls.join(" | "))));
             }
         }
-        Ok(Favorites { list: file.list })
+        Ok(Favorites { list })
+    }
+}
+
+fn entry_of(e: EntryText) -> Result<Vec<Favorite>, Damaged> {
+    match (e.url, e.title, e.pages.len()) {
+        (Some(url), Some(title), 0) => Ok(vec![Favorite { url, title }]),
+        (None, None, 2..=MAX_PAGES) => Ok(e.pages),
+        _ => Err(Damaged("a favorite is neither one page nor a lane of two or three".to_string())),
     }
 }
 ```
@@ -6917,6 +7348,47 @@ impl Ui {
 }
 ```
 
+A lane's favorite (M6 T36) is the selected lane, read the same way
+(`lane_target`): every page of it, two or three, each a web page whose
+address can be starred, its title as the star's is read; a lane holding
+a terminal, the launcher or a page that can't be starred, or a lane of
+one, has none, and Add Lane to Favorites is greyed (a lane of one is the
+star's). An error page over one of its pages doesn't change it: the lane
+is what is starred, by its pages' own addresses. `toggle_lane_favorite`
+is Add Lane to / Remove Lane from Favorites (`Command::ToggleLaneFavorite`):
+it stars or unstars the lane, and answers its addresses and whether it is
+a favorite now, or `None` where there is no lane to star.
+
+```rust
+impl Ui {
+    fn lane_target(&self) -> Option<Vec<(String, String)>> {
+        let (s, _) = self.rows.focus_at()?;
+        let pages = &self.rows.row(s).pages;
+        if pages.len() < 2 {
+            return None;
+        }
+        pages
+            .iter()
+            .map(|p| {
+                let url = favorite_address(&p.url).filter(|_| p.kind == Kind::Page)?;
+                let titled = self.titled.get(&p.id).is_some_and(|at| *at == url);
+                Some((url, if titled { p.title.clone() } else { String::new() }))
+            })
+            .collect()
+    }
+
+    pub fn toggle_lane_favorite(&mut self) -> Option<(Vec<String>, bool)> {
+        let pages = self.lane_target()?;
+        let starred = self.favorites.toggle_lane(&pages)?;
+        Some((pages.into_iter().map(|(u, _)| u).collect(), starred))
+    }
+
+    fn lane_starred(&self) -> bool {
+        self.lane_target().is_some_and(|p| self.favorites.contains_lane(&p.into_iter().map(|(u, _)| u).collect::<Vec<_>>()))
+    }
+}
+```
+
 `title_seen` is told each title main applies to a page, after the
 navigator has it: a title the page's view reported, or the blank main
 gives once the page is found to have none or on a commit to another
@@ -6969,7 +7441,7 @@ pub struct LauncherState {
 
 impl Ui {
     pub fn launcher(&self, shell: &str, folder: &str) -> LauncherState {
-        LauncherState { favorites: self.favorites.list.clone(), shell: shell.to_string(), folder: folder.to_string() }
+        LauncherState { favorites: self.favorites.list(), shell: shell.to_string(), folder: folder.to_string() }
     }
 }
 ```
@@ -6979,6 +7451,397 @@ A shell is named by its program's file name: `/bin/zsh` is `zsh`.
 ```rust
 pub fn shell_shown(program: &str) -> String {
     std::path::Path::new(program).file_name().map_or_else(|| program.to_string(), |n| n.to_string_lossy().into_owned())
+}
+```
+
+## The pane's History and Favorites tabs
+
+The pane's three tabs (M6 T36, the Human's ruling of 2026-11-25; `Tab`,
+under "The navigator itself") look and work alike, and differ only in
+how an item gets there. Open is the navigator. History and Favorites
+are complete lists, each with a filter at its top that matches an
+item's titles and addresses: History grouped by day, newest first, and
+Favorites in the user's order. An item of either is drawn as a lane of
+the Open tab is, a pill for each page (`assets/chrome/pane.html`), and a
+click on it opens it as a new lane in Open, placed as New places one,
+and shows the Open tab (`Navigator::fill`; `main.md`, "Messages from the
+pane"): it never replaces an open lane. Each item can be removed; a
+favorite can be dragged to another place in its list.
+
+What the pane is sent for them is under "The state sent to the views"
+(`PaneHistory`, `PaneFavorites`): only for the tab shown, and the
+history's only while the pane is open, so the Open tab's states carry
+neither list, and a long history costs nothing until it is looked at.
+
+### A history item
+
+An item of the History tab is an address on a day: the visits to one
+address on one day are one item, at the time of the last of them, as
+Safari's history lists a page once a day, so a page reloaded ten times
+is one line, not ten. Its title is the last visit's that day that has
+one. A day is the user's own, in local time: `local_day` is the day a
+time falls on, counted from 1 January 1970, given the local time's
+offset from UTC then (`offset`, in seconds; main's, from the system's
+time zone, `main.md`, `local_offset`, so a change of summer time is
+counted where it happens).
+
+`history_items` is every item of the visits, newest first: the visits
+taken by time, newest first (a visit later in the file first where two
+have the same second), each one an item unless its address already is
+one on its day.
+
+```rust
+pub fn local_day(at: u64, offset: i64) -> i64 {
+    (at as i64 + offset).div_euclid(86_400)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryItem<'a> {
+    pub url: &'a str,
+    pub title: Option<&'a str>,
+    pub at: u64,
+    pub day: i64,
+}
+
+pub fn history_items<'a>(visits: &'a [Visit], offset: &dyn Fn(u64) -> i64) -> Vec<HistoryItem<'a>> {
+    let mut order: Vec<(usize, &Visit)> = visits.iter().enumerate().collect();
+    order.sort_by(|(i, a), (j, b)| (b.at, j).cmp(&(a.at, i)));
+    let mut seen: std::collections::HashMap<(i64, &str), usize> = std::collections::HashMap::new();
+    let mut items: Vec<HistoryItem<'a>> = Vec::new();
+    for (_, v) in order {
+        let day = local_day(v.at, offset(v.at));
+        match seen.get(&(day, v.url.as_str())) {
+            Some(&i) => {
+                if items[i].title.is_none() {
+                    items[i].title = v.title.as_deref();
+                }
+            }
+            None => {
+                seen.insert((day, v.url.as_str()), items.len());
+                items.push(HistoryItem { url: &v.url, title: v.title.as_deref(), at: v.at, day });
+            }
+        }
+    }
+    items
+}
+```
+
+### Days and times
+
+A day's heading is "Today", "Yesterday", or the day in English: its
+weekday, its day of the month and its month ("Monday 23 November"),
+with the year where it isn't this year's. That is British English's
+order; American English writes "Monday, November 23". Mako writes the
+one form on both systems, whatever the locale, as it writes the times
+(the Agent's choice, flagged). A day after today (the clock set back) is written as
+a date. An item's time is the local time of its last visit, to the
+minute, on the 24-hour clock ("14:05"): the pane's script can't read a
+clock or the user's locale (`tests/no_timers.rs` refuses `new Date` in
+our pages), so Rust writes it, in one form on both systems (the Agent's
+choice, flagged: a Mac set to the 12-hour clock shows 24-hour times
+here).
+
+```rust
+const WEEKDAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const MONTHS: [&str; 12] =
+    ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+pub fn day_label(day: i64, today: i64) -> String {
+    match today - day {
+        0 => return "Today".to_string(),
+        1 => return "Yesterday".to_string(),
+        _ => {}
+    }
+    let (y, m, d) = civil_from_days(day);
+    let (this_year, _, _) = civil_from_days(today);
+    let weekday = WEEKDAYS[(day + 4).rem_euclid(7) as usize];
+    let month = MONTHS[(m - 1) as usize];
+    if y == this_year { format!("{weekday} {d} {month}") } else { format!("{weekday} {d} {month} {y}") }
+}
+
+pub fn clock_time(at: u64, offset: i64) -> String {
+    let s = (at as i64 + offset).rem_euclid(86_400);
+    format!("{:02}:{:02}", s / 3_600, s % 3_600 / 60)
+}
+```
+
+### The filter
+
+The filter is what the user typed in the tab's field, kept for each of
+the two tabs (`Ui::set_filter`) until it is changed, not over a
+restart. An item matches when each word of it, its words split by white
+space, is in the item's titles or addresses, ignoring case, as
+Firefox's library and Chrome's history search match (`matches`); an
+empty filter matches every item. A favorite lane matches on all its
+pages' titles and addresses together.
+
+```rust
+pub fn matches(filter: &str, texts: &[&str]) -> bool {
+    let hay = texts.join("\n").to_lowercase();
+    filter.split_whitespace().all(|word| hay.contains(&word.to_lowercase()))
+}
+```
+
+### Paging a long history
+
+The history is kept whole in memory (`History::visits`) and the pane is
+sent at most `history_limit` of its items: `HISTORY_PAGE` at first, and
+`HISTORY_PAGE` more each time the user asks for more (`more_history`,
+the list's Show more button at its end), so a history of thousands of
+visits costs a page's worth of lines in the pane, however long it is.
+A new filter starts again at one page. What the pane is sent says
+whether there are more (`more`). Working the list out reads every
+visit, so its cost grows with the history; it is done only while the
+pane is open on its History tab (`main.md`, `push_pane`), and then only
+when the visits, the filter, the page or the day change (the list is
+kept between: under "The lists sent"). The pane draws only the items
+sent.
+
+```rust
+pub const HISTORY_PAGE: usize = 100;
+```
+
+### What an item shows
+
+Each page of an item is drawn as a pill (`PaneItemPage`): its title, or
+its address where it has none; under it, where it is from, as a pill's
+detail line is (its host, or "Local file"), and for a history item the
+time of its last visit after it ("public.test · 14:05"); and its icon,
+only while an open page of the same address has one in memory (D170:
+icons are kept only while their page's view keeps them, so a page not
+open has the placeholder, as a lane that has never been shown does).
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PaneItemPage {
+    pub title: String,
+    pub detail: String,
+    pub icon: String,
+}
+
+fn from_where(url: &str) -> String {
+    match Url::parse(url) {
+        Ok(u) if u.scheme() == "file" => "Local file".to_string(),
+        Ok(u) => u.host_str().map_or_else(|| "Empty".to_string(), str::to_string),
+        Err(_) => "Empty".to_string(),
+    }
+}
+```
+
+`Ui::icons_by_address` is the icon of each open page that has one, by
+its address in its starred form (`favorite_address`, which drops the
+fragment), for the lists to look up; `item_page` is one pill.
+
+```rust
+impl Ui {
+    fn icons_by_address(&self) -> std::collections::HashMap<String, String> {
+        self.rows
+            .rows()
+            .into_iter()
+            .flat_map(|r| &r.pages)
+            .filter_map(|p| Some((favorite_address(&p.url)?, self.icons.get(&p.id)?.clone())))
+            .collect()
+    }
+}
+
+fn item_page(url: &str, title: Option<&str>, detail: String, icons: &std::collections::HashMap<String, String>) -> PaneItemPage {
+    let icon = favorite_address(url).and_then(|a| icons.get(&a).cloned()).unwrap_or_default();
+    PaneItemPage { title: title.filter(|t| !t.is_empty()).unwrap_or(url).to_string(), detail, icon }
+}
+```
+
+### The lists sent
+
+`history_pane` is the History tab's state for the visits as they are
+now, given the time now and the offset: the filter, the items that
+match, up to `history_limit`, by day, each day with its heading, and
+whether more match (`more`), and how many items the whole history has
+(`total`, so the pane can tell an empty history from a filter that
+matches nothing). A history item is named by its address and its day,
+which the pane's messages give back (`open-history`, `remove-history`).
+`favorites_pane` is the Favorites tab's: the filter, every favorite that
+matches, in the list's order, each with its addresses (by which the
+pane's messages name it) and a pill for each page, and how many
+favorites there are.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PaneVisit {
+    pub url: String,
+    pub day: i64,
+    pub page: PaneItemPage,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PaneDay {
+    pub day: i64,
+    pub label: String,
+    pub items: Vec<PaneVisit>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PaneHistory {
+    pub filter: String,
+    pub days: Vec<PaneDay>,
+    pub more: bool,
+    pub total: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PaneFavorite {
+    pub urls: Vec<String>,
+    pub pages: Vec<PaneItemPage>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PaneFavorites {
+    pub filter: String,
+    pub items: Vec<PaneFavorite>,
+    pub total: usize,
+}
+
+impl Ui {
+    pub fn history_pane(&self, visits: &[Visit], generation: u64, now: u64, offset: &dyn Fn(u64) -> i64) -> PaneHistory {
+        let today = local_day(now, offset(now));
+        let key = HistoryKey { generation, filter: self.history_filter.clone(), limit: self.history_limit, today };
+        let mut cache = self.history_cache.borrow_mut();
+        if cache.as_ref().is_none_or(|(k, _)| *k != key) {
+            *cache = Some((key, history_list(visits, &self.history_filter, self.history_limit, today, offset)));
+        }
+        let mut list = cache.as_ref().expect("just made").1.clone();
+        let icons = self.icons_by_address();
+        for v in list.days.iter_mut().flat_map(|d| &mut d.items) {
+            v.page.icon = favorite_address(&v.url).and_then(|a| icons.get(&a).cloned()).unwrap_or_default();
+        }
+        list
+    }
+
+    pub fn favorites_pane(&self) -> PaneFavorites {
+        let icons = self.icons_by_address();
+        let entries = self.favorites.entries();
+        let items = entries
+            .iter()
+            .filter(|e| {
+                let texts: Vec<&str> = e.iter().flat_map(|f| [f.url.as_str(), f.title.as_str()]).collect();
+                matches(&self.favorites_filter, &texts)
+            })
+            .map(|e| PaneFavorite {
+                urls: e.iter().map(|f| f.url.clone()).collect(),
+                pages: e.iter().map(|f| item_page(&f.url, Some(&f.title), from_where(&f.url), &icons)).collect(),
+            })
+            .collect();
+        PaneFavorites { filter: self.favorites_filter.clone(), items, total: entries.len() }
+    }
+}
+```
+
+The list is worked out from the visits once and kept (`history_cache`,
+`HistoryKey`), and worked out again only when what it is made from
+changes: the visits (the history's `generation`, which every visit
+written, removal and clearing moves on), the filter, how many items are
+asked for, or the day (a day's heading is "Today" until midnight). A
+state sent for anything else (a title, an icon, a selection) takes the
+list kept, and puts in the icons, which are the open pages' and change
+without the visits (`history_pane`, above). The offset is taken as the
+same throughout a run; a change of the system's time zone while it runs
+shows in the list's times and days only once the visits or the filter
+change (the Agent's choice, flagged).
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryKey {
+    generation: u64,
+    filter: String,
+    limit: usize,
+    today: i64,
+}
+
+fn history_list(visits: &[Visit], filter: &str, limit: usize, today: i64, offset: &dyn Fn(u64) -> i64) -> PaneHistory {
+    let items = history_items(visits, offset);
+    let total = items.len();
+    let mut shown = items.into_iter().filter(|i| matches(filter, &[i.url, i.title.unwrap_or("")]));
+    let page: Vec<HistoryItem> = shown.by_ref().take(limit).collect();
+    let more = shown.next().is_some();
+    let none = std::collections::HashMap::new();
+    let mut days: Vec<PaneDay> = Vec::new();
+    for i in page {
+        let detail = format!("{} · {}", from_where(i.url), clock_time(i.at, offset(i.at)));
+        let visit = PaneVisit { url: i.url.to_string(), day: i.day, page: item_page(i.url, i.title, detail, &none) };
+        match days.last_mut() {
+            Some(d) if d.day == i.day => d.items.push(visit),
+            _ => days.push(PaneDay { day: i.day, label: day_label(i.day, today), items: vec![visit] }),
+        }
+    }
+    PaneHistory { filter: filter.to_string(), days, more, total }
+}
+```
+
+### What the tabs' items ask
+
+What a History or Favorites item's controls ask (`tab_asked`) is done
+only for an item its list holds, as a launcher's favorite is
+(`favorite_asked`): `open-history` answers the address to open
+(`TabAsked::Open`) only if a visit to it is in the history (`visits`),
+and `open-favorite` the favorite's addresses only if the list holds it;
+`remove-favorite` takes off a favorite the list holds, and
+`move-favorite` moves one, answering `Changed`. A favorite is moved only
+while the Favorites tab's filter is empty: a filtered list's places
+aren't the list's, so the drop of one would put the favorite elsewhere
+than it was shown. The pane doesn't drag a filtered list, and Rust
+refuses one all the same (`Nothing`). Anything else, an item not in its
+list among it, asks for `Nothing`. A history item's removal is the
+history's (`History::remove`), which changes nothing for an item it
+doesn't hold.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TabAsked {
+    Open(Vec<String>),
+    Changed,
+    Nothing,
+}
+
+impl Ui {
+    pub fn tab_asked(&mut self, message: &PaneMessage, visits: &[Visit]) -> TabAsked {
+        match message {
+            PaneMessage::OpenHistory { url } if visits.iter().any(|v| v.url == *url) => TabAsked::Open(vec![url.clone()]),
+            PaneMessage::OpenFavorite { urls } if self.favorites.find(urls).is_some() => TabAsked::Open(urls.clone()),
+            PaneMessage::RemoveFavorite { urls } if self.favorites.remove_entry(urls) => TabAsked::Changed,
+            PaneMessage::MoveFavorite { urls, at } if self.favorites_filter.is_empty() && self.favorites.move_entry(urls, *at) => {
+                TabAsked::Changed
+            }
+            _ => TabAsked::Nothing,
+        }
+    }
+}
+```
+
+`set_filter` keeps what the user typed in the History or the Favorites
+tab's field, and says whether it changed; the Open tab has none. A new
+history filter starts the list again at one page. `more_history` asks
+for one more page of it.
+
+```rust
+impl Ui {
+    pub fn set_filter(&mut self, tab: Tab, text: &str) -> bool {
+        let filter = match tab {
+            Tab::Open => return false,
+            Tab::History => &mut self.history_filter,
+            Tab::Favorites => &mut self.favorites_filter,
+        };
+        if filter == text {
+            return false;
+        }
+        *filter = text.to_string();
+        if tab == Tab::History {
+            self.history_limit = HISTORY_PAGE;
+        }
+        true
+    }
+
+    pub fn more_history(&mut self) {
+        self.history_limit += HISTORY_PAGE;
+    }
 }
 ```
 
@@ -7037,10 +7900,13 @@ pub enum Command {
     KeyboardShortcuts,
     Settings,
     ToggleFavorite,
+    ShowHistory,
+    ShowFavorites,
+    ToggleLaneFavorite,
 }
 
 impl Command {
-    pub const ALL: [Command; 25] = [
+    pub const ALL: [Command; 28] = [
         Command::Settings,
         Command::NewRow,
         Command::ReopenClosedRow,
@@ -7061,7 +7927,10 @@ impl Command {
         Command::Back,
         Command::Forward,
         Command::Home,
+        Command::ShowHistory,
+        Command::ShowFavorites,
         Command::ToggleFavorite,
+        Command::ToggleLaneFavorite,
         Command::ClearBrowsingData,
         Command::NextRow,
         Command::PreviousRow,
@@ -7095,6 +7964,9 @@ impl Command {
             Command::KeyboardShortcuts => "keyboard-shortcuts",
             Command::Settings => "settings",
             Command::ToggleFavorite => "toggle-favorite",
+            Command::ShowHistory => "show-history",
+            Command::ShowFavorites => "show-favorites",
+            Command::ToggleLaneFavorite => "toggle-lane-favorite",
         }
     }
 
@@ -7200,7 +8072,16 @@ Remove from Favorites (M6 T16) is ⌘D on the Mac and Ctrl+D on Linux,
 Safari's, Chrome's and Firefox's bookmark key; no other command has D.
 In a terminal Ctrl+D is the shell's end of input, and stays the
 terminal's: on Linux a terminal keeps every key but its way out
-(`route`, `second_key`), and on the Mac only ⌘ keys are Mako's. `command` is the command a key is, if any:
+(`route`, `second_key`), and on the Mac only ⌘ keys are Mako's. M6 T36's
+three: Show History is ⌘Y on the Mac (Safari's) and Ctrl+H on Linux
+(Firefox's and Chrome's); Show Favorites is ⌥⌘B on the Mac (Safari's
+Show Bookmarks, beside its ⌘Y) and Ctrl+B on Linux (Firefox's
+bookmarks sidebar, the form the tab takes; Chrome there has none for
+its bookmarks but its manager's Ctrl+Shift+O); Add Lane to Favorites is
+⇧⌘D and Ctrl+Shift+D, Chrome's and Firefox's Bookmark All Tabs, beside
+the star's ⌘D. No other command has Y or B, nor D with Shift. In a
+terminal on Linux Ctrl+H is the shell's erase and stays the
+terminal's, as every key but the way out does. `command` is the command a key is, if any:
 exactly that key and those modifiers, or the command's second key
 (`second_key`, below); and on Linux Ctrl with `+` too, with or
 without Shift, as Zoom In: Chrome and Firefox take Ctrl++ there, which
@@ -7244,6 +8125,11 @@ pub fn chord(system: System, command: Command) -> Option<Chord> {
         Command::ActualSize => (Key::Char('0'), accel(false)),
         Command::Settings => (Key::Char(','), accel(false)),
         Command::ToggleFavorite => (Key::Char('d'), accel(false)),
+        Command::ShowHistory if mac => (Key::Char('y'), accel(false)),
+        Command::ShowHistory => (Key::Char('h'), accel(false)),
+        Command::ShowFavorites if mac => (Key::Char('b'), mods(false, false, true, true)),
+        Command::ShowFavorites => (Key::Char('b'), accel(false)),
+        Command::ToggleLaneFavorite => (Key::Char('d'), accel(true)),
     };
     Some(Chord { key, mods })
 }
@@ -7569,7 +8455,14 @@ button too, but there it opens the Settings window, not a menu
 menus. Every command with a key has one item there (D180); the two
 without one open their panels. Add to / Remove from Favorites (M6 T16)
 is in History, after Home, on both: the menus have no Bookmarks menu
-(Safari's) while the favorites are one list with one command.
+(Safari's) while the favorites are one list. M6 T36's Show History and
+Show Favorites, and Add Lane to Favorites beside Add to Favorites, are
+there too, on both: the Mac's History after Home with a line between
+each group, as Safari's History puts Show All History in its own group;
+Linux's in the same order in its one History section. Add Lane to
+Favorites is a menu item, not a new control in the pane: the pane has
+no menu of its own (the least new interface, the Agent's choice,
+flagged).
 
 ```rust
 pub const APP_MENU: &[Command] = &[Command::Settings];
@@ -7611,7 +8504,12 @@ const MAC_MENUS: Menus = &[
             Some(Command::Back),
             Some(Command::Forward),
             Some(Command::Home),
+            None,
+            Some(Command::ShowHistory),
+            Some(Command::ShowFavorites),
+            None,
             Some(Command::ToggleFavorite),
+            Some(Command::ToggleLaneFavorite),
             None,
             Some(Command::ClearBrowsingData),
         ],
@@ -7637,7 +8535,16 @@ pub const BUTTON_MENU: Menus = &[
     ),
     (
         "History",
-        &[Some(Command::Back), Some(Command::Forward), Some(Command::Home), Some(Command::ToggleFavorite), Some(Command::ClearBrowsingData)],
+        &[
+            Some(Command::Back),
+            Some(Command::Forward),
+            Some(Command::Home),
+            Some(Command::ShowHistory),
+            Some(Command::ShowFavorites),
+            Some(Command::ToggleFavorite),
+            Some(Command::ToggleLaneFavorite),
+            Some(Command::ClearBrowsingData),
+        ],
     ),
     ("Window", &[Some(Command::NextRow), Some(Command::PreviousRow)]),
     ("Help", &[Some(Command::Settings), Some(Command::KeyboardShortcuts)]),
@@ -7691,6 +8598,7 @@ impl Command {
                 | C::ZoomOut
                 | C::ActualSize
                 | C::ToggleFavorite
+                | C::ToggleLaneFavorite
         );
         match viewer {
             Viewer::Page => true,
@@ -7721,7 +8629,10 @@ Clear Browsing Data…, Keyboard Shortcuts and Settings… among them. The rows 
 and the downloads' items say what they will do, Show while closed and
 Hide while open, as the Mac's own Show and Hide items do. Add to Favorites applies where the bar's star does (`starrable`),
 and is Remove from Favorites while the shown page is starred
-(`starred`), as the star's own label says.
+(`starred`), as the star's own label says. Add Lane to Favorites applies
+where the selected lane can be one (`lane_target`), and is Remove Lane
+from Favorites while it is. Show History and Show Favorites always
+apply.
 
 `menu_applies` says whether a command's item is in this system's menus
 (the Mac's app menu's included) and applies now: what main asks before
@@ -7769,7 +8680,9 @@ impl Ui {
                     | Command::ShowDownloads
                     | Command::ClearBrowsingData
                     | Command::KeyboardShortcuts
-                    | Command::Settings => true,
+                    | Command::Settings
+                    | Command::ShowHistory
+                    | Command::ShowFavorites => true,
                     Command::ReopenClosedRow => self.rows.can_reopen(),
                     Command::CloseRow => focused.is_some(),
                     Command::Home => self.can_go_home(bar.is_some_and(|b| b.refused)),
@@ -7780,6 +8693,7 @@ impl Ui {
                     Command::NextRow | Command::PreviousRow => can_move,
                     Command::Print | Command::Find | Command::FindNext | Command::FindPrevious | Command::UseSelectionForFind => web,
                     Command::ToggleFavorite => bar.is_some_and(|b| b.starrable),
+                    Command::ToggleLaneFavorite => self.lane_target().is_some(),
                     Command::ZoomIn | Command::ZoomOut | Command::ActualSize => {
                         web && focused.is_some_and(|p| next_zoom(self.zoom_of(&p.id), command, self.settings.zoom) != self.zoom_of(&p.id))
                     }
@@ -7804,6 +8718,7 @@ impl Ui {
             Command::ToggleRows if self.pane_open() => "Hide Sidebar",
             Command::ShowDownloads if self.downloads.is_open() => "Hide Downloads",
             Command::ToggleFavorite if self.last_bar.as_ref().is_some_and(|b| b.starred) => "Remove from Favorites",
+            Command::ToggleLaneFavorite if self.lane_starred() => "Remove Lane from Favorites",
             _ => title(command),
         }
     }
@@ -7842,6 +8757,9 @@ fn title(command: Command) -> &'static str {
         Command::KeyboardShortcuts => "Keyboard Shortcuts",
         Command::Settings => "Settings…",
         Command::ToggleFavorite => "Add to Favorites",
+        Command::ShowHistory => "Show History",
+        Command::ShowFavorites => "Show Favorites",
+        Command::ToggleLaneFavorite => "Add Lane to Favorites",
     }
 }
 ```
@@ -7996,6 +8914,7 @@ pub fn shortcuts(system: System) -> Shortcuts {
                         Command::ToggleRows => "Show or Hide Sidebar",
                         Command::ShowDownloads => "Show or Hide Downloads",
                         Command::ToggleFavorite => "Add to or Remove from Favorites",
+                        Command::ToggleLaneFavorite => "Add Lane to or Remove Lane from Favorites",
                         _ => title(c),
                     },
                     key: reach.join(" or "),
@@ -8120,7 +9039,10 @@ panel does from its own: `MENU_WIDTH` wide, its right edge
 tall as its items (`menu_height`: `MENU_PADDING` above and below, each
 item `MENU_ROW`, a `MENU_SEPARATOR` between two sections; the page's CSS
 gives the same sizes), or as fits below the bar, the inset kept, when it
-scrolls. Clear Browsing Data… and Keyboard Shortcuts are panels centred
+scrolls. An item is 25 px tall, so the menu's 27 items fit a window of
+the first size, 800 px tall, unscrolled (it was 28 px with 24 items;
+M6 T36's three items would have made it scroll there, which every item
+one press away rules out: the Agent's choice, flagged). Clear Browsing Data… and Keyboard Shortcuts are panels centred
 across the window, `PANEL_GAP` below the bar, as a Mac sheet drops from
 the top of its window: Clear `CLEAR_WIDTH` by `CLEAR_HEIGHT`, which fit
 at the minimum size, and Shortcuts `SHORTCUTS_WIDTH` wide (narrower in a
@@ -8129,7 +9051,7 @@ narrow window, `PANEL_GAP` kept each side) and as tall as fits, up to
 
 ```rust
 pub const MENU_WIDTH: u32 = 300;
-pub const MENU_ROW: u32 = 28;
+pub const MENU_ROW: u32 = 25;
 pub const MENU_SEPARATOR: u32 = 9;
 pub const MENU_PADDING: u32 = 6;
 pub const PANEL_GAP: u32 = 12;

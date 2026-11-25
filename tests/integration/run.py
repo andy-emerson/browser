@@ -5298,13 +5298,35 @@ def notice_pixel_run(label, point, trigger, notice_seen, action, hold, setup=(),
 # settings, on both systems). So the icon is at x 1045 to 1071, and the
 # point 3 px inside its left edge.
 BAR_NOTICE_POINT = (1086 - 38, 22)
-# The first row in the open pane, as the pane is laid out today: the pane
-# starts below the bar (44 px); the list's padding takes 8 px, and a row is
-# at least 44 px tall, with 2 px below it (pane.html), so y 72 is inside the
-# first row and y 112 inside the second. T10 redraws the pane and may move
-# it. M5 T13: the pane's buttons (53 px, New alone) are gone, so the rows
-# start 53 px higher.
-PANE_FIRST_ENTRY = ("100", "72")
+# The rows in the open pane, as the pane lays them out: the pane starts
+# below the bar (44 px); above the list are the tabs (M6 T36: #tabs's
+# margin and padding and its buttons' height), then the list's own top
+# padding, and each row is at least 44 px tall with 2 px below it. Each
+# is read from pane.html's own rules (pane_css), so a change to the
+# pane's layout moves the points with it; the sidebar-tabs scenario checks
+# that pane_entry(0) is inside the first row as drawn.
+def pane_css(selector, prop):
+    """The px numbers of `prop` in pane.html's rule for `selector` (its
+    first rule beginning a line), in order."""
+    text = (ROOT / "assets/chrome/pane.html").read_text()
+    m = re.search(r"^" + re.escape(selector) + r" \{([^}]*)\}", text, re.M)
+    v = m and re.search(r"(?:^|[;{\s])" + re.escape(prop) + r":\s*([^;]+);", m.group(1))
+    if not v:
+        raise RuntimeError(f"pane.html has no {prop} for {selector}")
+    return [int(x) for x in re.findall(r"(\d+)px", v.group(1))]
+
+
+def pane_entry(n):
+    """A point (x, y), in the window, inside the open pane's n-th row (0
+    the first), the list unscrolled and drawn under the tabs."""
+    margin = pane_css("#tabs", "margin")
+    tabs = margin[0] + 2 * pane_css("#tabs", "padding")[0] + pane_css("#tabs button", "height")[0] + margin[-1]
+    row = pane_css(".row", "min-height")[0] + pane_css(".row", "margin-bottom")[0]
+    top = 44 + tabs + pane_css("#list", "padding")[0]
+    return (100, top + n * row + pane_css(".row", "min-height")[0] // 2)
+
+
+PANE_FIRST_ENTRY = tuple(str(c) for c in pane_entry(0))
 TERMINAL_NOTICE_POINT = (1184, 784)
 # The terminal page's test hook (assets/terminal/test-hooks.js) reports its
 # notice coming on screen as {"type":"test-notice"}, logged as ipc-dropped.
@@ -16356,9 +16378,9 @@ def late_run(case):
         clicked = wait_server(lambda p: fsd(p) == "/report/fsd-clicked?n=A", "the page to report the click",
                               after=seen["t_click"])
         if clicked and case == "hidden":
-            # Row e4, the pane's second row (PANE_FIRST_ENTRY, 40 px down: inside it, see there).
+            # Row e4, the pane's second row (pane_entry(1)).
             seen["t_select"] = time.time()
-            xdo("mousemove", "--window", wid, PANE_FIRST_ENTRY[0], str(int(PANE_FIRST_ENTRY[1]) + 40), "click", "1")
+            xdo("mousemove", "--window", wid, *map(str, pane_entry(1)), "click", "1")
             wait_for(before, lambda e: e["event"] == "arrange" and e["detail"]["selected"] == "e4",
                      "the click in the pane to select row e4", after=seen["t_select"])
         if clicked and case == "pair-unfocused" and isinstance(right, list):
@@ -17497,7 +17519,7 @@ MENU_SECTIONS = [
     ["new-row", "reopen-closed-row", "open-address", "close-row", "print"],
     ["find", "find-next", "find-previous"],
     ["toggle-rows", "show-downloads", "reload", "stop", "zoom-in", "zoom-out", "actual-size"],
-    ["back", "forward", "home", "toggle-favorite", "clear-browsing-data"],
+    ["back", "forward", "home", "show-history", "show-favorites", "toggle-favorite", "toggle-lane-favorite", "clear-browsing-data"],
     ["next-row", "previous-row"],
     ["settings", "keyboard-shortcuts"],
 ]
@@ -17508,19 +17530,21 @@ MENU_KEYS = {
     "print": "Ctrl+P", "find": "Ctrl+F", "find-next": "Ctrl+G", "find-previous": "Ctrl+Shift+G",
     "toggle-rows": "Ctrl+Shift+L", "show-downloads": "Ctrl+J", "reload": "Ctrl+R", "stop": "Esc",
     "zoom-in": "Ctrl++", "zoom-out": "Ctrl+-", "actual-size": "Ctrl+0", "back": "Alt+Left", "forward": "Alt+Right",
-    "home": "Alt+Home", "toggle-favorite": "Ctrl+D", "clear-browsing-data": "", "next-row": "Ctrl+Tab", "previous-row": "Ctrl+Shift+Tab",
+    "home": "Alt+Home", "show-history": "Ctrl+H", "show-favorites": "Ctrl+B", "toggle-favorite": "Ctrl+D",
+    "toggle-lane-favorite": "Ctrl+Shift+D", "clear-browsing-data": "", "next-row": "Ctrl+Tab", "previous-row": "Ctrl+Shift+Tab",
     "settings": "Ctrl+,", "keyboard-shortcuts": "",
 }
-# 300 px wide under the ☰ button, as tall as its 24 items (28 px; M6 T16
-# added Add to Favorites), 5 separators (9 px) and 6 px above and below:
-# 729 (ui.md, menu_height).
-MENU_PANEL = [1200 - 8 - 300, 44, 300, 729]
+# 300 px wide under the ☰ button, as tall as its 27 items (25 px; M6 T16
+# added Add to Favorites, T36 Show History, Show Favorites and Add Lane to
+# Favorites, and made the items 25 px so they fit 800 px unscrolled), 5
+# separators (9 px) and 6 px above and below: 732 (ui.md, menu_height).
+MENU_PANEL = [1200 - 8 - 300, 44, 300, 732]
 CLEAR_PANEL = [(1200 - 360) // 2, 44 + 12, 360, 240]
 SHORTCUTS_PANEL = [(1200 - 640) // 2, 44 + 12, 640, 720]
 # Greyed with nothing shown (the empty view): what acts on a viewer.
 MENU_EMPTY_GREYED = {"reopen-closed-row", "close-row", "print", "find", "find-next", "find-previous", "reload", "stop",
-                     "zoom-in", "zoom-out", "actual-size", "back", "forward", "home", "toggle-favorite", "next-row",
-                     "previous-row"}
+                     "zoom-in", "zoom-out", "actual-size", "back", "forward", "home", "toggle-favorite",
+                     "toggle-lane-favorite", "next-row", "previous-row"}
 
 POPUP_READS = {"n": 0}
 
@@ -18089,14 +18113,15 @@ SHORTCUT_PAGE_KEYS = [
     ("print", "Ctrl+P"), ("find", "Ctrl+F"), ("find-next", "Ctrl+G"), ("find-previous", "Ctrl+Shift+G"),
     ("toggle-rows", "Ctrl+Shift+L"), ("show-downloads", "Ctrl+J"), ("reload", "Ctrl+R"), ("stop", "Esc"),
     ("zoom-in", "Ctrl++"), ("zoom-out", "Ctrl+-"), ("actual-size", "Ctrl+0"), ("back", "Alt+Left"),
-    ("forward", "Alt+Right"), ("home", "Alt+Home"), ("toggle-favorite", "Ctrl+D"), ("next-row", "Ctrl+Tab or Ctrl+Page Down"),
+    ("forward", "Alt+Right"), ("home", "Alt+Home"), ("show-history", "Ctrl+H"), ("show-favorites", "Ctrl+B"),
+    ("toggle-favorite", "Ctrl+D"), ("toggle-lane-favorite", "Ctrl+Shift+D"), ("next-row", "Ctrl+Tab or Ctrl+Page Down"),
     ("previous-row", "Ctrl+Shift+Tab or Ctrl+Page Up"),
 ]
 # In a terminal on Linux only the way out reaches Mako (G33).
 SHORTCUT_TERMINAL_KEYS = [("next-row", "Ctrl+Page Down"), ("previous-row", "Ctrl+Page Up")]
 # Home is among them (d097dd6): while home is an address it opens it there.
 SHORTCUT_LAUNCHER = ["settings", "new-row", "reopen-closed-row", "open-address", "close-row", "toggle-rows", "show-downloads",
-                     "home", "next-row", "previous-row"]
+                     "home", "show-history", "show-favorites", "next-row", "previous-row"]
 
 
 def scenario_shortcuts():
@@ -30511,7 +30536,7 @@ def scenario_favorites():
     check(f"{label}: ... which stars the page, without its fragment, and writes favorites.toml",
           bool(seen.get("fav on")) and bool(seen.get("saved on")))
     check(f"{label}: favorites.toml holds the page and its title as starred",
-          (seen.get("file on") or {}).get("version") == 1
+          (seen.get("file on") or {}).get("version") == 2
           and (seen.get("file on") or {}).get("favorite") == [{"url": FAV_A, "title": "hist fava"}], seen.get("file on"))
     check(f"{label}: the star then shows pressed", star_state(seen.get("on")) == "on", star_state(seen.get("on")))
     a, b = seen.get("t_key"), seen.get("t_key_end")
@@ -30519,7 +30544,7 @@ def scenario_favorites():
     check(f"{label}: Ctrl+D in the page is the command toggle-favorite, twice", commands == ["toggle-favorite"] * 2, commands)
     check(f"{label}: ... which unstars and stars again", bool(seen.get("key off")) and bool(seen.get("key on")))
     check(f"{label}: ... the file following (no favorite after the first)", (seen.get("file key off") or {}).get("favorite", []) == []
-          and (seen.get("file key off") or {}).get("version") == 1, seen.get("file key off"))
+          and (seen.get("file key off") or {}).get("version") == 2, seen.get("file key off"))
     st_ = seen.get("state") or {}
     check(f"{label}: New's launcher is sent the list", (st_.get("detail") or {}).get("favorites") == [{"url": FAV_A, "title": "hist fava"}],
           st_.get("detail"))
@@ -30716,6 +30741,480 @@ def scenario_favorites():
 
 
 
+# M6 T36: the sidebar's tabs, Open, History and Favorites (the Human's
+# design of 2026-11-25). New test-log events, each from main.md:
+#   pane-focus         {tab}: Show History or Show Favorites gave the pane
+#                      the keyboard, in the tab's filter.
+#   open-lane          {items, urls}: a history item or a favorite opened as
+#                      a new lane, the addresses asked for and those kept.
+#   history-removed    {url, day, file}: a history item removed, and what
+#                      the file then did ("written", "unchanged", "failed").
+#   favorite-removed   {urls}, favorite-moved {urls, at}: the Favorites
+#                      tab's removal and drag.
+#   favorite-lane      {urls, starred}: Add Lane to / Remove Lane from
+#                      Favorites.
+# The pane's state carries `tab`, and on the History or the Favorites tab
+# its list (`history`: filter, days [{day, label, items [{url, day,
+# page}]}], more, total; `favorites`: filter, items [{urls, pages}],
+# total). pane-rects gives each element's `selected` (aria-selected),
+# `tabindex` and `role` too.
+TABS_BASE = "http://localhost:8080/hist?n="
+TAB_IDS = {"open": "button#tab-open", "history": "button#tab-history", "favorites": "button#tab-favorites"}
+
+
+def pane_raw(st, label):
+    """Sends ["pane-rects", label] and waits for its answer: the raw
+    items, by name ({name: item}), or None."""
+    t = st.send("pane-rects", label)
+    e = logged(lambda e: e["event"] == "pane-rects" and e["detail"]["label"] == label, f"the pane's elements ({label})",
+               after=t)
+    items = e and e["detail"]["items"]
+    return {i.get("mako"): i for i in items if isinstance(i, dict)} if isinstance(items, list) else None
+
+
+def pane_spot(raw, name, fy=0.5):
+    """Element `name`'s point at height fy, in the window's coordinates,
+    from a pane_raw answer; None if it isn't visible there."""
+    item = (raw or {}).get(name) or {}
+    r = item.get("rect")
+    if not (item.get("visible") is True and isinstance(r, list) and len(r) == 4):
+        return None
+    return (int(PANE_AT[0] + r[0] + r[2] / 2), int(PANE_AT[1] + r[1] + r[3] * fy))
+
+
+def pane_click(wid, raw, name):
+    """A real click on the pane's element `name`; its time, or None
+    (a failed check) if it isn't there to click."""
+    p = pane_spot(raw, name)
+    if not p:
+        check(f"the pane's {name} is there to click", False, sorted(k for k in (raw or {}) if k))
+        return None
+    t = time.time()
+    xdo("mousemove", "--window", wid, str(p[0]), str(p[1]), "click", "1")
+    return t
+
+
+def tab_state(raw):
+    """Each tab's (aria-selected, tabindex, role, focused), from a
+    pane_raw answer."""
+    return {t: ((raw or {}).get(n) or {}).get("selected") for t, n in TAB_IDS.items()}, \
+        {t: ((raw or {}).get(n) or {}).get("tabindex") for t, n in TAB_IDS.items()}, \
+        {t: ((raw or {}).get(n) or {}).get("role") for t, n in TAB_IDS.items()}, \
+        [t for t, n in TAB_IDS.items() if ((raw or {}).get(n) or {}).get("focused")]
+
+
+def tab_sent(tab, after, what, pred=lambda d: True):
+    """Waits for a pane state on `tab` that `pred` holds of."""
+    return logged(lambda e: e["event"] == "pane" and e["detail"].get("tab") == tab and pred(e["detail"]), what, after=after)
+
+
+def history_shown(d):
+    """A pane state's history items as [(url, day)], in order."""
+    return [(v["url"], v["day"]) for day in ((d.get("history") or {}).get("days") or []) for v in day["items"]]
+
+
+def favorites_shown(d):
+    """A pane state's favorites as [urls], in order."""
+    return [f["urls"] for f in ((d.get("favorites") or {}).get("items") or [])]
+
+
+def local_day(at):
+    """A Unix time's day, local, counted from 1970-01-01, as ui::local_day
+    counts it with the system's offset."""
+    lt = time.localtime(at)
+    return (int(at) + lt.tm_gmtoff) // 86400
+
+
+def scenario_sidebar_tabs():
+    """M6 T36: the sidebar's three tabs, by real keys and clicks.
+
+    From a file: one lane e2 (e1, hist?n=open1), a history.toml of five
+    visits on three days (alpha twice on the same day but its last; beta;
+    gamma), and a favorites.toml of version 2: fav1, the lane (lane1,
+    lane2) and fav3. The browser starts untrusted, the pane closed.
+
+    1. Ctrl+H (Show History) with the keyboard in the bar: the pane opens
+       on its History tab, the tab is a tab of a tablist, selected and in
+       the Tab order (the others not), the history's filter has the
+       keyboard, and the list is the file's, one item per address per local
+       day, newest first, the days named (Today, Yesterday): untrusted
+       doesn't hide it.
+    2. Typing "beta" filters it to beta's item; Escape empties the filter
+       and the list is whole again; "beta" again, and a real click on its
+       item opens it as a new lane (e3 in e4, selected, the Open tab
+       shown), e2 left as it was, and nothing is recorded (untrusted).
+    3. Ctrl+B (Show Favorites): the Favorites tab, its filter with the
+       keyboard, the list in the file's order. A real click on the lane
+       opens it whole, as one new lane of its two pages, in their order.
+    4. Ctrl+Shift+D (Add Lane to Favorites) on that lane takes it off (it
+       is one), and again puts it back, last.
+    5. A real drag of the lane, on the Favorites tab, to the top: the pane
+       sends move-favorite at 0, and favorites.toml holds that order. A
+       real click on the last favorite's ✕ removes it, from the file too.
+    6. Ctrl+H: the History tab with its filter as left ("beta"), which
+       Escape empties; a real click on today's alpha's ✕: it goes from the
+       list and from history.toml, the other days' alpha stays, and the file
+       is still a history the browser reads.
+    7. The tabs by the keyboard: a click on Open, then Right shows History,
+       End shows Favorites, the tab moving with the keyboard.
+    8. Relaunched: the pane opens on its Favorites tab, as it was left,
+       and lists the favorites as left.
+    9. With the history recording always and three visits, Tab from the
+       filter puts the keyboard on the second item's ✕ (beta's); a visit
+       written then (a held page let go) goes first in the list, and the
+       keyboard stays on beta's ✕, which Return then removes: items are
+       named by what they are, not their place.
+    10. A page that takes every key (/keys?prevent=1) sees Ctrl+H and
+       Ctrl+B and keeps them: no command, the pane stays closed."""
+    reset_server_log()
+    label = "sidebar tabs"
+    u = lambda n: TABS_BASE + n  # noqa: E731
+    data = WORK / f"sidebar-tabs-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", u("open1"), "page"), None)])
+    now = int(time.time())
+    visits = [("alpha", now - 2 * 86400), ("beta", now - 86400), ("alpha", now - 86400 + 60), ("gamma", now - 120),
+              ("alpha", now - 60)]
+    stamp = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))  # noqa: E731
+    (data / "history.toml").write_text("version = 1\n" + "".join(
+        f'\n[[visit]]\nurl = "{u(n)}"\ntitle = "hist {n}"\ntime = {stamp(t)}\n' for n, t in visits))
+    lane = [u("lane1"), u("lane2")]
+    (data / "favorites.toml").write_text(
+        f'version = 2\n\n[[favorite]]\nurl = "{u("fav1")}"\ntitle = "hist fav1"\n\n[[favorite]]\n'
+        f'\n[[favorite.page]]\nurl = "{lane[0]}"\ntitle = "hist lane1"\n\n[[favorite.page]]\nurl = "{lane[1]}"\ntitle = "hist lane2"\n'
+        f'\n[[favorite]]\nurl = "{u("fav3")}"\ntitle = "hist fav3"\n')
+    # The items the list should show: per local day, newest first, one per address.
+    want_items = []
+    for n, t in sorted(visits, key=lambda v: -v[1]):
+        if (u(n), local_day(t)) not in want_items:
+            want_items.append((u(n), local_day(t)))
+    s = {}
+
+    def run1(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        click_field(wid)
+        # 1. Show History.
+        s["t1"] = t = time.time()
+        xdo("key", "ctrl+h")
+        s["cmd1"] = logged(is_event("command", command="show-history"), "Ctrl+H as Show History", after=t)
+        s["focus1"] = logged(is_event("pane-focus", tab="history"), "the pane given the keyboard", after=t)
+        s["state1"] = tab_sent("history", t, "the History tab's list", lambda d: bool(history_shown(d)))
+        if not s["state1"]:
+            return
+        s["raw1"] = shows(lambda: pane_raw(st, f"tabs 1 {time.time_ns()}"),
+                          lambda r: ((r or {}).get("input#history-filter") or {}).get("focused") is True, "the filter focused")
+        # 2. The filter, then a click on beta's item.
+        t = time.time()
+        xdo("type", "--delay", "40", "beta")  # --delay: input pacing, not a wait
+        s["beta"] = tab_sent("history", t, "the list filtered to beta",
+                             lambda d: (d.get("history") or {}).get("filter") == "beta")
+        s["raw2"] = s["beta"] and pane_raw(st, "tabs 2")
+        t = time.time()
+        xdo("key", "Escape")
+        s["whole"] = tab_sent("history", t, "the filter emptied", lambda d: (d.get("history") or {}).get("filter") == "")
+        t = time.time()
+        xdo("type", "--delay", "40", "beta")  # --delay: input pacing, not a wait
+        if not tab_sent("history", t, "beta again", lambda d: (d.get("history") or {}).get("filter") == "beta"):
+            return
+        raw = pane_raw(st, "tabs 3")
+        s["t_open"] = t = pane_click(wid, raw, f"open-visit {local_day(now - 86400)} {u('beta')}")
+        if t is None:
+            return
+        s["opened"] = tab_sent("open", t, "the Open tab with beta's new lane", lambda d: any(
+            r["selected"] and [p.get("detail") for p in row_pages(r)] and r["id"] == "e4" for r in d.get("rows", [])))
+        s["beta load"] = logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"] and e["detail"]["entry"] == "e3"
+                                and e["detail"]["url"] == u("beta"), "beta to load in e3", after=t)
+        if not s["beta load"]:
+            return
+        # 3. Show Favorites, and the lane opened.
+        s["t3"] = t = time.time()
+        xdo("key", "ctrl+b")
+        s["cmd3"] = logged(is_event("command", command="show-favorites"), "Ctrl+B as Show Favorites", after=t)
+        s["state3"] = tab_sent("favorites", t, "the Favorites tab's list", lambda d: len(favorites_shown(d)) == 3)
+        s["focus3"] = logged(is_event("pane-focus", tab="favorites"), "the pane given the keyboard for favorites", after=t)
+        if not s["state3"]:
+            return
+        name = f"open-favorite {lane[0]} {lane[1]}"
+        raw = shows(lambda: pane_raw(st, f"tabs 4 {time.time_ns()}"), lambda r: pane_spot(r, name) is not None,
+                    "the lane favorite drawn")
+        s["t_lane"] = t = pane_click(wid, raw, name)
+        if t is None:
+            return
+        s["lane state"] = tab_sent("open", t, "the lane opened", lambda d: any(
+            r["selected"] and [p["id"] for p in row_pages(r)] == ["e5", "e7"] for r in d.get("rows", [])))
+        s["lane loads"] = [logged(lambda e, p=p, x=x: e["event"] == "page-load" and not e["detail"]["started"]
+                                  and e["detail"]["entry"] == p and e["detail"]["url"] == x, f"{p} to load", after=t)
+                           for p, x in (("e5", lane[0]), ("e7", lane[1]))]
+        if not all(s["lane loads"]):
+            return
+        # 4. Add Lane to Favorites, twice, the page holding the keyboard.
+        if not logged(lambda e: e["event"] == "focus" and e["detail"].get("page") == "e5", "e5 given the keyboard", after=t):
+            return
+        s["t4"] = t = time.time()
+        xdo("key", "ctrl+shift+d")
+        s["lane off"] = logged(is_event("favorite-lane", urls=lane, starred=False), "the lane taken off", after=t)
+        s["file off"] = s["lane off"] and logged(is_event("favorites-saved"), "favorites.toml written", after=t) and read_favorites(data)
+        t = time.time()
+        xdo("key", "ctrl+shift+d")
+        s["lane on"] = logged(is_event("favorite-lane", urls=lane, starred=True), "the lane put back", after=t)
+        s["file on"] = s["lane on"] and logged(is_event("favorites-saved"), "favorites.toml written again", after=t) and read_favorites(data)
+        # 5. The lane dragged to the top, and the last favorite removed.
+        t = time.time()
+        xdo("key", "ctrl+b")
+        if not tab_sent("favorites", t, "the Favorites tab again", lambda d: favorites_shown(d)[-1:] == [lane]):
+            return
+        name = f"favorite {lane[0]} {lane[1]}"
+        raw = shows(lambda: pane_raw(st, f"tabs 5 {time.time_ns()}"), lambda r: pane_spot(r, name) is not None,
+                    "the favorites drawn")
+        a, top = pane_spot(raw, name), pane_spot(raw, f"favorite {u('fav1')}", 0.0)
+        o = window_origin(wid)
+        if not (a and top and o):
+            return
+        s["t_drag"] = t = time.time()
+        pane_drag_real(o[0] + a[0], o[1] + a[1], o[0] + a[0], o[1] + top[1] - 6)
+        s["moved"] = logged(is_event("favorite-moved", urls=lane, at=0), "the lane moved to the top", after=t)
+        s["file moved"] = s["moved"] and logged(is_event("favorites-saved"), "the order written", after=t) and read_favorites(data)
+        s["state moved"] = tab_sent("favorites", t, "the list in its new order", lambda d: favorites_shown(d)[:1] == [lane])
+        raw = s["state moved"] and pane_raw(st, "tabs 6")
+        t = raw and pane_click(wid, raw, f"remove-favorite {u('fav3')}")
+        s["removed fav"] = t and logged(is_event("favorite-removed", urls=[u("fav3")]), "fav3 removed", after=t)
+        s["file removed"] = s["removed fav"] and logged(is_event("favorites-saved"), "favorites.toml without fav3", after=t) \
+            and read_favorites(data)
+        # 6. A history item removed. The History tab's filter is as it was
+        # left ("beta"), given the keyboard with its text selected; Escape
+        # empties it.
+        t = time.time()
+        xdo("key", "ctrl+h")
+        s["kept filter"] = tab_sent("history", t, "the History tab again, its filter kept",
+                                    lambda d: (d.get("history") or {}).get("filter") == "beta")
+        if not (s["kept filter"] and logged(is_event("pane-focus", tab="history"), "the filter given the keyboard", after=t)):
+            return
+        t = time.time()
+        xdo("key", "Escape")
+        if not tab_sent("history", t, "the History tab whole", lambda d: history_shown(d) == want_items):
+            return
+        raw = pane_raw(st, "tabs 7")
+        s["t_rm"] = t = pane_click(wid, raw, f"remove-visit {want_items[0][1]} {want_items[0][0]}")
+        s["removed visit"] = t and logged(is_event("history-removed", url=u("alpha"), day=want_items[0][1], file="written"),
+                                          "today's alpha removed", after=t)
+        s["state rm"] = t and tab_sent("history", t, "the list without it", lambda d: history_shown(d) == want_items[1:])
+        s["hist file"] = (data / "history.toml").read_text() if (data / "history.toml").exists() else None
+        # 7. The tabs by the keyboard.
+        raw = pane_raw(st, "tabs 8")
+        t = pane_click(wid, raw, TAB_IDS["open"])
+        s["kb open"] = t and logged(lambda e: e["event"] == "pane-message" and e["detail"]["message"] == "ShowTab { tab: Open }",
+                                    "a click on Open", after=t)
+        if not s["kb open"]:
+            return
+        s["open rows"] = pane_raw(st, "tabs open rows")
+        t = time.time()
+        xdo("key", "Right")
+        s["kb right"] = logged(lambda e: e["event"] == "pane-message" and e["detail"]["message"] == "ShowTab { tab: History }",
+                               "Right to History", after=t)
+        s["raw right"] = s["kb right"] and pane_raw(st, "tabs 9")
+        t = time.time()
+        xdo("key", "End")
+        s["kb end"] = logged(lambda e: e["event"] == "pane-message" and e["detail"]["message"] == "ShowTab { tab: Favorites }",
+                             "End to Favorites", after=t)
+        s["raw end"] = s["kb end"] and tab_sent("favorites", t, "the Favorites tab by End") and pane_raw(st, "tabs 10")
+        s["end"] = time.time()
+
+    log = steps_run(None, run1, data_dir=data)
+    ev = events(log)
+    selected, tabindex, role, focused = tab_state(s.get("raw1"))
+    check(f"{label}: Ctrl+H is Show History (command show-history)", bool(s.get("cmd1")))
+    check(f"{label}: ... which opens the pane on its History tab and gives the pane the keyboard",
+          bool(s.get("state1")) and bool(s.get("focus1"))
+          and any(e["event"] == "arrange" and e["detail"]["pane"] is True and e["t"] >= (s.get("t1") or 0) for e in ev))
+    check(f"{label}: the tabs are a tablist's tabs, History selected and alone in the Tab order",
+          selected == {"open": "false", "history": "true", "favorites": "false"}
+          and tabindex == {"open": "-1", "history": "0", "favorites": "-1"} and set(role.values()) == {"tab"}
+          and ((s.get("raw1") or {}).get("div#tabs") or {}).get("role") == "tablist", (selected, tabindex, role))
+    check(f"{label}: ... its filter has the keyboard, its panel shown and the lanes' hidden",
+          ((s.get("raw1") or {}).get("input#history-filter") or {}).get("focused") is True
+          and ((s.get("raw1") or {}).get("div#history") or {}).get("visible") is True
+          and ((s.get("raw1") or {}).get("nav#list") or {}).get("visible") is False)
+    d1 = (s.get("state1") or {}).get("detail") or {}
+    check(f"{label}: the list is the file's, one item per address per local day, newest first (untrusted: shown all the same)",
+          history_shown(d1) == want_items and d1.get("history", {}).get("total") == len(want_items), (history_shown(d1), want_items))
+    labels = [d["label"] for d in (d1.get("history") or {}).get("days", [])]
+    today = local_day(now)
+    want_labels = ["Today" if dd == today else "Yesterday" if dd == today - 1 else None for dd in sorted({d for _, d in want_items}, reverse=True)]
+    check(f"{label}: ... its days headed Today and Yesterday, and the day before by its date",
+          labels[:2] == want_labels[:2] and len(labels) == 3 and labels[2] not in ("Today", "Yesterday"), labels)
+    check(f"{label}: ... drawn: one row per item", len([k for k in (s.get("raw1") or {}) if str(k).startswith("visit ")]) == len(want_items))
+    bd = (s.get("beta") or {}).get("detail") or {}
+    check(f"{label}: typing in the filter sends it, and the list is beta's item alone",
+          history_shown(bd) == [(u("beta"), local_day(now - 86400))]
+          and [k for k in (s.get("raw2") or {}) if str(k).startswith("visit ")] == [f"visit {local_day(now - 86400)} {u('beta')}"],
+          history_shown(bd))
+    check(f"{label}: Escape empties the filter and the list is whole again",
+          history_shown((s.get("whole") or {}).get("detail") or {}) == want_items)
+    t = s.get("t_open")
+    msgs = [e["detail"]["message"] for e in ev if e["event"] == "pane-message" and t and t <= e["t"] < (s.get("t3") or 1e18)]
+    check(f"{label}: a real click on the item sends open-history for its address", bool(msgs) and msgs[0] == f'OpenHistory {{ url: "{u("beta")}" }}', msgs)
+    od = (s.get("opened") or {}).get("detail") or {}
+    rows = [(r["id"], [p["id"] for p in row_pages(r)], r["selected"]) for r in od.get("rows", [])]
+    check(f"{label}: ... it opens as a new lane, selected, the Open tab shown, the lane that was there kept",
+          rows == [("e2", ["e1"], False), ("e4", ["e3"], True)] and bool(s.get("beta load")), rows)
+    visited = [e["detail"] for e in ev if e["event"] == "history-visit"]
+    check(f"{label}: ... and, untrusted, nothing is recorded", visited == [], visited)
+    check(f"{label}: Ctrl+B is Show Favorites, its filter given the keyboard",
+          bool(s.get("cmd3")) and bool(s.get("focus3")))
+    check(f"{label}: ... the list in the file's order, the lane one favorite of two pages",
+          favorites_shown((s.get("state3") or {}).get("detail") or {}) == [[u("fav1")], lane, [u("fav3")]])
+    ld = (s.get("lane state") or {}).get("detail") or {}
+    lrows = [(r["id"], [p["id"] for p in row_pages(r)]) for r in ld.get("rows", [])]
+    check(f"{label}: a real click on the lane favorite opens it whole as one new lane, its pages in order",
+          lrows[-1:] == [("e6", ["e5", "e7"])] and len(lrows) == 3 and all(s.get("lane loads") or [False]), lrows)
+    fo, fn = s.get("file off") or {}, s.get("file on") or {}
+    entries = lambda f: [[p["url"] for p in x["page"]] if "page" in x else [x["url"]] for x in f.get("favorite", [])]  # noqa: E731
+    check(f"{label}: Ctrl+Shift+D on that lane takes it off the favorites, and again puts it back, last",
+          bool(s.get("lane off")) and entries(fo) == [[u("fav1")], [u("fav3")]]
+          and bool(s.get("lane on")) and entries(fn) == [[u("fav1")], [u("fav3")], lane] and fn.get("version") == 2,
+          (entries(fo), entries(fn)))
+    t = s.get("t_drag")
+    moves = [e["detail"]["message"] for e in ev if e["event"] == "pane-message" and t and e["t"] >= t
+             and e["detail"]["message"].startswith("MoveFavorite")]
+    check(f"{label}: a real drag of the lane to the top sends move-favorite at 0, once",
+          len(moves) == 1 and "at: 0" in moves[0] and bool(s.get("moved")), moves)
+    check(f"{label}: ... and favorites.toml holds the new order", entries(s.get("file moved") or {}) == [lane, [u("fav1")], [u("fav3")]],
+          entries(s.get("file moved") or {}))
+    check(f"{label}: a real click on a favorite's ✕ removes it, from the file too",
+          bool(s.get("removed fav")) and entries(s.get("file removed") or {}) == [lane, [u("fav1")]], entries(s.get("file removed") or {}))
+    check(f"{label}: the History tab's filter is kept while the browser runs (shown again with its text)", bool(s.get("kept filter")))
+    hist = s.get("hist file") or ""
+    check(f"{label}: a real click on a history item's ✕ removes it, from the list and the file",
+          bool(s.get("removed visit")) and bool(s.get("state rm")) and hist.count("[[visit]]") == 4
+          and hist.startswith("version = 1\n"), hist)
+    try:
+        import tomllib
+        kept = [(v["url"], v["time"]) for v in tomllib.loads(hist).get("visit", [])]
+    except Exception as e:  # noqa: BLE001
+        kept = str(e)
+    check(f"{label}: ... the other days' visits to it kept, the file a history the browser reads",
+          isinstance(kept, list) and [x for x, _ in kept] == [u("alpha"), u("beta"), u("alpha"), u("gamma")], kept)
+    first = ((s.get("open rows") or {}).get("row e2") or {}).get("rect")
+    x, y = pane_entry(0)
+    check(f"{label}: the Open tab's first row, drawn under the tabs, holds pane_entry(0), the point other scenarios click",
+          isinstance(first, list) and first[1] + PANE_AT[1] < y < first[1] + first[3] + PANE_AT[1]
+          and first[0] < x < first[0] + first[2], (first, (x, y)))
+    sel_r, _, _, foc_r = tab_state(s.get("raw right"))
+    sel_e, _, _, foc_e = tab_state(s.get("raw end"))
+    check(f"{label}: Right on the Open tab shows History, the keyboard moving with it",
+          bool(s.get("kb right")) and sel_r.get("history") == "true" and foc_r == ["history"], (sel_r, foc_r))
+    check(f"{label}: End shows Favorites, the keyboard moving with it",
+          bool(s.get("kb end")) and sel_e.get("favorites") == "true" and foc_e == ["favorites"], (sel_e, foc_e))
+    nav = read_nav(data) or {}
+    check(f"{label}: navigator.toml keeps the tab shown, and the pane open", nav.get("tab") == "favorites" and nav.get("pane") is True,
+          {k: nav.get(k) for k in ("version", "pane", "tab")})
+
+    # 8. Relaunched: the tab as it was left.
+    r = {}
+
+    def run2(st):
+        if not (window_id() and bar_ready()):
+            return
+        r["state"] = tab_sent("favorites", None, "the Favorites tab at launch", lambda d: bool(favorites_shown(d)))
+        r["raw"] = r["state"] and pane_raw(st, "tabs relaunch")
+
+    steps_run(None, run2, data_dir=data)
+    sel, _, _, _ = tab_state(r.get("raw"))
+    check(f"{label}: after a relaunch the pane shows the Favorites tab, as left, with the favorites as left",
+          sel.get("favorites") == "true" and favorites_shown((r.get("state") or {}).get("detail") or {}) == [lane, [u("fav1")]]
+          and ((r.get("raw") or {}).get("div#favorites") or {}).get("visible") is True, sel)
+
+    # 9. The keyboard's focus stays on its item while a visit written
+    # moves the list down (the review of 2a1d481): the history records
+    # always (Trust's history fixed looser, so the run can stay untrusted
+    # and no flip moves the keyboard), and e1's page is held by the server
+    # until the ✕ has the keyboard.
+    data = WORK / f"sidebar-tabs-focus-{time.time_ns()}"
+    gate = f"t36-{time.time_ns()}"
+    held = f"http://localhost:8080/held-page?gate={gate}&tag=t36"
+    write_rows(data, [("e2", ("e1", held, "page"), None)])
+    write_trust_settings(data, history="always-looser")
+    now = int(time.time())
+    (data / "history.toml").write_text("version = 1\n" + "".join(
+        f'\n[[visit]]\nurl = "{u(n)}"\ntitle = "hist {n}"\ntime = {stamp(now - k)}\n'
+        for n, k in (("alpha", 300), ("beta", 200), ("gamma", 100))))
+    beta = f"remove-visit {local_day(now - 200)} {u('beta')}"
+    f = {}
+
+    def run3(st):
+        wid = window_id()
+        if not (wid and bar_ready() and handled(st, "pane", {"type": "select", "row": "e2"})
+                and wait_server(lambda x: x == "/held-page-answered?tag=t36", "the held page answered")):
+            return
+        click_field(wid)
+        t = time.time()
+        xdo("key", "ctrl+h")
+        if not (tab_sent("history", t, "the History tab", lambda d: len(history_shown(d)) == 3)
+                and logged(is_event("pane-focus", tab="history"), "the filter given the keyboard", after=t)):
+            return
+        for _ in range(4):
+            xdo("key", "Tab")
+        focused = lambda r: [k for k, i in (r or {}).items() if i.get("focused")]  # noqa: E731
+        f["before"] = focused(shows(lambda: pane_raw(st, f"focus 1 {time.time_ns()}"), lambda r: focused(r) == [beta],
+                                    "beta's ✕ given the keyboard by Tab"))
+        t = time.time()
+        direct_get(f"http://127.0.0.1:8080/release/{gate}")
+        f["visit"] = logged(lambda e: e["event"] == "history-visit" and e["detail"]["url"] == held, "the held page's visit", after=t)
+        f["state"] = f["visit"] and tab_sent("history", t, "the list with the visit first",
+                                             lambda d: (history_shown(d) or [("", 0)])[0][0] == held)
+        if not f["state"]:
+            return
+        f["after"] = focused(shows(lambda: pane_raw(st, f"focus 2 {time.time_ns()}"),
+                                   lambda r: any(str(k).startswith(f"visit {local_day(now)} {held}") for k in (r or {})),
+                                   "the visit drawn"))
+        t = time.time()
+        xdo("key", "Return")
+        f["removed"] = logged(lambda e: e["event"] == "history-removed", "Return on the ✕", after=t)
+
+    steps_run(None, run3, data_dir=data)
+    check(f"{label}: Tab from the filter reaches the second item's ✕ (beta's)", f.get("before") == [beta], f.get("before"))
+    check(f"{label}: a visit written while the list is shown puts it first", bool(f.get("state")))
+    check(f"{label}: ... and the keyboard stays on beta's ✕, its place in the list moved", f.get("after") == [beta], f.get("after"))
+    rm = (f.get("removed") or {}).get("detail") or {}
+    check(f"{label}: ... so Return removes beta, not what is now in its old place",
+          rm.get("url") == u("beta") and rm.get("day") == local_day(now - 200) and rm.get("file") == "written", rm)
+
+    # 10. On Linux a page that takes Ctrl+H and Ctrl+B keeps them (D166:
+    # a page has the browser's keys first, but the reserved ones).
+    data = WORK / f"sidebar-tabs-taken-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", FAV_TAKES, "page"), None)])
+    reset_server_log()
+    k = {}
+
+    def run4(st):
+        wid = window_id()
+        t = time.time()
+        if not (wid and bar_ready() and handled(st, "pane", {"type": "select", "row": "e2"})
+                and logged(loaded("e1"), "the page that takes keys to load", after=t) and bar_shows(FAV_TAKES, after=t)):
+            return
+        t = time.time()
+        xdo("mousemove", "--window", wid, "600", "450", "click", "1")
+        if not logged(is_event("view-clicked", page="e1"), "the click on the page", after=t):
+            return
+        k["t"] = t = time.time()
+        xdo("key", "ctrl+h")
+        k["h"] = wait_server(lambda x: x.startswith("/key?name=FD&") and x.endswith("&k=h"), "the page to see Ctrl+H", after=t)
+        xdo("key", "ctrl+b")
+        k["b"] = wait_server(lambda x: x.startswith("/key?name=FD&") and x.endswith("&k=b"), "the page to see Ctrl+B", after=t)
+        watch_on(time.time(), 1.0)  # the subject: no command comes in that span
+        k["end"] = time.time()
+
+    log = steps_run(None, run4, data_dir=data)
+    ev = events(log)
+    a, b = k.get("t"), k.get("end")
+    during = [(e["event"], e["detail"]) for e in ev if a and b and a <= e["t"] <= b and e["event"] in ("command", "pane-focus")]
+    opened = [e["detail"]["pane"] for e in ev if a and b and a <= e["t"] <= b and e["event"] == "arrange"]
+    check(f"{label}: a page that takes Ctrl+H and Ctrl+B sees them", bool(k.get("h")) and bool(k.get("b")))
+    check(f"{label}: ... and keeps them: no command, the pane not opened", b is not None and during == [] and True not in opened,
+          (during, opened))
+
+
 SCENARIOS = {
     "lifecycle": scenario_lifecycle,
     "logind-wake": scenario_logind_wake,
@@ -30851,6 +31350,7 @@ SCENARIOS = {
     "new-on-bar": scenario_new_on_bar,
     "home": scenario_home,
     "favorites": scenario_favorites,
+    "sidebar-tabs": scenario_sidebar_tabs,
     "settings": scenario_settings,
     "settings-lists": scenario_settings_lists,
     "trust-settings": scenario_trust_settings,

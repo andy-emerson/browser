@@ -1873,7 +1873,10 @@ changes something is applied; one naming a row or page the navigator
 doesn't know changes nothing. The pane's page saying it is ready is sent the
 pane's state, and in a test-hooks build the first time given the test
 hooks' navigation, as the bar is. Any action other than the pane saying it is
-ready is the user acting, so it clears the pane's notice and the bar's: the
+ready is the user acting, so it clears the pane's notice and the bar's,
+but for looking (M6 T36's choosing a tab, a filter's keystroke and Show
+more, which change only what the pane shows, so a notice stays to be
+read while the user types or looks): the
 bar is told to hide its notice (`window.mako.clearNotice`) before the action
 is applied, so a notice the action itself brings (a page that couldn't be
 opened) still shows. This adds no message from the bar: the pane's message
@@ -2002,7 +2005,8 @@ impl Browser {
         if let Some(n) = seq {
             self.ui.set_pane_handled(n);
         }
-        if !matches!(message, PaneMessage::Ready {}) {
+        let looks = matches!(message, PaneMessage::Filter { .. } | PaneMessage::ShowTab { .. } | PaneMessage::MoreHistory {});
+        if !matches!(message, PaneMessage::Ready {}) && !looks {
             self.ui.set_pane_notice(String::new());
             let _ = self.bar.evaluate_script("window.mako && window.mako.clearNotice();");
         }
@@ -2056,6 +2060,17 @@ impl Browser {
             PaneMessage::RenameSection { section, name } => self.ui.rows.rename_section(&section, &name),
             PaneMessage::DeleteSection { section } => self.ui.rows.delete_section(&section),
             PaneMessage::CollapseSection { section, collapsed } => self.ui.rows.set_collapsed(&section, collapsed),
+            tabs @ (PaneMessage::ShowTab { .. }
+            | PaneMessage::Filter { .. }
+            | PaneMessage::MoreHistory {}
+            | PaneMessage::OpenHistory { .. }
+            | PaneMessage::RemoveHistory { .. }
+            | PaneMessage::OpenFavorite { .. }
+            | PaneMessage::RemoveFavorite { .. }
+            | PaneMessage::MoveFavorite { .. }) => {
+                self.handle_tabs(tabs, ended);
+                return;
+            }
         };
         if changed {
             self.apply_for(!in_pane);
@@ -2079,7 +2094,145 @@ impl Browser {
         }
     }
 }
+```
 
+### The tabs' messages
+
+The pane's tabs (M6 T36; `ui.md`, "The pane's History and Favorites
+tabs") are the pane's own actions, so they leave the keyboard in the
+pane, as a section's do, and each is answered with the pane's state,
+which holds the tab shown and its list. Choosing a tab (`show-tab`)
+saves it, as the pane's being open is saved (the Human's ruling: nothing
+changes over a restart). A filter and Show more change only what the
+pane is sent. Removing a history item takes it off the history
+(`ui::History::remove`, logged as `history-removed` with the address,
+the day and what the file then did; a failure on standard error and in
+the pane's notice). Removing or moving a favorite changes the list, and
+follows as any change of it does (`favorites_changed`, under "The
+favorites"). Opening an item (`open_lane`, below) opens it as a new lane
+of the Open tab. Each acts only on an item its list holds, and a
+favorite moves only while its tab isn't filtered (`ui::Ui::tab_asked`):
+an address the history doesn't hold, or a favorite the list doesn't,
+does nothing but the answer.
+
+```rust
+impl Browser {
+    fn handle_tabs(&mut self, message: PaneMessage, ended: bool) {
+        match message {
+            PaneMessage::ShowTab { tab } => {
+                if self.ui.rows.set_tab(tab) {
+                    self.save();
+                }
+            }
+            PaneMessage::Filter { tab, text } => {
+                self.ui.set_filter(tab, &text);
+            }
+            PaneMessage::MoreHistory {} => self.ui.more_history(),
+            PaneMessage::RemoveHistory { url, day } => {
+                let saved = self.history.remove(&url, day, &local_offset);
+                let done = match &saved {
+                    ui::Saved::Unchanged => "unchanged",
+                    ui::Saved::Written => "written",
+                    ui::Saved::Failed { .. } => "failed",
+                };
+                testlog::event!("history-removed", { "url": url, "day": day, "file": done });
+                if let ui::Saved::Failed { error, notice } = saved {
+                    eprintln!("a visit couldn't be removed from the history: {error}");
+                    self.ui.set_pane_notice(notice.unwrap_or_default());
+                }
+            }
+            asked => match self.ui.tab_asked(&asked, self.history.visits()) {
+                ui::TabAsked::Open(urls) => return self.open_lane(&urls),
+                ui::TabAsked::Changed => {
+                    match asked {
+                        PaneMessage::MoveFavorite { urls, at } => testlog::event!("favorite-moved", { "urls": urls, "at": at }),
+                        _ => testlog::event!("favorite-removed", { "urls": asked_urls(&asked) }),
+                    }
+                    return self.favorites_changed();
+                }
+                ui::TabAsked::Nothing => {}
+            },
+        }
+        self.answer(ended);
+    }
+}
+```
+
+`asked_urls` is the addresses a favorite's message names, for its log.
+
+```rust
+fn asked_urls(message: &PaneMessage) -> Vec<String> {
+    match message {
+        PaneMessage::OpenFavorite { urls } | PaneMessage::RemoveFavorite { urls } | PaneMessage::MoveFavorite { urls, .. } => urls.clone(),
+        _ => Vec::new(),
+    }
+}
+```
+
+`open_lane` opens a history item or a favorite, one page or a lane of
+two or three, as a new lane: New's lane (`ui::Navigator::new_launcher`,
+placed as New places one, and selected), filled with the item's
+addresses (`ui::Navigator::fill`), each checked first as a typed
+address is (`user_address`: an address edited by hand into a file, or
+one the policy now refuses, is left out). The pane shows the Open tab,
+where the new lane is, and the tab is saved with the lane. The lane's
+pages open as any shown page's do (`apply`), and the first takes the
+keyboard. What was left out is said as a drop on the launcher says it
+(`dropped`, under "What is dropped on the launcher"): behind the bar's
+notice icon when the others opened, or, with nothing left, as an
+address refused in the new lane's launcher, the error page in its
+place. It is the user acting, so the bar's old notice goes.
+
+```rust
+impl Browser {
+    fn open_lane(&mut self, items: &[String]) {
+        let _ = self.bar.evaluate_script("window.mako && window.mako.clearNotice();");
+        let mut urls = Vec::new();
+        let mut refused = None;
+        for item in items {
+            match self.user_address(item) {
+                Ok(url) => urls.push(url),
+                Err(why) => {
+                    refused.get_or_insert((item.clone(), why));
+                }
+            }
+        }
+        testlog::event!("open-lane", { "items": items, "urls": urls });
+        self.ui.rows.set_tab(ui::Tab::Open);
+        let id = self.ui.rows.new_launcher();
+        let filled = self.ui.rows.fill(&id, &urls);
+        self.apply();
+        match refused {
+            None => {}
+            Some((_, why)) if filled => self.push_bar(why.reason()),
+            Some((_, why @ (ui::Refused::NotAnAddress | ui::Refused::Folder))) => self.push_bar(why.reason()),
+            Some((item, why)) => self.show_refusal(id, ui::refusal(&item, why)),
+        }
+    }
+}
+```
+
+`local_offset` is the local time's offset from UTC at a time, in
+seconds, as the system's time zone has it then (`localtime_r`'s
+`tm_gmtoff`, a `c_long`, 64 bits on both systems, which counts summer
+time where it applies), for the
+History tab's days and times. It reads no clock: it converts the time
+it is given. A time the system can't convert is taken as UTC.
+
+```rust
+fn local_offset(at: u64) -> i64 {
+    let t = at as libc::time_t;
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    // SAFETY: `t` and `tm` are valid for the call, which writes only `tm`.
+    let ok = unsafe { !libc::localtime_r(&t, &mut tm).is_null() };
+    if ok { tm.tm_gmtoff } else { 0 }
+}
+```
+
+`acts_elsewhere` is the user acting anywhere but the pane, which ends a
+press or a drag there (`end_drag_here`, above).
+
+```rust
 fn acts_elsewhere(event: &Event<'_, AppEvent>) -> bool {
     match event {
         Event::UserEvent(AppEvent::Chrome(m)) => !matches!(m, ui::ChromeMessage::Ready {}),
@@ -2675,7 +2828,16 @@ sends commands whichever window is key. On Linux every command comes
 from the browser's window (its keys, its ☰ menu), and acts as ever.
 - **Add to / Remove from Favorites** (M6 T16) stars or unstars the
   active web page, as the bar's star does (`toggle_favorite`, under "The
-  favorites").
+  favorites"); **Add Lane to / Remove Lane from Favorites** (M6 T36) the
+  selected lane, all its pages (`toggle_lane_favorite`, there too).
+- **Show History** and **Show Favorites** (M6 T36) show the pane's
+  History or Favorites tab, opening the pane if it is closed, and give
+  the pane the keyboard, in the tab's filter, as Firefox's history and
+  bookmarks sidebars take it in their search fields (`show_tab`). The tab
+  and the pane are saved, as the pane's button saves it. On the tab
+  shown already, with the pane open, it only gives the filter the
+  keyboard: it shows, it doesn't toggle (the Human's ruling of
+  2026-11-25).
 - **Next row** and **Previous row** select the row after or before, in
   the pane's order, wrapping round (`ui::Navigator::select_next`); a row
   never shown is opened then, as on its selection in the pane (D126).
@@ -2690,7 +2852,7 @@ from the browser's window (its keys, its ☰ menu), and acts as ever.
 
 While a page is full screen in the main window (Linux, D20), the
 commands that would change what is shown (New, Reopen, Open address, the
-pane, the downloads, Home, Next and Previous, Settings…, and the two panels) do nothing: the page has
+pane and its tabs, the downloads, Home, Next and Previous, Settings…, and the two panels) do nothing: the page has
 the whole window. Close row ends full screen with the page, and Reload,
 Stop, Back and Forward act on it.
 
@@ -2756,7 +2918,32 @@ impl Browser {
             C::KeyboardShortcuts => self.open_popup(ui::Popup::Shortcuts),
             C::Settings => self.open_settings(),
             C::ToggleFavorite => self.toggle_favorite(),
+            C::ShowHistory => self.show_tab(ui::Tab::History),
+            C::ShowFavorites => self.show_tab(ui::Tab::Favorites),
+            C::ToggleLaneFavorite => self.toggle_lane_favorite(),
         }
+    }
+
+    fn show_tab(&mut self, tab: ui::Tab) {
+        let changed = self.ui.rows.set_tab(tab);
+        if !self.ui.pane_open() {
+            self.ui.toggle_pane();
+        } else if !changed {
+            self.focus_filter();
+            return;
+        }
+        self.save();
+        self.arrange_for(false);
+        self.push_bar("");
+        self.push_pane();
+        self.focus_filter();
+    }
+
+    fn focus_filter(&self) {
+        wrapper::focus(&self.pane);
+        let tab = serde_json::json!(self.ui.rows.tab());
+        let _ = self.pane.evaluate_script(&format!("window.mako && window.mako.focusFilter({tab});"));
+        testlog::event!("pane-focus", { "tab": self.ui.rows.tab() });
     }
 
     fn go_home(&mut self) {
@@ -5408,7 +5595,12 @@ impl Browser {
 ```
 
 `push_pane` sends the pane its state (`ui::Ui::pane`), telling the UI which
-pages have a running view. It too is strings and flags. In a test-hooks
+pages have a running view, with, while the pane is open on its History
+tab, the history's list (`ui::Ui::history_pane`, given the visits and
+their generation, the time now, `visit_time`, and the local time's
+offset, `local_offset`; worked out again only when the visits, the
+filter, the page or the day changed). Closed, or on another tab, the
+pane is sent no history, and none is worked out. It too is strings and flags. In a test-hooks
 build a test may hold the pane's state back (`hold-pane`, under "Live
 steps"): it is then neither logged nor sent, only noted, and the latest
 is sent when the hold ends.
@@ -5423,6 +5615,9 @@ impl Browser {
         }
         let mut state = self.ui.pane(|id| self.running.contains_key(id));
         state.ended = self.ui.take_drag_ended();
+        if state.tab == ui::Tab::History && self.ui.pane_open() {
+            state.history = Some(self.ui.history_pane(self.history.visits(), self.history.generation(), visit_time(), &local_offset));
+        }
         testlog::event!("pane", state);
         let json = serde_json::to_string(&state).expect("the pane's state serializes");
         let _ = self.pane.evaluate_script(&format!("window.mako && window.mako.update({json});"));
@@ -5432,9 +5627,11 @@ impl Browser {
 
 ## The favorites
 
-The favorites (M6 T16, `ui.md`, "The favorites") change in two places:
-the star, its menu item and its key (`toggle_favorite`), and a
-launcher's remove control (`handle_launcher`, above). `toggle_favorite`
+The favorites (M6 T16, `ui.md`, "The favorites") change in four places:
+the star, its menu item and its key (`toggle_favorite`); Add Lane to
+Favorites (`toggle_lane_favorite`); a launcher's remove control
+(`handle_launcher`, above); and the pane's Favorites tab, which removes
+and moves them (`handle_tabs`, under "Messages from the pane"). `toggle_favorite`
 stars or unstars what the bar shows, where the bar says the star applies
 (`ui::Ui::toggle_favorite`), and logs it (`favorite`, with the address
 and whether it is starred now). It is the user acting, as Home is, so
@@ -5450,12 +5647,29 @@ impl Browser {
 }
 ```
 
+`toggle_lane_favorite` is Add Lane to / Remove Lane from Favorites (M6
+T36): it stars or unstars the selected lane, all its pages, where the
+UI says it can be a favorite (`ui::Ui::toggle_lane_favorite`), and logs
+it (`favorite-lane`, with the addresses and whether it is a favorite
+now).
+
+```rust
+impl Browser {
+    fn toggle_lane_favorite(&mut self) {
+        let Some((urls, starred)) = self.ui.toggle_lane_favorite() else { return };
+        testlog::event!("favorite-lane", { "urls": urls, "starred": starred });
+        self.favorites_changed();
+    }
+}
+```
+
 `favorites_changed` follows any change of the list: the file is written
 (`ui::FavoritesFile::save`, as the navigator's is: no timer, an unchanged
 list never rewritten, a failure on standard error, in the test log, and
-the first of a run in the pane), the bar is told its state, so the star
+the first of a run in the pane, sent with the state that follows), the bar is told its state, so the star
 follows (a launcher's removal of the shown page's favorite empties it),
-and every launcher running is sent the list (`push_launcher`).
+the pane is sent its state, whose Favorites tab shows the list, and
+every launcher running is sent the list (`push_launcher`).
 
 ```rust
 impl Browser {
@@ -5468,11 +5682,11 @@ impl Browser {
                 testlog::event!("favorites-save-failed", { "error": error.to_string() });
                 if let Some(notice) = notice {
                     self.ui.set_pane_notice(notice);
-                    self.push_pane();
                 }
             }
         }
         self.push_bar("");
+        self.push_pane();
         let launchers: Vec<String> =
             self.running.iter().filter(|(_, r)| matches!(r, Running::Launcher(_))).map(|(id, _)| id.clone()).collect();
         for id in launchers {
@@ -5668,7 +5882,8 @@ appended to it (`ui::History`, D168): main tells it of every commit of a
 web page's view with whether it records (`Maker::looser`) and the time
 (`visit_time`), of every title, and of the end of every view; a visit
 made while it doesn't record is never written. What it wrote
-is logged (`history-visit`), and an append that failed is reported on
+is logged (`history-visit`), and sent to the pane while it shows its
+History tab (M6 T36), and an append that failed is reported on
 standard error and in the test log, and the first failure of a run in the
 pane, as a failed save of the navigator is.
 
@@ -5679,6 +5894,9 @@ impl Browser {
             ui::Appended::Nothing => {}
             ui::Appended::Written(v) => {
                 testlog::event!("history-visit", { "entry": id, "url": v.url, "title": v.title });
+                if self.ui.rows.tab() == ui::Tab::History {
+                    self.push_pane();
+                }
             }
             ui::Appended::Failed { error, notice } => {
                 eprintln!("a visit couldn't be added to the history: {error}");
@@ -5716,7 +5934,8 @@ history's file (`ui::History::clear`), and the trusted pages' kept icons
 with it (`wrapper::SavedStore::forget_icons`, D170): they too say which
 sites were visited, and Chrome drops favicons with the history (the
 coordinator's ruling, 2026-11-23); the icons the pane shows now stay, in
-memory. It logs `cleared` as working only if both did. `clear_web_data` asks the engine to
+memory. It logs `cleared` as working only if both did, and the pane is
+sent its state, whose History tab is then empty. `clear_web_data` asks the engine to
 clear the saved store's cookies and site data, or its cache
 (`wrapper::SavedStore::clear`),
 and the engine answers when it is done. Each logs `cleared` with whether
@@ -5736,6 +5955,7 @@ impl Browser {
             eprintln!("the kept icons couldn't be cleared: {e}");
         }
         testlog::event!("cleared", { "what": "history", "ok": cleared.is_ok() && icons.is_ok() });
+        self.push_pane();
     }
 
     fn clear_web_data(&self, what: wrapper::WebData) {
@@ -7567,7 +7787,8 @@ the user types, T9b review round 1),
 and its computed `outline-style` (`ring`), which is `solid` where our
 pages draw the keyboard's focus ring (the engine's own ring is `auto`),
 its `aria-expanded` (`expanded`: the ☰ button's while its menu is open,
-M6 T20), its computed `background-color` (`ground`: the ☰ button's
+M6 T20), its `aria-selected` and `tabindex` (`selected`, `tabindex`: the
+pane's tabs, M6 T36), its `role`, its computed `background-color` (`ground`: the ☰ button's
 grey while its menu is open) and its computed `color-scheme` (`scheme`:
 the schemes the engine draws its own parts of it in, a scroll bar's
 track among them), and the labelled group it sits in (`group`: the id
@@ -7602,6 +7823,8 @@ fn log_rects(view: &WebView, event: &'static str, label: String, at: Option<Rect
                       value: el.tagName === 'INPUT' ? el.value : null, \
                       ring: getComputedStyle(el).outlineStyle, \
                       expanded: el.getAttribute('aria-expanded'), ground: getComputedStyle(el).backgroundColor, \
+                      selected: el.getAttribute('aria-selected'), tabindex: el.getAttribute('tabindex'), \
+                      role: el.getAttribute('role'), \
                       scheme: getComputedStyle(el).colorScheme, \
                       group: el.closest('[role=group]')?.getAttribute('aria-labelledby') ?? null, \
                       text: el.hasAttribute('data-mako-text') ? el.textContent : null }}; }}) }})"
