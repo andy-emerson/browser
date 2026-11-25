@@ -3695,6 +3695,12 @@ page the rows don't have is not kept: the empty view's error page (the
 empty id) has none. While it is kept, the pane is sent it as the page's
 title and detail, and no icon; the page's own title, address and icon
 are kept as they were, so they are sent again once it is taken off.
+Main alone takes a pill off, when its error page goes (`clear_refusal`
+in `main.md`), as main alone takes off a page's icon when its view
+ends: a page closes by many paths, and every one ends in main's `apply`,
+which drops each error page whose page has left the rows, and its pill
+with it. Until then a closed page's pill is sent with no row, so the
+pane never shows it.
 
 ```rust
 impl Ui {

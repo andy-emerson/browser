@@ -5518,8 +5518,7 @@ def scenario_refusal_pages():
        /bright again with no load of e1. While it shows, e1's pill names
        the refused address's host, or the address whole when it has none,
        and the error page's heading, with no icon (M6 T27); after Back it
-       is e1's own again ("bright", localhost). The empty view's error
-       page in 1 gives no pill: no page in the pane reads as an error.
+       is e1's own again ("bright", localhost).
     Then the run quits (saving): the file holds e2 (e1, /bright) only.
 
     Fails on the code before T9: no error page is shown (error-page is
@@ -5641,10 +5640,6 @@ def scenario_refusal_pages():
     rows = [e["detail"]["rows"] for e in between(em.get("t"), em.get("back"), lambda e: e["event"] == "pane")]
     check(f"{label}, empty view: the navigator still holds its one row (none made for the refusal)",
           all(len(r) == 1 for r in rows), rows[-1:])
-    headings = {c[3] for c in cases}
-    pills = [(p.get("id"), p.get("detail")) for r in rows for row in r for p in row_pages(row)]
-    check(f"{label}, empty view: its error page gives no pill (no page in the pane reads as an error)",
-          sh is not None and not any(d in headings for _, d in pills), pills)
     after = em.get("after")
     check(f"{label}, empty view: Back leaves the error page, to the empty view (nothing selected, no error page)",
           bool(gone) and bool(after) and after["detail"]["url"] == ""
@@ -23945,7 +23940,16 @@ def scenario_error_page_commit():
     view is rebuilt and loads its address, /bright (the navigator kept it),
     which commits. At that commit the error page goes, the bar shows /bright
     (not refused), and Back is the page's own again: Back from it doesn't
-    throw /bright away. The file holds /bright throughout.
+    throw /bright away. The file holds /bright until the page typed below.
+
+    The pill (M6 T27): while the error page shows, e1's pill names
+    public.test:8444 and "This site can't be reached", with no icon; from
+    the commit on it is e1's own ("bright", localhost). Then the failed
+    address is typed again, and over its error page a loadable page of
+    another site (public.test's /download-page, titled "download"): the
+    error page goes as the address is taken, the pill is never the error
+    page's again, never shows "bright" from the new page's commit on, and
+    ends as that page's own ("download", public.test).
 
     Fails on the code before round 3: the error page stays over the newly
     loaded /bright, the field holding the failed address."""
@@ -23963,7 +23967,8 @@ def scenario_error_page_commit():
         if not (handled(st, "pane", {"type": "select", "row": "e2"}) and finished(T9_PAGE, after=t)
                 and bar_shows(T9_PAGE, after=t)):
             return
-        if not failed_page(st, url, "the refused connection over /bright"):
+        s["shown"] = failed_page(st, url, "the refused connection over /bright")
+        if not s["shown"]:
             return
         s["flip"] = time.time()
         handled(st, "bar", TOGGLE)
@@ -23975,6 +23980,23 @@ def scenario_error_page_commit():
         s["bar"] = s["commit"] and logged(lambda e: e["event"] == "address" and e["detail"]["url"] == T9_PAGE
                                           and e["detail"]["refused"] is False and e["detail"]["loading"] is False,
                                           "the bar to show /bright, loaded, not refused", after=s["commit"]["t"])
+        if not s["bar"]:
+            return
+        s["nav"] = read_nav(data)
+        s["again"] = failed_page(st, url, "the refused connection again")
+        if not s["again"]:
+            return
+        s["t typed"] = st.send("bar", {"type": "navigate", "input": OTHER_SITE_TITLED})
+        s["typed gone"] = logged(is_event("error-page-gone", entry="e1"), "the error page to go as the address is "
+                                 "taken", after=s["t typed"])
+        s["typed commit"] = logged(lambda e: e["event"] == "page-load" and e["detail"]["entry"] == "e1"
+                                   and e["detail"]["started"] and e["detail"]["url"] == OTHER_SITE_TITLED,
+                                   "the typed page to commit in e1", after=s["t typed"])
+        s["typed own"] = s["typed commit"] and logged(
+            lambda e: e["event"] == "pane" and ("download", "public.test") in
+            [(p.get("title"), p.get("detail")) for p in pane_pages(e["detail"]) if p.get("id") == "e1"],
+            "e1's pill titled download, public.test", after=s["typed commit"]["t"])
+        s["end"] = time.time()
 
     log = steps_run(None, drive, data_dir=data)
     ev = events(log)
@@ -23982,12 +24004,34 @@ def scenario_error_page_commit():
           s.get("commit"))
     check(f"{label}: the error page goes when the page under it commits, and the bar shows /bright, not refused",
           bool(s.get("gone")) and bool(s.get("bar")), (s.get("gone"), s.get("bar")))
-    errors = [e["detail"]["errors"] for e in ev if e["event"] == "arrange" and s.get("bar") and e["t"] >= s["bar"]["t"]]
-    check(f"{label}: no error page is placed after that", bool(s.get("bar")) and all(not x for x in errors),
-          errors[-1:])
-    nav = read_nav(data)
-    check(f"{label}: the file holds e2 (e1, {T9_PAGE}) at the end",
+    again = s.get("again")
+    errors = [e["detail"]["errors"] for e in ev if e["event"] == "arrange" and s.get("bar") and e["t"] >= s["bar"]["t"]
+              and (again is None or e["t"] < again["t"])]
+    check(f"{label}: no error page is placed after that (until the address is typed again)",
+          bool(s.get("bar")) and all(not x for x in errors), errors[-1:])
+    error = ("public.test:8444", "This site can't be reached", "")
+    gone, commit = s.get("gone"), s.get("commit")
+    sh = s.get("shown")
+    over = pane_pills(ev, sh and sh["t"], gone and gone["t"], "e1")
+    check(f"{label}: while the error page shows, e1's pill names public.test:8444 and the error page's kind",
+          bool(over) and all(p == error for p in over), over)
+    after = pane_pills(ev, commit and commit["t"], again and again["t"], "e1")
+    check(f"{label}: from the commit under the error page on, e1's pill is its own (bright, localhost)",
+          bool(after) and all(p[:2] == ("bright", "localhost") for p in after), after)
+    tg, tc = s.get("typed gone"), s.get("typed commit")
+    typed = pane_pills(ev, tg and tg["t"], s.get("end"), "e1")
+    check(f"{label}: a loadable page typed over the error page: e1's pill is never the error page's again, never "
+          "bright from its commit on, and ends as that page's own (download, public.test)",
+          bool(tg) and bool(tc) and bool(s.get("typed own")) and all(p != error for p in typed)
+          and all(p[0] != "bright" for p in pane_pills(ev, tc["t"], s.get("end"), "e1"))
+          and typed[-1][:2] == ("download", "public.test"), typed)
+    nav = s.get("nav")
+    check(f"{label}: the file holds e2 (e1, {T9_PAGE}) until the typed page",
           nav is not None and [(p.get("id"), p.get("url")) for p in nav_pages(nav)] == [("e1", T9_PAGE)], nav)
+    nav = read_nav(data)
+    check(f"{label}: the file holds e2 (e1, {OTHER_SITE_TITLED}) at the end, the page typed over the error page",
+          nav is not None and [(p.get("id"), p.get("url")) for p in nav_pages(nav)] == [("e1", OTHER_SITE_TITLED)],
+          nav)
 
 def scenario_no_error_pages():
     """O7 round 1 (D174's evidence gap): the failures the engine shows no

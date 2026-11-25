@@ -2151,10 +2151,11 @@ impl Browser {
         let appended = self.history.commit(id, url, self.maker.trusted.get(), visit_time());
         self.appended(id, appended);
         self.from_launcher.remove(id);
-        if self.commit_clears(id) {
+        let cleared = self.commit_clears(id);
+        if cleared {
             self.arrange();
         }
-        let mut changed = self.ui.rows.set_url(id, url);
+        let mut changed = self.ui.rows.set_url(id, url) || cleared;
         if other_site {
             changed |= self.ui.rows.set_title(id, "");
             self.ui.title_seen(id);
@@ -4210,8 +4211,11 @@ impl Browser {
 
 `clear_refusal` drops `slot`'s error page, if it has one, and says
 whether it had (logged as `error-page-gone`); the caller arranges the views.
-The page's pill is its own again, and the pane is sent it, unless the
-page has left the rows (`apply`, which sends the pane its state after).
+The page's pill is its own again, and the caller sends the pane its
+state once, with whatever else it changed: `apply` (a typed address
+taken, Home, Back to the launcher, a page closed), `committed` (after its
+new address and title, so no message pairs the old page's title with the
+failed address still in the field), and Back and Reload here.
 `focused_slot` is the place the bar's buttons act on: the focused page,
 or with nothing selected the empty view. `shows_refusal` says whether
 that place shows an error page, `back_of` is where Back from `slot`'s
@@ -4234,9 +4238,7 @@ impl Browser {
         if had {
             testlog::event!("error-page-gone", { "entry": slot });
         }
-        if self.ui.set_error(slot, None) && self.ui.rows.page(slot).is_some() {
-            self.push_pane();
-        }
+        self.ui.set_error(slot, None);
         had
     }
 
@@ -4268,6 +4270,7 @@ impl Browser {
                 self.clear_refusal(&slot);
                 self.arrange();
                 self.push_bar("");
+                self.push_pane();
             }
             Back::Launcher => {
                 let made = self.ui.rows.back_to_launcher(&slot);
@@ -4288,6 +4291,7 @@ impl Browser {
         self.load_user(&slot, &url);
         self.arrange();
         self.push_bar("");
+        self.push_pane();
     }
 }
 ```
