@@ -11287,6 +11287,16 @@ SECTIONS_START = ["e2:e1", "§e20", "  e4:e3|e5", "  e6:e7", "e8:e9", "§e21", "
 SECTIONS_SOLO_OUT = ["e2:e1", "§e20", "*e6:e7", "e8:e9", "§e21", "  (empty)", "§e22+"]
 # Work collapsed with e6 selected: e6 drawn under its header, alone (T24).
 SECTIONS_SHOWN = ["e2:e1", "§e20+", "  e6:e7", "e8:e9", "§e21", "  (empty)", "§e22+"]
+# T30: pill e5 out of a lane of several just under Work's collapsed header,
+# with the lane shown in Work (e4, selected) or loose (e8: e9 | e5).
+T30 = {"t30-shown": {"rest": ["e2:e1", "§e20+", "  e4:e3|e5", "e8:e9", "§e21", "  (empty)", "§e22+"],
+                     "above": ["e2:e1", "§e20+", "  new:*e5", "  e4:e3", "e8:e9", "§e21", "  (empty)", "§e22+"],
+                     "onto": ["e2:e1", "*§e20+", "  e4:e3", "e8:e9", "§e21", "  (empty)", "§e22+"],
+                     "drop": {"type": "move-out-to", "page": "e5", "section": "e20", "at": 0}},
+       "t30-loose": {"rest": ["e2:e1", "§e20+", "e8:e9|e5", "§e21", "  (empty)", "§e22+"],
+                     "above": ["e2:e1", "§e20+", "new:*e5", "e8:e9", "§e21", "  (empty)", "§e22+"],
+                     "onto": ["e2:e1", "*§e20+", "e8:e9", "§e21", "  (empty)", "§e22+"],
+                     "drop": {"type": "move-out-to", "page": "e5", "at": 2}}}
 
 
 def scenario_pane_sections():
@@ -11302,10 +11312,12 @@ def scenario_pane_sections():
        e8, Empty's header and its hint, Later's header alone, collapsed.
     B. The rule (window.mako.crossing): a short line (an open section's
        header or end) is passed BAND past the midpoint of the placeholder's
-       move, either way; a collapsed header is dropped into within q of
-       the placeholder's edge, its place kept, and left 2 * BAND back or
-       past the header; a section passes a whole item by the short line's
-       rule.
+       move, either way; a collapsed header below is dropped into within q
+       of the placeholder's bottom, one above once the copy's middle is on
+       it (and not in the stretch between, where a page taken out of a
+       lane under the header is put), its place kept, and left 2 * BAND
+       back past where it was entered or past the header; a section passes
+       a whole item by the short line's rule.
     C. Drags, each sought 1 px at a time until the list shows it, then a
        still move (nothing changes) and the release, which sends exactly
        what is shown: e8's grip up to Work's end (move-to e20 at 2); e6's
@@ -11337,6 +11349,15 @@ def scenario_pane_sections():
        lanes (move-to e20 at 1, after the hidden e4). e2 dropped onto
        Later's header is drawn under it until Rust's answer (its press
        selected it).
+    T30, the drop places between a collapsed header and the lane of
+       several under it, each reached moving toward it and kept by a still
+       move: with Work collapsed and e4 (e3 | e5) selected, drawn under its
+       header, pill e5 dragged up is first a new row in Work just above
+       e4, then on the header a drop into Work, then back down just above
+       e4 again; released just above e4, it sends move-out-to e20 at 0.
+       The same with the lane loose, e8 (e9 | e5) under Work's header
+       (Work collapsed, e2 selected): a new loose row just above e8
+       (move-out-to the list at 2), Work's header, and back.
 
     With the real mouse and keyboard (xdotool; Rust applies each):
     E. e2's grip dragged onto Empty (screenshot held there): e2 in
@@ -11367,12 +11388,18 @@ def scenario_pane_sections():
     def g(y, alone=True, above=None, below=None, top=100, bottom=144, **kw):
         return {"x": 100, "y": y, "top": top, "bottom": bottom, "alone": alone, "above": above, "below": below, **kw}
     short10, short30, into = {"short": True, "h": 10}, {"short": True, "h": 30}, {"into": True}
+    # A collapsed header just above the placeholder: its box ends 2 px
+    # above the placeholder's top (100).
+    head_above = {"into": True, "bottom": 98}
     RULE = [("a short line above (h 10) is passed BAND past the midpoint of the move: 122 - 6 - 4 = 112", g(111.9, above=short10), {"to": "pass-above"}),
             ("... not before", g(112.1, above=short10), None),
             ("a short line below (h 30): 122 + 16 + 4 = 142", g(142.1, below=short30), {"to": "pass-below"}),
             ("... not before", g(141.9, below=short30), None),
-            ("a collapsed header above: dropped into within q of the placeholder's top", g(110.9, above=into), {"to": "into-above"}),
-            ("... not before", g(111.1, above=into), None),
+            ("a collapsed header above: dropped into once the copy's middle is on it (its bottom, 98)",
+             g(97.9, above=head_above), {"to": "into-above"}),
+            ("... not before", g(98.1, above=head_above), None),
+            ("... nor anywhere from there to the top quarter line (111), where a page out of a lane of several under the "
+             "header is put: that new row is kept", g(110.9, above=head_above), None),
             ("a collapsed header below: dropped into within q of the placeholder's bottom", g(133.1, below=into), {"to": "into-below"}),
             ("... not before", g(132.9, below=into), None)]
     held_below = {"alone": False, "into": "below", "htop": 146, "hbottom": 176, "q": 11}
@@ -11381,8 +11408,8 @@ def scenario_pane_sections():
              ("... not before", g(125.1, **held_below), None),
              ("... past the header below it, below the header (its bottom, 176)", g(176.1, **held_below), {"to": "pass-below"}),
              ("... not before: on the header, it is the target", g(175.9, **held_below), None),
-             ("into a header above: back 2 * BAND past where it entered (111 + 8 = 119)", g(119.1, **held_above), {"to": "out"}),
-             ("... not before", g(118.9, **held_above), None),
+             ("into a header above: back 2 * BAND past where it entered, its bottom (98 + 8 = 106)", g(106.1, **held_above), {"to": "out"}),
+             ("... not before", g(105.9, **held_above), None),
              ("... past the header above it (its top, 68), above the header", g(67.9, **held_above), {"to": "pass-above"}),
              ("... not before", g(68.1, **held_above), None),
              ("a section's lines (100 to 200, middle 150) pass an item above (h 44) BAND past the move's midpoint: 150 - 23 - 4 = 123",
@@ -11460,10 +11487,8 @@ def scenario_pane_sections():
             ops = [["press", on("pill e5")], ["move", {"from": "here", "dx": 0, "dy": -6}]]
             ops += [["seek", rows, [0, dy], 400] for rows, dy in seeks]
             return {"live": True, "ops": ops + [["move", "here"], ["release", "here"]]}
-        # Just above e4 is reached from its header: out of e4, the page's
-        # new row is at once under the collapsed header, which takes it
-        # (a drop into it); back down 2 * BAND, it is just above e4.
-        for key, seeks in (("onto-header", [(onto, -1)]), ("above", [(onto, -1), (above, 1)])):
+        # Just above e4 is reached moving up, before the header (T30).
+        for key, seeks in (("onto-header", [(onto, -1)]), ("above", [(above, -1)])):
             t = time.time()
             lv[key + "-run"] = pane_drag(st, "live " + key, [up(*seeks)])
             m = answered(t, f"the live drop {key}")
@@ -11544,6 +11569,18 @@ def scenario_pane_sections():
                 chosen(row)(v)
             return change
 
+        def loose_lane(v):
+            # Work collapsed, e2 selected (Work's lanes hidden), and e5
+            # moved from e4 to e8: the loose lane e8 (e9 | e5) just under
+            # Work's collapsed header.
+            collapse_work(v)
+            chosen("e2")(v)
+            r4 = next(r for r in v["rows"] if r["id"] == "e4")
+            r8 = next(r for r in v["rows"] if r["id"] == "e8")
+            p5 = next(p for p in r4["pages"] if p["id"] == "e5")
+            r4["pages"].remove(p5)
+            r8["pages"].append(p5)
+
         def solo(v):
             i = next(k for k, row in enumerate(v["rows"]) if row["id"] == "e4")
             del v["rows"][i]
@@ -11580,6 +11617,16 @@ def scenario_pane_sections():
                                    ["move", {"from": "here", "dx": 0, "dy": -6}],
                                    ["seek", ["e2:e1", "*§e20+", "  e6:e7", "§e21", "  (empty)", "§e22+"], [0, -1], 400],
                                    ["move", "here"], ["release", "here"]]},
+            # T30: pill e5 up out of a lane of several just under a
+            # collapsed header: just above the lane, the header, and back.
+            **{f"{case}-{kind}": {"ops": [["update", variant(change)], ["press", on("pill e5")],
+                                           ["move", {"from": "here", "dx": 0, "dy": -6}],
+                                           ["seek", T30[case]["above"], [0, -1], 400], ["move", "here"],
+                                           *([["seek", T30[case]["onto"], [0, -1], 400], ["move", "here"],
+                                              ["seek", T30[case]["above"], [0, 1], 400], ["move", "here"], ["escape"]]
+                                             if kind == "path" else []),
+                                           ["release", "here"]]}
+               for case, change in (("t30-shown", collapsed_on("e4")), ("t30-loose", loose_lane)) for kind in ("path", "drop")},
             "reset-again": {"ops": [["escape"]]},
         }
         seen["fix-state"] = bool(state.get("sections"))
@@ -11871,6 +11918,26 @@ def scenario_pane_sections():
     check("pane sections: T24. e2 dropped onto Later's header (its press selected it) is drawn under it until Rust's answer",
           len(k) == 5 and k[4]["rows"] == ["§e20", "  e4:e3|e5", "  e6:e7", "e8:e9", "§e21", "  (empty)", "§e22+", "  e2:e1"],
           k[4].get("rows") if len(k) == 5 else None)
+    for case, where in (("t30-shown", "in Work (e4 shown under its header)"), ("t30-loose", "loose (e8)")):
+        w = T30[case]
+        k = (D.get(f"{case}-path") or {}).get("ops") or []
+        rows = [o.get("rows") for o in k]
+        check(f"pane sections: T30. {where}: the lane of several drawn just under Work's collapsed header",
+              len(k) == 11 and k[0]["rows"] == w["rest"], rows[:1])
+        check(f"pane sections: T30. {where}: pill e5 dragged up is just above the lane before the header takes it, "
+              "and a still move keeps it", len(k) == 11 and k[3].get("found") and k[4]["rows"] == w["above"], rows[3:5])
+        # From where the new row is made (the lane's top quarter line) to
+        # the header's bottom is q and the 2 px between, 13 px.
+        up = k[3]["at"][1] - k[5]["at"][1] if len(k) == 11 and k[3].get("at") and k[5].get("at") else None
+        check(f"pane sections: T30. {where}: further up, once on the header (about 13 px on), a drop into Work, "
+              "and a still move keeps it", len(k) == 11 and k[5].get("found") and k[6]["rows"] == w["onto"]
+              and up is not None and 12 <= up <= 14, (rows[5:7], up))
+        check(f"pane sections: T30. {where}: back down off the header, just above the lane again, and a still move keeps it",
+              len(k) == 11 and k[7].get("found") and k[8]["rows"] == w["above"] and run_sent(f"{case}-path") == [],
+              (rows[7:9], run_sent(f"{case}-path")))
+        check(f"pane sections: T30. {where}: released just above the lane, it sends {w['drop']}",
+              found(f"{case}-drop") and run_rows(f"{case}-drop", 4) == w["above"] and run_sent(f"{case}-drop") == [w["drop"]],
+              (run_rows(f"{case}-drop", 4) if D.get(f"{case}-drop") else None, run_sent(f"{case}-drop"), errors(f"{case}-drop")))
     lv = seen.get("live") or {}
 
     def lv_ops(key):

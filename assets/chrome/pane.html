@@ -604,7 +604,8 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // has room for the page (never, for a row's drag), its portions' span
   // (`span`, below) and its number of pages; a short line, an open
   // section's header or end (`short`, with its height `h`); or a collapsed
-  // section's header (`into`); and, in a row of several, that row's span,
+  // section's header (`into`, with its box's `bottom`); and, in a row of
+  // several, that row's span,
   // its number of places (`n`, the placeholder's among them) and the
   // placeholder's place (`at`). Over a collapsed section's header it holds
   // `into`, "below" or "above", where the header is from the placeholder's
@@ -646,16 +647,22 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   //     So just below a section's last row are two places, its end and the
   //     list after it, which the end's height tells apart.
   //   - a collapsed section's header is a drop into the section, at its
-  //     end, entered when the copy's middle is within q of the
-  //     placeholder's edge next to it, as a row below with room is joined;
-  //     the header is marked as the target, the section stays
-  //     collapsed, and the placeholder's place is kept, empty, so nothing
-  //     moves (a header moved into the placeholder's place would leave the
-  //     pointer past it). It is left back to the placeholder where the
-  //     copy's middle goes 2 * BAND back past where it entered, and past
-  //     the header, the placeholder on its far side, where the middle
-  //     leaves the header's box: while the pointer is on the header, the
-  //     header is the target.
+  //     end. Below the placeholder it is entered when the copy's middle is
+  //     within q of the placeholder's bottom, as a row below with room is
+  //     joined; above it, when the copy's middle is on the header (past
+  //     its box's bottom), not within q of the placeholder's top: a page
+  //     taken out of a lane of several just under the header is put just
+  //     above the lane with its middle within q of the new row's top, so
+  //     the header would take it at once. Between the header's bottom and
+  //     the lane's top quarter line the new row is kept. The header is
+  //     marked as the target, the section stays collapsed, and the
+  //     placeholder's place is kept, empty, so nothing moves (a header
+  //     moved into the placeholder's place would leave the pointer past
+  //     it). It is left back to the placeholder where the copy's middle
+  //     goes 2 * BAND back past where it entered, and past the header, the
+  //     placeholder on its far side, where the middle leaves the header's
+  //     box: while the pointer is on the header, the header is the
+  //     target.
   //
   // A section, dragged by its header, passes a whole item of the list at a
   // time (a loose row, or a section with its rows), by the short line's
@@ -712,7 +719,7 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
       return null;
     }
     if (g.into === "above") {
-      if (g.y > g.top + q + 2 * BAND) return { to: "out" };
+      if (g.y > g.hbottom + 2 * BAND) return { to: "out" };
       if (g.y < g.htop) return { to: "pass-above" };
       return null;
     }
@@ -721,7 +728,7 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
       const b = g.below;
       const mid = (g.top + g.bottom) / 2;
       if (a && a.into) {
-        if (g.y < g.top + q) return { to: "into-above" };
+        if (g.y < a.bottom) return { to: "into-above" };
       } else if (a && a.short) {
         if (g.y < mid - (a.h + LINE_GAP) / 2 - BAND) return { to: "pass-above" };
       } else if (a && g.y < g.top - q) {
@@ -876,7 +883,7 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
         const l = m.base[i];
         if (!l) return null;
         const el = drawnLines[drawn];
-        if (l.kind === "head" && l.sec.collapsed) return { into: true };
+        if (l.kind === "head" && l.sec.collapsed) return { into: true, bottom: el.getBoundingClientRect().bottom };
         if (l.kind !== "row") return { short: true, h: el.getBoundingClientRect().height };
         return { room: m.kind === "page" && l.row.pages.length < MAX_PAGES, span: span(el), pages: l.row.pages.length };
       };
