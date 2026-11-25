@@ -22,7 +22,7 @@ what it means:
    (`arrange`), and turns a drag of a divider into its new place
    (`edge_at`).
 4. **The messages** from the browser's own views (the navigation bar, the
-   rows pane, the launcher, the downloads panel, the settings panel, the
+   rows pane, the launcher, the downloads panel, the Settings window, the
    popup, the find bar and the error page) are parsed into a closed set
    before main acts on them (`parse`, `parse_pane`, `parse_launcher`,
    `parse_downloads`, `parse_popup`, `parse_find`, `parse_settings`,
@@ -45,7 +45,8 @@ what it means:
 8. **The history** is `history.toml`, where trusted visits are appended
    (`History`, D168).
 9. **The settings** are `settings.toml`, what the user set in the
-   settings panel (`Settings`, `SettingsFile`, D180, D198).
+   Settings window (`Settings`, `SettingsFile`, D180, D198), and the
+   window's size and keys (`settings_size`, `closes_settings`).
 10. **The favorites** are `favorites.toml`, the pages the user starred
    with the bar's star, which the launcher lists (`Favorites`,
    `FavoritesFile`, M6 T16).
@@ -151,8 +152,9 @@ use serde::{Deserialize, Serialize};
 ```
 
 A page is a web page, a terminal or a launcher. In the file, the kind is
-written in lower case. Settings are not a page: they are a panel from the
-bar (D198, `main.md`, "The settings"). A file that holds a page of the
+written in lower case. Settings are not a page: they are a window of
+their own, as Safari's (D198 as the Human amended it, 2026-11-25;
+`main.md`, "The settings"). A file that holds a page of the
 kind `settings`, the settings page that was once shown in a row (D188),
 which no build wrote but a hand-written file may hold, is read without it
 (`without_settings`, under "The file").
@@ -1897,11 +1899,6 @@ An arrangement is a rectangle for every view on screen:
   `None` while it is closed. It lies over the others: it drops from the
   bar's Downloads button over the pages (and the pane), which keep their
   places (`downloads_panel`).
-- `settings`: the settings panel (D198), a trusted view of its own that
-  drops from the bar's ☰ button as the downloads panel drops from its
-  own, or `None` while it is closed
-  (`settings_panel`). It is never
-  open with the downloads panel or the popup.
 - `find`: the find bar (D139), a trusted view of its own over the top
   right of the page it finds in, or `None` while it is closed (`find_bar`,
   under "Find, zoom and printing"). The downloads panel lies over it.
@@ -1919,7 +1916,6 @@ pub struct Arrangement {
     pub pages: Vec<Rect>,
     pub dividers: Vec<Rect>,
     pub downloads: Option<Rect>,
-    pub settings: Option<Rect>,
     pub find: Option<Rect>,
     pub popup: Option<Rect>,
 }
@@ -1969,7 +1965,7 @@ fn arrange_under(bar: u32, window_width: u32, window_height: u32, pane_open: boo
     };
     let pane = pane_open.then_some(Rect { x: 0, y: bar, width: PANE_WIDTH, height: below });
     let bar = Rect { x: 0, y: 0, width, height: bar };
-    Arrangement { bar, pane, area, pages, dividers, downloads: None, settings: None, find: None, popup: None }
+    Arrangement { bar, pane, area, pages, dividers, downloads: None, find: None, popup: None }
 }
 ```
 
@@ -2037,43 +2033,46 @@ of a row of three have room.
 pub const PANE_WIDTH: u32 = 300;
 ```
 
-The settings panel (D198) drops from the bar's last button, the ☰
-button, as the downloads panel drops from its own, on both systems: on
-the Mac the button opens it, and on Linux its menu's Settings… does
-(`MenuButton`; the Human, 2026-11-24: the bars the same, each working as
-its system expects). It is a view of its own
-(`assets/chrome/settings.html`), its top at the bar's bottom, its right
-edge under the ☰ button's, `DOWNLOADS_INSET` from the window's (where
-the ☰ menu's is), `SETTINGS_WIDTH` wide. The alternative, kept: a
-Settings gear on the Mac's bar, right of Downloads, with the panel
-under it and Linux as here (`assets/chrome/icons/gear-a.svg`, and that
-design whole at commit de4266f); its place would be this one. It is as tall as
-its rows (`settings_height`: `SETTINGS_TITLE` for its heading, a
-`SETTINGS_ROW` for each of Home address, Downloads folder and Default
-zoom, and on the Mac for Terminal's Option as Meta, then
-`SETTINGS_LISTS_ROW` for the block lists, whose time goes under their
-button, and `SETTINGS_PADDING` below; the page's CSS gives the same
-sizes), so the settings fit without scrolling, and so does it at the
-minimum size, below the bar: 272 px on the Mac, under the 276 px below
-the bar at the minimum height. A notice (a Home address refused, a folder
-that can't take downloads) makes its row taller, and the panel then
-scrolls inside, as the downloads list does.
+The Settings window (D198 as the Human amended it, 2026-11-25: a window
+of its own, as Safari's, in place of a panel under the bar) is one view
+filling a window (`assets/chrome/settings.html`), which is sized here
+(`settings_size`): `SETTINGS_WIDTH` wide, and as tall as its rows,
+`SETTINGS_PADDING` above and below, a `SETTINGS_ROW` for each of Home
+address, Downloads folder and Default zoom, and on the Mac for
+Terminal's Option as Meta, then `SETTINGS_LISTS_ROW` for the block
+lists, whose time goes under their button; the page's CSS gives the same
+sizes. So the settings fit without scrolling. The window isn't
+resizable, as Safari's Settings isn't: its size is its content's, and a
+bigger window would only show empty ground. It has no heading inside:
+its title bar says Settings, as Safari's does. A notice (a Home address
+refused, a folder that can't take downloads) makes its row taller, and
+the page then scrolls inside.
 
 ```rust
 pub const SETTINGS_WIDTH: u32 = 400;
-pub const SETTINGS_TITLE: u32 = 32;
 pub const SETTINGS_ROW: u32 = 44;
 pub const SETTINGS_LISTS_ROW: u32 = 56;
 pub const SETTINGS_PADDING: u32 = 8;
 
-pub fn settings_height(system: System) -> u32 {
+pub fn settings_size(system: System) -> (u32, u32) {
     let rows = if system == System::Mac { 4 } else { 3 };
-    SETTINGS_TITLE + rows * SETTINGS_ROW + SETTINGS_LISTS_ROW + SETTINGS_PADDING
+    (SETTINGS_WIDTH, SETTINGS_PADDING + rows * SETTINGS_ROW + SETTINGS_LISTS_ROW + SETTINGS_PADDING)
 }
+```
 
-pub fn settings_panel(system: System, window_width: u32) -> Rect {
-    let width = window_width.max(MIN_WIDTH);
-    Rect { x: width - DOWNLOADS_INSET - SETTINGS_WIDTH, y: BAR_HEIGHT, width: SETTINGS_WIDTH, height: settings_height(system) }
+The first time it opens, the window is put in the middle of the
+browser's window (`settings_at`, given that window's frame, its outer
+corner and inner size, and the Settings window's size), as GNOME puts a
+window over the one it belongs to and AppKit's `center` puts a new one,
+and so wherever the browser's window is, on its screen. A browser
+window smaller than it gives it a corner left of or above the browser's.
+
+```rust
+pub fn settings_at(main: Frame, size: (u32, u32)) -> (i32, i32) {
+    let half = |outer: u32, inner: u32| (i64::from(outer) - i64::from(inner)) / 2;
+    let x = i64::from(main.x) + half(main.width, size.0);
+    let y = i64::from(main.y) + half(main.height, size.1);
+    (x.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32, y.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32)
 }
 ```
 
@@ -2199,7 +2198,7 @@ pub fn edge_at(window_width: u32, pane_open: bool, edges: &[f64], divider: usize
 
 The browser's own interface is made of web views: the navigation bar, the
 rows pane, the launcher (D118), each terminal, the downloads panel, the
-settings panel, the popup (the ☰ menu, Clear Browsing Data… and Keyboard
+Settings window's page, the popup (the ☰ menu, Clear Browsing Data… and Keyboard
 Shortcuts), the find bar and the error page. These trusted views talk to
 Rust by posting JSON strings. This section defines the messages the bar,
 the pane and the launcher may send and how they are parsed, and the first
@@ -2244,13 +2243,11 @@ downloads panel with its button (`toggle-downloads`), and close it
 button does while it is open (D172). The panel's own controls are the
 panel's messages, below. On Linux the ☰ button opens or closes the menu
 (`toggle-menu`, D180), and a press anywhere else in the bar while the
-menu, or a panel it opened, is open closes it (`close-popup`). The
-settings panel (D198) hangs from the ☰ button too: a press in the bar
-closes it (`close-settings`), and so does the ☰ button, rather than
-opening the menu; its controls are its own messages ("The settings"). On
-the Mac the ☰ button opens and closes the settings panel itself
-(`toggle-settings`), as the Downloads button does its panel; it has no
-menu there (`MenuButton`, under "The state sent to the views"). The
+menu, or a panel it opened, is open closes it (`close-popup`). On the
+Mac the ☰ button opens the Settings window (`open-settings`), as
+Settings… does, or brings it to the front if it is open; it has no menu
+there (`MenuButton`, under "The state sent to the views"). The Settings
+window's controls are its own messages ("The settings"). The
 menu's items are the popup's messages, below: the bar can't choose one.
 The notice icon at the field's right end (D141) asks for its panel, which
 shows the notice, to open or close (`notice-panel`, with `open`); main
@@ -2276,8 +2273,7 @@ pub enum ChromeMessage {
     ToggleTrust {},
     ToggleDownloads {},
     CloseDownloads {},
-    ToggleSettings {},
-    CloseSettings {},
+    OpenSettings {},
     ToggleMenu {},
     ClosePopup {},
     NoticePanel { open: bool },
@@ -2652,15 +2648,15 @@ The bar's last button is ☰ on both systems, in the same place with the
 same look, and works as each system expects (the Human, 2026-11-24: the
 bars identical, each working as its system's users expect). On Linux,
 which has no menu bar, it opens the ☰ menu (D180), whose Settings… opens
-the settings panel (D198), which then hangs from it. On the Mac the menus
-are the menu bar's, so ☰ opens no menu: it opens the settings panel
-directly, and closes it, as the Downloads button does its panel (D172);
-its name is Settings, and its tooltip gives Settings…'s key as the Mac
+the Settings window (D198, a window since the Human's ruling of
+2026-11-25). On the Mac the menus are the menu bar's, so ☰ opens no
+menu: it opens the Settings window directly, or brings it to the front,
+as Settings… does (Safari's Settings… only shows its window); its name is Settings, and its tooltip gives Settings…'s key as the Mac
 writes it (`key_label`: "Settings (⌘,)"). The menu bar's Settings… and
-⌘, open the same panel. `menu_button` says which, for a system, and
+⌘, open the same window. `menu_button` says which, for a system, and
 `takes` which of the bar's messages that allows: the ☰ button's message
 the other system's button sends is refused (main asks before it acts),
-so the Mac has no ☰ menu and Linux's ☰ button opens no panel by itself.
+so the Mac has no ☰ menu and Linux's ☰ button opens no Settings by itself.
 The alternative design, a gear right of Downloads on the Mac, is kept
 at commit de4266f (`assets/chrome/icons/gear-a.svg`).
 
@@ -2700,7 +2696,7 @@ impl MenuButton {
     pub fn takes(self, message: &ChromeMessage) -> bool {
         match message {
             ChromeMessage::ToggleMenu {} => self == MenuButton::Menu,
-            ChromeMessage::ToggleSettings {} => self == MenuButton::Settings,
+            ChromeMessage::OpenSettings {} => self == MenuButton::Settings,
             _ => true,
         }
     }
@@ -3150,11 +3146,11 @@ bar's state are computed with:
   memory only, for as long as the page's view keeps it (`set_icon`).
 - `popup`, which of the ☰ menu, Clear Browsing Data… and Keyboard
   Shortcuts is open, if one is (D180; `open_popup`, under "The keys").
-- `settings`, what the user set in the settings panel (D180, D198,
+- `settings`, what the user set in the Settings window (D180, D198,
   under "The settings"), which main reads from `settings.toml` at launch
   (`start_with`) and changes there (`set_settings`); its zoom is the
-  default zoom; and `settings_open`, whether the settings panel is open
-  (`open_settings`, under "The settings in the UI");
+  default zoom. Whether the window is open is main's, which holds the
+  window (`main.md`, "The settings");
 - `favorites`, the pages the user starred (M6 T16, under "The
   favorites"), which main reads from `favorites.toml` at launch and
   changes from the star and the launcher, and `titled`, the address each
@@ -3191,7 +3187,6 @@ pub struct Ui {
     icons: std::collections::HashMap<String, String>,
     popup: Option<Popup>,
     pub settings: Settings,
-    settings_open: bool,
     pub favorites: Favorites,
     titled: std::collections::HashMap<String, String>,
 }
@@ -3212,7 +3207,6 @@ impl Ui {
             icons: std::collections::HashMap::new(),
             popup: None,
             settings: Settings::default(),
-            settings_open: false,
             favorites: Favorites::default(),
             titled: std::collections::HashMap::new(),
         }
@@ -3253,10 +3247,9 @@ impl Ui {
 
 `layout` is the arrangement (`arrange`) for a window of this size: the bar,
 taller while the notice panel is open (`bar_height`), the downloads panel
-or the settings panel over the rest while it is open (`downloads_panel`,
-`settings_panel`; either wins if the notice panel is asked for too, and
-the notice panel's room is then not given, since main closes one when
-another opens), the popup's open menu or panel over
+over the rest while it is open (`downloads_panel`; it wins if the
+notice panel is asked for too, and the notice panel's room is then not
+given, since main closes one when the other opens), the popup's open menu or panel over
 everything (`popup_panel`, for this system; the notice panel's room is
 not given then either), the pane if open, and the selected
 row's page, full width, or its pages
@@ -3287,14 +3280,13 @@ impl Ui {
             _ => Content::Split { edges: self.rows.split() },
         };
         let open = self.downloads.is_open();
-        let bar = bar_height(window_height, self.notice_open && !open && !self.settings_open && self.popup.is_none());
+        let bar = bar_height(window_height, self.notice_open && !open && self.popup.is_none());
         let downloads = open.then(|| downloads_panel(window_width));
-        let settings = self.settings_open.then(|| settings_panel(SYSTEM, window_width));
         let popup = self.popup.map(|p| popup_panel(p, window_width, window_height));
         let a = arrange_under(bar, window_width, window_height, self.pane_open(), content);
         let focused = self.rows.focused_page().map(|p| p.id.as_str());
         let find = self.find.page().filter(|&p| Some(p) == focused).and_then(|_| self.rows.focus_at()).and_then(|(_, at)| a.pages.get(at)).map(|&r| find_bar(r));
-        Arrangement { downloads, settings, find, popup, ..a }
+        Arrangement { downloads, find, popup, ..a }
     }
 
     pub fn drag_divider(&mut self, window_width: u32, divider: usize, x: f64) -> bool {
@@ -4135,8 +4127,8 @@ is where it was (the Human's ruling of 2026-11-24). The selection and
 the focus aren't saved (D54: nothing records where the user was), nor is
 a row's split (D39: kept until a restart, not over it); nor are the
 openers and the pages Reopen closed row can bring back, which are runtime
-state, nor what is open over the pages (the downloads panel, the
-settings panel, the find bar, a dialog).
+state, nor what is open over the pages (the downloads panel, the find
+bar, a dialog), nor whether the Settings window is open.
 
 A version-5 file written before that ruling may hold `selected` and
 `focused` at the top and `dividers` in a row: they are read and ignored,
@@ -4207,7 +4199,7 @@ The file is read through types of its own (`ReadItem`, `ReadRow`,
 `ReadPage`, under "The formats"), which take one kind of page more than
 the navigator holds: `settings`, the settings page once shown in a row
 (D188), which no build wrote but a hand-written file may hold. The
-settings are the bar's settings panel now (D198), so every reader leaves
+settings are a window of their own now (D198), so every reader leaves
 such a page out (`ReadRow::row`, which is `without_settings` for one
 row), with a loose row it leaves empty; a section's row it leaves empty
 goes from the section, and the section stays. A row read with no pages at
@@ -5286,7 +5278,7 @@ impl History {
 
 ## The settings
 
-What the user sets in the settings panel (D180, D198), kept in
+What the user sets in the Settings window (D180, D198), kept in
 `settings.toml` in the data folder, beside `navigator.toml`:
 
 - **Home address** (`home`, D169): empty for the launcher, or an address,
@@ -5386,7 +5378,7 @@ choice, kept as read (review round 3):
 nothing is reported, and a change of another setting writes it back as
 it was, so the file is never set aside for it. While it is missing, at
 launch or since, each download passes it over for the system's folder
-(`wrapper/mod.md`, `in_downloads_folder`), and the settings panel says so
+(`wrapper/mod.md`, `in_downloads_folder`), and the Settings window says so
 (`main.md`, `push_settings`). A path not valid UTF-8 can't be in the
 file's text at all.
 
@@ -5456,7 +5448,7 @@ impl Settings {
 A zoom read is one of the levels, as a number: an integer is its level (2
 is 2.0), and a number within a hair of a level is that level, so a level
 written by hand as `0.67` is the step it names. `zoom_step` is the same
-for the settings panel's number.
+for the Settings window's number.
 
 ```rust
 fn zoom_level(value: &toml::Value) -> Option<f64> {
@@ -5659,14 +5651,6 @@ it; a page zoomed keeps its level. A page made after, or a launcher or a
 terminal turned into a web page, starts at the new default, and Actual
 Size goes to it. Home follows `settings.home` (`can_go_home`).
 
-Whether the settings panel is open (D198) is the UI's too, as the
-downloads list's is (`DownloadList::is_open`). `open_settings` opens it
-(Settings…, in Linux's ☰ menu and the Mac's menu bar, and its key; the Mac's ☰ button), and says whether anything
-changed; opening it closes the downloads panel, the popup and the
-notice panel: one is open at a time, and only one panel drops from the
-bar's right end. `close_settings` closes it and says whether it was
-open.
-
 ```rust
 impl Ui {
     pub fn start_with(&mut self, settings: Settings) {
@@ -5682,35 +5666,19 @@ impl Ui {
         }
         self.settings = settings;
     }
-
-    pub fn settings_open(&self) -> bool {
-        self.settings_open
-    }
-
-    pub fn open_settings(&mut self) -> bool {
-        let downloads = self.downloads.close();
-        let popup = self.close_popup().is_some();
-        let notice = self.set_notice_open(false);
-        let was = std::mem::replace(&mut self.settings_open, true);
-        !was || downloads || popup || notice
-    }
-
-    pub fn close_settings(&mut self) -> bool {
-        std::mem::replace(&mut self.settings_open, false)
-    }
 }
 ```
 
-### The settings panel's messages and state
+### The Settings window's messages and state
 
-The settings panel (`assets/chrome/settings.html`) may say it is ready,
-ask to close (`close`, its Escape, as the downloads panel's), a Home
+The Settings window's page (`assets/chrome/settings.html`) may say it is
+ready, pass on a key that may close the window (`key`, below), a Home
 address typed (any text: main checks it, `home_setting`), a default zoom
 chosen (one of the levels only: another is dropped as the message is
 read, `zoom_step`), Option as Meta turned on or off, Choose… pressed for
 the downloads folder (the folder comes from the system's chooser, never
 from the page), and Check for updates now. It names nothing else: there
-is one settings panel, and main knows it by the view the message came
+is one Settings window, and main knows it by the view the message came
 through.
 
 ```rust
@@ -5718,7 +5686,7 @@ through.
 #[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum SettingsMessage {
     Ready {},
-    Close {},
+    Key { key: SettingsKey, ctrl: bool, shift: bool, alt: bool, meta: bool },
     Home { address: String },
     Zoom { level: f64 },
     OptionAsMeta { on: bool },
@@ -5734,14 +5702,57 @@ pub fn parse_settings(raw: &str) -> Option<SettingsMessage> {
 }
 ```
 
-What the settings panel is sent and shows: the settings (the downloads
+The keys that may close the window are Escape and W, which the page
+passes on with their modifiers (`key`) and Rust judges
+(`closes_settings`, by the system), so the page needs no table of its
+own. Each system closes it as its own windows close (Familiarity):
+
+- the system's close key, Close row's (`chord`: ⌘W on the Mac, Ctrl+W on
+  Linux), closes it, as ⌘W closes Safari's Settings and Ctrl+W a GNOME
+  app's preferences window. On the Mac ⌘W is the menu bar's key, so it
+  comes as the Close row command while the window has the keyboard
+  (`main.md`, "The settings"), and is judged here the same way; while
+  Close row is greyed (nothing shown in the browser's window), AppKit
+  passes ⌘W on to the view instead, whose page passes it on as a key
+  (unchecked on a Mac);
+- Escape closes it on Linux, as GNOME's preferences windows close on
+  Escape; on the Mac it doesn't, as Safari's Settings doesn't (a Mac
+  window closes on Escape only when it is a dialog with a Cancel). On
+  both, the page first puts back a half-typed Home address, as Escape
+  ends an edit of the bar's address field.
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SettingsKey {
+    Escape,
+    W,
+}
+
+impl SettingsKey {
+    pub fn chord(self, ctrl: bool, shift: bool, alt: bool, meta: bool) -> Chord {
+        let key = match self {
+            SettingsKey::Escape => Key::Escape,
+            SettingsKey::W => Key::Char('w'),
+        };
+        Chord { key, mods: Mods { ctrl, shift, alt, command: meta } }
+    }
+}
+
+pub fn closes_settings(system: System, key: Chord) -> bool {
+    let escape = Chord { key: Key::Escape, mods: Mods::default() };
+    chord(system, Command::CloseRow) == Some(key) || (system == System::Linux && key == escape)
+}
+```
+
+What the Settings window's page is sent and shows: the settings (the downloads
 folder as the folder downloads go to now, the system's when none is
 chosen), the zoom's levels for its list, whether Option as Meta is shown
 (the Mac only), when the block lists last updated (milliseconds since
 the Unix epoch, which the page writes in the user's own way, or none
 before a first download) and whether a check is under way, and a notice,
 with the setting it is about (`home` or `downloads`): why what the user
-set was refused; and whether the panel is open (`open`), so that it puts
+set was refused; and whether the window is open (`open`), so that it puts
 an unfinished Home address back as it closes, whatever closed it. Every field is a string, a number or a flag, so it
 always serializes.
 
@@ -6602,7 +6613,7 @@ and without Use Selection for Find, which has no key there (no Linux
 browser has the command); Settings… is first in its last section, before
 Keyboard Shortcuts, as GNOME's menus put Preferences beside Keyboard
 Shortcuts. It is `BUTTON_MENU`, the ☰ button's: the Mac's bar has that
-button too, but there it opens the settings panel, not a menu
+button too, but there it opens the Settings window, not a menu
 (`MenuButton`; the Human, 2026-11-24), since the menu bar holds the
 menus. Every command with a key has one item there (D180); the two
 without one open their panels. Add to / Remove from Favorites (M6 T16)
@@ -7090,11 +7101,12 @@ new kind of viewer, saved in `navigator.toml`, a format that outlives
 the change, for a list read for a moment and closed with Escape (T9a's
 choice).
 
-`Ui::open_popup` opens one, closing the downloads panel, the settings
-panel and the notice panel (only one panel is open at a time), and says
-whether anything changed; `close_popup` closes it and says which was
-open; `close_panels` closes whichever of the popup, the downloads panel
-and the settings panel is open, and says whether one was.
+`Ui::open_popup` opens one, closing the downloads panel and the notice
+panel (only one panel is open at a time), and says whether anything
+changed; `close_popup` closes it and says which was open; `close_panels`
+closes whichever of the popup and the downloads panel is open, and says
+whether one was. The Settings window is no panel: none of these close
+it.
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -7122,10 +7134,9 @@ impl Ui {
     pub fn open_popup(&mut self, popup: Popup) -> bool {
         let changed = self.popup != Some(popup);
         let downloads = self.downloads.close();
-        let settings = self.close_settings();
         let notice = self.set_notice_open(false);
         self.popup = Some(popup);
-        changed || downloads || settings || notice
+        changed || downloads || notice
     }
 
     pub fn close_popup(&mut self) -> Option<Popup> {
@@ -7134,8 +7145,7 @@ impl Ui {
 
     pub fn close_panels(&mut self) -> bool {
         let downloads = self.downloads.close();
-        let settings = self.close_settings();
-        self.close_popup().is_some() || downloads || settings
+        self.close_popup().is_some() || downloads
     }
 }
 ```

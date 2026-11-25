@@ -176,7 +176,7 @@ Mac). No other view is dimmed (D176); the dimming D56 described was never
 built on macOS.
 
 The views main keeps over the others (the find bar, the downloads
-panel, D172, the settings panel, D198, and the popup: `raise`, below) are drawn above the outline
+panel, D172, and the popup: `raise`, below) are drawn above the outline
 (the coordinator's ruling, T3), so there is nothing to leave out of its
 drawing (`keep_clear`, which Linux needs, does nothing here).
 
@@ -234,7 +234,7 @@ impl Container {
         builder.with_bounds(UNPLACED).build_as_child(&*self.window)
     }
 
-    pub fn keep_clear(&self, _clear: [Option<Rect>; 4]) {}
+    pub fn keep_clear(&self, _clear: [Option<Rect>; 3]) {}
 
     pub fn outline(&self, outline: Option<Outline>) {
         let Some(mtm) = MainThreadMarker::new() else { return };
@@ -448,15 +448,14 @@ pub fn place(_view: &WebView, _x: i32, _y: i32, _width: i32, _height: i32, _seen
 ### Over the others
 
 The views tile the window (`ui.md`), all but the ones over the pages:
-the downloads panel (D172), the settings panel (D198), the find bar and
-the popup. AppKit draws a view's later subviews over its
+the downloads panel (D172), the find bar and the popup. AppKit draws a view's later subviews over its
 earlier ones, and wry adds each web view to the window's content view as
 it is built (`build_as_child`), so a page's view built after a panel's,
 which is made at launch, would cover it. Main calls `raise` for the
 find bar, the panels and the popup each time it shows one and each time
 the outline is set while one is shown (`draw_outline`, in `main.md`:
-the outline first, then the find bar, the downloads or the settings
-panel and the popup, in that order, each over the one before). `raise` remembers each view it is
+the outline first, then the find bar, the downloads panel and the
+popup, in that order, each over the one before). `raise` remembers each view it is
 given (`RAISED`, held weakly), which the outline then stays below
 (above), and each view given since the arrangement began
 (`THIS_PASS`, emptied by `Container::arranging`, which main calls first
@@ -1349,11 +1348,68 @@ define_class!(
 static PRINT_KEY: [u8; 1] = [0];
 ```
 
-## The folder chooser
+## The Settings window
+
+The Settings window (D198, a window since the Human's ruling of
+2026-11-25) is a second tao window, which main describes (`main.md`,
+"The settings") and this makes: a window of its own, not a child of the
+browser's (a child window moves with its parent, which Safari's
+Settings doesn't). Its one view is built as the browser's views are, a
+child view of the window (`build_as_child`), placed to fill it once,
+since the window isn't resizable: so it is wry's view as every other,
+which refuses key equivalents, and the ⌘ keys go to the menu bar as
+they do from the browser's window (under "The menu bar"): ⌘C, ⌘V and
+the other editing items to the first responder, the Settings page's
+field, and the browser's commands to main. tao, wry and AppKit's public
+`NSWindow` only; no private API.
+
+Unchecked on a Mac: all of it, written from tao's, wry's and Apple's
+documentation and wry's source; among it, whether AppKit lists the
+window in the Window menu (Safari's Settings isn't listed), and what
+it does over the browser's window full screen.
+
+`show` shows it and makes it the key window: tao's `set_visible` and
+`set_focus`, which on macOS act at once (`makeKeyAndOrderFront:`).
+
+```rust
+pub struct ViewWindow {
+    window: Window,
+}
+
+impl ViewWindow {
+    pub fn new(
+        event_loop: &tao::event_loop::EventLoopWindowTarget<super::AppEvent>,
+        builder: tao::window::WindowBuilder,
+        _parent: &Window,
+    ) -> ViewWindow {
+        ViewWindow { window: builder.build(event_loop).expect("settings window") }
+    }
+
+    pub fn window(&self) -> &Window {
+        &self.window
+    }
+
+    pub fn show(&self) {
+        self.window.set_visible(true);
+        self.window.set_focus();
+    }
+
+    pub fn build(&self, builder: WebViewBuilder) -> wry::Result<WebView> {
+        let size: wry::dpi::LogicalSize<f64> = self.window.inner_size().to_logical(self.window.scale_factor());
+        let bounds = wry::Rect {
+            position: wry::dpi::Position::Logical(wry::dpi::LogicalPosition { x: 0.0, y: 0.0 }),
+            size: wry::dpi::Size::Logical(size),
+        };
+        builder.with_bounds(bounds).build_as_child(&self.window)
+    }
+}
+```
+
+### Its folder chooser
 
 The settings' Downloads folder (D180) is chosen with AppKit's own open
 panel (`NSOpenPanel`), choosing folders only, one, with New Folder, run
-as a sheet on the browser's window (`beginSheetModalForWindow:completionHandler:`),
+as a sheet on the Settings window (`beginSheetModalForWindow:completionHandler:`),
 as Safari asks for its downloads folder. A sheet doesn't block the event
 loop. Its answer comes to the completion handler: the folder's URL for
 `NSModalResponseOK` (1), a cancel otherwise; its path is handed on
@@ -1368,7 +1424,7 @@ with the path or none).
 Unchecked on a Mac: all of it, written from Apple's documentation.
 
 ```rust
-impl Container {
+impl ViewWindow {
     pub fn choose_folder(&self, title: &str, start: Option<&Path>, done: impl Fn(mako::ui::FolderChoice) + 'static) {
         use mako::ui::FolderChoice;
         let window = self.window.ns_window() as *mut AnyObject;
@@ -4750,7 +4806,7 @@ items' are above (D160's option E, iCab's way), taken to be
 to differ or change, nothing is removed and the menu is WebKit's, as
 before. It is removed in all of the browser's own views (any view with
 no front piece: the bar, the pane, the popup, the find bar, the
-settings panel, a launcher), not only the bar's: none of them is a page
+Settings window's page, a launcher), not only the bar's: none of them is a page
 of the web, and Mako searches the web from none of its own interface,
 so the item would be the same offer, out of place, wherever its text
 can be selected; the field is only the place it was seen. The system's own items stay, as in Safari's field (Familiarity),
@@ -6875,7 +6931,11 @@ one default feature is its GTK backend, for Linux, and its AppKit backend
 is always on, on macOS. Linux has no menu bar: its menu is the bar's ☰
 menu, a view of the browser's own (D180; `main.md`, "The popup"). The
 Mac's bar has the ☰ button too, but its menus are this menu bar's: there
-☰ opens the settings panel, as Settings… here does (`ui::MenuButton`).
+☰ opens the Settings window, as Settings… here does (`ui::MenuButton`).
+While the Settings window has the keyboard, the menu bar still sends
+its commands to main, which acts on the browser's window as before but
+for Close row's ⌘W, which closes the Settings window, as Safari's ⌘W
+closes its Settings (`main.md`, "The settings"; unchecked on a Mac).
 
 The Window and Help menus are made AppKit's windows menu and help menu
 only once the menu bar is the application's (`init_for_nsapp`): muda

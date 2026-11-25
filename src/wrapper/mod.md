@@ -71,6 +71,12 @@ platform (D49). Each platform's document takes these in this order:
   `selected_text`) and the print dialog (`print`, and on the Mac
   `printing`, whether a print sheet is up); the zoom is wry's
   own (`WebView::zoom`), the same on both;
+- the **Settings window** (D198, a window of its own since the Human's
+  ruling of 2026-11-25, as Safari's): a second top-level window, of tao's,
+  holding one view that fills it (`ViewWindow`), on Linux kept over the
+  browser's window as GNOME's preferences windows are (transient for
+  it), and on macOS a window of its own, as Safari's Settings; and the
+  system's folder chooser over it (`ViewWindow::choose_folder`).
 - the **browser's keys** (D166): on Linux read by the container itself,
   ahead of the page for the keys a page may not take, and after it for
   the others, by what has GTK's focus (`on_command`, `mark_keyboard`); on
@@ -80,7 +86,7 @@ platform (D49). Each platform's document takes these in this order:
   and the browser's commands in File, View, History and Window (D180),
   greyed where they don't apply (`show`); on Linux none: its menu is the
   bar's ☰ button's, drawn by the popup view (D180, `main.md`, "The
-  popup"). The Mac's ☰ button opens the settings instead
+  popup"). The Mac's ☰ button opens the Settings window instead
   (`ui::MenuButton`).
 
 On Linux (`linux.md`) the engine is WebKitGTK; on macOS (`macos.md`) it is
@@ -113,8 +119,9 @@ its `build`, `outline`, `arranging`, `add_divider`, `set_focusable`, `on_command
 `watch_icon`, `Downloads` (with its `new`,
 `cancel`, `pause` and `resume`), `download_hooks`, `CAN_PAUSE`, `is_loading`, `focus`, `has_keyboard`, `end_page_dialogs`, `fetch`, `stop`, only when the `test-hooks` feature is on `wake_at`
 and `mock_capture`, and
-`catch_termination` (with its `Termination`), `watch_wake`, and `menu_bar`
-(with its `MenuBar` and its `show`). Where a platform can't do
+`catch_termination` (with its `Termination`), `watch_wake`, `menu_bar`
+(with its `MenuBar` and its `show`), and `ViewWindow` (with its `new`,
+`build`, `window`, `show` and `choose_folder`). Where a platform can't do
 what an item asks, the item does less, and its file says so. What the
 platforms report back of full screen, `FullScreen`, is the same on both,
 so it is defined once, below, and so are `Drops` and `Carried`, what a
@@ -265,7 +272,7 @@ them, so the wrapper never names anything of `main`'s. An event from a
 page's view or shell carries its view key (under "View keys").
 
 The bar's messages are `Chrome`, the pane's `Pane`, the downloads
-panel's `Downloads` (D172), the settings panel's `Settings` (D198), the popup's `Popup` (the ☰ menu and the
+panel's `Downloads` (D172), the Settings window's `Settings` (D198), the popup's `Popup` (the ☰ menu and the
 panels it opens, D180) and the end of its web process `PopupEnded`, the find bar's `Find` (D139), a press in the
 find bar `FindPressed`, a press in the bar `BarPressed`, a press in the pane `PaneClicked`, and what a drag from
 outside dropped on the bar is `BarDropped`: the one item the bar took
@@ -285,7 +292,7 @@ because a download outlives the page that started it;
 `Command`, one of the browser's commands (`ui::Command`, D166), from its
 key (Linux: the container's keys, `linux.md`, "The keys") or its menu
 item (the Mac: `macos.md`, "The menu bar");
-`FolderChosen`, the system's folder chooser answered (`Container::choose_folder`,
+`FolderChosen`, the system's folder chooser answered (`ViewWindow::choose_folder`,
 for the settings' Downloads folder, D180): the folder chosen, a place
 with no local path, or a cancel (`ui::FolderChoice`);
 `Quit`, sent when the operating system asks the browser to end (a
@@ -436,7 +443,7 @@ Every web view in the window is built here, and this is where web content
 is kept apart from the browser's trusted code (D7). Views come in two kinds:
 
 - **Trusted views** are the browser's own: the navigation bar, the rows
-  pane, the downloads panel (D172), the settings panel (D198), the find
+  pane, the downloads panel (D172), the Settings window's page (D198), the find
   bar (D139), the popup (the ☰ menu, Clear Browsing Data… and Keyboard
   Shortcuts, D180), the launchers New opens (D118), the terminals and the
   error pages (D141). They load only
@@ -541,9 +548,32 @@ the trusted view's contract (D7):
   D118, D143).
 - **New windows** are denied.
 
+Every trusted view is built in the browser's window (its `Container`)
+but the Settings window's page, which is built in that window
+(`ViewWindow`): `ViewHost` is either, so the contract below is one for
+both.
+
+```rust
+pub trait ViewHost {
+    fn build_view(&self, builder: WebViewBuilder) -> wry::Result<WebView>;
+}
+
+impl ViewHost for Container {
+    fn build_view(&self, builder: WebViewBuilder) -> wry::Result<WebView> {
+        self.build(builder)
+    }
+}
+
+impl ViewHost for ViewWindow {
+    fn build_view(&self, builder: WebViewBuilder) -> wry::Result<WebView> {
+        self.build(builder)
+    }
+}
+```
+
 ```rust
 pub fn build_trusted_view(
-    container: &Container,
+    host: &impl ViewHost,
     page: &'static str,
     name: &'static str,
     proxy: EventLoopProxy<AppEvent>,
@@ -574,7 +604,7 @@ pub fn build_trusted_view(
         Some(takes) => crate::wrapper::take_drops(builder, takes),
         None => builder.with_drag_drop_handler(move |_| page != PANE_PAGE),
     };
-    let view = container.build(builder)?;
+    let view = host.build_view(builder)?;
     crate::wrapper::guard_drags(
         &view,
         move || testlog::event!("drag-refused", { "view": name }),
@@ -701,19 +731,19 @@ pub fn build_downloads(container: &Container, proxy: EventLoopProxy<AppEvent>) -
 }
 ```
 
-The settings panel (D198) is the user's settings, in a view of its own
-built as the downloads panel's is, which main places over the pages,
-under the bar's last button (the Mac's Settings gear, Linux's ☰), while
-it is open (`ui::settings_panel`).
+The Settings window's page (D198) is the user's settings, in a trusted
+view of its own that fills the Settings window (`ViewWindow`, built by
+main; "The settings" there), the window opened by Settings… and the
+Mac's ☰ button.
 Its messages are its own (`ui::parse_settings`, which refuses a zoom that
 isn't one of the levels): it can't send the bar's or the downloads
 panel's. It is given no path and sends none: the downloads folder comes
-from the system's chooser (`Container::choose_folder`), never from the
+from the system's chooser (`ViewWindow::choose_folder`), never from the
 page. It takes no drops.
 
 ```rust
-pub fn build_settings(container: &Container, proxy: EventLoopProxy<AppEvent>) -> wry::Result<WebView> {
-    build_trusted_view(container, SETTINGS_PAGE, "settings", proxy, None, None, |raw| {
+pub fn build_settings(window: &ViewWindow, proxy: EventLoopProxy<AppEvent>) -> wry::Result<WebView> {
+    build_trusted_view(window, SETTINGS_PAGE, "settings", proxy, None, None, |raw| {
         ui::parse_settings(raw).map(AppEvent::Settings)
     })
 }
@@ -930,7 +960,7 @@ the browser with `include_bytes!`, so nothing is read from disk at run time.
 Each file comes with its content type and the Content-Security-Policy it is
 served with:
 
-- The bar, the pane, the downloads panel, the settings panel
+- The bar, the pane, the downloads panel, the Settings window's page
   (`assets/chrome/settings.html`), the popup (D180), the find bar, the
   launcher and the error page are single,
   self-contained pages (the launcher's is `assets/launcher/launcher.html`,
@@ -1397,7 +1427,7 @@ calls with nothing of the browser's in reach: one per thread, the main
 thread's being the browser's, where wry calls the hooks and main sets it
 (`set_downloads_folder`, from the settings at launch and on each
 change). `downloads_folder` is the folder the next download goes to, for
-the settings panel to show: the chosen one while it is there, else the
+the Settings window to show: the chosen one while it is there, else the
 system's, else `~/Downloads` (which isn't made just to be shown).
 
 ```rust
