@@ -23057,7 +23057,14 @@ def scenario_refused_port():
        the blank history entry: about:blank commits with no error page
        (history is no load the browser asked an address for).
     3. Control: the user typing about:blank (a real navigation to it)
-       commits about:blank with no error page and no blank-swap.
+       commits about:blank with no error page and no blank-swap. Then
+       "localhost:9/" typed again, and Reload on its error page tries the
+       address again, as a failed load's Reload does: the engine swaps
+       it again, and the error page shows again.
+    4. A path besides typing, end to end: with no rows, New's launcher
+       lists one favorite, http://localhost:9/ (favorites.toml written
+       here); a real click on it opens it in the launcher's place, and
+       the same error page shows for that page (e1), naming it.
 
     Not here: a page's own navigation to the port (/nav sending itself to
     http://localhost:9/, probed in T23) never reached the navigation
@@ -23107,6 +23114,18 @@ def scenario_refused_port():
             return
         s["t typed"] = st.send("bar", {"type": "navigate", "input": "about:blank"})
         s["typed blank"] = blank_commit(s["t typed"]) and bar_shows("about:blank", after=s["t typed"])
+        if not s["typed blank"]:
+            return
+        s["t again"] = st.send("bar", {"type": "navigate", "input": "localhost:9/"})
+        again = logged(is_error_page("e1", url), "the error page again, typed", after=s["t again"])
+        held = again and logged(field_holds(url), f"the bar to hold {url}, typed again", after=again["t"])
+        if not (held and bar_ran(held)):
+            return
+        s["t reload"] = time.time()
+        handled(st, "bar", {"type": "reload"})
+        s["reload swap"] = logged(is_event("blank-swap", entry="e1", url=url), "Reload's swap", after=s["t reload"])
+        s["reload shown"] = s["reload swap"] and logged(is_error_page("e1", url), "the error page again, after Reload",
+                                                        after=s["reload swap"]["t"])
 
     log = steps_run(None, drive, data_dir=data)
     ev = events(log)
@@ -23142,9 +23161,39 @@ def scenario_refused_port():
     check(f"{label}: Forward to the blank history entry commits about:blank with no error page and no swap",
           bool(s.get("forward")) and fwd == [], [(e["event"], e["detail"]) for e in fwd])
     typed = s.get("typed blank")
-    after_typed = between(s.get("t typed"), None, lambda e: e["event"] in ("blank-swap", "error-page"))
+    after_typed = between(s.get("t typed"), s.get("t again"), lambda e: e["event"] in ("blank-swap", "error-page"))
     check(f"{label}: control: about:blank typed commits with no error page and no swap",
-          bool(typed) and after_typed == [], [(e["event"], e["detail"]) for e in after_typed])
+          bool(typed) and s.get("t again") is not None and after_typed == [],
+          [(e["event"], e["detail"]) for e in after_typed])
+    check(f"{label}: Reload on the error page tries {url} again: swapped again, the error page again",
+          bool(s.get("reload shown")))
+
+    # 4. From a favorite, opened by a real click in New's launcher.
+    data = WORK / f"refused-port-fav-{time.time_ns()}"
+    data.mkdir(parents=True, exist_ok=True)
+    (data / "favorites.toml").write_text(f'version = 1\n\n[[favorite]]\nurl = "{url}"\ntitle = "port"\n')
+    f = {}
+
+    def fav(st):
+        wid = window_id()
+        t = time.time()
+        if not (wid and bar_ready() and handled(st, "bar", {"type": "new"}) and made_home("e1", t, "New's launcher")):
+            return
+        items = launcher_items(st, "refused-port fav")
+        if not items:
+            return
+        f["t"] = fav_click(wid, ui_shown(items, "favorite-open-0")[0].get("rect"), window_origin(wid))
+        f["msg"] = logged(lambda e: e["event"] == "launcher-message" and e["detail"]["message"] == "OpenFavorite"
+                          and e["detail"]["url"] == url, "the launcher's open-favorite", after=f["t"])
+        f["swap"] = logged(is_event("blank-swap", entry="e1", url=url), "the swap of the favorite", after=f["t"])
+        f["shown"] = logged(is_error_page("e1", url), "the error page for the favorite", after=f["t"])
+
+    steps_run(None, fav, data_dir=data)
+    sh = f.get("shown")
+    check(f"{label}: a favorite on the refused port, opened from the launcher, shows the same error page for e1",
+          bool(f.get("msg")) and bool(f.get("swap")) and bool(sh)
+          and sh["detail"] == {"entry": "e1", "address": url, "heading": "This page couldn't be loaded",
+                               "reason": "The page couldn't be loaded"}, sh and sh["detail"])
 
 
 def scenario_blank_over_slow():
@@ -23194,6 +23243,62 @@ def scenario_blank_over_slow():
           f"{[e['detail'] for e in later if e['event'] == 'main-load-failed']}")
     wrong = [(e["event"], e["detail"]) for e in later if e["event"] in ("blank-swap", "error-page")]
     check(f"{label}: no blank-swap and no error page", bool(s.get("shown")) and wrong == [], wrong)
+
+
+
+def scenario_blank_after_no_load():
+    """M6 T23's second review: a load of ours that ends with no commit
+    leaves no record for a page's own about:blank to be taken for a
+    refused page's swap. Rows from a file, e2 (e1, /bright); each case
+    types public.test's /nav (which sends itself to about:blank 1.5 s
+    after it loads), waits for it to load, then types:
+
+    1. the same address with a fragment (#frag): a same-document
+       address, which WebKit only scrolls to, with no commit and no
+       failure, so the browser doesn't record it;
+    2. /no-content (a 204), which WebKitGTK reports failed (102);
+    3. /download (a download), which WebKitGTK reports failed (102).
+    Each: about:blank then commits (the page's own), with no blank-swap
+    and no error page.
+
+    Failed at 1 on T23's second cut (4890b5d), where every address of
+    ours was recorded: the fragment's record stood, and the page's
+    about:blank showed the error page for it (T23's probe)."""
+    label = "blank-after-no-load"
+    data = WORK / f"blank-after-no-load-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", T9_PAGE, "page"), None)])
+    page = "https://public.test:8443/nav?after=1500&to=about%3Ablank"
+    cases = [("a same-document address", page + "#frag"), ("a 204", "https://public.test:8443/no-content"),
+             ("a download", "https://public.test:8443/download")]
+    seen = {}
+
+    def drive(st):
+        if not bar_ready():
+            return
+        t = time.time()
+        if not (handled(st, "pane", {"type": "select", "row": "e2"}) and finished(T9_PAGE, after=t)):
+            return
+        for what, address in cases:
+            t = st.send("bar", {"type": "navigate", "input": page})
+            if not finished(page, after=t):
+                return
+            c = seen[what] = {"t": st.send("bar", {"type": "navigate", "input": address})}
+            c["blank"] = logged(lambda e: e["event"] == "page-load" and e["detail"]["entry"] == "e1"
+                                and e["detail"]["started"] and e["detail"]["url"] == "about:blank",
+                                f"the page's own about:blank after {what}", after=c["t"])
+            c["shown"] = c["blank"] and bar_shows("about:blank", after=c["blank"]["t"])
+            if not c["shown"]:
+                return
+
+    log = steps_run(None, drive, data_dir=data)
+    ev = events(log)
+    for n, (what, address) in enumerate(cases):
+        c = seen.get(what, {})
+        end = seen.get(cases[n + 1][0], {}).get("t") if n + 1 < len(cases) else None
+        wrong = [(e["event"], e["detail"]) for e in ev if c.get("t") is not None and e["t"] >= c["t"]
+                 and (end is None or e["t"] < end) and e["event"] in ("blank-swap", "error-page")]
+        check(f"{label}: {what} ({address}), then the page's own about:blank: no blank-swap and no error page",
+              bool(c.get("shown")) and wrong == [], (bool(c.get("shown")), wrong))
 
 
 def scenario_load_failure_new_row():
@@ -28485,6 +28590,7 @@ SCENARIOS = {
     "untitled-after-titled": scenario_untitled_after_titled,
     "refused-port": scenario_refused_port,
     "blank-over-slow": scenario_blank_over_slow,
+    "blank-after-no-load": scenario_blank_after_no_load,
     "load-failure-new-row": scenario_load_failure_new_row,
     "load-failure-launcher": scenario_load_failure_launcher,
     "load-failure-reload": scenario_load_failure_reload,

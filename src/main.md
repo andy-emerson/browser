@@ -3881,7 +3881,8 @@ web page's view begins: an address typed or dropped on the bar, a saved
 page opened, Back, Forward and Reload. It marks the navigation as the
 user's in the page's navigator, with its address when the user gave one, so its commit saves the navigator (D58),
 and records it as the browser's own load (`ViewNavigator::asked`, none
-for Back, Forward and Reload), from which a page WebKit swaps for a blank
+for Back, Forward and Reload; given the address the view shows, against
+which a same-document address is told), from which a page WebKit swaps for a blank
 one is told (`ui.md`, "A page swapped for a blank one").
 Then it ends the page's dialogs showing (`wrapper::end_page_dialogs`),
 answered as cancelled, and only then asks the engine to navigate. A
@@ -3901,7 +3902,7 @@ impl PageView {
     fn user_navigates(&self, url: Option<&str>, go: impl FnOnce(&WebView) -> wry::Result<()>) {
         let mut nav = self.nav.borrow_mut();
         nav.user_started(url);
-        nav.asked(url);
+        nav.asked(url, &wrapper::current_url(&self.view));
         drop(nav);
         wrapper::end_page_dialogs(&self.view);
         let _ = go(&self.view);

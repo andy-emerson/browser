@@ -2623,6 +2623,11 @@ def make_handler(port):
                 )
                 self._send(200, "text/html", body.encode())
                 return
+            if path == "/no-content":
+                # A 204: the server answers with nothing to show.
+                self.send_response(204)
+                self.end_headers()
+                return
             if path.startswith("/redirect"):
                 from urllib.parse import unquote
                 target = unquote(self.path.split("to=", 1)[1]) if "to=" in self.path else "/"
