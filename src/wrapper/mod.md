@@ -263,7 +263,7 @@ them, so the wrapper never names anything of `main`'s. An event from a
 page's view or shell carries its view key (under "View keys").
 
 The bar's messages are `Chrome`, the pane's `Pane`, the downloads
-panel's `Downloads` (D172), the popup's `Popup` (the ☰ menu and the
+panel's `Downloads` (D172), the settings panel's `Settings` (D198), the popup's `Popup` (the ☰ menu and the
 panels it opens, D180) and the end of its web process `PopupEnded`, the find bar's `Find` (D139), a press in the
 find bar `FindPressed`, a press in the bar `BarPressed`, a press in the pane `PaneClicked`, and what a drag from
 outside dropped on the bar is `BarDropped`: the one item the bar took
@@ -300,6 +300,7 @@ pub enum AppEvent {
     Chrome(ChromeMessage),
     Pane(PaneMessage, Option<u64>),
     Downloads(DownloadsMessage),
+    Settings(SettingsMessage),
     Popup(PopupMessage),
     PopupEnded,
     Find(FindMessage),
@@ -352,7 +353,6 @@ What a page's view or shell reports:
 
 - `Terminal`: a validated message from a terminal view's page.
 - `Launcher`: a validated message from a launcher view's page (D118).
-- `Settings`: a validated message from the settings page's view (D180).
 - `ErrorPage`: a validated message from an error page's view (D141).
 - `Dropped`: what a drag from outside dropped on a launcher (`Drops`,
   D143), unchecked, and whether it came from one of our views (D147).
@@ -400,7 +400,6 @@ What a page's view or shell reports:
 pub enum ViewEvent {
     Terminal(TerminalMessage),
     Launcher(LauncherMessage),
-    Settings(SettingsMessage),
     ErrorPage(ErrorPageMessage),
     Dropped { items: Vec<String>, from_view: bool },
     Clicked,
@@ -429,10 +428,10 @@ Every web view in the window is built here, and this is where web content
 is kept apart from the browser's trusted code (D7). Views come in two kinds:
 
 - **Trusted views** are the browser's own: the navigation bar, the rows
-  pane, the downloads panel (D172), the find bar (D139), the popup (the ☰
-  menu, Clear Browsing Data… and Keyboard Shortcuts, D180), the launchers
-  New opens (D118), the terminals, the error pages (D141) and the settings
-  page (D180). They load only
+  pane, the downloads panel (D172), the settings panel (D198), the find
+  bar (D139), the popup (the ☰ menu, Clear Browsing Data… and Keyboard
+  Shortcuts, D180), the launchers New opens (D118), the terminals and the
+  error pages (D141). They load only
   pages bundled into the browser, served from the browser's own `app`
   scheme with a strict Content-Security-Policy. Each gets a message bridge
   to Rust, and every message it sends is validated (by `ui.md` for every
@@ -694,6 +693,23 @@ pub fn build_downloads(container: &Container, proxy: EventLoopProxy<AppEvent>) -
 }
 ```
 
+The settings panel (D198) is the user's settings, in a view of its own
+built as the downloads panel's is, which main places over the pages,
+under the bar's Settings button, while it is open (`ui::settings_panel`).
+Its messages are its own (`ui::parse_settings`, which refuses a zoom that
+isn't one of the levels): it can't send the bar's or the downloads
+panel's. It is given no path and sends none: the downloads folder comes
+from the system's chooser (`Container::choose_folder`), never from the
+page. It takes no drops.
+
+```rust
+pub fn build_settings(container: &Container, proxy: EventLoopProxy<AppEvent>) -> wry::Result<WebView> {
+    build_trusted_view(container, SETTINGS_PAGE, "settings", proxy, None, None, |raw| {
+        ui::parse_settings(raw).map(AppEvent::Settings)
+    })
+}
+```
+
 The popup (D180) is Linux's ☰ menu, and Clear Browsing Data… and
 Keyboard Shortcuts on both systems, in a view of its own that main places
 over the pages while one is open (`ui::popup_panel`), as the downloads
@@ -751,27 +767,6 @@ pub fn build_launcher(container: &Container, to: &ViewSender) -> wry::Result<Web
     });
     let view = build_trusted_view(container, LAUNCHER_PAGE, "launcher", to.proxy.clone(), drag_test_hooks(), Some(takes), move |raw| {
         ui::parse_launcher(raw).map(|message| me.event(ViewEvent::Launcher(message)))
-    })?;
-    report_clicks(&view, to);
-    Ok(view)
-}
-```
-
-The settings page (D180, M5 part 2 T9b) is the browser's own page for
-the user's settings, shown as a viewer in a row, as the launcher is. Its
-messages carry its view key, through `to`, and become
-`ViewEvent::Settings`; its parser is the UI's (`ui::parse_settings`),
-which refuses a zoom that isn't one of the levels. It is given no path
-and sends none: the downloads folder comes from the system's chooser
-(`Container::choose_folder`), never from the page. Clicks on it are
-reported like a launcher's, so a click puts the focus on its place in
-the row (D38). It takes no drops.
-
-```rust
-pub fn build_settings(container: &Container, to: &ViewSender) -> wry::Result<WebView> {
-    let me = to.clone();
-    let view = build_trusted_view(container, SETTINGS_PAGE, "settings", to.proxy.clone(), None, None, move |raw| {
-        ui::parse_settings(raw).map(|message| me.event(ViewEvent::Settings(message)))
     })?;
     report_clicks(&view, to);
     Ok(view)
@@ -926,8 +921,9 @@ the browser with `include_bytes!`, so nothing is read from disk at run time.
 Each file comes with its content type and the Content-Security-Policy it is
 served with:
 
-- The bar, the pane, the downloads panel, the popup (D180), the find bar, the launcher, the error page and the
-  settings page (`assets/chrome/settings.html`) are single,
+- The bar, the pane, the downloads panel, the settings panel
+  (`assets/chrome/settings.html`), the popup (D180), the find bar, the
+  launcher and the error page are single,
   self-contained pages (the launcher's is `assets/launcher/launcher.html`,
   the error page's `assets/error/error.html`). Their policy,
   `PAGE_CSP`, allows nothing to load (`default-src 'none'`) except the
@@ -1389,7 +1385,7 @@ calls with nothing of the browser's in reach: one per thread, the main
 thread's being the browser's, where wry calls the hooks and main sets it
 (`set_downloads_folder`, from the settings at launch and on each
 change). `downloads_folder` is the folder the next download goes to, for
-the settings page to show: the chosen one while it is there, else the
+the settings panel to show: the chosen one while it is there, else the
 system's, else `~/Downloads` (which isn't made just to be shown).
 
 ```rust

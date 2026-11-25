@@ -29,7 +29,7 @@ The document reads in this order:
   launch and waking from sleep to the checks registered with them, and
   **the event loop**, which passes each event to its handler;
 - **handling** messages from the bar, the pane, the downloads panel, the
-  popup, the find bar, the settings page and the pages' views, and the
+  settings panel, the popup, the find bar and the pages' views, and the
   **commands** (the keys and the menus), with find, zoom and printing,
   the settings, the trust switch and the block lists;
 - **applying** a change to the rows, **opening** a page's view, and
@@ -68,7 +68,7 @@ use std::rc::Rc;
 #[cfg(feature = "test-hooks")]
 use std::time::Instant;
 
-use tao::dpi::{LogicalSize, PhysicalSize};
+use tao::dpi::{LogicalPosition, LogicalSize, PhysicalSize};
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoop, EventLoopBuilder, EventLoopProxy};
 use tao::window::{Window, WindowBuilder};
@@ -147,7 +147,9 @@ commands (D180) send each command through the proxy (`AppEvent::Command`,
 (`MenuBar::show`).
 
 `main` keeps its own handles to the window, the menu bar and the proxy,
-and gives the browser clones of the window, the proxy and the menu bar. The loop never
+and gives the browser clones of the proxy and the menu bar; the browser
+opens the window (`launch`, since the window opens where the saved
+navigator says), and main keeps a clone of it. The loop never
 returns, so these handles are never dropped: the browser is dropped when
 the loop ends, and the window and the menu bar still live until the
 process exits, after the views and shells have gone.
@@ -166,8 +168,8 @@ fn main() {
     termination.on(move || {
         let _ = quit.send_event(AppEvent::Quit);
     });
-    let window = open_window(&event_loop);
-    let mut launched = Browser::launch(window.clone(), proxy.clone(), menu_bar.clone());
+    let mut launched = Browser::launch(&event_loop, proxy.clone(), menu_bar.clone());
+    let _window = launched.window.clone();
     let mut lifecycle = start_lifecycle(&proxy);
     lifecycle.announce(&mut launched, Trigger::Launch);
     let mut hooks = Hooks::start(&mut launched);
@@ -199,19 +201,64 @@ Quit.
 const NAME: &str = "Mako";
 ```
 
-The window opens at 1200 by 800, and can't be made smaller than the
-layout's minimum.
+The window opens with the frame the navigator's file keeps (the Human's
+ruling of 2026-11-24), put on one of the screens there are now
+(`ui::on_screen`, the primary first), or, with none saved, at 1200 by
+800 where the system puts it; it can't be made smaller than the layout's
+minimum. The screens are each monitor's place and size in logical
+pixels, each at its own scale. Only one screen has been seen (the tests'
+display): more than one, and screens at different scales, are unchecked,
+and so is a system that doesn't let a program place its window
+(Wayland), where the size alone is expected to be used.
 
 ```rust
-fn open_window(event_loop: &EventLoop<AppEvent>) -> Rc<Window> {
-    Rc::new(
-        WindowBuilder::new()
-            .with_title(NAME)
-            .with_inner_size(LogicalSize::new(1200.0, 800.0))
-            .with_min_inner_size(LogicalSize::new(ui::MIN_WIDTH as f64, ui::MIN_HEIGHT as f64))
-            .build(event_loop)
-            .expect("window"),
-    )
+fn open_window(event_loop: &EventLoop<AppEvent>, frame: Option<ui::Frame>) -> Rc<Window> {
+    let builder = WindowBuilder::new()
+        .with_title(NAME)
+        .with_inner_size(LogicalSize::new(1200.0, 800.0))
+        .with_min_inner_size(LogicalSize::new(ui::MIN_WIDTH as f64, ui::MIN_HEIGHT as f64));
+    let builder = match frame {
+        Some(f) => {
+            let f = ui::on_screen(f, &screens(event_loop));
+            builder
+                .with_inner_size(LogicalSize::new(f.width, f.height))
+                .with_position(LogicalPosition::new(f.x, f.y))
+        }
+        None => builder,
+    };
+    Rc::new(builder.build(event_loop).expect("window"))
+}
+
+fn screens(event_loop: &EventLoop<AppEvent>) -> Vec<ui::Frame> {
+    let primary = event_loop.primary_monitor();
+    let mut monitors: Vec<_> = event_loop.available_monitors().collect();
+    monitors.sort_by_key(|m| Some(m) != primary.as_ref());
+    monitors
+        .iter()
+        .map(|m| {
+            let at: LogicalPosition<i32> = m.position().to_logical(m.scale_factor());
+            let size: LogicalSize<u32> = m.size().to_logical(m.scale_factor());
+            ui::Frame { x: at.x, y: at.y, width: size.width, height: size.height }
+        })
+        .collect()
+}
+```
+
+`frame` is the window's frame now, for the file: its outer position and
+inner size in logical pixels, or none while it is full screen, maximized
+or minimized, so the frame the file keeps is the last one the user gave
+it. tao's outer position (tao 0.37) is an error only on platforms this browser isn't
+built for (on Linux and macOS it always answers), so the `ok()?` there
+never applies.
+
+```rust
+fn frame(window: &Window) -> Option<ui::Frame> {
+    if window.fullscreen().is_some() || window.is_maximized() || window.is_minimized() {
+        return None;
+    }
+    let at: LogicalPosition<i32> = window.outer_position().ok()?.to_logical(window.scale_factor());
+    let (width, height) = size(window);
+    Some(ui::Frame { x: at.x, y: at.y, width, height })
 }
 ```
 
@@ -259,7 +306,8 @@ once the loop has ended, when there is no one left to tell.
   browser greys where they don't apply (D180, "The browser's commands");
 - the bar and pane views, the downloads panel's view (`panel`, D172) and
   whether its right-click menu is up (`panel_menu`, `wrapper::watch_menus`),
-  the popup's view (`popup`, D180: Linux's ☰ menu, Clear Browsing Data…
+  the settings panel's view (`settings_panel`, D198; "The settings") and
+  whether one of its own menus is up (`settings_menu`), the popup's view (`popup`, D180: Linux's ☰ menu, Clear Browsing Data…
   and Keyboard Shortcuts; "The popup"), the state and size it was last
   sent (`popup_sent`), that state's number (`popup_seq`), whether its
   page has applied it, so it is on screen (`popup_shown`), and whether
@@ -297,7 +345,12 @@ once the loop has ended, when there is no one left to tell.
   described under "Trust";
 - `settings`, the settings' file (`ui::SettingsFile`, D180), described
   under "The settings"; the settings themselves are the UI's
-  (`ui.settings`);
+  (`ui.settings`); `settings_notice`, the notice the settings panel
+  shows, and `choosing`, whether the system's folder chooser it opened is
+  up (both under "The settings");
+- `favorites`, the favorites' file (`ui::FavoritesFile`, M6 T16),
+  described under "The favorites"; the list itself is the UI's
+  (`ui.favorites`);
 - `lists`, the block lists' rules and their progress (`Lists`, under
   "Block lists");
 - `downloads`, which follows every content view's downloads and cancels
@@ -308,9 +361,9 @@ once the loop has ended, when there is no one left to tell.
   folder; nothing on Linux, where each view's context keeps its own), for
   each web page's icon watch (`icon_watch`, under "A web page"); and
 - in a test-hooks build only, what only the test hooks read (D59):
-  whether the bar's, the pane's, the downloads panel's and the popup's
-  pages have said they are ready (`bar_ready`, `pane_ready`,
-  `panel_ready`, `popup_ready`; see "Our
+  whether the bar's, the pane's, the downloads panel's, the settings
+  panel's and the popup's pages have said they are ready (`bar_ready`,
+  `pane_ready`, `panel_ready`, `settings_ready`, `popup_ready`; see "Our
   views' navigation"), the number
   of the last state sent to the bar (`bar_seq`, `bar_number`), and
   whether the pane's state is being held back (`pane_held`, and
@@ -326,6 +379,8 @@ struct Browser {
     pane: WebView,
     panel: WebView,
     panel_menu: Rc<std::cell::Cell<bool>>,
+    settings_panel: WebView,
+    settings_menu: Rc<std::cell::Cell<bool>>,
     popup: WebView,
     popup_sent: RefCell<Option<(Option<ui::PopupState>, Option<Rect>)>>,
     popup_seq: std::cell::Cell<u64>,
@@ -347,6 +402,9 @@ struct Browser {
     file: ui::NavigatorFile,
     history: ui::History,
     settings: ui::SettingsFile,
+    settings_notice: (String, String),
+    choosing: bool,
+    favorites: ui::FavoritesFile,
     lists: Lists,
     downloads: wrapper::Downloads,
     icons: wrapper::Icons,
@@ -356,6 +414,8 @@ struct Browser {
     pane_ready: bool,
     #[cfg(feature = "test-hooks")]
     panel_ready: bool,
+    #[cfg(feature = "test-hooks")]
+    settings_ready: bool,
     #[cfg(feature = "test-hooks")]
     popup_ready: bool,
     #[cfg(feature = "test-hooks")]
@@ -433,15 +493,13 @@ struct Born {
 
 ### Running views
 
-A page's running view is a web page's, a launcher's, a terminal's or the
-settings page's (D180, "The settings").
+A page's running view is a web page's, a launcher's or a terminal's.
 
 ```rust
 enum Running {
     Page(PageView),
     Launcher(LauncherView),
     Terminal(TerminalView),
-    Settings(SettingsView),
 }
 ```
 
@@ -454,7 +512,6 @@ page instead, D152); a terminal's page is also told to focus the terminal inside
 terminal. A launcher gives the keyboard to the bar instead (D118): it has
 no address field of its own, and the bar opens its address field for it
 (the bar's `empty_page`), so what the user types goes there with no click.
-The settings page takes the keyboard as a web page does, for its fields.
 
 ```rust
 impl Running {
@@ -463,7 +520,6 @@ impl Running {
             Running::Page(p) => p.gen,
             Running::Launcher(l) => l.gen,
             Running::Terminal(t) => t.gen,
-            Running::Settings(s) => s.gen,
         }
     }
 
@@ -472,7 +528,6 @@ impl Running {
             Running::Page(p) => &p.view,
             Running::Launcher(l) => &l.view,
             Running::Terminal(t) => &t.view,
-            Running::Settings(s) => &s.view,
         }
     }
 
@@ -482,7 +537,6 @@ impl Running {
                 let _ = bar.focus();
             }
             Running::Page(p) => wrapper::focus(&p.view),
-            Running::Settings(s) => wrapper::focus(&s.view),
             Running::Terminal(t) => {
                 wrapper::focus(&t.view);
                 let _ = t.view.evaluate_script(&ToPage::Focus.script());
@@ -548,21 +602,6 @@ struct LauncherView {
 }
 ```
 
-The settings page's running view (D180) holds its generation, the web
-view, the notice it shows (why the last thing the user set there was
-refused, with the setting it is about; none until then), and in a
-test-hooks build whether its page has said it is ready, as a launcher's.
-
-```rust
-struct SettingsView {
-    gen: u64,
-    view: WebView,
-    notice: (String, String),
-    #[cfg(feature = "test-hooks")]
-    ready: bool,
-}
-```
-
 A terminal's running view holds its generation, the web view, and its
 session (`viewer::Terminal`), which holds the shell. A shell that couldn't
 start closes its terminal when the `PtyExited` event sent for that (see
@@ -579,13 +618,15 @@ struct TerminalView {
 ## Starting the browser
 
 `launch` gets everything the browser needs before it shows anything, in
-this order: the container for the views, the data folder with the old
-site-data folder deleted, the content rules, the block lists' rules kept
-from before (`Lists::open`), the navigator from its
-file (`ui::NavigatorFile::read`), logging a damaged file set aside,
-the history of trusted visits (`ui::History::open`), logging a damaged
+this order: the data folder with the old site-data folder deleted, the
+navigator from its file (`ui::NavigatorFile::read`), logging a damaged
+file set aside, the window, opened where the file says (`open_window`),
+the container for the views, the content rules, the block lists' rules
+kept from before (`Lists::open`), the history of trusted visits (`ui::History::open`), logging a damaged
 file set aside too, and the settings (`ui::SettingsFile::read`, D180),
-logging a file not wholly read (`settings-damaged`, with the notice); the
+logging a file not wholly read (`settings-damaged`, with the notice), and
+the favorites (`ui::FavoritesFile::read`, M6 T16), logging a damaged file
+set aside (`favorites-damaged`); the
 pane's notice says what each set aside or couldn't read. The settings
 are the UI's from the start (`ui::Ui::start_with`), and the downloads
 folder they name is given to the download hooks
@@ -598,11 +639,24 @@ trust switch starts untrusted, at every launch: it is never stored (D154).
 The container is told to send the browser's
 commands from their keys to the event loop (`Container::on_command`; on
 Linux, "The browser's commands"). Then
-it builds the bar, the pane, the downloads panel (D172), the popup (D180), the find bar (D139) and the dividers, each of which sends each
+it builds the bar, the pane, the downloads panel (D172), the settings panel (D198), the popup (D180), the find bar (D139) and the dividers, each of which sends each
 motion of a drag of it to the event loop with its place, and a press on it, and the downloads, which send what the engine
 reports of each to the event loop. Generations start at 1.
 
-At launch nothing is selected and nothing runs: the empty view (D54). If
+At launch everything is as it was at quit but the pages, which load again
+(the Human's ruling of 2026-11-24, which changed D54's empty view at
+launch): the row the file has selected is shown, with its split, and its
+pages' views are built, so its web pages load, at their zoom, a terminal
+starts a new shell and a launcher shows; the pane is open or closed as it
+was, and the window has its frame. The focused page gets the keyboard
+when the views are arranged, as after any selection. The other rows
+stay unloaded until they are shown, as always. With no selection in the
+file, or one naming a row that isn't there, nothing is selected and
+nothing runs: the empty view (D54). A page whose view couldn't be built is
+left without one, the bar says so once it is ready (`NOT_OPENED`, as
+`apply` says it), and the next action that shows the page tries again. In
+a test-hooks build the start address (`MAKO_START_URL`) is opened first,
+in a row of its own (`start_address`, under "Test hooks"). If
 reading the file left a notice, the pane opens so that the user sees it.
 The views are placed; the bar and the pane are sent their state when
 their pages say they are ready. The block lists aren't asked for here:
@@ -615,20 +669,21 @@ living untrusted page is blocked by them from its next request
 
 ```rust
 impl Browser {
-    fn launch(window: Rc<Window>, proxy: EventLoopProxy<AppEvent>, menus: wrapper::MenuBar) -> Browser {
+    fn launch(event_loop: &EventLoop<AppEvent>, proxy: EventLoopProxy<AppEvent>, menus: wrapper::MenuBar) -> Browser {
+        let (data, move_notice) = data_dir();
+        delete_old_site_data(&data);
+        let (file, rows, aside) = ui::NavigatorFile::read(&data);
+        if let Some(a) = &aside {
+            testlog::event!("navigator-damaged", { "kept": a.kept, "saving": a.saving });
+        }
+        let window = open_window(event_loop, rows.frame());
         let container = wrapper::Container::new(&window);
         let commands = proxy.clone();
         container.on_command(move |command| {
             let _ = commands.send_event(AppEvent::Command(command));
         });
-        let (data, move_notice) = data_dir();
-        delete_old_site_data(&data);
         let rules = content_rules(&data);
         let lists = Lists::open(&data);
-        let (file, rows, aside) = ui::NavigatorFile::read(&data);
-        if let Some(a) = &aside {
-            testlog::event!("navigator-damaged", { "kept": a.kept, "saving": a.saving });
-        }
         let (history, history_aside) = ui::History::open(&data);
         if let Some(a) = &history_aside {
             testlog::event!("history-damaged", { "kept": a.kept, "recording": a.saving });
@@ -637,8 +692,12 @@ impl Browser {
         if let Some(n) = &settings_notice {
             testlog::event!("settings-damaged", { "problems": n });
         }
+        let (favorites_file, favorites, favorites_aside) = ui::FavoritesFile::read(&data);
+        if let Some(a) = &favorites_aside {
+            testlog::event!("favorites-damaged", { "kept": a.kept, "saving": a.saving });
+        }
         wrapper::set_downloads_folder(settings.downloads.clone());
-        let notice = [move_notice, aside.map(|a| a.notice), history_aside.map(|a| a.notice), settings_notice]
+        let notice = [move_notice, aside.map(|a| a.notice), history_aside.map(|a| a.notice), settings_notice, favorites_aside.map(|a| a.notice)]
             .into_iter()
             .flatten()
             .collect::<Vec<_>>()
@@ -647,6 +706,8 @@ impl Browser {
         let pane = wrapper::build_pane(&container, proxy.clone()).expect("menu pane");
         let panel = wrapper::build_downloads(&container, proxy.clone()).expect("downloads panel");
         let panel_menu = wrapper::watch_menus(&panel);
+        let settings_panel = wrapper::build_settings(&container, proxy.clone()).expect("settings panel");
+        let settings_menu = wrapper::watch_menus(&settings_panel);
         let popup = wrapper::build_popup(&container, proxy.clone()).expect("popup");
         let finder = wrapper::build_find(&container, proxy.clone()).expect("find bar");
         let dividers = (0..ui::MAX_PAGES - 1)
@@ -670,6 +731,7 @@ impl Browser {
         let icons = wrapper::Icons::new(&data, &container);
         let mut ui = ui::Ui::new(rows, notice);
         ui.start_with(settings);
+        ui.favorites = favorites;
         let maker = Maker {
             container: container.clone(),
             rules: Rc::new(rules),
@@ -694,6 +756,8 @@ impl Browser {
             pane,
             panel_menu,
             panel,
+            settings_panel,
+            settings_menu,
             popup,
             popup_sent: RefCell::new(None),
             popup_seq: std::cell::Cell::new(0),
@@ -715,6 +779,9 @@ impl Browser {
             file,
             history,
             settings: settings_file,
+            settings_notice: Default::default(),
+            choosing: false,
+            favorites: favorites_file,
             downloads,
             icons,
             #[cfg(feature = "test-hooks")]
@@ -724,6 +791,8 @@ impl Browser {
             #[cfg(feature = "test-hooks")]
             panel_ready: false,
             #[cfg(feature = "test-hooks")]
+            settings_ready: false,
+            #[cfg(feature = "test-hooks")]
             popup_ready: false,
             #[cfg(feature = "test-hooks")]
             bar_seq: 0,
@@ -732,6 +801,13 @@ impl Browser {
             #[cfg(feature = "test-hooks")]
             pane_waiting: std::cell::Cell::new(false),
         };
+        #[cfg(feature = "test-hooks")]
+        start_address(&mut browser);
+        for id in browser.ui.rows.shown() {
+            if !browser.running.contains_key(&id) {
+                browser.open(&id);
+            }
+        }
         browser.arrange();
         browser
     }
@@ -1011,12 +1087,15 @@ browser ends:
   it.
 - A resize rearranges the views (`resized`).
 - The window gaining or losing the keyboard is logged for the tests
-  (`window-focused`); losing it closes the downloads panel (D172), unless
-  the panel's own right-click menu is up (`panel_menu`): on Linux its
+  (`window-focused`); losing it closes the downloads panel (D172), and
+  the settings panel and the popup with it (`close_panels`), unless
+  a panel's own right-click menu is up (`panel_menu`, `settings_menu`),
+  or the folder chooser the settings panel opened is (`choosing`, "The
+  settings"): on Linux a menu's
   grab is reported as the window losing the keyboard, and a right-click
-  in the panel isn't the user leaving. The window getting the keyboard
-  again clears that mark too, as the menu's dismissal does, so it can't
-  stay set. Not handled: the user leaving for another app while the
+  in a panel isn't the user leaving. The window getting the keyboard
+  again clears the menus' marks too, as a menu's dismissal does, so they
+  can't stay set. Not handled: the user leaving for another app while the
   menu is up. The panel then stays open while the window is inactive,
   until it is closed another way ("The downloads panel"): the menu's dismissal can't tell leaving
   from staying on X11, where the window is still inactive when it comes
@@ -1025,8 +1104,8 @@ browser ends:
   (whether the window is active again when the dismissal comes, and
   whether a menu's grab is reported as a focus loss at all); seen only
   on X11 (Xvfb).
-- Messages from the bar, the pane, the downloads panel and the popup go
-  to their handlers, a press on the pane closes the downloads panel
+- Messages from the bar, the pane, the downloads panel, the settings
+  panel and the popup go to their handlers, a press on the pane closes the downloads panel
   (`close_panels`, under "The downloads panel"), what was
   dropped on the bar to `bar_dropped` (under "Messages from the bar"), a motion
   of a divider to `drag_divider`, a download's event to the downloads
@@ -1063,6 +1142,7 @@ impl Browser {
             Event::UserEvent(AppEvent::Chrome(message)) => self.handle_chrome(message),
             Event::UserEvent(AppEvent::Pane(message, seq)) => self.handle_pane(message, seq),
             Event::UserEvent(AppEvent::Downloads(message)) => self.handle_downloads(message),
+            Event::UserEvent(AppEvent::Settings(message)) => self.handle_settings(message),
             Event::UserEvent(AppEvent::Popup(message)) => self.handle_popup(message),
             Event::UserEvent(AppEvent::PopupEnded) => self.popup_ended(),
             Event::UserEvent(AppEvent::Find(message)) => self.handle_find(message),
@@ -1083,7 +1163,8 @@ impl Browser {
                 testlog::event!("window-focused", { "focused": focused });
                 if focused {
                     self.panel_menu.set(false);
-                } else if !self.panel_menu.get() {
+                    self.settings_menu.set(false);
+                } else if !(self.panel_menu.get() || self.settings_menu.get() || self.choosing) {
                     self.close_panels(Handover::Page);
                 }
             }
@@ -1169,7 +1250,9 @@ fn applied_bounds(window: &Window, view: &WebView) -> Option<serde_json::Value> 
 ## Messages from the bar
 
 When the bar's page says it is ready, it is sent its state, even if that is
-the same as the last one sent, and the downloads list's; a new bar page
+the same as the last one sent, with `NOT_OPENED` as its notice while a
+shown page has no view (one whose view couldn't be built at launch) and
+none otherwise, and the downloads list's; a new bar page
 has its notice panel closed (`ui::Ui::forget_bar`), so the views are
 arranged again for the bar's own height; in a test-hooks
 build, the first time, it is also given the test hooks' navigation
@@ -1178,17 +1261,21 @@ build, the first time, it is also given the test hooks' navigation
 what their keys do (`act`, under "The browser's commands"): back,
 forward, reload and stop act on the focused page; New makes a launcher in a new row (`ui::Navigator::new_launcher`, D118),
 which `apply` builds and shows; Home (D169, right after Reload) makes the
-active viewer home (`go_home`). `toggle_pane` opens or closes the pane, which changes the layout, so the
+active viewer home (`go_home`). `toggle_pane` opens or closes the pane, which is saved (the file keeps
+it), and changes the layout, so the
 views are arranged again, and the bar shows the pane's new state. The pane
 is sent its state whichever way it went: that keeps it current without
 depending on whether a hidden page runs the scripts it is sent, which is
 unchecked. The downloads panel opens and closes the same
 way (`toggle_downloads`), and closes on a press in the bar outside its
 button (`close-downloads`, `close_panels`, under "The downloads
-panel"). On Linux the ☰ button opens and closes the menu
+panel"), and so does the settings panel, with the Settings button
+(`toggle_settings`, `close-settings`, under "The settings"). On Linux the ☰ button opens and closes the menu
 (`toggle_menu`, under "The popup"), and a press elsewhere in the bar
 closes it, or a panel it opened (`close-popup`), as for the downloads
-panel. The shield's toggle goes to `toggle_trust` (see "Trust"). The notice
+panel. The shield's toggle goes to `toggle_trust` (see "Trust"), and the star's
+to Add to / Remove from Favorites (`toggle_favorite`, under "The
+favorites"). The notice
 icon's panel (D141) opens and closes in the bar's view, made taller for
 it (`notice_panel`): the browser holds whether it is open, and the bar's
 page shows what it is told. While the error page shows (D141), Back
@@ -1207,14 +1294,19 @@ impl Browser {
                 ready_once(&mut self.bar_ready, &self.bar);
                 self.ui.forget_bar();
                 self.arrange();
-                self.push_bar("");
+                let missing = self.ui.rows.shown().iter().any(|id| !self.running.contains_key(id));
+                self.push_bar(if missing { NOT_OPENED } else { "" });
                 self.push_downloads();
+                self.push_settings();
             }
             ChromeMessage::TogglePane {} => self.act(ui::Command::ToggleRows),
             ChromeMessage::New {} => self.act(ui::Command::NewRow),
             ChromeMessage::Home {} => self.act(ui::Command::Home),
             ChromeMessage::ToggleDownloads {} => self.act(ui::Command::ShowDownloads),
-            ChromeMessage::CloseDownloads {} | ChromeMessage::ClosePopup {} => self.close_panels(Handover::Kept),
+            ChromeMessage::ToggleSettings {} => self.toggle_settings(),
+            ChromeMessage::CloseDownloads {} | ChromeMessage::CloseSettings {} | ChromeMessage::ClosePopup {} => {
+                self.close_panels(Handover::Kept)
+            }
             ChromeMessage::ToggleMenu {} => self.toggle_menu(),
             ChromeMessage::NoticePanel { open } => self.notice_panel(open),
             ChromeMessage::Navigate { input } => self.navigate_typed(&input),
@@ -1223,11 +1315,13 @@ impl Browser {
             ChromeMessage::Reload {} => self.act(ui::Command::Reload),
             ChromeMessage::Stop {} => self.act(ui::Command::Stop),
             ChromeMessage::ToggleTrust {} => self.toggle_trust(),
+            ChromeMessage::ToggleFavorite {} => self.act(ui::Command::ToggleFavorite),
         }
     }
 
     fn toggle_pane(&mut self) {
         self.ui.toggle_pane();
+        self.save();
         self.arrange();
         self.push_bar("");
         self.push_pane();
@@ -1236,6 +1330,7 @@ impl Browser {
     fn toggle_downloads(&mut self) {
         let open = self.ui.downloads.toggle();
         let popup_closed = open && self.ui.close_popup().is_some();
+        let settings_closed = open && self.ui.close_settings();
         let panel_closed = open && self.ui.set_notice_open(false);
         self.arrange();
         self.push_downloads();
@@ -1245,15 +1340,18 @@ impl Browser {
         if popup_closed {
             self.push_popup();
         }
+        if settings_closed {
+            self.push_settings();
+        }
         self.show_menus();
     }
 }
 ```
 
-Only one of the notice panel and the downloads panel is open at a time,
-both dropping below the bar's right half: the notice panel opening
-closes the downloads panel, and the downloads panel opening closes the
-notice panel (above). The bar's page asks; only a change is acted on:
+Only one of the notice panel, the downloads panel and the settings panel
+is open at a time, all dropping below the bar's right half: the notice
+panel opening closes the others, and the downloads panel or the settings
+panel opening closes the notice panel (above, and "The settings"). The bar's page asks; only a change is acted on:
 the views are arranged, and the bar's page told whether to show the
 notice panel (`push_notice_panel`), so the panel is drawn only while the
 bar's view has room for it.
@@ -1416,9 +1514,9 @@ message holds the number `ui::parse_downloads` read); the platform does
 it (`wrapper::Downloads`). A message from it is logged as
 `downloads-message`.
 
-`close_panels` closes the panel, if it is open, and the popup with it
-(the ☰ menu or a panel it opened, D180; "The popup", below), which closes
-the same ways: on Escape, on a press
+`close_panels` closes the panel, if it is open, and the settings panel
+(D198, "The settings") and the popup (the ☰ menu or a panel it opened,
+D180; "The popup", below) with it, which close the same ways: on Escape, on a press
 in the bar outside the button, and on a press on anything else outside
 it: a page, a terminal, a launcher or an error page (`clicked`, which
 closes it itself, under "Events from a page's view"), the pane
@@ -1431,8 +1529,8 @@ change is acted on: the views are arranged and the panel and the bar
 told. The panel had the keyboard (`arrange`), and where it goes next
 (`Handover`) depends on what closed it. Escape gives it to the Downloads
 button, where it was before the panel opened, for a keyboard user
-(Space or Return opens the panel again), and the ☰ menu's Escape to the
-☰ button; a panel the menu opened has no button, and gives it to the
+(Space or Return opens the panel again), the settings panel's Escape to
+the Settings button, and the ☰ menu's Escape to the ☰ button; a panel the menu opened has no button, and gives it to the
 page. A press in the bar or the pane
 has already given that view the keyboard, and the arrangement leaves it
 there: given back to the page, it would be taken from the address field
@@ -1459,12 +1557,14 @@ impl Browser {
 
     fn close_panels(&mut self, to: Handover) {
         let downloads = self.ui.downloads.is_open();
+        let settings = self.ui.settings_open();
         let menu = self.ui.popup() == Some(ui::Popup::Menu);
         if !self.ui.close_panels() {
             return;
         }
         let button = match to {
             Handover::Button if downloads => Some("focusDownloads"),
+            Handover::Button if settings => Some("focusSettings"),
             Handover::Button if menu => Some("focusMenu"),
             _ => None,
         };
@@ -1480,7 +1580,7 @@ impl Browser {
 
 Where the keyboard goes as the panel closes, which had it: to the focused
 page, as an arrangement gives it (`Page`); left where the press that
-closed the panel put it (`Kept`); or to the Downloads button
+closed the panel put it (`Kept`); or to the button it dropped from
 (`Button`).
 
 ```rust
@@ -1515,8 +1615,8 @@ Clear Browsing Data… and Keyboard Shortcuts, over the page, as the
 downloads panel is shown (D172): it has the keyboard while open, and
 whatever closes the downloads panel closes it too (`close_panels`, above:
 a press outside it, the window losing the keyboard, a dialog, full
-screen). Only one of it, the downloads panel and the notice panel is open
-at a time (`ui::Ui::open_popup`). When its page says it is ready it is
+screen). Only one of it, the downloads panel, the settings panel and the
+notice panel is open at a time (`ui::Ui::open_popup`). When its page says it is ready it is
 sent what it shows, if anything; in a test-hooks build, the first time,
 it is also given the test hooks' navigation (`ready_once`). A message from
 it is logged as `popup-message`.
@@ -1661,7 +1761,7 @@ impl Browser {
     }
 
     fn open_popup(&mut self, popup: ui::Popup) {
-        let (downloads, notice) = (self.ui.downloads.is_open(), self.ui.notice_open());
+        let (downloads, settings, notice) = (self.ui.downloads.is_open(), self.ui.settings_open(), self.ui.notice_open());
         if !self.ui.open_popup(popup) {
             return;
         }
@@ -1673,6 +1773,9 @@ impl Browser {
         self.push_popup();
         if downloads {
             self.push_downloads();
+        }
+        if settings {
+            self.push_settings();
         }
         if notice {
             self.push_notice_panel();
@@ -1728,7 +1831,17 @@ handled before the answer is sent, so the answer says it is one
 (`PaneState::handled`); the pane's page saying it is ready starts the
 numbers again, as its new page counts from 1.
 
+A new section (the pane's "+ Section", M6) is named "New Section" and goes
+at the top of the list, where it is in sight whatever is selected and
+wherever the list is scrolled to (the pane scrolls to it), as Arc puts a
+new folder first; the pane is then told to start its name's editing
+(`window.mako.edit`, after the state that holds it), so the user types the
+name at once, as Finder's New Folder and Arc's do. Its name is the user's
+from then on: a rename the pane sends is applied as any change is.
+
 ```rust
+const NEW_SECTION: &str = "New Section";
+
 impl Browser {
     fn handle_pane(&mut self, message: PaneMessage, seq: Option<u64>) {
         testlog::event!("pane-message", { "message": format!("{message:?}") });
@@ -1754,7 +1867,19 @@ impl Browser {
             PaneMessage::Move { row, to } => self.ui.rows.move_row(&row, to),
             PaneMessage::MovePage { page, row, at } => self.ui.rows.move_page(&page, &row, at),
             PaneMessage::MoveOut { page, to } => self.ui.rows.move_out(&page, to),
+            PaneMessage::MoveTo { row, section, at } => self.ui.rows.move_row_to(&row, section.as_deref(), at),
+            PaneMessage::MoveOutTo { page, section, at } => self.ui.rows.move_out_to(&page, section.as_deref(), at),
             PaneMessage::Close { page } => self.ui.rows.close(&page),
+            PaneMessage::NewSection {} => {
+                let id = self.ui.rows.new_section(0, NEW_SECTION);
+                self.apply();
+                let _ = self.pane.evaluate_script(&format!("window.mako && window.mako.edit({});", serde_json::json!(id)));
+                return;
+            }
+            PaneMessage::RenameSection { section, name } => self.ui.rows.rename_section(&section, &name),
+            PaneMessage::DeleteSection { section } => self.ui.rows.delete_section(&section),
+            PaneMessage::CollapseSection { section, collapsed } => self.ui.rows.set_collapsed(&section, collapsed),
+            PaneMessage::MoveSection { section, at } => self.ui.rows.move_section(&section, at),
         };
         if changed {
             self.apply();
@@ -1772,9 +1897,10 @@ the page's running one. The larger cases have steps of their own, below. A
 change of address, history or loading updates the bar, and records the
 page's address. A title
 change is recorded the same way as an address, and given to the history,
-which a visit waiting for its title takes (`ui::History`, under "Trust");
-a blank one only once the page is found to have no title
-(`title_changed`, below).
+which a visit waiting for its title takes (`ui::History`, under "Trust"),
+and the UI notes the address it was reported at, for the star
+(`ui::Ui::title_seen`, M6 T16); a blank one is applied only once the page
+is found to have no title (`title_changed`, below).
 A dialog asked by a page shown closes the downloads panel (D172), the
 page needing the user's attention; one asked by a page in a row not
 shown waits there, as its dialog does, and closes nothing.
@@ -1798,7 +1924,6 @@ impl Browser {
         match event {
             ViewEvent::Terminal(message) => self.handle_terminal(id, message),
             ViewEvent::Launcher(message) => self.handle_launcher(id, message),
-            ViewEvent::Settings(message) => self.handle_settings(id, message),
             ViewEvent::ErrorPage(_) => {}
             ViewEvent::Dropped { items, from_view } => self.dropped(id, &items, from_view),
             ViewEvent::PtyOutput(bytes) => self.handle_output(id, bytes),
@@ -1841,7 +1966,8 @@ impl Browser {
 
 A click on one of the selected row's views focuses that page, by its place
 in the row (D38), and the views are arranged again for it; the bar shows
-it, and the pane, when the focus moved, marks it (D176). A press on any
+it, and the pane, when the focus moved, marks it (D176) and the navigator
+is saved, since the file holds the focus (`ui.md`, "The file"). A press on any
 of them closes the downloads panel too (D172), in the same arrangement,
 so the page clicked is handed the keyboard once. A click on a view that isn't shown
 changes nothing more. When a shell ends, its terminal closes as its
@@ -1876,6 +2002,7 @@ impl Browser {
             self.panels_closed();
         }
         if self.focused() != was {
+            self.save();
             self.push_pane();
         }
     }
@@ -1986,7 +2113,10 @@ handled and its finish not yet, `loads`, or the engine loading) and the
 engine's own title is still blank (`wrapper::title`): a page with no
 title, once its load is over, or one that blanked its own
 (`document.title = ''`). The pill then shows the page's detail line, as
-a tab shows the address of a page with no title. A load that fails
+a tab shows the address of a page with no title. The star's note of
+where the title was reported (`ui::Ui::title_seen`) is made when a title
+is applied, so a blank that is waiting never lends the old page's title
+to the new address. A load that fails
 before it commits brings no title, so a page under a failed load's error
 page keeps its own.
 
@@ -2014,6 +2144,7 @@ impl Browser {
         if self.ui.rows.set_title(id, title) {
             self.push_pane();
         }
+        self.ui.title_seen(id);
     }
 
     fn settle_title(&self, id: &str) {
@@ -2031,8 +2162,11 @@ impl Browser {
         let settled = !self.loads.contains(id)
             && !wrapper::is_loading(&p.view)
             && ui::bounded_title(&wrapper::title(&p.view)).is_empty();
-        if settled && self.blank_titles.remove(id) && self.ui.rows.set_title(id, "") {
-            self.push_pane();
+        if settled && self.blank_titles.remove(id) {
+            if self.ui.rows.set_title(id, "") {
+                self.push_pane();
+            }
+            self.ui.title_seen(id);
         }
     }
 }
@@ -2067,7 +2201,13 @@ and saves. The choice is taken only from the page's current view, and only
 while that view is a launcher: `is_current` has already dropped a message
 from an old view, and the navigator refuses any page that isn't the
 launcher. It is the user acting, as a pane action is, so the bar's notice
-goes.
+goes. When the page is ready it is sent the favorites
+(`push_launcher`), and its favorites' two controls (M6 T16) act only on
+an address in the list (`ui::Ui::favorite_asked`): opening one opens it in the launcher's place as
+one address dropped there is (`dropped`, below: checked as typed, the
+launcher's view dropped and the page built in its place), and removing
+one takes it off the list (`favorites_changed`, under "The
+favorites").
 
 ```rust
 impl Browser {
@@ -2081,6 +2221,16 @@ impl Browser {
                 let _ = l;
                 testlog::event!("launcher-ready", { "entry": id });
                 self.read_background(id);
+                self.push_launcher(id);
+            }
+            LauncherMessage::OpenFavorite { ref url } | LauncherMessage::RemoveFavorite { ref url } => {
+                let name = if matches!(message, LauncherMessage::OpenFavorite { .. }) { "OpenFavorite" } else { "RemoveFavorite" };
+                testlog::event!("launcher-message", { "entry": id, "message": name, "url": url });
+                match self.ui.favorite_asked(&message) {
+                    Some(ui::Asked::Open(url)) => self.dropped(id, &[url], false),
+                    Some(ui::Asked::Removed) => self.favorites_changed(),
+                    None => {}
+                }
             }
             LauncherMessage::Terminal {} => {
                 testlog::event!("launcher-message", { "entry": id, "message": "Terminal" });
@@ -2275,7 +2425,7 @@ row, D176):
   Back leaves it where there is something before it, Reload tries a
   failed load again (D174), and Forward and Stop change nothing.
 - **Home** makes the active viewer home (D169): a web page, a terminal,
-  the settings page, or one page of a row of two or three. What home is
+  or one page of a row of two or three. What home is
   comes from one place, `ui::home_address`, given the setting (D180's
   Home address, "The settings"). While it is the launcher: the launcher
   in its place (`ui::Navigator::home`): its view is dropped (a
@@ -2287,7 +2437,10 @@ row, D176):
   address typed in the field over the active viewer is
   (`navigate_typed`), with its checks, the launcher included; New is
   still the launcher (D169: Home isn't New).
-- **Settings…** shows the settings page (D180, "The settings").
+- **Settings…** opens the settings panel (D198, "The settings").
+- **Add to / Remove from Favorites** (M6 T16) stars or unstars the
+  active web page, as the bar's star does (`toggle_favorite`, under "The
+  favorites").
 - **Next row** and **Previous row** select the row after or before, in
   the pane's order, wrapping round (`ui::Navigator::select_next`); a row
   never shown is opened then, as on its selection in the pane (D126).
@@ -2358,6 +2511,7 @@ impl Browser {
             C::ClearBrowsingData => self.open_popup(ui::Popup::ClearData),
             C::KeyboardShortcuts => self.open_popup(ui::Popup::Shortcuts),
             C::Settings => self.open_settings(),
+            C::ToggleFavorite => self.toggle_favorite(),
         }
     }
 
@@ -2411,10 +2565,10 @@ rows; it is called whenever the bar is told its state (`push_bar`), which
 every change of the rows and of the active viewer does, and when the
 downloads list opens or closes. On Linux the menu bar shows nothing.
 
-Whatever closed the downloads panel or the popup (its own close, a
-press on a page, the notice panel opening, a page going full screen),
-`panels_closed` then tells the bar's page, the panel and the popup
-their state and the menus theirs, so the Mac's Show/Hide Downloads item
+Whatever closed the downloads panel, the settings panel or the popup
+(its own close, a press on a page, the notice panel opening, a page going
+full screen), `panels_closed` then tells the bar's page, the panels and
+the popup their state and the menus theirs, so the Mac's Show/Hide Downloads item
 follows (review round 3). The menus' state shown is logged for the tests
 (`menus`, each item's command, title and whether it is enabled). While
 Linux's ☰ menu is open it is sent its items too (`push_popup`), so it
@@ -2436,6 +2590,7 @@ impl Browser {
 
     fn panels_closed(&self) {
         self.push_downloads();
+        self.push_settings();
         self.show_menus();
         self.push_popup();
     }
@@ -2490,7 +2645,8 @@ the page's layout, not only its text, as browsers do. Each page has its
 own level; a view built for a page (a new page, a relaunch, a trust flip
 rebuilding it, D154) is set to the page's level (`set_zoom`, logged as
 `view-zoom`), so a page keeps it while it lives; a new page's is the
-Default zoom setting's (D180, `ui::Ui::set_settings`). The menus follow (Actual Size applies once
+Default zoom setting's (D180, `ui::Ui::set_settings`). The level is the
+page's, saved with it (`save`), so a relaunch builds the view at it. The menus follow (Actual Size applies once
 zoomed). Logged as `zoom` with the level set.
 
 **Print** runs the engine's print operation with the system's dialog
@@ -2521,6 +2677,7 @@ impl Browser {
             let _ = page.view.zoom(level);
         }
         testlog::event!("zoom", { "entry": id, "level": level });
+        self.save();
         self.show_menus();
     }
 }
@@ -2717,62 +2874,75 @@ fn finder(view: &WebView, to: &wrapper::ViewSender) -> wrapper::Finder {
 
 ## The settings
 
-Settings… (D180, M5 part 2 T9b; ⌘, on the Mac, in the Mako menu; Ctrl+,
-on Linux) shows the settings page: one of our own views
-(`wrapper::build_settings`, `assets/chrome/settings.html`), shown as the
-viewer of a row of its own, as Chrome and Firefox show their settings in
-a tab. (Safari's is a window of its own, which isn't Mako's one-window
-way.) There is one at most: Settings… selects the one open, wherever it
-is (`ui::Navigator::open_settings`), and `apply` builds its view as any
-page's. It is never saved (`ui.md`, "Pages and rows"), so a relaunch
-doesn't bring it back. Its `entry-opened` event names its kind,
-`settings`.
+The settings (D180) are a panel from the bar (D198): the Settings button,
+left of Downloads, opens one of our own views, built at launch
+(`wrapper::build_settings`, `assets/chrome/settings.html`), over the page
+under the button, as the Downloads button opens the downloads panel
+(D172; `ui::settings_panel`). A panel from the bar is the familiar place:
+the user finds Settings beside Downloads, with no menu to look through.
+Settings… (⌘, on the Mac, in the Mako menu; Ctrl+, on Linux; and the
+☰ menu's item) opens the same panel (`open_settings`), so there is one
+Settings. The button opens it or, open, closes it (`toggle_settings`),
+as the Downloads button does its panel; Settings… only opens it, as
+Safari's Settings… shows its window whether or not it is showing.
+
+The panel follows the downloads panel's rules, with that panel's code
+(`close_panels`, `Handover`, `arrange`; "The downloads panel"): it has
+the keyboard while open; Escape in it closes it (`close`) and gives the
+keyboard to the Settings button; a press anywhere outside it, the
+button again, the window losing the keyboard, a page going full screen
+or asking a dialog close it; a press in it closes nothing; and only one
+of it, the downloads panel, the popup and the notice panel is open at a
+time (`ui::Ui::open_settings` closes the others, and opening any of them
+closes it). Two things take the window's keyboard without the user
+leaving it, and so leave it open, as the downloads panel's right-click
+menu leaves that panel open: a menu of its own (`settings_menu`,
+`wrapper::watch_menus`), and the system's folder chooser it opened for
+Choose… (`choosing`, below), which is a dialog over the window: closing
+the panel under it would leave its answer nowhere to show.
 
 ```rust
 impl Browser {
-    fn open_settings(&mut self) {
-        if self.ui.rows.open_settings() {
-            self.apply();
+    fn toggle_settings(&mut self) {
+        if self.ui.settings_open() {
+            self.close_panels(Handover::Page);
+        } else {
+            self.open_settings();
         }
     }
 
-    fn open_settings_view(&mut self, id: &str, gen: u64, to: &wrapper::ViewSender) -> bool {
-        let view = match wrapper::build_settings(&self.container, to) {
-            Ok(v) => v,
-            Err(e) => {
-                open_failed(id, "settings view failed", e);
-                return false;
-            }
-        };
-        self.running.insert(id.to_string(), Running::Settings(SettingsView {
-            gen,
-            view,
-            notice: Default::default(),
-            #[cfg(feature = "test-hooks")]
-            ready: false,
-        }));
-        testlog::event!("entry-opened", { "entry": id, "kind": "settings" });
-        true
-    }
-
-    fn settings_page(&self) -> Option<(&str, &SettingsView)> {
-        self.running.iter().find_map(|(id, r)| match r {
-            Running::Settings(s) => Some((id.as_str(), s)),
-            _ => None,
-        })
+    fn open_settings(&mut self) {
+        let (downloads, popup, notice) = (self.ui.downloads.is_open(), self.ui.popup().is_some(), self.ui.notice_open());
+        if !self.ui.open_settings() {
+            return;
+        }
+        self.settings_notice = Default::default();
+        self.arrange();
+        self.push_settings();
+        if downloads {
+            self.push_downloads();
+        }
+        if popup {
+            self.push_popup();
+        }
+        if notice {
+            self.push_notice_panel();
+        }
+        self.show_menus();
     }
 }
 ```
 
-What the page sends (`ui::SettingsMessage`), logged as `settings-message`,
-comes only from the settings page's current view (`is_current` has
-dropped any other). Each message is the user acting there, so the
-page's notice goes first, and the page is sent its state after
-(`push_settings`):
+What the panel sends (`ui::SettingsMessage`) is logged as
+`settings-message`. Each message is the user acting there, so the
+panel's notice goes first (`settings_notice`: why the last thing the user
+set there was refused, with the setting it is about; none until then,
+and none again each time the panel opens), and the panel is sent its
+state after (`push_settings`):
 
 - **Ready**: logged (`settings-ready`), and in a test-hooks build
-  recorded, the first time with the test hooks' navigation (`ready_once`);
-  its background read for the outline (D176).
+  recorded, the first time with the test hooks' navigation (`ready_once`).
+- **Close** (its Escape): closes it, the keyboard to the Settings button.
 - **Home**: the address typed, checked as the address field checks a
   typed one (`ui::home_setting`): taken if valid, as the field writes it,
   and empty for the launcher; refused with the field's own reason
@@ -2786,25 +2956,24 @@ page's notice goes first, and the page is sent its state after
   whatever their expiry (`check_lists_now`), as browsers' "check now"
   does. Logged as the updater's round is (`blocklist-update`), with the
   trigger `settings`. While a round is under way it asks nothing more
-  (D153), and the page says a check is under way until it ends.
+  (D153), and the panel says a check is under way until it ends.
 
 ```rust
 impl Browser {
-    fn handle_settings(&mut self, id: &str, message: ui::SettingsMessage) {
+    fn handle_settings(&mut self, message: ui::SettingsMessage) {
         use ui::SettingsMessage as M;
-        testlog::event!("settings-message", { "entry": id, "message": format!("{message:?}") });
-        let Some(Running::Settings(page)) = self.running.get_mut(id) else { return };
-        page.notice = Default::default();
+        testlog::event!("settings-message", { "message": format!("{message:?}") });
+        self.settings_notice = Default::default();
         match message {
             M::Ready {} => {
                 #[cfg(feature = "test-hooks")]
-                ready_once(&mut page.ready, &page.view);
-                testlog::event!("settings-ready", { "entry": id });
-                self.read_background(id);
+                ready_once(&mut self.settings_ready, &self.settings_panel);
+                testlog::event!("settings-ready", {});
             }
+            M::Close {} => return self.close_panels(Handover::Button),
             M::Home { address } => match ui::home_setting(&address, wrapper::LOADS_FOLDERS) {
                 Ok(home) => self.change_settings(ui::Settings { home, ..self.ui.settings.clone() }),
-                Err(why) => page.notice = ("home".to_string(), why.reason().to_string()),
+                Err(why) => self.settings_notice = ("home".to_string(), why.reason().to_string()),
             },
             M::Zoom { level } => self.change_settings(ui::Settings { zoom: level, ..self.ui.settings.clone() }),
             M::OptionAsMeta { on } => self.change_settings(ui::Settings { option_as_meta: on, ..self.ui.settings.clone() }),
@@ -2893,7 +3062,11 @@ the event loop as the real chooser's answer is, and logged as
 `folder-chooser` with the state `hook`; once they run out, the real
 chooser shows (the system's dialog can't be scripted through its file
 list from outside; the print dialog's run is the model: the tests see it
-open, and cancel it).
+open, and cancel it). While the real chooser is up (`choosing`, from
+its showing to its answer), the window losing the keyboard to it leaves
+the settings panel open (above); a Choose… while it is up is the
+platform's to skip (`folder-chooser` `skipped`), and the first chooser's
+answer ends it.
 
 ```rust
 impl Browser {
@@ -2906,6 +3079,7 @@ impl Browser {
             send(answer);
             return;
         }
+        self.choosing = true;
         self.container.choose_folder("Choose a Downloads Folder", wrapper::downloads_folder().as_deref(), send);
     }
 }
@@ -2937,13 +3111,14 @@ only if downloads can be written to it and its path can be kept in
 `settings.toml`'s text (`ui::downloads_choice`: a folder the user can't
 write to, a read-only disk, a path not valid UTF-8 are refused), and a
 place with no local path (a network share) is refused; otherwise the
-page says why, and the folder stays as it was. The page's notice is set only
-while the page is open; the chooser may answer after it was closed, and
-then a good folder is still taken, as the user chose it.
+panel says why, and the folder stays as it was. The panel's notice is set
+only while the panel is open; were it closed while the chooser was up, a
+good folder is still taken, as the user chose it.
 
 ```rust
 impl Browser {
     fn folder_chosen(&mut self, choice: ui::FolderChoice) {
+        self.choosing = false;
         let (folder, checked) = match choice {
             ui::FolderChoice::Cancelled => return,
             ui::FolderChoice::NotLocal => (None, Err("it isn't a folder on this computer".to_string())),
@@ -2956,9 +3131,8 @@ impl Browser {
             (Some(folder), Ok(())) => self.change_settings(ui::Settings { downloads: Some(folder), ..self.ui.settings.clone() }),
             (_, checked) => {
                 let why = checked.err().unwrap_or_default();
-                let open = self.settings_page().map(|(id, _)| id.to_string());
-                if let Some(Running::Settings(page)) = open.and_then(|id| self.running.get_mut(&id)) {
-                    page.notice = ("downloads".to_string(), format!("This folder can't take downloads: {why}."));
+                if self.ui.settings_open() {
+                    self.settings_notice = ("downloads".to_string(), format!("This folder can't take downloads: {why}."));
                 }
             }
         }
@@ -2967,26 +3141,28 @@ impl Browser {
 }
 ```
 
-`push_settings` sends the settings page, if one is open, its state
-(`ui::SettingsState`): the settings, the folder downloads go to now
+`push_settings` sends the settings panel its state
+(`ui::SettingsState`), open or closed, as the downloads panel is sent
+its list, so it is current when it opens: the settings, the folder downloads go to now
 (`wrapper::downloads_folder`), the zoom's levels, whether Option as Meta
 is shown (the Mac only), when the block lists last updated (the older of
 the two lists' last good checks, a download or a 304, so the time both
 were known current; none until both have one) and whether a round is
-under way, and the page's notice. While the folder chosen isn't there
+under way, and the panel's notice. While the folder chosen isn't there
 (a drive unplugged since), and nothing else is to be said, the notice
-says so, and where downloads go meanwhile (review round 1): the page
-doesn't only show the system's folder as if it were the choice. It is
-logged as `settings`.
+says so, and where downloads go meanwhile (review round 1): the panel
+doesn't only show the system's folder as if it were the choice. The bar
+is told whether the panel is open, for its button. Both are logged as
+`settings`, with `open`.
 
 ```rust
 impl Browser {
     fn push_settings(&self) {
-        let Some((id, page)) = self.settings_page() else { return };
-        let s = &self.ui.settings;
+        let (s, notice, open) = (&self.ui.settings, &self.settings_notice, self.ui.settings_open());
         let checked: Option<Vec<f64>> = self.lists.checks.iter().map(|c| c.as_ref().and_then(|c| c.checked)).collect();
         let lists_updated = checked.and_then(|c| c.into_iter().reduce(f64::min)).map(|secs| (secs * 1000.0).round());
         let state = ui::SettingsState {
+            open,
             home: s.home.clone(),
             downloads: wrapper::downloads_folder().map(|d| d.display().to_string()).unwrap_or_default(),
             zoom: s.zoom,
@@ -2995,11 +3171,11 @@ impl Browser {
             shows_option_as_meta: ui::SYSTEM == ui::System::Mac,
             lists_updated,
             checking: !matches!(self.lists.stage, Stage::Idle),
-            notice_for: page.notice.0.clone(),
-            notice: page.notice.1.clone(),
+            notice_for: notice.0.clone(),
+            notice: notice.1.clone(),
         };
         let mut state = state;
-        if let Some(chosen) = s.downloads.as_ref().filter(|d| !d.is_dir() && page.notice.1.is_empty()) {
+        if let Some(chosen) = s.downloads.as_ref().filter(|d| !d.is_dir() && notice.1.is_empty()) {
             state.notice_for = "downloads".to_string();
             state.notice = format!(
                 "The folder chosen, {}, isn't there: downloads go to {} until it is.",
@@ -3010,13 +3186,14 @@ impl Browser {
         testlog::event!(
             "settings",
             {
-                "entry": id, "home": state.home, "downloads": state.downloads, "zoom": state.zoom,
+                "open": open, "home": state.home, "downloads": state.downloads, "zoom": state.zoom,
                 "option_as_meta": state.option_as_meta, "lists_updated": state.lists_updated,
                 "checking": state.checking, "notice": state.notice,
             },
         );
         let json = serde_json::to_string(&state).expect("the settings' state serializes");
-        let _ = page.view.evaluate_script(&format!("window.mako && window.mako.update({json});"));
+        let _ = self.settings_panel.evaluate_script(&format!("window.mako && window.mako.update({json});"));
+        let _ = self.bar.evaluate_script(&format!("window.mako && window.mako.settingsOpen({open});"));
     }
 }
 ```
@@ -3028,8 +3205,8 @@ has made the change. The views follow the rows: a page that is gone (closed,
 D41) has its view dropped (`stop`), and its error page, if it showed one
 (D141, "Refused addresses"); the empty view's error page goes once a row
 is selected. A shown page without a view gets one
-now. If it couldn't be built the bar says so, and the next action that
-shows the page tries again.
+now. If it couldn't be built the bar says so (`NOT_OPENED`), and the next
+action that shows the page tries again.
 
 Then the views are arranged, the navigator saved, and the bar and the pane
 told what changed. So every user action is saved at once. Dropping a
@@ -3055,6 +3232,8 @@ rebuilds it, D154), and ends when the page goes or is no longer a web
 page.
 
 ```rust
+const NOT_OPENED: &str = "This page couldn't be opened. Select its row to try again.";
+
 impl Browser {
     fn apply(&mut self) {
         let gone: Vec<String> = self.running.keys().filter(|id| self.ui.rows.page(id).is_none()).cloned().collect();
@@ -3077,11 +3256,10 @@ impl Browser {
                 failed = true;
             }
         }
-        self.ui.forget_closed();
         self.arrange();
         self.save();
         self.push_pane();
-        self.push_bar(if failed { "This page couldn't be opened. Select its row to try again." } else { "" });
+        self.push_bar(if failed { NOT_OPENED } else { "" });
     }
 
     fn stop(&mut self, id: &str) {
@@ -3115,7 +3293,7 @@ impl Browser {
 ## Opening a page's view
 
 `open` starts a page's view, with a new generation, as a web page's, a
-launcher's (D118), a terminal's or the settings page's (D180), as the page's kind says, and makes the `wrapper::ViewSender` every event of the view is
+launcher's (D118) or a terminal's, as the page's kind says, and makes the `wrapper::ViewSender` every event of the view is
 sent through, with the view's key. It returns false if the view couldn't
 be built.
 
@@ -3129,7 +3307,6 @@ impl Browser {
             Kind::Launcher => self.open_launcher(id, gen, &to),
             Kind::Page => self.open_page(id, gen, &to, &page.url),
             Kind::Terminal => self.open_terminal(id, gen, &to),
-            Kind::Settings => self.open_settings_view(id, gen, &to),
         }
     }
 }
@@ -3310,9 +3487,33 @@ impl Browser {
 ### The launcher
 
 The launcher (D118) is one of our own views (`wrapper::build_launcher`), not
-a web page: it loads only its bundled page, and nothing from the network. It
-holds the Terminal button; there is no address field in it, since the bar's
-takes the address (see `Running::focus`). Once its page is ready it is told
+a web page: it loads only its bundled page, and nothing from the network.
+There is no address field in it, since the bar's takes the address (see
+`Running::focus`), as Safari's Start Page leaves it to the bar.
+
+Its page (`assets/launcher/launcher.html`) is laid out as JupyterLab's
+launcher is: under a heading for each kind of thing, a grid of cards, one
+click each. **Start** holds the things it makes, Terminal now, naming the
+shell and the folder it starts in ("zsh in ~"); a kind added later is a card
+there, and none is shown before it is built. **Favorites** holds the starred
+pages (M6 T16), each a card that opens it in the launcher's place, with a
+small control to remove it. A favorite is shown by its title over its
+site; one with no title by its address (its path over its host, a file's
+name over its folder), so no two untitled ones look alike. With none, a dashed outline
+says how one is added. Every card's face is a small picture of what it opens: Terminal's is
+a terminal, in the terminal's own colours, font and cursor; a favorite's is
+a page under a strip standing for the bar, with its site's initial (a
+site's icon is kept only while its page is open, D170, so an initial is
+what every favorite can show). Why this layout: the launcher is where
+anything starts, so the things to start come first and look like what they
+start, and a card's place doesn't depend on which kinds exist or how many
+favorites there are. The cards fill as many columns as the lane has room
+for, from a 600 px window with the rows pane open (one column) to a
+3440 px screen (eight), in a column no wider than 1180 px; every card and remove control is a button, reached
+by Tab in the order seen and pressed by Enter. Greys only, and no
+favorite's order changes here (no dragging).
+
+Once its page is ready it is told
 to load the test hooks' navigation (`ready_once`, a test-hooks build's),
 which it must refuse (D7).
 Its `entry-opened` event names its kind, `launcher`.
@@ -3884,13 +4085,14 @@ page is, when it shows one. The arrangement's log gives the outline's
 place (`outline`). The downloads panel, when shown, is drawn above the
 outline (`draw_outline`). While the downloads panel is open (D172) the
 panel has the keyboard instead, so Escape closes it and Tab reaches its
-controls (logged as `downloads-focus`); a press anywhere outside it closes
-it, and the next arrangement gives the keyboard back, unless it is told
+controls (logged as `downloads-focus`), and so does the settings panel
+while it is open (D198, logged as `settings-focus`); a press anywhere
+outside it closes it, and the next arrangement gives the keyboard back, unless it is told
 not to (`arrange_for`, with `keyboard` false: the press that closed the
 panel was in the bar or the pane, which it gave the keyboard, or Escape
 closed it, which gives it to the Downloads button; see
-`close_panels`). The panel's place is logged with the arrangement
-(`downloads`, none while it is closed). The error pages are placed after the pages
+`close_panels`). The panels' places are logged with the arrangement
+(`downloads`, `settings`, none while closed). The error pages are placed after the pages
 (`place_refusals`), and logged with the arrangement (`errors`: each one
 placed in the window, by the id of the page it is shown for, the empty id
 for the empty view's).
@@ -3934,7 +4136,8 @@ impl Browser {
                 "area": rect_json(Some(a.area)),
                 "pages": a.pages.iter().map(|&r| rect_json(Some(r))).collect::<Vec<_>>(),
                 "dividers": a.dividers.iter().map(|&r| rect_json(Some(r))).collect::<Vec<_>>(),
-                "errors": errors, "downloads": rect_json(a.downloads), "find": rect_json(a.find),
+                "errors": errors, "downloads": rect_json(a.downloads), "settings": rect_json(a.settings),
+                "find": rect_json(a.find),
                 "popup": rect_json(self.shown_popup(&a)),
             },
         );
@@ -3946,6 +4149,11 @@ impl Browser {
         if a.downloads.is_some() {
             wrapper::focus(&self.panel);
             testlog::event!("downloads-focus", {});
+            return;
+        }
+        if a.settings.is_some() {
+            wrapper::focus(&self.settings_panel);
+            testlog::event!("settings-focus", {});
             return;
         }
         if !keyboard {
@@ -3973,9 +4181,10 @@ The bar is always shown, each divider is placed where the layout puts it,
 the first between the first two pages, and one the layout has no place
 for is hidden; the pane is shown where the layout puts it, or hidden if
 the layout has none; and so are the find bar and then the downloads
-panel, each put over every other view as it is shown (`wrapper::raise`),
-since views made later (a new page's, a dialog's panel) lie over them,
-the downloads panel last, over the find bar (`place_bar_and_pane`). Then `place_pages` puts the
+panel and the settings panel, each put over every other view as it is
+shown (`wrapper::raise`), since views made later (a new page's, a
+dialog's panel) lie over them, the panels over the find bar
+(`place_bar_and_pane`). Then `place_pages` puts the
 selected row's pages in their places, in order. Every other running
 view is moved off the window to the left rather than hidden: WebKit
 throttles a hidden page until it all but stops, and hidden pages must keep
@@ -4030,14 +4239,16 @@ impl Browser {
                 let _ = self.finder.set_visible(false);
             }
         }
-        match a.downloads {
-            Some(r) => {
-                wrapper::set_bounds(&self.panel, r);
-                let _ = self.panel.set_visible(true);
-                wrapper::raise(&self.panel);
-            }
-            None => {
-                let _ = self.panel.set_visible(false);
+        for (view, place) in [(&self.panel, a.downloads), (&self.settings_panel, a.settings)] {
+            match place {
+                Some(r) => {
+                    wrapper::set_bounds(view, r);
+                    let _ = view.set_visible(true);
+                    wrapper::raise(view);
+                }
+                None => {
+                    let _ = view.set_visible(false);
+                }
             }
         }
         match a.popup {
@@ -4156,7 +4367,6 @@ impl Browser {
         let (view, gen) = match self.running.get(id) {
             Some(Running::Page(p)) => (&p.view, p.gen),
             Some(Running::Launcher(l)) => (&l.view, l.gen),
-            Some(Running::Settings(s)) => (&s.view, s.gen),
             _ => return,
         };
         let to = wrapper::ViewSender::new(id, gen, self.proxy.clone());
@@ -4191,8 +4401,8 @@ impl Browser {
 ```
 
 `draw_outline` sets the outline for an arrangement, and keeps the
-find bar, the downloads panel and the popup, when they are shown, drawn
-above it (the coordinator's ruling, T3): the outline leaves their places
+find bar, the downloads panel, the settings panel and the popup, when
+they are shown, drawn above it (the coordinator's ruling, T3): the outline leaves their places
 out (`Container::keep_clear`, which Linux's painting needs), and each is
 raised again after the outline is set, in that order, the popup last
 (`wrapper::raise`; each arrangement first tells the container it begins,
@@ -4212,16 +4422,20 @@ impl Browser {
         let outline = self.ui.outline(a, self.active_background());
         self.container.outline(outline);
         let popup = self.shown_popup(a);
-        self.container.keep_clear([a.find, a.downloads, popup]);
+        self.container.keep_clear([a.find, a.downloads, a.settings, popup]);
         if a.find.is_some() {
             wrapper::raise(&self.finder);
-            if a.downloads.is_none() && popup.is_none() && self.ui.find.keyboard() {
+            if a.downloads.is_none() && a.settings.is_none() && popup.is_none() && self.ui.find.keyboard() {
                 wrapper::focus(&self.finder);
             }
         }
         if a.downloads.is_some() {
             wrapper::raise(&self.panel);
             wrapper::focus(&self.panel);
+        }
+        if a.settings.is_some() {
+            wrapper::raise(&self.settings_panel);
+            wrapper::focus(&self.settings_panel);
         }
         if popup.is_some() {
             wrapper::raise(&self.popup);
@@ -4236,8 +4450,13 @@ impl Browser {
 
 Each motion of a drag moves that divider's place in the split
 (`ui::Ui::drag_divider`, the divider named by its place, 0 the leftmost),
-and if it moved, the views are arranged again, which logs `arrange`. The
-split is not saved, so nothing is written (D39).
+the selected row's split, and if it moved, the views are arranged again,
+which logs `arrange`. Nothing is written on a motion: the file holds the
+row's split (`ui.md`, "The file"), but a drag sends its motions and its
+press and nothing at its end, so writing at the end would need a release
+from both wrappers. The split dragged is written with the next save
+instead: the user's next action, a navigation the user started
+committing, quit or a termination signal (under "Saving the navigator").
 
 ```rust
 impl Browser {
@@ -4393,7 +4612,7 @@ impl Browser {
                     return;
                 }
                 self.arrange_for(false);
-                if self.ui.downloads.is_open() || self.ui.popup().is_some() {
+                if self.ui.downloads.is_open() || self.ui.settings_open() || self.ui.popup().is_some() {
                     return;
                 }
                 let _ = if was == KeyboardWas::Bar { self.bar.focus() } else { self.pane.focus() };
@@ -4432,8 +4651,8 @@ whatever is focused (D154). The state reaches the bar's page as a script
 (`update_bar`, below), numbered for the tests (`bar_number`). The test
 log's `address` event gives the shield as `trust`: `"trusted"` or
 `"untrusted"`, the launcher's state (`empty_page`) as `empty`, and
-whether the field holds a refused address as `refused`, and whether the
-settings page is the active viewer as `settings`.
+whether the field holds a refused address as `refused`, and the star's
+state as `starrable` and `starred` (M6 T16).
 
 ```rust
 impl Browser {
@@ -4470,7 +4689,7 @@ impl Browser {
                 "url": state.url, "domain": state.display.domain, "notice": notice, "terminal": state.terminal,
                 "folder": state.folder,
                 "loading": state.loading, "empty": state.empty_page, "refused": state.refused, "seq": seq,
-                "settings": state.settings,
+                "starrable": state.starrable, "starred": state.starred,
                 "trust": if state.trusted { "trusted" } else { "untrusted" },
             },
         );
@@ -4561,20 +4780,106 @@ impl Browser {
 }
 ```
 
+## The favorites
+
+The favorites (M6 T16, `ui.md`, "The favorites") change in two places:
+the star, its menu item and its key (`toggle_favorite`), and a
+launcher's remove control (`handle_launcher`, above). `toggle_favorite`
+stars or unstars what the bar shows, where the bar says the star applies
+(`ui::Ui::toggle_favorite`), and logs it (`favorite`, with the address
+and whether it is starred now). It is the user acting, as Home is, so
+the bar's old notice goes with the state it is sent.
+
+```rust
+impl Browser {
+    fn toggle_favorite(&mut self) {
+        let Some((url, starred)) = self.ui.toggle_favorite() else { return };
+        testlog::event!("favorite", { "url": url, "starred": starred });
+        self.favorites_changed();
+    }
+}
+```
+
+`favorites_changed` follows any change of the list: the file is written
+(`ui::FavoritesFile::save`, as the navigator's is: no timer, an unchanged
+list never rewritten, a failure on standard error, in the test log, and
+the first of a run in the pane), the bar is told its state, so the star
+follows (a launcher's removal of the shown page's favorite empties it),
+and every launcher running is sent the list (`push_launcher`).
+
+```rust
+impl Browser {
+    fn favorites_changed(&mut self) {
+        match self.favorites.save(&self.ui.favorites) {
+            ui::Saved::Unchanged => {}
+            ui::Saved::Written => testlog::event!("favorites-saved", {}),
+            ui::Saved::Failed { error, notice } => {
+                eprintln!("favorites couldn't be saved: {error}");
+                testlog::event!("favorites-save-failed", { "error": error.to_string() });
+                if let Some(notice) = notice {
+                    self.ui.set_pane_notice(notice);
+                    self.push_pane();
+                }
+            }
+        }
+        self.push_bar("");
+        let launchers: Vec<String> =
+            self.running.iter().filter(|(_, r)| matches!(r, Running::Launcher(_))).map(|(id, _)| id.clone()).collect();
+        for id in launchers {
+            self.push_launcher(&id);
+        }
+    }
+}
+```
+
+`push_launcher` sends one launcher its state (`ui::Ui::launcher`), which
+its page shows (`window.mako.update`, in
+`assets/launcher/launcher.html`), and logs it (`launcher-state`, with the
+page's id, the list, the shell and the folder). The shell and the folder
+are the ones a terminal made now would have: the test hooks' shell where
+one is named (`test_shell`, its program), otherwise the default shell
+(`viewer::default_shell`), and the folder it starts in
+(`viewer::start_folder`, shown as the bar shows it). It is strings only,
+so it always serializes.
+
+```rust
+impl Browser {
+    fn push_launcher(&self, id: &str) {
+        let Some(Running::Launcher(l)) = self.running.get(id) else { return };
+        let program = test_shell().and_then(|p| p.split(' ').next().map(str::to_string)).unwrap_or_else(viewer::default_shell);
+        let folder = viewer::start_folder().map(|f| ui::folder_shown(&f, dirs::home_dir().as_deref())).unwrap_or_default();
+        let state = self.ui.launcher(&ui::shell_shown(&program), &folder);
+        testlog::event!("launcher-state", {
+            "entry": id, "favorites": state.favorites, "shell": state.shell, "folder": state.folder
+        });
+        let json = serde_json::to_string(&state).expect("the launcher's state serializes");
+        let _ = l.view.evaluate_script(&format!("window.mako && window.mako.update({json});"));
+    }
+}
+```
+
 ## Saving the navigator
 
 The navigator is saved to its file (`ui::NavigatorFile::save`), and the
 browser uses no timer to save it (D58). `save` is called right after each of
-the user's actions (`apply`), when a navigation the user started commits, at
-quit and on a termination signal. A change a page makes by itself (its
+the user's actions (`apply`), after a click that moves the focus
+(`clicked`), a zoom (`zoom`) and opening or closing the pane
+(`toggle_pane`), when a navigation the user started commits, at quit and
+on a termination signal. Each save first takes the window's frame
+(`frame`, kept as it was while the window is full screen, maximized or
+minimized), so a window moved or resized is written with the next save,
+at quit at the latest. A change a page makes by itself (its
 address, its title) only changes the rows in memory, so it is written with
-the next save. An unchanged navigator is never rewritten. A write that
+the next save, and so is a divider's drag (under "Dragging a divider"). An unchanged navigator is never rewritten. A write that
 fails is reported on standard error and in the test log, and the first
 failure of a run in the pane.
 
 ```rust
 impl Browser {
     fn save(&mut self) {
+        if let Some(f) = frame(&self.window) {
+            self.ui.rows.set_frame(f);
+        }
         match self.file.save(&self.ui.rows) {
             ui::Saved::Unchanged => {}
             ui::Saved::Written => testlog::event!("navigator-saved", {}),
@@ -4622,8 +4927,8 @@ other row waits unloaded until it is selected, as any row without a view
 does. Every web view goes together, so a pop-up and its opener, which
 share a web process, both go. A new page's view built and not yet given a
 row (`born`) is given its row first (`take_born`), so that it is ended
-too. Our own views (the bar, the pane, the downloads panel, the popup,
-the find bar, the launcher, a terminal, the settings page) are left as
+too. Our own views (the bar, the pane, the downloads panel, the settings
+panel, the popup, the find bar, the launcher, a terminal) are left as
 they are, and so is a download under way: it isn't a page's. The
 shield changes only when the user clicks it: there is no hold, and it is
 never greyed out, whatever is focused.
@@ -5390,7 +5695,7 @@ impl Browser {
 ```
 
 `handle_lists` passes each step of a round to its handler, and then the
-settings page, if open, is sent its state, which shows whether a round is
+settings panel is sent its state, which shows whether a round is
 under way and when the lists last updated (D180, "The settings"): so it
 follows each answer as it comes, with no timer.
 
@@ -6149,7 +6454,8 @@ struct Hooks {
 `Hooks::start` is called once the browser has launched, and runs the hooks
 that act at start:
 
-- `MAKO_START_URL`: an address loaded at start, as if typed into the bar.
+- `MAKO_START_URL` is not read here: it is opened at launch, before the
+  restored row's views are built (`start_address`, below).
 - `MAKO_TEST_CHROME_NAV` is not read here: each of our views is told to load
   it as its page is ready, or a terminal's as it is built (`chrome_nav`,
   under "Our views' navigation").
@@ -6171,9 +6477,6 @@ because tao's GTK loop doesn't honour the deadline by itself (see
 #[cfg(feature = "test-hooks")]
 impl Hooks {
     fn start(browser: &mut Browser) -> Hooks {
-        if let Ok(start) = std::env::var("MAKO_START_URL") {
-            browser.handle_chrome(ChromeMessage::Navigate { input: start });
-        }
         listen_for_steps(browser.proxy.clone());
         let exit_at = std::env::var("MAKO_EXIT_AFTER_MS")
             .ok()
@@ -6234,6 +6537,23 @@ impl Hooks {
 
     fn pass(&mut self, _browser: &mut Browser) -> ControlFlow {
         ControlFlow::Wait
+    }
+}
+```
+
+`start_address` opens `MAKO_START_URL`, if it is set, as if typed into
+the bar with nothing selected: in a new row of its own, selected
+(`ui::Navigator::select_none`, then `navigate_typed`), as it did before a
+relaunch restored the selection, so a scenario's start address never
+lands in the row the file selected. It runs in `launch`, before the
+restored row's views are built, so they are never built for nothing.
+
+```rust
+#[cfg(feature = "test-hooks")]
+fn start_address(browser: &mut Browser) {
+    if let Ok(start) = std::env::var("MAKO_START_URL") {
+        browser.ui.rows.select_none();
+        browser.handle_chrome(ChromeMessage::Navigate { input: start });
     }
 }
 ```
@@ -6323,11 +6643,12 @@ message goes through. The targets are:
 - `wake`: a wake from sleep, sent to the event loop exactly as the
   system's wake is (`AppEvent::Wake`, see "Lifecycle triggers"), so every
   registered check runs once. Its message is ignored.
-- `settings`: a message as if from the settings page (D180), validated
-  as its own are (`ui::parse_settings`), for the settings page open;
-  with none open it does nothing.
-- `settings-rects`: logs where the settings page's elements are
-  (`log_rects`), in its own coordinates; with none open, nothing.
+- `settings`: a message as if from the settings panel (D198), validated
+  as its own are (`ui::parse_settings`), open or closed, as a message
+  from its page is.
+- `settings-rects`: logs where the settings panel's elements are, in the
+  window's coordinates, as `downloads-rects` does the downloads panel's;
+  closed, its elements are logged where its page has them.
 - `full-screen-asked`: the page the message names is handled as having
   asked for full screen (`full_screen_changed` with `Asked`), as macOS's
   full-screen watch reports it; Linux never does, so this is how its
@@ -6408,15 +6729,14 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
             let _ = browser.proxy.send_event(AppEvent::Wake);
         }
         "settings" => {
-            let open = browser.settings_page().map(|(id, _)| id.to_string());
-            if let (Some(id), Some(m)) = (open, ui::parse_settings(&raw)) {
-                browser.handle_settings(&id, m);
+            if let Some(m) = ui::parse_settings(&raw) {
+                browser.handle_settings(m);
             }
         }
         "settings-rects" => {
-            if let Some((_, view)) = browser.settings_page() {
-                log_rects(&view.view, "settings-rects", message.as_str().unwrap_or("").to_string(), None);
-            }
+            let (w, h) = size(&browser.window);
+            let at = browser.ui.layout(w, h).settings;
+            log_rects(&browser.settings_panel, "settings-rects", message.as_str().unwrap_or("").to_string(), at);
         }
         "full-screen-asked" => {
             if let Some(id) = message.as_str() {
@@ -6493,7 +6813,7 @@ fn run_live_step(browser: &mut Browser, target: &str, message: serde_json::Value
 
 `log_rects` logs where one of our own views' elements are (the pane's for
 `pane-rects`, the bar's for `bar-rects`, the downloads panel's for
-`downloads-rects`, the settings page's for `settings-rects`, the event
+`downloads-rects`, the settings panel's for `settings-rects`, the event
 named as the step), with
 the message as a label the tests can wait for, each rectangle in the
 view's own coordinates, or in the window's with the view's place `at`
@@ -6514,7 +6834,7 @@ disabled control (`disabled`, the notice icon's state, D141), whether it
 has the page's keyboard focus (`focused`), whether it is a checked box
 (`checked`, Clear Browsing Data…'s choices, D180), and for an element the page
 marks `data-mako-text` (the notice panel's text, its live region) its text,
-for a text field its text (`value`, the settings page's Home field as
+for a text field its text (`value`, the settings panel's Home field as
 the user types, T9b review round 1),
 and its computed `outline-style` (`ring`), which is `solid` where our
 pages draw the keyboard's focus ring (the engine's own ring is `auto`).
@@ -6576,7 +6896,10 @@ The `ui-rects` step (below) reads each view's elements with a script of
 the browser's own, not the view's page's (`RECTS`): each element the page
 names, by its `data-mako` or as `<tag>#<id>`, its rectangle as
 `[x, y, width, height]`, whether it can be seen, and its `aria-current`,
-as `log_rects` reads them.
+as `log_rects` reads them; its `tabindex`, if it sets one; and its name
+as the page gives it (`name`): its `aria-label`, or else its text outside
+any child marked `aria-hidden`, which is what a screen reader reads for
+the launcher's cards.
 
 ```rust
 #[cfg(feature = "test-hooks")]
@@ -6584,14 +6907,18 @@ const RECTS: &str = "[...document.querySelectorAll('[data-mako], [id]')].map((el
     const r = el.getBoundingClientRect(); \
     const seen = r.width > 0 && r.height > 0 \
         && el.checkVisibility({ opacityProperty: true, visibilityProperty: true }); \
+    const shown = [...el.childNodes].filter((n) => !(n.nodeType === 1 && n.getAttribute('aria-hidden') === 'true')); \
     return { mako: el.dataset.mako || el.tagName.toLowerCase() + '#' + el.id, rect: [r.x, r.y, r.width, r.height], \
-             visible: seen, current: el.getAttribute('aria-current') }; })";
+             visible: seen, current: el.getAttribute('aria-current'), tabindex: el.getAttribute('tabindex'), \
+             name: el.getAttribute('aria-label') || shown.map((n) => n.textContent.trim()).filter(Boolean).join(' ') }; })";
 ```
 
 `ui-rects` logs these for each of our own views on screen at once (D118):
 the bar, the pane while it is open, the downloads panel while it is open
-(D172), the popup while it is open (D180), and each launcher shown in the selected
-row, each named (`bar`, `pane`, `downloads`, `popup`, `launcher`) and its elements placed in the
+(D172), the settings panel while it is open (D198), the popup while it is
+open (D180), and each launcher shown in the selected row, each named
+(`bar`, `pane`, `downloads`, `settings`, `popup`, `launcher`) and its
+elements placed in the
 window's coordinates, the view's place from the layout added to each
 element's rectangle. It logs one `ui-rects` event, with the label, once
 every view asked has answered. A view that isn't on screen (the closed
@@ -6618,6 +6945,9 @@ fn log_ui_rects(browser: &mut Browser, label: String) {
     }
     if let Some(r) = a.downloads.filter(|_| browser.panel_ready) {
         asked.push(("downloads", &browser.panel, r));
+    }
+    if let Some(r) = a.settings.filter(|_| browser.settings_ready) {
+        asked.push(("settings", &browser.settings_panel, r));
     }
     if let Some(r) = browser.shown_popup(&a).filter(|_| browser.popup_ready) {
         asked.push(("popup", &browser.popup, r));
@@ -6665,8 +6995,7 @@ document has the focus (`document.hasFocus()`, which is what WebKit draws
 a page's caret by), and for a terminal whether xterm.js has the keyboard
 (`term`, its `focus` class) and how its block caret is drawn (`block`
 solid, `outline` hollow). As for `ui-rects`, only a view whose page can
-answer is asked: the bar and the pane once ready, a launcher or the
-settings page once ready,
+answer is asked: the bar and the pane once ready, a launcher once ready,
 a terminal once its page is ready, and a web page or an error page once
 it has an address committed; the event is logged once every view asked
 has answered.
@@ -6690,7 +7019,6 @@ fn log_focus_probe(browser: &Browser, label: String) {
         let ready = match running {
             Running::Page(p) => !wrapper::current_url(&p.view).is_empty(),
             Running::Launcher(l) => l.ready,
-            Running::Settings(s) => s.ready,
             Running::Terminal(t) => t.session.is_ready(),
         };
         views.push((id.clone(), running.view(), ready));
@@ -6809,8 +7137,8 @@ views (the bar, the pane, a launcher, or a terminal as it is built) to load
 it, which the view must refuse (D7), so the tests can check that each
 refuses to leave its page. Without the hook, nothing is loaded.
 
-The bar, the pane, the downloads panel, the popup, a launcher and the
-settings page are told once their page has said it is ready (`ready_once`), the first time it does, which also records that it is.
+The bar, the pane, the downloads panel, the settings panel, the popup
+and a launcher are told once their page has said it is ready (`ready_once`), the first time it does, which also records that it is.
 Told before, the view would start the refused load in place of its own
 page's, which then never loads: the view would refuse and stay blank, and
 the launcher's button would never show. Being ready matters to the test

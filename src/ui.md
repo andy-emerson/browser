@@ -9,9 +9,10 @@ window and no web view, so all of it is tested directly (`ui.tests.md`), and
 What the user does arrives in main as an event, and main asks this part
 what it means:
 
-1. **The navigator** is the list of rows in the menu pane and the rules for
-   changing it: which row is selected, which of its pages has the focus,
-   and how rows are made, rearranged and closed. Main calls its operations and
+1. **The navigator** is the list of rows and sections in the menu pane and
+   the rules for changing it: which row is selected, which of its pages has
+   the focus, each row's split, and how rows and sections are made,
+   rearranged and closed. Main calls its operations and
    builds and places the views from what it then holds.
 2. **The address field** goes both ways. Text the user typed is shaped
    into a URL to load (`normalize_input`), and the URL the engine reports is
@@ -21,39 +22,44 @@ what it means:
    (`arrange`), and turns a drag of a divider into its new place
    (`edge_at`).
 4. **The messages** from the browser's own views (the navigation bar, the
-   rows pane, the launcher, the downloads panel, the popup, the find bar,
-   the settings page and the error page) are parsed into a closed set
+   rows pane, the launcher, the downloads panel, the settings panel, the
+   popup, the find bar and the error page) are parsed into a closed set
    before main acts on them (`parse`, `parse_pane`, `parse_launcher`,
    `parse_downloads`, `parse_popup`, `parse_find`, `parse_settings`,
    `parse_error_page`). A terminal's messages are the viewer's
    (`viewer.md`), read the same way.
 5. **The state sent back** to the bar and the pane is what they display
    (`ChromeState`, `PaneState`). `Ui` holds the rows with the rest of what
-   the user controls (the pane, the dividers' split, the pane's notice, the
-   downloads list) and computes the layout and that state from it.
+   the user controls (the pane, the pane's notice, the downloads list) and computes the layout and that state from it.
    **The downloads list** (`DownloadList`) is this run's downloads, as the
    engine reports them, kept in memory only (D104).
 6. **The user's navigation** is marked on each content view
    (`ViewNavigator`), so that main saves the navigator when a navigation the
    user started commits (D58).
-7. **The file** is `navigator.toml`, which the rows are saved in and read
-   back from (`to_toml`, `from_toml`), and which `NavigatorFile` reads at
-   launch, sets aside when damaged, and writes when the rows change.
+7. **The file** is `navigator.toml`, which the navigator is saved in and
+   read back from (`to_toml`, `from_toml`): the rows, the sections, the
+   selection, the focus, the splits, the pages' zoom, the pane and the
+   window's frame. `NavigatorFile` reads it at
+   launch, sets it aside when damaged, and writes it when what it holds
+   changes.
 8. **The history** is `history.toml`, where trusted visits are appended
    (`History`, D168).
-9. **The settings** are `settings.toml`, what the user set on the
-   settings page (`Settings`, `SettingsFile`, D180).
-10. **The keys** (D166, D180) are which command each key is on each
-   system, which a page may never take, where a key goes by what holds
-   the keyboard, the menus that carry them on each system (the Mac's
+9. **The settings** are `settings.toml`, what the user set in the
+   settings panel (`Settings`, `SettingsFile`, D180, D198).
+10. **The favorites** are `favorites.toml`, the pages the user starred
+   with the bar's star, which the launcher lists (`Favorites`,
+   `FavoritesFile`, M6 T16).
+11. **The keys** (D166, D180) are which command each key is on each
+   system, which a page may never take, the way out of a terminal on
+   Linux, where a key goes by what holds the keyboard, the menus that carry them on each system (the Mac's
    menu bar, its app menu's `APP_MENU` included, Linux's ☰ menu), how each system writes a key, the Keyboard
    Shortcuts window's lists, and the view that shows the ☰ menu and the
-   panels it opens (`Command`, `route`, `menus`, `key_label`,
+   panels it opens (`Command`, `way_out`, `routed`, `menus`, `key_label`,
    `shortcuts`, `Popup`).
-11. **Find, zoom and printing** (D139) are the zoom's steps and each
+12. **Find, zoom and printing** (D139) are the zoom's steps and each
     page's level, and the find bar's state, place and messages
     (`ZOOM_LEVELS`, `FindBar`, `FindAnswer`, `find_bar`, `FindMessage`).
-12. **The clock** is the one place the browser reads the time: the
+13. **The clock** is the one place the browser reads the time: the
     wall-clock stamps for file names, visits and the test log (`Clock`).
 
 Trust is one switch for the whole open web (D154), which main holds and
@@ -65,17 +71,28 @@ The sections below follow that order.
 
 The navigator is the list in the menu pane: rows, in the user's order, each
 holding one, two or three pages, a page being a web page, a terminal or the
-launcher (D37, D177). This section is that list as data, together with the
-rules for which row is selected, which of its pages has the focus, and how
-the user rearranges it. It holds no views.
+launcher (D37, D177), and sections, named groups of rows that can be
+collapsed (M6, as the Human ruled it on 2026-11-24). This section is that
+list as data, together with the rules for which row is selected, which of
+its pages has the focus, and how the user rearranges it. It holds no views.
 
 The rules it implements:
 
+- **The list.** The list holds items, in order: a row of its own (a loose
+  row) or a section. A section has a name and its rows, in order, none or
+  more, and is open or collapsed. Rows don't have to be in a section, and
+  a section holds rows only, never another section.
 - **Rows.** A row holds one to three pages (`MAX_PAGES`), never none and
   never more. Its pages are in order, and first in the row is leftmost on
-  screen (D37, D177).
-- **Selection.** At most one row is selected and shown. A new navigator, and
-  one loaded from the file, has none selected: the empty view (D54).
+  screen (D37, D177). A row keeps the places of its dividers, the split of
+  its pages (`dividers`), until its pages change.
+- **Selection.** At most one row is selected and shown. A new navigator has
+  none selected: the empty view (D54). One read from the file has the
+  file's selection and focus, so a relaunch shows what was shown at quit
+  (D54 as the Human's ruling of 2026-11-24 changed it: nothing changes
+  over a restart but the pages reloading); with no selection in the file,
+  or one naming a row that isn't there, it has none, and the empty view
+  shows.
 - **Focus.** The focus is a place in the selected row, the page clicked
   last; a click past the row's last page focuses the last, so a single
   page is the whole row and its focus is the first place. Selecting
@@ -83,53 +100,59 @@ The rules it implements:
   selected row, or into it, takes the focus (D179). A page leaving the
   selected row, by a move or a close, leaves the focus on its page if
   that is still there, and otherwise on the page now at its place, or on
-  the last. The focus is runtime state only and is never saved (D38).
-- **New.** New makes a launcher in a new row after the last top-level row,
-  selects it, and focuses it (D118). The launcher is a page of the
+  the last. The focus is saved with the selection (D38 as M6 changed it).
+- **New.** New makes a launcher in a new loose row after the last loose
+  row, selects it, and focuses it (D118). The launcher is a page of the
   launcher's kind, with no address; from it the user makes the row a terminal, or types an address in
   the bar, which makes it that web page. Either keeps the page's id.
 - **A typed URL.** With a row selected, a typed URL navigates the focused
   page, even a terminal, which then becomes a web page (D42). With none
   selected, it makes a new page row as New does, selected and focused.
-- **Rearranging.** A row can be moved to another place in the list. A page
-  can be moved to another place in its own row (D178), into another row
-  with room, at a place in it, or out of its row into a new row of its own
-  at a place in the list, leaving its old row either way (D179). Moving a
-  page into a row works only within a folder until folders are managed
-  (G15).
+- **Rearranging.** A row can be moved to another place in the list, into a
+  section or out of one. A page can be moved to another place in its own
+  row (D178), into any other row with room, at a place in it, or out of
+  its row into a new row of its own, leaving its old row either way
+  (D179); rows in sections take part like any other. A section can be
+  moved, renamed, collapsed or opened, and deleted.
+- **Deleting a section** keeps its rows: they become loose rows where the
+  section was, in its order, as Arc and Safari keep the tabs of a folder
+  or tab group that is removed. Nothing is closed.
 - **Closing.** Closing removes a page. A row left empty disappears (D41).
   If it was the selected row, a neighbouring row is selected, as tabs do:
-  the next row, or the previous if it was the last; the empty view shows
-  only when no rows are left (D54). A new page from a page that closes
+  the next row, or the previous if it was the last, among the rows Next
+  row walks from it: a row closed inside a collapsed section may select
+  its neighbour there, which the pane doesn't draw, as Next row does from
+  inside one, but a row elsewhere never selects into one. With no such
+  row left the empty view shows (D54), even if rows are left in other
+  collapsed sections. A new page from a page that closes
   itself selects its opener's row instead, if the opener is still there
   (M5's Q27, as the Human ruled it).
-- **Ids.** Every page and every row has an id unique among the current rows.
-  A new id never repeats one already present.
-- **Titles and URLs** come from web pages, so they are bounded before they
-  are kept.
+- **Next and previous row** walk the rows in the list's order, those in
+  sections included, and pass over the rows of a collapsed section unless
+  the selected row is in it, as a collapsed tab group's tabs are.
+  Choosing a neighbour on a close walks the same way.
+- **Ids.** Every page, row and section has an id unique among them. A new
+  id never repeats one already present.
+- **Titles, URLs and names** come from web pages or from the user, so they
+  are bounded before they are kept.
 
 An operation given an id it doesn't know changes nothing and reports false.
 
-### Pages and rows
+### Pages, rows and sections
 
-Pages and rows are saved in the file as they are, so they derive serde's
-traits.
+Pages, rows and sections are saved in the file as they are, so they derive
+serde's traits.
 
 ```rust
 use serde::{Deserialize, Serialize};
 ```
 
-A page is a web page, a terminal, a launcher or the settings page. In the
-file, the kind is written in lower case.
-
-The settings page (D180, M5 part 2 T9b) is one of the browser's own pages,
-shown as a viewer in a row of its own, as Chrome and Firefox show their
-settings in a tab (Safari's Settings window isn't Mako's one-window way).
-It is never written to the file: it is kept only while open, as the
-pages' zoom is, so a relaunch doesn't bring it back, and a file that holds
-one anyway (written by hand) has it left out as it is read
-(`without_settings`, under "The file"). So the kind adds no format
-version: no file ever holds it.
+A page is a web page, a terminal or a launcher. In the file, the kind is
+written in lower case. Settings are not a page: they are a panel from the
+bar (D198, `main.md`, "The settings"). A file that holds a page of the
+kind `settings`, the settings page that was once shown in a row (D188),
+which no build wrote but a hand-written file may hold, is read without it
+(`without_settings`, under "The file").
 
 The launcher New opens (D118) is a kind of its own, as a terminal is, and
 nothing else is the launcher: a launcher is a page with no address, but a
@@ -138,16 +161,9 @@ page with no address is not a launcher (UB-P1, as the Human ruled it on
 which WebKitGTK hands over with an empty URL) is a web page from the
 start. Main shows our own view for a launcher, not a web page (`main.md`,
 "The launcher"); choosing in it makes the page a web page or a terminal,
-keeping its id.
-
-This changed the file's format, to version 3 (see "The file"): a launcher
-is written `kind = "launcher"`. Before, in versions 1 and 2, a launcher
-was written as a web page with no address (`kind = "page"`, `url = ""`),
-so a file written then still reads its launchers back as launchers
-(`old_launchers`, under "Checks beyond the format"). From version 3 on, a
-web page with no address stays a web page. A browser built before the
-change refuses a version-3 file as a format version it doesn't know, and
-keeps the file aside (D31).
+keeping its id. Files from before version 3 held a launcher as a web page
+with no address, and are read with their launchers as launchers
+(`old_launchers`, under "The file").
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -156,7 +172,6 @@ pub enum Kind {
     Page,
     Terminal,
     Launcher,
-    Settings,
 }
 ```
 
@@ -169,18 +184,26 @@ moves of a page name, is counted from 0, the leftmost.
 pub const MAX_PAGES: usize = 3;
 ```
 
-A page has an id, a title, a URL and its kind. Every field is required in
-the file, and a key the format doesn't define makes the file damaged
-(`deny_unknown_fields`).
+A page has an id, a title, a URL, its kind, and its zoom level where the
+user zoomed it away from the default (`zoom`, under "Zoom"), which only a
+web page holds. Every field but the zoom is required in the file, and a
+key the format doesn't define makes the file damaged
+(`deny_unknown_fields`). A page at the default has no zoom, and the file
+leaves it out, so a page saved by a build before zoom was saved reads at
+the default. A page whose kind changes in its place (Home, the launcher's
+Terminal button) is made anew, with no zoom; one whose address the user
+types keeps it, as the page it is.
 
 ```rust
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Page {
     pub id: String,
     pub title: String,
     pub url: String,
     pub kind: Kind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zoom: Option<f64>,
 }
 ```
 
@@ -194,31 +217,48 @@ impl Page {
 }
 ```
 
-A row has an id, its folder (a folder's name, or empty for the top level),
-and its pages, in order, the first leftmost. The pages are a list, so the
-type no longer keeps a row from being empty or holding more than three:
-the operations below keep it, by never adding a page to a full row and
-by removing a row its last page leaves, and a file whose row holds none or
-more than three is refused (`check_rows`, under "The file"). In the file
-the list is written as one `[[row.page]]` table per page, in order.
+A row has an id, its dividers and its pages, in order, the first leftmost.
+The pages are a list, so the type doesn't keep a row from being empty or
+holding more than three: the operations below keep it, by never adding a
+page to a full row and by removing a row its last page leaves, and a file
+whose row holds none or more than three is refused (`check_rows`, under
+"The file"). In the file the list is written as one `page` table per
+page, in order.
+
+`dividers` is the row's split, as `Content::Split` lays it out: each
+divider's place, left to right, as its share of the width the pages
+share, one fewer than the pages. Empty is the even split (D39, D177), and
+is left out of the file. A drag of a divider sets it (`set_split`), and any
+change to the row's pages (one joining, leaving, or moving within it)
+evens it again, since a split is the shares of the pages it was dragged
+for; a page changing its kind or address in its place keeps it. `split`
+is the split to lay out: the dividers, or the even split while there are
+none.
 
 ```rust
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Row {
     pub id: String,
-    pub folder: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dividers: Vec<f64>,
     #[serde(rename = "page")]
     pub pages: Vec<Page>,
 }
 ```
 
-`ids` gives every id a row holds, its own first, which the id count in
-`from_rows` and the file's id check go through, so neither can forget a
-page; `place_of` is a page's place in the row, if it is there.
+`lone` is a new row of one page, evenly split. `ids` gives every id a row
+holds, its own first, which the id count in `from_items` and the file's id
+checks go through, so neither can forget a page; `place_of` is a page's
+place in the row, if it is there. `insert_page` and `remove_page` are the
+two changes to a row's pages, and both even its split.
 
 ```rust
 impl Row {
+    fn lone(id: String, page: Page) -> Row {
+        Row { id, dividers: Vec::new(), pages: vec![page] }
+    }
+
     fn ids(&self) -> impl Iterator<Item = &String> {
         std::iter::once(&self.id).chain(self.pages.iter().map(|p| &p.id))
     }
@@ -226,38 +266,121 @@ impl Row {
     fn place_of(&self, page: &str) -> Option<usize> {
         self.pages.iter().position(|p| p.id == page)
     }
+
+    pub fn split(&self) -> Vec<f64> {
+        if self.dividers.len() + 1 == self.pages.len() { self.dividers.clone() } else { equal_edges(self.pages.len()) }
+    }
+
+    fn insert_page(&mut self, at: usize, page: Page) -> usize {
+        let at = at.min(self.pages.len());
+        self.pages.insert(at, page);
+        self.dividers.clear();
+        at
+    }
+
+    fn remove_page(&mut self, at: usize) -> Page {
+        self.dividers.clear();
+        self.pages.remove(at)
+    }
+}
+```
+
+A section has an id, a name, whether it is collapsed, and its rows, in
+order, none or more. Its name is free text, bounded as a title is
+(`bounded_name`); two sections may have the same name, since their ids
+tell them apart. In the file its rows are written as one `row` table each,
+in order, a row's shape as a loose row's.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Section {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub collapsed: bool,
+    #[serde(default, rename = "row")]
+    pub rows: Vec<Row>,
+}
+```
+
+An item of the list is a loose row or a section; in the file each is an
+`item` table whose `kind` says which. `rows` is the rows it holds: a loose
+row is itself, a section its rows. `ids` gives every id it holds, a
+section's own first.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Item {
+    Row(Row),
+    Section(Section),
+}
+
+impl Item {
+    pub fn id(&self) -> &str {
+        match self {
+            Item::Row(r) => &r.id,
+            Item::Section(s) => &s.id,
+        }
+    }
+
+    pub fn rows(&self) -> &[Row] {
+        match self {
+            Item::Row(r) => std::slice::from_ref(r),
+            Item::Section(s) => &s.rows,
+        }
+    }
+
+    fn rows_mut(&mut self) -> &mut [Row] {
+        match self {
+            Item::Row(r) => std::slice::from_mut(r),
+            Item::Section(s) => &mut s.rows,
+        }
+    }
+
+    fn ids(&self) -> impl Iterator<Item = &String> {
+        let own = match self {
+            Item::Section(s) => Some(&s.id),
+            Item::Row(_) => None,
+        };
+        own.into_iter().chain(self.rows().iter().flat_map(Row::ids))
+    }
 }
 ```
 
 ### The navigator itself
 
-The navigator holds the rows, the selected row's id with the place that has
-the focus, and where new ids come from (`Ids`). The rows are kept in the
-one order the pane shows them (PN19): the top-level rows first, then each
-folder's rows together, the folders in the order each first appears. The
-pane draws the list in that order and works out where a drag drops from
-it, so the two can't disagree. The operations that add rows keep it: a new
-top-level row goes after the last top-level row, and a new row beside
-another (opened by a page, dropped on the launcher) is in that row's
-folder, and so is a page's new row when it leaves a row (`move_out`). A
-move of a row, or of a page out into a new row, keeps it when its place
-is among its own folder's rows, which is the only place the pane offers
-(`target`, in `pane.html`); `move_row` and `move_out` themselves don't
-check. The selection and the focus are one
-`Option`, so with nothing selected there is no focus to go stale.
+The navigator holds the items, the selected row's id with the place that
+has the focus, what the file keeps of the window (`pane` and `frame`,
+below), and where new ids come from (`Ids`). The items are kept in the one order the
+pane shows them (PN19), a section's rows right after it, so the pane draws
+the list in that order and works out where a drag drops from it, and the
+two can't disagree. The selection and the focus are one `Option`, so with
+nothing selected there is no focus to go stale.
+
+`pane` is whether the menu pane is open, and `frame` the window's place
+and size (`Frame`, under "The window's frame"), if one is known: neither
+is the list's, but the file keeps them with it so that a relaunch opens
+the window as it was (the Human's ruling of 2026-11-24), and keeping them
+here keeps one file and one save. `Ui` opens and closes the pane through
+`set_pane`; main sets the frame as it saves (`set_frame`) and reads it as
+it opens the window. A new navigator has the pane closed and no frame.
+
 `openers` names, for each new page from a page (`open_after`), the page
 that opened it, so that its row can be selected when it closes itself
-(`close_itself`); like the focus, it is runtime state only, never saved,
-and so is `reopenable`, the pages the user closed that Reopen closed row
-can bring back (under "The keys' operations").
-The fields are private, so every change goes through the operations below
-and their rules.
+(`close_itself`); it is runtime state only, never saved, and so is
+`reopenable`, the pages the user closed that Reopen closed row can bring
+back (under "The keys' operations"). The fields are private, so every
+change goes through the operations below and their rules.
 
 ```rust
 #[derive(Debug)]
 pub struct Navigator {
-    rows: Vec<Row>,
+    items: Vec<Item>,
     selected: Option<(String, usize)>,
+    pane: bool,
+    frame: Option<Frame>,
     openers: std::collections::HashMap<String, String>,
     reopenable: Vec<ClosedPage>,
     next: Ids,
@@ -284,78 +407,78 @@ impl Ids {
 }
 ```
 
-A navigator is made empty, or from rows (as the file is read), with nothing
-selected either way. Rows given in another order (a file written by hand,
-G15, or by a build before this order) are put in the navigator's order
-(`grouped`), each folder's rows in the order given, so every navigator is
-in it however it was made. `next` starts above the highest number among the ids of
-the form `valid_id` accepts, so no new id repeats a present one; ids of
-other forms can't collide with it.
+A navigator is made empty, from loose rows, or from items (as the file is
+read), with nothing selected either way. `next` starts above the highest
+number among the ids of the form `valid_id` accepts, sections' included,
+so no new id repeats a present one; ids of other forms can't collide with
+it.
 
 ```rust
 impl Navigator {
     // Not `Default`: nothing uses one, and a derived one would start ids at 0.
     #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
-        Navigator::from_rows(Vec::new())
+        Navigator::from_items(Vec::new())
     }
 
     pub fn from_rows(rows: Vec<Row>) -> Self {
-        let next = rows
+        Navigator::from_items(rows.into_iter().map(Item::Row).collect())
+    }
+
+    pub fn from_items(items: Vec<Item>) -> Self {
+        let next = items
             .iter()
-            .flat_map(Row::ids)
+            .flat_map(Item::ids)
             .filter(|id| valid_id(id))
             .filter_map(|id| id[1..].parse::<u64>().ok())
             .max()
             .map_or(1, |n| n + 1);
         Navigator {
-            rows: grouped(rows),
+            items,
             selected: None,
+            pane: false,
+            frame: None,
             openers: std::collections::HashMap::new(),
             reopenable: Vec::new(),
             next: Ids(std::rc::Rc::new(std::cell::Cell::new(next))),
         }
     }
-}
-```
 
-`grouped` puts rows in the navigator's order, keeping the order given within
-each folder: each row goes in where a new row of its folder would (`place`),
-after the last row of its folder so far.
-
-```rust
-fn grouped(rows: Vec<Row>) -> Vec<Row> {
-    let mut out: Vec<Row> = Vec::with_capacity(rows.len());
-    for r in rows {
-        out.insert(place(&out, &r.folder), r);
+    pub fn pane(&self) -> bool {
+        self.pane
     }
-    out
-}
-```
 
-`place` is where a new row of `folder` goes in `rows`, keeping the order:
-right after the folder's last row, or, for a folder with no rows yet, first
-if it is the top level and last otherwise.
+    pub fn set_pane(&mut self, open: bool) {
+        self.pane = open;
+    }
 
-```rust
-fn place(rows: &[Row], folder: &str) -> usize {
-    match rows.iter().rposition(|r| r.folder == folder) {
-        Some(i) => i + 1,
-        None if folder.is_empty() => 0,
-        None => rows.len(),
+    pub fn frame(&self) -> Option<Frame> {
+        self.frame
+    }
+
+    pub fn set_frame(&mut self, frame: Frame) {
+        self.frame = Some(frame);
     }
 }
 ```
 
-What is shown: the rows in order, the selected row, the focused page, a
-page by id, and `shown`, the ids of the pages on screen: the selected row's,
-in order, none to three. Arranging, routing a click to a page and dragging
-a divider all go by `shown`, so they agree on what the user sees.
+What is shown: the items, every row in the list's order (`rows`, a
+section's rows where the section is), the selected row, the focused page,
+a page by id, and `shown`, the ids of the pages on screen: the selected
+row's, in order, none to three. Arranging, routing a click to a page and
+dragging a divider all go by `shown`, so they agree on what the user sees.
+`split` is the selected row's split, for the layout and a divider's drag,
+and `set_split` sets it (`Ui::drag_divider`), saying whether it changed;
+a split of the wrong length for the row's pages is refused.
 
 ```rust
 impl Navigator {
-    pub fn rows(&self) -> &[Row] {
-        &self.rows
+    pub fn items(&self) -> &[Item] {
+        &self.items
+    }
+
+    pub fn rows(&self) -> Vec<&Row> {
+        self.all().collect()
     }
 
     pub fn selected(&self) -> Option<&str> {
@@ -363,17 +486,209 @@ impl Navigator {
     }
 
     pub fn focused_page(&self) -> Option<&Page> {
-        let (i, at) = self.focus_at()?;
-        Some(&self.rows[i].pages[at])
+        let (s, at) = self.focus_at()?;
+        Some(&self.row(s).pages[at])
     }
 
     pub fn page(&self, id: &str) -> Option<&Page> {
-        self.rows.iter().flat_map(|r| &r.pages).find(|p| p.id == id)
+        self.all().flat_map(|r| &r.pages).find(|p| p.id == id)
     }
 
     pub fn shown(&self) -> Vec<String> {
-        let row = self.selected().and_then(|s| self.index(s));
-        row.map_or(Vec::new(), |i| self.rows[i].pages.iter().map(|p| p.id.clone()).collect())
+        self.focus_at().map_or(Vec::new(), |(s, _)| self.row(s).pages.iter().map(|p| p.id.clone()).collect())
+    }
+
+    pub fn split(&self) -> Vec<f64> {
+        self.focus_at().map_or(Vec::new(), |(s, _)| self.row(s).split())
+    }
+
+    pub fn set_split(&mut self, edges: Vec<f64>) -> bool {
+        let Some((s, _)) = self.focus_at() else { return false };
+        let r = self.row_mut(s);
+        if edges.len() + 1 != r.pages.len() || r.split() == edges {
+            return false;
+        }
+        r.dividers = edges;
+        true
+    }
+}
+```
+
+### Where a row is
+
+A row is found by its `Spot`: the place of its section in the list, if it
+is in one, and its place there, among the section's rows or among the
+list's items. A spot is good until the list changes; the operations find
+a row again by its id after a change.
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Spot {
+    section: Option<usize>,
+    at: usize,
+}
+```
+
+`all` walks every row in the list's order; `spot` finds a row by its id
+and `spot_of` the row holding a page; `row` and `row_mut` are the row at
+a spot; `row_in` the row at a place of a section or of the list, if a row
+is there. `remove_row` takes a row out at its spot, and `insert_row` puts
+one at a place, clamped to the last place there, and gives the spot it
+landed at. `section_index` is a section's place in the list, by its id,
+and `section_id` the id of a spot's section, kept across changes that
+move the section's place.
+
+```rust
+impl Navigator {
+    fn all(&self) -> impl Iterator<Item = &Row> {
+        self.items.iter().flat_map(Item::rows)
+    }
+
+    fn all_mut(&mut self) -> impl Iterator<Item = &mut Row> {
+        self.items.iter_mut().flat_map(Item::rows_mut)
+    }
+
+    fn spot(&self, row: &str) -> Option<Spot> {
+        self.spot_where(|r| r.id == row)
+    }
+
+    fn spot_of(&self, page: &str) -> Option<Spot> {
+        self.spot_where(|r| r.place_of(page).is_some())
+    }
+
+    fn spot_where(&self, found: impl Fn(&Row) -> bool) -> Option<Spot> {
+        self.items.iter().enumerate().find_map(|(k, item)| match item {
+            Item::Row(r) => found(r).then_some(Spot { section: None, at: k }),
+            Item::Section(s) => s.rows.iter().position(&found).map(|at| Spot { section: Some(k), at }),
+        })
+    }
+
+    fn row(&self, s: Spot) -> &Row {
+        match s.section {
+            Some(k) => &self.items[k].rows()[s.at],
+            None => &self.items[s.at].rows()[0],
+        }
+    }
+
+    fn row_mut(&mut self, s: Spot) -> &mut Row {
+        match s.section {
+            Some(k) => &mut self.items[k].rows_mut()[s.at],
+            None => &mut self.items[s.at].rows_mut()[0],
+        }
+    }
+
+    fn row_in(&self, section: Option<usize>, at: usize) -> Option<&Row> {
+        match section {
+            Some(k) => self.items[k].rows().get(at),
+            None => match self.items.get(at) {
+                Some(Item::Row(r)) => Some(r),
+                _ => None,
+            },
+        }
+    }
+
+    fn remove_row(&mut self, s: Spot) -> Row {
+        match s.section {
+            Some(k) => match &mut self.items[k] {
+                Item::Section(sec) => sec.rows.remove(s.at),
+                Item::Row(_) => panic!("a spot's section is a section"),
+            },
+            None => match self.items.remove(s.at) {
+                Item::Row(r) => r,
+                Item::Section(_) => panic!("a loose spot names a row"),
+            },
+        }
+    }
+
+    fn insert_row(&mut self, s: Spot, row: Row) -> Spot {
+        match s.section {
+            Some(k) => {
+                let Item::Section(sec) = &mut self.items[k] else { panic!("a spot's section is a section") };
+                let at = s.at.min(sec.rows.len());
+                sec.rows.insert(at, row);
+                Spot { section: Some(k), at }
+            }
+            None => {
+                let at = s.at.min(self.items.len());
+                self.items.insert(at, Item::Row(row));
+                Spot { section: None, at }
+            }
+        }
+    }
+
+    fn section_index(&self, id: &str) -> Option<usize> {
+        self.items.iter().position(|i| matches!(i, Item::Section(s) if s.id == id))
+    }
+
+    fn section_id(&self, s: Spot) -> Option<String> {
+        s.section.map(|k| self.items[k].id().to_string())
+    }
+}
+```
+
+`top_place` is where a new loose row goes: right after the last loose row,
+or first if there is none, so in a list converted from an older file new
+rows go before its sections, where they went before (PN19).
+
+```rust
+impl Navigator {
+    fn top_place(&self) -> Spot {
+        let at = self.items.iter().rposition(|i| matches!(i, Item::Row(_))).map_or(0, |i| i + 1);
+        Spot { section: None, at }
+    }
+}
+```
+
+The pane names a row's place by its index among all the rows it draws, in
+the list's order (`move_row` and `move_out`, below). `flat_place` turns
+such an index `to` into a place in a section (`Some`, its place in the
+list) or in the list (`None`), counted in the list as it is now: in a
+section, the index clamped to the section's own rows, so a row dropped
+past them stays at their first or last place; in the list, before the
+first item that starts at `to` or later, so a loose row dropped among a
+section's rows goes after the section, and one dropped where an empty
+section is goes before it.
+
+```rust
+impl Navigator {
+    fn flat_place(&self, section: Option<usize>, to: usize) -> Spot {
+        match section {
+            Some(k) => {
+                let before: usize = self.items[..k].iter().map(|i| i.rows().len()).sum();
+                let len = self.items[k].rows().len();
+                Spot { section: Some(k), at: to.clamp(before, before + len) - before }
+            }
+            None => {
+                let (mut at, mut start) = (0, 0);
+                for item in &self.items {
+                    if start >= to {
+                        break;
+                    }
+                    at += 1;
+                    start += item.rows().len();
+                }
+                Spot { section: None, at }
+            }
+        }
+    }
+}
+```
+
+`walkable` is the rows Next row and Previous row step through, in the
+list's order: every row but those of a collapsed section, except the
+section `open` (the selected row's).
+
+```rust
+impl Navigator {
+    fn walkable(&self, open: Option<&str>) -> Vec<&Row> {
+        self.items
+            .iter()
+            .filter(|i| match i {
+                Item::Section(s) => !s.collapsed || Some(s.id.as_str()) == open,
+                Item::Row(_) => true,
+            })
+            .flat_map(Item::rows)
+            .collect()
     }
 }
 ```
@@ -387,11 +702,19 @@ page is in that row: a pill drawn from a row that has changed since asks
 for nothing. `click` moves the focus to the place clicked; `refocus`
 then brings a place past the row's last page back to the last, so a click
 the row has no page for leaves nothing behind to decide the focus later.
+A row in a collapsed section can be selected; collapsing a section leaves
+the selection where it is. `select_none` selects nothing, the empty view:
+the test hooks' start address uses it at launch, so that it makes a row
+of its own whatever the file selected (`main.md`, "Test hooks").
 
 ```rust
 impl Navigator {
+    pub fn select_none(&mut self) {
+        self.selected = None;
+    }
+
     pub fn select(&mut self, row: &str) -> bool {
-        let known = self.index(row).is_some();
+        let known = self.spot(row).is_some();
         if known {
             self.selected = Some((row.to_string(), 0));
         }
@@ -399,7 +722,7 @@ impl Navigator {
     }
 
     pub fn select_page(&mut self, row: &str, page: &str) -> bool {
-        let Some(at) = self.index(row).and_then(|i| self.rows[i].pages.iter().position(|p| p.id == page)) else {
+        let Some(at) = self.spot(row).and_then(|s| self.row(s).place_of(page)) else {
             return false;
         };
         self.selected = Some((row.to_string(), at));
@@ -421,8 +744,8 @@ New adds a launcher row (D118). A typed URL with a row selected replaces the
 focused page with a web page of that URL, keeping its id so its view and its
 place stay, and with an empty title until the engine reports one. Typed over the launcher, that makes the
 launcher's row the page typed. With nothing selected it adds a page
-row. Both add a single row the same way (`push`): at the top level, after its
-last row (`place`), selected and focused, and return its page's id. `typed` returns the id of
+row. Both add a single row the same way (`push`): a loose row after the
+last loose row (`top_place`), selected and focused, and return its page's id. `typed` returns the id of
 the page the URL went to, so main knows which view to load it in. The page's id is
 taken first, then the row's.
 
@@ -447,7 +770,7 @@ impl Navigator {
     pub fn choose_terminal(&mut self, id: &str) -> bool {
         match self.page_mut(id) {
             Some(p) if p.is_launcher() => {
-                *p = Page { id: p.id.clone(), title: String::new(), url: String::new(), kind: Kind::Terminal };
+                *p = Page { id: p.id.clone(), title: String::new(), url: String::new(), kind: Kind::Terminal, zoom: None };
                 true
             }
             _ => false,
@@ -457,7 +780,7 @@ impl Navigator {
     pub fn back_to_launcher(&mut self, id: &str) -> bool {
         match self.page_mut(id) {
             Some(p) if p.kind == Kind::Page => {
-                *p = Page { id: p.id.clone(), title: String::new(), url: String::new(), kind: Kind::Launcher };
+                *p = Page { id: p.id.clone(), title: String::new(), url: String::new(), kind: Kind::Launcher, zoom: None };
                 true
             }
             _ => false,
@@ -465,17 +788,18 @@ impl Navigator {
     }
 
     pub fn typed(&mut self, url: &str) -> String {
-        let Some((i, at)) = self.focus_at() else { return self.push(Kind::Page, url) };
-        let p = &mut self.rows[i].pages[at];
-        *p = Page { id: p.id.clone(), title: String::new(), url: url.to_string(), kind: Kind::Page };
+        let Some((s, at)) = self.focus_at() else { return self.push(Kind::Page, url) };
+        let p = &mut self.row_mut(s).pages[at];
+        *p = Page { id: p.id.clone(), title: String::new(), url: url.to_string(), kind: Kind::Page, zoom: p.zoom };
         p.id.clone()
     }
 
     fn push(&mut self, kind: Kind, url: &str) -> String {
         let page = self.new_id();
         let id = self.new_id();
-        let pages = vec![Page { id: page.clone(), title: String::new(), url: url.to_string(), kind }];
-        self.rows.insert(place(&self.rows, ""), Row { id: id.clone(), folder: String::new(), pages });
+        let p = Page { id: page.clone(), title: String::new(), url: url.to_string(), kind, zoom: None };
+        let place = self.top_place();
+        self.insert_row(place, Row::lone(id.clone(), p));
         self.selected = Some((id, 0));
         page
     }
@@ -486,13 +810,13 @@ impl Navigator {
 
 What home is (D169): the launcher, or an address the user set, D180's
 Home address (`Settings::home`, under "The settings"), which the settings
-page takes only once it passes the address field's checks
+panel takes only once it passes the address field's checks
 (`home_setting`). `home_address` is the one place main asks what home is,
 given the setting: the launcher while it is empty, and the address
 otherwise. An address as home is opened as one typed in the field is,
 over the active viewer, with its checks again (`main.md`, "The browser's
-commands", `go_home`): from a page, a terminal, the launcher or the
-settings page alike; New is still the launcher (D169: Home isn't New).
+commands", `go_home`): from a page, a terminal or the launcher alike;
+New is still the launcher (D169: Home isn't New).
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -528,12 +852,12 @@ impl Ui {
 ### New pages from a page
 
 A new page a page opens (D126) goes in a new single row right after the
-row of the page that opened it, its opener, in the same folder, and is
-shown at once: selected and focused. A new page gets its view before main
-knows where it goes, so its id is taken first, from `ids`, and given to
-`open_after` later; the row's id is taken then. The opener is kept in
-`openers`, for `close_itself`. `open_after` returns false, changing
-nothing, if the opener is gone.
+row of the page that opened it, its opener, in the same section or loose
+as the opener's is, and is shown at once: selected and focused. A new
+page gets its view before main knows where it goes, so its id is taken
+first, from `ids`, and given to `open_after` later; the row's id is taken
+then. The opener is kept in `openers`, for `close_itself`. `open_after`
+returns false, changing nothing, if the opener is gone.
 
 ```rust
 impl Navigator {
@@ -542,12 +866,11 @@ impl Navigator {
     }
 
     pub fn open_after(&mut self, opener: &str, page: String, url: &str) -> bool {
-        let Some(i) = self.row_of(opener) else { return false };
+        let Some(s) = self.spot_of(opener) else { return false };
         let id = self.new_id();
         self.openers.insert(page.clone(), opener.to_string());
-        let pages = vec![Page { id: page, title: String::new(), url: url.to_string(), kind: Kind::Page }];
-        let folder = self.rows[i].folder.clone();
-        self.rows.insert(i + 1, Row { id: id.clone(), folder, pages });
+        let p = Page { id: page, title: String::new(), url: url.to_string(), kind: Kind::Page, zoom: None };
+        self.insert_row(Spot { at: s.at + 1, ..s }, Row::lone(id.clone(), p));
         self.selected = Some((id, 0));
         true
     }
@@ -557,8 +880,9 @@ impl Navigator {
 `dropped` opens what was dropped on the launcher `id` (D143): the first URL
 in the launcher's place, which becomes a web page, keeping its id and its
 place, as `typed` does over the launcher, and each of the others in a new single row of its own,
-right after the launcher's row and in the order given, in the same folder.
-The new rows take their ids as `push` does, page first. The selection
+right after the launcher's row and in the order given, beside it in its
+section or loose as it is. The new rows take their ids as `push` does,
+page first. The selection
 stays where it was, on the launcher's row if that was selected, so the
 first URL is the one shown. Only the launcher takes a drop: any other page,
 or no URL at all, is left as it is and the call reports false. Checking
@@ -575,11 +899,11 @@ impl Navigator {
             }
             _ => return false,
         }
-        let at = self.row_of(id).expect("the launcher's row exists");
+        let s = self.spot_of(id).expect("the launcher's row exists");
         for (n, url) in rest.iter().enumerate() {
-            let pages = vec![Page { id: self.new_id(), title: String::new(), url: url.clone(), kind: Kind::Page }];
-            let row = Row { id: self.new_id(), folder: self.rows[at].folder.clone(), pages };
-            self.rows.insert(at + 1 + n, row);
+            let page = Page { id: self.new_id(), title: String::new(), url: url.clone(), kind: Kind::Page, zoom: None };
+            let row = Row::lone(self.new_id(), page);
+            self.insert_row(Spot { at: s.at + 1 + n, ..s }, row);
         }
         true
     }
@@ -588,15 +912,42 @@ impl Navigator {
 
 ### Rearranging and closing
 
-`move_row` puts a row at place `to` in the list after the move, clamped to
-the last place. The selection names the row by id, so it follows the row.
+The pane's drag names the place a row or a new row drops at by a section
+and a place among its rows, or `None` and a place among the list's items
+(`move_row_to` and `move_out_to`; `assets/chrome/pane.html`), which is how
+a row goes into a section, out of one, or from one to another. `move_row`
+and `move_out` name it instead by an index among all the rows, in the
+list's order, counted in the list as it is after the row moved leaves it,
+and keep the row where it is, in its section or loose (`flat_place`): the
+pane's messages by index (`move`, `move-out`), which the tests' scripted
+steps send.
+
+`move_row` puts a row at index `to` among the rows after the move, kept
+within its section or the loose rows, and `move_row_to` puts it at place
+`at` of `section`'s rows, or of the list's items for `None`, clamped to
+the last place there; an unknown section is refused. The selection names
+the row by id, so it follows the row, and the row keeps its split.
 
 ```rust
 impl Navigator {
     pub fn move_row(&mut self, row: &str, to: usize) -> bool {
-        let Some(i) = self.index(row) else { return false };
-        let r = self.rows.remove(i);
-        self.rows.insert(to.min(self.rows.len()), r);
+        let Some(s) = self.spot(row) else { return false };
+        let section = self.section_id(s);
+        let r = self.remove_row(s);
+        let k = section.map(|id| self.section_index(&id).expect("the row's section stays"));
+        let place = self.flat_place(k, to);
+        self.insert_row(place, r);
+        true
+    }
+
+    pub fn move_row_to(&mut self, row: &str, section: Option<&str>, at: usize) -> bool {
+        let Some(s) = self.spot(row) else { return false };
+        if section.is_some_and(|id| self.section_index(id).is_none()) {
+            return false;
+        }
+        let r = self.remove_row(s);
+        let k = section.map(|id| self.section_index(id).expect("the section is there"));
+        self.insert_row(Spot { section: k, at }, r);
         true
     }
 }
@@ -606,40 +957,43 @@ impl Navigator {
 ends up and clamped to its last place, as `move_row`'s place is. In its
 own row that reorders the row (D178), and a full row may reorder; a single
 row's page is already at every place its row has, so it stays where it is,
-and the call changes nothing. Into another row it joins it (D179), and is
-refused into a full row (a full row only offers the gaps above and below
-it, as a new row), across folders (G15), and with an unknown page or row.
-The page leaves its old row, and a row it leaves empty goes; removing it
-moves the row joined up by one if it came after, so the row joined is
-found again by its id. The page moved takes the focus when it lands in the
-selected row, and also when it leaves the selected row empty, which then
-selects the row it joined; a page leaving the selected row otherwise
-leaves the row selected, its focus as `take` leaves it.
+and the call changes nothing. Into another row it joins it (D179), wherever
+the two rows are, in a section or loose, and is refused into a full row (a
+full row only offers the gaps above and below it, as a new row) and with
+an unknown page or row. The page leaves its old row, and a row it leaves
+empty goes; the row joined is found again by its id after that. Both
+rows' splits are evened, as any change to a row's pages evens it. The
+page moved takes the focus when it lands in the selected row, and also
+when it leaves the selected row empty, which then selects the row it
+joined; a page leaving the selected row otherwise leaves the row selected,
+its focus as `take` leaves it.
 
-`move_out` takes a page out of its row into a new row of its own at place
-`to` of the list, counted as it ends up and clamped, in the old row's
-folder, with a new id (D179). The old row keeps its other pages, in order,
-and its id. A page alone in its row is already a row of its own, so its row
-moves as `move_row` would move it, keeping its id: a lone page dropped
-beside its own row changes nothing. The selection stays on the row it was
-on either way, since a row is selected by its id.
+`move_out` takes a page out of its row into a new row of its own at index
+`to` among the rows, counted as it ends up and kept within the old row's
+section or the loose rows; `move_out_to` puts the new row at place `at` of
+`section`, or of the list for `None`, and refuses an unknown section. The
+new row has a new id (D179). The old row keeps its other pages, in order,
+and its id. A page alone in its row is already a row of its own, so its
+row moves as `move_row` or `move_row_to` would move it, keeping its id: a
+lone page dropped beside its own row changes nothing. The selection stays
+on the row it was on either way, since a row is selected by its id.
 
 ```rust
 impl Navigator {
     pub fn move_page(&mut self, page: &str, into_row: &str, at: usize) -> bool {
-        let (Some(from), Some(into)) = (self.row_of(page), self.index(into_row)) else { return false };
-        if self.rows[from].folder != self.rows[into].folder || (from != into && self.rows[into].pages.len() >= MAX_PAGES) {
+        let (Some(from), Some(into)) = (self.spot_of(page), self.spot(into_row)) else { return false };
+        let own = from == into;
+        if !own && self.row(into).pages.len() >= MAX_PAGES {
             return false;
         }
-        if from == into && self.rows[into].pages.len() == 1 {
+        if own && self.row(into).pages.len() == 1 {
             return true;
         }
-        let selected = self.is_selected(into_row) || (self.is_selected(&self.rows[from].id) && self.rows[from].pages.len() == 1);
+        let left_empty = self.is_selected(&self.row(from).id) && self.row(from).pages.len() == 1;
+        let selected = self.is_selected(into_row) || left_empty;
         let (p, _) = self.take(from, page);
-        let into = self.index(into_row).expect("the row joined is still there");
-        let pages = &mut self.rows[into].pages;
-        let at = at.min(pages.len());
-        pages.insert(at, p);
+        let into = self.spot(into_row).expect("the row joined is still there");
+        let at = self.row_mut(into).insert_page(at, p);
         if selected {
             self.selected = Some((into_row.to_string(), at));
         }
@@ -648,15 +1002,34 @@ impl Navigator {
     }
 
     pub fn move_out(&mut self, page: &str, to: usize) -> bool {
-        let Some(from) = self.row_of(page) else { return false };
-        if self.rows[from].pages.len() == 1 {
-            let row = self.rows[from].id.clone();
+        let Some(from) = self.spot_of(page) else { return false };
+        if self.row(from).pages.len() == 1 {
+            let row = self.row(from).id.clone();
             return self.move_row(&row, to);
         }
-        let folder = self.rows[from].folder.clone();
+        let section = self.section_id(from);
         let (p, _) = self.take(from, page);
-        let row = Row { id: self.new_id(), folder, pages: vec![p] };
-        self.rows.insert(to.min(self.rows.len()), row);
+        let k = section.map(|id| self.section_index(&id).expect("the row's section stays"));
+        let place = self.flat_place(k, to);
+        let row = Row::lone(self.new_id(), p);
+        self.insert_row(place, row);
+        self.refocus();
+        true
+    }
+
+    pub fn move_out_to(&mut self, page: &str, section: Option<&str>, at: usize) -> bool {
+        let Some(from) = self.spot_of(page) else { return false };
+        if section.is_some_and(|id| self.section_index(id).is_none()) {
+            return false;
+        }
+        if self.row(from).pages.len() == 1 {
+            let row = self.row(from).id.clone();
+            return self.move_row_to(&row, section, at);
+        }
+        let (p, _) = self.take(from, page);
+        let k = section.map(|id| self.section_index(id).expect("the section is there"));
+        let row = Row::lone(self.new_id(), p);
+        self.insert_row(Spot { section: k, at }, row);
         self.refocus();
         true
     }
@@ -665,8 +1038,15 @@ impl Navigator {
 
 Closing removes a page, and with it a row left empty. If that row was
 the selected one, `close` selects its neighbour (Q27): the row that took
-its place, the next, or, if it was the last, the one before it; with no
-rows left, nothing. `close_itself` is a page closing itself
+its place, the next, or, if it was the last, the one before it, among the
+rows Next row walks from it (`walkable`, with the closed row's section
+open), so another collapsed section's rows are passed over, while a row
+closed inside a collapsed section goes to its neighbour there, hidden as
+the closed one was (the section it was selected in stays open to Next
+row too); with none of those left, nothing, the empty view (D54), rather
+than a row in another collapsed section, which the user didn't have open.
+`close_itself` is a
+page closing itself
 (`window.close()`, main's `page_closed`): the same, except that a new
 page from a page selects its opener's row, focused on the opener, if the
 opener is still in the rows. A user's close (`close`) and a shell's end
@@ -680,9 +1060,10 @@ so the map holds only pages still in the rows. A user's close keeps a web
 page for Reopen closed row first (`keep_closed`, under "The keys'
 operations"); a page closing itself isn't kept.
 
-`take` takes a page out of row `i`, for moving and closing: the pages after
-it move up a place, and from a single-page row the row goes. If the row is
-selected, the focus keeps to its page: on a page after the one taken it
+`take` takes a page out of the row at a spot, for moving and closing: the
+pages after it move up a place, the row's split is evened, and from a
+single-page row the row goes; a section it leaves empty stays. If the row
+is selected, the focus keeps to its page: on a page after the one taken it
 moves up with it, and on the page taken it stays at that place, which is
 now the next page's, or past the last, which `refocus` then brings back to
 the last (as a close leaves it, Q27, within the row). It returns the page
@@ -691,8 +1072,8 @@ and whether the row went; nothing else works that out.
 ```rust
 impl Navigator {
     pub fn close(&mut self, page: &str) -> bool {
-        if let Some(i) = self.row_of(page) {
-            self.keep_closed(i, page);
+        if let Some(s) = self.spot_of(page) {
+            self.keep_closed(s, page);
         }
         self.closed(page, None)
     }
@@ -703,35 +1084,112 @@ impl Navigator {
     }
 
     fn closed(&mut self, page: &str, opener: Option<&str>) -> bool {
-        let Some(i) = self.row_of(page) else { return false };
-        let was_selected = self.is_selected(&self.rows[i].id);
-        let (_, gone) = self.take(i, page);
+        let Some(s) = self.spot_of(page) else { return false };
+        let row = self.row(s).id.clone();
+        let was_selected = self.is_selected(&row);
+        let open = self.section_id(s);
+        let i = self.walkable(open.as_deref()).iter().position(|r| r.id == row).expect("a row's own section is open to it");
+        let (_, gone) = self.take(s, page);
         self.openers.remove(page);
         if was_selected && gone {
             let to_opener = opener.and_then(|o| {
-                let r = &self.rows[self.row_of(o)?];
+                let r = self.row(self.spot_of(o)?);
                 Some((r.id.clone(), r.place_of(o)?))
             });
-            let neighbour = self.rows.get(i).or(self.rows.last()).map(|r| (r.id.clone(), 0));
+            let rows = self.walkable(open.as_deref());
+            let neighbour = rows.get(i).or(rows.last()).map(|r| (r.id.clone(), 0));
             self.selected = to_opener.or(neighbour);
         }
         self.refocus();
         true
     }
 
-    fn take(&mut self, i: usize, page: &str) -> (Page, bool) {
-        let k = self.rows[i].place_of(page).expect("the page is in its row");
+    fn take(&mut self, s: Spot, page: &str) -> (Page, bool) {
+        let k = self.row(s).place_of(page).expect("the page is in its row");
+        let id = self.row(s).id.clone();
         if let Some((row, at)) = &mut self.selected {
-            if *row == self.rows[i].id && *at > k {
+            if *row == id && *at > k {
                 *at -= 1;
             }
         }
-        let p = self.rows[i].pages.remove(k);
-        let gone = self.rows[i].pages.is_empty();
+        let r = self.row_mut(s);
+        let p = r.remove_page(k);
+        let gone = r.pages.is_empty();
         if gone {
-            self.rows.remove(i);
+            self.remove_row(s);
         }
         (p, gone)
+    }
+}
+```
+
+### Sections
+
+`new_section` makes an empty section named `name`, bounded as a title is (`bounded_name`),
+at place `at` of the list's items, clamped to the end, and gives its id,
+a new one from the same counter as rows' and pages'. It starts open.
+`rename_section` names a section again, bounded the same way, and
+`set_collapsed` collapses or opens it; both say whether anything changed,
+as `set_title` does, so an unknown section, or the name or state it
+already has, is no change. A name may be empty: the pane decides how to
+show one.
+
+`delete_section` takes a section out of the list and puts its rows in its
+place, as loose rows, in its order: deleting a section closes nothing,
+and the selection, the focus and each row's split stay. `move_section`
+puts a section at place `to` of the list's items after the move, clamped
+to the last place, with its rows. Each reports false for an id that isn't
+a section's.
+
+```rust
+impl Navigator {
+    pub fn new_section(&mut self, at: usize, name: &str) -> String {
+        let id = self.new_id();
+        let section = Section { id: id.clone(), name: bounded_name(name), collapsed: false, rows: Vec::new() };
+        self.items.insert(at.min(self.items.len()), Item::Section(section));
+        id
+    }
+
+    pub fn rename_section(&mut self, id: &str, name: &str) -> bool {
+        let name = bounded_name(name);
+        match self.section_mut(id) {
+            Some(s) if s.name != name => {
+                s.name = name;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn set_collapsed(&mut self, id: &str, collapsed: bool) -> bool {
+        match self.section_mut(id) {
+            Some(s) if s.collapsed != collapsed => {
+                s.collapsed = collapsed;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn delete_section(&mut self, id: &str) -> bool {
+        let Some(k) = self.section_index(id) else { return false };
+        let Item::Section(s) = self.items.remove(k) else { unreachable!("found as a section") };
+        self.items.splice(k..k, s.rows.into_iter().map(Item::Row));
+        true
+    }
+
+    pub fn move_section(&mut self, id: &str, to: usize) -> bool {
+        let Some(k) = self.section_index(id) else { return false };
+        let s = self.items.remove(k);
+        self.items.insert(to.min(self.items.len()), s);
+        true
+    }
+
+    fn section_mut(&mut self, id: &str) -> Option<&mut Section> {
+        self.items.iter_mut().find_map(|i| match i {
+            Item::Section(s) if s.id == id => Some(s),
+            _ => None,
+        })
     }
 }
 ```
@@ -742,29 +1200,33 @@ The browser's keys (D166, "The keys" below) act on the rows through four
 operations of their own.
 
 `select_next` is Next row (`forward`) and Previous row: the row after or
-before the selected one, in the list's one order, wrapping round at either
-end, as tabs do; with nothing selected, the first row or the last. The
-focus goes to the row's first page, as `select` puts it. It says whether
-the selection changed: with one row selected, or none at all, there is
-nowhere to go.
+before the selected one, among the rows it walks (`walkable`: in the
+list's order, a collapsed section's rows passed over unless the selected
+row is in it), wrapping round at either end, as tabs do; with nothing
+selected, the first row or the last of them. The focus goes to the row's
+first page, as `select` puts it. It says whether the selection changed:
+with one row to walk, or none at all, there is nowhere to go.
 
 ```rust
 impl Navigator {
     pub fn select_next(&mut self, forward: bool) -> bool {
-        let n = self.rows.len();
+        let open = self.focus_at().and_then(|(s, _)| self.section_id(s));
+        let rows = self.walkable(open.as_deref());
+        let n = rows.len();
         if n == 0 {
             return false;
         }
-        let to = match self.selected().and_then(|s| self.index(s)) {
+        let to = match self.selected().and_then(|s| rows.iter().position(|r| r.id == s)) {
             Some(i) if forward => (i + 1) % n,
             Some(i) => (i + n - 1) % n,
             None if forward => 0,
             None => n - 1,
         };
-        if self.selected() == Some(self.rows[to].id.as_str()) {
+        let id = rows[to].id.clone();
+        if self.selected() == Some(id.as_str()) {
             return false;
         }
-        self.selected = Some((self.rows[to].id.clone(), 0));
+        self.selected = Some((id, 0));
         true
     }
 }
@@ -773,11 +1235,11 @@ impl Navigator {
 Reopen closed row brings back the last web page the user closed. Each
 user's close of a web page with an address (`close`, never `close_itself`:
 a page that closed itself wasn't closed by the user) is kept in `reopenable`:
-the page, the row it was in, its place there, and that row's place in the
-list and its folder. Terminals and launchers aren't kept: a terminal's
-shell can't come back, and a launcher holds nothing. Only the last
-`REOPEN_DEPTH` are kept, in memory only, as browsers keep a short list of
-closed tabs; like the focus, they are never saved.
+the page, the row it was in, its place there, that row's section (if it
+was in one) and the row's place there or in the list. Terminals and
+launchers aren't kept: a terminal's shell can't come back, and a launcher
+holds nothing. Only the last `REOPEN_DEPTH` are kept, in memory only, as
+browsers keep a short list of closed tabs; they are never saved.
 
 ```rust
 pub const REOPEN_DEPTH: usize = 10;
@@ -787,20 +1249,21 @@ struct ClosedPage {
     page: Page,
     row: String,
     at: usize,
-    index: usize,
-    folder: String,
+    section: Option<String>,
+    place: usize,
 }
 ```
 
 `reopen` takes the last one kept. It comes back as a new page with a new
 id (its old id may be named still by a view's late events), with its
-address and title: into the row it left, at its old place (clamped), if
+address and title, at the default zoom as a new page is: into the row it left, at its old place (clamped), if
 that row is still there with room; into a new row right after that row if
 it is there but full; and if it has gone, into a new row at the row's old
-place in the list, kept within its folder's rows so the one order holds
-(PN19), or where a new row of its folder goes if none is left. It is
-selected and focused, as a reopened tab is shown. The page's id is taken
-first, then a new row's. `can_reopen` says whether any is kept.
+place (clamped) in its section, if that is still there, or in the list if
+it was loose, and where a new loose row goes (`top_place`) if its section
+has gone. It is selected and focused, as a reopened tab is shown. The
+page's id is taken first, then a new row's. `can_reopen` says whether any
+is kept.
 
 ```rust
 impl Navigator {
@@ -811,38 +1274,37 @@ impl Navigator {
     pub fn reopen(&mut self) -> Option<String> {
         let c = self.reopenable.pop()?;
         let id = self.new_id();
-        let page = Page { id: id.clone(), ..c.page };
-        match self.index(&c.row) {
-            Some(i) if self.rows[i].pages.len() < MAX_PAGES => {
-                let at = c.at.min(self.rows[i].pages.len());
-                self.rows[i].pages.insert(at, page);
+        let page = Page { id: id.clone(), zoom: None, ..c.page };
+        match self.spot(&c.row) {
+            Some(s) if self.row(s).pages.len() < MAX_PAGES => {
+                let at = self.row_mut(s).insert_page(c.at, page);
                 self.selected = Some((c.row, at));
             }
             there => {
-                let to = match there {
-                    Some(i) => i + 1,
-                    None => {
-                        let first = self.rows.iter().position(|r| r.folder == c.folder);
-                        let after = place(&self.rows, &c.folder);
-                        c.index.clamp(first.unwrap_or(after), after)
-                    }
+                let place = match (there, c.section) {
+                    (Some(s), _) => Spot { at: s.at + 1, ..s },
+                    (None, None) => Spot { section: None, at: c.place },
+                    (None, Some(sec)) => match self.section_index(&sec) {
+                        Some(k) => Spot { section: Some(k), at: c.place },
+                        None => self.top_place(),
+                    },
                 };
                 let row = self.new_id();
-                self.rows.insert(to, Row { id: row.clone(), folder: c.folder, pages: vec![page] });
+                self.insert_row(place, Row::lone(row.clone(), page));
                 self.selected = Some((row, 0));
             }
         }
         Some(id)
     }
 
-    fn keep_closed(&mut self, i: usize, page: &str) {
-        let row = &self.rows[i];
+    fn keep_closed(&mut self, s: Spot, page: &str) {
+        let row = self.row(s);
         let Some(at) = row.place_of(page) else { return };
         let p = &row.pages[at];
         if p.kind != Kind::Page || p.url.is_empty() {
             return;
         }
-        let kept = ClosedPage { page: p.clone(), row: row.id.clone(), at, index: i, folder: row.folder.clone() };
+        let kept = ClosedPage { page: p.clone(), row: row.id.clone(), at, section: self.section_id(s), place: s.at };
         if self.reopenable.len() == REOPEN_DEPTH {
             self.reopenable.remove(0);
         }
@@ -862,7 +1324,7 @@ impl Navigator {
     pub fn home(&mut self, id: &str) -> bool {
         match self.page_mut(id) {
             Some(p) if !p.is_launcher() => {
-                *p = Page { id: p.id.clone(), title: String::new(), url: String::new(), kind: Kind::Launcher };
+                *p = Page { id: p.id.clone(), title: String::new(), url: String::new(), kind: Kind::Launcher, zoom: None };
                 true
             }
             _ => false,
@@ -871,61 +1333,32 @@ impl Navigator {
 }
 ```
 
-`open_settings` shows the settings page (D180, T9b): the one open, if
-there is one, selected with the focus on it, wherever it is; otherwise a
-new one in a new row, as New makes a launcher's, selected and focused.
-There is only ever one, as Chrome's Settings item goes to the settings tab
-already open. It says whether anything changed: asked for while it is
-already the active viewer, nothing does.
-
-```rust
-impl Navigator {
-    pub fn open_settings(&mut self) -> bool {
-        let open = self.rows.iter().find_map(|r| {
-            let at = r.pages.iter().position(|p| p.kind == Kind::Settings)?;
-            Some((r.id.clone(), at))
-        });
-        match open {
-            Some(place) if self.selected.as_ref() == Some(&place) => false,
-            Some(place) => {
-                self.selected = Some(place);
-                true
-            }
-            None => {
-                self.push(Kind::Settings, "");
-                true
-            }
-        }
-    }
-}
-```
-
 `open_behind` is a link opened in the background, by a middle click or a
 Ctrl/⌘-click (D166, D126): a new web page of `url` in a single row after
-the opener's row, in its folder, and after the rows the opener has already
-opened right after it, so a run of such clicks keeps their order, as
-tabs opened in the background do. Nothing else changes, the selection and
-the focus included, so the row waits, with no view, until the user
-selects it (D126). The page is recorded as opened by its opener
-(`openers`), as a page's new page is. It gives the new page's id, taken
-before the row's, or none if the opener is gone.
+the opener's row, beside it in its section or loose as it is, and after
+the rows the opener has already opened right after it, so a run of such
+clicks keeps their order, as tabs opened in the background do. Nothing
+else changes, the selection and the focus included, so the row waits,
+with no view, until the user selects it (D126). The page is recorded as
+opened by its opener (`openers`), as a page's new page is. It gives the
+new page's id, taken before the row's, or none if the opener is gone.
 
 ```rust
 impl Navigator {
     pub fn open_behind(&mut self, opener: &str, url: &str) -> Option<String> {
-        let i = self.row_of(opener)?;
-        let folder = self.rows[i].folder.clone();
-        let mut to = i + 1;
-        while self.rows.get(to).is_some_and(|r| {
-            r.folder == folder && r.pages.iter().any(|p| self.openers.get(&p.id).is_some_and(|o| o == opener))
-        }) {
+        let s = self.spot_of(opener)?;
+        let mut to = s.at + 1;
+        while self
+            .row_in(s.section, to)
+            .is_some_and(|r| r.pages.iter().any(|p| self.openers.get(&p.id).is_some_and(|o| o == opener)))
+        {
             to += 1;
         }
         let page = self.new_id();
         let row = self.new_id();
         self.openers.insert(page.clone(), opener.to_string());
-        let pages = vec![Page { id: page.clone(), title: String::new(), url: url.to_string(), kind: Kind::Page }];
-        self.rows.insert(to, Row { id: row, folder, pages });
+        let p = Page { id: page.clone(), title: String::new(), url: url.to_string(), kind: Kind::Page, zoom: None };
+        self.insert_row(Spot { at: to, ..s }, Row::lone(row, p));
         Some(page)
     }
 }
@@ -939,21 +1372,21 @@ operations that remove a row choose another first, as `close` does), and a
 focus past the selected row's last page is on its last. So the selected row
 always exists and the focus always names one of its pages, which
 `focus_at` relies on; a single row's focus is its first place.
-`focus_at` gives the selected row's place in the list and the focused
-place in the row, for the operations that act on the focused page.
+`focus_at` gives the selected row's spot and the focused place in the
+row, for the operations that act on the focused page.
 
 ```rust
 impl Navigator {
     fn refocus(&mut self) {
         self.selected = self.selected.take().and_then(|(row, at)| {
-            let last = self.rows[self.index(&row)?].pages.len() - 1;
+            let last = self.row(self.spot(&row)?).pages.len() - 1;
             Some((row, at.min(last)))
         });
     }
 
-    fn focus_at(&self) -> Option<(usize, usize)> {
+    fn focus_at(&self) -> Option<(Spot, usize)> {
         let (row, at) = self.selected.as_ref()?;
-        Some((self.index(row).expect("the selected row exists"), *at))
+        Some((self.spot(row).expect("the selected row exists"), *at))
     }
 }
 ```
@@ -972,26 +1405,19 @@ pub fn valid_id(id: &str) -> bool {
 }
 ```
 
-A new id is `e` and the next number, for rows and pages alike. An id is
+A new id is `e` and the next number, for rows, pages and sections alike.
+An id is
 valid only while its number has at most nine digits, so it is the highest
 loaded id that decides how far new ids stay valid; a file whose highest id
 leaves no room for a new row's two ids is refused when it is read
 (`continues`, under the file below, B12). Every operation finds rows and
-pages by id: a row's place by its id, the place of the row holding a page,
+pages by id: a row's spot by its id, the spot of the row holding a page,
 and whether a row is the selected one.
 
 ```rust
 impl Navigator {
     fn new_id(&mut self) -> String {
         self.next.take()
-    }
-
-    fn index(&self, row: &str) -> Option<usize> {
-        self.rows.iter().position(|r| r.id == row)
-    }
-
-    fn row_of(&self, page: &str) -> Option<usize> {
-        self.rows.iter().position(|r| r.place_of(page).is_some())
     }
 
     fn is_selected(&self, row: &str) -> bool {
@@ -1005,13 +1431,22 @@ impl Navigator {
 A page's title and URL come from the page, through its view, so both are
 bounded before they are kept, here and in the history ("The history"). A
 title is trimmed and kept to 200 characters, counted as characters so
-cutting never splits one (`bounded_title`).
+cutting never splits one (`bounded_title`). A section's name, which the
+user gives, is bounded the same way, as it is set and as it is read, and
+trimmed again after the cut (`bounded_name`), so that bounding a name
+twice, once as it is set and again as the file is read, gives the same
+name: a name cut just after a space would otherwise lose the space at the
+next launch.
 
 ```rust
 pub const MAX_TITLE_CHARS: usize = 200;
 
 pub fn bounded_title(title: &str) -> String {
     title.trim().chars().take(MAX_TITLE_CHARS).collect()
+}
+
+pub fn bounded_name(name: &str) -> String {
+    bounded_title(name).trim_end().to_string()
 }
 ```
 
@@ -1059,7 +1494,7 @@ impl Navigator {
     }
 
     fn page_mut(&mut self, id: &str) -> Option<&mut Page> {
-        self.rows.iter_mut().flat_map(|r| &mut r.pages).find(|p| p.id == id)
+        self.all_mut().flat_map(|r| &mut r.pages).find(|p| p.id == id)
     }
 }
 ```
@@ -1421,6 +1856,10 @@ An arrangement is a rectangle for every view on screen:
   `None` while it is closed. It lies over the others: it drops from the
   bar's Downloads button over the pages (and the pane), which keep their
   places (`downloads_panel`).
+- `settings`: the settings panel (D198), a trusted view of its own that
+  drops from the bar's Settings button as the downloads panel drops from
+  its own, or `None` while it is closed (`settings_panel`). It is never
+  open with the downloads panel or the popup.
 - `find`: the find bar (D139), a trusted view of its own over the top
   right of the page it finds in, or `None` while it is closed (`find_bar`,
   under "Find, zoom and printing"). The downloads panel lies over it.
@@ -1438,6 +1877,7 @@ pub struct Arrangement {
     pub pages: Vec<Rect>,
     pub dividers: Vec<Rect>,
     pub downloads: Option<Rect>,
+    pub settings: Option<Rect>,
     pub find: Option<Rect>,
     pub popup: Option<Rect>,
 }
@@ -1449,9 +1889,9 @@ content area, which takes all that remains. So the views never overlap, and
 together they cover the window exactly: the bar's height plus the area's
 height is the window's height, and the pane's width plus the area's width
 is the window's width. Then the views are placed in the area: a single page
-fills it, and a split is divided by `split_area`. The downloads panel is
-the exception, over the others, and `arrange` gives it no place: the UI's
-`layout` does, while it is open.
+fills it, and a split is divided by `split_area`. The panels are the
+exception, over the others, and `arrange` gives them no place: the UI's
+`layout` does, while one is open.
 
 A window smaller than the minimum is laid out as if it were the minimum. The
 views then extend past the window's edge and are clipped, which is better
@@ -1459,7 +1899,7 @@ than the alternative: the subtractions below would otherwise underflow, and
 the content view could be given a zero size. This relies on the minimum
 being larger than the fixed sizes it is reduced by: `MIN_HEIGHT` must exceed
 `BAR_HEIGHT`, and `MIN_WIDTH` must exceed `PANE_WIDTH` with room to spare
-for a usable page (200 pixels at the minimum width, D181).
+for a usable page (300 pixels at the minimum width, D198).
 
 ```rust
 pub fn arrange(window_width: u32, window_height: u32, pane_open: bool, content: Content) -> Arrangement {
@@ -1487,7 +1927,7 @@ fn arrange_under(bar: u32, window_width: u32, window_height: u32, pane_open: boo
     };
     let pane = pane_open.then_some(Rect { x: 0, y: bar, width: PANE_WIDTH, height: below });
     let bar = Rect { x: 0, y: 0, width, height: bar };
-    Arrangement { bar, pane, area, pages, dividers, downloads: None, find: None, popup: None }
+    Arrangement { bar, pane, area, pages, dividers, downloads: None, settings: None, find: None, popup: None }
 }
 ```
 
@@ -1526,7 +1966,9 @@ its right edge under the button's. On the Mac that is the bar's last
 control (D171), `DOWNLOADS_INSET` (the bar's own padding, the `nav` rule
 in `index.html`) from the window's right edge; on Linux the ☰ menu's
 button comes after it (D180), so the panel's edge is one button further
-in (`BUTTON_STEP`: a 34 px button and the 4 px gap before the next). Nothing else moves while it is
+in (`BUTTON_STEP`: a 34 px button and the 4 px gap before the next). The
+Settings button is left of Downloads (D198), so it moves nothing of the
+downloads panel's place. Nothing else moves while it is
 open. It is placed by the window's width alone, laid out as the minimum
 for a smaller window, like everything else; it fits below the bar at the
 minimum size, so it is never cut. Its height is fixed, not its list's:
@@ -1555,20 +1997,55 @@ of a row of three have room.
 pub const PANE_WIDTH: u32 = 300;
 ```
 
-The layout is designed for windows no smaller than 500 by 320: with the
-pane open (300 wide, D181) the content keeps at least 200 pixels. At 500
-the bar's address field is narrowest: by the bar's CSS (eight 34-pixel
-buttons, 4-pixel gaps, 8 pixels of padding each side and the field's own
-4-pixel margins) it is 172 pixels wide, 38 fewer since Home (D169) joined
-the bar, and on Linux 134, 38 fewer again for the ☰ button (D180);
-computed, not measured. Main gives
+The settings panel (D198) drops from the bar's Settings button, the
+button left of Downloads, as the downloads panel drops from its own: a
+view of its own (`assets/chrome/settings.html`), its top at the bar's
+bottom, its right edge under the Settings button's, one `BUTTON_STEP` in
+from the downloads panel's edge, `SETTINGS_WIDTH` wide. It is as tall as
+its rows (`settings_height`: `SETTINGS_TITLE` for its heading, a
+`SETTINGS_ROW` for each of Home address, Downloads folder and Default
+zoom, and on the Mac for Terminal's Option as Meta, then
+`SETTINGS_LISTS_ROW` for the block lists, whose time goes under their
+button, and `SETTINGS_PADDING` below; the page's CSS gives the same
+sizes), so the settings fit without scrolling, and so does it at the
+minimum size, below the bar: 272 px on the Mac, under the 276 px below
+the bar at the minimum height. A notice (a Home address refused, a folder
+that can't take downloads) makes its row taller, and the panel then
+scrolls inside, as the downloads list does.
+
+```rust
+pub const SETTINGS_WIDTH: u32 = 400;
+pub const SETTINGS_TITLE: u32 = 32;
+pub const SETTINGS_ROW: u32 = 44;
+pub const SETTINGS_LISTS_ROW: u32 = 56;
+pub const SETTINGS_PADDING: u32 = 8;
+
+pub fn settings_height(system: System) -> u32 {
+    let rows = if system == System::Mac { 4 } else { 3 };
+    SETTINGS_TITLE + rows * SETTINGS_ROW + SETTINGS_LISTS_ROW + SETTINGS_PADDING
+}
+
+pub fn settings_panel(system: System, window_width: u32) -> Rect {
+    let downloads = downloads_panel(system, window_width);
+    let right = downloads.x + downloads.width - BUTTON_STEP;
+    Rect { x: right - SETTINGS_WIDTH, y: BAR_HEIGHT, width: SETTINGS_WIDTH, height: settings_height(system) }
+}
+```
+
+The layout is designed for windows no smaller than 600 by 320 (D198,
+which made it 600 from D181's 500 for the Settings button): with the pane
+open (300 wide, D181) the content keeps at least 300 pixels. At 600 the
+bar's address field is narrowest: by the bar's CSS (nine 34-pixel
+buttons on the Mac, 4-pixel gaps, 8 pixels of padding each side and the
+field's own 4-pixel margins) it is 234 pixels wide, and on Linux 196, 38
+fewer for the ☰ button (D180); computed, not measured. Main gives
 the window this as its minimum size, but a minimum size is only a request
 to the window system (on X11 a hint a window manager may ignore), so
 `arrange` lays out any smaller window as described above rather than rely
 on it.
 
 ```rust
-pub const MIN_WIDTH: u32 = 500;
+pub const MIN_WIDTH: u32 = 600;
 pub const MIN_HEIGHT: u32 = 320;
 ```
 
@@ -1592,7 +2069,7 @@ pub const MIN_PAGE_WIDTH: u32 = 200;
 them: each page, then the divider after it, left to right, from where
 `page_edges` puts the pages' edges in the width they share. The pages tile
 the area with the dividers, with no pixel lost. The area always has room for
-the dividers, since the minimum width leaves at least 200 pixels beside the
+the dividers, since the minimum width leaves at least 300 pixels beside the
 pane.
 
 ```rust
@@ -1676,8 +2153,8 @@ pub fn edge_at(window_width: u32, pane_open: bool, edges: &[f64], divider: usize
 
 The browser's own interface is made of web views: the navigation bar, the
 rows pane, the launcher (D118), each terminal, the downloads panel, the
-popup (the ☰ menu, Clear Browsing Data… and Keyboard Shortcuts), the find
-bar, the settings page and the error page. These trusted views talk to
+settings panel, the popup (the ☰ menu, Clear Browsing Data… and Keyboard
+Shortcuts), the find bar and the error page. These trusted views talk to
 Rust by posting JSON strings. This section defines the messages the bar,
 the pane and the launcher may send and how they are parsed, and the first
 step every view's parser takes, the terminal's included (`viewer.md`); the
@@ -1719,14 +2196,19 @@ It may also open or close the
 downloads panel with its button (`toggle-downloads`), and close it
 (`close-downloads`), which a press anywhere in the bar but on that
 button does while it is open (D172). The panel's own controls are the
-panel's messages, below. On Linux the ☰ button opens or closes the menu
+panel's messages, below. The Settings button opens and closes the
+settings panel the same way (`toggle-settings`, `close-settings`, D198);
+its controls are its own messages too ("The settings"). On Linux the ☰ button opens or closes the menu
 (`toggle-menu`, D180), and a press anywhere else in the bar while the
 menu, or a panel it opened, is open closes it (`close-popup`). The
 menu's items are the popup's messages, below: the bar can't choose one.
 The notice icon at the field's right end (D141) asks for its panel, which
 shows the notice, to open or close (`notice-panel`, with `open`); main
 decides, makes the bar's view tall enough for it, and tells the bar's
-page.
+page. The star beside it (M6 T16) stars or unstars the shown page
+(`toggle-favorite`), which names nothing: it acts on the active viewer,
+as Home does, and only where the bar's state says the star applies
+(`Ui::toggle_favorite`).
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -1744,9 +2226,12 @@ pub enum ChromeMessage {
     ToggleTrust {},
     ToggleDownloads {},
     CloseDownloads {},
+    ToggleSettings {},
+    CloseSettings {},
     ToggleMenu {},
     ClosePopup {},
     NoticePanel { open: bool },
+    ToggleFavorite {},
 }
 ```
 
@@ -1791,6 +2276,22 @@ navigator's to say. The pane had `pair` and `unpair` messages before
 (D40); they are gone with the unpair button (D179), and are refused as any
 unknown message is.
 
+The pane's drag names a row's place by its section, or none for the list
+itself, and its place there (`move-to`, `move-out-to`: the navigator's
+`move_row_to` and `move_out_to`), since a place among all the rows can't
+say whether a row dropped just below a section goes at its end or after it,
+nor name a place around an empty section. The pane sends these for every
+drop into a gap; `move` and `move-out`, by an index among all the rows,
+which keep a row in its own section, are still read, and are what the
+tests' scripted steps send. `section` left out, or null, is the list.
+
+The sections' own messages (M6): `new-section`, which names nothing, since
+main decides its name and place (`main.md`, "Messages from the pane");
+`rename-section` with its new `name`; `delete-section`; `collapse-section`,
+with `collapsed`, true to collapse and false to open it; and
+`move-section`, to place `at` of the list's items, counted as the list ends
+up (the drag of a section by its header).
+
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
@@ -1804,14 +2305,35 @@ pub enum PaneMessage {
     Move { row: String, to: usize },
     MovePage { page: String, row: String, at: usize },
     MoveOut { page: String, to: usize },
+    MoveTo {
+        row: String,
+        #[serde(default)]
+        section: Option<String>,
+        at: usize,
+    },
+    MoveOutTo {
+        page: String,
+        #[serde(default)]
+        section: Option<String>,
+        at: usize,
+    },
     Close { page: String },
+    NewSection {},
+    RenameSection { section: String, name: String },
+    DeleteSection { section: String },
+    CollapseSection { section: String, collapsed: bool },
+    MoveSection { section: String, at: usize },
 }
 ```
 
 The launcher (D118) may say it has loaded (`ready`), or that the user chose
 `terminal`, which makes its row a terminal. It names no page: main knows
 which launcher sent the message from the view it came through, so the
-launcher can't name another page to turn into a terminal.
+launcher can't name another page to turn into a terminal. From its list
+of favorites (M6 T16) it may ask to open one in its place
+(`open-favorite`) or to remove one (`remove-favorite`), each naming the
+favorite by its address (`url`), which main acts on only if it is in the
+list.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -1819,6 +2341,8 @@ launcher can't name another page to turn into a terminal.
 pub enum LauncherMessage {
     Ready {},
     Terminal {},
+    OpenFavorite { url: String },
+    RemoveFavorite { url: String },
 }
 ```
 
@@ -1869,7 +2393,11 @@ pub fn parse_downloads(raw: &str) -> Option<DownloadsMessage> {
 
 A pane message is dropped unless every id it carries has the form the
 navigator gives ids (`valid_id`: `e` followed by a number), so it can't
-carry a path or other text into Rust as an id.
+carry a path or other text into Rust as an id. A section's new name is
+the user's typing: it is dropped if it is longer than a name is kept
+(`MAX_TITLE_CHARS` characters, which the pane's field also holds it to)
+or holds a control character (a line break, say), which a one-line name
+never does; otherwise the navigator bounds it as it bounds every name.
 
 A pane message may also carry its number, `seq`, beside its own fields:
 the pane numbers each drop it sends, and every pane state says the number
@@ -1891,14 +2419,27 @@ struct Numbered {
 
 pub fn parse_pane_numbered(raw: &str) -> Option<(PaneMessage, Option<u64>)> {
     let Numbered { seq, message } = parse_within(raw, MAX_MESSAGE_BYTES)?;
-    let ids: &[&String] = match &message {
-        PaneMessage::Ready {} => &[],
-        PaneMessage::Select { row, page: Some(page) } => &[row, page],
-        PaneMessage::Select { row, page: None } | PaneMessage::Move { row, .. } => &[row],
-        PaneMessage::MovePage { page, row, .. } => &[page, row],
-        PaneMessage::MoveOut { page, .. } | PaneMessage::Close { page } => &[page],
+    let ids: Vec<&String> = match &message {
+        PaneMessage::Ready {} | PaneMessage::NewSection {} => vec![],
+        PaneMessage::Select { row, page: Some(page) } => vec![row, page],
+        PaneMessage::Select { row, page: None } | PaneMessage::Move { row, .. } => vec![row],
+        PaneMessage::MovePage { page, row, .. } => vec![page, row],
+        PaneMessage::MoveOut { page, .. } | PaneMessage::Close { page } => vec![page],
+        PaneMessage::MoveTo { row: id, section, .. } | PaneMessage::MoveOutTo { page: id, section, .. } => {
+            std::iter::once(id).chain(section).collect()
+        }
+        PaneMessage::RenameSection { section, .. }
+        | PaneMessage::DeleteSection { section }
+        | PaneMessage::CollapseSection { section, .. }
+        | PaneMessage::MoveSection { section, .. } => vec![section],
     };
-    ids.iter().all(|id| valid_id(id)).then_some((message, seq))
+    let named = match &message {
+        PaneMessage::RenameSection { name, .. } => {
+            name.chars().count() <= MAX_TITLE_CHARS && !name.chars().any(char::is_control)
+        }
+        _ => true,
+    };
+    (named && ids.iter().all(|id| valid_id(id))).then_some((message, seq))
 }
 
 pub fn parse_pane(raw: &str) -> Option<PaneMessage> {
@@ -1906,13 +2447,22 @@ pub fn parse_pane(raw: &str) -> Option<PaneMessage> {
 }
 ```
 
-A launcher message carries no field, so reading it is all its check: within
-the same 16 KiB as the bar's and the pane's, of its closed set, with no
-field beside the type.
+A launcher message is read within the same 16 KiB as the bar's and the
+pane's, of its closed set, with no field beside its own. A favorite's
+address must be one the list could hold: an address that can be
+starred, in its starred form (`favorite_address`), so a message can't
+carry a `javascript:` address, or any other text, into Rust as one.
+Whether it is in the list is main's to ask.
 
 ```rust
 pub fn parse_launcher(raw: &str) -> Option<LauncherMessage> {
-    parse_within(raw, MAX_MESSAGE_BYTES)
+    let message = parse_within(raw, MAX_MESSAGE_BYTES)?;
+    match &message {
+        LauncherMessage::OpenFavorite { url } | LauncherMessage::RemoveFavorite { url } => {
+            (favorite_address(url).as_deref() == Some(url.as_str())).then_some(message)
+        }
+        LauncherMessage::Ready {} | LauncherMessage::Terminal {} => Some(message),
+    }
 }
 ```
 
@@ -2001,6 +2551,13 @@ page reads (`assets/chrome/index.html`).
   its menu bar's, and its bar has no such button. It is the system's, so
   it never changes in a run: the button is there from the bar's first
   state, and never comes or goes (D121).
+- `starrable` is set when the star at the address field's right (M6 T16,
+  "The favorites") applies: the active viewer is a web page whose shown
+  address can be starred (`favorite_address`): not a terminal, the
+  launcher, the empty view or an error page, nor a
+  `data:` or `about:` page. The star is greyed otherwise, never hidden
+  (D121's rule). `starred` is set when that address is in the favorites,
+  and the star is filled.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -2023,7 +2580,8 @@ pub struct ChromeState {
     pub can_go_home: bool,
     pub can_reload: bool,
     pub menu_button: bool,
-    pub settings: bool,
+    pub starrable: bool,
+    pub starred: bool,
 }
 ```
 
@@ -2037,22 +2595,43 @@ need no renaming.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PaneState {
     pub rows: Vec<PaneRow>,
+    pub sections: Vec<PaneSection>,
     pub notice: String,
     pub handled: u64,
 }
 ```
 
-A row has its id, its folder (empty for the top level), whether it is
-selected, and its pages, in order, one to three (D177): the pane draws a
-pill for each, the first on the left.
+A row has its id, the id of the section it is in (empty for a loose row),
+whether it is selected, and its pages, in order, one to three (D177): the
+pane draws a pill for each, the first on the left. The rows are every row,
+in the list's order (`Navigator::rows`), a collapsed section's too, which
+the pane doesn't draw.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PaneRow {
     pub id: String,
-    pub folder: String,
+    pub section: String,
     pub selected: bool,
     pub pages: Vec<PanePage>,
+}
+```
+
+A section has its id, its name, whether it is collapsed, and `at`, the
+index in `rows` where it starts: its first row's, or for an empty section
+that of the first row after it (the number of rows, at the end). The
+sections are in the list's order, so the pane puts the list back
+together from the two: a section's header goes before the row at its
+`at`, after any section before it with the same `at` (an empty one), and
+its rows are the ones with its id.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PaneSection {
+    pub id: String,
+    pub name: String,
+    pub collapsed: bool,
+    pub at: usize,
 }
 ```
 
@@ -2434,15 +3013,12 @@ fn shown_safely(text: &str) -> String {
 
 ## The UI's state
 
-`Ui` is what the UI holds for main between events: the rows, whether the
-pane is open, the pane's notice (a damaged navigator file, or a save that
+`Ui` is what the UI holds for main between events: the rows, which also
+hold whether the pane is open (`Navigator::pane`, kept in the file), the
+pane's notice (a damaged navigator file, or a save that
 failed), kept until the user acts in the pane, and what the layout and the
 bar's state are computed with:
 
-- `edges`, the split the shown row's dividers were dragged to
-  (`Content::Split`), and `split_of`, the row that split belongs to: the
-  selected row's id followed by its shown pages' ids, in order. The split
-  is not part of the navigator, and is never saved (D39);
 - `last_bar`, the last state sent to the bar, so an unchanged state isn't
   sent again;
 - `notice_open`, whether the bar's notice panel is open (D141), which makes
@@ -2453,18 +3029,22 @@ bar's state are computed with:
   memory only, for as long as the page's view keeps it (`set_icon`).
 - `popup`, which of the ☰ menu, Clear Browsing Data… and Keyboard
   Shortcuts is open, if one is (D180; `open_popup`, under "The keys").
-- `settings`, what the user set on the settings page (D180, under "The
-  settings"), which main reads from `settings.toml` at launch
+- `settings`, what the user set in the settings panel (D180, D198,
+  under "The settings"), which main reads from `settings.toml` at launch
   (`start_with`) and changes there (`set_settings`); its zoom is the
-  default zoom;
+  default zoom; and `settings_open`, whether the settings panel is open
+  (`open_settings`, under "The settings in the UI");
+- `favorites`, the pages the user starred (M6 T16, under "The
+  favorites"), which main reads from `favorites.toml` at launch and
+  changes from the star and the launcher, and `titled`, the address each
+  page's title was reported at, which the star's title is checked by;
 - `pane_handled`, the number of the last numbered pane message handled,
   for the pane's state;
-- `zooms`, each web page's own zoom level where it isn't the default
-  (under "Zoom");
 - `find`, the find bar (under "The find bar").
 
-A `Ui` starts from the navigator as read, with the notice reading it left;
-if there is one, the pane opens so that the user sees it. Main changes the
+A `Ui` starts from the navigator as read, with the pane as the file left
+it, and with the notice reading it left; if there is one, the pane opens
+so that the user sees it. Main changes the
 fields only through the methods below: `toggle_pane` opens or closes the
 pane; `set_pane_notice` sets the pane's
 notice, or drops it when given an empty one; `set_pane_handled` sets the
@@ -2482,46 +3062,47 @@ height again.
 pub struct Ui {
     pub rows: Navigator,
     pub downloads: DownloadList,
-    pane_open: bool,
     pane_notice: String,
     pane_handled: u64,
-    edges: Vec<f64>,
-    split_of: Vec<String>,
     last_bar: Option<ChromeState>,
     notice_open: bool,
-    zooms: std::collections::HashMap<String, f64>,
     pub find: FindBar,
     icons: std::collections::HashMap<String, String>,
     popup: Option<Popup>,
     pub settings: Settings,
+    settings_open: bool,
+    pub favorites: Favorites,
+    titled: std::collections::HashMap<String, String>,
 }
 
 impl Ui {
-    pub fn new(rows: Navigator, notice: String) -> Ui {
+    pub fn new(mut rows: Navigator, notice: String) -> Ui {
+        if !notice.is_empty() {
+            rows.set_pane(true);
+        }
         Ui {
             rows,
             downloads: DownloadList::default(),
-            pane_open: !notice.is_empty(),
             pane_notice: notice,
             pane_handled: 0,
-            edges: Vec::new(),
-            split_of: Vec::new(),
             last_bar: None,
             notice_open: false,
-            zooms: std::collections::HashMap::new(),
             find: FindBar::default(),
             icons: std::collections::HashMap::new(),
             popup: None,
             settings: Settings::default(),
+            settings_open: false,
+            favorites: Favorites::default(),
+            titled: std::collections::HashMap::new(),
         }
     }
 
     pub fn pane_open(&self) -> bool {
-        self.pane_open
+        self.rows.pane()
     }
 
     pub fn toggle_pane(&mut self) {
-        self.pane_open = !self.pane_open;
+        self.rows.set_pane(!self.rows.pane());
     }
 
     pub fn set_pane_notice(&mut self, notice: String) {
@@ -2551,65 +3132,56 @@ impl Ui {
 
 `layout` is the arrangement (`arrange`) for a window of this size: the bar,
 taller while the notice panel is open (`bar_height`), the downloads panel
-over the rest while it is open (`downloads_panel`; it wins if both are
-asked for, and the notice panel's room is then not given, since main
-closes one when the other opens), the popup's open menu or panel over
+or the settings panel over the rest while it is open (`downloads_panel`,
+`settings_panel`; either wins if the notice panel is asked for too, and
+the notice panel's room is then not given, since main closes one when
+another opens), the popup's open menu or panel over
 everything (`popup_panel`, for this system; the notice panel's room is
 not given then either), the pane if open, and the selected
 row's page, full width, or its pages
-side by side at `edges`, the find bar over its page while it is open for
-the focused page (`find_bar`), with a divider between each two (D37, D39, D177).
-The split starts in equal shares (`equal_edges`), and goes back to them
-whenever what is shown changes (`follow_shown`): the selected row, or its
-pages or their order. So selecting another row and this one again resets
-it, as does a page joining the row, leaving it or moving within it, or a
-restart.
+side by side at the row's split (`Navigator::split`), the find bar over
+its page while it is open for the focused page (`find_bar`), with a
+divider between each two (D37, D39, D177). The split is the row's own: it
+starts in equal shares (`equal_edges`), is kept while the row's pages stay
+as they are, so selecting another row and this one again keeps it, and so
+does a restart (the file saves it, under "The file"), and goes back to
+equal shares when a page joins the row, leaves it or moves within it
+(`Row::dividers`).
 
 Each motion of a drag of a divider (`drag_divider`, the divider named by
 its place, 0 the leftmost) moves that divider alone so it is centred on
 the pointer, as far as its two neighbours keep their minimum width
-(`edge_at`), and says whether the split moved, so that main arranges the
-views again. It first catches the split up with what is shown, as `layout`
-does, so a drag always moves the split of the row on screen. Main places
-dividers only between shown pages, so there is no drag of a divider the
-row hasn't; one that comes anyway, from a divider just hidden, changes
-nothing.
+(`edge_at`), sets the selected row's split to it (`Navigator::set_split`),
+and says whether the split moved, so that main arranges the views again.
+Main places dividers only between shown pages, so there is no drag of a
+divider the row hasn't; one that comes anyway, from a divider just
+hidden, changes nothing.
 
 ```rust
 impl Ui {
     pub fn layout(&mut self, window_width: u32, window_height: u32) -> Arrangement {
-        let shown = self.follow_shown();
-        let content = match shown {
+        let content = match self.rows.shown().len() {
             0 => Content::None,
             1 => Content::Single,
-            _ => Content::Split { edges: self.edges.clone() },
+            _ => Content::Split { edges: self.rows.split() },
         };
         let open = self.downloads.is_open();
-        let bar = bar_height(window_height, self.notice_open && !open && self.popup.is_none());
+        let bar = bar_height(window_height, self.notice_open && !open && !self.settings_open && self.popup.is_none());
         let downloads = open.then(|| downloads_panel(SYSTEM, window_width));
+        let settings = self.settings_open.then(|| settings_panel(SYSTEM, window_width));
         let popup = self.popup.map(|p| popup_panel(SYSTEM, p, window_width, window_height));
-        let a = arrange_under(bar, window_width, window_height, self.pane_open, content);
+        let a = arrange_under(bar, window_width, window_height, self.pane_open(), content);
         let focused = self.rows.focused_page().map(|p| p.id.as_str());
         let find = self.find.page().filter(|&p| Some(p) == focused).and_then(|_| self.rows.focus_at()).and_then(|(_, at)| a.pages.get(at)).map(|&r| find_bar(r));
-        Arrangement { downloads, find, popup, ..a }
+        Arrangement { downloads, settings, find, popup, ..a }
     }
 
     pub fn drag_divider(&mut self, window_width: u32, divider: usize, x: f64) -> bool {
-        self.follow_shown();
-        let Some(&old) = self.edges.get(divider) else { return false };
-        let edge = edge_at(window_width, self.pane_open, &self.edges, divider, x);
-        self.edges[divider] = edge;
-        edge != old
-    }
-
-    fn follow_shown(&mut self) -> usize {
-        let shown = self.rows.shown();
-        let split_of: Vec<String> = self.rows.selected().map(str::to_string).into_iter().chain(shown.iter().cloned()).collect();
-        if split_of != self.split_of {
-            self.edges = equal_edges(shown.len());
-            self.split_of = split_of;
-        }
-        shown.len()
+        let mut edges = self.rows.split();
+        let Some(&old) = edges.get(divider) else { return false };
+        let edge = edge_at(window_width, self.pane_open(), &edges, divider, x);
+        edges[divider] = edge;
+        edge != old && self.rows.set_split(edges)
     }
 }
 ```
@@ -2766,17 +3338,14 @@ the same notice twice still shows. The address is split for display by
   needs no click.
 - `nothing_shown`: no row is selected, the empty view (D54). The bar then
   shows a hint instead of an address.
-- `settings`: the focused page is the settings page (T9b), as its kind
-  says. The bar shows "Settings" in its field, as it shows "Terminal"
-  for a terminal (D176), with the settings page's icon; an address typed
-  there replaces it with a web page, as over a terminal.
 
 While the error page shows (`BarPage::refused`), the field holds the
 refused address, whatever the page under it is: neither of these is set,
 nor is `terminal`.
 
-`pane` is the pane's state: every row, with its folder, whether it is
-selected, and its pages; and the pane's notice. Each page has its title,
+`pane` is the pane's state: every row, with its section, whether it is
+selected, and its pages; every section, with its name, whether it is
+collapsed and where it starts among the rows; and the pane's notice. Each page has its title,
 a detail line (the page's host; "Local file" for any `file:` page, whatever
 its host, so that it doesn't read as a page with nothing loaded (D90);
 "Empty" for any other page with no host; or "Terminal") and whether it
@@ -2786,8 +3355,7 @@ titled "New", the name of the button that opened it and of its page, and
 its detail, the second line, where a web page shows its host, says what
 kind of thing it is, "Launcher", as "Terminal" and "Local file" do (D90;
 M5's Q17, as the Human ruled it). Both follow its kind, not its page's
-title. The settings page is titled "Settings", with "Mako" as its detail,
-whose settings they are (T9b). Each page's icon is the one `set_icon` last kept for it, or none.
+title. Each page's icon is the one `set_icon` last kept for it, or none.
 
 `set_icon` keeps a page's icon, as its view reported it (D170), or with
 none (`None`: the view reported none, or the view is gone) takes it off,
@@ -2820,7 +3388,11 @@ impl Ui {
         let ours = !page.refused;
         let terminal = ours && self.rows.focused_page().is_some_and(|p| p.kind == Kind::Terminal);
         let nothing_shown = ours && self.rows.selected().is_none();
+        let star = self.star_target().filter(|_| ours && !page.url.is_empty());
+        let starrable = star.is_some();
         let state = ChromeState {
+            starred: star.is_some_and(|(url, _)| self.favorites.contains(&url)),
+            starrable,
             empty_page: ours && self.rows.focused_page().is_some_and(Page::is_launcher),
             display: display(&page.url),
             url: page.url,
@@ -2828,7 +3400,7 @@ impl Ui {
             can_go_back: page.can_go_back,
             can_go_forward: page.can_go_forward,
             notice: notice.to_string(),
-            pane_open: self.pane_open,
+            pane_open: self.pane_open(),
             terminal,
             folder: if terminal { page.folder } else { String::new() },
             nothing_shown,
@@ -2837,7 +3409,6 @@ impl Ui {
             can_go_home: self.can_go_home(page.refused),
             can_reload: page.can_reload,
             menu_button: SYSTEM == System::Linux,
-            settings: ours && self.rows.focused_page().is_some_and(|p| p.kind == Kind::Settings),
         };
         if notice.is_empty() && self.last_bar.as_ref() == Some(&state) {
             return None;
@@ -2852,13 +3423,11 @@ impl Ui {
             id: p.id.clone(),
             title: match p.kind {
                 Kind::Launcher => "New".to_string(),
-                Kind::Settings => "Settings".to_string(),
                 Kind::Terminal | Kind::Page => p.title.clone(),
             },
             detail: match p.kind {
                 Kind::Terminal => "Terminal".to_string(),
                 Kind::Launcher => "Launcher".to_string(),
-                Kind::Settings => "Mako".to_string(),
                 Kind::Page => match Url::parse(&p.url) {
                     Ok(u) if u.scheme() == "file" => "Local file".to_string(),
                     Ok(u) => u.host_str().map_or_else(|| "Empty".to_string(), str::to_string),
@@ -2869,18 +3438,24 @@ impl Ui {
             active: active.as_deref() == Some(p.id.as_str()),
             icon: self.icons.get(&p.id).cloned().unwrap_or_default(),
         };
-        let rows = self
-            .rows
-            .rows()
-            .iter()
-            .map(|r| PaneRow {
+        let mut rows = Vec::new();
+        let mut sections = Vec::new();
+        for item in self.rows.items() {
+            let section = match item {
+                Item::Section(s) => {
+                    sections.push(PaneSection { id: s.id.clone(), name: s.name.clone(), collapsed: s.collapsed, at: rows.len() });
+                    s.id.as_str()
+                }
+                Item::Row(_) => "",
+            };
+            rows.extend(item.rows().iter().map(|r| PaneRow {
                 id: r.id.clone(),
-                folder: r.folder.clone(),
+                section: section.to_string(),
                 selected: Some(r.id.as_str()) == self.rows.selected(),
                 pages: r.pages.iter().map(page).collect(),
-            })
-            .collect();
-        PaneState { rows, notice: self.pane_notice.clone(), handled: self.pane_handled }
+            }));
+        }
+        PaneState { rows, sections, notice: self.pane_notice.clone(), handled: self.pane_handled }
     }
 }
 ```
@@ -3253,18 +3828,100 @@ impl ViewNavigator {
 
 ## The file
 
-The rows are saved as `navigator.toml`, version 4 (D177): a `version`,
-then one `[[row]]` table per row, in order, each with an `id`, a `folder`
-and its pages, one to three, as one `[[row.page]]` table each, in order,
-the first on the left; a page being an `id`, a `title`, a `url` and a
-`kind` (`page`, `terminal` or `launcher`). The selection, the focus and
-the dividers are not saved, so the file changes only when the rows do.
+The navigator is saved as `navigator.toml`, version 5 (M6, as the Human
+ruled it on 2026-11-24: nothing changes over a restart but the pages
+reloading). It holds:
+
+- `version`, first;
+- `selected`, the selected row's id, and `focused`, the id of the page
+  that has the focus in it, each left out when there is none;
+- `pane`, whether the menu pane is open, left out while it is closed;
+- `[window]`, the window's frame (`x`, `y`, `width`, `height`, in logical
+  pixels; "The window's frame", below), left out until one is known;
+- one `[[item]]` table per item of the list, in order: a loose row,
+  `kind = "row"`, or a section, `kind = "section"`. A row has its `id`,
+  its `dividers` (left out for the even split) and its pages, one to
+  three, as one `[[item.page]]` table each, in order, the first on the
+  left; a page is an `id`, a `title`, a `url` and a `kind` (`page`,
+  `terminal` or `launcher`), and a web page zoomed away from the default
+  has its `zoom`, the level (under "Zoom"). A section has its `id`, its `name`, whether
+  it is `collapsed`, and its rows, none or more, as one `[[item.row]]`
+  table each, in order, shaped as a loose row is but for the `kind`, with
+  their pages as `[[item.row.page]]` tables.
+
+```toml
+version = 5
+selected = "e2"
+focused = "e3"
+pane = true
+
+[window]
+x = 40
+y = 30
+width = 1200
+height = 800
+
+[[item]]
+kind = "row"
+id = "e2"
+dividers = [0.4]
+
+[[item.page]]
+id = "e1"
+title = "Docs"
+url = "https://docs.example/"
+kind = "page"
+zoom = 1.25
+
+[[item.page]]
+id = "e3"
+title = ""
+url = ""
+kind = "terminal"
+
+[[item]]
+kind = "section"
+id = "e4"
+name = "Work"
+collapsed = false
+
+[[item.row]]
+id = "e6"
+
+[[item.row.page]]
+id = "e5"
+title = "Notes"
+url = "http://localhost:5173/"
+kind = "page"
+```
+
+So the file changes when the rows, the sections, the selection, the
+focus, a row's split, a page's zoom, the pane or the window's frame do,
+and only then: after a relaunch everything is as it was at quit but the
+pages, which load again (the Human's ruling of 2026-11-24). The openers
+and the pages Reopen closed row can bring back are runtime state, not
+saved; nor is what is open over the pages (the downloads panel, the
+settings panel, the find bar, a dialog).
+
+`pane`, `[window]` and `zoom` may each be left out: a file without them
+reads with the pane closed, no frame and every page at the default.
 
 The versions before it are read and converted, and the next save that
-writes anything writes version 4; a browser built before version 4 refuses
-a version-4 file as a format version it doesn't know, and keeps it aside
-(D31).
+writes anything writes version 5; a browser built before version 5
+refuses a version-5 file as a format version it doesn't know, and keeps
+it aside (D31). Each older version gave each row a `folder`, a name or
+empty, which was never shown as one: a row in a folder becomes a row of
+the section of that name, the rows of one folder making one section, the
+sections in the order their folders first appear, each where its first
+row was; a row with an empty folder is a loose row. The new sections get
+new ids. Old files hold no selection, focus, split, zoom, pane or frame:
+nothing is selected, every split is even, every page is at the default
+zoom (a `zoom` an old file holds anyway, written by hand, is dropped), the
+pane is closed and the window opens at its first size.
 
+- Version 4 (D177) is version 5's rows as a flat list: one `[[row]]` table
+  per row, with an `id`, a `folder` and its pages as `[[row.page]]`
+  tables.
 - Version 3 is version 2's shape with the launcher's own kind (UB-P1):
   each row a `left` page and an optional `right` one. Its `left` page is
   the row's first and its `right` page its second, kinds as written.
@@ -3272,16 +3929,10 @@ a version-4 file as a format version it doesn't know, and keeps it aside
   held a launcher as a web page with no address, and is read as such
   (`old_launchers`, below).
 - Version 1 (D31), from before M3, is read as one row per entry, the
-  entry becoming the row's one page, with the entry's folder as the row's,
-  and the rows put in the navigator's order (`from_rows`), as every
-  version's are. Each converted row gets a fresh id.
+  entry becoming the row's one page, with the entry's folder as the row's.
+  Each converted row gets a fresh id.
 
-Nothing writes versions 1 to 3 any more.
-
-A file's rows may be in another order than the navigator's: one written by
-hand (G15), or by a build from before that order, may interleave folders.
-They are read in the navigator's order (`from_rows` puts them in it), each
-folder's rows in the file's order, and the next save writes them so.
+Nothing writes versions 1 to 4 any more.
 
 A file that can't be used is `Damaged`, with what is wrong; `NavigatorFile`,
 below, keeps it aside (D31).
@@ -3291,89 +3942,216 @@ below, keeps it aside (D31).
 pub struct Damaged(pub String);
 ```
 
-The version written. Versions 1 to 3 are read too.
+The version written. Versions 1 to 4 are read too.
 
 ```rust
-pub const FORMAT_VERSION: u32 = 4;
+pub const FORMAT_VERSION: u32 = 5;
 ```
 
-`to_toml` writes version 4, version first, and only the rows, without
-the settings page (`without_settings`). The data is only strings and an
-enum, so the `expect` treats a failure as a bug.
+`to_toml` writes version 5, version first: the selection and focus, as
+ids, the pane and the frame, and the items. The data is strings, numbers,
+booleans and enums, so the `expect` treats a failure as a bug.
 
 ```rust
 impl Navigator {
     pub fn to_toml(&self) -> String {
-        toml::to_string(&File { version: FORMAT_VERSION, rows: without_settings(self.rows.clone()) }).expect("navigator serializes")
+        let items = self.items.clone();
+        let place = self.focused_page().zip(self.selected());
+        let row = place.and_then(|(_, row)| items.iter().flat_map(Item::rows).find(|r| r.id == row));
+        let selected = row.map(|r| r.id.clone());
+        let focused = row.zip(place).and_then(|(r, (page, _))| r.place_of(&page.id).map(|_| page.id.clone()));
+        let file = File { version: FORMAT_VERSION, selected, focused, pane: self.pane, window: self.frame, items };
+        toml::to_string(&file).expect("navigator serializes")
     }
 }
 ```
 
-`without_settings` leaves the settings page (T9b) out of rows, and a row
-it leaves empty: it is the browser's own, kept only while open, never in
-the file. Rows read have it left out the same way, before they are
-checked, so a hand-written file that holds one reads as if it didn't.
+The file is read through types of its own (`ReadItem`, `ReadRow`,
+`ReadPage`, under "The formats"), which take one kind of page more than
+the navigator holds: `settings`, the settings page once shown in a row
+(D188), which no build wrote but a hand-written file may hold. The
+settings are the bar's settings panel now (D198), so every reader leaves
+such a page out (`ReadRow::row`, which is `without_settings` for one
+row), with a loose row it leaves empty; a section's row it leaves empty
+goes from the section, and the section stays. A row read with no pages at
+all isn't one it left empty, so it stays, for `check_rows` to refuse. A
+row that loses one has its split evened, since its pages changed. So the
+file reads as if the page weren't there, rather than being damaged, and
+the next save that writes anything writes it without the page. It is
+dropped, not made a launcher in its place: a launcher would be a row the
+user never made.
 
 ```rust
-fn without_settings(rows: Vec<Row>) -> Vec<Row> {
-    rows.into_iter()
-        .filter_map(|mut r| {
-            r.pages.retain(|p| p.kind != Kind::Settings);
-            (!r.pages.is_empty()).then_some(r)
+fn without_settings(items: Vec<ReadItem>) -> Vec<Item> {
+    items
+        .into_iter()
+        .filter_map(|item| match item {
+            ReadItem::Row(r) => r.row().map(Item::Row),
+            ReadItem::Section(s) => Some(Item::Section(Section {
+                id: s.id,
+                name: s.name,
+                collapsed: s.collapsed,
+                rows: s.rows.into_iter().filter_map(ReadRow::row).collect(),
+            })),
         })
         .collect()
 }
 ```
 
 `from_toml` reads the version first, ignoring the rest, to choose the
-format, and refuses any version it doesn't know. A version-4 file's rows
-are read as written, and a version-2 or version-3 file's converted to them
-(`converted`); then every id is checked, row or page, and every row's
-number of pages (`check_rows`). `from_rows` leaves nothing selected, and
-`continues` checks last that the navigator can make new ids. A version-1
-file has its page ids checked, and gives the converted rows their ids only
-after `from_rows` has counted the page ids, so a row's new id is no
-page's. `continues` checks the navigator last, so the converted rows' ids
-count too. A version-1 or version-2 file's rows have an old launcher read
-as the launcher (`old_launchers`) before `from_rows` takes them; a
-version-3 or version-4 file's are read as written.
+format, and refuses any version it doesn't know.
+
+A version-5 file (`from_version_5`) is read as written, without a page
+of the old kind `settings` (`without_settings`). Every id must be one `valid_id` accepts, and every row
+must hold one to three pages (`check_rows`), or the file is damaged. What
+can be put right is, rather than the file refused: an id that repeats one
+before it, of a page, a row or a section, gets a new id (`renew_ids`); a
+row's dividers that aren't one fewer than its pages, each between 0 and 1
+and in order (`good_split`), are evened; a section's name is bounded; a
+zoom on a page that isn't a web page, or one outside the zoom's levels
+(`good_zoom`), is dropped; a `[window]` that isn't a frame (a key
+missing or unknown, a number of the wrong kind, a size below zero) is no
+frame (`lenient_frame`); a selection naming no row is dropped, leaving
+nothing selected (the empty view, D54), and a focus naming no page of the
+selected row is on its first page. The navigator then has the file's
+selection and focus (`restored`), its pane and its frame, as given: main
+puts the frame on a screen as it opens the window (`on_screen`).
+
+An older file (`from_old`) is read into rows with their folders
+(`converted`, `version_4`, `version_1`), without such a page, and
+checked as before: every id must be valid and used once (`check_ids`),
+and every row hold one to three pages. A version-1 file has its page ids
+checked only, since its rows have none. A version-1 or version-2 file's
+rows have an old launcher read as the launcher (`old_launchers`); a
+version-3 or version-4 file's are read as written. Then the folders
+become sections (`sectioned`), and the sections and version 1's rows get
+their ids (`renew_ids`), after `from_items` has counted the ids read, so
+no new id is one of them.
+
+Either way, `continues` checks last that the navigator can make new ids,
+so the new ids given on reading count too.
 
 ```rust
 impl Navigator {
     pub fn from_toml(text: &str) -> Result<Navigator, Damaged> {
         match toml::from_str::<Version>(text).map_err(damaged)?.version {
-            1 => Navigator::from_version_1(text),
-            2 => Navigator::from_rows_read(converted(text)?, old_launchers),
-            3 => Navigator::from_rows_read(converted(text)?, |rows| rows),
-            FORMAT_VERSION => Navigator::from_rows_read(toml::from_str::<File>(text).map_err(damaged)?.rows, |rows| rows),
+            1 => Navigator::from_old(version_1(text)?, true, false),
+            2 => Navigator::from_old(converted(text)?, true, true),
+            3 => Navigator::from_old(converted(text)?, false, true),
+            4 => Navigator::from_old(version_4(text)?, false, true),
+            FORMAT_VERSION => Navigator::from_version_5(text),
             v => Err(Damaged(format!("unknown format version {v}"))),
         }
     }
 
-    fn from_rows_read(rows: Vec<Row>, read: fn(Vec<Row>) -> Vec<Row>) -> Result<Navigator, Damaged> {
-        let rows = without_settings(rows);
-        check_ids(rows.iter().flat_map(Row::ids))?;
-        check_rows(&rows)?;
-        continues(Navigator::from_rows(read(rows)))
-    }
-
-    fn from_version_1(text: &str) -> Result<Navigator, Damaged> {
-        let file: Version1 = toml::from_str(text).map_err(damaged)?;
-        let rows: Vec<Row> = file
-            .entries
-            .into_iter()
-            .map(|e| {
-                let pages = vec![Page { id: e.id, title: e.title, url: e.url, kind: e.kind }];
-                Row { id: String::new(), folder: e.folder, pages }
-            })
-            .collect();
-        check_ids(rows.iter().map(|r| &r.pages[0].id))?;
-        let mut n = Navigator::from_rows(old_launchers(rows));
-        for i in 0..n.rows.len() {
-            n.rows[i].id = n.new_id();
+    fn from_version_5(text: &str) -> Result<Navigator, Damaged> {
+        let file: FileRead = toml::from_str(text).map_err(damaged)?;
+        let items = without_settings(file.items);
+        if let Some(id) = items.iter().flat_map(Item::ids).find(|id| !valid_id(id)) {
+            return Err(Damaged(format!("bad id {id:?}")));
         }
+        check_rows(items.iter().flat_map(Item::rows))?;
+        let mut n = Navigator::from_items(items);
+        n.renew_ids();
+        for r in n.all_mut().filter(|r| !good_split(r)) {
+            r.dividers.clear();
+        }
+        for item in &mut n.items {
+            if let Item::Section(s) = item {
+                s.name = bounded_name(&s.name);
+            }
+        }
+        for p in n.all_mut().flat_map(|r| &mut r.pages).filter(|p| !good_zoom(p)) {
+            p.zoom = None;
+        }
+        n.selected = n.restored(file.selected, file.focused);
+        n.pane = file.pane;
+        n.frame = file.window;
         continues(n)
     }
+
+    fn from_old(rows: Vec<(String, ReadRow)>, launchers: bool, row_ids: bool) -> Result<Navigator, Damaged> {
+        let mut rows: Vec<(String, Row)> = rows.into_iter().filter_map(|(f, r)| Some((f, r.row()?))).collect();
+        if row_ids {
+            check_ids(rows.iter().flat_map(|(_, r)| r.ids()))?;
+        } else {
+            check_ids(rows.iter().flat_map(|(_, r)| r.pages.iter().map(|p| &p.id)))?;
+        }
+        check_rows(rows.iter().map(|(_, r)| r))?;
+        if launchers {
+            for (_, r) in &mut rows {
+                old_launchers(r);
+            }
+        }
+        for p in rows.iter_mut().flat_map(|(_, r)| &mut r.pages) {
+            p.zoom = None;
+        }
+        let mut n = Navigator::from_items(sectioned(rows));
+        n.renew_ids();
+        continues(n)
+    }
+}
+```
+
+`restored` is the selection a file names, as the navigator holds it: the
+row, if the file names one of its rows, with the focus on the focused
+page's place, if it is one of that row's, or else on its first.
+
+```rust
+impl Navigator {
+    fn restored(&self, selected: Option<String>, focused: Option<String>) -> Option<(String, usize)> {
+        let r = self.row(self.spot(&selected?)?);
+        let at = focused.and_then(|p| r.place_of(&p)).unwrap_or(0);
+        Some((r.id.clone(), at))
+    }
+}
+```
+
+### The window's frame
+
+The window's frame is where it is on the screens and how big it is: its
+top-left corner, decorations included, as tao's outer position gives it,
+and its inner size, both in logical pixels, as the layout is. Main reads
+it as it saves (`set_frame`) and opens the window with it at launch; a
+window full screen, maximized or minimized isn't read, so the frame kept
+is the last one the user gave it.
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Frame {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+```
+
+A saved frame may lie where no screen is now: a screen unplugged, or a
+smaller one. `on_screen` puts it on one of the screens given, the first
+being the primary, each a frame in the same coordinates: the screen it
+overlaps most, or the primary if it overlaps none; there it is made no
+larger than the screen and moved, as little as it takes, to lie inside
+it, as browsers bring a window back onto a screen. With no screens known
+it is left as it is. The window's own minimum size still applies over
+this (`MIN_WIDTH`, `MIN_HEIGHT`). The corner is the outer one and the
+size the inner, so a window just inside a screen's bottom or right edge
+can still have its decorations' few pixels past it; that is unchecked on
+a screen with decorations (the tests' display has none).
+
+```rust
+pub fn on_screen(frame: Frame, screens: &[Frame]) -> Frame {
+    let span = |a: i32, al: u32, b: i32, bl: u32| (i64::from(a) + i64::from(al)).min(i64::from(b) + i64::from(bl)) - i64::from(a).max(i64::from(b));
+    let overlap = |s: &Frame| span(frame.x, frame.width, s.x, s.width).max(0) * span(frame.y, frame.height, s.y, s.height).max(0);
+    let Some(first) = screens.first() else { return frame };
+    let best = screens.iter().max_by_key(|s| overlap(s)).filter(|s| overlap(s) > 0).unwrap_or(first);
+    let width = frame.width.min(best.width);
+    let height = frame.height.min(best.height);
+    let inside = |at: i32, len: u32, start: i32, room: u32| {
+        let last = i64::from(start) + i64::from(room) - i64::from(len);
+        i64::from(at).clamp(i64::from(start), last) as i32
+    };
+    Frame { x: inside(frame.x, width, best.x, best.width), y: inside(frame.y, height, best.y, best.height), width, height }
 }
 ```
 
@@ -3388,17 +4166,164 @@ struct Version {
 }
 ```
 
-A version-4 file is the version and the rows, each written as a `[[row]]`
-table with its pages as `[[row.page]]` tables (`Row`); unknown keys are
-refused, at the top and in a row or a page.
+A version-5 file is the version, the selection and the focus, the pane,
+the window's frame, and the items, each written as an `[[item]]` table
+(`Item`, with its rows and pages as `Row` and `Page` write them, `File`);
+read, it is the same tables (`FileRead`, `ReadItem`, `ReadSection`,
+`ReadRow`, `ReadPage`), but that a page's kind may also be `settings`
+(`ReadKind`), which `without_settings` leaves out. Unknown keys are
+refused, at the top and in an item, a section, a row or a page.
 
 ```rust
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Serialize)]
 struct File {
     version: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    selected: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    focused: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pane: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    window: Option<Frame>,
+    #[serde(rename = "item")]
+    items: Vec<Item>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileRead {
+    #[serde(rename = "version")]
+    _version: u32,
+    #[serde(default)]
+    selected: Option<String>,
+    #[serde(default)]
+    focused: Option<String>,
+    #[serde(default)]
+    pane: bool,
+    #[serde(default, deserialize_with = "lenient_frame")]
+    window: Option<Frame>,
+    #[serde(default, rename = "item")]
+    items: Vec<ReadItem>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+enum ReadItem {
+    Row(ReadRow),
+    Section(ReadSection),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadSection {
+    id: String,
+    name: String,
+    #[serde(default)]
+    collapsed: bool,
     #[serde(default, rename = "row")]
-    rows: Vec<Row>,
+    rows: Vec<ReadRow>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadRow {
+    id: String,
+    #[serde(default)]
+    dividers: Vec<f64>,
+    #[serde(rename = "page")]
+    pages: Vec<ReadPage>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadPage {
+    id: String,
+    title: String,
+    url: String,
+    kind: ReadKind,
+    #[serde(default)]
+    zoom: Option<f64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ReadKind {
+    Page,
+    Terminal,
+    Launcher,
+    Settings,
+}
+```
+
+`ReadPage::page` is the page, or none for the kind `settings`;
+`ReadRow::row` is the row without such pages (`without_settings`, above).
+
+```rust
+impl ReadPage {
+    fn page(self) -> Option<Page> {
+        let kind = match self.kind {
+            ReadKind::Page => Kind::Page,
+            ReadKind::Terminal => Kind::Terminal,
+            ReadKind::Launcher => Kind::Launcher,
+            ReadKind::Settings => return None,
+        };
+        Some(Page { id: self.id, title: self.title, url: self.url, kind, zoom: self.zoom })
+    }
+}
+
+impl ReadRow {
+    fn row(self) -> Option<Row> {
+        let read = self.pages.len();
+        let pages: Vec<Page> = self.pages.into_iter().filter_map(ReadPage::page).collect();
+        if pages.len() == read {
+            return Some(Row { id: self.id, dividers: self.dividers, pages });
+        }
+        (!pages.is_empty()).then_some(Row { id: self.id, dividers: Vec::new(), pages })
+    }
+}
+```
+
+`lenient_frame` reads `[window]` as any TOML value and keeps it only if
+it is a frame (`Frame`, whose unknown keys are refused as everywhere
+else), so a frame that can't be used costs the window its place, not the
+file: the window then opens as it does with none.
+
+```rust
+fn lenient_frame<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Frame>, D::Error> {
+    let value = toml::Value::deserialize(d)?;
+    Ok(Frame::deserialize(value).ok())
+}
+```
+
+A version-4 file is the version and the rows, each a `[[row]]` table with
+its id, its folder and its pages as `[[row.page]]` tables. Unknown keys
+are refused here too, a version-5 row's dividers among them. The version
+is already known when this is read, so its field is not kept.
+`version_4` reads one into rows with their folders.
+
+```rust
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct File4 {
+    #[serde(rename = "version")]
+    _version: u32,
+    #[serde(default, rename = "row")]
+    rows: Vec<Row4>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Row4 {
+    id: String,
+    folder: String,
+    #[serde(rename = "page")]
+    pages: Vec<ReadPage>,
+}
+
+fn version_4(text: &str) -> Result<Vec<(String, ReadRow)>, Damaged> {
+    let file: File4 = toml::from_str(text).map_err(damaged)?;
+    Ok(file.rows.into_iter().map(|r| (r.folder, ReadRow { id: r.id, dividers: Vec::new(), pages: r.pages })).collect())
 }
 ```
 
@@ -3424,18 +4349,18 @@ struct PairsFile {
 struct PairRow {
     id: String,
     folder: String,
-    left: Page,
-    right: Option<Page>,
+    left: ReadPage,
+    right: Option<ReadPage>,
 }
 ```
 
-`converted` reads such a file into rows as version 4 holds them: the
-`left` page first, then the `right` page if there is one.
+`converted` reads such a file into rows with their folders: the `left`
+page first, then the `right` page if there is one.
 
 ```rust
-fn converted(text: &str) -> Result<Vec<Row>, Damaged> {
+fn converted(text: &str) -> Result<Vec<(String, ReadRow)>, Damaged> {
     let file: PairsFile = toml::from_str(text).map_err(damaged)?;
-    let row = |r: PairRow| Row { id: r.id, folder: r.folder, pages: std::iter::once(r.left).chain(r.right).collect() };
+    let row = |r: PairRow| (r.folder, ReadRow { id: r.id, dividers: Vec::new(), pages: std::iter::once(r.left).chain(r.right).collect() });
     Ok(file.rows.into_iter().map(row).collect())
 }
 ```
@@ -3456,7 +4381,8 @@ struct Version1 {
 ```
 
 An entry has an id, a title, a URL, its kind and its folder; the URL and the
-folder may be left out, and are then empty.
+folder may be left out, and are then empty. `version_1` reads a file into
+rows of one page each, with the entry's folder, and with no id yet.
 
 ```rust
 #[derive(Deserialize)]
@@ -3466,9 +4392,16 @@ struct Entry {
     title: String,
     #[serde(default)]
     url: String,
-    kind: Kind,
+    kind: ReadKind,
     #[serde(default)]
     folder: String,
+}
+
+fn version_1(text: &str) -> Result<Vec<(String, ReadRow)>, Damaged> {
+    let file: Version1 = toml::from_str(text).map_err(damaged)?;
+    let page = |e: Entry| ReadPage { id: e.id, title: e.title, url: e.url, kind: e.kind, zoom: None };
+    let row = |e: Entry| (e.folder.clone(), ReadRow { id: String::new(), dividers: Vec::new(), pages: vec![page(e)] });
+    Ok(file.entries.into_iter().map(row).collect())
 }
 ```
 
@@ -3482,8 +4415,9 @@ fn damaged(e: toml::de::Error) -> Damaged {
 }
 ```
 
-Besides what serde checks, every id read must be one `valid_id` accepts and
-used once, since every operation finds rows and pages by id.
+In an older file, besides what serde checks, every id read must be one
+`valid_id` accepts and used once, since every operation finds rows and
+pages by id (a version-5 file has its repeated ids renewed instead).
 
 ```rust
 fn check_ids<'a>(ids: impl Iterator<Item = &'a String>) -> Result<(), Damaged> {
@@ -3494,6 +4428,62 @@ fn check_ids<'a>(ids: impl Iterator<Item = &'a String>) -> Result<(), Damaged> {
         }
     }
     Ok(())
+}
+```
+
+`renew_ids` gives a new id to every id that is empty (a section made from
+a folder, a version-1 row) or repeats one before it in the list's order, a
+section's own id first, then each of its rows' ids, a row's own first,
+then its pages'. The first holder of an id keeps it, and so does a file's
+selection or focus that names it. The new ids come from the counter, above
+every id read, so none repeats one.
+
+```rust
+impl Navigator {
+    fn renew_ids(&mut self) {
+        let ids = self.next.clone();
+        let mut seen = std::collections::HashSet::new();
+        let mut renew = |id: &mut String| {
+            if id.is_empty() || !seen.insert(id.clone()) {
+                *id = ids.take();
+            }
+        };
+        for item in &mut self.items {
+            if let Item::Section(s) = item {
+                renew(&mut s.id);
+            }
+            for r in item.rows_mut() {
+                renew(&mut r.id);
+                for p in &mut r.pages {
+                    renew(&mut p.id);
+                }
+            }
+        }
+    }
+}
+```
+
+A row's split read from a file is used when it is one the operations
+could have made: one divider fewer than the row's pages, each a number
+between 0 and 1, left to right. An empty one is the even split.
+
+```rust
+fn good_split(r: &Row) -> bool {
+    let d = &r.dividers;
+    d.is_empty()
+        || (d.len() + 1 == r.pages.len() && d.iter().all(|x| *x > 0.0 && *x < 1.0) && d.windows(2).all(|w| w[0] < w[1]))
+}
+```
+
+A page's zoom read from a file is used when the operations could have
+made it: on a web page, and a finite level between the least and the
+most of the zoom's levels (`ZOOM_LEVELS`). A page with none is at the
+default.
+
+```rust
+fn good_zoom(p: &Page) -> bool {
+    let (least, most) = (ZOOM_LEVELS[0], ZOOM_LEVELS[ZOOM_LEVELS.len() - 1]);
+    p.zoom.is_none_or(|z| p.kind == Kind::Page && (least..=most).contains(&z))
 }
 ```
 
@@ -3508,8 +4498,8 @@ operations make does: the file's list of pages could hold none or more, and
 such a row is refused, with the file, as damaged.
 
 ```rust
-fn check_rows(rows: &[Row]) -> Result<(), Damaged> {
-    match rows.iter().find(|r| !(1..=MAX_PAGES).contains(&r.pages.len())) {
+fn check_rows<'a>(mut rows: impl Iterator<Item = &'a Row>) -> Result<(), Damaged> {
+    match rows.find(|r| !(1..=MAX_PAGES).contains(&r.pages.len())) {
         Some(r) => Err(Damaged(format!("row {:?} holds {} pages, not 1 to {MAX_PAGES}", r.id, r.pages.len()))),
         None => Ok(()),
     }
@@ -3520,8 +4510,8 @@ A navigator must be able to go on from what it read: a new row takes two
 ids, its page's and its own, and both must be ones `valid_id` accepts, or
 the saved file would not read again (B12). `continues` refuses a navigator
 whose next two ids would not both be valid: one holding `e999999998` or
-`e999999999`, or a version-1 file whose converted rows take them. Such a
-file is damaged, like any other the browser can't use (D31).
+`e999999999`, or a file whose new ids on reading take them. Such a file
+is damaged, like any other the browser can't use (D31).
 
 ```rust
 fn continues(n: Navigator) -> Result<Navigator, Damaged> {
@@ -3534,24 +4524,48 @@ fn continues(n: Navigator) -> Result<Navigator, Damaged> {
 ```
 
 `old_launchers` reads a launcher written before the launcher had a kind of
-its own (see "Pages and rows"): in a version-1 or version-2 file, a web
-page with no address, anywhere in a row, is read as the launcher, so a
-file written then keeps its launchers, and the next save that writes
-anything writes them with their kind, in version 4. It is never applied to
-version 3 or 4, where a web page with no address is one a page opened with
-none (`window.open()`), saved before its first commit (main saves when its
-row is made), and stays a web page.
+its own (see "Pages, rows and sections"): in a version-1 or version-2
+file, a web page with no address, anywhere in a row, is read as the
+launcher, so a file written then keeps its launchers, and the next save
+that writes anything writes them with their kind. It is never applied
+from version 3 on, where a web page with no address is one a page opened
+with none (`window.open()`), saved before its first commit (main saves
+when its row is made), and stays a web page.
 
 ```rust
-fn old_launchers(mut rows: Vec<Row>) -> Vec<Row> {
-    for r in &mut rows {
-        for p in &mut r.pages {
-            if p.kind == Kind::Page && p.url.is_empty() {
-                p.kind = Kind::Launcher;
-            }
+fn old_launchers(r: &mut Row) {
+    for p in &mut r.pages {
+        if p.kind == Kind::Page && p.url.is_empty() {
+            p.kind = Kind::Launcher;
         }
     }
-    rows
+}
+```
+
+`sectioned` makes an older file's rows into the list: a row whose folder,
+bounded as a section's name is, is empty is a loose row, in its place;
+the first row of a folder makes a section of that name in its place, with
+no id yet, and each later row of the folder joins that section, in order.
+
+```rust
+fn sectioned(rows: Vec<(String, Row)>) -> Vec<Item> {
+    let mut items: Vec<Item> = Vec::new();
+    for (folder, row) in rows {
+        let name = bounded_name(&folder);
+        if name.is_empty() {
+            items.push(Item::Row(row));
+            continue;
+        }
+        let section = items.iter_mut().find_map(|i| match i {
+            Item::Section(s) if s.name == name => Some(s),
+            _ => None,
+        });
+        match section {
+            Some(s) => s.rows.push(row),
+            None => items.push(Item::Section(Section { id: String::new(), name, collapsed: false, rows: vec![row] })),
+        }
+    }
+    items
 }
 ```
 
@@ -3591,9 +4605,10 @@ pub struct SetAside {
 ```
 
 `read` reads the navigator from `navigator.toml` (`from_toml`, which also
-reads versions 1 to 3). A file of an older version is read, not rewritten:
-the text kept as saved is the rows as version 4 writes them, so the file
-is written, in version 4, at the first save after the rows change. No file is an empty navigator, and nothing saved yet. A
+reads versions 1 to 4). A file of an older version is read, not rewritten:
+the text kept as saved is the navigator as version 5 writes it, so the
+file is written, in version 5, at the first save after what it holds
+changes. No file is an empty navigator, and nothing saved yet. A
 file that can't be read, or can't be parsed, is damaged, and `set_aside`
 keeps it aside, not lost (D31): it is renamed with a timestamp, the
 navigator starts empty, and the pane says so. If it can't even be moved
@@ -3654,8 +4669,8 @@ pub enum Saved {
 }
 ```
 
-`save` writes the rows only when they changed: their text is compared
-with `saved`. A write that fails leaves the change unsaved in memory, and
+`save` writes the navigator only when what the file holds changed: its
+text is compared with `saved`. A write that fails leaves the change unsaved in memory, and
 the next save tries again.
 
 ```rust
@@ -4066,7 +5081,7 @@ impl History {
 
 ## The settings
 
-What the user sets on the settings page (D180, M5 part 2 T9b), kept in
+What the user sets in the settings panel (D180, D198), kept in
 `settings.toml` in the data folder, beside `navigator.toml`:
 
 - **Home address** (`home`, D169): empty for the launcher, or an address,
@@ -4085,7 +5100,7 @@ What the user sets on the settings page (D180, M5 part 2 T9b), kept in
   but shown and applied only on the Mac.
 
 The block lists' "Check for updates now", and when they last updated, are
-on the page too, but are the lists' own state (`main.md`, "Block lists"),
+in the panel too, but are the lists' own state (`main.md`, "Block lists"),
 not settings: nothing of them is kept here.
 
 ```rust
@@ -4166,7 +5181,7 @@ choice, kept as read (review round 3):
 nothing is reported, and a change of another setting writes it back as
 it was, so the file is never set aside for it. While it is missing, at
 launch or since, each download passes it over for the system's folder
-(`wrapper/mod.md`, `in_downloads_folder`), and the settings page says so
+(`wrapper/mod.md`, `in_downloads_folder`), and the settings panel says so
 (`main.md`, `push_settings`). A path not valid UTF-8 can't be in the
 file's text at all.
 
@@ -4236,7 +5251,7 @@ impl Settings {
 A zoom read is one of the levels, as a number: an integer is its level (2
 is 2.0), and a number within a hair of a level is that level, so a level
 written by hand as `0.67` is the step it names. `zoom_step` is the same
-for the settings page's number.
+for the settings panel's number.
 
 ```rust
 fn zoom_level(value: &toml::Value) -> Option<f64> {
@@ -4428,15 +5443,24 @@ impl SettingsFile {
 
 ### The settings in the UI
 
-`Ui::settings` holds them. `start_with` takes the settings read at launch,
-before any page has a level: every page starts at the default read.
+`Ui::settings` holds them. `start_with` takes the settings read at launch:
+every page the file holds at the default starts at the default read, and
+one zoomed at its own level.
 `set_settings` takes a change. A new default zoom applies to new pages
 only (the brief: "existing pages keep their own"): each web page the
 navigator holds that is at the old default, and so holds no level of its
-own (`zooms`), is given the old default as its own first, so it stays at
+own (`Page::zoom`), is given the old default as its own first, so it stays at
 it; a page zoomed keeps its level. A page made after, or a launcher or a
 terminal turned into a web page, starts at the new default, and Actual
 Size goes to it. Home follows `settings.home` (`can_go_home`).
+
+Whether the settings panel is open (D198) is the UI's too, as the
+downloads list's is (`DownloadList::is_open`). `open_settings` opens it
+(the Settings button, Settings… and its key), and says whether anything
+changed; opening it closes the downloads panel, the popup and the
+notice panel: one is open at a time, and only one panel drops from the
+bar's right end. `close_settings` closes it and says whether it was
+open.
 
 ```rust
 impl Ui {
@@ -4447,31 +5471,49 @@ impl Ui {
     pub fn set_settings(&mut self, settings: Settings) {
         if settings.zoom != self.settings.zoom {
             let old = self.settings.zoom;
-            for p in self.rows.rows().iter().flat_map(|r| &r.pages).filter(|p| p.kind == Kind::Page) {
-                self.zooms.entry(p.id.clone()).or_insert(old);
+            for p in self.rows.all_mut().flat_map(|r| &mut r.pages).filter(|p| p.kind == Kind::Page) {
+                p.zoom.get_or_insert(old);
             }
         }
         self.settings = settings;
     }
+
+    pub fn settings_open(&self) -> bool {
+        self.settings_open
+    }
+
+    pub fn open_settings(&mut self) -> bool {
+        let downloads = self.downloads.close();
+        let popup = self.close_popup().is_some();
+        let notice = self.set_notice_open(false);
+        let was = std::mem::replace(&mut self.settings_open, true);
+        !was || downloads || popup || notice
+    }
+
+    pub fn close_settings(&mut self) -> bool {
+        std::mem::replace(&mut self.settings_open, false)
+    }
 }
 ```
 
-### The settings page's messages and state
+### The settings panel's messages and state
 
-The settings page (`assets/chrome/settings.html`) may say it is ready, a
-Home address typed (any text: main checks it, `home_setting`), a default
-zoom chosen (one of the levels only: another is dropped as the message
-is read, `zoom_step`), Option as Meta turned on or off, Choose… pressed
-for the downloads folder (the folder comes from the system's chooser,
-never from the page), and Check for updates now. It names no page:
-there is one settings page, and main knows it by the view the message
-came through.
+The settings panel (`assets/chrome/settings.html`) may say it is ready,
+ask to close (`close`, its Escape, as the downloads panel's), a Home
+address typed (any text: main checks it, `home_setting`), a default zoom
+chosen (one of the levels only: another is dropped as the message is
+read, `zoom_step`), Option as Meta turned on or off, Choose… pressed for
+the downloads folder (the folder comes from the system's chooser, never
+from the page), and Check for updates now. It names nothing else: there
+is one settings panel, and main knows it by the view the message came
+through.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum SettingsMessage {
     Ready {},
+    Close {},
     Home { address: String },
     Zoom { level: f64 },
     OptionAsMeta { on: bool },
@@ -4487,20 +5529,22 @@ pub fn parse_settings(raw: &str) -> Option<SettingsMessage> {
 }
 ```
 
-What the settings page is sent and shows: the settings (the downloads
+What the settings panel is sent and shows: the settings (the downloads
 folder as the folder downloads go to now, the system's when none is
 chosen), the zoom's levels for its list, whether Option as Meta is shown
 (the Mac only), when the block lists last updated (milliseconds since
 the Unix epoch, which the page writes in the user's own way, or none
 before a first download) and whether a check is under way, and a notice,
 with the setting it is about (`home` or `downloads`): why what the user
-set was refused. Every field is a string, a number or a flag, so it
+set was refused; and whether the panel is open (`open`), so that it puts
+an unfinished Home address back as it closes, whatever closed it. Every field is a string, a number or a flag, so it
 always serializes.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsState {
+    pub open: bool,
     pub home: String,
     pub downloads: String,
     pub zoom: f64,
@@ -4514,11 +5558,372 @@ pub struct SettingsState {
 }
 ```
 
+## The favorites
+
+The favorites (M6 T16, the Human's ruling of 2026-11-24) are the pages the
+user starred: a list kept in `favorites.toml` in the data folder, beside
+`navigator.toml`, in the order they were starred, each with its address
+and the title its page had when it was starred. The star that adds and
+removes them is the bar's, at the right of the address field, as Chrome's
+is; the list is shown in the launcher, where each opens in the
+launcher's place.
+
+A page is starred in untrusted mode too: starring is the user's own act,
+not a record the browser keeps of what was visited, as the history is
+(D167, D168). That is the Agent's choice, flagged for the Human.
+
+### Which addresses
+
+`favorite_address` is the address a page is starred under, or `None`
+where it can't be starred. What can be: a web page's `http:` or
+`https:` address and a local file's `file:` one, as every browser
+bookmarks them. Not a `data:` or `blob:` address (content a page made,
+D147's kind, which can't be opened again from a list as the user's), not
+`about:blank` or any other `about:` page, and nothing else a page's view
+may show. The address is the URL parser's standard form with its
+fragment (`#…`) taken off, so a page and a place in it are one favorite,
+the simplest rule people know from how a page is reloaded; nothing else
+of it is changed (its query is kept, so two searches are two favorites).
+One longer than an address the rows may hold (`MAX_URL`) can't be
+starred either. The star's state compares the shown page's address in
+this form with the list's, which are kept in it.
+
+```rust
+pub fn favorite_address(url: &str) -> Option<String> {
+    if url.len() > MAX_URL {
+        return None;
+    }
+    let mut u = Url::parse(url).ok()?;
+    if !matches!(u.scheme(), "http" | "https" | "file") {
+        return None;
+    }
+    u.set_fragment(None);
+    Some(u.into())
+}
+```
+
+### The list
+
+A favorite is its address, as `favorite_address` writes it, and its
+title: the page's title when it was starred (`bounded_title`, as the rows
+bound one), kept as it was, even if the page's title changes later: it
+is the name the user saw as they starred it. A page with no title yet is
+kept with none, and the launcher shows its address.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Favorite {
+    pub url: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Favorites {
+    list: Vec<Favorite>,
+}
+```
+
+`contains` says whether an address is starred, `add` stars it at the end
+of the list, `remove` takes it off, and `toggle` does whichever of the two
+it isn't, answering whether it is starred now. Each takes any address and
+finds it by its starred form, so a page with a fragment is its page's
+favorite; an address that can't be starred is never in the list, and
+`add` and `toggle` leave the list as it is for one (`add` false,
+`toggle` `None`). An address is in the list once: `add` of one there
+already changes nothing.
+
+```rust
+impl Favorites {
+    pub fn list(&self) -> &[Favorite] {
+        &self.list
+    }
+
+    pub fn contains(&self, url: &str) -> bool {
+        favorite_address(url).is_some_and(|a| self.list.iter().any(|f| f.url == a))
+    }
+
+    pub fn add(&mut self, url: &str, title: &str) -> bool {
+        let Some(url) = favorite_address(url) else { return false };
+        if self.list.iter().any(|f| f.url == url) {
+            return false;
+        }
+        self.list.push(Favorite { url, title: bounded_title(title) });
+        true
+    }
+
+    pub fn remove(&mut self, url: &str) -> bool {
+        let Some(url) = favorite_address(url) else { return false };
+        let before = self.list.len();
+        self.list.retain(|f| f.url != url);
+        self.list.len() != before
+    }
+
+    pub fn toggle(&mut self, url: &str, title: &str) -> Option<bool> {
+        favorite_address(url)?;
+        if self.remove(url) {
+            Some(false)
+        } else {
+            Some(self.add(url, title))
+        }
+    }
+}
+```
+
+### The file's text
+
+`favorites.toml` is TOML, as the browser's other files are, with its
+format's version first (D31's way), then one `[[favorite]]` table per
+favorite, in the list's order, each with its `url` and `title`, which a
+user can read and edit by hand; an empty list is the version alone.
+
+```rust
+pub const FAVORITES_VERSION: u32 = 1;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FavoritesText {
+    version: u32,
+    #[serde(default, rename = "favorite", skip_serializing_if = "Vec::is_empty")]
+    list: Vec<Favorite>,
+}
+
+impl Favorites {
+    pub fn to_toml(&self) -> String {
+        let text = FavoritesText { version: FAVORITES_VERSION, list: self.list.clone() };
+        toml::to_string(&text).expect("the favorites are strings")
+    }
+}
+```
+
+`from_toml` reads the file whole, as the navigator's is read: it stands or
+falls as one. A file that isn't TOML, has a version other than this
+browser's, a key the format doesn't have, or a favorite whose address
+can't be starred or isn't in its starred form (one edited by hand to
+`javascript:`, say, which the launcher would otherwise open as the
+user's), or is in the list twice, is damaged, with the reason.
+
+```rust
+impl Favorites {
+    pub fn from_toml(text: &str) -> Result<Favorites, Damaged> {
+        if toml::from_str::<Version>(text).map_err(damaged)?.version != FAVORITES_VERSION {
+            return Err(Damaged(format!("format version isn't {FAVORITES_VERSION}")));
+        }
+        let file: FavoritesText = toml::from_str(text).map_err(damaged)?;
+        let mut seen = std::collections::HashSet::new();
+        for f in &file.list {
+            if favorite_address(&f.url).as_deref() != Some(f.url.as_str()) {
+                return Err(Damaged(format!("{} isn't an address that can be a favorite", f.url)));
+            }
+            if !seen.insert(f.url.as_str()) {
+                return Err(Damaged(format!("{} is in the list twice", f.url)));
+            }
+        }
+        Ok(Favorites { list: file.list })
+    }
+}
+```
+
+### Reading and saving the file
+
+`FavoritesFile` is `favorites.toml` in the data folder, read and written
+as the navigator's file is (`NavigatorFile`): it holds the folder, or
+`None` when saving is off for this run (a damaged file that couldn't be
+moved aside, so it is never written over); `saved`, the text as the file
+last held it, so an unchanged list is never written; and whether a
+failed save has been reported yet.
+
+```rust
+pub struct FavoritesFile {
+    dir: Option<PathBuf>,
+    saved: Option<String>,
+    failure_reported: bool,
+}
+
+const FAVORITES_FILE: &str = "favorites.toml";
+```
+
+`read` reads the list at launch. No file is no favorites, and nothing is
+written until one is starred. A file that can't be read or is damaged
+(`from_toml`) is set aside as the navigator's is (D31): renamed
+`favorites.toml.damaged-<stamp>`, kept whole, the list starts empty, and
+the pane says so. If it can't even be moved aside, saving is off.
+
+```rust
+impl FavoritesFile {
+    pub fn read(dir: &Path) -> (FavoritesFile, Favorites, Option<SetAside>) {
+        let file = |saved, saving: bool| FavoritesFile { dir: saving.then(|| dir.to_path_buf()), saved, failure_reported: false };
+        let why = match std::fs::read_to_string(dir.join(FAVORITES_FILE)).map(|text| Favorites::from_toml(&text)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (file(None, true), Favorites::default(), None),
+            Err(e) => e.to_string(),
+            Ok(Err(damaged)) => damaged.0,
+            Ok(Ok(list)) => return (file(Some(list.to_toml()), true), list, None),
+        };
+        let aside = set_favorites_aside(dir, &why);
+        (file(None, aside.saving), Favorites::default(), Some(aside))
+    }
+}
+
+fn set_favorites_aside(dir: &Path, why: &str) -> SetAside {
+    let kept_name = format!("{FAVORITES_FILE}.damaged-{}", Clock::unix_nanos());
+    let kept = dir.join(&kept_name);
+    let (notice, saving) = match std::fs::rename(dir.join(FAVORITES_FILE), &kept) {
+        Ok(()) => (format!("Your favorites couldn't be read ({why}). The file was kept as {kept_name}, and the list starts empty."), true),
+        Err(e) => (
+            format!(
+                "Your favorites couldn't be read ({why}) or moved aside ({e}): \
+                 the list starts empty, and changes won't be saved until the browser restarts."
+            ),
+            false,
+        ),
+    };
+    SetAside { kept, saving, notice }
+}
+```
+
+`save` writes the list when it changed, atomically (`write_file`, as the
+navigator's file is written). A failure leaves the change in memory, for
+this run, and is reported once in the pane; the next save tries again.
+
+```rust
+impl FavoritesFile {
+    pub fn save(&mut self, favorites: &Favorites) -> Saved {
+        let text = favorites.to_toml();
+        let Some(dir) = &self.dir else { return Saved::Unchanged };
+        if self.saved.as_ref() == Some(&text) {
+            return Saved::Unchanged;
+        }
+        match write_file(dir, FAVORITES_FILE, &text) {
+            Ok(()) => {
+                self.saved = Some(text);
+                Saved::Written
+            }
+            Err(error) => {
+                let notice = (!self.failure_reported).then(|| format!("The favorites couldn't be saved ({error})."));
+                self.failure_reported = true;
+                Saved::Failed { error, notice }
+            }
+        }
+    }
+}
+```
+
+### The star and the launcher's list
+
+`Ui::favorites` holds the list, read at launch. What the star acts on is
+one thing, read from one place (`star_target`, M6 T16's review): the
+focused page, if it is a web page, its address as the navigator holds it
+(the address its view last committed or showed, `Navigator::set_url`) in
+its starred form, and its title, but only a title the page reported at
+that address (`title_seen`). Right after a navigation the page still
+holds the title of the page before until the new one reports its own;
+that title is then none, and the launcher shows the address. A change of
+the fragment alone keeps the title (the starred form is the same).
+
+Whether the star applies and whether it is filled are the bar's state
+(`ChromeState::starrable`, `starred`, under "The state sent to the
+views"), from the same target, while the bar shows an address and no
+error page; so the menu item's greying and title are read from the same
+state the star shows (`menu_items`). `toggle_favorite` is the star's
+click, Add to / Remove from Favorites and ⌘D / Ctrl+D
+(`Command::ToggleFavorite`): where the bar last said the star applies,
+it stars or unstars the target, and answers the address as starred and
+whether it is starred now, or `None` where nothing changed.
+
+```rust
+impl Ui {
+    fn star_target(&self) -> Option<(String, String)> {
+        let p = self.rows.focused_page().filter(|p| p.kind == Kind::Page)?;
+        let url = favorite_address(&p.url)?;
+        let titled = self.titled.get(&p.id).is_some_and(|at| *at == url);
+        Some((url, if titled { p.title.clone() } else { String::new() }))
+    }
+
+    pub fn title_seen(&mut self, page: &str) {
+        match self.rows.page(page).and_then(|p| favorite_address(&p.url)) {
+            Some(url) => self.titled.insert(page.to_string(), url),
+            None => self.titled.remove(page),
+        };
+    }
+
+    pub fn toggle_favorite(&mut self) -> Option<(String, bool)> {
+        self.last_bar.as_ref().filter(|b| b.starrable)?;
+        let (url, title) = self.star_target()?;
+        let starred = self.favorites.toggle(&url, &title)?;
+        Some((url, starred))
+    }
+}
+```
+
+`title_seen` is told each title a page's view reports, after the
+navigator has it (`main.md`, "Events from a page's view"): it notes the
+page's address then, in its starred form, as the address the title is
+for (`titled`), or forgets it where the address can't be starred.
+
+What a launcher's favorites' controls ask (`favorite_asked`) is done only
+for an address in the list: `open-favorite` answers the address to open
+(`Asked::Open`), and `remove-favorite` takes it off (`Asked::Removed`);
+for an address not in the list, however well formed, nothing is done and
+nothing answered.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Asked {
+    Open(String),
+    Removed,
+}
+
+impl Ui {
+    pub fn favorite_asked(&mut self, message: &LauncherMessage) -> Option<Asked> {
+        match message {
+            LauncherMessage::OpenFavorite { url } => self.favorites.contains(url).then(|| Asked::Open(url.clone())),
+            LauncherMessage::RemoveFavorite { url } => self.favorites.remove(url).then_some(Asked::Removed),
+            LauncherMessage::Ready {} | LauncherMessage::Terminal {} => None,
+        }
+    }
+}
+```
+
+The launcher is sent its state (`LauncherState`) when its page is ready
+and whenever the list changes: the favorites, which it shows each by its
+title, or by its address where it has none (`main.md`, "The launcher"),
+with a control to remove it; and
+for its Terminal card the shell a terminal runs (`shell`, its program's
+name) and the folder it starts in (`folder`, as the bar shows a
+terminal's, `folder_shown`), both main's to find (`main.md`,
+`push_launcher`). It only shows them: what it may ask is
+`open-favorite` and `remove-favorite`, naming a favorite by its address
+(under "The messages from the trusted views").
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LauncherState {
+    pub favorites: Vec<Favorite>,
+    pub shell: String,
+    pub folder: String,
+}
+
+impl Ui {
+    pub fn launcher(&self, shell: &str, folder: &str) -> LauncherState {
+        LauncherState { favorites: self.favorites.list.clone(), shell: shell.to_string(), folder: folder.to_string() }
+    }
+}
+```
+
+A shell is named by its program's file name: `/bin/zsh` is `zsh`.
+
+```rust
+pub fn shell_shown(program: &str) -> String {
+    std::path::Path::new(program).file_name().map_or_else(|| program.to_string(), |n| n.to_string_lossy().into_owned())
+}
+```
+
 ## The keys
 
 The browser's keys (D166) and, on the Mac, the menu items that carry them
 (D180). This section is the pure part: which command a key is on each
-system, which keys a web page may never take, where a key goes by what
+system, which keys a web page may never take, the keys that leave a
+terminal on Linux, where a key goes by what
 holds the keyboard, which clicks open a link behind, and the Mac's menus
 with what each item says and whether it applies. Main acts on a command
 (`main.md`, "The browser's commands"); the platform reads the keys
@@ -4567,10 +5972,11 @@ pub enum Command {
     ClearBrowsingData,
     KeyboardShortcuts,
     Settings,
+    ToggleFavorite,
 }
 
 impl Command {
-    pub const ALL: [Command; 24] = [
+    pub const ALL: [Command; 25] = [
         Command::Settings,
         Command::NewRow,
         Command::ReopenClosedRow,
@@ -4591,6 +5997,7 @@ impl Command {
         Command::Back,
         Command::Forward,
         Command::Home,
+        Command::ToggleFavorite,
         Command::ClearBrowsingData,
         Command::NextRow,
         Command::PreviousRow,
@@ -4623,6 +6030,7 @@ impl Command {
             Command::ClearBrowsingData => "clear-browsing-data",
             Command::KeyboardShortcuts => "keyboard-shortcuts",
             Command::Settings => "settings",
+            Command::ToggleFavorite => "toggle-favorite",
         }
     }
 
@@ -4680,6 +6088,8 @@ pub enum Key {
     Left,
     Right,
     Home,
+    PageUp,
+    PageDown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -4719,11 +6129,17 @@ Ctrl+0). No Linux browser has a key for Use selection for find, so it
 has none there (`None`); nor do Clear Browsing Data… and Keyboard
 Shortcuts, on either system. Settings… (T9b) is ⌘, on the Mac, every Mac
 app's, and Ctrl+, on Linux, where browsers agree on none (Chrome has no
-key for it; Firefox none either), so the Mac's is carried over. `command` is the command a key is, if any:
-exactly that key and those modifiers; and on Linux Ctrl with `+` too,
-with or without Shift, as Zoom In: Chrome and Firefox take Ctrl++ there,
-which is Ctrl+Shift+= on a US keyboard, the keypad's `+`, or a key of
-its own on other layouts.
+key for it; Firefox none either), so the Mac's is carried over. Add to /
+Remove from Favorites (M6 T16) is ⌘D on the Mac and Ctrl+D on Linux,
+Safari's, Chrome's and Firefox's bookmark key; no other command has D.
+In a terminal Ctrl+D is the shell's end of input, and stays the
+terminal's: on Linux a terminal keeps every key but its way out
+(`route`, `way_out`), and on the Mac only ⌘ keys are Mako's. `command` is the command a key is, if any:
+exactly that key and those modifiers, or the command's way out of a
+terminal (`way_out`, below); and on Linux Ctrl with `+` too, with or
+without Shift, as Zoom In: Chrome and Firefox take Ctrl++ there, which
+is Ctrl+Shift+= on a US keyboard, the keypad's `+`, or a key of its own
+on other layouts.
 
 ```rust
 pub fn chord(system: System, command: Command) -> Option<Chord> {
@@ -4759,6 +6175,7 @@ pub fn chord(system: System, command: Command) -> Option<Chord> {
         Command::ZoomOut => (Key::Char('-'), accel(false)),
         Command::ActualSize => (Key::Char('0'), accel(false)),
         Command::Settings => (Key::Char(','), accel(false)),
+        Command::ToggleFavorite => (Key::Char('d'), accel(false)),
     };
     Some(Chord { key, mods })
 }
@@ -4768,7 +6185,40 @@ pub fn command(system: System, key: Chord) -> Option<Command> {
     if system == System::Linux && key.key == Key::Char('+') && key.mods == plus {
         return Some(Command::ZoomIn);
     }
-    Command::ALL.into_iter().find(|&c| chord(system, c) == Some(key))
+    Command::ALL.into_iter().find(|&c| chord(system, c) == Some(key) || way_out(system, c) == Some(key))
+}
+```
+
+### The way out of a terminal
+
+On Linux Next and Previous row have a second key each, Ctrl+Page Down
+and Ctrl+Page Up (G33, the Human's ruling of 2026-11-24): GNOME
+Terminal's keys for its next and previous tab, and Chrome's beside
+Ctrl+Tab (its keyboard shortcuts page for Windows and Linux, checked
+2026-11-24). They are the browser's from anywhere, a
+terminal included (`routed`, below), so the keyboard can leave a
+terminal, which takes every other key (Ctrl+Tab too). Shells and
+terminal programs rarely use Ctrl with Page Up or Page Down; a program
+that does no longer hears them in Mako. The menus show each command's
+first key (`chord`); the Keyboard Shortcuts window lists both.
+
+The Mac has none: most of its keyboards have no Page Up or Page Down
+(Fn with an arrow types them); its browsers' tab keys are others
+(Chrome's page for the Mac lists ⌥⌘→ and ⌥⌘←, not Ctrl+Page Down;
+Safari's are ⌃Tab and ⇧⌘] and ⇧⌘[, from memory); and a Mac terminal
+already lets the ⌘ keys out (⌘L, ⌘T, ⌘W and the rest are the menu's
+there, "Where a key goes", below). Its menus carry one key per item,
+too. A key of the Mac's own to leave a terminal by row (⇧⌘] and ⇧⌘[,
+say) would be a decision of its own.
+
+```rust
+pub fn way_out(system: System, command: Command) -> Option<Chord> {
+    let ctrl = Mods { ctrl: true, ..Mods::default() };
+    match (system, command) {
+        (System::Linux, Command::NextRow) => Some(Chord { key: Key::PageDown, mods: ctrl }),
+        (System::Linux, Command::PreviousRow) => Some(Chord { key: Key::PageUp, mods: ctrl }),
+        _ => None,
+    }
 }
 ```
 
@@ -4789,12 +6239,18 @@ What holds the keyboard decides where a command's key goes (D166):
   its window, before the page; a page can't take them, as it can in
   Chrome.
 - `Holder::Terminal`: every key is the terminal's (`Route::Pass`), the
-  reserved ones included (Ctrl+W deletes a word).
+  reserved ones included (Ctrl+W deletes a word), but the way out
+  (Ctrl+Page Down and Ctrl+Page Up, above).
 - `Holder::Ours`, one of the browser's own views (the bar, which holds the
   keyboard for the launcher, D118; the pane; an error page; a page's
   dialog; the popup, D180): every key is the browser's at once, but
   Escape, which is the view's own (it ends the field's edit, answers a
   dialog, or closes the ☰ menu or its panel).
+
+A way-out key is the browser's at once wherever the keyboard is, before
+the terminal or the page sees it (`routed`): `route` says where a
+command's first key goes, and `routed` where a key goes, which the
+platform asks of each key it reads.
 
 That is Linux. On the Mac every command is a menu item, and the menu
 takes its key before any view does (wry's web view hands every ⌘ key to
@@ -4831,6 +6287,12 @@ pub fn route(system: System, holder: Holder, command: Command) -> Route {
         (System::Mac, Holder::Terminal) if matches!(command, Command::NextRow | Command::PreviousRow) => Route::Pass,
         _ => Route::Now,
     }
+}
+
+pub fn routed(system: System, holder: Holder, key: Chord) -> Option<(Command, Route)> {
+    let command = command(system, key)?;
+    let route = if way_out(system, command) == Some(key) { Route::Now } else { route(system, holder, command) };
+    Some((command, route))
 }
 ```
 
@@ -4933,7 +6395,9 @@ and without Use Selection for Find, which has no key there (no Linux
 browser has the command); Settings… is first in its last section, before
 Keyboard Shortcuts, as GNOME's menus put Preferences beside Keyboard
 Shortcuts. Every command with a key has one item there (D180); the two
-without one open their panels.
+without one open their panels. Add to / Remove from Favorites (M6 T16)
+is in History, after Home, on both: the menus have no Bookmarks menu
+(Safari's) while the favorites are one list with one command.
 
 ```rust
 pub const APP_MENU: &[Command] = &[Command::Settings];
@@ -4969,7 +6433,17 @@ const MAC_MENUS: Menus = &[
             Some(Command::ActualSize),
         ],
     ),
-    ("History", &[Some(Command::Back), Some(Command::Forward), Some(Command::Home), None, Some(Command::ClearBrowsingData)]),
+    (
+        "History",
+        &[
+            Some(Command::Back),
+            Some(Command::Forward),
+            Some(Command::Home),
+            Some(Command::ToggleFavorite),
+            None,
+            Some(Command::ClearBrowsingData),
+        ],
+    ),
     ("Window", &[Some(Command::NextRow), Some(Command::PreviousRow)]),
     ("Help", &[Some(Command::KeyboardShortcuts)]),
 ];
@@ -4989,7 +6463,10 @@ const LINUX_MENU: Menus = &[
             Some(Command::ActualSize),
         ],
     ),
-    ("History", &[Some(Command::Back), Some(Command::Forward), Some(Command::Home), Some(Command::ClearBrowsingData)]),
+    (
+        "History",
+        &[Some(Command::Back), Some(Command::Forward), Some(Command::Home), Some(Command::ToggleFavorite), Some(Command::ClearBrowsingData)],
+    ),
     ("Window", &[Some(Command::NextRow), Some(Command::PreviousRow)]),
     ("Help", &[Some(Command::Settings), Some(Command::KeyboardShortcuts)]),
 ];
@@ -5040,6 +6517,7 @@ impl Command {
                 | C::ZoomIn
                 | C::ZoomOut
                 | C::ActualSize
+                | C::ToggleFavorite
         );
         match viewer {
             Viewer::Page => true,
@@ -5059,7 +6537,9 @@ a failed load's error page too (`can_reload`); Back and Forward as the bar
 shows them; Stop while a page loads. Before the bar's first state, none
 of those four applies. Close row needs something shown; Home is enabled where the bar's Home
 button is (`can_go_home`, below). Reopen needs a page kept
-(`can_reopen`). Next and Previous need a row to go to, and on the Mac
+(`can_reopen`). Next and Previous need a row to go to, among the rows
+they walk (`walkable`: a collapsed section's rows don't count from
+outside it), and on the Mac
 aren't the terminal's (`acts_on`). Find, zoom and print apply to a web page
 only (D139: with an address shown, not its error page), as Reload does;
 Zoom In not at the last zoom level, Zoom Out not at the first, and Actual
@@ -5067,7 +6547,9 @@ Size not at the default, as Safari greys them; and none applies where it
 can't act on the active viewer's kind (`acts_on`, above). The others always apply,
 Clear Browsing Data…, Keyboard Shortcuts and Settings… among them. The rows pane's
 and the downloads' items say what they will do, Show while closed and
-Hide while open, as the Mac's own Show and Hide items do.
+Hide while open, as the Mac's own Show and Hide items do. Add to Favorites applies where the bar's star does (`starrable`),
+and is Remove from Favorites while the shown page is starred
+(`starred`), as the star's own label says.
 
 `menu_applies` says whether a command's item is in this system's menus
 (the Mac's app menu's included) and applies now: what main asks before
@@ -5094,7 +6576,8 @@ impl Ui {
             Some(p) if p.is_launcher() => Some(Viewer::Launcher),
             _ => None,
         };
-        let rows = self.rows.rows().len();
+        let open = self.rows.focus_at().and_then(|(s, _)| self.rows.section_id(s));
+        let rows = self.rows.walkable(open.as_deref()).len();
         let can_move = rows > 1 || (rows == 1 && self.rows.selected().is_none());
         Command::ALL
             .into_iter()
@@ -5116,6 +6599,7 @@ impl Ui {
                     Command::Forward => bar.is_some_and(|b| b.can_go_forward),
                     Command::NextRow | Command::PreviousRow => can_move,
                     Command::Print | Command::Find | Command::FindNext | Command::FindPrevious | Command::UseSelectionForFind => web,
+                    Command::ToggleFavorite => bar.is_some_and(|b| b.starrable),
                     Command::ZoomIn | Command::ZoomOut | Command::ActualSize => {
                         web && focused.is_some_and(|p| next_zoom(self.zoom_of(&p.id), command, self.settings.zoom) != self.zoom_of(&p.id))
                     }
@@ -5134,8 +6618,9 @@ impl Ui {
 
     fn title(&self, command: Command) -> &'static str {
         match command {
-            Command::ToggleRows if self.pane_open => "Hide Rows",
+            Command::ToggleRows if self.pane_open() => "Hide Rows",
             Command::ShowDownloads if self.downloads.is_open() => "Hide Downloads",
+            Command::ToggleFavorite if self.last_bar.as_ref().is_some_and(|b| b.starred) => "Remove from Favorites",
             _ => title(command),
         }
     }
@@ -5173,6 +6658,7 @@ fn title(command: Command) -> &'static str {
         Command::ClearBrowsingData => "Clear Browsing Data…",
         Command::KeyboardShortcuts => "Keyboard Shortcuts",
         Command::Settings => "Settings…",
+        Command::ToggleFavorite => "Add to Favorites",
     }
 }
 ```
@@ -5183,11 +6669,13 @@ fn title(command: Command) -> &'static str {
 ☰ menu and the Keyboard Shortcuts window. On Linux, as GTK's, Firefox's
 and Chrome's menus there: the modifiers by name, Ctrl, Alt, Shift and
 Super in that order, then the key, joined with `+`; a letter in upper
-case, Escape as `Esc`, the arrows and Home by name; and Zoom In's `=`
+case, Escape as `Esc`, the arrows, Home, Page Up and Page Down by name (GTK
+writes the last two so); and Zoom In's `=`
 as `+`, since Ctrl++ is Zoom In there too (`command`) and Firefox writes
 it so (`=` is no other command's key). On the Mac, as AppKit draws a key
 equivalent in a menu: ⌃⌥⇧⌘ in that order, then the key, with Tab as ⇥,
-Escape as ⎋, the arrows as ← and →, and Home as ↖.
+Escape as ⎋, the arrows as ← and →, Home as ↖, and Page Up and Page
+Down as ⇞ and ⇟ (no Mac key uses them, `way_out`).
 
 ```rust
 pub fn key_label(system: System, chord: Chord) -> String {
@@ -5199,11 +6687,15 @@ pub fn key_label(system: System, chord: Chord) -> String {
         Key::Left if mac => "←".to_string(),
         Key::Right if mac => "→".to_string(),
         Key::Home if mac => "↖".to_string(),
+        Key::PageUp if mac => "⇞".to_string(),
+        Key::PageDown if mac => "⇟".to_string(),
         Key::Tab => "Tab".to_string(),
         Key::Escape => "Esc".to_string(),
         Key::Left => "Left".to_string(),
         Key::Right => "Right".to_string(),
         Key::Home => "Home".to_string(),
+        Key::PageUp => "Page Up".to_string(),
+        Key::PageDown => "Page Down".to_string(),
         Key::Char('=') if !mac => "+".to_string(),
         Key::Char(c) => c.to_uppercase().collect(),
     };
@@ -5224,7 +6716,9 @@ pub fn key_label(system: System, chord: Chord) -> String {
 ### The keyboard shortcuts
 
 The Keyboard Shortcuts window (D180) lists Mako's keys per viewer, made
-here from the bindings themselves (`chord` and `route`), so there is no
+here from the bindings themselves (`chord`, `way_out` and `routed`),
+each command with the keys of it that reach the browser there, joined
+by "or" (Next row is Ctrl+Tab or Ctrl+Page Down in a page), so there is no
 second list to drift from them, and the shell's common keys, marked as
 the shell's: they are the shell's own, not Mako's, and have no menu
 items (D180).
@@ -5239,9 +6733,9 @@ items (D180).
   listed: while home is an address it opens it there.
 - **A terminal**: the keys that reach the browser while it is active
   (`Holder::Terminal`) and can act on it (`acts_on`). On Linux
-  that is none (every key is the terminal's, D166), and the group says
-  so in words; on the Mac every ⌘ key is Mako's there, and ⌃Tab the
-  terminal's.
+  that is the way out alone, Ctrl+Page Down and Ctrl+Page Up (every
+  other key is the terminal's, D166), and the group says so in words; on
+  the Mac every ⌘ key is Mako's there, and ⌃Tab the terminal's.
 
 Each command is named by its title (`title`), the toggles by what they
 do either way. `Shortcuts` is what the window is sent.
@@ -5304,23 +6798,30 @@ pub fn shortcuts(system: System) -> Shortcuts {
     let keys = |holder: Holder, viewer: Viewer| -> Vec<Shortcut> {
         Command::ALL
             .into_iter()
-            .filter(|&c| c.acts_on(system, viewer) && route(system, holder, c) != Route::Pass)
+            .filter(|&c| c.acts_on(system, viewer))
             .filter_map(|c| {
-                chord(system, c).map(|k| Shortcut {
+                let reach: Vec<String> = [chord(system, c), way_out(system, c)]
+                    .into_iter()
+                    .flatten()
+                    .filter(|&k| routed(system, holder, k).is_some_and(|(_, r)| r != Route::Pass))
+                    .map(|k| key_label(system, k))
+                    .collect();
+                (!reach.is_empty()).then(|| Shortcut {
                     command: c,
                     title: match c {
                         Command::ToggleRows => "Show or Hide Rows",
                         Command::ShowDownloads => "Show or Hide Downloads",
+                        Command::ToggleFavorite => "Add to or Remove from Favorites",
                         _ => title(c),
                     },
-                    key: key_label(system, k),
+                    key: reach.join(" or "),
                     page_first: route(system, Holder::Page, c) == Route::AfterPage,
                 })
             })
             .collect()
     };
     let terminal_note = match system {
-        System::Linux => "While a terminal is active every key is the terminal's, Mako's included (Ctrl+W deletes a word): click the bar or the rows pane to use Mako's keys.",
+        System::Linux => "While a terminal is active every other key is the terminal's, Mako's included (Ctrl+W deletes a word): Ctrl+Page Down and Ctrl+Page Up leave it for the next or previous row, or click the bar or the rows pane.",
         System::Mac => "While a terminal is active its Control keys are the terminal's, ⌃Tab included; ⌘ keys are Mako's.",
     };
     let viewers = vec![
@@ -5378,11 +6879,11 @@ new kind of viewer, saved in `navigator.toml`, a format that outlives
 the change, for a list read for a moment and closed with Escape (T9a's
 choice).
 
-`Ui::open_popup` opens one, closing the downloads panel and the notice
-panel (only one panel is open at a time), and says whether anything
-changed; `close_popup` closes it and says which was open; `close_panels`
-closes whichever of the popup and the downloads panel is open, and says
-whether one was.
+`Ui::open_popup` opens one, closing the downloads panel, the settings
+panel and the notice panel (only one panel is open at a time), and says
+whether anything changed; `close_popup` closes it and says which was
+open; `close_panels` closes whichever of the popup, the downloads panel
+and the settings panel is open, and says whether one was.
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -5410,9 +6911,10 @@ impl Ui {
     pub fn open_popup(&mut self, popup: Popup) -> bool {
         let changed = self.popup != Some(popup);
         let downloads = self.downloads.close();
+        let settings = self.close_settings();
         let notice = self.set_notice_open(false);
         self.popup = Some(popup);
-        changed || downloads || notice
+        changed || downloads || settings || notice
     }
 
     pub fn close_popup(&mut self) -> Option<Popup> {
@@ -5421,7 +6923,8 @@ impl Ui {
 
     pub fn close_panels(&mut self) -> bool {
         let downloads = self.downloads.close();
-        self.close_popup().is_some() || downloads
+        let settings = self.close_settings();
+        self.close_popup().is_some() || downloads || settings
     }
 }
 ```
@@ -5604,40 +7107,43 @@ pub fn next_zoom(level: f64, command: Command, default: f64) -> f64 {
 }
 ```
 
-Each page has its own level (per page view, as T5's plan says "per
-row"), held only while the page lives: zoom isn't saved across restarts
-(D180's Default zoom, under "The settings", is the level a new page
-starts at). `zoom` steps a page's level and gives the
-new level if it changed; `zoom_of` is a page's level; `forget_closed`
-drops the levels of pages the navigator no longer holds as web pages,
-which main calls as it applies a change to the rows: a page closed, or
-one that became the launcher (Home) or a terminal, so the next web page
-in its place starts at the default. A page at the default holds no level,
-so a new default reaches it.
+Each web page has its own level (per page view, as T5's plan says "per
+row"), held on the page (`Page::zoom`) and so saved with it in the file,
+and back after a relaunch (the Human's ruling of 2026-11-24; D180's
+Default zoom, under "The settings", is the level a new page starts at).
+It goes with the page: a page closed takes it, and one that becomes the
+launcher (Home) or a terminal is made anew without it, so the next web
+page in its place starts at the default. A page at the default holds no
+level, so a new default reaches it.
+
+`zoom` steps a page's level and gives the new level if it changed;
+`zoom_of` is a page's level. Only a web page is zoomed
+(`Navigator::set_zoom`, which says whether it holds the page): for any
+other page, or an id the navigator doesn't hold, `zoom` changes nothing.
 
 ```rust
 impl Ui {
     pub fn zoom_of(&self, page: &str) -> f64 {
-        self.zooms.get(page).copied().unwrap_or(self.settings.zoom)
+        self.rows.page(page).and_then(|p| p.zoom).unwrap_or(self.settings.zoom)
     }
 
     pub fn zoom(&mut self, page: &str, command: Command) -> Option<f64> {
         let now = self.zoom_of(page);
         let next = next_zoom(now, command, self.settings.zoom);
-        if next == now {
-            return None;
-        }
-        if next == self.settings.zoom {
-            self.zooms.remove(page);
-        } else {
-            self.zooms.insert(page.to_string(), next);
-        }
-        Some(next)
+        let level = (next != self.settings.zoom).then_some(next);
+        (next != now && self.rows.set_zoom(page, level)).then_some(next)
     }
+}
 
-    pub fn forget_closed(&mut self) {
-        let rows = &self.rows;
-        self.zooms.retain(|id, _| rows.page(id).is_some_and(|p| p.kind == Kind::Page));
+impl Navigator {
+    pub fn set_zoom(&mut self, id: &str, zoom: Option<f64>) -> bool {
+        match self.page_mut(id) {
+            Some(p) if p.kind == Kind::Page => {
+                p.zoom = zoom;
+                true
+            }
+            _ => false,
+        }
     }
 }
 ```
