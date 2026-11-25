@@ -5374,29 +5374,31 @@ def scenario_notices():
     # bar. The click's position assumes today's pane layout
     # (PANE_FIRST_ENTRY); T10 redraws the pane.
     def click_pane_entry(wid):
-        # The browser tells the bar to hide its notice before it applies the
-        # pane's select, then sends the bar its state: once the bar's page
-        # has run that state (bar_ran) it has run the hiding too. The select
-        # also rearranges the window, which redraws it whole (reported as
-        # two rectangles, the bar's 1200 x 44 and the rest), and that frame
-        # may hold the bar's old picture, still showing the notice; the
-        # bar's new picture then follows as a drawing of the bar alone, or
-        # it is already in the whole window's frame and no drawing of the
-        # bar follows. Both come about 0.1 s after the click, often before
-        # the harness has read bar_ran from the log. So no drawing's shape
-        # or order says which one hid it (B45): the screen at the notice's
-        # point is read once the bar has run its state, and again at each
-        # drawing reported, until it no longer shows the notice. When that
-        # was seen is kept (`cleared`): within 1 s of bar_ran, so a notice
+        # The browser tells the bar to hide its notice as it handles any
+        # message of the pane's (`main.md`, "Messages from the pane"), here
+        # the click's select. That select may send the bar no state: the
+        # row clicked (e2, its page e1 focused) is selected already once
+        # the second terminal's row has closed, so the press sends nothing
+        # and the release's select changes nothing (S3: it gives e1 the
+        # keyboard and answers the pane, and no more). So the wait is
+        # anchored on Rust's handling of the select (its pane-message),
+        # when the hiding is sent. The select also rearranges the window,
+        # which redraws it whole (reported as two rectangles, the bar's
+        # 1200 x 44 and the rest), and that frame may hold the bar's old
+        # picture, still showing the notice; the bar's new picture then
+        # follows as a drawing of the bar alone, or it is already in the
+        # whole window's frame. So no drawing's shape or order says which
+        # one hid it (B45): the screen at the notice's point is read once
+        # the select is handled, and again at each drawing reported, until
+        # it no longer shows the notice. When that was seen is kept
+        # (`cleared`): within 1 s of the select's handling, so a notice
         # hidden later by something else (a timer) fails.
         notice = [css_colour("chrome/index.html", "--notice-bg")]
         t = time.time()
         xdo("mousemove", "--window", wid, *PANE_FIRST_ENTRY, "click", "1")
         sel = logged(is_pane_msg("Select"), "the pane's select", after=t)
-        sent = sel and logged(lambda e: e["event"] == "address", "the bar's state after the select", after=sel["t"])
-        ran = sent and bar_ran(sent)
-        if ran:
-            cleared["ran"] = ran["t"]
+        if sel:
+            cleared["ran"] = sel["t"]
 
             def gone(v):
                 if v is not None and v != notice:
@@ -5423,7 +5425,7 @@ def scenario_notices():
           any('"e2"' in m for m in selects), selects)
     check("bar notice, pane click: control: nothing reached the bar after the notice", bar_msgs == [], bar_msgs)
     gap = cleared.get("at") and cleared.get("ran") and cleared["at"] - cleared["ran"]
-    check("bar notice, pane click: the notice was seen gone within 1 s of the bar running the select's state",
+    check("bar notice, pane click: the notice was seen gone within 1 s of Rust handling the click's select",
           isinstance(gap, float) and gap < 1.0, cleared)
     check_run("bar (a shell's error end), cleared from the pane", pane, 4.0)
 
