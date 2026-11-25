@@ -1682,7 +1682,6 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   function favPressed(e, el, urls) {
     if (e.button !== 0 || e.isPrimary === false || filters.favorites.value.trim()) return;
     if (fav && fav.phase === "sent") return;
-    e.preventDefault();
     fav = { phase: "pressed", el, urls, x: e.clientX, y: e.clientY, pointer: e.pointerId };
   }
   function favBegin() {
