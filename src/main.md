@@ -3289,6 +3289,11 @@ its state after (`push_settings`):
 - **Trust**: a member of the trust switch linked to it or fixed
   (`change_settings`, which applies it).
 
+A message that ended a held drag applies what the drag left shown after
+it is handled (`apply_for`), unless the change it made ended every web
+page (`change_settings` says whether it did): that applied already, and
+built each page once.
+
 ```rust
 impl Browser {
     fn handle_settings(&mut self, message: ui::SettingsMessage) {
@@ -3301,7 +3306,7 @@ impl Browser {
         if drag_ended {
             testlog::event!("drag-ended-here", { "cause": "elsewhere" });
         }
-        match message {
+        let applied = match message {
             M::Key { key, ctrl, shift, alt, meta } => {
                 if ui::closes_settings(ui::SYSTEM, key.chord(ctrl, shift, alt, meta)) {
                     self.close_settings();
@@ -3312,20 +3317,34 @@ impl Browser {
                 #[cfg(feature = "test-hooks")]
                 ready_once(&mut self.settings_ready, &self.settings_view);
                 testlog::event!("settings-ready", {});
+                false
             }
             M::Home { address } => match ui::home_setting(&address, wrapper::LOADS_FOLDERS) {
                 Ok(home) => self.change_settings(ui::Settings { home, ..self.ui.settings.clone() }),
-                Err(why) => self.settings_notice = ("home".to_string(), why.reason().to_string()),
+                Err(why) => {
+                    self.settings_notice = ("home".to_string(), why.reason().to_string());
+                    false
+                }
             },
             M::Zoom { level } => self.change_settings(ui::Settings { zoom: level, ..self.ui.settings.clone() }),
             M::OptionAsMeta { on } => self.change_settings(ui::Settings { option_as_meta: on, ..self.ui.settings.clone() }),
-            M::ChooseDownloads {} => self.choose_downloads(),
-            M::CheckLists {} => self.check_lists_now(),
+            M::ChooseDownloads {} => {
+                self.choose_downloads();
+                false
+            }
+            M::CheckLists {} => {
+                self.check_lists_now();
+                false
+            }
             M::Trust { member, link } => {
                 self.change_settings(ui::Settings { trust: self.ui.settings.trust.with(member, link), ..self.ui.settings.clone() })
             }
-        }
-        if drag_ended {
+        };
+        // A change that ended every web page applied already (`end_web_pages`),
+        // building what the drag left shown; applying again would only retry a
+        // view that couldn't be built, which the bar's notice leaves to the
+        // user (select its lane).
+        if drag_ended && !applied {
             self.apply_for(false);
         }
         self.push_settings();
@@ -3345,7 +3364,8 @@ new folder (`wrapper::set_downloads_folder`), the terminals are told a new
 Option key, and the file is written (`ui::SettingsFile::save`, logged as
 `settings-saved`, or `settings-save-failed` with the pane told once, as a
 failed save of the navigator is). The bar and the menus follow, since
-Home and Actual Size depend on the settings (`push_bar`).
+Home and Actual Size depend on the settings (`push_bar`). It returns
+whether it ended the web pages (below), which applied what is shown.
 
 A change of the trust switch's members is given to `Maker` (`links`) and
 logged (`trust-links`, each member's setting and whether it is looser
@@ -3366,7 +3386,7 @@ says so beside the members.
 
 ```rust
 impl Browser {
-    fn change_settings(&mut self, new: ui::Settings) {
+    fn change_settings(&mut self, new: ui::Settings) -> bool {
         let was = self.ui.settings.clone();
         self.ui.set_settings(new);
         let trust = self.ui.settings.trust;
@@ -3397,6 +3417,7 @@ impl Browser {
             self.end_web_pages(false);
         }
         self.push_bar("");
+        ends
     }
 }
 ```
@@ -3517,7 +3538,9 @@ impl Browser {
             }
         };
         match (folder, checked) {
-            (Some(folder), Ok(())) => self.change_settings(ui::Settings { downloads: Some(folder), ..self.ui.settings.clone() }),
+            (Some(folder), Ok(())) => {
+                self.change_settings(ui::Settings { downloads: Some(folder), ..self.ui.settings.clone() });
+            }
             (_, checked) => {
                 let why = checked.err().unwrap_or_default();
                 if self.settings_open {
@@ -7446,7 +7469,9 @@ neither it nor what holds it is hidden or fully transparent), its
 `aria-pressed` (the shield's state, D154), its `aria-current` (the pane's
 marks of the active row and page, D176), its `aria-busy` (the pane's list
 while a drop it sent is unanswered), its `data-over` (where the pane's
-list last saw a drag's motion, as "x,y"), its tag, whether it is a
+list last saw a drag's motion, as "x,y"), its `aria-label` (`label`)
+and its tooltip (`title`; the shield's words are in both, and say when
+a member of the trust switch is fixed), its tag, whether it is a
 disabled control (`disabled`, the notice icon's state, D141), whether it
 has the page's keyboard focus (`focused`), whether it is a checked box
 (`checked`, Clear Browsing Data…'s choices, D180), and for an element the page
