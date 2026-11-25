@@ -1943,6 +1943,7 @@ impl Browser {
             ViewEvent::Closed => self.page_closed(id),
             ViewEvent::Title(title) => self.title_changed(id, &title),
             ViewEvent::TitleRead(title) => self.title_read(id, &title),
+            ViewEvent::LoadEnded => self.load_ended(id),
             ViewEvent::Refused(notice) => {
                 if self.focused().as_deref() == Some(id) {
                     self.push_bar(notice);
@@ -2066,13 +2067,18 @@ impl Browser {
 
     fn committed(&mut self, id: &str, user: bool, url: &str) {
         self.loads.insert(id.to_string());
+        let other_site = self.ui.rows.page(id).is_some_and(|p| !ui::same_site(&p.url, url));
         let appended = self.history.commit(id, url, self.maker.trusted.get(), visit_time());
         self.appended(id, appended);
         self.from_launcher.remove(id);
         if self.commit_clears(id) {
             self.arrange();
         }
-        let changed = self.ui.rows.set_url(id, url);
+        let mut changed = self.ui.rows.set_url(id, url);
+        if other_site {
+            changed |= self.ui.rows.set_title(id, "");
+            self.ui.title_seen(id);
+        }
         if user {
             self.save();
         }
@@ -2083,10 +2089,7 @@ impl Browser {
 
     fn finished(&mut self, id: &str) {
         self.record_url(id);
-        self.loads.remove(id);
-        if self.blank_titles.contains(id) {
-            self.ask_title(id);
-        }
+        self.load_ended(id);
         probe_cookies(self, id);
     }
 }
@@ -2104,14 +2107,23 @@ with the engine's own title property still blank when the finish was
 handled (/download-page's "download", about 10 ms after;
 `untitled-after-titled`). So the browser asks the page itself.
 
+The old title is held only within a site: a commit to another site (its
+scheme, host and port not the page's address's, `ui::same_site`) clears
+the title at once (`committed`), so the pill shows the new page's detail
+line, its host, until its own title comes, as Chrome's tab shows the new
+address; an old site's title never stands over another site's page
+while it loads.
+
 A blank title marks the page (`blank_titles`) and asks for its
 document's own title (`ask_title`, `wrapper::read_title`, in a script
-world of ours), and a load's finish while the page is marked asks again.
+world of ours), and a load's end while the page is marked asks again
+(`load_ended`): its finish, or its failure after the commit
+(`ViewEvent::LoadEnded`; on macOS such a load reports no finish).
 A title that comes meanwhile replaces the old one and ends the mark.
 When the answer comes (`title_read`), the title is cleared only if the
 page is still marked, the document's title is blank and nothing loads
-(its commit handled and its finish not yet, `loads`, or the engine
-loading; a load's finish asks again): a page with no title once its
+(its commit handled and its end not yet, `loads`, or the engine
+loading; a load's end asks again): a page with no title once its
 load is over, or one that blanked its own (`document.title = ''`). A
 document that has a title leaves the old one until the engine reports
 it. The pill then shows the page's detail line, as a tab shows the
@@ -2137,6 +2149,13 @@ impl Browser {
             self.push_pane();
         }
         self.ui.title_seen(id);
+    }
+
+    fn load_ended(&mut self, id: &str) {
+        self.loads.remove(id);
+        if self.blank_titles.contains(id) {
+            self.ask_title(id);
+        }
     }
 
     fn ask_title(&self, id: &str) {

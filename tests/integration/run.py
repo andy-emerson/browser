@@ -22585,6 +22585,8 @@ def scenario_load_failures():
 
 UNTITLED_PAGE = "data:text/html,untitled"
 TITLED_PAGE = "http://localhost:8080/download-page"  # titled "download"
+SAME_SITE_UNTITLED = "http://localhost:8080/untitled"  # no title, the same site as /bright
+OTHER_SITE_TITLED = "https://public.test:8443/download-page"  # titled "download", another site
 # A page that titles itself, then blanks its own title half a second later.
 SELF_BLANKED_PAGE = ("data:text/html,%3Ctitle%3Eown%3C/title%3E%3Cscript%3EsetTimeout(function()"
                      "{document.title=''},500)%3C/script%3E")
@@ -22597,21 +22599,28 @@ def scenario_untitled_after_titled():
     as a browser's tab shows the address of a page with no title. Rows
     from a file, e2 (e1, /bright):
 
-    1. e1 loads /bright: its pill is titled "bright". A titled page
-       (/download-page, "download") then replaces it, and Back and
-       Forward go between the two: WebKit blanks the title at each
-       commit, but the pill goes from one title to the other and is
-       never sent e1 with no title (the old title is kept until a title
-       comes, or until a while after the load ends with none). Back again
-       to /bright.
+    1. e1 loads /bright: its pill is titled "bright". A titled page of
+       the same site (/download-page, "download") then replaces it, and
+       Back and Forward go between the two: WebKit blanks the title at
+       each commit, but the pill goes from one title to the other and is
+       never sent e1 with no title (within a site the old title is kept
+       until a title comes, or until the page, its load ended, is found
+       to have none). Back again to /bright.
     2. A load that fails before it commits (nothing on localhost:8999):
        the error page shows over /bright, and e1's pill keeps "bright"
        and localhost (the page under the error page; no title came while
        nothing committed). Back leaves it.
-    3. A page with no title (a typed data: address) commits in e1: its
+    3. A page of the same site with no title (/untitled): the pill ends
+       with no title and localhost, once the page is found to have none
+       (its load ended, its document asked).
+    4. Back to /bright, then a titled page of another site
+       (public.test's /download-page): from its commit on, the pill never
+       shows "bright" (the old site's title is cleared at the commit), and
+       it ends titled "download" with public.test.
+    5. A page with no title and no site (a typed data: address): its
        pill has no title, and its detail is "Empty", the line a page with
-       no host shows, a moment after its load has ended.
-    4. A page that titles itself ("own") and blanks its own title after
+       no host shows.
+    6. A page that titles itself ("own") and blanks its own title after
        its load: the pill goes to "own", then to no title.
 
     Fails on the code before T11 at 3: a blank title was ignored, so the
@@ -22657,6 +22666,25 @@ def scenario_untitled_after_titled():
         s["t back"], s["gone"] = back_from_refusal(st, "e1", "the failed load")
         if not (s["gone"] and bar_shows(T9_PAGE, after=s["gone"]["t"])):
             return
+        t = st.send("bar", {"type": "navigate", "input": SAME_SITE_UNTITLED})
+        s["same untitled"] = finished(SAME_SITE_UNTITLED, after=t) and pane_pill(
+            ("", "localhost"), "e1's pill with no title, localhost", t)
+        if not s["same untitled"]:
+            return
+        t = time.time()
+        handled(st, "bar", {"type": "back"})
+        if not (finished(T9_PAGE, after=t) and pane_pill(("bright", "localhost"), "e1's pill bright again", t)
+                and bar_shows(T9_PAGE, after=t)):
+            return
+        t = st.send("bar", {"type": "navigate", "input": OTHER_SITE_TITLED})
+        s["t other"] = t
+        s["other commit"] = logged(lambda e: e["event"] == "page-load" and e["detail"]["started"]
+                                   and e["detail"]["url"] == OTHER_SITE_TITLED, "the other site's commit", after=t)
+        s["other titled"] = s["other commit"] and pane_pill(("download", "public.test"), "e1's pill download, "
+                                                            "public.test", s["other commit"]["t"])
+        if not (s["other titled"] and bar_shows(OTHER_SITE_TITLED, after=t)):
+            return
+        s["other end"] = time.time()
         t = st.send("bar", {"type": "navigate", "input": UNTITLED_PAGE})
         s["t untitled"] = t
         if not finished(UNTITLED_PAGE, after=t):
@@ -22680,6 +22708,14 @@ def scenario_untitled_after_titled():
             and s["t fail"] <= e["t"] < s["t back"]]
     check(f"{label}: over a failed load's error page, e1's pill keeps bright and localhost (the page under it)",
           bool(s.get("shown")) and all(p == ("bright", "localhost") for p in over), over)
+    check(f"{label}: a page of the same site with no title: e1's pill ends with no title and localhost",
+          bool(s.get("same untitled")), s.get("same untitled") and s["same untitled"]["detail"])
+    oc = s.get("other commit")
+    other = [pill(e) for e in ev if e["event"] == "pane" and oc and s.get("other end")
+             and oc["t"] <= e["t"] <= s["other end"]]
+    check(f"{label}: a titled page of another site: from its commit the pill never shows the old site's title, "
+          "and ends titled download with public.test", bool(s.get("other titled")) and other
+          and all(p is not None and p[0] != "bright" for p in other), other)
     after = [pill(e) for e in ev if e["event"] == "pane" and s.get("t untitled") and e["t"] >= s["t untitled"]]
     check(f"{label}: a page with no title over a titled one: e1's pill has no title, its detail Empty",
           bool(s.get("untitled")) and ("", "Empty") in after, after)

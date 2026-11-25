@@ -2619,6 +2619,32 @@ fn set_title_trims_and_only_a_new_value_changes_it() {
 }
 ```
 
+Two addresses are one site when their scheme, host and port are the
+same, whatever their paths; another host, scheme or port is another
+site, and an address with no origin of that kind is no site's. This
+fails if an old title is held across sites, or dropped within one.
+
+```rust
+#[test]
+fn same_site_is_scheme_host_and_port() {
+    assert!(same_site("https://bank.example/a", "https://bank.example/b?x#y"));
+    assert!(same_site("http://localhost:8080/bright", "http://localhost:8080/download-page"));
+    assert!(same_site("https://bank.example/", "https://bank.example:443/"));
+    for (a, b) in [
+        ("https://bank.example/", "https://evil.example/"),
+        ("https://bank.example/", "http://bank.example/"),
+        ("http://localhost:8080/", "http://localhost:8081/"),
+        ("https://bank.example/", "https://www.bank.example/"),
+        ("data:text/html,a", "data:text/html,a"),
+        ("about:blank", "about:blank"),
+        ("file:///a.html", "file:///b.html"),
+        ("", "https://bank.example/"),
+    ] {
+        assert!(!same_site(a, b), "{a} {b}");
+    }
+}
+```
+
 A title of `MAX_TITLE_CHARS` characters is kept whole; a longer one is cut
 to that many characters, counted as characters (two-byte ones here, so a cut
 in bytes would differ). The same long title arriving again is no change.

@@ -249,6 +249,8 @@ document.getElementById('b').addEventListener('click', () => {
 <iframe src="https://other.test:8443/sub/frame-https"></iframe>
 <iframe src="http://localhost:8080/sub/frame-local-from-public"></iframe>""",
     "/download-page": "<!doctype html><title>download</title>ok",
+    # A page with no title (M6 T11's untitled-after-titled).
+    "/untitled": "<!doctype html><p>no title here</p>",
     # Calls window.open with no click: WebKit's own pop-up blocking applies.
     "/popup-noclick": """<!doctype html><title>popup no click</title><script>
 const w = window.open('https://other.test:8443/popup-target-noclick');

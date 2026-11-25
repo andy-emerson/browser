@@ -1499,6 +1499,22 @@ impl Navigator {
 }
 ```
 
+`same_site` says whether two addresses are of one site, for whether a
+page keeps its old title through a navigation (`main.md`,
+`title_changed`): the same scheme, host and port, the URL standard's
+origin. Addresses with no such origin (`data:`, `about:blank`, `file:`,
+one that doesn't parse) are each a site of their own, so a page going to
+or from one keeps nothing.
+
+```rust
+pub fn same_site(a: &str, b: &str) -> bool {
+    match (Url::parse(a), Url::parse(b)) {
+        (Ok(a), Ok(b)) => a.origin().is_tuple() && a.origin() == b.origin(),
+        _ => false,
+    }
+}
+```
+
 ## The address field
 
 The address field in the navigation bar works in two directions, and this
@@ -5854,10 +5870,12 @@ impl Ui {
 }
 ```
 
-`title_seen` is told each title a page's view reports, after the
-navigator has it (`main.md`, "Events from a page's view"): it notes the
-page's address then, in its starred form, as the address the title is
-for (`titled`), or forgets it where the address can't be starred.
+`title_seen` is told each title main applies to a page, after the
+navigator has it: a title the page's view reported, or the blank main
+gives once the page is found to have none or on a commit to another
+site (`main.md`, `title_changed`). It notes the page's address then, in
+its starred form, as the address the title is for (`titled`), or
+forgets it where the address can't be starred.
 
 What a launcher's favorites' controls ask (`favorite_asked`) is done only
 for an address in the list: `open-favorite` answers the address to open

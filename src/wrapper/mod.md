@@ -372,6 +372,12 @@ What a page's view or shell reports:
   changed, including changes made without loading (`history.pushState`, a
   hash change).
 - `Title`: a page's title changed.
+- `LoadEnded`: the page's load failed after its commit (a Stop, or the
+  connection lost mid-page). macOS reports no finish for such a load
+  (wry's `PageLoadEvent::Finished` comes only from
+  `didFinishNavigation:`), so main takes this for its end (`main.md`,
+  `title_changed`); WebKitGTK reports a finish too, and the second end
+  changes nothing.
 - `TitleRead`: the page's document's own title, as `wrapper::read_title`
   read it when main asked (`main.md`, `title_changed`).
 - `FullScreen`: a page asked for full screen, went full screen or left it,
@@ -409,6 +415,7 @@ pub enum ViewEvent {
     UrlChanged,
     Title(String),
     TitleRead(String),
+    LoadEnded,
     FullScreen(FullScreen),
     Closed,
     PtyOutput(Vec<u8>),
@@ -1115,6 +1122,9 @@ pub fn build_content_view(
             );
             nav.borrow_mut().failed(&f.url);
             let shown = ui::failure(&f.domain, f.code, f.peer_trust).filter(|_| f.before_commit && !f.url.is_empty());
+            if !f.before_commit {
+                failed.send(ViewEvent::LoadEnded);
+            }
             if let Some(kind) = shown {
                 failed.send(ViewEvent::LoadFailed { url: f.url, kind, message: f.message });
             }
