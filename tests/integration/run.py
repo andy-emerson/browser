@@ -29350,26 +29350,29 @@ def scenario_trust_fixed_blocking():
         r = {}
 
         def drive_later(st, trusted=trusted, link=link, tag=tag, held=held, r=r):
-            if not (wait_lists_asked(held, what="the held lists to be asked for") and bar_ready()):
-                return
-            if trusted and not flip(st, True):
-                return
-            sel = handled(st, "pane", {"type": "select", "row": "e2"})
-            if not sel:
-                return
-            r["before"] = settled_after(f"{tag}1", sel["t"], f"e1 to settle, {case}, no lists installed")
-            m = trust_step(st, "blocking", link)
-            if not m:
-                return
-            r["t"] = m["t"]
-            r["links"] = trust_links(m["t"], f"blocking set to {link}")
-            watch_on(m["t"], 0.5)  # the subject: with no lists installed, no page ends
-            r["tr"] = release_lists(held)
-            r["installed"] = installed_after(r["tr"])
-            if not r["installed"]:
-                return
-            _, r["after"] = blocklist_load(st, blocklist_page("public.test", f"{tag}2"), f"{tag}2")
-            r["end"] = time.time()
+            try:
+                if not (wait_lists_asked(held, what="the held lists to be asked for") and bar_ready()):
+                    return
+                if trusted and not flip(st, True):
+                    return
+                sel = handled(st, "pane", {"type": "select", "row": "e2"})
+                if not sel:
+                    return
+                r["before"] = settled_after(f"{tag}1", sel["t"], f"e1 to settle, {case}, no lists installed")
+                m = trust_step(st, "blocking", link)
+                if not m:
+                    return
+                r["t"] = m["t"]
+                r["links"] = trust_links(m["t"], f"blocking set to {link}")
+                watch_on(m["t"], 0.5)  # the subject: with no lists installed, no page ends
+                r["tr"] = release_lists(held)
+                r["installed"] = installed_after(r["tr"])
+                if not r["installed"]:
+                    return
+                _, r["after"] = blocklist_load(st, blocklist_page("public.test", f"{tag}2"), f"{tag}2")
+                r["end"] = time.time()
+            finally:
+                release_lists(held)  # never left held, whatever stopped the drive
 
         log = steps_run(None, drive_later, data_dir=later, extra={"MAKO_TEST_LIST_BASE": list_base(held)})
         ev = events(log)
@@ -29401,9 +29404,14 @@ def scenario_trust_during_drag():
     previewing e4 as two cards), then site data set to always keep (the
     Settings message): the browser ends the drag, tells the pane, ends e1,
     and builds e5, the lane the press selected, with no card left and no
-    store of its own (the saved store), and built once: one entry-opened
-    for e5 from the change until it has loaded, so a second apply after
-    the change's own would show; the release after it sends no drop."""
+    store of its own (the saved store), and built once: exactly one
+    entry-opened for e5 from the change until it has loaded, which a
+    second build (the pages ended and built again) would break; the
+    release after it sends no drop. That handle_settings skips its own
+    apply after the change's is unchecked here: that apply found e5
+    running and built nothing, so one entry-opened holds either way, and
+    what else it did (arrange, save, send the pane and bar their state)
+    nothing here tells from the change's own."""
     rows = [("e2", ("e1", "http://localhost:8080/bright?n=1", "page"), None),
             ("e4", ("e3", "http://localhost:8080/bright?n=3", "page"), None),
             ("e6", ("e5", "http://localhost:8080/bright?n=5", "page"), None)]

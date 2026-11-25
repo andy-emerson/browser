@@ -3289,6 +3289,11 @@ its state after (`push_settings`):
 - **Trust**: a member of the trust switch linked to it or fixed
   (`change_settings`, which applies it).
 
+A message that ended a held drag applies what the drag left shown after
+it is handled (`apply_for`), unless the change it made ended every web
+page (`change_settings` says whether it did): that applied already, and
+built each page once.
+
 ```rust
 impl Browser {
     fn handle_settings(&mut self, message: ui::SettingsMessage) {
@@ -3359,7 +3364,8 @@ new folder (`wrapper::set_downloads_folder`), the terminals are told a new
 Option key, and the file is written (`ui::SettingsFile::save`, logged as
 `settings-saved`, or `settings-save-failed` with the pane told once, as a
 failed save of the navigator is). The bar and the menus follow, since
-Home and Actual Size depend on the settings (`push_bar`).
+Home and Actual Size depend on the settings (`push_bar`). It returns
+whether it ended the web pages (below), which applied what is shown.
 
 A change of the trust switch's members is given to `Maker` (`links`) and
 logged (`trust-links`, each member's setting and whether it is looser
