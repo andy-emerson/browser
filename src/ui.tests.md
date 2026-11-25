@@ -4171,6 +4171,62 @@ fn old_and_other_messages_are_refused() {
 }
 ```
 
+### A drag's preview
+
+A drag's `preview` (the Human's ruling S4) names the drop the pane shows,
+as the message its release would send, or null, or nothing, for none;
+only a drop may be named, with ids of the navigator's form, written as an
+object. A preview's number is read as any message's is, and changes
+nothing. This fails if a preview could carry a select, a close, another
+preview or a malformed id, or a drop written in another shape, into Rust,
+or if a well-formed one were dropped.
+
+```rust
+#[test]
+fn a_preview_names_a_drop_or_nothing() {
+    let drop = |m: PaneMessage| Some(PaneMessage::Preview { drop: Some(Box::new(m)) });
+    assert_eq!(parse_pane(r#"{"type":"preview","drop":null}"#), Some(PaneMessage::Preview { drop: None }));
+    assert_eq!(parse_pane(r#"{"type":"preview"}"#), Some(PaneMessage::Preview { drop: None }));
+    assert_eq!(
+        parse_pane(r#"{"type":"preview","drop":{"type":"move-page","page":"e3","row":"e2","at":1}}"#),
+        drop(PaneMessage::MovePage { page: "e3".into(), row: "e2".into(), at: 1 })
+    );
+    assert_eq!(
+        parse_pane(r#"{"type":"preview","drop":{"type":"move-out-to","page":"e3","section":"e9","at":0}}"#),
+        drop(PaneMessage::MoveOutTo { page: "e3".into(), section: Some("e9".into()), at: 0 })
+    );
+    assert_eq!(
+        parse_pane(r#"{"type":"preview","drop":{"type":"move-to","row":"e2","at":4}}"#),
+        drop(PaneMessage::MoveTo { row: "e2".into(), section: None, at: 4 })
+    );
+    assert_eq!(
+        parse_pane(r#"{"type":"preview","drop":{"type":"move-section","section":"e9","at":0}}"#),
+        drop(PaneMessage::MoveSection { section: "e9".into(), at: 0 })
+    );
+    assert_eq!(
+        parse_pane_numbered(r#"{"type":"preview","drop":null,"seq":3}"#),
+        Some((PaneMessage::Preview { drop: None }, Some(3)))
+    );
+    for raw in [
+        r#"{"type":"preview","drop":{"type":"select","row":"e2"}}"#,
+        r#"{"type":"preview","drop":{"type":"press","row":"e2"}}"#,
+        r#"{"type":"preview","drop":{"type":"close","page":"e2"}}"#,
+        r#"{"type":"preview","drop":{"type":"ready"}}"#,
+        r#"{"type":"preview","drop":{"type":"preview","drop":null}}"#,
+        r#"{"type":"preview","drop":{"type":"preview","drop":{"type":"move-to","row":"e2","at":4}}}"#,
+        r#"{"type":"preview","drop":{"type":"move-page","page":"../x","row":"e2","at":1}}"#,
+        r#"{"type":"preview","drop":{"type":"move-out-to","page":"e3","section":"s1","at":0}}"#,
+        r#"{"type":"preview","drop":{"type":"move-page","page":"e3","row":"e2","at":1,"extra":1}}"#,
+        r#"{"type":"preview","drop":{"type":"move-page","page":"e3","row":"e2","at":-1}}"#,
+        r#"{"type":"preview","drop":["move-to","e2",null,4]}"#,
+        r#"{"type":"preview","drop":"move-to"}"#,
+        r#"{"type":"preview","drop":null,"extra":1}"#,
+    ] {
+        assert_eq!(parse_pane(raw), None, "{raw}");
+    }
+}
+```
+
 ### The launcher's messages
 
 The launcher (D118) may say it is `ready`, or that the user chose
@@ -4930,6 +4986,175 @@ fn the_outline_the_pane_and_the_bar_follow_the_focus() {
         assert_eq!(marked, std::slice::from_ref(&focused.id), "{name}: the pane's mark");
         let bar = ui.bar(BarPage::default(), false, "n").expect("a notice is always sent");
         assert_eq!(bar.terminal, focused.kind == Kind::Terminal, "{name}: the bar's kind");
+    }
+}
+```
+
+### What the viewers show during a drag
+
+The rows of `three()` with a row selected and a place focused, as a press
+leaves them (S3), the drop kept as a drag's preview (S4).
+
+```rust
+fn previewing(row: &str, at: usize, drop: PaneMessage) -> Ui {
+    let mut ui = Ui::new(three(), String::new());
+    assert!(ui.rows.select(row));
+    ui.rows.click(at);
+    assert!(ui.set_preview(Some(drop)), "control: the preview is kept");
+    ui
+}
+```
+
+While a drag previews its drop, the viewers show what the drop makes,
+by the navigator's own rules (D179), and the rows themselves stay as they
+are: a lone page joining a row shows that row with the page in its place
+(S4's example, a row becoming a pair, and here a pair becoming a row of
+three); a page joining from a row of several, or going out of one into
+a new row, leaves its own row selected, shown without it; a page
+reordered shows its row in the new order, focused on it; a row, a lone
+page's row or a section moved shows the same row. In each case the drop
+then made on the rows shows exactly what was previewed. This fails if the
+preview changes the rows, shows anything but what the drop then shows, or
+a page or focus the navigator's rules wouldn't give.
+
+```rust
+#[test]
+fn a_preview_shows_what_its_drop_makes() {
+    let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let move_page = |page: &str, row: &str, at| PaneMessage::MovePage { page: page.into(), row: row.into(), at };
+    let move_out = |page: &str, at| PaneMessage::MoveOutTo { page: page.into(), section: None, at };
+    let cases = vec![
+        ("a lone page joins a single row: a pair", "t2", 0, move_page("b1", "t3", 1), ids(&["c1", "b1", "c2"]), "b1"),
+        ("a lone page joins at the start", "t2", 0, move_page("b1", "t3", 0), ids(&["b1", "c1", "c2"]), "b1"),
+        ("a lone page in a section joins a pair", "t4", 0, move_page("d1", "t3", 2), ids(&["c1", "c2", "d1"]), "d1"),
+        ("a page of a pair joins another row: its row stays", "t3", 1, move_page("c2", "t2", 0), ids(&["c1"]), "c1"),
+        ("a page of three goes out to a new row: its row stays", "t1", 0, move_out("a1", 4), ids(&["a2", "a3"]), "a2"),
+        ("a page reordered in its row", "t1", 0, move_page("a1", "t1", 2), ids(&["a2", "a3", "a1"]), "a1"),
+        ("a pair's page reordered", "t3", 0, move_page("c1", "t3", 1), ids(&["c2", "c1"]), "c1"),
+        ("a lone page's row moved", "t2", 0, move_out("b1", 0), ids(&["b1"]), "b1"),
+        ("a row moved by its grip", "t3", 1, PaneMessage::MoveTo { row: "t3".into(), section: Some("s2".into()), at: 1 }, ids(&["c1", "c2"]), "c2"),
+        ("a section moved", "t4", 0, PaneMessage::MoveSection { section: "s2".into(), at: 0 }, ids(&["d1"]), "d1"),
+    ];
+    for (name, row, at, drop, shown, focus) in cases {
+        let mut ui = previewing(row, at, drop.clone());
+        let before = (shape(&ui.rows), ui.rows.shown(), focused(&ui.rows));
+        let (seen, focused_seen) = ui.on_screen();
+        assert_eq!(seen, shown, "{name}: shown");
+        assert_eq!(focused_seen.as_deref(), Some(focus), "{name}: focused");
+        assert_eq!((shape(&ui.rows), ui.rows.shown(), focused(&ui.rows)), before, "{name}: the rows are unchanged");
+        assert!(ui.set_preview(None), "{name}: the preview ends");
+        assert!(ui.rows.apply_drop(&drop), "{name}: the drop applies");
+        assert_eq!((ui.rows.shown(), focused(&ui.rows)), (seen, focused_seen), "{name}: the drop shows what was previewed");
+    }
+}
+```
+
+A preview is a trial: a new row it would make takes no id from the
+navigator, so the drop then makes the same new row, and the preview
+nothing that outlives it. This fails if previewing a page out of a row
+spends one of the navigator's ids.
+
+```rust
+#[test]
+fn a_preview_takes_no_id() {
+    let mut ui = previewing("t1", 0, PaneMessage::MoveOutTo { page: "a1".into(), section: None, at: 4 });
+    for _ in 0..3 {
+        assert!(ui.previewed().is_some());
+        let _ = ui.layout(1200, 800);
+    }
+    let next = ui.rows.ids().take();
+    assert_eq!(next, three().ids().take(), "the next id is the one a navigator never previewed gives");
+}
+```
+
+With nothing kept, or a message that is no drop, or a drop that no longer
+applies (a page gone since), the viewers show the rows as they are;
+`set_preview` says whether what is kept changed. This fails if a preview
+outlives its end, if a select or a close could be kept as one, or if a
+drop that can't be made showed anything else than the rows.
+
+```rust
+#[test]
+fn without_a_drop_that_applies_the_rows_are_shown() {
+    let mut ui = Ui::new(three(), String::new());
+    assert!(ui.rows.select("t3"));
+    let rows = (ui.rows.shown(), focused(&ui.rows));
+    assert_eq!(ui.on_screen(), rows, "nothing kept");
+    assert!(!ui.set_preview(None) && !ui.previewing(), "nothing kept, nothing to change");
+    assert!(!ui.set_preview(Some(PaneMessage::Close { page: "c1".into() })), "a close is no drop");
+    assert!(!ui.set_preview(Some(PaneMessage::Select { row: "t2".into(), page: None })), "a select is no drop");
+    assert!(!ui.previewing());
+    let drop = PaneMessage::MovePage { page: "b1".into(), row: "t3".into(), at: 0 };
+    assert!(ui.set_preview(Some(drop.clone())));
+    assert!(!ui.set_preview(Some(drop)), "the same drop again changes nothing");
+    assert!(ui.rows.close("b1"));
+    assert_eq!(ui.on_screen(), rows, "a drop of a page gone since shows the rows");
+    assert!(ui.previewed().is_none());
+    assert!(ui.set_preview(None) && !ui.previewing());
+}
+```
+
+The layout and the outline follow the preview: a single page shown, its
+row becoming a pair in the preview, is laid out as the pair, at even
+shares, the outline on the page that would be focused. This fails if the
+layout or the outline read the rows as they are during a preview.
+
+```rust
+#[test]
+fn the_layout_and_the_outline_follow_the_preview() {
+    let mut ui = previewing("t2", 0, PaneMessage::MovePage { page: "b1".into(), row: "t3".into(), at: 2 });
+    let a = ui.layout(1200, 800);
+    assert_eq!(a.pages.len(), 3, "t3 with b1 in it: three places");
+    assert_eq!(a.dividers.len(), 2);
+    let outline = ui.outline(&a, [255, 255, 255]).expect("an outline");
+    assert_eq!(outline.rect, a.pages[2], "on b1, at its place");
+    assert!(ui.set_preview(None));
+    let a = ui.layout(1200, 800);
+    assert_eq!(a.pages.len(), 1, "t2 alone again");
+    assert_eq!(ui.outline(&a, [255, 255, 255]).expect("an outline").rect, a.pages[0]);
+}
+```
+
+A placeholder card goes in the place of each shown page with no view,
+in order, and nowhere else; it shows the page's title and the line under
+it as its pill does, and nothing for a page the rows don't hold. This
+fails if a card would cover a running page, miss a page without a view,
+or show other text than the pill's.
+
+```rust
+#[test]
+fn cards_go_where_pages_have_no_view() {
+    let r = |x| Rect { x, y: 0, width: 10, height: 10 };
+    let shown = ["a1".to_string(), "a2".to_string(), "a3".to_string()];
+    let places = [r(0), r(20), r(40)];
+    assert_eq!(card_places(&shown, &places, |id| id == "a2"), vec![("a2".to_string(), r(20))]);
+    assert_eq!(card_places(&shown, &places, |id| id != "a2"), vec![("a1".to_string(), r(0)), ("a3".to_string(), r(40))]);
+    assert_eq!(card_places(&shown, &places, |_| false), vec![]);
+    assert_eq!(card_places(&[], &[], |_| true), vec![]);
+    let mut items = three_items();
+    items.push(loose(row_with("e9", vec![
+        Page { id: "e7".into(), title: "zsh".into(), url: String::new(), kind: Kind::Terminal, zoom: None },
+        Page { id: "e8".into(), title: String::new(), url: String::new(), kind: Kind::Launcher, zoom: None },
+    ])));
+    let mut ui = Ui::new(Navigator::from_items(items), String::new());
+    assert!(ui.rows.set_title("b1", "Bright"));
+    assert_eq!(ui.card("b1"), Some(Card { title: "Bright".into(), detail: "b1.example".into() }));
+    assert_eq!(ui.card("nope"), None);
+    assert_eq!(ui.card("e7"), Some(Card { title: "zsh".into(), detail: "Terminal".into() }));
+    assert_eq!(ui.card("e8"), Some(Card { title: "New".into(), detail: "Launcher".into() }));
+    let pill = ui.pane(|_| false).rows.into_iter().flat_map(|r| r.pages).find(|p| p.id == "e7").unwrap();
+    assert_eq!((pill.title, pill.detail), ("zsh".to_string(), "Terminal".to_string()), "the pill's text");
+}
+```
+
+A card may only say it is ready. This fails if it could send anything else.
+
+```rust
+#[test]
+fn a_card_only_says_it_is_ready() {
+    assert_eq!(parse_card(r#"{"type":"ready"}"#), Some(CardMessage::Ready {}));
+    for raw in [r#"{"type":"ready","x":1}"#, r#"{"type":"select","row":"e2"}"#, r#"["ready"]"#, r#"{"type":"close"}"#] {
+        assert_eq!(parse_card(raw), None, "{raw}");
     }
 }
 ```

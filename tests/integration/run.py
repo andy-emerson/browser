@@ -12376,7 +12376,27 @@ def scenario_drop_preview():
     The drags are real (xdotool): each is held until the pane shows its
     placeholder where it will drop (settled), then released; the drops'
     messages, the rows they make and that no placeholder is left after
-    each are checked. The rule's every place and threshold is pane-drag's."""
+    each are checked. The rule's every place and threshold is pane-drag's.
+
+    The viewers preview the drop (the Human's ruling S4, 2026-11-24): while
+    a drag is held, the content area shows what its drop would make, from
+    the browser's log (the arrangement's `preview`, `shown`, `cards`,
+    `running`) and on the display. Only e1 runs at the start (e2 is
+    selected by the setup); each drag's press selects its row (S3) and
+    builds nothing.
+    - one-0, the placeholder case: e9 joining e4, neither running, shows
+      e4 as the pair e9 | e3, each a placeholder card (its grey on the
+      display, not a page's white).
+    - one-1, the live case: e11 joining e2 shows e1 | e11, e1's own view
+      (running, never loaded again: no load logged for it, nothing asked
+      of the server for it) beside e11's card.
+    - Each drop then shows what was previewed, its pages built only then.
+    - escape: e7 dragged out of e6 (e13 | e5 | e7, running since two-0's
+      drop) previews e6 as e13 | e5, live; Escape puts back what was shown
+      before the drag, e13 | e5 | e7.
+    - Nothing is started during any drag: no view is built (no
+      `entry-opened`, which a shell's start logs too) from its press to its
+      drop or its end, and the keyboard isn't moved (no `focus`)."""
     rows = [("e2", ("e1", "http://localhost:8080/bright?n=1", "page"), None),
             ("e4", ("e3", "http://localhost:8080/bright?n=3", "page"), None),
             ("e6", ("e5", "http://localhost:8080/bright?n=5", "page"), ("e7", "http://localhost:8080/bright?n=7", "page"))] \
@@ -12431,7 +12451,33 @@ def scenario_drop_preview():
             return alone_at(r)[0] is not None
         row, at = place[name]
         return preview_at(r, row, page_of[name], at)
-    ev, seen = held_drops("drop-preview", rows, drops, held, busy)
+
+    # What the viewers show while held (S4): the arrangement logged for the
+    # preview, and the display at each place, a little inside its corner
+    # (clear of the outline and of the card's text).
+    previewed = {"one-0": ["e9", "e3"], "one-1": ["e1", "e11"], "escape": ["e13", "e5"]}
+
+    def while_held(name, wid, seen):
+        want = previewed.get(name)
+        if not want:
+            return
+        hit = logged(lambda e: e["event"] == "arrange" and e["detail"]["preview"] is True and e["detail"]["shown"] == want,
+                     f"the viewers arranged for {name}'s preview", after=seen["t"][name])
+        if not hit:
+            return
+        pts = [(r[0] + 14, r[1] + 14) for r in hit["detail"]["pages"]]
+        cards = hit["detail"]["cards"] or {}
+        ok = lambda px: px is not None and all(  # noqa: E731
+            (p == CARD_GREY) == (page in cards) for p, page in zip(px, want))
+        px = None
+        for _ in range(20):
+            XCONN.drain()
+            since = XCONN.drawn_count
+            px = window_pixels(wid, pts)
+            if ok(px) or not drawn_after(CONTENT_SHOWN, f"the content area redrawn for {name}", since):
+                break
+        seen.setdefault("pixels", {})[name] = px
+    ev, seen = held_drops("drop-preview", rows, drops, held, busy, while_held)
     R = seen["rects"]
     check("drop preview: control: every drag was made", seen["steps"] == [d[0] for d in drops], seen["steps"])
     start = R.get("start") or {}
@@ -12478,9 +12524,116 @@ def scenario_drop_preview():
           "e6: e13 | e5 | e7)",
           ("e2", ["e11", "e17"]) in final and ("e4", ["e9", "e15", "e3"]) in final
           and ("e6", ["e13", "e5", "e7"]) in final, final)
+    viewers_previewed(ev, seen, previewed)
 
 
-def held_drops(label, rows, drops, held_ok=None, tail=None):
+# The placeholder card's grey on the display (assets/chrome/card.html's
+# --bg, the light scheme the virtual display has), and the content area
+# beside the open pane (ui::PANE_WIDTH) for its redraws, on the screen.
+CARD_GREY = "rgb(244,244,244)"
+CONTENT_SHOWN = (PANE_AT[0] + 300, PANE_AT[1], 900, 756)
+
+
+def viewers_previewed(ev, seen, previewed):
+    """drop-preview's checks of what the viewers showed (S4): `previewed`
+    is the pages each named drag's preview shows."""
+    T, steps = seen["t"], seen["steps"]
+
+    def window(name):
+        i = steps.index(name)
+        return T[name], T.get(steps[i + 1]) if i + 1 < len(steps) else T.get("tail")
+
+    def between(kind, a, b, pred=lambda d: True):
+        return [e for e in ev if e["event"] == kind and e["t"] >= a and (b is None or e["t"] < b) and pred(e["detail"])]
+
+    def drop_of(name):
+        a, b = window(name)
+        return next((e for e in between("pane-message", a, b) if act_message(e)), None)
+
+    def held_arrange(name):
+        a, b = window(name)
+        end = drop_of(name)
+        cut = end["t"] if end else next((e["t"] for e in between("pane-preview", a, b) if e["detail"]["drop"] is None), b)
+        return ([e["detail"] for e in between("arrange", a, cut) if e["detail"]["preview"] is True] or [None])[-1]
+
+    px = seen.get("pixels", {})
+    # The placeholder case.
+    h = held_arrange("one-0") if "one-0" in steps else None
+    check("drop preview, one-0: held, the viewers show e4 as the pair it would be, e9 | e3, focused on e9 (S4)",
+          h is not None and h["shown"] == ["e9", "e3"] and h["focus"] == "e9", h and (h["shown"], h["focus"]))
+    check("drop preview, one-0: ... neither runs, so each is its placeholder card, in its place",
+          h is not None and sorted(h["cards"]) == ["e3", "e9"] and h["cards"]["e9"] == h["pages"][0]
+          and h["cards"]["e3"] == h["pages"][1] and not {"e9", "e3"} & set(h["running"]),
+          h and (h["cards"], h["pages"], h["running"]))
+    check(f"drop preview, one-0: ... and the display shows both cards' grey ({CARD_GREY}) there",
+          px.get("one-0") == [CARD_GREY, CARD_GREY], px.get("one-0"))
+    # The live case.
+    h = held_arrange("one-1") if "one-1" in steps else None
+    check("drop preview, one-1: held, the viewers show e2 as e1 | e11, e1 live (its own view, running), e11 a card",
+          h is not None and h["shown"] == ["e1", "e11"] and "e1" in h["running"] and list(h["cards"]) == ["e11"]
+          and h["cards"]["e11"] == h["pages"][1], h and (h["shown"], h["running"], h["cards"]))
+    shown_px = px.get("one-1")
+    check(f"drop preview, one-1: ... on the display, e1's white page at its place and e11's card grey ({CARD_GREY})",
+          bool(shown_px) and shown_px[0] == "rgb(255,255,255)" and shown_px[1] == CARD_GREY, shown_px)
+    if "one-1" in steps:
+        a, b = window("one-1")
+        loads = [e["detail"] for e in between("page-load", a, b, lambda d: d["entry"] == "e1")]
+        asked = pages_asked("/bright?n=1", a, b)
+        check("drop preview, one-1: e1, moved for the preview and by the drop, isn't loaded again (no load logged, "
+              "nothing asked of the server for it)", loads == [] and asked == [], (loads, asked))
+        check("drop preview, one-1: control: e1 was loaded at the start", bool(pages_asked("/bright?n=1", 0, a)),
+              pages_asked("/bright?n=1", 0, a))
+    # The drop makes the preview real.
+    for name in ("one-0", "one-1", "two-0", "two-1", "two-2"):
+        if name not in steps:
+            continue
+        h, d = held_arrange(name), drop_of(name)
+        a, b = window(name)
+        after = [e["detail"] for e in between("arrange", d["t"], b) if e["detail"]["preview"] is False] if d else []
+        built = entries("entry-opened", d["t"], b) if d else []
+        check(f"drop preview, {name}: the drop shows what was previewed, every page of it running, its cards gone",
+              h is not None and bool(after) and after[0]["shown"] == h["shown"] and after[0]["cards"] == {}
+              and set(h["cards"]) <= set(built), (h and h["shown"], after and after[0]["shown"], after and after[0]["cards"],
+                                                   h and sorted(h["cards"]), built))
+    # Cancelled.
+    if "escape" in steps:
+        a, b = window("escape")
+        first = next((e for e in between("pane-preview", a, b)), None)
+        before = ([e["detail"]["shown"] for e in between("arrange", a, first["t"])] if first else [])
+        h = held_arrange("escape")
+        ended = next((e for e in between("pane-preview", a, b) if e["detail"]["drop"] is None), None)
+        back = [e["detail"] for e in between("arrange", ended["t"], b)] if ended else []
+        check("drop preview, escape: control: the press selected e6, already running, shown e13 | e5 | e7 before the drag",
+              before[-1:] == [["e13", "e5", "e7"]], before)
+        check("drop preview, escape: held, the viewers show e6 without e7, e13 | e5, live (no card)",
+              h is not None and h["shown"] == ["e13", "e5"] and h["cards"] == {}, h and (h["shown"], h["cards"]))
+        check("drop preview, escape: Escape ends the preview, and the viewers show what they did before the drag",
+              bool(back) and back[0]["preview"] is False and back[0]["shown"] == ["e13", "e5", "e7"] and back[0]["cards"] == {},
+              back[:1])
+    # Nothing started, the keyboard not moved: from the drag's press as the
+    # browser handles it (a state the browser was busy with before, such as
+    # the bar's page saying it is ready at launch, isn't the drag's) to its
+    # drop or the next drag.
+    for name in steps:
+        a, b = window(name)
+        press = next((e for e in between("pane-message", a, b) if e["detail"]["message"].startswith("Press")), None)
+        d = drop_of(name) if name in place_names() else None
+        start, end = (press["t"] if press else a), (d["t"] if d else b)
+        opened = [e["detail"] for e in between("entry-opened", start, end)]
+        moved = [e["detail"] for e in between("focus", start, end)]
+        check(f"drop preview, {name}: nothing is started during the drag (no view built, no shell), "
+              "and the keyboard isn't moved", press is not None and opened == [] and moved == [], (bool(press), opened, moved))
+    opened = entries("entry-opened", T["one-0"], None)
+    check("drop preview: control: the pages built by the drops are logged as opened (e9, e3 after one-0's drop)",
+          {"e9", "e3"} <= set(opened), opened)
+
+
+def place_names():
+    """drop-preview's drags that end in a drop."""
+    return ("one-0", "one-1", "two-0", "two-1", "two-2")
+
+
+def held_drops(label, rows, drops, held_ok=None, tail=None, while_held=None):
     """Real held drags of pills in the pane (as rows-drops makes them):
     rows from the file `rows`, e2 selected, the pane open. Each drop is
     (name, page, onto, fx): the pill of `page` dragged onto the point at
@@ -12495,7 +12648,9 @@ def held_drops(label, rows, drops, held_ok=None, tail=None):
     for: no check is made of it), and
     seen["rects"] every pane answer, and seen["raw"] its items as the hook
     gave them. `tail(st, rects, bo, seen)`, if given, runs after the
-    drops, in the same run."""
+    drops, in the same run. `while_held(name, wid, seen)`, if given, runs
+    once each drag is held where it will drop (after `held_ok`'s wait),
+    before its release or Escape, with the window's id."""
     reset_server_log()
     data = WORK / f"{label}-{time.time_ns()}"
     write_rows(data, rows)
@@ -12547,6 +12702,8 @@ def held_drops(label, rows, drops, held_ok=None, tail=None):
             if held_ok:
                 seen["held"][name] = settled(rects, f"{name}-held", dst, lambda r, name=name: held_ok(name, r), mark,
                                              lambda since: drawn_after(PANE_AREA, f"the pane redrawn for {name}", since))
+            if while_held:
+                while_held(name, wid, seen)
             since = mark()
             if how == "escape":
                 xdo("key", "Escape")

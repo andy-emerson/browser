@@ -209,6 +209,9 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   let drag = null;
   let pending = null;
   let seq = 0;
+  // The drop last said to Rust as the one the drag shows (`preview`), as
+  // JSON: "null" for none.
+  let previewed = "null";
   // The click a drag's release makes is the drag's, not a select.
   let swallowClick = false;
 
@@ -1000,6 +1003,7 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     const page = drag.model.kind === "page";
     const top = y - drag.dy;
     follow(page ? x : x - drag.dx + drag.w / 2, top + drag.h / 2);
+    preview(showing(drag.model));
     const place = list.querySelector(".placeholder") || list.querySelector(".target");
     const w = page ? place.getBoundingClientRect().width : drag.w;
     const lo = l.left + list.clientLeft;
@@ -1028,7 +1032,28 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     letGo();
     drag = null;
     phase = "idle";
+    preview(null);
     draw(pending || drawnState);
+  }
+
+  // While a drag goes on, Rust is told which drop it shows, each time that
+  // changes, so the viewers show what the drop would make (the Human's
+  // ruling S4, `main.md`, "Messages from the pane"): the message its
+  // release would send now (`showing`: `target`, said in Rust's rows if a
+  // state came during the drag, as `release` says it), or null where the
+  // release would send nothing (back where it started, or a drop that no
+  // longer means anything). A drag ended without a drop says null
+  // (`cancel`); a drop ends the preview in Rust by itself, so `release`
+  // only forgets it. The preview is never numbered: Rust doesn't answer it.
+  function showing(m) {
+    const t = target(m);
+    return (t && (pending ? inState(t, pending) : t.msg)) || null;
+  }
+  function preview(drop) {
+    const json = JSON.stringify(drop);
+    if (json === previewed) return;
+    previewed = json;
+    send({ type: "preview", drop });
   }
 
   // The members of a section, or of the list itself (`sec` null), in
@@ -1184,6 +1209,7 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     letGo();
     drag = null;
     pending = null;
+    previewed = "null";
     phase = "sent";
     drawLines(m.pos.into ? dropped(m) : shownLines(m), null);
     list.setAttribute("aria-busy", "true");
@@ -1368,6 +1394,8 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     update(state) {
       if (phase === "dragging" || held || (phase === "sent" && !(state.handled >= seq))) pending = state;
       else draw(state);
+      // The drop shown, said in the rows Rust has now.
+      if (phase === "dragging") preview(showing(drag.model));
     },
     // Rust's word that section `id` is new (`main.md`): its name is
     // edited at once, selected, so typing replaces it.

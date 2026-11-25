@@ -40,9 +40,10 @@
 //   ["blur"]            the window loses the keyboard.
 //   ["update", state]   the pane is given `state` mid-drag, as Rust's push.
 //   ["edit", id]        Rust's word that section `id` is new (window.mako.edit).
-//   ["spoil", fields]   the next message the pane sends has `fields` put
-//                       over its own (a live run's goes on so to Rust: a
-//                       message Rust refuses, as a pane bug would make).
+//   ["spoil", fields]   the next message the pane sends (but a preview,
+//                       S4) has `fields` put over its own (a live run's
+//                       goes on so to Rust: a message Rust refuses, as a
+//                       pane bug would make).
 //   ["seek", rows, [dx, dy], n]  moves by (dx, dy) at a time, at most n
 //                       times, until the list is drawn as `rows` (as
 //                       logged, below); `found` says whether it was.
@@ -74,7 +75,9 @@
 // selected (their data-mako), `at` the point, `copy` the
 // copy's box (or null), `ph` the placeholder's box, its row's box and the
 // number of pills in that row (or null), `sent`, the messages the op made
-// the pane send, each without its number, `seq`, their numbers, `busy`,
+// the pane send, each without its number, but for its previews (S4),
+// which are `previews`, each the drop it named (or null), `seq`, the
+// sent messages' numbers, `busy`,
 // and with a third element "drawn" every row's and pill's box.
 ((STATE, PROG) => {
   const list = document.getElementById("list");
@@ -85,18 +88,25 @@
   let spoil = null;
   let sent = [];
   const seqs = [];
+  // The drops the pane said it shows (S4's `preview`), kept apart from
+  // `sent`: they are no action, and the checks of what a drag sends read
+  // its actions alone.
+  const previews = [];
   let kept = false;
   try {
     Object.defineProperty(ipc, "postMessage", {
       configurable: true, writable: true,
       value(m) {
-        if (spoil) {
+        if (spoil && JSON.parse(String(m)).type !== "preview") {
           m = JSON.stringify({ ...JSON.parse(String(m)), ...spoil });
           spoil = null;
         }
         const { seq, ...message } = JSON.parse(String(m));
-        sent.push(message);
-        seqs.push(seq ?? null);
+        if (message.type === "preview") previews.push(message.drop);
+        else {
+          sent.push(message);
+          seqs.push(seq ?? null);
+        }
         if (live) real.call(ipc, m);
       },
     });
@@ -160,6 +170,7 @@
   }
   function op(o) {
     const n = sent.length;
+    const np = previews.length;
     const [kind, arg, extra] = o;
     let at = null;
     if (kind === "press" || kind === "move" || kind === "release" || kind === "lose") {
@@ -252,7 +263,7 @@
     const names = [...list.querySelectorAll(".head .name")].map((n) => n.textContent);
     const selected = [...list.querySelectorAll(".row.selected")].map((r) => r.dataset.mako);
     return { op: kind, at, rows: rows(), selected, edit, names, focus: (active && active.dataset && active.dataset.mako) || null, ...(kind === "seek" ? { found: JSON.stringify(rows()) === JSON.stringify(arg) } : {}), copy: copy ? box(copy) : null,
-             ph: ph ? { box: box(ph), row: box(phRow), n: phRow.querySelectorAll(".pill").length } : null, sent: sent.slice(n), seq: seqs.slice(n),
+             ph: ph ? { box: box(ph), row: box(phRow), n: phRow.querySelectorAll(".pill").length } : null, sent: sent.slice(n), seq: seqs.slice(n), previews: previews.slice(np),
              lb: [list.getBoundingClientRect().left + list.clientLeft, list.getBoundingClientRect().left + list.clientLeft + list.clientWidth],
              busy: list.getAttribute("aria-busy") === "true", ...(e.length ? { errors: e } : {}),
              ...(kind === "style" ? { list: [list.clientWidth, list.offsetWidth, list.clientHeight, list.scrollHeight],
