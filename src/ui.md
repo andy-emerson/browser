@@ -52,11 +52,11 @@ what it means:
    with the bar's star, which the launcher lists (`Favorites`,
    `FavoritesFile`, M6 T16).
 11. **The keys** (D166, D180) are which command each key is on each
-   system, which a page may never take, the way out of a terminal on
-   Linux, where a key goes by what holds the keyboard, the menus that carry them on each system (the Mac's
+   system, which a page may never take, the second keys of Next and
+   Previous lane (Linux's way out of a terminal), where a key goes by what holds the keyboard, the menus that carry them on each system (the Mac's
    menu bar, its app menu's `APP_MENU` included, Linux's ☰ menu), how each system writes a key, the Keyboard
    Shortcuts window's lists, and the view that shows the ☰ menu and the
-   panels it opens (`Command`, `way_out`, `routed`, `menus`, `key_label`,
+   panels it opens (`Command`, `second_key`, `routed`, `menus`, `key_label`,
    `shortcuts`, `Popup`).
 12. **Find, zoom and printing** (D139) are the zoom's steps and each
     page's level, and the find bar's state, place and messages
@@ -7071,8 +7071,10 @@ pub const SYSTEM: System = if cfg!(target_os = "macos") { System::Mac } else { S
 `chord` is a command's key. On the Mac, D180's: ⌘ with the letter, as
 Safari has them (⌘T, ⇧⌘T, ⌘L, ⌘W, ⌘R, ⌘. for Stop, ⌘[ and ⌘] for Back
 and Forward), ⇧⌘L for the rows pane (Safari's sidebar), ⌥⌘L for the
-downloads (Safari's), ⇧⌘H for Home (Safari's), and ⌃Tab and ⌃⇧Tab for
-the next and previous row (Safari's tabs). On Linux, the browsers' own
+downloads (Safari's), ⇧⌘H for Home (Safari's), and ⇧⌘] and ⇧⌘[ for
+the next and previous row (Safari's, Chrome's and Terminal's for their
+tabs; the Human's ruling of 2026-11-25), with ⌃Tab and ⌃⇧Tab beside
+them (`second_key`, below). On Linux, the browsers' own
 there (G16): Ctrl for ⌘ (Ctrl+T, Ctrl+Shift+T, Ctrl+L, Ctrl+W, Ctrl+R,
 Ctrl+Shift+L), Ctrl+Tab and Ctrl+Shift+Tab, Escape for Stop, Alt+Left and
 Alt+Right for Back and Forward, Alt+Home for Home (Firefox's), and
@@ -7089,9 +7091,9 @@ Remove from Favorites (M6 T16) is ⌘D on the Mac and Ctrl+D on Linux,
 Safari's, Chrome's and Firefox's bookmark key; no other command has D.
 In a terminal Ctrl+D is the shell's end of input, and stays the
 terminal's: on Linux a terminal keeps every key but its way out
-(`route`, `way_out`), and on the Mac only ⌘ keys are Mako's. `command` is the command a key is, if any:
-exactly that key and those modifiers, or the command's way out of a
-terminal (`way_out`, below); and on Linux Ctrl with `+` too, with or
+(`route`, `second_key`), and on the Mac only ⌘ keys are Mako's. `command` is the command a key is, if any:
+exactly that key and those modifiers, or the command's second key
+(`second_key`, below); and on Linux Ctrl with `+` too, with or
 without Shift, as Zoom In: Chrome and Firefox take Ctrl++ there, which
 is Ctrl+Shift+= on a US keyboard, the keypad's `+`, or a key of its own
 on other layouts.
@@ -7118,7 +7120,9 @@ pub fn chord(system: System, command: Command) -> Option<Chord> {
         Command::Forward => (Key::Right, mods(false, false, true, false)),
         Command::Home if mac => (Key::Char('h'), accel(true)),
         Command::Home => (Key::Home, mods(false, false, true, false)),
+        Command::NextRow if mac => (Key::Char(']'), accel(true)),
         Command::NextRow => (Key::Tab, mods(true, false, false, false)),
+        Command::PreviousRow if mac => (Key::Char('['), accel(true)),
         Command::PreviousRow => (Key::Tab, mods(true, true, false, false)),
         Command::Print => (Key::Char('p'), accel(false)),
         Command::Find => (Key::Char('f'), accel(false)),
@@ -7140,38 +7144,44 @@ pub fn command(system: System, key: Chord) -> Option<Command> {
     if system == System::Linux && key.key == Key::Char('+') && key.mods == plus {
         return Some(Command::ZoomIn);
     }
-    Command::ALL.into_iter().find(|&c| chord(system, c) == Some(key) || way_out(system, c) == Some(key))
+    Command::ALL.into_iter().find(|&c| chord(system, c) == Some(key) || second_key(system, c) == Some(key))
 }
 ```
 
-### The way out of a terminal
+### The second keys
 
-On Linux Next and Previous row have a second key each, Ctrl+Page Down
-and Ctrl+Page Up (G33, the Human's ruling of 2026-11-24): GNOME
-Terminal's keys for its next and previous tab, and Chrome's beside
-Ctrl+Tab (its keyboard shortcuts page for Windows and Linux, checked
-2026-11-24). They are the browser's from anywhere, a
-terminal included (`routed`, below), so the keyboard can leave a
-terminal, which takes every other key (Ctrl+Tab too). Shells and
-terminal programs rarely use Ctrl with Page Up or Page Down; a program
-that does no longer hears them in Mako. The menus show each command's
-first key (`chord`); the Keyboard Shortcuts window lists both.
+Next and Previous row have a second key each, and no other command has
+one. The menus show each command's first key (`chord`); the Keyboard
+Shortcuts window lists both, where both reach the browser.
 
-The Mac has none: most of its keyboards have no Page Up or Page Down
-(Fn with an arrow types them); its browsers' tab keys are others
-(Chrome's page for the Mac lists ⌥⌘→ and ⌥⌘←, not Ctrl+Page Down;
-Safari's are ⌃Tab and ⇧⌘] and ⇧⌘[, from memory); and a Mac terminal
-already lets the ⌘ keys out (⌘L, ⌘T, ⌘W and the rest are the menu's
-there, "Where a key goes", below). Its menus carry one key per item,
-too. A key of the Mac's own to leave a terminal by row (⇧⌘] and ⇧⌘[,
-say) would be a decision of its own.
+On Linux they are Ctrl+Page Down and Ctrl+Page Up (G33, the Human's
+ruling of 2026-11-24): GNOME Terminal's keys for its next and previous
+tab, and Chrome's beside Ctrl+Tab (its keyboard shortcuts page for
+Windows and Linux, checked 2026-11-24). They are the way out of a
+terminal: the browser's from anywhere, a terminal included (`routed`,
+below), so the keyboard can leave a terminal, which takes every other
+key (Ctrl+Tab too). Shells and terminal programs rarely use Ctrl with
+Page Up or Page Down; a program that does no longer hears them in Mako.
+
+On the Mac the first keys, ⇧⌘] and ⇧⌘[, are already the way out: ⌘
+keys are the menu's before a terminal sees them ("Where a key goes",
+below), so they change rows from a terminal too. Their second keys are
+⌃Tab and ⌃⇧Tab, Safari's other keys for its tabs (Apple's Safari
+keyboard shortcuts page: "Control-Tab or Shift-Command-]", checked
+2026-11-25), which stay the terminal's while one is active. The Mac's
+keyboards mostly have no Page Up or Page Down (Fn with an arrow types
+them), and its browsers' tab keys are others, so Linux's way out isn't
+the Mac's (G33 is Linux's).
 
 ```rust
-pub fn way_out(system: System, command: Command) -> Option<Chord> {
+pub fn second_key(system: System, command: Command) -> Option<Chord> {
     let ctrl = Mods { ctrl: true, ..Mods::default() };
+    let ctrl_shift = Mods { shift: true, ..ctrl };
     match (system, command) {
         (System::Linux, Command::NextRow) => Some(Chord { key: Key::PageDown, mods: ctrl }),
         (System::Linux, Command::PreviousRow) => Some(Chord { key: Key::PageUp, mods: ctrl }),
+        (System::Mac, Command::NextRow) => Some(Chord { key: Key::Tab, mods: ctrl }),
+        (System::Mac, Command::PreviousRow) => Some(Chord { key: Key::Tab, mods: ctrl_shift }),
         _ => None,
     }
 }
@@ -7202,19 +7212,21 @@ What holds the keyboard decides where a command's key goes (D166):
   Escape, which is the view's own (it ends the field's edit, answers a
   dialog, or closes the ☰ menu or its panel).
 
-A way-out key is the browser's at once wherever the keyboard is, before
-the terminal or the page sees it (`routed`): `route` says where a
-command's first key goes, and `routed` where a key goes, which the
-platform asks of each key it reads.
+On Linux a second key, the way out, is the browser's at once wherever
+the keyboard is, before the terminal or the page sees it (`routed`):
+`route` says where a command's first key goes, and `routed` where a key
+goes, which the platform asks of each key it reads.
 
 That is Linux. On the Mac every command is a menu item, and the menu
 takes its key before any view does (wry's web view hands every ⌘ key to
 the menu, `macos.md`, "The menu bar"), so a page can take none of them
 there, reserved or not: a known difference, until the menus give the page
 the first look. In a terminal ⌘ keys are the app's and Ctrl keys the
-terminal's, as in every Mac terminal, so the only clash is Next and
-Previous row on ⌃Tab: they go to the terminal, their items greyed while
-it is active (`menu_items`), so the key falls through to it.
+terminal's, as in every Mac terminal, so ⇧⌘] and ⇧⌘[ change rows from
+it, and the only clash is Next and Previous row's second keys, ⌃Tab and
+⌃⇧Tab: they are the terminal's (`routed`), their hidden items greyed
+while it is active (`MenuItemState::second_key`), so the key falls
+through to it.
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -7239,14 +7251,18 @@ pub fn route(system: System, holder: Holder, command: Command) -> Route {
         }
         (System::Linux, Holder::Page) => Route::AfterPage,
         (System::Linux, Holder::Ours) if command == Command::Stop => Route::Pass,
-        (System::Mac, Holder::Terminal) if matches!(command, Command::NextRow | Command::PreviousRow) => Route::Pass,
         _ => Route::Now,
     }
 }
 
 pub fn routed(system: System, holder: Holder, key: Chord) -> Option<(Command, Route)> {
     let command = command(system, key)?;
-    let route = if way_out(system, command) == Some(key) { Route::Now } else { route(system, holder, command) };
+    let second = second_key(system, command) == Some(key);
+    let route = match (system, holder) {
+        (System::Linux, _) if second => Route::Now,
+        (System::Mac, Holder::Terminal) if second => Route::Pass,
+        _ => route(system, holder, command),
+    };
     Some((command, route))
 }
 ```
@@ -7535,8 +7551,9 @@ launcher, not those acting on a web page only (Reload, Stop, Back,
 Forward, Print, find and zoom), but Home, which opens home there while
 home is an address (whether it does now is `can_go_home`'s, the bar's
 rule, so the two can't disagree either); on a
-terminal, not those acting on a web page only, and on the Mac not Next
-or Previous row, whose ⌃Tab is the terminal's (`route`). An error page
+terminal, not those acting on a web page only. The rule is the same on
+both systems (on the Mac Next and Previous row act on a terminal by
+⇧⌘] and ⇧⌘[; their ⌃Tab is the terminal's, `routed`). An error page
 over a viewer (D141) is judged as a page's place, by its own state.
 
 ```rust
@@ -7548,7 +7565,7 @@ pub enum Viewer {
 }
 
 impl Command {
-    pub fn acts_on(self, system: System, viewer: Viewer) -> bool {
+    pub fn acts_on(self, viewer: Viewer) -> bool {
         use Command as C;
         let web_only = matches!(
             self,
@@ -7569,7 +7586,7 @@ impl Command {
         match viewer {
             Viewer::Page => true,
             Viewer::Launcher => !web_only,
-            Viewer::Terminal => !(web_only || system == System::Mac && matches!(self, C::NextRow | C::PreviousRow)),
+            Viewer::Terminal => !web_only,
         }
     }
 }
@@ -7586,8 +7603,7 @@ of those four applies. Close row needs something shown; Home is enabled where th
 button is (`can_go_home`, below). Reopen needs a page kept
 (`can_reopen`). Next and Previous need a row to go to, among the rows
 they walk (`walkable`: the rows the pane draws, a collapsed section's
-not counted but for the selected row), and on the Mac
-aren't the terminal's (`acts_on`). Find, zoom and print apply to a web page
+not counted but for the selected row). Find, zoom and print apply to a web page
 only (D139: with an address shown, not its error page), as Reload does;
 Zoom In not at the last zoom level, Zoom Out not at the first, and Actual
 Size not at the default, as Safari greys them; and none applies where it
@@ -7605,12 +7621,20 @@ message can't run what the menu greys or doesn't hold (Use Selection for
 Find isn't in Linux's). The Mac has no ☰ menu (`MenuButton`), so its
 answer is its menu bar's.
 
+`second_key` says whether the item's second key (`second_key`, above)
+is the browser's now: the item is enabled and the key reaches the
+browser from what holds the keyboard (`routed`). The Mac's menu bar
+gives each second key a hidden item of its own, greyed by this, so
+⌃Tab goes on to a terminal (`macos.md`, "The menu bar"); Linux reads
+its keys itself (`routed`), and its ☰ menu shows first keys only.
+
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MenuItemState {
     pub command: Command,
     pub title: &'static str,
     pub enabled: bool,
+    pub second_key: bool,
 }
 
 impl Ui {
@@ -7651,8 +7675,11 @@ impl Ui {
                         web && focused.is_some_and(|p| next_zoom(self.zoom_of(&p.id), command, self.settings.zoom) != self.zoom_of(&p.id))
                     }
                 };
-                let enabled = enabled && viewer.is_none_or(|v| command.acts_on(system, v));
-                MenuItemState { command, title: self.title(command), enabled }
+                let enabled = enabled && viewer.is_none_or(|v| command.acts_on(v));
+                let holder = if viewer == Some(Viewer::Terminal) { Holder::Terminal } else { Holder::Ours };
+                let second = enabled
+                    && second_key(system, command).is_some_and(|k| routed(system, holder, k).is_some_and(|(_, r)| r != Route::Pass));
+                MenuItemState { command, title: self.title(command), enabled, second_key: second }
             })
             .collect()
     }
@@ -7722,7 +7749,7 @@ as `+`, since Ctrl++ is Zoom In there too (`command`) and Firefox writes
 it so (`=` is no other command's key). On the Mac, as AppKit draws a key
 equivalent in a menu: ⌃⌥⇧⌘ in that order, then the key, with Tab as ⇥,
 Escape as ⎋, the arrows as ← and →, Home as ↖, and Page Up and Page
-Down as ⇞ and ⇟ (no Mac key uses them, `way_out`).
+Down as ⇞ and ⇟ (no Mac key uses them, `second_key`).
 
 ```rust
 pub fn key_label(system: System, chord: Chord) -> String {
@@ -7763,7 +7790,7 @@ pub fn key_label(system: System, chord: Chord) -> String {
 ### The keyboard shortcuts
 
 The Keyboard Shortcuts window (D180) lists Mako's keys per viewer, made
-here from the bindings themselves (`chord`, `way_out` and `routed`),
+here from the bindings themselves (`chord`, `second_key` and `routed`),
 each command with the keys of it that reach the browser there, joined
 by "or" (Next row is Ctrl+Tab or Ctrl+Page Down in a page), so there is no
 second list to drift from them, and the shell's common keys, marked as
@@ -7782,7 +7809,8 @@ items (D180).
   (`Holder::Terminal`) and can act on it (`acts_on`). On Linux
   that is the way out alone, Ctrl+Page Down and Ctrl+Page Up (every
   other key is the terminal's, D166), and the group says so in words; on
-  the Mac every ⌘ key is Mako's there, and ⌃Tab the terminal's.
+  the Mac every ⌘ key is Mako's there (⇧⌘] and ⇧⌘[ for the next and
+  previous lane), and ⌃Tab the terminal's.
 
 Each command is named by its title (`title`), the toggles by what they
 do either way. `Shortcuts` is what the window is sent.
@@ -7845,9 +7873,9 @@ pub fn shortcuts(system: System) -> Shortcuts {
     let keys = |holder: Holder, viewer: Viewer| -> Vec<Shortcut> {
         Command::ALL
             .into_iter()
-            .filter(|&c| c.acts_on(system, viewer))
+            .filter(|&c| c.acts_on(viewer))
             .filter_map(|c| {
-                let reach: Vec<String> = [chord(system, c), way_out(system, c)]
+                let reach: Vec<String> = [chord(system, c), second_key(system, c)]
                     .into_iter()
                     .flatten()
                     .filter(|&k| routed(system, holder, k).is_some_and(|(_, r)| r != Route::Pass))
@@ -7869,7 +7897,7 @@ pub fn shortcuts(system: System) -> Shortcuts {
     };
     let terminal_note = match system {
         System::Linux => "While a terminal is active every other key is the terminal's, Mako's included (Ctrl+W deletes a word): Ctrl+Page Down and Ctrl+Page Up leave it for the next or previous lane, or click the bar or the sidebar.",
-        System::Mac => "While a terminal is active its Control keys are the terminal's, ⌃Tab included; ⌘ keys are Mako's.",
+        System::Mac => "While a terminal is active its Control keys are the terminal's, ⌃Tab included; ⌘ keys are Mako's: ⇧⌘] and ⇧⌘[ leave it for the next or previous lane.",
     };
     let viewers = vec![
         ShortcutGroup {
