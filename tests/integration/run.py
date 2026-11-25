@@ -17497,7 +17497,7 @@ MENU_SECTIONS = [
     ["new-row", "reopen-closed-row", "open-address", "close-row", "print"],
     ["find", "find-next", "find-previous"],
     ["toggle-rows", "show-downloads", "reload", "stop", "zoom-in", "zoom-out", "actual-size"],
-    ["back", "forward", "home", "toggle-favorite", "clear-browsing-data"],
+    ["back", "forward", "home", "show-history", "show-favorites", "toggle-favorite", "toggle-lane-favorite", "clear-browsing-data"],
     ["next-row", "previous-row"],
     ["settings", "keyboard-shortcuts"],
 ]
@@ -17508,19 +17508,21 @@ MENU_KEYS = {
     "print": "Ctrl+P", "find": "Ctrl+F", "find-next": "Ctrl+G", "find-previous": "Ctrl+Shift+G",
     "toggle-rows": "Ctrl+Shift+L", "show-downloads": "Ctrl+J", "reload": "Ctrl+R", "stop": "Esc",
     "zoom-in": "Ctrl++", "zoom-out": "Ctrl+-", "actual-size": "Ctrl+0", "back": "Alt+Left", "forward": "Alt+Right",
-    "home": "Alt+Home", "toggle-favorite": "Ctrl+D", "clear-browsing-data": "", "next-row": "Ctrl+Tab", "previous-row": "Ctrl+Shift+Tab",
+    "home": "Alt+Home", "show-history": "Ctrl+H", "show-favorites": "Ctrl+B", "toggle-favorite": "Ctrl+D",
+    "toggle-lane-favorite": "Ctrl+Shift+D", "clear-browsing-data": "", "next-row": "Ctrl+Tab", "previous-row": "Ctrl+Shift+Tab",
     "settings": "Ctrl+,", "keyboard-shortcuts": "",
 }
-# 300 px wide under the ☰ button, as tall as its 24 items (28 px; M6 T16
-# added Add to Favorites), 5 separators (9 px) and 6 px above and below:
-# 729 (ui.md, menu_height).
-MENU_PANEL = [1200 - 8 - 300, 44, 300, 729]
+# 300 px wide under the ☰ button, as tall as its 27 items (25 px; M6 T16
+# added Add to Favorites, T36 Show History, Show Favorites and Add Lane to
+# Favorites, and made the items 25 px so they fit 800 px unscrolled), 5
+# separators (9 px) and 6 px above and below: 732 (ui.md, menu_height).
+MENU_PANEL = [1200 - 8 - 300, 44, 300, 732]
 CLEAR_PANEL = [(1200 - 360) // 2, 44 + 12, 360, 240]
 SHORTCUTS_PANEL = [(1200 - 640) // 2, 44 + 12, 640, 720]
 # Greyed with nothing shown (the empty view): what acts on a viewer.
 MENU_EMPTY_GREYED = {"reopen-closed-row", "close-row", "print", "find", "find-next", "find-previous", "reload", "stop",
-                     "zoom-in", "zoom-out", "actual-size", "back", "forward", "home", "toggle-favorite", "next-row",
-                     "previous-row"}
+                     "zoom-in", "zoom-out", "actual-size", "back", "forward", "home", "toggle-favorite",
+                     "toggle-lane-favorite", "next-row", "previous-row"}
 
 POPUP_READS = {"n": 0}
 
@@ -18089,14 +18091,15 @@ SHORTCUT_PAGE_KEYS = [
     ("print", "Ctrl+P"), ("find", "Ctrl+F"), ("find-next", "Ctrl+G"), ("find-previous", "Ctrl+Shift+G"),
     ("toggle-rows", "Ctrl+Shift+L"), ("show-downloads", "Ctrl+J"), ("reload", "Ctrl+R"), ("stop", "Esc"),
     ("zoom-in", "Ctrl++"), ("zoom-out", "Ctrl+-"), ("actual-size", "Ctrl+0"), ("back", "Alt+Left"),
-    ("forward", "Alt+Right"), ("home", "Alt+Home"), ("toggle-favorite", "Ctrl+D"), ("next-row", "Ctrl+Tab or Ctrl+Page Down"),
+    ("forward", "Alt+Right"), ("home", "Alt+Home"), ("show-history", "Ctrl+H"), ("show-favorites", "Ctrl+B"),
+    ("toggle-favorite", "Ctrl+D"), ("toggle-lane-favorite", "Ctrl+Shift+D"), ("next-row", "Ctrl+Tab or Ctrl+Page Down"),
     ("previous-row", "Ctrl+Shift+Tab or Ctrl+Page Up"),
 ]
 # In a terminal on Linux only the way out reaches Mako (G33).
 SHORTCUT_TERMINAL_KEYS = [("next-row", "Ctrl+Page Down"), ("previous-row", "Ctrl+Page Up")]
 # Home is among them (d097dd6): while home is an address it opens it there.
 SHORTCUT_LAUNCHER = ["settings", "new-row", "reopen-closed-row", "open-address", "close-row", "toggle-rows", "show-downloads",
-                     "home", "next-row", "previous-row"]
+                     "home", "show-history", "show-favorites", "next-row", "previous-row"]
 
 
 def scenario_shortcuts():
@@ -30106,7 +30109,7 @@ def scenario_favorites():
     check(f"{label}: ... which stars the page, without its fragment, and writes favorites.toml",
           bool(seen.get("fav on")) and bool(seen.get("saved on")))
     check(f"{label}: favorites.toml holds the page and its title as starred",
-          (seen.get("file on") or {}).get("version") == 1
+          (seen.get("file on") or {}).get("version") == 2
           and (seen.get("file on") or {}).get("favorite") == [{"url": FAV_A, "title": "hist fava"}], seen.get("file on"))
     check(f"{label}: the star then shows pressed", star_state(seen.get("on")) == "on", star_state(seen.get("on")))
     a, b = seen.get("t_key"), seen.get("t_key_end")
@@ -30114,7 +30117,7 @@ def scenario_favorites():
     check(f"{label}: Ctrl+D in the page is the command toggle-favorite, twice", commands == ["toggle-favorite"] * 2, commands)
     check(f"{label}: ... which unstars and stars again", bool(seen.get("key off")) and bool(seen.get("key on")))
     check(f"{label}: ... the file following (no favorite after the first)", (seen.get("file key off") or {}).get("favorite", []) == []
-          and (seen.get("file key off") or {}).get("version") == 1, seen.get("file key off"))
+          and (seen.get("file key off") or {}).get("version") == 2, seen.get("file key off"))
     st_ = seen.get("state") or {}
     check(f"{label}: New's launcher is sent the list", (st_.get("detail") or {}).get("favorites") == [{"url": FAV_A, "title": "hist fava"}],
           st_.get("detail"))

@@ -49,8 +49,11 @@ what it means:
    switch's members among them (`TrustLinks`), and the window's size and
    keys (`settings_size`, `closes_settings`).
 10. **The favorites** are `favorites.toml`, the pages the user starred
-   with the bar's star, which the launcher lists (`Favorites`,
-   `FavoritesFile`, M6 T16).
+   with the bar's star and the lanes starred whole, which the pane's
+   Favorites tab lists, and the launcher its one-page ones (`Favorites`,
+   `FavoritesFile`, M6 T16, T36); **the pane's History and Favorites
+   tabs** are what those two tabs show and how their lists are filtered,
+   paged and sent (`history_pane`, `favorites_pane`, M6 T36).
 11. **The keys** (D166, D180) are which command each key is on each
    system, which a page may never take, the way out of a terminal on
    Linux, where a key goes by what holds the keyboard, the menus that carry them on each system (the Mac's
