@@ -7819,8 +7819,8 @@ the panel is `DOWNLOADS_WIDTH` (about 380 px) wide and `DOWNLOADS_HEIGHT`
 tall, its top at the bar's bottom, its right edge under the Downloads
 button's: one button (`BUTTON_STEP`, a button and the gap after it) in
 from the bar's end, `DOWNLOADS_INSET` (the bar's padding) from the
-window's right edge, on both systems, the last button being the ☰
-menu's (D180; on the Mac too, the Human, 2026-11-24). It is placed the same with the pane open,
+window's right edge, on both systems, the last button being ☰ (D180;
+on the Mac too, there Settings: the Human, 2026-11-24). It is placed the same with the pane open,
 with a row of pages shown, and at the minimum size, where it still fits
 below the bar; a window smaller than that is laid out as the minimum.
 Closed, it has no place at all; closing it (`close`) says whether it was
@@ -8612,8 +8612,8 @@ groups, each a section of the one menu, with no separator inside a
 section (T9a's choice, as GNOME's menus and Firefox's and Chrome's ☰
 menus on Linux group theirs: sections, not submenus), and without Use
 Selection for Find, which has no key there; Settings… first in its last
-section; it is `BUTTON_MENU`, the ☰ button's on both systems (on the
-Mac it repeats the menu bar's commands, M6 T20). The items of the Mac's
+section; it is `BUTTON_MENU`, the ☰ button's (the Mac's ☰ button opens
+no menu: `MenuButton`). The items of the Mac's
 own menus (About, Undo to Select All, Minimize and the rest) aren't the
 browser's commands, and aren't here.
 This fails if a menu is missing, misplaced or holds an item D180 doesn't
@@ -8873,9 +8873,10 @@ A menu item runs only if it is in this system's menus and applies now
 (`Ui::menu_applies`, which main asks before it acts on the popup's
 `command`): a greyed item doesn't, nor does a command the system's menus
 don't hold, such as Use Selection for Find from Linux's ☰ menu, even on
-a web page, where the Mac's menu bar runs it; the Mac's ☰ menu holds
-nothing its menu bar doesn't. This fails if a message can run
-what the menu greys or doesn't show.
+a web page, where the Mac's menu bar runs it. The Mac has no ☰ menu
+(`MenuButton`), so a ☰ item that its menu bar doesn't hold doesn't run
+there. This fails if a message can run what the menu greys or doesn't
+show.
 
 ```rust
 #[test]
@@ -8891,10 +8892,10 @@ fn a_menu_item_runs_only_where_the_menu_shows_it_enabled() {
     assert!(ui.menu_applies(System::Mac, UseSelectionForFind), "the Mac's Edit menu holds it");
     assert!(ui.menu_applies(System::Mac, Settings), "the Mac's app menu holds Settings…");
     assert!(ui.menu_applies(System::Linux, Settings), "Linux's ☰ menu holds it");
-    for (_, items) in BUTTON_MENU {
-        for &command in items.iter().flatten() {
-            let item = ui.menu_items(System::Mac).into_iter().find(|i| i.command == command).expect("an item");
-            assert_eq!(ui.menu_applies(System::Mac, command), item.enabled, "the Mac's ☰ menu: {command:?}");
+    let mac = |c: Command| APP_MENU.contains(&c) || menus(System::Mac).iter().any(|(_, items)| items.contains(&Some(c)));
+    for command in Command::ALL {
+        if !mac(command) {
+            assert!(!ui.menu_applies(System::Mac, command), "not in the Mac's menu bar, so never from a ☰ menu there: {command:?}");
         }
     }
 }
@@ -8937,7 +8938,8 @@ fn one_panel_is_open_at_a_time() {
 
 Where each goes (`popup_panel`), and the downloads panel with it
 (`downloads_panel`): the ☰ button is the bar's last control on both
-systems (D180; on the Mac too, the Human, 2026-11-24), so the menu drops
+systems (D180; on the Mac too, the Human, 2026-11-24, where it opens the
+settings, not this menu), so Linux's menu drops
 from it as the downloads panel does from its own, `MENU_WIDTH` wide, its right edge `DOWNLOADS_INSET` from the
 window's, its top the bar's bottom, as tall as its items
 (`menu_height`: rows of `MENU_ROW`, a `MENU_SEPARATOR` between sections,
@@ -9066,6 +9068,8 @@ fn the_popups_messages_are_a_closed_set() {
     assert_eq!(parse_popup(r#"{"type":"close","x":1}"#), None);
     assert_eq!(parse_popup(r#"{"type":"toggle-downloads"}"#), None, "not the bar's messages");
     assert_eq!(parse(r#"{"type":"toggle-menu"}"#), Some(ChromeMessage::ToggleMenu {}));
+    assert_eq!(parse(r#"{"type":"toggle-settings"}"#), Some(ChromeMessage::ToggleSettings {}));
+    assert_eq!(parse(r#"{"type":"toggle-settings","x":1}"#), None);
     assert_eq!(parse(r#"{"type":"close-popup"}"#), Some(ChromeMessage::ClosePopup {}));
     assert_eq!(parse(r#"{"type":"command","command":"new-row"}"#), None, "the bar has no menu items");
 }
@@ -10118,9 +10122,9 @@ fn a_new_default_zoom_applies_to_new_pages_only() {
 
 ### The settings panel
 
-The settings panel (D198) drops from the bar's last button, the ☰ (the
-Human, 2026-11-24: one design for both systems, Settings… in its menu),
-as the downloads panel drops from its own: its top at the bar's bottom, its
+The settings panel (D198) drops from the bar's last button, ☰, on both
+systems (the Human, 2026-11-24: the bars the same; the Mac's ☰ opens the
+panel, Linux's menu's Settings… does), as the downloads panel drops from its own: its top at the bar's bottom, its
 right edge under that button's, `DOWNLOADS_INSET` from the window's, the
 ☰ menu's edge (`popup_panel`), one `BUTTON_STEP` out from the downloads
 panel's, `SETTINGS_WIDTH` wide and as tall as its rows (`settings_height`, the Mac's one row taller for Option
@@ -10177,8 +10181,8 @@ The bar fits at the minimum width (D198): by the bar's CSS
 (`assets/chrome/index.html`: 34 px buttons, 4 px gaps, 8 px of padding
 each side, the field's own 4 px margins), the address field keeps at
 least 190 px between its buttons on both systems, nine buttons each, the
-last the ☰ menu's (D180; on the Mac too, with no Settings button: the
-Human, 2026-11-24). Computed from the CSS's
+last ☰ (D180; on the Mac too, where it is Settings: the Human,
+2026-11-24). Computed from the CSS's
 numbers, not measured (the `settings` integration scenario measures the
 bar at 600 px). This fails if the minimum width is lowered, or a button
 joins the bar, without room for the field.
@@ -10189,6 +10193,46 @@ fn the_bar_fits_at_the_minimum_width() {
     let field = |buttons: u32| MIN_WIDTH - 2 * DOWNLOADS_INSET - buttons * BUTTON_STEP - 8;
     assert_eq!(field(9), 234, "rows, back, forward, reload, home, new, shield, downloads, ☰");
     assert!(field(9) >= 190);
+}
+```
+
+The bar's last button is ☰ on both systems, and works as each expects
+(`MenuButton`; the Human, 2026-11-24). On Linux it is the menu's: named
+Menu, it takes `toggle-menu` and not `toggle-settings`, so the settings
+open only from its menu's Settings… (or Ctrl+,). On the Mac it is
+Settings: named so, its tooltip giving the Mac's key for Settings… as the
+Mac writes it, it takes `toggle-settings` and not `toggle-menu`, so no ☰
+menu opens there. Every other bar message is taken on both. The bar's
+state carries it, whatever the bar shows, and serializes as the page
+reads it (`menuButton`, with `opens`, `label` and `title`). This fails if
+either system's ☰ opens the other's, or the Mac's name or tooltip isn't
+Settings'.
+
+```rust
+#[test]
+fn the_menu_button_works_as_each_system_expects() {
+    assert_eq!(menu_button(System::Linux), MenuButton::Menu);
+    assert_eq!(menu_button(System::Mac), MenuButton::Settings);
+    let linux = menu_button_state(System::Linux);
+    assert_eq!((linux.opens, linux.label, linux.title.as_str()), (MenuButton::Menu, "Menu", "Menu"));
+    let mac = menu_button_state(System::Mac);
+    assert_eq!((mac.opens, mac.label, mac.title.as_str()), (MenuButton::Settings, "Settings", "Settings (⌘,)"));
+    let key = key_label(System::Mac, chord(System::Mac, Command::Settings).expect("Settings… has a key"));
+    assert_eq!(mac.title, format!("Settings ({key})"), "the key table's, not a copy of it");
+
+    let (menu, settings) = (ChromeMessage::ToggleMenu {}, ChromeMessage::ToggleSettings {});
+    assert!(MenuButton::Menu.takes(&menu) && !MenuButton::Menu.takes(&settings), "Linux: the menu, no panel from ☰ itself");
+    assert!(MenuButton::Settings.takes(&settings) && !MenuButton::Settings.takes(&menu), "the Mac: the panel, no ☰ menu");
+    for other in [ChromeMessage::CloseSettings {}, ChromeMessage::ClosePopup {}, ChromeMessage::ToggleDownloads {}, ChromeMessage::Back {}] {
+        assert!(MenuButton::Menu.takes(&other) && MenuButton::Settings.takes(&other), "{other:?} is taken on both");
+    }
+
+    let mut ui = sample_ui();
+    let state = ui.bar(BarPage::default(), false, "").expect("a first state");
+    assert_eq!(state.menu_button, menu_button_state(SYSTEM));
+    let json = serde_json::to_value(&state).expect("it serializes");
+    assert_eq!(json["menuButton"]["opens"], if SYSTEM == System::Mac { "settings" } else { "menu" });
+    assert!(json["menuButton"]["label"].is_string() && json["menuButton"]["title"].is_string());
 }
 ```
 
