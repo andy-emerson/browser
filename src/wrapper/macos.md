@@ -1503,8 +1503,10 @@ menu bar"), which AppKit hands the menu before any view, so the container
 reads no keys: `on_command` and `mark_keyboard` do nothing, and a command
 comes from the menu instead. A page can't take any of them first, as
 Linux lets it take the unreserved ones (`ui::route`; `linux.md`, "The
-keys"); and in a terminal, Next and Previous row are greyed (`ui::Ui::menu_items`),
-so AppKit gives ⌃Tab to the terminal, which is unchecked on a Mac.
+keys"); and in a terminal, ⇧⌘] and ⇧⌘[ still change rows, and the
+hidden items of Next and Previous row's second keys are greyed
+(`ui::MenuItemState::second_key`), so AppKit gives ⌃Tab to the
+terminal, which is unchecked on a Mac.
 
 ```rust
 impl Container {
@@ -6978,8 +6980,25 @@ though AppKit calls it on the main thread). `show` sets each item's title
 and whether it is enabled, from `ui::Ui::menu_items`, which `main.rs`
 calls after every change: greyed where it doesn't apply to the active
 viewer (D180). A greyed item takes no key: AppKit passes a key whose item
-is disabled on to the window's views, which is how ⌃Tab reaches a
-terminal (`ui::route`; unchecked on a Mac). The Window menu is also
+is disabled on to the window's views.
+
+Next and Previous row have two keys each (`ui::second_key`): the item
+shows its first, ⇧⌘] and ⇧⌘[, and a hidden item after it carries the
+second, ⌃Tab and ⌃⇧Tab, with the same id, so it sends the same command.
+Safari's keyboard shortcuts page gives both keys for its tabs; that its
+Window menu shows ⇧⌘] is the Human's ruling (2026-11-25), unchecked on a
+Mac. AppKit draws no hidden item, but matches its key while
+`allowsKeyEquivalentWhenHidden` is set (macOS 10.13 and later):
+`hide_second_keys` sets it and hides them, after the menu bar is the
+application's, since muda makes the menu bar's own copies of a
+submenu's items only as the submenu is added to it. It finds them by
+their keys: the menu's only items with ⌃ and Tab (`tests/mac_keys.rs`
+checks that every Mac second key is one and no first key is). `show`
+enables each hidden item while its second key is the browser's
+(`MenuItemState::second_key`): greyed while a terminal is active, so ⌃Tab
+goes on to the terminal, while ⇧⌘], whose item stays enabled, changes
+rows from it; a ⌘ key an item takes never reaches the terminal or page
+(above). Unchecked on a Mac. The Window menu is also
 AppKit's windows menu (`set_as_windows_menu_for_nsapp`), so AppKit adds
 its own items (the window list, and Minimize and the rest where it puts
 them, unchecked); Minimize and Zoom are muda's predefined items before
@@ -7051,6 +7070,7 @@ greyed item's key going on to the view (step 217).
 pub struct MenuBar {
     _menu: muda::Menu,
     items: Vec<(mako::ui::Command, muda::MenuItem)>,
+    seconds: Vec<(mako::ui::Command, muda::MenuItem)>,
 }
 
 pub fn menu_bar(name: &str, proxy: tao::event_loop::EventLoopProxy<super::AppEvent>) -> MenuBar {
@@ -7060,7 +7080,7 @@ pub fn menu_bar(name: &str, proxy: tao::event_loop::EventLoopProxy<super::AppEve
         .name(Some(name))
         .version(Some(env!("CARGO_PKG_VERSION")))
         .build();
-    let mut items = Vec::new();
+    let (mut items, mut seconds) = (Vec::new(), Vec::new());
     let app = Submenu::with_items(
         name,
         true,
@@ -7068,7 +7088,7 @@ pub fn menu_bar(name: &str, proxy: tao::event_loop::EventLoopProxy<super::AppEve
     )
     .expect("app menu");
     for command in mako::ui::APP_MENU {
-        let item = MenuItem::with_id(command.name(), command.name(), false, accelerator(*command));
+        let item = MenuItem::with_id(command.name(), command.name(), false, mako::ui::chord(System::Mac, *command).map(accelerator));
         app.append(&item).expect("menu item");
         items.push((*command, item));
     }
@@ -7115,9 +7135,14 @@ pub fn menu_bar(name: &str, proxy: tao::event_loop::EventLoopProxy<super::AppEve
             match entry {
                 None => submenu.append(&PredefinedMenuItem::separator()).expect("separator"),
                 Some(command) => {
-                    let item = MenuItem::with_id(command.name(), command.name(), false, accelerator(*command));
+                    let item = MenuItem::with_id(command.name(), command.name(), false, mako::ui::chord(System::Mac, *command).map(accelerator));
                     submenu.append(&item).expect("menu item");
                     items.push((*command, item));
+                    if let Some(key) = mako::ui::second_key(System::Mac, *command) {
+                        let hidden = MenuItem::with_id(command.name(), command.name(), false, Some(accelerator(key)));
+                        submenu.append(&hidden).expect("menu item");
+                        seconds.push((*command, hidden));
+                    }
                 }
             }
         }
@@ -7145,6 +7170,7 @@ pub fn menu_bar(name: &str, proxy: tao::event_loop::EventLoopProxy<super::AppEve
         }
     }));
     menu.init_for_nsapp();
+    hide_second_keys();
     if let Some(windows) = windows {
         windows.set_as_windows_menu_for_nsapp();
     }
@@ -7154,7 +7180,36 @@ pub fn menu_bar(name: &str, proxy: tao::event_loop::EventLoopProxy<super::AppEve
     if let Some(mtm) = MainThreadMarker::new() {
         objc2_app_kit::NSWindow::setAllowsAutomaticWindowTabbing(false, mtm);
     }
-    MenuBar { _menu: menu, items }
+    MenuBar { _menu: menu, items, seconds }
+}
+
+fn hide_second_keys() {
+    use objc2_app_kit::NSEventModifierFlags as F;
+    unsafe {
+        let app: *mut AnyObject = msg_send![objc2::class!(NSApplication), sharedApplication];
+        let bar: *mut AnyObject = msg_send![app, mainMenu];
+        if bar.is_null() {
+            return;
+        }
+        let menus: isize = msg_send![bar, numberOfItems];
+        for m in 0..menus {
+            let top: *mut AnyObject = msg_send![bar, itemAtIndex: m];
+            let menu: *mut AnyObject = msg_send![top, submenu];
+            if menu.is_null() {
+                continue;
+            }
+            let count: isize = msg_send![menu, numberOfItems];
+            for i in 0..count {
+                let item: *mut AnyObject = msg_send![menu, itemAtIndex: i];
+                let key: *mut NSString = msg_send![item, keyEquivalent];
+                let mask: F = msg_send![item, keyEquivalentModifierMask];
+                if !key.is_null() && (*key).to_string() == "\t" && mask.contains(F::Control) {
+                    let _: () = msg_send![item, setHidden: true];
+                    let _: () = msg_send![item, setAllowsKeyEquivalentWhenHidden: true];
+                }
+            }
+        }
+    }
 }
 
 impl MenuBar {
@@ -7168,27 +7223,40 @@ impl MenuBar {
                     item.set_enabled(state.enabled);
                 }
             }
+            if let Some((_, hidden)) = self.seconds.iter().find(|(c, _)| *c == state.command) {
+                if hidden.is_enabled() != state.second_key {
+                    hidden.set_enabled(state.second_key);
+                }
+            }
         }
     }
 }
 ```
 
-`accelerator` is a command's key as muda's accelerator, if it has one
-(every command has one on the Mac but Clear Browsing Data… and Keyboard
-Shortcuts, as in Safari): the UI's chord
-(`ui::chord`, the Mac's), its modifiers as muda's (⌘ is `META`, muda's
-name for it), its key as the physical key that types it on a US layout
-(muda's `Code`; muda gives AppKit the character, so AppKit matches it on
-the user's layout). Every character a Mac chord uses has its arm here: a missing one
-would end the browser at launch as the menu bar is built, so
-`tests/mac_keys.rs` reads this block on any system and checks it against
-`ui::chord` (M6 T16's review: ⌘D had none).
+`accelerator` is a key as muda's accelerator: a command's key (every
+command has one on the Mac but Clear Browsing Data… and Keyboard
+Shortcuts, as in Safari; `ui::chord`, the Mac's) or its second key
+(`ui::second_key`). Its modifiers are muda's (⌘ is `META`, muda's name
+for it), its key the physical key that types it on a US layout (muda's
+`Code`; muda gives AppKit the character, so AppKit matches it on the
+user's layout). A key with Shift keeps it as a modifier: ⇧⌘] is
+`BracketRight` with Shift and ⌘, which muda gives AppKit as the key
+equivalent `]` with the ⇧⌘ mask (muda 0.21.2's AppKit backend, read),
+and AppKit draws it as ⇧⌘], as `ui::key_label` writes it. The other way
+AppKit takes it, `}` with ⌘ alone (what ⇧] types on a US layout),
+AppKit draws as ⌘}, and on a layout where `}` isn't ⇧] it would be
+another key. Whether AppKit matches `]` with ⇧⌘ when ⇧] types `}` is
+unchecked on a Mac; if it doesn't, muda's key accelerator
+(`KeyAccelerator`, `}` with ⌘) is the fallback. Every character a Mac
+key uses has its arm here: a missing one would end the browser at
+launch as the menu bar is built, so `tests/mac_keys.rs` reads this
+block on any system and checks it against `ui::chord` and
+`ui::second_key` (M6 T16's review: ⌘D had none).
 
 ```rust
-fn accelerator(command: mako::ui::Command) -> Option<muda::accelerator::Accelerator> {
+fn accelerator(chord: mako::ui::Chord) -> muda::accelerator::Accelerator {
     use mako::ui::Key;
     use muda::accelerator::{Accelerator, Code, Modifiers};
-    let chord = mako::ui::chord(mako::ui::System::Mac, command)?;
     let mut mods = Modifiers::empty();
     for (on, m) in [
         (chord.mods.ctrl, Modifiers::CONTROL),
@@ -7227,6 +7295,6 @@ fn accelerator(command: mako::ui::Command) -> Option<muda::accelerator::Accelera
         Key::Char(',') => Code::Comma,
         Key::Char(other) => unreachable!("no Mac key is {other:?} (ui::chord)"),
     };
-    Some(Accelerator::new(mods, code))
+    Accelerator::new(mods, code)
 }
 ```

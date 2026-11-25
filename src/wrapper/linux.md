@@ -1726,7 +1726,7 @@ never sees it. A web page can't take a reserved key that way: WebKit,
 and the page in it, never hear of it. Every other press goes on as
 before: to the page first (`Route::AfterPage`), or to the view
 (`Route::Pass`, a terminal's every key but the way out). The way out of
-a terminal, Ctrl+Page Down and Ctrl+Page Up (`ui::way_out`, G33), is
+a terminal, Ctrl+Page Down and Ctrl+Page Up (`ui::second_key`, G33), is
 `Route::Now` wherever the keyboard is, so it is taken here before the
 terminal's page, or a web page, hears of it.
 

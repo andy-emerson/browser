@@ -8741,9 +8741,10 @@ before their code (M5 part 2, T4), against this shape:
   the browsers' own on Linux (G16), or none where the system's browsers
   have no key for it (T5: Use selection for find on Linux);
   `command(system, chord)` is the command a key is, if any.
-- `way_out(system, command)` is a command's second key on Linux, the
-  way out of a terminal (G33): Ctrl+Page Down for Next row and
-  Ctrl+Page Up for Previous row; none on the Mac.
+- `second_key(system, command)` is a command's second key: on Linux the
+  way out of a terminal (G33), Ctrl+Page Down for Next row and
+  Ctrl+Page Up for Previous row; on the Mac ⌃Tab and ⌃⇧Tab, beside
+  their first keys ⇧⌘] and ⇧⌘[.
 - `Command::reserved` says whether a web page may never take the key:
   the set Chrome reserves for itself, of the commands Mako has.
 - `route(system, holder, command)` says where the key goes, by what
@@ -8752,8 +8753,9 @@ before their code (M5 part 2, T4), against this shape:
   page first and to the command only if the page doesn't take it
   (`Route::AfterPage`), or to the view and never to the command
   (`Route::Pass`); `routed(system, holder, chord)` says it of a key: its
-  command and where it goes, a way-out key the browser's at once
-  wherever the keyboard is.
+  command and where it goes: on Linux a second key is the browser's at
+  once wherever the keyboard is, and on the Mac the terminal's while one
+  holds it.
 - `opens_behind(system, button, mods)` says whether a click on a link
   opens it in a new row in the background (D126, D166).
 - `menus(system)` is the menus that hold these commands on each system
@@ -8826,8 +8828,8 @@ fn each_command_has_its_key_on_each_system() {
         (Back, k(c('['), "cmd")),
         (Forward, k(c(']'), "cmd")),
         (Home, k(c('h'), "cmd+shift")),
-        (NextRow, k(Key::Tab, "ctrl")),
-        (PreviousRow, k(Key::Tab, "ctrl+shift")),
+        (NextRow, k(c(']'), "cmd+shift")),
+        (PreviousRow, k(c('['), "cmd+shift")),
         (Print, k(c('p'), "cmd")),
         (Find, k(c('f'), "cmd")),
         (FindNext, k(c('g'), "cmd")),
@@ -8934,33 +8936,54 @@ fn the_reserved_keys_are_chromes() {
 
 On Linux Ctrl+Page Down is Next row and Ctrl+Page Up Previous row (G33,
 the Human's ruling of 2026-11-24), as in GNOME Terminal and Chrome,
-beside Ctrl+Tab and Ctrl+Shift+Tab, which stay; no other command has a
-second key, and the Mac has none (its menus carry one key per item).
-With Shift, Alt or Super added, or without Ctrl, Page Up and Page Down
-are no command (Ctrl+Shift+Page Down moves a tab in GNOME Terminal and
-Chrome, which Mako doesn't). This fails if the keys are missing, are
-other commands, or reach the Mac.
+beside Ctrl+Tab and Ctrl+Shift+Tab, which stay. On the Mac ⇧⌘] and ⇧⌘[
+are their first keys (the Human's ruling of 2026-11-25: Safari's,
+Chrome's and Terminal's for tabs), and ⌃Tab and ⌃⇧Tab, which stay,
+their second. No other command has a second key. With Shift, Alt or
+Super added, or without Ctrl, Page Up and Page Down are no command
+(Ctrl+Shift+Page Down moves a tab in GNOME Terminal and Chrome, which
+Mako doesn't), and they are none on the Mac; ⌘] and ⌘[ without Shift
+stay Forward and Back there. This fails if the keys are missing, are
+other commands, or cross systems.
 
 ```rust
 #[test]
-fn ctrl_page_down_and_up_are_next_and_previous_row_on_linux() {
+fn next_and_previous_row_have_two_keys_on_each_system() {
     use Command::*;
-    assert_eq!(way_out(System::Linux, NextRow), Some(k(Key::PageDown, "ctrl")));
-    assert_eq!(way_out(System::Linux, PreviousRow), Some(k(Key::PageUp, "ctrl")));
+    assert_eq!(second_key(System::Linux, NextRow), Some(k(Key::PageDown, "ctrl")));
+    assert_eq!(second_key(System::Linux, PreviousRow), Some(k(Key::PageUp, "ctrl")));
     assert_eq!(super::command(System::Linux, k(Key::PageDown, "ctrl")), Some(NextRow));
     assert_eq!(super::command(System::Linux, k(Key::PageUp, "ctrl")), Some(PreviousRow));
     assert_eq!(chord(System::Linux, NextRow), Some(k(Key::Tab, "ctrl")), "Ctrl+Tab stays its first key");
+    assert_eq!(chord(System::Linux, PreviousRow), Some(k(Key::Tab, "ctrl+shift")));
+    assert_eq!(chord(System::Mac, NextRow), Some(k(Key::Char(']'), "cmd+shift")), "⇧⌘], the menu's key");
+    assert_eq!(chord(System::Mac, PreviousRow), Some(k(Key::Char('['), "cmd+shift")));
+    assert_eq!(second_key(System::Mac, NextRow), Some(k(Key::Tab, "ctrl")), "⌃Tab stays");
+    assert_eq!(second_key(System::Mac, PreviousRow), Some(k(Key::Tab, "ctrl+shift")));
+    for (key, mods, want) in [
+        (Key::Char(']'), "cmd+shift", NextRow),
+        (Key::Char('['), "cmd+shift", PreviousRow),
+        (Key::Tab, "ctrl", NextRow),
+        (Key::Tab, "ctrl+shift", PreviousRow),
+        (Key::Char(']'), "cmd", Forward),
+        (Key::Char('['), "cmd", Back),
+    ] {
+        assert_eq!(super::command(System::Mac, k(key, mods)), Some(want), "Mac {key:?} {mods}");
+    }
     for command in Command::ALL {
         if !matches!(command, NextRow | PreviousRow) {
-            assert_eq!(way_out(System::Linux, command), None, "{command:?}");
+            assert_eq!(second_key(System::Linux, command), None, "{command:?}");
+            assert_eq!(second_key(System::Mac, command), None, "{command:?} on the Mac");
         }
-        assert_eq!(way_out(System::Mac, command), None, "{command:?} on the Mac");
     }
     for key in [Key::PageDown, Key::PageUp] {
         for mods in ["", "ctrl+shift", "ctrl+alt", "ctrl+cmd", "alt", "shift"] {
             assert_eq!(super::command(System::Linux, k(key, mods)), None, "{key:?} {mods}");
         }
         assert_eq!(super::command(System::Mac, k(key, "ctrl")), None, "{key:?} on the Mac");
+    }
+    for key in [Key::Char(']'), Key::Char('[')] {
+        assert_eq!(super::command(System::Linux, k(key, "ctrl+shift")), None, "{key:?} is the Mac's alone");
     }
 }
 ```
@@ -8979,11 +9002,12 @@ browser's own views holding it (the bar, the pane, the launcher, an error
 page, a dialog), every key is the browser's at once, but Escape, which is
 the view's own (it closes the field's edit or a dialog). On the Mac every
 command is the menu's, which takes its key before the view (wry's web
-view hands every ⌘ key to the menu, `macos.md`, "The menu bar"), except
-that in a terminal Next and Previous row, on Ctrl+Tab, are the
-terminal's: Ctrl keys are the terminal's there, and ⌘ keys the app's, so
-nothing else clashes. This fails if a page can take a reserved key, the
-terminal loses one, or the bar loses Escape.
+view hands every ⌘ key to the menu, `macos.md`, "The menu bar"), a
+terminal's included: ⌘ keys are the app's there and Ctrl keys the
+terminal's, so Next and Previous row's first keys, ⇧⌘] and ⇧⌘[, leave
+it (their second keys, ⌃Tab, are the terminal's: below). This fails if a
+page can take a reserved key, the terminal loses one, or the bar loses
+Escape.
 
 ```rust
 #[test]
@@ -8999,23 +9023,25 @@ fn a_key_goes_where_what_holds_the_keyboard_says() {
         assert_eq!(linux(Holder::Ours), if command == Stop { Route::Pass } else { Route::Now }, "{command:?} in ours");
         assert_eq!(mac(Holder::Page), Route::Now, "{command:?} in a page, Mac");
         assert_eq!(mac(Holder::Ours), Route::Now, "{command:?} in ours, Mac");
-        let in_terminal = if matches!(command, NextRow | PreviousRow) { Route::Pass } else { Route::Now };
-        assert_eq!(mac(Holder::Terminal), in_terminal, "{command:?} in a terminal, Mac");
+        assert_eq!(mac(Holder::Terminal), Route::Now, "{command:?} in a terminal, Mac");
     }
 }
 ```
 
 A key goes where its command's does (`routed` is `route` for a
-command's first key), but a way-out key, which is the browser's at once
-wherever the keyboard is, a terminal and a web page included: so
-Ctrl+Page Down leaves a terminal for the next row while Ctrl+Tab stays
-the terminal's, and a page can't take it. A key that is no command is
-routed nowhere. This fails if the way out is the terminal's or a page's,
-or if a first key is routed otherwise than its command.
+command's first key), but a second key. On Linux that is the way out,
+the browser's at once wherever the keyboard is, a terminal and a web
+page included: so Ctrl+Page Down leaves a terminal for the next row
+while Ctrl+Tab stays the terminal's, and a page can't take it. On the
+Mac it is ⌃Tab, the terminal's while one holds the keyboard, and
+elsewhere routed as the first key, ⇧⌘], which leaves the terminal. A
+key that is no command is routed nowhere. This fails if the way out is
+the terminal's or a page's, the Mac's ⌃Tab is taken from a terminal or
+⇧⌘] left to it, or a first key is routed otherwise than its command.
 
 ```rust
 #[test]
-fn the_way_out_is_the_browsers_from_anywhere() {
+fn a_second_key_goes_where_its_system_says() {
     use Command::*;
     for system in [System::Linux, System::Mac] {
         for holder in [Holder::Page, Holder::Terminal, Holder::Ours] {
@@ -9023,8 +9049,13 @@ fn the_way_out_is_the_browsers_from_anywhere() {
                 if let Some(key) = chord(system, command) {
                     assert_eq!(routed(system, holder, key), Some((command, route(system, holder, command))), "{system:?} {holder:?} {command:?}");
                 }
-                if let Some(key) = way_out(system, command) {
-                    assert_eq!(routed(system, holder, key), Some((command, Route::Now)), "{system:?} {holder:?} {command:?}'s way out");
+                if let Some(key) = second_key(system, command) {
+                    let want = match (system, holder) {
+                        (System::Linux, _) => Route::Now,
+                        (System::Mac, Holder::Terminal) => Route::Pass,
+                        (System::Mac, _) => route(system, holder, command),
+                    };
+                    assert_eq!(routed(system, holder, key), Some((command, want)), "{system:?} {holder:?} {command:?}'s second key");
                 }
             }
             assert_eq!(routed(system, holder, k(Key::Char('c'), "ctrl")), None);
@@ -9033,6 +9064,10 @@ fn the_way_out_is_the_browsers_from_anywhere() {
     assert_eq!(routed(System::Linux, Holder::Terminal, k(Key::PageDown, "ctrl")), Some((NextRow, Route::Now)));
     assert_eq!(routed(System::Linux, Holder::Terminal, k(Key::PageUp, "ctrl")), Some((PreviousRow, Route::Now)));
     assert_eq!(routed(System::Linux, Holder::Terminal, k(Key::Tab, "ctrl")), Some((NextRow, Route::Pass)), "Ctrl+Tab stays the terminal's");
+    assert_eq!(routed(System::Mac, Holder::Terminal, k(Key::Char(']'), "cmd+shift")), Some((NextRow, Route::Now)), "⇧⌘] leaves a terminal");
+    assert_eq!(routed(System::Mac, Holder::Terminal, k(Key::Char('['), "cmd+shift")), Some((PreviousRow, Route::Now)));
+    assert_eq!(routed(System::Mac, Holder::Terminal, k(Key::Tab, "ctrl")), Some((NextRow, Route::Pass)), "⌃Tab stays the terminal's");
+    assert_eq!(routed(System::Mac, Holder::Page, k(Key::Tab, "ctrl")), Some((NextRow, Route::Now)), "⌃Tab is the browser's in a page");
 }
 ```
 
@@ -9300,8 +9335,8 @@ fn a_key_is_written_as_each_system_writes_it() {
         (Stop, "⌘."),
         (Back, "⌘["),
         (Home, "⇧⌘H"),
-        (NextRow, "⌃⇥"),
-        (PreviousRow, "⌃⇧⇥"),
+        (NextRow, "⇧⌘]"),
+        (PreviousRow, "⇧⌘["),
         (ZoomIn, "⌘="),
         (UseSelectionForFind, "⌘E"),
     ] {
@@ -9310,6 +9345,7 @@ fn a_key_is_written_as_each_system_writes_it() {
     assert_eq!(key_label(System::Linux, k(Key::PageDown, "ctrl")), "Ctrl+Page Down", "as GTK writes it");
     assert_eq!(key_label(System::Linux, k(Key::PageUp, "ctrl")), "Ctrl+Page Up");
     assert_eq!(key_label(System::Mac, k(Key::PageDown, "ctrl")), "⌃⇟");
+    assert_eq!(key_label(System::Mac, k(Key::Tab, "ctrl+shift")), "⌃⇧⇥", "the Mac's second key, as AppKit writes it");
     let super_t = Chord { key: Key::Char('t'), mods: Mods { ctrl: true, shift: true, alt: true, command: true } };
     assert_eq!(key_label(System::Linux, super_t), "Ctrl+Alt+Shift+Super+T");
     assert_eq!(key_label(System::Mac, super_t), "⌃⌥⇧⌘T");
@@ -9319,14 +9355,14 @@ fn a_key_is_written_as_each_system_writes_it() {
 ### The keyboard shortcuts (D180; M5 part 2 T9a)
 
 The Keyboard Shortcuts window lists Mako's keys per viewer, from the
-bindings themselves (`shortcuts`, from `chord`, `way_out` and `routed`:
+bindings themselves (`shortcuts`, from `chord`, `second_key` and `routed`:
 no second list to drift), each command with every key of it that
 reaches the browser there, joined by "or", and the shell's common keys,
 marked as the shell's:
 
 - web pages and PDFs: every command with a key, in `Command::ALL`'s
-  order, with its way out too where it has one (Next row is Ctrl+Tab or
-  Ctrl+Page Down on Linux), each marked where a page may use the key
+  order, with its second key too where it has one (Next row is Ctrl+Tab
+  or Ctrl+Page Down on Linux, ⇧⌘] or ⌃⇥ on the Mac), each marked where a page may use the key
   first (`page_first`, `Route::AfterPage`);
 - the launcher: the keys that reach the browser there (Settings… first,
   in `Command::ALL`'s order), but those that act
@@ -9334,9 +9370,9 @@ marked as the shell's:
   Home among them, which opens home there while home is an address;
 - a terminal: the keys that reach the browser while it is active, which on
   Linux is the way out alone, Ctrl+Page Down and Ctrl+Page Up (every
-  other key is the terminal's, D166, G33), and on the Mac all but Next
-  and Previous row (⌃Tab is the terminal's there) and those acting on a
-  web page;
+  other key is the terminal's, D166, G33), and on the Mac all but those
+  acting on a web page, Next and Previous row by ⇧⌘] and ⇧⌘[ alone
+  (⌃Tab is the terminal's there);
 - the shell's: Ctrl+C, Ctrl+D, Ctrl+Z, Ctrl+L, Ctrl+R and Tab at least,
   written as the system writes keys.
 
@@ -9353,7 +9389,7 @@ fn the_shortcuts_list_every_key_from_the_bindings() {
         let viewers: Vec<&str> = s.viewers.iter().map(|g| g.viewer).collect();
         assert_eq!(viewers, ["page", "launcher", "terminal"], "{system:?}");
         let label = |c| {
-            let keys: Vec<String> = [chord(system, c), way_out(system, c)].into_iter().flatten().map(|k| key_label(system, k)).collect();
+            let keys: Vec<String> = [chord(system, c), second_key(system, c)].into_iter().flatten().map(|k| key_label(system, k)).collect();
             (!keys.is_empty()).then(|| keys.join(" or "))
         };
         let want: Vec<(Command, String)> = Command::ALL.into_iter().filter_map(|c| label(c).map(|k| (c, k))).collect();
@@ -9375,7 +9411,14 @@ fn the_shortcuts_list_every_key_from_the_bindings() {
                 let page = s.viewers[0].keys.iter().find(|k| k.command == NextRow).map(|k| k.key.as_str());
                 assert_eq!(page, Some("Ctrl+Tab or Ctrl+Page Down"));
             }
-            System::Mac => assert_eq!(terminal, [Settings, NewRow, ReopenClosedRow, OpenAddress, CloseRow, ToggleRows, ShowDownloads, Home]),
+            System::Mac => {
+                assert_eq!(terminal, [Settings, NewRow, ReopenClosedRow, OpenAddress, CloseRow, ToggleRows, ShowDownloads, Home, NextRow, PreviousRow]);
+                let rows: Vec<&str> = s.viewers[2].keys.iter().filter(|k| matches!(k.command, NextRow | PreviousRow)).map(|k| k.key.as_str()).collect();
+                assert_eq!(rows, ["⇧⌘]", "⇧⌘["], "⇧⌘] leaves a terminal, ⌃Tab doesn't");
+                assert!(s.viewers[2].note.contains("⇧⌘]"), "{}", s.viewers[2].note);
+                let page: Vec<&str> = s.viewers[0].keys.iter().filter(|k| matches!(k.command, NextRow | PreviousRow)).map(|k| k.key.as_str()).collect();
+                assert_eq!(page, ["⇧⌘] or ⌃⇥", "⇧⌘[ or ⌃⇧⇥"], "both keys, in a page");
+            }
         }
         let ctrl = |c: char| key_label(system, Chord { key: Key::Char(c), mods: Mods { ctrl: true, ..Mods::default() } });
         let shell: Vec<&str> = s.shell.iter().map(|k| k.key.as_str()).collect();
@@ -9399,9 +9442,9 @@ and a viewer's shortcuts are exactly the commands with a key that reaches
 the browser there (`routed`) and that can act on it. On the launcher,
 not what acts on a web page only (Home can: with an address as home it
 opens it there, `can_go_home`); on a terminal, nothing
-acting on a web page only, and on the Mac not Next or Previous row
-either (⌃Tab is the terminal's). This fails if the two drift apart, or
-the rule changes.
+acting on a web page only, on both systems (on the Mac Next and Previous
+row act on a terminal by ⇧⌘] and ⇧⌘[). This fails if the two drift
+apart, or the rule changes.
 
 ```rust
 #[test]
@@ -9412,10 +9455,9 @@ fn the_greying_and_the_shortcuts_follow_one_rule() {
     ];
     for system in [System::Linux, System::Mac] {
         for c in Command::ALL {
-            assert!(c.acts_on(system, Viewer::Page), "{system:?} {c:?}: everything can act on a web page");
-            assert_eq!(c.acts_on(system, Viewer::Launcher), !web.contains(&c), "{system:?} {c:?} on the launcher");
-            let terminal = !(web.contains(&c) || system == System::Mac && matches!(c, NextRow | PreviousRow));
-            assert_eq!(c.acts_on(system, Viewer::Terminal), terminal, "{system:?} {c:?} on a terminal");
+            assert!(c.acts_on(Viewer::Page), "{system:?} {c:?}: everything can act on a web page");
+            assert_eq!(c.acts_on(Viewer::Launcher), !web.contains(&c), "{system:?} {c:?} on the launcher");
+            assert_eq!(c.acts_on(Viewer::Terminal), !web.contains(&c), "{system:?} {c:?} on a terminal");
         }
         let s = shortcuts(system);
         for (group, viewer, holder) in [(1, Viewer::Launcher, Holder::Ours), (2, Viewer::Terminal, Holder::Terminal)] {
@@ -9423,11 +9465,11 @@ fn the_greying_and_the_shortcuts_follow_one_rule() {
             let want: Vec<Command> = Command::ALL
                 .into_iter()
                 .filter(|&c| {
-                    let reaches = [chord(system, c), way_out(system, c)]
+                    let reaches = [chord(system, c), second_key(system, c)]
                         .into_iter()
                         .flatten()
                         .any(|k| routed(system, holder, k).is_some_and(|(_, r)| r != Route::Pass));
-                    reaches && c.acts_on(system, viewer)
+                    reaches && c.acts_on(viewer)
                 })
                 .collect();
             assert_eq!(got, want, "{system:?} {viewer:?}");
@@ -9436,14 +9478,14 @@ fn the_greying_and_the_shortcuts_follow_one_rule() {
         assert!(ui.rows.select("r1"));
         ui.bar(BarPage { folder: "~".into(), ..BarPage::default() }, false, "");
         for item in ui.menu_items(system) {
-            if !item.command.acts_on(system, Viewer::Terminal) {
+            if !item.command.acts_on(Viewer::Terminal) {
                 assert!(!item.enabled, "{system:?} {:?} greyed on a terminal", item.command);
             }
         }
         ui.rows.new_launcher();
         ui.bar(BarPage::default(), false, "");
         for item in ui.menu_items(system) {
-            if !item.command.acts_on(system, Viewer::Launcher) {
+            if !item.command.acts_on(Viewer::Launcher) {
                 assert!(!item.enabled, "{system:?} {:?} greyed on the launcher", item.command);
             }
         }
@@ -9687,9 +9729,15 @@ error page); Close row and Home
 only with something shown, and Home not on the launcher; Reopen only
 with a page to reopen; Next and Previous only with a row to go to among
 the rows the pane draws (a collapsed section's hidden rows don't count,
-from outside it or from its selected row drawn under its header), and, on the Mac, not in a terminal (whose key they are then); New row, Open
-address, the rows pane, the downloads and Settings… (T9b) always. This fails if an item
-is enabled where it does nothing, or greyed where it acts.
+from outside it or from its selected row drawn under its header), a
+terminal's included on both systems (on the Mac by ⇧⌘] and ⇧⌘[), though
+there the Mac's second keys, ⌃Tab and ⌃⇧Tab, are greyed (`second_key`:
+their hidden items, so the key goes on to the terminal), and Linux's
+Ctrl+Page Down and Up are not; New row, Open address, the rows pane, the
+downloads and Settings… (T9b) always. An item's second key applies only
+where the item does, and only Next and Previous row have one. This
+fails if an item is enabled where it does nothing, or greyed where it
+acts, or ⌃Tab is taken from a terminal.
 
 ```rust
 #[test]
@@ -9723,7 +9771,17 @@ fn an_item_is_greyed_where_it_does_not_apply() {
     let linux = enabled(&ui, System::Linux);
     assert_eq!(linux, always.iter().copied().chain([CloseRow, Home, NextRow, PreviousRow]).collect(), "a terminal");
     let mac = enabled(&ui, System::Mac);
-    assert_eq!(mac, always.iter().copied().chain([CloseRow, Home]).collect(), "a terminal, on the Mac: Ctrl+Tab is its own");
+    assert_eq!(mac, always.iter().copied().chain([CloseRow, Home, NextRow, PreviousRow]).collect(), "a terminal, on the Mac: ⇧⌘] leaves it");
+    let second = |ui: &Ui, system| -> HashSet<Command> { items(ui, system).into_values().filter(|i| i.second_key).map(|i| i.command).collect() };
+    assert_eq!(second(&ui, System::Mac), HashSet::new(), "a terminal, on the Mac: ⌃Tab is its own");
+    assert_eq!(second(&ui, System::Linux), [NextRow, PreviousRow].into(), "a terminal, on Linux: Ctrl+Page Down leaves it");
+    assert!(ui.rows.select("r4"));
+    ui.bar(BarPage { url: "https://p2.example/".into(), ..BarPage::default() }, false, "");
+    for system in [System::Linux, System::Mac] {
+        assert_eq!(second(&ui, system), [NextRow, PreviousRow].into(), "{system:?}: a web page, both keys");
+    }
+    assert!(ui.rows.select("r1"));
+    ui.bar(BarPage { folder: "~".into(), ..BarPage::default() }, false, "");
 
     let launcher = ui.rows.new_launcher();
     ui.bar(BarPage::default(), false, "");
@@ -9739,6 +9797,7 @@ fn an_item_is_greyed_where_it_does_not_apply() {
     one.bar(BarPage { url: "https://x2.example/".into(), ..BarPage::default() }, false, "");
     let on = enabled(&one, System::Linux);
     assert!(!on.contains(&NextRow) && !on.contains(&PreviousRow), "one row, selected: nowhere to go");
+    assert!(items(&one, System::Mac).values().all(|i| !i.second_key), "a greyed item's second key is greyed too");
 
     let items = vec![loose(row("x1", page("x2", Kind::Page), None)), section("s1", "A", vec![row("x3", page("x4", Kind::Page), None)])];
     let mut two = Ui::new(Navigator::from_items(items), String::new());
