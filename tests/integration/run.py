@@ -21552,6 +21552,10 @@ def scenario_load_failures():
 
 
 UNTITLED_PAGE = "data:text/html,untitled"
+TITLED_PAGE = "http://localhost:8080/download-page"  # titled "download"
+# A page that titles itself, then blanks its own title half a second later.
+SELF_BLANKED_PAGE = ("data:text/html,%3Ctitle%3Eown%3C/title%3E%3Cscript%3EsetTimeout(function()"
+                     "{document.title=''},500)%3C/script%3E")
 
 
 def scenario_untitled_after_titled():
@@ -21561,17 +21565,26 @@ def scenario_untitled_after_titled():
     as a browser's tab shows the address of a page with no title. Rows
     from a file, e2 (e1, /bright):
 
-    1. e1 loads /bright: its pill is titled "bright".
+    1. e1 loads /bright: its pill is titled "bright". A titled page
+       (/download-page, "download") then replaces it, and Back and
+       Forward go between the two: WebKit blanks the title at each
+       commit, but the pill goes from one title to the other and is
+       never sent e1 with no title (the old title is kept until a title
+       comes, or until a while after the load ends with none). Back again
+       to /bright.
     2. A load that fails before it commits (nothing on localhost:8999):
        the error page shows over /bright, and e1's pill keeps "bright"
        and localhost (the page under the error page; no title came while
        nothing committed). Back leaves it.
     3. A page with no title (a typed data: address) commits in e1: its
        pill has no title, and its detail is "Empty", the line a page with
-       no host shows.
+       no host shows, a moment after its load has ended.
+    4. A page that titles itself ("own") and blanks its own title after
+       its load: the pill goes to "own", then to no title.
 
     Fails on the code before T11 at 3: a blank title was ignored, so the
-    pill kept "bright" over the untitled page."""
+    pill kept "bright" over the untitled page; on T11's first fix
+    (2c0dcc4) at 1: the pill was sent e1 with no title at each commit."""
     label = "untitled-after-titled"
     data = WORK / f"untitled-{time.time_ns()}"
     write_rows(data, [("e2", ("e1", T9_PAGE, "page"), None)])
@@ -21593,6 +21606,17 @@ def scenario_untitled_after_titled():
         s["titled"] = pane_pill(("bright", "localhost"), "e1's pill titled bright", t)
         if not s["titled"]:
             return
+        s["t swap"] = time.time()
+        steps = [({"type": "navigate", "input": TITLED_PAGE}, TITLED_PAGE, "download"),
+                 ({"type": "back"}, T9_PAGE, "bright"), ({"type": "forward"}, TITLED_PAGE, "download"),
+                 ({"type": "back"}, T9_PAGE, "bright")]
+        for n, (msg, url, title) in enumerate(steps):
+            t = time.time()
+            handled(st, "bar", msg)
+            if not (finished(url, after=t) and pane_pill((title, "localhost"), f"e1's pill {title} ({n})", t)
+                    and bar_shows(url, after=t)):
+                return
+        s["swapped"] = time.time()
         s["t fail"] = st.send("bar", {"type": "navigate", "input": failed})
         s["shown"] = logged(is_error_page("e1", failed), "the error page for the failed load", after=s["t fail"])
         held = s["shown"] and logged(field_holds(failed), f"the bar to hold {failed}", after=s["shown"]["t"])
@@ -21606,18 +21630,29 @@ def scenario_untitled_after_titled():
         if not finished(UNTITLED_PAGE, after=t):
             return
         s["untitled"] = pane_pill(("", "Empty"), "e1's pill with no title, detail Empty", t)
+        t = st.send("bar", {"type": "navigate", "input": SELF_BLANKED_PAGE})
+        s["t own"] = t
+        s["own"] = pane_pill(("own", "Empty"), "e1's pill titled own", t)
+        s["own blanked"] = s["own"] and pane_pill(("", "Empty"), "e1's pill blanked by the page", s["own"]["t"])
         s["end"] = time.time()
 
     log = steps_run(None, drive, data_dir=data)
     ev = events(log)
     check(f"{label}: control: e1's pill is titled bright, with localhost", bool(s.get("titled")))
+    swaps = [pill(e) for e in ev if e["event"] == "pane" and s.get("t swap") and s.get("swapped")
+             and s["t swap"] <= e["t"] <= s["swapped"]]
+    check(f"{label}: titled to titled (a typed page, Back, Forward, Back): the pill goes from title to title and "
+          "is never sent with no title", bool(s.get("swapped")) and ("download", "localhost") in swaps
+          and all(p is not None and p[0] for p in swaps), swaps)
     over = [pill(e) for e in ev if e["event"] == "pane" and s.get("t fail") and s.get("t back")
             and s["t fail"] <= e["t"] < s["t back"]]
     check(f"{label}: over a failed load's error page, e1's pill keeps bright and localhost (the page under it)",
           bool(s.get("shown")) and all(p == ("bright", "localhost") for p in over), over)
     after = [pill(e) for e in ev if e["event"] == "pane" and s.get("t untitled") and e["t"] >= s["t untitled"]]
     check(f"{label}: a page with no title over a titled one: e1's pill has no title, its detail Empty",
-          bool(s.get("untitled")) and after[-1:] == [("", "Empty")], after)
+          bool(s.get("untitled")) and ("", "Empty") in after, after)
+    check(f"{label}: a page that blanks its own title after its load: the pill goes to own, then to no title",
+          bool(s.get("own blanked")), s.get("own") and s["own"]["detail"])
 
 
 

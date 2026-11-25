@@ -274,7 +274,11 @@ once the loop has ended, when there is no one left to tell.
   the empty view's, under the empty id (D141; "Refused addresses"), and
   `from_launcher`, the web pages typed on a launcher that haven't
   committed a page yet, which Back from a failed load's error page makes
-  launchers again (D174, there);
+  launchers again (D174, there); `loads`, the pages whose commit has
+  been handled and their load's end not yet; and `blank_titles`, the
+  pages whose view reported a blank title, whose old title is kept
+  until a title comes or the page is found to have none
+  (`title_changed`, under "Events from a page's view");
 - `backgrounds`, the background the engine last reported for each view
   that has one read, by page id, or `error ` and the page id for an error
   page, for the outline's grey (D176; "The outline's grey");
@@ -334,6 +338,8 @@ struct Browser {
     refusals: HashMap<String, ErrorPage>,
     backgrounds: HashMap<String, [u8; 3]>,
     from_launcher: std::collections::HashSet<String>,
+    loads: std::collections::HashSet<String>,
+    blank_titles: std::collections::HashSet<String>,
     full_screen: Option<String>,
     may_full_screen: Rc<RefCell<Option<String>>>,
     full_screen_asked: HashMap<String, KeyboardWas>,
@@ -700,6 +706,8 @@ impl Browser {
             refusals: HashMap::new(),
             backgrounds: HashMap::new(),
             from_launcher: Default::default(),
+            loads: Default::default(),
+            blank_titles: Default::default(),
             full_screen: None,
             may_full_screen: Rc::default(),
             full_screen_asked: HashMap::new(),
@@ -1764,7 +1772,9 @@ the page's running one. The larger cases have steps of their own, below. A
 change of address, history or loading updates the bar, and records the
 page's address. A title
 change is recorded the same way as an address, and given to the history,
-which a visit waiting for its title takes (`ui::History`, under "Trust").
+which a visit waiting for its title takes (`ui::History`, under "Trust");
+a blank one only once the page is found to have no title
+(`title_changed`, below).
 A dialog asked by a page shown closes the downloads panel (D172), the
 page needing the user's attention; one asked by a page in a row not
 shown waits there, as its dialog does, and closes nothing.
@@ -1806,13 +1816,8 @@ impl Browser {
             }
             ViewEvent::FullScreen(change) => self.full_screen_changed(id, change),
             ViewEvent::Closed => self.page_closed(id),
-            ViewEvent::Title(title) => {
-                let appended = self.history.title(id, &title);
-                self.appended(id, appended);
-                if self.ui.rows.set_title(id, &title) {
-                    self.push_pane();
-                }
-            }
+            ViewEvent::Title(title) => self.title_changed(id, &title),
+            ViewEvent::TitleSettled => self.title_settled(id),
             ViewEvent::Refused(notice) => {
                 if self.focused().as_deref() == Some(id) {
                     self.push_bar(notice);
@@ -1933,6 +1938,7 @@ impl Browser {
     }
 
     fn committed(&mut self, id: &str, user: bool, url: &str) {
+        self.loads.insert(id.to_string());
         let appended = self.history.commit(id, url, self.maker.trusted.get(), visit_time());
         self.appended(id, appended);
         self.from_launcher.remove(id);
@@ -1950,7 +1956,84 @@ impl Browser {
 
     fn finished(&mut self, id: &str) {
         self.record_url(id);
+        self.loads.remove(id);
+        if self.blank_titles.contains(id) {
+            self.settle_title(id);
+        }
         probe_cookies(self, id);
+    }
+}
+```
+
+`title_changed` keeps the title a page's view reports. A blank one
+never takes the old title away at once, which would blank the pill for
+a moment at every navigation. WebKit resets a page's title to blank at
+every commit, and the new page's own title, if it has one, comes after
+(M6 T11: the `history` scenario's "hist a", then "", then "hist u1").
+Neither report is tied to the load's own events in the loop: the blank
+was seen to reach the loop before the commit, when the engine already
+said nothing was loading, and the new title after the finish (WebKit
+sends a title a moment after its parser reads it; /download-page's
+"download" came about 10 ms after its finish, with the engine's own
+title still blank when the finish was handled; `untitled-after-titled`).
+
+So a blank title marks the page (`blank_titles`) and starts a wait of
+`TITLE_SETTLE` (`settle_title`), and a load's finish while the page is
+marked starts another. A title that comes meanwhile replaces the old one
+and ends the mark. When a wait ends (`title_settled`), the title is
+cleared only if the page is still marked, nothing loads (its commit
+handled and its finish not yet, `loads`, or the engine loading) and the
+engine's own title is still blank (`wrapper::title`): a page with no
+title, once its load is over, or one that blanked its own
+(`document.title = ''`). The pill then shows the page's detail line, as
+a tab shows the address of a page with no title. A load that fails
+before it commits brings no title, so a page under a failed load's error
+page keeps its own.
+
+The wait is a guess at how late a title can come, a quarter of a second,
+ten times the latest seen; a title later than that shows the page's
+detail line until it comes. It runs on a thread of its own, which sends
+`TitleSettled` to the page's view, so a view replaced meanwhile never
+gets it (its generation is gone).
+
+```rust
+const TITLE_SETTLE: std::time::Duration = std::time::Duration::from_millis(250);
+```
+
+```rust
+impl Browser {
+    fn title_changed(&mut self, id: &str, title: &str) {
+        let appended = self.history.title(id, title);
+        self.appended(id, appended);
+        if ui::bounded_title(title).is_empty() {
+            self.blank_titles.insert(id.to_string());
+            self.settle_title(id);
+            return;
+        }
+        self.blank_titles.remove(id);
+        if self.ui.rows.set_title(id, title) {
+            self.push_pane();
+        }
+    }
+
+    fn settle_title(&self, id: &str) {
+        if let Some(Running::Page(p)) = self.running.get(id) {
+            let to = wrapper::ViewSender::new(id, p.gen, self.proxy.clone());
+            std::thread::spawn(move || {
+                std::thread::sleep(TITLE_SETTLE);
+                to.send(ViewEvent::TitleSettled);
+            });
+        }
+    }
+
+    fn title_settled(&mut self, id: &str) {
+        let Some(Running::Page(p)) = self.running.get(id) else { return };
+        let settled = !self.loads.contains(id)
+            && !wrapper::is_loading(&p.view)
+            && ui::bounded_title(&wrapper::title(&p.view)).is_empty();
+        if settled && self.blank_titles.remove(id) && self.ui.rows.set_title(id, "") {
+            self.push_pane();
+        }
     }
 }
 ```
@@ -3007,6 +3090,8 @@ impl Browser {
         self.maker.governing.borrow_mut().remove(id);
         self.backgrounds.remove(id);
         self.full_screen_asked.remove(id);
+        self.loads.remove(id);
+        self.blank_titles.remove(id);
         self.ui.set_icon(id, None);
         let was = self.running.remove(id);
         let typed_on_launcher = matches!(was, Some(Running::Launcher(_)))

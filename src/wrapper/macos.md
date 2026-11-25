@@ -2794,6 +2794,15 @@ pub fn is_loading(view: &WebView) -> bool {
 }
 ```
 
+`title` is the engine's own title for the page a view shows now
+(WKWebView's `title`), blank for none, as on Linux.
+
+```rust
+pub fn title(view: &WebView) -> String {
+    unsafe { view.webview().title() }.map(|t| t.to_string()).unwrap_or_default()
+}
+```
+
 ## A page's icon
 
 WebKit on macOS fetches no icon by itself (M5 part 2's T0 probe, on the

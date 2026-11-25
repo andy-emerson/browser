@@ -2326,8 +2326,9 @@ fn set_url_refuses_an_empty_url() {
 
 A title is trimmed, then set; the same title again, with or without the
 spaces, is no change. A title that is empty after trimming says the page
-now has none (the engine reports one when a page with no title commits
-over a titled one), so the old title goes; a second blank is no change.
+now has none (main gives one when a page's load ends with no title, or
+the page blanks its own), so the old title goes; a second blank is no
+change.
 This fails if the title is compared before trimming, or if a blank title
 leaves the old page's title in place (the pill that read "Full s…" over
 `about:blank`, the Mac, 2026-11-24).

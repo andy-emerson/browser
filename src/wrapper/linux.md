@@ -2640,6 +2640,16 @@ pub fn is_loading(view: &WebView) -> bool {
 }
 ```
 
+`title` is the engine's own title for the page a view shows now, blank
+for none: what its title change last reported, read at once, where the
+report itself may still be on its way to the event loop.
+
+```rust
+pub fn title(view: &WebView) -> String {
+    view.webview().title().map(|t| t.to_string()).unwrap_or_default()
+}
+```
+
 ## A page's icon
 
 WebKitGTK finds a page's icon by itself (D170): the page's `<link

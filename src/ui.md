@@ -1028,10 +1028,11 @@ refused whole, not cut, and the page keeps its old one. So is an empty URL:
 a page that has an address keeps it. A title is trimmed
 and cut before it is compared, so a long title that keeps arriving counts as
 changed only once. One that is empty after trimming means the page has
-no title: the engine reports it when a page with none commits over a
-titled one (WebKit's title is the committed page's), so the old title
-goes and the pane shows the page's detail line in its place, as a
-browser's tab shows the address of a page with no title. Both
+no title, and the pane then shows the page's detail line in its place,
+as a browser's tab shows the address of a page with no title. When a
+blank title is given is main's: WebKit blanks the title at every commit,
+so main gives a blank one only once the page is found to have none, its
+load over, or when the page blanks its own (`title_changed`, `main.md`). Both
 find the page with an id, at any place of any row, with `page_mut`.
 
 ```rust
