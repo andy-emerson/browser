@@ -45,17 +45,20 @@ what it means:
    (`History`, D168).
 9. **The settings** are `settings.toml`, what the user set on the
    settings page (`Settings`, `SettingsFile`, D180).
-10. **The keys** (D166, D180) are which command each key is on each
+10. **The favorites** are `favorites.toml`, the pages the user starred
+   with the bar's star, which the launcher lists (`Favorites`,
+   `FavoritesFile`, M6 T16).
+11. **The keys** (D166, D180) are which command each key is on each
    system, which a page may never take, the way out of a terminal on
    Linux, where a key goes by what holds the keyboard, the menus that carry them on each system (the Mac's
    menu bar, its app menu's `APP_MENU` included, Linux's ☰ menu), how each system writes a key, the Keyboard
    Shortcuts window's lists, and the view that shows the ☰ menu and the
    panels it opens (`Command`, `way_out`, `routed`, `menus`, `key_label`,
    `shortcuts`, `Popup`).
-11. **Find, zoom and printing** (D139) are the zoom's steps and each
+12. **Find, zoom and printing** (D139) are the zoom's steps and each
     page's level, and the find bar's state, place and messages
     (`ZOOM_LEVELS`, `FindBar`, `FindAnswer`, `find_bar`, `FindMessage`).
-12. **The clock** is the one place the browser reads the time: the
+13. **The clock** is the one place the browser reads the time: the
     wall-clock stamps for file names, visits and the test log (`Clock`).
 
 Trust is one switch for the whole open web (D154), which main holds and
@@ -2155,7 +2158,10 @@ menu's items are the popup's messages, below: the bar can't choose one.
 The notice icon at the field's right end (D141) asks for its panel, which
 shows the notice, to open or close (`notice-panel`, with `open`); main
 decides, makes the bar's view tall enough for it, and tells the bar's
-page.
+page. The star beside it (M6 T16) stars or unstars the shown page
+(`toggle-favorite`), which names nothing: it acts on the active viewer,
+as Home does, and only where the bar's state says the star applies
+(`Ui::toggle_favorite`).
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -2176,6 +2182,7 @@ pub enum ChromeMessage {
     ToggleMenu {},
     ClosePopup {},
     NoticePanel { open: bool },
+    ToggleFavorite {},
 }
 ```
 
@@ -2273,7 +2280,11 @@ pub enum PaneMessage {
 The launcher (D118) may say it has loaded (`ready`), or that the user chose
 `terminal`, which makes its row a terminal. It names no page: main knows
 which launcher sent the message from the view it came through, so the
-launcher can't name another page to turn into a terminal.
+launcher can't name another page to turn into a terminal. From its list
+of favorites (M6 T16) it may ask to open one in its place
+(`open-favorite`) or to remove one (`remove-favorite`), each naming the
+favorite by its address (`url`), which main acts on only if it is in the
+list.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -2281,6 +2292,8 @@ launcher can't name another page to turn into a terminal.
 pub enum LauncherMessage {
     Ready {},
     Terminal {},
+    OpenFavorite { url: String },
+    RemoveFavorite { url: String },
 }
 ```
 
@@ -2385,13 +2398,22 @@ pub fn parse_pane(raw: &str) -> Option<PaneMessage> {
 }
 ```
 
-A launcher message carries no field, so reading it is all its check: within
-the same 16 KiB as the bar's and the pane's, of its closed set, with no
-field beside the type.
+A launcher message is read within the same 16 KiB as the bar's and the
+pane's, of its closed set, with no field beside its own. A favorite's
+address must be one the list could hold: an address that can be
+starred, in its starred form (`favorite_address`), so a message can't
+carry a `javascript:` address, or any other text, into Rust as one.
+Whether it is in the list is main's to ask.
 
 ```rust
 pub fn parse_launcher(raw: &str) -> Option<LauncherMessage> {
-    parse_within(raw, MAX_MESSAGE_BYTES)
+    let message = parse_within(raw, MAX_MESSAGE_BYTES)?;
+    match &message {
+        LauncherMessage::OpenFavorite { url } | LauncherMessage::RemoveFavorite { url } => {
+            (favorite_address(url).as_deref() == Some(url.as_str())).then_some(message)
+        }
+        LauncherMessage::Ready {} | LauncherMessage::Terminal {} => Some(message),
+    }
 }
 ```
 
@@ -2480,6 +2502,13 @@ page reads (`assets/chrome/index.html`).
   its menu bar's, and its bar has no such button. It is the system's, so
   it never changes in a run: the button is there from the bar's first
   state, and never comes or goes (D121).
+- `starrable` is set when the star at the address field's right (M6 T16,
+  "The favorites") applies: the active viewer is a web page whose shown
+  address can be starred (`favorite_address`): not a terminal, the
+  launcher, the settings page, the empty view or an error page, nor a
+  `data:` or `about:` page. The star is greyed otherwise, never hidden
+  (D121's rule). `starred` is set when that address is in the favorites,
+  and the star is filled.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -2503,6 +2532,8 @@ pub struct ChromeState {
     pub can_reload: bool,
     pub menu_button: bool,
     pub settings: bool,
+    pub starrable: bool,
+    pub starred: bool,
 }
 ```
 
@@ -2952,6 +2983,10 @@ bar's state are computed with:
   settings"), which main reads from `settings.toml` at launch
   (`start_with`) and changes there (`set_settings`); its zoom is the
   default zoom;
+- `favorites`, the pages the user starred (M6 T16, under "The
+  favorites"), which main reads from `favorites.toml` at launch and
+  changes from the star and the launcher, and `titled`, the address each
+  page's title was reported at, which the star's title is checked by;
 - `pane_handled`, the number of the last numbered pane message handled,
   for the pane's state;
 - `zooms`, each web page's own zoom level where it isn't the default
@@ -2987,6 +3022,8 @@ pub struct Ui {
     icons: std::collections::HashMap<String, String>,
     popup: Option<Popup>,
     pub settings: Settings,
+    pub favorites: Favorites,
+    titled: std::collections::HashMap<String, String>,
 }
 
 impl Ui {
@@ -3004,6 +3041,8 @@ impl Ui {
             icons: std::collections::HashMap::new(),
             popup: None,
             settings: Settings::default(),
+            favorites: Favorites::default(),
+            titled: std::collections::HashMap::new(),
         }
     }
 
@@ -3301,7 +3340,11 @@ impl Ui {
         let ours = !page.refused;
         let terminal = ours && self.rows.focused_page().is_some_and(|p| p.kind == Kind::Terminal);
         let nothing_shown = ours && self.rows.selected().is_none();
+        let star = self.star_target().filter(|_| ours && !page.url.is_empty());
+        let starrable = star.is_some();
         let state = ChromeState {
+            starred: star.is_some_and(|(url, _)| self.favorites.contains(&url)),
+            starrable,
             empty_page: ours && self.rows.focused_page().is_some_and(Page::is_launcher),
             display: display(&page.url),
             url: page.url,
@@ -5244,6 +5287,352 @@ pub struct SettingsState {
 }
 ```
 
+## The favorites
+
+The favorites (M6 T16, the Human's ruling of 2026-11-24) are the pages the
+user starred: a list kept in `favorites.toml` in the data folder, beside
+`navigator.toml`, in the order they were starred, each with its address
+and the title its page had when it was starred. The star that adds and
+removes them is the bar's, at the right of the address field, as Chrome's
+is; the list is shown in the launcher, where each opens in the
+launcher's place.
+
+A page is starred in untrusted mode too: starring is the user's own act,
+not a record the browser keeps of what was visited, as the history is
+(D167, D168). That is the Agent's choice, flagged for the Human.
+
+### Which addresses
+
+`favorite_address` is the address a page is starred under, or `None`
+where it can't be starred. What can be: a web page's `http:` or
+`https:` address and a local file's `file:` one, as every browser
+bookmarks them. Not a `data:` or `blob:` address (content a page made,
+D147's kind, which can't be opened again from a list as the user's), not
+`about:blank` or any other `about:` page, and nothing else a page's view
+may show. The address is the URL parser's standard form with its
+fragment (`#…`) taken off, so a page and a place in it are one favorite,
+the simplest rule people know from how a page is reloaded; nothing else
+of it is changed (its query is kept, so two searches are two favorites).
+One longer than an address the rows may hold (`MAX_URL`) can't be
+starred either. The star's state compares the shown page's address in
+this form with the list's, which are kept in it.
+
+```rust
+pub fn favorite_address(url: &str) -> Option<String> {
+    if url.len() > MAX_URL {
+        return None;
+    }
+    let mut u = Url::parse(url).ok()?;
+    if !matches!(u.scheme(), "http" | "https" | "file") {
+        return None;
+    }
+    u.set_fragment(None);
+    Some(u.into())
+}
+```
+
+### The list
+
+A favorite is its address, as `favorite_address` writes it, and its
+title: the page's title when it was starred (`bounded_title`, as the rows
+bound one), kept as it was, even if the page's title changes later: it
+is the name the user saw as they starred it. A page with no title yet is
+kept with none, and the launcher shows its address.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Favorite {
+    pub url: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Favorites {
+    list: Vec<Favorite>,
+}
+```
+
+`contains` says whether an address is starred, `add` stars it at the end
+of the list, `remove` takes it off, and `toggle` does whichever of the two
+it isn't, answering whether it is starred now. Each takes any address and
+finds it by its starred form, so a page with a fragment is its page's
+favorite; an address that can't be starred is never in the list, and
+`add` and `toggle` leave the list as it is for one (`add` false,
+`toggle` `None`). An address is in the list once: `add` of one there
+already changes nothing.
+
+```rust
+impl Favorites {
+    pub fn list(&self) -> &[Favorite] {
+        &self.list
+    }
+
+    pub fn contains(&self, url: &str) -> bool {
+        favorite_address(url).is_some_and(|a| self.list.iter().any(|f| f.url == a))
+    }
+
+    pub fn add(&mut self, url: &str, title: &str) -> bool {
+        let Some(url) = favorite_address(url) else { return false };
+        if self.list.iter().any(|f| f.url == url) {
+            return false;
+        }
+        self.list.push(Favorite { url, title: bounded_title(title) });
+        true
+    }
+
+    pub fn remove(&mut self, url: &str) -> bool {
+        let Some(url) = favorite_address(url) else { return false };
+        let before = self.list.len();
+        self.list.retain(|f| f.url != url);
+        self.list.len() != before
+    }
+
+    pub fn toggle(&mut self, url: &str, title: &str) -> Option<bool> {
+        favorite_address(url)?;
+        if self.remove(url) {
+            Some(false)
+        } else {
+            Some(self.add(url, title))
+        }
+    }
+}
+```
+
+### The file's text
+
+`favorites.toml` is TOML, as the browser's other files are, with its
+format's version first (D31's way), then one `[[favorite]]` table per
+favorite, in the list's order, each with its `url` and `title`, which a
+user can read and edit by hand; an empty list is the version alone.
+
+```rust
+pub const FAVORITES_VERSION: u32 = 1;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FavoritesText {
+    version: u32,
+    #[serde(default, rename = "favorite", skip_serializing_if = "Vec::is_empty")]
+    list: Vec<Favorite>,
+}
+
+impl Favorites {
+    pub fn to_toml(&self) -> String {
+        let text = FavoritesText { version: FAVORITES_VERSION, list: self.list.clone() };
+        toml::to_string(&text).expect("the favorites are strings")
+    }
+}
+```
+
+`from_toml` reads the file whole, as the navigator's is read: it stands or
+falls as one. A file that isn't TOML, has a version other than this
+browser's, a key the format doesn't have, or a favorite whose address
+can't be starred or isn't in its starred form (one edited by hand to
+`javascript:`, say, which the launcher would otherwise open as the
+user's), or is in the list twice, is damaged, with the reason.
+
+```rust
+impl Favorites {
+    pub fn from_toml(text: &str) -> Result<Favorites, Damaged> {
+        if toml::from_str::<Version>(text).map_err(damaged)?.version != FAVORITES_VERSION {
+            return Err(Damaged(format!("format version isn't {FAVORITES_VERSION}")));
+        }
+        let file: FavoritesText = toml::from_str(text).map_err(damaged)?;
+        let mut seen = std::collections::HashSet::new();
+        for f in &file.list {
+            if favorite_address(&f.url).as_deref() != Some(f.url.as_str()) {
+                return Err(Damaged(format!("{} isn't an address that can be a favorite", f.url)));
+            }
+            if !seen.insert(f.url.as_str()) {
+                return Err(Damaged(format!("{} is in the list twice", f.url)));
+            }
+        }
+        Ok(Favorites { list: file.list })
+    }
+}
+```
+
+### Reading and saving the file
+
+`FavoritesFile` is `favorites.toml` in the data folder, read and written
+as the navigator's file is (`NavigatorFile`): it holds the folder, or
+`None` when saving is off for this run (a damaged file that couldn't be
+moved aside, so it is never written over); `saved`, the text as the file
+last held it, so an unchanged list is never written; and whether a
+failed save has been reported yet.
+
+```rust
+pub struct FavoritesFile {
+    dir: Option<PathBuf>,
+    saved: Option<String>,
+    failure_reported: bool,
+}
+
+const FAVORITES_FILE: &str = "favorites.toml";
+```
+
+`read` reads the list at launch. No file is no favorites, and nothing is
+written until one is starred. A file that can't be read or is damaged
+(`from_toml`) is set aside as the navigator's is (D31): renamed
+`favorites.toml.damaged-<stamp>`, kept whole, the list starts empty, and
+the pane says so. If it can't even be moved aside, saving is off.
+
+```rust
+impl FavoritesFile {
+    pub fn read(dir: &Path) -> (FavoritesFile, Favorites, Option<SetAside>) {
+        let file = |saved, saving: bool| FavoritesFile { dir: saving.then(|| dir.to_path_buf()), saved, failure_reported: false };
+        let why = match std::fs::read_to_string(dir.join(FAVORITES_FILE)).map(|text| Favorites::from_toml(&text)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (file(None, true), Favorites::default(), None),
+            Err(e) => e.to_string(),
+            Ok(Err(damaged)) => damaged.0,
+            Ok(Ok(list)) => return (file(Some(list.to_toml()), true), list, None),
+        };
+        let aside = set_favorites_aside(dir, &why);
+        (file(None, aside.saving), Favorites::default(), Some(aside))
+    }
+}
+
+fn set_favorites_aside(dir: &Path, why: &str) -> SetAside {
+    let kept_name = format!("{FAVORITES_FILE}.damaged-{}", Clock::unix_nanos());
+    let kept = dir.join(&kept_name);
+    let (notice, saving) = match std::fs::rename(dir.join(FAVORITES_FILE), &kept) {
+        Ok(()) => (format!("Your favorites couldn't be read ({why}). The file was kept as {kept_name}, and the list starts empty."), true),
+        Err(e) => (
+            format!(
+                "Your favorites couldn't be read ({why}) or moved aside ({e}): \
+                 the list starts empty, and changes won't be saved until the browser restarts."
+            ),
+            false,
+        ),
+    };
+    SetAside { kept, saving, notice }
+}
+```
+
+`save` writes the list when it changed, atomically (`write_file`, as the
+navigator's file is written). A failure leaves the change in memory, for
+this run, and is reported once in the pane; the next save tries again.
+
+```rust
+impl FavoritesFile {
+    pub fn save(&mut self, favorites: &Favorites) -> Saved {
+        let text = favorites.to_toml();
+        let Some(dir) = &self.dir else { return Saved::Unchanged };
+        if self.saved.as_ref() == Some(&text) {
+            return Saved::Unchanged;
+        }
+        match write_file(dir, FAVORITES_FILE, &text) {
+            Ok(()) => {
+                self.saved = Some(text);
+                Saved::Written
+            }
+            Err(error) => {
+                let notice = (!self.failure_reported).then(|| format!("The favorites couldn't be saved ({error})."));
+                self.failure_reported = true;
+                Saved::Failed { error, notice }
+            }
+        }
+    }
+}
+```
+
+### The star and the launcher's list
+
+`Ui::favorites` holds the list, read at launch. What the star acts on is
+one thing, read from one place (`star_target`, M6 T16's review): the
+focused page, if it is a web page, its address as the navigator holds it
+(the address its view last committed or showed, `Navigator::set_url`) in
+its starred form, and its title, but only a title the page reported at
+that address (`title_seen`). Right after a navigation the page still
+holds the title of the page before until the new one reports its own;
+that title is then none, and the launcher shows the address. A change of
+the fragment alone keeps the title (the starred form is the same).
+
+Whether the star applies and whether it is filled are the bar's state
+(`ChromeState::starrable`, `starred`, under "The state sent to the
+views"), from the same target, while the bar shows an address and no
+error page; so the menu item's greying and title are read from the same
+state the star shows (`menu_items`). `toggle_favorite` is the star's
+click, Add to / Remove from Favorites and ⌘D / Ctrl+D
+(`Command::ToggleFavorite`): where the bar last said the star applies,
+it stars or unstars the target, and answers the address as starred and
+whether it is starred now, or `None` where nothing changed.
+
+```rust
+impl Ui {
+    fn star_target(&self) -> Option<(String, String)> {
+        let p = self.rows.focused_page().filter(|p| p.kind == Kind::Page)?;
+        let url = favorite_address(&p.url)?;
+        let titled = self.titled.get(&p.id).is_some_and(|at| *at == url);
+        Some((url, if titled { p.title.clone() } else { String::new() }))
+    }
+
+    pub fn title_seen(&mut self, page: &str) {
+        match self.rows.page(page).and_then(|p| favorite_address(&p.url)) {
+            Some(url) => self.titled.insert(page.to_string(), url),
+            None => self.titled.remove(page),
+        };
+    }
+
+    pub fn toggle_favorite(&mut self) -> Option<(String, bool)> {
+        self.last_bar.as_ref().filter(|b| b.starrable)?;
+        let (url, title) = self.star_target()?;
+        let starred = self.favorites.toggle(&url, &title)?;
+        Some((url, starred))
+    }
+}
+```
+
+`title_seen` is told each title a page's view reports, after the
+navigator has it (`main.md`, "Events from a page's view"): it notes the
+page's address then, in its starred form, as the address the title is
+for (`titled`), or forgets it where the address can't be starred.
+
+What a launcher's favorites' controls ask (`favorite_asked`) is done only
+for an address in the list: `open-favorite` answers the address to open
+(`Asked::Open`), and `remove-favorite` takes it off (`Asked::Removed`);
+for an address not in the list, however well formed, nothing is done and
+nothing answered.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Asked {
+    Open(String),
+    Removed,
+}
+
+impl Ui {
+    pub fn favorite_asked(&mut self, message: &LauncherMessage) -> Option<Asked> {
+        match message {
+            LauncherMessage::OpenFavorite { url } => self.favorites.contains(url).then(|| Asked::Open(url.clone())),
+            LauncherMessage::RemoveFavorite { url } => self.favorites.remove(url).then_some(Asked::Removed),
+            LauncherMessage::Ready {} | LauncherMessage::Terminal {} => None,
+        }
+    }
+}
+```
+
+The launcher is sent the list (`LauncherState`) when its page is ready
+and whenever the list changes, and shows each favorite by its title, or
+its address where it has none, with a control to remove it. It only
+shows it: what it may ask is `open-favorite` and `remove-favorite`,
+naming a favorite by its address (under "The messages from the trusted
+views").
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LauncherState {
+    pub favorites: Vec<Favorite>,
+}
+
+impl Ui {
+    pub fn launcher(&self) -> LauncherState {
+        LauncherState { favorites: self.favorites.list.clone() }
+    }
+}
+```
+
 ## The keys
 
 The browser's keys (D166) and, on the Mac, the menu items that carry them
@@ -5298,10 +5687,11 @@ pub enum Command {
     ClearBrowsingData,
     KeyboardShortcuts,
     Settings,
+    ToggleFavorite,
 }
 
 impl Command {
-    pub const ALL: [Command; 24] = [
+    pub const ALL: [Command; 25] = [
         Command::Settings,
         Command::NewRow,
         Command::ReopenClosedRow,
@@ -5322,6 +5712,7 @@ impl Command {
         Command::Back,
         Command::Forward,
         Command::Home,
+        Command::ToggleFavorite,
         Command::ClearBrowsingData,
         Command::NextRow,
         Command::PreviousRow,
@@ -5354,6 +5745,7 @@ impl Command {
             Command::ClearBrowsingData => "clear-browsing-data",
             Command::KeyboardShortcuts => "keyboard-shortcuts",
             Command::Settings => "settings",
+            Command::ToggleFavorite => "toggle-favorite",
         }
     }
 
@@ -5452,7 +5844,12 @@ Ctrl+0). No Linux browser has a key for Use selection for find, so it
 has none there (`None`); nor do Clear Browsing Data… and Keyboard
 Shortcuts, on either system. Settings… (T9b) is ⌘, on the Mac, every Mac
 app's, and Ctrl+, on Linux, where browsers agree on none (Chrome has no
-key for it; Firefox none either), so the Mac's is carried over. `command` is the command a key is, if any:
+key for it; Firefox none either), so the Mac's is carried over. Add to /
+Remove from Favorites (M6 T16) is ⌘D on the Mac and Ctrl+D on Linux,
+Safari's, Chrome's and Firefox's bookmark key; no other command has D.
+In a terminal Ctrl+D is the shell's end of input, and stays the
+terminal's: on Linux a terminal keeps every key but its way out
+(`route`, `way_out`), and on the Mac only ⌘ keys are Mako's. `command` is the command a key is, if any:
 exactly that key and those modifiers, or the command's way out of a
 terminal (`way_out`, below); and on Linux Ctrl with `+` too, with or
 without Shift, as Zoom In: Chrome and Firefox take Ctrl++ there, which
@@ -5493,6 +5890,7 @@ pub fn chord(system: System, command: Command) -> Option<Chord> {
         Command::ZoomOut => (Key::Char('-'), accel(false)),
         Command::ActualSize => (Key::Char('0'), accel(false)),
         Command::Settings => (Key::Char(','), accel(false)),
+        Command::ToggleFavorite => (Key::Char('d'), accel(false)),
     };
     Some(Chord { key, mods })
 }
@@ -5712,7 +6110,9 @@ and without Use Selection for Find, which has no key there (no Linux
 browser has the command); Settings… is first in its last section, before
 Keyboard Shortcuts, as GNOME's menus put Preferences beside Keyboard
 Shortcuts. Every command with a key has one item there (D180); the two
-without one open their panels.
+without one open their panels. Add to / Remove from Favorites (M6 T16)
+is in History, after Home, on both: the menus have no Bookmarks menu
+(Safari's) while the favorites are one list with one command.
 
 ```rust
 pub const APP_MENU: &[Command] = &[Command::Settings];
@@ -5748,7 +6148,17 @@ const MAC_MENUS: Menus = &[
             Some(Command::ActualSize),
         ],
     ),
-    ("History", &[Some(Command::Back), Some(Command::Forward), Some(Command::Home), None, Some(Command::ClearBrowsingData)]),
+    (
+        "History",
+        &[
+            Some(Command::Back),
+            Some(Command::Forward),
+            Some(Command::Home),
+            Some(Command::ToggleFavorite),
+            None,
+            Some(Command::ClearBrowsingData),
+        ],
+    ),
     ("Window", &[Some(Command::NextRow), Some(Command::PreviousRow)]),
     ("Help", &[Some(Command::KeyboardShortcuts)]),
 ];
@@ -5768,7 +6178,10 @@ const LINUX_MENU: Menus = &[
             Some(Command::ActualSize),
         ],
     ),
-    ("History", &[Some(Command::Back), Some(Command::Forward), Some(Command::Home), Some(Command::ClearBrowsingData)]),
+    (
+        "History",
+        &[Some(Command::Back), Some(Command::Forward), Some(Command::Home), Some(Command::ToggleFavorite), Some(Command::ClearBrowsingData)],
+    ),
     ("Window", &[Some(Command::NextRow), Some(Command::PreviousRow)]),
     ("Help", &[Some(Command::Settings), Some(Command::KeyboardShortcuts)]),
 ];
@@ -5819,6 +6232,7 @@ impl Command {
                 | C::ZoomIn
                 | C::ZoomOut
                 | C::ActualSize
+                | C::ToggleFavorite
         );
         match viewer {
             Viewer::Page => true,
@@ -5848,7 +6262,9 @@ Size not at the default, as Safari greys them; and none applies where it
 can't act on the active viewer's kind (`acts_on`, above). The others always apply,
 Clear Browsing Data…, Keyboard Shortcuts and Settings… among them. The rows pane's
 and the downloads' items say what they will do, Show while closed and
-Hide while open, as the Mac's own Show and Hide items do.
+Hide while open, as the Mac's own Show and Hide items do. Add to Favorites applies where the bar's star does (`starrable`),
+and is Remove from Favorites while the shown page is starred
+(`starred`), as the star's own label says.
 
 `menu_applies` says whether a command's item is in this system's menus
 (the Mac's app menu's included) and applies now: what main asks before
@@ -5898,6 +6314,7 @@ impl Ui {
                     Command::Forward => bar.is_some_and(|b| b.can_go_forward),
                     Command::NextRow | Command::PreviousRow => can_move,
                     Command::Print | Command::Find | Command::FindNext | Command::FindPrevious | Command::UseSelectionForFind => web,
+                    Command::ToggleFavorite => bar.is_some_and(|b| b.starrable),
                     Command::ZoomIn | Command::ZoomOut | Command::ActualSize => {
                         web && focused.is_some_and(|p| next_zoom(self.zoom_of(&p.id), command, self.settings.zoom) != self.zoom_of(&p.id))
                     }
@@ -5918,6 +6335,7 @@ impl Ui {
         match command {
             Command::ToggleRows if self.pane_open => "Hide Rows",
             Command::ShowDownloads if self.downloads.is_open() => "Hide Downloads",
+            Command::ToggleFavorite if self.last_bar.as_ref().is_some_and(|b| b.starred) => "Remove from Favorites",
             _ => title(command),
         }
     }
@@ -5955,6 +6373,7 @@ fn title(command: Command) -> &'static str {
         Command::ClearBrowsingData => "Clear Browsing Data…",
         Command::KeyboardShortcuts => "Keyboard Shortcuts",
         Command::Settings => "Settings…",
+        Command::ToggleFavorite => "Add to Favorites",
     }
 }
 ```
@@ -6107,6 +6526,7 @@ pub fn shortcuts(system: System) -> Shortcuts {
                     title: match c {
                         Command::ToggleRows => "Show or Hide Rows",
                         Command::ShowDownloads => "Show or Hide Downloads",
+                        Command::ToggleFavorite => "Add to or Remove from Favorites",
                         _ => title(c),
                     },
                     key: reach.join(" or "),
