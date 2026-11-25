@@ -3301,7 +3301,7 @@ impl Browser {
         if drag_ended {
             testlog::event!("drag-ended-here", { "cause": "elsewhere" });
         }
-        match message {
+        let applied = match message {
             M::Key { key, ctrl, shift, alt, meta } => {
                 if ui::closes_settings(ui::SYSTEM, key.chord(ctrl, shift, alt, meta)) {
                     self.close_settings();
@@ -3312,20 +3312,34 @@ impl Browser {
                 #[cfg(feature = "test-hooks")]
                 ready_once(&mut self.settings_ready, &self.settings_view);
                 testlog::event!("settings-ready", {});
+                false
             }
             M::Home { address } => match ui::home_setting(&address, wrapper::LOADS_FOLDERS) {
                 Ok(home) => self.change_settings(ui::Settings { home, ..self.ui.settings.clone() }),
-                Err(why) => self.settings_notice = ("home".to_string(), why.reason().to_string()),
+                Err(why) => {
+                    self.settings_notice = ("home".to_string(), why.reason().to_string());
+                    false
+                }
             },
             M::Zoom { level } => self.change_settings(ui::Settings { zoom: level, ..self.ui.settings.clone() }),
             M::OptionAsMeta { on } => self.change_settings(ui::Settings { option_as_meta: on, ..self.ui.settings.clone() }),
-            M::ChooseDownloads {} => self.choose_downloads(),
-            M::CheckLists {} => self.check_lists_now(),
+            M::ChooseDownloads {} => {
+                self.choose_downloads();
+                false
+            }
+            M::CheckLists {} => {
+                self.check_lists_now();
+                false
+            }
             M::Trust { member, link } => {
                 self.change_settings(ui::Settings { trust: self.ui.settings.trust.with(member, link), ..self.ui.settings.clone() })
             }
-        }
-        if drag_ended {
+        };
+        // A change that ended every web page applied already (`end_web_pages`),
+        // building what the drag left shown; applying again would only retry a
+        // view that couldn't be built, which the bar's notice leaves to the
+        // user (select its lane).
+        if drag_ended && !applied {
             self.apply_for(false);
         }
         self.push_settings();
@@ -3366,7 +3380,7 @@ says so beside the members.
 
 ```rust
 impl Browser {
-    fn change_settings(&mut self, new: ui::Settings) {
+    fn change_settings(&mut self, new: ui::Settings) -> bool {
         let was = self.ui.settings.clone();
         self.ui.set_settings(new);
         let trust = self.ui.settings.trust;
@@ -3397,6 +3411,7 @@ impl Browser {
             self.end_web_pages(false);
         }
         self.push_bar("");
+        ends
     }
 }
 ```
@@ -3517,7 +3532,9 @@ impl Browser {
             }
         };
         match (folder, checked) {
-            (Some(folder), Ok(())) => self.change_settings(ui::Settings { downloads: Some(folder), ..self.ui.settings.clone() }),
+            (Some(folder), Ok(())) => {
+                self.change_settings(ui::Settings { downloads: Some(folder), ..self.ui.settings.clone() });
+            }
             (_, checked) => {
                 let why = checked.err().unwrap_or_default();
                 if self.settings_open {
@@ -7446,7 +7463,9 @@ neither it nor what holds it is hidden or fully transparent), its
 `aria-pressed` (the shield's state, D154), its `aria-current` (the pane's
 marks of the active row and page, D176), its `aria-busy` (the pane's list
 while a drop it sent is unanswered), its `data-over` (where the pane's
-list last saw a drag's motion, as "x,y"), its tag, whether it is a
+list last saw a drag's motion, as "x,y"), its `aria-label` (`label`)
+and its tooltip (`title`; the shield's words are in both, and say when
+a member of the trust switch is fixed), its tag, whether it is a
 disabled control (`disabled`, the notice icon's state, D141), whether it
 has the page's keyboard focus (`focused`), whether it is a checked box
 (`checked`, Clear Browsing Data…'s choices, D180), and for an element the page

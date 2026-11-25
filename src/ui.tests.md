@@ -5335,7 +5335,8 @@ page as given, from a fresh `Ui`, so nothing was sent before.
 The shield's words say what a click does, and, while any member of the
 trust switch is fixed in Settings, that some are, naming the switch
 rather than blocking (which a fixed member may not do); with every
-member following they are as before. The bar's state carries them from
+member following they are as before. Each of the four is checked
+word for word. The bar's state carries them from
 the UI's settings, and a fix sends the bar a new state. This fails if
 the shield claims blocking or the switch's whole say while a member is
 fixed, or a fix doesn't reach the bar.
@@ -5345,12 +5346,11 @@ fixed, or a fix doesn't reach the bar.
 fn the_shield_says_when_a_member_is_fixed() {
     assert_eq!(shield_label(false, false), "Blocking: click to trust the web");
     assert_eq!(shield_label(true, false), "Trusted: click to block again");
-    for trusted in [false, true] {
-        let fixed = shield_label(trusted, true);
-        assert!(fixed.ends_with("Some trust settings are fixed in Settings"), "{fixed}");
-        assert!(!fixed.contains("lock"), "no claim of blocking: {fixed}");
-        assert!(fixed.starts_with(if trusted { "Trusted:" } else { "Untrusted:" }), "{fixed}");
-    }
+    assert_eq!(shield_label(false, true), "Untrusted: click to trust the web. Some trust settings are fixed in Settings");
+    assert_eq!(
+        shield_label(true, true),
+        "Trusted: click to stop trusting the web. Some trust settings are fixed in Settings"
+    );
     let mut ui = sample_ui();
     let first = ui.bar(BarPage::default(), false, "").expect("the first state is sent");
     assert_eq!(first.shield, shield_label(false, false));

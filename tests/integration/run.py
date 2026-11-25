@@ -28885,6 +28885,8 @@ def trust_table(data):
 
 
 SHIELD_FIXED = "Some trust settings are fixed in Settings"
+SHIELD_UNTRUSTED_FIXED = "Untrusted: click to trust the web. Some trust settings are fixed in Settings"
+SHIELD_TRUSTED_FIXED = "Trusted: click to stop trusting the web. Some trust settings are fixed in Settings"
 
 
 def shield_words(st, label):
@@ -29018,11 +29020,11 @@ def scenario_trust_settings():
     fixed = s.get("shield fixed") or (None, None, None)
     check(f"{label}: one member fixed: the bar is sent words saying so, and the shield's label and tooltip say "
           "it, naming the switch, not blocking; its icon still untrusted",
-          bool(s.get("shield bar")) and fixed[0] == fixed[1] and (fixed[0] or "").startswith("Untrusted:")
-          and "lock" not in (fixed[0] or "") and fixed[2] == "false", (s.get("shield bar"), fixed))
+          s.get("shield bar") == SHIELD_UNTRUSTED_FIXED
+          and fixed == (SHIELD_UNTRUSTED_FIXED, SHIELD_UNTRUSTED_FIXED, "false"), (s.get("shield bar"), fixed))
     tr = s.get("shield trusted") or (None, None, None)
     check(f"{label}: ... and flipped to trusted, the icon is trusted and the words still say it",
-          tr[2] == "true" and (tr[0] or "").startswith("Trusted:"), tr)
+          tr == (SHIELD_TRUSTED_FIXED, SHIELD_TRUSTED_FIXED, "true"), tr)
 
     r = {}
 
@@ -29042,8 +29044,8 @@ def scenario_trust_settings():
     check(f"{label}: after a relaunch the members are as set, with no damage",
           (r.get("state") or {}).get("trust") == want and not any(e["event"] == "settings-damaged" for e in ev),
           (r.get("state") or {}).get("trust"))
-    check(f"{label}: ... the shield saying so from the start", SHIELD_FIXED in ((r.get("shield") or [""])[0] or ""),
-          r.get("shield"))
+    check(f"{label}: ... the shield saying so from the start, untrusted",
+          r.get("shield") == (SHIELD_UNTRUSTED_FIXED, SHIELD_UNTRUSTED_FIXED, "false"), r.get("shield"))
     check(f"{label}: ... and the browser starts untrusted (D154)",
           bool(r.get("address")) and r["address"]["detail"].get("trust") == "untrusted",
           r.get("address") and r["address"]["detail"].get("trust"))
@@ -29292,7 +29294,14 @@ def scenario_trust_fixed_blocking():
     every listed request reaching the server, the local-network guard
     still holding. Flipped to trusted: the same (the control). Set to
     always block while trusted: every web page ends, and e1 loads again
-    blocked."""
+    blocked.
+
+    Then two launches on folders of their own, whose lists are held at
+    the server so none is installed when blocking changes: fixed safer
+    while trusted (tc), and fixed looser while untrusted (tu). Either
+    change ends no page; once the lists are released and installed, e1
+    keeps its view and its next load in it is blocked (tc) or stays
+    unblocked (tu)."""
     reset_server_log()
     label = "trust fixed blocking"
     name = f"tb-{time.time_ns()}"
@@ -29328,6 +29337,60 @@ def scenario_trust_fixed_blocking():
           links.get("ends_pages") is True, links)
     check(f"{label}: ... and the page loads again blocked, while trusted", blocked_ok(s.get("always")), s.get("always"))
 
+    # The lists arriving after a change made with none installed: the
+    # change ended nothing (no view had lists to take or lose), so the
+    # living view must take the lists as the change's form says when they
+    # come (refresh_blocking), or keep without them.
+    for case, trusted, link, tag in (("safer while trusted", True, "always-safer", "tc"),
+                                     ("looser while untrusted", False, "always-looser", "tu")):
+        held = f"tb{tag}-{time.time_ns()}"
+        write_lists(held, hold=True)
+        later = WORK / f"trust-blocking-{tag}-{time.time_ns()}"
+        write_rows(later, [("e2", ("e1", blocklist_page("public.test", f"{tag}1"), "page"), None)])
+        r = {}
+
+        def drive_later(st, trusted=trusted, link=link, tag=tag, held=held, r=r):
+            if not (wait_lists_asked(held, what="the held lists to be asked for") and bar_ready()):
+                return
+            if trusted and not flip(st, True):
+                return
+            sel = handled(st, "pane", {"type": "select", "row": "e2"})
+            if not sel:
+                return
+            r["before"] = settled_after(f"{tag}1", sel["t"], f"e1 to settle, {case}, no lists installed")
+            m = trust_step(st, "blocking", link)
+            if not m:
+                return
+            r["t"] = m["t"]
+            r["links"] = trust_links(m["t"], f"blocking set to {link}")
+            watch_on(m["t"], 0.5)  # the subject: with no lists installed, no page ends
+            r["tr"] = release_lists(held)
+            r["installed"] = installed_after(r["tr"])
+            if not r["installed"]:
+                return
+            _, r["after"] = blocklist_load(st, blocklist_page("public.test", f"{tag}2"), f"{tag}2")
+            r["end"] = time.time()
+
+        log = steps_run(None, drive_later, data_dir=later, extra={"MAKO_TEST_LIST_BASE": list_base(held)})
+        ev = events(log)
+        a, z = r.get("t"), r.get("end")
+        early = [e for e in ev if e["event"] == "blocklist-installed" and a and e["t"] < r.get("tr", a)]
+        rebuilt = [(e["event"], e["detail"]["entry"]) for e in ev if e["event"] in ("entry-stopped", "entry-opened")
+                   and a and z and a <= e["t"] <= z]
+        lk = r.get("links") or {}
+        check(f"{label}: blocking fixed {case} with no lists installed: control: nothing listed blocked yet, "
+              "no set installed before the lists were released, and no page ends",
+              unblocked_ok(r.get("before")) and bool(a) and early == [] and lk.get("ends_pages") is False,
+              (r.get("before"), early, lk))
+        check(f"{label}: ... once the lists arrive, the living page keeps its view (no entry stopped or opened)",
+              bool(r.get("installed")) and bool(z) and rebuilt == [], rebuilt)
+        if trusted:
+            check(f"{label}: ... and, fixed safer while trusted, its next load is blocked", blocked_ok(r.get("after")),
+                  r.get("after"))
+        else:
+            check(f"{label}: ... and, fixed looser while untrusted, its next load stays unblocked",
+                  unblocked_ok(r.get("after")), r.get("after"))
+
 
 def scenario_trust_during_drag():
     """M6 T28 with S4: a Trust setting that ends every web page, changed
@@ -29338,8 +29401,9 @@ def scenario_trust_during_drag():
     previewing e4 as two cards), then site data set to always keep (the
     Settings message): the browser ends the drag, tells the pane, ends e1,
     and builds e5, the lane the press selected, with no card left and no
-    store of its own (the saved store); the release after it sends no
-    drop."""
+    store of its own (the saved store), and built once: one entry-opened
+    for e5 from the change until it has loaded, so a second apply after
+    the change's own would show; the release after it sends no drop."""
     rows = [("e2", ("e1", "http://localhost:8080/bright?n=1", "page"), None),
             ("e4", ("e3", "http://localhost:8080/bright?n=3", "page"), None),
             ("e6", ("e5", "http://localhost:8080/bright?n=5", "page"), None)]
@@ -29375,10 +29439,14 @@ def scenario_trust_during_drag():
     a, b = T.get("trust"), T.get("trust-end")
     arr = [e["detail"] for e in ev if e["event"] == "arrange" and a and b and a <= e["t"] <= b]
     own = [e["detail"] for e in ev if e["event"] == "untrusted-store" and a and e["t"] >= a]
+    opened = [e for e in ev if e["event"] == "entry-opened" and e["detail"]["entry"] == "e5" and a and b
+              and a <= e["t"] <= b]
     check("trust during drag: ... then builds e5, the lane the press selected: shown with no card, loaded, on the "
           "saved store (no store of its own)",
           bool(seen.get("built")) and bool(seen.get("loaded")) and bool(arr) and arr[-1]["preview"] is False
           and arr[-1]["shown"] == ["e5"] and arr[-1]["cards"] == {} and own == [], (arr[-1:], own))
+    check("trust during drag: ... built once (one entry-opened for e5 from the change until it loaded)",
+          len(opened) == 1, len(opened))
     drops_sent = [e["detail"]["message"] for e in ev if e["event"] == "pane-message" and b and e["t"] >= b
                   and e["detail"]["message"].startswith("Move")]
     check("trust during drag: ... and the release after it drops nothing", drops_sent == [], drops_sent)
