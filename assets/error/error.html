@@ -8,6 +8,8 @@
    (tests/no_colour.rs reads this page). What it says comes from the
    browser as data (window.makoRefusal, set by its setup script) and is set
    as text, never as markup. */
+/* The engine's own drawing (a scroll bar, a control) in the scheme too. */
+:root { color-scheme: light dark; }
 :root { --bg: #f4f4f4; --text: #1e1e1e; --muted: #5e5e5e; --icon: #5e5e5e; }
 @media (prefers-color-scheme: dark) {
   :root { --bg: #232323; --text: #ededed; --muted: #a8a8a8; --icon: #a8a8a8; }
