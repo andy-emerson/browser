@@ -65,7 +65,9 @@ use super::FullScreen;
 tao's window on Linux holds a vertical box. The container is a `gtk::Fixed`
 packed into it to fill the window: a `Fixed` places each child at an exact
 position, which is what the layout (`ui.md`) needs, since it gives every
-view its own rectangle and they never overlap. Every view, trusted or
+view its own rectangle. The views tile the window but for the few the
+browser lays over a page (under "Over the others"), which the container
+draws above it (under "Drawing in stacking order"). Every view, trusted or
 content, is built into this one container.
 
 Besides the views, the container holds the active viewer's outline
@@ -106,11 +108,71 @@ impl Container {
 }
 ```
 
+### Drawing in stacking order
+
+Each view is a widget with a GDK window of its own, and GDK stacks those
+windows: the one on top gets the pointer, and `raise` (under "Over the
+others") puts a view's window on top. But in GTK 3 those windows are
+GDK's own, not the X server's: the whole window is drawn in one pass,
+each container drawing its children in turn, so what is drawn last is
+what is seen. `GtkContainer`'s own drawing goes in the windows' stacking
+order, lowest first (`gtk_container_draw`), but `GtkFixed` replaces it
+with one that goes in the order its children were put. Drawn that way, a
+view put in the `Fixed` after a panel, as a page's view is (the panels
+are made at launch), is drawn over the panel wherever WebKit's drawing of
+the page reaches, while the pointer goes to the panel. How far that is
+depends on the sizes, for reasons in WebKit's drawing not looked into:
+at 600 by 400 it hides the settings and downloads panels' lower rows, at
+1200 by 800 none of them (the panels' on-screen checks, `settings` and
+`downloads-panel` in the integration tests).
+
+So the container draws its children itself, as `GtkContainer` does: in
+the stacking order of their windows, lowest first, and a child without a
+window of its own (none here, but GTK's rule covers it) before those
+with one. Ties keep the order the children were put. What is drawn on
+top is then what gets the pointer, whichever was made first, and `raise`
+decides both. `new_outline` calls it from the container's `draw` handler
+(below).
+
+```rust
+fn draw_stacked(fixed: &gtk::Fixed, cr: &gtk::cairo::Context) {
+    let own = fixed.window();
+    // Each parent's list of windows, read once per drawing, not once per child.
+    let mut lists: Vec<(gtk::gdk::Window, Vec<gtk::gdk::Window>)> = Vec::new();
+    let mut depth = |child: &gtk::Widget| match child.window() {
+        Some(w) if Some(&w) != own.as_ref() => w
+            .parent()
+            .and_then(|p| {
+                let at = match lists.iter().position(|(q, _)| q == &p) {
+                    Some(i) => i,
+                    None => {
+                        lists.push((p.clone(), p.children()));
+                        lists.len() - 1
+                    }
+                };
+                lists[at].1.iter().position(|c| c == &w)
+            })
+            .map_or(-1, |i| i as i64),
+        _ => i64::MAX,
+    };
+    let mut children: Vec<(i64, gtk::Widget)> = fixed.children().into_iter().map(|c| (depth(&c), c)).collect();
+    children.sort_by_key(|(d, _)| std::cmp::Reverse(*d));
+    for (_, child) in &children {
+        fixed.propagate_draw(child, cr);
+    }
+}
+```
+
+GDK lists a window's children topmost first, so a child's depth is its
+place in that list, and the deepest is drawn first. A window GDK doesn't
+list under its parent (`-1`, as GTK's own `g_list_index` gives) is drawn
+last, as GTK does.
+
 ### The outline
 
 The active viewer's outline (D176, `ui::Ui::outline`) is four grey bands,
 `ui::OUTLINE_WIDTH` pixels wide, just inside the edges of the active
-view's place, in the grey the UI chose from the view's background. It is not a widget: the `Fixed`'s own drawing paints it, after
+view's place, in the grey the UI chose from the view's background. It is not a widget: the container's drawing paints it, after
 the views have drawn, so it lies over the view's edge, and there is
 nothing under the pointer but the view. A widget there would take the
 drops meant for the view: GTK finds a drop's widget as the topmost widget
@@ -128,9 +190,12 @@ by the even-odd rule would paint again), inside a saved state of the
 context (`save`, `restore`), so the clip ends with the outline's painting
 and nothing drawn after it inherits it.
 
-`new_outline` connects the painting, after the `Fixed`'s own `draw`
-handler, which draws the views, and returns the outline it paints, which
-starts as none, and the place it leaves out, none to start.
+`new_outline` connects the container's drawing to its `draw` signal: the
+views, in stacking order (`draw_stacked`), and then the outline over
+them. The handler runs before the `Fixed`'s own and stops the signal
+there, so the `Fixed` doesn't draw the views again in the order they were
+put. It returns the outline it paints, which starts as none, and the
+place it leaves out, none to start.
 
 `Painted` is what the painting reads and the container sets: the outline,
 or the place left out, or none.
@@ -142,13 +207,13 @@ fn new_outline(fixed: &gtk::Fixed) -> (Painted<Outline>, Painted<[Option<Rect>; 
     let outline: Painted<Outline> = Rc::default();
     let clear: Painted<[Option<Rect>; 4]> = Rc::default();
     let (shown, kept) = (outline.clone(), clear.clone());
-    fixed.connect_local("draw", true, move |args| {
-        let cr = args[1].get::<gtk::cairo::Context>().expect("draw is given a cairo context");
-        let Some(o) = shown.get() else { return Some(false.to_value()) };
+    fixed.connect_draw(move |fixed, cr| {
+        draw_stacked(fixed, cr);
+        let Some(o) = shown.get() else { return glib::Propagation::Stop };
         let _ = cr.save();
         if let Some(clear) = kept.get() {
             use gtk::cairo::{Region, RectangleInt};
-            let a = args[0].get::<gtk::Fixed>().expect("draw is the Fixed's").allocation();
+            let a = fixed.allocation();
             let region = Region::create_rectangle(&RectangleInt::new(0, 0, a.width(), a.height()));
             for c in clear.into_iter().flatten() {
                 let _ = region.subtract_rectangle(&RectangleInt::new(c.x as i32, c.y as i32, c.width as i32, c.height as i32));
@@ -165,7 +230,7 @@ fn new_outline(fixed: &gtk::Fixed) -> (Painted<Outline>, Painted<[Option<Rect>; 
         }
         let _ = cr.fill();
         let _ = cr.restore();
-        Some(false.to_value())
+        glib::Propagation::Stop
     });
     (outline, clear)
 }
@@ -238,7 +303,9 @@ the downloads panel (D172), the settings panel (D198), the find bar and
 the popup. GTK stacks a widget's window made later over
 its siblings, and a page's view, a dialog's panel and a divider can be
 made after a panel's view, which is made at launch, so `raise` puts a
-view's window over every sibling's, each time main shows a panel and
+view's window over every sibling's, which puts the view on top both for
+the pointer and in the container's drawing (`draw_stacked`, under "The
+container"), each time main shows a panel and
 each time the outline is set while it is shown (`draw_outline`, in
 `main.md`); a raise changes nothing of the keyboard here. A
 view not yet realized has no window, and nothing to raise; it is
