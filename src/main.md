@@ -1942,7 +1942,7 @@ impl Browser {
             ViewEvent::FullScreen(change) => self.full_screen_changed(id, change),
             ViewEvent::Closed => self.page_closed(id),
             ViewEvent::Title(title) => self.title_changed(id, &title),
-            ViewEvent::TitleSettled => self.title_settled(id),
+            ViewEvent::TitleRead(title) => self.title_read(id, &title),
             ViewEvent::Refused(notice) => {
                 if self.focused().as_deref() == Some(id) {
                     self.push_bar(notice);
@@ -2085,7 +2085,7 @@ impl Browser {
         self.record_url(id);
         self.loads.remove(id);
         if self.blank_titles.contains(id) {
-            self.settle_title(id);
+            self.ask_title(id);
         }
         probe_cookies(self, id);
     }
@@ -2093,42 +2093,34 @@ impl Browser {
 ```
 
 `title_changed` keeps the title a page's view reports. A blank one
-never takes the old title away at once, which would blank the pill for
-a moment at every navigation. WebKit resets a page's title to blank at
-every commit, and the new page's own title, if it has one, comes after
-(M6 T11: the `history` scenario's "hist a", then "", then "hist u1").
-Neither report is tied to the load's own events in the loop: the blank
-was seen to reach the loop before the commit, when the engine already
-said nothing was loading, and the new title after the finish (WebKit
-sends a title a moment after its parser reads it; /download-page's
-"download" came about 10 ms after its finish, with the engine's own
-title still blank when the finish was handled; `untitled-after-titled`).
+never takes the old title away by itself, which would blank the pill
+for a moment at every navigation. WebKit resets a page's title to blank
+at every commit, and the new page's own title, if it has one, comes
+after (M6 T11: the `history` scenario's "hist a", then "", then "hist
+u1"). Neither report is tied to the load's own events in the loop: the
+blank was seen to reach the loop before the commit, when the engine
+already said nothing was loading, and the new title after the finish,
+with the engine's own title property still blank when the finish was
+handled (/download-page's "download", about 10 ms after;
+`untitled-after-titled`). So the browser asks the page itself.
 
-So a blank title marks the page (`blank_titles`) and starts a wait of
-`TITLE_SETTLE` (`settle_title`), and a load's finish while the page is
-marked starts another. A title that comes meanwhile replaces the old one
-and ends the mark. When a wait ends (`title_settled`), the title is
-cleared only if the page is still marked, nothing loads (its commit
-handled and its finish not yet, `loads`, or the engine loading) and the
-engine's own title is still blank (`wrapper::title`): a page with no
-title, once its load is over, or one that blanked its own
-(`document.title = ''`). The pill then shows the page's detail line, as
-a tab shows the address of a page with no title. The star's note of
-where the title was reported (`ui::Ui::title_seen`) is made when a title
-is applied, so a blank that is waiting never lends the old page's title
-to the new address. A load that fails
-before it commits brings no title, so a page under a failed load's error
-page keeps its own.
-
-The wait is a guess at how late a title can come, a quarter of a second,
-ten times the latest seen; a title later than that shows the page's
-detail line until it comes. It runs on a thread of its own, which sends
-`TitleSettled` to the page's view, so a view replaced meanwhile never
-gets it (its generation is gone).
-
-```rust
-const TITLE_SETTLE: std::time::Duration = std::time::Duration::from_millis(250);
-```
+A blank title marks the page (`blank_titles`) and asks for its
+document's own title (`ask_title`, `wrapper::read_title`, in a script
+world of ours), and a load's finish while the page is marked asks again.
+A title that comes meanwhile replaces the old one and ends the mark.
+When the answer comes (`title_read`), the title is cleared only if the
+page is still marked, the document's title is blank and nothing loads
+(its commit handled and its finish not yet, `loads`, or the engine
+loading; a load's finish asks again): a page with no title once its
+load is over, or one that blanked its own (`document.title = ''`). A
+document that has a title leaves the old one until the engine reports
+it. The pill then shows the page's detail line, as a tab shows the
+address of a page with no title. The star's note of where the title was
+reported (`ui::Ui::title_seen`) is made when a title is applied, so a
+blank that is waiting never lends the old page's title to the new
+address. A load that fails before it commits brings no title, so a page
+under a failed load's error page keeps its own. Nothing waits on a
+clock (WHAT.md): each step is an event.
 
 ```rust
 impl Browser {
@@ -2137,7 +2129,7 @@ impl Browser {
         self.appended(id, appended);
         if ui::bounded_title(title).is_empty() {
             self.blank_titles.insert(id.to_string());
-            self.settle_title(id);
+            self.ask_title(id);
             return;
         }
         self.blank_titles.remove(id);
@@ -2147,22 +2139,19 @@ impl Browser {
         self.ui.title_seen(id);
     }
 
-    fn settle_title(&self, id: &str) {
+    fn ask_title(&self, id: &str) {
         if let Some(Running::Page(p)) = self.running.get(id) {
             let to = wrapper::ViewSender::new(id, p.gen, self.proxy.clone());
-            std::thread::spawn(move || {
-                std::thread::sleep(TITLE_SETTLE);
-                to.send(ViewEvent::TitleSettled);
-            });
+            wrapper::read_title(&p.view, move |title| to.send(ViewEvent::TitleRead(title)));
         }
     }
 
-    fn title_settled(&mut self, id: &str) {
+    fn title_read(&mut self, id: &str, title: &str) {
         let Some(Running::Page(p)) = self.running.get(id) else { return };
-        let settled = !self.loads.contains(id)
-            && !wrapper::is_loading(&p.view)
-            && ui::bounded_title(&wrapper::title(&p.view)).is_empty();
-        if settled && self.blank_titles.remove(id) {
+        let untitled = ui::bounded_title(title).is_empty()
+            && !self.loads.contains(id)
+            && !wrapper::is_loading(&p.view);
+        if untitled && self.blank_titles.remove(id) {
             if self.ui.rows.set_title(id, "") {
                 self.push_pane();
             }

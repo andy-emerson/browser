@@ -372,9 +372,8 @@ What a page's view or shell reports:
   changed, including changes made without loading (`history.pushState`, a
   hash change).
 - `Title`: a page's title changed.
-- `TitleSettled`: the wait after a page's blank title, or its load's
-  finish while its title is blank, has ended (`main.md`,
-  `title_changed`); main sends it itself.
+- `TitleRead`: the page's document's own title, as `wrapper::read_title`
+  read it when main asked (`main.md`, `title_changed`).
 - `FullScreen`: a page asked for full screen, went full screen or left it,
   or its refusal ended (`FullScreen`, above).
 - `Closed`: the page closed its window (`window.close()`), which the
@@ -409,7 +408,7 @@ pub enum ViewEvent {
     LoadFailed { url: String, kind: ui::Failure, message: String },
     UrlChanged,
     Title(String),
-    TitleSettled,
+    TitleRead(String),
     FullScreen(FullScreen),
     Closed,
     PtyOutput(Vec<u8>),

@@ -2795,12 +2795,25 @@ pub fn is_loading(view: &WebView) -> bool {
 }
 ```
 
-`title` is the engine's own title for the page a view shows now
-(WKWebView's `title`), blank for none, as on Linux.
+`read_title` reads the document's own title, `document.title`, in a
+content world of the browser's own (`run_in_world`), and gives it to
+`then` when WebKit answers, as on Linux; an answer that isn't a string
+(an error) gives nothing. Written by reading, not built here.
 
 ```rust
-pub fn title(view: &WebView) -> String {
-    unsafe { view.webview().title() }.map(|t| t.to_string()).unwrap_or_default()
+pub fn read_title(view: &WebView, then: impl Fn(String) + 'static) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let webview: Retained<WKWebView> = Retained::into_super(view.webview());
+    let done = RcBlock::new(move |value: *mut AnyObject, _error: *mut NSError| {
+        if value.is_null() {
+            return;
+        }
+        let text: bool = unsafe { msg_send![value, isKindOfClass: objc2::class!(NSString)] };
+        if text {
+            then(unsafe { &*(value as *const NSString) }.to_string());
+        }
+    });
+    run_in_world(mtm, &webview, "mako-title", "document.title", Some(&*done));
 }
 ```
 

@@ -2660,14 +2660,25 @@ pub fn is_loading(view: &WebView) -> bool {
 }
 ```
 
-`title` is the engine's own title for the page a view shows now, blank
-for none: what its title change last reported, read at once, where the
-report itself may still be on its way to the event loop.
+`read_title` reads the title of the document a view shows now,
+`document.title`, in a script world of the browser's own (`TITLE_WORLD`),
+so the page's script can't change what it reads, and gives it to `then`
+when the engine answers; a read that fails (the view gone, or the page
+replaced mid-read) gives nothing. Unlike the engine's title property,
+which follows its title reports and can lag the page, this is the
+document's own: the `<title>` the parser read, or the page's script set.
 
 ```rust
-pub fn title(view: &WebView) -> String {
-    view.webview().title().map(|t| t.to_string()).unwrap_or_default()
+pub fn read_title(view: &WebView, then: impl Fn(String) + 'static) {
+    use javascriptcore::ValueExt;
+    view.webview().evaluate_javascript("document.title", Some(TITLE_WORLD), None, None::<&gio::Cancellable>, move |answer| {
+        if let Ok(value) = answer {
+            then(value.to_str().to_string());
+        }
+    });
 }
+
+const TITLE_WORLD: &str = "mako-title";
 ```
 
 ## A page's icon
