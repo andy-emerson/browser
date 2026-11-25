@@ -11178,7 +11178,9 @@ def scenario_pane_folders():
 # the field a name is edited in is `edit SECTION`, and "+ Section" is
 # `new-section`. pane-drag logs a header as "§SECTION" ("§e22+" collapsed,
 # "*§e22+" the target of a drop into it), a row in a section indented by
-# two spaces, and an empty section's hint as "  (empty)".
+# two spaces, and an empty section's hint as "  (empty)". A collapsed
+# section's selected lane is drawn under its header while it is selected
+# (the Human's ruling of 2026-11-24, M6 T24).
 
 
 def write_items(data, items):
@@ -11245,6 +11247,8 @@ def pane_items_shape(detail):
 SECTIONS_START = ["e2:e1", "§e20", "  e4:e3|e5", "  e6:e7", "e8:e9", "§e21", "  (empty)", "§e22+"]
 # Work's only lane, e6, dragged out just below it (e4 left out of the state).
 SECTIONS_SOLO_OUT = ["e2:e1", "§e20", "*e6:e7", "e8:e9", "§e21", "  (empty)", "§e22+"]
+# Work collapsed with e6 selected: e6 drawn under its header, alone (T24).
+SECTIONS_SHOWN = ["e2:e1", "§e20+", "  e6:e7", "e8:e9", "§e21", "  (empty)", "§e22+"]
 
 
 def scenario_pane_sections():
@@ -11285,6 +11289,16 @@ def scenario_pane_sections():
        or a name of spaces, sends nothing and leaves the name; a
        double-click's two clicks collapse and open again and its second
        begins the rename.
+    T24 (the Human's ruling of 2026-11-24, in the page): a collapsed
+       section's selected lane is drawn under its header, alone, the header
+       still collapsed, and tucked back when another lane is selected;
+       Later's e10 selected, then e8. With Work collapsed and e6 selected:
+       e6's grip pressed keeps its place under the header, and dragged
+       down past e8 it is loose (move-to the list at 3); e8's grip dragged
+       up just above e6 is in Work before e6, counted among all Work's
+       lanes (move-to e20 at 1, after the hidden e4). e2 dropped onto
+       Later's header is drawn under it until Rust's answer (its press
+       selected it).
 
     With the real mouse and keyboard (xdotool; Rust applies each):
     E. e2's grip dragged onto Empty (screenshot held there): e2 in
@@ -11296,7 +11310,9 @@ def scenario_pane_sections():
        name's field shown with the keyboard and all of it selected
        (screenshot); "Reading" typed and Return: renamed Reading. A
        double-click on its name, "Nope" typed and Escape: still Reading.
-       A click on Work's header: Work collapsed (screenshot).
+       e4's pill clicked (selected), then a click on Work's header: Work
+       collapsed, e4 still drawn under it (screenshot); e8's pill clicked:
+       e4 tucked back, Work's header alone.
     G. navigator.toml holds that list, and a relaunch shows it: Work
        collapsed, Reading, Later collapsed with e5's row at its end."""
     reset_server_log()
@@ -11406,6 +11422,18 @@ def scenario_pane_sections():
         def with_new(v):
             v["sections"].insert(0, {"id": "e99", "name": "New Section", "collapsed": False, "at": 0})
 
+        def chosen(row):
+            def change(v):
+                for r in v["rows"]:
+                    r["selected"] = r["id"] == row
+            return change
+
+        def collapsed_on(row):
+            def change(v):
+                collapse_work(v)
+                chosen(row)(v)
+            return change
+
         def solo(v):
             i = next(k for k, row in enumerate(v["rows"]) if row["id"] == "e4")
             del v["rows"][i]
@@ -11428,6 +11456,16 @@ def scenario_pane_sections():
                                    ["release", on("grip e2")]]},
             "solo-out": {"ops": [["update", variant(solo)], ["press", on("grip e6")], ["move", {"from": "here", "dx": 0, "dy": 6}],
                                  ["seek", SECTIONS_SOLO_OUT, [0, 1], 400], ["escape"], ["release", "here"]]},
+            # T24: a collapsed section's selected lane, drawn and tucked back.
+            "shown": {"ops": [["update", variant(chosen("e10"))], ["update", variant(chosen("e8"))]]},
+            "shown-own": {"ops": [["update", variant(collapsed_on("e6"))], ["press", on("grip e6")],
+                                  ["move", {"from": "here", "dx": 0, "dy": 6}],
+                                  ["seek", ["e2:e1", "§e20+", "e8:e9", "*e6:e7", "§e21", "  (empty)", "§e22+"], [0, 1], 400],
+                                  ["move", "here"], ["release", "here"]]},
+            "shown-before": {"ops": [["update", variant(collapsed_on("e6"))], ["press", on("grip e8")],
+                                     ["move", {"from": "here", "dx": 0, "dy": -6}],
+                                     ["seek", ["e2:e1", "§e20+", "  *e8:e9", "  e6:e7", "§e21", "  (empty)", "§e22+"], [0, -1], 400],
+                                     ["move", "here"], ["release", "here"]]},
             "reset-again": {"ops": [["escape"]]},
         }
         seen["fix-state"] = bool(state.get("sections"))
@@ -11554,6 +11592,14 @@ def scenario_pane_sections():
             watch_on(time.time(), 1.0)
             rects("nope-after")
             seen["t"]["nope-end"] = time.time()
+        # T24: e4 chosen (its pill e3), then Work collapsed: e4 stays drawn.
+        p3 = at("f3", "pill e3", 0.3)
+        if p3:
+            seen["t"]["choose"] = time.time()
+            xdo("mousemove", str(p3[0]), str(p3[1]))
+            xdo("click", "1")
+            m = message_after(seen["t"]["choose"], "e4 chosen")
+            seen["choose"] = m["detail"]["message"] if m else None
         wh = at("f3", "head e20", 0.6, 0.5)
         if wh:
             seen["t"]["collapse"] = time.time()
@@ -11564,6 +11610,16 @@ def scenario_pane_sections():
             xdo("mousemove", "700", "600")
             rects("end")
             screenshot("sections-collapsed")
+        # e8 chosen (its pill e9): e4 tucks back into Work.
+        p9 = at("end", "pill e9", 0.3)
+        if p9:
+            seen["t"]["tuck"] = time.time()
+            xdo("mousemove", str(p9[0]), str(p9[1]))
+            xdo("click", "1")
+            m = message_after(seen["t"]["tuck"], "e8 chosen")
+            seen["tuck"] = m["detail"]["message"] if m else None
+            xdo("mousemove", "700", "600")
+            rects("tucked")
         seen["t"]["end"] = time.time()
 
     log = steps_run(None, with_setup([("bar", {"type": "toggle-pane"})], drive), data_dir=data)
@@ -11672,6 +11728,29 @@ def scenario_pane_sections():
     k = (D.get("solo-out") or {}).get("ops") or []
     check("pane sections: a section's only lane dragged out leaves its short end, with no hint text in it",
           found("solo-out") and k[3]["rows"] == SECTIONS_SOLO_OUT and run_sent("solo-out") == [], (k[3].get("rows") if len(k) > 3 else None))
+    k = (D.get("shown") or {}).get("ops") or []
+    check("pane sections: T24. Later's e10 selected: drawn under Later's header, alone, the header still collapsed",
+          len(k) == 2 and k[0]["rows"] == SECTIONS_START + ["  e10:e11"] and k[0]["selected"] == ["row e10"],
+          [(o.get("rows"), o.get("selected")) for o in k])
+    check("pane sections: T24. e8 selected then: e10 tucked back, Later's header alone",
+          len(k) == 2 and k[1]["rows"] == SECTIONS_START and k[1]["selected"] == ["row e8"],
+          [(o.get("rows"), o.get("selected")) for o in k[1:]])
+    k = (D.get("shown-own") or {}).get("ops") or []
+    check("pane sections: T24. Work collapsed, e6 selected: drawn under Work's header; pressed and moved, its place is kept there",
+          len(k) >= 3 and k[0]["rows"] == SECTIONS_SHOWN
+          and k[2]["rows"] == ["e2:e1", "§e20+", "  *e6:e7", "e8:e9", "§e21", "  (empty)", "§e22+"],
+          [o.get("rows") for o in k[:3]])
+    check("pane sections: T24. e6 dragged down past e8 is loose, and the release sends move-to the list at 3",
+          found("shown-own") and len(k) >= 5 and k[4]["rows"] == ["e2:e1", "§e20+", "e8:e9", "*e6:e7", "§e21", "  (empty)", "§e22+"]
+          and run_sent("shown-own") == [{"type": "move-to", "row": "e6", "at": 3}], (run_sent("shown-own"), errors("shown-own")))
+    k = (D.get("shown-before") or {}).get("ops") or []
+    check("pane sections: T24. e8 dragged up just above the shown e6 is in Work, and the release counts all Work's lanes (move-to e20 at 1)",
+          found("shown-before") and run_sent("shown-before") == [{"type": "move-to", "row": "e8", "section": "e20", "at": 1}],
+          (run_sent("shown-before"), errors("shown-before"), [o.get("rows") for o in k[3:5]]))
+    k = (D.get("e2-later") or {}).get("ops") or []
+    check("pane sections: T24. e2 dropped onto Later's header (its press selected it) is drawn under it until Rust's answer",
+          len(k) == 5 and k[4]["rows"] == ["§e20", "  e4:e3|e5", "  e6:e7", "e8:e9", "§e21", "  (empty)", "§e22+", "  e2:e1"],
+          k[4].get("rows") if len(k) == 5 else None)
     check("pane sections: control: the last run draws the list as Rust's state has it, no field open",
           run_rows("reset-again") == SECTIONS_START and not (D.get("reset-again") or {}).get("ops", [{}])[-1].get("edit"),
           run_rows("reset-again"))
@@ -11717,8 +11796,20 @@ def scenario_pane_sections():
           and not any(k and k.startswith("edit ") for k in R.get("nope-after") or {}), nope)
     check('pane sections: F. a click on Work\'s header sends CollapseSection { section: "e20", collapsed: true }',
           seen.get("collapse") == 'CollapseSection { section: "e20", collapsed: true }', seen.get("collapse"))
-    check("pane sections: F. collapsed, Work's rows aren't drawn", bool(R.get("end")) and not shown_in_pane(R.get("end"), "row e4")
-          and shown_in_pane(R.get("end"), "head e20"), sorted(k for k in R.get("end") or {} if k and k.startswith(("row", "head"))))
+    check("pane sections: F. e4's pill clicked selects e4", (seen.get("choose") or "").startswith('Select { row: "e4"'), seen.get("choose"))
+    chose = last_pane(ev, T.get("choose") or 0, T.get("collapse"))
+    check("pane sections: F. control: e4 was selected when Work was collapsed",
+          bool(chose) and [r.get("id") for r in chose.get("rows", []) if r.get("selected")] == ["e4"], chose and chose.get("rows"))
+    after_c = last_pane(ev, T.get("collapse") or 0, T.get("tuck"))
+    check("pane sections: T24. collapsed, Work's selected e4 is still drawn, under its header, the header collapsed",
+          bool(R.get("end")) and shown_in_pane(R.get("end"), "row e4") and shown_in_pane(R.get("end"), "head e20")
+          and R["end"]["row e4"][0][1] > R["end"]["head e20"][0][1] and R["end"]["row e4"][0][0] > R["end"]["head e20"][0][0]
+          and bool(after_c) and [sec.get("collapsed") for sec in after_c.get("sections", []) if sec.get("id") == "e20"] == [True],
+          sorted((k, v) for k, v in (R.get("end") or {}).items() if k and k.startswith(("row", "head"))))
+    check("pane sections: T24. e8 chosen, e4 tucks back into Work: its header alone", (seen.get("tuck") or "").startswith('Select { row: "e8"')
+          and bool(R.get("tucked")) and not shown_in_pane(R.get("tucked"), "row e4") and shown_in_pane(R.get("tucked"), "head e20")
+          and shown_in_pane(R.get("tucked"), "row e8"),
+          (seen.get("tuck"), sorted(k for k in R.get("tucked") or {} if k and k.startswith(("row", "head")))))
     # G.
     want = [("section", nid, "Reading", False, []), ("row", "e6"), ("section", "e20", "Work", True, ["e4"]), ("row", "e8"), ("row", "e2")]
     saved = nav_items(read_nav(data))

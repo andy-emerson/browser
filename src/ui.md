@@ -80,8 +80,12 @@ The rules it implements:
 
 - **The list.** The list holds items, in order: a row of its own (a loose
   row) or a section. A section has a name and its rows, in order, none or
-  more, and is open or collapsed. Rows don't have to be in a section, and
-  a section holds rows only, never another section.
+  more, and is open or collapsed. A collapsed section's rows are out of
+  sight in the pane, but for the selected row, which the pane draws
+  under its header while it is selected and tucks back in once another
+  row is (the Human's ruling of 2026-11-24, as Arc does). Rows don't
+  have to be in a section, and a section holds rows only, never another
+  section.
 - **Rows.** A row holds one to three pages (`MAX_PAGES`), never none and
   never more. Its pages are in order, and first in the row is leftmost on
   screen (D37, D177). A row keeps the places of its dividers, the split of
@@ -124,8 +128,9 @@ The rules it implements:
   If it was the selected row, a neighbouring row is selected, as tabs do:
   the next row, or the previous if it was the last, among the rows Next
   row walks from it: a row closed inside a collapsed section may select
-  its neighbour there, which the pane doesn't draw, as Next row does from
-  inside one, but a row elsewhere never selects into one. With no such
+  its neighbour there, which the pane then draws under the header, as
+  Next row does from inside one, but a row elsewhere never selects into
+  one. With no such
   row left the empty view shows (D54), even if rows are left in other
   collapsed sections. A new page from a page that closes
   itself selects its opener's row instead, if the opener is still there
@@ -707,7 +712,8 @@ for nothing. `click` moves the focus to the place clicked; `refocus`
 then brings a place past the row's last page back to the last, so a click
 the row has no page for leaves nothing behind to decide the focus later.
 A row in a collapsed section can be selected; collapsing a section leaves
-the selection where it is. `choose` is the pane's select and press (`main.md`, "Messages from the
+the selection where it is, the row drawn under the header while it stays
+selected. `choose` is the pane's select and press (`main.md`, "Messages from the
 pane"): `select_page` with a page, `select` without, saying whether the
 row (or the page in it) is unknown, the selection was so already
 (`Same`: a press's release names what its press chose), or it changed.
@@ -1066,10 +1072,11 @@ the selected one, `close` selects its neighbour (Q27): the row that took
 its place, the next, or, if it was the last, the one before it, among the
 rows Next row walks from it (`walkable`, with the closed row's section
 open), so another collapsed section's rows are passed over, while a row
-closed inside a collapsed section goes to its neighbour there, hidden as
-the closed one was (the section it was selected in stays open to Next
-row too); with none of those left, nothing, the empty view (D54), rather
-than a row in another collapsed section, which the user didn't have open.
+closed inside a collapsed section goes to its neighbour there, which the
+pane then draws under the header in the closed one's place (the section
+it was selected in stays open to Next row too); with none of those left,
+nothing, the empty view (D54), rather than a row in another collapsed
+section, which the user didn't have open.
 `close_itself` is a
 page closing itself
 (`window.close()`, main's `page_closed`): the same, except that a new
@@ -2727,7 +2734,7 @@ A row has its id, the id of the section it is in (empty for a loose row),
 whether it is selected, and its pages, in order, one to three (D177): the
 pane draws a pill for each, the first on the left. The rows are every row,
 in the list's order (`Navigator::rows`), a collapsed section's too, which
-the pane doesn't draw.
+the pane doesn't draw but for the selected one, drawn under its header.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

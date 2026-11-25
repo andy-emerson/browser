@@ -44,8 +44,10 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
    in it or out of it can be seen, at rest and during a drag), and its end,
    a short space after its rows, or in an empty open section a faint hint
    where lanes go. A collapsed section is its header alone, the chevron
-   turned to point right. The header's name is in the sidebar's heading
-   type; its ✕ (delete) shows on hover or with the keyboard's focus. Every
+   turned to point right, but for its selected lane, which stays drawn
+   under it, indented, while it is selected (the Human's ruling of
+   2026-11-24, as Arc keeps a collapsed folder's open tab in sight). The
+   header's name is in the sidebar's heading type; its ✕ (delete) shows on hover or with the keyboard's focus. Every
    line keeps 2 px below it, as a row does. Greys only. */
 .head { display: flex; align-items: center; gap: 2px; height: 30px; margin-bottom: 2px; padding: 0 2px 0 2px;
   border-radius: 6px; cursor: pointer; color: var(--muted); }
@@ -495,7 +497,10 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // section's header (`head`) before the row at its `at`, after an empty
   // section with the same `at`; its rows (`row`, with their section,
   // `sec`); and, for an open section, its end (`end`). A collapsed
-  // section's rows aren't lines: they aren't drawn.
+  // section's rows aren't lines, they aren't drawn, but for the selected
+  // row, which is drawn under its header while it is selected (so it
+  // tucks back in as another row is selected). A collapsed section has no
+  // end: the place just after that row is the list's.
   function linesOf(rows, sections) {
     const out = [];
     let s = 0;
@@ -513,7 +518,7 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
         cur = sec;
         if (!(r && r.section === sec.id)) end();
       }
-      if (r && !(cur && cur.collapsed)) out.push({ kind: "row", row: r, sec: cur });
+      if (r && !(cur && cur.collapsed && !r.selected)) out.push({ kind: "row", row: r, sec: cur });
     }
     return out;
   }
@@ -748,9 +753,12 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // place is in (`sectionAt`); { join, at } the page at place `at` of the
   // row `base[join]`; or { gap, into } into the collapsed section whose
   // header is just below the place `gap` (`into` "below": `base[gap]`) or
-  // just above it ("above": `base[gap - 1]`). `home` is where it started. A drag goes anywhere in
-  // the list, into a section, out of one or from one to another. A
-  // section's drag, by its header, is { kind: "section", block }, its
+  // just above it ("above": `base[gap - 1]`). `home` is where it started,
+  // and `homeSec` the section it was drawn in there (the collapsed
+  // section of a selected row drawn under its header, which `sectionAt`
+  // can't tell: that place has no line of the section after it). A drag
+  // goes anywhere in the list, into a section, out of one or from one to
+  // another. A section's drag, by its header, is { kind: "section", block }, its
   // lines (header, rows, end) taken out of `base` and put back at `pos`
   // ({ gap }, where an item of the list begins), so it moves only among
   // the list's items, never into another section.
@@ -767,7 +775,7 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     const from = lines.findIndex((l) => l.kind === "row" && (p.kind === "row" ? l.row.id === p.id : l.row.pages.some((pg) => pg.id === p.id)));
     if (from < 0) return null;
     const own = lines[from].row;
-    const m = { kind: p.kind, id: p.id, own };
+    const m = { kind: p.kind, id: p.id, own, homeSec: lines[from].sec };
     if (p.kind === "row" || own.pages.length === 1) {
       m.base = lines.filter((_, i) => i !== from);
       m.home = { gap: from };
@@ -799,7 +807,7 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
       lines[p.join] = { ...l, row: { ...l.row, pages } };
       return lines;
     }
-    const sec = sectionAt(lines, p.gap);
+    const sec = p.gap === m.home.gap ? m.homeSec : sectionAt(lines, p.gap);
     const lone = m.kind === "row" || m.own.pages.length === 1;
     const r = m.kind === "row" ? m.own
       : { id: lone ? m.own.id : "new", section: sec ? sec.id : "", pages: [m.page], selected: lone && m.own.selected };
@@ -1067,6 +1075,12 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
       at = before.length;
       above = before[before.length - 1] || null;
       below = after[0] || null;
+      // In a collapsed section only its selected row is drawn, so the
+      // place is counted among all its rows, from that row.
+      if (sec && sec.collapsed) {
+        const of = drawnState.rows.filter((r) => r.section === sec.id && r.id !== m.own.id).map((r) => r.id);
+        at = above ? of.indexOf(above) + 1 : below ? of.indexOf(below) : of.length;
+      }
     }
     const msg = m.kind === "row" ? { type: "move-to", row: m.id } : { type: "move-out-to", page: m.id };
     if (sec) msg.section = sec.id;
@@ -1150,8 +1164,7 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // The release at (x, y): the drop shown at that moment is sent (no last
   // move, scroll or step of the placeholder: what is seen is what is
   // done), as said in Rust's rows now if they changed, and the rows stay
-  // as shown until Rust's answer redraws the list (a row dropped into a
-  // collapsed section is hidden in it); or, released outside
+  // as shown until Rust's answer redraws the list; or, released outside
   // the pane, where it started, or where the drop no longer means
   // anything, nothing is sent and the list is put back.
   function release(x, y) {
@@ -1167,10 +1180,24 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     drag = null;
     pending = null;
     phase = "sent";
-    drawLines(m.pos.into ? m.base : shownLines(m), null);
+    drawLines(m.pos.into ? dropped(m) : shownLines(m), null);
     list.setAttribute("aria-busy", "true");
     seq += 1;
     send({ ...msg, seq });
+  }
+
+  // The lines a drop into a collapsed section leaves until Rust's answer:
+  // a page dragged out of a row of several is hidden in it; a row (or a
+  // page alone in its row, which moves the row) is the row its press
+  // selected, so it is drawn under the header, as the answer will draw it.
+  function dropped(m) {
+    const lines = m.base.slice();
+    if (m.kind === "row" || m.own.pages.length === 1) {
+      const head = m.pos.into === "below" ? m.pos.gap : m.pos.gap - 1;
+      const sec = lines[head].sec;
+      lines.splice(head + 1, 0, { kind: "row", row: { ...m.own, section: sec.id, selected: true }, sec });
+    }
+    return lines;
   }
 
   // The pointer's events, wherever they land (the list holds the capture

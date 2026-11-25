@@ -1172,8 +1172,9 @@ fn section_rows(n: &Navigator, id: &str) -> Vec<String> {
 
 Next row and Previous row walk the rows in the list's order, those in
 sections included, and pass over a collapsed section's rows, unless the
-selected row is in it: then its rows are walked too. A close of the
-selected row picks its neighbour the same way. With every row in
+selected row is in it: then its rows are walked too, either way, each
+drawn under the header as it is selected. A close of the selected row
+picks its neighbour the same way. With every row in
 collapsed sections and nothing selected, there is nowhere to go; a close
 of the last walkable row then selects nothing, the empty view, rather than
 a row the pane doesn't draw, here or in another collapsed section. This
@@ -1197,6 +1198,8 @@ fn next_row_passes_over_collapsed_sections_unless_inside() {
     assert_eq!(walk(&mut n, false, 2), ["r1", "r4"]);
     assert!(n.select("r2"));
     assert_eq!(walk(&mut n, true, 4), ["r3", "r1", "r4", "r1"], "inside a collapsed section its rows are walked, and passed over once out");
+    assert!(n.select("r3"));
+    assert_eq!(walk(&mut n, false, 4), ["r2", "r4", "r1", "r4"], "Previous row the same, back out of it");
 
     assert!(n.select("r1"));
     assert!(n.close("p1"));
@@ -5236,6 +5239,32 @@ fn the_pane_is_sent_the_rows_and_the_notice() {
             icon: String::new()
         }]
     );
+}
+```
+
+The pane draws a collapsed section's rows only while one is selected
+(the Human's ruling of 2026-11-24): that row, under the header, the
+section still collapsed. What it draws from is each row's `selected` and
+the section's `collapsed`, so a collapsed section's selected row is sent
+selected, and once another row is selected it is sent as the others are,
+and is tucked back. This fails if a collapsed section's rows lose the
+selection, or the section opens because its row is selected.
+
+```rust
+#[test]
+fn a_collapsed_sections_selected_row_is_sent_selected() {
+    let mut ui = Ui::new(Navigator::from_items(sample_items()), String::new());
+    assert!(ui.rows.select("r2") && ui.rows.set_collapsed("s1", true));
+    let shown = |ui: &Ui| {
+        let s = ui.pane(|_| false);
+        let selected: Vec<(String, String)> = s.rows.iter().filter(|r| r.selected).map(|r| (r.id.clone(), r.section.clone())).collect();
+        (selected, s.sections.iter().map(|x| x.collapsed).collect::<Vec<_>>())
+    };
+    assert_eq!(shown(&ui), (vec![("r2".to_string(), "s1".to_string())], vec![true]), "selected in its collapsed section");
+    assert!(ui.rows.select_next(true));
+    assert_eq!(shown(&ui), (vec![("r3".to_string(), "s1".to_string())], vec![true]), "Next row: its neighbour there, the section still collapsed");
+    assert!(ui.rows.select("r1"));
+    assert_eq!(shown(&ui), (vec![("r1".to_string(), String::new())], vec![true]), "another row selected: none of the section's is");
 }
 ```
 
