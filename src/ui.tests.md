@@ -1170,21 +1170,21 @@ fn section_rows(n: &Navigator, id: &str) -> Vec<String> {
 }
 ```
 
-Next row and Previous row walk the rows in the list's order, those in
-sections included, and pass over a collapsed section's rows, unless the
-selected row is in it: then its rows are walked too, either way, each
-drawn under the header as it is selected. A close of the selected row
-picks its neighbour the same way. With every row in
-collapsed sections and nothing selected, there is nowhere to go; a close
-of the last walkable row then selects nothing, the empty view, rather than
-a row the pane doesn't draw, here or in another collapsed section. This
-fails if a collapsed section's rows are stepped into from outside it, a
-close selects a row in one, or a row inside one can't step to its
-neighbours.
+Next row and Previous row walk the rows the pane draws, in the list's
+order: those in open sections included, a collapsed section's passed
+over but for the selected row, drawn under its header, from which they
+leave the section at once, either way. A close of the selected row picks
+its neighbour the same way, the next row drawn, never a hidden row of its
+section. With every row in collapsed sections and nothing selected, there
+is nowhere to go; a close of the last row drawn then selects nothing, the
+empty view (D54: no row the pane draws), rather than a hidden row, in its
+own collapsed section or another. This fails if a collapsed section's
+hidden rows are stepped into, from outside it or from its selected row,
+or a close selects one.
 
 ```rust
 #[test]
-fn next_row_passes_over_collapsed_sections_unless_inside() {
+fn next_row_walks_only_the_rows_the_pane_draws() {
     let mut n = sample();
     let walk = |n: &mut Navigator, forward: bool, steps: usize| {
         (0..steps).map(|_| {
@@ -1197,16 +1197,16 @@ fn next_row_passes_over_collapsed_sections_unless_inside() {
     assert_eq!(walk(&mut n, true, 3), ["r4", "r1", "r4"], "a collapsed section's rows are passed over");
     assert_eq!(walk(&mut n, false, 2), ["r1", "r4"]);
     assert!(n.select("r2"));
-    assert_eq!(walk(&mut n, true, 4), ["r3", "r1", "r4", "r1"], "inside a collapsed section its rows are walked, and passed over once out");
+    assert_eq!(walk(&mut n, true, 4), ["r1", "r4", "r1", "r4"], "from a collapsed section's selected row, Next leaves it at once: r3 stays hidden");
     assert!(n.select("r3"));
-    assert_eq!(walk(&mut n, false, 4), ["r2", "r4", "r1", "r4"], "Previous row the same, back out of it");
+    assert_eq!(walk(&mut n, false, 4), ["r4", "r1", "r4", "r1"], "Previous row the same: r2 stays hidden");
 
     assert!(n.select("r1"));
     assert!(n.close("p1"));
     assert_eq!(n.selected(), Some("r4"), "a close passes over the collapsed section");
     assert!(n.select("r2"));
     assert!(n.close("e1") && n.close("e2"));
-    assert_eq!(n.selected(), Some("r3"), "a close inside the collapsed section stays in it");
+    assert_eq!(n.selected(), Some("r4"), "a close under the collapsed header goes to the next row drawn, not its hidden r3");
 
     let mut n = Navigator::from_items(vec![section("s1", "A", vec![row("r1", page("p1", Kind::Page), None)])]);
     assert!(n.set_collapsed("s1", true));
@@ -1223,6 +1223,13 @@ fn next_row_passes_over_collapsed_sections_unless_inside() {
     ]);
     assert!(n.set_collapsed("s1", true) && n.set_collapsed("s2", true) && n.select("r1") && n.close("p1"));
     assert_eq!(n.selected(), None, "the last row of a collapsed section closed: none from another collapsed one");
+    let mut n = Navigator::from_items(vec![section(
+        "s1",
+        "A",
+        vec![row("r1", page("p1", Kind::Page), None), row("r2", page("p2", Kind::Page), None)],
+    )]);
+    assert!(n.set_collapsed("s1", true) && n.select("r1") && n.close("p1"));
+    assert_eq!(n.selected(), None, "the shown row closed, only its hidden sibling left: the empty view, nothing drawn");
 }
 ```
 
@@ -5246,8 +5253,8 @@ The pane draws a collapsed section's rows only while one is selected
 (the Human's ruling of 2026-11-24): that row, under the header, the
 section still collapsed. What it draws from is each row's `selected` and
 the section's `collapsed`, so a collapsed section's selected row is sent
-selected, and once another row is selected it is sent as the others are,
-and is tucked back. This fails if a collapsed section's rows lose the
+selected, and once another row is selected (Next row, which leaves the
+section at once) it is sent as the others are, and is tucked back. This fails if a collapsed section's rows lose the
 selection, or the section opens because its row is selected.
 
 ```rust
@@ -5262,9 +5269,7 @@ fn a_collapsed_sections_selected_row_is_sent_selected() {
     };
     assert_eq!(shown(&ui), (vec![("r2".to_string(), "s1".to_string())], vec![true]), "selected in its collapsed section");
     assert!(ui.rows.select_next(true));
-    assert_eq!(shown(&ui), (vec![("r3".to_string(), "s1".to_string())], vec![true]), "Next row: its neighbour there, the section still collapsed");
-    assert!(ui.rows.select("r1"));
-    assert_eq!(shown(&ui), (vec![("r1".to_string(), String::new())], vec![true]), "another row selected: none of the section's is");
+    assert_eq!(shown(&ui), (vec![("r1".to_string(), String::new())], vec![true]), "Next row: the next row drawn, none of the section's");
 }
 ```
 
