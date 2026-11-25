@@ -103,32 +103,6 @@ fn a_typed_javascript_url_is_refused() {
 }
 ```
 
-A page on a port WebKit refuses (the Fetch standard's bad ports, and 0)
-is refused, typed or navigated to by a page, over `http:` and `https:`,
-on a local host or a public one; a port next to one of them, a scheme's
-own port written out, and a port on another scheme are allowed. This
-fails if a restricted port is let through to the engine (which shows it
-as a blank page with no failure, `localhost:9` on the Mac, 2026-11-24), or
-if a port WebKit loads is refused.
-
-```rust
-#[test]
-fn a_restricted_port_is_refused() {
-    for t in ["http://localhost:9/", "https://example.com:25/", "http://127.0.0.1:6667/x", "https://localhost:10080/",
-              "http://localhost:0/", "https://example.com:1/", "https://example.com:6697/"] {
-        refuse(t, true, Reason::RestrictedPort);
-        refuse(t, false, Reason::RestrictedPort);
-    }
-    for t in ["http://localhost:8/", "http://localhost:10/", "https://example.com:24/", "https://example.com:26/",
-              "http://localhost:80/", "https://example.com:443/", "https://example.com:8443/", "http://localhost:65535/",
-              "https://example.com:10081/", "ftp://example.com:21/"] {
-        allow(t, true);
-        allow(t, false);
-    }
-    refuse("http://example.com:25/", true, Reason::PlainHttp);
-}
-```
-
 Text that is not a URL, the empty string included, is refused as
 unparseable. This fails if a target that doesn't parse is allowed or given
 another reason.

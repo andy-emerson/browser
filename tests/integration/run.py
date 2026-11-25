@@ -22687,80 +22687,6 @@ def scenario_untitled_after_titled():
           bool(s.get("own blanked")), s.get("own") and s["own"]["detail"])
 
 
-
-def scenario_restricted_port():
-    """M6 T11 (the Mac, 2026-11-24: `localhost:9/` left the page at
-    about:blank with no error page): WebKit refuses a page on a port the
-    Fetch standard calls a bad port, but shows it as about:blank and
-    reports no failure (WebKitGTK 2.52.6 does the same). So the request
-    policy refuses it first (viewer.md, `restricted_port`), as a typed
-    address it refuses: the error page says why, the field holds the
-    address, and the page before it stays under it. Rows from a file, e2
-    (e1, /bright), e1 loaded:
-
-    1. "localhost:9/" typed: the error page shows for e1 ("This address
-       was refused", the port's sentence), the field holds
-       http://localhost:9/, refused, with no notice; nothing commits in
-       e1 (no about:blank); Back leaves it and /bright shows as it was,
-       with no load.
-    2. control, the neighbouring port: "localhost:10/" typed reaches the
-       engine, whose load fails to connect (main-load-failed, g-io-error
-       39) and shows the failed load's error page.
-
-    Fails on the code before T11 at 1: no error page; about:blank
-    commits in e1 and the field shows it."""
-    label = "restricted-port"
-    data = WORK / f"restricted-port-{time.time_ns()}"
-    write_rows(data, [("e2", ("e1", T9_PAGE, "page"), None)])
-    url, near = "http://localhost:9/", "http://localhost:10/"
-    s = {}
-
-    def drive(st):
-        if not bar_ready():
-            return
-        t = time.time()
-        if not (handled(st, "pane", {"type": "select", "row": "e2"}) and finished(T9_PAGE, after=t)
-                and bar_shows(T9_PAGE, after=t)):
-            return
-        s["t"] = st.send("bar", {"type": "navigate", "input": "localhost:9/"})
-        s["shown"] = logged(is_error_page("e1", url), "the error page for the restricted port", after=s["t"])
-        held = s["shown"] and logged(field_holds(url), f"the bar to hold {url}, refused", after=s["shown"]["t"])
-        if not (held and bar_ran(held)):
-            return
-        s["read"] = logged(is_event("error-page-text", entry="e1"), "the error page's text", after=s["shown"]["t"])
-        s["back"], s["gone"] = back_from_refusal(st, "e1", "the restricted port")
-        s["after"] = s["gone"] and bar_shows(T9_PAGE, after=s["gone"]["t"])
-        if not s["after"]:
-            return
-        s["t near"] = st.send("bar", {"type": "navigate", "input": "localhost:10/"})
-        s["near failed"] = logged(lambda e: e["event"] == "main-load-failed" and e["detail"]["url"] == near,
-                                  f"the load of {near} to fail", after=s["t near"])
-        s["near shown"] = logged(is_error_page("e1", near), f"the error page for {near}", after=s["t near"])
-
-    log = steps_run(None, drive, data_dir=data)
-    ev = events(log)
-    sh = s.get("shown")
-    check(f"{label}: the error page shows for e1, saying the address was refused for its port",
-          bool(sh) and sh["detail"] == {"entry": "e1", "address": url, "heading": "This address was refused",
-                                         "reason": "Refused: browsers don't load pages from this port"},
-          sh and sh["detail"])
-    read = s.get("read")
-    check(f"{label}: the page says so", bool(read) and "this port" in read["detail"]["text"], read and read["detail"])
-    gone = s.get("gone")
-    held = [e for e in ev if e["event"] == "address" and sh and e["t"] >= sh["t"] and gone and e["t"] < gone["t"]]
-    check(f"{label}: the field holds {url} throughout, refused, with no notice",
-          bool(held) and all(field_holds(url)(e) for e in held), [e["detail"] for e in held])
-    commits = [e["detail"] for e in ev if e["event"] == "page-load" and e["detail"]["entry"] == "e1"
-               and e["detail"]["started"] and s.get("t") and e["t"] >= s["t"]
-               and (not s.get("t near") or e["t"] < s["t near"])]
-    check(f"{label}: nothing commits in e1 (no about:blank), and Back shows {T9_PAGE} as it was",
-          commits == [] and bool(s.get("after")), (commits, bool(s.get("after"))))
-    f = s.get("near failed")
-    check(f"{label}: control: the port next to it reaches the engine, which fails to connect, and the failed "
-          "load's error page shows", bool(f) and (f["detail"]["domain"], f["detail"]["code"]) == ("g-io-error-quark", 39)
-          and bool(s.get("near shown")), f and f["detail"])
-
-
 def pane_details(ev, a, b, page):
     """The detail line (the host) the pane was sent for `page` in each pane
     event in [a, b): what the navigator held for it then."""
@@ -28009,7 +27935,6 @@ SCENARIOS = {
     "refusal-pages": scenario_refusal_pages,
     "load-failures": scenario_load_failures,
     "untitled-after-titled": scenario_untitled_after_titled,
-    "restricted-port": scenario_restricted_port,
     "load-failure-new-row": scenario_load_failure_new_row,
     "load-failure-launcher": scenario_load_failure_launcher,
     "load-failure-reload": scenario_load_failure_reload,

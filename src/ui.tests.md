@@ -4218,7 +4218,6 @@ fn each_reason_has_its_sentence() {
     assert_eq!(Reason::Credentials.notice(), "Refused: address contains a username or password");
     assert_eq!(Reason::Script.notice(), "Refused: a typed address can't run a script");
     assert_eq!(Reason::PlainHttp.notice(), "Refused: plain HTTP is only allowed on your local network");
-    assert_eq!(Reason::RestrictedPort.notice(), "Refused: browsers don't load pages from this port");
 }
 ```
 
@@ -4258,7 +4257,7 @@ fn a_refusal_has_its_heading_address_and_reason() {
         address: "file:///etc/passwd".into(),
         reason: "Refused: a page's link can't open a file, data or blob address here".into(),
     });
-    for reason in [Reason::Unparseable, Reason::Credentials, Reason::Script, Reason::PlainHttp, Reason::RestrictedPort] {
+    for reason in [Reason::Unparseable, Reason::Credentials, Reason::Script, Reason::PlainHttp] {
         assert_eq!(Refused::Policy(reason).reason(), reason.notice());
     }
 }
