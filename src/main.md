@@ -3240,7 +3240,7 @@ rebuilds it, D154), and ends when the page goes or is no longer a web
 page.
 
 ```rust
-const NOT_OPENED: &str = "This page couldn't be opened. Select its row to try again.";
+const NOT_OPENED: &str = "This page couldn't be opened. Select its lane to try again.";
 
 impl Browser {
     fn apply(&mut self) {

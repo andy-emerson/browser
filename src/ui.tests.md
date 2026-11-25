@@ -9120,16 +9120,16 @@ the list.
 fn the_panes_and_the_downloads_items_say_what_they_will_do() {
     let mut ui = sample_ui();
     let title = |ui: &Ui, c| items(ui, System::Mac)[&c].title;
-    assert_eq!(title(&ui, Command::ToggleRows), "Show Rows");
+    assert_eq!(title(&ui, Command::ToggleRows), "Show Sidebar");
     assert_eq!(title(&ui, Command::ShowDownloads), "Show Downloads");
     ui.toggle_pane();
     ui.downloads.toggle();
-    assert_eq!(title(&ui, Command::ToggleRows), "Hide Rows");
+    assert_eq!(title(&ui, Command::ToggleRows), "Hide Sidebar");
     assert_eq!(title(&ui, Command::ShowDownloads), "Hide Downloads");
-    assert_eq!(title(&ui, Command::NewRow), "New Row");
-    assert_eq!(title(&ui, Command::ReopenClosedRow), "Reopen Closed Row");
+    assert_eq!(title(&ui, Command::NewRow), "New Lane");
+    assert_eq!(title(&ui, Command::ReopenClosedRow), "Reopen Closed Lane");
     assert_eq!(title(&ui, Command::OpenAddress), "Open Address");
-    assert_eq!(title(&ui, Command::NextRow), "Next Row");
+    assert_eq!(title(&ui, Command::NextRow), "Next Lane");
 }
 ```
 
