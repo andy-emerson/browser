@@ -10029,7 +10029,20 @@ fn the_toggle_stars_the_shown_page_and_the_item_follows() {
     ui.bar(BarPage { folder: "~".into(), ..BarPage::default() }, false, "");
     assert!(!item(&ui).enabled, "greyed on a terminal");
     assert_eq!(ui.toggle_favorite(), None, "and does nothing there");
-    assert_eq!(ui.launcher(), LauncherState { favorites: Vec::new() });
+    assert_eq!(ui.launcher("zsh", "~"), LauncherState { favorites: Vec::new(), shell: "zsh".into(), folder: "~".into() });
+}
+```
+
+The launcher's Terminal card names the shell by its program's file name.
+This fails if the path is shown, or a bare name is lost.
+
+```rust
+#[test]
+fn a_shell_is_named_by_its_programs_file_name() {
+    assert_eq!(shell_shown("/bin/zsh"), "zsh");
+    assert_eq!(shell_shown("/usr/local/bin/fish"), "fish");
+    assert_eq!(shell_shown("bash"), "bash");
+    assert_eq!(shell_shown(""), "");
 }
 ```
 

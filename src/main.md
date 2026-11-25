@@ -3268,9 +3268,31 @@ impl Browser {
 ### The launcher
 
 The launcher (D118) is one of our own views (`wrapper::build_launcher`), not
-a web page: it loads only its bundled page, and nothing from the network. It
-holds the Terminal button; there is no address field in it, since the bar's
-takes the address (see `Running::focus`). Once its page is ready it is told
+a web page: it loads only its bundled page, and nothing from the network.
+There is no address field in it, since the bar's takes the address (see
+`Running::focus`), as Safari's Start Page leaves it to the bar.
+
+Its page (`assets/launcher/launcher.html`) is laid out as JupyterLab's
+launcher is: under a heading for each kind of thing, a grid of cards, one
+click each. **Start** holds the things it makes, Terminal now, naming the
+shell and the folder it starts in ("zsh in ~"); a kind added later is a card
+there, and none is shown before it is built. **Favorites** holds the starred
+pages (M6 T16), each a card that opens it in the launcher's place, with a
+small control to remove it; with none, a dashed outline says how one is
+added. Every card's face is a small picture of what it opens: Terminal's is
+a terminal, in the terminal's own colours, font and cursor; a favorite's is
+a page under a strip standing for the bar, with its site's initial (a
+site's icon is kept only while its page is open, D170, so an initial is
+what every favorite can show). Why this layout: the launcher is where
+anything starts, so the things to start come first and look like what they
+start, and a card's place doesn't depend on which kinds exist or how many
+favorites there are. The cards fill as many columns as the lane has room
+for, from a lane of a 600 px window to a wide screen's, in a column no
+wider than 1180 px; every card and remove control is a button, reached
+by Tab in the order seen and pressed by Enter. Greys only, and no
+favorite's order changes here (no dragging).
+
+Once its page is ready it is told
 to load the test hooks' navigation (`ready_once`, a test-hooks build's),
 which it must refuse (D7).
 Its `entry-opened` event names its kind, `launcher`.
@@ -4578,17 +4600,26 @@ impl Browser {
 }
 ```
 
-`push_launcher` sends one launcher the list (`ui::Ui::launcher`), which
-its page shows (`window.mako.favorites`, in
+`push_launcher` sends one launcher its state (`ui::Ui::launcher`), which
+its page shows (`window.mako.update`, in
 `assets/launcher/launcher.html`), and logs it (`launcher-state`, with the
-page's id and the list). It is strings only, so it always serializes.
+page's id, the list, the shell and the folder). The shell and the folder
+are the ones a terminal made now would have: the test hooks' shell where
+one is named (`test_shell`, its program), otherwise the default shell
+(`viewer::default_shell`), and the folder it starts in
+(`viewer::start_folder`, shown as the bar shows it). It is strings only,
+so it always serializes.
 
 ```rust
 impl Browser {
     fn push_launcher(&self, id: &str) {
         let Some(Running::Launcher(l)) = self.running.get(id) else { return };
-        let state = self.ui.launcher();
-        testlog::event!("launcher-state", { "entry": id, "favorites": state.favorites });
+        let program = test_shell().and_then(|p| p.split(' ').next().map(str::to_string)).unwrap_or_else(viewer::default_shell);
+        let folder = viewer::start_folder().map(|f| ui::folder_shown(&f, dirs::home_dir().as_deref())).unwrap_or_default();
+        let state = self.ui.launcher(&ui::shell_shown(&program), &folder);
+        testlog::event!("launcher-state", {
+            "entry": id, "favorites": state.favorites, "shell": state.shell, "folder": state.folder
+        });
         let json = serde_json::to_string(&state).expect("the launcher's state serializes");
         let _ = l.view.evaluate_script(&format!("window.mako && window.mako.update({json});"));
     }

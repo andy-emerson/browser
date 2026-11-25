@@ -1024,6 +1024,17 @@ pub fn start_folder() -> Option<std::path::PathBuf> {
 }
 ```
 
+`default_shell` is the program the default shell is: portable-pty's own
+choice, the one `new_default_prog` runs (`$SHELL` where it can be run,
+otherwise the user's entry in the password database). The launcher names
+it on its Terminal card (`main.md`, `push_launcher`).
+
+```rust
+pub fn default_shell() -> String {
+    CommandBuilder::new_default_prog().get_shell()
+}
+```
+
 The waiter thread owns the child and waits for it. It reports the end
 whenever it comes, even after the `Pty` has been dropped, and the thread
 lasts as long as the shell does.

@@ -26389,6 +26389,8 @@ def scenario_favorites():
     st_ = seen.get("state") or {}
     check(f"{label}: New's launcher is sent the list", (st_.get("detail") or {}).get("favorites") == [{"url": FAV_A, "title": "hist fava"}],
           st_.get("detail"))
+    check(f"{label}: ... with the shell for its Terminal card, and the folder it starts in, the home folder (~)",
+          bool((st_.get("detail") or {}).get("shell")) and (st_.get("detail") or {}).get("folder") == "~", st_.get("detail"))
     check(f"{label}: the star is greyed on the launcher, still there (D121)", star_state(seen.get("launcher star")) == "disabled",
           star_state(seen.get("launcher star")))
     check(f"{label}: a real click on the launcher's favorite asks to open it", bool(seen.get("open msg")))
