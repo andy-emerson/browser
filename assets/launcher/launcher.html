@@ -11,14 +11,26 @@
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--text);
   font: 14px/1.3 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, system-ui, sans-serif; user-select: none; }
-main { max-width: 560px; margin: 0 auto; padding: 48px 24px; }
-h1 { margin: 0 0 4px; font-size: 13px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
+/* The page scrolls inside main, so a long list of favorites can be read. */
+main { height: 100%; overflow-y: auto; max-width: 560px; margin: 0 auto; padding: 48px 24px; }
+h1, h2 { margin: 0 0 4px; font-size: 13px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
+h2 { margin-top: 32px; }
 p { margin: 0 0 16px; color: var(--muted); }
 .choices { display: flex; flex-wrap: wrap; gap: 8px; }
 button { display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 16px; border: 1px solid var(--line);
   border-radius: 8px; background: transparent; color: var(--text); font: inherit; cursor: pointer; }
 button:hover { background: var(--hover); }
 svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+/* The favorites (M6 T16): a plain list, each a title that opens it in
+   this place and a small remove control at its right. */
+#favorites { list-style: none; margin: 0; padding: 0; }
+#favorites li { display: flex; align-items: center; gap: 4px; border-bottom: 1px solid var(--line); }
+#favorites .open { flex: 1; min-width: 0; height: 36px; padding: 0 8px; border: 0; border-radius: 6px; text-align: left;
+  display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-decoration: underline;
+  text-decoration-color: var(--line); text-underline-offset: 3px; }
+#favorites .remove { flex: none; width: 28px; height: 28px; padding: 0; justify-content: center; border: 0; border-radius: 6px;
+  color: var(--muted); }
+#favorites .remove svg { width: 14px; height: 14px; }
 </style>
 </head>
 <body>
@@ -31,6 +43,9 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
       Terminal
     </button>
   </div>
+  <h2 id="favorites-heading">Favorites</h2>
+  <p id="favorites-empty">None yet: the star in the address field adds the page it shows.</p>
+  <ul id="favorites" aria-labelledby="favorites-heading"></ul>
 </main>
 <script>
 "use strict";
@@ -38,6 +53,47 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   const send = (msg) => window.ipc.postMessage(JSON.stringify(msg));
   // Choosing makes that thing in this row (D118): Rust replaces this view.
   document.getElementById("terminal").addEventListener("click", () => send({ type: "terminal" }));
+
+  // The favorites (M6 T16), as Rust sends them (`ui::LauncherState`):
+  // only shown, set as text, never trusted back. Each names its favorite
+  // by its address in what it sends; Rust acts only on one in its list.
+  const list = document.getElementById("favorites");
+  const icon = (d) => {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("aria-hidden", "true");
+    const path = document.createElementNS(ns, "path");
+    path.setAttribute("d", d);
+    svg.append(path);
+    return svg;
+  };
+  function show(favorites) {
+    document.getElementById("favorites-empty").hidden = favorites.length > 0;
+    list.replaceChildren(...favorites.map((f, i) => {
+      const name = f.title || f.url;
+      const open = document.createElement("button");
+      open.type = "button";
+      open.className = "open";
+      open.dataset.mako = `favorite-open-${i}`;
+      open.textContent = name;
+      open.title = f.url;
+      open.addEventListener("click", () => send({ type: "open-favorite", url: f.url }));
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "remove";
+      remove.dataset.mako = `favorite-remove-${i}`;
+      remove.setAttribute("aria-label", `Remove ${name} from Favorites`);
+      remove.title = "Remove from Favorites";
+      remove.append(icon("M6 6l12 12M18 6L6 18"));
+      remove.addEventListener("click", () => send({ type: "remove-favorite", url: f.url }));
+      const li = document.createElement("li");
+      li.append(open, remove);
+      return li;
+    }));
+  }
+  window.mako = { update(state) { show(state.favorites); } };
+
   // A drag from outside never reaches this page: the browser takes its drop
   // natively (wrapper::guard_drags; D118, D143). These keep a drag that
   // starts in the page itself from being dropped on it.

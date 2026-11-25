@@ -18,7 +18,9 @@ scenarios outside RUN_ALONE, is one process, as before.
 Exits non-zero if any check fails. Screenshots and crash logs go to the
 run's own artifacts folder, which the run prints: kept (moved to
 /tmp/mako-artifacts/<run>) if a check failed, removed if all passed. Set
-$MAKO_ARTIFACTS to choose the folder; it is then always kept. Callers need no lock: run it as it is, as many
+$MAKO_ARTIFACTS to choose the folder; it is then always kept. Set
+$MAKO_SHOTS_DIR to have the favorites scenario copy its shots of the star
+and the launcher's list there too (off by default). Callers need no lock: run it as it is, as many
 times at once as wanted, alongside builds and `cargo test`.
 
 The browser's test hooks (MAKO_TEST_SCRIPT, MAKO_EXIT_AFTER_MS and the rest) are
@@ -3285,25 +3287,37 @@ def read_nav(data):
     return parse_nav(f.read_text()) if f.exists() else None
 
 
-# The navigator file's version the browser writes. M5 part 2's T0b (D177,
-# rows of up to three pages) made it 4, a row's pages a list of
-# [[row.page]] tables, in order; before it, UB-P1's version 3 (the
-# launcher's own kind) in version 2's shape, a `left` page and an optional
-# `right` one. D177's text names the new version 3, which UB-P1 had
-# already taken: 4 is the tests' guess, for the Human to confirm. The
-# scenarios' own files are written in version 2 (write_rows), which the
-# browser reads too.
-NAV_VERSION = 4
+# The navigator file's version the browser writes. M6's T1 made it 5: the
+# list as items, each a loose row or a section with its rows, and the
+# selection, the focus and each row's split; version 4 (D177, rows of up to
+# three pages as [[row.page]] tables) and the versions before it are read
+# and converted. The scenarios' own files are written in version 2
+# (write_rows), which the browser reads too.
+NAV_VERSION = 5
+
+
+def nav_row_tables(nav):
+    """A parsed file's row tables, in the list's order: version 5's loose
+    rows and sections' rows, or an older file's [[row]] tables."""
+    if not isinstance(nav, dict):
+        return []
+    if nav.get("version") != NAV_VERSION:
+        return [r for r in nav.get("row", []) if isinstance(r, dict)]
+    out = []
+    for item in nav.get("item", []):
+        if isinstance(item, dict):
+            out += [item] if item.get("kind") == "row" else [r for r in item.get("row", []) if isinstance(r, dict)]
+    return out
 
 
 def nav_rows(nav):
-    """A parsed version-2, -3 or -4 file's rows as (row id, [page, ...]),
+    """A parsed version-2 to -5 file's rows as (row id, [page, ...]),
     first on the left; each page a dict with id, title, url and kind. None
     if `nav` is none of them."""
-    if not nav or nav.get("version") not in (2, 3, NAV_VERSION):
+    if not nav or nav.get("version") not in (2, 3, 4, NAV_VERSION):
         return None
-    if nav.get("version") == NAV_VERSION:
-        return [(r.get("id"), list(r.get("page") or [])) for r in nav.get("row", [])]
+    if nav.get("version") in (4, NAV_VERSION):
+        return [(r.get("id"), list(r.get("page") or [])) for r in nav_row_tables(nav)]
     return [(r.get("id"), [r["left"]] + ([r["right"]] if r.get("right") else [])) for r in nav.get("row", [])]
 
 
@@ -3316,12 +3330,12 @@ def saved_page(r, i):
 
 
 def nav_pages(nav):
-    """Every page in a parsed version-2, -3 or -4 file, in row order, first on the left."""
+    """Every page in a parsed version-2 to -5 file, in row order, first on the left."""
     return [p for _, pages in (nav_rows(nav) or []) for p in pages]
 
 
 def nav_shape(nav):
-    """A version-2, -3 or -4 file's rows as [(row id, [page id, ...])], or None."""
+    """A version-2 to -5 file's rows as [(row id, [page id, ...])], or None."""
     rows = nav_rows(nav)
     return None if rows is None else [(r, [p.get("id") for p in pages]) for r, pages in rows]
 
@@ -4840,15 +4854,16 @@ def latest_log(before):
 
 
 def scenario_navigator_writes():
-    """navigator.toml (version 4: rows of up to three pages, D177) is written when its text changes, and
+    """navigator.toml (version 5: the rows, sections, the selection, the
+    focus and the splits, M6 T1) is written when its text changes, and
     only then: after each structural action (a page moved into a row, a
     page moved out of it into a new row, a row moved, a page closed; the
     first two were pairing and unpairing before D179) the
     file holds the rows as they now are; selecting rows and clicking views,
-    which change only the selection and the focus, don't rewrite it; exit
-    with nothing pending doesn't either (that quitting writes what is
-    pending is page-changes'). Observed from outside, by the file's stat
-    and text."""
+    which change the selection and the focus, rewrite it too, and it then
+    holds them; exit with nothing pending doesn't (that quitting writes
+    what is pending is page-changes'). Observed from outside, by the
+    file's stat and text."""
     data = WORK / f"writes-{time.time_ns()}"
     f = data / "navigator.toml"
     states = FileStates(f)  # (wall time, stat, text) while the browser runs
@@ -4862,8 +4877,8 @@ def scenario_navigator_writes():
         # (watch_on): what the checks observe is that nothing is written in
         # them, and only a clock makes a span of quiet. After the selects,
         # real clicks on the right view of the selected pair, then (once it
-        # has the focus) its left view, which move the focus (D38) and
-        # change nothing in the file.
+        # has the focus) its left view, which move the focus (D38), which
+        # the file holds.
         states.start()
         wid = window_id()
         if not wid:
@@ -4958,9 +4973,15 @@ def scenario_navigator_writes():
           [p for t, p in clicks if clicked and t >= clicked["right"]][:2] == ["e3", "e1"], (clicks, clicked))
     check("writes: control: the clicks moved the focus (to e3, then to e1)", focus[:2] == ["e3", "e1"], focus)
 
-    # The claim, quiet part: selects and clicks don't rewrite the file.
+    # The claim: selects and clicks rewrite the file, which then holds the
+    # last selection and focus (e2, its left page e1).
     n = changes(t_select, t_unpair) if ok else None
-    check("selecting rows and clicking views doesn't rewrite navigator.toml", n == 0, f"{n} rewrites")
+    check("selecting rows and clicking views rewrites navigator.toml", n is not None and n >= 1, f"{n} rewrites")
+    texts = [x for tt, _, x in polls if ok and tt < t_unpair]
+    at_unpair = parse_nav(texts[-1]) if texts else None
+    check("after the selects and clicks, the file holds the selection and focus: e2, focused on e1",
+          at_unpair is not None and (at_unpair.get("selected"), at_unpair.get("focused")) == ("e2", "e1"),
+          at_unpair and (at_unpair.get("selected"), at_unpair.get("focused")))
     # The claim, structural part: each action rewrites the file, which then
     # holds the version the browser writes, with the rows as they now are.
     for label, t, want in [
@@ -7280,7 +7301,8 @@ def terminal_ready_address_field():
 
 def scenario_keys_terminal():
     """M5 part 2 T4 (D166): the terminal gets every key while it holds the
-    keyboard, the browser's reserved ones included. Ctrl+W deletes a word
+    keyboard, the browser's reserved ones included, but the way out
+    (Ctrl+Page Down and Up, G33: keys-way-out). Ctrl+W deletes a word
     in the shell (bash): "echo abc def", Ctrl+W, "X" prints "abc X". Then
     each of the browser's keys pressed in the terminal reaches it (its
     page sends the shell their bytes, logged as terminal-input, where
@@ -7337,6 +7359,123 @@ def scenario_keys_terminal():
           a is not None and not moved and not opened and not panes and not lists, (moved, opened, panes, len(lists)))
     check("keys in the terminal: the terminal still has the keyboard after them (a command typed runs)",
           "done-2" in (seen.get("done") or "").replace("echo done-$((1+1))", ""), (seen.get("done") or "")[-200:])
+
+
+def scenario_keys_way_out():
+    """M6 T7 (G33): Ctrl+Page Down is Next row and Ctrl+Page Up Previous
+    row from anywhere on Linux, a terminal included, and the view holding
+    the keyboard never gets them. Row e2 is page P, which takes every key
+    it sees; row e4 a terminal (bash). Each step's control shows first
+    that the view the key is pressed in holds the keyboard:
+
+    - in the terminal (typed text shows; Ctrl+Tab reaches it, logged as
+      its input, and is no command): Ctrl+Page Down is Next row, to P;
+    - in P (it reports Ctrl+R, which it takes): Ctrl+Page Up is Previous
+      row, back to the terminal; P never reports Page Up or Page Down;
+    - in the terminal again (Ctrl+Tab reaches it): Ctrl+Page Up is
+      Previous row, wrapping round to P;
+    - in the launcher made by Ctrl+T from P: Ctrl+Page Down is Next row,
+      wrapping round to P, and Ctrl+Page Up from P Previous row, back to
+      the launcher.
+
+    The terminal logs no input from the press of a way-out key until the
+    next press, or a second after the last (xterm.js sends Ctrl+Page Down's bytes, ESC [6;5~,
+    when it has the key). Fails on the code before T7: no command, and
+    the terminal takes both keys."""
+    reset_server_log()
+    data = WORK / f"keys-way-out-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", KEYS_P, "page"), None), ("e4", ("e3", "", "terminal"), None)])
+    seen = {"marks": {}, "out": []}
+
+    def arranged(pred, what, after):
+        return logged(lambda e: e["event"] == "arrange" and pred(e["detail"]), what, after=after)
+
+    def shows(row, page, what, after):
+        return arranged(lambda a: a["selected"] == row and a["focus"] == page, what, after)
+
+    def terminal_has_keys(label):
+        t = time.time()
+        seen["marks"][label] = t
+        xdo("key", "ctrl+Tab")
+        got = logged(is_event("terminal-input", entry="e3"), f"Ctrl+Tab to reach the terminal ({label})", after=t)
+        watch_on(t, 0.5)  # Ctrl+Tab's command, if it were one, logged by then
+        seen[label] = bool(got) and not [e for e in events(CURRENT["log"]) if e["event"] == "command" and e["t"] >= t]
+        return seen[label]
+
+    def way_out(label, keys, command):
+        t = time.time()
+        seen["marks"][label] = t
+        xdo("key", keys)
+        seen["out"].append(t)
+        return logged(is_command(command), f"{command} from {label}", after=t) and t
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(is_event("terminal-ready", entry="e3"), "the terminal ready")):
+            return
+        t = time.time()
+        xdo("mousemove", "--window", wid, "600", "450", "click", "1")
+        xdo("type", "--delay", "40", "echo zq9")  # --delay: input pacing, not a wait
+        if "echo zq9" not in (screen_until(st, lambda s: "echo zq9" in s, "the typed text in the terminal") or ""):
+            return
+        if not terminal_has_keys("terminal first"):
+            return
+        t = way_out("the terminal", "ctrl+Page_Down", "next-row")
+        seen["terminal_next"] = bool(t and shows("e2", "e1", "P shown", t))
+        if not (seen["terminal_next"] and logged(loaded("e1"), "P to load")):
+            return
+        t = time.time()
+        seen["marks"]["P ctrl+r"] = t
+        xdo("key", "ctrl+r")
+        seen["p_has_keys"] = bool(keys_reported("P", ["r"], t))
+        t = way_out("P", "ctrl+Page_Up", "previous-row")
+        seen["page_previous"] = bool(t and shows("e4", "e3", "the terminal shown", t))
+        if not (seen["page_previous"] and terminal_has_keys("terminal again")):
+            return
+        t = way_out("the terminal again", "ctrl+Page_Up", "previous-row")
+        seen["terminal_previous"] = bool(t and shows("e2", "e1", "P shown, wrapping round", t))
+        if not seen["terminal_previous"]:
+            return
+        t = time.time()
+        xdo("key", "ctrl+t")
+        made = logged(is_command("new-row"), "New row", after=t) and \
+            logged(lambda e: e["event"] == "entry-opened" and e["detail"]["kind"] == "launcher", "the launcher", after=t)
+        launcher = made and made["detail"]["entry"]
+        shown = launcher and arranged(lambda a: a["shown"] == [launcher] and a["focus"] == launcher, "the launcher shown", t)
+        if not (shown and logged(is_event("launcher-ready", entry=launcher), "the launcher ready", after=t)):
+            return
+        row = shown["detail"]["selected"]
+        t = way_out("the launcher", "ctrl+Page_Down", "next-row")
+        seen["launcher_next"] = bool(t and shows("e2", "e1", "P shown from the launcher, wrapping round", t))
+        if not seen["launcher_next"]:
+            return
+        t = way_out("P to the launcher", "ctrl+Page_Up", "previous-row")
+        seen["launcher_previous"] = bool(t and shows(row, launcher, "the launcher shown again", t))
+        watch_on(seen["out"][-1], 1.0)  # the last press's terminal input, if any, logged by then
+        seen["end"] = time.time()
+
+    log = steps_run(None, with_setup([("pane", {"type": "select", "row": "e4"})], drive), data_dir=data,
+                    extra={"MAKO_TEST_SHELL": BASH})
+    ev = events(log)
+    label = "keys, the way out"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen["marks"]))
+    check(f"{label}: control: the terminal had the keyboard, Ctrl+Tab its own (its input, no command), both times",
+          seen.get("terminal first") and seen.get("terminal again"), seen)
+    check(f"{label}: Ctrl+Page Down in a terminal is Next row", seen.get("terminal_next"), seen)
+    check(f"{label}: control: page P had the keyboard (it reported Ctrl+R)", seen.get("p_has_keys"), seen)
+    check(f"{label}: Ctrl+Page Up in a page that takes every key is Previous row", seen.get("page_previous"), seen)
+    check(f"{label}: Ctrl+Page Up in a terminal is Previous row", seen.get("terminal_previous"), seen)
+    check(f"{label}: in the launcher, Ctrl+Page Down is Next row, and Ctrl+Page Up back to it Previous row",
+          seen.get("launcher_next") and seen.get("launcher_previous"), seen)
+    presses = sorted(seen["marks"].values())
+    spans = [(t, min([p for p in presses if p > t] + [t + 1.0])) for t in seen["out"]]
+    inputs = [e["t"] for e in ev if e["event"] == "terminal-input" and e["detail"].get("entry") == "e3"
+              and any(a <= e["t"] < b for a, b in spans)]
+    check(f"{label}: the terminal never got a way-out key (no input logged from one until the next press)",
+          seen.get("end") is not None and not inputs, inputs)
+    p_keys = key_reports(server_log(), "P", min(seen["marks"].values(), default=None), seen.get("end"))
+    check(f"{label}: page P never saw Page Up or Page Down", seen.get("end") is not None
+          and not {"PageUp", "PageDown"} & set(p_keys), p_keys)
 
 
 BEHIND = "http://localhost:8080/behind"
@@ -9485,7 +9624,7 @@ def scenario_outside_drops():
     saved = (data / "navigator.toml").read_text() if (data / "navigator.toml").exists() else ""
     try:
         import tomllib
-        saved_rows = tomllib.loads(saved).get("row", [])
+        saved_rows = nav_row_tables(tomllib.loads(saved))
     except Exception as e:  # noqa: BLE001  (a damaged file is a failed check, below)
         saved_rows = [str(e)]
     saved_e8 = [saved_page(r, 0) for r in saved_rows if isinstance(r, dict) and r.get("id") == "e8"]
@@ -10496,7 +10635,7 @@ def scenario_pane_ui():
     want = [("pair-right", 'MovePage { page: "e5", row: "e2", at: 1 }', [("e2", "e1", "e5"), ("e4", "e3", None), ("e8", "e7", None)]),
             ("pair-left", 'MovePage { page: "e7", row: "e4", at: 0 }', [("e2", "e1", "e5"), ("e4", "e7", "e3")]),
             ("close", 'Close { page: "e3" }', [("e2", "e1", "e5"), ("e4", "e7", None)]),
-            ("move", 'Move { row: "e4", to: 0 }', [("e4", "e7", None), ("e2", "e1", "e5")]),
+            ("move", 'MoveTo { row: "e4", section: None, at: 0 }', [("e4", "e7", None), ("e2", "e1", "e5")]),
             ("new", "New", None),
             # A pill's click selects its row with the focus on its page
             # (D176, F14: M5 part 2's T1), so the message names the page.
@@ -10740,8 +10879,8 @@ def scenario_pane_ui_refresh():
     # sent earlier (settled), and the message checks would test GTK's lag.
     check("pane refresh: control: before A's release, the pane showed e8's placeholder below e2",
           seen["settled"].get("a") is True, (seen["settled"].get("a"), layout_of(R.get("a-held")), layout_of(R.get("a-settled"))))
-    check('pane refresh: A, dropped below e2 after a redraw, sends Move { row: "e8", to: 3 } (the current index)',
-          got == ['Move { row: "e8", to: 3 }'], got)
+    check('pane refresh: A, dropped below e2 after a redraw, sends MoveTo { row: "e8", section: None, at: 3 } (the current index)',
+          got == ['MoveTo { row: "e8", section: None, at: 3 }'], got)
     after = last_pane(ev, T.get("a-drop") or 0, T.get("b"))
     check("pane refresh: after A, e8 is last", after and [r[0] for r in pane_shape(after)] == ["e4", "e6", "e2", "e8"],
           after and pane_shape(after))
@@ -10771,21 +10910,25 @@ def scenario_pane_ui_refresh():
 
 
 def scenario_pane_folders():
-    """VP-PN19 (a bug): one order for the rows. A navigator.toml written by
-    hand (G15) interleaves a folder: e2 (top level), e4 (folder Work), e6
-    (top level). The pane shows the top level first, then each folder, so
-    e2, e6, Work: e4; the navigator must keep its rows in that same order,
-    since the pane works out a drop's place from the list. Pane open.
+    """VP-PN19 (a bug): one order for the rows. A version-2 navigator.toml
+    holds loose rows e2 and e6, then e4 and e8 in folder Work, which reads
+    as the section Work (M6 T1). The pane draws the list in the
+    navigator's order, the section's rows under its heading, and works out
+    a drop's place from it, so the two must agree. Pane open. (A file that
+    interleaves a folder is read with the section where its first row was,
+    `interleaved_folders_become_one_section_each_where_they_first_appear`
+    in ui.tests.md; the pane's drag between loose rows a section separates
+    is the drag into sections' task, M6.)
 
-    A. The pane is told the rows grouped: e2, e6, e4 (today: the file's
-       order, e2, e4, e6).
+    A. The pane is told the rows in that order, e2, e6, e4, e8, the last
+       two with the section's id and its name, Work.
     B. A real drag of e2's grip over the lower half of e6 shows e2 below
        e6 (control). Moved back to where it was pressed, its placeholder is
        back in its place, right above e6. Released there, nothing is sent
        (an order of the list that isn't the navigator's would send a move
        that changes nothing on the screen).
     C. Control: a fresh drag of e6's grip onto e2's upper half sends
-       Move { row: "e6", to: 0 }, and the pane shows e6, e2, e4.
+       MoveTo { row: "e6", section: None, at: 0 }, and the pane shows e6, e2, e4.
     D. New (a pane step) adds its row after the last top-level row, before
        the folder's: e6, e2, the new row, e4, e8 (today: at the very end).
     E. (T1 round 3) A real drag of e8's grip, the folder's second row, held
@@ -10799,7 +10942,7 @@ def scenario_pane_folders():
     data.mkdir(parents=True, exist_ok=True)
     q = json.dumps
     out = ["version = 2", ""]
-    for row, folder, page, path in [("e2", "", "e1", "pn19-a"), ("e4", "Work", "e3", "pn19-b"), ("e6", "", "e5", "pn19-c"),
+    for row, folder, page, path in [("e2", "", "e1", "pn19-a"), ("e6", "", "e5", "pn19-c"), ("e4", "Work", "e3", "pn19-b"),
                                     ("e8", "Work", "e7", "pn19-d")]:
         out += ["[[row]]", f"id = {q(row)}", f"folder = {q(folder)}", "",
                 "[row.left]", f"id = {q(page)}", 'title = ""', f"url = {q('http://localhost:8080/' + path)}",
@@ -10903,11 +11046,14 @@ def scenario_pane_folders():
     # A.
     first = next((e["detail"] for e in ev if e["event"] == "pane"), None)
     check("pane folders: control: the pane answered where its elements are", bool(R.get("start")), sorted(R))
-    check("pane folders: control: the pane was told the four rows, e4 and e8 in folder Work",
-          first and sorted(order(first)) == ["e2", "e4", "e6", "e8"]
-          and {r.get("id"): r.get("folder") for r in first.get("rows", [])} == {"e2": "", "e4": "Work", "e6": "", "e8": "Work"},
+    rows = (first or {}).get("rows", [])
+    work = {r.get("section") for r in rows if r.get("id") in ("e4", "e8")}
+    check("pane folders: control: the pane was told the four rows, e4 and e8 in one section named Work",
+          first and sorted(order(first)) == ["e2", "e4", "e6", "e8"] and len(work) == 1 and "" not in work
+          and [(s.get("name"), s.get("at"), s.get("collapsed")) for s in (first or {}).get("sections", [])] == [("Work", 2, False)]
+          and {r.get("section") for r in rows if r.get("id") in ("e2", "e6")} == {""},
           first)
-    check("pane folders: the rows of a file that interleaves a folder are kept top level first: e2, e6, e4, e8",
+    check("pane folders: the rows are told in the list's order: e2, e6, then the section's e4, e8",
           order(first) == ["e2", "e6", "e4", "e8"], order(first))
     # B.
     check("pane folders: control: dragging e2 over e6's lower half shows it below e6",
@@ -10918,8 +11064,8 @@ def scenario_pane_folders():
     check("pane folders: dropping e2 right above e6, where it already is, sends nothing", T.get("b") and got == [], got)
     # C.
     got = msgs(T.get("c"), T.get("d"))
-    check('pane folders: control: dragging e6 onto e2\'s upper half sends Move { row: "e6", to: 0 }',
-          T.get("c") and got == ['Move { row: "e6", to: 0 }'], got)
+    check('pane folders: control: dragging e6 onto e2\'s upper half sends MoveTo { row: "e6", section: None, at: 0 }',
+          T.get("c") and got == ['MoveTo { row: "e6", section: None, at: 0 }'], got)
     after_c = last_pane(ev, T.get("c") or 0, T.get("d"))
     check("pane folders: control: after it, the pane shows e6, e2, e4, e8", order(after_c) == ["e6", "e2", "e4", "e8"],
           order(after_c))
@@ -10931,13 +11077,572 @@ def scenario_pane_folders():
     # E.
     check("pane folders: e8 held on the top band of e4, the folder's first row, previews the row at the folder's top: "
           "below the folder's heading and above e4 (T1 round 3)", folder_top(R.get("e-held"), "Work", "e4"),
-          ((R.get("e-held") or {}).get("heading Work"), layout_of(R.get("e-held"))))
+          ([k for k in (R.get("e-held") or {}) if k and k.startswith("head ")], layout_of(R.get("e-held"))))
     check("pane folders: ... and after Escape nothing is sent, and no preview is left",
           T.get("e") is not None and msgs(T.get("e"), None) == [] and R.get("e-after") is not None
           and not preview_shown(R.get("e-after")), (msgs(T.get("e"), None), preview_shown(R.get("e-after"))))
     nav = nav_shape(read_nav(data))
     check("pane folders: navigator.toml holds the rows in the same order", nav and [r for r, _ in nav] == o,
           (nav, o))
+
+
+# M6 T4 and T5 (the Human's ruling of 2026-11-24): the sidebar's sections,
+# collapsible and named, made, renamed and deleted in the pane, and the
+# drag into and out of them. A section is its header (`head SECTION`: a
+# chevron, its name, `name SECTION`, and a ✕, `delete SECTION`), its rows
+# indented under it, and its end (`end SECTION`, an empty section's hint);
+# the field a name is edited in is `edit SECTION`, and "+ Section" is
+# `new-section`. pane-drag logs a header as "§SECTION" ("§e22+" collapsed,
+# "*§e22+" the target of a drop into it), a row in a section indented by
+# two spaces, and an empty section's hint as "  (empty)".
+
+
+def write_items(data, items):
+    """Writes a version-5 navigator.toml into `data`: `items` is a list of
+    ("row", row id, [(page id, url)]) and ("section", id, name, collapsed,
+    [(row id, [(page id, url)])]), every page a web page."""
+    data.mkdir(parents=True, exist_ok=True)
+    q = json.dumps
+
+    def pages(prefix, ps):
+        out = []
+        for pid, url in ps:
+            out += [f"[[{prefix}.page]]", f"id = {q(pid)}", 'title = ""', f"url = {q(url)}", 'kind = "page"', ""]
+        return out
+    out = ["version = 5", ""]
+    for item in items:
+        if item[0] == "row":
+            out += ["[[item]]", 'kind = "row"', f"id = {q(item[1])}", ""] + pages("item", item[2])
+        else:
+            _, sid, name, collapsed, rows = item
+            out += ["[[item]]", 'kind = "section"', f"id = {q(sid)}", f"name = {q(name)}",
+                    f"collapsed = {'true' if collapsed else 'false'}", ""]
+            for rid, ps in rows:
+                out += ["[[item.row]]", f"id = {q(rid)}", ""] + pages("item.row", ps)
+    (data / "navigator.toml").write_text("\n".join(out))
+
+
+def nav_items(nav):
+    """A parsed version-5 file's items as [("row", id) or ("section", id,
+    name, collapsed, [row id, ...])], or None."""
+    if not isinstance(nav, dict) or nav.get("version") != NAV_VERSION:
+        return None
+    out = []
+    for i in nav.get("item", []):
+        if i.get("kind") == "row":
+            out.append(("row", i.get("id")))
+        else:
+            out.append(("section", i.get("id"), i.get("name"), i.get("collapsed", False), [r.get("id") for r in i.get("row", [])]))
+    return out
+
+
+def pane_items_shape(detail):
+    """A `pane` event's list as items, as nav_items gives them (its rows'
+    sections and its sections' `at` put together)."""
+    if not detail:
+        return None
+    rows, out = detail.get("rows", []), []
+    secs = list(detail.get("sections", []))
+    i = 0
+    while i <= len(rows):
+        while secs and secs[0].get("at") == i:
+            s = secs.pop(0)
+            mine = []
+            while i < len(rows) and rows[i].get("section") == s.get("id"):
+                mine.append(rows[i].get("id"))
+                i += 1
+            out.append(("section", s.get("id"), s.get("name"), s.get("collapsed"), mine))
+        if i < len(rows):
+            out.append(("row", rows[i].get("id")))
+        i += 1
+    return out
+
+
+SECTIONS_START = ["e2:e1", "§e20", "  e4:e3|e5", "  e6:e7", "e8:e9", "§e21", "  (empty)", "§e22+"]
+# Work's only lane, e6, dragged out just below it (e4 left out of the state).
+SECTIONS_SOLO_OUT = ["e2:e1", "§e20", "*e6:e7", "e8:e9", "§e21", "  (empty)", "§e22+"]
+
+
+def scenario_pane_sections():
+    """M6 T4/T5: sections in the pane, and the drag into and out of them.
+    navigator.toml (version 5) holds the loose row e2: e1, the section
+    Work (e20: e4: e3 | e5, e6: e7), the loose row e8: e9, the empty
+    section Empty (e21) and the collapsed section Later (e22: e10: e11);
+    the pane open.
+
+    In the page (pane-drag, the pointer's own events; nothing sent goes on
+    to Rust):
+    A. The list as drawn: e2, Work's header and its two rows indented,
+       e8, Empty's header and its hint, Later's header alone, collapsed.
+    B. The rule (window.mako.crossing): a short line (an open section's
+       header or end) is passed BAND past the midpoint of the placeholder's
+       move, either way; a collapsed header is dropped into within q of
+       the placeholder's edge, its place kept, and left 2 * BAND back or
+       past the header; a section passes a whole item by the short line's
+       rule.
+    C. Drags, each sought 1 px at a time until the list shows it, then a
+       still move (nothing changes) and the release, which sends exactly
+       what is shown: e8's grip up to Work's end (move-to e20 at 2); e6's
+       grip down out of Work, just after it (move-to the list at 2), and
+       back in within the dead band (8 px, nothing changes), and out
+       again; e2's grip into the empty section (move-to e21 at 0); e2's
+       grip onto Later's header, which is marked and stays collapsed
+       (move-to e22 at 1, its end); pill e5 out of its pair into a new row
+       in Work (move-out-to e20 at 1), and into Empty (move-out-to e21 at
+       0); pill e3 out of Work to a new loose row after it (move-out-to
+       the list at 2); Work by its header down past e8, its rows with it
+       (move-section at 2), and Later up to the top (move-section at 0);
+       Escape over Later's header sends nothing.
+    D. The header: a click collapses it (collapse-section); its ✕ deletes
+       it, and only that (delete-section); "+ Section" sends new-section;
+       with the keyboard on a header, Enter collapses it and F2 renames:
+       the field holds the name, all of it selected, with the keyboard;
+       typing and Enter send rename-section with what was typed; Escape,
+       or a name of spaces, sends nothing and leaves the name; a
+       double-click's two clicks collapse and open again and its second
+       begins the rename.
+
+    With the real mouse and keyboard (xdotool; Rust applies each):
+    E. e2's grip dragged onto Empty (screenshot held there): e2 in
+       Empty. Pill e5 dragged onto Later's collapsed header: a new row
+       of e5 at Later's end, Later still collapsed. e6's grip dragged to
+       just above Work's header: e6 loose, before Work.
+    F. Empty's ✕ (hovered, then clicked): Empty gone, e2 loose in its
+       place. "+ Section": a section named New Section at the top, its
+       name's field shown with the keyboard and all of it selected
+       (screenshot); "Reading" typed and Return: renamed Reading. A
+       double-click on its name, "Nope" typed and Escape: still Reading.
+       A click on Work's header: Work collapsed (screenshot).
+    G. navigator.toml holds that list, and a relaunch shows it: Work
+       collapsed, Reading, Later collapsed with e5's row at its end."""
+    reset_server_log()
+    data = WORK / f"sections-{time.time_ns()}"
+    u = lambda n: f"http://localhost:8080/bright?n={n}"
+    write_items(data, [("row", "e2", [("e1", u(1))]),
+                       ("section", "e20", "Work", False, [("e4", [("e3", u(3)), ("e5", u(5))]), ("e6", [("e7", u(7))])]),
+                       ("row", "e8", [("e9", u(9))]),
+                       ("section", "e21", "Empty", False, []),
+                       ("section", "e22", "Later", True, [("e10", [("e11", u(11))])])])
+    seen = {"rects": {}, "t": {}}
+    PANE_AREA = (PANE_AT[0], PANE_AT[1], 300, 756)
+
+    def g(y, alone=True, above=None, below=None, top=100, bottom=144, **kw):
+        return {"x": 100, "y": y, "top": top, "bottom": bottom, "alone": alone, "above": above, "below": below, **kw}
+    short10, short30, into = {"short": True, "h": 10}, {"short": True, "h": 30}, {"into": True}
+    RULE = [("a short line above (h 10) is passed BAND past the midpoint of the move: 122 - 6 - 4 = 112", g(111.9, above=short10), {"to": "pass-above"}),
+            ("... not before", g(112.1, above=short10), None),
+            ("a short line below (h 30): 122 + 16 + 4 = 142", g(142.1, below=short30), {"to": "pass-below"}),
+            ("... not before", g(141.9, below=short30), None),
+            ("a collapsed header above: dropped into within q of the placeholder's top", g(110.9, above=into), {"to": "into-above"}),
+            ("... not before", g(111.1, above=into), None),
+            ("a collapsed header below: dropped into within q of the placeholder's bottom", g(133.1, below=into), {"to": "into-below"}),
+            ("... not before", g(132.9, below=into), None)]
+    held_below = {"alone": False, "into": "below", "htop": 146, "hbottom": 176, "q": 11}
+    held_above = {"alone": False, "into": "above", "htop": 68, "hbottom": 98, "q": 11}
+    RULE += [("into a header below: back to the placeholder 2 * BAND back past where it entered (133 - 8 = 125)", g(124.9, **held_below), {"to": "out"}),
+             ("... not before", g(125.1, **held_below), None),
+             ("... past the header below it, below the header (its bottom, 176)", g(176.1, **held_below), {"to": "pass-below"}),
+             ("... not before: on the header, it is the target", g(175.9, **held_below), None),
+             ("into a header above: back 2 * BAND past where it entered (111 + 8 = 119)", g(119.1, **held_above), {"to": "out"}),
+             ("... not before", g(118.9, **held_above), None),
+             ("... past the header above it (its top, 68), above the header", g(67.9, **held_above), {"to": "pass-above"}),
+             ("... not before", g(68.1, **held_above), None),
+             ("a section's lines (100 to 200, middle 150) pass an item above (h 44) BAND past the move's midpoint: 150 - 23 - 4 = 123",
+              g(122.9, alone=False, bottom=200, item=True, above={"h": 44}), {"to": "pass-above"}),
+             ("... not before", g(123.1, alone=False, bottom=200, item=True, above={"h": 44}), None),
+             ("... and an item below (a section, h 120): 150 + 61 + 4 = 215", g(215.1, alone=False, bottom=200, item=True, below={"h": 120}),
+              {"to": "pass-below"}),
+             ("... not before", g(214.9, alone=False, bottom=200, item=True, below={"h": 120}), None)]
+
+    def seek(start, rows, dy, extra=None):
+        """A drag from `start` sought `dy` px a step until the list is drawn
+        as `rows`, then a still move, then `extra` ops, then the release."""
+        return {"ops": [["press", start], ["move", {"from": "here", "dx": 0, "dy": 6 if dy > 0 else -6}],
+                        ["seek", rows, [0, dy], 400], ["move", "here"], *(extra or []), ["release", "here"]]}
+    e8_in = ["e2:e1", "§e20", "  e4:e3|e5", "  e6:e7", "  *e8:e9", "§e21", "  (empty)", "§e22+"]
+    e6_out = ["e2:e1", "§e20", "  e4:e3|e5", "*e6:e7", "e8:e9", "§e21", "  (empty)", "§e22+"]
+    e6_home = ["e2:e1", "§e20", "  e4:e3|e5", "  *e6:e7", "e8:e9", "§e21", "  (empty)", "§e22+"]
+    e2_empty = ["§e20", "  e4:e3|e5", "  e6:e7", "e8:e9", "§e21", "  *e2:e1", "§e22+"]
+    e2_later = ["§e20", "  e4:e3|e5", "  e6:e7", "e8:e9", "§e21", "  (empty)", "*§e22+"]
+    e5_work = ["e2:e1", "§e20", "  e4:e3", "  new:*e5", "  e6:e7", "e8:e9", "§e21", "  (empty)", "§e22+"]
+    e5_empty = ["e2:e1", "§e20", "  e4:e3", "  e6:e7", "e8:e9", "§e21", "  new:*e5", "§e22+"]
+    e3_after = ["e2:e1", "§e20", "  e4:e5", "  e6:e7", "new:*e3", "e8:e9", "§e21", "  (empty)", "§e22+"]
+    DRAGS = {
+        "rest": {"ops": [["escape"]]},
+        "e8-in": seek(on("grip e8"), e8_in, -1),
+        "e6-out": seek(on("grip e6"), e6_out, 1, [["move", {"from": "here", "dx": 0, "dy": -3}], ["move", {"from": "here", "dx": 0, "dy": 3}]]),
+        "e6-back": {"ops": [["press", on("grip e6")], ["move", {"from": "here", "dx": 0, "dy": 6}], ["seek", e6_out, [0, 1], 400],
+                            ["seek", e6_home, [0, -1], 30], ["escape"], ["release", "here"]]},
+        "e2-empty": seek(on("grip e2"), e2_empty, 1),
+        "e2-later": seek(on("grip e2"), e2_later, 1),
+        "e5-work": seek(on("pill e5"), e5_work, 1),
+        "e5-empty": seek(on("pill e5"), e5_empty, 1),
+        "e3-after": seek(on("pill e3"), e3_after, 1),
+        "work-down": seek(on("head e20", 0.6), ["e2:e1", "e8:e9", "*§e20", "  e4:e3|e5", "  e6:e7", "§e21", "  (empty)", "§e22+"], 1),
+        "later-top": seek(on("head e22", 0.6), ["*§e22+", "e2:e1", "§e20", "  e4:e3|e5", "  e6:e7", "e8:e9", "§e21", "  (empty)"], -1),
+        "later-escape": {"ops": [["press", on("grip e8")], ["move", {"from": "here", "dx": 0, "dy": 6}],
+                                 ["seek", ["e2:e1", "§e20", "  e4:e3|e5", "  e6:e7", "§e21", "  (empty)", "*§e22+"], [0, 1], 400],
+                                 ["escape"], ["release", "here"]]},
+        # D.
+        "click-head": {"ops": [["click", on("head e20", 0.6, 0.5)]]},
+        "click-delete": {"ops": [["click", on("delete e20")]]},
+        "click-new": {"ops": [["click", on("new-section")]]},
+        "keys": {"ops": [["focus", on("head e20", 0.6)], ["key", "Enter"], ["key", "F2"], ["type", "Play"], ["key", "Enter"]]},
+        "escape-rename": {"ops": [["focus", on("head e20", 0.6)], ["key", "F2"], ["type", "Nope"], ["key", "Escape"]]},
+        "blank-rename": {"ops": [["focus", on("head e20", 0.6)], ["key", "F2"], ["type", "   "], ["key", "Enter"]]},
+        "double": {"ops": [["click", on("name e20", 0.3)], ["click", on("name e20", 0.3), 2]]},
+        # Last, the pane as Rust's state draws it, the field closed.
+        "reset": {"ops": [["escape"]]},
+    }
+
+    def drive(st):
+        wid = window_id()
+        if not wid or not logged(lambda e: e["event"] == "pane-message" and e["detail"]["message"] == "Ready",
+                                 "the pane to be ready"):
+            return
+        xdo("mousemove", "--window", wid, "700", "600")
+        bo = window_origin(wid)
+        # Rust's state now, and states made from it, given the pane mid-run
+        # as Rust's pushes (each a redraw).
+        state = last_pane(events(CURRENT.get("log")), 0) or {}
+        import copy as _copy
+
+        def variant(change):
+            v = _copy.deepcopy(state)
+            change(v)
+            return v
+
+        def renamed(v):
+            for sec in v.get("sections", []):
+                sec["name"] += "!"
+
+        def collapse_work(v):
+            next(sec for sec in v["sections"] if sec["id"] == "e20")["collapsed"] = True
+
+        def with_new(v):
+            v["sections"].insert(0, {"id": "e99", "name": "New Section", "collapsed": False, "at": 0})
+
+        def solo(v):
+            i = next(k for k, row in enumerate(v["rows"]) if row["id"] == "e4")
+            del v["rows"][i]
+            for sec in v["sections"]:
+                if sec["at"] > i:
+                    sec["at"] -= 1
+        FIXES = {
+            "rename-redraw": {"ops": [["focus", on("head e20", 0.6)], ["key", "F2"], ["type", "Pl"], ["update", state],
+                                      ["type", "ay"], ["key", "Enter"]]},
+            "held-lost": {"ops": [["press", on("pill e1")], ["update", variant(renamed)], ["lose", on("pill e1")]]},
+            "held-blur": {"ops": [["press", on("pill e1")], ["update", variant(renamed)], ["blur"]]},
+            "double-stale": {"ops": [["click", on("name e20", 0.3)], ["press", on("name e20", 0.3)], ["update", variant(collapse_work)],
+                                     ["release", on("name e20", 0.3)]]},
+            "edit-held": {"ops": [["press", on("pill e1")], ["edit", "e99"], ["update", variant(with_new)], ["lose", on("pill e1")]]},
+            "strip": {"ops": [["focus", on("head e20", 0.6)], ["key", "F2"], ["type", "a\tb\n"], ["key", "Enter"]]},
+            "click-away": {"ops": [["focus", on("head e20", 0.6)], ["key", "F2"], ["type", "Zed"], ["press", on("grip e2")],
+                                   ["release", on("grip e2")]]},
+            "solo-out": {"ops": [["update", variant(solo)], ["press", on("grip e6")], ["move", {"from": "here", "dx": 0, "dy": 6}],
+                                 ["seek", SECTIONS_SOLO_OUT, [0, 1], 400], ["escape"], ["release", "here"]]},
+            "reset-again": {"ops": [["escape"]]},
+        }
+        seen["fix-state"] = bool(state.get("sections"))
+        answer = pane_drag(st, "sections", [{"rule": [c for _, c, _ in RULE]}, *DRAGS.values(), *FIXES.values()])
+        seen["drags"] = dict(zip(["rule", *DRAGS, *FIXES], (answer or {}).get("runs", []))) if answer else None
+        seen["answer"] = answer
+
+        def rects(label):
+            t = st.send("pane-rects", label)
+            hit = logged(lambda e: e["event"] == "pane-rects" and e["detail"]["label"] == label,
+                         f"the pane's answer {label}", after=t)
+            seen["rects"][label] = pane_items([hit], label) if hit else None
+            if hit:
+                seen.setdefault("raw", {})[label] = hit["detail"]["items"]
+            return seen["rects"][label]
+
+        def at(label, name, fx=0.5, fy=0.5):
+            return pane_point(seen["rects"], bo, label, name, fx, fy)
+
+        def glide(p, q, steps=12):
+            for i in range(1, steps + 1):
+                xdo("mousemove", str(p[0] + (q[0] - p[0]) * i // steps), str(p[1] + (q[1] - p[1]) * i // steps))
+
+        def settled_on(label, p, ok):
+            def mark():
+                XCONN.drain()
+                return XCONN.drawn_count
+            return settled(rects, label, p, ok, mark, lambda since: drawn_after(PANE_AREA, f"the pane redrawn for {label}", since))
+
+        def message_after(t, what):
+            msg = logged(lambda e: e["event"] == "pane-message" and e["detail"]["message"] != "Ready", what, after=t)
+            if msg:
+                logged(lambda e: e["event"] == "pane", f"the pane's state after {what}", after=msg["t"])
+            return msg
+
+        def real_drag(key, start_label, start, end, ok, shot=None):
+            """A held drag from `start` to `end` (screen points), settled on
+            `ok` there, a screenshot `shot`, and its release; the message it
+            sent kept as `key`."""
+            if not (start and end):
+                return
+            t = time.time()
+            began = pane_press(*start, [(start[0], start[1] + (4 if end[1] > start[1] else -4) * i) for i in range(1, 4)])
+            glide((start[0], start[1] + (12 if end[1] > start[1] else -12)), end)
+            seen["held-" + key] = settled_on("held-" + key, end, ok)
+            if shot:
+                # Drawn on the screen, not only in the page: a pixel's
+                # move in place, and its drawing waited for.
+                XCONN.drain()
+                since = XCONN.drawn_count
+                xdo("mousemove", str(end[0] + 1), str(end[1]))
+                drawn_after(PANE_AREA, f"the held drag {key} drawn", since)
+                screenshot(shot)
+            pane_release(began)
+            seen["t"][key] = t
+            m = message_after(t, f"the drop {key}")
+            seen[key] = m["detail"]["message"] if m else None
+
+        if not rects("start"):
+            return
+        # The pointer on Work's header (its hover, its ✕ shown), once that is drawn.
+        wh = at("start", "head e20", 0.6, 0.5)
+        if wh:
+            XCONN.drain()
+            since = XCONN.drawn_count
+            xdo("mousemove", str(wh[0]), str(wh[1]))
+            drawn_after(PANE_AREA, "the hovered header drawn", since)
+        screenshot("sections-open")
+        xdo("mousemove", "700", "600")
+        # E.
+        # Empty's header as drawn before the drag: with e2 out of the top
+        # and its placeholder in Empty, the placeholder is under it.
+        real_drag("e2-empty", "start", at("start", "grip e2"), at("start", "head e21"),
+                  lambda r: bool(preview_box(r)) and bool((r or {}).get("head e21"))
+                  and 0 <= preview_box(r)[1] - sum(r["head e21"][0][1::2]) < 6 and preview_box(r)[0] >= 15,
+                  shot="sections-drag")
+        rects("e1")
+        # The header as drawn while e5 is a new row above it, 46 px lower.
+        real_drag("e5-later", "e1", at("e1", "pill e5"), at("e1", "head e22", 0.5, 2.0),
+                  lambda r: bool(r) and not preview_shown(r) and shown_in_pane(r, "copy e5"))
+        rects("e2")
+        real_drag("e6-top", "e2", at("e2", "grip e6"), at("e2", "head e20", 0.5, 0.1),
+                  lambda r: bool(preview_box(r)) and bool((r or {}).get("head e20"))
+                  and preview_box(r)[1] + preview_box(r)[3] <= r["head e20"][0][1] + 1 and preview_box(r)[0] < 15)
+        # F.
+        rects("f")
+        h, d = at("f", "head e21", 0.5, 0.5), at("f", "delete e21")
+        if h and d:
+            xdo("mousemove", str(h[0]), str(h[1]))
+            xdo("mousemove", str(d[0]), str(d[1]))
+            seen["t"]["delete"] = time.time()
+            xdo("click", "1")
+            m = message_after(seen["t"]["delete"], "the delete")
+            seen["delete"] = m["detail"]["message"] if m else None
+        rects("f2")
+        n = at("f2", "new-section")
+        if n:
+            seen["t"]["new"] = time.time()
+            xdo("mousemove", str(n[0]), str(n[1]))
+            xdo("click", "1")
+            m = message_after(seen["t"]["new"], "the new section")
+            seen["new"] = m["detail"]["message"] if m else None
+            # The field, once the pane has been told to edit.
+            wait_until(lambda: any(k and k.startswith("edit ") for k in (rects("editing") or {})), "the new section's field")
+            seen["edit-raw"] = next((i for i in (seen.get("raw", {}).get("editing") or []) if str(i.get("mako", "")).startswith("edit ")), None)
+            screenshot("sections-rename")
+            seen["t"]["typed"] = time.time()
+            xdo("type", "--delay", "40", "Reading")
+            xdo("key", "Return")
+            m = message_after(seen["t"]["typed"], "the rename")
+            seen["rename"] = m["detail"]["message"] if m else None
+        rects("f3")
+        new_id = next((k.split(" ", 1)[1] for k in (seen["rects"].get("f3") or {}) if k and k.startswith("name ")
+                       and k.split(" ", 1)[1] not in ("e20", "e22")), None)
+        seen["new_id"] = new_id
+        nm = new_id and at("f3", f"name {new_id}", 0.3)
+        if nm:
+            seen["t"]["nope"] = time.time()
+            xdo("mousemove", str(nm[0]), str(nm[1]))
+            xdo("click", "--repeat", "2", "--delay", "80", "1")
+            wait_until(lambda: any(k and k.startswith("edit ") for k in (rects("nope-editing") or {})), "the rename's field")
+            xdo("type", "--delay", "40", "Nope")
+            xdo("key", "Escape")
+            watch_on(time.time(), 1.0)
+            rects("nope-after")
+            seen["t"]["nope-end"] = time.time()
+        wh = at("f3", "head e20", 0.6, 0.5)
+        if wh:
+            seen["t"]["collapse"] = time.time()
+            xdo("mousemove", str(wh[0]), str(wh[1]))
+            xdo("click", "1")
+            m = message_after(seen["t"]["collapse"], "the collapse")
+            seen["collapse"] = m["detail"]["message"] if m else None
+            xdo("mousemove", "700", "600")
+            rects("end")
+            screenshot("sections-collapsed")
+        seen["t"]["end"] = time.time()
+
+    log = steps_run(None, with_setup([("bar", {"type": "toggle-pane"})], drive), data_dir=data)
+    ev = events(log)
+    D, R, T = seen.get("drags") or {}, seen["rects"], seen["t"]
+
+    def run_rows(name, i=-1):
+        ops = (D.get(name) or {}).get("ops") or []
+        return ops[i]["rows"] if ops else None
+
+    def run_sent(name):
+        return [m for o in (D.get(name) or {}).get("ops") or [] for m in o.get("sent", [])]
+
+    def found(name):
+        return any(o.get("found") for o in (D.get(name) or {}).get("ops") or [])
+
+    def errors(name):
+        return [e for o in (D.get(name) or {}).get("ops") or [] for e in o.get("errors", [])]
+
+    check("pane sections: control: the pane-drag step answered", bool(D), seen.get("answer"))
+    # A.
+    check("pane sections: A. drawn: e2, Work's header and its rows indented, e8, Empty's header and its hint, Later collapsed",
+          run_rows("rest") == SECTIONS_START, run_rows("rest"))
+    # B.
+    for (what, _, want), got in zip(RULE, (D.get("rule") or {}).get("rule") or [None] * len(RULE)):
+        check(f"pane sections: B. the rule: {what}", got == want, got)
+    # C.
+    def drop(name, rows, msg, also=None):
+        ops = (D.get(name) or {}).get("ops") or []
+        still = len(ops) >= 4 and ops[3]["rows"] == rows
+        check(f"pane sections: C. {name}: the list shows it, and a still move keeps it", found(name) and still,
+              [o.get("rows") for o in ops[2:4]])
+        check(f"pane sections: C. {name}: released, it sends {msg}", run_sent(name) == [msg], (run_sent(name), errors(name)))
+    drop("e8-in", e8_in, {"type": "move-to", "row": "e8", "section": "e20", "at": 2})
+    drop("e6-out", e6_out, {"type": "move-to", "row": "e6", "at": 2})
+    ops = (D.get("e6-out") or {}).get("ops") or []
+    check("pane sections: C. e6-out: 3 px back up and down again, within the 8 px dead band, changes nothing",
+          len(ops) >= 6 and ops[4]["rows"] == e6_out and ops[5]["rows"] == e6_out, [o.get("rows") for o in ops[4:6]])
+    check("pane sections: C. e6 out of Work and back up into it: its place again, and Escape sends nothing",
+          found("e6-back") and run_rows("e6-back", 3) == e6_home and run_sent("e6-back") == [],
+          (run_rows("e6-back", 3), run_sent("e6-back")))
+    drop("e2-empty", e2_empty, {"type": "move-to", "row": "e2", "section": "e21", "at": 0})
+    drop("e2-later", e2_later, {"type": "move-to", "row": "e2", "section": "e22", "at": 1})
+    drop("e5-work", e5_work, {"type": "move-out-to", "page": "e5", "section": "e20", "at": 1})
+    drop("e5-empty", e5_empty, {"type": "move-out-to", "page": "e5", "section": "e21", "at": 0})
+    drop("e3-after", e3_after, {"type": "move-out-to", "page": "e3", "at": 2})
+    drop("work-down", ["e2:e1", "e8:e9", "*§e20", "  e4:e3|e5", "  e6:e7", "§e21", "  (empty)", "§e22+"],
+         {"type": "move-section", "section": "e20", "at": 2})
+    drop("later-top", ["*§e22+", "e2:e1", "§e20", "  e4:e3|e5", "  e6:e7", "e8:e9", "§e21", "  (empty)"],
+         {"type": "move-section", "section": "e22", "at": 0})
+    check("pane sections: C. Escape over a collapsed header sends nothing, and the list is back",
+          found("later-escape") and run_sent("later-escape") == [] and run_rows("later-escape") == SECTIONS_START,
+          (run_sent("later-escape"), run_rows("later-escape")))
+    # D.
+    check("pane sections: D. a click on a header collapses it", run_sent("click-head") == [
+        {"type": "collapse-section", "section": "e20", "collapsed": True}], run_sent("click-head"))
+    check("pane sections: D. its ✕ deletes it, and only that", run_sent("click-delete") == [
+        {"type": "delete-section", "section": "e20"}], run_sent("click-delete"))
+    check("pane sections: D. + Section sends new-section", run_sent("click-new") == [{"type": "new-section"}], run_sent("click-new"))
+    k = (D.get("keys") or {}).get("ops") or []
+    check("pane sections: D. Enter on a focused header collapses it",
+          len(k) == 5 and k[0]["focus"] == "head e20" and k[1]["sent"] == [{"type": "collapse-section", "section": "e20", "collapsed": True}],
+          [(o.get("focus"), o.get("sent")) for o in k])
+    check("pane sections: D. F2 renames: the field holds the name, all of it selected, with the keyboard",
+          len(k) == 5 and k[2]["edit"] == {"name": "edit e20", "value": "Work", "focused": True, "selected": [0, 4]} and k[2]["sent"] == [],
+          k[2].get("edit") if len(k) > 2 else None)
+    check("pane sections: D. typing replaces it, and Enter sends rename-section with what was typed; the field goes, the header keeps the keyboard",
+          len(k) == 5 and k[3]["edit"]["value"] == "Play" and k[4]["sent"] == [{"type": "rename-section", "section": "e20", "name": "Play"}]
+          and k[4]["edit"] is None and k[4]["focus"] == "head e20", [(o.get("edit"), o.get("sent"), o.get("focus")) for o in k[3:]])
+    k = (D.get("escape-rename") or {}).get("ops") or []
+    check("pane sections: D. Escape leaves the name as it was and sends nothing",
+          len(k) == 4 and k[2]["edit"] and k[2]["edit"]["value"] == "Nope" and k[3]["edit"] is None and run_sent("escape-rename") == []
+          and "§e20" in k[3]["rows"], [(o.get("edit"), o.get("sent")) for o in k])
+    check("pane sections: D. a name of spaces sends nothing", run_sent("blank-rename") == [], run_sent("blank-rename"))
+    k = (D.get("double") or {}).get("ops") or []
+    check("pane sections: D. a double-click's clicks collapse and open again, and the second begins the rename",
+          run_sent("double") == [{"type": "collapse-section", "section": "e20", "collapsed": True},
+                                 {"type": "collapse-section", "section": "e20", "collapsed": False}]
+          and len(k) == 2 and (k[1]["edit"] or {}).get("name") == "edit e20", (run_sent("double"), k[-1].get("edit") if k else None))
+    check("pane sections: no errors in the pane's handlers", not any(errors(n) for n in D), {n: errors(n) for n in D if errors(n)})
+    # Review fixes (M6 T4 round 2).
+    check("pane sections: control: Rust's state was read for the redraws", seen.get("fix-state"), None)
+    k = (D.get("rename-redraw") or {}).get("ops") or []
+    check("pane sections: a redraw while renaming keeps what was typed and the caret after it",
+          len(k) == 6 and k[3]["edit"] == {"name": "edit e20", "value": "Pl", "focused": True, "selected": [2, 2]},
+          k[3].get("edit") if len(k) > 3 else None)
+    check("pane sections: ... so typing goes on after it: renamed Play",
+          run_sent("rename-redraw") == [{"type": "rename-section", "section": "e20", "name": "Play"}], run_sent("rename-redraw"))
+    for name, how in (("held-lost", "a move with the button up"), ("held-blur", "the window losing the keyboard")):
+        k = (D.get(name) or {}).get("ops") or []
+        check(f"pane sections: a state held during a press whose release was lost is drawn at {how}",
+              len(k) == 3 and k[1]["names"] == ["Work", "Empty", "Later"] and k[2]["names"] == ["Work!", "Empty!", "Later!"],
+              [o.get("names") for o in k])
+    check("pane sections: a double-click whose second click lands on a header drawn before the first's answer ends open",
+          run_sent("double-stale") == [{"type": "collapse-section", "section": "e20", "collapsed": True},
+                                       {"type": "collapse-section", "section": "e20", "collapsed": False}], run_sent("double-stale"))
+    k = (D.get("edit-held") or {}).get("ops") or []
+    check("pane sections: Rust's edit for a section not drawn yet (its state held back) opens its field once it is drawn",
+          len(k) == 4 and k[1]["edit"] is None and (k[3]["edit"] or {}).get("name") == "edit e99" and k[3]["edit"]["focused"]
+          and k[3]["edit"]["value"] == "New Section", [o.get("edit") for o in k])
+    check("pane sections: control characters typed or pasted in a name are left out of what is sent",
+          run_sent("strip") == [{"type": "rename-section", "section": "e20", "name": "ab"}], run_sent("strip"))
+    sent = run_sent("click-away")
+    check("pane sections: a press on another lane's grip leaves the name field, setting the name",
+          sent[:1] == [{"type": "rename-section", "section": "e20", "name": "Zed"}], sent)
+    k = (D.get("solo-out") or {}).get("ops") or []
+    check("pane sections: a section's only lane dragged out leaves its short end, with no hint text in it",
+          found("solo-out") and k[3]["rows"] == SECTIONS_SOLO_OUT and run_sent("solo-out") == [], (k[3].get("rows") if len(k) > 3 else None))
+    check("pane sections: control: the last run draws the list as Rust's state has it, no field open",
+          run_rows("reset-again") == SECTIONS_START and not (D.get("reset-again") or {}).get("ops", [{}])[-1].get("edit"),
+          run_rows("reset-again"))
+    # E.
+    check("pane sections: E. e2 held over Empty previews it in Empty, indented, below its header", seen.get("held-e2-empty"),
+          layout_of(R.get("held-e2-empty")))
+    check('pane sections: E. released, it sends MoveTo { row: "e2", section: Some("e21"), at: 0 }',
+          seen.get("e2-empty") == 'MoveTo { row: "e2", section: Some("e21"), at: 0 }', seen.get("e2-empty"))
+    check("pane sections: E. e5 held over Later's collapsed header shows no placeholder (the header is the target)",
+          seen.get("held-e5-later"), sorted(k for k in (R.get("held-e5-later") or {}) if k and (k.startswith("copy") or k.startswith("placeholder"))))
+    check('pane sections: E. released, it sends MoveOutTo { page: "e5", section: Some("e22"), at: 1 }',
+          seen.get("e5-later") == 'MoveOutTo { page: "e5", section: Some("e22"), at: 1 }', seen.get("e5-later"))
+    check("pane sections: E. e6 held just above Work's header previews it loose, above the header", seen.get("held-e6-top"),
+          layout_of(R.get("held-e6-top")))
+    check('pane sections: E. released, it sends MoveTo { row: "e6", section: None, at: 0 }',
+          seen.get("e6-top") == 'MoveTo { row: "e6", section: None, at: 0 }', seen.get("e6-top"))
+    after_e = last_pane(ev, T.get("e6-top") or 0, T.get("delete"))
+    check("pane sections: E. then the list is e6, Work (e4: e3), e8, Empty (e2), Later (collapsed; e10, e5's new row)",
+          (pane_items_shape(after_e) or [None])[:4] == [("row", "e6"), ("section", "e20", "Work", False, ["e4"]), ("row", "e8"),
+                                                         ("section", "e21", "Empty", False, ["e2"])]
+          and (pane_items_shape(after_e) or [None])[4][:4] == ("section", "e22", "Later", True)
+          and len((pane_items_shape(after_e) or [None])[4][4]) == 2, pane_items_shape(after_e))
+    # F.
+    check('pane sections: F. Empty\'s ✕ sends DeleteSection { section: "e21" }', seen.get("delete") == 'DeleteSection { section: "e21" }',
+          seen.get("delete"))
+    after_d = pane_items_shape(last_pane(ev, T.get("delete") or 0, T.get("new")))
+    check("pane sections: F. Empty is gone, e2 loose in its place, nothing closed",
+          bool(after_d) and [i[:2] for i in after_d] == [("row", "e6"), ("section", "e20"), ("row", "e8"), ("row", "e2"), ("section", "e22")],
+          after_d)
+    check("pane sections: F. + Section sends NewSection", seen.get("new") == "NewSection", seen.get("new"))
+    er = seen.get("edit-raw") or {}
+    check("pane sections: F. the new section's field shows New Section, with the keyboard",
+          er.get("value") == "New Section" and er.get("focused") is True, er)
+    nid = seen.get("new_id")
+    check(f'pane sections: F. "Reading" typed and Return sends RenameSection {{ section: "{nid}", name: "Reading" }}',
+          bool(nid) and seen.get("rename") == f'RenameSection {{ section: "{nid}", name: "Reading" }}', seen.get("rename"))
+    after_r = pane_items_shape(last_pane(ev, T.get("new") or 0, T.get("nope")))
+    check("pane sections: F. the new section is first in the list, named Reading, empty",
+          bool(after_r) and after_r[0] == ("section", nid, "Reading", False, []), after_r)
+    nope = [e["detail"]["message"] for e in ev if e["event"] == "pane-message" and T.get("nope") and T["nope"] <= e["t"] < T.get("nope-end", 1e12)
+            and e["detail"]["message"].startswith("RenameSection")]
+    check("pane sections: F. a double-click, typing and Escape rename nothing", T.get("nope") and nope == [] and bool(R.get("nope-after"))
+          and not any(k and k.startswith("edit ") for k in R.get("nope-after") or {}), nope)
+    check('pane sections: F. a click on Work\'s header sends CollapseSection { section: "e20", collapsed: true }',
+          seen.get("collapse") == 'CollapseSection { section: "e20", collapsed: true }', seen.get("collapse"))
+    check("pane sections: F. collapsed, Work's rows aren't drawn", bool(R.get("end")) and not shown_in_pane(R.get("end"), "row e4")
+          and shown_in_pane(R.get("end"), "head e20"), sorted(k for k in R.get("end") or {} if k and k.startswith(("row", "head"))))
+    # G.
+    want = [("section", nid, "Reading", False, []), ("row", "e6"), ("section", "e20", "Work", True, ["e4"]), ("row", "e8"), ("row", "e2")]
+    saved = nav_items(read_nav(data))
+    check("pane sections: G. navigator.toml holds the list: Reading, e6, Work (collapsed: e4), e8, e2, Later (collapsed: e10, e5's row)",
+          bool(saved) and saved[:5] == want and saved[5][:4] == ("section", "e22", "Later", True) and len(saved[5][4]) == 2
+          and saved[5][4][0] == "e10", saved)
+    log2 = steps_run(None, with_setup([("bar", {"type": "toggle-pane"})], lambda st: None), data_dir=data)
+    first = next((e["detail"] for e in events(log2) if e["event"] == "pane"), None)
+    shape = pane_items_shape(first)
+    check("pane sections: G. relaunched, the pane is told the same list, Work and Later collapsed", bool(shape) and saved and shape == saved,
+          (shape, saved))
 
 
 # M5 part 2, T0b (D177, D178, D179): rows of up to three pages, and where a
@@ -11027,10 +11732,10 @@ def new_row_at(items, row, below):
 
 def folder_top(items, folder, first):
     """Whether the answer `items` shows the placeholder alone in a row at
-    the top of folder `folder`: below the folder's heading ("heading
-    FOLDER") and just above its first row `first`."""
+    the top of section `folder`, the list's only one: below its header
+    ("head SECTION", M6) and just above its first row `first`."""
     r = items or {}
-    h = (r.get(f"heading {folder}") or (None,))[0]
+    h = next((v[0] for k, v in r.items() if k and k.startswith("head ") and v), None)
     box = preview_box(r)
     return bool(h and box) and box[1] >= h[1] + h[3] - 3 and new_row_at(r, first, False)
 
@@ -11060,7 +11765,7 @@ def scenario_rows_drops():
     by the time the copy reaches it.
 
     1. new row: pill e5 (from the pair e4) moved down to e8's middle,
-       past e6 (joined and left again): MoveOut { page: "e5", to: 3 }, a
+       past e6 (joined and left again): MoveOutTo { page: "e5", section: None, at: 3 }, a
        new row of e5 between e6 and e8, e4 keeping e3.
     2. new row, past rows with room: pill e7 (alone in e6) moved down to
        e8's middle: e7's row goes just above e10.
@@ -11239,7 +11944,7 @@ def scenario_rows_drops():
               bool(items) and not any(u and u.startswith("unpair ") for u in items), sorted(u for u in items or {} if u and "unpair" in u))
 
     # 1. The gap.
-    check('rows drops: dropped there, it sends MoveOut { page: "e5", to: 3 }', msgs("gap") == ['MoveOut { page: "e5", to: 3 }'],
+    check('rows drops: dropped there, it sends MoveOutTo { page: "e5", section: None, at: 3 }', msgs("gap") == ['MoveOutTo { page: "e5", section: None, at: 3 }'],
           msgs("gap"))
     rows = rows_after("gap") or []
     check("rows drops: ... and e5 is in a new row of its own between e6 and e8, e4 keeping e3",
@@ -11247,8 +11952,8 @@ def scenario_rows_drops():
           and [r for r, _ in rows][:3] == ["e2", "e4", "e6"] and rows[3][0] not in ("e2", "e4", "e6", "e8", "e10"), rows)
     # 2. The edge band.
     got = msgs("edge")
-    check('rows drops: dropped there, it sends Move { row: "e6", to: 4 } or MoveOut { page: "e7", to: 4 }',
-          got in (['Move { row: "e6", to: 4 }'], ['MoveOut { page: "e7", to: 4 }']), got)
+    check('rows drops: dropped there, it sends MoveTo { row: "e6", section: None, at: 4 } or MoveOutTo { page: "e7", section: None, at: 4 }',
+          got in (['MoveTo { row: "e6", section: None, at: 4 }'], ['MoveOutTo { page: "e7", section: None, at: 4 }']), got)
     check("rows drops: ... and e7's row is just above e10, which still holds e11 alone",
           pages_after("edge") == [["e1"], ["e3"], ["e5"], ["e9"], ["e7"], ["e11"]], rows_after("edge"))
     # 3. The inner area of a row with room.
@@ -11270,8 +11975,8 @@ def scenario_rows_drops():
           (rows_after("join-middle"), sorted(u for u in R.get("join-middle-after") or {} if u and u.startswith("pill "))))
     # 6. The inner area of a full row.
     got = msgs("full")
-    check('rows drops: dropped there, it sends Move { row: "e2", to: 1 } or MoveOut { page: "e1", to: 1 }',
-          got in (['Move { row: "e2", to: 1 }'], ['MoveOut { page: "e1", to: 1 }']), got)
+    check('rows drops: dropped there, it sends MoveTo { row: "e2", section: None, at: 1 } or MoveOutTo { page: "e1", section: None, at: 1 }',
+          got in (['MoveTo { row: "e2", section: None, at: 1 }'], ['MoveOutTo { page: "e1", section: None, at: 1 }']), got)
     check("rows drops: ... e1's row is just below e4, which keeps its three pages",
           pages_after("full")[:2] == [["e9", "e11", "e3"], ["e1"]], rows_after("full"))
     # 7. Reorder in a row of three.
@@ -11284,8 +11989,8 @@ def scenario_rows_drops():
           seen.get("own"))
     check("rows drops: e1, alone in its row, dropped right below its own row, sends nothing", "lone" in steps and msgs("lone") == [], msgs("lone"))
     # 9. The grip still moves a whole row.
-    check('rows drops: e4\'s grip dropped below the last row sends Move { row: "e4", to: 3 }',
-          msgs("grip") == ['Move { row: "e4", to: 3 }'], msgs("grip"))
+    check('rows drops: e4\'s grip dropped below the last row sends MoveTo { row: "e4", section: None, at: 3 }',
+          msgs("grip") == ['MoveTo { row: "e4", section: None, at: 3 }'], msgs("grip"))
     check("rows drops: ... e4 is last, with its three pages", (rows_after("grip") or [(None, None)])[-1] == ("e4", ["e11", "e3", "e9"]),
           rows_after("grip"))
     nav = nav_shape(read_nav(data))
@@ -11466,7 +12171,7 @@ def scenario_drop_preview():
     raw, T = seen["raw"], seen["t"]
     busy_of = lambda name: ((raw.get(name) or {}).get("nav#list") or {}).get("busy")  # noqa: E731
     check("drop preview, busy: control: the drop of e1 below the last row was sent while the answer was held",
-          "busy" in T and any(e["event"] == "pane-message" and e["detail"]["message"].startswith('MoveOut { page: "e1"')
+          "busy" in T and any(e["event"] == "pane-message" and e["detail"]["message"].startswith('MoveOutTo { page: "e1"')
                               and e["t"] >= T["busy"] for e in ev), T.get("busy"))
     check("drop preview, busy: while the drop is unanswered, the list is marked busy (aria-busy)",
           busy_of("busy-held") == "true", busy_of("busy-held"))
@@ -11677,11 +12382,14 @@ def move_page(page, row, at):
 
 
 def move_out(page, to):
-    return {"type": "move-out", "page": page, "to": to}
+    """The pane's drop of a page into a new row of its own at place `to` of
+    the list (M6: by section, none here; a lone page's row moves)."""
+    return {"type": "move-out-to", "page": page, "at": to}
 
 
 def move_row(row, to):
-    return {"type": "move", "row": row, "to": to}
+    """The pane's drop of a row, by its grip, at place `to` of the list."""
+    return {"type": "move-to", "row": row, "at": to}
 
 
 def layout_of(items):
@@ -11689,7 +12397,8 @@ def layout_of(items):
     (rect, visible)}), as pane-drag logs it: each row "ROW:PAGE|PAGE", top
     to bottom, its pills left to right, the placeholder starred. A row's
     placeholder (a grip's drag) is told from a pill's by where it starts:
-    at the list's left, where a pill never is (the grip is left of it)."""
+    at the list's left, or 10 px in for a row in a section (M6), where a
+    pill never is (the grip is left of it)."""
     rows, pills = [], []
     for k, v in (items or {}).items():
         if not (k and v and isinstance(v[0], list)):
@@ -11698,7 +12407,7 @@ def layout_of(items):
         # A row dragged by its grip hides its pills, which still say what it holds.
         if v[1] is not True and kind != "pill":
             continue
-        if kind == "row" or (kind == "placeholder" and v[0][0] < 15):
+        if kind == "row" or (kind == "placeholder" and v[0][0] < 20):
             rows.append((v[0], ("*" if kind == "placeholder" else "") + name))
         elif kind == "pill" or kind == "placeholder":
             pills.append((v[0], ("*" if kind == "placeholder" else "") + name))
@@ -12455,7 +13164,7 @@ def scenario_pane_drag():
 
     bo_ = ((runs("blur") or [{}])[0].get("ops")) or []
     check("pane drag, the window's blur: the drag goes on (e9 still in a new row below e8, the copy shown), "
-          "and released, it sends MoveOut { e9, 3 }",
+          "and released, it sends MoveOutTo { e9, at 3 }",
           len(bo_) == 4 and bo_[2].get("rows") == ["e2:e1", E4, "e8:e11", "new:*e9", "e10:e13"] and bo_[2].get("copy") is not None
           and [m for o in bo_ for m in o.get("sent", [])] == [move_out("e9", 3)],
           [(o.get("rows"), o.get("sent")) for o in bo_])
@@ -12546,9 +13255,9 @@ def scenario_pane_drag():
           REAL.get("steps") == ["right", "join", "out", "grip", "escape", "outside", "return"], REAL.get("steps"))
     for name, want in (("right", 'MovePage { page: "e9", row: "e8", at: 1 }'),
                        ("join", 'MovePage { page: "e1", row: "e8", at: 1 }'),
-                       ("out", 'MoveOut { page: "e5", to: 1 }'),
-                       ("grip", 'Move { row: "e10", to: 0 }'),
-                       ("return", 'MoveOut { page: "e13", to: 1 }')):
+                       ("out", 'MoveOutTo { page: "e5", section: None, at: 1 }'),
+                       ("grip", 'MoveTo { row: "e10", section: None, at: 0 }'),
+                       ("return", 'MoveOutTo { page: "e13", section: None, at: 1 }')):
         check(f"pane drag, real mouse, {name}: held, the pane showed the drop ({' / '.join((REAL.get('layout') or {}).get(name) or [])}), "
               "with the copy", bool((REAL.get("held") or {}).get(name)) and (REAL.get("copy") or {}).get(name) is True,
               ((REAL.get("layout") or {}).get(name), (REAL.get("copy") or {}).get(name)))
@@ -12579,8 +13288,9 @@ def scenario_rows_dividers():
     divider between each two neighbours; real xdotool drags of divider 1
     (to x 900) and then of divider 0 (to x 300) each move only that
     divider, centred on the pointer, the third page and the other divider
-    staying where they were; selecting e6 and e2 again gives equal shares
-    again (D39); and navigator.toml is not rewritten by the drags."""
+    staying where they were; selecting e6 and e2 again keeps the row's
+    shares (the split is the row's own, M6 T1); navigator.toml is not
+    rewritten by the drags, and at quit it holds the row's split."""
     reset_server_log()
     data = WORK / f"t0b-dividers-{time.time_ns()}"
     f = data / "navigator.toml"
@@ -12662,13 +13372,18 @@ def scenario_rows_dividers():
           bool(moved) and missed == [], (len(moved), missed[:5]))
     t_sel6 = first_time(ev, is_pane_msg('Select { row: "e6"'))
     again = [d for t, d in rows3 if t_sel6 and t > t_sel6]
-    check("rows dividers: selecting another row and this one again gives equal shares again (D39)",
-          bool(again) and arranged_pages(again[0]) == [rect(0, 396), rect(402, 396), rect(804, 396)],
+    check("rows dividers: selecting another row and this one again keeps the row's shares (e1 297, e3 594, e5 297)",
+          bool(again) and arranged_pages(again[0]) == [rect(0, 297), rect(303, 594), rect(903, 297)],
           again[:1] and arranged_pages(again[0]))
     fb, fa = seen.get("file_before"), seen.get("file_after")
     check("rows dividers: control: before the drags the file held the row of three",
           fb and nav_shape(parse_nav(fb)) == [("e2", ["e1", "e3", "e5"]), ("e6", ["e7"])], fb)
     check("rows dividers: the drags don't rewrite navigator.toml", fb is not None and fa is not None and fb == fa, (fb, fa))
+    shares = 1200 - 2 * DIVIDER_WIDTH
+    e2 = next((r for r in nav_row_tables(read_nav(data)) if r.get("id") == "e2"), {})
+    split = [round(d * shares) for d in e2.get("dividers") or []]
+    check("rows dividers: at quit navigator.toml holds the row's split (its pages' edges at 297 and 891 of 1188)",
+          split == [297, 891], (split, e2.get("dividers")))
 
 
 def rgb_at(wid, points):
@@ -12749,10 +13464,12 @@ def scenario_divider():
     over both content views: the `arrange` event's left and right
     rectangles follow the pointer (the divider centred on it), never
     narrower than MIN_PAGE_WIDTH; the screen shows the pages where the log
-    says. A click on a page after the drag keeps the split (the control
-    for the reset); selecting another row and this one again resets it to
-    50/50. A drag that starts on a page, not the divider, moves nothing.
-    navigator.toml is unchanged by the drags."""
+    says. A click on a page after the drag keeps the split; selecting
+    another row and this one again keeps it too, since the split is the
+    row's own (M6 T1). A drag that starts on a page, not the divider,
+    moves nothing. navigator.toml is unchanged by the drags themselves;
+    the click after them, which moves the focus, saves, and the file then
+    holds the split; so does the file at quit."""
     reset_server_log()
     data = WORK / f"divider-{time.time_ns()}"
     f = data / "navigator.toml"
@@ -12801,7 +13518,11 @@ def scenario_divider():
         x2 = MIN_PAGE_WIDTH + DIVIDER_WIDTH // 2
         seen["drags"]["back"] = pointer_drag([x2] + list(range(x2 + 50, 501, 50)) + [500], y, seen)
         screenshot("divider-500")
-        # Control: a click on the right page (focus moves; the views are placed again).
+        # The file 0.8 s from the last drag's release: the drags wrote nothing.
+        watch_on(seen["drags"]["back"][1], 0.8)
+        seen["file_after"] = (file_stat(f), f.read_text() if f.exists() else "")
+        # Control: a click on the right page (focus moves, which is saved
+        # with the split; the views are placed again).
         seen["t_click"] = input_handled(wid, at=(900, y))
         # A drag that starts on the left page, not the divider; then a click
         # handled after it, so any motion of the split it caused is logged.
@@ -12810,7 +13531,7 @@ def scenario_divider():
         seen["t_after_page"] = input_handled(wid, at=(900, y))
         # The file is read 0.8 s from the release (54ff932: 0.8 s).
         watch_on(seen["drags"]["page"][1], 0.8)
-        seen["file_after"] = (file_stat(f), f.read_text() if f.exists() else "")
+        seen["file_clicked"] = (file_stat(f), f.read_text() if f.exists() else "")
         seen["t_done"] = time.time()
 
     def drive_and_reselect(st):
@@ -12914,19 +13635,31 @@ def scenario_divider():
     other = [a for t, a in timed if t_sel6 and t >= t_sel6 and (t_sel2 is None or t < t_sel2)]
     check("divider: control: selecting row e6 shows its page alone", other and other[-1]["shown"] == ["e5"], other[-1:])
     again = [a for t, a in pair if t_sel2 and t >= t_sel2]
-    check("divider: selecting another row and this one again resets the split to 50/50",
-          again and arranged_at(again[0], 0) == [0, 44, available // 2, below]
-          and arranged_at(again[0], 1) == [available // 2 + DIVIDER_WIDTH, 44, available - available // 2, below],
+    check("divider: selecting another row and this one again keeps the row's split (at 497)",
+          again and arranged_at(again[0], 0) == [0, 44, expect(500), below]
+          and arranged_at(again[0], 1) == [expect(500) + DIVIDER_WIDTH, 44, available - expect(500), below],
           again[:1])
     # Not saved.
     fb, fa = seen.get("file_before"), seen.get("file_after")
     check("divider: control: before the drags the file held the pair (the pair rewrote it)",
           fb and nav_shape(parse_nav(fb[1])) == [("e2", ["e1", "e3"]), ("e6", ["e5"])], fb and fb[1])
     check("divider: the drags don't rewrite navigator.toml", fb and fa and fb == fa, (fb and fb[0], fa and fa[0]))
+
+    def split_of(nav, row):
+        """The split a parsed file holds for `row`, as the left page's width in pixels, or None."""
+        r = next((r for r in nav_row_tables(nav) if r.get("id") == row), None)
+        d = (r or {}).get("dividers")
+        return round(d[0] * available) if isinstance(d, list) and len(d) == 1 else None
+    fc = seen.get("file_clicked")
+    clicked_nav = parse_nav(fc[1]) if fc else None
+    check("divider: the click after the drags saves, with the split dragged (497) and the focus on e3",
+          fc and fa and fc != fa and split_of(clicked_nav, "e2") == expect(500)
+          and (clicked_nav or {}).get("selected") == "e2" and (clicked_nav or {}).get("focused") == "e3",
+          fc and (split_of(clicked_nav, "e2"), (clicked_nav or {}).get("selected"), (clicked_nav or {}).get("focused")))
     nav = read_nav(data)
-    extra = sorted({k for k in (nav or {}) if k not in ("version", "row")}
-                   | {k for r in (nav or {}).get("row", []) for k in r if k not in ("id", "folder", "page")})
-    check("divider: the file keeps no divider (only version and rows)", nav is not None and extra == [], extra)
+    check("divider: at quit the file holds the pair's split and its selection (e2, focused on e1 after the reselect)",
+          split_of(nav, "e2") == expect(500) and (nav or {}).get("selected") == "e2" and (nav or {}).get("focused") == "e1",
+          (split_of(nav, "e2"), (nav or {}).get("selected"), (nav or {}).get("focused")))
     divider_buttons()
     divider_repair()
 
@@ -15118,8 +15851,8 @@ def bar_field(items):
 
 def bar_order(items):
     """D171 in a bar-rects answer: the bar's visible controls (every visible
-    button, the shield and the address field), but the notice icon, which
-    is inside the field (D141), read left to right by their left edges,
+    button, the shield and the address field), but the notice icon and the
+    favorites star, which are inside the field (D141, M6 T16), read left to right by their left edges,
     are BAR_ORDER, the shield named "shield" whatever its state; each ends
     before the next begins (none overlaps the next), and all are on the
     bar's line (inside its top 44 px). Returns (ok, what was seen: the
@@ -15133,7 +15866,7 @@ def bar_order(items):
             continue
         if name.startswith("shield "):
             seen.append(("shield", r))
-        elif name != "button#notice" and (name.startswith("button#") or name in BAR_MAKO_BUTTONS):
+        elif name not in ("button#notice", "button#star") and (name.startswith("button#") or name in BAR_MAKO_BUTTONS):
             seen.append((name, r))
     seen.sort(key=lambda s: s[1][0])
     names = [n for n, _ in seen]
@@ -15307,7 +16040,7 @@ MENU_SECTIONS = [
     ["new-row", "reopen-closed-row", "open-address", "close-row", "print"],
     ["find", "find-next", "find-previous"],
     ["toggle-rows", "show-downloads", "reload", "stop", "zoom-in", "zoom-out", "actual-size"],
-    ["back", "forward", "home", "clear-browsing-data"],
+    ["back", "forward", "home", "toggle-favorite", "clear-browsing-data"],
     ["next-row", "previous-row"],
     ["settings", "keyboard-shortcuts"],
 ]
@@ -15318,17 +16051,19 @@ MENU_KEYS = {
     "print": "Ctrl+P", "find": "Ctrl+F", "find-next": "Ctrl+G", "find-previous": "Ctrl+Shift+G",
     "toggle-rows": "Ctrl+Shift+L", "show-downloads": "Ctrl+J", "reload": "Ctrl+R", "stop": "Esc",
     "zoom-in": "Ctrl++", "zoom-out": "Ctrl+-", "actual-size": "Ctrl+0", "back": "Alt+Left", "forward": "Alt+Right",
-    "home": "Alt+Home", "clear-browsing-data": "", "next-row": "Ctrl+Tab", "previous-row": "Ctrl+Shift+Tab",
+    "home": "Alt+Home", "toggle-favorite": "Ctrl+D", "clear-browsing-data": "", "next-row": "Ctrl+Tab", "previous-row": "Ctrl+Shift+Tab",
     "settings": "Ctrl+,", "keyboard-shortcuts": "",
 }
-# 300 px wide under the ☰ button, as tall as its 23 items (28 px), 5
-# separators (9 px) and 6 px above and below: 701 (ui.md, menu_height).
-MENU_PANEL = [1200 - 8 - 300, 44, 300, 701]
+# 300 px wide under the ☰ button, as tall as its 24 items (28 px; M6 T16
+# added Add to Favorites), 5 separators (9 px) and 6 px above and below:
+# 729 (ui.md, menu_height).
+MENU_PANEL = [1200 - 8 - 300, 44, 300, 729]
 CLEAR_PANEL = [(1200 - 360) // 2, 44 + 12, 360, 240]
 SHORTCUTS_PANEL = [(1200 - 640) // 2, 44 + 12, 640, 720]
 # Greyed with nothing shown (the empty view): what acts on a viewer.
 MENU_EMPTY_GREYED = {"reopen-closed-row", "close-row", "print", "find", "find-next", "find-previous", "reload", "stop",
-                     "zoom-in", "zoom-out", "actual-size", "back", "forward", "home", "next-row", "previous-row"}
+                     "zoom-in", "zoom-out", "actual-size", "back", "forward", "home", "toggle-favorite", "next-row",
+                     "previous-row"}
 
 POPUP_READS = {"n": 0}
 
@@ -15897,8 +16632,11 @@ SHORTCUT_PAGE_KEYS = [
     ("print", "Ctrl+P"), ("find", "Ctrl+F"), ("find-next", "Ctrl+G"), ("find-previous", "Ctrl+Shift+G"),
     ("toggle-rows", "Ctrl+Shift+L"), ("show-downloads", "Ctrl+J"), ("reload", "Ctrl+R"), ("stop", "Esc"),
     ("zoom-in", "Ctrl++"), ("zoom-out", "Ctrl+-"), ("actual-size", "Ctrl+0"), ("back", "Alt+Left"),
-    ("forward", "Alt+Right"), ("home", "Alt+Home"), ("next-row", "Ctrl+Tab"), ("previous-row", "Ctrl+Shift+Tab"),
+    ("forward", "Alt+Right"), ("home", "Alt+Home"), ("toggle-favorite", "Ctrl+D"), ("next-row", "Ctrl+Tab or Ctrl+Page Down"),
+    ("previous-row", "Ctrl+Shift+Tab or Ctrl+Page Up"),
 ]
+# In a terminal on Linux only the way out reaches Mako (G33).
+SHORTCUT_TERMINAL_KEYS = [("next-row", "Ctrl+Page Down"), ("previous-row", "Ctrl+Page Up")]
 # Home is among them (d097dd6): while home is an address it opens it there.
 SHORTCUT_LAUNCHER = ["settings", "new-row", "reopen-closed-row", "open-address", "close-row", "toggle-rows", "show-downloads",
                      "home", "next-row", "previous-row"]
@@ -15911,8 +16649,8 @@ def scenario_shortcuts():
     keys per viewer, from the bindings: for web pages and PDFs every bound
     key, in order, as SHORTCUT_PAGE_KEYS (each row's key read from the
     page); for the launcher the keys that act there (SHORTCUT_LAUNCHER);
-    for a terminal none on Linux (every key is the terminal's, D166), said
-    in words; and the shell's common keys (Ctrl+C, Ctrl+D, Ctrl+Z, Ctrl+L,
+    for a terminal on Linux the way out alone (SHORTCUT_TERMINAL_KEYS:
+    every other key is the terminal's, D166, G33), said in words; and the shell's common keys (Ctrl+C, Ctrl+D, Ctrl+Z, Ctrl+L,
     Ctrl+R, Tab) under a heading marking them as the shell's. Escape closes
     it.
 
@@ -15956,8 +16694,9 @@ def scenario_shortcuts():
     check(f"{label}: the launcher: the keys that act there", listed("launcher") == SHORTCUT_LAUNCHER,
           listed("launcher"))
     note = (items.get("p#shortcuts-terminal-note") or {}).get("text") or ""
-    check(f"{label}: a terminal: none on Linux, said in words (every key is the terminal's)",
-          listed("terminal") == [] and "terminal" in note.lower(), (listed("terminal"), note))
+    terminal = [(c, (items.get(f"shortcut-key-terminal-{c}") or {}).get("text")) for c in listed("terminal")]
+    check(f"{label}: a terminal: the way out alone on Linux, said in words (every other key is the terminal's)",
+          terminal == SHORTCUT_TERMINAL_KEYS and "Ctrl+Page Down" in note, (terminal, note))
     shell = [(items.get(k) or {}).get("text") for k in sorted((k for k in items if isinstance(k, str)
                                                                 and k.startswith("shell-key-")),
                                                                key=lambda k: int(k.rsplit("-", 1)[1]))]
@@ -19100,7 +19839,7 @@ def scenario_home():
           and rows[1] == ("e4", "New", "Launcher"), rows)
     nav = read_nav(data) or {}
     saved = {r.get("id"): [(p.get("id"), p.get("kind"), p.get("url", "")) for p in
-                           [saved_page(r, i) for i in range(3)] if p] for r in nav.get("row", []) if isinstance(r, dict)}
+                           [saved_page(r, i) for i in range(3)] if p] for r in nav_row_tables(nav)}
     check(f"{label}: navigator.toml keeps it: e5 holds e3 (a page) and e4 (the launcher), e2 the page typed",
           saved.get("e5") == [("e3", "page", HOME_B), ("e4", "launcher", "")]
           and saved.get("e2") == [("e1", "page", HOME_TYPED)], saved)
@@ -26163,6 +26902,468 @@ def scenario_settings_lists():
     shown = (r.get("items") or {}).get("span#lists-updated") or {}
     check(f"{label}: ... in its text", shown.get("visible") is True and bool(shown.get("text")), shown)
 
+
+# ------------------------------------------------------------------ M6 T16: favorites
+#
+# The favorites (M6 T16; ui.md, "The favorites"): the bar's star, at the
+# address field's right just left of the notice icon (button#star,
+# aria-pressed "true" while the shown page is a favorite, disabled where
+# the active viewer can't be starred), stars or unstars the shown page;
+# its message is the bar's `toggle-favorite` (chrome-message
+# "ToggleFavorite"), and Ctrl+D is the same command where a web page holds
+# the keyboard (command "toggle-favorite"), the terminal's own where a
+# terminal does. The list is favorites.toml in the data folder; the
+# launcher shows it (data-mako favorite-open-<n> and favorite-remove-<n>,
+# in the list's order) and asks to open or remove one by its address. The
+# browser logs
+#   favorite {url, starred}         a toggle, with the address as starred
+#   favorites-saved {}              favorites.toml written
+#   launcher-state {entry, favorites}  the list sent to a launcher
+#   launcher-message {entry, message: "OpenFavorite"|"RemoveFavorite", url}
+# and the `address` event carries the star's `starrable` and `starred`.
+
+FAV_A = "http://localhost:8080/hist?n=fava"
+FAV_B = "http://localhost:8080/hist?n=favb"
+FAV_CRED = "https://user:pw@public.test:8443/fav-cred"
+FAV_TAKES = "http://localhost:8080/keys?name=FD&prevent=1"
+BAR_STAR = "button#star"
+# Where the favorites scenario also copies its shots, for a record outside
+# the run: only when $MAKO_SHOTS_DIR names a folder; by default nowhere.
+SHOTS = Path(os.environ["MAKO_SHOTS_DIR"]) if os.environ.get("MAKO_SHOTS_DIR") else None
+
+
+def read_favorites(data):
+    """favorites.toml in `data`, parsed, or None."""
+    import tomllib
+    f = data / "favorites.toml"
+    try:
+        return tomllib.loads(f.read_text()) if f.exists() else None
+    except tomllib.TOMLDecodeError:
+        return None
+
+
+def star_state(raw):
+    """What a bar_raw answer shows of the star: "on", "off", "disabled",
+    "hidden" or "missing"."""
+    item = (raw or {}).get(BAR_STAR)
+    if not item:
+        return "missing"
+    if item.get("visible") is not True:
+        return "hidden"
+    if item.get("disabled"):
+        return "disabled"
+    return {"true": "on", "false": "off"}.get(item.get("pressed"), f"pressed={item.get('pressed')}")
+
+
+def star_button():
+    """The star as the bar's page ships it: its aria-label, and whether it
+    is inside the address field's div.field (the notice icon's place, D141)."""
+    from html.parser import HTMLParser
+
+    class Find(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.stack, self.label, self.in_field = [], None, False
+
+        def handle_starttag(self, tag, attrs):
+            a = dict(attrs)
+            if tag == "button" and a.get("id") == "star":
+                self.label = a.get("aria-label")
+                self.in_field = any("field" in (c or "").split() for c in self.stack)
+            if tag not in ("path", "circle", "rect", "input", "svg"):
+                self.stack.append(a.get("class"))
+
+        def handle_endtag(self, tag):
+            if tag not in ("path", "circle", "rect", "input", "svg") and self.stack:
+                self.stack.pop()
+    f = Find()
+    f.feed((ROOT / "assets/chrome/index.html").read_text())
+    return f.label, f.in_field
+
+
+def fav_click(wid, r, origin=None):
+    """A real click at the middle of `r` (window coordinates, or the
+    screen's with `origin`), then the pointer moved into the content area."""
+    t = time.time()
+    if origin:
+        xdo("mousemove", str(origin[0] + int(r[0] + r[2] / 2)), str(origin[1] + int(r[1] + r[3] / 2)), "click", "1")
+    else:
+        xdo("mousemove", "--window", wid, str(int(r[0] + r[2] / 2)), str(int(r[1] + r[3] / 2)), "click", "1")
+    xdo("mousemove", "--window", wid, "700", "500")
+    return t
+
+
+def click_star(st, wid, label):
+    """A real click on the star where the bar's page says it is. Returns
+    (the click's time or None, the raw items)."""
+    raw = bar_raw(st, label)
+    item = (raw or {}).get(BAR_STAR) or {}
+    r = item.get("rect")
+    if not (item.get("visible") is True and isinstance(r, list) and len(r) == 4):
+        return None, raw
+    return fav_click(wid, r), raw
+
+
+def starred_sent(starred, what, after):
+    """Waits for the bar to be sent a state with the star `starred` and
+    to have run it. Returns the address event, or None."""
+    sent = logged(lambda e: e["event"] == "address" and e["detail"].get("starred") is starred
+                  and e["detail"].get("starrable") is True, what, after=after)
+    return sent if sent and bar_ran(sent) else None
+
+
+def titled(page, title):
+    """A predicate: a pane state in which `page` has `title`."""
+    return lambda e: e["event"] == "pane" and any(
+        p.get("id") == page and p.get("title") == title for r in e["detail"].get("rows", []) for p in row_pages(r))
+
+
+def save_shot(shot, name):
+    """Copies an artifact shot to SHOTS, for the record (M6 T16's brief),
+    if $MAKO_SHOTS_DIR set one; otherwise does nothing."""
+    if SHOTS is None:
+        return
+    try:
+        SHOTS.mkdir(parents=True, exist_ok=True)
+        if shot and Path(shot).exists():
+            shutil.copy(shot, SHOTS / f"{name}.png")
+    except OSError:
+        pass
+
+
+def fav_shot(name, rect, least):
+    """A shot of the whole screen (the window is at 0, 0), taken again
+    after each drawing until the part `rect` holds at least `least`
+    colours (something is drawn there). Returns the shot's path."""
+    def take():
+        screenshot(name)
+        return ART / f"{name}.png"
+    return shows(take, lambda p: colours(crop(p, tuple(rect), f"{name}-part")) >= least, f"the shot {name} to show its part")
+
+
+def launcher_items(st, what):
+    """Waits for a launcher's favorites to show: asks our views for their
+    elements, again after each drawing, until favorite-open-0 is visible
+    or nothing more is drawn. Returns the ui-rects items, or None."""
+    deadline = time.monotonic() + WAIT
+    while True:
+        XCONN.drain()
+        since = XCONN.drawn_count
+        UI_ASKS["n"] += 1
+        items = ui_rects(st, f"{what} {UI_ASKS['n']}")
+        if items is None or ui_shown(items, "favorite-open-0"):
+            return items
+        left = deadline - time.monotonic()
+        if left <= 0 or not wait_until(lambda: XCONN.drawn_in(since, WINDOW_AREA), f"a drawing that may show the favorites ({what})",
+                                       timeout=left, x=True, alive=CURRENT.get("proc")):
+            check(f"waited for the launcher's favorites to show ({what})", False, "not seen")
+            return None
+
+
+def scenario_favorites():
+    """M6 T16: the favorites star, by real clicks and keys.
+
+    1. Rows from a file: e2 (e1, FAV_A#top) and e4 (e3, FAV_B). e2 selected
+       and loaded, its title known: the star is in the address field (the
+       page's markup: inside div.field, aria-label "Add to Favorites"),
+       visible, enabled, not pressed; the bar's order of controls is still
+       D171's (the star, like the notice icon, is inside the field). A real
+       click on it sends the bar's toggle-favorite; the browser stars FAV_A
+       without its fragment, writes favorites.toml (one favorite, FAV_A,
+       titled "hist fava"), and the bar shows it pressed. Ctrl+D with the
+       page holding the keyboard (clicked) is the command toggle-favorite:
+       it unstars, and again stars (the file follows).
+    2. New: the launcher (e5) is sent the list and shows it; the star is
+       greyed there. A real click on the favorite opens FAV_A in the
+       launcher's place (e5 a web page loading it), and the star there is
+       pressed. A second New (e7): a real click on its remove control takes
+       FAV_A off (favorites.toml empty, the launcher sent the empty list);
+       back on e2 the star is no longer pressed. A click on the star on e4
+       stars FAV_B.
+    3. Relaunched on the same data folder: e4 shows FAV_B starred, and a
+       New launcher lists FAV_B.
+    4. A favorites.toml written by hand with an address holding
+       credentials: the launcher lists it, and opening it is refused as a
+       typed address is (Refuse(Credentials), the error page in the
+       launcher's place), nothing loaded.
+    5. A page that takes every key (/keys?prevent=1): Ctrl+D reaches it
+       (it reports the key) and, taken, gives no command and stars
+       nothing (D166: a page has the browser's keys first but the
+       reserved ones).
+    6. A terminal: Ctrl+D reaches the shell (a `read` at its prompt ends
+       on end of input), and no command is given; the star is greyed."""
+    reset_server_log()
+    label = "favorites"
+    name, in_field = star_button()
+    check(f"{label}: the bar's page has a star in the address field, aria-label \"Add to Favorites\"",
+          name == "Add to Favorites" and in_field, (name, in_field))
+    data = WORK / f"favorites-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", FAV_A + "#top", "page"), None), ("e4", ("e3", FAV_B, "page"), None)])
+    seen = {}
+
+    def run1(st):
+        wid = window_id()
+        t = time.time()
+        if not (wid and bar_ready() and handled(st, "pane", {"type": "select", "row": "e2"})
+                and logged(loaded("e1"), "e1 to load", after=t) and logged(titled("e1", "hist fava"), "e1's title")
+                and bar_shows(FAV_A + "#top", after=t)):
+            return
+        seen["off"] = bar_raw(st, "fav off")
+        seen["order"] = bar_rects(st, "fav order")
+        star_r = ((seen.get("off") or {}).get(BAR_STAR) or {}).get("rect") or [0, 0, 1, 1]
+        star_r = [int(x) for x in star_r]
+        seen["shot off"] = fav_shot("favorites-star-off", star_r, 2)
+        t, _ = click_star(st, wid, "fav click")
+        seen["t_click"] = t
+        if t is None:
+            return
+        seen["fav on"] = logged(is_event("favorite", url=FAV_A, starred=True), "the click to star FAV_A", after=t)
+        seen["saved on"] = logged(is_event("favorites-saved"), "favorites.toml written", after=t)
+        if not starred_sent(True, "the bar told the star is on", after=t):
+            return
+        seen["on"] = shows(lambda: bar_raw(st, f"fav on {time.time_ns()}"), lambda r: star_state(r) == "on", "the star pressed")
+        seen["file on"] = read_favorites(data)
+        seen["shot on"] = fav_shot("favorites-star-on", star_r, 2)
+        # Ctrl+D with the page holding the keyboard.
+        t = time.time()
+        xdo("mousemove", "--window", wid, "600", "450", "click", "1")
+        if not logged(is_event("view-clicked", page="e1"), "the click on the page", after=t):
+            return
+        seen["t_key"] = t = time.time()
+        xdo("key", "ctrl+d")
+        seen["key off"] = logged(is_event("favorite", url=FAV_A, starred=False), "Ctrl+D to unstar", after=t)
+        if not (seen["key off"] and starred_sent(False, "the bar told the star is off", after=t)):
+            return
+        seen["file key off"] = read_favorites(data)
+        t = time.time()
+        xdo("key", "ctrl+d")
+        seen["key on"] = logged(is_event("favorite", url=FAV_A, starred=True), "Ctrl+D to star again", after=t)
+        if not (seen["key on"] and starred_sent(True, "the bar told the star is on again", after=t)):
+            return
+        seen["t_key_end"] = time.time()
+        # 2. The launcher lists it.
+        t = time.time()
+        if not (handled(st, "bar", {"type": "new"}) and made_home("e5", t, "New's launcher")):
+            return
+        seen["state"] = logged(lambda e: e["event"] == "launcher-state" and e["detail"]["entry"] == "e5",
+                               "the launcher sent the list")
+        sent = logged(lambda e: e["event"] == "address" and e["detail"]["empty"] is True, "the bar told the launcher", after=t)
+        seen["launcher star"] = sent and bar_ran(sent) and bar_raw(st, "fav launcher")
+        items = launcher_items(st, "fav list")
+        if not items:
+            return
+        r = ui_shown(items, "favorite-open-0")[0].get("rect")
+        seen["shot list"] = fav_shot("favorites-launcher-list", [int(x) for x in r], 3)
+        t = fav_click(wid, r, window_origin(wid))
+        seen["t_open"] = t
+        seen["open msg"] = logged(lambda e: e["event"] == "launcher-message" and e["detail"]["message"] == "OpenFavorite"
+                                  and e["detail"]["url"] == FAV_A, "the launcher's open-favorite", after=t)
+        seen["opened"] = logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"] and e["detail"]["entry"] == "e5"
+                                and e["detail"]["url"] == FAV_A, "FAV_A to load in e5", after=t)
+        seen["opened star"] = seen["opened"] and starred_sent(True, "the star pressed on the favorite opened", after=t)
+        # A second launcher removes it.
+        t = time.time()
+        if not (handled(st, "bar", {"type": "new"}) and made_home("e7", t, "a second launcher")):
+            return
+        items = launcher_items(st, "fav list 2")
+        if not items:
+            return
+        r = ui_shown(items, "favorite-remove-0")[0].get("rect")
+        t = fav_click(wid, r, window_origin(wid))
+        seen["t_remove"] = t
+        seen["remove msg"] = logged(lambda e: e["event"] == "launcher-message" and e["detail"]["message"] == "RemoveFavorite"
+                                    and e["detail"]["url"] == FAV_A, "the launcher's remove-favorite", after=t)
+        seen["removed saved"] = logged(is_event("favorites-saved"), "favorites.toml written again", after=t)
+        seen["removed state"] = logged(lambda e: e["event"] == "launcher-state" and e["detail"]["entry"] == "e7"
+                                       and e["detail"]["favorites"] == [], "the launcher sent the empty list", after=t)
+        seen["file removed"] = read_favorites(data)
+        t = time.time()
+        if not (handled(st, "pane", {"type": "select", "row": "e2"}) and bar_shows(FAV_A + "#top", after=t)):
+            return
+        seen["after remove"] = bar_raw(st, "fav after remove")
+        t = time.time()
+        if not (handled(st, "pane", {"type": "select", "row": "e4"}) and logged(loaded("e3"), "e3 to load", after=t)
+                and logged(titled("e3", "hist favb"), "e3's title") and bar_shows(FAV_B, after=t)):
+            return
+        t, _ = click_star(st, wid, "fav click b")
+        seen["fav b"] = t and logged(is_event("favorite", url=FAV_B, starred=True), "the click to star FAV_B", after=t)
+        seen["saved b"] = t and logged(is_event("favorites-saved"), "favorites.toml written with FAV_B", after=t)
+        seen["t_end"] = time.time()
+
+    log = steps_run(None, run1, data_dir=data)
+    ev = events(log)
+    ok, what = bar_order(seen.get("order"))
+    check(f"{label}: the bar's order of controls is D171's, the star inside the field", ok, what)
+    check(f"{label}: on a web page the star is there, enabled and not pressed", star_state(seen.get("off")) == "off",
+          star_state(seen.get("off")))
+    field = (seen.get("off") or {}).get(BAR_FIELD, {}).get("rect")
+    star = (seen.get("off") or {}).get(BAR_STAR, {}).get("rect")
+    notice = (seen.get("off") or {}).get("button#notice", {}).get("rect")
+    check(f"{label}: the star is at the field's right, inside it, just left of the notice icon",
+          all(isinstance(x, list) and len(x) == 4 for x in (field, star, notice))
+          and field[0] + field[2] / 2 < star[0] and star[0] + star[2] <= notice[0] + 0.5 and notice[0] + notice[2] <= field[0] + field[2] + 0.5
+          and field[1] <= star[1] and star[1] + star[3] <= field[1] + field[3] + 0.5, (field, star, notice))
+    t = seen.get("t_click")
+    msgs = [e["detail"]["message"] for e in ev if e["event"] == "chrome-message" and t is not None
+            and t <= e["t"] < (seen.get("t_key") or float("inf"))]
+    check(f"{label}: a click on the star sends the bar's toggle-favorite, and only it", msgs == ["ToggleFavorite"], msgs)
+    check(f"{label}: ... which stars the page, without its fragment, and writes favorites.toml",
+          bool(seen.get("fav on")) and bool(seen.get("saved on")))
+    check(f"{label}: favorites.toml holds the page and its title as starred",
+          (seen.get("file on") or {}).get("version") == 1
+          and (seen.get("file on") or {}).get("favorite") == [{"url": FAV_A, "title": "hist fava"}], seen.get("file on"))
+    check(f"{label}: the star then shows pressed", star_state(seen.get("on")) == "on", star_state(seen.get("on")))
+    a, b = seen.get("t_key"), seen.get("t_key_end")
+    commands = [e["detail"]["command"] for e in ev if e["event"] == "command" and a is not None and b is not None and a <= e["t"] < b]
+    check(f"{label}: Ctrl+D in the page is the command toggle-favorite, twice", commands == ["toggle-favorite"] * 2, commands)
+    check(f"{label}: ... which unstars and stars again", bool(seen.get("key off")) and bool(seen.get("key on")))
+    check(f"{label}: ... the file following (no favorite after the first)", (seen.get("file key off") or {}).get("favorite", []) == []
+          and (seen.get("file key off") or {}).get("version") == 1, seen.get("file key off"))
+    st_ = seen.get("state") or {}
+    check(f"{label}: New's launcher is sent the list", (st_.get("detail") or {}).get("favorites") == [{"url": FAV_A, "title": "hist fava"}],
+          st_.get("detail"))
+    check(f"{label}: the star is greyed on the launcher, still there (D121)", star_state(seen.get("launcher star")) == "disabled",
+          star_state(seen.get("launcher star")))
+    check(f"{label}: a real click on the launcher's favorite asks to open it", bool(seen.get("open msg")))
+    check(f"{label}: ... and it opens in the launcher's place (e5 loads it)", bool(seen.get("opened")))
+    check(f"{label}: ... with the star pressed there", bool(seen.get("opened star")))
+    check(f"{label}: a real click on a launcher's remove control asks to remove it", bool(seen.get("remove msg")))
+    check(f"{label}: ... which writes favorites.toml without it and sends the launcher the empty list",
+          bool(seen.get("removed saved")) and bool(seen.get("removed state"))
+          and (seen.get("file removed") or {}).get("favorite", []) == [], seen.get("file removed"))
+    check(f"{label}: ... and the star on its page is no longer pressed", star_state(seen.get("after remove")) == "off",
+          star_state(seen.get("after remove")))
+    check(f"{label}: a click on the star on another page stars it", bool(seen.get("fav b")) and bool(seen.get("saved b")))
+    # The window (at 0, 0, 1200 by 800) and the bar's line, for the record.
+    for key, name in (("shot off", "favorites-star-off"), ("shot on", "favorites-star-on"), ("shot list", "favorites-launcher-list")):
+        if seen.get(key):
+            save_shot(crop(seen[key], WINDOW_AREA, f"{name}-window"), name)
+    for name in ("off", "on"):
+        if seen.get(f"shot {name}"):
+            save_shot(crop(seen[f"shot {name}"], (0, 0, 1200, 44), f"favorites-bar-{name}"), f"favorites-bar-{name}")
+
+    # 3. Relaunched.
+    seen = {}
+
+    def run2(st):
+        t = time.time()
+        if not (window_id() and bar_ready() and handled(st, "pane", {"type": "select", "row": "e4"})
+                and logged(loaded("e3"), "e3 to load", after=t)):
+            return
+        seen["starred"] = starred_sent(True, "the bar told FAV_B is starred", after=t)
+        seen["raw"] = seen["starred"] and bar_raw(st, "fav relaunch")
+        if not handled(st, "bar", {"type": "new"}):
+            return
+        seen["state"] = logged(lambda e: e["event"] == "launcher-state", "the launcher sent the list")
+
+    steps_run(None, run2, data_dir=data)
+    check(f"{label}: after a relaunch the starred page shows its star pressed",
+          bool(seen.get("starred")) and star_state(seen.get("raw")) == "on", star_state(seen.get("raw")))
+    check(f"{label}: ... and the launcher lists it", ((seen.get("state") or {}).get("detail") or {}).get("favorites")
+          == [{"url": FAV_B, "title": "hist favb"}], seen.get("state"))
+
+    # 4. A favorite edited by hand to hold credentials is refused when opened.
+    data = WORK / f"favorites-cred-{time.time_ns()}"
+    data.mkdir(parents=True, exist_ok=True)
+    (data / "favorites.toml").write_text(f'version = 1\n\n[[favorite]]\nurl = "{FAV_CRED}"\ntitle = "cred"\n')
+    reset_server_log()
+    seen = {}
+
+    def run5(st):
+        wid = window_id()
+        t = time.time()
+        if not (wid and bar_ready() and handled(st, "bar", {"type": "new"}) and made_home("e1", t, "New's launcher")):
+            return
+        seen["state"] = logged(lambda e: e["event"] == "launcher-state" and e["detail"]["entry"] == "e1", "the list sent")
+        items = launcher_items(st, "fav cred")
+        if not items:
+            return
+        t = fav_click(wid, ui_shown(items, "favorite-open-0")[0].get("rect"), window_origin(wid))
+        seen["t"] = t
+        seen["msg"] = logged(lambda e: e["event"] == "launcher-message" and e["detail"]["url"] == FAV_CRED,
+                             "the launcher's open-favorite", after=t)
+        seen["refused"] = logged(lambda e: e["event"] == "navigation" and e["detail"].get("decision") == "Refuse(Credentials)",
+                                 "the address refused as typed", after=t)
+        seen["error"] = logged(is_event("error-page", entry="e1"), "the error page in the launcher's place", after=t)
+
+    log = steps_run(None, run5, data_dir=data)
+    ev = events(log)
+    t = seen.get("t")
+    check(f"{label}: a favorite edited by hand to hold credentials is read (its address can be starred)",
+          ((seen.get("state") or {}).get("detail") or {}).get("favorites") == [{"url": FAV_CRED, "title": "cred"}],
+          seen.get("state"))
+    check(f"{label}: ... and opening it is refused as typed (credentials), with the error page in the launcher's place",
+          bool(seen.get("msg")) and bool(seen.get("refused")) and bool(seen.get("error")))
+    loads = [e["detail"] for e in ev if e["event"] == "page-load" and t is not None and e["t"] >= t]
+    asked = [x for x in paths() if "fav-cred" in x]
+    check(f"{label}: ... nothing loads and the server is never asked", t is not None and not loads and not asked, (loads, asked))
+
+    # 5. A page that takes Ctrl+D keeps it: the page has the key first (D166).
+    data = WORK / f"favorites-taken-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", FAV_TAKES, "page"), None)])
+    reset_server_log()
+    seen = {}
+
+    def run6(st):
+        wid = window_id()
+        t = time.time()
+        if not (wid and bar_ready() and handled(st, "pane", {"type": "select", "row": "e2"})
+                and logged(loaded("e1"), "the page that takes keys to load", after=t) and bar_shows(FAV_TAKES, after=t)):
+            return
+        t = time.time()
+        xdo("mousemove", "--window", wid, "600", "450", "click", "1")
+        if not logged(is_event("view-clicked", page="e1"), "the click on the page", after=t):
+            return
+        seen["t"] = t = time.time()
+        xdo("key", "ctrl+d")
+        seen["seen"] = wait_server(lambda x: x.startswith("/key?name=FD&") and x.endswith("&k=d"), "the page to see Ctrl+D",
+                                   after=t)
+        watch_on(t, 1.0)  # the subject: no toggle comes in that span
+        seen["end"] = time.time()
+
+    log = steps_run(None, run6, data_dir=data)
+    ev = events(log)
+    a, b = seen.get("t"), seen.get("end")
+    during = [(e["event"], e["detail"]) for e in ev if a is not None and b is not None and a <= e["t"] <= b
+              and e["event"] in ("command", "favorite", "favorites-saved")]
+    check(f"{label}: a page has Ctrl+D first: it sees it", bool(seen.get("seen")))
+    check(f"{label}: ... and, taking it, keeps it: no command, nothing starred",
+          b is not None and during == [] and not (data / "favorites.toml").exists(), during)
+
+    # 6. A terminal's Ctrl+D is the shell's.
+    data = WORK / f"favorites-terminal-{time.time_ns()}"
+    data.mkdir(parents=True, exist_ok=True)
+    seen = {}
+
+    def run3(st):
+        if not (window_id() and bar_ready() and new_terminal(st, "e1")):
+            return
+        sent = logged(lambda e: e["event"] == "address" and e["detail"]["terminal"] is True, "the bar told the terminal")
+        seen["raw"] = sent and bar_ran(sent) and bar_raw(st, "fav terminal")
+        seen["start"] = time.time()
+        # The marker is printed by the command line itself, once readline
+        # has handed it over and the terminal is back in canonical mode, so
+        # the Ctrl+D after it is the read's end of input.
+        xdo("type", "--delay", "40", "echo wait-$((2+2)); read -r x; echo eof-$((1+$?))")  # --delay: input pacing, not a wait
+        xdo("key", "Return")
+        seen["ready"] = screen_until(st, lambda s: "wait-4" in s, "the read waiting")
+        xdo("key", "ctrl+d")
+        seen["eof"] = screen_until(st, lambda s: "eof-2" in s.replace("echo eof-$((1+$?))", ""), "Ctrl+D to end the read")
+        seen["end"] = time.time()
+
+    log = steps_run(None, run3, data_dir=data, extra={"MAKO_TEST_SHELL": BASH})
+    ev = events(log)
+    a, b = seen.get("start"), seen.get("end")
+    check(f"{label}: the star is greyed on a terminal", star_state(seen.get("raw")) == "disabled", star_state(seen.get("raw")))
+    check(f"{label}: Ctrl+D in a terminal reaches the shell (a read ends on end of input)",
+          "eof-2" in (seen.get("eof") or "").replace("echo eof-$((1+$?))", ""), (seen.get("eof") or "")[-200:])
+    commands = [e["detail"] for e in ev if e["event"] == "command" and a is not None and b is not None and a <= e["t"] <= b]
+    favs = [e["detail"] for e in ev if e["event"] == "favorite"]
+    check(f"{label}: ... and gives no command, stars nothing", b is not None and not commands and not favs, (commands, favs))
+    check(f"{label}: nothing was written for the terminal's run", not (data / "favorites.toml").exists())
+
+
+
 SCENARIOS = {
     "lifecycle": scenario_lifecycle,
     "logind-wake": scenario_logind_wake,
@@ -26243,6 +27444,7 @@ SCENARIOS = {
     "keys-terminal": scenario_keys_terminal,
     "terminal-ready-panel": scenario_terminal_ready_panel,
     "keys-click-terminal": scenario_keys_click_terminal,
+    "keys-way-out": scenario_keys_way_out,
     "open-behind": scenario_open_behind,
     "find": scenario_find,
     "find-follows": scenario_find_follows,
@@ -26265,6 +27467,7 @@ SCENARIOS = {
     "pane-ui": scenario_pane_ui,
     "pane-ui-refresh": scenario_pane_ui_refresh,
     "pane-folders": scenario_pane_folders,
+    "pane-sections": scenario_pane_sections,
     "divider": scenario_divider,
     "rows-drops": scenario_rows_drops,
     "drop-preview": scenario_drop_preview,
@@ -26285,6 +27488,7 @@ SCENARIOS = {
     "bar-drops": scenario_bar_drops,
     "new-on-bar": scenario_new_on_bar,
     "home": scenario_home,
+    "favorites": scenario_favorites,
     "settings": scenario_settings,
     "settings-lists": scenario_settings_lists,
     "settings-controls": scenario_settings_controls,

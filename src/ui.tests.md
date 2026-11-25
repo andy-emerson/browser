@@ -5,7 +5,7 @@ navigator, the address field, the layout, the messages, the state sent to
 the views, the UI's state, the user's navigation, the file, the history
 of trusted visits (written before its code, M5 part 2 T6), and the trust
 switch (written before its code, M4 T17), with the downloads list and a
-dialog's text after them. They are
+dialog's text after them, and the favorites (M6 T16) last. They are
 the body of the `tests` module inside `ui`, so `super::*` is the UI module,
 private items included.
 
@@ -25,26 +25,19 @@ use std::collections::HashSet;
 These tests check the rules set out in the navigator section of `ui.md`,
 one or a few tests per rule: rows of one, two or three pages (D177), the
 selection, the focus, New, a typed URL, moving rows, moving a page within
-its row (D178), into another row or out into a new one (D179), closing,
-ids, and unknown ids. A test then applies a few thousand random operations
-and checks the model's invariants after each. The last group checks the
+its row (D178), into another row or out into a new one (D179), sections
+(made, named, collapsed, moved and deleted, and rows moved into and out
+of them), Next and Previous row past collapsed sections, closing, ids, and
+unknown ids. A test then applies a few thousand random operations and
+checks the model's invariants after each. The last group checks the
 titles and URLs pages report.
 
-M5 part 2's T0b wrote these tests before the code (D177, D178, D179), and
-names in them the model's API as the tests expect it; the code may yet
-name it otherwise, and the tests follow:
-
-- a row holds its pages in order, first on the left, as `pages: Vec<Page>`,
-  one to `MAX_PAGES` (3) of them; `left` and `right` are gone;
-- `Side` is gone: the focus is a place in the row, from 0 at the left.
-  `click(at)` focuses the page at place `at`, and `focus_at` gives the
-  selected row's index and the focused place;
-- `move_page(page, row, at)` puts a page at place `at` of `row`: its own
-  row, to reorder it (D178), or another, to join it (D179). It replaces
-  `pair`;
-- `move_out(page, to)` takes a page out of its row into a new row of its
-  own at place `to` of the list (D179). It replaces `unpair`, which is
-  gone with the pane's unpair button.
+The names they use: a row's pages are `pages`, in order, first on the
+left; the focus is a place in the row, 0 the leftmost (`click(at)`,
+`focus_at`); `move_page(page, row, at)` reorders a row or joins another;
+`move_out(page, to)` and `move_row(row, to)` take an index among all the
+rows, as the pane counts them, and `move_out_to` and `move_row_to` a
+section, or none for the list, and a place there.
 
 ### Fixtures
 
@@ -61,83 +54,96 @@ fn page(id: &str, kind: Kind) -> Page {
 }
 ```
 
-`row_with` makes a row of the pages given, in order; `row` makes one of one
-page, or two, which most tests need.
+`row_with` makes a row of the pages given, in order, evenly split; `row`
+makes one of one page, or two, which most tests need; `section` makes an
+open section of the rows given, and `loose` a loose row, as items of the
+list.
 
 ```rust
-fn row_with(id: &str, folder: &str, pages: Vec<Page>) -> Row {
-    Row { id: id.to_string(), folder: folder.to_string(), pages }
+fn row_with(id: &str, pages: Vec<Page>) -> Row {
+    Row { id: id.to_string(), dividers: Vec::new(), pages }
 }
 ```
 
 ```rust
-fn row(id: &str, folder: &str, left: Page, right: Option<Page>) -> Row {
-    row_with(id, folder, std::iter::once(left).chain(right).collect())
+fn row(id: &str, left: Page, right: Option<Page>) -> Row {
+    row_with(id, std::iter::once(left).chain(right).collect())
+}
+```
+
+```rust
+fn section(id: &str, name: &str, rows: Vec<Row>) -> Item {
+    Item::Section(Section { id: id.to_string(), name: name.to_string(), collapsed: false, rows })
+}
+
+fn loose(r: Row) -> Item {
+    Item::Row(r)
 }
 ```
 
 Most tests start from the same four rows:
 
-| Row  | Folder  | Left           | Right    |
-|------|---------|----------------|----------|
-| `r1` |         | `p1`, terminal |          |
-| `r4` |         | `p2`, page     |          |
-| `r2` | `Local` | `e1`, page     | `e2`, page |
-| `r3` | `Local` | `e3`, page     |          |
+| Row  | Section        | Left           | Right    |
+|------|----------------|----------------|----------|
+| `r1` |                | `p1`, terminal |          |
+| `r4` |                | `p2`, page     |          |
+| `r2` | `s1`, `Local`  | `e1`, page     | `e2`, page |
+| `r3` | `s1`, `Local`  | `e3`, page     |          |
 
-So there is a pair, single rows at the top level and in a folder, and a
-terminal. The rows are in the navigator's one order (PN19): the top-level
-rows first, then the folder's. The ids mix the forms a counter might produce (`e1`, `p1`, `r1`),
-so a new id that merely continues a counter would collide with one of them.
+So there is a pair, loose rows and rows in a section, and a terminal. The
+ids mix the forms a counter might produce (`e1`, `p1`, `r1`), so a new id
+that merely continues a counter would collide with one of them.
 
 ```rust
-fn sample_rows() -> Vec<Row> {
+fn sample_items() -> Vec<Item> {
     vec![
-        row("r1", "", page("p1", Kind::Terminal), None),
-        row("r4", "", page("p2", Kind::Page), None),
-        row("r2", "Local", page("e1", Kind::Page), Some(page("e2", Kind::Page))),
-        row("r3", "Local", page("e3", Kind::Page), None),
+        loose(row("r1", page("p1", Kind::Terminal), None)),
+        loose(row("r4", page("p2", Kind::Page), None)),
+        section(
+            "s1",
+            "Local",
+            vec![row("r2", page("e1", Kind::Page), Some(page("e2", Kind::Page))), row("r3", page("e3", Kind::Page), None)],
+        ),
     ]
 }
 ```
 
-`sample` is a navigator holding those rows, made as the file makes one
-(`from_rows`), which keeps them in their order since it is already the
-navigator's.
+`sample` is a navigator holding those items, made as the file makes one
+(`from_items`).
 
 ```rust
 fn sample() -> Navigator {
-    Navigator::from_rows(sample_rows())
+    Navigator::from_items(sample_items())
 }
 ```
 
 The tests of rows of three (D177) start from these, all web pages:
 
-| Row  | Folder  | Pages              |
-|------|---------|--------------------|
-| `t1` |         | `a1`, `a2`, `a3`   |
-| `t2` |         | `b1`               |
-| `t3` |         | `c1`, `c2`         |
-| `t4` | `Local` | `d1`               |
+| Row  | Section       | Pages              |
+|------|---------------|--------------------|
+| `t1` |               | `a1`, `a2`, `a3`   |
+| `t2` |               | `b1`               |
+| `t3` |               | `c1`, `c2`         |
+| `t4` | `s2`, `Local` | `d1`               |
 
 So there is a full row, a row with room for two more, one with room for
-one, and a row in a folder.
+one, and a row in a section.
 
 ```rust
-fn three_rows() -> Vec<Row> {
+fn three_items() -> Vec<Item> {
     let pages = |ids: &[&str]| ids.iter().map(|id| page(id, Kind::Page)).collect();
     vec![
-        row_with("t1", "", pages(&["a1", "a2", "a3"])),
-        row_with("t2", "", pages(&["b1"])),
-        row_with("t3", "", pages(&["c1", "c2"])),
-        row_with("t4", "Local", pages(&["d1"])),
+        loose(row_with("t1", pages(&["a1", "a2", "a3"]))),
+        loose(row_with("t2", pages(&["b1"]))),
+        loose(row_with("t3", pages(&["c1", "c2"]))),
+        section("s2", "Local", vec![row_with("t4", pages(&["d1"]))]),
     ]
 }
 ```
 
 ```rust
 fn three() -> Navigator {
-    Navigator::from_rows(three_rows())
+    Navigator::from_items(three_items())
 }
 ```
 
@@ -180,13 +186,30 @@ fn page_ids(r: &Row) -> Vec<String> {
 
 ```rust
 fn get<'a>(n: &'a Navigator, id: &str) -> &'a Row {
-    n.rows().iter().find(|r| r.id == id).unwrap_or_else(|| panic!("no row {id}"))
+    n.rows().into_iter().find(|r| r.id == id).unwrap_or_else(|| panic!("no row {id}"))
 }
 ```
 
 ```rust
 fn focused(n: &Navigator) -> Option<String> {
     n.focused_page().map(|p| p.id.clone())
+}
+```
+
+`row_in` is a row of a list of items, by id, to change it in a list a
+test expects; `section_of` is the id of the section a row is in, or none
+for a loose row.
+
+```rust
+fn row_in<'a>(items: &'a mut [Item], id: &str) -> &'a mut Row {
+    items.iter_mut().flat_map(Item::rows_mut).find(|r| r.id == id).unwrap_or_else(|| panic!("no row {id}"))
+}
+
+fn section_of(n: &Navigator, row: &str) -> Option<String> {
+    n.items().iter().find(|i| i.rows().iter().any(|r| r.id == row)).and_then(|i| match i {
+        Item::Section(s) => Some(s.id.clone()),
+        Item::Row(_) => None,
+    })
 }
 ```
 
@@ -207,9 +230,9 @@ nothing. The focused place is included only when a row is selected, since it
 means nothing otherwise.
 
 ```rust
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 struct Snapshot {
-    rows: Vec<Row>,
+    items: Vec<Item>,
     selected: Option<String>,
     focus: Option<usize>,
     focused: Option<String>,
@@ -222,7 +245,7 @@ struct Snapshot {
 fn snap(n: &Navigator) -> Snapshot {
     let selected = n.selected().map(str::to_string);
     let focus = selected.as_ref().map(|_| focus(n));
-    Snapshot { rows: n.rows().to_vec(), selected, focus, focused: focused(n) }
+    Snapshot { items: n.items().to_vec(), selected, focus, focused: focused(n) }
 }
 ```
 
@@ -231,7 +254,7 @@ fn snap(n: &Navigator) -> Snapshot {
 A row's pages are a list, so its type no longer stops a fourth page or
 none: the operations must. Moving a page into the full row `t1`, at each of
 its places and past them, is refused and changes nothing; so is moving one
-into `t3` once it is full. Page and row are in the same folder, so the full
+into `t3` once it is full. Page and row are both loose, so the full
 row is the only reason. As a positive control, moving a page into the pair
 `t3` succeeds, making a row of three, and the full row still takes a
 reorder of its own pages (D178). This fails if `move_page` stops checking
@@ -282,7 +305,7 @@ fn selection_is_one_row_or_none() {
     assert!(n.focused_page().is_none());
 
     let mut n = sample();
-    assert_eq!(n.rows(), sample_rows().as_slice());
+    assert_eq!(n.items(), sample_items().as_slice());
     assert_eq!(n.selected(), None);
     assert_eq!(focus(&n), 0);
     assert!(n.focused_page().is_none());
@@ -480,11 +503,11 @@ fn a_pills_click_makes_its_page_the_active_viewer() {
 ### New
 
 New makes a launcher (D118) in a new single row after the last top-level row
-(PN19), at the top level (folder `""`), so before the folder's rows; it selects that row and focuses its page, and leaves the other
+(PN19), a loose row, so before the section's rows; it selects that row and focuses its page, and leaves the other
 rows alone. The launcher is a page of the launcher's kind, with no address
 and no title (`is_launcher`). It works on an empty navigator too. This
 fails if New makes a terminal or a web page, puts the row elsewhere, in a
-folder, or leaves the old selection or focus.
+section, or leaves the old selection or focus.
 
 ```rust
 #[test]
@@ -494,13 +517,13 @@ fn new_makes_a_selected_launcher_row_after_the_last_top_level_row() {
     n.click(1);
     let id = n.new_launcher();
     assert_eq!(n.rows().len(), 5);
-    assert_eq!(&n.rows()[..2], &sample_rows()[..2]);
-    assert_eq!(&n.rows()[3..], &sample_rows()[2..]);
-    let last = &n.rows()[2];
+    assert_eq!(&n.items()[..2], &sample_items()[..2]);
+    assert_eq!(&n.items()[3..], &sample_items()[2..]);
+    let last = n.rows()[2];
     assert_eq!(last.pages[0].id, id);
     assert_eq!(last.pages[0], Page { id: id.clone(), title: String::new(), url: String::new(), kind: Kind::Launcher });
     assert!(last.pages[0].is_launcher());
-    assert_eq!(last.folder, "");
+    assert_eq!(section_of(&n, &last.id), None);
     assert!(last.pages.len() == 1);
     assert_eq!(n.selected(), Some(last.id.as_str()));
     assert_eq!(focus(&n), 0);
@@ -546,23 +569,23 @@ fn choosing_terminal_makes_only_the_launcher_a_terminal_in_its_row() {
     let mut n = sample();
     let id = n.new_launcher();
     let row = n.selected().unwrap().to_string();
-    let before = n.rows().to_vec();
+    let before = n.items().to_vec();
     let written = n.to_toml();
     assert!(n.choose_terminal(&id));
     assert_ne!(n.to_toml(), written, "the choice changes what is written, so main saves it");
-    assert_eq!(n.rows().len(), before.len());
-    assert_eq!(&n.rows()[..2], &before[..2]);
-    assert_eq!(&n.rows()[3..], &before[3..]);
-    let last = &n.rows()[2];
+    assert_eq!(n.items().len(), before.len());
+    assert_eq!(&n.items()[..2], &before[..2]);
+    assert_eq!(&n.items()[3..], &before[3..]);
+    let last = n.rows()[2];
     assert_eq!(last.id, row);
     assert_eq!(last.pages[0], Page { id: id.clone(), title: String::new(), url: String::new(), kind: Kind::Terminal });
     assert_eq!(n.selected(), Some(row.as_str()));
     assert_eq!(focused(&n), Some(id.clone()));
 
-    let after = n.rows().to_vec();
+    let after = n.items().to_vec();
     for other in [id.as_str(), "e1", "e2", "p1", "p2", "nope"] {
         assert!(!n.choose_terminal(other), "{other}");
-        assert_eq!(n.rows(), after.as_slice(), "{other}");
+        assert_eq!(n.items(), after.as_slice(), "{other}");
     }
 }
 ```
@@ -583,24 +606,24 @@ fn a_page_goes_back_to_the_launcher_in_its_place() {
     let id = n.new_launcher();
     let row = n.selected().unwrap().to_string();
     assert_eq!(n.typed("https://example.com/"), id, "typed on the launcher, the launcher's page");
-    let before = n.rows().to_vec();
+    let before = n.items().to_vec();
     let written = n.to_toml();
     assert!(n.back_to_launcher(&id));
     assert_ne!(n.to_toml(), written, "the change is written, so main saves it");
-    assert_eq!(n.rows().len(), before.len());
-    assert_eq!(&n.rows()[..2], &before[..2]);
+    assert_eq!(n.items().len(), before.len());
+    assert_eq!(&n.items()[..2], &before[..2]);
     assert_eq!(n.rows()[2].id, row);
     assert_eq!(n.rows()[2].pages[0], Page { id: id.clone(), title: String::new(), url: String::new(), kind: Kind::Launcher });
     assert_eq!(focused(&n), Some(id.clone()));
-    let after = n.rows().to_vec();
+    let after = n.items().to_vec();
     assert!(!n.back_to_launcher(&id), "already a launcher");
-    assert_eq!(n.rows(), after.as_slice());
+    assert_eq!(n.items(), after.as_slice());
     let terminal = n.new_launcher();
     assert!(n.choose_terminal(&terminal));
-    let after_terminal = n.rows().to_vec();
+    let after_terminal = n.items().to_vec();
     for other in [terminal.as_str(), "nope"] {
         assert!(!n.back_to_launcher(other), "{other}");
-        assert_eq!(n.rows(), after_terminal.as_slice(), "{other}");
+        assert_eq!(n.items(), after_terminal.as_slice(), "{other}");
     }
 }
 ```
@@ -626,34 +649,34 @@ fn home_changes_only_that_page_in_each_place_of_a_row() {
     for (row, id) in [("r4", "p2"), ("r1", "p1"), ("r2", "e2"), ("r2", "e1")] {
         let mut n = sample();
         assert!(n.select_page(row, id), "{id}");
-        let before = n.rows().to_vec();
+        let before = n.items().to_vec();
         let written = n.to_toml();
         assert!(n.home(id), "{id}");
         assert_ne!(n.to_toml(), written, "{id}: the change is written, so main saves it");
-        let i = before.iter().position(|r| r.id == row).unwrap();
         let mut want = before.clone();
-        let at = want[i].pages.iter().position(|p| p.id == id).unwrap();
-        want[i].pages[at] = launcher(id);
-        assert_eq!(n.rows(), want.as_slice(), "{id}: only the page itself changes");
+        let r = row_in(&mut want, row);
+        let at = r.pages.iter().position(|p| p.id == id).unwrap();
+        r.pages[at] = launcher(id);
+        assert_eq!(n.items(), want.as_slice(), "{id}: only the page itself changes");
         assert_eq!(n.selected(), Some(row), "{id}");
         assert_eq!(focused(&n), Some(id.to_string()), "{id}");
-        let after = n.rows().to_vec();
+        let after = n.items().to_vec();
         assert!(!n.home(id), "{id}: the launcher is home already");
-        assert_eq!(n.rows(), after.as_slice(), "{id}");
+        assert_eq!(n.items(), after.as_slice(), "{id}");
     }
     let mut n = three();
     assert!(n.select_page("t1", "a2"));
     assert!(n.home("a2"), "the middle third of a full row");
     let pages: Vec<_> = n.rows()[0].pages.iter().map(|p| (p.id.as_str(), p.kind)).collect();
     assert_eq!(pages, [("a1", Kind::Page), ("a2", Kind::Launcher), ("a3", Kind::Page)]);
-    let before = n.rows().to_vec();
+    let before = n.items().to_vec();
     assert!(!n.home("nope"));
-    assert_eq!(n.rows(), before.as_slice());
+    assert_eq!(n.items(), before.as_slice());
     let mut n = sample();
     let id = n.new_launcher();
-    let before = n.rows().to_vec();
+    let before = n.items().to_vec();
     assert!(!n.home(&id), "New's launcher is home already");
-    assert_eq!(n.rows(), before.as_slice());
+    assert_eq!(n.items(), before.as_slice());
     let mut n = sample();
     assert!(n.select_page("r2", "e2"));
     assert!(n.home("p1"), "a terminal in a row not selected");
@@ -698,29 +721,33 @@ fn a_page_may_not_hand_the_launcher_a_file_or_data_address() {
 What is dropped on the launcher opens there (D143): the first URL in the
 launcher's own page, which keeps its id and its row's place, and each of
 the others in a new single row of its own, right after the launcher's row,
-in the order given and in the same folder, with ids no other row or page
+in the order given and in the same section, with ids no other row or page
 has, page first. The selection and the focus stay on the launcher's row,
-which now shows the first URL. The launcher here sits in a folder in the
-middle of the list, so "after its row" and "in its folder" can't pass by
-appending at the end of the top level. This fails if the first URL goes
+which now shows the first URL. The launcher here sits in a section, in
+the middle of its rows, so "after its row" and "in its section" can't
+pass by appending at the end of the list or of the section. This fails if the first URL goes
 anywhere but the launcher, the others are put elsewhere or out of order,
 or the selection moves.
 
 ```rust
 #[test]
 fn what_is_dropped_on_the_launcher_opens_there_and_in_rows_after_it() {
-    let mut rows = sample_rows();
+    let mut items = sample_items();
     let launcher = Page { id: "p5".into(), title: String::new(), url: String::new(), kind: Kind::Launcher };
-    rows.insert(3, row("r5", "Local", launcher, None));
-    let mut n = Navigator::from_rows(rows);
+    let Item::Section(local) = &mut items[2] else { panic!("the sample's section") };
+    local.rows.insert(1, row("r5", launcher, None));
+    let mut n = Navigator::from_items(items);
     assert!(n.select("r5"));
     let urls: Vec<String> = ["file:///a.html", "file:///b.html", "https://c.example/"].map(String::from).into();
     assert!(n.dropped("p5", &urls));
     assert_eq!(row_ids(&n), ["r1", "r4", "r2", "r5", "e5", "e7", "r3"]);
     let page = |id: &str, url: &str| Page { id: id.into(), title: String::new(), url: url.into(), kind: Kind::Page };
-    assert_eq!(get(&n, "r5"), &row("r5", "Local", page("p5", "file:///a.html"), None));
-    assert_eq!(get(&n, "e5"), &row("e5", "Local", page("e4", "file:///b.html"), None));
-    assert_eq!(get(&n, "e7"), &row("e7", "Local", page("e6", "https://c.example/"), None));
+    assert_eq!(get(&n, "r5"), &row("r5", page("p5", "file:///a.html"), None));
+    assert_eq!(get(&n, "e5"), &row("e5", page("e4", "file:///b.html"), None));
+    assert_eq!(get(&n, "e7"), &row("e7", page("e6", "https://c.example/"), None));
+    for r in ["r5", "e5", "e7", "r3"] {
+        assert_eq!(section_of(&n, r).as_deref(), Some("s1"), "{r} in the launcher's section");
+    }
     assert_eq!(n.selected(), Some("r5"));
     assert_eq!(focused(&n).as_deref(), Some("p5"));
 }
@@ -738,18 +765,18 @@ an empty-address page that is still a launcher.
 fn only_the_launcher_takes_a_drop() {
     let mut n = sample();
     let id = n.new_launcher();
-    let before = n.rows().to_vec();
+    let before = n.items().to_vec();
     let one = vec!["file:///a.html".to_string()];
     assert!(!n.dropped(&id, &[]), "nothing to open");
-    assert_eq!(n.rows(), before.as_slice());
+    assert_eq!(n.items(), before.as_slice());
     for other in ["p1", "e1", "e2", "p2", "nope"] {
         assert!(!n.dropped(other, &one), "{other}");
-        assert_eq!(n.rows(), before.as_slice(), "{other}");
+        assert_eq!(n.items(), before.as_slice(), "{other}");
     }
     assert!(n.dropped(&id, &one));
-    let after = n.rows().to_vec();
+    let after = n.items().to_vec();
     assert!(!n.dropped(&id, &one), "no longer the launcher");
-    assert_eq!(n.rows(), after.as_slice());
+    assert_eq!(n.items(), after.as_slice());
 }
 ```
 
@@ -774,12 +801,12 @@ fn a_page_opened_with_no_address_is_not_the_launcher() {
     let born = n.page(&id).unwrap().clone();
     assert_eq!((born.kind, born.url.as_str()), (Kind::Page, ""));
     assert!(!born.is_launcher());
-    let before = n.rows().to_vec();
+    let before = n.items().to_vec();
     assert!(!n.choose_terminal(&id));
     assert!(!n.dropped(&id, &["file:///a.html".to_string()]));
-    assert_eq!(n.rows(), before.as_slice());
+    assert_eq!(n.items(), before.as_slice());
     let text = n.to_toml();
-    assert!(text.starts_with("version = 4\n") && text.contains("url = \"\"\nkind = \"page\""), "written as a web page\n{text}");
+    assert!(text.starts_with("version = 5\n") && text.contains("url = \"\"\nkind = \"page\""), "written as a web page\n{text}");
     let again = reload(&n);
     assert_eq!(again.page(&id), Some(&born), "read back as the web page it was");
     assert_eq!(again.to_toml(), text);
@@ -801,16 +828,17 @@ another row.
 fn a_typed_url_navigates_the_focused_page_even_a_terminal() {
     let mut n = sample();
     assert!(n.select("r1"));
-    let mut want = sample_rows();
+    let mut want = sample_items();
     assert_eq!(n.typed("https://a.example/"), "p1");
-    let r1 = &n.rows()[0];
+    let r1 = n.rows()[0];
     assert_eq!(r1.pages[0].kind, Kind::Page);
     assert_eq!(r1.pages[0].url, "https://a.example/");
     assert_eq!(r1.pages[0].title, "");
-    want[0].pages[0].kind = Kind::Page;
-    want[0].pages[0].url = "https://a.example/".to_string();
-    want[0].pages[0].title = String::new();
-    assert_eq!(n.rows(), want.as_slice());
+    let p1 = &mut row_in(&mut want, "r1").pages[0];
+    p1.kind = Kind::Page;
+    p1.url = "https://a.example/".to_string();
+    p1.title = String::new();
+    assert_eq!(n.items(), want.as_slice());
     assert_eq!(n.selected(), Some("r1"));
     assert_eq!(focused(&n).as_deref(), Some("p1"));
 
@@ -824,7 +852,7 @@ fn a_typed_url_navigates_the_focused_page_even_a_terminal() {
     e2.url = "https://b.example/".to_string();
     e2.title = String::new();
     assert_eq!(r2.pages.get(1), Some(&e2));
-    assert_eq!(r2.folder, "Local");
+    assert_eq!(section_of(&n, "r2").as_deref(), Some("s1"));
     assert_eq!(n.rows().len(), 4);
     assert_eq!(focus(&n), 1);
     assert_eq!(focused(&n).as_deref(), Some("e2"));
@@ -844,7 +872,7 @@ fn a_typed_url_navigates_the_focused_page_even_a_terminal() {
 ```
 
 With nothing selected, a typed URL makes a new page row after the last
-top-level row (PN19), at the top level (folder `""`), selected and focused, and leaves the other rows
+top-level row (PN19), a loose row, selected and focused, and leaves the other rows
 alone. This fails if `typed` with nothing selected changes an existing row
 or doesn't select the new one.
 
@@ -854,13 +882,13 @@ fn a_typed_url_with_nothing_selected_makes_a_new_row() {
     let mut n = sample();
     let id = n.typed("https://c.example/");
     assert_eq!(n.rows().len(), 5);
-    assert_eq!(&n.rows()[..2], &sample_rows()[..2]);
-    assert_eq!(&n.rows()[3..], &sample_rows()[2..]);
-    let last = &n.rows()[2];
+    assert_eq!(&n.items()[..2], &sample_items()[..2]);
+    assert_eq!(&n.items()[3..], &sample_items()[2..]);
+    let last = n.rows()[2];
     assert_eq!(last.pages[0].id, id);
     assert_eq!(last.pages[0].kind, Kind::Page);
     assert_eq!(last.pages[0].url, "https://c.example/");
-    assert_eq!(last.folder, "");
+    assert_eq!(section_of(&n, &last.id), None);
     assert!(last.pages.len() == 1);
     assert_eq!(n.selected(), Some(last.id.as_str()));
     assert_eq!(focused(&n), Some(id));
@@ -871,123 +899,62 @@ fn a_typed_url_with_nothing_selected_makes_a_new_row() {
 }
 ```
 
-### One order for the rows
+### New loose rows
 
-The navigator keeps its rows in the order the pane shows them (PN19): the
-top-level rows first, then each folder's rows together, the folders in the
-order each first appears. The pane draws the list in that order and works
-out where a drag drops from it, so a list in any other order makes the
-two disagree. `assert_grouped` checks that order: once a folder's rows
-start, no top-level row comes after them, and no folder starts twice.
-
-```rust
-fn assert_grouped(n: &Navigator, what: &str) {
-    let mut done: Vec<&str> = Vec::new();
-    let mut current = "";
-    for r in n.rows() {
-        if r.folder != current {
-            assert!(!r.folder.is_empty(), "{what}: top-level row {} after a folder's rows: {:?}", r.id, row_ids(n));
-            assert!(!done.contains(&r.folder.as_str()), "{what}: folder {:?} starts twice: {:?}", r.folder, row_ids(n));
-            done.push(current);
-            current = r.folder.as_str();
-        }
-    }
-}
-```
-
-A new top-level row, from New or from a typed URL with nothing selected,
-goes right after the last top-level row, before the folders' rows, not at
-the very end of the list. With no top-level rows it goes first. It is
+A new loose row, from New or from a typed URL with nothing selected, goes
+right after the last loose row, before a section that follows it, not at
+the very end of the list (PN19). With no loose rows it goes first. It is
 selected and focused as before. This fails if `push` appends the row
-after the folders' rows, as it did before PN19: the list is then `[r1, r2
-(Local), r3 (Local), new]` while the pane shows `r1, new, Local: r2, r3`.
+after the sections, as it did before PN19: the list is then `[r1, Local:
+r2, r3, new]`, and a file converted from an older version's folders gets
+its new rows below them.
 
 ```rust
 #[test]
-fn a_new_top_level_row_goes_after_the_last_top_level_row() {
-    let folders = || {
+fn a_new_loose_row_goes_after_the_last_loose_row() {
+    let items = || {
         vec![
-            row("r1", "", page("p1", Kind::Page), None),
-            row("r2", "Local", page("e1", Kind::Page), None),
-            row("r3", "Local", page("e3", Kind::Page), None),
+            loose(row("r1", page("p1", Kind::Page), None)),
+            section("s1", "Local", vec![row("r2", page("e1", Kind::Page), None), row("r3", page("e3", Kind::Page), None)]),
         ]
     };
-    let mut n = Navigator::from_rows(folders());
+    let mut n = Navigator::from_items(items());
     let id = n.new_launcher();
     let made = n.selected().unwrap().to_string();
     assert_eq!(row_ids(&n), ["r1", made.as_str(), "r2", "r3"], "New");
+    assert_eq!(section_of(&n, &made), None, "New makes a loose row");
     assert_eq!(focused(&n), Some(id));
     let made2 = {
         n.new_launcher();
         n.selected().unwrap().to_string()
     };
     assert_eq!(row_ids(&n), ["r1", made.as_str(), made2.as_str(), "r2", "r3"], "a second New");
-    assert_grouped(&n, "New");
 
-    let mut n = Navigator::from_rows(folders());
+    let mut n = Navigator::from_items(items());
     let id = n.typed("https://c.example/");
     let made = n.selected().unwrap().to_string();
     assert_eq!(row_ids(&n), ["r1", made.as_str(), "r2", "r3"], "a typed URL");
     assert_eq!(focused(&n), Some(id));
-    assert_grouped(&n, "a typed URL");
 
-    let mut n = Navigator::from_rows(folders().split_off(1));
+    let mut n = Navigator::from_items(items().split_off(1));
     n.new_launcher();
     let made = n.selected().unwrap().to_string();
-    assert_eq!(row_ids(&n), [made.as_str(), "r2", "r3"], "New with only folders' rows");
-    assert_grouped(&n, "New with only folders' rows");
+    assert_eq!(row_ids(&n), [made.as_str(), "r2", "r3"], "New with only a section's rows");
+    assert_eq!(section_of(&n, &made), None);
 }
 ```
 
-A file whose rows interleave folders (one written by hand, G15, or by a
-build before this order) is read in that order: its top-level rows first,
-then each folder's, in the order each folder first appears, each group in
-the file's order. The next save writes them so. This holds for the
-version written (3) and for a converted version-1 file. This fails if the rows are read in
-the file's order, as they were before PN19, which the pane then draws in
-another.
+### Moving a row by its index
 
-```rust
-#[test]
-fn rows_that_interleave_folders_are_read_grouped() {
-    let interleaved = vec![
-        row("e1", "", page("e2", Kind::Page), None),
-        row("e3", "A", page("e4", Kind::Page), None),
-        row("e5", "", page("e6", Kind::Terminal), None),
-        row("e7", "B", page("e8", Kind::Page), Some(page("e9", Kind::Page))),
-        row("e10", "A", page("e11", Kind::Page), None),
-        row("e12", "", page("e13", Kind::Page), None),
-    ];
-    let text = toml::to_string(&File { version: FORMAT_VERSION, rows: &interleaved }).unwrap();
-    let n = Navigator::from_toml(&text).unwrap();
-    assert_eq!(row_ids(&n), ["e1", "e5", "e12", "e3", "e10", "e7"]);
-    assert_grouped(&n, "version 3");
-    let by_id = |id: &str| interleaved.iter().find(|r| r.id == id).unwrap().clone();
-    for r in n.rows() {
-        assert_eq!(*r, by_id(&r.id), "row {} is read whole", r.id);
-    }
-    let again = Navigator::from_toml(&n.to_toml()).unwrap();
-    assert_eq!(again.rows(), n.rows(), "the grouped rows are what is saved");
-
-    let n = Navigator::from_toml(VERSION_1).unwrap();
-    assert_eq!(n.rows().iter().map(|r| r.pages[0].id.as_str()).collect::<Vec<_>>(), ["e1", "e5", "e2"]);
-    assert_grouped(&n, "version 1");
-}
-```
-
-### Moving a row
-
-`to` is the row's place in the list after the move, clamped to the last
-place. So moving the first of four rows to 1 swaps it with the second, where
-"insert before the row now at 1" would leave the list as it was. The moves
-stay within each row's folder, except the large `to`: it puts `r1`, a
-top-level row, at the last place, past the folder's rows. That is what
-`move_row` does today, and only that is checked here, not the order: what
-such a move should do is decided with folders (G15, M8; see
-`a_move_past_its_folders_rows_keeps_the_order`, below). The selection and
-focus follow the row, and an unknown row is refused. This fails if `to` is
-read as "insert before", if a large `to` panics instead of clamping, or if
-the move changes a row or loses the selection.
+`move_row`'s `to` is the row's index among all the rows after the move, as
+the pane counts them, clamped to the last place. So moving the first of
+four rows to 1 swaps it with the second, where "insert before the row now
+at 1" would leave the list as it was. A row moved by its index stays where
+it is, in its section or loose: the large `to` puts `r1`, a loose row,
+after the section, last. The selection and focus follow the row, and an
+unknown row is refused. This fails if `to` is read as "insert before", if
+a large `to` panics instead of clamping, or if the move changes a row or
+loses the selection.
 
 ```rust
 #[test]
@@ -1007,14 +974,16 @@ fn moving_a_row_reorders_and_clamps() {
     assert_eq!(row_ids(&n), ["r4", "r1", "r3", "r2"]);
     assert!(n.move_row("r1", 99));
     assert_eq!(row_ids(&n), ["r4", "r3", "r2", "r1"]);
+    assert_eq!(section_of(&n, "r1"), None, "a loose row moved past a section stays loose");
     assert_eq!(n.selected(), Some("r2"));
     assert_eq!(focused(&n).as_deref(), Some("e2"));
     // The rows themselves are untouched.
-    let mut rows = n.rows().to_vec();
-    rows.sort_by(|a, b| a.id.cmp(&b.id));
-    let mut want = sample_rows();
-    want.sort_by(|a, b| a.id.cmp(&b.id));
-    assert_eq!(rows, want);
+    let sorted = |n: &Navigator| {
+        let mut rows: Vec<Row> = n.rows().into_iter().cloned().collect();
+        rows.sort_by(|a, b| a.id.cmp(&b.id));
+        rows
+    };
+    assert_eq!(sorted(&n), sorted(&sample()));
 
     let before = snap(&n);
     assert!(!n.move_row("r9", 0));
@@ -1022,26 +991,239 @@ fn moving_a_row_reorders_and_clamps() {
 }
 ```
 
-A move past its folder's rows, a top-level row after the folder's or a
-folder's row before the top level, must leave the rows in the navigator's
-one order (PN19), whether the row stays within its folder or the move is
-refused. Which of the two is decided with folders: the Human deferred it
-(Q2) to G15, for M8, on 2026-11-19. Until then `move_row` is left as it
-is, putting the row where it is told, so this test fails, and is ignored;
-it is the one test where that case fails, since the random tests below
-draw their moves within the row's folder. The pane never asks for such a
-move (`target`, in `pane.html`).
+A move by index past its section's rows keeps the row in its section, at
+the section's first or last place, and a loose row's index among a
+section's rows puts it after the section: the move never takes a row into
+a section or out of one, which `move_row_to` does. So the pane's drag,
+which offers a row only places among its own section's rows (`target`, in
+`pane.html`), can't put the list in another order than it draws. Before
+sections this was G15's open question, and the test was ignored; it is
+now the rule. This fails if a move by index changes a row's section.
 
 ```rust
 #[test]
-#[ignore = "G15: moves between folders are decided with folders (M8)"]
-fn a_move_past_its_folders_rows_keeps_the_order() {
+fn a_move_by_index_keeps_the_row_in_its_section() {
     let mut n = sample();
-    n.move_row("r1", 99);
-    check_invariants(&n, 1);
+    assert!(n.move_row("r3", 0));
+    assert_eq!(row_ids(&n), ["r1", "r4", "r3", "r2"], "a section's row to the very top: its section's first");
+    assert_eq!(section_of(&n, "r3").as_deref(), Some("s1"));
+    assert!(n.move_row("r1", 3));
+    assert_eq!(row_ids(&n), ["r4", "r3", "r2", "r1"], "a loose row among the section's rows: after it");
+    assert_eq!(section_of(&n, "r1"), None);
     let mut n = sample();
-    n.move_row("r3", 0);
-    check_invariants(&n, 2);
+    assert!(n.move_out("e2", 0));
+    let new = n.rows()[2].id.clone();
+    assert_eq!(row_ids(&n), ["r1", "r4", new.as_str(), "r2", "r3"], "a page out of a section's row, to the top: the section's first");
+    assert_eq!(section_of(&n, &new).as_deref(), Some("s1"));
+}
+```
+
+### Sections
+
+A section is made empty, open, with its name bounded as a title is, at
+the place of the list given (clamped), with a new id from the same counter
+as rows and pages; sections may share a name. It is renamed, bounded the
+same way, and collapsed and opened, each saying whether anything changed:
+the same name or state again, and an unknown id, is no change. A section
+can be empty. This fails if a section's id repeats another's, its name is
+kept unbounded, or a repeat or an unknown id reports a change.
+
+```rust
+#[test]
+fn sections_are_made_named_and_collapsed() {
+    let mut n = sample();
+    let ids_before = all_ids(&n);
+    let work = n.new_section(1, "  Work  ");
+    assert!(!ids_before.contains(&work), "{work} is new");
+    assert!(matches!(&n.items()[1], Item::Section(s) if s.id == work && s.name == "Work" && !s.collapsed && s.rows.is_empty()));
+    assert_eq!(row_ids(&n), ["r1", "r4", "r2", "r3"], "an empty section holds no row");
+    let again = n.new_section(99, "Work");
+    assert_ne!(again, work, "two sections may share a name");
+    assert_eq!(n.items().last().map(Item::id), Some(again.as_str()), "a place past the end is the last");
+    let long = "x".repeat(MAX_TITLE_CHARS + 50);
+    assert!(n.rename_section(&work, &long));
+    assert!(matches!(&n.items()[1], Item::Section(s) if s.name.chars().count() == MAX_TITLE_CHARS));
+    assert!(!n.rename_section(&work, &long), "the same name again is no change");
+    assert!(n.rename_section(&work, "Home"));
+    assert!(n.set_collapsed(&work, true));
+    assert!(!n.set_collapsed(&work, true), "collapsed already");
+    assert!(matches!(&n.items()[1], Item::Section(s) if s.collapsed && s.name == "Home"));
+    assert!(n.set_collapsed(&work, false));
+    let before = snap(&n);
+    for unknown in ["x9", "r1", "e1"] {
+        assert!(!n.rename_section(unknown, "Y") && !n.set_collapsed(unknown, true), "{unknown}");
+        assert!(!n.delete_section(unknown) && !n.move_section(unknown, 0), "{unknown}");
+    }
+    assert_eq!(snap(&n), before, "an id that isn't a section's changes nothing");
+}
+```
+
+Deleting a section keeps its rows: they become loose rows in its place, in
+its order, and the selection, the focus and each row's split stay. An
+empty section deleted leaves nothing behind. This fails if deleting a
+section closes its rows, moves them elsewhere or reorders them, or moves
+the selection.
+
+```rust
+#[test]
+fn deleting_a_section_keeps_its_rows_in_its_place() {
+    let mut n = sample();
+    assert!(n.select("r2"));
+    n.click(1);
+    assert!(n.set_split(vec![0.3]));
+    let tail = n.new_section(99, "Tail");
+    assert!(n.delete_section("s1"));
+    assert_eq!(row_ids(&n), ["r1", "r4", "r2", "r3"]);
+    assert!(n.items()[..4].iter().all(|i| matches!(i, Item::Row(_))), "{:?}", n.items());
+    assert_eq!((n.selected(), focused(&n).as_deref()), (Some("r2"), Some("e2")));
+    assert_eq!(n.split(), [0.3]);
+    assert!(n.delete_section(&tail));
+    assert_eq!(n.items().len(), 4);
+}
+```
+
+A section moves with its rows to the place of the list given, counted
+after the move and clamped. A row moves into a section, at a place among
+its rows (clamped), and out of one to a place of the list, by
+`move_row_to`; a page leaves its row into a new row in a section, or
+loose, by `move_out_to`, and a lone page's row moves instead, keeping its
+id. An unknown section is refused, changing nothing. The selection and the
+focus follow the rows. This fails if a row lands elsewhere, a section's
+rows are left behind, or a refused move changes something.
+
+```rust
+#[test]
+fn rows_and_pages_move_into_and_out_of_sections() {
+    let mut n = sample();
+    assert!(n.select("r4"));
+    assert!(n.move_section("s1", 0));
+    assert_eq!(row_ids(&n), ["r2", "r3", "r1", "r4"]);
+    assert_eq!(n.items()[0].id(), "s1");
+    assert!(n.move_row_to("r4", Some("s1"), 1));
+    assert_eq!(row_ids(&n), ["r2", "r4", "r3", "r1"]);
+    assert_eq!(section_of(&n, "r4").as_deref(), Some("s1"));
+    assert!(n.move_row_to("r2", None, 99));
+    assert_eq!(row_ids(&n), ["r4", "r3", "r1", "r2"]);
+    assert_eq!(section_of(&n, "r2"), None);
+    assert!(n.move_row_to("r1", Some("s1"), 99), "past the end: the section's last");
+    assert_eq!(row_ids(&n), ["r4", "r3", "r1", "r2"]);
+    assert_eq!(section_of(&n, "r1").as_deref(), Some("s1"));
+    assert_eq!((n.selected(), focused(&n).as_deref()), (Some("r4"), Some("p2")));
+
+    let empty = n.new_section(99, "Empty");
+    assert!(n.move_out_to("e2", Some(&empty), 0));
+    let new = section_rows(&n, &empty);
+    assert_eq!(new.len(), 1);
+    assert_eq!(page_ids(get(&n, &new[0])), ["e2"]);
+    assert_eq!(page_ids(get(&n, "r2")), ["e1"]);
+    assert!(n.move_out_to("e1", Some(&empty), 0), "a lone page's row moves, keeping its id");
+    assert_eq!(section_rows(&n, &empty), ["r2".to_string(), new[0].clone()]);
+    assert!(n.move_out_to("e1", None, 0));
+    assert_eq!(n.items()[0].id(), "r2");
+
+    let before = snap(&n);
+    assert!(!n.move_row_to("r3", Some("x9"), 0) && !n.move_out_to("e3", Some("x9"), 0), "unknown section");
+    assert!(!n.move_row_to("r3", Some("r4"), 0), "a row's id isn't a section's");
+    assert!(!n.move_row_to("x9", None, 0) && !n.move_out_to("x9", None, 0), "unknown row or page");
+    assert_eq!(snap(&n), before);
+}
+```
+
+`section_rows` is the ids of a section's rows, in order.
+
+```rust
+fn section_rows(n: &Navigator, id: &str) -> Vec<String> {
+    n.items().iter().find(|i| i.id() == id).map(|i| i.rows().iter().map(|r| r.id.clone()).collect()).unwrap_or_default()
+}
+```
+
+Next row and Previous row walk the rows in the list's order, those in
+sections included, and pass over a collapsed section's rows, unless the
+selected row is in it: then its rows are walked too. A close of the
+selected row picks its neighbour the same way. With every row in
+collapsed sections and nothing selected, there is nowhere to go; a close
+of the last walkable row then selects nothing, the empty view, rather than
+a row the pane doesn't draw, here or in another collapsed section. This
+fails if a collapsed section's rows are stepped into from outside it, a
+close selects a row in one, or a row inside one can't step to its
+neighbours.
+
+```rust
+#[test]
+fn next_row_passes_over_collapsed_sections_unless_inside() {
+    let mut n = sample();
+    let walk = |n: &mut Navigator, forward: bool, steps: usize| {
+        (0..steps).map(|_| {
+            n.select_next(forward);
+            n.selected().unwrap().to_string()
+        }).collect::<Vec<_>>()
+    };
+    assert_eq!(walk(&mut n, true, 5), ["r1", "r4", "r2", "r3", "r1"], "an open section's rows are walked");
+    assert!(n.set_collapsed("s1", true));
+    assert_eq!(walk(&mut n, true, 3), ["r4", "r1", "r4"], "a collapsed section's rows are passed over");
+    assert_eq!(walk(&mut n, false, 2), ["r1", "r4"]);
+    assert!(n.select("r2"));
+    assert_eq!(walk(&mut n, true, 4), ["r3", "r1", "r4", "r1"], "inside a collapsed section its rows are walked, and passed over once out");
+
+    assert!(n.select("r1"));
+    assert!(n.close("p1"));
+    assert_eq!(n.selected(), Some("r4"), "a close passes over the collapsed section");
+    assert!(n.select("r2"));
+    assert!(n.close("e1") && n.close("e2"));
+    assert_eq!(n.selected(), Some("r3"), "a close inside the collapsed section stays in it");
+
+    let mut n = Navigator::from_items(vec![section("s1", "A", vec![row("r1", page("p1", Kind::Page), None)])]);
+    assert!(n.set_collapsed("s1", true));
+    assert!(!n.select_next(true), "only collapsed rows, nothing selected: nowhere to go");
+    let mut n = Navigator::from_items(vec![
+        loose(row("r1", page("p1", Kind::Page), None)),
+        section("s1", "A", vec![row("r2", page("p2", Kind::Page), None)]),
+    ]);
+    assert!(n.set_collapsed("s1", true) && n.select("r1") && n.close("p1"));
+    assert_eq!(n.selected(), None, "only a collapsed row left: nothing is selected");
+    let mut n = Navigator::from_items(vec![
+        section("s1", "A", vec![row("r1", page("p1", Kind::Page), None)]),
+        section("s2", "B", vec![row("r2", page("p2", Kind::Page), None)]),
+    ]);
+    assert!(n.set_collapsed("s1", true) && n.set_collapsed("s2", true) && n.select("r1") && n.close("p1"));
+    assert_eq!(n.selected(), None, "the last row of a collapsed section closed: none from another collapsed one");
+}
+```
+
+Rows in sections take part in every other operation as loose rows do: a
+page from a loose row joins a row in a section, and one from a section's
+row joins a loose row, at the place given, the selection following as it
+does between loose rows: a page joins any row with room, in whichever
+section (G15's rule of joining only within one's own group no longer
+holds). A new page from a page, a link opened
+behind, and Reopen closed row put their rows beside the opener's row, or
+back where the closed one was, in its section. This fails if a page can't
+join a row across sections, or a new row lands outside its section.
+
+```rust
+#[test]
+fn rows_in_sections_take_part_like_loose_rows() {
+    let mut n = three();
+    assert!(n.select("t2"));
+    assert!(n.move_page("b1", "t4", 0), "a loose row's page into a section's row");
+    assert_eq!(page_ids(get(&n, "t4")), ["b1", "d1"]);
+    assert_eq!((n.selected(), focused(&n).as_deref()), (Some("t4"), Some("b1")));
+    assert!(n.move_page("d1", "t3", 1), "a section's row's page into a loose row");
+    assert_eq!(page_ids(get(&n, "t3")), ["c1", "d1", "c2"]);
+
+    let mut n = sample();
+    assert!(n.select("r3"));
+    let opened = n.ids().take();
+    assert!(n.open_after("e3", opened.clone(), "https://n.example/"));
+    let new = n.selected().unwrap().to_string();
+    assert_eq!(section_rows(&n, "s1"), ["r2".to_string(), "r3".to_string(), new.clone()]);
+    let behind = n.open_behind("e1", "https://b.example/").unwrap();
+    let behind_row = n.rows().iter().find(|r| r.pages[0].id == behind).unwrap().id.clone();
+    assert_eq!(section_rows(&n, "s1"), ["r2".to_string(), behind_row, "r3".to_string(), new]);
+    assert!(n.close("e3"));
+    assert!(n.reopen().is_some());
+    let back = n.selected().unwrap().to_string();
+    assert_eq!(section_of(&n, &back).as_deref(), Some("s1"), "reopened in its section");
 }
 ```
 
@@ -1109,8 +1291,7 @@ fn joining_from_the_selected_single_row_selects_its_new_row() {
 ```
 
 Joining is refused, with nothing changed, into a full row (D179: a full row
-only offers above and below), into a row in another folder (G15), and with
-an unknown page or row. The positive control is that after all of them a
+only offers above and below), and with an unknown page or row. The positive control is that after all of them a
 join still succeeds. This fails if any of these checks is dropped from
 `move_page`, or if a refused move changes something before refusing.
 
@@ -1124,8 +1305,6 @@ fn joining_is_refused_where_it_cannot_apply() {
     let refused = [
         ("b1", "t1", 1), // into the full row
         ("c2", "t1", 3), // into the full row, at its end
-        ("d1", "t2", 0), // Local into the top level
-        ("b1", "t4", 1), // top level into Local
         ("x9", "t2", 0), // unknown page
         ("b1", "x9", 0), // unknown row
     ];
@@ -1218,12 +1397,12 @@ fn a_single_rows_page_moved_within_its_row_changes_nothing() {
 
 `move_out(page, to)` takes a page out of its row into a new row of its own
 at place `to` of the list, counted in the list as it ends up, as
-`move_row`'s place is. The new row has a new id and the old row's folder;
-the old row keeps its other pages, in order, and its id. Here a page leaves
-a pair and a row of three, from each place, into the gaps above, between
-and below other rows, and right next to its own row. This fails if the new
-row goes anywhere else, reuses an id, takes another folder, or if the pages
-left behind change order.
+`move_row`'s place is. The new row has a new id and is loose, as the old
+row is; the old row keeps its other pages, in order, and its id. Here a
+page leaves a pair and a row of three, from each place, into the gaps
+above, between and below other rows, and right next to its own row. This
+fails if the new row goes anywhere else, reuses an id, lands in a section,
+or if the pages left behind change order.
 
 ```rust
 #[test]
@@ -1245,14 +1424,14 @@ fn leaving_a_row_makes_a_new_row_at_the_place_given() {
         assert!(!ids_before.contains(new), "{p} out to {to}: the new row's id {new} is new");
         let rows: Vec<(&str, &[&str])> = rows.iter().map(|(r, ps)| (if *r == "*" { new.as_str() } else { *r }, *ps)).collect();
         assert_eq!(got, want(&rows), "{p} out to {to}");
-        assert_eq!(get(&n, new).folder, "", "{p} out to {to}: the old row's folder");
+        assert_eq!(section_of(&n, new), None, "{p} out to {to}: loose, as the old row");
     }
 
-    // In a folder, the new row is in it too.
-    let mut n = Navigator::from_rows(vec![row("t5", "Local", page("e1", Kind::Page), Some(page("e2", Kind::Page)))]);
+    // In a section, the new row is in it too.
+    let mut n = Navigator::from_items(vec![section("s5", "Local", vec![row("t5", page("e1", Kind::Page), Some(page("e2", Kind::Page)))])]);
     assert!(n.move_out("e2", 1));
-    assert_eq!(n.rows()[1].folder, "Local");
-    assert_eq!(page_ids(&n.rows()[1]), ["e2"]);
+    assert_eq!(section_of(&n, &n.rows()[1].id).as_deref(), Some("s5"));
+    assert_eq!(page_ids(n.rows()[1]), ["e2"]);
 }
 ```
 
@@ -1359,11 +1538,11 @@ fn moving_out_keeps_the_selection_by_row() {
 
 ### New pages from a page
 
-A new page goes in a new row right after its opener's row, in its folder,
+A new page goes in a new row right after its opener's row, in its section,
 with the id it was given and the address, selected and focused: from the
 right half of a pair too, and the right row however many there are. An
 opener that is gone changes nothing. This fails if the row goes anywhere
-else, takes another folder or id, or isn't the one selected.
+else, takes another section or id, or isn't the one selected.
 
 ```rust
 #[test]
@@ -1375,7 +1554,7 @@ fn a_new_page_goes_in_a_row_after_its_opener() {
     let new = n.rows()[3].clone();
     assert_eq!(row_ids(&n)[..3], ["r1", "r4", "r2"]);
     assert_eq!(row_ids(&n)[4..], ["r3"]);
-    assert_eq!(new.folder, "Local");
+    assert_eq!(section_of(&n, &new.id).as_deref(), Some("s1"));
     assert_eq!((new.pages[0].id.as_str(), new.pages[0].url.as_str(), new.pages.len() == 1), (id.as_str(), "https://new.example/", true));
     assert_eq!(n.selected(), Some(new.id.as_str()));
     assert_eq!(focused(&n), Some(id));
@@ -1576,8 +1755,9 @@ written here before their code, against this shape:
   back into the row it left, at its old place (clamped), if that row is
   still there with room; into a new row of its own right after that row
   if it is there but full; and if it has gone, into a new row of its own
-  at the row's old place in the list, kept within its folder's rows (the
-  one order, PN19). Either way it is selected and focused. A
+  at the row's old place in its section, or in the list if it was loose,
+  and where a new loose row goes if its section has gone. Either way it
+  is selected and focused. A
   page that closed itself (`close_itself`), a terminal and a launcher
   aren't kept: a terminal's shell can't come back, and a launcher holds
   nothing. Only the last `REOPEN_DEPTH` closes are kept, in memory only;
@@ -1589,7 +1769,8 @@ written here before their code, against this shape:
 - `open_behind(opener, url)` is a middle-click or a Ctrl/⌘-click on a
   link (D126): a new web page of `url` in a single row after the opener's
   row, and after the rows the opener has already opened, so the order of
-  the clicks is kept, in the opener's folder; nothing else changes, the
+  the clicks is kept, beside the opener's row in its section; nothing
+  else changes, the
   selection and the focus included, so the row waits, unloaded, until the
   user selects it. Its page is recorded as opened by the opener
   (`openers`), as a page's new page is. It gives the new page's id, page
@@ -1633,7 +1814,7 @@ fn next_and_previous_row_go_round_the_rows() {
     assert!(n.select_next(false) && n.select_next(true));
     assert_eq!((n.selected(), focus(&n)), (Some("r2"), 0), "the focus is on the row's first page");
 
-    let mut n = Navigator::from_rows(vec![row("x1", "", page("x2", Kind::Page), None)]);
+    let mut n = Navigator::from_rows(vec![row("x1", page("x2", Kind::Page), None)]);
     assert!(n.select("x1"));
     let before = snap(&n);
     assert!(!n.select_next(true) && !n.select_next(false), "one row selected: nowhere to go");
@@ -1669,11 +1850,10 @@ fn a_closed_page_reopens_in_its_row() {
 ```
 
 A page whose row has gone with it (it was alone there) comes back as a
-row of its own at the row's old place in the list, clamped to its
-folder's rows so the one order holds; one whose row is full again comes
+row of its own at the row's old place, in its section if it was in one
+(even a section left empty), or loose; one whose row is full again comes
 back in a new row right after it. This fails if a reopened page is
-pushed into a full row, put at the end, or put among another folder's
-rows.
+pushed into a full row, put at the end, or put outside its section.
 
 ```rust
 #[test]
@@ -1684,7 +1864,7 @@ fn a_closed_page_whose_row_is_gone_or_full_reopens_as_a_row_of_its_own() {
     let rows = row_ids(&n);
     assert_eq!(rows.len(), 4);
     assert_eq!(rows[0], "t1");
-    assert_eq!(page_ids(&n.rows()[1]), [id.as_str()], "a row of its own at t2's old place");
+    assert_eq!(page_ids(n.rows()[1]), [id.as_str()], "a row of its own at t2's old place");
     assert_ne!(rows[1], "t2", "a new row, with a new id");
     assert_eq!(n.selected(), Some(rows[1].as_str()));
 
@@ -1692,8 +1872,8 @@ fn a_closed_page_whose_row_is_gone_or_full_reopens_as_a_row_of_its_own() {
     assert!(n.close("a1"));
     assert!(n.move_page("c1", "t1", 0), "t1 is full again");
     let id = n.reopen().unwrap();
-    assert_eq!(page_ids(&n.rows()[0]), ["c1", "a2", "a3"], "the full row is left as it is");
-    assert_eq!(page_ids(&n.rows()[1]), [id.as_str()], "a new row right after t1");
+    assert_eq!(page_ids(n.rows()[0]), ["c1", "a2", "a3"], "the full row is left as it is");
+    assert_eq!(page_ids(n.rows()[1]), [id.as_str()], "a new row right after t1");
 
     let mut n = three();
     assert!(n.close("d1"));
@@ -1701,9 +1881,11 @@ fn a_closed_page_whose_row_is_gone_or_full_reopens_as_a_row_of_its_own() {
     while n.can_reopen() {
         n.reopen();
     }
-    let folders: Vec<&str> = n.rows().iter().map(|r| r.folder.as_str()).collect();
-    assert_eq!(folders.last(), Some(&"Local"), "the folder's row is back among its folder's: {folders:?}");
-    assert!(folders.windows(2).all(|w| !(w[0] == "Local" && w[1].is_empty())), "the one order: {folders:?}");
+    let d1 = n.rows().iter().find(|r| r.pages[0].url == "https://d1.example/").unwrap().id.clone();
+    assert_eq!(section_of(&n, &d1).as_deref(), Some("s2"), "d1 is back in its section, left empty by the close");
+    assert_eq!(section_rows(&n, "s2"), [d1]);
+    assert_eq!(n.rows().len(), 5);
+    assert_eq!(n.items().iter().filter(|i| matches!(i, Item::Row(_))).count(), 4, "the others back loose");
 }
 ```
 
@@ -1730,7 +1912,7 @@ fn only_the_users_last_closed_web_pages_reopen_last_first() {
     assert!(!n.can_reopen(), "none of them is kept");
 
     let pages: Vec<Page> = (1..=REOPEN_DEPTH + 3).map(|i| page(&format!("q{i}"), Kind::Page)).collect();
-    let rows = pages.into_iter().enumerate().map(|(i, p)| row(&format!("s{i}"), "", p, None)).collect();
+    let rows = pages.into_iter().enumerate().map(|(i, p)| row(&format!("s{i}"), p, None)).collect();
     let mut n = Navigator::from_rows(rows);
     for i in 1..=REOPEN_DEPTH + 3 {
         assert!(n.close(&format!("q{i}")));
@@ -1745,11 +1927,11 @@ fn only_the_users_last_closed_web_pages_reopen_last_first() {
 ```
 
 A link opened behind goes in a single row right after its opener's row,
-in the opener's folder, and a second after the first, so they keep the
+in the opener's section, and a second after the first, so they keep the
 order of the clicks; the selection and the focus don't move, so the new
 rows wait (D126). Its opener is recorded. An unknown opener opens
 nothing. This fails if the row is selected, put elsewhere, put before an
-earlier one from the same opener, or put in another folder.
+earlier one from the same opener, or put in another section.
 
 ```rust
 #[test]
@@ -1762,9 +1944,9 @@ fn a_link_opened_behind_waits_in_a_row_after_its_opener() {
     let b = n.open_behind("e2", "https://b.example/").expect("opened");
     let rows = n.rows();
     let at = rows.iter().position(|r| r.id == "r2").unwrap();
-    assert_eq!(page_ids(&rows[at + 1]), [a.as_str()]);
-    assert_eq!(page_ids(&rows[at + 2]), [b.as_str()], "in the order of the clicks");
-    assert_eq!((rows[at + 1].folder.as_str(), rows[at + 2].folder.as_str()), ("Local", "Local"));
+    assert_eq!(page_ids(rows[at + 1]), [a.as_str()]);
+    assert_eq!(page_ids(rows[at + 2]), [b.as_str()], "in the order of the clicks");
+    assert_eq!((section_of(&n, &rows[at + 1].id), section_of(&n, &rows[at + 2].id)), (Some("s1".into()), Some("s1".into())));
     assert_eq!(rows[at + 3].id, "r3");
     assert_eq!((n.selected().map(str::to_string), focused(&n)), before, "the selection and focus stay");
     let p = n.page(&a).unwrap();
@@ -1776,13 +1958,13 @@ fn a_link_opened_behind_waits_in_a_row_after_its_opener() {
 
 ### Ids
 
-Every page id is unique among the pages, every row id among the rows, and a
-new id is never one already present. `all_page_ids` and `assert_ids_unique`
+Every id, a page's, a row's or a section's, is unique among them all, and
+a new id is never one already present. `all_page_ids` and `assert_ids_unique`
 are used here and by the random tests below.
 
 ```rust
 fn all_page_ids(n: &Navigator) -> Vec<String> {
-    n.rows().iter().flat_map(page_ids).collect()
+    n.rows().into_iter().flat_map(page_ids).collect()
 }
 ```
 
@@ -1794,25 +1976,28 @@ fn assert_ids_unique(n: &Navigator) {
     let rows = row_ids(n);
     let unique: HashSet<&String> = rows.iter().collect();
     assert_eq!(unique.len(), rows.len(), "row ids repeat: {rows:?}");
+    let every: Vec<&String> = n.items().iter().flat_map(Item::ids).collect();
+    let unique: HashSet<&&String> = every.iter().collect();
+    assert_eq!(unique.len(), every.len(), "ids repeat across pages, rows and sections: {every:?}");
 }
 ```
 
 The rows here take ids a counter might reach next, so New, a typed URL and
 moving a page out of a pair are each checked against them, twenty times over. This fails if
-`from_rows` stops counting some ids when it sets `next`, so a new id repeats
-a present one.
+`from_items` stops counting some ids, a section's say, when it sets
+`next`, so a new id repeats a present one.
 
 ```rust
 #[test]
 fn new_ids_never_repeat_present_ones() {
-    let mut rows = sample_rows();
+    let mut rows = sample_items();
     for (i, id) in ["1", "2", "e4", "e5", "p3", "p4", "r5", "r6", "t1", "row1", "page1"].iter().enumerate() {
-        rows.push(row(&format!("r{}", 10 + i), "", page(id, Kind::Page), None));
+        rows.push(loose(row(&format!("r{}", 10 + i), page(id, Kind::Page), None)));
     }
-    rows.push(row("e6", "", page("x1", Kind::Page), Some(page("x2", Kind::Page))));
-    rows.push(row("3", "", page("x3", Kind::Page), None));
-    rows.push(row("p5", "", page("x4", Kind::Page), None));
-    let mut n = Navigator::from_rows(rows);
+    rows.push(loose(row("e6", page("x1", Kind::Page), Some(page("x2", Kind::Page)))));
+    rows.push(loose(row("3", page("x3", Kind::Page), None)));
+    rows.push(section("p5", "x4", vec![row("e7", page("x4", Kind::Page), None)]));
+    let mut n = Navigator::from_items(rows);
     assert_ids_unique(&n);
 
     for _ in 0..20 {
@@ -1828,7 +2013,7 @@ fn new_ids_never_repeat_present_ones() {
         // back as the file does, so nothing is selected (D54), and type: a
         // new page row.
         assert!(n.close(&id));
-        n = Navigator::from_rows(n.rows().to_vec());
+        n = Navigator::from_items(n.items().to_vec());
         let pages: HashSet<String> = all_page_ids(&n).into_iter().collect();
         let rows: HashSet<String> = row_ids(&n).into_iter().collect();
         let id = n.typed("https://e.example/");
@@ -1885,22 +2070,20 @@ fn unknown_ids_change_nothing() {
 ### Random operations
 
 A fixed-seed sequence of a few thousand random operations, drawn from every
-operation above, with ids picked from the current rows or unknown. After each
-operation the model's invariants are checked:
+operation above, with ids picked from the current rows, pages and sections
+or unknown. After each operation the model's invariants are checked:
 
-- page ids are unique among pages, and row ids among rows;
+- every id, a page's, a row's or a section's, is unique among them all;
 - every row holds one to `MAX_PAGES` pages (D177): a row's pages are a
   list, so its type no longer ensures it;
+- every row's dividers are the even split (none) or one fewer than its
+  pages;
 - the selection is a row that exists, or none, and with none `focus` is 0;
 - whenever a row is selected, `focus` is one of its places and the focused
-  page is the page there, so a single row's focus is 0;
-- the rows are in the navigator's one order (PN19, `assert_grouped`).
+  page is the page there, so a single row's focus is 0.
 
-A move of a row, or of a page out into a new row, is drawn within its
-folder's places: a move past the folder's rows is decided with folders
-(G15, M8) and has a test of its own, ignored until then
-(`a_move_past_its_folders_rows_keeps_the_order`). Drawing it here would
-make this test fail at the first such move and check nothing after it.
+The order of the list is the items' own, so no move can break it, and the
+moves by index are drawn at any place, past the ends included.
 
 The generator is a 64-bit linear congruential generator with Knuth's MMIX
 constants. Its state is the one field.
@@ -1943,29 +2126,16 @@ fn pick(rng: &mut Lcg, ids: &[String]) -> String {
 }
 ```
 
-`place_in_folder` draws a place for a move of `row` within its folder: the
-place of one of its folder's rows, itself included, which after the move is
-still among them. For an unknown row it draws any place.
+`section_ids` is the ids of the sections, in order; `pick_section` picks
+one of them, or none (the list), or now and then an unknown one.
 
 ```rust
-fn place_in_folder(n: &Navigator, rng: &mut Lcg, row: &str) -> usize {
-    let Some(folder) = n.rows().iter().find(|r| r.id == row).map(|r| r.folder.clone()) else {
-        return rng.below(n.rows().len() + 3);
-    };
-    let places: Vec<usize> = (0..n.rows().len()).filter(|&i| n.rows()[i].folder == folder).collect();
-    places[rng.below(places.len())]
+fn section_ids(n: &Navigator) -> Vec<String> {
+    n.items().iter().filter(|i| matches!(i, Item::Section(_))).map(|i| i.id().to_string()).collect()
 }
-```
 
-`gap_in_folder` draws a place for a new row of `folder`, made by a page
-moved out of a row of that folder: from the place of the folder's first
-row to one past its last, so the new row is among them.
-
-```rust
-fn gap_in_folder(n: &Navigator, rng: &mut Lcg, folder: &str) -> usize {
-    let places: Vec<usize> = (0..n.rows().len()).filter(|&i| n.rows()[i].folder == folder).collect();
-    let (first, last) = (places[0], places[places.len() - 1]);
-    first + rng.below(last - first + 2)
+fn pick_section(n: &Navigator, rng: &mut Lcg) -> Option<String> {
+    if rng.below(3) == 0 { None } else { Some(pick(rng, &section_ids(n))) }
 }
 ```
 
@@ -1974,14 +2144,14 @@ fn gap_in_folder(n: &Navigator, rng: &mut Lcg, folder: &str) -> usize {
 ```rust
 fn check_invariants(n: &Navigator, step: usize) {
     assert_ids_unique(n);
-    assert_grouped(n, &format!("step {step}"));
     for r in n.rows() {
         assert!((1..=MAX_PAGES).contains(&r.pages.len()), "step {step}: row {} holds {:?}", r.id, page_ids(r));
+        assert!(r.dividers.is_empty() || r.dividers.len() + 1 == r.pages.len(), "step {step}: row {} split {:?}", r.id, r.dividers);
     }
     match n.selected() {
         None => assert_eq!(focus(n), 0, "step {step}: nothing selected but the focus is {}", focus(n)),
         Some(sel) => {
-            let r = n.rows().iter().find(|r| r.id == sel).unwrap_or_else(|| panic!("step {step}: selected {sel} is gone"));
+            let r = n.rows().into_iter().find(|r| r.id == sel).unwrap_or_else(|| panic!("step {step}: selected {sel} is gone"));
             let f = n.focused_page().unwrap_or_else(|| panic!("step {step}: a row is selected but no page is focused"));
             assert_eq!(r.pages.get(focus(n)), Some(f), "step {step}: focus {} in row {sel} is not the focused page {}", focus(n), f.id);
         }
@@ -1993,19 +2163,20 @@ fn check_invariants(n: &Navigator, step: usize) {
 
 ```rust
 fn row_of<'a>(n: &'a Navigator, page: &str) -> Option<&'a Row> {
-    n.rows().iter().find(|r| page_ids(r).iter().any(|p| p == page))
+    n.rows().into_iter().find(|r| page_ids(r).iter().any(|p| p == page))
 }
 ```
 
 Each operation's result is also checked against what the rules say it
 should be, and an operation that returns false must have changed nothing.
 New, a typed URL, moving a page and moving one out are checked further, as
-their tests above pin them: new rows are at the top level, a navigated
-page's title is empty, a moved page lands at its place and the selection
-and focus move as stated, and a page moved out of a row of several is in a
-new row of its own, the row it left keeping its id and its other pages.
-This fails on any sequence of operations that breaks an invariant or a
-rule, including orders of operations the tests above don't try.
+their tests above pin them: new rows are loose, after the last loose row,
+a navigated page's title is empty, a moved page lands at its place and the
+selection and focus move as stated, and a page moved out of a row of
+several is in a new row of its own, in the old row's section, the row it
+left keeping its id and its other pages. Deleting a section keeps every
+row. This fails on any sequence of operations that breaks an invariant or
+a rule, including orders of operations the tests above don't try.
 
 The test is a loop of steps: draw an operation, apply it with the checks of
 its own rule, and check the result and the invariants.
@@ -2014,23 +2185,25 @@ its own rule, and check the result and the invariants.
 #[test]
 fn random_operations_keep_the_invariants() {
     let mut rng = Lcg(0x005e_ed0f_a117_e575);
-    // Both samples at once: their ids are distinct, and the navigator puts
-    // their rows in its order.
-    let mut n = Navigator::from_rows(sample_rows().into_iter().chain(three_rows()).collect());
+    // Both samples at once: their ids are distinct.
+    let mut n = Navigator::from_items(sample_items().into_iter().chain(three_items()).collect());
     check_invariants(&n, 0);
-    for step in 1..=5000 {
+    let mut sections = 0;
+    for step in 1..=6000 {
         let before = snap(&n);
         let rows = row_ids(&n);
         let pages = all_page_ids(&n);
         // Keep the list from growing without bound: past 12 rows, close.
-        let op = if rows.len() > 12 { 9 } else { rng.below(10) };
+        let op = if rows.len() > 12 { 99 } else { rng.below(15) };
         let (ok, expected) = random_step(&mut n, &mut rng, op, &before, &rows, &pages, step);
         assert_eq!(ok, expected, "step {step}: op {op} returned {ok}");
         if !ok {
             assert_eq!(snap(&n), before, "step {step}: op {op} returned false but changed something");
         }
         check_invariants(&n, step);
+        sections += usize::from(n.rows().iter().any(|r| section_of(&n, &r.id).is_some()));
     }
+    assert!(sections > 1000, "control: rows were in sections for only {sections} steps");
 }
 ```
 
@@ -2062,8 +2235,12 @@ fn random_step(
         3 => step_typed(n, before, step),
         4 => {
             let r = pick(rng, rows);
-            let to = place_in_folder(n, rng, &r);
-            (n.move_row(&r, to), rows.contains(&r))
+            let section = n.rows().iter().position(|x| x.id == r).and_then(|_| section_of(n, &r));
+            let ok = n.move_row(&r, rng.below(rows.len() + 3));
+            if ok {
+                assert_eq!(section_of(n, &r), section, "step {step}: a move by index keeps the row's section");
+            }
+            (ok, rows.contains(&r))
         }
         5 => step_move_page(n, rng, before, rows, pages, step),
         6 => step_move_out(n, rng, before, pages, step),
@@ -2075,13 +2252,95 @@ fn random_step(
                 | n.move_row("nope", 0)
                 | n.move_page("nope", "nope", 0)
                 | n.move_out("nope", 0)
+                | n.move_row_to("nope", None, 0)
+                | n.move_out_to("nope", None, 0)
+                | n.rename_section("nope", "x")
+                | n.set_collapsed("nope", true)
+                | n.delete_section("nope")
+                | n.move_section("nope", 0)
                 | n.close("nope");
             (ok, false)
+        }
+        9 => step_section(n, rng, before, step),
+        10 => {
+            let r = pick(rng, rows);
+            let section = pick_section(n, rng);
+            let expected = rows.contains(&r) && section.as_ref().is_none_or(|s| section_ids(n).contains(s));
+            let ok = n.move_row_to(&r, section.as_deref(), rng.below(6));
+            if ok {
+                assert_eq!(section_of(n, &r), section, "step {step}: {r} into {section:?}");
+            }
+            (ok, expected)
+        }
+        11 => {
+            let p = pick(rng, pages);
+            let section = pick_section(n, rng);
+            let expected = pages.contains(&p) && section.as_ref().is_none_or(|s| section_ids(n).contains(s));
+            let ok = n.move_out_to(&p, section.as_deref(), rng.below(6));
+            if ok {
+                let r = row_of(n, &p).unwrap().id.clone();
+                assert_eq!(page_ids(get(n, &r)), std::slice::from_ref(&p), "step {step}");
+                assert_eq!(section_of(n, &r), section, "step {step}: {p} out into {section:?}");
+            }
+            (ok, expected)
+        }
+        12 => {
+            let ok = n.select_next(rng.below(2) == 0);
+            (ok, ok && n.selected() != before.selected.as_deref())
+        }
+        13 => {
+            let k = n.shown().len();
+            let len = if rng.below(4) == 0 { rng.below(3) } else { k.saturating_sub(1) };
+            let mut edges: Vec<f64> = (0..len).map(|_| rng.below(1000) as f64 / 1000.0).collect();
+            edges.sort_by(f64::total_cmp);
+            let expected = k > 0 && len + 1 == k && n.split() != edges;
+            (n.set_split(edges), expected)
         }
         _ => {
             let p = pick(rng, pages);
             (n.close(&p), pages.contains(&p))
         }
+    }
+}
+```
+
+A section's operation, one of five: a new one at a random place, with a
+name; a rename or a collapse of one, or an unknown one, reporting a change
+only when there is one; a delete, which keeps every row and the selection;
+or a move.
+
+```rust
+fn step_section(n: &mut Navigator, rng: &mut Lcg, before: &Snapshot, step: usize) -> (bool, bool) {
+    const NAMES: [&str; 4] = ["Work", " Work ", "", "\u{202e}rtl \"quoted\""];
+    let ids = section_ids(n);
+    let id = pick(rng, &ids);
+    let known = ids.contains(&id);
+    let current = n.items().iter().find_map(|i| match i {
+        Item::Section(s) if s.id == id => Some(s.clone()),
+        _ => None,
+    });
+    match rng.below(5) {
+        0 => {
+            let made = n.new_section(rng.below(n.items().len() + 2), NAMES[rng.below(NAMES.len())]);
+            assert!(!before.items.iter().flat_map(Item::ids).any(|x| *x == made), "step {step}: {made} is new");
+            (true, true)
+        }
+        1 => {
+            let name = NAMES[rng.below(NAMES.len())];
+            (n.rename_section(&id, name), current.is_some_and(|s| s.name != bounded_name(name)))
+        }
+        2 => {
+            let collapsed = rng.below(2) == 0;
+            (n.set_collapsed(&id, collapsed), current.is_some_and(|s| s.collapsed != collapsed))
+        }
+        3 => {
+            let rows = n.rows().len();
+            let ok = n.delete_section(&id);
+            assert_eq!(n.rows().len(), rows, "step {step}: deleting a section keeps its rows");
+            assert_eq!(n.selected(), before.selected.as_deref(), "step {step}");
+            (ok, known)
+        }
+        _ => (n.move_section(&id, rng.below(n.items().len() + 2)), known),
     }
 }
 ```
@@ -2108,30 +2367,37 @@ fn step_select_page(n: &mut Navigator, rng: &mut Lcg, rows: &[String], pages: &[
 }
 ```
 
-New: the new launcher is focused, in the last top-level row (PN19), which
-is selected.
+New: the new launcher is focused, in the last loose row (PN19), which is
+selected.
 
 ```rust
 fn step_new(n: &mut Navigator, step: usize) -> (bool, bool) {
     let id = n.new_launcher();
     assert_eq!(focused(n), Some(id), "step {step}");
-    let new = last_top_level(n, step);
+    let new = last_loose(n, step);
     assert_eq!(n.selected(), Some(new.id.as_str()), "step {step}");
     (true, true)
 }
 ```
 
-`last_top_level` is the last row at the top level, where a new row goes.
+`last_loose` is the last loose row, where a new row goes.
 
 ```rust
-fn last_top_level(n: &Navigator, step: usize) -> &Row {
-    n.rows().iter().rev().find(|r| r.folder.is_empty()).unwrap_or_else(|| panic!("step {step}: no top-level row"))
+fn last_loose(n: &Navigator, step: usize) -> &Row {
+    n.items()
+        .iter()
+        .rev()
+        .find_map(|i| match i {
+            Item::Row(r) => Some(r),
+            Item::Section(_) => None,
+        })
+        .unwrap_or_else(|| panic!("step {step}: no loose row"))
 }
 ```
 
 A typed URL: with a page focused, that page is navigated, with an empty
 title, and the selection and the number of rows stay; with nothing selected,
-a new row, the last top-level row, is selected. Either way the focused page has
+a new row, the last loose row, is selected. Either way the focused page has
 the URL.
 
 ```rust
@@ -2143,10 +2409,10 @@ fn step_typed(n: &mut Navigator, before: &Snapshot, step: usize) -> (bool, bool)
             assert_eq!(page, f, "step {step}");
             assert_eq!(n.focused_page().unwrap().title, "", "step {step}");
             assert_eq!(n.selected(), before.selected.as_deref(), "step {step}");
-            assert_eq!(n.rows().len(), before.rows.len(), "step {step}");
+            assert_eq!(n.rows().len(), before.items.iter().map(|i| i.rows().len()).sum::<usize>(), "step {step}");
         }
         None => {
-            let new = last_top_level(n, step);
+            let new = last_loose(n, step);
             assert_eq!(new.pages[0].id, page, "step {step}");
             assert_eq!(n.selected(), Some(new.id.as_str()), "step {step}");
         }
@@ -2157,12 +2423,12 @@ fn step_typed(n: &mut Navigator, before: &Snapshot, step: usize) -> (bool, bool)
 ```
 
 Moving a page: it should succeed exactly when the page and the row exist,
-are in the same folder, and the row is the page's own (a reorder, D178) or
-has room (a join, D179). When it succeeds, the page is at the place given,
-clamped to the row's last, and the selection and focus move as the tests
-above pin: a page moved within or into the selected row has the focus,
-and a selected single row that a page left by joining another gives the
-selection to the row it joined.
+and the row is the page's own (a reorder, D178) or has room (a join,
+D179), wherever the two rows are. When it succeeds, the page is at the
+place given, clamped to the row's last, and the selection and focus move
+as the tests above pin: a page moved within or into the selected row has
+the focus, and a selected single row that a page left by joining another
+gives the selection to the row it joined.
 
 ```rust
 fn step_move_page(n: &mut Navigator, rng: &mut Lcg, before: &Snapshot, rows: &[String], pages: &[String], step: usize) -> (bool, bool) {
@@ -2170,8 +2436,8 @@ fn step_move_page(n: &mut Navigator, rng: &mut Lcg, before: &Snapshot, rows: &[S
     let r = pick(rng, rows);
     let at = rng.place();
     let from = row_of(n, &p).map(|x| (x.id.clone(), x.pages.len()));
-    let expected = match (row_of(n, &p), n.rows().iter().find(|x| x.id == r)) {
-        (Some(from), Some(into)) => from.folder == into.folder && (from.id == into.id || into.pages.len() < MAX_PAGES),
+    let expected = match (row_of(n, &p), n.rows().into_iter().find(|x| x.id == r)) {
+        (Some(from), Some(into)) => from.id == into.id || into.pages.len() < MAX_PAGES,
         _ => false,
     };
     let ok = n.move_page(&p, &r, at);
@@ -2196,11 +2462,12 @@ fn step_move_page(n: &mut Navigator, rng: &mut Lcg, before: &Snapshot, rows: &[S
 }
 ```
 
-Moving a page out: it should succeed exactly when the page exists. When it
-does, the page is alone in a row at the place given, clamped to the last;
-from a row of several, that row is new, in the folder of the row it left,
-which keeps its id and its other pages in their order; a lone page's row
-is the same row, moved. The selection stays on the row it was on.
+Moving a page out by index: it should succeed exactly when the page
+exists. When it does, the page is alone in a row in the section of the row
+it left, or loose as it was; from a row of several, that row is new, and
+the row left keeps its id and its other pages in their order; a lone
+page's row is the same row, moved. The selection stays on the row it was
+on.
 
 ```rust
 fn step_move_out(n: &mut Navigator, rng: &mut Lcg, before: &Snapshot, pages: &[String], step: usize) -> (bool, bool) {
@@ -2208,18 +2475,16 @@ fn step_move_out(n: &mut Navigator, rng: &mut Lcg, before: &Snapshot, pages: &[S
     let Some(from) = row_of(n, &p).cloned() else {
         return (n.move_out(&p, rng.below(4)), false);
     };
-    // A lone page's row moves as a row does; another page's new row may
-    // also go right after its folder's last row.
-    let to = if from.pages.len() == 1 { place_in_folder(n, rng, &from.id) } else { gap_in_folder(n, rng, &from.folder) };
+    let section = section_of(n, &from.id);
+    let to = rng.below(n.rows().len() + 2);
     let ok = n.move_out(&p, to);
-    let last = n.rows().len() - 1;
-    let new = &n.rows()[to.min(last)];
+    let new = row_of(n, &p).unwrap();
     assert_eq!(page_ids(new), std::slice::from_ref(&p), "step {step}: {p} out to {to}");
-    assert_eq!(new.folder, from.folder, "step {step}");
+    assert_eq!(section_of(n, &new.id), section, "step {step}");
     if from.pages.len() == 1 {
         assert_eq!(new.id, from.id, "step {step}: a lone page's row moves");
     } else {
-        assert!(!before.rows.iter().any(|r| r.id == new.id), "step {step}: the new row's id {} is new", new.id);
+        assert!(!before.items.iter().flat_map(Item::ids).any(|x| *x == new.id), "step {step}: the new row's id {} is new", new.id);
         let kept = get(n, &from.id);
         let rest: Vec<String> = page_ids(&from).into_iter().filter(|x| *x != p).collect();
         assert_eq!(page_ids(kept), rest, "step {step}");
@@ -2376,12 +2641,12 @@ id or an empty id.
 #[test]
 fn unknown_pages_are_no_change() {
     let mut n = sample();
-    let rows = n.rows().to_vec();
+    let rows = n.items().to_vec();
     for id in ["e99", "r2", "", "E1"] {
         assert!(!saves(&mut n, |n| n.set_url(id, "https://other.example/")), "{id}");
         assert!(!saves(&mut n, |n| n.set_title(id, "Other")), "{id}");
     }
-    assert_eq!(n.rows(), rows.as_slice());
+    assert_eq!(n.items(), rows.as_slice());
 }
 ```
 
@@ -3680,6 +3945,71 @@ fn extra_or_missing_fields_are_refused() {
 }
 ```
 
+The drag's moves by section (`move-to`, `move-out-to`) and the sections'
+own messages (M6) parse into their variants: a move's `section` left out
+or null is the list, and an id there must have the navigator's form, as
+every id must. A rename's name may be empty or up to `MAX_TITLE_CHARS`
+characters, counted as characters, not bytes; one character more, or a
+control character (a line break, a tab), is refused. Each section message
+refuses a field it doesn't have and a missing one, as the others do. This
+fails if a message the pane sends for a section no longer parses, a name
+the pane's field can't make gets through, or a move by section carries an
+id of another form.
+
+```rust
+#[test]
+fn the_sections_messages_parse_and_are_checked() {
+    let move_to = |section: Option<&str>| PaneMessage::MoveTo { row: "e4".into(), section: section.map(Into::into), at: 2 };
+    assert_eq!(parse_pane(r#"{"type":"move-to","row":"e4","section":"e9","at":2}"#), Some(move_to(Some("e9"))));
+    assert_eq!(parse_pane(r#"{"type":"move-to","row":"e4","at":2}"#), Some(move_to(None)));
+    assert_eq!(parse_pane(r#"{"type":"move-to","row":"e4","section":null,"at":2}"#), Some(move_to(None)));
+    assert_eq!(
+        parse_pane(r#"{"type":"move-out-to","page":"e3","section":"e9","at":0}"#),
+        Some(PaneMessage::MoveOutTo { page: "e3".into(), section: Some("e9".into()), at: 0 })
+    );
+    assert_eq!(parse_pane(r#"{"type":"new-section"}"#), Some(PaneMessage::NewSection {}));
+    assert_eq!(
+        parse_pane(r#"{"type":"rename-section","section":"e9","name":"Work"}"#),
+        Some(PaneMessage::RenameSection { section: "e9".into(), name: "Work".into() })
+    );
+    assert_eq!(parse_pane(r#"{"type":"delete-section","section":"e9"}"#), Some(PaneMessage::DeleteSection { section: "e9".into() }));
+    assert_eq!(
+        parse_pane(r#"{"type":"collapse-section","section":"e9","collapsed":true}"#),
+        Some(PaneMessage::CollapseSection { section: "e9".into(), collapsed: true })
+    );
+    assert_eq!(
+        parse_pane(r#"{"type":"move-section","section":"e9","at":0,"seq":3}"#),
+        Some(PaneMessage::MoveSection { section: "e9".into(), at: 0 })
+    );
+    let rename = |name: &str| parse_pane(&serde_json::json!({ "type": "rename-section", "section": "e9", "name": name }).to_string());
+    assert!(rename("").is_some(), "an empty name: the pane decides how to show one");
+    assert!(rename(&"é".repeat(MAX_TITLE_CHARS)).is_some(), "the longest name, counted in characters");
+    for bad in [&"x".repeat(MAX_TITLE_CHARS + 1), "two\nlines", "a\ttab", "nul\u{0}"] {
+        assert_eq!(rename(bad), None, "{bad:?}");
+    }
+    for raw in [
+        r#"{"type":"move-to","row":"e4","section":"work","at":2}"#,
+        r#"{"type":"move-to","row":"r4","at":2}"#,
+        r#"{"type":"move-out-to","page":"e3","section":"","at":0}"#,
+        r#"{"type":"move-to","row":"e4","section":"e9"}"#,
+        r#"{"type":"move-to","row":"e4","section":"e9","at":-1}"#,
+        r#"{"type":"new-section","name":"x"}"#,
+        r#"{"type":"new-section","at":0}"#,
+        r#"{"type":"rename-section","section":"e9"}"#,
+        r#"{"type":"rename-section","section":"e9","name":7}"#,
+        r#"{"type":"rename-section","section":"s9","name":"x"}"#,
+        r#"{"type":"delete-section","section":"e9","rows":true}"#,
+        r#"{"type":"delete-section"}"#,
+        r#"{"type":"collapse-section","section":"e9"}"#,
+        r#"{"type":"collapse-section","section":"e9","collapsed":"yes"}"#,
+        r#"{"type":"move-section","section":"e9"}"#,
+        r#"{"type":"move-section","section":"x","at":0}"#,
+    ] {
+        assert_eq!(parse_pane(raw), None, "{raw}");
+    }
+}
+```
+
 The pane's old messages are gone: `show`, `new-page`, `new-terminal`,
 `delete`, `close` by `id`, and `pair` and `unpair` (D179), in the shapes
 the pane sent them. Their names in other cases, and the variant
@@ -4252,10 +4582,12 @@ fn three_equal_shares_tile_at_every_width() {
 ```
 
 A drag of a pair's divider moves the split, and says so; the same position
-again moves nothing. A ratio set while a single row is shown is reset when
-a pair is shown. The split is kept while the pair stays shown, and goes
-back to 50/50 once another row was selected in between (D39). This fails
-if a drag reports wrongly, the split isn't kept, or it isn't reset.
+again moves nothing. A single row has no divider, so a drag while one is
+shown moves nothing, and a pair shown then is split 50/50. The split is
+the pair's own (`Row::dividers`): kept while the pair is shown, and kept
+too when another row is selected in between, since the file keeps it over
+a restart (M6). This fails if a drag reports wrongly, a single row takes
+a split, or the pair's split is lost when another row is shown.
 
 ```rust
 #[test]
@@ -4263,7 +4595,7 @@ fn the_divider_moves_the_split_until_what_is_shown_changes() {
     let mut ui = sample_ui();
     ui.rows.select("r3");
     ui.layout(1200, 800);
-    ui.drag_divider(1200, 0, 400.0);
+    assert!(!ui.drag_divider(1200, 0, 400.0), "a single row has no divider");
     ui.rows.select("r2");
     let half = ui.layout(1200, 800);
     assert_eq!(half.pages, [placed(0, 597), placed(603, 597)], "a split set on a single row is reset when a pair shows");
@@ -4275,7 +4607,8 @@ fn the_divider_moves_the_split_until_what_is_shown_changes() {
     ui.rows.select("r3");
     ui.layout(1200, 800);
     ui.rows.select("r2");
-    assert_eq!(ui.layout(1200, 800), half, "reset after another row");
+    assert_eq!(ui.layout(1200, 800), dragged, "kept after another row");
+    assert_ne!(dragged, half);
 }
 ```
 
@@ -4283,11 +4616,12 @@ In a row of three, a drag of one divider moves only that divider, centred
 on the pointer: the two pages beside it change width, and the third page
 and the other divider stay where they are. Each page keeps at least
 `MIN_PAGE_WIDTH`, so a drag past a neighbour's minimum stops there. The
-shares are kept while the row stays shown, and are equal again once
-another row was selected in between, or once the row's pages change (a
-page joined, or left), as D39 resets a pair's. This fails if a drag moves
-the wrong divider, moves both, squeezes a page below the minimum, or isn't
-reset.
+shares are the row's own: kept while the row stays shown and when another
+row was selected in between, and equal again once the row's pages change
+(a page joined, left, or moved within it). This fails if a drag moves the
+wrong divider, moves both, squeezes a page below the minimum, loses the
+shares on a change of row, or keeps them for pages they weren't dragged
+for.
 
 ```rust
 #[test]
@@ -4316,11 +4650,12 @@ fn a_divider_of_three_moves_only_its_neighbours() {
     assert!(ui.drag_divider(1200, 0, 0.0));
     assert_eq!(ui.layout(1200, 800).pages[0].width, MIN_PAGE_WIDTH);
 
-    // Reset: another row, then this one again.
+    // Kept: another row, then this one again.
+    let kept = ui.layout(1200, 800);
     ui.rows.select("t2");
     ui.layout(1200, 800);
     ui.rows.select("t1");
-    assert_eq!(ui.layout(1200, 800), equal, "reset after another row");
+    assert_eq!(ui.layout(1200, 800), kept, "kept after another row");
 
     // Reset: the row's pages change.
     assert!(ui.drag_divider(1200, 1, 900.0));
@@ -4765,19 +5100,24 @@ its detail line and whether it runs, and the notice. A web page with no
 address yet, added to the sample as `r5`, has the detail "Empty"; a local
 file, `r6`, has "Local file", not "Empty", although it has no host either
 (D90); and a launcher, `r7`, is titled "New", whatever title its page
-holds, with the detail "Launcher", the kind of thing it is (Q17). All three are added at the end of
-the list but at the top level, so the navigator puts them before the
-folder's rows (PN19). This fails if a row is marked wrongly, a detail line is wrong, or the
-state is not the rows.
+holds, with the detail "Launcher", the kind of thing it is (Q17). All
+three are loose rows put between the sample's loose rows and its section.
+A row in a section is sent with the section's id, a loose row with none;
+the sections are sent in the list's order, each with its name, whether it
+is collapsed and the index of the row where it starts, an empty one's
+the row after it. This fails if a row is marked wrongly, a detail line or
+a section is wrong, or the state is not the rows and sections in the
+list's order.
 
 ```rust
 #[test]
 fn the_pane_is_sent_the_rows_and_the_notice() {
-    let mut rows = sample_rows();
-    rows.push(row("r5", "", Page { url: String::new(), ..page("p3", Kind::Page) }, None));
-    rows.push(row("r6", "", Page { url: "file:///home/u/notes/index.html".into(), ..page("p4", Kind::Page) }, None));
-    rows.push(row("r7", "", page("p5", Kind::Launcher), None));
-    let mut ui = Ui::new(Navigator::from_rows(rows), "a notice".to_string());
+    let mut rows = sample_items();
+    rows.insert(2, loose(row("r5", Page { url: String::new(), ..page("p3", Kind::Page) }, None)));
+    rows.insert(3, loose(row("r6", Page { url: "file:///home/u/notes/index.html".into(), ..page("p4", Kind::Page) }, None)));
+    rows.insert(4, loose(row("r7", page("p5", Kind::Launcher), None)));
+    rows.push(section("s9", "Empty", Vec::new()));
+    let mut ui = Ui::new(Navigator::from_items(rows), "a notice".to_string());
     ui.rows.select("r2");
     let s = ui.pane(|id| id == "e2");
     assert_eq!(s.notice, "a notice");
@@ -4793,7 +5133,17 @@ fn the_pane_is_sent_the_rows_and_the_notice() {
     };
     assert_eq!(s.rows[0].pages, [pane_page("p1", "Terminal", false, false)]);
     assert_eq!(s.rows[5].pages, [pane_page("e1", "e1.example", false, true), pane_page("e2", "e2.example", true, false)]);
-    assert_eq!(s.rows[5].folder, "Local");
+    assert_eq!((s.rows[5].section.as_str(), s.rows[6].section.as_str(), s.rows[0].section.as_str()), ("s1", "s1", ""));
+    let section = |id: &str, name: &str, collapsed, at| PaneSection { id: id.into(), name: name.into(), collapsed, at };
+    assert_eq!(s.sections, [section("s1", "Local", false, 5), section("s9", "Empty", false, 7)]);
+    // A collapsed section's rows are still sent, with its state; an empty
+    // section first in the list starts at 0, as the row after it does.
+    assert!(ui.rows.set_collapsed("s1", true));
+    ui.rows.new_section(0, "First");
+    let s = ui.pane(|_| false);
+    assert_eq!(s.rows.len(), 7);
+    assert_eq!((s.sections[0].name.as_str(), s.sections[0].at), ("First", 0));
+    assert_eq!(s.sections[1], section("s1", "Local", true, 5));
     assert_eq!(s.rows[2].pages, [pane_page("p3", "Empty", false, false)]);
     assert_eq!(s.rows[3].pages, [pane_page("p4", "Local file", false, false)]);
     assert_eq!(
@@ -5066,44 +5416,41 @@ fn the_address_shown_is_the_committed_page_or_its_own_change() {
 
 ## The file
 
-These tests check `navigator.toml` version 4 (D177; D44 and UB-P1 before
-it): the rows survive the file, nothing else is written, version-1,
-version-2 and version-3 files are converted, a damaged file is reported, ids made after loading are new, and the file's text changes
-exactly when the rows do. Last, `NavigatorFile` reads and saves the file in
-a temporary folder: keeping a damaged file aside, writing only when the
-text changed, and a failed save. The integration scenarios
-`navigator-writes`, `relaunch-rows` and `out-of-range-ids` check the same
-through main.
-
-M5 part 2's T0b rewrote these before the code, for rows of up to three
-pages (D177). D177 says the file "goes to version 3, and version 2 files
-are read and converted"; but version 3 is already taken, by UB-P1's
-launcher kind, in the shape of version 2 (a `left` and an optional `right`
-page). So these tests expect the rows of three as version 4, with
-version 3 read and converted like version 2 and version 1, and a row's
-pages written as a list of `[[row.page]]` tables, in order, first on the
-left. Both the number and the shape are the tests' guess, for the Human to
-confirm.
+These tests check `navigator.toml` version 5 (M6, the Human's ruling of
+2026-11-24; D177, D44 and UB-P1 before it): what the file holds survives
+it, the selection, the focus and the splits with the rows and sections;
+nothing else is written; versions 1 to 4 are converted, their folders
+becoming sections; what can be put right on reading is, and a damaged
+file is reported; ids made after loading are new; and the file's text
+changes exactly when what it holds does. Last, `NavigatorFile` reads and
+saves the file in a temporary folder: keeping a damaged file aside,
+writing only when the text changed, and a failed save. The integration
+scenarios `navigator-writes`, `relaunch-rows` and `out-of-range-ids`
+check the same through main.
 
 ### Fixtures
 
-The navigator's sample above has ids the file refuses (`r1`, `p1`), so the
-file tests use their own rows, every id of the form `valid_id` accepts: a
-terminal row and a pair with a terminal on the right at the top level,
-then a pair in a folder and a single row in the same folder. The ids are out of order and skip, and
-the highest belongs to a row. Last, in the folder, is a row of three: a
-web page, a terminal and a launcher. The rows are in the order the
-navigator keeps (top level first, PN19), so the file reads them back as
-written.
+The navigator's sample above has ids the file refuses (`r1`, `p1`, `s1`),
+so the file tests use their own items, every id of the form `valid_id`
+accepts: a terminal row and a pair with a terminal on the right, loose,
+then a section, `Local`, holding a pair, a single row and a row of three
+(a web page, a terminal and a launcher). The ids are out of order and
+skip, and the highest belongs to the section.
 
 ```rust
-fn file_rows() -> Vec<Row> {
+fn file_items() -> Vec<Item> {
     vec![
-        row("e1", "", page("e2", Kind::Terminal), None),
-        row("e12", "", page("e8", Kind::Page), Some(page("e7", Kind::Terminal))),
-        row("e3", "Local", page("e4", Kind::Page), Some(page("e5", Kind::Page))),
-        row("e6", "Local", page("e9", Kind::Page), None),
-        row_with("e20", "Local", vec![page("e17", Kind::Page), page("e18", Kind::Terminal), page("e19", Kind::Launcher)]),
+        loose(row("e1", page("e2", Kind::Terminal), None)),
+        loose(row("e12", page("e8", Kind::Page), Some(page("e7", Kind::Terminal)))),
+        section(
+            "e30",
+            "Local",
+            vec![
+                row("e3", page("e4", Kind::Page), Some(page("e5", Kind::Page))),
+                row("e6", page("e9", Kind::Page), None),
+                row_with("e20", vec![page("e17", Kind::Page), page("e18", Kind::Terminal), page("e19", Kind::Launcher)]),
+            ],
+        ),
     ]
 }
 ```
@@ -5112,7 +5459,7 @@ fn file_rows() -> Vec<Row> {
 
 ```rust
 fn file_sample() -> Navigator {
-    Navigator::from_rows(file_rows())
+    Navigator::from_items(file_items())
 }
 ```
 
@@ -5125,16 +5472,29 @@ fn reload(n: &Navigator) -> Navigator {
 }
 ```
 
-Every id in a navigator, pages and rows together.
+`held` is what a navigator holds for the file: the selection and the
+focus as the file writes them (the selected row's id and its focused
+page's, or, with nothing selected, the selection kept from the file),
+beside the items. A navigator read back holds its selection kept, not
+selected, so two navigators hold the same when `held` is the same.
+
+```rust
+fn held(n: &Navigator) -> (Vec<Item>, Option<(String, String)>) {
+    let place = n.selected().map(|r| (r.to_string(), focused(n).unwrap())).or(n.restore.clone());
+    (n.items().to_vec(), place)
+}
+```
+
+Every id in a navigator, pages, rows and sections together.
 
 ```rust
 fn all_ids(n: &Navigator) -> HashSet<String> {
-    all_page_ids(n).into_iter().chain(row_ids(n)).collect()
+    n.items().iter().flat_map(Item::ids).cloned().collect()
 }
 ```
 
 `random_op` applies one random operation, drawn from every operation the
-model has, with ids picked from the current rows or unknown. Typed URLs
+model has, with ids picked from the current list or unknown. Typed URLs
 (`URLS`) include text that TOML has to escape, and an empty URL: a web
 page with no address, as a pop-up's is before its first commit, must
 survive the file as a web page, not come back a launcher (version 3). As
@@ -5145,7 +5505,7 @@ closing.
 const URLS: [&str; 6] = [
     "https://r.example/",
     "https://x/\"quoted\"\\back",
-    "https://x/[[row]]",
+    "https://x/[[item]]",
     "line\nbreak",
     "https://x/\u{202e}rtl'''",
     "",
@@ -5156,7 +5516,8 @@ const URLS: [&str; 6] = [
 fn random_op(n: &mut Navigator, rng: &mut Lcg) {
     let rows = row_ids(n);
     let pages = all_page_ids(n);
-    let op = if rows.len() > 12 { 7 } else { rng.below(8) };
+    let sections = section_ids(n);
+    let op = if rows.len() > 12 { 99 } else { rng.below(14) };
     match op {
         0 => {
             n.select(&pick(rng, &rows));
@@ -5172,9 +5533,7 @@ fn random_op(n: &mut Navigator, rng: &mut Lcg) {
             n.typed(URLS[rng.below(URLS.len())]);
         }
         4 => {
-            let r = pick(rng, &rows);
-            let to = place_in_folder(n, rng, &r);
-            n.move_row(&r, to);
+            n.move_row(&pick(rng, &rows), rng.below(rows.len() + 2));
         }
         5 => {
             let p = pick(rng, &pages);
@@ -5182,13 +5541,35 @@ fn random_op(n: &mut Navigator, rng: &mut Lcg) {
             n.move_page(&p, &r, rng.place());
         }
         6 => {
-            let p = pick(rng, &pages);
-            let to = match row_of(n, &p) {
-                Some(r) if r.pages.len() == 1 => place_in_folder(n, rng, &r.id.clone()),
-                Some(r) => gap_in_folder(n, rng, &r.folder.clone()),
-                None => 0,
+            n.move_out(&pick(rng, &pages), rng.below(rows.len() + 2));
+        }
+        7 => {
+            n.new_section(rng.below(4), URLS[rng.below(URLS.len())]);
+        }
+        8 => {
+            let s = pick(rng, &sections);
+            match rng.below(4) {
+                0 => n.rename_section(&s, URLS[rng.below(URLS.len())]),
+                1 => n.set_collapsed(&s, rng.below(2) == 0),
+                2 => n.delete_section(&s),
+                _ => n.move_section(&s, rng.below(4)),
             };
-            n.move_out(&p, to);
+        }
+        9 => {
+            let section = pick_section(n, rng);
+            n.move_row_to(&pick(rng, &rows), section.as_deref(), rng.below(4));
+        }
+        10 => {
+            let section = pick_section(n, rng);
+            n.move_out_to(&pick(rng, &pages), section.as_deref(), rng.below(4));
+        }
+        11 => {
+            n.select_next(rng.below(2) == 0);
+        }
+        12 => {
+            let k = n.shown().len();
+            let edges = (1..k).map(|i| (i as f64 + rng.below(100) as f64 / 200.0 - 0.25) / k as f64).collect();
+            n.set_split(edges);
         }
         _ => {
             n.close(&pick(rng, &pages));
@@ -5197,14 +5578,15 @@ fn random_op(n: &mut Navigator, rng: &mut Lcg) {
 }
 ```
 
-### The rows survive the file
+### What the file holds survives it
 
 The file sample, an empty navigator, a single new launcher and a single
-terminal chosen from one each come back from the file with identical rows:
-ids, folders and pages, in order. Writing what was read gives the
-same text again, so a navigator read from the file and not changed is never
-found to differ from it. Nothing is selected after reading (D54). This
-fails if any field is lost or changed on the way through the file.
+terminal chosen from one each come back from the file with identical
+items: ids, sections and pages, in order. Writing what was read gives the
+same text again, so a navigator read from the file and not changed is
+never found to differ from it. Nothing is selected after reading (D54):
+the selection is kept for main to restore. This fails if any field is
+lost or changed on the way through the file.
 
 ```rust
 #[test]
@@ -5216,17 +5598,121 @@ fn hand_made_rows_survive_the_file() {
     assert!(terminal.choose_terminal(&id));
     for n in [file_sample(), Navigator::new(), launcher, terminal] {
         let again = reload(&n);
-        assert_eq!(again.rows(), n.rows());
+        assert_eq!(held(&again), held(&n));
         assert_eq!(again.selected(), None);
         assert_eq!(again.to_toml(), n.to_toml());
     }
 }
 ```
 
-The launcher is written with its own kind (UB-P1): a version-4 row whose
-one page is `kind = "launcher"` with an empty `url` and `title`, and it
-reads back as the launcher. This fails if the launcher is written as a web
-page, or with any other key or value, or in any other version or shape.
+`VERSION_5` is a version-5 file as the browser writes it, the example
+`ui.md` gives under "The file": a pair with its split dragged, selected,
+its terminal focused, and a section holding a row.
+
+```rust
+const VERSION_5: &str = r#"version = 5
+selected = "e2"
+focused = "e3"
+
+[[item]]
+kind = "row"
+id = "e2"
+dividers = [0.4]
+
+[[item.page]]
+id = "e1"
+title = "Docs"
+url = "https://docs.example/"
+kind = "page"
+
+[[item.page]]
+id = "e3"
+title = ""
+url = ""
+kind = "terminal"
+
+[[item]]
+kind = "section"
+id = "e4"
+name = "Work"
+collapsed = false
+
+[[item.row]]
+id = "e6"
+
+[[item.row.page]]
+id = "e5"
+title = "Notes"
+url = "http://localhost:5173/"
+kind = "page"
+"#;
+```
+
+It is written, to the byte, by the navigator it describes: made with the
+operations, the split dragged, the row selected and its terminal clicked.
+Read back, it holds the same, nothing selected and the selection kept
+(`take_restore`, given once), and writes the same text again; and
+selecting what it keeps writes the same text too. This fails if the
+format drifts from what `ui.md` shows, or the selection, the focus, the
+split or a section is lost or changed through the file.
+
+```rust
+#[test]
+fn a_version_5_file_holds_the_selection_the_focus_the_splits_and_sections() {
+    let docs = Page { id: "e1".into(), title: "Docs".into(), url: "https://docs.example/".into(), kind: Kind::Page };
+    let terminal = Page { id: "e3".into(), title: String::new(), url: String::new(), kind: Kind::Terminal };
+    let notes = Page { id: "e5".into(), title: "Notes".into(), url: "http://localhost:5173/".into(), kind: Kind::Page };
+    let mut n = Navigator::from_items(vec![
+        loose(row("e2", docs, Some(terminal))),
+        section("e4", "Work", vec![row("e6", notes, None)]),
+    ]);
+    assert!(n.select("e2"));
+    n.click(1);
+    assert!(n.set_split(vec![0.4]));
+    assert_eq!(n.to_toml(), VERSION_5);
+
+    let mut again = Navigator::from_toml(VERSION_5).unwrap_or_else(|d| panic!("{d:?}"));
+    assert_eq!(again.items(), n.items());
+    assert_eq!(again.selected(), None, "nothing selected on reading (D54)");
+    assert_eq!(again.to_toml(), VERSION_5, "the kept selection is written back");
+    assert_eq!(again.take_restore(), Some(("e2".to_string(), "e3".to_string())));
+    assert_eq!(again.take_restore(), None, "given once");
+    assert!(again.select_page("e2", "e3"));
+    assert_eq!(again.to_toml(), VERSION_5);
+    assert_eq!(again.split(), [0.4], "the split is the row's");
+}
+```
+
+While nothing is selected, the selection read from the file is what is
+written, so a run that never selects keeps it. Once a row is selected,
+that is written instead; a kept selection whose row has closed is left
+out. This fails if a navigator read from the file and left alone writes
+no selection, or if the kept one outlives a selection made since.
+
+```rust
+#[test]
+fn the_files_selection_is_kept_until_another_is_made() {
+    let mut n = Navigator::from_toml(VERSION_5).unwrap();
+    assert!(n.select("e6"));
+    let text = n.to_toml();
+    assert!(text.contains("selected = \"e6\"\nfocused = \"e5\"\n"), "{text}");
+    let mut n = Navigator::from_toml(VERSION_5).unwrap();
+    assert!(n.close("e1") && n.close("e3"));
+    let text = n.to_toml();
+    assert!(!text.contains("selected") && !text.contains("focused"), "{text}");
+    let mut n = Navigator::from_toml(VERSION_5).unwrap();
+    assert!(n.close("e3"));
+    let text = n.to_toml();
+    assert!(text.contains("selected = \"e2\"\n") && !text.contains("focused"), "the kept focus gone: the row's first page\n{text}");
+    assert_eq!(Navigator::from_toml(&text).unwrap().take_restore(), Some(("e2".to_string(), "e1".to_string())));
+}
+```
+
+The launcher is written with its own kind (UB-P1): a version-5 loose row
+whose one page is `kind = "launcher"` with an empty `url` and `title`,
+selected and focused, and it reads back as the launcher. This fails if
+the launcher is written as a web page, or with any other key or value, or
+in any other version or shape.
 
 ```rust
 #[test]
@@ -5236,7 +5722,7 @@ fn the_launcher_is_written_with_its_own_kind() {
     let row = n.selected().unwrap().to_string();
     let text = n.to_toml();
     let want = format!(
-        "version = 4\n\n[[row]]\nid = \"{row}\"\nfolder = \"\"\n\n[[row.page]]\nid = \"{id}\"\ntitle = \"\"\nurl = \"\"\nkind = \"launcher\"\n"
+        "version = 5\nselected = \"{row}\"\nfocused = \"{id}\"\n\n[[item]]\nkind = \"row\"\nid = \"{row}\"\n\n[[item.page]]\nid = \"{id}\"\ntitle = \"\"\nurl = \"\"\nkind = \"launcher\"\n"
     );
     assert_eq!(text, want);
     assert!(reload(&n).page(&id).unwrap().is_launcher());
@@ -5247,7 +5733,7 @@ A file written before the launcher had a kind of its own, version 1 or 2,
 held it as a web page with no address: `kind = "page"` with an empty
 `url`. Such a page still reads as the launcher, on either side of a
 version-2 row and in a version-1 file alike, and is written back, in
-version 4, with the launcher's kind; a page with an address, read beside
+version 5, with the launcher's kind; a page with an address, read beside
 it, stays a web page. This fails if an old file's launcher reads back as a
 web page with no address, if a right-hand page is left out, or if the rule
 takes a page that has an address.
@@ -5272,7 +5758,7 @@ fn an_old_files_page_with_no_address_reads_as_the_launcher() {
     assert!(!n.page("e4").unwrap().is_launcher(), "a page with an address");
     assert!(!n.page("e6").unwrap().is_launcher(), "a page with an address, beside an old launcher");
     let text = n.to_toml();
-    assert!(text.starts_with("version = 4\n"), "{text}");
+    assert!(text.starts_with("version = 5\n"), "{text}");
     assert_eq!(text.matches("kind = \"launcher\"").count(), 2, "written back with their own kind\n{text}");
     let again = Navigator::from_toml(&text).unwrap();
     assert!(again.page("e2").unwrap().is_launcher() && again.page("e7").unwrap().is_launcher());
@@ -5286,34 +5772,34 @@ fn an_old_files_page_with_no_address_reads_as_the_launcher() {
 }
 ```
 
-Titles, URLs and folders holding quotes, backslashes, line breaks, TOML
-syntax, control characters and bidirectional marks survive too. This fails
-if any of that text is written unescaped, so the file reads back otherwise
-or not at all.
+Titles, URLs and sections' names holding quotes, backslashes, line
+breaks, TOML syntax, control characters and bidirectional marks survive
+too. This fails if any of that text is written unescaped, so the file
+reads back otherwise or not at all.
 
 ```rust
 #[test]
 fn hostile_text_survives_the_file() {
-    for t in ["\"quoted\" \\ back", "line\nbreak", "[[row]]", "[row.left]", "[[row.page]]", "nul\u{0}esc\u{1b}", "'''", "\u{202e}rtl", "crlf\r\n", "kind = \"page\""] {
-        let mut rows = file_rows();
-        for r in &mut rows[2..] {
-            r.folder = t.to_string();
-        }
-        rows[2].pages[0].title = t.to_string();
-        rows[2].pages[1].url = format!("https://x/{t}");
-        rows[1].pages[1].title = t.to_string();
-        rows[4].pages[2].title = t.to_string();
-        let n = Navigator::from_rows(rows);
-        assert_eq!(reload(&n).rows(), n.rows(), "{t:?}");
+    for t in ["\"quoted\" \\ back", "line\nbreak", "[[item]]", "[item.row]", "[[item.row.page]]", "nul\u{0}esc\u{1b}", "'''", "\u{202e}rtl", "crlf\r\nx", "kind = \"page\""] {
+        let mut items = file_items();
+        let Item::Section(local) = &mut items[2] else { panic!("the sample's section") };
+        local.name = t.to_string();
+        local.rows[0].pages[0].title = t.to_string();
+        local.rows[0].pages[1].url = format!("https://x/{t}");
+        local.rows[2].pages[2].title = t.to_string();
+        row_in(&mut items, "e12").pages[1].title = t.to_string();
+        let n = Navigator::from_items(items);
+        assert_eq!(reload(&n).items(), n.items(), "{t:?}");
     }
 }
 ```
 
 Every navigator a fixed-seed sequence of random operations passes through,
-starting empty and starting from the file sample, survives the file with
-identical rows and nothing selected, and writes the same text after
+starting empty and starting from the file sample, survives the file
+holding the same, with nothing selected, and writes the same text after
 reading. This fails on any reachable navigator that the file doesn't carry
-whole, such as one whose ids `from_toml` would refuse.
+whole, such as one whose ids `from_toml` would refuse or renew, a split
+it would even, or a name it would cut.
 
 ```rust
 #[test]
@@ -5324,7 +5810,7 @@ fn rows_made_by_random_operations_survive_the_file() {
         for step in 1..=2000 {
             random_op(&mut n, &mut rng);
             let again = reload(&n);
-            assert_eq!(again.rows(), n.rows(), "step {step}");
+            assert_eq!(held(&again), held(&n), "step {step}");
             assert_eq!(again.selected(), None, "step {step}");
             assert_eq!(again.to_toml(), n.to_toml(), "step {step}");
         }
@@ -5335,9 +5821,9 @@ fn rows_made_by_random_operations_survive_the_file() {
 From version 3 on, a web page with no address is a web page. Pop-ups'
 pages saved before their first commit (`window.open()`), one alone in a
 row and one beside a page with an address, read back as written, kind and
-all, and write the same text again; so does a hand-written version-3 row
-holding one, and a version-4 one. This fails if the old files' rule
-(`old_launchers`) is applied to version 3 or 4.
+all, and write the same text again; so do hand-written version-3,
+version-4 and version-5 rows holding one. This fails if the old files'
+rule (`old_launchers`) is applied from version 3 on.
 
 ```rust
 #[test]
@@ -5350,46 +5836,41 @@ fn a_page_with_no_address_stays_a_page_from_version_3_on() {
     assert!(n.open_after(&opener, right.clone(), ""));
     assert!(n.move_page(&right, &opener_row, 1));
     let text = n.to_toml();
-    assert!(text.starts_with("version = 4\n"), "{text}");
+    assert!(text.starts_with("version = 5\n"), "{text}");
     assert_eq!(text.matches("url = \"\"\nkind = \"page\"").count(), 2, "control: both written as web pages\n{text}");
     let again = reload(&n);
-    assert_eq!(again.rows(), n.rows(), "read back as written");
+    assert_eq!(again.items(), n.items(), "read back as written");
     for id in [&left, &right] {
         assert!(!again.page(id).unwrap().is_launcher(), "{id}");
     }
     assert_eq!(again.to_toml(), text);
 
-    let by_hand = format!(
-        "version = 3\n{}{}",
-        row_toml("e1"),
-        page_toml("row.left", "e2", "page").replace("url = \"https://e2.example/\"", "url = \"\""),
-    );
-    let n = Navigator::from_toml(&by_hand).unwrap_or_else(|d| panic!("{d:?}\n{by_hand}"));
-    assert_eq!(n.page("e2").map(|p| (p.kind, p.url.as_str())), Some((Kind::Page, "")));
-
-    let by_hand = format!(
-        "version = 4\n{}{}",
-        row_toml("e1"),
-        page_toml("[row.page]", "e2", "page").replace("url = \"https://e2.example/\"", "url = \"\""),
-    );
-    let n = Navigator::from_toml(&by_hand).unwrap_or_else(|d| panic!("{d:?}\n{by_hand}"));
-    assert_eq!(n.page("e2").map(|p| (p.kind, p.url.as_str())), Some((Kind::Page, "")));
+    let empty = |text: String| text.replace("url = \"https://e2.example/\"", "url = \"\"");
+    for by_hand in [
+        empty(format!("version = 3\n{}{}", row_toml("e1"), page_toml("row.left", "e2", "page"))),
+        empty(format!("version = 4\n{}{}", row_toml("e1"), page_toml("[row.page]", "e2", "page"))),
+        empty(format!("version = 5\n{}{}", item_toml("e1"), page_toml("[item.page]", "e2", "page"))),
+    ] {
+        let n = Navigator::from_toml(&by_hand).unwrap_or_else(|d| panic!("{d:?}\n{by_hand}"));
+        assert_eq!(n.page("e2").map(|p| (p.kind, p.url.as_str())), Some((Kind::Page, "")), "{by_hand}");
+    }
 }
 ```
 
-
 ### Nothing else is written
 
-`assert_only_rows` checks that a file's text is version 4, first, and holds
-only the keys D44 named, with a row's pages now a list (D177): `version`
-and `row` at the top, `id`, `folder` and `page` in a row, `page` a list of
-one to three pages, and `id`, `title`, `url` and `kind` in a page. It
-reads the text as TOML, so it doesn't depend on how the writer lays it
-out. The conversion tests below use it.
+`assert_only_v5` checks that a file's text is version 5, first, and holds
+only the keys version 5 names: `version`, `selected`, `focused` and `item`
+at the top; `kind`, `id`, `dividers` and `page` in a row item, and `kind`,
+`id`, `name`, `collapsed` and `row` in a section; `id`, `dividers` and
+`page` in a section's row; `page` a list of one to three pages, and `id`,
+`title`, `url` and `kind` in a page. It reads the text as TOML, so it
+doesn't depend on how the writer lays it out. The conversion tests below
+use it.
 
 ```rust
-fn assert_only_rows(text: &str) {
-    assert!(text.starts_with("version = 4\n"), "{text}");
+fn assert_only_v5(text: &str) {
+    assert!(text.starts_with("version = 5\n"), "{text}");
     let file: toml::Table = toml::from_str(text).unwrap();
     let only = |t: &toml::Table, allowed: &[&str], required: &[&str], what: &str| {
         for k in t.keys() {
@@ -5399,22 +5880,34 @@ fn assert_only_rows(text: &str) {
             assert!(t.contains_key(*k), "{what} lacks {k:?}:\n{text}");
         }
     };
-    only(&file, &["version", "row"], &["version"], "the file");
-    assert_eq!(file["version"].as_integer(), Some(4));
-    let Some(rows) = file.get("row") else { return };
-    for r in rows.as_array().expect("row is an array") {
-        let r = r.as_table().expect("a row is a table");
-        only(r, &["id", "folder", "page"], &["id", "page"], "a row");
+    let row = |r: &toml::Table, allowed: &[&str], required: &[&str]| {
+        only(r, allowed, required, "a row");
         let pages = r["page"].as_array().expect("a row's pages are a list");
         assert!((1..=3).contains(&pages.len()), "a row of {} pages:\n{text}", pages.len());
         for p in pages {
-            only(p.as_table().expect("a page is a table"), &["id", "title", "url", "kind"], &["id", "kind"], "a page");
+            only(p.as_table().expect("a page is a table"), &["id", "title", "url", "kind"], &["id", "title", "url", "kind"], "a page");
+        }
+    };
+    only(&file, &["version", "selected", "focused", "item"], &["version"], "the file");
+    assert_eq!(file["version"].as_integer(), Some(5));
+    let Some(items) = file.get("item") else { return };
+    for i in items.as_array().expect("item is an array") {
+        let i = i.as_table().expect("an item is a table");
+        match i["kind"].as_str() {
+            Some("row") => row(i, &["kind", "id", "dividers", "page"], &["kind", "id", "page"]),
+            Some("section") => {
+                only(i, &["kind", "id", "name", "collapsed", "row"], &["kind", "id", "name", "collapsed"], "a section");
+                for r in i.get("row").and_then(|r| r.as_array()).into_iter().flatten() {
+                    row(r.as_table().expect("a row is a table"), &["id", "dividers", "page"], &["id", "page"]);
+                }
+            }
+            other => panic!("an item of kind {other:?}:\n{text}"),
         }
     }
 }
 ```
 
-### A version-1 file is converted
+### Older files are converted
 
 `VERSION_1` is a version-1 file in the format of D31: a terminal with no URL
 and no folder, a page in a folder, and a page at the top level, with ids
@@ -5444,13 +5937,13 @@ kind = "page"
 "#;
 ```
 
-It reads as one row per entry, each entry the row's left page with
-nothing on the right, keeping the entry's id, title, URL and kind, and the
-entry's folder as the row's. The rows are in the entries' order, grouped as
-the navigator keeps them (top level first, PN19), so the entry in `Local`
-comes last. The expected values are written out by hand. Nothing is
-selected. This fails if the conversion drops or moves a field, the
-defaults for a missing URL or folder change, or the rows aren't grouped.
+It reads as one row per entry, each entry the row's one page, keeping the
+entry's id, title, URL and kind, in the entries' order; the entry with a
+folder is a row of a section of that name, where the entry was, and the
+others are loose rows. The expected values are written out by hand.
+Nothing is selected. This fails if the conversion drops or moves a field,
+the defaults for a missing URL or folder change, or a folder doesn't
+become a section in its place.
 
 ```rust
 #[test]
@@ -5458,22 +5951,27 @@ fn a_version_1_file_reads_as_one_row_per_entry() {
     let n = Navigator::from_toml(VERSION_1).unwrap();
     assert_eq!(n.selected(), None);
     let expected = [
-        ("e1", "Terminal", "", Kind::Terminal, ""),
-        ("e5", "Docs", "https://docs.example/", Kind::Page, ""),
-        ("e2", "Notes app", "http://localhost:5173/", Kind::Page, "Local"),
+        ("e1", "Terminal", "", Kind::Terminal, None),
+        ("e2", "Notes app", "http://localhost:5173/", Kind::Page, Some("Local")),
+        ("e5", "Docs", "https://docs.example/", Kind::Page, None),
     ];
     assert_eq!(n.rows().len(), expected.len());
-    for (r, (id, title, url, kind, folder)) in n.rows().iter().zip(expected) {
+    for (r, (id, title, url, kind, name)) in n.rows().iter().zip(expected) {
         assert_eq!(r.pages, [Page { id: id.into(), title: title.into(), url: url.into(), kind }]);
-        assert_eq!(r.folder, folder);
+        let section = n.items().iter().find(|i| i.rows().iter().any(|x| x.id == r.id)).and_then(|i| match i {
+            Item::Section(s) => Some(s.name.as_str()),
+            Item::Row(_) => None,
+        });
+        assert_eq!(section, name, "{id}");
     }
+    assert_eq!(n.items().len(), 3, "the section is where its one row was");
 }
 ```
 
-Each converted row gets a fresh id: one the file accepts, unique among the
-rows, and not any page's id. A version-1 file with no entries is an empty
-navigator. This fails if the rows get their ids before `from_rows` has
-counted the page ids.
+Each converted row and section gets a fresh id: one the file accepts,
+unique among them all, and not any page's id. A version-1 file with no
+entries is an empty navigator. This fails if the rows or sections get
+their ids before `from_items` has counted the page ids.
 
 ```rust
 #[test]
@@ -5481,36 +5979,39 @@ fn converted_rows_get_fresh_ids() {
     let n = Navigator::from_toml(VERSION_1).unwrap();
     assert_ids_unique(&n);
     let pages: HashSet<String> = all_page_ids(&n).into_iter().collect();
-    for r in row_ids(&n) {
+    for r in row_ids(&n).into_iter().chain(section_ids(&n)) {
         assert!(valid_id(&r), "{r}");
-        assert!(!pages.contains(&r), "row id {r} is a page's");
+        assert!(!pages.contains(&r), "id {r} is a page's");
     }
     assert!(Navigator::from_toml("version = 1").unwrap().rows().is_empty());
+    let n = Navigator::from_toml(VERSION_2).unwrap();
+    let ids = section_ids(&n);
+    assert_eq!(ids.len(), 1);
+    assert!(valid_id(&ids[0]) && !["e1", "e2", "e3", "e4", "e5"].contains(&ids[0].as_str()), "{ids:?}");
 }
 ```
 
-Saving a converted file, version 1, 2 or 3, writes version 4, which reads
-back to the same rows, row ids included, and writes the same text again.
-This fails if a converted navigator is written in any other form.
+Saving a converted file, version 1, 2, 3 or 4, writes version 5, which
+reads back to the same items, ids included, and writes the same text
+again. This fails if a converted navigator is written in any other form.
 
 ```rust
 #[test]
-fn a_converted_file_is_saved_as_version_4() {
-    for old in [VERSION_1, VERSION_2, VERSION_3] {
+fn a_converted_file_is_saved_as_version_5() {
+    for old in [VERSION_1, VERSION_2, VERSION_3, VERSION_4] {
         let n = Navigator::from_toml(old).unwrap();
         let text = n.to_toml();
-        assert_only_rows(&text);
+        assert_only_v5(&text);
         let again = Navigator::from_toml(&text).unwrap();
-        assert_eq!(again.rows(), n.rows());
+        assert_eq!(again.items(), n.items());
         assert_eq!(again.to_toml(), text);
     }
 }
 ```
 
-### A damaged file is reported
-
-`page_toml` and `row_toml` write a page's table and a row's header, the
-pieces the files below are built from.
+`page_toml`, `row_toml` and `item_toml` write a page's table, an older
+file's row header and a version-5 row's header, the pieces the files
+below are built from.
 
 ```rust
 fn page_toml(table: &str, id: &str, kind: &str) -> String {
@@ -5521,6 +6022,12 @@ fn page_toml(table: &str, id: &str, kind: &str) -> String {
 ```rust
 fn row_toml(id: &str) -> String {
     format!("[[row]]\nid = \"{id}\"\nfolder = \"\"\n")
+}
+```
+
+```rust
+fn item_toml(id: &str) -> String {
+    format!("[[item]]\nkind = \"row\"\nid = \"{id}\"\n")
 }
 ```
 
@@ -5557,12 +6064,13 @@ kind = "page"
 "#;
 ```
 
-It reads to the rows it describes, and so does a file built from the pieces
-above, so each damaged variant below differs from a good file only by its
-damage. A version-2 row's `left` page is the row's first, and its `right`
-page its second (D177's conversion). This fails if the format drifts from
-D44's shape, or the conversion swaps or loses a page, and it is the
-positive control for the next test.
+It reads to the rows it describes, the second in a section named for its
+folder, and so does a file built from the pieces above, so each damaged
+variant below differs from a good file only by its damage. A version-2
+row's `left` page is the row's first, and its `right` page its second
+(D177's conversion). This fails if the format drifts from D44's shape, or
+the conversion swaps or loses a page, and it is the positive control for
+the damaged files.
 
 ```rust
 #[test]
@@ -5570,15 +6078,19 @@ fn a_hand_written_version_2_file_reads() {
     let n = Navigator::from_toml(VERSION_2).unwrap();
     assert_eq!(n.selected(), None);
     let p = |id: &str, title: &str, url: &str, kind| Page { id: id.into(), title: title.into(), url: url.into(), kind };
+    let local = section_ids(&n).pop().expect("a section for the folder");
     assert_eq!(
-        n.rows(),
+        n.items(),
         [
-            row("e1", "", p("e2", "Terminal", "", Kind::Terminal), None),
-            row(
-                "e3",
+            loose(row("e1", p("e2", "Terminal", "", Kind::Terminal), None)),
+            section(
+                &local,
                 "Local",
-                p("e4", "Notes app", "http://localhost:5173/", Kind::Page),
-                Some(p("e5", "Docs", "https://docs.example/", Kind::Page))
+                vec![row(
+                    "e3",
+                    p("e4", "Notes app", "http://localhost:5173/", Kind::Page),
+                    Some(p("e5", "Docs", "https://docs.example/", Kind::Page))
+                )]
             ),
         ]
     );
@@ -5590,7 +6102,7 @@ fn a_hand_written_version_2_file_reads() {
 
 `VERSION_3` is a version-3 file, as the browser wrote one before rows of
 three (UB-P1): version 2's shape, with the launcher's own kind. It holds a
-pair whose right page is the launcher, and a terminal alone.
+pair whose right page is the launcher, and a terminal alone in a folder.
 
 ```rust
 const VERSION_3: &str = r#"version = 3
@@ -5624,40 +6136,40 @@ kind = "terminal"
 ```
 
 It reads as the rows it describes (D177's conversion): each row keeps its
-id and folder, its `left` page first and its `right` page second, kinds as
-written, and nothing selected. Saved, it is written as version 4, in
-exactly this text: each row's pages as `[[row.page]]` tables, in order.
-This fails if a version-3 file is refused, its pages are swapped or lost,
-or it is written back in the old shape.
+id, its `left` page first and its `right` page second, kinds as written,
+the folder's row in a section named for it, with the next id, and nothing
+selected. Saved, it is written as version 5, in exactly this text. This
+fails if a version-3 file is refused, its pages are swapped or lost, or it
+is written back in an old shape.
 
 ```rust
 #[test]
-fn a_version_3_file_is_converted_to_version_4() {
+fn a_version_3_file_is_converted_to_version_5() {
     let n = Navigator::from_toml(VERSION_3).unwrap_or_else(|d| panic!("{d:?}"));
     assert_eq!(n.selected(), None);
     let p = |id: &str, title: &str, url: &str, kind| Page { id: id.into(), title: title.into(), url: url.into(), kind };
     assert_eq!(
-        n.rows(),
+        n.items(),
         [
-            row("e1", "", p("e2", "Docs", "https://docs.example/", Kind::Page), Some(p("e3", "", "", Kind::Launcher))),
-            row("e5", "Local", p("e4", "Terminal", "", Kind::Terminal), None),
+            loose(row("e1", p("e2", "Docs", "https://docs.example/", Kind::Page), Some(p("e3", "", "", Kind::Launcher)))),
+            section("e6", "Local", vec![row("e5", p("e4", "Terminal", "", Kind::Terminal), None)]),
         ]
     );
-    let page = |id: &str, title: &str, url: &str, kind: &str| {
-        format!("\n[[row.page]]\nid = \"{id}\"\ntitle = \"{title}\"\nurl = \"{url}\"\nkind = \"{kind}\"\n")
+    let page = |table: &str, id: &str, title: &str, url: &str, kind: &str| {
+        format!("\n[[{table}]]\nid = \"{id}\"\ntitle = \"{title}\"\nurl = \"{url}\"\nkind = \"{kind}\"\n")
     };
     let want = format!(
-        "version = 4\n\n[[row]]\nid = \"e1\"\nfolder = \"\"\n{}{}\n[[row]]\nid = \"e5\"\nfolder = \"Local\"\n{}",
-        page("e2", "Docs", "https://docs.example/", "page"),
-        page("e3", "", "", "launcher"),
-        page("e4", "Terminal", "", "terminal"),
+        "version = 5\n\n[[item]]\nkind = \"row\"\nid = \"e1\"\n{}{}\n[[item]]\nkind = \"section\"\nid = \"e6\"\nname = \"Local\"\ncollapsed = false\n\n[[item.row]]\nid = \"e5\"\n{}",
+        page("item.page", "e2", "Docs", "https://docs.example/", "page"),
+        page("item.page", "e3", "", "", "launcher"),
+        page("item.row.page", "e4", "Terminal", "", "terminal"),
     );
     assert_eq!(n.to_toml(), want);
 }
 ```
 
 `VERSION_4` is a version-4 file written by hand: a row of three, in a
-folder, then a single row.
+folder, then a loose row.
 
 ```rust
 const VERSION_4: &str = r#"version = 4
@@ -5696,10 +6208,11 @@ kind = "launcher"
 "#;
 ```
 
-It reads as the rows it describes, the pages in the file's order, the
-top-level row first (PN19); and it is written back as it was, but for that
-order. This fails if a row of three is refused, reordered or cut short, or
-written in another shape.
+It reads as the rows it describes, the pages in the file's order: the
+folder's row first, in a section where it was, then the loose row (no
+longer put first, as PN19's grouping did: the file's order is kept). This
+fails if a row of three is refused, reordered or cut short, or the
+section isn't where its row was.
 
 ```rust
 #[test]
@@ -5707,27 +6220,188 @@ fn a_hand_written_version_4_file_reads_rows_of_three() {
     let n = Navigator::from_toml(VERSION_4).unwrap_or_else(|d| panic!("{d:?}"));
     let p = |id: &str, title: &str, url: &str, kind| Page { id: id.into(), title: title.into(), url: url.into(), kind };
     assert_eq!(
-        n.rows(),
+        n.items(),
         [
-            row("e5", "", p("e6", "", "", Kind::Launcher), None),
-            row_with(
-                "e1",
+            section(
+                "e7",
                 "Local",
-                vec![
-                    p("e2", "Notes app", "http://localhost:5173/", Kind::Page),
-                    p("e3", "Docs", "https://docs.example/", Kind::Page),
-                    p("e4", "Terminal", "", Kind::Terminal),
-                ]
+                vec![row_with(
+                    "e1",
+                    vec![
+                        p("e2", "Notes app", "http://localhost:5173/", Kind::Page),
+                        p("e3", "Docs", "https://docs.example/", Kind::Page),
+                        p("e4", "Terminal", "", Kind::Terminal),
+                    ]
+                )]
             ),
+            loose(row("e5", p("e6", "", "", Kind::Launcher), None)),
         ]
     );
-    let text = n.to_toml();
-    assert_only_rows(&text);
-    let at = VERSION_4.find("[[row]]\nid = \"e5\"").unwrap();
-    let (local, top) = (&VERSION_4["version = 4\n\n".len()..at], &VERSION_4[at..]);
-    assert_eq!(text, format!("version = 4\n\n{top}\n{local}").trim_end().to_string() + "\n");
+    assert_only_v5(&n.to_toml());
 }
 ```
+
+Folders interleaved in an older file (one written by hand, or by a build
+from before PN19's order) become one section per folder, in the order the
+folders first appear, each where its first row was and holding every row
+of its folder in the file's order; a folder of only spaces, empty once
+bounded as a name, is loose rows. The next save writes them so, and two
+folders whose names differ become two sections. This holds for version 4
+and for a converted version-1 file. This fails if a folder's rows are
+split over two sections, or a section is put elsewhere than its first
+row.
+
+```rust
+#[test]
+fn interleaved_folders_become_one_section_each_where_they_first_appear() {
+    let pieces = [("e1", ""), ("e3", "A"), ("e5", "   "), ("e7", "B"), ("e10", "A"), ("e12", "")];
+    let mut text = "version = 4\n".to_string();
+    for (n, (row, folder)) in pieces.iter().enumerate() {
+        text += &format!("[[row]]\nid = \"{row}\"\nfolder = \"{folder}\"\n");
+        text += &page_toml("[row.page]", &format!("e{}", 100 + n), "page");
+    }
+    let n = Navigator::from_toml(&text).unwrap_or_else(|d| panic!("{d:?}\n{text}"));
+    let shape: Vec<(String, Vec<String>)> = n
+        .items()
+        .iter()
+        .map(|i| match i {
+            Item::Row(r) => (String::new(), vec![r.id.clone()]),
+            Item::Section(s) => (s.name.clone(), s.rows.iter().map(|r| r.id.clone()).collect()),
+        })
+        .collect();
+    let want: Vec<(String, Vec<String>)> = [("", vec!["e1"]), ("A", vec!["e3", "e10"]), ("", vec!["e5"]), ("B", vec!["e7"]), ("", vec!["e12"])]
+        .into_iter()
+        .map(|(s, r)| (s.to_string(), r.into_iter().map(String::from).collect()))
+        .collect();
+    assert_eq!(shape, want);
+    assert_eq!(reload(&n).items(), n.items(), "the sections are what is saved");
+
+    let v1 = "version = 1\n[[entry]]\nid = \"e1\"\ntitle = \"a\"\nkind = \"page\"\nfolder = \"A\"\n\
+              [[entry]]\nid = \"e2\"\ntitle = \"b\"\nkind = \"page\"\n\
+              [[entry]]\nid = \"e3\"\ntitle = \"c\"\nkind = \"page\"\nfolder = \"A\"\n";
+    let n = Navigator::from_toml(v1).unwrap();
+    assert_eq!(n.items().len(), 2, "the folder's two rows in one section, then the loose row");
+    assert_eq!(n.items()[0].rows().iter().map(|r| r.pages[0].id.as_str()).collect::<Vec<_>>(), ["e1", "e3"]);
+}
+```
+
+### What can be put right on reading is
+
+A version-5 file whose selection names no row, a page, or a section has
+no selection; one whose focus names no page of the selected row is
+focused on its first page; a focus with no selection is dropped. Each
+reads, nothing is refused. This fails if any of these makes the file
+damaged, or a selection names what isn't a row.
+
+```rust
+#[test]
+fn an_unknown_selection_or_focus_is_put_right() {
+    let with = |selected: &str, focused: &str| {
+        let mut text = "version = 5\n".to_string();
+        if !selected.is_empty() {
+            text += &format!("selected = \"{selected}\"\n");
+        }
+        if !focused.is_empty() {
+            text += &format!("focused = \"{focused}\"\n");
+        }
+        text + &VERSION_5["version = 5\nselected = \"e2\"\nfocused = \"e3\"\n".len()..]
+    };
+    for (selected, focused, want) in [
+        ("e9", "e3", None),
+        ("e3", "e3", None),
+        ("e4", "", None),
+        ("", "e3", None),
+        ("e2", "e5", Some(("e2", "e1"))),
+        ("e2", "e9", Some(("e2", "e1"))),
+        ("e6", "", Some(("e6", "e5"))),
+        ("e2", "e1", Some(("e2", "e1"))),
+    ] {
+        let text = with(selected, focused);
+        let mut n = Navigator::from_toml(&text).unwrap_or_else(|d| panic!("{selected} {focused}: {d:?}\n{text}"));
+        let want = want.map(|(r, p)| (r.to_string(), p.to_string()));
+        assert_eq!(n.take_restore(), want, "selected {selected:?}, focused {focused:?}");
+    }
+}
+```
+
+A row's split read from a version-5 file is kept when it is one the
+operations could make, and evened otherwise: one of the wrong length, a
+divider at or past 0 or 1, not a number, or out of order. A split that is
+kept is laid out as read. This fails if any of these is kept, if a good
+one is evened, or if one makes the file damaged.
+
+```rust
+#[test]
+fn a_split_that_cannot_be_is_evened_on_reading() {
+    let three = |dividers: &str| {
+        format!(
+            "version = 5\nselected = \"e1\"\n{}dividers = {dividers}\n{}{}{}",
+            item_toml("e1"),
+            page_toml("[item.page]", "e2", "page"),
+            page_toml("[item.page]", "e3", "page"),
+            page_toml("[item.page]", "e4", "page")
+        )
+    };
+    for (dividers, kept) in [
+        ("[0.2, 0.7]", true),
+        ("[0.5]", false),
+        ("[0.2, 0.5, 0.7]", false),
+        ("[0.0, 0.5]", false),
+        ("[0.5, 1.0]", false),
+        ("[-0.1, 0.5]", false),
+        ("[0.7, 0.2]", false),
+        ("[0.5, 0.5]", false),
+        ("[nan, 0.5]", false),
+        ("[0.2, inf]", false),
+    ] {
+        let text = three(dividers);
+        let mut n = Navigator::from_toml(&text).unwrap_or_else(|d| panic!("{dividers}: {d:?}"));
+        let (row, page) = n.take_restore().unwrap();
+        assert!(n.select_page(&row, &page));
+        let want = if kept { vec![0.2, 0.7] } else { equal_edges(3) };
+        assert_eq!(n.split(), want, "{dividers}");
+        assert_eq!(n.rows()[0].dividers.is_empty(), !kept, "{dividers}");
+    }
+}
+```
+
+An id repeated in a version-5 file, of a page, a row or a section, or
+shared between them, is renewed: its first holder keeps it, and each later
+one gets a new id, one no other holder has and the file can continue
+from; a selection names the first holder. A section's name longer than a
+title is cut as one is. Each such file reads, holding every page. This
+fails if a repeated id makes the file damaged, or is left repeated.
+
+```rust
+#[test]
+fn repeated_ids_are_renewed_on_reading() {
+    let pages = |a: &str, b: &str| format!("{}{}", page_toml("[item.page]", a, "page"), page_toml("[item.page]", b, "page"));
+    let section = |id: &str, row: &str, page: &str| {
+        format!("[[item]]\nkind = \"section\"\nid = \"{id}\"\nname = \"{}\"\n[[item.row]]\nid = \"{row}\"\n{}", "n".repeat(MAX_TITLE_CHARS + 9), page_toml("[item.row.page]", page, "page"))
+    };
+    let cases = [
+        ("a page in a row", format!("version = 5\n{}{}", item_toml("e1"), pages("e2", "e2"))),
+        ("a page across rows", format!("version = 5\n{}{}{}{}", item_toml("e1"), pages("e2", "e3"), item_toml("e4"), pages("e5", "e2"))),
+        ("a row", format!("version = 5\nselected = \"e1\"\n{}{}{}{}", item_toml("e1"), pages("e2", "e3"), item_toml("e1"), pages("e5", "e6"))),
+        ("a row and a page", format!("version = 5\n{}{}", item_toml("e1"), pages("e1", "e3"))),
+        ("a section and a row", format!("version = 5\n{}{}{}", item_toml("e1"), pages("e2", "e3"), section("e1", "e5", "e6"))),
+        ("in a section", format!("version = 5\n{}{}{}", item_toml("e1"), pages("e2", "e3"), section("e4", "e1", "e3"))),
+    ];
+    for (what, text) in cases {
+        let mut n = Navigator::from_toml(&text).unwrap_or_else(|d| panic!("{what}: {d:?}\n{text}"));
+        assert_ids_unique(&n);
+        assert!(all_ids(&n).iter().all(|id| valid_id(id)), "{what}: {:?}", all_ids(&n));
+        assert_eq!(n.rows().iter().map(|r| r.pages.len()).sum::<usize>(), text.matches("[[item.page]]").count() + text.matches("[[item.row.page]]").count(), "{what}: every page kept");
+        assert!(n.items().iter().all(|i| !matches!(i, Item::Section(s) if s.name.chars().count() > MAX_TITLE_CHARS)), "{what}: the name is bounded");
+        if what == "a row" {
+            assert_eq!(n.take_restore(), Some(("e1".to_string(), "e2".to_string())), "the selection names the first holder");
+        }
+        assert!(Navigator::from_toml(&n.to_toml()).is_ok_and(|again| again.items() == n.items()), "{what}: it saves and reads again as it is");
+    }
+}
+```
+
+### A damaged file is reported
 
 Each of these is reported as damaged, with a reason: text that isn't TOML;
 an unknown, missing or mistyped version; an unknown key at the top, in a row
@@ -5735,30 +6409,38 @@ or in a page, the selection, focus and divider among them; a bad kind; a
 repeated page or row id; an id `valid_id` refuses, for a row or a page; a
 row with a right page and no left, or with none; a third page, as another
 key or as a list of pages; a page that isn't a table; version-1 text
-that is itself damaged or holds rows; and, in version 4 (D177), a row of
+that is itself damaged or holds rows; in version 4 (D177), a row of
 no pages or of four, a row's pages as one table instead of a list, a
 `left` or `right` page in it, the focus or the dividers saved, and the
 version-2 checks again (keys, kinds, repeated and bad ids) on rows of
-three; and version 4's list of pages in a version-2 or version-3 file. The "left as a list" case writes
-`[[row.left]]` twice, an array of two pages where one table is expected; it
-is valid TOML, so only the format refuses it. This fails if any of these is
-read as rows, or refused with no reason.
+three; version 4's list of pages in a version-2 or version-3 file; and in
+version 5, an unknown key at the top, in an item, a section, a section's
+row or a page, a `folder`, an item of another kind or of none, a section
+in a section, a section with no name, a row of no pages or of four, a
+selection or a split of the wrong type, an id `valid_id` refuses for a
+page, a row or a section, and version 4's rows. The "left as a list" case
+writes `[[row.left]]` twice, an array of two pages where one table is
+expected; it is valid TOML, so only the format refuses it. This fails if
+any of these is read as rows, or refused with no reason.
 
 ```rust
 #[test]
 fn damaged_files_are_reported() {
     let v2 = |body: String| format!("version = 2\n{body}");
     let v4 = |body: String| format!("version = 4\n{body}");
+    let v5 = |body: String| format!("version = 5\n{body}");
     let row3 = |row: &str, a: &str, b: &str, c: &str| {
         format!("{}{}{}{}", row_toml(row), page_toml("[row.page]", a, "page"), page_toml("[row.page]", b, "terminal"), page_toml("[row.page]", c, "page"))
     };
     let one = |row: &str, left: &str, kind: &str| format!("{}{}", row_toml(row), page_toml("row.left", left, kind));
     let pair = |row: &str, left: &str, right: &str| format!("{}{}", one(row, left, "page"), page_toml("row.right", right, "page"));
+    let item = |row: &str, page: &str| format!("{}{}", item_toml(row), page_toml("[item.page]", page, "page"));
+    let section = |id: &str, extra: &str| format!("[[item]]\nkind = \"section\"\nid = \"{id}\"\nname = \"S\"\n{extra}");
     let mut cases: Vec<(&str, String)> = vec![
         ("not TOML", "not toml at all [".into()),
         ("broken table", v2("[[row]\nid = \"e1\"\n".into())),
         ("empty text", String::new()),
-        ("version 5", v2(String::new()).replace("version = 2", "version = 5")),
+        ("version 6", v2(String::new()).replace("version = 2", "version = 6")),
         ("version 0", "version = 0".into()),
         ("version -1", "version = -1".into()),
         ("version as text", "version = \"2\"".into()),
@@ -5797,6 +6479,8 @@ fn damaged_files_are_reported() {
         ("v4 unknown row key", v4(format!("{}colour = 1\n{}", row_toml("e1"), page_toml("[row.page]", "e2", "page")))),
         ("v4 focus in a row", v4(format!("{}focus = 2\n{}", row_toml("e1"), page_toml("[row.page]", "e2", "page")))),
         ("v4 divider", format!("divider = [0.3, 0.6]\n{}", v4(row3("e1", "e2", "e3", "e4")))),
+        ("v4 dividers in a row", v4(format!("{}dividers = [0.5]\n{}", row_toml("e1"), page_toml("[row.page]", "e2", "page")))),
+        ("v4 selected", format!("version = 4\nselected = \"e1\"\n{}", row3("e1", "e2", "e3", "e4"))),
         ("v4 unknown page key", v4(format!("{}surprise = 1\n", row3("e1", "e2", "e3", "e4")))),
         ("v4 bad kind", v4(format!("{}{}", row_toml("e1"), page_toml("[row.page]", "e2", "spaceship")))),
         ("v4 page id repeated in a row", v4(row3("e1", "e2", "e3", "e2"))),
@@ -5805,6 +6489,28 @@ fn damaged_files_are_reported() {
         ("v4 a page as text", v4(format!("{}page = [\"e2\"]\n", row_toml("e1")))),
         ("v3 pages as a list", format!("version = 3\n{}{}", row_toml("e1"), page_toml("[row.page]", "e2", "page"))),
         ("v2 pages as a list", v2(format!("{}{}", row_toml("e1"), page_toml("[row.page]", "e2", "page")))),
+        // Version 5: items, sections, the selection, the focus and splits.
+        ("v5 unknown top key", format!("{}surprise = 1\n", v5(String::new()))),
+        ("v5 unknown item key", v5(format!("{}colour = 1\n{}", item_toml("e1"), page_toml("[item.page]", "e2", "page")))),
+        ("v5 folder in a row", v5(format!("{}folder = \"A\"\n{}", item_toml("e1"), page_toml("[item.page]", "e2", "page")))),
+        ("v5 unknown section key", v5(section("e1", "colour = 1\n"))),
+        ("v5 section with no name", v5("[[item]]\nkind = \"section\"\nid = \"e1\"\n".into())),
+        ("v5 name as a number", v5("[[item]]\nkind = \"section\"\nid = \"e1\"\nname = 3\n".into())),
+        ("v5 collapsed as text", v5(section("e1", "collapsed = \"yes\"\n"))),
+        ("v5 unknown key in a section's row", v5(section("e1", &format!("[[item.row]]\nid = \"e2\"\ncolour = 1\n{}", page_toml("[item.row.page]", "e3", "page"))))),
+        ("v5 kind in a section's row", v5(section("e1", &format!("[[item.row]]\nkind = \"row\"\nid = \"e2\"\n{}", page_toml("[item.row.page]", "e3", "page"))))),
+        ("v5 a section in a section", v5(section("e1", "[[item.row]]\nkind = \"section\"\nid = \"e2\"\nname = \"T\"\n"))),
+        ("v5 unknown page key", v5(format!("{}surprise = 1\n", item("e1", "e2")))),
+        ("v5 an item of no kind", v5(format!("[[item]]\nid = \"e1\"\n{}", page_toml("[item.page]", "e2", "page")))),
+        ("v5 an item of another kind", v5(format!("[[item]]\nkind = \"folder\"\nid = \"e1\"\n{}", page_toml("[item.page]", "e2", "page")))),
+        ("v5 no pages", v5(item_toml("e1"))),
+        ("v5 no pages in a section's row", v5(section("e1", "[[item.row]]\nid = \"e2\"\npage = []\n"))),
+        ("v5 four pages", v5(format!("{}{}{}{}", item("e1", "e2"), page_toml("[item.page]", "e3", "page"), page_toml("[item.page]", "e4", "page"), page_toml("[item.page]", "e5", "page")))),
+        ("v5 selection as a number", format!("version = 5\nselected = 1\n{}", item("e1", "e2"))),
+        ("v5 focus as a list", format!("version = 5\nfocused = [\"e2\"]\n{}", item("e1", "e2"))),
+        ("v5 split as text", v5(format!("{}dividers = \"0.5\"\n{}", item_toml("e1"), page_toml("[item.page]", "e2", "page")))),
+        ("v5 v4's rows", v5(format!("{}{}", row_toml("e1"), page_toml("[row.page]", "e2", "page")))),
+        ("v5 id of too many digits", v5(item("e1", "e9999999999"))),
     ];
     for bad in ["r1", "p1", "../x", "e01", "e0", "e", "", "e1/", "E1", "e1234567890", " e1"] {
         cases.push(("bad row id", v2(one(bad, "e2", "page"))));
@@ -5812,11 +6518,15 @@ fn damaged_files_are_reported() {
         cases.push(("bad right id", v2(pair("e1", "e2", bad))));
         cases.push(("v4 bad row id", v4(row3(bad, "e2", "e3", "e4"))));
         cases.push(("v4 bad third page id", v4(row3("e1", "e2", "e3", bad))));
+        cases.push(("v5 bad row id", v5(item(bad, "e2"))));
+        cases.push(("v5 bad page id", v5(item("e1", bad))));
+        cases.push(("v5 bad section id", v5(section(bad, ""))));
+        cases.push(("v5 bad id of a section's row", v5(section("e1", &format!("[[item.row]]\nid = \"{bad}\"\n{}", page_toml("[item.row.page]", "e3", "page"))))));
     }
     for (what, text) in cases {
         match Navigator::from_toml(&text) {
             Err(Damaged(why)) => assert!(!why.is_empty(), "{what}: no reason given"),
-            Ok(n) => panic!("{what} was read as {:?} from\n{text}", n.rows()),
+            Ok(n) => panic!("{what} was read as {:?} from\n{text}", n.items()),
         }
     }
 }
@@ -5825,11 +6535,13 @@ fn damaged_files_are_reported() {
 ### Ids made after loading are new
 
 A typed URL with nothing selected (as at launch), then New and a new page
-from a page, repeated, and moving pages out of their rows never give an id
-the file held, for a page or a row, nor one given before. This holds
-for the file sample, whose highest id is a row's, for a converted version-1
-file, and for a file whose ids are sparse and large. This fails if `next` is
-set from some of the ids only, such as the pages'.
+from a page, repeated, moving pages out of their rows and a new section
+never give an id the file held, for a page, a row or a section, nor one
+given before. This holds for the file sample, whose highest id is a
+section's, for a converted version-1 file, for a file whose ids are
+sparse and large, and for a version-5 file whose renewed ids are the
+highest. This fails if `next` is set from some of the ids only, such as
+the pages'.
 
 ```rust
 #[test]
@@ -5842,7 +6554,8 @@ fn ids_made_after_loading_are_new() {
         row_toml("e123456"),
         page_toml("row.left", "e3", "terminal"),
     );
-    for text in [file_sample().to_toml(), VERSION_1.to_string(), sparse] {
+    let renewed = format!("version = 5\n{}{}{}", item_toml("e9"), page_toml("[item.page]", "e9", "page"), page_toml("[item.page]", "e9", "page"));
+    for text in [file_sample().to_toml(), VERSION_1.to_string(), sparse, renewed] {
         let mut n = Navigator::from_toml(&text).unwrap();
         let mut seen = all_ids(&n);
         let loaded = seen.clone();
@@ -5869,6 +6582,8 @@ fn ids_made_after_loading_are_new() {
             fresh(&n, page, &mut seen);
             let r = n.selected().unwrap().to_string();
             fresh(&n, r, &mut seen);
+            let s = n.new_section(0, "S");
+            fresh(&n, s, &mut seen);
         }
         let shared: Vec<String> = n.rows().iter().filter(|r| r.pages.len() > 1).map(|r| r.pages[1].id.clone()).collect();
         for p in shared {
@@ -5938,11 +6653,13 @@ fn a_file_just_below_the_last_ids_loads_and_continues() {
 ```
 
 The claim itself: a file whose next row's two ids would not both be valid
-is damaged, wherever its highest id is, in version 2 and version 1. That is
-a file holding `e999999999` (the next id is `e1000000000`) or `e999999998`
-(the next row's own id would be `e1000000000`). This fails if `continues`
-checks only the next id rather than the next two, or isn't applied to one
-of the versions.
+is damaged, wherever its highest id is, in versions 2, 1 and 5, and also
+when it is the ids given on reading that take the last ones: a folder's
+new section, or a version-5 repeated id renewed. That is a file holding
+`e999999999` (the next id is `e1000000000`) or `e999999998` (the next
+row's own id would be `e1000000000`). This fails if `continues` checks
+only the next id rather than the next two, or isn't applied to one of the
+versions, or is applied before the ids given on reading.
 
 ```rust
 #[test]
@@ -5956,11 +6673,14 @@ fn a_file_whose_next_id_would_be_invalid_is_damaged() {
         ("left page id e999999998", edge_file("e1", "e999999998", None)),
         ("right page id e999999998", edge_file("e1", "e2", Some("e999999998"))),
         ("version-1 entry id e999999998", edge_v1("e999999998")),
+        ("a folder's section takes e999999998", edge_file("e1", "e999999997", None).replace("folder = \"\"", "folder = \"A\"")),
+        ("version-5 page id", format!("version = 5\n{}{}", item_toml("e1"), page_toml("[item.page]", "e999999999", "page"))),
+        ("version-5 renewed id takes e999999998", format!("version = 5\n{}{}{}", item_toml("e1"), page_toml("[item.page]", "e999999997", "page"), page_toml("[item.page]", "e1", "page"))),
     ];
     for (what, text) in cases {
         match Navigator::from_toml(&text) {
             Err(Damaged(why)) => assert!(!why.is_empty(), "{what}: no reason given"),
-            Ok(n) => panic!("{what}: a file holding e999999999 was read as {:?}", n.rows()),
+            Ok(n) => panic!("{what}: a file at the last ids was read as {:?}", n.items()),
         }
     }
 }
@@ -6003,7 +6723,7 @@ fn every_file_that_loads_can_save_its_first_new_row() {
         let row = n.selected().unwrap().to_string();
         assert!(valid_id(&page) && valid_id(&row), "new row {row:?} with page {page:?} from\n{text}");
         let saved = n.to_toml();
-        assert!(saved.starts_with("version = 4"), "the navigator saves:\n{saved}");
+        assert!(saved.starts_with("version = 5"), "the navigator saves:\n{saved}");
         // The accepted limit: a row that takes the last valid id leaves a
         // file with no room for another row.
         if row == "e999999999" || page == "e999999999" {
@@ -6016,48 +6736,54 @@ fn every_file_that_loads_can_save_its_first_new_row() {
 }
 ```
 
-### The file changes exactly when the rows do
+### The file changes exactly when what it holds does
 
 Main writes the file only when `to_toml` gives text other than what the
-file holds, so the text must change exactly when the rows do. Selecting,
-clicking, and every refused operation leave the text as it was. This fails
-if any of them changes the rows, or the text depends on more than the rows.
+file holds, so the text must change exactly when what it holds does: the
+items, the selection, the focus or a split. Every refused operation
+leaves the text as it was, and so do a select of the row already selected
+and a click on the page already focused. This fails if a refused
+operation changes something, or the text depends on anything else.
 
 ```rust
 #[test]
-fn selecting_and_clicking_change_nothing_written() {
+fn refused_operations_and_repeats_change_nothing_written() {
     let mut n = Navigator::from_toml(VERSION_2).unwrap();
-    let text = n.to_toml();
-    for r in ["e1", "e3", "e9"] {
+    for r in ["e1", "e3"] {
+        n.select(r);
+        n.click(1);
+        let text = n.to_toml();
         n.select(r);
         n.click(1);
         n.click(2);
-        n.click(0);
-        assert!(!n.move_page("e2", "e3", 1), "into another folder");
+        assert_eq!(n.to_toml(), text, "with {r} selected, the same selection again");
         assert!(!n.move_out("e9", 0), "an unknown page");
         assert!(!n.close("e9") && !n.move_row("e9", 0) && !n.move_page("e9", "e1", 0));
+        assert!(!n.move_row_to("e1", Some("e9"), 0) && !n.rename_section("e9", "x") && !n.set_collapsed("e9", true));
+        assert!(!n.set_split(vec![0.5, 0.6]), "a split of the wrong length");
         assert_eq!(n.to_toml(), text, "with {r} selected");
     }
 }
 ```
 
-Every structural operation that succeeds changes the text: New, a typed
-URL over a page, over a terminal and with nothing selected, a move to
-another place, a page joining a row at its start and at its end, a
+Every change that succeeds changes the text: New, a typed URL over a
+page, over a terminal and with nothing selected, a move to another place,
+a page joining a row at its start, at its end, and across sections, a
 reorder of a pair and of a row of three, a page moved out of a pair and
-out of a row of three, and closing a single row's page, one page of a
-pair, and one of a row of three. Each starts from the file sample, read
-from its file. The moves are within the `Local` folder: the pair `e3`, the
-single row `e6` and the row of three `e20`. This fails if a change to the rows isn't
-written, so main would never save it.
+out of a row of three, closing a single row's page, one page of a pair,
+and one of a row of three; and now selecting a row, clicking another
+page, dragging a split, and making, naming, collapsing, moving and
+deleting a section, and moving a row into one. Each starts from the file
+sample, read from its file. This fails if a change isn't written, so main
+would never save it.
 
 ```rust
 #[test]
-fn every_change_to_the_rows_changes_what_is_written() {
+fn every_change_to_what_the_file_holds_changes_what_is_written() {
     let fresh = || Navigator::from_toml(&file_sample().to_toml()).unwrap();
     let text = fresh().to_toml();
     type Change = fn(&mut Navigator) -> bool;
-    let cases: [(&str, Change); 14] = [
+    let cases: [(&str, Change); 25] = [
         ("new", |n| !n.new_launcher().is_empty()),
         ("typed, nothing selected", |n| !n.typed("https://t.example/").is_empty()),
         ("typed over a page", |n| n.select("e6") && !n.typed("https://t.example/").is_empty()),
@@ -6065,6 +6791,7 @@ fn every_change_to_the_rows_changes_what_is_written() {
         ("move", |n| n.move_row("e1", 1)),
         ("join at the start", |n| n.move_page("e4", "e6", 0)),
         ("join at the end", |n| n.move_page("e5", "e6", 1)),
+        ("join across sections", |n| n.move_page("e9", "e1", 1)),
         ("reorder a pair", |n| n.move_page("e4", "e3", 1)),
         ("reorder a row of three", |n| n.move_page("e17", "e20", 2)),
         ("out of a pair", |n| n.move_out("e5", 3)),
@@ -6072,36 +6799,54 @@ fn every_change_to_the_rows_changes_what_is_written() {
         ("close a single row", |n| n.close("e2")),
         ("close half a pair", |n| n.close("e5")),
         ("close one of three", |n| n.close("e18")),
+        ("select", |n| n.select("e6")),
+        ("click", |n| n.select("e3") && n.to_toml().contains("focused = \"e4\"") && {
+            n.click(1);
+            true
+        }),
+        ("split", |n| n.select("e20") && n.set_split(vec![0.2, 0.5])),
+        ("new section", |n| !n.new_section(0, "New").is_empty()),
+        ("rename", |n| n.rename_section("e30", "Elsewhere")),
+        ("collapse", |n| n.set_collapsed("e30", true)),
+        ("move a section", |n| n.move_section("e30", 0)),
+        ("delete a section", |n| n.delete_section("e30")),
+        ("a row into a section", |n| n.move_row_to("e1", Some("e30"), 0)),
+        ("a page out into a section", |n| n.move_out_to("e7", Some("e30"), 0)),
     ];
     for (what, op) in cases {
         let mut n = fresh();
-        let before = n.rows().to_vec();
+        let before = held(&n);
+        let mut selected = fresh();
         assert!(op(&mut n), "{what} was refused");
-        assert_ne!(n.rows(), before.as_slice(), "{what} changed no row");
-        assert_ne!(n.to_toml(), text, "{what} changed the rows but not the text");
+        assert_ne!(held(&n), before, "{what} changed nothing held");
+        assert_ne!(n.to_toml(), text, "{what} changed what is held but not the text");
+        if what == "click" {
+            assert!(selected.select("e3"));
+            assert_ne!(n.to_toml(), selected.to_toml(), "the click is written, not only the select");
+        }
     }
 }
 ```
 
 Over a fixed-seed sequence of random operations, the text changes after an
-operation exactly when the rows do. A move to the place a row already has,
-or a URL typed over a page that already has it and no title, succeeds and
-changes no row, so it changes no text either. The sequence is checked to
-reach both outcomes often. This fails on any operation whose effect on the
-rows and on the text disagree.
+operation exactly when what it holds does. A move to the place a row
+already has, or a URL typed over a page that already has it and no title,
+succeeds and changes nothing, so it changes no text either. The sequence
+is checked to reach both outcomes often. This fails on any operation
+whose effect on what is held and on the text disagree.
 
 ```rust
 #[test]
-fn the_text_changes_exactly_when_the_rows_do() {
+fn the_text_changes_exactly_when_what_it_holds_does() {
     let mut rng = Lcg(0x5a7e_0b1e);
     let mut n = file_sample();
     let mut changed = 0;
     for step in 1..=3000 {
-        let (rows, text) = (n.rows().to_vec(), n.to_toml());
+        let (was, text) = (held(&n), n.to_toml());
         random_op(&mut n, &mut rng);
-        let rows_changed = n.rows() != rows.as_slice();
-        assert_eq!(n.to_toml() != text, rows_changed, "step {step}: rows changed {rows_changed}");
-        changed += usize::from(rows_changed);
+        let held_changed = held(&n) != was;
+        assert_eq!(n.to_toml() != text, held_changed, "step {step}: what is held changed {held_changed}");
+        changed += usize::from(held_changed);
     }
     // The sequence exercises both outcomes.
     assert!(changed > 300 && changed < 2700, "{changed}");
@@ -6176,9 +6921,9 @@ fn an_unreadable_file_is_set_aside() {
 A damaged file of rows of three (D177) is handled as any damaged file is
 (D31): a version-4 row of four pages is set aside whole, under the
 timestamped name the notice gives, with its text as it was; the navigator
-starts empty, saving goes on, and the first save writes version 4. A
+starts empty, saving goes on, and the first save writes version 5. A
 version-3 file on disk is not damaged: it reads, and is written as version
-4 at the next save that has something to write, and not before. This fails
+5 at the next save that has something to write, and not before. This fails
 if a damaged version-4 file is read in part or lost, or if a version-3
 file is set aside or rewritten before the rows change.
 
@@ -6195,7 +6940,7 @@ fn a_damaged_rows_file_is_set_aside_and_an_old_one_converted() {
     assert_eq!(std::fs::read_to_string(&aside.kept).unwrap(), four, "kept whole");
     assert!(aside.notice.contains(aside.kept.file_name().unwrap().to_str().unwrap()), "{}", aside.notice);
     assert!(matches!(file.save(&file_sample()), Saved::Written));
-    assert!(nav_text(&dir).unwrap().starts_with("version = 4\n"));
+    assert!(nav_text(&dir).unwrap().starts_with("version = 5\n"));
     std::fs::remove_dir_all(&dir).unwrap();
 
     let dir = folder("v3");
@@ -6208,8 +6953,8 @@ fn a_damaged_rows_file_is_set_aside_and_an_old_one_converted() {
     assert!(rows.move_page("e3", "e1", 0));
     assert!(matches!(file.save(&rows), Saved::Written));
     let text = nav_text(&dir).unwrap();
-    assert!(text.starts_with("version = 4\n"), "{text}");
-    assert_eq!(Navigator::from_toml(&text).unwrap().rows(), rows.rows());
+    assert!(text.starts_with("version = 5\n"), "{text}");
+    assert_eq!(Navigator::from_toml(&text).unwrap().items(), rows.items());
     std::fs::remove_dir_all(&dir).unwrap();
 }
 ```
@@ -6947,7 +7692,7 @@ fn the_downloads_panel_drops_over_the_page() {
     const { assert!(DOWNLOADS_HEIGHT <= MIN_HEIGHT - BAR_HEIGHT, "it fits below the bar at the minimum height") };
     let menu = if SYSTEM == System::Linux { BUTTON_STEP } else { 0 };
     let panel = |w: u32| Rect { x: w - DOWNLOADS_INSET - menu - DOWNLOADS_WIDTH, y: BAR_HEIGHT, width: DOWNLOADS_WIDTH, height: DOWNLOADS_HEIGHT };
-    let rows = vec![row("r1", "", page("p1", Kind::Page), Some(page("p2", Kind::Page)))];
+    let rows = vec![row("r1", page("p1", Kind::Page), Some(page("p2", Kind::Page)))];
     for (w, h, pane, nav) in [
         (1200, 800, false, Navigator::from_rows(Vec::new())),
         (1200, 800, true, Navigator::from_rows(Vec::new())),
@@ -7322,6 +8067,9 @@ before their code (M5 part 2, T4), against this shape:
   the browsers' own on Linux (G16), or none where the system's browsers
   have no key for it (T5: Use selection for find on Linux);
   `command(system, chord)` is the command a key is, if any.
+- `way_out(system, command)` is a command's second key on Linux, the
+  way out of a terminal (G33): Ctrl+Page Down for Next row and
+  Ctrl+Page Up for Previous row; none on the Mac.
 - `Command::reserved` says whether a web page may never take the key:
   the set Chrome reserves for itself, of the commands Mako has.
 - `route(system, holder, command)` says where the key goes, by what
@@ -7329,7 +8077,9 @@ before their code (M5 part 2, T4), against this shape:
   browser's own views): to the command at once (`Route::Now`), to the
   page first and to the command only if the page doesn't take it
   (`Route::AfterPage`), or to the view and never to the command
-  (`Route::Pass`).
+  (`Route::Pass`); `routed(system, holder, chord)` says it of a key: its
+  command and where it goes, a way-out key the browser's at once
+  wherever the keyboard is.
 - `opens_behind(system, button, mods)` says whether a click on a link
   opens it in a new row in the background (D126, D166).
 - `menus(system)` is the menus that hold these commands on each system
@@ -7357,7 +8107,9 @@ Mac (⌘P, ⌘F, ⌘G, ⇧⌘G, ⌘E for Use Selection for Find, ⌘= for Zoom I
 ⌘- and ⌘0) and Chrome's and Firefox's on Linux (Ctrl+P, Ctrl+F, Ctrl+G,
 Ctrl+Shift+G, Ctrl+=, Ctrl+- and Ctrl+0), where Use selection for find
 has none. T9's Settings… is ⌘, on the Mac (every Mac app's) and Ctrl+,
-on Linux (M5 part 2 T9b's brief). This fails if any key is other than these.
+on Linux (M5 part 2 T9b's brief). Add to / Remove from Favorites (M6
+T16) is ⌘D and Ctrl+D, Safari's, Chrome's and Firefox's. This fails if
+any key is other than these.
 
 ```rust
 #[test]
@@ -7386,6 +8138,7 @@ fn each_command_has_its_key_on_each_system() {
         (ZoomOut, k(c('-'), "ctrl")),
         (ActualSize, k(c('0'), "ctrl")),
         (Settings, k(c(','), "ctrl")),
+        (ToggleFavorite, k(c('d'), "ctrl")),
     ];
     let mac = [
         (NewRow, k(c('t'), "cmd")),
@@ -7410,6 +8163,7 @@ fn each_command_has_its_key_on_each_system() {
         (ZoomOut, k(c('-'), "cmd")),
         (ActualSize, k(c('0'), "cmd")),
         (Settings, k(c(','), "cmd")),
+        (ToggleFavorite, k(c('d'), "cmd")),
     ];
     assert_eq!(mac.len(), Command::ALL.len() - 2, "the menus' own two items have no key (T9)");
     assert_eq!(linux.len(), Command::ALL.len() - 3, "nor has Use selection for find on Linux");
@@ -7502,6 +8256,41 @@ fn the_reserved_keys_are_chromes() {
 }
 ```
 
+### The way out of a terminal
+
+On Linux Ctrl+Page Down is Next row and Ctrl+Page Up Previous row (G33,
+the Human's ruling of 2026-11-24), as in GNOME Terminal and Chrome,
+beside Ctrl+Tab and Ctrl+Shift+Tab, which stay; no other command has a
+second key, and the Mac has none (its menus carry one key per item).
+With Shift, Alt or Super added, or without Ctrl, Page Up and Page Down
+are no command (Ctrl+Shift+Page Down moves a tab in GNOME Terminal and
+Chrome, which Mako doesn't). This fails if the keys are missing, are
+other commands, or reach the Mac.
+
+```rust
+#[test]
+fn ctrl_page_down_and_up_are_next_and_previous_row_on_linux() {
+    use Command::*;
+    assert_eq!(way_out(System::Linux, NextRow), Some(k(Key::PageDown, "ctrl")));
+    assert_eq!(way_out(System::Linux, PreviousRow), Some(k(Key::PageUp, "ctrl")));
+    assert_eq!(super::command(System::Linux, k(Key::PageDown, "ctrl")), Some(NextRow));
+    assert_eq!(super::command(System::Linux, k(Key::PageUp, "ctrl")), Some(PreviousRow));
+    assert_eq!(chord(System::Linux, NextRow), Some(k(Key::Tab, "ctrl")), "Ctrl+Tab stays its first key");
+    for command in Command::ALL {
+        if !matches!(command, NextRow | PreviousRow) {
+            assert_eq!(way_out(System::Linux, command), None, "{command:?}");
+        }
+        assert_eq!(way_out(System::Mac, command), None, "{command:?} on the Mac");
+    }
+    for key in [Key::PageDown, Key::PageUp] {
+        for mods in ["", "ctrl+shift", "ctrl+alt", "ctrl+cmd", "alt", "shift"] {
+            assert_eq!(super::command(System::Linux, k(key, mods)), None, "{key:?} {mods}");
+        }
+        assert_eq!(super::command(System::Mac, k(key, "ctrl")), None, "{key:?} on the Mac");
+    }
+}
+```
+
 ### Where a key goes
 
 On Linux: with a web page holding the keyboard, a reserved key is the
@@ -7509,8 +8298,9 @@ browser's at once, so the page never sees it and can't take it, and so
 are Back, Forward and Home (Alt with an arrow or Home, which WebKitGTK
 itself takes from every page that leaves them, so they'd never come
 back; found by the `keys` scenario); any other goes to the page first
-and is the browser's only if the page doesn't take it. With a terminal holding it, every key is the terminal's, the
-reserved ones included (Ctrl+W deletes a word, D166). With one of the
+and is the browser's only if the page doesn't take it. With a terminal holding it, every command's key is the terminal's, the
+reserved ones included (Ctrl+W deletes a word, D166); the way out is
+the other key, below. With one of the
 browser's own views holding it (the bar, the pane, the launcher, an error
 page, a dialog), every key is the browser's at once, but Escape, which is
 the view's own (it closes the field's edit or a dialog). On the Mac every
@@ -7538,6 +8328,37 @@ fn a_key_goes_where_what_holds_the_keyboard_says() {
         let in_terminal = if matches!(command, NextRow | PreviousRow) { Route::Pass } else { Route::Now };
         assert_eq!(mac(Holder::Terminal), in_terminal, "{command:?} in a terminal, Mac");
     }
+}
+```
+
+A key goes where its command's does (`routed` is `route` for a
+command's first key), but a way-out key, which is the browser's at once
+wherever the keyboard is, a terminal and a web page included: so
+Ctrl+Page Down leaves a terminal for the next row while Ctrl+Tab stays
+the terminal's, and a page can't take it. A key that is no command is
+routed nowhere. This fails if the way out is the terminal's or a page's,
+or if a first key is routed otherwise than its command.
+
+```rust
+#[test]
+fn the_way_out_is_the_browsers_from_anywhere() {
+    use Command::*;
+    for system in [System::Linux, System::Mac] {
+        for holder in [Holder::Page, Holder::Terminal, Holder::Ours] {
+            for command in Command::ALL {
+                if let Some(key) = chord(system, command) {
+                    assert_eq!(routed(system, holder, key), Some((command, route(system, holder, command))), "{system:?} {holder:?} {command:?}");
+                }
+                if let Some(key) = way_out(system, command) {
+                    assert_eq!(routed(system, holder, key), Some((command, Route::Now)), "{system:?} {holder:?} {command:?}'s way out");
+                }
+            }
+            assert_eq!(routed(system, holder, k(Key::Char('c'), "ctrl")), None);
+        }
+    }
+    assert_eq!(routed(System::Linux, Holder::Terminal, k(Key::PageDown, "ctrl")), Some((NextRow, Route::Now)));
+    assert_eq!(routed(System::Linux, Holder::Terminal, k(Key::PageUp, "ctrl")), Some((PreviousRow, Route::Now)));
+    assert_eq!(routed(System::Linux, Holder::Terminal, k(Key::Tab, "ctrl")), Some((NextRow, Route::Pass)), "Ctrl+Tab stays the terminal's");
 }
 ```
 
@@ -7641,7 +8462,7 @@ the Mac: File (New row, Reopen closed row, Open address, Close row,
 Print…), Edit (Find…, Find Next, Find Previous, Use Selection for Find,
 after the Mac's own editing items), View (the rows pane, Downloads,
 Reload, Stop, Zoom In, Zoom Out, Actual Size), History (Back, Forward,
-Home, Clear Browsing Data…), Window (Next and Previous row) and Help
+Home, Add to Favorites (M6 T16), Clear Browsing Data…), Window (Next and Previous row) and Help
 (Settings… and Keyboard Shortcuts, Linux; the Mac's Settings… is the
 app menu's, `APP_MENU`, T9b). Linux's ☰ menu holds the same items in the same
 groups, each a section of the one menu, with no separator inside a
@@ -7666,7 +8487,7 @@ fn the_menus_are_d180s_on_each_system() {
             ("File", vec![NewRow, ReopenClosedRow, OpenAddress, CloseRow, Print]),
             ("Edit", vec![Find, FindNext, FindPrevious, UseSelectionForFind]),
             ("View", vec![ToggleRows, ShowDownloads, Reload, Stop, ZoomIn, ZoomOut, ActualSize]),
-            ("History", vec![Back, Forward, Home, ClearBrowsingData]),
+            ("History", vec![Back, Forward, Home, ToggleFavorite, ClearBrowsingData]),
             ("Window", vec![NextRow, PreviousRow]),
             ("Help", vec![KeyboardShortcuts]),
         ]
@@ -7677,7 +8498,7 @@ fn the_menus_are_d180s_on_each_system() {
             ("File", vec![NewRow, ReopenClosedRow, OpenAddress, CloseRow, Print]),
             ("Edit", vec![Find, FindNext, FindPrevious]),
             ("View", vec![ToggleRows, ShowDownloads, Reload, Stop, ZoomIn, ZoomOut, ActualSize]),
-            ("History", vec![Back, Forward, Home, ClearBrowsingData]),
+            ("History", vec![Back, Forward, Home, ToggleFavorite, ClearBrowsingData]),
             ("Window", vec![NextRow, PreviousRow]),
             ("Help", vec![Settings, KeyboardShortcuts]),
         ]
@@ -7758,6 +8579,9 @@ fn a_key_is_written_as_each_system_writes_it() {
     ] {
         assert_eq!(label(System::Mac, command).as_deref(), Some(want), "Mac {command:?}");
     }
+    assert_eq!(key_label(System::Linux, k(Key::PageDown, "ctrl")), "Ctrl+Page Down", "as GTK writes it");
+    assert_eq!(key_label(System::Linux, k(Key::PageUp, "ctrl")), "Ctrl+Page Up");
+    assert_eq!(key_label(System::Mac, k(Key::PageDown, "ctrl")), "⌃⇟");
     let super_t = Chord { key: Key::Char('t'), mods: Mods { ctrl: true, shift: true, alt: true, command: true } };
     assert_eq!(key_label(System::Linux, super_t), "Ctrl+Alt+Shift+Super+T");
     assert_eq!(key_label(System::Mac, super_t), "⌃⌥⇧⌘T");
@@ -7767,20 +8591,24 @@ fn a_key_is_written_as_each_system_writes_it() {
 ### The keyboard shortcuts (D180; M5 part 2 T9a)
 
 The Keyboard Shortcuts window lists Mako's keys per viewer, from the
-bindings themselves (`shortcuts`, from `chord` and `route`: no second
-list to drift), and the shell's common keys, marked as the shell's:
+bindings themselves (`shortcuts`, from `chord`, `way_out` and `routed`:
+no second list to drift), each command with every key of it that
+reaches the browser there, joined by "or", and the shell's common keys,
+marked as the shell's:
 
 - web pages and PDFs: every command with a key, in `Command::ALL`'s
-  order, each marked where a page may use the key first
-  (`page_first`, `Route::AfterPage`);
+  order, with its way out too where it has one (Next row is Ctrl+Tab or
+  Ctrl+Page Down on Linux), each marked where a page may use the key
+  first (`page_first`, `Route::AfterPage`);
 - the launcher: the keys that reach the browser there (Settings… first,
   in `Command::ALL`'s order), but those that act
   on a web page only (Reload, Stop, Back, Forward, Print, find and zoom);
   Home among them, which opens home there while home is an address;
 - a terminal: the keys that reach the browser while it is active, which on
-  Linux is none (every key is the terminal's, D166), and on the Mac all
-  but Next and Previous row (⌃Tab is the terminal's there) and those
-  acting on a web page;
+  Linux is the way out alone, Ctrl+Page Down and Ctrl+Page Up (every
+  other key is the terminal's, D166, G33), and on the Mac all but Next
+  and Previous row (⌃Tab is the terminal's there) and those acting on a
+  web page;
 - the shell's: Ctrl+C, Ctrl+D, Ctrl+Z, Ctrl+L, Ctrl+R and Tab at least,
   written as the system writes keys.
 
@@ -7796,8 +8624,11 @@ fn the_shortcuts_list_every_key_from_the_bindings() {
         let s = shortcuts(system);
         let viewers: Vec<&str> = s.viewers.iter().map(|g| g.viewer).collect();
         assert_eq!(viewers, ["page", "launcher", "terminal"], "{system:?}");
-        let want: Vec<(Command, String)> =
-            Command::ALL.into_iter().filter_map(|c| chord(system, c).map(|k| (c, key_label(system, k)))).collect();
+        let label = |c| {
+            let keys: Vec<String> = [chord(system, c), way_out(system, c)].into_iter().flatten().map(|k| key_label(system, k)).collect();
+            (!keys.is_empty()).then(|| keys.join(" or "))
+        };
+        let want: Vec<(Command, String)> = Command::ALL.into_iter().filter_map(|c| label(c).map(|k| (c, k))).collect();
         let got: Vec<(Command, String)> = s.viewers[0].keys.iter().map(|k| (k.command, k.key.clone())).collect();
         assert_eq!(got, want, "{system:?}: every bound key, in a page");
         for k in &s.viewers[0].keys {
@@ -7808,7 +8639,14 @@ fn the_shortcuts_list_every_key_from_the_bindings() {
         assert_eq!(launcher, [Settings, NewRow, ReopenClosedRow, OpenAddress, CloseRow, ToggleRows, ShowDownloads, Home, NextRow, PreviousRow], "{system:?}");
         let terminal: Vec<Command> = s.viewers[2].keys.iter().map(|k| k.command).collect();
         match system {
-            System::Linux => assert!(terminal.is_empty(), "every key is the terminal's (D166)"),
+            System::Linux => {
+                assert_eq!(terminal, [NextRow, PreviousRow], "every other key is the terminal's (D166, G33)");
+                let keys: Vec<&str> = s.viewers[2].keys.iter().map(|k| k.key.as_str()).collect();
+                assert_eq!(keys, ["Ctrl+Page Down", "Ctrl+Page Up"], "the way out alone, not Ctrl+Tab");
+                assert!(s.viewers[2].note.contains("Ctrl+Page Down"), "{}", s.viewers[2].note);
+                let page = s.viewers[0].keys.iter().find(|k| k.command == NextRow).map(|k| k.key.as_str());
+                assert_eq!(page, Some("Ctrl+Tab or Ctrl+Page Down"));
+            }
             System::Mac => assert_eq!(terminal, [Settings, NewRow, ReopenClosedRow, OpenAddress, CloseRow, ToggleRows, ShowDownloads, Home]),
         }
         let ctrl = |c: char| key_label(system, Chord { key: Key::Char(c), mods: Mods { ctrl: true, ..Mods::default() } });
@@ -7827,9 +8665,10 @@ One rule says which commands can act on each kind of viewer at all
 (`Command::acts_on`), and both the menus' greying and the Keyboard
 Shortcuts window's lists come from it (T9a's review, round 1: the
 shortcuts had filters of their own): a command that can't act on the
-launcher or a terminal is greyed while it is active, whatever else holds,
+launcher or a terminal is greyed while it is active, whatever else holds
+(Add to Favorites, M6 T16, acts on a web page only),
 and a viewer's shortcuts are exactly the commands with a key that reaches
-the browser there (`route`) and that can act on it. On the launcher,
+the browser there (`routed`) and that can act on it. On the launcher,
 not what acts on a web page only (Home can: with an address as home it
 opens it there, `can_go_home`); on a terminal, nothing
 acting on a web page only, and on the Mac not Next or Previous row
@@ -7840,7 +8679,9 @@ the rule changes.
 #[test]
 fn the_greying_and_the_shortcuts_follow_one_rule() {
     use Command::*;
-    let web = [Reload, Stop, Back, Forward, Print, Find, FindNext, FindPrevious, UseSelectionForFind, ZoomIn, ZoomOut, ActualSize];
+    let web = [
+        Reload, Stop, Back, Forward, Print, Find, FindNext, FindPrevious, UseSelectionForFind, ZoomIn, ZoomOut, ActualSize, ToggleFavorite,
+    ];
     for system in [System::Linux, System::Mac] {
         for c in Command::ALL {
             assert!(c.acts_on(system, Viewer::Page), "{system:?} {c:?}: everything can act on a web page");
@@ -7853,7 +8694,13 @@ fn the_greying_and_the_shortcuts_follow_one_rule() {
             let got: Vec<Command> = s.viewers[group].keys.iter().map(|k| k.command).collect();
             let want: Vec<Command> = Command::ALL
                 .into_iter()
-                .filter(|&c| chord(system, c).is_some() && route(system, holder, c) != Route::Pass && c.acts_on(system, viewer))
+                .filter(|&c| {
+                    let reaches = [chord(system, c), way_out(system, c)]
+                        .into_iter()
+                        .flatten()
+                        .any(|k| routed(system, holder, k).is_some_and(|(_, r)| r != Route::Pass));
+                    reaches && c.acts_on(system, viewer)
+                })
                 .collect();
             assert_eq!(got, want, "{system:?} {viewer:?}");
         }
@@ -7958,7 +8805,7 @@ view under it moves.
 #[test]
 fn the_menu_drops_from_its_button_and_the_panels_over_the_page() {
     assert_eq!(BUTTON_STEP, 38, "a 34 px button and the bar's 4 px gap (index.html)");
-    assert_eq!(menu_height(System::Linux), 2 * MENU_PADDING + 23 * MENU_ROW + 5 * MENU_SEPARATOR, "23 items in 6 sections");
+    assert_eq!(menu_height(System::Linux), 2 * MENU_PADDING + 24 * MENU_ROW + 5 * MENU_SEPARATOR, "24 items in 6 sections");
     let menu = |w: u32, h: u32| Rect {
         x: w - DOWNLOADS_INSET - MENU_WIDTH,
         y: BAR_HEIGHT,
@@ -8094,10 +8941,12 @@ An item is greyed where it doesn't apply to the active viewer (D180),
 judged from the bar's state last sent, which says what the active viewer
 is: Reload for a web page (or a failed load's error page), Back and
 Forward where the page can go, Stop while it loads; none of the four for
-a terminal or the launcher, or with nothing shown; Close row and Home
+a terminal or the launcher, or with nothing shown; Add to Favorites
+where the star applies (M6 T16: a web page that can be starred, not its
+error page); Close row and Home
 only with something shown, and Home not on the launcher; Reopen only
-with a page to reopen; Next and Previous only with a row to go to, and,
-on the Mac, not in a terminal (whose key they are then); New row, Open
+with a page to reopen; Next and Previous only with a row to go to (a
+collapsed section's rows don't count from outside it), and, on the Mac, not in a terminal (whose key they are then); New row, Open
 address, the rows pane, the downloads and Settings… (T9b) always. This fails if an item
 is enabled where it does nothing, or greyed where it acts.
 
@@ -8115,7 +8964,7 @@ fn an_item_is_greyed_where_it_does_not_apply() {
     let page_only = [Print, Find, FindNext, FindPrevious, UseSelectionForFind, ZoomIn, ZoomOut];
     assert_eq!(
         on,
-        always.iter().copied().chain([CloseRow, Home, Reload, Back, NextRow, PreviousRow]).chain(page_only).collect(),
+        always.iter().copied().chain([CloseRow, Home, Reload, Back, NextRow, PreviousRow, ToggleFavorite]).chain(page_only).collect(),
         "a web page: Actual Size is greyed at actual size"
     );
     ui.bar(BarPage { url: "https://p2.example/".into(), loading: true, can_go_forward: true, ..BarPage::default() }, false, "");
@@ -8124,6 +8973,7 @@ fn an_item_is_greyed_where_it_does_not_apply() {
     ui.bar(BarPage { url: "https://p2.example/".into(), refused: true, can_reload: true, can_go_back: true, ..BarPage::default() }, false, "");
     let on = enabled(&ui, System::Linux);
     assert!(on.contains(&Reload) && on.contains(&Back) && !on.contains(&Stop), "a failed load's error page: {on:?}");
+    assert!(!on.contains(&ToggleFavorite), "nothing to star on an error page");
     ui.bar(BarPage { url: "https://p2.example/".into(), refused: true, ..BarPage::default() }, false, "");
     assert!(!enabled(&ui, System::Linux).contains(&Reload), "a refused address's error page");
 
@@ -8142,12 +8992,21 @@ fn an_item_is_greyed_where_it_does_not_apply() {
     ui.bar(BarPage::default(), false, "");
     assert!(enabled(&ui, System::Linux).contains(&ReopenClosedRow), "a closed web page to reopen");
 
-    let mut one = Ui::new(Navigator::from_rows(vec![row("x1", "", page("x2", Kind::Page), None)]), String::new());
+    let mut one = Ui::new(Navigator::from_rows(vec![row("x1", page("x2", Kind::Page), None)]), String::new());
     assert!(enabled(&one, System::Linux).contains(&NextRow), "one row, not selected: Next selects it");
     assert!(one.rows.select("x1"));
     one.bar(BarPage { url: "https://x2.example/".into(), ..BarPage::default() }, false, "");
     let on = enabled(&one, System::Linux);
     assert!(!on.contains(&NextRow) && !on.contains(&PreviousRow), "one row, selected: nowhere to go");
+
+    let items = vec![loose(row("x1", page("x2", Kind::Page), None)), section("s1", "A", vec![row("x3", page("x4", Kind::Page), None)])];
+    let mut two = Ui::new(Navigator::from_items(items), String::new());
+    assert!(two.rows.set_collapsed("s1", true) && two.rows.select("x1"));
+    two.bar(BarPage { url: "https://x2.example/".into(), ..BarPage::default() }, false, "");
+    assert!(!enabled(&two, System::Linux).contains(&NextRow), "the other row in a collapsed section: nowhere to go");
+    assert!(two.rows.select("x3"));
+    two.bar(BarPage { url: "https://x4.example/".into(), ..BarPage::default() }, false, "");
+    assert!(enabled(&two, System::Linux).contains(&NextRow), "from inside it, the loose row is there to go to");
 }
 ```
 
@@ -8336,7 +9195,7 @@ fn the_find_bar_hangs_over_its_page() {
     let sliver = Rect { x: 0, y: BAR_HEIGHT, width: 4, height: 700 };
     assert_eq!(find_bar(sliver), Rect { x: 0, y: BAR_HEIGHT, width: 0, height: 40 }, "no room: nothing, no underflow");
 
-    let mut ui = Ui::new(Navigator::from_rows(vec![row("r1", "", page_of("a1"), Some(page_of("a2"))), row("r2", "", page_of("b1"), None)]), String::new());
+    let mut ui = Ui::new(Navigator::from_rows(vec![row("r1", page_of("a1"), Some(page_of("a2"))), row("r2", page_of("b1"), None)]), String::new());
     assert!(ui.rows.select("r1"));
     let closed = ui.layout(1200, 800);
     assert_eq!(closed.find, None);
@@ -8847,8 +9706,10 @@ fn a_chosen_folder_must_be_writable_and_written_as_text() {
 A navigator file written by hand that holds a page of the kind
 `settings` (the settings page that was once shown in a row, D188; the
 settings are a panel now, D198) has it left out as it is read, and a row
-of it alone with it, in version 4 and in the pairs of versions 2 and 3;
-the file still reads, and the next save writes it without the page. This
+of it alone with it, in version 5 (a loose row and a section's row; the
+section stays, and a row that lost one has its split evened), in version
+4 and in the pairs of versions 2 and 3; the file still reads, and the
+next save writes it without the page. This
 fails if the file is taken as damaged for it, or the page is kept as
 anything (a launcher, say).
 
@@ -8909,6 +9770,52 @@ kind = "terminal"
     let n = Navigator::from_toml(pairs).expect("version 3 reads");
     let pages: Vec<(&str, Kind)> = n.rows().iter().flat_map(|r| &r.pages).map(|p| (p.id.as_str(), p.kind)).collect();
     assert_eq!(pages, [("e3", Kind::Terminal)], "left out of a pair, the other page kept");
+    let five = r#"version = 5
+
+[[item]]
+kind = "row"
+id = "e2"
+dividers = [0.3, 0.6]
+
+[[item.page]]
+id = "e1"
+title = ""
+url = "https://a.example/"
+kind = "page"
+
+[[item.page]]
+id = "e3"
+title = ""
+url = ""
+kind = "settings"
+
+[[item.page]]
+id = "e7"
+title = ""
+url = ""
+kind = "terminal"
+
+[[item]]
+kind = "section"
+id = "e4"
+name = "Work"
+
+[[item.row]]
+id = "e6"
+
+[[item.row.page]]
+id = "e5"
+title = ""
+url = ""
+kind = "settings"
+"#;
+    let n = Navigator::from_toml(five).expect("version 5 reads");
+    let shape: Vec<(&str, Vec<&str>)> =
+        n.rows().iter().map(|r| (r.id.as_str(), r.pages.iter().map(|p| p.id.as_str()).collect())).collect();
+    assert_eq!(shape, [("e2", vec!["e1", "e7"])], "the section's row of the settings page alone goes");
+    assert!(n.rows()[0].dividers.is_empty(), "the row that lost a page has its split evened");
+    let saved = n.to_toml();
+    assert!(saved.contains("name = \"Work\"") && !saved.contains("settings"), "the section stays; no settings page: {saved}");
 }
 ```
 
@@ -9058,5 +9965,365 @@ fn the_settings_panels_messages_are_its_own() {
     }
     let huge = format!(r#"{{"type":"home","address":"{}"}}"#, "a".repeat(MAX_MESSAGE_BYTES));
     assert_eq!(parse_settings(&huge), None, "over the size limit");
+}
+```
+
+## The favorites (M6 T16)
+
+These check the favorites (`ui.md`, "The favorites"): which addresses can
+be starred and how one is matched, the list's add, remove and toggle,
+the file's text, its reading and saving, a damaged file set aside, the
+star's state in the bar, the star's toggle on the shown page, the menu
+item, and the launcher's messages. `favorites_folder` is a folder of its
+own for one test's file, as `settings_folder` is.
+
+```rust
+fn favorites_folder(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("mako-favorites-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+```
+
+### Which addresses can be starred
+
+A web page's `http:` or `https:` address and a local file's `file:` one
+can be starred, in the URL parser's standard form with the fragment
+taken off, the query kept; `data:`, `blob:`, `about:blank`,
+`javascript:`, text that isn't an address, and one longer than
+`MAX_URL` can't. This fails if a page and a place in it are two
+favorites, if two queries are one, or if an address that can't be opened
+again as the user's can be starred.
+
+```rust
+#[test]
+fn only_web_pages_and_local_files_can_be_starred_without_their_fragment() {
+    assert_eq!(favorite_address("https://example.com/a#part").as_deref(), Some("https://example.com/a"));
+    assert_eq!(favorite_address("https://EXAMPLE.com").as_deref(), Some("https://example.com/"), "the standard form");
+    assert_eq!(favorite_address("http://localhost:8080/x?q=1#f").as_deref(), Some("http://localhost:8080/x?q=1"));
+    assert_eq!(favorite_address("file:///tmp/a.html#top").as_deref(), Some("file:///tmp/a.html"));
+    assert_ne!(favorite_address("https://example.com/?q=1"), favorite_address("https://example.com/?q=2"));
+    let long = format!("https://example.com/{}", "a".repeat(MAX_URL));
+    for refused in ["data:text/html,hi", "blob:https://example.com/1", "about:blank", "about:", "javascript:alert(1)", "", "hello", &long] {
+        assert_eq!(favorite_address(refused), None, "{refused:.60}");
+    }
+}
+```
+
+### The list
+
+`add` stars an address at the end, once, with the page's title as
+the rows bound one; `contains` and `remove` find it by its starred form,
+so the same page with a fragment is it; `toggle` stars what isn't and
+unstars what is, and leaves the list as it is for an address that can't
+be starred. The title kept is the one given when starred. This fails if
+an address can be in the list twice, if the fragment matters, or if a
+refused address changes the list.
+
+```rust
+#[test]
+fn favorites_are_added_removed_and_toggled_by_their_address() {
+    let mut f = Favorites::default();
+    assert!(f.add("https://a.example/page#top", "  A page  "));
+    assert!(!f.add("https://a.example/page", "Again"), "once only");
+    assert!(f.add("file:///tmp/b.html", ""));
+    assert_eq!(
+        f.list(),
+        [
+            Favorite { url: "https://a.example/page".into(), title: "A page".into() },
+            Favorite { url: "file:///tmp/b.html".into(), title: String::new() },
+        ],
+        "in the order starred, the title bounded as the rows bound one"
+    );
+    assert!(f.contains("https://a.example/page#elsewhere"));
+    assert!(!f.contains("https://a.example/other"));
+    assert!(!f.contains("data:text/html,x"));
+    assert!(f.remove("https://a.example/page#x"));
+    assert!(!f.remove("https://a.example/page"), "gone already");
+    assert_eq!(f.toggle("https://c.example/", "C"), Some(true));
+    assert_eq!(f.toggle("https://c.example/#again", "C"), Some(false));
+    assert_eq!(f.toggle("about:blank", "Blank"), None);
+    assert!(!f.add("data:text/html,x", "x"));
+    assert_eq!(f.list().len(), 1, "only the local file is left");
+    let long = "x".repeat(MAX_TITLE_CHARS + 50);
+    assert!(f.add("https://d.example/", &long));
+    assert_eq!(f.list()[1].title.chars().count(), MAX_TITLE_CHARS);
+}
+```
+
+### The file's text
+
+The list is written as its version and one `[[favorite]]` table each,
+in order, and read back as it was; an empty list is the version alone.
+This fails if the round trip loses a favorite, its title or its place.
+
+```rust
+#[test]
+fn the_favorites_file_round_trips() {
+    let mut f = Favorites::default();
+    assert_eq!(Favorites::from_toml(&f.to_toml()), Ok(Favorites::default()));
+    assert_eq!(f.to_toml().trim(), "version = 1");
+    f.add("https://b.example/", "B \"quoted\"");
+    f.add("https://a.example/", "A");
+    let text = f.to_toml();
+    assert!(text.starts_with("version = 1\n"), "{text}");
+    assert_eq!(text.matches("[[favorite]]").count(), 2, "{text}");
+    assert!(text.find("b.example").unwrap() < text.find("a.example").unwrap(), "in the list's order");
+    assert_eq!(Favorites::from_toml(&text), Ok(f));
+}
+```
+
+A file is damaged, whole, when it isn't TOML, has no version or another
+version, a key the format doesn't have (at the top or in a favorite), a
+favorite missing its title, an address that can't be starred or isn't in
+its starred form, or one address twice. This fails if a file edited by
+hand to hold a `javascript:` address, or anything else the list can't
+hold, is read.
+
+```rust
+#[test]
+fn a_favorites_file_the_list_cant_hold_is_damaged() {
+    let fav = |url: &str| format!("version = 1\n[[favorite]]\nurl = \"{url}\"\ntitle = \"t\"\n");
+    assert!(Favorites::from_toml(&fav("https://a.example/")).is_ok(), "control");
+    for bad in [
+        "not toml [".to_string(),
+        "[[favorite]]\nurl = \"https://a.example/\"\ntitle = \"\"\n".to_string(),
+        "version = 2\n".to_string(),
+        "version = 1\nextra = 1\n".to_string(),
+        "version = 1\n[[favorite]]\nurl = \"https://a.example/\"\ntitle = \"\"\norder = 1\n".to_string(),
+        "version = 1\n[[favorite]]\nurl = \"https://a.example/\"\n".to_string(),
+        fav("javascript:alert(1)"),
+        fav("data:text/html,x"),
+        fav("https://a.example/#frag"),
+        fav("https://A.example"),
+        format!("{}[[favorite]]\nurl = \"https://a.example/\"\ntitle = \"again\"\n", fav("https://a.example/")),
+    ] {
+        assert!(Favorites::from_toml(&bad).is_err(), "{bad}");
+    }
+}
+```
+
+### Reading and saving the file
+
+No file is no favorites, and reading writes nothing; a change is
+written, atomically, with no temporary file left, and read back the same
+at the next launch; an unchanged list isn't written again. This fails if
+a missing file is taken as damaged, or the list isn't kept.
+
+```rust
+#[test]
+fn the_favorites_file_is_written_on_a_change_and_read_back() {
+    let dir = favorites_folder("saved");
+    let (mut file, mut f, aside) = FavoritesFile::read(&dir);
+    assert!(aside.is_none() && f.list().is_empty());
+    assert!(!dir.join("favorites.toml").exists(), "reading writes nothing");
+    assert!(matches!(file.save(&f), Saved::Written), "the first save writes the empty list");
+    assert!(matches!(file.save(&f), Saved::Unchanged));
+    f.add("https://a.example/", "A");
+    assert!(matches!(file.save(&f), Saved::Written));
+    assert!(matches!(file.save(&f), Saved::Unchanged));
+    let (_, again, aside) = FavoritesFile::read(&dir);
+    assert!(aside.is_none());
+    assert_eq!(again, f);
+    let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert_eq!(left, ["favorites.toml"], "no temporary file is left");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+```
+
+A damaged file is set aside as the navigator's is (D31): renamed
+`favorites.toml.damaged-<stamp>`, kept whole, the list empty, and a
+notice for the pane naming why and where it was kept; a save then writes
+a new file beside it. One that can't be read at all (a folder in its
+place) is set aside too. This fails if a damaged file is lost or written
+over.
+
+```rust
+#[test]
+fn a_damaged_favorites_file_is_kept_aside() {
+    let dir = favorites_folder("damaged");
+    let damaged = "version = 1\n[[favorite]]\nurl = \"javascript:alert(1)\"\ntitle = \"x\"\n";
+    std::fs::write(dir.join("favorites.toml"), damaged).unwrap();
+    let (mut file, mut f, aside) = FavoritesFile::read(&dir);
+    let aside = aside.expect("set aside");
+    assert!(aside.saving && f.list().is_empty());
+    assert!(aside.notice.contains("favorites couldn't be read") && aside.notice.contains("favorites.toml.damaged-"), "{}", aside.notice);
+    assert_eq!(std::fs::read_to_string(&aside.kept).unwrap(), damaged, "kept whole");
+    assert!(!dir.join("favorites.toml").exists());
+    f.add("https://a.example/", "A");
+    assert!(matches!(file.save(&f), Saved::Written));
+    assert_eq!(std::fs::read_to_string(&aside.kept).unwrap(), damaged, "never written over");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let dir = favorites_folder("folder");
+    std::fs::create_dir(dir.join("favorites.toml")).unwrap();
+    let (_, f, aside) = FavoritesFile::read(&dir);
+    let aside = aside.expect("a folder in its place is set aside too");
+    assert!(aside.kept.is_dir() && f.list().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+```
+
+### The star in the bar
+
+The star applies (`starrable`) only where the active viewer is a web
+page whose address, as the navigator holds it, can be starred, while the
+bar shows an address: not with nothing shown, a terminal, the launcher,
+an error page over a page, or a `data:`, `blob:` or `about:blank` page
+(the settings, once a page in a row, are a panel now, D198); and it is filled (`starred`) when that address,
+fragment or not, is a favorite. This fails if the star can be pressed
+where it does nothing, or shows the wrong state.
+
+```rust
+#[test]
+fn the_star_applies_to_a_web_page_and_shows_whether_it_is_a_favorite() {
+    let shown = |ui: &mut Ui, url: &str| {
+        assert!(ui.rows.set_url("p2", url) || ui.rows.page("p2").is_some_and(|p| p.url == url));
+        let s = ui.bar(BarPage { url: url.into(), ..BarPage::default() }, false, "").unwrap();
+        (s.starrable, s.starred)
+    };
+    let star = |s: ChromeState| (s.starrable, s.starred);
+    let mut ui = sample_ui();
+    assert_eq!(star(ui.bar(BarPage::default(), false, "").unwrap()), (false, false), "nothing shown");
+    assert!(ui.rows.select("r4"));
+    assert_eq!(shown(&mut ui, "https://p2.example/a#x"), (true, false));
+    ui.favorites.add("https://p2.example/a", "P2");
+    assert_eq!(shown(&mut ui, "https://p2.example/a#y"), (true, true), "the fragment is ignored");
+    assert_eq!(shown(&mut ui, "file:///tmp/x.html"), (true, false), "a local file");
+    for url in ["data:text/html,x", "blob:https://p2.example/x", "about:blank"] {
+        assert_eq!(shown(&mut ui, url), (false, false), "{url}");
+    }
+    assert!(ui.rows.set_url("p2", "https://p2.example/a"));
+    assert_eq!(star(ui.bar(BarPage::default(), false, "").unwrap()), (false, false), "the bar shows no address");
+    let refused = BarPage { url: "https://p2.example/a".into(), refused: true, can_reload: true, ..BarPage::default() };
+    assert_eq!(star(ui.bar(refused, false, "").unwrap()), (false, false), "an error page");
+    assert!(ui.rows.select("r1"));
+    assert_eq!(star(ui.bar(BarPage { folder: "~".into(), ..BarPage::default() }, false, "").unwrap()), (false, false), "a terminal");
+    ui.rows.new_launcher();
+    assert_eq!(star(ui.bar(BarPage::default(), false, "").unwrap()), (false, false), "the launcher");
+}
+```
+
+The star's toggle (`Ui::toggle_favorite`) stars the focused page's
+address with the title it reported at that address, and unstars it the
+second time; where the bar said the star doesn't apply it changes
+nothing. The menu item applies where the star does and says what it will
+do. Right after a navigation, before the new page has reported its
+title, the old page's title is not taken: the favorite has none (M6
+T16's review); a change of fragment alone keeps the title. This fails if
+the toggle stars an address with another page's title, or the item
+disagrees with the star.
+
+```rust
+#[test]
+fn the_toggle_stars_the_focused_page_with_its_own_title() {
+    let mut ui = sample_ui();
+    assert_eq!(ui.toggle_favorite(), None, "nothing sent to the bar yet");
+    assert!(ui.rows.select("r4"));
+    assert!(ui.rows.set_url("p2", "https://p2.example/a#x"));
+    assert!(ui.rows.set_title("p2", "Page A"));
+    ui.title_seen("p2");
+    ui.bar(BarPage { url: "https://p2.example/a#x".into(), ..BarPage::default() }, false, "");
+    let item = |ui: &Ui| items(ui, System::Mac)[&Command::ToggleFavorite].clone();
+    assert!(item(&ui).enabled);
+    assert_eq!(item(&ui).title, "Add to Favorites");
+    assert_eq!(ui.toggle_favorite(), Some(("https://p2.example/a".to_string(), true)));
+    assert_eq!(ui.favorites.list(), [Favorite { url: "https://p2.example/a".into(), title: "Page A".into() }]);
+    ui.bar(BarPage { url: "https://p2.example/a#x".into(), ..BarPage::default() }, false, "");
+    assert_eq!(item(&ui).title, "Remove from Favorites");
+    assert_eq!(ui.toggle_favorite(), Some(("https://p2.example/a".to_string(), false)));
+    assert!(ui.favorites.list().is_empty());
+
+    assert!(ui.rows.set_url("p2", "https://p2.example/a#elsewhere"));
+    ui.bar(BarPage { url: "https://p2.example/a#elsewhere".into(), ..BarPage::default() }, false, "");
+    assert_eq!(ui.toggle_favorite(), Some(("https://p2.example/a".to_string(), true)));
+    assert_eq!(ui.favorites.list()[0].title, "Page A", "a fragment's change keeps the title");
+    assert!(ui.favorites.remove("https://p2.example/a"));
+
+    assert!(ui.rows.set_url("p2", "https://p2.example/b"));
+    ui.bar(BarPage { url: "https://p2.example/b".into(), ..BarPage::default() }, false, "");
+    assert_eq!(ui.toggle_favorite(), Some(("https://p2.example/b".to_string(), true)));
+    assert_eq!(
+        ui.favorites.list(),
+        [Favorite { url: "https://p2.example/b".into(), title: String::new() }],
+        "page A's title is not page B's"
+    );
+    ui.title_seen("p2");
+    assert!(ui.favorites.remove("https://p2.example/b"));
+    ui.bar(BarPage { url: "https://p2.example/b".into(), ..BarPage::default() }, false, "");
+    assert_eq!(ui.toggle_favorite(), Some(("https://p2.example/b".to_string(), true)));
+    assert_eq!(ui.favorites.list()[0].title, "Page A", "the title reported at b is taken (the same text here)");
+
+    assert!(ui.rows.select("r1"));
+    ui.bar(BarPage { folder: "~".into(), ..BarPage::default() }, false, "");
+    assert!(!item(&ui).enabled, "greyed on a terminal");
+    assert_eq!(ui.toggle_favorite(), None, "and does nothing there");
+}
+```
+
+A launcher's ask is done only for an address in the list
+(`Ui::favorite_asked`): opening one answers it, removing one takes it
+off; an address not in the list, though well formed (it passed
+`parse_launcher`), opens nothing and removes nothing. The launcher's
+state is the list. This fails if a launcher can open or change anything
+outside the list.
+
+```rust
+#[test]
+fn a_launcher_acts_only_on_a_favorite_in_the_list() {
+    let mut ui = sample_ui();
+    ui.favorites.add("https://a.example/", "A");
+    let open = |url: &str| LauncherMessage::OpenFavorite { url: url.into() };
+    let remove = |url: &str| LauncherMessage::RemoveFavorite { url: url.into() };
+    assert_eq!(ui.favorite_asked(&open("https://b.example/")), None);
+    assert_eq!(ui.favorite_asked(&remove("https://b.example/")), None);
+    assert_eq!(ui.favorites.list().len(), 1, "nothing removed");
+    assert_eq!(ui.favorite_asked(&LauncherMessage::Terminal {}), None);
+    assert_eq!(ui.favorite_asked(&open("https://a.example/")), Some(Asked::Open("https://a.example/".into())));
+    assert_eq!(ui.launcher(), LauncherState { favorites: vec![Favorite { url: "https://a.example/".into(), title: "A".into() }] });
+    assert_eq!(ui.favorite_asked(&remove("https://a.example/")), Some(Asked::Removed));
+    assert!(ui.favorites.list().is_empty());
+    assert_eq!(ui.favorite_asked(&open("https://a.example/")), None, "gone, so not opened");
+}
+```
+
+### The messages
+
+The bar's star sends `toggle-favorite`, naming nothing. The launcher may
+ask to open or remove a favorite by its address, which must be one the
+list could hold, in its starred form: not a `javascript:` or `data:`
+address, not one with a fragment, not text, and with no other field.
+Neither the bar nor the pane can send the launcher's. This fails if a
+message can carry an address the list can't hold, or a field beside it.
+
+```rust
+#[test]
+fn the_favorites_messages_are_closed_and_their_addresses_checked() {
+    assert_eq!(parse(r#"{"type":"toggle-favorite"}"#), Some(ChromeMessage::ToggleFavorite {}));
+    assert_eq!(parse(r#"{"type":"toggle-favorite","url":"https://a.example/"}"#), None, "it names nothing");
+    let url = "https://a.example/";
+    assert_eq!(
+        parse_launcher(r#"{"type":"open-favorite","url":"https://a.example/"}"#),
+        Some(LauncherMessage::OpenFavorite { url: url.into() })
+    );
+    assert_eq!(
+        parse_launcher(r#"{"type":"remove-favorite","url":"https://a.example/"}"#),
+        Some(LauncherMessage::RemoveFavorite { url: url.into() })
+    );
+    for raw in [
+        r#"{"type":"open-favorite","url":"javascript:alert(1)"}"#,
+        r#"{"type":"open-favorite","url":"data:text/html,x"}"#,
+        r#"{"type":"open-favorite","url":"https://a.example/#f"}"#,
+        r#"{"type":"open-favorite","url":"a.example"}"#,
+        r#"{"type":"open-favorite"}"#,
+        r#"{"type":"open-favorite","url":1}"#,
+        r#"{"type":"open-favorite","url":"https://a.example/","row":"e1"}"#,
+        r#"{"type":"remove-favorite","url":"about:blank"}"#,
+    ] {
+        assert_eq!(parse_launcher(raw), None, "{raw}");
+    }
+    assert_eq!(parse(r#"{"type":"open-favorite","url":"https://a.example/"}"#), None, "not the bar's");
+    assert_eq!(parse_pane(r#"{"type":"remove-favorite","url":"https://a.example/"}"#), None, "not the pane's");
 }
 ```

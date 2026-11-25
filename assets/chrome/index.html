@@ -37,7 +37,7 @@ button:focus-visible, #downloads.keyboard:focus, #settings.keyboard:focus, #menu
    Never greyed out; no colour. */
 #shield .outline { fill: currentColor; }
 #shield[aria-pressed="true"] .outline { fill: none; }
-.field #display, .field #input { padding-left: 32px; padding-right: 32px; }
+.field #display, .field #input { padding-left: 32px; padding-right: 60px; }
 /* The active viewer's kind (D176), at the field's left end: a web page's
    globe, a terminal's prompt, or the launcher's empty square, dashed and
    rounded (the Human's choice: nothing chosen there yet), whichever the
@@ -54,6 +54,17 @@ button:focus-visible, #downloads.keyboard:focus, #settings.keyboard:focus, #menu
   width: 26px; height: 26px; border-radius: 6px; }
 #notice svg { width: 16px; height: 16px; }
 #notice:not(:disabled) { background: var(--notice-bg); color: var(--notice-text); }
+/* The favorites star (M6 T16), in the address field at its right, as
+   Chrome's is, just left of the notice icon: a setting of the page the
+   field shows, so inside it (the shield, which isn't, is outside). Empty
+   while the shown page isn't a favorite, filled while it is; greyed where
+   the active viewer can't be starred (a terminal, the launcher, an
+   error page, a data: or about: page), never hidden
+   (D121's rule). Greys only. */
+#star { position: absolute; right: 31px; top: 50%; transform: translateY(-50%); z-index: 1;
+  width: 26px; height: 26px; border-radius: 6px; }
+#star svg { width: 16px; height: 16px; }
+#star[aria-pressed="true"] svg { fill: currentColor; }
 #notice-panel { height: calc(100% - 44px); display: flex; justify-content: flex-end; align-items: flex-start;
   padding: 8px; border-bottom: 1px solid var(--line); }
 #notice-panel .box { display: flex; gap: 10px; align-items: flex-start; max-width: 480px; max-height: 100%; overflow-y: auto;
@@ -139,6 +150,11 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     <svg id="kind-page" class="kind" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/></svg>
     <svg id="kind-launcher" class="kind" viewBox="0 0 24 24" aria-hidden="true" hidden><rect x="4" y="4" width="16" height="16" rx="4" stroke-dasharray="3 3"/></svg>
     <svg id="kind-terminal" class="kind" viewBox="0 0 24 24" aria-hidden="true" hidden><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M12 15h5"/></svg>
+    <!-- The star (M6 T16), at the field's right, before the notice icon,
+         as they are seen: the keyboard reaches it after the address. -->
+    <button id="star" type="button" aria-label="Add to Favorites" title="Add to Favorites" aria-pressed="false" disabled>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z"/></svg>
+    </button>
     <!-- Last in the field, after the address, as it is seen at the
          field's right end: the keyboard reaches it before the shield. -->
     <button id="notice" type="button" aria-label="No notice" title="No notice" aria-expanded="false" disabled>
@@ -174,7 +190,8 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   const [before, domain, after] = display.children;
   let state = { url: "", before: "", domain: "", after: "", loading: false, canGoBack: false, canGoForward: false,
     notice: "", paneOpen: false, terminal: false, folder: "", emptyPage: false, nothingShown: false, trusted: false,
-    refused: false, canReload: false, canGoHome: false, menuButton: false };
+    refused: false, canReload: false, canGoHome: false, menuButton: false,
+    starrable: false, starred: false };
   // Whether the downloads panel is open (`window.mako.downloadsOpen`),
   // and the settings panel (`window.mako.settingsOpen`).
   let downloadsOpen = false, settingsOpen = false;
@@ -253,6 +270,13 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     const label = trusted ? "Trusted: click to block again" : "Blocking: click to trust the web";
     shield.setAttribute("aria-label", label);
     shield.title = label;
+    // The star (M6 T16): it says what a click will do, as the menu item does.
+    const star = $("star");
+    star.disabled = !state.starrable;
+    star.setAttribute("aria-pressed", String(state.starred));
+    const starLabel = state.starred ? "Remove from Favorites" : "Add to Favorites";
+    star.setAttribute("aria-label", starLabel);
+    star.title = starLabel;
   }
 
   function activate() {
@@ -417,6 +441,8 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   $("reload").addEventListener("click", () => send({ type: state.loading ? "stop" : "reload" }));
   // Names nothing: it flips the one switch (D154).
   $("shield").addEventListener("click", () => send({ type: "toggle-trust" }));
+  // Names nothing either: it stars or unstars the page the field shows.
+  $("star").addEventListener("click", () => send({ type: "toggle-favorite" }));
   display.addEventListener("click", activate);
   display.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); activate(); } });
   input.addEventListener("keydown", (e) => {

@@ -297,6 +297,9 @@ once the loop has ended, when there is no one left to tell.
   (`ui.settings`); `settings_notice`, the notice the settings panel
   shows, and `choosing`, whether the system's folder chooser it opened is
   up (both under "The settings");
+- `favorites`, the favorites' file (`ui::FavoritesFile`, M6 T16),
+  described under "The favorites"; the list itself is the UI's
+  (`ui.favorites`);
 - `lists`, the block lists' rules and their progress (`Lists`, under
   "Block lists");
 - `downloads`, which follows every content view's downloads and cancels
@@ -348,6 +351,7 @@ struct Browser {
     settings: ui::SettingsFile,
     settings_notice: (String, String),
     choosing: bool,
+    favorites: ui::FavoritesFile,
     lists: Lists,
     downloads: wrapper::Downloads,
     icons: wrapper::Icons,
@@ -567,7 +571,9 @@ from before (`Lists::open`), the navigator from its
 file (`ui::NavigatorFile::read`), logging a damaged file set aside,
 the history of trusted visits (`ui::History::open`), logging a damaged
 file set aside too, and the settings (`ui::SettingsFile::read`, D180),
-logging a file not wholly read (`settings-damaged`, with the notice); the
+logging a file not wholly read (`settings-damaged`, with the notice), and
+the favorites (`ui::FavoritesFile::read`, M6 T16), logging a damaged file
+set aside (`favorites-damaged`); the
 pane's notice says what each set aside or couldn't read. The settings
 are the UI's from the start (`ui::Ui::start_with`), and the downloads
 folder they name is given to the download hooks
@@ -584,7 +590,10 @@ it builds the bar, the pane, the downloads panel (D172), the settings panel (D19
 motion of a drag of it to the event loop with its place, and a press on it, and the downloads, which send what the engine
 reports of each to the event loop. Generations start at 1.
 
-At launch nothing is selected and nothing runs: the empty view (D54). If
+At launch nothing is selected and nothing runs: the empty view (D54). The
+selection and focus the file holds stay in the navigator, unrestored
+(`ui::Navigator::take_restore`), and are written back until the user
+selects a row. If
 reading the file left a notice, the pane opens so that the user sees it.
 The views are placed; the bar and the pane are sent their state when
 their pages say they are ready. The block lists aren't asked for here:
@@ -619,8 +628,12 @@ impl Browser {
         if let Some(n) = &settings_notice {
             testlog::event!("settings-damaged", { "problems": n });
         }
+        let (favorites_file, favorites, favorites_aside) = ui::FavoritesFile::read(&data);
+        if let Some(a) = &favorites_aside {
+            testlog::event!("favorites-damaged", { "kept": a.kept, "saving": a.saving });
+        }
         wrapper::set_downloads_folder(settings.downloads.clone());
-        let notice = [move_notice, aside.map(|a| a.notice), history_aside.map(|a| a.notice), settings_notice]
+        let notice = [move_notice, aside.map(|a| a.notice), history_aside.map(|a| a.notice), settings_notice, favorites_aside.map(|a| a.notice)]
             .into_iter()
             .flatten()
             .collect::<Vec<_>>()
@@ -654,6 +667,7 @@ impl Browser {
         let icons = wrapper::Icons::new(&data, &container);
         let mut ui = ui::Ui::new(rows, notice);
         ui.start_with(settings);
+        ui.favorites = favorites;
         let maker = Maker {
             container: container.clone(),
             rules: Rc::new(rules),
@@ -701,6 +715,7 @@ impl Browser {
             settings: settings_file,
             settings_notice: Default::default(),
             choosing: false,
+            favorites: favorites_file,
             downloads,
             icons,
             #[cfg(feature = "test-hooks")]
@@ -1182,7 +1197,9 @@ panel"), and so does the settings panel, with the Settings button
 (`toggle_settings`, `close-settings`, under "The settings"). On Linux the ☰ button opens and closes the menu
 (`toggle_menu`, under "The popup"), and a press elsewhere in the bar
 closes it, or a panel it opened (`close-popup`), as for the downloads
-panel. The shield's toggle goes to `toggle_trust` (see "Trust"). The notice
+panel. The shield's toggle goes to `toggle_trust` (see "Trust"), and the star's
+to Add to / Remove from Favorites (`toggle_favorite`, under "The
+favorites"). The notice
 icon's panel (D141) opens and closes in the bar's view, made taller for
 it (`notice_panel`): the browser holds whether it is open, and the bar's
 page shows what it is told. While the error page shows (D141), Back
@@ -1221,6 +1238,7 @@ impl Browser {
             ChromeMessage::Reload {} => self.act(ui::Command::Reload),
             ChromeMessage::Stop {} => self.act(ui::Command::Stop),
             ChromeMessage::ToggleTrust {} => self.toggle_trust(),
+            ChromeMessage::ToggleFavorite {} => self.act(ui::Command::ToggleFavorite),
         }
     }
 
@@ -1735,7 +1753,17 @@ handled before the answer is sent, so the answer says it is one
 (`PaneState::handled`); the pane's page saying it is ready starts the
 numbers again, as its new page counts from 1.
 
+A new section (the pane's "+ Section", M6) is named "New Section" and goes
+at the top of the list, where it is in sight whatever is selected and
+wherever the list is scrolled to (the pane scrolls to it), as Arc puts a
+new folder first; the pane is then told to start its name's editing
+(`window.mako.edit`, after the state that holds it), so the user types the
+name at once, as Finder's New Folder and Arc's do. Its name is the user's
+from then on: a rename the pane sends is applied as any change is.
+
 ```rust
+const NEW_SECTION: &str = "New Section";
+
 impl Browser {
     fn handle_pane(&mut self, message: PaneMessage, seq: Option<u64>) {
         testlog::event!("pane-message", { "message": format!("{message:?}") });
@@ -1761,7 +1789,19 @@ impl Browser {
             PaneMessage::Move { row, to } => self.ui.rows.move_row(&row, to),
             PaneMessage::MovePage { page, row, at } => self.ui.rows.move_page(&page, &row, at),
             PaneMessage::MoveOut { page, to } => self.ui.rows.move_out(&page, to),
+            PaneMessage::MoveTo { row, section, at } => self.ui.rows.move_row_to(&row, section.as_deref(), at),
+            PaneMessage::MoveOutTo { page, section, at } => self.ui.rows.move_out_to(&page, section.as_deref(), at),
             PaneMessage::Close { page } => self.ui.rows.close(&page),
+            PaneMessage::NewSection {} => {
+                let id = self.ui.rows.new_section(0, NEW_SECTION);
+                self.apply();
+                let _ = self.pane.evaluate_script(&format!("window.mako && window.mako.edit({});", serde_json::json!(id)));
+                return;
+            }
+            PaneMessage::RenameSection { section, name } => self.ui.rows.rename_section(&section, &name),
+            PaneMessage::DeleteSection { section } => self.ui.rows.delete_section(&section),
+            PaneMessage::CollapseSection { section, collapsed } => self.ui.rows.set_collapsed(&section, collapsed),
+            PaneMessage::MoveSection { section, at } => self.ui.rows.move_section(&section, at),
         };
         if changed {
             self.apply();
@@ -1779,7 +1819,9 @@ the page's running one. The larger cases have steps of their own, below. A
 change of address, history or loading updates the bar, and records the
 page's address. A title
 change is recorded the same way as an address, and given to the history,
-which a visit waiting for its title takes (`ui::History`, under "Trust").
+which a visit waiting for its title takes (`ui::History`, under "Trust"),
+and the UI notes the address it was reported at, for the star
+(`ui::Ui::title_seen`, M6 T16).
 A dialog asked by a page shown closes the downloads panel (D172), the
 page needing the user's attention; one asked by a page in a row not
 shown waits there, as its dialog does, and closes nothing.
@@ -1826,6 +1868,7 @@ impl Browser {
                 if self.ui.rows.set_title(id, &title) {
                     self.push_pane();
                 }
+                self.ui.title_seen(id);
             }
             ViewEvent::Refused(notice) => {
                 if self.focused().as_deref() == Some(id) {
@@ -1850,7 +1893,8 @@ impl Browser {
 
 A click on one of the selected row's views focuses that page, by its place
 in the row (D38), and the views are arranged again for it; the bar shows
-it, and the pane, when the focus moved, marks it (D176). A press on any
+it, and the pane, when the focus moved, marks it (D176) and the navigator
+is saved, since the file holds the focus (`ui.md`, "The file"). A press on any
 of them closes the downloads panel too (D172), in the same arrangement,
 so the page clicked is handed the keyboard once. A click on a view that isn't shown
 changes nothing more. When a shell ends, its terminal closes as its
@@ -1885,6 +1929,7 @@ impl Browser {
             self.panels_closed();
         }
         if self.focused() != was {
+            self.save();
             self.push_pane();
         }
     }
@@ -1998,7 +2043,13 @@ and saves. The choice is taken only from the page's current view, and only
 while that view is a launcher: `is_current` has already dropped a message
 from an old view, and the navigator refuses any page that isn't the
 launcher. It is the user acting, as a pane action is, so the bar's notice
-goes.
+goes. When the page is ready it is sent the favorites
+(`push_launcher`), and its favorites' two controls (M6 T16) act only on
+an address in the list (`ui::Ui::favorite_asked`): opening one opens it in the launcher's place as
+one address dropped there is (`dropped`, below: checked as typed, the
+launcher's view dropped and the page built in its place), and removing
+one takes it off the list (`favorites_changed`, under "The
+favorites").
 
 ```rust
 impl Browser {
@@ -2012,6 +2063,16 @@ impl Browser {
                 let _ = l;
                 testlog::event!("launcher-ready", { "entry": id });
                 self.read_background(id);
+                self.push_launcher(id);
+            }
+            LauncherMessage::OpenFavorite { ref url } | LauncherMessage::RemoveFavorite { ref url } => {
+                let name = if matches!(message, LauncherMessage::OpenFavorite { .. }) { "OpenFavorite" } else { "RemoveFavorite" };
+                testlog::event!("launcher-message", { "entry": id, "message": name, "url": url });
+                match self.ui.favorite_asked(&message) {
+                    Some(ui::Asked::Open(url)) => self.dropped(id, &[url], false),
+                    Some(ui::Asked::Removed) => self.favorites_changed(),
+                    None => {}
+                }
             }
             LauncherMessage::Terminal {} => {
                 testlog::event!("launcher-message", { "entry": id, "message": "Terminal" });
@@ -2219,6 +2280,9 @@ row, D176):
   (`navigate_typed`), with its checks, the launcher included; New is
   still the launcher (D169: Home isn't New).
 - **Settings…** opens the settings panel (D198, "The settings").
+- **Add to / Remove from Favorites** (M6 T16) stars or unstars the
+  active web page, as the bar's star does (`toggle_favorite`, under "The
+  favorites").
 - **Next row** and **Previous row** select the row after or before, in
   the pane's order, wrapping round (`ui::Navigator::select_next`); a row
   never shown is opened then, as on its selection in the pane (D126).
@@ -2289,6 +2353,7 @@ impl Browser {
             C::ClearBrowsingData => self.open_popup(ui::Popup::ClearData),
             C::KeyboardShortcuts => self.open_popup(ui::Popup::Shortcuts),
             C::Settings => self.open_settings(),
+            C::ToggleFavorite => self.toggle_favorite(),
         }
     }
 
@@ -4197,8 +4262,13 @@ impl Browser {
 
 Each motion of a drag moves that divider's place in the split
 (`ui::Ui::drag_divider`, the divider named by its place, 0 the leftmost),
-and if it moved, the views are arranged again, which logs `arrange`. The
-split is not saved, so nothing is written (D39).
+the selected row's split, and if it moved, the views are arranged again,
+which logs `arrange`. Nothing is written on a motion: the file holds the
+row's split (`ui.md`, "The file"), but a drag sends its motions and its
+press and nothing at its end, so writing at the end would need a release
+from both wrappers. The split dragged is written with the next save
+instead: the user's next action, a navigation the user started
+committing, quit or a termination signal (under "Saving the navigator").
 
 ```rust
 impl Browser {
@@ -4393,7 +4463,8 @@ whatever is focused (D154). The state reaches the bar's page as a script
 (`update_bar`, below), numbered for the tests (`bar_number`). The test
 log's `address` event gives the shield as `trust`: `"trusted"` or
 `"untrusted"`, the launcher's state (`empty_page`) as `empty`, and
-whether the field holds a refused address as `refused`.
+whether the field holds a refused address as `refused`, and the star's
+state as `starrable` and `starred` (M6 T16).
 
 ```rust
 impl Browser {
@@ -4430,6 +4501,7 @@ impl Browser {
                 "url": state.url, "domain": state.display.domain, "notice": notice, "terminal": state.terminal,
                 "folder": state.folder,
                 "loading": state.loading, "empty": state.empty_page, "refused": state.refused, "seq": seq,
+                "starrable": state.starrable, "starred": state.starred,
                 "trust": if state.trusted { "trusted" } else { "untrusted" },
             },
         );
@@ -4520,14 +4592,84 @@ impl Browser {
 }
 ```
 
+## The favorites
+
+The favorites (M6 T16, `ui.md`, "The favorites") change in two places:
+the star, its menu item and its key (`toggle_favorite`), and a
+launcher's remove control (`handle_launcher`, above). `toggle_favorite`
+stars or unstars what the bar shows, where the bar says the star applies
+(`ui::Ui::toggle_favorite`), and logs it (`favorite`, with the address
+and whether it is starred now). It is the user acting, as Home is, so
+the bar's old notice goes with the state it is sent.
+
+```rust
+impl Browser {
+    fn toggle_favorite(&mut self) {
+        let Some((url, starred)) = self.ui.toggle_favorite() else { return };
+        testlog::event!("favorite", { "url": url, "starred": starred });
+        self.favorites_changed();
+    }
+}
+```
+
+`favorites_changed` follows any change of the list: the file is written
+(`ui::FavoritesFile::save`, as the navigator's is: no timer, an unchanged
+list never rewritten, a failure on standard error, in the test log, and
+the first of a run in the pane), the bar is told its state, so the star
+follows (a launcher's removal of the shown page's favorite empties it),
+and every launcher running is sent the list (`push_launcher`).
+
+```rust
+impl Browser {
+    fn favorites_changed(&mut self) {
+        match self.favorites.save(&self.ui.favorites) {
+            ui::Saved::Unchanged => {}
+            ui::Saved::Written => testlog::event!("favorites-saved", {}),
+            ui::Saved::Failed { error, notice } => {
+                eprintln!("favorites couldn't be saved: {error}");
+                testlog::event!("favorites-save-failed", { "error": error.to_string() });
+                if let Some(notice) = notice {
+                    self.ui.set_pane_notice(notice);
+                    self.push_pane();
+                }
+            }
+        }
+        self.push_bar("");
+        let launchers: Vec<String> =
+            self.running.iter().filter(|(_, r)| matches!(r, Running::Launcher(_))).map(|(id, _)| id.clone()).collect();
+        for id in launchers {
+            self.push_launcher(&id);
+        }
+    }
+}
+```
+
+`push_launcher` sends one launcher the list (`ui::Ui::launcher`), which
+its page shows (`window.mako.update`, in
+`assets/launcher/launcher.html`), and logs it (`launcher-state`, with the
+page's id and the list). It is strings only, so it always serializes.
+
+```rust
+impl Browser {
+    fn push_launcher(&self, id: &str) {
+        let Some(Running::Launcher(l)) = self.running.get(id) else { return };
+        let state = self.ui.launcher();
+        testlog::event!("launcher-state", { "entry": id, "favorites": state.favorites });
+        let json = serde_json::to_string(&state).expect("the launcher's state serializes");
+        let _ = l.view.evaluate_script(&format!("window.mako && window.mako.update({json});"));
+    }
+}
+```
+
 ## Saving the navigator
 
 The navigator is saved to its file (`ui::NavigatorFile::save`), and the
 browser uses no timer to save it (D58). `save` is called right after each of
-the user's actions (`apply`), when a navigation the user started commits, at
-quit and on a termination signal. A change a page makes by itself (its
+the user's actions (`apply`), after a click that moves the focus
+(`clicked`), when a navigation the user started commits, at quit and on a
+termination signal. A change a page makes by itself (its
 address, its title) only changes the rows in memory, so it is written with
-the next save. An unchanged navigator is never rewritten. A write that
+the next save, and so is a divider's drag (under "Dragging a divider"). An unchanged navigator is never rewritten. A write that
 fails is reported on standard error and in the test log, and the first
 failure of a run in the pane.
 
