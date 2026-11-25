@@ -8069,6 +8069,9 @@ def scenario_find_late_key():
         xdo("type", "--delay", "60", "apple")  # --delay: input pacing, not a wait
         if not find_says("apple", "3 matches", t):
             return
+        t = st.send("watch-keys", {"view": "downloads", "read": False})
+        if not logged(lambda e: e["event"] == "keys-watched" and e["detail"]["view"] == "downloads", "the panel's keys watched", after=t):
+            return
         procs = web_processes(CURRENT["proc"].pid)
         seen["procs"] = len(procs)
         for p in procs:
@@ -8094,14 +8097,84 @@ def scenario_find_late_key():
         t = time.time()
         xdo("type", "--delay", "60", "k")  # --delay: input pacing, not a wait
         seen["key_in_page"] = find_report("A", "key", "k", "the key typed after Escape to reach the page", t)
+        t = st.send("watch-keys", {"view": "downloads", "read": True})
+        read = logged(lambda e: e["event"] == "keys-watched" and e["detail"]["view"] == "downloads"
+                      and e["detail"]["keys"] is not None, "the panel's keys read", after=t)
+        seen["panel_keys"] = read and read["detail"]["keys"]
         seen["end"] = True
 
     steps_run(None, with_setup([("pane", {"type": "select", "row": "e2"})], drive), data_dir=data)
     check("find-late-key: control: the web processes stopped across Ctrl+J, the panel opened, the bar's page answered after",
           seen.get("end") is True and seen.get("procs") and seen.get("open") and seen.get("answered") and seen.get("panel_closed"), seen)
+    check("find-late-key: the race was had: Ctrl's press came round after the panel took the keyboard, and was handed back",
+          {"key": "Control_L", "release": False} in (seen.get("handed_back") or []), seen.get("handed_back"))
+    check("find-late-key: the panel's page never got the bar's Ctrl", seen.get("panel_keys") == [], seen.get("panel_keys"))
     check("find-late-key: Escape then closes the find bar", seen.get("closed"), seen)
     check("find-late-key: and a letter typed after reaches the page", seen.get("key_in_page") == "k", seen.get("key_in_page"))
-    print(f"     find-late-key: keys handed back to the view they were first given to: {seen.get('handed_back')}")
+
+
+def scenario_keys_late_page():
+    """M6 T31: a page's key that comes round after the keyboard has moved
+    to another page is the first page's only. WebKitGTK gives a key its
+    page didn't take to GTK again, to whatever has the focus then
+    (wrapper/linux.md, "The keys"): without the hand-back, a late key of
+    A's reached B's page, and A let its own next key go by. In A | B (two
+    /find pages, which report each key they get), with every web process
+    stopped (SIGSTOP), x is pressed in A and B is clicked, which moves
+    GTK's focus at once; continued, A's x comes round with B focused.
+    B's page must not get x (z typed in B afterwards shows it is past
+    any key sent before), and A's next key, after a click back, must
+    reach A's page."""
+    reset_server_log()
+    data = WORK / f"keys-late-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", FIND_A, "page"), ("e3", FIND_B, "page"))])
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(loaded("e1"), "A to load") and logged(loaded("e3"), "B to load")):
+            return
+        t = time.time()
+        xdo("mousemove", "--window", wid, *map(str, L_PAIR), "click", "1")
+        if not logged(is_event("view-clicked", page="e1"), "the click on A", after=t):
+            return
+        t = time.time()
+        xdo("key", "a")
+        if not find_report("A", "key", "a", "A's page given the keyboard", t):
+            return
+        start = time.time()
+        procs = web_processes(CURRENT["proc"].pid)
+        for p in procs:
+            os.kill(p, signal.SIGSTOP)
+        xdo("key", "x")
+        t = time.time()
+        xdo("mousemove", "--window", wid, *map(str, R_PAIR), "click", "1")
+        seen["moved"] = bool(logged(is_event("view-clicked", page="e3"), "the click on B", after=t))
+        for p in procs:
+            os.kill(p, signal.SIGCONT)
+        seen["procs"] = len(procs)
+        seen["a_x"] = find_report("A", "key", "x", "A's page got x", start)
+        t = time.time()
+        xdo("key", "z")
+        seen["b_z"] = find_report("B", "key", "z", "B's page got z", t)
+        seen["b_keys"] = find_reports("B", "key", start)
+        seen["handed_back"] = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "key-handed-back" and e["t"] >= start]
+        t = time.time()
+        xdo("mousemove", "--window", wid, *map(str, L_PAIR), "click", "1")
+        if not logged(is_event("view-clicked", page="e1"), "the click back on A", after=t):
+            return
+        t = time.time()
+        xdo("key", "y")
+        seen["a_y"] = find_report("A", "key", "y", "A's next key reaching its page", t)
+        seen["end"] = True
+
+    steps_run(None, with_setup([("pane", {"type": "select", "row": "e2"})], drive), data_dir=data)
+    check("keys-late-page: control: the web processes stopped across x and the click on B; A got x, B got z",
+          seen.get("end") is True and seen.get("procs") and seen.get("moved") and seen.get("a_x") == "x" and seen.get("b_z") == "z", seen)
+    check("keys-late-page: the race was had: A's x came round with B focused, and was handed back to A",
+          {"key": "x", "release": False} in (seen.get("handed_back") or []), seen.get("handed_back"))
+    check("keys-late-page: B's page never got A's x", seen.get("b_keys") == ["z"], seen.get("b_keys"))
+    check("keys-late-page: A's next key reaches A's page", seen.get("a_y") == "y", seen.get("a_y"))
 
 
 def scenario_find_follows():
@@ -30263,6 +30336,7 @@ SCENARIOS = {
     "find": scenario_find,
     "find-field": scenario_find_field,
     "find-late-key": scenario_find_late_key,
+    "keys-late-page": scenario_keys_late_page,
     "find-follows": scenario_find_follows,
     "zoom": scenario_zoom,
     "print": scenario_print,

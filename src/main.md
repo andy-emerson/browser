@@ -7292,6 +7292,12 @@ message goes through. The targets are:
   `find-probe` with the message (a label) once it has run: after
   everything sent to that page before it, a key among them, so a test
   knows the page has answered those keys.
+- `watch-keys`: in one of the browser's own views (`view`: `downloads`,
+  the downloads panel, or `find`, the find bar), with `read` false, has
+  its page note from then on each key it is given (`keydown`, by its
+  `key`) and logs `keys-watched` with `keys` null once set; with `read`
+  true, logs `keys-watched` with the keys noted so far. So a test can
+  see that a view's page never got a key.
 - `settings`: a message as if from the Settings window's page (D198),
   validated as its own are (`ui::parse_settings`), open or closed, as a
   message from its page is.
@@ -7382,6 +7388,23 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
             if let Some(m) = ui::parse_find(&raw) {
                 browser.handle_find(m);
             }
+        }
+        "watch-keys" => {
+            let name = message.get("view").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let view = match name.as_str() {
+                "downloads" => &browser.panel,
+                "find" => &browser.finder,
+                _ => return,
+            };
+            let script = if message.get("read").and_then(|r| r.as_bool()).unwrap_or(false) {
+                "window.__makoKeys || []"
+            } else {
+                "window.__makoKeys = []; addEventListener('keydown', (e) => window.__makoKeys.push(e.key), true); null"
+            };
+            let _ = view.evaluate_script_with_callback(script, move |json| {
+                let keys: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
+                testlog::event!("keys-watched", { "view": name, "keys": keys });
+            });
         }
         "find-probe" => {
             let label = message.as_str().unwrap_or("").to_string();
