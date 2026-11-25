@@ -18611,7 +18611,11 @@ def scenario_downloads_panel():
     where it was pressed); on Escape, the panel having the keyboard; on
     the button again; on a click in the bar outside the button (the
     address field); and on a click in the rows pane. A real click on its
-    Cancel cancels the download, and leaves the panel open.
+    Cancel cancels the download, and leaves the panel open. On screen the
+    panel is drawn down to its last row, at 1200 by 800 and, opened again
+    after a resize, at 600 by 400 over the page (M6 T18: before it, the
+    page's view, put in the container after the panel, was drawn over the
+    panel's lower rows there).
 
     Fails on the code before T3: the list is in the bar's view, which grows
     by 240 px and pushes the page down; there is no panel of its own.
@@ -18739,6 +18743,27 @@ def scenario_downloads_panel():
                 out["cancelled"] = logged(lambda e: e["event"] == "downloads" and any(
                     i.get("id") == item.get("id") and i.get("state") == "cancelled" for i in dl_items(e["detail"])),
                     "the download cancelled", after=t)
+        # 8. On screen, drawn whole: at 1200 by 800 (open since 7), and at
+        # 600 by 400, opened after the resize, over the page.
+        out["t_resize"] = time.time()
+        if out.get("cancelled"):
+            out["drawn 1200"] = panel_bottom_drawn(wid, DL_PANEL, "at 1200 by 800", "downloads")
+        t = time.time()
+        if handled(st, "bar", {"type": "toggle-downloads"}) and closed(t, "before the resize"):
+            # The pane, open since 6, is closed, so the panel lies over the page.
+            t = time.time()
+            if handled(st, "bar", {"type": "toggle-pane"}):
+                arranged(t, "the views arranged with the pane closed", lambda d: d.get("pane") is False)
+            t = time.time()
+            xdo("windowsize", wid, "600", "400")
+            if logged(lambda e: e["event"] == "layout" and e["detail"]["width"] == 600,
+                      "the views laid out at 600 wide", after=t):
+                t = time.time()
+                if handled(st, "bar", {"type": "toggle-downloads"}):
+                    arr = out["open 600"] = arranged(t, "the views arranged with the panel open at 600",
+                                                     lambda d: isinstance(d.get("downloads"), list))
+                    out["drawn 600"] = arr and panel_bottom_drawn(wid, arr["downloads"], "at 600 by 400",
+                                                                  "downloads")
 
     try:
         log = steps_run(None, drive, extra={"HOME": str(home)})
@@ -18797,6 +18822,17 @@ def scenario_downloads_panel():
     check(f"{label}: a click on the page outside the panel reaches the page, where it was pressed",
           q.get("x") == "300" and q.get("y") == str(160 - 44), press)
     check(f"{label}: ... and closes the panel", bool(out.get("closed-page")))
+    check(f"{label}: on screen, the panel is drawn down to its last row at 1200 by 800",
+          is_panel_ground(out.get("drawn 1200")), out.get("drawn 1200"))
+    o600 = (out.get("open 600") or {}).get("downloads")
+    a600 = out.get("open 600") or {}
+    p600 = (a600.get("pages") or [None])[0]
+    check(f"{label}: control: at 600 by 400 the panel opens inside the window, its last row over the page",
+          isinstance(o600, list) and o600[0] >= 0 and o600[0] + o600[2] <= 600 and o600[1] + o600[3] <= 400
+          and a600.get("shown") == ["e1"] and a600.get("pane") is False and isinstance(p600, list)
+          and inside_rect([o600[0] + 6, o600[1] + o600[3] - 6, 1, 1], p600), a600)
+    check(f"{label}: on screen, the panel is drawn down to its last row at 600 by 400",
+          is_panel_ground(out.get("drawn 600")), out.get("drawn 600"))
     check(f"{label}: Escape closes it (the panel's close)", bool(out.get("closed-escape")) and bool(out.get("escape-msg")))
     check(f"{label}: the button again closes it", bool(out.get("closed-button")))
     check(f"{label}: a click in the bar outside the button closes it (the bar's close-downloads)",
@@ -18808,7 +18844,8 @@ def scenario_downloads_panel():
     check(f"{label}: a real click on its Cancel sends the panel's cancel-download, and the download is cancelled",
           bool(out.get("cancel-msg")) and bool(out.get("cancelled")), (out.get("cancel-msg"), out.get("cancelled")))
     t = out.get("t_cancel")
-    after = [e["detail"]["open"] for e in ev if e["event"] == "downloads" and t and e["t"] >= t]
+    end = out.get("t_resize") or float("inf")
+    after = [e["detail"]["open"] for e in ev if e["event"] == "downloads" and t and t <= e["t"] < end]
     check(f"{label}: a click inside the panel leaves it open", bool(after) and all(after), after)
 
     downloads_panel_keys_and_closing()
@@ -26489,17 +26526,20 @@ def settings_by_button(st, wid, what):
     return t
 
 
-def panel_bottom_drawn(wid, place, what):
+def panel_bottom_drawn(wid, place, what, panel="settings"):
     """On screen, not only in the page's own measurements (the
     coordinator's review: at 600 by 400 two rows were invisible while
     settings-rects had them inside the panel): the panel's ground just
-    inside its bottom-left corner, in its last row, under the block
-    lists' name. Returns the pixel read last, or None."""
+    inside its bottom-left corner, in its last row (for the settings
+    panel, under the block lists' name). Returns the pixel read last, or
+    None. A page's view put in the container after the panel was drawn
+    over its lower rows at 600 by 400 (M6 T18; `draw_stacked`,
+    wrapper/linux.md)."""
     if not isinstance(place, list):
         return None
     point = (place[0] + 6, place[1] + place[3] - 6)
     got = shows(lambda: rgb_at(wid, [point]), lambda v: bool(v[0]) and is_panel_ground(v[0]),
-                f"the settings panel's last row drawn on screen ({what})", timeout=10)
+                f"the {panel} panel's last row drawn on screen ({what})", timeout=10)
     return got and got[0]
 
 
