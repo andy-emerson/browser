@@ -442,6 +442,12 @@ addEventListener('drop', () => { told = false; });
     # background of its own (T1 round 4: the outline's grey for it, and
     # what WebKitGTK paints under it).
     "/dark-scheme": """<!doctype html><meta name="color-scheme" content="dark"><title>dark scheme</title>""",
+    # The appearance (M6 T34): a page with no colour scheme of its own,
+    # white in either, and one with a dark scheme of its own, black while
+    # the browser's appearance is dark.
+    "/appearance-plain": """<!doctype html><title>plain</title>""",
+    "/appearance-own": """<!doctype html><meta name="color-scheme" content="light dark"><title>own</title>
+<style>html { background: #fff } @media (prefers-color-scheme: dark) { html { background: #000 } }</style>""",
     # A plain white page with nothing on it, for reading brightness.
     # Three links, each a block 200 px tall, for the keys' middle and
     # Ctrl-clicks (D126, D166: open-behind): to /keys?name=BG1, BG2 and

@@ -6826,6 +6826,41 @@ impl Termination {
 }
 ```
 
+## The appearance
+
+The appearance the user chose (`ui::Appearance`, M6 T34) is the
+application's `NSAppearance`, which every window inherits, and with it
+each window's title bar, menus and sheets, every WKWebView's
+`prefers-color-scheme`, and the system colours our own drawing uses
+(`NSColor`'s, resolved as each view draws): `NSAppearanceNameAqua` for
+light, `NSAppearanceNameDarkAqua` for dark, and none (nil) for the
+system's, which the application then follows live, as before the
+setting. tao 0.37 sets it so (`Window::set_theme`, whose macOS code sets
+`NSApp.appearance`, public since macOS 10.14; tao's own words: the theme
+"is app-wide and not specific to this window"), so the window passed
+only reaches it. `appearance_is_dark` is tao's reading of the theme now:
+the one set, or for the system's the application's effective
+appearance as tao read it then.
+
+Unchecked on a Mac (not run here): that each of our pages, the title
+bars and the menus turn at once with no restart, and that "the system's"
+follows a later change of the system's own.
+
+```rust
+pub fn set_appearance(window: &Window, appearance: mako::ui::Appearance) {
+    use tao::window::Theme;
+    window.set_theme(match appearance {
+        mako::ui::Appearance::System => None,
+        mako::ui::Appearance::Light => Some(Theme::Light),
+        mako::ui::Appearance::Dark => Some(Theme::Dark),
+    });
+}
+
+pub fn appearance_is_dark(window: &Window) -> bool {
+    window.theme() == tao::window::Theme::Dark
+}
+```
+
 ## Waking from sleep
 
 On macOS the system's word that it has woken is the workspace's

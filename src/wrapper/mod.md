@@ -77,6 +77,10 @@ platform (D49). Each platform's document takes these in this order:
   browser's window as GNOME's preferences windows are (transient for
   it), and on macOS a window of its own, as Safari's Settings; and the
   system's folder chooser over it (`ViewWindow::choose_folder`).
+- the **appearance** (M6 T34): light, dark or the system's, set for the
+  whole application, its windows and every view in them
+  (`set_appearance`): GTK's `gtk-application-prefer-dark-theme` on
+  Linux, the application's `NSAppearance` on macOS.
 - the **browser's keys** (D166): on Linux read by the container itself,
   ahead of the page for the keys a page may not take, and after it for
   the others, by what has GTK's focus (`on_command`, `mark_keyboard`); on
@@ -119,7 +123,8 @@ its `build`, `outline`, `arranging`, `add_divider`, `set_focusable`, `on_command
 `watch_icon`, `Downloads` (with its `new`,
 `cancel`, `pause` and `resume`), `download_hooks`, `CAN_PAUSE`, `is_loading`, `focus`, `has_keyboard`, `end_page_dialogs`, `fetch`, `stop`, only when the `test-hooks` feature is on `wake_at`
 and `mock_capture`, and
-`catch_termination` (with its `Termination`), `watch_wake`, `menu_bar`
+`catch_termination` (with its `Termination`), `set_appearance` and
+`appearance_is_dark`, `watch_wake`, `menu_bar`
 (with its `MenuBar` and its `show`), and `ViewWindow` (with its `new`,
 `build`, `window`, `show` and `choose_folder`). Where a platform can't do
 what an item asks, the item does less, and its file says so. What the

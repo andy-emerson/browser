@@ -10183,7 +10183,8 @@ their code (M5 part 2, T9 part b), against this shape:
 - `Settings` is what the user set: `home` (empty for the launcher, D169,
   or an address as the address field writes it), `downloads` (`None` for
   the system's Downloads folder, D94, or a folder), `zoom` (one of T5's
-  `ZOOM_LEVELS`) and `option_as_meta` (the terminal's Option key as Meta,
+  `ZOOM_LEVELS`), `appearance` (light, dark or the system's, the
+  default; M6 T34) and `option_as_meta` (the terminal's Option key as Meta,
   the Mac's only, off by default, D166). `Settings::default()` is all of
   those defaults.
 - `Settings::to_toml` writes `settings.toml`'s text, version first
@@ -10244,6 +10245,7 @@ fn the_settings_default_and_survive_their_file() {
     assert_eq!(d.downloads, None);
     assert_eq!(d.zoom, DEFAULT_ZOOM);
     assert!(!d.option_as_meta, "off by default (D166)");
+    assert_eq!(d.appearance, Appearance::System, "the system's by default (M6 T34)");
     assert_eq!(SETTINGS_VERSION, 1);
     let text = d.to_toml();
     assert!(text.starts_with("version = 1\n"), "{text}");
@@ -10254,11 +10256,12 @@ fn the_settings_default_and_survive_their_file() {
         home: "https://example.com/".into(),
         downloads: Some(somewhere.clone()),
         zoom: 1.25,
+        appearance: Appearance::Dark,
         option_as_meta: true,
         trust: TrustLinks { blocking: Link::Looser, site_data: Link::Safer, history: Link::Follows },
     };
     let text = set.to_toml();
-    for key in ["home", "downloads", "zoom", "option-as-meta"] {
+    for key in ["home", "downloads", "zoom", "appearance", "option-as-meta"] {
         assert!(text.lines().any(|l| l.starts_with(&format!("{key} = "))), "{key} in\n{text}");
     }
     let (read, problems) = Settings::from_toml(&text, false);
@@ -10267,8 +10270,67 @@ fn the_settings_default_and_survive_their_file() {
     assert_eq!(read.zoom, set.zoom);
     assert_eq!(read.downloads, set.downloads);
     assert!(read.option_as_meta);
+    assert_eq!(read.appearance, set.appearance);
     assert_eq!(read.trust, set.trust);
     let _ = std::fs::remove_dir_all(&somewhere);
+}
+```
+
+### The appearance
+
+The appearance (M6 T34) is one of three, written in the file as
+`appearance = "system"`, `"light"` or `"dark"`, and each survives the
+file; `dark` gives the light or dark it means, the system's own for
+"system". A file from before the setting reads as following the system,
+with nothing reported, so the version stays 1; a value that isn't one of
+the three falls back to the system's alone, reported by its key, the
+other settings kept. This fails if an old file costs the user a setting
+or reports damage, a bad value is kept or costs another setting, or a
+value doesn't survive being written and read.
+
+```rust
+#[test]
+fn the_appearance_survives_its_file_and_an_old_file_follows_the_system() {
+    for (appearance, word, dark_on_light, dark_on_dark) in [
+        (Appearance::System, "system", false, true),
+        (Appearance::Light, "light", false, false),
+        (Appearance::Dark, "dark", true, true),
+    ] {
+        assert_eq!((appearance.dark(false), appearance.dark(true)), (dark_on_light, dark_on_dark), "{appearance:?}");
+        let set = Settings { appearance, ..Settings::default() };
+        let text = set.to_toml();
+        assert!(text.lines().any(|l| l == format!("appearance = \"{word}\"")), "{text}");
+        assert_eq!(Settings::from_toml(&text, false), (set, vec![]), "{word} read back");
+    }
+    let before = "version = 1\nhome = \"\"\ndownloads = \"\"\nzoom = 1.25\noption-as-meta = true\n\n[trust]\nhistory = \"always-safer\"\n";
+    let (s, problems) = Settings::from_toml(before, false);
+    assert_eq!(problems, Vec::<String>::new(), "a file from before the appearance is no damage");
+    assert_eq!((s.appearance, s.zoom, s.option_as_meta), (Appearance::System, 1.25, true));
+    for bad in ["\"Dark\"", "\"auto\"", "true", "1"] {
+        let text = format!("version = 1\nzoom = 1.5\nappearance = {bad}\n");
+        let (s, problems) = Settings::from_toml(&text, false);
+        assert_eq!((s.appearance, s.zoom), (Appearance::System, 1.5), "{bad}: the system's, the zoom kept");
+        assert_eq!(problems.len(), 1, "{bad}: {problems:?}");
+        assert!(problems[0].starts_with("appearance (") && problems[0].contains("isn't system, light or dark"), "{problems:?}");
+    }
+}
+```
+
+Saved and read again through `SettingsFile`, an appearance chosen is
+what the next launch starts with, and an old file read at launch is no
+damage. This fails if the appearance is lost over a relaunch.
+
+```rust
+#[test]
+fn the_appearance_is_kept_over_a_relaunch() {
+    let dir = settings_folder("appearance");
+    std::fs::write(dir.join("settings.toml"), "version = 1\nzoom = 1.5\n").unwrap();
+    let (mut file, s, notice) = SettingsFile::read(&dir, false);
+    assert_eq!((notice, s.appearance), (None, Appearance::System), "an old file is no damage");
+    assert!(matches!(file.save(&Settings { appearance: Appearance::Light, ..s }), Saved::Written));
+    let (_, again, notice) = SettingsFile::read(&dir, false);
+    assert_eq!((notice, again.appearance, again.zoom), (None, Appearance::Light, 1.5));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 ```
 
@@ -10874,9 +10936,13 @@ its rows', or a panel's place is given to it.
 #[test]
 fn the_settings_window_is_as_big_as_its_rows() {
     let rows = |n: u32| SETTINGS_PADDING + n * SETTINGS_ROW + SETTINGS_LISTS_ROW + SETTINGS_PADDING;
-    assert_eq!(settings_size(System::Linux), (SETTINGS_WIDTH, rows(7)), "Home, Downloads, zoom, Trust and its three, then the lists");
-    assert_eq!(settings_size(System::Mac), (SETTINGS_WIDTH, rows(8)), "and Option as Meta's row");
-    assert_eq!(settings_size(System::Linux), (400, 380), "the page's CSS has these numbers");
+    assert_eq!(
+        settings_size(System::Linux),
+        (SETTINGS_WIDTH, rows(8)),
+        "Home, Downloads, zoom, Appearance, Trust and its three, then the lists"
+    );
+    assert_eq!(settings_size(System::Mac), (SETTINGS_WIDTH, rows(9)), "and Option as Meta's row");
+    assert_eq!(settings_size(System::Linux), (400, 424), "the page's CSS has these numbers");
 
     let mut ui = sample_ui();
     assert!(ui.downloads.toggle());
@@ -11094,11 +11160,13 @@ fn the_menu_button_works_as_each_system_expects() {
 The Settings window's messages are its own, of a closed set: it is
 ready, a key that may close it (Escape or W, with all four modifiers
 given), a Home address typed (any text: Rust checks it), a default zoom
-(one of the steps only), Option as Meta on or off, Choose… for the
+(one of the steps only), an appearance (one of the three only), Option
+as Meta on or off, Choose… for the
 downloads folder, Check for updates now, and a member of the trust
 switch with its setting, each only one this browser has. This fails if
 another view's message, an unknown field or key, a zoom that isn't a
-step, or a member or setting that isn't one is taken.
+step, an appearance that isn't one, or a member or setting that isn't
+one is taken.
 
 ```rust
 #[test]
@@ -11117,6 +11185,10 @@ fn the_settings_windows_messages_are_its_own() {
     assert_eq!(parse_settings(r#"{"type":"home","address":""}"#), Some(M::Home { address: String::new() }));
     assert_eq!(parse_settings(r#"{"type":"zoom","level":1.25}"#), Some(M::Zoom { level: 1.25 }));
     assert_eq!(parse_settings(r#"{"type":"option-as-meta","on":true}"#), Some(M::OptionAsMeta { on: true }));
+    for (appearance, word) in [(Appearance::System, "system"), (Appearance::Light, "light"), (Appearance::Dark, "dark")] {
+        let raw = format!(r#"{{"type":"appearance","appearance":"{word}"}}"#);
+        assert_eq!(parse_settings(&raw), Some(M::Appearance { appearance }), "{raw}");
+    }
     assert_eq!(parse_settings(r#"{"type":"choose-downloads"}"#), Some(M::ChooseDownloads {}));
     assert_eq!(parse_settings(r#"{"type":"check-lists"}"#), Some(M::CheckLists {}));
     for (member, key) in [(Member::Blocking, "blocking"), (Member::SiteData, "site-data"), (Member::History, "history")] {
@@ -11135,6 +11207,10 @@ fn the_settings_windows_messages_are_its_own() {
         r#"{"type":"trust","member":["history"],"link":"always-looser"}"#,
         r#"{"type":"zoom","level":1.3}"#,
         r#"{"type":"zoom","level":"1.25"}"#,
+        r#"{"type":"appearance","appearance":"auto"}"#,
+        r#"{"type":"appearance","appearance":"Dark"}"#,
+        r#"{"type":"appearance"}"#,
+        r#"{"type":"appearance","appearance":"dark","system":true}"#,
         r#"{"type":"home"}"#,
         r#"{"type":"choose-downloads","path":"/etc"}"#,
         r#"{"type":"navigate","input":"x"}"#,

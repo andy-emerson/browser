@@ -46,7 +46,8 @@ what it means:
    the history's setting says to record them (`History`, D168).
 9. **The settings** are `settings.toml`, what the user set in the
    Settings window (`Settings`, `SettingsFile`, D180, D198), the trust
-   switch's members among them (`TrustLinks`), and the window's size and
+   switch's members among them (`TrustLinks`), the appearance
+   (`Appearance`), and the window's size and
    keys (`settings_size`, `closes_settings`).
 10. **The favorites** are `favorites.toml`, the pages the user starred
    with the bar's star, which the launcher lists (`Favorites`,
@@ -2089,7 +2090,7 @@ of its own, as Safari's, in place of a panel under the bar) is one view
 filling a window (`assets/chrome/settings.html`), which is sized here
 (`settings_size`): `SETTINGS_WIDTH` wide, and as tall as its rows,
 `SETTINGS_PADDING` above and below, a `SETTINGS_ROW` for each of Home
-address, Downloads folder and Default zoom, on the Mac for Terminal's
+address, Downloads folder, Default zoom and Appearance, on the Mac for Terminal's
 Option as Meta, for the Trust section's heading and for each member of
 the trust switch (`MEMBERS`), then `SETTINGS_LISTS_ROW` for the block
 lists, whose time goes under their button; the page's CSS gives the same
@@ -2107,7 +2108,7 @@ pub const SETTINGS_LISTS_ROW: u32 = 56;
 pub const SETTINGS_PADDING: u32 = 8;
 
 pub fn settings_size(system: System) -> (u32, u32) {
-    let settings = if system == System::Mac { 4 } else { 3 };
+    let settings = if system == System::Mac { 5 } else { 4 };
     let rows = settings + 1 + MEMBERS.len() as u32;
     (SETTINGS_WIDTH, SETTINGS_PADDING + rows * SETTINGS_ROW + SETTINGS_LISTS_ROW + SETTINGS_PADDING)
 }
@@ -5839,6 +5840,9 @@ What the user sets in the Settings window (D180, D198), kept in
 - **Default zoom** (`zoom`): one of the zoom's levels (`ZOOM_LEVELS`), the
   level a new page starts at; a page that exists keeps its own
   (`Ui::set_settings`).
+- **Appearance** (`appearance`, M6 T34): light, dark, or the system's
+  (the default), for our own pages and the windows' own parts
+  (`Appearance`, below).
 - **Terminal: Option as Meta** (`option_as_meta`): whether the Mac's
   Option key is the terminal's Meta, off by default, so Option types
   characters as Mac terminals' convention has it (D166). It is the Mac's
@@ -5857,13 +5861,77 @@ pub struct Settings {
     pub home: String,
     pub downloads: Option<PathBuf>,
     pub zoom: f64,
+    pub appearance: Appearance,
     pub option_as_meta: bool,
     pub trust: TrustLinks,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { home: String::new(), downloads: None, zoom: DEFAULT_ZOOM, option_as_meta: false, trust: TrustLinks::default() }
+        Settings {
+            home: String::new(),
+            downloads: None,
+            zoom: DEFAULT_ZOOM,
+            appearance: Appearance::default(),
+            option_as_meta: false,
+            trust: TrustLinks::default(),
+        }
+    }
+}
+```
+
+### The appearance
+
+The appearance (the Human, 2026-11-25) is light, dark, or the system's,
+which is the default: what the system's own switch between light and
+dark would do, done for this browser alone. Main gives it to the
+platform as the application's appearance (`wrapper::set_appearance`):
+on the Mac the application's `NSAppearance` (Aqua, Dark Aqua, or none
+for the system's), on Linux GTK's `gtk-application-prefer-dark-theme`.
+Every page of ours already follows the engine's light or dark preference
+by its style sheet (`prefers-color-scheme`), as it follows the
+system's, so none of them is told the choice: the bar, the pane, the
+launcher, the Settings window, the downloads panel, the popup, the error
+page, the find bar and the placeholder cards turn as the engine's
+preference does, live, with no reload. The terminal is dark in either
+(its page declares `dark` only, and has no light theme). The windows'
+own parts follow too, where the platform draws them from that setting:
+the Mac's title bars, menus and sheets; on Linux GTK's own widgets,
+such as the folder chooser, and a title bar GTK draws itself (unchecked:
+the tests' Xvfb has no window manager and no title bar, and the Mac
+isn't run here). What Linux draws in greys of its own stays as it is in
+either: the dividers and the dialogs drawn over a page
+(`wrapper/linux.md`) are light, as they were under a dark system.
+
+Web pages, which aren't ours, see the same preference
+(`prefers-color-scheme`), as they would the system's: a page with a dark
+scheme of its own shows it, and one without stays as it is: nothing is
+forced dark, no page darkened that didn't ask for it. They see the
+choice, not the system's,
+because on both platforms the setting is the application's, which each
+view in it inherits; keeping web pages on the system's would mean
+setting each content view back, which WebKitGTK has no way to do.
+
+`dark` says whether an appearance is dark, given whether the system's
+is.
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Appearance {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Appearance {
+    pub fn dark(self, system_dark: bool) -> bool {
+        match self {
+            Appearance::System => system_dark,
+            Appearance::Light => false,
+            Appearance::Dark => true,
+        }
     }
 }
 ```
@@ -6014,7 +6082,8 @@ impl TrustLinks {
 The file is TOML, as `navigator.toml` is, with its format's version first
 (D31's way), then every setting, each as one line a user can read and
 edit by hand: `home` and `downloads` as text (empty for the default),
-`zoom` as a number, `option-as-meta` as `true` or `false`, then a table,
+`zoom` as a number, `appearance` as `"system"`, `"light"` or `"dark"`,
+`option-as-meta` as `true` or `false`, then a table,
 `[trust]`, with a line for each member, by its key (`blocking`,
 `site-data`, `history`), whose value is its setting: `"follow-trust"`,
 `"always-safer"` or `"always-looser"`. A folder is
@@ -6030,6 +6099,7 @@ struct SettingsText<'a> {
     home: &'a str,
     downloads: String,
     zoom: f64,
+    appearance: Appearance,
     #[serde(rename = "option-as-meta")]
     option_as_meta: bool,
     trust: std::collections::BTreeMap<&'static str, Link>,
@@ -6039,8 +6109,15 @@ impl Settings {
     pub fn to_toml(&self) -> String {
         let downloads = self.downloads.as_deref().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
         let trust = MEMBERS.into_iter().map(|m| (m.key(), self.trust.get(m))).collect();
-        let text =
-            SettingsText { version: SETTINGS_VERSION, home: &self.home, downloads, zoom: self.zoom, option_as_meta: self.option_as_meta, trust };
+        let text = SettingsText {
+            version: SETTINGS_VERSION,
+            home: &self.home,
+            downloads,
+            zoom: self.zoom,
+            appearance: self.appearance,
+            option_as_meta: self.option_as_meta,
+            trust,
+        };
         toml::to_string(&text).expect("the settings are strings, a number, a flag and a table of strings")
     }
 }
@@ -6062,9 +6139,11 @@ found, one line each, naming its key:
   folder that isn't a full path, or that isn't simply not found and
   Choose… would refuse (`downloads_choice`: not a folder, not writable,
   or an I/O error reaching it, such as a path through a file or one the
-  user may not look in), a zoom that isn't one of the levels, or a value
-  of the wrong type. A key missing is its default, unreported (a
-  file from before a setting existed). A key the format doesn't have is
+  user may not look in), a zoom that isn't one of the levels, an
+  appearance that isn't `system`, `light` or `dark`, or a value of the
+  wrong type. A key missing is its default, unreported (a file from
+  before a setting existed: one from before the appearance follows the
+  system), so a new setting needs no new version. A key the format doesn't have is
   reported, and changes nothing.
 - `[trust]` is read line by line in the same way (`read_trust`): a
   member's setting that isn't one of the three is "follow-trust", and a
@@ -6142,6 +6221,13 @@ impl Settings {
                     s.option_as_meta = *on;
                     None
                 }
+                ("appearance", v) => match v.clone().try_into::<Appearance>() {
+                    Ok(a) => {
+                        s.appearance = a;
+                        None
+                    }
+                    Err(_) => Some(format!("{v} isn't system, light or dark")),
+                },
                 ("home" | "downloads", _) => Some("not text".to_string()),
                 ("option-as-meta", _) => Some("not true or false".to_string()),
                 _ => Some("not a setting this browser has".to_string()),
@@ -6404,7 +6490,9 @@ The Settings window's page (`assets/chrome/settings.html`) may say it is
 ready, pass on a key that may close the window (`key`, below), a Home
 address typed (any text: main checks it, `home_setting`), a default zoom
 chosen (one of the levels only: another is dropped as the message is
-read, `zoom_step`), Option as Meta turned on or off, Choose… pressed for
+read, `zoom_step`), an appearance chosen (one of `Appearance`'s three
+only, or the message is dropped as it is read), Option as Meta turned on
+or off, Choose… pressed for
 the downloads folder (the folder comes from the system's chooser, never
 from the page), Check for updates now, and a member of the trust
 switch set (`trust`: a member and its setting, each only one of those
@@ -6423,6 +6511,7 @@ pub enum SettingsMessage {
     Key { key: SettingsKey, ctrl: bool, shift: bool, alt: bool, meta: bool },
     Home { address: String },
     Zoom { level: f64 },
+    Appearance { appearance: Appearance },
     OptionAsMeta { on: bool },
     ChooseDownloads {},
     CheckLists {},
@@ -6481,7 +6570,7 @@ pub fn closes_settings(system: System, key: Chord) -> bool {
 
 What the Settings window's page is sent and shows: the settings (the downloads
 folder as the folder downloads go to now, the system's when none is
-chosen), the zoom's levels for its list, whether Option as Meta is shown
+chosen), the zoom's levels for its list, the appearance, whether Option as Meta is shown
 (the Mac only), when the block lists last updated (milliseconds since
 the Unix epoch, which the page writes in the user's own way, or none
 before a first download) and whether a check is under way, and a notice,
@@ -6501,6 +6590,7 @@ pub struct SettingsState {
     pub downloads: String,
     pub zoom: f64,
     pub zooms: Vec<f64>,
+    pub appearance: Appearance,
     pub option_as_meta: bool,
     pub shows_option_as_meta: bool,
     pub lists_updated: Option<f64>,

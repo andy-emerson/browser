@@ -28145,9 +28145,10 @@ SETTINGS_HOME = "http://localhost:8080/settings-home"
 # The alternative kept (M6 T20): a Settings gear, not on the bar.
 GEAR_ICON = ROOT / "assets" / "chrome" / "icons" / "gear-a.svg"
 # The Settings window's size on Linux (ui.md, settings_size): 8 px above
-# and below Linux's three settings' rows, the Trust section's heading and
-# its three members' rows, and the block lists'.
-SETTINGS_SIZE = (400, 8 + 7 * 44 + 56 + 8)
+# and below Linux's four settings' rows (Appearance's, M6 T34, the
+# fourth), the Trust section's heading and its three members' rows, and
+# the block lists'.
+SETTINGS_SIZE = (400, 8 + 8 * 44 + 56 + 8)
 SETTINGS_PLACE = [0, 0, *SETTINGS_SIZE]  # its page's place, in its own window
 
 
@@ -28331,7 +28332,7 @@ def inside_all(items, names, place):
     return out
 
 
-SETTINGS_CONTROLS = ("input#home", "span#downloads-folder", "button#choose-downloads", "select#zoom",
+SETTINGS_CONTROLS = ("input#home", "span#downloads-folder", "button#choose-downloads", "select#zoom", "select#appearance",
                      "span#trust-note", "select#trust-blocking", "select#trust-site-data", "select#trust-history",
                      "button#check-lists", "span#lists-updated")
 # The trust switch's members (ui.md, MEMBERS), by their keys, and each
@@ -28491,7 +28492,7 @@ def scenario_settings():
             seen["button back"] = t and keyboard_back(t, "after its close button")
         # Tab goes round its controls and stays in it.
         sid = seen["for tabs"] = settings_by_key("for Tab")
-        names = ["input#home", "button#choose-downloads", "select#zoom", "select#trust-blocking",
+        names = ["input#home", "button#choose-downloads", "select#zoom", "select#appearance", "select#trust-blocking",
                  "select#trust-site-data", "select#trust-history", "button#check-lists"]
         for key, want in [("Tab", n) for n in names] + [("Tab", names[0]), ("shift+Tab", names[-1])]:
             xdo("key", key)
@@ -28994,6 +28995,9 @@ def scenario_settings_controls():
     5. The Trust section's history list (M6 T28): a click opens it; Down
        and Return choose "Never record": the page sends it, and it is
        taken and saved.
+    6. Appearance (M6 T34): a click opens its list; Down and Return
+       choose Light, after Follow the system: the page sends it, and it
+       is applied and saved.
 
     Fails if a control's handler in settings.html is gone or sends what
     Rust doesn't read."""
@@ -29025,7 +29029,7 @@ def scenario_settings_controls():
             return
         rect = lambda name: (items.get(name) or {}).get("rect")  # noqa: E731
         if not all(rect(n) for n in ("input#home", "select#zoom", "button#check-lists", "button#choose-downloads",
-                                     "select#trust-history")):
+                                     "select#trust-history", "select#appearance")):
             s["missing"] = sorted(items)
             return
         # 1. Home. The click reaches the page a little after xdotool
@@ -29081,6 +29085,15 @@ def scenario_settings_controls():
         s["trust state"] = settings_state(t, lambda d: ["history", "always-safer"] in (d.get("trust") or []),
                                           "the history fixed at never recording")
         s["trust saved"] = logged(is_event("settings-saved"), "settings.toml written for the member", after=t)
+        # 6. The appearance (M6 T34): Down and Return choose Light.
+        t = time.time()
+        click_rect(wid, rect("select#appearance"))
+        s["appearance focused"] = focused_on(st, "select#appearance")
+        xdo("key", "Down")
+        xdo("key", "Return")
+        s["appearance"] = message("Appearance", t)
+        s["appearance applied"] = logged(is_event("appearance", appearance="light"), "Light applied", after=t)
+        s["appearance saved"] = logged(is_event("settings-saved"), "settings.toml written for the appearance", after=t)
 
     log = steps_run(None, drive, extra={"HOME": str(home_dir), "MAKO_TEST_FOLDER_CHOICE": json.dumps([str(chosen)])})
     ev = events(log)
@@ -29107,6 +29120,9 @@ def scenario_settings_controls():
           "history is fixed at never recording and saved",
           s.get("trust focused") is True and bool(s.get("trust")) and bool(s.get("trust state"))
           and bool(s.get("trust saved")), s.get("trust") and s["trust"]["detail"])
+    check(f"{label}: the appearance's list, its next choice taken: the page sends Light, which is applied and saved",
+          s.get("appearance focused") is True and bool(s.get("appearance")) and bool(s.get("appearance applied"))
+          and bool(s.get("appearance saved")), s.get("appearance") and s["appearance"]["detail"])
 
 
 def scenario_settings_lists():
@@ -29948,6 +29964,223 @@ def launcher_items(st, what):
             return None
 
 
+# ---------------------------------------------------------------- M6 T34: the appearance
+#
+# The test-log events read here, beside the Settings window's (above):
+#   appearance {appearance, dark}   the appearance given to the platform, at
+#                                   launch and at each change; dark: GTK's
+#                                   gtk-application-prefer-dark-theme after it
+# and `dark` in each answer of log_rects (bar-rects, pane-rects,
+# downloads-rects, popup-rects, settings-rects) and in each ui-rects item:
+# whether the engine prefers dark for that view's page, which our pages'
+# style sheets follow (prefers-color-scheme).
+
+APPEARANCE_PLAIN = "http://localhost:8080/appearance-plain"  # no scheme of its own: white in either
+APPEARANCE_OWN = "http://localhost:8080/appearance-own"      # a dark scheme of its own: black in dark
+APPEARANCE_VIEWS = ("bar-rects", "pane-rects", "downloads-rects", "popup-rects", "settings-rects")
+
+
+def scheme_colour(page, name, dark):
+    """The colour the stylesheet of `page` (under assets/) gives the custom
+    property `name` in its light scheme (its first) or in its dark one (the
+    first after its prefers-color-scheme: dark rule), as (r, g, b)."""
+    text = (ROOT / "assets" / page).read_text()
+    if dark:
+        text = text.split("prefers-color-scheme: dark", 1)[1]
+    m = re.search(rf"{name}:\s*#([0-9a-fA-F]{{6}})", text)
+    return tuple(int(m.group(1)[i:i + 2], 16) for i in (0, 2, 4)) if m else None
+
+
+def scenario_appearance():
+    """M6 T34: the Appearance setting (light, dark, or the system's, the
+    default), on Linux, where the system's (Xvfb's GTK, no desktop portal)
+    is light. Rows from a file: e2 (e1, a page with no colour scheme of
+    its own; e3, a page with a dark scheme of its own).
+
+    1. No settings.toml: the appearance is the system's, logged at launch
+       light; every page of ours read (the bar, the pane, the downloads
+       panel, the popup, the Settings window, the empty view's launcher)
+       is told light, and the launcher's ground and the Settings window's
+       are drawn in the light scheme's grey; the window shows "system".
+    2. Dark, chosen in the window: applied live, logged dark; each of our
+       pages told dark, the launcher's ground and the Settings window's
+       now the dark scheme's grey on screen, with no restart and no page
+       loaded again; saved as appearance = "dark".
+    3. e2 selected, while dark: the page with a dark scheme of its own
+       shows it (web pages see the browser's preference); the one with
+       none stays white (nothing forced dark).
+    4. Light: logged light, every page light, the Settings window's
+       ground light again, e3 white; saved. Then the system's: light
+       here, saved as "system".
+    5. Dark again, and a relaunch: applied at launch, before our pages
+       draw, so the launcher's first drawing is dark; the window shows
+       "dark".
+
+    Fails on the code before T34: there is no appearance message (the
+    step is dropped) and nothing turns dark."""
+    reset_server_log()
+    label = "appearance"
+    data = WORK / f"appearance-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", APPEARANCE_PLAIN, "page"), ("e3", APPEARANCE_OWN, "page"))])
+    launcher = {d: scheme_colour("launcher/launcher.html", "--bg", d) for d in (False, True)}
+    settings_bg = {d: scheme_colour("chrome/settings.html", "--bg", d) for d in (False, True)}
+    ground = (WIN_W - 8, WIN_H - 8)  # the empty view's launcher, clear of its cards
+    under_lists = (6, SETTINGS_SIZE[1] - 6)  # the Settings window, under the block lists' name
+    s = {}
+
+    def told(st, what):
+        """Each of our views' `dark`, by its hook: {target: dark}, the
+        launcher's (ui-rects) as `launcher`."""
+        out = {}
+        for target in APPEARANCE_VIEWS:
+            t = st.send(target, f"{what} {target}")
+            e = logged(lambda e, target=target: e["event"] == target and e["detail"]["label"] == f"{what} {target}",
+                       f"{target} ({what})", after=t)
+            out[target] = e and e["detail"].get("dark")
+        items = ui_rects(st, f"{what} ui-rects") or []
+        out["launcher"] = sorted({i.get("dark") for i in items if i.get("view") == "launcher"}, key=str)
+        return out
+
+    def pixel(wid, point, want, what):
+        got = shows(lambda: rgb_at(wid, [point]), lambda v: near_rgb(v[0], want), what)
+        return got and got[0]
+
+    def choose(st, appearance):
+        # Sent as the page sends it; its Debug form names the variant
+        # (Appearance { appearance: Dark }), not the string step_message
+        # matches.
+        t = st.send("settings", {"type": "appearance", "appearance": appearance})
+        m = logged(lambda e: e["event"] == "settings-message"
+                   and e["detail"]["message"] == f"Appearance {{ appearance: {appearance.capitalize()} }}",
+                   f"the Settings window's {appearance} handled", after=t)
+        a = m and logged(is_event("appearance", appearance=appearance), f"{appearance} applied", after=m["t"])
+        saved = m and logged(is_event("settings-saved"), f"settings.toml written for {appearance}", after=m["t"])
+        state = m and settings_state(m["t"], lambda d: d.get("appearance") == appearance, f"the window shown {appearance}")
+        return {"t": m and m["t"], "applied": a and a["detail"], "saved": bool(saved), "state": bool(state),
+                "file": settings_file(data)}
+
+    def run1(st):
+        wid = window_id()
+        if not (wid and bar_ready() and terminal_button(st, "the empty view's launcher")):
+            return
+        t0 = time.time()
+        s["launch"] = next((e["detail"] for e in events(CURRENT["log"]) if e["event"] == "appearance"), None)
+        s["light told"] = told(st, "system")
+        s["light ground"] = pixel(wid, ground, launcher[False], "the launcher's ground light")
+        sid = settings_by_key("for the appearance")
+        if not sid:
+            return
+        s["first"] = settings_state(t0, lambda d: d.get("open") is True, "the window's first state")
+        s["light settings"] = pixel(sid, under_lists, settings_bg[False], "the Settings window's ground light")
+        # 2. Dark, live.
+        c = s["dark"] = choose(st, "dark")
+        if not c["t"]:
+            return
+        s["dark told"] = told(st, "dark")
+        s["dark ground"] = pixel(wid, ground, launcher[True], "the launcher's ground dark, live")
+        s["dark settings"] = pixel(sid, under_lists, settings_bg[True], "the Settings window's ground dark, live")
+        # 3. Web pages while dark.
+        t = time.time()
+        if not (handled(st, "pane", {"type": "select", "row": "e2"}) and logged(loaded("e1"), "e1 to load", after=t)
+                and logged(loaded("e3"), "e3 to load", after=t)):
+            return
+        a = logged(lambda e: e["event"] == "arrange" and len(arranged_pages(e["detail"])) == 2, "e2's pages arranged",
+                   after=t)
+        pages = a and arranged_pages(a["detail"])
+        if not pages:
+            return
+        mid = [(int(p[0] + p[2] / 2), int(p[1] + p[3] / 2)) for p in pages[:2]]
+        s["mid"] = mid
+        s["plain dark"] = pixel(wid, mid[0], (255, 255, 255), "the page with no scheme white, while dark")
+        s["own dark"] = pixel(wid, mid[1], (0, 0, 0), "the page with a dark scheme of its own dark")
+        # 4. Light, then the system's.
+        xdo("windowfocus", "--sync", sid)
+        c = s["light"] = choose(st, "light")
+        if not c["t"]:
+            return
+        s["light told 2"] = told(st, "light")
+        s["light settings 2"] = pixel(sid, under_lists, settings_bg[False], "the Settings window's ground light again")
+        s["own light"] = pixel(wid, mid[1], (255, 255, 255), "the page with a dark scheme of its own light again")
+        s["system"] = choose(st, "system")
+        s["system told"] = told(st, "system again")
+        # 5. Dark again, for the relaunch.
+        s["dark again"] = choose(st, "dark")
+        s["loads"] = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "page-load"
+                      and e["detail"].get("started") and e["t"] >= s["light"]["t"]]
+
+    log = steps_run(None, run1, data_dir=data)
+    ev = events(log)
+    check(f"{label}: control: no settings.toml, so no damage", not any(e["event"] == "settings-damaged" for e in ev))
+    check(f"{label}: control: the light and dark greys read from the pages' style sheets",
+          None not in (*launcher.values(), *settings_bg.values()) and launcher[False] != launcher[True],
+          (launcher, settings_bg))
+    check(f"{label}: an old file (none): the system's, applied at launch, light under Xvfb",
+          s.get("launch") == {"appearance": "system", "dark": False}, s.get("launch"))
+    check(f"{label}: ... and the window shows the system's", (s.get("first") or {}).get("appearance") == "system",
+          (s.get("first") or {}).get("appearance"))
+    # The empty view's launcher is on screen, and so read, until e2 is selected (step 3).
+    for name, want, launcher_shown in (("light told", False, True), ("dark told", True, True),
+                                       ("light told 2", False, False), ("system told", False, False)):
+        got = s.get(name) or {}
+        check(f"{label}: {name.split(' told')[0]}: each of our pages is told {'dark' if want else 'light'} "
+              f"(bar, pane, downloads, popup, Settings{', launcher' if launcher_shown else ''})",
+              all(got.get(t) is want for t in APPEARANCE_VIEWS)
+              and got.get("launcher") == ([want] if launcher_shown else []), got)
+    check(f"{label}: light: the launcher's ground and the Settings window's drawn light",
+          near_rgb(s.get("light ground"), launcher[False]) and near_rgb(s.get("light settings"), settings_bg[False]),
+          (s.get("light ground"), s.get("light settings")))
+    d = s.get("dark") or {}
+    check(f"{label}: Dark chosen: applied and logged dark, shown in the window, and saved",
+          d.get("applied") == {"appearance": "dark", "dark": True} and d.get("state") and d.get("saved")
+          and 'appearance = "dark"' in (d.get("file") or ""), d)
+    check(f"{label}: ... live: the launcher's ground and the Settings window's drawn dark, no restart",
+          near_rgb(s.get("dark ground"), launcher[True]) and near_rgb(s.get("dark settings"), settings_bg[True]),
+          (s.get("dark ground"), s.get("dark settings")))
+    check(f"{label}: web pages, while dark: a page with a dark scheme of its own shows it",
+          near_rgb(s.get("own dark"), (0, 0, 0)), s.get("own dark"))
+    check(f"{label}: ... and one with none stays white: nothing is forced dark",
+          near_rgb(s.get("plain dark"), (255, 255, 255)), s.get("plain dark"))
+    li = s.get("light") or {}
+    check(f"{label}: Light chosen: applied light, saved, the Settings window's ground and the page light again",
+          li.get("applied") == {"appearance": "light", "dark": False} and li.get("saved")
+          and 'appearance = "light"' in (li.get("file") or "") and near_rgb(s.get("light settings 2"), settings_bg[False])
+          and near_rgb(s.get("own light"), (255, 255, 255)), (li, s.get("light settings 2"), s.get("own light")))
+    sy = s.get("system") or {}
+    check(f"{label}: the system's chosen: applied (light under Xvfb), saved as system",
+          sy.get("applied") == {"appearance": "system", "dark": False} and sy.get("saved")
+          and 'appearance = "system"' in (sy.get("file") or ""), sy)
+    check(f"{label}: no web page loaded again for three changes (light, the system's, dark): each applies live",
+          s.get("loads") == [], s.get("loads"))
+
+    r = {}
+
+    def run2(st):
+        wid = window_id()
+        if not wid:
+            return
+        if not (bar_ready() and terminal_button(st, "the launcher after a relaunch")):
+            return
+        t = time.time()
+        r["launch"] = next((e["detail"] for e in events(CURRENT["log"]) if e["event"] == "appearance"), None)
+        r["ground"] = pixel(wid, ground, launcher[True], "the launcher's ground dark after a relaunch")
+        r["told"] = told(st, "relaunch")
+        r["open"] = settings_by_key("after a relaunch")
+        r["state"] = r["open"] and settings_state(t, lambda d: d.get("open") is True, "the window's state")
+
+    log = steps_run(None, run2, data_dir=data)
+    ev = events(log)
+    check(f"{label}: after a relaunch: dark, applied at launch, no damage",
+          r.get("launch") == {"appearance": "dark", "dark": True}
+          and not any(e["event"] == "settings-damaged" for e in ev), r.get("launch"))
+    check(f"{label}: ... the launcher drawn dark, each page told dark, the window showing dark",
+          near_rgb(r.get("ground"), launcher[True]) and all((r.get("told") or {}).get(t) is True for t in APPEARANCE_VIEWS)
+          and (r.get("state") or {}).get("appearance") == "dark", (r.get("ground"), r.get("told"), r.get("state")))
+    first = next((e for e in ev if e["event"] == "appearance"), None)
+    ready = next((e for e in ev if e["event"] == "chrome-message" and e["detail"]["message"] == "Ready"), None)
+    check(f"{label}: ... applied before our pages draw: logged before the bar's page says it is ready",
+          bool(first and ready) and first["t"] <= ready["t"], (first, ready and ready["t"]))
+
+
 def scenario_favorites():
     """M6 T16: the favorites star, by real clicks and keys.
 
@@ -30449,6 +30682,7 @@ SCENARIOS = {
     "settings": scenario_settings,
     "settings-lists": scenario_settings_lists,
     "trust-settings": scenario_trust_settings,
+    "appearance": scenario_appearance,
     "trust-fixed-history": scenario_trust_fixed_history,
     "trust-fixed-site-data": scenario_trust_fixed_site_data,
     "trust-fixed-blocking": scenario_trust_fixed_blocking,
