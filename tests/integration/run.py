@@ -28145,10 +28145,12 @@ SETTINGS_HOME = "http://localhost:8080/settings-home"
 # The alternative kept (M6 T20): a Settings gear, not on the bar.
 GEAR_ICON = ROOT / "assets" / "chrome" / "icons" / "gear-a.svg"
 # The Settings window's size on Linux (ui.md, settings_size): 8 px above
-# and below Linux's four settings' rows (Appearance's, M6 T34, the
-# fourth), the Trust section's heading and its three members' rows, and
-# the block lists'.
-SETTINGS_SIZE = (400, 8 + 8 * 44 + 56 + 8)
+# and below its three groups, each under a 28 px heading (M6 T35):
+# General's four settings' rows, Trust's note and its three members'
+# rows, and the block lists' (Terminal's group is the Mac's only).
+SETTINGS_SIZE = (400, 8 + 3 * 28 + 8 * 44 + 56 + 8)
+# Its groups (M6 T35): each a role=group labelled by its heading's id.
+SETTINGS_GROUPS = (("general-head", "General"), ("trust-head", "Trust"), ("lists-head", "Block lists"))
 SETTINGS_PLACE = [0, 0, *SETTINGS_SIZE]  # its page's place, in its own window
 
 
@@ -28747,6 +28749,24 @@ def scenario_settings():
           (items.get("div#option-row") or {}).get("visible") is False, items.get("div#option-row"))
     page = (ROOT / "assets" / "chrome" / "settings.html").read_text()
     check(f"{label}: its page has no heading of its own (its title bar says Settings)", "<h1" not in page)
+    # Its groups (M6 T35): each labelled by a small heading, shown inside
+    # the window above its rows, in order; Terminal's hidden on Linux.
+    labelled = re.findall(r'role="group" aria-labelledby="([\w-]+)"', page)
+    check(f"{label}: its rows are in labelled groups (role=group, aria-labelledby): General, Terminal, Trust, Block lists",
+          labelled == ["general-head", "terminal-head", "trust-head", "lists-head"], labelled)
+    for n, ok, r in inside_all(items, [f"div#{h}" for h, _ in SETTINGS_GROUPS], SETTINGS_PLACE):
+        check(f"{label}: the group heading {n} is shown, inside the window", ok, r)
+    top = lambda n: ((items.get(n) or {}).get("rect") or [None, None])[1]  # noqa: E731
+    order = ["div#general-head", "input#home", "select#appearance", "div#trust-head", "span#trust-note",
+             "select#trust-history", "div#lists-head", "button#check-lists"]
+    tops = [top(n) for n in order]
+    check(f"{label}: ... each above its own rows, the groups in the Human's order",
+          all(isinstance(t, (int, float)) for t in tops) and tops == sorted(tops) and len(set(tops)) == len(tops),
+          list(zip(order, tops)))
+    heads = re.findall(r'<div class="group-head" id="([\w-]+)">([^<]*)</div>', page)
+    check(f"{label}: ... the headings are labels, not controls, named as asked",
+          [h for h in heads if h[0] != "terminal-head"] == list(SETTINGS_GROUPS)
+          and ("terminal-head", "Terminal") in heads, heads)
     first = seen.get("first") or {}
     check(f"{label}: it starts at the defaults: home the launcher, zoom 1, the system's Downloads folder, Option off, "
           "every member of the trust switch following it",

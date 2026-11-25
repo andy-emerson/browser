@@ -10983,9 +10983,11 @@ fn a_new_default_zoom_applies_to_new_pages_only() {
 
 The Settings window (D198, a window of its own since the Human's ruling
 of 2026-11-25) is `SETTINGS_WIDTH` wide and as tall as its rows, with
-`SETTINGS_PADDING` above and below and no heading (its title bar has
-it); the Mac's is one row taller, for Option as Meta. The Trust section
-is a row for its heading and one for each member. It is no panel of
+`SETTINGS_PADDING` above and below and no heading of its own (its
+title bar has it); each group (General, Terminal, Trust, Block lists)
+has a `SETTINGS_HEADING` for its label. The Mac's is a group taller,
+Terminal's, with its heading and Option as Meta's row. The Trust group
+is a row for its note and one for each member. It is no panel of
 the main window: the layout gives it no place, and the panels closing
 (`close_panels`) or the popup opening leave the downloads panel's rule
 as it was, one panel at a time. This fails if the window's size isn't
@@ -10994,14 +10996,15 @@ its rows', or a panel's place is given to it.
 ```rust
 #[test]
 fn the_settings_window_is_as_big_as_its_rows() {
-    let rows = |n: u32| SETTINGS_PADDING + n * SETTINGS_ROW + SETTINGS_LISTS_ROW + SETTINGS_PADDING;
+    let rows = |groups: u32, n: u32| SETTINGS_PADDING + groups * SETTINGS_HEADING + n * SETTINGS_ROW + SETTINGS_LISTS_ROW + SETTINGS_PADDING;
     assert_eq!(
         settings_size(System::Linux),
-        (SETTINGS_WIDTH, rows(8)),
-        "Home, Downloads, zoom, Appearance, Trust and its three, then the lists"
+        (SETTINGS_WIDTH, rows(3, 8)),
+        "General's four, Trust's note and its three, then the lists, under three headings"
     );
-    assert_eq!(settings_size(System::Mac), (SETTINGS_WIDTH, rows(9)), "and Option as Meta's row");
-    assert_eq!(settings_size(System::Linux), (400, 424), "the page's CSS has these numbers");
+    assert_eq!(settings_size(System::Mac), (SETTINGS_WIDTH, rows(4, 9)), "and Terminal's heading and Option as Meta's row");
+    assert_eq!(settings_size(System::Linux), (400, 508), "the page's CSS has these numbers");
+    assert_eq!(settings_size(System::Mac), (400, 580), "and the Mac's");
 
     let mut ui = sample_ui();
     assert!(ui.downloads.toggle());
