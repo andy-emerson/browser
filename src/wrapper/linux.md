@@ -97,7 +97,9 @@ impl Container {
         fixed.show_all();
         let (outline, clear) = new_outline(&fixed);
         let focused = hold_focus(window);
-        let keys = Rc::new(Keys::default());
+        let display = gdk::Display::default().map(|d| d.type_().name().to_string()).unwrap_or_default();
+        let keys = Rc::new(Keys { hand_back: hands_back_keys(&display), ..Keys::default() });
+        crate::testlog::event!("keys-hand-back", { "display": display, "on": keys.hand_back });
         take_keys(window, keys.clone());
         Container { fixed, outline, clear, focused, keys }
     }
@@ -1679,6 +1681,7 @@ type OnCommand = Rc<dyn Fn(Command)>;
 struct Keys {
     marked: RefCell<Vec<(glib::WeakRef<gtk::Widget>, Holder)>>,
     on: RefCell<Option<OnCommand>>,
+    hand_back: bool,
     sent: RefCell<mako::ui::KeysInFlight<usize>>,
     views: RefCell<HashMap<usize, glib::WeakRef<gtk::Widget>>>,
 }
@@ -1819,7 +1822,7 @@ keyboard kept: a key the page didn't take reaches the view's own
 handlers after WebKit's (`keys_after_page`). A key coming round to the
 view with the focus goes on as before (`Pass::Second`). A view's keys
 are dropped when it is destroyed, so a later view at its address starts
-afresh.
+afresh (logged as `key-view-ended`, with how many were waiting).
 
 What this leaves as it was:
 
@@ -1833,6 +1836,22 @@ What this leaves as it was:
   the keyboard, and are now given back to the page, where they end,
   rather than reaching the panel as before: a key typed at the page
   never acts in the panel.
+- On Wayland the hand-back is off (`hands_back_keys`), and every key goes
+  as it did before it, the flaw included: a known gap there. GTK 3's
+  Wayland backend makes a held key's repeats itself, and gives each the
+  time of the last real key event (`gdkdevice-wayland.c` in 3.24.41,
+  which the build links: `keyboard_handle_key` sets `seat->keyboard_time
+  = time`, and each repeat is `deliver_key_event (seat,
+  seat->keyboard_time, seat->repeat_key, 1, TRUE)`, whose event's
+  `key.time = time_`), and GTK 3's event says nothing of a repeat. So a
+  repeat is the same press, by every field kept, as the key held and as
+  WebKit's copy of it: held in one view with another clicked, the other's
+  repeats would be handed back to the first, and a repeat in the first
+  would match its own key and drop its keys still waiting. On X11 each
+  repeat is the X server's, with a time of its own. The hand-back is on
+  only on X11's display (`GdkX11Display`); any other backend, or none
+  known, takes the old way. Logged at start (`keys-hand-back`, with the
+  display's type).
 - While a GTK grab is up (WebKit's own right-click menu, a list's menu,
   the modal folder chooser), GTK gives every key to the grab's widget,
   so a second pass then never reaches the window's handlers and goes to
@@ -1858,8 +1877,15 @@ fn key_seen(event: &gdk::EventKey, release: bool) -> mako::ui::KeySeen {
     }
 }
 
+fn hands_back_keys(display: &str) -> bool {
+    display == "GdkX11Display"
+}
+
 impl Keys {
     fn pass(&self, focus: Option<gtk::Widget>, event: &gdk::EventKey, seen: mako::ui::KeySeen) -> Pass {
+        if !self.hand_back {
+            return Pass::First;
+        }
         let Some(id) = self.sent.borrow_mut().came_round(seen) else { return Pass::First };
         let first = self.views.borrow().get(&id).and_then(|v| v.upgrade());
         let Some(first) = first.filter(|f| Some(f) != focus.as_ref()) else {
@@ -1871,13 +1897,15 @@ impl Keys {
     }
 
     fn remember(keys: &Rc<Keys>, focus: Option<gtk::Widget>, seen: mako::ui::KeySeen) {
-        let Some(view) = focus.filter(|f| f.is::<webkit2gtk::WebView>()) else { return };
+        let Some(view) = focus.filter(|f| keys.hand_back && f.is::<webkit2gtk::WebView>()) else { return };
         let id = view.as_ptr() as usize;
         if !keys.views.borrow().contains_key(&id) {
             keys.views.borrow_mut().insert(id, view.downgrade());
             let gone = Rc::downgrade(keys);
             view.connect_destroy(move |_| {
                 if let Some(keys) = gone.upgrade() {
+                    let waiting = keys.sent.borrow().waiting(&id);
+                    crate::testlog::event!("key-view-ended", { "waiting": waiting });
                     keys.sent.borrow_mut().ended(&id);
                     keys.views.borrow_mut().remove(&id);
                 }

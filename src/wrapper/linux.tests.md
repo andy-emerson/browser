@@ -242,3 +242,22 @@ fn a_gdk_key_is_its_chord() {
     }
 }
 ```
+
+## The keys' hand-back follows the display
+
+A key coming round is handed back to its view only on X11 (`linux.md`,
+"The keys"): on Wayland GTK 3 gives a held key's repeats the time of the
+last real key, so a repeat can't be told from WebKit's second pass of
+it, and the hand-back is off; any other display, or none, is off too,
+the old way. This fails if the hand-back is on anywhere but X11's
+display.
+
+```rust
+#[test]
+fn keys_are_handed_back_only_on_x11() {
+    assert!(hands_back_keys("GdkX11Display"));
+    for other in ["GdkWaylandDisplay", "GdkBroadwayDisplay", "", "GdkDisplay"] {
+        assert!(!hands_back_keys(other), "{other}");
+    }
+}
+```

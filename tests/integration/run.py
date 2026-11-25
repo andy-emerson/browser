@@ -8106,6 +8106,9 @@ def scenario_find_late_key():
     steps_run(None, with_setup([("pane", {"type": "select", "row": "e2"})], drive), data_dir=data)
     check("find-late-key: control: the web processes stopped across Ctrl+J, the panel opened, the bar's page answered after",
           seen.get("end") is True and seen.get("procs") and seen.get("open") and seen.get("answered") and seen.get("panel_closed"), seen)
+    start = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "keys-hand-back"]
+    check("find-late-key: on X11 (Xvfb) the hand-back is on, as the display's type says",
+          start == [{"display": "GdkX11Display", "on": True}], start)
     check("find-late-key: the race was had: Ctrl's press came round after the panel took the keyboard, and was handed back",
           {"key": "Control_L", "release": False} in (seen.get("handed_back") or []), seen.get("handed_back"))
     check("find-late-key: the panel's page never got the bar's Ctrl", seen.get("panel_keys") == [], seen.get("panel_keys"))
@@ -8175,6 +8178,58 @@ def scenario_keys_late_page():
           {"key": "x", "release": False} in (seen.get("handed_back") or []), seen.get("handed_back"))
     check("keys-late-page: B's page never got A's x", seen.get("b_keys") == ["z"], seen.get("b_keys"))
     check("keys-late-page: A's next key reaches A's page", seen.get("a_y") == "y", seen.get("a_y"))
+
+
+def scenario_keys_view_closed():
+    """M6 T31: a view's keys still in flight go with it when it is
+    destroyed (wrapper/linux.md, "The keys": `key-view-ended`), so a
+    later view at its address doesn't inherit them. In A | B (two /find
+    pages), with every web process stopped (SIGSTOP), x is pressed in A,
+    which A's page hasn't answered, and A is closed (the pane's close);
+    A's view must end with its keys waiting dropped. Continued, B still
+    takes a key."""
+    reset_server_log()
+    data = WORK / f"keys-closed-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", FIND_A, "page"), ("e3", FIND_B, "page"))])
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(loaded("e1"), "A to load") and logged(loaded("e3"), "B to load")):
+            return
+        t = time.time()
+        xdo("mousemove", "--window", wid, *map(str, L_PAIR), "click", "1")
+        if not logged(is_event("view-clicked", page="e1"), "the click on A", after=t):
+            return
+        t = time.time()
+        xdo("key", "a")
+        if not find_report("A", "key", "a", "A's page given the keyboard", t):
+            return
+        procs = web_processes(CURRENT["proc"].pid)
+        for p in procs:
+            os.kill(p, signal.SIGSTOP)
+        seen["procs"] = len(procs)
+        xdo("key", "x")
+        t = st.send("pane", {"type": "close", "page": "e1"})
+        ended = logged(lambda e: e["event"] == "key-view-ended" and e["detail"]["waiting"] > 0, "A's view ended with its keys", after=t)
+        seen["ended"] = ended and ended["detail"]
+        for p in procs:
+            os.kill(p, signal.SIGCONT)
+        t = time.time()
+        xdo("mousemove", "--window", wid, *map(str, L_PAIR), "click", "1")
+        clicked = logged(lambda e: e["event"] == "view-clicked" and e["detail"]["page"] == "e3", "the click on B, alone in the row", after=t)
+        if not clicked:
+            return
+        t = time.time()
+        xdo("key", "z")
+        seen["b_z"] = find_report("B", "key", "z", "B's page got z", t)
+        seen["end"] = True
+
+    steps_run(None, with_setup([("pane", {"type": "select", "row": "e2"})], drive), data_dir=data)
+    check("keys-view-closed: control: the web processes stopped across x and A's close, and B took a key after",
+          seen.get("end") is True and seen.get("procs") and seen.get("b_z") == "z", seen)
+    check("keys-view-closed: A's view ended with its waiting keys dropped",
+          bool(seen.get("ended")) and seen["ended"]["waiting"] >= 1, seen.get("ended"))
 
 
 def scenario_find_follows():
@@ -30337,6 +30392,7 @@ SCENARIOS = {
     "find-field": scenario_find_field,
     "find-late-key": scenario_find_late_key,
     "keys-late-page": scenario_keys_late_page,
+    "keys-view-closed": scenario_keys_view_closed,
     "find-follows": scenario_find_follows,
     "zoom": scenario_zoom,
     "print": scenario_print,
