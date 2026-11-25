@@ -1782,7 +1782,9 @@ the page's running one. The larger cases have steps of their own, below. A
 change of address, history or loading updates the bar, and records the
 page's address. A title
 change is recorded the same way as an address, and given to the history,
-which a visit waiting for its title takes (`ui::History`, under "Trust").
+which a visit waiting for its title takes (`ui::History`, under "Trust"),
+and the UI notes the address it was reported at, for the star
+(`ui::Ui::title_seen`, M6 T16).
 A dialog asked by a page shown closes the downloads panel (D172), the
 page needing the user's attention; one asked by a page in a row not
 shown waits there, as its dialog does, and closes nothing.
@@ -1830,6 +1832,7 @@ impl Browser {
                 if self.ui.rows.set_title(id, &title) {
                     self.push_pane();
                 }
+                self.ui.title_seen(id);
             }
             ViewEvent::Refused(notice) => {
                 if self.focused().as_deref() == Some(id) {
@@ -2006,7 +2009,7 @@ from an old view, and the navigator refuses any page that isn't the
 launcher. It is the user acting, as a pane action is, so the bar's notice
 goes. When the page is ready it is sent the favorites
 (`push_launcher`), and its favorites' two controls (M6 T16) act only on
-an address in the list: opening one opens it in the launcher's place as
+an address in the list (`ui::Ui::favorite_asked`): opening one opens it in the launcher's place as
 one address dropped there is (`dropped`, below: checked as typed, the
 launcher's view dropped and the page built in its place), and removing
 one takes it off the list (`favorites_changed`, under "The
@@ -2026,16 +2029,13 @@ impl Browser {
                 self.read_background(id);
                 self.push_launcher(id);
             }
-            LauncherMessage::OpenFavorite { url } => {
-                testlog::event!("launcher-message", { "entry": id, "message": "OpenFavorite", "url": url });
-                if self.ui.favorites.contains(&url) {
-                    self.dropped(id, std::slice::from_ref(&url), false);
-                }
-            }
-            LauncherMessage::RemoveFavorite { url } => {
-                testlog::event!("launcher-message", { "entry": id, "message": "RemoveFavorite", "url": url });
-                if self.ui.favorites.remove(&url) {
-                    self.favorites_changed();
+            LauncherMessage::OpenFavorite { ref url } | LauncherMessage::RemoveFavorite { ref url } => {
+                let name = if matches!(message, LauncherMessage::OpenFavorite { .. }) { "OpenFavorite" } else { "RemoveFavorite" };
+                testlog::event!("launcher-message", { "entry": id, "message": name, "url": url });
+                match self.ui.favorite_asked(&message) {
+                    Some(ui::Asked::Open(url)) => self.dropped(id, &[url], false),
+                    Some(ui::Asked::Removed) => self.favorites_changed(),
+                    None => {}
                 }
             }
             LauncherMessage::Terminal {} => {
@@ -4579,7 +4579,7 @@ impl Browser {
 ```
 
 `push_launcher` sends one launcher the list (`ui::Ui::launcher`), which
-its page shows (`window.mako.favorites`, in
+its page shows (`window.mako.update`, in
 `assets/launcher/launcher.html`), and logs it (`launcher-state`, with the
 page's id and the list). It is strings only, so it always serializes.
 

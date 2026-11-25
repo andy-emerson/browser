@@ -18,7 +18,9 @@ scenarios outside RUN_ALONE, is one process, as before.
 Exits non-zero if any check fails. Screenshots and crash logs go to the
 run's own artifacts folder, which the run prints: kept (moved to
 /tmp/mako-artifacts/<run>) if a check failed, removed if all passed. Set
-$MAKO_ARTIFACTS to choose the folder; it is then always kept. Callers need no lock: run it as it is, as many
+$MAKO_ARTIFACTS to choose the folder; it is then always kept. Set
+$MAKO_SHOTS_DIR to have the favorites scenario copy its shots of the star
+and the launcher's list there too (off by default). Callers need no lock: run it as it is, as many
 times at once as wanted, alongside builds and `cargo test`.
 
 The browser's test hooks (MAKO_TEST_SCRIPT, MAKO_EXIT_AFTER_MS and the rest) are
@@ -26106,8 +26108,12 @@ def scenario_settings_lists():
 
 FAV_A = "http://localhost:8080/hist?n=fava"
 FAV_B = "http://localhost:8080/hist?n=favb"
+FAV_CRED = "https://user:pw@public.test:8443/fav-cred"
+FAV_TAKES = "http://localhost:8080/keys?name=FD&prevent=1"
 BAR_STAR = "button#star"
-SHOTS = Path("/home/claude/m6notes/shots")
+# Where the favorites scenario also copies its shots, for a record outside
+# the run: only when $MAKO_SHOTS_DIR names a folder; by default nowhere.
+SHOTS = Path(os.environ["MAKO_SHOTS_DIR"]) if os.environ.get("MAKO_SHOTS_DIR") else None
 
 
 def read_favorites(data):
@@ -26197,7 +26203,10 @@ def titled(page, title):
 
 
 def save_shot(shot, name):
-    """Copies an artifact shot to SHOTS, for the record (M6 T16's brief)."""
+    """Copies an artifact shot to SHOTS, for the record (M6 T16's brief),
+    if $MAKO_SHOTS_DIR set one; otherwise does nothing."""
+    if SHOTS is None:
+        return
     try:
         SHOTS.mkdir(parents=True, exist_ok=True)
         if shot and Path(shot).exists():
@@ -26257,7 +26266,15 @@ def scenario_favorites():
        stars FAV_B.
     3. Relaunched on the same data folder: e4 shows FAV_B starred, and a
        New launcher lists FAV_B.
-    4. A terminal: Ctrl+D reaches the shell (a `read` at its prompt ends
+    4. A favorites.toml written by hand with an address holding
+       credentials: the launcher lists it, and opening it is refused as a
+       typed address is (Refuse(Credentials), the error page in the
+       launcher's place), nothing loaded.
+    5. A page that takes every key (/keys?prevent=1): Ctrl+D reaches it
+       (it reports the key) and, taken, gives no command and stars
+       nothing (D166: a page has the browser's keys first but the
+       reserved ones).
+    6. A terminal: Ctrl+D reaches the shell (a `read` at its prompt ends
        on end of input), and no command is given; the star is greyed."""
     reset_server_log()
     label = "favorites"
@@ -26429,7 +26446,75 @@ def scenario_favorites():
     check(f"{label}: ... and the launcher lists it", ((seen.get("state") or {}).get("detail") or {}).get("favorites")
           == [{"url": FAV_B, "title": "hist favb"}], seen.get("state"))
 
-    # 4. A terminal's Ctrl+D is the shell's.
+    # 4. A favorite edited by hand to hold credentials is refused when opened.
+    data = WORK / f"favorites-cred-{time.time_ns()}"
+    data.mkdir(parents=True, exist_ok=True)
+    (data / "favorites.toml").write_text(f'version = 1\n\n[[favorite]]\nurl = "{FAV_CRED}"\ntitle = "cred"\n')
+    reset_server_log()
+    seen = {}
+
+    def run5(st):
+        wid = window_id()
+        t = time.time()
+        if not (wid and bar_ready() and handled(st, "bar", {"type": "new"}) and made_home("e1", t, "New's launcher")):
+            return
+        seen["state"] = logged(lambda e: e["event"] == "launcher-state" and e["detail"]["entry"] == "e1", "the list sent")
+        items = launcher_items(st, "fav cred")
+        if not items:
+            return
+        t = fav_click(wid, ui_shown(items, "favorite-open-0")[0].get("rect"), window_origin(wid))
+        seen["t"] = t
+        seen["msg"] = logged(lambda e: e["event"] == "launcher-message" and e["detail"]["url"] == FAV_CRED,
+                             "the launcher's open-favorite", after=t)
+        seen["refused"] = logged(lambda e: e["event"] == "navigation" and e["detail"].get("decision") == "Refuse(Credentials)",
+                                 "the address refused as typed", after=t)
+        seen["error"] = logged(is_event("error-page", entry="e1"), "the error page in the launcher's place", after=t)
+
+    log = steps_run(None, run5, data_dir=data)
+    ev = events(log)
+    t = seen.get("t")
+    check(f"{label}: a favorite edited by hand to hold credentials is read (its address can be starred)",
+          ((seen.get("state") or {}).get("detail") or {}).get("favorites") == [{"url": FAV_CRED, "title": "cred"}],
+          seen.get("state"))
+    check(f"{label}: ... and opening it is refused as typed (credentials), with the error page in the launcher's place",
+          bool(seen.get("msg")) and bool(seen.get("refused")) and bool(seen.get("error")))
+    loads = [e["detail"] for e in ev if e["event"] == "page-load" and t is not None and e["t"] >= t]
+    asked = [x for x in paths() if "fav-cred" in x]
+    check(f"{label}: ... nothing loads and the server is never asked", t is not None and not loads and not asked, (loads, asked))
+
+    # 5. A page that takes Ctrl+D keeps it: the page has the key first (D166).
+    data = WORK / f"favorites-taken-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", FAV_TAKES, "page"), None)])
+    reset_server_log()
+    seen = {}
+
+    def run6(st):
+        wid = window_id()
+        t = time.time()
+        if not (wid and bar_ready() and handled(st, "pane", {"type": "select", "row": "e2"})
+                and logged(loaded("e1"), "the page that takes keys to load", after=t) and bar_shows(FAV_TAKES, after=t)):
+            return
+        t = time.time()
+        xdo("mousemove", "--window", wid, "600", "450", "click", "1")
+        if not logged(is_event("view-clicked", page="e1"), "the click on the page", after=t):
+            return
+        seen["t"] = t = time.time()
+        xdo("key", "ctrl+d")
+        seen["seen"] = wait_server(lambda x: x.startswith("/key?name=FD&") and x.endswith("&k=d"), "the page to see Ctrl+D",
+                                   after=t)
+        watch_on(t, 1.0)  # the subject: no toggle comes in that span
+        seen["end"] = time.time()
+
+    log = steps_run(None, run6, data_dir=data)
+    ev = events(log)
+    a, b = seen.get("t"), seen.get("end")
+    during = [(e["event"], e["detail"]) for e in ev if a is not None and b is not None and a <= e["t"] <= b
+              and e["event"] in ("command", "favorite", "favorites-saved")]
+    check(f"{label}: a page has Ctrl+D first: it sees it", bool(seen.get("seen")))
+    check(f"{label}: ... and, taking it, keeps it: no command, nothing starred",
+          b is not None and during == [] and not (data / "favorites.toml").exists(), during)
+
+    # 6. A terminal's Ctrl+D is the shell's.
     data = WORK / f"favorites-terminal-{time.time_ns()}"
     data.mkdir(parents=True, exist_ok=True)
     seen = {}

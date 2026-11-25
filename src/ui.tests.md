@@ -9970,27 +9970,34 @@ fn a_damaged_favorites_file_is_kept_aside() {
 ### The star in the bar
 
 The star applies (`starrable`) only where the active viewer is a web
-page whose shown address can be starred: not with nothing shown, a
-terminal, the launcher, the settings page, an error page over a page,
-or a `data:` or `about:blank` page; and it is filled (`starred`) when
-that address, fragment or not, is a favorite. This fails if the star
-can be pressed where it does nothing, or shows the wrong state.
+page whose address, as the navigator holds it, can be starred, while the
+bar shows an address: not with nothing shown, a terminal, the launcher,
+the settings page, an error page over a page, or a `data:` or
+`about:blank` page; and it is filled (`starred`) when that address,
+fragment or not, is a favorite. This fails if the star can be pressed
+where it does nothing, or shows the wrong state.
 
 ```rust
 #[test]
 fn the_star_applies_to_a_web_page_and_shows_whether_it_is_a_favorite() {
-    let web = |url: &str| BarPage { url: url.into(), ..BarPage::default() };
+    let shown = |ui: &mut Ui, url: &str| {
+        assert!(ui.rows.set_url("p2", url) || ui.rows.page("p2").is_some_and(|p| p.url == url));
+        let s = ui.bar(BarPage { url: url.into(), ..BarPage::default() }, false, "").unwrap();
+        (s.starrable, s.starred)
+    };
     let star = |s: ChromeState| (s.starrable, s.starred);
     let mut ui = sample_ui();
     assert_eq!(star(ui.bar(BarPage::default(), false, "").unwrap()), (false, false), "nothing shown");
     assert!(ui.rows.select("r4"));
-    assert_eq!(star(ui.bar(web("https://p2.example/a#x"), false, "").unwrap()), (true, false));
+    assert_eq!(shown(&mut ui, "https://p2.example/a#x"), (true, false));
     ui.favorites.add("https://p2.example/a", "P2");
-    assert_eq!(star(ui.bar(web("https://p2.example/a#y"), false, "").unwrap()), (true, true), "the fragment is ignored");
-    assert_eq!(star(ui.bar(web("file:///tmp/x.html"), false, "").unwrap()), (true, false), "a local file");
-    for url in ["data:text/html,x", "about:blank", ""] {
-        assert_eq!(star(ui.bar(web(url), false, "").unwrap()), (false, false), "{url}");
+    assert_eq!(shown(&mut ui, "https://p2.example/a#y"), (true, true), "the fragment is ignored");
+    assert_eq!(shown(&mut ui, "file:///tmp/x.html"), (true, false), "a local file");
+    for url in ["data:text/html,x", "about:blank"] {
+        assert_eq!(shown(&mut ui, url), (false, false), "{url}");
     }
+    assert!(ui.rows.set_url("p2", "https://p2.example/a"));
+    assert_eq!(star(ui.bar(BarPage::default(), false, "").unwrap()), (false, false), "the bar shows no address");
     let refused = BarPage { url: "https://p2.example/a".into(), refused: true, can_reload: true, ..BarPage::default() };
     assert_eq!(star(ui.bar(refused, false, "").unwrap()), (false, false), "an error page");
     assert!(ui.rows.select("r1"));
@@ -10002,34 +10009,86 @@ fn the_star_applies_to_a_web_page_and_shows_whether_it_is_a_favorite() {
 }
 ```
 
-The star's toggle (`Ui::toggle_favorite`) stars the address the bar last
-showed, with the focused page's title, and unstars it the second time;
-where the bar said the star doesn't apply it changes nothing. The menu
-item applies where the star does and says what it will do. This fails
-if the toggle acts on another page than the one shown, or the item
+The star's toggle (`Ui::toggle_favorite`) stars the focused page's
+address with the title it reported at that address, and unstars it the
+second time; where the bar said the star doesn't apply it changes
+nothing. The menu item applies where the star does and says what it will
+do. Right after a navigation, before the new page has reported its
+title, the old page's title is not taken: the favorite has none (M6
+T16's review); a change of fragment alone keeps the title. This fails if
+the toggle stars an address with another page's title, or the item
 disagrees with the star.
 
 ```rust
 #[test]
-fn the_toggle_stars_the_shown_page_and_the_item_follows() {
+fn the_toggle_stars_the_focused_page_with_its_own_title() {
     let mut ui = sample_ui();
     assert_eq!(ui.toggle_favorite(), None, "nothing sent to the bar yet");
     assert!(ui.rows.select("r4"));
+    assert!(ui.rows.set_url("p2", "https://p2.example/a#x"));
+    assert!(ui.rows.set_title("p2", "Page A"));
+    ui.title_seen("p2");
     ui.bar(BarPage { url: "https://p2.example/a#x".into(), ..BarPage::default() }, false, "");
     let item = |ui: &Ui| items(ui, System::Mac)[&Command::ToggleFavorite].clone();
     assert!(item(&ui).enabled);
     assert_eq!(item(&ui).title, "Add to Favorites");
     assert_eq!(ui.toggle_favorite(), Some(("https://p2.example/a".to_string(), true)));
-    assert_eq!(ui.favorites.list(), [Favorite { url: "https://p2.example/a".into(), title: "p2".into() }], "the focused page's title");
+    assert_eq!(ui.favorites.list(), [Favorite { url: "https://p2.example/a".into(), title: "Page A".into() }]);
     ui.bar(BarPage { url: "https://p2.example/a#x".into(), ..BarPage::default() }, false, "");
     assert_eq!(item(&ui).title, "Remove from Favorites");
     assert_eq!(ui.toggle_favorite(), Some(("https://p2.example/a".to_string(), false)));
     assert!(ui.favorites.list().is_empty());
+
+    assert!(ui.rows.set_url("p2", "https://p2.example/a#elsewhere"));
+    ui.bar(BarPage { url: "https://p2.example/a#elsewhere".into(), ..BarPage::default() }, false, "");
+    assert_eq!(ui.toggle_favorite(), Some(("https://p2.example/a".to_string(), true)));
+    assert_eq!(ui.favorites.list()[0].title, "Page A", "a fragment's change keeps the title");
+    assert!(ui.favorites.remove("https://p2.example/a"));
+
+    assert!(ui.rows.set_url("p2", "https://p2.example/b"));
+    ui.bar(BarPage { url: "https://p2.example/b".into(), ..BarPage::default() }, false, "");
+    assert_eq!(ui.toggle_favorite(), Some(("https://p2.example/b".to_string(), true)));
+    assert_eq!(
+        ui.favorites.list(),
+        [Favorite { url: "https://p2.example/b".into(), title: String::new() }],
+        "page A's title is not page B's"
+    );
+    ui.title_seen("p2");
+    assert!(ui.favorites.remove("https://p2.example/b"));
+    ui.bar(BarPage { url: "https://p2.example/b".into(), ..BarPage::default() }, false, "");
+    assert_eq!(ui.toggle_favorite(), Some(("https://p2.example/b".to_string(), true)));
+    assert_eq!(ui.favorites.list()[0].title, "Page A", "the title reported at b is taken (the same text here)");
+
     assert!(ui.rows.select("r1"));
     ui.bar(BarPage { folder: "~".into(), ..BarPage::default() }, false, "");
     assert!(!item(&ui).enabled, "greyed on a terminal");
     assert_eq!(ui.toggle_favorite(), None, "and does nothing there");
-    assert_eq!(ui.launcher(), LauncherState { favorites: Vec::new() });
+}
+```
+
+A launcher's ask is done only for an address in the list
+(`Ui::favorite_asked`): opening one answers it, removing one takes it
+off; an address not in the list, though well formed (it passed
+`parse_launcher`), opens nothing and removes nothing. The launcher's
+state is the list. This fails if a launcher can open or change anything
+outside the list.
+
+```rust
+#[test]
+fn a_launcher_acts_only_on_a_favorite_in_the_list() {
+    let mut ui = sample_ui();
+    ui.favorites.add("https://a.example/", "A");
+    let open = |url: &str| LauncherMessage::OpenFavorite { url: url.into() };
+    let remove = |url: &str| LauncherMessage::RemoveFavorite { url: url.into() };
+    assert_eq!(ui.favorite_asked(&open("https://b.example/")), None);
+    assert_eq!(ui.favorite_asked(&remove("https://b.example/")), None);
+    assert_eq!(ui.favorites.list().len(), 1, "nothing removed");
+    assert_eq!(ui.favorite_asked(&LauncherMessage::Terminal {}), None);
+    assert_eq!(ui.favorite_asked(&open("https://a.example/")), Some(Asked::Open("https://a.example/".into())));
+    assert_eq!(ui.launcher(), LauncherState { favorites: vec![Favorite { url: "https://a.example/".into(), title: "A".into() }] });
+    assert_eq!(ui.favorite_asked(&remove("https://a.example/")), Some(Asked::Removed));
+    assert!(ui.favorites.list().is_empty());
+    assert_eq!(ui.favorite_asked(&open("https://a.example/")), None, "gone, so not opened");
 }
 ```
 

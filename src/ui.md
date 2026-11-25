@@ -2910,7 +2910,8 @@ bar's state are computed with:
   default zoom;
 - `favorites`, the pages the user starred (M6 T16, under "The
   favorites"), which main reads from `favorites.toml` at launch and
-  changes from the star and the launcher;
+  changes from the star and the launcher, and `titled`, the address each
+  page's title was reported at, which the star's title is checked by;
 - `pane_handled`, the number of the last numbered pane message handled,
   for the pane's state;
 - `zooms`, each web page's own zoom level where it isn't the default
@@ -2947,6 +2948,7 @@ pub struct Ui {
     popup: Option<Popup>,
     pub settings: Settings,
     pub favorites: Favorites,
+    titled: std::collections::HashMap<String, String>,
 }
 
 impl Ui {
@@ -2965,6 +2967,7 @@ impl Ui {
             popup: None,
             settings: Settings::default(),
             favorites: Favorites::default(),
+            titled: std::collections::HashMap::new(),
         }
     }
 
@@ -3261,12 +3264,10 @@ impl Ui {
         let ours = !page.refused;
         let terminal = ours && self.rows.focused_page().is_some_and(|p| p.kind == Kind::Terminal);
         let nothing_shown = ours && self.rows.selected().is_none();
-        let starrable = ours
-            && !nothing_shown
-            && self.rows.focused_page().is_some_and(|p| p.kind == Kind::Page)
-            && favorite_address(&page.url).is_some();
+        let star = self.star_target().filter(|_| ours && !page.url.is_empty());
+        let starrable = star.is_some();
         let state = ChromeState {
-            starred: starrable && self.favorites.contains(&page.url),
+            starred: star.is_some_and(|(url, _)| self.favorites.contains(&url)),
             starrable,
             empty_page: ours && self.rows.focused_page().is_some_and(Page::is_launcher),
             display: display(&page.url),
@@ -5464,24 +5465,76 @@ impl FavoritesFile {
 
 ### The star and the launcher's list
 
-`Ui::favorites` holds the list, read at launch. Whether the star applies
-and whether it is filled are the bar's state (`ChromeState::starrable`,
-`starred`, under "The state sent to the views"), so the menu item's
-greying and title are read from the same state the star shows
-(`menu_items`). `toggle_favorite` is the star's click, Add to / Remove
-from Favorites and ⌘D / Ctrl+D (`Command::ToggleFavorite`): it stars or
-unstars the address the bar last showed, where the bar said the star
-applies, with the focused page's title, and answers the address as
-starred (`favorite_address`) and whether it is starred now, or `None`
-where nothing changed.
+`Ui::favorites` holds the list, read at launch. What the star acts on is
+one thing, read from one place (`star_target`, M6 T16's review): the
+focused page, if it is a web page, its address as the navigator holds it
+(the address its view last committed or showed, `Navigator::set_url`) in
+its starred form, and its title, but only a title the page reported at
+that address (`title_seen`). Right after a navigation the page still
+holds the title of the page before until the new one reports its own;
+that title is then none, and the launcher shows the address. A change of
+the fragment alone keeps the title (the starred form is the same).
+
+Whether the star applies and whether it is filled are the bar's state
+(`ChromeState::starrable`, `starred`, under "The state sent to the
+views"), from the same target, while the bar shows an address and no
+error page; so the menu item's greying and title are read from the same
+state the star shows (`menu_items`). `toggle_favorite` is the star's
+click, Add to / Remove from Favorites and ⌘D / Ctrl+D
+(`Command::ToggleFavorite`): where the bar last said the star applies,
+it stars or unstars the target, and answers the address as starred and
+whether it is starred now, or `None` where nothing changed.
 
 ```rust
 impl Ui {
+    fn star_target(&self) -> Option<(String, String)> {
+        let p = self.rows.focused_page().filter(|p| p.kind == Kind::Page)?;
+        let url = favorite_address(&p.url)?;
+        let titled = self.titled.get(&p.id).is_some_and(|at| *at == url);
+        Some((url, if titled { p.title.clone() } else { String::new() }))
+    }
+
+    pub fn title_seen(&mut self, page: &str) {
+        match self.rows.page(page).and_then(|p| favorite_address(&p.url)) {
+            Some(url) => self.titled.insert(page.to_string(), url),
+            None => self.titled.remove(page),
+        };
+    }
+
     pub fn toggle_favorite(&mut self) -> Option<(String, bool)> {
-        let url = self.last_bar.as_ref().filter(|b| b.starrable).and_then(|b| favorite_address(&b.url))?;
-        let title = self.rows.focused_page().map(|p| p.title.clone()).unwrap_or_default();
+        self.last_bar.as_ref().filter(|b| b.starrable)?;
+        let (url, title) = self.star_target()?;
         let starred = self.favorites.toggle(&url, &title)?;
         Some((url, starred))
+    }
+}
+```
+
+`title_seen` is told each title a page's view reports, after the
+navigator has it (`main.md`, "Events from a page's view"): it notes the
+page's address then, in its starred form, as the address the title is
+for (`titled`), or forgets it where the address can't be starred.
+
+What a launcher's favorites' controls ask (`favorite_asked`) is done only
+for an address in the list: `open-favorite` answers the address to open
+(`Asked::Open`), and `remove-favorite` takes it off (`Asked::Removed`);
+for an address not in the list, however well formed, nothing is done and
+nothing answered.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Asked {
+    Open(String),
+    Removed,
+}
+
+impl Ui {
+    pub fn favorite_asked(&mut self, message: &LauncherMessage) -> Option<Asked> {
+        match message {
+            LauncherMessage::OpenFavorite { url } => self.favorites.contains(url).then(|| Asked::Open(url.clone())),
+            LauncherMessage::RemoveFavorite { url } => self.favorites.remove(url).then_some(Asked::Removed),
+            LauncherMessage::Ready {} | LauncherMessage::Terminal {} => None,
+        }
     }
 }
 ```
