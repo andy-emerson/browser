@@ -2167,13 +2167,19 @@ pub const PANE_WIDTH: u32 = 300;
 The Settings window (D198 as the Human amended it, 2026-11-25: a window
 of its own, as Safari's, in place of a panel under the bar) is one view
 filling a window (`assets/chrome/settings.html`), which is sized here
-(`settings_size`): `SETTINGS_WIDTH` wide, and as tall as its rows,
-`SETTINGS_PADDING` above and below, a `SETTINGS_ROW` for each of Home
-address, Downloads folder, Default zoom and Appearance, on the Mac for Terminal's
-Option as Meta, for the Trust section's heading and for each member of
-the trust switch (`MEMBERS`), then `SETTINGS_LISTS_ROW` for the block
-lists, whose time goes under their button; the page's CSS gives the same
-sizes. So the settings fit without scrolling. The window isn't
+(`settings_size`): `SETTINGS_WIDTH` wide, and as tall as its groups
+(the Human, 2026-11-25), `SETTINGS_PADDING` above and below, each group
+a `SETTINGS_HEADING` for its small label and its rows: General, a
+`SETTINGS_ROW` for each of Home address, Downloads folder, Default zoom
+and Appearance; on the Mac only, Terminal, one for Option as Meta;
+Trust, one for its note and one for each member of the trust switch
+(`MEMBERS`); then Block lists, `SETTINGS_LISTS_ROW` for their check,
+whose time goes under its button. The page's CSS gives the same sizes.
+So the settings fit without scrolling. The window is this size on
+every screen: the Mac's, the taller, is 580 high, its title bar
+besides, and a screen with less room than that cuts its bottom off,
+since only its place is put on a screen (`settings_frame`), not its
+size. The window isn't
 resizable, as Safari's Settings isn't: its size is its content's, and a
 bigger window would only show empty ground. It has no heading inside:
 its title bar says Settings, as Safari's does. A notice (a Home address
@@ -2185,11 +2191,16 @@ pub const SETTINGS_WIDTH: u32 = 400;
 pub const SETTINGS_ROW: u32 = 44;
 pub const SETTINGS_LISTS_ROW: u32 = 56;
 pub const SETTINGS_PADDING: u32 = 8;
+pub const SETTINGS_HEADING: u32 = 28;
 
 pub fn settings_size(system: System) -> (u32, u32) {
-    let settings = if system == System::Mac { 5 } else { 4 };
-    let rows = settings + 1 + MEMBERS.len() as u32;
-    (SETTINGS_WIDTH, SETTINGS_PADDING + rows * SETTINGS_ROW + SETTINGS_LISTS_ROW + SETTINGS_PADDING)
+    let mac = system == System::Mac;
+    let general = 4;
+    let terminal = u32::from(mac);
+    let trust = 1 + MEMBERS.len() as u32;
+    let groups = 3 + terminal;
+    let rows = general + terminal + trust;
+    (SETTINGS_WIDTH, SETTINGS_PADDING + groups * SETTINGS_HEADING + rows * SETTINGS_ROW + SETTINGS_LISTS_ROW + SETTINGS_PADDING)
 }
 ```
 

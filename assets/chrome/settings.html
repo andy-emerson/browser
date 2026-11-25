@@ -7,10 +7,12 @@
 /* The Settings window (D180, D198; a window of its own, as Safari's, the
    Human, 2026-11-25): the user's settings, in a view that fills the
    window (ui.md, settings_size). The window's title bar says Settings,
-   so the page has no heading. Its sizes are ui.md's: SETTINGS_PADDING
-   above and below, each setting's row SETTINGS_ROW, the block lists'
-   SETTINGS_LISTS_ROW (the Trust section's heading and each of its
-   members a SETTINGS_ROW too), so the settings fit without scrolling; a notice
+   so the page has no heading of its own; its groups (General, Terminal,
+   Trust, Block lists) each have a small label over them. Its sizes are
+   ui.md's: SETTINGS_PADDING above and below, each group's label
+   SETTINGS_HEADING, each setting's row SETTINGS_ROW, the block lists'
+   SETTINGS_LISTS_ROW (the Trust group's note and each of its members a
+   SETTINGS_ROW too), so the settings fit without scrolling; a notice
    makes its row taller, and the page then scrolls. Greys only,
    in light and dark as the engine prefers (the Appearance setting, or
    the system's: ui.md, "The appearance"); the familiar form controls, with
@@ -34,7 +36,12 @@ main { height: 100%; overflow-y: auto; padding: 8px 12px; }
   min-height: 44px; padding: 6px 0; }
 .setting + .setting { border-top: 1px solid var(--line); }
 .setting.lists { min-height: 56px; padding: 4px 0; }
-.setting.trust-head .when { line-height: 1.25; }
+/* A group's note: a row of its own, the whole width. */
+.setting.note { grid-template-columns: minmax(0, 1fr); }
+.setting.note .when { line-height: 1.25; }
+/* A group's heading: a small label over its rows, no line above its
+   first row (SETTINGS_HEADING tall). */
+.group-head { height: 28px; padding: 12px 0 4px; color: var(--muted); font-size: 11px; font-weight: 600; line-height: 12px; }
 .name { font-weight: 600; }
 .control { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .line { display: flex; gap: 8px; align-items: center; min-width: 0; }
@@ -44,8 +51,7 @@ input[type="text"], select { height: 30px; border: 1px solid var(--field-line); 
   color: var(--text); padding: 0 8px; font: inherit; min-width: 0; }
 input[type="text"] { width: 100%; user-select: text; }
 select { align-self: flex-start; }
-input[type="checkbox"] { width: 16px; height: 16px; margin: 0; accent-color: var(--focus); }
-.check { display: flex; gap: 8px; align-items: center; }
+input[type="checkbox"] { width: 16px; height: 16px; margin: 0; accent-color: var(--focus); align-self: flex-start; }
 button { height: 28px; padding: 0 10px; border: 1px solid var(--field-line); border-radius: 7px; background: var(--field);
   color: var(--text); font: inherit; cursor: pointer; flex: none; }
 .lists button { align-self: flex-start; }
@@ -60,6 +66,11 @@ button:focus-visible, input[type="checkbox"]:focus-visible { outline: 2px solid 
 </head>
 <body>
 <main>
+  <!-- The groups (the Human, 2026-11-25): each a labelled group under a
+       small heading, its rows in the order they had, so Tab's order is
+       as it was. -->
+  <div class="group" role="group" aria-labelledby="general-head">
+  <div class="group-head" id="general-head">General</div>
   <div class="setting">
     <label class="name" for="home">Home address</label>
     <div class="control">
@@ -87,17 +98,23 @@ button:focus-visible, input[type="checkbox"]:focus-visible { outline: 2px solid 
       <option value="light">Light</option>
       <option value="dark">Dark</option></select></div>
   </div>
-  <div class="setting" id="option-row">
-    <span class="name">Terminal</span>
-    <div class="control"><label class="check" title="Off, Option types characters, as in other Mac terminals.">
-      <input id="option-as-meta" type="checkbox"> Use Option as Meta</label></div>
+  </div>
+  <!-- The Mac's only: the whole group is hidden elsewhere. -->
+  <div class="group" id="option-row" role="group" aria-labelledby="terminal-head">
+  <div class="group-head" id="terminal-head">Terminal</div>
+  <div class="setting">
+    <label class="name" for="option-as-meta">Option as Meta</label>
+    <div class="control"><input id="option-as-meta" type="checkbox"
+      title="Off, Option types characters, as in other Mac terminals."></div>
+  </div>
   </div>
   <!-- The trust switch's members (ui.md, "What the trust switch
        switches"): each follows the shield, or is fixed at its safer or
        looser form. The option values are ui.md's Link, the ids
        trust-<Member::key>. -->
-  <div class="setting trust-head">
-    <span class="name">Trust</span>
+  <div class="group" role="group" aria-labelledby="trust-head">
+  <div class="group-head" id="trust-head">Trust</div>
+  <div class="setting note">
     <span id="trust-note" class="when" data-mako-text>What the shield switches. Changing blocking or site data may reload open pages.</span>
   </div>
   <div class="setting">
@@ -123,12 +140,16 @@ button:focus-visible, input[type="checkbox"]:focus-visible { outline: 2px solid 
       <option value="always-safer">Never record</option>
       <option value="always-looser">Always record</option></select></div>
   </div>
+  </div>
+  <div class="group" role="group" aria-labelledby="lists-head">
+  <div class="group-head" id="lists-head">Block lists</div>
   <div class="setting lists">
-    <span class="name">Block lists</span>
+    <span class="name">Updates</span>
     <div class="control">
       <button id="check-lists" type="button">Check for updates now</button>
       <span id="lists-updated" class="when" data-mako-text></span>
     </div>
+  </div>
   </div>
 </main>
 <script>
