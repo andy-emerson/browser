@@ -2096,11 +2096,11 @@ and Appearance; on the Mac only, Terminal, one for Option as Meta;
 Trust, one for its note and one for each member of the trust switch
 (`MEMBERS`); then Block lists, `SETTINGS_LISTS_ROW` for their check,
 whose time goes under its button. The page's CSS gives the same sizes.
-So the settings fit without scrolling. The window stays this size on
-any screen (the Agent's choice, flagged): the Mac's, the taller, is 580
-high, its title bar besides; a screen with less room than that would
-cut its bottom off, since only its place is put on a screen
-(`settings_frame`), not its size. The window isn't
+So the settings fit without scrolling. The window is this size on
+every screen: the Mac's, the taller, is 580 high, its title bar
+besides, and a screen with less room than that cuts its bottom off,
+since only its place is put on a screen (`settings_frame`), not its
+size. The window isn't
 resizable, as Safari's Settings isn't: its size is its content's, and a
 bigger window would only show empty ground. It has no heading inside:
 its title bar says Settings, as Safari's does. A notice (a Home address

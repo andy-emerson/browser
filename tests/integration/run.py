@@ -28151,6 +28151,19 @@ GEAR_ICON = ROOT / "assets" / "chrome" / "icons" / "gear-a.svg"
 SETTINGS_SIZE = (400, 8 + 3 * 28 + 8 * 44 + 56 + 8)
 # Its groups (M6 T35): each a role=group labelled by its heading's id.
 SETTINGS_GROUPS = (("general-head", "General"), ("trust-head", "Trust"), ("lists-head", "Block lists"))
+# Which group each of the window's elements sits in on Linux (M6 T35), by
+# the id of the heading that labels it (settings-rects' `group`, its
+# nearest role=group as the page is laid out, not as its text reads).
+SETTINGS_MEMBERSHIP = {
+    "input#home": "general-head", "p#home-notice": "general-head", "span#downloads-folder": "general-head",
+    "button#choose-downloads": "general-head", "p#downloads-notice": "general-head", "select#zoom": "general-head",
+    "select#appearance": "general-head",
+    "div#option-row": "terminal-head", "div#terminal-head": "terminal-head", "input#option-as-meta": "terminal-head",
+    "div#trust-head": "trust-head", "span#trust-note": "trust-head", "select#trust-blocking": "trust-head",
+    "select#trust-site-data": "trust-head", "select#trust-history": "trust-head",
+    "div#lists-head": "lists-head", "button#check-lists": "lists-head", "span#lists-updated": "lists-head",
+    "div#general-head": "general-head",
+}
 SETTINGS_PLACE = [0, 0, *SETTINGS_SIZE]  # its page's place, in its own window
 
 
@@ -28763,6 +28776,11 @@ def scenario_settings():
     check(f"{label}: ... each above its own rows, the groups in the Human's order",
           all(isinstance(t, (int, float)) for t in tops) and tops == sorted(tops) and len(set(tops)) == len(tops),
           list(zip(order, tops)))
+    groups = {n: (items.get(n) or {}).get("group", "missing") for n in sorted(items)}
+    check(f"{label}: ... each control and line sits in its own group, as laid out (settings-rects' group)",
+          groups == SETTINGS_MEMBERSHIP,
+          {n: (g, SETTINGS_MEMBERSHIP.get(n, "unexpected")) for n, g in groups.items() if g != SETTINGS_MEMBERSHIP.get(n)}
+          or groups)
     heads = re.findall(r'<div class="group-head" id="([\w-]+)">([^<]*)</div>', page)
     check(f"{label}: ... the headings are labels, not controls, named as asked",
           [h for h in heads if h[0] != "terminal-head"] == list(SETTINGS_GROUPS)
@@ -29012,7 +29030,7 @@ def scenario_settings_controls():
        check runs for the settings (blocklist-update).
     4. Choose…: a click: the page sends it, and the folder the test hook's
        chooser answers (MAKO_TEST_FOLDER_CHOICE) is taken.
-    5. The Trust section's history list (M6 T28): a click opens it; Down
+    5. The Trust group's history list (M6 T28): a click opens it; Down
        and Return choose "Never record": the page sends it, and it is
        taken and saved.
     6. Appearance (M6 T34): a click opens its list; Down and Return
@@ -29136,7 +29154,7 @@ def scenario_settings_controls():
           bool(s.get("check")) and bool(s.get("round")))
     check(f"{label}: Choose… clicked: the page sends it, and the chooser's folder is taken",
           bool(s.get("choose")) and bool(s.get("chosen")))
-    check(f"{label}: the history's list in the Trust section, its next choice taken: the page sends it, and the "
+    check(f"{label}: the history's list in the Trust group, its next choice taken: the page sends it, and the "
           "history is fixed at never recording and saved",
           s.get("trust focused") is True and bool(s.get("trust")) and bool(s.get("trust state"))
           and bool(s.get("trust saved")), s.get("trust") and s["trust"]["detail"])
@@ -29206,7 +29224,7 @@ def scenario_settings_lists():
 # The trust switch is a master switch (the Human's principle, 2026-11-25;
 # ui.md, "What the trust switch switches"): its members (blocking, site
 # data, history) each take their safer form untrusted and their looser one
-# trusted, unless the Settings window's Trust section fixes them
+# trusted, unless the Settings window's Trust group fixes them
 # ("always-safer", "always-looser"; "follow-trust" by default). The
 # settings step's Trust message is the page's {type: "trust", member,
 # link}, logged as settings-message "Trust { member: <Member>, link:
@@ -29225,7 +29243,7 @@ def trust_step(st, member, link):
     t = st.send("settings", {"type": "trust", "member": member, "link": link})
     want = f"Trust {{ member: {TRUST_VARIANTS[member]}, link: {TRUST_VARIANTS[link]} }}"
     return logged(lambda e: e["event"] == "settings-message" and e["detail"]["message"] == want,
-                  f"the Trust section's {member} set to {link}", after=t)
+                  f"the Trust group's {member} set to {link}", after=t)
 
 
 def trust_links(after, what):
@@ -29271,12 +29289,12 @@ def shield_after(after, pred, what):
 
 
 def scenario_trust_settings():
-    """M6 T28: the Settings window's Trust section, its file and when a
+    """M6 T28: the Settings window's Trust group, its file and when a
     change ends the pages.
 
     Run 1, rows e2 (e1, /seen?at=tsa), a settings.toml of before the
     members (version 1, a zoom only): read with no damage, every member
-    following the switch, in the window's state; the page's Trust section
+    following the switch, in the window's state; the page's Trust group
     has a list for each member and its note, inside the window. Untrusted:
     history set to never record: saved in [trust], and nothing ends (it
     applies live); site data fixed safer: nothing ends either (untrusted,
@@ -29309,7 +29327,7 @@ def scenario_trust_settings():
         if not (sel and finished(url, sel["t"])):
             return
         t = time.time()
-        s["open"] = settings_by_key("for the Trust section")
+        s["open"] = settings_by_key("for the Trust group")
         s["first"] = s["open"] and settings_state(t, lambda d: d.get("open") is True, "the window's first state")
         s["items"] = s["open"] and settings_items(st, "trust")
         s["shield before"] = shield_words(st, "the shield, every member following")
@@ -29357,7 +29375,7 @@ def scenario_trust_settings():
           first.get("trust"))
     for n, ok, r in inside_all(s.get("items"), ("span#trust-note", "select#trust-blocking", "select#trust-site-data",
                                                 "select#trust-history"), SETTINGS_PLACE):
-        check(f"{label}: the Trust section has {n}, shown, inside the window", ok, r)
+        check(f"{label}: the Trust group has {n}, shown, inside the window", ok, r)
     note = ((s.get("items") or {}).get("span#trust-note") or {}).get("text") or ""
     check(f"{label}: ... its note says a change to blocking or site data may reload open pages",
           "blocking or site data may reload open pages" in note, note)

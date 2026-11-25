@@ -11290,7 +11290,7 @@ fn the_settings_windows_messages_are_its_own() {
 }
 ```
 
-The page's Trust section has a list for each member, `trust-<key>`,
+The page's Trust group has a list for each member, `trust-<key>`,
 naming its member as the message does, with the three settings as the
 message writes them, following the switch first, so the page can only
 send what `parse_settings` takes. The state it is sent names each member
