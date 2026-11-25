@@ -10397,6 +10397,30 @@ def pane_items(ev, label):
     return None
 
 
+def unpressed(ms):
+    """Logged pane messages `ms` of one press's action, without the press's
+    own Press (S3: the row is selected as the button goes down), which
+    comes first or not at all (none for a press on the page already focused
+    in the selected row, or off a row); a Press anywhere else is kept, so a
+    check on the rest fails. The pane-drag scenario checks the Press itself."""
+    return ms[1:] if ms and ms[0].startswith("Press") and not any(m.startswith("Press") for m in ms[1:]) else ms
+
+
+def act_message(e):
+    """Whether `e` is a pane message that acts: not the page saying it is
+    ready, nor a press's Press (S3), which comes before a release's Select
+    or a drag's drop."""
+    return e["event"] == "pane-message" and e["detail"]["message"] != "Ready" and not e["detail"]["message"].startswith("Press")
+
+
+def hook_sent(ops):
+    """The messages the pane sent in a pane-drag run's `ops`, but a press's
+    own `press` (S3: the row selected as the button goes down), which the
+    pane-drag scenario's press checks look at on their own: what a drag
+    drops, or a click sends, is the rest."""
+    return [m for o in ops for m in o.get("sent", []) if not (o.get("op") == "press" and m.get("type") == "press")]
+
+
 def pane_point(store, origin, label, name, fx=0.5, fy=0.5):
     """The screen point at (fx, fy) of element `name` in the answer `label`
     kept in `store`, with the window at `origin`; None if unknown."""
@@ -10500,17 +10524,26 @@ def scenario_pane_ui():
             hit = logged(lambda e: e["event"] == "pane-rects" and e["detail"]["label"] == label,
                          f"the pane's answer {label}", after=t)
             seen["rects"][label] = pane_items([hit], label) if hit else None
+            seen.setdefault("current", {})[label] = {i.get("mako"): i.get("current") for i in hit["detail"]["items"]
+                                                     if isinstance(i, dict)} if hit else None
             return seen["rects"][label]
 
         def at(label, name, fx=0.5, fy=0.5):
             return pane_point(seen["rects"], bo, label, name, fx, fy)
 
-        def hover(where, label, name, shown):
+        def hover(where, label, name, shown, still=False):
             # The pane's answer `label` once the pane has redrawn after the
             # mouse moved `where`: asked again after each later redrawing
             # until `name` is `shown` (or hidden), since a redrawing of the
             # pane's last change may come first. If it never is, the pane
-            # stops redrawing and the wait fails, naming it.
+            # stops redrawing and the wait fails, naming it. `still`: the
+            # move draws nothing new (on or off the selected row, which
+            # draws no hover), so the pane is asked once after it; its
+            # answer comes after the move's events.
+            if still:
+                xdo("mousemove", *where)
+                rects(label)
+                return
             XCONN.drain()
             since = XCONN.drawn_count
             xdo("mousemove", *where)
@@ -10521,7 +10554,7 @@ def scenario_pane_ui():
                     return
 
         def done(name, t):
-            msg = logged(lambda e: e["event"] == "pane-message", f"the pane's message for {name}", after=t)
+            msg = logged(act_message, f"the pane's message for {name}", after=t)
             return msg and logged(lambda e: e["event"] == "pane", f"the pane's state after {name}", after=msg["t"])
 
         # Each action "sends nothing else" until the next one: the next
@@ -10568,12 +10601,13 @@ def scenario_pane_ui():
         drag_from(at("pair-left", "pill e7"), at("pair-left", "row e4", 0.2), "pair-left")
         rects("paired")
         screenshot("t10-paired")
-        # Off the pane first (the drop left the pointer on row e4, so a hover
-        # of e3 there might draw nothing new to wait for).
-        hover(["--window", wid, "700", "600"], "off-paired", "close e3", True)
+        # Off the pane, then onto e3. Row e4 is selected (the press on e7
+        # selected e7's row, S3, and e7 then joined e4), and a selected row
+        # draws no hover, so neither move draws anything to wait for.
+        hover(["--window", wid, "700", "600"], "off-paired", "close e3", True, still=True)
         p = at("paired", "pill e3")
         if p:
-            hover(list(map(str, p)), "hover-e3", "close e3", True)
+            hover(list(map(str, p)), "hover-e3", "close e3", True, still=True)
         click(at("hover-e3", "close e3"), "close")
         rects("move")
         drag_from(at("move", "grip e4"), at("move", "row e2", 0.5, 0.2), "move")
@@ -10643,6 +10677,11 @@ def scenario_pane_ui():
     check("pane ui: control: the pairs e2 and e4 are shown, two pills each",
           bool(paired) and all(shown_in_pane(paired, f"pill {p}") for p in ("e1", "e5", "e7", "e3")),
           sorted(u for u in paired or {} if u and u.startswith("pill ")))
+    cur = (seen.get("current") or {}).get("off-paired") or {}
+    check("pane ui: control: e4 is the selected row when the pointer leaves the pane after the pairs (the press on e7 "
+          "selected it, S3), so the hovers there draw nothing and aren't waited for",
+          cur.get("row e4") == "page" and [k for k, v in cur.items() if k and k.startswith("row ") and v == "page"] == ["row e4"],
+          {k: v for k, v in cur.items() if k and k.startswith("row ")})
     check("pane ui: a pair has no unpair button (D179)",
           bool(paired) and not any(u and u.startswith("unpair ") for u in paired), sorted(u for u in paired or {} if u and "unpair" in u))
 
@@ -10667,8 +10706,8 @@ def scenario_pane_ui():
         b = next((times[n] for n in order[i + 1:] if n in times), None)
         # New is the bar's (M5 T13): its message is the bar's, and the pane sends none.
         source = "chrome-message" if name == "new" else "pane-message"
-        got = [e["detail"]["message"] for e in ev if e["event"] == source and a is not None
-               and e["t"] >= a and (b is None or e["t"] < b)]
+        got = unpressed([e["detail"]["message"] for e in ev if e["event"] == source and a is not None
+                         and e["t"] >= a and (b is None or e["t"] < b)])
         check(f"pane ui: {name} sends {msg}", msg in got, got)
         check(f"pane ui: {name} sends nothing else", a is not None and got == [msg], got)
         if name == "new":
@@ -10777,7 +10816,7 @@ def scenario_pane_ui_refresh():
 
         def user_msg(after, what):
             # The pane's next message from the user's drag (not the scripted move).
-            return logged(lambda e: e["event"] == "pane-message" and e["detail"]["message"] != "Ready"
+            return logged(lambda e: act_message(e)
                           and not e["detail"]["message"].startswith('Move { row: "e2"'), what, after=after)
 
         # A, once e2's page runs (its title changing).
@@ -10872,9 +10911,9 @@ def scenario_pane_ui_refresh():
     R, T = seen["rects"], seen["t"]
 
     def user_msgs(a, b):
-        return [e["detail"]["message"] for e in ev if e["event"] == "pane-message" and a is not None
-                and e["t"] >= a and (b is None or e["t"] < b) and e["detail"]["message"] != "Ready"
-                and not e["detail"]["message"].startswith('Move { row: "e2"')]
+        return unpressed([e["detail"]["message"] for e in ev if e["event"] == "pane-message" and a is not None
+                          and e["t"] >= a and (b is None or e["t"] < b) and e["detail"]["message"] != "Ready"
+                          and not e["detail"]["message"].startswith('Move { row: "e2"')])
 
     def marker(label):
         return bool(preview_shown(R.get(label)))
@@ -11027,8 +11066,7 @@ def scenario_pane_folders():
         if g and dst:
             seen["t"]["c"] = time.time()
             pane_drag_real(*g, *dst)
-            msg = logged(lambda e: e["event"] == "pane-message" and e["detail"]["message"] != "Ready",
-                         "the pane's message for drag C", after=seen["t"]["c"])
+            msg = logged(act_message, "the pane's message for drag C", after=seen["t"]["c"])
             if msg:
                 logged(lambda e: e["event"] == "pane", "the pane's state after drag C", after=msg["t"])
         # D.
@@ -11054,8 +11092,8 @@ def scenario_pane_folders():
     R, T = seen["rects"], seen["t"]
 
     def msgs(a, b):
-        return [e["detail"]["message"] for e in ev if e["event"] == "pane-message" and a is not None
-                and e["t"] >= a and (b is None or e["t"] < b) and e["detail"]["message"] != "Ready"]
+        return unpressed([e["detail"]["message"] for e in ev if e["event"] == "pane-message" and a is not None
+                          and e["t"] >= a and (b is None or e["t"] < b) and e["detail"]["message"] != "Ready"])
 
     def order(detail):
         return [r[0] for r in pane_shape(detail)] if detail else None
@@ -11348,11 +11386,14 @@ def scenario_pane_sections():
         FIXES = {
             "rename-redraw": {"ops": [["focus", on("head e20", 0.6)], ["key", "F2"], ["type", "Pl"], ["update", state],
                                       ["type", "ay"], ["key", "Enter"]]},
-            "held-lost": {"ops": [["press", on("pill e1")], ["update", variant(renamed)], ["lose", on("pill e1")]]},
-            "held-blur": {"ops": [["press", on("pill e1")], ["update", variant(renamed)], ["blur"]]},
+            # A press on a section's ✕ holds the state for its click (a
+            # press on a row doesn't: it selects at once, S3).
+            "held-lost": {"ops": [["press", on("delete e20")], ["update", variant(renamed)], ["lose", on("delete e20")]]},
+            "held-blur": {"ops": [["press", on("delete e20")], ["update", variant(renamed)], ["blur"]]},
             "double-stale": {"ops": [["click", on("name e20", 0.3)], ["press", on("name e20", 0.3)], ["update", variant(collapse_work)],
                                      ["release", on("name e20", 0.3)]]},
-            "edit-held": {"ops": [["press", on("pill e1")], ["edit", "e99"], ["update", variant(with_new)], ["lose", on("pill e1")]]},
+            "edit-held": {"ops": [["press", on("delete e20")], ["edit", "e99"], ["update", variant(with_new)],
+                                  ["lose", on("delete e20")]]},
             "strip": {"ops": [["focus", on("head e20", 0.6)], ["key", "F2"], ["type", "a\tb\n"], ["key", "Enter"]]},
             "click-away": {"ops": [["focus", on("head e20", 0.6)], ["key", "F2"], ["type", "Zed"], ["press", on("grip e2")],
                                    ["release", on("grip e2")]]},
@@ -11388,7 +11429,7 @@ def scenario_pane_sections():
             return settled(rects, label, p, ok, mark, lambda since: drawn_after(PANE_AREA, f"the pane redrawn for {label}", since))
 
         def message_after(t, what):
-            msg = logged(lambda e: e["event"] == "pane-message" and e["detail"]["message"] != "Ready", what, after=t)
+            msg = logged(act_message, what, after=t)
             if msg:
                 logged(lambda e: e["event"] == "pane", f"the pane's state after {what}", after=msg["t"])
             return msg
@@ -11505,7 +11546,7 @@ def scenario_pane_sections():
         return ops[i]["rows"] if ops else None
 
     def run_sent(name):
-        return [m for o in (D.get(name) or {}).get("ops") or [] for m in o.get("sent", [])]
+        return hook_sent((D.get(name) or {}).get("ops") or [])
 
     def found(name):
         return any(o.get("found") for o in (D.get(name) or {}).get("ops") or [])
@@ -11871,8 +11912,7 @@ def scenario_rows_drops():
             pane_release(began)
             seen["t"][name + "-up"] = time.time()
             msg = None if name == "lone" else logged(
-                lambda e: e["event"] == "pane-message" and e["detail"]["message"] != "Ready",
-                f"the pane's message for {name}", after=seen["t"][name])
+                act_message, f"the pane's message for {name}", after=seen["t"][name])
             if msg:
                 logged(lambda e: e["event"] == "pane", f"the pane's state after {name}", after=msg["t"])
             rects(f"{name}-after")
@@ -11936,8 +11976,8 @@ def scenario_rows_drops():
 
     def msgs(name):
         a, b = window(name)
-        return [e["detail"]["message"] for e in ev if e["event"] == "pane-message" and a is not None
-                and e["t"] >= a and (b is None or e["t"] < b) and e["detail"]["message"] != "Ready"]
+        return unpressed([e["detail"]["message"] for e in ev if e["event"] == "pane-message" and a is not None
+                          and e["t"] >= a and (b is None or e["t"] < b) and e["detail"]["message"] != "Ready"])
 
     def rows_after(name):
         a, b = window(name)
@@ -12192,9 +12232,10 @@ def scenario_drop_preview():
                               and e["t"] >= T["busy"] for e in ev), T.get("busy"))
     check("drop preview, busy: while the drop is unanswered, the list is marked busy (aria-busy)",
           busy_of("busy-held") == "true", busy_of("busy-held"))
-    tried = [e["detail"]["message"] for e in ev if e["event"] == "pane-message" and "busy-try" in T
-             and e["t"] >= T["busy-try"] and e["detail"]["message"] != "Ready"]
-    check("drop preview, busy: a drag of e11 tried before the answer doesn't start: nothing is sent", "busy-try" in T
+    tried = unpressed([e["detail"]["message"] for e in ev if e["event"] == "pane-message" and "busy-try" in T
+                       and e["t"] >= T["busy-try"] and e["detail"]["message"] != "Ready"])
+    check("drop preview, busy: a drag of e11 tried before the answer doesn't start: nothing is sent (but its press's "
+          "Press, S3: the press still selects)", "busy-try" in T
           and tried == [], tried)
     final = pane_rows(last_pane(ev, 0))
     check("drop preview, busy: once the answer comes, e1 is in a new last row, e11 still in e2, and the list isn't busy",
@@ -12291,8 +12332,7 @@ def held_drops(label, rows, drops, held_ok=None, tail=None):
                 now = f"{name}-after"
                 rects(now)
                 continue
-            msg = logged(lambda e: e["event"] == "pane-message" and e["detail"]["message"] != "Ready",
-                         f"the pane's message for {name}", after=seen["t"][name])
+            msg = logged(act_message, f"the pane's message for {name}", after=seen["t"][name])
             if msg:
                 logged(lambda e: e["event"] == "pane", f"the pane's state after {name}", after=msg["t"])
             now = f"{name}-after"
@@ -12309,9 +12349,9 @@ def held_drops(label, rows, drops, held_ok=None, tail=None):
     for i, name in enumerate(steps):
         a = seen["t"].get(name)
         b = seen["t"].get(steps[i + 1]) if i + 1 < len(steps) else seen["t"].get("tail")
-        seen["msgs"][name] = [e["detail"]["message"] for e in ev if e["event"] == "pane-message" and e["t"] >= a
-                              and (b is None or e["t"] < b) and e["detail"]["message"] != "Ready"
-                              and not e["detail"]["message"].startswith("Select")]
+        seen["msgs"][name] = unpressed([e["detail"]["message"] for e in ev if e["event"] == "pane-message" and e["t"] >= a
+                                        and (b is None or e["t"] < b) and e["detail"]["message"] != "Ready"
+                                        and not e["detail"]["message"].startswith("Select")])
     return ev, seen
 
 
@@ -12804,6 +12844,36 @@ def scenario_pane_drag():
             {"ops": [["press", on("pill e9", 0.4)], ["glide", {"from": "here", "dx": 0, "dy": 40}, 10], ["cancel"],
                      ["key-click", on("close e11")]]}])
         pane0 = last_pane(events(CURRENT.get("log")), 0) or {}
+        # Presses (S3): a press alone, the button still down, selects; the
+        # release then sends select. `chosen` is Rust's state with e8
+        # selected, e9 focused (what Rust answers a press on e9 with).
+        chosen = json.loads(json.dumps(pane0))
+        for r in chosen.get("rows", []):
+            r["selected"] = r.get("id") == "e8"
+            for pg in r.get("pages") or []:
+                pg["active"] = pg.get("id") == "e9"
+        # The same with e11 focused in e8.
+        chosen11 = json.loads(json.dumps(chosen))
+        for r in chosen11.get("rows", []):
+            for pg in r.get("pages") or []:
+                pg["active"] = pg.get("id") == "e11"
+        seen["presses"] = pane_drag(st, "presses", [
+            {"ops": [["press", on("pill e9", 0.4)], ["update", chosen], ["release", "here"]]},
+            {"ops": [["press", on("grip e8")], ["release", "here"]]},
+            {"ops": [["press", on("row e8", 0.5, 0.97)], ["release", "here"]]},
+            {"ops": [["press", on("close e11")], ["release", "here"]]},
+            {"ops": [["press", on("pill e9", 0.4)], ["update", chosen], ["glide", {"from": "here", "dx": 0, "dy": 40}, 10],
+                     ["release", "here"]]},
+            # A release lost: the pointer moves on with the button up (no
+            # release, no click comes here).
+            {"ops": [["press", on("pill e9", 0.4)], ["lose", "here"], ["lose", {"from": "here", "dx": 0, "dy": 30}]]},
+            {"ops": [["update", chosen], ["press", on("pill e9", 0.4)], ["release", "here"]]},
+            {"ops": [["update", chosen], ["press", on("pill e11", 0.4)], ["release", "here"]]},
+            {"ops": [["update", chosen11], ["press", on("grip e8")], ["release", "here"]]},
+            {"ops": [["update", chosen11], ["press", on("row e8", 0.5, 0.97)], ["release", "here"]]},
+            {"ops": [["el-click", on("pill e9", 0.4)]]},
+            {"ops": [["el-click", on("row e8", 0.5, 0.97)]]},
+            {"ops": [["el-click", on("close e11")]]}])
         seen["changed"] = pane_drag(st, "changed", [
             {"ops": seek_ops(src, first, step, 80, want, [["update", rows_now(pane0, shape)], ["move", "here"],
                                                           ["release", "here", "drawn"]])}
@@ -12908,8 +12978,7 @@ def scenario_pane_drag():
             REAL["t"][name + "-up"] = time.time()
             xdo("mouseup", "1")
             if want != layout_of(r0) and end is None and off is None:
-                m = logged(lambda e: e["event"] == "pane-message" and e["detail"]["message"] != "Ready",
-                           f"the pane's message for {name}", after=REAL["t"][name])
+                m = logged(act_message, f"the pane's message for {name}", after=REAL["t"][name])
                 if m:
                     logged(lambda e: e["event"] == "pane", f"the pane's state after {name}", after=m["t"])
             else:
@@ -12932,6 +13001,33 @@ def scenario_pane_drag():
         held("outside", "pill e13", [(0, 40)], [rows[1], "e10:*e13"] + rows[2:], off=(700, 400))
         # Off the pane, held, and back: the pane holds the pointer's capture.
         held("return", "pill e13", [(500, 0), (-500, 40)], [rows[1], "e10:*e13"] + rows[2:])
+        # A press alone (S3): e3's pill pressed and held, e4 not selected.
+        # Before the release: Rust has the press, the pane draws e4
+        # selected, and the keyboard is still the pane's; after it: the
+        # release's select, and the keyboard is e3's.
+        p = pane_point(R, bo, "return-after", "pill e3")
+        if p:
+            P = REAL.setdefault("press", {})
+            P["t"] = REAL["t"]["press"] = time.time()
+            xdo("mousemove", *map(str, p))
+            xdo("mousedown", "1")
+            P["press"] = logged(lambda e: e["event"] == "pane-message" and e["detail"]["message"].startswith("Press"),
+                                "the press's message", after=P["t"])
+            P["drawn"] = wait_until(lambda: (lambda h: h and any(i.get("mako") == "row e4" and i.get("current") == "page"
+                                                                 for i in h["detail"]["items"]) or None)(
+                logged(lambda e: e["event"] == "pane-rects" and e["detail"]["label"] == "press-held", "the pane held",
+                       after=st.send("pane-rects", "press-held"))), "the pane to draw e4 selected, held")
+            P["held"] = focus_probe(st, "press-held")
+            P["sent"] = [e["detail"]["message"] for e in events(CURRENT.get("log")) if e["event"] == "pane-message"
+                         and e["t"] >= P["t"] and e["detail"]["message"] != "Ready"]
+            P["up"] = time.time()
+            xdo("mouseup", "1")
+            P["select"] = logged(lambda e: e["event"] == "pane-message" and e["detail"]["message"].startswith("Select"),
+                                 "the release's select", after=P["up"])
+            if P["select"]:
+                logged(lambda e: e["event"] == "focus" and e["detail"].get("page") == "e3", "the focus on e3", after=P["up"])
+            P["released"] = focus_probe(st, "press-released")
+            rects("press-after")
         REAL["t"]["click"] = time.time()
         p = pane_point(R, bo, "return-after", "pill e9", 0.4)
         if p:
@@ -12944,7 +13040,8 @@ def scenario_pane_drag():
 
     def runs(name):
         return ((seen.get(name) or {}).get("runs") or []) if isinstance(seen.get(name), dict) else []
-    for name in ("rule", "rest", "gutter", "joins", "sweeps", "releases", "ends", "blur", "clicks", "changed", "sent", "refused", "live"):
+    for name in ("rule", "rest", "gutter", "joins", "sweeps", "releases", "ends", "blur", "clicks", "presses", "changed", "sent",
+                 "refused", "live"):
         a = seen.get(name)
         check(f"pane drag: control: the step answered ({name})", bool(runs(name)) and "error" not in a,
               a.get("error") if isinstance(a, dict) else "no answer")
@@ -13165,8 +13262,8 @@ def scenario_pane_drag():
     for (name, rows, msg), r in zip(cases, rr + [None] * (len(cases) - len(rr))):
         ops = (r or {}).get("ops") or []
         sought = ops[2] if len(ops) > 2 else {}
-        sent = [m for o in ops for m in o.get("sent", [])]
-        seqs = [s for o in ops for s in o.get("seq", [])]
+        sent = hook_sent(ops)
+        seqs = [s for o in ops if o.get("op") != "press" for s in o.get("seq", [])]
         check(f"pane drag, release, {name}, shown {' / '.join(rows)}: sends {msg or 'nothing'}",
               sought.get("found") is True and sent == ([msg] if msg else [])
               and (not msg or (len(seqs) == 1 and isinstance(seqs[0], int))), (sought.get("found"), sought.get("rows"), sent, seqs))
@@ -13179,7 +13276,7 @@ def scenario_pane_drag():
     # Ending without a drop.
     for (how, _), r in zip(ENDS, runs("ends") or [None] * len(ENDS)):
         ops = (r or {}).get("ops") or []
-        sent = [m for o in ops for m in o.get("sent", [])]
+        sent = hook_sent(ops)
         moved = ops[1].get("rows") if len(ops) > 1 else None
         ended = ops[2] if len(ops) > 2 else {}
         check(f"pane drag, ended by {how}: control: the drag showed e9 in a new row below e8",
@@ -13192,7 +13289,7 @@ def scenario_pane_drag():
     check("pane drag, the window's blur: the drag goes on (e9 still in a new row below e8, the copy shown), "
           "and released, it sends MoveOutTo { e9, at 3 }",
           len(bo_) == 4 and bo_[2].get("rows") == ["e2:e1", E4, "e8:e11", "new:*e9", "e10:e13"] and bo_[2].get("copy") is not None
-          and [m for o in bo_ for m in o.get("sent", [])] == [move_out("e9", 3)],
+          and hook_sent(bo_) == [move_out("e9", 3)],
           [(o.get("rows"), o.get("sent")) for o in bo_])
 
     # Clicks.
@@ -13205,13 +13302,57 @@ def scenario_pane_drag():
                                       ("a drag ended with no release's click doesn't eat a later click made with the keyboard",
                                        [{"type": "close", "page": "e11"}])]):
         ops = (cl[i] if i < len(cl) else {}).get("ops") or []
-        sent = [m for o in ops for m in o.get("sent", [])]
+        sent = hook_sent(ops)
         check(f"pane drag, clicks: {name}", sent == want, sent)
+
+    # Presses (S3): what each op sent, op by op.
+    pr = runs("presses")
+
+    def by_op(i):
+        return [o.get("sent") for o in ((pr[i] if i < len(pr) else {}).get("ops") or [])]
+
+    def press_(row, page=None):
+        return {"type": "press", "row": row, **({"page": page} if page else {})}
+
+    def select_(row, page=None):
+        return {"type": "select", "row": row, **({"page": page} if page else {})}
+    p0 = (pr[0].get("ops") or []) if pr else []
+    check("pane drag, presses: the button down on e9 (e8 not selected) sends Press { e8, e9 } before any release; "
+          "the release sends Select { e8, e9 }", by_op(0) == [[press_("e8", "e9")], [], [select_("e8", "e9")]], by_op(0))
+    check("pane drag, presses: ... Rust's answer, given with the button still down, is drawn at once: e8 selected",
+          len(p0) == 3 and p0[0].get("selected") == [] and p0[1].get("selected") == ["row e8"], [o.get("selected") for o in p0])
+    check("pane drag, presses: the button down on e8's grip sends Press { e8 }; the release Select { e8 }",
+          by_op(1) == [[press_("e8")], [select_("e8")]], by_op(1))
+    check("pane drag, presses: the button down on e8 beside its pills sends Press { e8 }; the release Select { e8 }",
+          by_op(2) == [[press_("e8")], [select_("e8")]], by_op(2))
+    check("pane drag, presses: the button down on e11's close button sends nothing; its click closes e11",
+          by_op(3) == [[], [{"type": "close", "page": "e11"}]], by_op(3))
+    p4 = (pr[4].get("ops") or []) if len(pr) > 4 else []
+    check("pane drag, presses: a press that becomes a drag sends Press, its answer drawn mid-press, and the drag, from "
+          "the rows drawn then, drags e9 out to a new row below e8 and sends only MoveOutTo { e9, at 3 } at the release",
+          by_op(4) == [[press_("e8", "e9")], [], [], [move_out("e9", 3)]] and len(p4) == 4
+          and p4[2].get("rows") == ["e2:e1", E4, "e8:e11", "new:*e9", "e10:e13"] and p4[2].get("copy") is not None,
+          (by_op(4), [o.get("rows") for o in p4]))
+    check("pane drag, presses: a press whose release was lost (moves with the button up) sends no select later",
+          by_op(5) == [[press_("e8", "e9")], [], []], by_op(5))
+    check("pane drag, presses: the button down on the page focused in the selected row sends nothing; the release "
+          "Select { e8, e9 } (the keyboard back to e9, as a click's)", by_op(6) == [[], [], [select_("e8", "e9")]], by_op(6))
+    check("pane drag, presses: ... on the selected row's other page, Press { e8, e11 }, then Select { e8, e11 }",
+          by_op(7) == [[], [press_("e8", "e11")], [select_("e8", "e11")]], by_op(7))
+    check("pane drag, presses: the button down on the selected row's grip (e11 focused in it) sends nothing; the release "
+          "Select { e8, e11 }: the focused page stays, not the row's first",
+          by_op(8) == [[], [], [select_("e8", "e11")]], by_op(8))
+    check("pane drag, presses: ... and so beside its pills", by_op(9) == [[], [], [select_("e8", "e11")]], by_op(9))
+    check("pane drag, presses: a click with no pointer (el.click(), as an assistive tool's) on e9's pill selects: "
+          "Select { e8, e9 }, once", by_op(10) == [[select_("e8", "e9")]], by_op(10))
+    check("pane drag, presses: ... beside e8's pills: Select { e8 }", by_op(11) == [[select_("e8")]], by_op(11))
+    check("pane drag, presses: ... on e11's close button: Close { e11 }, no select",
+          by_op(12) == [[{"type": "close", "page": "e11"}]], by_op(12))
 
     # Rows changed during the drag.
     for (name, _, _, _, want_rows, shape, want), r in zip(CHANGED, runs("changed") or [None] * len(CHANGED)):
         ops = (r or {}).get("ops") or []
-        sent = [m for o in ops for m in o.get("sent", [])]
+        sent = hook_sent(ops)
         sought = ops[2] if len(ops) > 2 else {}
         upd = ops[3] if len(ops) > 3 else {}
         check(f"pane drag, rows changed mid-drag: {name}: the drop shown ({' / '.join(want_rows)}) stays shown; released, it sends "
@@ -13253,7 +13394,7 @@ def scenario_pane_drag():
 
     # Live.
     lr = (runs("live") or [{}])[0].get("ops") or []
-    sent = [m for o in lr for m in o.get("sent", [])]
+    sent = hook_sent(lr)
     check("pane drag, live: the update given mid-drag isn't drawn: the placeholder stays where it was",
           len(lr) == 6 and lr[3]["rows"] == lr[2]["rows"] == S2, [o.get("rows") for o in lr[2:4]])
     check("pane drag, live: released, it sends exactly what it showed: MovePage { e1, e8, 1 }",
@@ -13287,7 +13428,8 @@ def scenario_pane_drag():
         check(f"pane drag, real mouse, {name}: held, the pane showed the drop ({' / '.join((REAL.get('layout') or {}).get(name) or [])}), "
               "with the copy", bool((REAL.get("held") or {}).get(name)) and (REAL.get("copy") or {}).get(name) is True,
               ((REAL.get("layout") or {}).get(name), (REAL.get("copy") or {}).get(name)))
-        check(f"pane drag, real mouse, {name}: released, it sends {want}", msgs(name) == [want], msgs(name))
+        check(f"pane drag, real mouse, {name}: released, it sends {want} (after the press's Press, if its page wasn't "
+              "the one focused in the selected row, S3)", unpressed(msgs(name)) == [want], msgs(name))
         after = layout_of(REAL.get("rects", {}).get(f"{name}-after"))
         shown = [x.replace("*", "").replace("new:", "") for x in (REAL.get("layout") or {}).get(name) or []]
         check(f"pane drag, real mouse, {name}: ... and the pane then draws the rows as shown",
@@ -13298,9 +13440,22 @@ def scenario_pane_drag():
         check(f"pane drag, real mouse, {name}: held, the pane showed e13 moved", bool((REAL.get("held") or {}).get(name)),
               (REAL.get("layout") or {}).get(name))
         check(f"pane drag, real mouse, {name}: ... ended {'by Escape' if name == 'escape' else 'by a release outside the pane'}, "
-              "nothing is sent and the rows are as they were", msgs(name) == [] and bool(before) and after == before
+              "nothing is sent (but the press's Press, if any) and the rows are as they were",
+              unpressed(msgs(name)) == [] and bool(before) and after == before
               and not any(k and k.startswith(("placeholder", "copy")) for k in REAL.get("rects", {}).get(f"{name}-after") or {}),
               (msgs(name), before, after))
+    P = REAL.get("press") or {}
+    check("pane drag, real mouse, press: the button down on e3's pill (e4 not selected) sends Press { e4, e3 }, and "
+          "nothing more before the release", (P.get("sent") or [None])[:1] == ['Press { row: "e4", page: Some("e3") }']
+          and len(P.get("sent") or []) == 1, P.get("sent"))
+    check("pane drag, real mouse, press: ... with the button still down the pane draws e4 selected",
+          bool(P.get("drawn")), P.get("drawn"))
+    check("pane drag, real mouse, press: ... and the keyboard is still the pane's (so Escape would reach a drag)",
+          (P.get("held") or {}).get("keyboard") == "pane", (P.get("held") or {}).get("keyboard"))
+    check("pane drag, real mouse, press: released, it sends Select { e4, e3 }, and the keyboard is e3's, as a click's was",
+          bool(P.get("select")) and P["select"]["detail"]["message"] == 'Select { row: "e4", page: Some("e3") }'
+          and keyboard_only(P.get("released"), "e3"),
+          ((P.get("select") or {}).get("detail"), P.get("released")))
     check("pane drag, real mouse: a click on e9 selects its row, on e9", bool(REAL.get("click"))
           and REAL["click"]["detail"]["message"] == 'Select { row: "e8", page: Some("e9") }',
           (REAL.get("click") or {}).get("detail"))

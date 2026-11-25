@@ -501,6 +501,38 @@ fn a_pills_click_makes_its_page_the_active_viewer() {
 }
 ```
 
+### A press and its release (S3)
+
+The pane's press and the select of its release name the same row and
+page (`choose`): the press changes the selection, and the release finds
+it so already (`Same`), so main applies it once (`main.md`, "Messages
+from the pane"). A row named without a page focuses its first page; an
+unknown row, or a page not in the row named, is `Unknown` and changes
+nothing. This fails if `choose` calls a selection that changes nothing
+a change (main would save and redraw twice for one click), or one that
+changes the row or the focused page the same.
+
+```rust
+#[test]
+fn choose_says_whether_the_selection_changed() {
+    let mut n = three();
+    assert!(n.select("t1"));
+    assert_eq!(n.choose("t1", Some("a2")), Chosen::Changed, "the focus moves in the row");
+    assert_eq!(n.choose("t1", Some("a2")), Chosen::Same, "the release after it");
+    assert_eq!((focus(&n), focused(&n).as_deref()), (1, Some("a2")));
+    assert_eq!(n.choose("t3", Some("c2")), Chosen::Changed, "another row");
+    assert_eq!(n.choose("t3", Some("c2")), Chosen::Same);
+    assert_eq!(n.choose("t3", None), Chosen::Changed, "the row alone: its first page");
+    assert_eq!((n.selected(), focus(&n)), (Some("t3"), 0));
+    assert_eq!(n.choose("t3", None), Chosen::Same);
+    let before = snap(&n);
+    for (row, page) in [("nope", None), ("t1", Some("c2")), ("t3", Some("nope")), ("nope", Some("a1"))] {
+        assert_eq!(n.choose(row, page), Chosen::Unknown, "{row} {page:?}");
+        assert_eq!(snap(&n), before, "{row} {page:?} changes nothing");
+    }
+}
+```
+
 ### New
 
 New makes a launcher (D118) in a new single row after the last top-level row
@@ -3831,6 +3863,11 @@ fn each_pane_message_parses() {
         parse_pane(r#"{"type":"select","row":"e2","page":"e3"}"#),
         Some(PaneMessage::Select { row: "e2".into(), page: Some("e3".into()) })
     );
+    assert_eq!(parse_pane(r#"{"type":"press","row":"e2"}"#), Some(PaneMessage::Press { row: "e2".into(), page: None }));
+    assert_eq!(
+        parse_pane(r#"{"type":"press","row":"e2","page":"e3"}"#),
+        Some(PaneMessage::Press { row: "e2".into(), page: Some("e3".into()) })
+    );
     // Fields in another order are the same message.
     assert_eq!(
         parse_pane(r#"{"at":1,"row":"e2","page":"e3","type":"move-page"}"#),
@@ -3906,6 +3943,8 @@ fn every_id_field_is_checked() {
             format!(r#"{{"type":"move-out","page":{id},"to":0}}"#),
             format!(r#"{{"type":"close","page":{id}}}"#),
             format!(r#"{{"type":"select","row":"e2","page":{id}}}"#),
+            format!(r#"{{"type":"press","row":{id}}}"#),
+            format!(r#"{{"type":"press","row":"e2","page":{id}}}"#),
         ];
         for raw in &messages {
             assert_eq!(parse_pane(raw), None, "{raw}");
@@ -3917,6 +3956,8 @@ fn every_id_field_is_checked() {
     assert_eq!(parse_pane(r#"{"type":"close","page":["e1"]}"#), None);
     assert_eq!(parse_pane(r#"{"type":"move-out","page":3,"to":0}"#), None);
     assert_eq!(parse_pane(r#"{"type":"select","row":"e2","page":4}"#), None);
+    assert_eq!(parse_pane(r#"{"type":"press","row":2}"#), None);
+    assert_eq!(parse_pane(r#"{"type":"press","row":"e2","page":4}"#), None);
 }
 ```
 
@@ -3946,8 +3987,8 @@ fn a_bad_place_is_refused() {
 
 A message with a field its variant doesn't have is refused, the field-less
 `ready` included, and so is one missing a field it needs (a `select`
-may name a `page` since T1, D176, which `each_pane_message_parses`
-checks; nothing more). This
+may name a `page` since T1, D176, and so may a `press`, which
+`each_pane_message_parses` checks; nothing more). This
 fails if `deny_unknown_fields` is removed from the pane's messages, or
 `ready` is written without braces.
 
@@ -3958,6 +3999,9 @@ fn extra_or_missing_fields_are_refused() {
         r#"{"type":"ready","row":"e2"}"#,
         r#"{"type":"select","row":"e2","side":"left"}"#,
         r#"{"type":"select","row":"e2","page":"e1","at":0}"#,
+        r#"{"type":"press","row":"e2","page":"e1","at":0}"#,
+        r#"{"type":"press"}"#,
+        r#"{"type":"press","page":"e1"}"#,
         r#"{"type":"move","row":"e2","to":0,"folder":"x"}"#,
         r#"{"type":"move-page","page":"e3","row":"e2","at":0,"side":"left"}"#,
         r#"{"type":"move-page","page":"e3","row":"e2","at":0,"to":0}"#,
