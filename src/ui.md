@@ -22,8 +22,8 @@ what it means:
    (`arrange`), and turns a drag of a divider into its new place
    (`edge_at`).
 4. **The messages** from the browser's own views (the navigation bar, the
-   rows pane, the launcher, the downloads panel, the popup, the find bar,
-   the settings page and the error page) are parsed into a closed set
+   rows pane, the launcher, the downloads panel, the settings panel, the
+   popup, the find bar and the error page) are parsed into a closed set
    before main acts on them (`parse`, `parse_pane`, `parse_launcher`,
    `parse_downloads`, `parse_popup`, `parse_find`, `parse_settings`,
    `parse_error_page`). A terminal's messages are the viewer's
@@ -44,8 +44,8 @@ what it means:
    changes.
 8. **The history** is `history.toml`, where trusted visits are appended
    (`History`, D168).
-9. **The settings** are `settings.toml`, what the user set on the
-   settings page (`Settings`, `SettingsFile`, D180).
+9. **The settings** are `settings.toml`, what the user set in the
+   settings panel (`Settings`, `SettingsFile`, D180, D198).
 10. **The favorites** are `favorites.toml`, the pages the user starred
    with the bar's star, which the launcher lists (`Favorites`,
    `FavoritesFile`, M6 T16).
@@ -147,17 +147,12 @@ serde's traits.
 use serde::{Deserialize, Serialize};
 ```
 
-A page is a web page, a terminal, a launcher or the settings page. In the
-file, the kind is written in lower case.
-
-The settings page (D180, M5 part 2 T9b) is one of the browser's own pages,
-shown as a viewer in a row of its own, as Chrome and Firefox show their
-settings in a tab (Safari's Settings window isn't Mako's one-window way).
-It is never written to the file: it is kept only while open, so a
-relaunch doesn't bring it back, and a file that holds
-one anyway (written by hand) has it left out as it is read
-(`without_settings`, under "The file"). So the kind adds no format
-version: no file ever holds it.
+A page is a web page, a terminal or a launcher. In the file, the kind is
+written in lower case. Settings are not a page: they are a panel from the
+bar (D198, `main.md`, "The settings"). A file that holds a page of the
+kind `settings`, the settings page that was once shown in a row (D188),
+which no build wrote but a hand-written file may hold, is read without it
+(`without_settings`, under "The file").
 
 The launcher New opens (D118) is a kind of its own, as a terminal is, and
 nothing else is the launcher: a launcher is a page with no address, but a
@@ -177,7 +172,6 @@ pub enum Kind {
     Page,
     Terminal,
     Launcher,
-    Settings,
 }
 ```
 
@@ -816,13 +810,13 @@ impl Navigator {
 
 What home is (D169): the launcher, or an address the user set, D180's
 Home address (`Settings::home`, under "The settings"), which the settings
-page takes only once it passes the address field's checks
+panel takes only once it passes the address field's checks
 (`home_setting`). `home_address` is the one place main asks what home is,
 given the setting: the launcher while it is empty, and the address
 otherwise. An address as home is opened as one typed in the field is,
 over the active viewer, with its checks again (`main.md`, "The browser's
-commands", `go_home`): from a page, a terminal, the launcher or the
-settings page alike; New is still the launcher (D169: Home isn't New).
+commands", `go_home`): from a page, a terminal or the launcher alike;
+New is still the launcher (D169: Home isn't New).
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1334,35 +1328,6 @@ impl Navigator {
                 true
             }
             _ => false,
-        }
-    }
-}
-```
-
-`open_settings` shows the settings page (D180, T9b): the one open, if
-there is one, selected with the focus on it, wherever it is; otherwise a
-new one in a new row, as New makes a launcher's, selected and focused.
-There is only ever one, as Chrome's Settings item goes to the settings tab
-already open. It says whether anything changed: asked for while it is
-already the active viewer, nothing does.
-
-```rust
-impl Navigator {
-    pub fn open_settings(&mut self) -> bool {
-        let open = self.all().find_map(|r| {
-            let at = r.pages.iter().position(|p| p.kind == Kind::Settings)?;
-            Some((r.id.clone(), at))
-        });
-        match open {
-            Some(place) if self.selected.as_ref() == Some(&place) => false,
-            Some(place) => {
-                self.selected = Some(place);
-                true
-            }
-            None => {
-                self.push(Kind::Settings, "");
-                true
-            }
         }
     }
 }
@@ -1886,6 +1851,10 @@ An arrangement is a rectangle for every view on screen:
   `None` while it is closed. It lies over the others: it drops from the
   bar's Downloads button over the pages (and the pane), which keep their
   places (`downloads_panel`).
+- `settings`: the settings panel (D198), a trusted view of its own that
+  drops from the bar's Settings button as the downloads panel drops from
+  its own, or `None` while it is closed (`settings_panel`). It is never
+  open with the downloads panel or the popup.
 - `find`: the find bar (D139), a trusted view of its own over the top
   right of the page it finds in, or `None` while it is closed (`find_bar`,
   under "Find, zoom and printing"). The downloads panel lies over it.
@@ -1903,6 +1872,7 @@ pub struct Arrangement {
     pub pages: Vec<Rect>,
     pub dividers: Vec<Rect>,
     pub downloads: Option<Rect>,
+    pub settings: Option<Rect>,
     pub find: Option<Rect>,
     pub popup: Option<Rect>,
 }
@@ -1914,9 +1884,9 @@ content area, which takes all that remains. So the views never overlap, and
 together they cover the window exactly: the bar's height plus the area's
 height is the window's height, and the pane's width plus the area's width
 is the window's width. Then the views are placed in the area: a single page
-fills it, and a split is divided by `split_area`. The downloads panel is
-the exception, over the others, and `arrange` gives it no place: the UI's
-`layout` does, while it is open.
+fills it, and a split is divided by `split_area`. The panels are the
+exception, over the others, and `arrange` gives them no place: the UI's
+`layout` does, while one is open.
 
 A window smaller than the minimum is laid out as if it were the minimum. The
 views then extend past the window's edge and are clipped, which is better
@@ -1924,7 +1894,7 @@ than the alternative: the subtractions below would otherwise underflow, and
 the content view could be given a zero size. This relies on the minimum
 being larger than the fixed sizes it is reduced by: `MIN_HEIGHT` must exceed
 `BAR_HEIGHT`, and `MIN_WIDTH` must exceed `PANE_WIDTH` with room to spare
-for a usable page (200 pixels at the minimum width, D181).
+for a usable page (300 pixels at the minimum width, D198).
 
 ```rust
 pub fn arrange(window_width: u32, window_height: u32, pane_open: bool, content: Content) -> Arrangement {
@@ -1952,7 +1922,7 @@ fn arrange_under(bar: u32, window_width: u32, window_height: u32, pane_open: boo
     };
     let pane = pane_open.then_some(Rect { x: 0, y: bar, width: PANE_WIDTH, height: below });
     let bar = Rect { x: 0, y: 0, width, height: bar };
-    Arrangement { bar, pane, area, pages, dividers, downloads: None, find: None, popup: None }
+    Arrangement { bar, pane, area, pages, dividers, downloads: None, settings: None, find: None, popup: None }
 }
 ```
 
@@ -1991,7 +1961,9 @@ its right edge under the button's. On the Mac that is the bar's last
 control (D171), `DOWNLOADS_INSET` (the bar's own padding, the `nav` rule
 in `index.html`) from the window's right edge; on Linux the ☰ menu's
 button comes after it (D180), so the panel's edge is one button further
-in (`BUTTON_STEP`: a 34 px button and the 4 px gap before the next). Nothing else moves while it is
+in (`BUTTON_STEP`: a 34 px button and the 4 px gap before the next). The
+Settings button is left of Downloads (D198), so it moves nothing of the
+downloads panel's place. Nothing else moves while it is
 open. It is placed by the window's width alone, laid out as the minimum
 for a smaller window, like everything else; it fits below the bar at the
 minimum size, so it is never cut. Its height is fixed, not its list's:
@@ -2020,20 +1992,55 @@ of a row of three have room.
 pub const PANE_WIDTH: u32 = 300;
 ```
 
-The layout is designed for windows no smaller than 500 by 320: with the
-pane open (300 wide, D181) the content keeps at least 200 pixels. At 500
-the bar's address field is narrowest: by the bar's CSS (eight 34-pixel
-buttons, 4-pixel gaps, 8 pixels of padding each side and the field's own
-4-pixel margins) it is 172 pixels wide, 38 fewer since Home (D169) joined
-the bar, and on Linux 134, 38 fewer again for the ☰ button (D180);
-computed, not measured. Main gives
+The settings panel (D198) drops from the bar's Settings button, the
+button left of Downloads, as the downloads panel drops from its own: a
+view of its own (`assets/chrome/settings.html`), its top at the bar's
+bottom, its right edge under the Settings button's, one `BUTTON_STEP` in
+from the downloads panel's edge, `SETTINGS_WIDTH` wide. It is as tall as
+its rows (`settings_height`: `SETTINGS_TITLE` for its heading, a
+`SETTINGS_ROW` for each of Home address, Downloads folder and Default
+zoom, and on the Mac for Terminal's Option as Meta, then
+`SETTINGS_LISTS_ROW` for the block lists, whose time goes under their
+button, and `SETTINGS_PADDING` below; the page's CSS gives the same
+sizes), so the settings fit without scrolling, and so does it at the
+minimum size, below the bar: 272 px on the Mac, under the 276 px below
+the bar at the minimum height. A notice (a Home address refused, a folder
+that can't take downloads) makes its row taller, and the panel then
+scrolls inside, as the downloads list does.
+
+```rust
+pub const SETTINGS_WIDTH: u32 = 400;
+pub const SETTINGS_TITLE: u32 = 32;
+pub const SETTINGS_ROW: u32 = 44;
+pub const SETTINGS_LISTS_ROW: u32 = 56;
+pub const SETTINGS_PADDING: u32 = 8;
+
+pub fn settings_height(system: System) -> u32 {
+    let rows = if system == System::Mac { 4 } else { 3 };
+    SETTINGS_TITLE + rows * SETTINGS_ROW + SETTINGS_LISTS_ROW + SETTINGS_PADDING
+}
+
+pub fn settings_panel(system: System, window_width: u32) -> Rect {
+    let downloads = downloads_panel(system, window_width);
+    let right = downloads.x + downloads.width - BUTTON_STEP;
+    Rect { x: right - SETTINGS_WIDTH, y: BAR_HEIGHT, width: SETTINGS_WIDTH, height: settings_height(system) }
+}
+```
+
+The layout is designed for windows no smaller than 600 by 320 (D198,
+which made it 600 from D181's 500 for the Settings button): with the pane
+open (300 wide, D181) the content keeps at least 300 pixels. At 600 the
+bar's address field is narrowest: by the bar's CSS (nine 34-pixel
+buttons on the Mac, 4-pixel gaps, 8 pixels of padding each side and the
+field's own 4-pixel margins) it is 234 pixels wide, and on Linux 196, 38
+fewer for the ☰ button (D180); computed, not measured. Main gives
 the window this as its minimum size, but a minimum size is only a request
 to the window system (on X11 a hint a window manager may ignore), so
 `arrange` lays out any smaller window as described above rather than rely
 on it.
 
 ```rust
-pub const MIN_WIDTH: u32 = 500;
+pub const MIN_WIDTH: u32 = 600;
 pub const MIN_HEIGHT: u32 = 320;
 ```
 
@@ -2057,7 +2064,7 @@ pub const MIN_PAGE_WIDTH: u32 = 200;
 them: each page, then the divider after it, left to right, from where
 `page_edges` puts the pages' edges in the width they share. The pages tile
 the area with the dividers, with no pixel lost. The area always has room for
-the dividers, since the minimum width leaves at least 200 pixels beside the
+the dividers, since the minimum width leaves at least 300 pixels beside the
 pane.
 
 ```rust
@@ -2141,8 +2148,8 @@ pub fn edge_at(window_width: u32, pane_open: bool, edges: &[f64], divider: usize
 
 The browser's own interface is made of web views: the navigation bar, the
 rows pane, the launcher (D118), each terminal, the downloads panel, the
-popup (the ☰ menu, Clear Browsing Data… and Keyboard Shortcuts), the find
-bar, the settings page and the error page. These trusted views talk to
+settings panel, the popup (the ☰ menu, Clear Browsing Data… and Keyboard
+Shortcuts), the find bar and the error page. These trusted views talk to
 Rust by posting JSON strings. This section defines the messages the bar,
 the pane and the launcher may send and how they are parsed, and the first
 step every view's parser takes, the terminal's included (`viewer.md`); the
@@ -2184,7 +2191,9 @@ It may also open or close the
 downloads panel with its button (`toggle-downloads`), and close it
 (`close-downloads`), which a press anywhere in the bar but on that
 button does while it is open (D172). The panel's own controls are the
-panel's messages, below. On Linux the ☰ button opens or closes the menu
+panel's messages, below. The Settings button opens and closes the
+settings panel the same way (`toggle-settings`, `close-settings`, D198);
+its controls are its own messages too ("The settings"). On Linux the ☰ button opens or closes the menu
 (`toggle-menu`, D180), and a press anywhere else in the bar while the
 menu, or a panel it opened, is open closes it (`close-popup`). The
 menu's items are the popup's messages, below: the bar can't choose one.
@@ -2212,6 +2221,8 @@ pub enum ChromeMessage {
     ToggleTrust {},
     ToggleDownloads {},
     CloseDownloads {},
+    ToggleSettings {},
+    CloseSettings {},
     ToggleMenu {},
     ClosePopup {},
     NoticePanel { open: bool },
@@ -2538,7 +2549,7 @@ page reads (`assets/chrome/index.html`).
 - `starrable` is set when the star at the address field's right (M6 T16,
   "The favorites") applies: the active viewer is a web page whose shown
   address can be starred (`favorite_address`): not a terminal, the
-  launcher, the settings page, the empty view or an error page, nor a
+  launcher, the empty view or an error page, nor a
   `data:` or `about:` page. The star is greyed otherwise, never hidden
   (D121's rule). `starred` is set when that address is in the favorites,
   and the star is filled.
@@ -2564,7 +2575,6 @@ pub struct ChromeState {
     pub can_go_home: bool,
     pub can_reload: bool,
     pub menu_button: bool,
-    pub settings: bool,
     pub starrable: bool,
     pub starred: bool,
 }
@@ -3013,10 +3023,11 @@ bar's state are computed with:
   memory only, for as long as the page's view keeps it (`set_icon`).
 - `popup`, which of the ☰ menu, Clear Browsing Data… and Keyboard
   Shortcuts is open, if one is (D180; `open_popup`, under "The keys").
-- `settings`, what the user set on the settings page (D180, under "The
-  settings"), which main reads from `settings.toml` at launch
+- `settings`, what the user set in the settings panel (D180, D198,
+  under "The settings"), which main reads from `settings.toml` at launch
   (`start_with`) and changes there (`set_settings`); its zoom is the
-  default zoom;
+  default zoom; and `settings_open`, whether the settings panel is open
+  (`open_settings`, under "The settings in the UI");
 - `favorites`, the pages the user starred (M6 T16, under "The
   favorites"), which main reads from `favorites.toml` at launch and
   changes from the star and the launcher, and `titled`, the address each
@@ -3053,6 +3064,7 @@ pub struct Ui {
     icons: std::collections::HashMap<String, String>,
     popup: Option<Popup>,
     pub settings: Settings,
+    settings_open: bool,
     pub favorites: Favorites,
     titled: std::collections::HashMap<String, String>,
 }
@@ -3073,6 +3085,7 @@ impl Ui {
             icons: std::collections::HashMap::new(),
             popup: None,
             settings: Settings::default(),
+            settings_open: false,
             favorites: Favorites::default(),
             titled: std::collections::HashMap::new(),
         }
@@ -3113,9 +3126,10 @@ impl Ui {
 
 `layout` is the arrangement (`arrange`) for a window of this size: the bar,
 taller while the notice panel is open (`bar_height`), the downloads panel
-over the rest while it is open (`downloads_panel`; it wins if both are
-asked for, and the notice panel's room is then not given, since main
-closes one when the other opens), the popup's open menu or panel over
+or the settings panel over the rest while it is open (`downloads_panel`,
+`settings_panel`; either wins if the notice panel is asked for too, and
+the notice panel's room is then not given, since main closes one when
+another opens), the popup's open menu or panel over
 everything (`popup_panel`, for this system; the notice panel's room is
 not given then either), the pane if open, and the selected
 row's page, full width, or its pages
@@ -3146,13 +3160,14 @@ impl Ui {
             _ => Content::Split { edges: self.rows.split() },
         };
         let open = self.downloads.is_open();
-        let bar = bar_height(window_height, self.notice_open && !open && self.popup.is_none());
+        let bar = bar_height(window_height, self.notice_open && !open && !self.settings_open && self.popup.is_none());
         let downloads = open.then(|| downloads_panel(SYSTEM, window_width));
+        let settings = self.settings_open.then(|| settings_panel(SYSTEM, window_width));
         let popup = self.popup.map(|p| popup_panel(SYSTEM, p, window_width, window_height));
         let a = arrange_under(bar, window_width, window_height, self.pane_open(), content);
         let focused = self.rows.focused_page().map(|p| p.id.as_str());
         let find = self.find.page().filter(|&p| Some(p) == focused).and_then(|_| self.rows.focus_at()).and_then(|(_, at)| a.pages.get(at)).map(|&r| find_bar(r));
-        Arrangement { downloads, find, popup, ..a }
+        Arrangement { downloads, settings, find, popup, ..a }
     }
 
     pub fn drag_divider(&mut self, window_width: u32, divider: usize, x: f64) -> bool {
@@ -3317,10 +3332,6 @@ the same notice twice still shows. The address is split for display by
   needs no click.
 - `nothing_shown`: no row is selected, the empty view (D54). The bar then
   shows a hint instead of an address.
-- `settings`: the focused page is the settings page (T9b), as its kind
-  says. The bar shows "Settings" in its field, as it shows "Terminal"
-  for a terminal (D176), with the settings page's icon; an address typed
-  there replaces it with a web page, as over a terminal.
 
 While the error page shows (`BarPage::refused`), the field holds the
 refused address, whatever the page under it is: neither of these is set,
@@ -3338,8 +3349,7 @@ titled "New", the name of the button that opened it and of its page, and
 its detail, the second line, where a web page shows its host, says what
 kind of thing it is, "Launcher", as "Terminal" and "Local file" do (D90;
 M5's Q17, as the Human ruled it). Both follow its kind, not its page's
-title. The settings page is titled "Settings", with "Mako" as its detail,
-whose settings they are (T9b). Each page's icon is the one `set_icon` last kept for it, or none.
+title. Each page's icon is the one `set_icon` last kept for it, or none.
 
 `set_icon` keeps a page's icon, as its view reported it (D170), or with
 none (`None`: the view reported none, or the view is gone) takes it off,
@@ -3393,7 +3403,6 @@ impl Ui {
             can_go_home: self.can_go_home(page.refused),
             can_reload: page.can_reload,
             menu_button: SYSTEM == System::Linux,
-            settings: ours && self.rows.focused_page().is_some_and(|p| p.kind == Kind::Settings),
         };
         if notice.is_empty() && self.last_bar.as_ref() == Some(&state) {
             return None;
@@ -3408,13 +3417,11 @@ impl Ui {
             id: p.id.clone(),
             title: match p.kind {
                 Kind::Launcher => "New".to_string(),
-                Kind::Settings => "Settings".to_string(),
                 Kind::Terminal | Kind::Page => p.title.clone(),
             },
             detail: match p.kind {
                 Kind::Terminal => "Terminal".to_string(),
                 Kind::Launcher => "Launcher".to_string(),
-                Kind::Settings => "Mako".to_string(),
                 Kind::Page => match Url::parse(&p.url) {
                     Ok(u) if u.scheme() == "file" => "Local file".to_string(),
                     Ok(u) => u.host_str().map_or_else(|| "Empty".to_string(), str::to_string),
@@ -3887,8 +3894,8 @@ focus, a row's split, a page's zoom, the pane or the window's frame do,
 and only then: after a relaunch everything is as it was at quit but the
 pages, which load again (the Human's ruling of 2026-11-24). The openers
 and the pages Reopen closed row can bring back are runtime state, not
-saved; nor is the settings page (`without_settings`), nor what is open
-over the pages (the downloads panel, the find bar, a dialog).
+saved; nor is what is open over the pages (the downloads panel, the
+settings panel, the find bar, a dialog).
 
 `pane`, `[window]` and `zoom` may each be left out: a file without them
 reads with the pane closed, no frame and every page at the default.
@@ -3936,16 +3943,13 @@ pub const FORMAT_VERSION: u32 = 5;
 ```
 
 `to_toml` writes version 5, version first: the selection and focus, as
-ids, the pane and the frame, and the items without the settings page
-(`without_settings`). A selection whose row isn't written (the settings
-page's) is left out, and so is a focus on a page that isn't (a settings
-page moved into a row). The data is strings, numbers, booleans and enums,
-so the `expect` treats a failure as a bug.
+ids, the pane and the frame, and the items. The data is strings, numbers,
+booleans and enums, so the `expect` treats a failure as a bug.
 
 ```rust
 impl Navigator {
     pub fn to_toml(&self) -> String {
-        let items = without_settings(self.items.clone());
+        let items = self.items.clone();
         let place = self.focused_page().zip(self.selected());
         let row = place.and_then(|(_, row)| items.iter().flat_map(Item::rows).find(|r| r.id == row));
         let selected = row.map(|r| r.id.clone());
@@ -3956,44 +3960,43 @@ impl Navigator {
 }
 ```
 
-`without_settings` leaves the settings page (T9b) out of the items, and a
-loose row it leaves empty; a section's row it leaves empty goes from the
-section, and the section stays. A row read with no pages at all isn't one
-it left empty, so it stays, for `check_rows` to refuse. It is the browser's own, kept only while
-open, never in the file. A row that loses it has its split evened, since
-its pages changed. Rows read have it left out the same way, before they
-are checked, so a hand-written file that holds one reads as if it didn't.
+The file is read through types of its own (`ReadItem`, `ReadRow`,
+`ReadPage`, under "The formats"), which take one kind of page more than
+the navigator holds: `settings`, the settings page once shown in a row
+(D188), which no build wrote but a hand-written file may hold. The
+settings are the bar's settings panel now (D198), so every reader leaves
+such a page out (`ReadRow::row`, which is `without_settings` for one
+row), with a loose row it leaves empty; a section's row it leaves empty
+goes from the section, and the section stays. A row read with no pages at
+all isn't one it left empty, so it stays, for `check_rows` to refuse. A
+row that loses one has its split evened, since its pages changed. So the
+file reads as if the page weren't there, rather than being damaged, and
+the next save that writes anything writes it without the page. It is
+dropped, not made a launcher in its place: a launcher would be a row the
+user never made.
 
 ```rust
-fn without_settings(items: Vec<Item>) -> Vec<Item> {
+fn without_settings(items: Vec<ReadItem>) -> Vec<Item> {
     items
         .into_iter()
         .filter_map(|item| match item {
-            Item::Row(r) => settings_out(r).map(Item::Row),
-            Item::Section(mut s) => {
-                s.rows = s.rows.into_iter().filter_map(settings_out).collect();
-                Some(Item::Section(s))
-            }
+            ReadItem::Row(r) => r.row().map(Item::Row),
+            ReadItem::Section(s) => Some(Item::Section(Section {
+                id: s.id,
+                name: s.name,
+                collapsed: s.collapsed,
+                rows: s.rows.into_iter().filter_map(ReadRow::row).collect(),
+            })),
         })
         .collect()
-}
-
-fn settings_out(mut r: Row) -> Option<Row> {
-    let before = r.pages.len();
-    r.pages.retain(|p| p.kind != Kind::Settings);
-    if r.pages.len() == before {
-        return Some(r);
-    }
-    r.dividers.clear();
-    (!r.pages.is_empty()).then_some(r)
 }
 ```
 
 `from_toml` reads the version first, ignoring the rest, to choose the
 format, and refuses any version it doesn't know.
 
-A version-5 file (`from_version_5`) is read as written, without the
-settings page. Every id must be one `valid_id` accepts, and every row
+A version-5 file (`from_version_5`) is read as written, without a page
+of the old kind `settings` (`without_settings`). Every id must be one `valid_id` accepts, and every row
 must hold one to three pages (`check_rows`), or the file is damaged. What
 can be put right is, rather than the file refused: an id that repeats one
 before it, of a page, a row or a section, gets a new id (`renew_ids`); a
@@ -4009,7 +4012,7 @@ selection and focus (`restored`), its pane and its frame, as given: main
 puts the frame on a screen as it opens the window (`on_screen`).
 
 An older file (`from_old`) is read into rows with their folders
-(`converted`, `version_4`, `version_1`), without the settings page, and
+(`converted`, `version_4`, `version_1`), without such a page, and
 checked as before: every id must be valid and used once (`check_ids`),
 and every row hold one to three pages. A version-1 file has its page ids
 checked only, since its rows have none. A version-1 or version-2 file's
@@ -4036,7 +4039,7 @@ impl Navigator {
     }
 
     fn from_version_5(text: &str) -> Result<Navigator, Damaged> {
-        let file: File = toml::from_str(text).map_err(damaged)?;
+        let file: FileRead = toml::from_str(text).map_err(damaged)?;
         let items = without_settings(file.items);
         if let Some(id) = items.iter().flat_map(Item::ids).find(|id| !valid_id(id)) {
             return Err(Damaged(format!("bad id {id:?}")));
@@ -4061,8 +4064,8 @@ impl Navigator {
         continues(n)
     }
 
-    fn from_old(rows: Vec<(String, Row)>, launchers: bool, row_ids: bool) -> Result<Navigator, Damaged> {
-        let mut rows: Vec<(String, Row)> = rows.into_iter().filter_map(|(f, r)| Some((f, settings_out(r)?))).collect();
+    fn from_old(rows: Vec<(String, ReadRow)>, launchers: bool, row_ids: bool) -> Result<Navigator, Damaged> {
+        let mut rows: Vec<(String, Row)> = rows.into_iter().filter_map(|(f, r)| Some((f, r.row()?))).collect();
         if row_ids {
             check_ids(rows.iter().flat_map(|(_, r)| r.ids()))?;
         } else {
@@ -4158,25 +4161,120 @@ struct Version {
 ```
 
 A version-5 file is the version, the selection and the focus, the pane,
-the window's frame, and the items, each written as an `[[item]]` table (`Item`, with its rows and
-pages as `Row` and `Page` write them); unknown keys are refused, at the
-top and in an item, a row or a page.
+the window's frame, and the items, each written as an `[[item]]` table
+(`Item`, with its rows and pages as `Row` and `Page` write them, `File`);
+read, it is the same tables (`FileRead`, `ReadItem`, `ReadSection`,
+`ReadRow`, `ReadPage`), but that a page's kind may also be `settings`
+(`ReadKind`), which `without_settings` leaves out. Unknown keys are
+refused, at the top and in an item, a section, a row or a page.
 
 ```rust
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Serialize)]
 struct File {
     version: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     selected: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     focused: Option<String>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pane: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient_frame")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    window: Option<Frame>,
+    #[serde(rename = "item")]
+    items: Vec<Item>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileRead {
+    #[serde(rename = "version")]
+    _version: u32,
+    #[serde(default)]
+    selected: Option<String>,
+    #[serde(default)]
+    focused: Option<String>,
+    #[serde(default)]
+    pane: bool,
+    #[serde(default, deserialize_with = "lenient_frame")]
     window: Option<Frame>,
     #[serde(default, rename = "item")]
-    items: Vec<Item>,
+    items: Vec<ReadItem>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+enum ReadItem {
+    Row(ReadRow),
+    Section(ReadSection),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadSection {
+    id: String,
+    name: String,
+    #[serde(default)]
+    collapsed: bool,
+    #[serde(default, rename = "row")]
+    rows: Vec<ReadRow>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadRow {
+    id: String,
+    #[serde(default)]
+    dividers: Vec<f64>,
+    #[serde(rename = "page")]
+    pages: Vec<ReadPage>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadPage {
+    id: String,
+    title: String,
+    url: String,
+    kind: ReadKind,
+    #[serde(default)]
+    zoom: Option<f64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ReadKind {
+    Page,
+    Terminal,
+    Launcher,
+    Settings,
+}
+```
+
+`ReadPage::page` is the page, or none for the kind `settings`;
+`ReadRow::row` is the row without such pages (`without_settings`, above).
+
+```rust
+impl ReadPage {
+    fn page(self) -> Option<Page> {
+        let kind = match self.kind {
+            ReadKind::Page => Kind::Page,
+            ReadKind::Terminal => Kind::Terminal,
+            ReadKind::Launcher => Kind::Launcher,
+            ReadKind::Settings => return None,
+        };
+        Some(Page { id: self.id, title: self.title, url: self.url, kind, zoom: self.zoom })
+    }
+}
+
+impl ReadRow {
+    fn row(self) -> Option<Row> {
+        let read = self.pages.len();
+        let pages: Vec<Page> = self.pages.into_iter().filter_map(ReadPage::page).collect();
+        if pages.len() == read {
+            return Some(Row { id: self.id, dividers: self.dividers, pages });
+        }
+        (!pages.is_empty()).then_some(Row { id: self.id, dividers: Vec::new(), pages })
+    }
 }
 ```
 
@@ -4214,12 +4312,12 @@ struct Row4 {
     id: String,
     folder: String,
     #[serde(rename = "page")]
-    pages: Vec<Page>,
+    pages: Vec<ReadPage>,
 }
 
-fn version_4(text: &str) -> Result<Vec<(String, Row)>, Damaged> {
+fn version_4(text: &str) -> Result<Vec<(String, ReadRow)>, Damaged> {
     let file: File4 = toml::from_str(text).map_err(damaged)?;
-    Ok(file.rows.into_iter().map(|r| (r.folder, Row { id: r.id, dividers: Vec::new(), pages: r.pages })).collect())
+    Ok(file.rows.into_iter().map(|r| (r.folder, ReadRow { id: r.id, dividers: Vec::new(), pages: r.pages })).collect())
 }
 ```
 
@@ -4245,8 +4343,8 @@ struct PairsFile {
 struct PairRow {
     id: String,
     folder: String,
-    left: Page,
-    right: Option<Page>,
+    left: ReadPage,
+    right: Option<ReadPage>,
 }
 ```
 
@@ -4254,9 +4352,9 @@ struct PairRow {
 page first, then the `right` page if there is one.
 
 ```rust
-fn converted(text: &str) -> Result<Vec<(String, Row)>, Damaged> {
+fn converted(text: &str) -> Result<Vec<(String, ReadRow)>, Damaged> {
     let file: PairsFile = toml::from_str(text).map_err(damaged)?;
-    let row = |r: PairRow| (r.folder, Row { id: r.id, dividers: Vec::new(), pages: std::iter::once(r.left).chain(r.right).collect() });
+    let row = |r: PairRow| (r.folder, ReadRow { id: r.id, dividers: Vec::new(), pages: std::iter::once(r.left).chain(r.right).collect() });
     Ok(file.rows.into_iter().map(row).collect())
 }
 ```
@@ -4288,14 +4386,15 @@ struct Entry {
     title: String,
     #[serde(default)]
     url: String,
-    kind: Kind,
+    kind: ReadKind,
     #[serde(default)]
     folder: String,
 }
 
-fn version_1(text: &str) -> Result<Vec<(String, Row)>, Damaged> {
+fn version_1(text: &str) -> Result<Vec<(String, ReadRow)>, Damaged> {
     let file: Version1 = toml::from_str(text).map_err(damaged)?;
-    let row = |e: Entry| (e.folder, Row::lone(String::new(), Page { id: e.id, title: e.title, url: e.url, kind: e.kind, zoom: None }));
+    let page = |e: Entry| ReadPage { id: e.id, title: e.title, url: e.url, kind: e.kind, zoom: None };
+    let row = |e: Entry| (e.folder.clone(), ReadRow { id: String::new(), dividers: Vec::new(), pages: vec![page(e)] });
     Ok(file.entries.into_iter().map(row).collect())
 }
 ```
@@ -4976,7 +5075,7 @@ impl History {
 
 ## The settings
 
-What the user sets on the settings page (D180, M5 part 2 T9b), kept in
+What the user sets in the settings panel (D180, D198), kept in
 `settings.toml` in the data folder, beside `navigator.toml`:
 
 - **Home address** (`home`, D169): empty for the launcher, or an address,
@@ -4995,7 +5094,7 @@ What the user sets on the settings page (D180, M5 part 2 T9b), kept in
   but shown and applied only on the Mac.
 
 The block lists' "Check for updates now", and when they last updated, are
-on the page too, but are the lists' own state (`main.md`, "Block lists"),
+in the panel too, but are the lists' own state (`main.md`, "Block lists"),
 not settings: nothing of them is kept here.
 
 ```rust
@@ -5076,7 +5175,7 @@ choice, kept as read (review round 3):
 nothing is reported, and a change of another setting writes it back as
 it was, so the file is never set aside for it. While it is missing, at
 launch or since, each download passes it over for the system's folder
-(`wrapper/mod.md`, `in_downloads_folder`), and the settings page says so
+(`wrapper/mod.md`, `in_downloads_folder`), and the settings panel says so
 (`main.md`, `push_settings`). A path not valid UTF-8 can't be in the
 file's text at all.
 
@@ -5146,7 +5245,7 @@ impl Settings {
 A zoom read is one of the levels, as a number: an integer is its level (2
 is 2.0), and a number within a hair of a level is that level, so a level
 written by hand as `0.67` is the step it names. `zoom_step` is the same
-for the settings page's number.
+for the settings panel's number.
 
 ```rust
 fn zoom_level(value: &toml::Value) -> Option<f64> {
@@ -5349,6 +5448,14 @@ it; a page zoomed keeps its level. A page made after, or a launcher or a
 terminal turned into a web page, starts at the new default, and Actual
 Size goes to it. Home follows `settings.home` (`can_go_home`).
 
+Whether the settings panel is open (D198) is the UI's too, as the
+downloads list's is (`DownloadList::is_open`). `open_settings` opens it
+(the Settings button, Settings… and its key), and says whether anything
+changed; opening it closes the downloads panel, the popup and the
+notice panel: one is open at a time, and only one panel drops from the
+bar's right end. `close_settings` closes it and says whether it was
+open.
+
 ```rust
 impl Ui {
     pub fn start_with(&mut self, settings: Settings) {
@@ -5364,25 +5471,43 @@ impl Ui {
         }
         self.settings = settings;
     }
+
+    pub fn settings_open(&self) -> bool {
+        self.settings_open
+    }
+
+    pub fn open_settings(&mut self) -> bool {
+        let downloads = self.downloads.close();
+        let popup = self.close_popup().is_some();
+        let notice = self.set_notice_open(false);
+        let was = std::mem::replace(&mut self.settings_open, true);
+        !was || downloads || popup || notice
+    }
+
+    pub fn close_settings(&mut self) -> bool {
+        std::mem::replace(&mut self.settings_open, false)
+    }
 }
 ```
 
-### The settings page's messages and state
+### The settings panel's messages and state
 
-The settings page (`assets/chrome/settings.html`) may say it is ready, a
-Home address typed (any text: main checks it, `home_setting`), a default
-zoom chosen (one of the levels only: another is dropped as the message
-is read, `zoom_step`), Option as Meta turned on or off, Choose… pressed
-for the downloads folder (the folder comes from the system's chooser,
-never from the page), and Check for updates now. It names no page:
-there is one settings page, and main knows it by the view the message
-came through.
+The settings panel (`assets/chrome/settings.html`) may say it is ready,
+ask to close (`close`, its Escape, as the downloads panel's), a Home
+address typed (any text: main checks it, `home_setting`), a default zoom
+chosen (one of the levels only: another is dropped as the message is
+read, `zoom_step`), Option as Meta turned on or off, Choose… pressed for
+the downloads folder (the folder comes from the system's chooser, never
+from the page), and Check for updates now. It names nothing else: there
+is one settings panel, and main knows it by the view the message came
+through.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum SettingsMessage {
     Ready {},
+    Close {},
     Home { address: String },
     Zoom { level: f64 },
     OptionAsMeta { on: bool },
@@ -5398,20 +5523,22 @@ pub fn parse_settings(raw: &str) -> Option<SettingsMessage> {
 }
 ```
 
-What the settings page is sent and shows: the settings (the downloads
+What the settings panel is sent and shows: the settings (the downloads
 folder as the folder downloads go to now, the system's when none is
 chosen), the zoom's levels for its list, whether Option as Meta is shown
 (the Mac only), when the block lists last updated (milliseconds since
 the Unix epoch, which the page writes in the user's own way, or none
 before a first download) and whether a check is under way, and a notice,
 with the setting it is about (`home` or `downloads`): why what the user
-set was refused. Every field is a string, a number or a flag, so it
+set was refused; and whether the panel is open (`open`), so that it puts
+an unfinished Home address back as it closes, whatever closed it. Every field is a string, a number or a flag, so it
 always serializes.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsState {
+    pub open: bool,
     pub home: String,
     pub downloads: String,
     pub zoom: f64,
@@ -6732,11 +6859,11 @@ new kind of viewer, saved in `navigator.toml`, a format that outlives
 the change, for a list read for a moment and closed with Escape (T9a's
 choice).
 
-`Ui::open_popup` opens one, closing the downloads panel and the notice
-panel (only one panel is open at a time), and says whether anything
-changed; `close_popup` closes it and says which was open; `close_panels`
-closes whichever of the popup and the downloads panel is open, and says
-whether one was.
+`Ui::open_popup` opens one, closing the downloads panel, the settings
+panel and the notice panel (only one panel is open at a time), and says
+whether anything changed; `close_popup` closes it and says which was
+open; `close_panels` closes whichever of the popup, the downloads panel
+and the settings panel is open, and says whether one was.
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -6764,9 +6891,10 @@ impl Ui {
     pub fn open_popup(&mut self, popup: Popup) -> bool {
         let changed = self.popup != Some(popup);
         let downloads = self.downloads.close();
+        let settings = self.close_settings();
         let notice = self.set_notice_open(false);
         self.popup = Some(popup);
-        changed || downloads || notice
+        changed || downloads || settings || notice
     }
 
     pub fn close_popup(&mut self) -> Option<Popup> {
@@ -6775,7 +6903,8 @@ impl Ui {
 
     pub fn close_panels(&mut self) -> bool {
         let downloads = self.downloads.close();
-        self.close_popup().is_some() || downloads
+        let settings = self.close_settings();
+        self.close_popup().is_some() || downloads || settings
     }
 }
 ```

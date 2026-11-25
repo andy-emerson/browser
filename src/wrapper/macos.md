@@ -176,7 +176,7 @@ Mac). No other view is dimmed (D176); the dimming D56 described was never
 built on macOS.
 
 The views main keeps over the others (the find bar, the downloads
-panel, D172, and the popup: `raise`, below) are drawn above the outline
+panel, D172, the settings panel, D198, and the popup: `raise`, below) are drawn above the outline
 (the coordinator's ruling, T3), so there is nothing to leave out of its
 drawing (`keep_clear`, which Linux needs, does nothing here).
 
@@ -234,7 +234,7 @@ impl Container {
         builder.with_bounds(UNPLACED).build_as_child(&*self.window)
     }
 
-    pub fn keep_clear(&self, _clear: [Option<Rect>; 3]) {}
+    pub fn keep_clear(&self, _clear: [Option<Rect>; 4]) {}
 
     pub fn outline(&self, outline: Option<Outline>) {
         let Some(mtm) = MainThreadMarker::new() else { return };
@@ -447,15 +447,16 @@ pub fn place(_view: &WebView, _x: i32, _y: i32, _width: i32, _height: i32, _seen
 
 ### Over the others
 
-The views tile the window (`ui.md`), all but one: the downloads panel
-(D172) lies over the pages. AppKit draws a view's later subviews over its
+The views tile the window (`ui.md`), all but the ones over the pages:
+the downloads panel (D172), the settings panel (D198), the find bar and
+the popup. AppKit draws a view's later subviews over its
 earlier ones, and wry adds each web view to the window's content view as
-it is built (`build_as_child`), so a page's view built after the panel's,
+it is built (`build_as_child`), so a page's view built after a panel's,
 which is made at launch, would cover it. Main calls `raise` for the
-find bar, the panel and the popup each time it shows one and each time
+find bar, the panels and the popup each time it shows one and each time
 the outline is set while one is shown (`draw_outline`, in `main.md`:
-the outline first, then the find bar, the panel and the popup, in that
-order, each over the one before). `raise` remembers each view it is
+the outline first, then the find bar, the downloads or the settings
+panel and the popup, in that order, each over the one before). `raise` remembers each view it is
 given (`RAISED`, held weakly), which the outline then stays below
 (above), and each view given since the arrangement began
 (`THIS_PASS`, emptied by `Container::arranging`, which main calls first
@@ -4708,7 +4709,7 @@ items' are above (D160's option E, iCab's way), taken to be
 to differ or change, nothing is removed and the menu is WebKit's, as
 before. It is removed in all of the browser's own views (any view with
 no front piece: the bar, the pane, the popup, the find bar, the
-settings page, a launcher), not only the bar's: none of them is a page
+settings panel, a launcher), not only the bar's: none of them is a page
 of the web, and Mako searches the web from none of its own interface,
 so the item would be the same offer, out of place, wherever its text
 can be selected; the field is only the place it was seen. The system's own items stay, as in Safari's field (Familiarity),

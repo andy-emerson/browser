@@ -48,7 +48,7 @@ and a launcher none.
 fn page(id: &str, kind: Kind) -> Page {
     let url = match kind {
         Kind::Page => format!("https://{id}.example/"),
-        Kind::Terminal | Kind::Launcher | Kind::Settings => String::new(),
+        Kind::Terminal | Kind::Launcher => String::new(),
     };
     Page { id: id.to_string(), title: id.to_string(), url, kind, zoom: None }
 }
@@ -3094,14 +3094,15 @@ fn the_open_pane_sits_left_of_the_content() {
 ### The minimum size
 
 At the minimum width with the pane open, the page still gets a usable width
-(at least 200 pixels), and the pane and content together fill the width.
+(at least 300 pixels, D198), and the pane and content together fill the width.
 This is the test that fails if `PANE_WIDTH` grows too close to `MIN_WIDTH`.
 
 ```rust
 #[test]
 fn the_pane_leaves_room_at_the_minimum_width() {
+    assert_eq!(MIN_WIDTH, 600, "D198");
     let l = arrange(MIN_WIDTH, MIN_HEIGHT, true, Content::None);
-    assert!(l.area.width >= 200);
+    assert!(l.area.width >= 300);
     assert_eq!(l.pane.unwrap().width + l.area.width, MIN_WIDTH);
 }
 ```
@@ -9525,10 +9526,10 @@ their code (M5 part 2, T9 part b), against this shape:
 - `Ui::settings` holds them; `Ui::start_with` takes the settings read at
   launch, and `Ui::set_settings` a change, after which a new default zoom
   applies to new pages only: a page that exists keeps the level it is at.
-- `Navigator::open_settings` shows the settings page, a page of its own
-  kind (`Kind::Settings`) in a new row, or the one already open; it is
-  never written to `navigator.toml`.
-- `parse_settings` reads the settings page's messages
+- `settings_panel` places the settings panel under the bar's Settings
+  button (D198), and `Ui::open_settings` and `Ui::close_settings` open
+  and close it, one panel at a time.
+- `parse_settings` reads the settings panel's messages
   (`SettingsMessage`).
 
 `settings_folder` makes an empty folder of its own for a test, as
@@ -9675,7 +9676,7 @@ A downloads folder that isn't there at launch (a drive not plugged in)
 is still the user's choice (review round 3): it is read with no problem,
 so the file isn't damaged, and a change of another setting writes it
 back as it was, with no copy set aside. Downloads meanwhile go to the
-system's folder, which the settings page says. This fails if an
+system's folder, which the settings panel says. This fails if an
 unplugged drive costs the user their folder.
 
 ```rust
@@ -9874,10 +9875,15 @@ fn a_chosen_folder_must_be_writable_and_written_as_text() {
 }
 ```
 
-A navigator file written by hand that holds the settings page has it
-left out as it is read, and a row of it alone with it; the file still
-reads. This fails if the settings page is read back, or the file is
-taken as damaged for it.
+A navigator file written by hand that holds a page of the kind
+`settings` (the settings page that was once shown in a row, D188; the
+settings are a panel now, D198) has it left out as it is read, and a row
+of it alone with it, in version 5 (a loose row and a section's row; the
+section stays, and a row that lost one has its split evened), in version
+4 and in the pairs of versions 2 and 3; the file still reads, and the
+next save writes it without the page. This
+fails if the file is taken as damaged for it, or the page is kept as
+anything (a launcher, say).
 
 ```rust
 #[test]
@@ -9914,6 +9920,74 @@ kind = "settings"
     assert_eq!(n.rows().len(), 1, "the row of the settings page alone is left out");
     let ids: Vec<&str> = n.rows()[0].pages.iter().map(|p| p.id.as_str()).collect();
     assert_eq!(ids, ["e1"]);
+    assert!(!n.to_toml().contains("settings"), "the next save writes it without the page");
+    let pairs = r#"version = 3
+
+[[row]]
+id = "e2"
+folder = ""
+
+[row.left]
+id = "e1"
+title = ""
+url = ""
+kind = "settings"
+
+[row.right]
+id = "e3"
+title = ""
+url = ""
+kind = "terminal"
+"#;
+    let n = Navigator::from_toml(pairs).expect("version 3 reads");
+    let pages: Vec<(&str, Kind)> = n.rows().iter().flat_map(|r| &r.pages).map(|p| (p.id.as_str(), p.kind)).collect();
+    assert_eq!(pages, [("e3", Kind::Terminal)], "left out of a pair, the other page kept");
+    let five = r#"version = 5
+
+[[item]]
+kind = "row"
+id = "e2"
+dividers = [0.3, 0.6]
+
+[[item.page]]
+id = "e1"
+title = ""
+url = "https://a.example/"
+kind = "page"
+
+[[item.page]]
+id = "e3"
+title = ""
+url = ""
+kind = "settings"
+
+[[item.page]]
+id = "e7"
+title = ""
+url = ""
+kind = "terminal"
+
+[[item]]
+kind = "section"
+id = "e4"
+name = "Work"
+
+[[item.row]]
+id = "e6"
+
+[[item.row.page]]
+id = "e5"
+title = ""
+url = ""
+kind = "settings"
+"#;
+    let n = Navigator::from_toml(five).expect("version 5 reads");
+    let shape: Vec<(&str, Vec<&str>)> =
+        n.rows().iter().map(|r| (r.id.as_str(), r.pages.iter().map(|p| p.id.as_str()).collect())).collect();
+    assert_eq!(shape, [("e2", vec!["e1", "e7"])], "the section's row of the settings page alone goes");
+    assert!(n.rows()[0].dividers.is_empty(), "the row that lost a page has its split evened");
+    let saved = n.to_toml();
+    assert!(saved.contains("name = \"Work\"") && !saved.contains("settings"), "the section stays; no settings page: {saved}");
 }
 ```
 
@@ -9958,51 +10032,92 @@ fn a_new_default_zoom_applies_to_new_pages_only() {
 }
 ```
 
-### The settings page in the rows
+### The settings panel
 
-Settings… shows the settings page as a viewer in a new row (as Chrome
-and Firefox show theirs in a tab), selected and focused; asked for
-again, it selects the one already open rather than make another, from
-wherever the user is. It is the browser's own, kept only while open:
-the navigator's file never holds it, and a row of it alone is left out
-of the file. Home turns it into the launcher as it does any page. This
-fails if a second settings page is made, it isn't shown, or it reaches
-`navigator.toml`.
+The settings panel (D198) drops from the bar's Settings button, left of
+Downloads, as the downloads panel drops from its own: its top at the
+bar's bottom, its right edge under the Settings button's, one
+`BUTTON_STEP` in from the downloads panel's, `SETTINGS_WIDTH` wide and as
+tall as its rows (`settings_height`, the Mac's one row taller for Option
+as Meta). Nothing else moves while it is open: the bar keeps its height
+and the pane and the pages their places. It fits below the bar at the
+minimum size, inside the window, and a smaller window is laid out as the
+minimum. Opening it is a change once, closes the downloads panel, the
+popup and the notice panel (one panel at a time), and the popup or the
+panels closing (`close_panels`) close it too. This fails if it is placed
+anywhere but under its button, anything under it moves, it doesn't fit
+at the minimum size, or two panels can be open at once.
 
 ```rust
 #[test]
-fn settings_open_once_in_a_row_of_their_own_and_are_never_saved() {
-    let mut n = file_sample();
-    let saved = n.to_toml();
-    assert!(n.open_settings());
-    let page = n.focused_page().cloned().expect("the settings page focused");
-    assert_eq!(page.kind, Kind::Settings);
-    assert_eq!(n.rows().len(), 6, "in a new row");
-    assert_eq!(n.to_toml(), saved, "never in the file");
-    assert!(n.select("e1"));
-    assert!(n.open_settings(), "selecting it again is a change");
-    assert_eq!(n.focused_page().map(|p| p.id.clone()), Some(page.id.clone()), "the same page");
-    assert_eq!(n.rows().len(), 6, "no second one");
-    assert!(!n.open_settings(), "already shown: nothing to do");
-    assert_eq!(Navigator::from_toml(&n.to_toml()).map(|r| r.rows().len()), Ok(5));
-    assert!(n.home(&page.id), "Home makes it the launcher in its place");
-    assert!(n.focused_page().is_some_and(Page::is_launcher));
+fn the_settings_panel_drops_from_its_button() {
+    for system in [System::Linux, System::Mac] {
+        let downloads = downloads_panel(system, 1200);
+        let r = settings_panel(system, 1200);
+        assert_eq!(r.x + r.width, downloads.x + downloads.width - BUTTON_STEP, "under the button left of Downloads ({system:?})");
+        assert_eq!((r.y, r.width, r.height), (BAR_HEIGHT, SETTINGS_WIDTH, settings_height(system)));
+        let small = settings_panel(system, MIN_WIDTH);
+        assert!(small.y + small.height <= MIN_HEIGHT, "it fits below the bar at the minimum height ({system:?})");
+        assert!(small.x >= DOWNLOADS_INSET, "it fits across the minimum width ({system:?})");
+        assert_eq!(settings_panel(system, 10), small, "a tiny window is laid out as the minimum");
+    }
+    assert_eq!(settings_height(System::Linux), SETTINGS_TITLE + 3 * SETTINGS_ROW + SETTINGS_LISTS_ROW + SETTINGS_PADDING);
+    assert_eq!(settings_height(System::Mac), settings_height(System::Linux) + SETTINGS_ROW, "Option as Meta's row");
+
+    let mut ui = sample_ui();
+    let closed = ui.layout(1200, 800);
+    assert_eq!(closed.settings, None, "closed, it has no place");
+    assert!(ui.open_settings(), "opening it is a change");
+    assert!(!ui.open_settings(), "open already: none");
+    let open = ui.layout(1200, 800);
+    assert_eq!(open.settings, Some(settings_panel(SYSTEM, 1200)));
+    assert_eq!(Arrangement { settings: None, ..open }, closed, "nothing else moves");
+    assert!(ui.close_settings() && !ui.close_settings(), "closing it says whether it was open");
+
+    assert!(ui.downloads.toggle());
+    assert!(ui.set_notice_open(true));
+    assert!(ui.open_settings());
+    assert!(!ui.downloads.is_open() && !ui.notice_open(), "it closes the downloads panel and the notice panel");
+    assert!(ui.open_popup(Popup::Shortcuts) && !ui.settings_open(), "the popup opening closes it");
+    assert!(ui.open_settings() && ui.popup().is_none(), "it closes the popup");
+    assert!(ui.close_panels() && !ui.settings_open(), "it is one of the panels");
+    assert!(!ui.close_panels());
 }
 ```
 
-### The settings page's messages
+The bar fits at the minimum width with the Settings button (D198): by
+the bar's CSS (`assets/chrome/index.html`: 34 px buttons, 4 px gaps, 8 px
+of padding each side, the field's own 4 px margins), the address field
+keeps at least 190 px between its buttons on both systems, the Mac's nine
+buttons and Linux's ten (the ☰ menu's, D180). Computed from the CSS's
+numbers, not measured (the `settings` integration scenario measures the
+bar at 600 px). This fails if the minimum width is lowered, or a button
+joins the bar, without room for the field.
 
-The settings page's messages are its own, of a closed set: it is ready,
-a Home address typed (any text: Rust checks it), a default zoom (one of
+```rust
+#[test]
+fn the_bar_fits_at_the_minimum_width() {
+    let field = |buttons: u32| MIN_WIDTH - 2 * DOWNLOADS_INSET - buttons * BUTTON_STEP - 8;
+    assert_eq!(field(9), 234, "the Mac: rows, back, forward, reload, home, new, shield, settings, downloads");
+    assert_eq!(field(10), 196, "Linux: and the ☰ menu");
+    assert!(field(10) >= 190);
+}
+```
+
+### The settings panel's messages
+
+The settings panel's messages are its own, of a closed set: it is ready,
+it asks to close (its Escape), a Home address typed (any text: Rust checks it), a default zoom (one of
 the steps only), Option as Meta on or off, Choose… for the downloads
 folder, and Check for updates now. This fails if another view's message,
 an unknown field, or a zoom that isn't a step is taken.
 
 ```rust
 #[test]
-fn the_settings_pages_messages_are_its_own() {
+fn the_settings_panels_messages_are_its_own() {
     use SettingsMessage as M;
     assert_eq!(parse_settings(r#"{"type":"ready"}"#), Some(M::Ready {}));
+    assert_eq!(parse_settings(r#"{"type":"close"}"#), Some(M::Close {}));
     assert_eq!(parse_settings(r#"{"type":"home","address":"hello"}"#), Some(M::Home { address: "hello".into() }));
     assert_eq!(parse_settings(r#"{"type":"home","address":""}"#), Some(M::Home { address: String::new() }));
     assert_eq!(parse_settings(r#"{"type":"zoom","level":1.25}"#), Some(M::Zoom { level: 1.25 }));
@@ -10227,8 +10342,8 @@ fn a_damaged_favorites_file_is_kept_aside() {
 The star applies (`starrable`) only where the active viewer is a web
 page whose address, as the navigator holds it, can be starred, while the
 bar shows an address: not with nothing shown, a terminal, the launcher,
-the settings page, an error page over a page, or a `data:` or
-`about:blank` page; and it is filled (`starred`) when that address,
+an error page over a page, or a `data:`, `blob:` or `about:blank` page
+(the settings, once a page in a row, are a panel now, D198); and it is filled (`starred`) when that address,
 fragment or not, is a favorite. This fails if the star can be pressed
 where it does nothing, or shows the wrong state.
 
@@ -10248,7 +10363,7 @@ fn the_star_applies_to_a_web_page_and_shows_whether_it_is_a_favorite() {
     ui.favorites.add("https://p2.example/a", "P2");
     assert_eq!(shown(&mut ui, "https://p2.example/a#y"), (true, true), "the fragment is ignored");
     assert_eq!(shown(&mut ui, "file:///tmp/x.html"), (true, false), "a local file");
-    for url in ["data:text/html,x", "about:blank"] {
+    for url in ["data:text/html,x", "blob:https://p2.example/x", "about:blank"] {
         assert_eq!(shown(&mut ui, url), (false, false), "{url}");
     }
     assert!(ui.rows.set_url("p2", "https://p2.example/a"));
@@ -10259,8 +10374,6 @@ fn the_star_applies_to_a_web_page_and_shows_whether_it_is_a_favorite() {
     assert_eq!(star(ui.bar(BarPage { folder: "~".into(), ..BarPage::default() }, false, "").unwrap()), (false, false), "a terminal");
     ui.rows.new_launcher();
     assert_eq!(star(ui.bar(BarPage::default(), false, "").unwrap()), (false, false), "the launcher");
-    ui.rows.open_settings();
-    assert_eq!(star(ui.bar(BarPage::default(), false, "").unwrap()), (false, false), "the settings page");
 }
 ```
 

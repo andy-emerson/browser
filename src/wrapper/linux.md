@@ -76,7 +76,7 @@ the browser's keys (under "The keys").
 pub struct Container {
     fixed: gtk::Fixed,
     outline: Painted<Outline>,
-    clear: Painted<[Option<Rect>; 3]>,
+    clear: Painted<[Option<Rect>; 4]>,
     focused: Focused,
     keys: Rc<Keys>,
 }
@@ -118,11 +118,12 @@ under the pointer and then looks only up its parents (B42, found with the
 dimming that was here before, D148). No other view is dimmed (D176).
 
 Painted over the views, it would be painted over the downloads panel too
-(D172), and the find bar (D139), the views that lie over a page: they are
+(D172), the settings panel (D198), the find bar (D139) and the popup
+(D180), the views that lie over a page: they are
 the browser's own, drawn above the page and its outline (the
 coordinator's ruling, T3). So while they are shown their places are left
 out of the painting (`clear`): a clip of the whole container less those
-rectangles, as a cairo region (the two may overlap, which a path clipped
+rectangles, as a cairo region (two may overlap, which a path clipped
 by the even-odd rule would paint again), inside a saved state of the
 context (`save`, `restore`), so the clip ends with the outline's painting
 and nothing drawn after it inherits it.
@@ -137,9 +138,9 @@ or the place left out, or none.
 ```rust
 type Painted<T> = Rc<Cell<Option<T>>>;
 
-fn new_outline(fixed: &gtk::Fixed) -> (Painted<Outline>, Painted<[Option<Rect>; 3]>) {
+fn new_outline(fixed: &gtk::Fixed) -> (Painted<Outline>, Painted<[Option<Rect>; 4]>) {
     let outline: Painted<Outline> = Rc::default();
-    let clear: Painted<[Option<Rect>; 3]> = Rc::default();
+    let clear: Painted<[Option<Rect>; 4]> = Rc::default();
     let (shown, kept) = (outline.clone(), clear.clone());
     fixed.connect_local("draw", true, move |args| {
         let cr = args[1].get::<gtk::cairo::Context>().expect("draw is given a cairo context");
@@ -183,12 +184,12 @@ fn bands(r: Rect, b: f64) -> [(f64, f64, f64, f64); 4] {
 ```
 
 `outline` sets the outline to paint, none for none, and `keep_clear` the
-places it leaves out, the shown find bar's, downloads panel's and popup's, each or
-none; each has the `Fixed` drawn again where it changed.
+places it leaves out, the shown find bar's, downloads panel's, settings
+panel's and popup's, each or none; each has the `Fixed` drawn again where it changed.
 
 ```rust
 impl Container {
-    pub fn keep_clear(&self, clear: [Option<Rect>; 3]) {
+    pub fn keep_clear(&self, clear: [Option<Rect>; 4]) {
         let clear = clear.iter().any(Option::is_some).then_some(clear);
         if self.clear.get() != clear {
             self.clear.set(clear);
@@ -232,11 +233,12 @@ pub fn place(view: &WebView, x: i32, y: i32, width: i32, height: i32, seen: bool
 
 ### Over the others
 
-The views tile the window (`ui.md`), all but one: the downloads panel
-(D172) lies over the pages. GTK stacks a widget's window made later over
+The views tile the window (`ui.md`), all but the ones over the pages:
+the downloads panel (D172), the settings panel (D198), the find bar and
+the popup. GTK stacks a widget's window made later over
 its siblings, and a page's view, a dialog's panel and a divider can be
-made after the panel's view, which is made at launch, so `raise` puts a
-view's window over every sibling's, each time main shows the panel and
+made after a panel's view, which is made at launch, so `raise` puts a
+view's window over every sibling's, each time main shows a panel and
 each time the outline is set while it is shown (`draw_outline`, in
 `main.md`); a raise changes nothing of the keyboard here. A
 view not yet realized has no window, and nothing to raise; it is
@@ -947,12 +949,15 @@ pub fn on_click(view: &WebView, on: impl Fn() + 'static) {
 }
 ```
 
-`watch_menus` follows a view's own right-click menu (WebKit's, for our
-views): whether one is up, from WebKit's `context-menu` (as it is about
-to show; returning `false` lets it show) to `context-menu-dismissed`.
-The menu takes GTK's grab, and the window is then reported as having
+`watch_menus` follows a view's own menus (WebKit's, for our views):
+whether one is up. Its right-click menu, from WebKit's `context-menu` (as
+it is about to show; returning `false` lets it show) to
+`context-menu-dismissed`; and a list's menu (a `<select>`'s, the settings
+panel's Default zoom, D198), from `show-option-menu` (returning `false`
+lets WebKit show its own) to that menu's `close`. Each menu takes GTK's grab, and the window is then reported as having
 lost the keyboard (tao's `Focused(false)`; seen in T3's review, round 3,
-on a right-click in the downloads panel), so main asks this before it
+on a right-click in the downloads panel, and in M6 T8 on the Default
+zoom's list in the settings panel), so main asks this before it
 takes a focus loss for the user leaving the window. The dismissal is
 logged (`menu-dismissed`) with whether the window is active then
 (`gtk::Window::is_active`). That can't tell the user leaving for another
@@ -969,6 +974,14 @@ pub fn watch_menus(view: &WebView) -> Rc<Cell<bool>> {
     let webview = view.webview();
     webview.connect_context_menu(move |_, _, _, _| {
         shown.set(true);
+        false
+    });
+    let (listed, unlisted) = (up.clone(), up.clone());
+    webview.connect_show_option_menu(move |_, menu, _, _| {
+        use webkit2gtk::OptionMenuExt;
+        listed.set(true);
+        let closed = unlisted.clone();
+        menu.connect_close(move |_| closed.set(false));
         false
     });
     webview.connect_context_menu_dismissed(move |webview| {
