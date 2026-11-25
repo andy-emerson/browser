@@ -100,13 +100,14 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
    MenuButton, which the bar's state gives as menuButton). On Linux it
    opens the ☰ menu (D180), a view of its own over the page
    (assets/chrome/popup.html; ui.md, popup_panel), whose Settings… opens
-   the settings panel (D198). On the Mac, whose menus are the menu
-   bar's, it is Settings, and opens the panel itself. Either way the
-   panel hangs from this button (`hangs`), the button showing it open by
-   its ground, and aria-expanded saying so to a screen reader. A
+   the Settings window (D198, a window of its own since the Human's
+   ruling of 2026-11-25). On the Mac, whose menus are the menu bar's, it
+   is Settings, and opens that window itself. The button shows its menu
+   open by its ground, and aria-expanded says so to a screen reader; the
+   Settings window is a window, which nothing on the bar marks. A
    Settings gear right of Downloads, the Mac's alone, was a design
    before (assets/chrome/icons/gear-a.svg keeps its icon). */
-#menu[aria-expanded="true"], #menu.hangs { background: var(--hover); }
+#menu[aria-expanded="true"] { background: var(--hover); }
 [hidden] { display: none !important; }
 </style>
 </head>
@@ -192,12 +193,10 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     notice: "", paneOpen: false, terminal: false, folder: "", emptyPage: false, nothingShown: false, trusted: false,
     refused: false, canReload: false, canGoHome: false,
     starrable: false, starred: false, menuButton: { opens: "menu", label: "Menu", title: "Menu" } };
-  // Whether the downloads panel is open (`window.mako.downloadsOpen`),
-  // and the settings panel (`window.mako.settingsOpen`).
-  let downloadsOpen = false, settingsOpen = false;
-  // The ☰ button is expanded while its menu, or the settings panel that
-  // hangs from it, is open.
-  const expanded = () => $("menu").setAttribute("aria-expanded", String(popupOpen === "menu" || settingsOpen));
+  // Whether the downloads panel is open (`window.mako.downloadsOpen`).
+  let downloadsOpen = false;
+  // The ☰ button is expanded while its menu is open.
+  const expanded = () => $("menu").setAttribute("aria-expanded", String(popupOpen === "menu"));
   // What the popup shows, if anything (`window.mako.popupOpen`): "menu",
   // "clear-data" or "shortcuts", or null.
   let popupOpen = null;
@@ -255,7 +254,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     for (const k of ["page", "terminal", "launcher"]) $("kind-" + k).toggleAttribute("hidden", k !== kind);
     $("rows").setAttribute("aria-expanded", String(state.paneOpen));
     // What ☰ is on this system (menuButton): Linux's menu, or the Mac's
-    // Settings, which opens a panel, not a menu (no aria-haspopup).
+    // Settings, which opens a window, not a menu (no aria-haspopup).
     const last = state.menuButton;
     $("menu").setAttribute("aria-label", last.label);
     $("menu").title = last.title;
@@ -324,15 +323,6 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
       const b = $("downloads");
       b.classList.add("keyboard");
       b.focus();
-    },
-    // Whether the settings panel is open (D198), hanging from the ☰
-    // button, which shows it by its ground (`hangs`) and, to a screen
-    // reader, by aria-expanded, as it shows its menu (`expanded`). Its
-    // Escape gives the keyboard to the ☰ button (focusMenu).
-    settingsOpen(open) {
-      settingsOpen = open;
-      $("menu").classList.toggle("hangs", open);
-      expanded();
     },
     // What the popup shows (D180), as Rust holds it: the ☰ button shows
     // whether its menu is open, and a press elsewhere in the bar closes it.
@@ -429,7 +419,6 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   // button, the button's own click opens or closes it instead.
   document.addEventListener("pointerdown", (e) => {
     if (downloadsOpen && !$("downloads").contains(e.target)) send({ type: "close-downloads" });
-    if (settingsOpen && !$("menu").contains(e.target)) send({ type: "close-settings" });
     // And so the open popup: the ☰ menu on a press anywhere but its
     // button, whose click closes it itself, and a panel it opened on any.
     if (popupOpen && !(popupOpen === "menu" && $("menu").contains(e.target))) send({ type: "close-popup" });
@@ -438,12 +427,10 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   $("rows").addEventListener("click", () => send({ type: "toggle-pane" }));
   $("downloads").addEventListener("click", () => send({ type: "toggle-downloads" }));
   $("downloads").addEventListener("blur", () => $("downloads").classList.remove("keyboard"));
-  // On the Mac ☰ is Settings: it opens or closes the panel, as the
-  // Downloads button does its own. On Linux the settings panel hangs from
-  // it too: pressed while the panel is open, it closes it, as a button
-  // closes the panel it opened, rather than swapping it for the menu.
+  // On the Mac ☰ is Settings: it opens the Settings window, or brings it
+  // to the front, as Settings… does. On Linux it opens or closes its menu.
   $("menu").addEventListener("click", () => send({
-    type: state.menuButton.opens === "settings" ? "toggle-settings" : settingsOpen ? "close-settings" : "toggle-menu" }));
+    type: state.menuButton.opens === "settings" ? "open-settings" : "toggle-menu" }));
   $("menu").addEventListener("blur", () => $("menu").classList.remove("keyboard"));
   $("new").addEventListener("click", () => send({ type: "new" }));
   $("home").addEventListener("click", () => send({ type: "home" }));
