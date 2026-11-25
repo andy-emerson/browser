@@ -702,10 +702,16 @@ for nothing. `click` moves the focus to the place clicked; `refocus`
 then brings a place past the row's last page back to the last, so a click
 the row has no page for leaves nothing behind to decide the focus later.
 A row in a collapsed section can be selected; collapsing a section leaves
-the selection where it is.
+the selection where it is. `select_none` selects nothing, the empty view:
+the test hooks' start address uses it at launch, so that it makes a row
+of its own whatever the file selected (`main.md`, "Test hooks").
 
 ```rust
 impl Navigator {
+    pub fn select_none(&mut self) {
+        self.selected = None;
+    }
+
     pub fn select(&mut self, row: &str) -> bool {
         let known = self.spot(row).is_some();
         if known {
@@ -3767,11 +3773,8 @@ and the pages Reopen closed row can bring back are runtime state, not
 saved; nor is the settings page (`without_settings`), nor what is open
 over the pages (the downloads panel, the find bar, a dialog).
 
-`pane`, `[window]` and `zoom` came into version 5 after its first files
-were written; a version-5 file without them reads with the pane closed,
-no frame and every page at the default, as such a file was written, so
-they add no version. A build from before them refuses a file that holds
-them, as a key it doesn't know (D31).
+`pane`, `[window]` and `zoom` may each be left out: a file without them
+reads with the pane closed, no frame and every page at the default.
 
 The versions before it are read and converted, and the next save that
 writes anything writes version 5; a browser built before version 5
@@ -3880,7 +3883,9 @@ before it, of a page, a row or a section, gets a new id (`renew_ids`); a
 row's dividers that aren't one fewer than its pages, each between 0 and 1
 and in order (`good_split`), are evened; a section's name is bounded; a
 zoom on a page that isn't a web page, or one outside the zoom's levels
-(`good_zoom`), is dropped; a selection naming no row is dropped, leaving
+(`good_zoom`), is dropped; a `[window]` that isn't a frame (a key
+missing or unknown, a number of the wrong kind, a size below zero) is no
+frame (`lenient_frame`); a selection naming no row is dropped, leaving
 nothing selected (the empty view, D54), and a focus naming no page of the
 selected row is on its first page. The navigator then has the file's
 selection and focus (`restored`), its pane and its frame, as given: main
@@ -4051,10 +4056,22 @@ struct File {
     focused: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pane: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient_frame")]
     window: Option<Frame>,
     #[serde(default, rename = "item")]
     items: Vec<Item>,
+}
+```
+
+`lenient_frame` reads `[window]` as any TOML value and keeps it only if
+it is a frame (`Frame`, whose unknown keys are refused as everywhere
+else), so a frame that can't be used costs the window its place, not the
+file: the window then opens as it does with none.
+
+```rust
+fn lenient_frame<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Frame>, D::Error> {
+    let value = toml::Value::deserialize(d)?;
+    Ok(Frame::deserialize(value).ok())
 }
 ```
 

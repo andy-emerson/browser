@@ -13493,10 +13493,13 @@ def scenario_relaunch_restores():
     keyboard on e9, the pane open; the window is where run 1 left it, at
     its size; e9's view is built at 1.1 and e7's at the default; e7 and e9
     are asked for again and no other row's page is (they stay unloaded
-    until shown); the sections are collapsed and open as before (the file;
-    the pane doesn't show it yet). Run 3, the fallback: the same file with
-    its selection naming a row that isn't there shows the empty view, with
-    nothing running."""
+    until shown); the sections' collapsed state is as written (the file
+    only, which is unchanged; the pane doesn't show it yet). Run 3, the
+    fallback: the same file with its selection naming a row that isn't
+    there shows the empty view, with nothing running. Runs 4 and 5: a
+    terminal's row selected at quit comes back with exactly one shell,
+    which has the keyboard (real keys typed reach it). Run 6: the test
+    hooks' start address on that file opens in a row of its own."""
     reset_server_log()
     data = WORK / f"relaunch-restores-{time.time_ns()}"
     f = data / "navigator.toml"
@@ -13587,7 +13590,10 @@ def scenario_relaunch_restores():
           opened2 == ["e7", "e9"] and asked2 == ["/t3r-d", "/t3r-e"], (opened2, asked2))
     nav2 = read_nav(data)
     collapsed = {i.get("id"): i.get("collapsed") for i in (nav2 or {}).get("item", []) if i.get("kind") == "section"}
-    check("relaunch restores: the sections are collapsed and open as saved (e10 collapsed, e11 open)",
+    # The file only: it is the one shown unchanged below, so this says no
+    # more than that run 1 kept what it read; the pane doesn't show a
+    # section's state yet (its check comes with the sections' pane).
+    check("relaunch restores: (the file only) the sections' collapsed state is as written (e10 collapsed, e11 open)",
           collapsed == {"e10": True, "e11": False}, collapsed)
     check("relaunch restores: the relaunch and its quit don't rewrite navigator.toml",
           stat1 and file_stat(f) == stat1 and f.read_text() == text1, (stat1, file_stat(f)))
@@ -13601,6 +13607,77 @@ def scenario_relaunch_restores():
     check("relaunch restores: a saved selection that names no row shows the empty view (D54): nothing selected, shown or running",
           a3 and all(a["selected"] is None and a["shown"] == [] and a["running"] == [] for a in a3)
           and not any(p in paths() for p in pages), (a3[:1], paths()))
+
+    # Runs 4 and 5: a terminal's row selected at quit. Every shell the
+    # browser starts runs `counting`, which appends its PID to `starts`
+    # and then becomes bash, so the number of lines is the number of
+    # shells started. Run 4 selects the terminal e1's row (e2) and quits
+    # once its shell is up; run 5, the relaunch, must start exactly one
+    # shell, e1's (not the unselected terminal e3's), and give it the
+    # keyboard: real keys typed into the window reach it.
+    tdata = WORK / f"relaunch-terminal-{time.time_ns()}"
+    starts = WORK / f"rt-starts-{time.time_ns()}"
+    counting = WORK / f"rt-shell-{time.time_ns()}.sh"
+    counting.write_text(f"#!/bin/sh\necho $$ >> {starts}\nexec {BASH}\n")
+    counting.chmod(0o755)
+    write_rows(tdata, [("e2", ("e1", "", "terminal"), None), ("e4", ("e3", "", "terminal"), None),
+                       ("e6", ("e5", "http://localhost:8080/t3r-f", "page"), None)])
+
+    def shells():
+        return starts.read_text().split() if starts.exists() else []
+
+    def run4(st):
+        if handled(st, "pane", {"type": "select", "row": "e2"}):
+            wait_until(lambda: len(shells()) == 1, "run 4's shell to start", alive=CURRENT.get("proc"))
+            logged(lambda e: e["event"] == "terminal-ready" and e["detail"]["entry"] == "e1", "e1 ready")
+
+    steps_run(None, run4, data_dir=tdata, extra={"MAKO_TEST_SHELL": str(counting)})
+    nav4 = read_nav(tdata)
+    check("relaunch restores: control: run 4 quit with the terminal's row selected, one shell started",
+          nav4 and nav4.get("selected") == "e2" and nav4.get("focused") == "e1" and len(shells()) == 1, (nav4, shells()))
+    starts.write_text("")
+    reset_server_log()
+    t5 = {}
+
+    def run5(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(lambda e: e["event"] == "terminal-ready" and e["detail"]["entry"] == "e1",
+                                              "e1's terminal ready after the relaunch")):
+            return
+        if not logged(lambda e: e["event"] == "focus" and e["detail"].get("page") == "e1", "the keyboard given to e1"):
+            return
+        xdo("type", "echo t3-$((40+2))")
+        xdo("key", "Return")
+        t5["screen"] = screen_until(st, lambda t: "t3-42" in t.replace("echo t3-$((40+2))", ""), "the typed command's output")
+        # A second shell must not start: watched 1 s after the output (a
+        # span of this scenario's own).
+        watch_on(time.time(), 1.0)
+
+    log = steps_run(None, run5, data_dir=tdata, extra={"MAKO_TEST_SHELL": str(counting)})
+    ev5 = events(log)
+    a5 = arranges(ev5)
+    check("relaunch restores: a terminal's row selected at quit is shown again, its terminal focused",
+          a5 and all(a["selected"] == "e2" and a["shown"] == ["e1"] and a["focus"] == "e1" for a in a5), a5[:1])
+    check("relaunch restores: exactly one shell starts after the relaunch, the selected terminal's (e1's view alone built)",
+          len(shells()) == 1 and sorted(e["detail"]["entry"] for e in ev5 if e["event"] == "entry-opened") == ["e1"],
+          (shells(), [e["detail"] for e in ev5 if e["event"] == "entry-opened"]))
+    check("relaunch restores: the restored terminal has the keyboard: real keys typed reach its shell (echo t3-42)",
+          "t3-42" in (t5.get("screen") or "").replace("echo t3-$((40+2))", ""), (t5.get("screen") or "")[-200:])
+    check("relaunch restores: no other row's page is asked for", "/t3r-f" not in paths(), paths())
+
+    # Run 6: the test hooks' start address (MAKO_START_URL) on that file,
+    # which selects the terminal's row, opens in a new row of its own, as
+    # it did before the selection was restored, and the restored row's
+    # views are never built (no shell starts).
+    starts.write_text("")
+    reset_server_log()
+    start = "http://localhost:8080/t3r-g"
+    log = steps_run(start, lambda st: logged(loaded("e7"), "the start address's page to load"),
+                    data_dir=tdata, extra={"MAKO_TEST_SHELL": str(counting)})
+    a6 = arranges(events(log))
+    check("relaunch restores: the start address opens in a new row (e8: e7), not in the restored row, and no shell starts",
+          a6 and a6[-1]["selected"] == "e8" and a6[-1]["shown"] == ["e7"] and "/t3r-g" in paths() and shells() == []
+          and not any("e1" in a["running"] for a in a6), (a6[:1], a6[-1:], shells()))
 
 def scenario_close_last():
     """T12, D41, D54: closing the last page shows the empty view. A pair of

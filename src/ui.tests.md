@@ -5617,15 +5617,15 @@ fn a_version_5_file_holds_what_was_shown_and_how() {
 }
 ```
 
-A version-5 file written before the pane, the frame and the zoom were
-saved (742d971's) reads as it did: the selection and focus it names, the
-pane closed, no frame and every page at the default, and it writes the
-same text again, holding none of them. This fails if a file without the
-new keys is refused or read with any of them set.
+A version-5 file without `pane`, `[window]` and `zoom` reads with the
+selection and focus it names, the pane closed, no frame and every page at
+the default, and it writes the same text again, holding none of them.
+This fails if a file without those keys is refused or read with any of
+them set.
 
 ```rust
 #[test]
-fn a_version_5_file_from_before_the_pane_frame_and_zoom_reads() {
+fn a_version_5_file_without_the_pane_frame_and_zoom_reads() {
     let text = VERSION_5.replace("pane = true\n\n[window]\nx = 40\ny = 30\nwidth = 1200\nheight = 800\n", "").replace("zoom = 1.25\n", "");
     assert!(!text.contains("pane") && !text.contains("window") && !text.contains("zoom"), "{text}");
     let n = Navigator::from_toml(&text).unwrap_or_else(|d| panic!("{d:?}\n{text}"));
@@ -5634,6 +5634,36 @@ fn a_version_5_file_from_before_the_pane_frame_and_zoom_reads() {
     assert_eq!(n.frame(), None);
     assert!(n.rows().iter().flat_map(|r| &r.pages).all(|p| p.zoom.is_none()));
     assert_eq!(n.to_toml(), text);
+}
+```
+
+A `[window]` that isn't a frame is no frame, and the rest of the file
+reads as written: a size below zero, a fractional place, a missing size,
+an unknown key, a table that isn't one. A good one is kept. This fails if
+a bad frame makes the file damaged or is kept, or a good one is lost.
+
+```rust
+#[test]
+fn a_bad_frame_is_no_frame() {
+    let good = "[window]\nx = 40\ny = 30\nwidth = 1200\nheight = 800\n";
+    assert!(VERSION_5.contains(good));
+    for (what, window, kept) in [
+        ("good", good.to_string(), true),
+        ("a negative width", good.replace("width = 1200", "width = -1200"), false),
+        ("a fractional x", good.replace("x = 40", "x = 40.5"), false),
+        ("no height", good.replace("height = 800\n", ""), false),
+        ("an unknown key", good.replace("height = 800\n", "height = 800\ndepth = 3\n"), false),
+        ("a string", good.replace("x = 40", "x = \"40\""), false),
+        ("a negative place", good.replace("x = 40", "x = -1600"), true),
+    ] {
+        let text = VERSION_5.replace(good, &window);
+        let n = Navigator::from_toml(&text).unwrap_or_else(|d| panic!("{what}: {d:?}\n{text}"));
+        assert_eq!(n.frame().is_some(), kept, "{what}");
+        assert_eq!(place(&n), Some(("e2".to_string(), "e3".to_string())), "{what}: the rest reads");
+        assert!(n.pane(), "{what}: the rest reads");
+    }
+    let not_a_table = VERSION_5.replace(good, "").replace("pane = true\n", "pane = true\nwindow = 5\n");
+    assert_eq!(Navigator::from_toml(&not_a_table).unwrap().frame(), None, "a window that isn't a table");
 }
 ```
 
@@ -8894,8 +8924,9 @@ shape:
   Actual Size goes back to and a page starts at. `Ui::zoom(page, command)`
   steps a page's zoom for Zoom In, Zoom Out or Actual Size and gives the
   new level if it changed; `Ui::zoom_of(page)` is a page's level, each
-  page its own; `Ui::forget_closed()` drops the levels of pages that are
-  gone, or are no longer web pages (Home made them the launcher).
+  page its own, held on the page (`Page::zoom`), so a page closed takes
+  it and one made anew in its place (Home made it the launcher) has none;
+  `Navigator::set_zoom` sets it, on web pages only.
 - `Ui::find` is the find bar (`FindBar`): `open(page, view)` opens it
   for a page's view (and gives it the keyboard), `close()` closes it and
   gives the page it was for, `page()` is that page while open and

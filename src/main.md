@@ -246,8 +246,10 @@ fn screens(event_loop: &EventLoop<AppEvent>) -> Vec<ui::Frame> {
 
 `frame` is the window's frame now, for the file: its outer position and
 inner size in logical pixels, or none while it is full screen, maximized
-or minimized, or where the system doesn't say where the window is, so
-the frame the file keeps is the last one the user gave it.
+or minimized, so the frame the file keeps is the last one the user gave
+it. tao's outer position (tao 0.37) is an error only on platforms this browser isn't
+built for (on Linux and macOS it always answers), so the `ok()?` there
+never applies.
 
 ```rust
 fn frame(window: &Window) -> Option<ui::Frame> {
@@ -651,7 +653,10 @@ when the views are arranged, as after any selection. The other rows
 stay unloaded until they are shown, as always. With no selection in the
 file, or one naming a row that isn't there, nothing is selected and
 nothing runs: the empty view (D54). A page whose view couldn't be built is
-left without one, and the next action that shows the page tries again. If
+left without one, the bar says so once it is ready (`NOT_OPENED`, as
+`apply` says it), and the next action that shows the page tries again. In
+a test-hooks build the start address (`MAKO_START_URL`) is opened first,
+in a row of its own (`start_address`, under "Test hooks"). If
 reading the file left a notice, the pane opens so that the user sees it.
 The views are placed; the bar and the pane are sent their state when
 their pages say they are ready. The block lists aren't asked for here:
@@ -780,8 +785,12 @@ impl Browser {
             #[cfg(feature = "test-hooks")]
             pane_waiting: std::cell::Cell::new(false),
         };
+        #[cfg(feature = "test-hooks")]
+        start_address(&mut browser);
         for id in browser.ui.rows.shown() {
-            browser.open(&id);
+            if !browser.running.contains_key(&id) {
+                browser.open(&id);
+            }
         }
         browser.arrange();
         browser
@@ -1220,7 +1229,9 @@ fn applied_bounds(window: &Window, view: &WebView) -> Option<serde_json::Value> 
 ## Messages from the bar
 
 When the bar's page says it is ready, it is sent its state, even if that is
-the same as the last one sent, and the downloads list's; a new bar page
+the same as the last one sent, with `NOT_OPENED` as its notice while a
+shown page has no view (one whose view couldn't be built at launch) and
+none otherwise, and the downloads list's; a new bar page
 has its notice panel closed (`ui::Ui::forget_bar`), so the views are
 arranged again for the bar's own height; in a test-hooks
 build, the first time, it is also given the test hooks' navigation
@@ -1259,7 +1270,8 @@ impl Browser {
                 ready_once(&mut self.bar_ready, &self.bar);
                 self.ui.forget_bar();
                 self.arrange();
-                self.push_bar("");
+                let missing = self.ui.rows.shown().iter().any(|id| !self.running.contains_key(id));
+                self.push_bar(if missing { NOT_OPENED } else { "" });
                 self.push_downloads();
             }
             ChromeMessage::TogglePane {} => self.act(ui::Command::ToggleRows),
@@ -3010,8 +3022,8 @@ has made the change. The views follow the rows: a page that is gone (closed,
 D41) has its view dropped (`stop`), and its error page, if it showed one
 (D141, "Refused addresses"); the empty view's error page goes once a row
 is selected. A shown page without a view gets one
-now. If it couldn't be built the bar says so, and the next action that
-shows the page tries again.
+now. If it couldn't be built the bar says so (`NOT_OPENED`), and the next
+action that shows the page tries again.
 
 Then the views are arranged, the navigator saved, and the bar and the pane
 told what changed. So every user action is saved at once. Dropping a
@@ -3037,6 +3049,8 @@ rebuilds it, D154), and ends when the page goes or is no longer a web
 page.
 
 ```rust
+const NOT_OPENED: &str = "This page couldn't be opened. Select its row to try again.";
+
 impl Browser {
     fn apply(&mut self) {
         let gone: Vec<String> = self.running.keys().filter(|id| self.ui.rows.page(id).is_none()).cloned().collect();
@@ -3062,7 +3076,7 @@ impl Browser {
         self.arrange();
         self.save();
         self.push_pane();
-        self.push_bar(if failed { "This page couldn't be opened. Select its row to try again." } else { "" });
+        self.push_bar(if failed { NOT_OPENED } else { "" });
     }
 
     fn stop(&mut self, id: &str) {
@@ -6141,7 +6155,8 @@ struct Hooks {
 `Hooks::start` is called once the browser has launched, and runs the hooks
 that act at start:
 
-- `MAKO_START_URL`: an address loaded at start, as if typed into the bar.
+- `MAKO_START_URL` is not read here: it is opened at launch, before the
+  restored row's views are built (`start_address`, below).
 - `MAKO_TEST_CHROME_NAV` is not read here: each of our views is told to load
   it as its page is ready, or a terminal's as it is built (`chrome_nav`,
   under "Our views' navigation").
@@ -6163,9 +6178,6 @@ because tao's GTK loop doesn't honour the deadline by itself (see
 #[cfg(feature = "test-hooks")]
 impl Hooks {
     fn start(browser: &mut Browser) -> Hooks {
-        if let Ok(start) = std::env::var("MAKO_START_URL") {
-            browser.handle_chrome(ChromeMessage::Navigate { input: start });
-        }
         listen_for_steps(browser.proxy.clone());
         let exit_at = std::env::var("MAKO_EXIT_AFTER_MS")
             .ok()
@@ -6226,6 +6238,23 @@ impl Hooks {
 
     fn pass(&mut self, _browser: &mut Browser) -> ControlFlow {
         ControlFlow::Wait
+    }
+}
+```
+
+`start_address` opens `MAKO_START_URL`, if it is set, as if typed into
+the bar with nothing selected: in a new row of its own, selected
+(`ui::Navigator::select_none`, then `navigate_typed`), as it did before a
+relaunch restored the selection, so a scenario's start address never
+lands in the row the file selected. It runs in `launch`, before the
+restored row's views are built, so they are never built for nothing.
+
+```rust
+#[cfg(feature = "test-hooks")]
+fn start_address(browser: &mut Browser) {
+    if let Ok(start) = std::env::var("MAKO_START_URL") {
+        browser.ui.rows.select_none();
+        browser.handle_chrome(ChromeMessage::Navigate { input: start });
     }
 }
 ```
