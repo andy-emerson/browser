@@ -603,6 +603,26 @@ fn a_kept_icons_file_is_named_by_its_address() {
 }
 ```
 
+### How a page sees the browser
+
+On macOS the browser says what Safari says, with Safari's version, and a
+version that isn't digits and dots gives no user agent at all.
+
+```rust
+#[test]
+fn safari_user_agent_is_safaris() {
+    assert_eq!(
+        safari_user_agent("26.1").as_deref(),
+        Some("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Safari/605.1.15")
+    );
+    assert!(safari_user_agent("26").is_some());
+    assert!(safari_user_agent("26.0.1").is_some());
+    for bad in ["", "26.", ".1", "26..1", "26.1 Evil/1", "26.1\r\nX: y", "v26", "２６"] {
+        assert_eq!(safari_user_agent(bad), None, "{bad:?}");
+    }
+}
+```
+
 ## The terminal: tests
 
 ### The messages
