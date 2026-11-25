@@ -34,6 +34,9 @@
 //                       event after it).
 //   ["click", point, n] a click at the point, the n-th of a run of clicks
 //                       (2: a double-click's second), without a press.
+//   ["el-click", point] the element at the point clicked as an assistive
+//                       tool or a script does (el.click(): no pointer
+//                       before it, detail 0).
 //   ["blur"]            the window loses the keyboard.
 //   ["update", state]   the pane is given `state` mid-drag, as Rust's push.
 //   ["edit", id]        Rust's word that section `id` is new (window.mako.edit).
@@ -208,6 +211,12 @@
         el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, composed: true, clientX: at[0], clientY: at[1],
                                                    detail: extra || 1, view: window }));
       }
+    } else if (kind === "el-click") {
+      at = point(arg);
+      let el = at && document.elementFromPoint(at[0], at[1]);
+      // An icon's SVG has no click(): its nearest HTML element is clicked.
+      while (el && !(el instanceof HTMLElement)) el = el.parentElement;
+      if (el) el.click();
     } else if (kind === "escape") {
       (document.activeElement || document.body).dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
     } else if (kind === "blur") {

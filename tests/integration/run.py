@@ -10524,6 +10524,8 @@ def scenario_pane_ui():
             hit = logged(lambda e: e["event"] == "pane-rects" and e["detail"]["label"] == label,
                          f"the pane's answer {label}", after=t)
             seen["rects"][label] = pane_items([hit], label) if hit else None
+            seen.setdefault("current", {})[label] = {i.get("mako"): i.get("current") for i in hit["detail"]["items"]
+                                                     if isinstance(i, dict)} if hit else None
             return seen["rects"][label]
 
         def at(label, name, fx=0.5, fy=0.5):
@@ -10675,6 +10677,11 @@ def scenario_pane_ui():
     check("pane ui: control: the pairs e2 and e4 are shown, two pills each",
           bool(paired) and all(shown_in_pane(paired, f"pill {p}") for p in ("e1", "e5", "e7", "e3")),
           sorted(u for u in paired or {} if u and u.startswith("pill ")))
+    cur = (seen.get("current") or {}).get("off-paired") or {}
+    check("pane ui: control: e4 is the selected row when the pointer leaves the pane after the pairs (the press on e7 "
+          "selected it, S3), so the hovers there draw nothing and aren't waited for",
+          cur.get("row e4") == "page" and [k for k, v in cur.items() if k and k.startswith("row ") and v == "page"] == ["row e4"],
+          {k: v for k, v in cur.items() if k and k.startswith("row ")})
     check("pane ui: a pair has no unpair button (D179)",
           bool(paired) and not any(u and u.startswith("unpair ") for u in paired), sorted(u for u in paired or {} if u and "unpair" in u))
 
@@ -11385,7 +11392,8 @@ def scenario_pane_sections():
             "held-blur": {"ops": [["press", on("delete e20")], ["update", variant(renamed)], ["blur"]]},
             "double-stale": {"ops": [["click", on("name e20", 0.3)], ["press", on("name e20", 0.3)], ["update", variant(collapse_work)],
                                      ["release", on("name e20", 0.3)]]},
-            "edit-held": {"ops": [["press", on("pill e1")], ["edit", "e99"], ["update", variant(with_new)], ["lose", on("pill e1")]]},
+            "edit-held": {"ops": [["press", on("delete e20")], ["edit", "e99"], ["update", variant(with_new)],
+                                  ["lose", on("delete e20")]]},
             "strip": {"ops": [["focus", on("head e20", 0.6)], ["key", "F2"], ["type", "a\tb\n"], ["key", "Enter"]]},
             "click-away": {"ops": [["focus", on("head e20", 0.6)], ["key", "F2"], ["type", "Zed"], ["press", on("grip e2")],
                                    ["release", on("grip e2")]]},
@@ -12341,9 +12349,9 @@ def held_drops(label, rows, drops, held_ok=None, tail=None):
     for i, name in enumerate(steps):
         a = seen["t"].get(name)
         b = seen["t"].get(steps[i + 1]) if i + 1 < len(steps) else seen["t"].get("tail")
-        seen["msgs"][name] = [e["detail"]["message"] for e in ev if e["event"] == "pane-message" and e["t"] >= a
-                              and (b is None or e["t"] < b) and e["detail"]["message"] != "Ready"
-                              and not e["detail"]["message"].startswith(("Select", "Press"))]
+        seen["msgs"][name] = unpressed([e["detail"]["message"] for e in ev if e["event"] == "pane-message" and e["t"] >= a
+                                        and (b is None or e["t"] < b) and e["detail"]["message"] != "Ready"
+                                        and not e["detail"]["message"].startswith("Select")])
     return ev, seen
 
 
@@ -12844,6 +12852,11 @@ def scenario_pane_drag():
             r["selected"] = r.get("id") == "e8"
             for pg in r.get("pages") or []:
                 pg["active"] = pg.get("id") == "e9"
+        # The same with e11 focused in e8.
+        chosen11 = json.loads(json.dumps(chosen))
+        for r in chosen11.get("rows", []):
+            for pg in r.get("pages") or []:
+                pg["active"] = pg.get("id") == "e11"
         seen["presses"] = pane_drag(st, "presses", [
             {"ops": [["press", on("pill e9", 0.4)], ["update", chosen], ["release", "here"]]},
             {"ops": [["press", on("grip e8")], ["release", "here"]]},
@@ -12851,9 +12864,16 @@ def scenario_pane_drag():
             {"ops": [["press", on("close e11")], ["release", "here"]]},
             {"ops": [["press", on("pill e9", 0.4)], ["update", chosen], ["glide", {"from": "here", "dx": 0, "dy": 40}, 10],
                      ["release", "here"]]},
-            {"ops": [["press", on("pill e9", 0.4)], ["lose", "here"], ["release", "here"]]},
+            # A release lost: the pointer moves on with the button up (no
+            # release, no click comes here).
+            {"ops": [["press", on("pill e9", 0.4)], ["lose", "here"], ["lose", {"from": "here", "dx": 0, "dy": 30}]]},
             {"ops": [["update", chosen], ["press", on("pill e9", 0.4)], ["release", "here"]]},
-            {"ops": [["update", chosen], ["press", on("pill e11", 0.4)], ["release", "here"]]}])
+            {"ops": [["update", chosen], ["press", on("pill e11", 0.4)], ["release", "here"]]},
+            {"ops": [["update", chosen11], ["press", on("grip e8")], ["release", "here"]]},
+            {"ops": [["update", chosen11], ["press", on("row e8", 0.5, 0.97)], ["release", "here"]]},
+            {"ops": [["el-click", on("pill e9", 0.4)]]},
+            {"ops": [["el-click", on("row e8", 0.5, 0.97)]]},
+            {"ops": [["el-click", on("close e11")]]}])
         seen["changed"] = pane_drag(st, "changed", [
             {"ops": seek_ops(src, first, step, 80, want, [["update", rows_now(pane0, shape)], ["move", "here"],
                                                           ["release", "here", "drawn"]])}
@@ -13313,12 +13333,21 @@ def scenario_pane_drag():
           by_op(4) == [[press_("e8", "e9")], [], [], [move_out("e9", 3)]] and len(p4) == 4
           and p4[2].get("rows") == ["e2:e1", E4, "e8:e11", "new:*e9", "e10:e13"] and p4[2].get("copy") is not None,
           (by_op(4), [o.get("rows") for o in p4]))
-    check("pane drag, presses: a press whose release was lost (a move with the button up) sends no select later",
+    check("pane drag, presses: a press whose release was lost (moves with the button up) sends no select later",
           by_op(5) == [[press_("e8", "e9")], [], []], by_op(5))
     check("pane drag, presses: the button down on the page focused in the selected row sends nothing; the release "
           "Select { e8, e9 } (the keyboard back to e9, as a click's)", by_op(6) == [[], [], [select_("e8", "e9")]], by_op(6))
     check("pane drag, presses: ... on the selected row's other page, Press { e8, e11 }, then Select { e8, e11 }",
           by_op(7) == [[], [press_("e8", "e11")], [select_("e8", "e11")]], by_op(7))
+    check("pane drag, presses: the button down on the selected row's grip (e11 focused in it) sends nothing; the release "
+          "Select { e8, e11 }: the focused page stays, not the row's first",
+          by_op(8) == [[], [], [select_("e8", "e11")]], by_op(8))
+    check("pane drag, presses: ... and so beside its pills", by_op(9) == [[], [], [select_("e8", "e11")]], by_op(9))
+    check("pane drag, presses: a click with no pointer (el.click(), as an assistive tool's) on e9's pill selects: "
+          "Select { e8, e9 }, once", by_op(10) == [[select_("e8", "e9")]], by_op(10))
+    check("pane drag, presses: ... beside e8's pills: Select { e8 }", by_op(11) == [[select_("e8")]], by_op(11))
+    check("pane drag, presses: ... on e11's close button: Close { e11 }, no select",
+          by_op(12) == [[{"type": "close", "page": "e11"}]], by_op(12))
 
     # Rows changed during the drag.
     for (name, _, _, _, want_rows, shape, want), r in zip(CHANGED, runs("changed") or [None] * len(CHANGED)):

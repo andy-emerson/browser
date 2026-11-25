@@ -1842,7 +1842,14 @@ Linux (wry grabs it for every new view), so the pane is given it back if
 it had it before. Where the keyboard ends up is where it
 did when the click selected: the release's `select` gives it to the
 selected page, as does the drop of a drag (each arranges, `apply`), and a
-drag ended without a drop leaves it in the pane.
+drag ended without a drop leaves it in the pane. A press or a select that
+leaves the selection as it was (`ui::Chosen::Same`: a release's select,
+naming what its press chose, or a press on the page focused already)
+isn't applied again, so a click saves and redraws once: the press is
+answered with the pane's state, and the select gives the focused page
+the keyboard (`arrange`), and is answered too. A select whose row
+shows a page with no view (one that couldn't be built) is applied, so
+the page is tried again (`NOT_OPENED`).
 
 A new section (the pane's "+ Section", M6) is named "New Section" and goes
 at the top of the list, where it is in sight whatever is selected and
@@ -1876,8 +1883,7 @@ impl Browser {
         }
         let in_pane = matches!(
             message,
-            PaneMessage::NewSection {}
-                | PaneMessage::RenameSection { .. }
+            PaneMessage::RenameSection { .. }
                 | PaneMessage::DeleteSection { .. }
                 | PaneMessage::CollapseSection { .. }
         );
@@ -1888,14 +1894,18 @@ impl Browser {
                 self.push_pane();
                 return;
             }
-            PaneMessage::Select { row, page: None } => self.ui.rows.select(&row),
-            PaneMessage::Select { row, page: Some(page) } => self.ui.rows.select_page(&row, &page),
+            PaneMessage::Select { row, page } => match self.ui.rows.choose(&row, page.as_deref()) {
+                ui::Chosen::Changed => true,
+                ui::Chosen::Same if self.ui.rows.shown().iter().all(|id| self.running.contains_key(id)) => {
+                    self.arrange();
+                    self.push_pane();
+                    return;
+                }
+                ui::Chosen::Same => true,
+                ui::Chosen::Unknown => false,
+            },
             PaneMessage::Press { row, page } => {
-                let known = match page {
-                    Some(page) => self.ui.rows.select_page(&row, &page),
-                    None => self.ui.rows.select(&row),
-                };
-                if known {
+                if self.ui.rows.choose(&row, page.as_deref()) == ui::Chosen::Changed {
                     let had = wrapper::has_keyboard(&self.pane);
                     self.apply_for(false);
                     if had && !wrapper::has_keyboard(&self.pane) {

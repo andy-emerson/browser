@@ -501,6 +501,38 @@ fn a_pills_click_makes_its_page_the_active_viewer() {
 }
 ```
 
+### A press and its release (S3)
+
+The pane's press and the select of its release name the same row and
+page (`choose`): the press changes the selection, and the release finds
+it so already (`Same`), so main applies it once (`main.md`, "Messages
+from the pane"). A row named without a page focuses its first page; an
+unknown row, or a page not in the row named, is `Unknown` and changes
+nothing. This fails if `choose` calls a selection that changes nothing
+a change (main would save and redraw twice for one click), or one that
+changes the row or the focused page the same.
+
+```rust
+#[test]
+fn choose_says_whether_the_selection_changed() {
+    let mut n = three();
+    assert!(n.select("t1"));
+    assert_eq!(n.choose("t1", Some("a2")), Chosen::Changed, "the focus moves in the row");
+    assert_eq!(n.choose("t1", Some("a2")), Chosen::Same, "the release after it");
+    assert_eq!((focus(&n), focused(&n).as_deref()), (1, Some("a2")));
+    assert_eq!(n.choose("t3", Some("c2")), Chosen::Changed, "another row");
+    assert_eq!(n.choose("t3", Some("c2")), Chosen::Same);
+    assert_eq!(n.choose("t3", None), Chosen::Changed, "the row alone: its first page");
+    assert_eq!((n.selected(), focus(&n)), (Some("t3"), 0));
+    assert_eq!(n.choose("t3", None), Chosen::Same);
+    let before = snap(&n);
+    for (row, page) in [("nope", None), ("t1", Some("c2")), ("t3", Some("nope")), ("nope", Some("a1"))] {
+        assert_eq!(n.choose(row, page), Chosen::Unknown, "{row} {page:?}");
+        assert_eq!(snap(&n), before, "{row} {page:?} changes nothing");
+    }
+}
+```
+
 ### New
 
 New makes a launcher (D118) in a new single row after the last top-level row

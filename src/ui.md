@@ -706,6 +706,19 @@ A row in a collapsed section can be selected; collapsing a section leaves
 the selection where it is. `select_none` selects nothing, the empty view:
 the test hooks' start address uses it at launch, so that it makes a row
 of its own whatever the file selected (`main.md`, "Test hooks").
+`choose` is the pane's select and press (`main.md`, "Messages from the
+pane"): `select_page` with a page, `select` without, saying whether the
+row (or the page in it) is unknown, the selection was so already
+(`Same`: a press's release names what its press chose), or it changed.
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Chosen {
+    Unknown,
+    Same,
+    Changed,
+}
+```
 
 ```rust
 impl Navigator {
@@ -727,6 +740,21 @@ impl Navigator {
         };
         self.selected = Some((row.to_string(), at));
         true
+    }
+
+    pub fn choose(&mut self, row: &str, page: Option<&str>) -> Chosen {
+        let before = self.selected.clone();
+        let known = match page {
+            Some(page) => self.select_page(row, page),
+            None => self.select(row),
+        };
+        if !known {
+            Chosen::Unknown
+        } else if self.selected == before {
+            Chosen::Same
+        } else {
+            Chosen::Changed
+        }
     }
 
     pub fn click(&mut self, at: usize) {
