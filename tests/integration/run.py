@@ -5298,13 +5298,35 @@ def notice_pixel_run(label, point, trigger, notice_seen, action, hold, setup=(),
 # settings, on both systems). So the icon is at x 1045 to 1071, and the
 # point 3 px inside its left edge.
 BAR_NOTICE_POINT = (1086 - 38, 22)
-# The first row in the open pane, as the pane is laid out today: the pane
-# starts below the bar (44 px); the list's padding takes 8 px, and a row is
-# at least 44 px tall, with 2 px below it (pane.html), so y 72 is inside the
-# first row and y 112 inside the second. T10 redraws the pane and may move
-# it. M5 T13: the pane's buttons (53 px, New alone) are gone, so the rows
-# start 53 px higher.
-PANE_FIRST_ENTRY = ("100", "72")
+# The rows in the open pane, as the pane lays them out: the pane starts
+# below the bar (44 px); above the list are the tabs (M6 T36: #tabs's
+# margin and padding and its buttons' height), then the list's own top
+# padding, and each row is at least 44 px tall with 2 px below it. Each
+# is read from pane.html's own rules (pane_css), so a change to the
+# pane's layout moves the points with it; the sidebar-tabs scenario checks
+# that pane_entry(0) is inside the first row as drawn.
+def pane_css(selector, prop):
+    """The px numbers of `prop` in pane.html's rule for `selector` (its
+    first rule beginning a line), in order."""
+    text = (ROOT / "assets/chrome/pane.html").read_text()
+    m = re.search(r"^" + re.escape(selector) + r" \{([^}]*)\}", text, re.M)
+    v = m and re.search(r"(?:^|[;{\s])" + re.escape(prop) + r":\s*([^;]+);", m.group(1))
+    if not v:
+        raise RuntimeError(f"pane.html has no {prop} for {selector}")
+    return [int(x) for x in re.findall(r"(\d+)px", v.group(1))]
+
+
+def pane_entry(n):
+    """A point (x, y), in the window, inside the open pane's n-th row (0
+    the first), the list unscrolled and drawn under the tabs."""
+    margin = pane_css("#tabs", "margin")
+    tabs = margin[0] + 2 * pane_css("#tabs", "padding")[0] + pane_css("#tabs button", "height")[0] + margin[-1]
+    row = pane_css(".row", "min-height")[0] + pane_css(".row", "margin-bottom")[0]
+    top = 44 + tabs + pane_css("#list", "padding")[0]
+    return (100, top + n * row + pane_css(".row", "min-height")[0] // 2)
+
+
+PANE_FIRST_ENTRY = tuple(str(c) for c in pane_entry(0))
 TERMINAL_NOTICE_POINT = (1184, 784)
 # The terminal page's test hook (assets/terminal/test-hooks.js) reports its
 # notice coming on screen as {"type":"test-notice"}, logged as ipc-dropped.
@@ -16356,9 +16378,9 @@ def late_run(case):
         clicked = wait_server(lambda p: fsd(p) == "/report/fsd-clicked?n=A", "the page to report the click",
                               after=seen["t_click"])
         if clicked and case == "hidden":
-            # Row e4, the pane's second row (PANE_FIRST_ENTRY, 40 px down: inside it, see there).
+            # Row e4, the pane's second row (pane_entry(1)).
             seen["t_select"] = time.time()
-            xdo("mousemove", "--window", wid, PANE_FIRST_ENTRY[0], str(int(PANE_FIRST_ENTRY[1]) + 40), "click", "1")
+            xdo("mousemove", "--window", wid, *map(str, pane_entry(1)), "click", "1")
             wait_for(before, lambda e: e["event"] == "arrange" and e["detail"]["selected"] == "e4",
                      "the click in the pane to select row e4", after=seen["t_select"])
         if clicked and case == "pair-unfocused" and isinstance(right, list):
@@ -30985,6 +31007,7 @@ def scenario_sidebar_tabs():
                                     "a click on Open", after=t)
         if not s["kb open"]:
             return
+        s["open rows"] = pane_raw(st, "tabs open rows")
         t = time.time()
         xdo("key", "Right")
         s["kb right"] = logged(lambda e: e["event"] == "pane-message" and e["detail"]["message"] == "ShowTab { tab: History }",
@@ -31072,6 +31095,11 @@ def scenario_sidebar_tabs():
         kept = str(e)
     check(f"{label}: ... the other days' visits to it kept, the file a history the browser reads",
           isinstance(kept, list) and [x for x, _ in kept] == [u("alpha"), u("beta"), u("alpha"), u("gamma")], kept)
+    first = ((s.get("open rows") or {}).get("row e2") or {}).get("rect")
+    x, y = pane_entry(0)
+    check(f"{label}: the Open tab's first row, drawn under the tabs, holds pane_entry(0), the point other scenarios click",
+          isinstance(first, list) and first[1] + PANE_AT[1] < y < first[1] + first[3] + PANE_AT[1]
+          and first[0] < x < first[0] + first[2], (first, (x, y)))
     sel_r, _, _, foc_r = tab_state(s.get("raw right"))
     sel_e, _, _, foc_e = tab_state(s.get("raw end"))
     check(f"{label}: Right on the Open tab shows History, the keyboard moving with it",
