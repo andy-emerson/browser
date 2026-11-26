@@ -2132,8 +2132,8 @@ the page rather than pushing it down, as other browsers' downloads
 panels do: a view of its own (`assets/chrome/downloads.html`), its top
 at the bar's bottom, `DOWNLOADS_WIDTH` wide and `DOWNLOADS_HEIGHT` tall,
 its right edge under the button's. One button comes after Downloads on
-both systems, the last control: the ☰ button (D180; on the Mac too, the
-Human, 2026-11-24, where it opens the settings, `MenuButton`). So the panel's edge is one button
+both systems, the last control: ☰ on Linux (D180) and the gear on the
+Mac (the Human, 2026-11-24, where it opens the settings, `MenuButton`). So the panel's edge is one button
 (`BUTTON_STEP`: a 34 px button and the 4 px gap before the next) in from
 the bar's end, which is `DOWNLOADS_INSET` (the bar's own padding, the
 `nav` rule in `index.html`) from the window's right edge. Nothing else
@@ -2629,8 +2629,10 @@ user typed in the History or the Favorites tab's field (`tab`, `text`);
 `remove-history`, naming a history item by its address and its day;
 and `open-favorite`, `remove-favorite` and `move-favorite` (a
 favorite's drag, to place `at` of the list, counted as the list ends
-up), naming a favorite by its addresses, in order (`urls`). Main acts
-on an item only if its list holds it.
+up), naming a favorite by its addresses, in order (`urls`). `clear-history`
+names nothing: the History tab's Clear, after the foot has asked, empties
+the history as Clear Browsing Data… does (`main.md`, `clear_history`).
+Main acts on an item only if its list holds it.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -2681,6 +2683,7 @@ pub enum PaneMessage {
     OpenFavorite { urls: Vec<String> },
     RemoveFavorite { urls: Vec<String> },
     MoveFavorite { urls: Vec<String>, at: usize },
+    ClearHistory {},
 }
 ```
 
@@ -2873,7 +2876,8 @@ fn pane_ids(message: &PaneMessage) -> Vec<&String> {
         | PaneMessage::RemoveHistory { .. }
         | PaneMessage::OpenFavorite { .. }
         | PaneMessage::RemoveFavorite { .. }
-        | PaneMessage::MoveFavorite { .. } => vec![],
+        | PaneMessage::MoveFavorite { .. }
+        | PaneMessage::ClearHistory {} => vec![],
         PaneMessage::Preview { drop: Some(drop) } => pane_ids(drop),
         PaneMessage::Select { row, page: Some(page) } | PaneMessage::Press { row, page: Some(page) } => vec![row, page],
         PaneMessage::Select { row, page: None } | PaneMessage::Press { row, page: None } | PaneMessage::Move { row, .. } => {
@@ -3024,7 +3028,7 @@ page reads (`assets/chrome/index.html`).
   `data:` or `about:` page. The star is greyed otherwise, never hidden
   (D121's rule). `starred` is set when that address is in the favorites,
   and the star is filled.
-- `menu_button` is what the bar's last button, ☰, does on this system
+- `menu_button` is what the bar's last button (☰ on Linux, the gear on the Mac) does on this system
   (`menu_button`, below), and the name and tooltip it has for it. It is
   the system's, so it never changes in a run.
 
@@ -3074,21 +3078,21 @@ pub fn shield_label(trusted: bool, fixed: bool) -> String {
 }
 ```
 
-The bar's last button is ☰ on both systems, in the same place with the
-same look, and works as each system expects (the Human, 2026-11-24: the
-bars identical, each working as its system's users expect). On Linux,
-which has no menu bar, it opens the ☰ menu (D180), whose Settings… opens
-the Settings window (D198, a window since the Human's ruling of
-2026-11-25). On the Mac the menus are the menu bar's, so ☰ opens no
-menu: it opens the Settings window directly, or brings it to the front,
-as Settings… does (Safari's Settings… only shows its window); its name is Settings, and its tooltip gives Settings…'s key as the Mac
-writes it (`key_label`: "Settings (⌘,)"). The menu bar's Settings… and
-⌘, open the same window. `menu_button` says which, for a system, and
-`takes` which of the bar's messages that allows: the ☰ button's message
-the other system's button sends is refused (main asks before it acts),
-so the Mac has no ☰ menu and Linux's ☰ button opens no Settings by itself.
-The alternative design, a gear right of Downloads on the Mac, is kept
-at commit de4266f (`assets/chrome/icons/gear-a.svg`).
+The bar's last button is in the same place on both systems, and works as
+each system expects (the Human, 2026-11-24). On Linux, which has no menu
+bar, it is ☰ and opens the ☰ menu (D180), whose Settings… opens the
+Settings window (D198, a window since the Human's ruling of 2026-11-25).
+On the Mac the menus are the menu bar's, so the button opens no menu: it
+shows the gear (`assets/chrome/icons/gear-a.svg`) and opens the Settings
+window directly, or brings it to the front, as Settings… does (Safari's
+Settings… only shows its window); its name is Settings, and its tooltip
+gives Settings…'s key as the Mac writes it (`key_label`: "Settings (⌘,)").
+The menu bar's Settings… and ⌘, open the same window. `menu_button` says
+which, for a system, and `takes` which of the bar's messages that allows:
+the button's message the other system's button sends is refused (main
+asks before it acts), so the Mac has no ☰ menu and Linux's ☰ button opens
+no Settings by itself. Linux keeps ☰; the gear is the Mac's drawing of
+the same button.
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

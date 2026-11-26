@@ -2069,6 +2069,10 @@ impl Browser {
                 self.handle_tabs(tabs, ended);
                 return;
             }
+            PaneMessage::ClearHistory {} => {
+                self.clear_history();
+                return;
+            }
         };
         if changed {
             self.apply_for(!in_pane);
@@ -2111,7 +2115,10 @@ favorites"). Opening an item (`open_lane`, below) opens it as a new lane
 of the Open tab. Each acts only on an item its list holds, and a
 favorite moves only while its tab isn't filtered (`ui::Ui::tab_asked`):
 an address the history doesn't hold, or a favorite the list doesn't,
-does nothing but the answer.
+does nothing but the answer. `clear-history` (the History tab's Clear,
+once the foot has asked) is the same clearing as Clear Browsing Data…
+for the history (`clear_history`): the file goes, the pane is sent the
+state, and the History list is empty.
 
 ```rust
 impl Browser {

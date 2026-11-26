@@ -31215,6 +31215,147 @@ def scenario_sidebar_tabs():
           (during, opened))
 
 
+def scenario_history_clear():
+    """The History tab's Clear (M6 T40), by real clicks, on Linux.
+
+    history.toml holds two visits. Ctrl+H opens History. Typing a filter
+    that matches one leaves Clear History enabled (the history is not
+    empty). Clear, then Open, puts the question away. Clear, then Escape,
+    and Clear, then Cancel, leave the list and the file, and the keyboard
+    is back on Clear History. Clear, then Clear, empties the list, removes
+    history.toml and greys the button; a second press asks nothing. The
+    bar's last button stays ☰ (the gear is hidden)."""
+    label = "history clear"
+    u = lambda n: TABS_BASE + n  # noqa: E731
+    data = WORK / f"history-clear-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", u("open"), "page"), None)])
+    now = int(time.time())
+    stamp = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))  # noqa: E731
+    (data / "history.toml").write_text(
+        "version = 1\n"
+        + f'\n[[visit]]\nurl = "{u("one")}"\ntitle = "hist one"\ntime = {stamp(now - 60)}\n'
+        + f'\n[[visit]]\nurl = "{u("two")}"\ntitle = "hist two"\ntime = {stamp(now - 120)}\n')
+    s = {}
+
+    def run(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        click_field(wid)
+        s["t0"] = t = time.time()
+        xdo("key", "ctrl+h")
+        s["state"] = tab_sent("history", t, "the History tab", lambda d: len(history_shown(d)) == 2)
+        if not (s["state"] and logged(is_event("pane-focus", tab="history"), "the filter given the keyboard", after=t)):
+            return
+        t = time.time()
+        xdo("type", "--delay", "40", "one")  # --delay: input pacing, not a wait
+        s["filtered"] = tab_sent("history", t, "the list filtered to one",
+                                 lambda d: (d.get("history") or {}).get("filter") == "one"
+                                 and (d.get("history") or {}).get("total") == 2
+                                 and len(history_shown(d)) == 1)
+        if not s["filtered"]:
+            return
+        raw = pane_raw(st, "clear 1")
+        s["enabled"] = ((raw or {}).get("clear-history") or {}).get("disabled") is False
+        s["t_ask"] = t = pane_click(wid, raw, "clear-history")
+        if t is None:
+            return
+        s["ask"] = shows(lambda: pane_raw(st, f"clear ask {time.time_ns()}"),
+                         lambda r: ((r or {}).get("clear-ask") or {}).get("visible") is True
+                         and ((r or {}).get("clear-ask") or {}).get("text") == "Clear all history?"
+                         and ((r or {}).get("clear-history") or {}).get("visible") is not True
+                         and ((r or {}).get("clear-history-yes") or {}).get("label") == "Clear"
+                         and ((r or {}).get("clear-history-no") or {}).get("label") == "Cancel",
+                         "the foot asks")
+        raw = s["ask"]
+        s["t_open"] = t = pane_click(wid, raw, TAB_IDS["open"])
+        s["away"] = t and tab_sent("open", t, "the Open tab") and shows(
+            lambda: pane_raw(st, f"clear away {time.time_ns()}"),
+            lambda r: ((r or {}).get("clear-ask") or {}).get("visible") is not True
+            and ((r or {}).get("new-section") or {}).get("visible") is True, "the question gone on Open")
+        if not s["away"]:
+            return
+        raw = s["away"]
+        t = pane_click(wid, raw, TAB_IDS["history"])
+        s["back"] = t and tab_sent("history", t, "History again",
+                                   lambda d: (d.get("history") or {}).get("filter") == "one" and len(history_shown(d)) == 1)
+        raw = s["back"] and shows(lambda: pane_raw(st, f"clear back {time.time_ns()}"),
+                                  lambda r: ((r or {}).get("clear-ask") or {}).get("visible") is not True
+                                  and ((r or {}).get("clear-history") or {}).get("visible") is True, "Clear History back")
+        s["t_esc"] = t = raw and pane_click(wid, raw, "clear-history")
+        if not t:
+            return
+        if not shows(lambda: pane_raw(st, f"clear esc ask {time.time_ns()}"),
+                     lambda r: ((r or {}).get("clear-history-yes") or {}).get("focused") is True, "Clear has the keyboard"):
+            return
+        xdo("key", "Escape")
+        s["esc"] = shows(lambda: pane_raw(st, f"clear esc {time.time_ns()}"),
+                         lambda r: ((r or {}).get("clear-history") or {}).get("focused") is True
+                         and ((r or {}).get("clear-ask") or {}).get("visible") is not True, "Escape returns to Clear History")
+        raw = s["esc"]
+        t = raw and pane_click(wid, raw, "clear-history")
+        if not t:
+            return
+        raw = shows(lambda: pane_raw(st, f"clear cancel ask {time.time_ns()}"),
+                    lambda r: ((r or {}).get("clear-history-no") or {}).get("visible") is True, "Cancel is there")
+        s["t_cancel"] = t = pane_click(wid, raw, "clear-history-no")
+        s["cancel"] = t and shows(lambda: pane_raw(st, f"clear cancel {time.time_ns()}"),
+                                  lambda r: ((r or {}).get("clear-history") or {}).get("focused") is True
+                                  and ((r or {}).get("clear-ask") or {}).get("visible") is not True,
+                                  "Cancel returns to Clear History")
+        s["still"] = tab_sent("history", s["t0"], "the list still filtered",
+                              lambda d: len(history_shown(d)) == 1 and (d.get("history") or {}).get("total") == 2)
+        raw = s["cancel"]
+        s["t_yes"] = t = raw and pane_click(wid, raw, "clear-history")
+        if not t:
+            return
+        raw = shows(lambda: pane_raw(st, f"clear yes ask {time.time_ns()}"),
+                    lambda r: ((r or {}).get("clear-history-yes") or {}).get("visible") is True, "Clear is there")
+        s["t_do"] = t = pane_click(wid, raw, "clear-history-yes")
+        s["cleared"] = t and logged(is_event("cleared", what="history", ok=True), "the history cleared", after=t)
+        s["empty"] = s["cleared"] and tab_sent("history", t, "the History list empty",
+                                               lambda d: (d.get("history") or {}).get("total") == 0 and not history_shown(d))
+        s["grey"] = s["empty"] and shows(lambda: pane_raw(st, f"clear grey {time.time_ns()}"),
+                                         lambda r: ((r or {}).get("clear-history") or {}).get("disabled") is True
+                                         and ((r or {}).get("clear-history") or {}).get("visible") is True
+                                         and ((r or {}).get("clear-ask") or {}).get("visible") is not True
+                                         and ((r or {}).get("empty history-list") or {}).get("visible") is True,
+                                         "Clear History greyed")
+        s["t_again"] = time.time()
+        raw = s["grey"]
+        if raw:
+            pane_click(wid, raw, "clear-history")
+        watch_on(time.time(), 0.6)  # the subject: a greyed Clear sends nothing
+        s["end"] = time.time()
+        bar = our_items(st, "bar-rects", "linux menu")
+        s["bar"] = {i.get("mako"): i for i in bar} if bar else None
+
+    log = steps_run(None, run, data_dir=data)
+    ev = events(log)
+    check(f"{label}: History lists both visits, and a filter leaves Clear History enabled",
+          bool(s.get("filtered")) and s.get("enabled") is True)
+    check(f"{label}: Clear asks in the foot", bool(s.get("ask")))
+    check(f"{label}: switching to Open puts the question away", bool(s.get("away")))
+    check(f"{label}: History again shows Clear History, not the question", bool(s.get("back")))
+    check(f"{label}: Escape leaves the list and returns the keyboard to Clear History", bool(s.get("esc")))
+    check(f"{label}: Cancel leaves the list and returns the keyboard to Clear History",
+          bool(s.get("cancel")) and bool(s.get("still")))
+    hist = (data / "history.toml").read_text() if (data / "history.toml").exists() else ""
+    cleared_n = [e for e in ev if e["event"] == "cleared" and e["detail"].get("what") == "history"]
+    again = [e for e in ev if s.get("t_again") and e["t"] >= s["t_again"] and e["event"] in ("pane-message", "cleared")]
+    check(f"{label}: Clear sends clear-history once and the list is empty",
+          bool(s.get("cleared")) and bool(s.get("empty"))
+          and sum(1 for e in ev if e["event"] == "pane-message" and e["detail"].get("message") == "ClearHistory") == 1,
+          [e["detail"].get("message") for e in ev if e["event"] == "pane-message"])
+    check(f"{label}: history.toml is gone, and the button stays greyed when the history is empty",
+          hist == "" and bool(s.get("grey")) and len(cleared_n) == 1 and again == [], (hist, again))
+    bar = s.get("bar") or {}
+    menu, icon, gear = bar.get("button#menu") or {}, bar.get("svg#menu-icon") or {}, bar.get("svg#menu-gear") or {}
+    check(f"{label}: Linux's last button stays ☰, named Menu",
+          menu.get("label") == "Menu" and menu.get("visible") is True and icon.get("visible") is True and gear.get("visible") is not True,
+          (menu.get("label"), icon.get("visible"), gear.get("visible")))
+
+
 SCENARIOS = {
     "lifecycle": scenario_lifecycle,
     "logind-wake": scenario_logind_wake,
@@ -31351,6 +31492,7 @@ SCENARIOS = {
     "home": scenario_home,
     "favorites": scenario_favorites,
     "sidebar-tabs": scenario_sidebar_tabs,
+    "history-clear": scenario_history_clear,
     "settings": scenario_settings,
     "settings-lists": scenario_settings_lists,
     "trust-settings": scenario_trust_settings,

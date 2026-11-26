@@ -11179,8 +11179,8 @@ The bar fits at the minimum width (D198): by the bar's CSS
 (`assets/chrome/index.html`: 34 px buttons, 4 px gaps, 8 px of padding
 each side, the field's own 4 px margins), the address field keeps at
 least 190 px between its buttons on both systems, nine buttons each, the
-last ☰ (D180; on the Mac too, where it is Settings: the Human,
-2026-11-24). Computed from the CSS's
+last ☰ on Linux and the gear on the Mac (D180; on the Mac it is Settings:
+the Human, 2026-11-24). Computed from the CSS's
 numbers, not measured (the `settings` integration scenario measures the
 bar at 600 px). This fails if the minimum width is lowered, or a button
 joins the bar, without room for the field.
@@ -11194,13 +11194,15 @@ fn the_bar_fits_at_the_minimum_width() {
 }
 ```
 
-The bar's last button is ☰ on both systems, and works as each expects
-(`MenuButton`; the Human, 2026-11-24). On Linux it is the menu's: named
-Menu, it takes `toggle-menu` and not `open-settings`, so the Settings
-window opens only from its menu's Settings… (or Ctrl+,). On the Mac it
-is Settings: named so, its tooltip giving the Mac's key for Settings… as
-the Mac writes it, it takes `open-settings` and not `toggle-menu`, so no
-☰ menu opens there. Every other bar message is taken on both. The bar's
+The bar's last button works as each system expects (`MenuButton`; the
+Human, 2026-11-24): ☰ on Linux, the gear on the Mac (`index.html` shows
+`gear-a.svg` when the button opens Settings). On Linux it is the menu's:
+named Menu, it takes `toggle-menu` and not `open-settings`, so the
+Settings window opens only from its menu's Settings… (or Ctrl+,). On the
+Mac it is Settings: named so, its tooltip giving the Mac's key for
+Settings… as the Mac writes it, it takes `open-settings` and not
+`toggle-menu`, so no ☰ menu opens there. Every other bar message is taken
+on both. The bar's
 state carries it, whatever the bar shows, and serializes as the page
 reads it (`menuButton`, with `opens`, `label` and `title`). This fails if
 either system's ☰ opens the other's, or the Mac's name or tooltip isn't
@@ -12218,7 +12220,7 @@ name; a filter only for History or Favorites, within the title's length
 and with no control character; a history item by an address the history
 records and its day; a favorite by one to three addresses in their
 starred form; no field beside their own; a drop of a favorite numbered
-as a lane's drop is. A preview can't name one. This fails if a message
+as a lane's drop is. `clear-history` names nothing. A preview can't name one. This fails if a message
 can carry a `javascript:` address, an unbounded or multi-line filter, or
 a field it doesn't have.
 
@@ -12230,6 +12232,8 @@ fn the_tabs_messages_are_closed() {
     assert_eq!(parse_pane_numbered(r#"{"type":"show-tab","tab":"open","seq":4}"#), Some((PaneMessage::ShowTab { tab: Tab::Open }, Some(4))));
     assert_eq!(ok(r#"{"type":"filter","tab":"favorites","text":"rust docs"}"#), PaneMessage::Filter { tab: Tab::Favorites, text: "rust docs".into() });
     assert_eq!(ok(r#"{"type":"more-history"}"#), PaneMessage::MoreHistory {});
+    assert_eq!(ok(r#"{"type":"clear-history"}"#), PaneMessage::ClearHistory {});
+    assert_eq!(parse_pane(r#"{"type":"clear-history","tab":"history"}"#), None, "clear-history names nothing");
     assert_eq!(ok(r#"{"type":"open-history","url":"file:///tmp/a.html"}"#), PaneMessage::OpenHistory { url: "file:///tmp/a.html".into() });
     assert_eq!(
         ok(r#"{"type":"remove-history","url":"https://a.example/#x","day":20417}"#),

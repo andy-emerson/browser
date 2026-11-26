@@ -97,27 +97,27 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
    (assets/chrome/downloads.html; ui.md, downloads_panel), not part of
    this page. */
 #downloads[aria-expanded="true"] { background: var(--hover); }
-/* The ☰ button: the bar's last control, the same on both systems, and
-   working as each system expects (the Human, 2026-11-24; ui.md,
-   MenuButton, which the bar's state gives as menuButton). On Linux it
-   opens the ☰ menu (D180), a view of its own over the page
+/* The bar's last button: the same place on both systems, and working as
+   each system expects (the Human, 2026-11-24; ui.md, MenuButton, which
+   the bar's state gives as menuButton). On Linux it is ☰ and opens the
+   ☰ menu (D180), a view of its own over the page
    (assets/chrome/popup.html; ui.md, popup_panel), whose Settings… opens
    the Settings window (D198, a window of its own since the Human's
    ruling of 2026-11-25). On the Mac, whose menus are the menu bar's, it
-   is Settings, and opens that window itself. The button shows its menu
-   open by its ground, and aria-expanded says so to a screen reader; the
-   Settings window is a window, which nothing on the bar marks. A
-   Settings gear right of Downloads, the Mac's alone, was a design
-   before (assets/chrome/icons/gear-a.svg keeps its icon). */
+   is Settings, and opens that window itself, and it shows the gear
+   (assets/chrome/icons/gear-a.svg). The button shows its menu open by
+   its ground, and aria-expanded says so to a screen reader; the
+   Settings window is a window, which nothing on the bar marks. */
 #menu[aria-expanded="true"] { background: var(--hover); }
 [hidden] { display: none !important; }
 </style>
 </head>
 <body>
 <!-- The bar, left to right (D171): the rows-pane button, Back, Forward,
-     Reload, Home, New, the address field, the shield, Downloads, and ☰,
-     the bar's way to the settings (D198): on Linux by its menu (D180),
-     whose Settings… opens them, and on the Mac directly (menuButton).
+     Reload, Home, New, the address field, the shield, Downloads, and the
+     last button, the bar's way to the settings (D198): on Linux ☰, by
+     its menu (D180), whose Settings… opens them, and on the Mac the
+     gear, which opens them directly (menuButton).
      The document's order is the bar's, so the keyboard reaches them in
      the order seen. -->
 <nav aria-label="Navigation bar">
@@ -174,7 +174,8 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>
   </button>
   <button id="menu" type="button" aria-label="Menu" title="Menu" aria-haspopup="menu" aria-expanded="false">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14"/><path d="M5 12h14"/><path d="M5 17h14"/></svg>
+    <svg id="menu-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14"/><path d="M5 12h14"/><path d="M5 17h14"/></svg>
+    <svg id="menu-gear" viewBox="0 0 24 24" aria-hidden="true" hidden><path d="M9.67 5.61L9.86 2.74A9.5 9.5 0 0 1 14.14 2.74L14.33 5.61A6.8 6.8 0 0 1 16.37 6.79L18.95 5.52A9.5 9.5 0 0 1 21.08 9.22L18.70 10.82A6.8 6.8 0 0 1 18.70 13.18L21.08 14.78A9.5 9.5 0 0 1 18.95 18.48L16.37 17.21A6.8 6.8 0 0 1 14.33 18.39L14.14 21.26A9.5 9.5 0 0 1 9.86 21.26L9.67 18.39A6.8 6.8 0 0 1 7.63 17.21L5.05 18.48A9.5 9.5 0 0 1 2.92 14.78L5.30 13.18A6.8 6.8 0 0 1 5.30 10.82L2.92 9.22A9.5 9.5 0 0 1 5.05 5.52L7.63 6.79A6.8 6.8 0 0 1 9.67 5.61Z"/><circle cx="12" cy="12" r="3"/></svg>
   </button>
 </nav>
 <div id="notice-live" role="status" aria-live="polite" data-mako-text></div>
@@ -257,11 +258,15 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     const kind = state.terminal ? "terminal" : state.emptyPage ? "launcher" : "page";
     for (const k of ["page", "terminal", "launcher"]) $("kind-" + k).toggleAttribute("hidden", k !== kind);
     $("rows").setAttribute("aria-expanded", String(state.paneOpen));
-    // What ☰ is on this system (menuButton): Linux's menu, or the Mac's
-    // Settings, which opens a window, not a menu (no aria-haspopup).
+    // What the last button is on this system (menuButton): Linux's ☰
+    // menu, or the Mac's gear, which opens Settings, a window, not a
+    // menu (no aria-haspopup). The gear is gear-a.svg's drawing.
     const last = state.menuButton;
     $("menu").setAttribute("aria-label", last.label);
     $("menu").title = last.title;
+    const gear = last.opens === "settings";
+    $("menu-icon").toggleAttribute("hidden", gear);
+    $("menu-gear").toggleAttribute("hidden", !gear);
     if (last.opens === "menu") $("menu").setAttribute("aria-haspopup", "menu");
     else $("menu").removeAttribute("aria-haspopup");
     $("back").disabled = !state.canGoBack;
@@ -435,8 +440,9 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   $("rows").addEventListener("click", () => send({ type: "toggle-pane" }));
   $("downloads").addEventListener("click", () => send({ type: "toggle-downloads" }));
   $("downloads").addEventListener("blur", () => $("downloads").classList.remove("keyboard"));
-  // On the Mac ☰ is Settings: it opens the Settings window, or brings it
-  // to the front, as Settings… does. On Linux it opens or closes its menu.
+  // On the Mac the gear is Settings: it opens the Settings window, or
+  // brings it to the front, as Settings… does. On Linux ☰ opens or
+  // closes its menu.
   $("menu").addEventListener("click", () => send({
     type: state.menuButton.opens === "settings" ? "open-settings" : "toggle-menu" }));
   $("menu").addEventListener("blur", () => $("menu").classList.remove("keyboard"));
