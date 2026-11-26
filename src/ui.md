@@ -2232,11 +2232,12 @@ pub fn settings_frame(remembered: Option<Frame>, main: Frame, size: (u32, u32), 
 }
 ```
 
-Which of the browser's own windows has the keyboard (`KeyWindows`) is
-followed from each window's own reports, never inferred from another's:
-the browser's window and the Settings window each report gaining and
-losing it (tao's `Focused`, from AppKit's `windowDidBecomeKey:` and
-`windowDidResignKey:` on the Mac, GTK's focus on Linux), and the folder
+Which of the browser's own windows has the keyboard for a command
+(`KeyWindows`) is the Settings window and its folder chooser. Each is
+followed from its own report, never inferred from another's. The
+Settings window reports gaining and losing the keyboard (tao's
+`Focused`, from AppKit's `windowDidBecomeKey:` and
+`windowDidResignKey:` on the Mac, GTK's focus on Linux). The folder
 chooser is marked up from its showing to its answer (`chooser`), since
 it is no window of tao's. While the chooser is up the Settings window
 reports it has lost the keyboard: on the Mac a sheet becomes the key
@@ -2244,20 +2245,21 @@ window and its parent resigns key (AppKit's documented behaviour of
 sheets; tao passes `windowDidResignKey:` on as `Focused(false)`, its
 `window_delegate.rs`), and on Linux the chooser is a dialog window of
 its own (seen under Xvfb). So the chooser counts as Settings'. The
-browser's window losing the keyboard says nothing of where it went: to
-Settings, or to its print sheet, the About panel, or another app.
+browser's window reports gaining and losing the keyboard too (main,
+`window-focused`), and losing it says nothing of where it went: to
+Settings, or to its print sheet, the About panel, or another app. A
+command doesn't read that. It acts on the browser unless Settings, or
+its chooser, has the keyboard.
 
 ```rust
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct KeyWindows {
-    pub browser: bool,
     pub settings: bool,
     pub chooser: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyEvent {
-    Browser(bool),
     Settings(bool),
     Chooser(bool),
 }
@@ -2265,7 +2267,6 @@ pub enum KeyEvent {
 impl KeyWindows {
     pub fn apply(&mut self, event: KeyEvent) {
         match event {
-            KeyEvent::Browser(on) => self.browser = on,
             KeyEvent::Settings(on) => self.settings = on,
             KeyEvent::Chooser(on) => self.chooser = on,
         }
@@ -7572,11 +7573,20 @@ the two tabs (`Ui::set_filter`) until it is changed, not over a
 restart. An item matches when each word of it, its words split by white
 space, is in the item's titles or addresses, ignoring case, as
 Firefox's library and Chrome's history search match (`matches`); an
-empty filter matches every item. A favorite lane matches on all its
-pages' titles and addresses together.
+empty filter matches every item, and so does one of only whitespace
+(`unfiltered`). The pane treats that field the same way: it drags when
+the text trims to nothing. A favorite lane matches on all its pages'
+titles and addresses together.
 
 ```rust
+fn unfiltered(filter: &str) -> bool {
+    filter.trim().is_empty()
+}
+
 pub fn matches(filter: &str, texts: &[&str]) -> bool {
+    if unfiltered(filter) {
+        return true;
+    }
     let hay = texts.join("\n").to_lowercase();
     filter.split_whitespace().all(|word| hay.contains(&word.to_lowercase()))
 }
@@ -7785,13 +7795,14 @@ only for an item its list holds, as a launcher's favorite is
 and `open-favorite` the favorite's addresses only if the list holds it;
 `remove-favorite` takes off a favorite the list holds, and
 `move-favorite` moves one, answering `Changed`. A favorite is moved only
-while the Favorites tab's filter is empty: a filtered list's places
-aren't the list's, so the drop of one would put the favorite elsewhere
-than it was shown. The pane doesn't drag a filtered list, and Rust
-refuses one all the same (`Nothing`). Anything else, an item not in its
-list among it, asks for `Nothing`. A history item's removal is the
-history's (`History::remove`), which changes nothing for an item it
-doesn't hold.
+while the Favorites tab's filter is no filter (`unfiltered`: empty
+after trimming, the same rule the lists use, so a field of only spaces
+is the whole list). A filtered list's places aren't the list's, so the
+drop of one would put the favorite elsewhere than it was shown. The
+pane doesn't drag a filtered list, and Rust refuses one all the same
+(`Nothing`). Anything else, an item not in its list among it, asks for
+`Nothing`. A history item's removal is the history's (`History::remove`),
+which changes nothing for an item it doesn't hold.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -7807,7 +7818,7 @@ impl Ui {
             PaneMessage::OpenHistory { url } if visits.iter().any(|v| v.url == *url) => TabAsked::Open(vec![url.clone()]),
             PaneMessage::OpenFavorite { urls } if self.favorites.find(urls).is_some() => TabAsked::Open(urls.clone()),
             PaneMessage::RemoveFavorite { urls } if self.favorites.remove_entry(urls) => TabAsked::Changed,
-            PaneMessage::MoveFavorite { urls, at } if self.favorites_filter.is_empty() && self.favorites.move_entry(urls, *at) => {
+            PaneMessage::MoveFavorite { urls, at } if unfiltered(&self.favorites_filter) && self.favorites.move_entry(urls, *at) => {
                 TabAsked::Changed
             }
             _ => TabAsked::Nothing,
@@ -7817,9 +7828,11 @@ impl Ui {
 ```
 
 `set_filter` keeps what the user typed in the History or the Favorites
-tab's field, and says whether it changed; the Open tab has none. A new
-history filter starts the list again at one page. `more_history` asks
-for one more page of it.
+tab's field, spaces included, and says whether it changed; the Open tab
+has none. Whether that text filters is `unfiltered`, for a move and for
+either list: empty after trimming is no filter. A new history filter
+starts the list again at one page. `more_history` asks for one more
+page of it.
 
 ```rust
 impl Ui {

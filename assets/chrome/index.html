@@ -193,6 +193,8 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   const [before, domain, after] = display.children;
   let state = { url: "", before: "", domain: "", after: "", loading: false, canGoBack: false, canGoForward: false,
     notice: "", paneOpen: false, terminal: false, folder: "", emptyPage: false, nothingShown: false, trusted: false,
+    // The shield's words before Rust's first state: untrusted, nothing fixed (ui.md, shield_label).
+    shield: "Blocking: click to trust the web",
     refused: false, canReload: false, canGoHome: false,
     starrable: false, starred: false, menuButton: { opens: "menu", label: "Menu", title: "Menu" } };
   // Whether the downloads panel is open (`window.mako.downloadsOpen`).
@@ -279,10 +281,12 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     const shield = $("shield"), trusted = state.trusted;
     shield.setAttribute("aria-pressed", String(trusted));
     // Its words are Rust's (ui.md, shield_label): they say so while a
-    // member of the switch is fixed in Settings.
-    const label = state.shield;
-    shield.setAttribute("aria-label", label);
-    shield.title = label;
+    // member of the switch is fixed in Settings. With none yet, the
+    // button keeps the words it was given.
+    if (state.shield != null) {
+      shield.setAttribute("aria-label", state.shield);
+      shield.title = state.shield;
+    }
     // The star (M6 T16): it says what a click will do, as the menu item does.
     const star = $("star");
     star.disabled = !state.starrable;

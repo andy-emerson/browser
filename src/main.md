@@ -304,10 +304,9 @@ once the loop has ended, when there is no one left to tell.
   the Human's ruling of 2026-11-25; "The settings") and its page's view
   (`settings_view`), whether it is open (`settings_open`), where it was
   when it last closed (`settings_at`, in logical pixels), whether it has
-  been on the display yet (`settings_shown`), and which of the
-  browser's window, the Settings window and its folder chooser has the
-  keyboard (`keys`, `ui::KeyWindows`), for the commands' routing while
-  Settings is open;
+  been on the display yet (`settings_shown`), and whether the Settings
+  window or its folder chooser has the keyboard (`keys`, `ui::KeyWindows`),
+  for the commands' routing while Settings is open;
 - the event loop proxy, which every view and shell is given to send events;
 - the menu bar (`wrapper::MenuBar`; none on Linux), whose items the
   browser greys where they don't apply (D180, "The browser's commands");
@@ -1206,7 +1205,6 @@ impl Browser {
             }
             Event::WindowEvent { event: WindowEvent::Focused(focused), .. } => {
                 testlog::event!("window-focused", { "focused": focused });
-                self.keys.apply(ui::KeyEvent::Browser(focused));
                 if self.settings_open {
                     self.show_menus();
                 }
