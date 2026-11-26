@@ -484,6 +484,37 @@ pub fn icon_file(icon: &str) -> String {
 }
 ```
 
+### How a page sees the browser
+
+Some sites read the user agent to decide whether a browser is supported.
+WKWebView's own user agent on macOS ends at `(KHTML, like Gecko)`, without
+Safari's `Version/… Safari/…` words, and Google's sites then warn that the
+browser is no longer supported (Gmail, seen on the Mac, 2026-11-25). The
+engine is Safari's own, so on macOS the browser says what Safari on the same
+Mac says: Safari's user agent, with the version of the Safari installed
+(`wrapper/macos.md`). Linux keeps WebKitGTK's own user agent, which ends
+with those words too (WebKitGTK writes them itself; the 2.52 library holds
+`Safari/605.1.15`; its run-time string is unchecked).
+
+`safari_user_agent` writes it for a Safari version as Safari's bundle gives
+it (`26.1`, say). Safari fixes everything but the version: the system part
+has read `Intel Mac OS X 10_15_7` and the engine `605.1.15` on every Mac
+since 2020, whatever the real ones. A version that isn't digits and dots
+gives none, so a damaged bundle can't put text of its own into every
+request.
+
+```rust
+pub fn safari_user_agent(version: &str) -> Option<String> {
+    let numeric = !version.is_empty()
+        && version.split('.').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()));
+    numeric.then(|| {
+        format!(
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/{version} Safari/605.1.15"
+        )
+    })
+}
+```
+
 ## The terminal
 
 A terminal entry runs a real shell (D11), and two things stand between it

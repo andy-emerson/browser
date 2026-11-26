@@ -224,6 +224,28 @@ const UNPLACED: wry::Rect = wry::Rect {
 };
 ```
 
+Every view in the browser window says what Safari on this Mac says (`viewer.md`, "How a page sees
+the browser"): Safari's user agent with the version of the Safari installed,
+read once from its bundle's `CFBundleShortVersionString`, by public
+Foundation API. With no Safari there, or a version that isn't digits and
+dots, the view keeps WKWebView's own user agent, as before. A page's
+pop-up is built here too. The Settings window's view (`ViewWindow`) keeps
+WKWebView's own: it is our page and asks no site for anything.
+
+```rust
+fn user_agent() -> Option<String> {
+    static AGENT: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    AGENT
+        .get_or_init(|| {
+            let bundle = objc2_foundation::NSBundle::bundleWithPath(ns_string!("/Applications/Safari.app"))?;
+            let info = bundle.infoDictionary()?;
+            let version = info.objectForKey(ns_string!("CFBundleShortVersionString"))?.downcast::<NSString>().ok()?;
+            mako::viewer::safari_user_agent(&version.to_string())
+        })
+        .clone()
+}
+```
+
 ```rust
 impl Container {
     pub fn new(window: &Rc<Window>) -> Container {
@@ -231,6 +253,10 @@ impl Container {
     }
 
     pub fn build(&self, builder: WebViewBuilder) -> wry::Result<WebView> {
+        let builder = match user_agent() {
+            Some(agent) => builder.with_user_agent(agent),
+            None => builder,
+        };
         builder.with_bounds(UNPLACED).build_as_child(&*self.window)
     }
 
