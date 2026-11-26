@@ -79,9 +79,16 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .gap { margin-bottom: 2px; }
 .ghost { visibility: hidden; }
 #foot { flex: none; padding: 4px 6px 8px; }
-#new-section { width: 100%; justify-content: flex-start; gap: 6px; height: 28px; padding: 0 8px; border-radius: 6px; font-size: 13px; }
-#new-section:hover { background: var(--hover); color: var(--text); }
+#new-section, #clear-history { width: 100%; justify-content: flex-start; gap: 6px; height: 28px; padding: 0 8px; border-radius: 6px; font-size: 13px; }
+#new-section:hover, #clear-history:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+#clear-history:disabled { opacity: 0.4; cursor: default; }
 #new-section svg { width: 12px; height: 12px; }
+/* The History tab's confirmation, in the foot (never a dialog): the question, then Clear and Cancel. */
+#clear-history-ask { display: flex; align-items: center; gap: 6px; min-height: 28px; padding: 0 4px 0 8px; font-size: 13px; color: var(--text); }
+#clear-history-ask[hidden] { display: none !important; }
+#clear-history-ask span { flex: 1; min-width: 0; }
+#clear-history-ask button { height: 24px; padding: 0 8px; border-radius: 6px; font-size: 13px; color: var(--text); }
+#clear-history-ask button:hover { background: var(--hover); }
 .row { position: relative; display: flex; align-items: center; min-height: 44px; margin-bottom: 2px; padding-right: 2px;
   border-radius: 8px; cursor: pointer; }
 .row:hover { background: var(--hover); }
@@ -141,8 +148,10 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
    scheme's raised grey, with a grey line), the others in the muted grey
    on the control's light grey; greys only. Each is a tab of a tablist,
    and its panel below it: the Open tab's is the list of lanes (and the
-   "+ Section" foot under it), the History and Favorites tabs' a filter
-   field above their list. */
+   "+ Section" foot under it), the History tab's a filter field above its
+   list and a Clear History button in the foot (greyed when the history
+   is empty; a press asks in the foot, then Clear sends clear-history),
+   and the Favorites tab's a filter field above its list (no foot). */
 #tabs { flex: none; display: flex; gap: 2px; margin: 8px 6px 2px; padding: 2px; border-radius: 8px; background: var(--hover); }
 #tabs button { flex: 1; min-width: 0; height: 26px; border-radius: 6px; font-size: 13px; color: var(--muted); }
 #tabs button:hover { color: var(--text); }
@@ -187,7 +196,17 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   <div class="filter"><input id="favorites-filter" type="text" maxlength="200" placeholder="Filter" aria-label="Filter favorites" autocomplete="off" spellcheck="false"></div>
   <div id="favorites-list" class="items"></div>
 </div>
-<div id="foot"><button id="new-section" type="button" data-mako="new-section" title="New section"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Section</button></div>
+<div id="foot">
+  <button id="new-section" type="button" data-mako="new-section" title="New section"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Section</button>
+  <div id="clear-history-row" hidden>
+    <button id="clear-history" type="button" data-mako="clear-history" disabled>Clear History</button>
+    <div id="clear-history-ask" role="group" aria-labelledby="clear-history-q" hidden>
+      <span id="clear-history-q" data-mako="clear-ask" data-mako-text>Clear all history?</span>
+      <button id="clear-history-yes" type="button" data-mako="clear-history-yes" data-mako-text>Clear</button>
+      <button id="clear-history-no" type="button" data-mako="clear-history-no" data-mako-text>Cancel</button>
+    </div>
+  </div>
+</div>
 <template id="head">
   <div class="head" role="button" tabindex="0">
     <span class="chevron" aria-hidden="true"><svg viewBox="0 0 10 10"><path d="M2 3.5l3 3 3-3"/></svg></span>
@@ -1481,19 +1500,37 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   const tabButtons = Object.fromEntries(TABS.map((t) => [t, document.getElementById("tab-" + t)]));
   const panels = { open: list, history: document.getElementById("history"), favorites: document.getElementById("favorites") };
   const foot = document.getElementById("foot");
+  const newSection = document.getElementById("new-section");
+  const clearRow = document.getElementById("clear-history-row");
+  const clearBtn = document.getElementById("clear-history");
+  const clearAsk = document.getElementById("clear-history-ask");
   const filters = { history: document.getElementById("history-filter"), favorites: document.getElementById("favorites-filter") };
   const boxes = { history: document.getElementById("history-list"), favorites: document.getElementById("favorites-list") };
   let shownTab = "open";
   let askedTab = null;
+  let confirming = false;
+  // The foot: "+ Section" on Open, Clear History on History (and, while a
+  // clear is being asked, the question in its place), nothing on Favorites.
+  // Leaving History puts the question away.
+  function setConfirm(on) {
+    confirming = on;
+    clearBtn.hidden = on;
+    clearAsk.hidden = !on;
+  }
   function showTab(tab) {
-    shownTab = TABS.includes(tab) ? tab : "open";
+    const next = TABS.includes(tab) ? tab : "open";
+    const left = shownTab !== next;
+    shownTab = next;
     for (const t of TABS) {
       const on = t === shownTab;
       tabButtons[t].setAttribute("aria-selected", String(on));
       tabButtons[t].tabIndex = on ? 0 : -1;
       panels[t].hidden = !on;
     }
-    foot.hidden = shownTab !== "open";
+    foot.hidden = shownTab === "favorites";
+    newSection.hidden = shownTab !== "open";
+    clearRow.hidden = shownTab !== "history";
+    if (left && shownTab !== "history") setConfirm(false);
   }
   function chooseTab(tab, keyboard) {
     if (keyboard) tabButtons[tab].focus();
@@ -1645,6 +1682,8 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
       }
       if (!h.days.length) empty(boxes.history, h.total ? "No visits match" : "No history yet");
     });
+    // Greyed when the history itself is empty, a filter or not.
+    clearBtn.disabled = !h.total;
   }
 
   // The Favorites tab's list, in the user's order, or a line saying there
@@ -1783,7 +1822,39 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
 
   // "+ Section": Rust makes the section and then asks for its name to be
   // edited (`window.mako.edit`).
-  button(document.getElementById("new-section"), { type: "new-section" });
+  button(newSection, { type: "new-section" });
+
+  // Clear History (the History tab's foot): a press asks in the foot
+  // and gives the keyboard to Cancel, so a held Enter can't confirm.
+  // Clear sends `clear-history` and gives the keyboard to the History
+  // filter. Cancel or Escape puts the button back and returns the
+  // keyboard to it. Escape does that from an empty filter too; a filter
+  // that holds text still empties itself (its handler, after this one
+  // leaves it).
+  clearBtn.addEventListener("click", () => {
+    if (clearBtn.disabled) return;
+    setConfirm(true);
+    document.getElementById("clear-history-no").focus();
+  });
+  function cancelClear() {
+    if (!confirming) return;
+    setConfirm(false);
+    if (shownTab === "history") clearBtn.focus();
+  }
+  document.getElementById("clear-history-no").addEventListener("click", cancelClear);
+  document.getElementById("clear-history-yes").addEventListener("click", () => {
+    setConfirm(false);
+    send({ type: "clear-history" });
+    filters.history.focus();
+  });
+  window.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || !confirming) return;
+    const field = e.target && e.target.closest && e.target.closest("input");
+    if (field && field.value) return;
+    e.preventDefault();
+    e.stopPropagation();
+    cancelClear();
+  }, true);
 
   // Draws the rows, the tab and its list, and the notice, and ends a drop
   // that was sent: Rust's answer. A section being renamed that is gone
