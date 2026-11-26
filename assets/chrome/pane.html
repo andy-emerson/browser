@@ -200,10 +200,10 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   <button id="new-section" type="button" data-mako="new-section" title="New section"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Section</button>
   <div id="clear-history-row" hidden>
     <button id="clear-history" type="button" data-mako="clear-history" disabled>Clear History</button>
-    <div id="clear-history-ask" role="group" hidden>
+    <div id="clear-history-ask" role="group" aria-labelledby="clear-history-q" hidden>
       <span id="clear-history-q" data-mako="clear-ask" data-mako-text>Clear all history?</span>
-      <button id="clear-history-yes" type="button" data-mako="clear-history-yes">Clear</button>
-      <button id="clear-history-no" type="button" data-mako="clear-history-no">Cancel</button>
+      <button id="clear-history-yes" type="button" data-mako="clear-history-yes" data-mako-text>Clear</button>
+      <button id="clear-history-no" type="button" data-mako="clear-history-no" data-mako-text>Cancel</button>
     </div>
   </div>
 </div>

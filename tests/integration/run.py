@@ -31265,8 +31265,8 @@ def scenario_history_clear():
                          lambda r: ((r or {}).get("clear-ask") or {}).get("visible") is True
                          and ((r or {}).get("clear-ask") or {}).get("text") == "Clear all history?"
                          and ((r or {}).get("clear-history") or {}).get("visible") is not True
-                         and ((r or {}).get("clear-history-yes") or {}).get("label") == "Clear"
-                         and ((r or {}).get("clear-history-no") or {}).get("label") == "Cancel",
+                         and ((r or {}).get("clear-history-yes") or {}).get("text") == "Clear"
+                         and ((r or {}).get("clear-history-no") or {}).get("text") == "Cancel",
                          "the foot asks")
         raw = s["ask"]
         s["t_open"] = t = pane_click(wid, raw, TAB_IDS["open"])
