@@ -199,11 +199,11 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
 <div id="foot">
   <button id="new-section" type="button" data-mako="new-section" title="New section"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Section</button>
   <div id="clear-history-row" hidden>
-    <button id="clear-history" type="button" data-mako="clear-history" aria-label="Clear History" disabled>Clear History</button>
-    <div id="clear-history-ask" role="group" aria-label="Clear all history?" hidden>
+    <button id="clear-history" type="button" data-mako="clear-history" disabled>Clear History</button>
+    <div id="clear-history-ask" role="group" hidden>
       <span id="clear-history-q" data-mako="clear-ask" data-mako-text>Clear all history?</span>
-      <button id="clear-history-yes" type="button" data-mako="clear-history-yes" aria-label="Clear">Clear</button>
-      <button id="clear-history-no" type="button" data-mako="clear-history-no" aria-label="Cancel">Cancel</button>
+      <button id="clear-history-yes" type="button" data-mako="clear-history-yes">Clear</button>
+      <button id="clear-history-no" type="button" data-mako="clear-history-no">Cancel</button>
     </div>
   </div>
 </div>
@@ -1824,14 +1824,17 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // edited (`window.mako.edit`).
   button(newSection, { type: "new-section" });
 
-  // Clear History (the History tab's foot): a press asks in the foot.
-  // Clear sends `clear-history`; Cancel or Escape puts the button back
-  // and returns the keyboard to it. A filter's own Escape still empties
-  // the field (its handler runs for an input, and this one leaves it).
+  // Clear History (the History tab's foot): a press asks in the foot
+  // and gives the keyboard to Cancel, so a held Enter can't confirm.
+  // Clear sends `clear-history` and gives the keyboard to the History
+  // filter. Cancel or Escape puts the button back and returns the
+  // keyboard to it. Escape does that from an empty filter too; a filter
+  // that holds text still empties itself (its handler, after this one
+  // leaves it).
   clearBtn.addEventListener("click", () => {
     if (clearBtn.disabled) return;
     setConfirm(true);
-    document.getElementById("clear-history-yes").focus();
+    document.getElementById("clear-history-no").focus();
   });
   function cancelClear() {
     if (!confirming) return;
@@ -1842,10 +1845,12 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   document.getElementById("clear-history-yes").addEventListener("click", () => {
     setConfirm(false);
     send({ type: "clear-history" });
+    filters.history.focus();
   });
   window.addEventListener("keydown", (e) => {
     if (e.key !== "Escape" || !confirming) return;
-    if (e.target && e.target.closest && e.target.closest("input")) return;
+    const field = e.target && e.target.closest && e.target.closest("input");
+    if (field && field.value) return;
     e.preventDefault();
     e.stopPropagation();
     cancelClear();

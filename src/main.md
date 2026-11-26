@@ -2071,6 +2071,7 @@ impl Browser {
             }
             PaneMessage::ClearHistory {} => {
                 self.clear_history();
+                self.answer(ended);
                 return;
             }
         };
@@ -2118,7 +2119,9 @@ an address the history doesn't hold, or a favorite the list doesn't,
 does nothing but the answer. `clear-history` (the History tab's Clear,
 once the foot has asked) is the same clearing as Clear Browsing Data…
 for the history (`clear_history`): the file goes, the pane is sent the
-state, and the History list is empty.
+state, and the History list is empty. The arm answers with `ended`, as
+the others do. A file that can't be removed is said in the pane's
+notice, as a visit that can't be removed is (`RemoveHistory`).
 
 ```rust
 impl Browser {
@@ -5940,7 +5943,9 @@ with it (`wrapper::SavedStore::forget_icons`, D170): they too say which
 sites were visited, and Chrome drops favicons with the history (the
 coordinator's ruling, 2026-11-23); the icons the pane shows now stay, in
 memory. It logs `cleared` as working only if both did, and the pane is
-sent its state, whose History tab is then empty. `clear_web_data` asks the engine to
+sent its state, whose History tab is then empty. A history file that
+can't be removed is also said there, in the pane's notice (as
+`History::remove` says a visit that stays), and on standard error. `clear_web_data` asks the engine to
 clear the saved store's cookies and site data, or its cache
 (`wrapper::SavedStore::clear`),
 and the engine answers when it is done. Each logs `cleared` with whether
@@ -5954,6 +5959,7 @@ impl Browser {
         let cleared = self.history.clear();
         if let Err(e) = &cleared {
             eprintln!("the history couldn't be cleared: {e}");
+            self.ui.set_pane_notice(format!("Your history couldn't be cleared ({e})."));
         }
         let icons = self.maker.saved.forget_icons();
         if let Err(e) = &icons {

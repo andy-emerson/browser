@@ -31222,9 +31222,10 @@ def scenario_history_clear():
     that matches one leaves Clear History enabled (the history is not
     empty). Clear, then Open, puts the question away. Clear, then Escape,
     and Clear, then Cancel, leave the list and the file, and the keyboard
-    is back on Clear History. Clear, then Clear, empties the list, removes
-    history.toml and greys the button; a second press asks nothing. The
-    bar's last button stays ☰ (the gear is hidden)."""
+    is back on Clear History. The question gives the keyboard to Cancel.
+    Clear, then Clear, empties the list, removes history.toml, greys the
+    button and leaves the keyboard on the filter; a second press asks
+    nothing. The bar's last button stays ☰ (the gear is hidden)."""
     label = "history clear"
     u = lambda n: TABS_BASE + n  # noqa: E731
     data = WORK / f"history-clear-{time.time_ns()}"
@@ -31286,7 +31287,7 @@ def scenario_history_clear():
         if not t:
             return
         if not shows(lambda: pane_raw(st, f"clear esc ask {time.time_ns()}"),
-                     lambda r: ((r or {}).get("clear-history-yes") or {}).get("focused") is True, "Clear has the keyboard"):
+                     lambda r: ((r or {}).get("clear-history-no") or {}).get("focused") is True, "Cancel has the keyboard"):
             return
         xdo("key", "Escape")
         s["esc"] = shows(lambda: pane_raw(st, f"clear esc {time.time_ns()}"),
@@ -31319,13 +31320,22 @@ def scenario_history_clear():
                                          lambda r: ((r or {}).get("clear-history") or {}).get("disabled") is True
                                          and ((r or {}).get("clear-history") or {}).get("visible") is True
                                          and ((r or {}).get("clear-ask") or {}).get("visible") is not True
-                                         and ((r or {}).get("empty history-list") or {}).get("visible") is True,
-                                         "Clear History greyed")
+                                         and ((r or {}).get("empty history-list") or {}).get("visible") is True
+                                         and ((r or {}).get("input#history-filter") or {}).get("focused") is True,
+                                         "Clear History greyed, the filter has the keyboard")
         s["t_again"] = time.time()
         raw = s["grey"]
         if raw:
             pane_click(wid, raw, "clear-history")
-        watch_on(time.time(), 0.6)  # the subject: a greyed Clear sends nothing
+        # The subject: a second press on an empty history asks nothing
+        # (clear-ask stays hidden) and sends nothing. 0.6 s from the
+        # press, the quiet 54ff932 left between a click and the next thing
+        # it watched (the divider run: 0.6 s, then a move).
+        watch_on(time.time(), 0.6)
+        s["again_ask"] = shows(lambda: pane_raw(st, f"clear again {time.time_ns()}"),
+                               lambda r: ((r or {}).get("clear-ask") or {}).get("visible") is not True
+                               and ((r or {}).get("clear-history") or {}).get("visible") is True,
+                               "a second press asks nothing")
         s["end"] = time.time()
         bar = our_items(st, "bar-rects", "linux menu")
         s["bar"] = {i.get("mako"): i for i in bar} if bar else None
@@ -31347,8 +31357,8 @@ def scenario_history_clear():
           bool(s.get("cleared")) and bool(s.get("empty"))
           and sum(1 for e in ev if e["event"] == "pane-message" and e["detail"].get("message") == "ClearHistory") == 1,
           [e["detail"].get("message") for e in ev if e["event"] == "pane-message"])
-    check(f"{label}: history.toml is gone, and the button stays greyed when the history is empty",
-          hist == "" and bool(s.get("grey")) and len(cleared_n) == 1 and again == [], (hist, again))
+    check(f"{label}: history.toml is gone, the filter has the keyboard, and a second press asks nothing",
+          hist == "" and bool(s.get("grey")) and bool(s.get("again_ask")) and len(cleared_n) == 1 and again == [], (hist, again))
     bar = s.get("bar") or {}
     menu, icon, gear = bar.get("button#menu") or {}, bar.get("svg#menu-icon") or {}, bar.get("svg#menu-gear") or {}
     check(f"{label}: Linux's last button stays ☰, named Menu",

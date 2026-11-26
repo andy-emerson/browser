@@ -105,7 +105,8 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
    the Settings window (D198, a window of its own since the Human's
    ruling of 2026-11-25). On the Mac, whose menus are the menu bar's, it
    is Settings, and opens that window itself, and it shows the gear
-   (assets/chrome/icons/gear-a.svg). The button shows its menu open by
+   (assets/chrome/icons/gear-a.svg). The inline copy below must match
+   that file. The button shows its menu open by
    its ground, and aria-expanded says so to a screen reader; the
    Settings window is a window, which nothing on the bar marks. */
 #menu[aria-expanded="true"] { background: var(--hover); }
@@ -175,6 +176,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   </button>
   <button id="menu" type="button" aria-label="Menu" title="Menu" aria-haspopup="menu" aria-expanded="false">
     <svg id="menu-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14"/><path d="M5 12h14"/><path d="M5 17h14"/></svg>
+    <!-- Inline copy of assets/chrome/icons/gear-a.svg; the two must match. -->
     <svg id="menu-gear" viewBox="0 0 24 24" aria-hidden="true" hidden><path d="M9.67 5.61L9.86 2.74A9.5 9.5 0 0 1 14.14 2.74L14.33 5.61A6.8 6.8 0 0 1 16.37 6.79L18.95 5.52A9.5 9.5 0 0 1 21.08 9.22L18.70 10.82A6.8 6.8 0 0 1 18.70 13.18L21.08 14.78A9.5 9.5 0 0 1 18.95 18.48L16.37 17.21A6.8 6.8 0 0 1 14.33 18.39L14.14 21.26A9.5 9.5 0 0 1 9.86 21.26L9.67 18.39A6.8 6.8 0 0 1 7.63 17.21L5.05 18.48A9.5 9.5 0 0 1 2.92 14.78L5.30 13.18A6.8 6.8 0 0 1 5.30 10.82L2.92 9.22A9.5 9.5 0 0 1 5.05 5.52L7.63 6.79A6.8 6.8 0 0 1 9.67 5.61Z"/><circle cx="12" cy="12" r="3"/></svg>
   </button>
 </nav>
@@ -260,7 +262,8 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     $("rows").setAttribute("aria-expanded", String(state.paneOpen));
     // What the last button is on this system (menuButton): Linux's ☰
     // menu, or the Mac's gear, which opens Settings, a window, not a
-    // menu (no aria-haspopup). The gear is gear-a.svg's drawing.
+    // menu (no aria-haspopup). The gear is gear-a.svg's drawing, and this
+    // inline copy must match that file.
     const last = state.menuButton;
     $("menu").setAttribute("aria-label", last.label);
     $("menu").title = last.title;
