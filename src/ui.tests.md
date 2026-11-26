@@ -11067,13 +11067,13 @@ fn the_settings_window_opens_over_the_browsers_then_where_it_was() {
 }
 ```
 
-Which window has the keyboard is followed from each window's own
-reports (`KeyWindows`), driven here as the Mac's would come. Settings
-opened: the browser's window resigns, Settings becomes key. Its
-chooser's sheet: Settings resigns, the chooser is up, and Settings still
-has the keyboard; the answer ends it. The browser's print sheet, or the
-About panel, or another app: the browser's window resigns and Settings
-doesn't become key, so the keyboard is nowhere of Settings'. In each
+Which window has the keyboard for a command is Settings' and its
+chooser's (`KeyWindows`), driven here as the Mac's would come. The
+browser's window is not one of them. Settings opened: Settings becomes
+key. Its chooser's sheet: Settings resigns, the chooser is up, and
+Settings still has the keyboard; the answer ends it. The browser's
+print sheet, or the About panel, or another app: Settings doesn't
+become key, so the keyboard is nowhere of Settings'. In each
 state the commands route as the Mac's windows take them: with Settings
 key, Close row closes it, Settings… is Settings', and every other
 command acts on the browser's window, brought to the front; with the
@@ -11094,10 +11094,9 @@ browser's window leaves Settings in front.
 fn commands_go_where_the_key_window_says_while_settings_is_open() {
     use SettingsRoute as R;
     let route = |keys: KeyWindows, command| settings_route(System::Mac, command, true, keys);
-    let mut keys = KeyWindows { browser: true, ..KeyWindows::default() };
+    let mut keys = KeyWindows::default();
     assert_eq!(route(keys, Command::CloseRow), R::Act { to_front: false }, "the browser's window key: its row");
 
-    keys.apply(KeyEvent::Browser(false));
     keys.apply(KeyEvent::Settings(true));
     assert!(keys.settings_key());
     assert_eq!(route(keys, Command::CloseRow), R::CloseSettings, "Settings key: ⌘W closes it");
@@ -11119,10 +11118,9 @@ fn commands_go_where_the_key_window_says_while_settings_is_open() {
     keys.apply(KeyEvent::Settings(true));
     assert_eq!(route(keys, Command::CloseRow), R::CloseSettings, "the sheet answered: Settings key again");
 
-    for (elsewhere, browser) in [("the print sheet", false), ("the About panel", false), ("another app", false)] {
+    for elsewhere in ["the print sheet", "the About panel", "another app"] {
         let mut k = keys;
         k.apply(KeyEvent::Settings(false));
-        k.apply(KeyEvent::Browser(browser));
         assert!(!k.settings_key(), "{elsewhere}");
         assert_eq!(route(k, Command::CloseRow), R::Act { to_front: false }, "{elsewhere}: Settings untouched");
     }
@@ -12059,14 +12057,19 @@ fn days_and_times_are_written_for_people() {
 ### The filter
 
 Each word of the filter must be in the item's titles or addresses,
-ignoring case; an empty filter matches all. This fails if one word is
-enough, or case matters.
+ignoring case; an empty filter matches all, and so does one of only
+whitespace. A word with spaces around it still has to be in the item.
+This fails if one word is enough, or case matters, or spaces alone
+narrow the list.
 
 ```rust
 #[test]
 fn every_word_of_the_filter_is_matched() {
     assert!(matches("", &["anything"]));
     assert!(matches("  ", &[]));
+    assert!(matches("   ", &["kept"]), "spaces only");
+    assert!(!matches(" x ", &["kept"]), "a word, spaces around it");
+    assert!(matches(" x ", &["box"]));
     assert!(matches("DOCS rust", &["https://doc.rust-lang.org/", "Rust Docs"]));
     assert!(matches("lang docs", &["https://doc.rust-lang.org/", "Rust Docs"]), "words in either text");
     assert!(!matches("docs python", &["https://doc.rust-lang.org/", "Rust Docs"]));
@@ -12322,11 +12325,14 @@ fn the_history_list_is_worked_out_only_when_what_it_is_made_from_changes() {
 
 `tab_asked` opens a history item only for an address the history holds,
 and a favorite, or removes or moves one, only where the list holds it;
-a favorite is moved only while the Favorites tab isn't filtered. Each of
-these is checked with an item the list does hold first, so the refusals
-are the checks', not a message that does nothing anyway. This fails if
-a message can open an address the user never visited or starred, or
-move a favorite to a place counted in a filtered list.
+a favorite is moved only while the Favorites tab isn't filtered. A
+filter of only spaces is no filter, so the favorite moves and the list
+is the whole list; `" x "` still filters, so the move is refused. Each
+of these is checked with an item the list does hold first, so the
+refusals are the checks', not a message that does nothing anyway. This
+fails if a message can open an address the user never visited or
+starred, or move a favorite to a place counted in a filtered list, or
+if spaces alone are taken for a filter.
 
 ```rust
 #[test]
@@ -12357,8 +12363,34 @@ fn the_tabs_items_act_only_on_what_their_lists_hold() {
     assert_eq!(ui.tab_asked(&move_to(&lane, 0), &[]), TabAsked::Nothing, "filtered: refused");
     assert_eq!(ui.favorites.entries()[2].len(), 2, "the lane where it was");
     assert!(ui.set_filter(Tab::Favorites, ""));
+    assert_eq!(ui.favorites_pane().items.len(), 3, "empty: every favorite");
     assert_eq!(ui.tab_asked(&move_to(&lane, 0), &[]), TabAsked::Changed, "unfiltered: moved");
     assert_eq!(ui.favorites.entries()[0].len(), 2);
+    assert!(ui.favorites.add("https://n.test/", "N"));
+    assert!(ui.set_filter(Tab::Favorites, "   "));
+    assert_eq!(ui.favorites_pane().filter, "   ");
+    assert_eq!(ui.favorites_pane().items.len(), 4, "spaces only: every favorite");
+    assert_eq!(ui.tab_asked(&move_to(&lane, 2), &[]), TabAsked::Changed, "spaces only: moved");
+    assert_eq!(ui.favorites.entries()[2].len(), 2);
+    assert!(ui.set_filter(Tab::Favorites, " x "));
+    let listed = ui.favorites_pane();
+    assert_eq!(listed.filter, " x ");
+    assert_eq!(listed.items.len(), 3, "a word still filters");
+    assert!(listed.items.iter().all(|i| i.urls.iter().any(|u| u.contains('x'))));
+    assert_eq!(ui.tab_asked(&move_to(&lane, 0), &[]), TabAsked::Nothing, "filtered: refused");
+    assert_eq!(ui.favorites.entries()[2].len(), 2, "left where it was");
+    assert!(ui.set_filter(Tab::Favorites, ""));
+    let utc = |_: u64| 0;
+    let shown = |ui: &Ui| ui.history_pane(&visits, 1, visits[0].at, &utc).days.iter().map(|d| d.items.len()).sum::<usize>();
+    assert_eq!(shown(&ui), 1, "empty: the visit");
+    assert!(ui.set_filter(Tab::History, "   "));
+    assert_eq!(shown(&ui), 1, "spaces only: the visit");
+    assert!(ui.set_filter(Tab::History, " x "));
+    assert_eq!(shown(&ui), 1, "the word is in the address, so it stays");
+    assert!(ui.set_filter(Tab::History, "qq"));
+    assert_eq!(shown(&ui), 0, "a word still filters the history");
+    assert!(ui.set_filter(Tab::History, ""));
+    assert_eq!(shown(&ui), 1, "empty again: the visit");
     assert_eq!(ui.tab_asked(&move_to(&urls(&["https://x.example/"]), 0), &[]), TabAsked::Nothing, "not in the list");
     assert_eq!(ui.tab_asked(&remove(&lane), &[]), TabAsked::Changed, "control");
     assert_eq!(ui.tab_asked(&remove(&lane), &[]), TabAsked::Nothing, "gone");
