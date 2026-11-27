@@ -23134,6 +23134,212 @@ def scenario_own_anchoring():
               and num(first, "u") == num(w0, "u") and num(first, "c") == num(w0, "c") and num(first, "x") == num(w0, "x"),
               (w0, ws))
 
+
+def _anchor_case_page(name, html):
+    """Writes one file:// page for the anchoring cases below and returns its
+    path. The pages are not server.py's: that file is out of this change.
+    Each reads run and mode from its query, reports with an image to
+    https://other.test:8443 (a file page may ask that; a request to
+    127.0.0.1 would be refused), and waits on /hold by a fetch whose body
+    it never reads (the response is text/plain with no CORS header, so the
+    fetch fails once the harness releases it, and that is the signal)."""
+    f = WORK / name
+    f.write_text(html)
+    return f
+
+
+# Greys only. No clock: the change is reported from the second frame, as
+# server.py's anchoring pages do, so the report is after the anchoring
+# script's observers have scrolled or declined to.
+_ANCHOR_CASE_HEAD = """<!doctype html><meta charset="utf-8"><title>anchor case</title>
+<style>
+  html, body { margin: 0; background: #fff; color: #111; }
+  #block { height: 300px; background: #ddd; }
+</style>
+<script>
+var q = new URLSearchParams(location.search);
+var run = q.get('run');
+var mode = q.get('mode');
+var nscroll = 0;
+var watch = false;
+addEventListener('scroll', () => { if (watch) nscroll++; }, true);
+function report(what, extra) {
+  var p = new URLSearchParams(extra || {});
+  p.set('run', run);
+  new Image().src = 'https://other.test:8443/report/anc-' + what + '?' + p.toString();
+}
+function hold(name, act) {
+  fetch('https://other.test:8443/hold/' + run + '-' + name).then(act, act);
+}
+function frames(fn) { requestAnimationFrame(() => requestAnimationFrame(fn)); }
+</script>
+"""
+
+
+def _anchor_case_run(path, mode, drive_fn):
+    """One load of a file:// anchoring case, named so the harness's
+    anchor_report sees it. drive_fn(run, wid) runs after anc-ready."""
+    reset_server_log()
+    run = f"{path.stem}-{mode}-{time.time_ns()}"
+    got = {}
+
+    def drive():
+        wid = window_id()
+        if not wid or not anchor_report(run, "ready") or not logged(loaded("e1"), f"{path.name} to load"):
+            return
+        got["ready"] = anchor_reports(run, "ready")[0]
+        got.update(drive_fn(run, wid) or {})
+    run_browser("file://" + str(path) + f"?run={run}&mode={mode}", during=drive, stop_after=True)
+    print(f"     (reported) {path.name} mode={mode}: " + json.dumps(got))
+    return got
+
+
+def scenario_anchor_vanished():
+    """A vanished reading anchor is not a move (the first YouTube jump).
+
+    The page is scrolled so #read, a plain block, is the element being
+    read. The pointer is on the bar. In one turn the page inserts a block
+    above #read and hides it (the hidden attribute, which is display: none
+    and is not a suppression: suppression is a style attribute naming
+    position, offsets or size) or removes it. The page must not scroll.
+    Hiding #read also takes its own height out of the flow, so a marker's
+    place on screen is not what is held still; the page's scroll is.
+
+    Rule B changes no expectation of the scenarios already here. The runs
+    that rest on an absolutely or fixedly positioned control (reopen, grab,
+    reshow, inframe) judge the click guard, which learns the event's
+    target, and none of them asserts a scroll. An in-flow clickable is
+    still chosen before elementsFromPoint. The sim's elements are not
+    floating, and a box whose width the sim doesn't give is not empty."""
+    page = _anchor_case_page("anchor-vanished.html", _ANCHOR_CASE_HEAD + """
+<style>#spacer { height: 1000px; background: #eee; } #read { height: 120px; background: #ccc; } #rest { height: 2000px; }</style>
+<div id="spacer"></div><div id="read">read</div><div id="rest"></div>
+<script>
+scrollTo({ top: 1000, left: 0, behavior: 'instant' });
+frames(() => {
+  const hit = document.elementFromPoint(innerWidth / 2, 1);
+  report('ready', { sy: scrollY, at: hit && hit.id || '' });
+});
+hold('act', () => {
+  watch = true;
+  nscroll = 0;
+  const block = document.createElement('div');
+  block.id = 'block';
+  document.body.insertBefore(block, document.body.firstChild);
+  const read = document.getElementById('read');
+  if (mode === 'remove') read.remove();
+  else read.hidden = true;
+  frames(() => report('settled', { sy: scrollY, nscroll: nscroll }));
+});
+</script>
+""")
+
+    def drive(run, wid):
+        xdo("mousemove", "--window", wid, "--sync", *map(str, ANCHOR_AWAY))
+        if not release(run, "act"):
+            return {}
+        return {"settled": anchor_report(run, "settled")}
+
+    for mode, how in (("hide", "hidden"), ("remove", "removed")):
+        got = _anchor_case_run(page, mode, drive)
+        ready, settled = got.get("ready"), got.get("settled")
+        label = f"anchoring, the reading anchor {how} as a block is inserted above it"
+        check(f"{label}: control: the page was scrolled to 1000 and #read was what the top of the view hit",
+              ready is not None and near(num(ready, "sy"), 1000) and ready.get("at") == "read", ready)
+        check(f"{label}: the page does not jump (its scroll stays at 1000, and it saw no scroll from the change)",
+              settled is not None and near(num(settled, "sy"), 1000) and near(num(settled, "nscroll"), 0), settled)
+
+
+def scenario_anchor_overlay():
+    """A floating overlay the page moves itself is not the pointer's anchor
+    (the Human's ruling of 2026-11-26, option A; the second YouTube jump).
+
+    At scroll 0, card A (an in-flow link, document y 250, height 120) fills
+    the point the harness rests on, client (900, 310). An absolutely
+    positioned overlay covers that card, and the link inside the overlay is
+    itself absolutely positioned, so the pointer's target is the overlay.
+    The page then moves the overlay down onto card B (document y 600). The
+    page must not scroll to follow it. A block inserted above, with the
+    pointer still, must keep card A where it was on screen: the anchor is
+    the card underneath, so the page scrolls by the block. Were there no
+    pointer anchor, the page is at its top and what is being read would
+    scroll nothing, and card A would move down by the block.
+
+    The same note as scenario_anchor_vanished: no existing scenario's
+    expectation changes. Those that rest on a fixed or absolute control
+    judge the click guard, not a scroll."""
+    page = _anchor_case_page("anchor-overlay.html", _ANCHOR_CASE_HEAD + """
+<style>
+  #lead { height: 250px; background: #eee; }
+  #cardA, #cardB { display: block; height: 120px; background: #ccc; color: #111; }
+  #gap { height: 230px; }
+  #overlay { position: absolute; left: 0; top: 250px; width: 100%; height: 120px; z-index: 2; background: #bbb; }
+  #oa { position: absolute; left: 0; top: 0; right: 0; bottom: 0; }
+  #oz { position: absolute; left: 0; top: 0; width: 100%; height: 0; }
+  #tail { height: 800px; }
+</style>
+<div id="lead"></div>
+<a id="cardA" href="#a">card A</a>
+<div id="gap"></div>
+<a id="cardB" href="#b">card B</a>
+<div id="tail"></div>
+<div id="overlay">
+  <a id="oz" href="#z"></a>
+  <a id="oa" href="#o">preview</a>
+</div>
+<script>
+addEventListener('mousemove', (e) => report('pmove', { px: e.clientX, py: e.clientY }), true);
+addEventListener('mouseover', (e) => report('over', { cx: e.clientX, cy: e.clientY, on: e.target.id || '' }), true);
+const topOf = (id) => document.getElementById(id).getBoundingClientRect().top;
+frames(() => report('ready', { sy: scrollY, card: topOf('cardA'), overlay: topOf('overlay') }));
+hold('act', () => {
+  watch = true;
+  nscroll = 0;
+  document.getElementById('overlay').style.top = '600px';
+  frames(() => {
+    report('settled', { sy: scrollY, nscroll: nscroll, card: topOf('cardA'), overlay: topOf('overlay'), which: 'move' });
+    hold('act2', () => {
+      watch = true;
+      nscroll = 0;
+      const block = document.createElement('div');
+      block.id = 'block';
+      document.body.insertBefore(block, document.body.firstChild);
+      frames(() => report('settled', { sy: scrollY, nscroll: nscroll, card: topOf('cardA'), which: 'insert' }));
+    });
+  });
+});
+</script>
+""")
+
+    def drive(run, wid):
+        xdo("mousemove", "--window", wid, "--sync", *map(str, ANCHOR_AWAY))
+        if not arrive(wid, "", run):
+            return {}
+        out = {"over": anchor_report(run, "over")}
+        if not out["over"] or not release(run, "act"):
+            return out
+        out["moved"] = anchor_report(run, "settled")
+        if not out["moved"] or not release(run, "act2"):
+            return out
+        out["inserted"] = anchor_report(run, "settled", after_n=1)
+        return out
+
+    got = _anchor_case_run(page, "move", drive)
+    ready, over = got.get("ready"), got.get("over")
+    moved, inserted = got.get("moved"), got.get("inserted")
+    label = "anchoring, an absolutely positioned overlay moved under a still pointer"
+    check(f"{label}: control: the page was at its top, card A at 250, and the pointer rested on the overlay's link",
+          ready is not None and near(num(ready, "sy"), 0) and near(num(ready, "card"), 250)
+          and over is not None and over.get("on") == "oa", (ready, over))
+    check(f"{label}: the page does not follow the overlay (no scroll, card A stays at 250, the overlay is at 600)",
+          moved is not None and near(num(moved, "sy"), 0) and near(num(moved, "nscroll"), 0)
+          and near(num(moved, "card"), 250) and near(num(moved, "overlay"), 600), moved)
+    check(f"{label}: a block inserted above keeps the card under the pointer still "
+          "(card A stays at 250, the page scrolled by the block's 300 px)",
+          inserted is not None and near(num(inserted, "card"), 250) and near(num(inserted, "sy"), ANCHOR_SHIFT),
+          inserted)
+
+
 # ------------------------------------------- M4, T10: the block lists
 #
 # Written before the code (M4 T10; D102, D103, D107, D110, D120 B, D137).
@@ -31374,6 +31580,8 @@ SCENARIOS = {
     "downloads-panel": scenario_downloads_panel,
     "anchoring": scenario_anchoring,
     "own-anchoring": scenario_own_anchoring,
+    "anchor-vanished": scenario_anchor_vanished,
+    "anchor-overlay": scenario_anchor_overlay,
     "anchor-sim": scenario_anchor_sim,
     "reshow-click": scenario_reshow_click,
     "upload": scenario_upload,

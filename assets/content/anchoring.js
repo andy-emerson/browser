@@ -372,8 +372,12 @@
   // ---- Anchoring, in the top-level page only (D127, D132; the Human's
   // ruling of 2026-11-19, which replaces D158's reliance on the engine's
   // own scroll anchoring). One routine and two anchors:
-  //   - pointer anchoring: while the pointer rests on something clickable,
-  //     the thing under it stays still;
+  //   - pointer anchoring: while the pointer rests on something clickable
+  //     that is in normal flow and has a box, the thing under it stays
+  //     still. A floating overlay the page positions itself (computed
+  //     position fixed or absolute) is not that thing: what is underneath
+  //     it is (the Human's ruling of 2026-11-26, option A). An element
+  //     with an empty box is never the anchor, of either kind;
   //   - our own scroll anchoring: otherwise, the element being read stays
   //     still, chosen as the CSS scroll-anchoring spec chooses its anchor
   //     node (https://drafts.csswg.org/css-scroll-anchoring/).
@@ -452,7 +456,9 @@
   // click is still stopped until the pointer moves.
   // An image map's area has no box of its own (the engine gives it an
   // empty one), so what stays still for it is the image it is an area of:
-  // of the images that use its map, the one under the pointer.
+  // of the images that use its map, the one under the pointer. The area's
+  // own empty box is not the anchor's: the image is what is judged, for
+  // an empty box and for floating.
   const boxOf = (el) => {
     const map = el instanceof HTMLAreaElement ? el.closest('map') : null;
     if (!map || !map.name) return el;
@@ -464,11 +470,73 @@
     });
     return at || images[0] || el;
   };
+  // Gone, hidden, or with nothing to hold still. Hidden is display: none
+  // (which the hidden attribute gives), on the element or on anything
+  // around it, out through its slot or its host; or not rendered at all.
+  // An empty box measures 0×0. Visibility hidden and opacity 0 still have
+  // a box, and still count. A width or a height the stand-in document
+  // doesn't give is not 0.
+  const vanished = (el) => {
+    if (!(el instanceof Element) || !el.isConnected) return true;
+    for (let up = el; up; up = outer(up)) if (getComputedStyle(up).display === 'none') return true;
+    if (typeof el.getClientRects === 'function' && el.getClientRects().length === 0) return true;
+    const r = el.getBoundingClientRect();
+    return r.width === 0 && r.height === 0;
+  };
+  // Whether the element is, or lies inside, something the page positions
+  // itself. Only fixed and absolute: sticky and relative stay put with
+  // the page, and are anchors as they were. The page's own root is not a
+  // floating overlay.
+  const floats = (el) => {
+    for (let up = el; up && up !== document.body && up !== document.documentElement; up = outer(up)) {
+      const p = getComputedStyle(up).position;
+      if (p === 'fixed' || p === 'absolute') return true;
+    }
+    return false;
+  };
+  // What `el` is as the pointer's anchor: the element to hold, or why it
+  // isn't one. 'no' is not clickable and not floating (plain text, the
+  // page's margin): the search stops and what is being read is held, as
+  // before. 'float' is a floating overlay, and 'empty' an empty box:
+  // both are skipped, and the next element at the pointer is tried. The
+  // clickable element is judged, not a badge inside it, so an absolutely
+  // positioned badge in a button in normal flow is the button. An image
+  // map's area is judged by its image.
+  const considered = (el) => {
+    if (!(el instanceof Element)) return 'no';
+    const found = nearestClickable(inside(el));
+    if (!found) return floats(el) ? 'float' : 'no';
+    const box = boxOf(found);
+    if (floats(found) || (box && floats(box))) return 'float';
+    if (!box || vanished(box)) return 'empty';
+    return box;
+  };
+  // The element under the pointer when it stopped, or, if that one is a
+  // floating overlay or has an empty box, the next element at the point
+  // that is in normal flow, clickable as above, and has a box. The hit
+  // test that lists every element under the point is made only then: a
+  // clickable element in normal flow is the anchor with no list, and a
+  // hit that isn't clickable and isn't floating ends the search (so a
+  // link merely painted under some text is not held). Nothing is listed
+  // while the pointer is in a frame of this document (away): the element
+  // under it there is the frame, and a list would take whatever of this
+  // document lies behind the frame. If none qualifies, there is no
+  // pointer anchor.
   const pointed = () => {
     let el = under;
     if (el !== null && !el.isConnected && sx !== null && !away) el = document.elementFromPoint(cx, cy);
-    const found = el instanceof Element ? nearestClickable(inside(el)) : null;
-    return found && boxOf(found);
+    if (!(el instanceof Element)) return null;
+    let answer = considered(el);
+    if (typeof answer !== 'string') return answer;
+    if (answer === 'no' || sx === null || away || typeof document.elementsFromPoint !== 'function') return null;
+    const seen = new Set([el]);
+    for (const hit of document.elementsFromPoint(cx, cy)) {
+      if (!(hit instanceof Element) || seen.has(hit)) continue;
+      seen.add(hit);
+      answer = considered(hit);
+      if (typeof answer !== 'string') return answer;
+    }
+    return null;
   };
 
   // Our own scroll anchoring chooses its anchor as the spec does: none if
@@ -477,7 +545,11 @@
   // scrolled in it still holds what is read in it, below); else the field being typed in, if it is in
   // the view; else the deepest element at the top of the view that isn't
   // excluded (display: none, which the hidden attribute gives; position
-  // fixed or sticky; overflow-anchor: none; each with all it holds).
+  // fixed or sticky; overflow-anchor: none; each with all it holds), and
+  // not one with an empty box (not rendered, or a border box of 0×0).
+  // Absolutely positioned elements are not excluded here: the spec's
+  // exclusion doesn't apply to the page, and the ruling that skips them
+  // is the pointer's anchor only.
   //
   // The spec finds that element by examining the page's elements in
   // document order from its root; on a long page that costs as much as
@@ -490,7 +562,9 @@
   // middle of the top of the view first, then, only if nothing is found
   // there (a gutter, the page's margin), points further left and right.
   // (elementsFromPoint, which gives every element under a point, costs
-  // more than that: the walk's first replacement used it.) The element
+  // more than that: the walk's first replacement used it. What is being
+  // read is never found with it. The pointer's anchor uses it only to see
+  // through a floating overlay or an empty box.) The element
   // hit is the candidate, unless it is excluded or inside something
   // excluded (a fixed header over the top of the view, say): then the
   // point moves down to just below that, and the hit test is made again.
@@ -546,7 +620,8 @@
   //     from here. Scroll snapping is not taken into account.
   //   - The spec excludes an absolutely positioned element whose containing
   //     block is outside the scroller; for the page that never happens, so
-  //     nothing is excluded for it.
+  //     nothing is excluded for it. Fixed and absolute are skipped only
+  //     for the pointer's anchor (above), not for this one.
   //   - The page's scroll is taken on the block axis only (y).
   const excluded = (s) => s.display === 'none' || s.position === 'fixed' || s.position === 'sticky'
     || s.overflowAnchor === 'none';
@@ -574,6 +649,10 @@
         if (!(hit instanceof Element) || isPage(hit)) break;
         const [c, out] = candidate(hit);
         if (c !== null) {
+          if (vanished(c)) {
+            down = Math.max(down + 1, c.getBoundingClientRect().bottom + 1);
+            continue;
+          }
           if (within === null || (c !== within && within.contains(c))) return c;
           break;
         }
@@ -592,7 +671,9 @@
     if (!(f.isContentEditable || f.localName === 'textarea' || (f.localName === 'input' && textTypes.includes(f.type)))) {
       return null;
     }
-    return clipped(f.getBoundingClientRect()) ? null : candidate(f)[0];
+    if (clipped(f.getBoundingClientRect())) return null;
+    const t = candidate(f)[0];
+    return t && !vanished(t) ? t : null;
   };
   const reading = () => {
     if (getComputedStyle(document.documentElement).overflowAnchor === 'none') return null;
@@ -685,7 +766,7 @@
   function remember() {
     const el = pointed();
     const read = el ? null : reading();
-    const a = el || read;
+    const a = el || (read && !vanished(read) ? read : null);
     const places = a ? holders(a, !el) : [];
     anchor = places.length > 0
       ? { el: a, reading: !el, places: places.map((box) => [box, offset(box, a), box && box.getBoundingClientRect().height]) }
@@ -719,8 +800,11 @@
   // then the anchor is chosen and measured again,
   // so a second call for the same change (the ResizeObserver's after the
   // MutationObserver's, say) finds it moved by nothing: one change, one
-  // scroll. An anchor no longer in the page moves nothing. Where nothing
-  // moved nothing is scrolled, not even by zero: a scroll of zero is not
+  // scroll. An anchor that is gone, hidden (display: none, or not
+  // rendered) or whose box measures 0×0 moves nothing: measured as it
+  // stands it would read as the top, and the page would jump by the whole
+  // of where it was. The anchor is then chosen again (below, always).
+  // Where nothing moved nothing is scrolled, not even by zero: a scroll of zero is not
   // nothing to the engine, it ends a smooth scroll on its way (the
   // page's, or the user's Page Down), which the review of this script's
   // first build measured. So code review proposal A53, which dropped this
@@ -746,7 +830,7 @@
     check();
   }
   function adjust(records) {
-    if (anchor !== null && anchor.el.isConnected
+    if (anchor !== null && !vanished(anchor.el)
       && !(anchor.reading && records.some(suppresses))) {
       for (const [box, was, height] of anchor.places) {
         if (box && !box.isConnected) break;
