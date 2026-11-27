@@ -2631,7 +2631,17 @@ user typed in the History or the Favorites tab's field (`tab`, `text`);
 and `open-favorite`, `remove-favorite` and `move-favorite` (a
 favorite's drag, to place `at` of a section's favorites, or of the
 list's items when `section` is left out, counted as that list ends
-up), naming a favorite by its addresses, in order (`urls`). The
+up), naming a favorite by its addresses, in order (`urls`). A drop
+on the Favorites tab during a drag in Open (`favorite-drop`) names the
+page or the lane dropped, by its id. Main adds it as a favorite and
+never removes one (`Ui::favorite_drop`): a page, or a lane of one,
+by the star's rule for that page, and a lane of two or three by Add
+Lane to Favorites. An id the rows don't hold, or a lane holding a
+terminal or the launcher, is refused. The lane's own menu sends
+`command` with `toggle-lane-favorite`, the menu bar's item, and only
+that command: main runs it as the item (`toggle_lane_favorite`), after
+the pane has selected that lane when it was not the selected one.
+The
 section messages (`new-section`, `rename-section`, `delete-section`,
 `collapse-section`, `move-section`) are the Open list's or the
 Favorites list's, whichever tab is shown (`main.md`). `clear-history`
@@ -2694,6 +2704,11 @@ pub enum PaneMessage {
         at: usize,
     },
     ClearHistory {},
+    FavoriteDrop { id: String },
+    Command {
+        #[serde(deserialize_with = "command_by_name")]
+        command: Command,
+    },
 }
 ```
 
@@ -2720,10 +2735,12 @@ The launcher (D118) may say it has loaded (`ready`), or that the user chose
 `terminal`, which makes its row a terminal. It names no page: main knows
 which launcher sent the message from the view it came through, so the
 launcher can't name another page to turn into a terminal. From its list
-of favorites (M6 T16) it may ask to open one in its place
-(`open-favorite`) or to remove one (`remove-favorite`), each naming the
-favorite by its address (`url`), which main acts on only if it is in the
-list.
+of favorites (M6 T16) it may ask to open one or to remove one. A page
+is named by its address (`open-favorite`, `remove-favorite`, `url`). A
+lane is named by its pages' addresses in order (`open-lane`,
+`remove-lane`, `urls`). The two shapes stay apart from the pane's,
+which names every favorite by `urls`. Main acts on either only if that
+favorite is in the list.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -2733,6 +2750,8 @@ pub enum LauncherMessage {
     Terminal {},
     OpenFavorite { url: String },
     RemoveFavorite { url: String },
+    OpenLane { urls: Vec<String> },
+    RemoveLane { urls: Vec<String> },
 }
 ```
 
@@ -2850,6 +2869,7 @@ pub fn parse_pane_numbered(raw: &str) -> Option<(PaneMessage, Option<u64>)> {
         PaneMessage::OpenFavorite { urls } | PaneMessage::RemoveFavorite { urls } | PaneMessage::MoveFavorite { urls, .. } => {
             favorite_urls(urls)
         }
+        PaneMessage::Command { command } => *command == Command::ToggleLaneFavorite,
         _ => true,
     };
     (named && pane_ids(&message).iter().all(|id| valid_id(id))).then_some((message, seq))
@@ -2886,7 +2906,9 @@ fn pane_ids(message: &PaneMessage) -> Vec<&String> {
         | PaneMessage::RemoveHistory { .. }
         | PaneMessage::OpenFavorite { .. }
         | PaneMessage::RemoveFavorite { .. }
-        | PaneMessage::ClearHistory {} => vec![],
+        | PaneMessage::ClearHistory {}
+        | PaneMessage::Command { .. } => vec![],
+        PaneMessage::FavoriteDrop { id } => vec![id],
         PaneMessage::MoveFavorite { section, .. } => section.iter().collect(),
         PaneMessage::Preview { drop: Some(drop) } => pane_ids(drop),
         PaneMessage::Select { row, page: Some(page) } | PaneMessage::Press { row, page: Some(page) } => vec![row, page],
@@ -2922,11 +2944,13 @@ pub fn refused_pane_seq(raw: &str) -> Option<u64> {
 ```
 
 A launcher message is read within the same 16 KiB as the bar's and the
-pane's, of its closed set, with no field beside its own. A favorite's
-address must be one the list could hold: an address that can be
-starred, in its starred form (`favorite_address`), so a message can't
-carry a `javascript:` address, or any other text, into Rust as one.
-Whether it is in the list is main's to ask.
+pane's, of its closed set, with no field beside its own. A page's
+address must be one the list could hold, in its starred form
+(`favorite_address`). A lane's addresses must be two or three of those
+(`favorite_urls`), so a page is not sent as a lane and the pane's
+`open-favorite` is not this message. A message can't carry a
+`javascript:` address, or any other text, into Rust as one. Whether
+that favorite is in the list is main's to ask.
 
 ```rust
 pub fn parse_launcher(raw: &str) -> Option<LauncherMessage> {
@@ -2934,6 +2958,9 @@ pub fn parse_launcher(raw: &str) -> Option<LauncherMessage> {
     match &message {
         LauncherMessage::OpenFavorite { url } | LauncherMessage::RemoveFavorite { url } => {
             (favorite_address(url).as_deref() == Some(url.as_str())).then_some(message)
+        }
+        LauncherMessage::OpenLane { urls } | LauncherMessage::RemoveLane { urls } => {
+            (favorite_urls(urls) && urls.len() >= 2).then_some(message)
         }
         LauncherMessage::Ready {} | LauncherMessage::Terminal {} => Some(message),
     }
@@ -3174,7 +3201,11 @@ pub struct PaneState {
 
 A row has its id, the id of the section it is in (empty for a loose row),
 whether it is selected, and its pages, in order, one to three (D177): the
-pane draws a pill for each, the first on the left. The rows are every row,
+pane draws a pill for each, the first on the left. `can_favorite_lane`
+is whether Add Lane to Favorites would apply to this lane (the menu
+bar's rule, for this row), and `lane_starred` whether it is a favorite
+now, so the lane's menu greys and names its item as the menu bar's does.
+The rows are every row,
 in the list's order (`Navigator::rows`), a collapsed section's too, which
 the pane doesn't draw but for the selected one, drawn under its header.
 
@@ -3185,6 +3216,8 @@ pub struct PaneRow {
     pub section: String,
     pub selected: bool,
     pub pages: Vec<PanePage>,
+    pub can_favorite_lane: bool,
+    pub lane_starred: bool,
 }
 ```
 
@@ -4250,11 +4283,18 @@ impl Ui {
                 }
                 Item::Row(_) => "",
             };
-            rows.extend(item.rows().iter().map(|r| PaneRow {
-                id: r.id.clone(),
-                section: section.to_string(),
-                selected: Some(r.id.as_str()) == self.rows.selected(),
-                pages: r.pages.iter().map(page).collect(),
+            rows.extend(item.rows().iter().map(|r| {
+                let lane = self.lane_pages(&r.pages);
+                PaneRow {
+                    id: r.id.clone(),
+                    section: section.to_string(),
+                    selected: Some(r.id.as_str()) == self.rows.selected(),
+                    pages: r.pages.iter().map(page).collect(),
+                    can_favorite_lane: lane.is_some(),
+                    lane_starred: lane.is_some_and(|pages| {
+                        self.favorites.contains_lane(&pages.into_iter().map(|(u, _)| u).collect::<Vec<_>>())
+                    }),
+                }
             }));
         }
         let tab = self.rows.tab();
@@ -6975,9 +7015,8 @@ favorite, or a section. A section has an id (the same form as a row's,
 `valid_id`), a name bounded as a title is (`bounded_name`), whether it
 is collapsed, and its favorites in order. Two sections may share a name.
 `next` is the id counter, above every id the list holds, as the
-navigator's is. The launcher lists one-page favorites in this order and
-draws no section headings (a heading in its state would be the
-launcher's page, which this part leaves as it is).
+navigator's is. The launcher lists every favorite in this order, a
+lane as one favorite, and names each section (under "The launcher").
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -7035,9 +7074,8 @@ fn same(entry: &[Favorite], urls: &[String]) -> bool {
 `entries` is every favorite, in the user's order, a section's where the
 section is: what the pane's Favorites tab shows, and what the launcher
 walks. `list` is the one-page favorites in that same order, sections
-included and not labelled: what the launcher shows (it is left as it
-was, the Human's ruling of 2026-11-25, and a card opens one page in the
-launcher's place, which a lane can't be; the Agent's choice, flagged).
+included and not labelled: what the star asks about. The launcher shows
+`entries`, lanes included, with the sections named.
 
 `contains` says whether an address is a one-page favorite, `add` stars
 it at the end of the list, `remove` takes it off, and `toggle` does
@@ -7706,12 +7744,27 @@ is Add Lane to / Remove Lane from Favorites (`Command::ToggleLaneFavorite`):
 it stars or unstars the lane, and answers its addresses and whether it is
 a favorite now, or `None` where there is no lane to star.
 
+`lane_pages` is that read of a lane, whichever row it is. The pane is
+told it for every row (`can_favorite_lane`, `lane_starred`), so the
+lane's menu greys and names its item as the menu bar's does.
+
+A drop on the Favorites tab (`favorite_drop`) adds and never removes.
+`DroppedFavorite::Page` is a page added as the star adds one (a lane of
+one adds its page). `DroppedFavorite::Lane` is a lane of two or three
+added as Add Lane to Favorites adds one. An id the rows don't hold,
+a page or lane already a favorite, or a lane holding a terminal or the
+launcher, answers `None`.
+
 ```rust
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DroppedFavorite {
+    Page(String),
+    Lane(Vec<String>),
+}
+
 impl Ui {
-    fn lane_target(&self) -> Option<Vec<(String, String)>> {
-        let (s, _) = self.rows.focus_at()?;
-        let pages = &self.rows.row(s).pages;
-        if pages.len() < 2 {
+    fn lane_pages(&self, pages: &[Page]) -> Option<Vec<(String, String)>> {
+        if !(2..=MAX_PAGES).contains(&pages.len()) {
             return None;
         }
         pages
@@ -7722,6 +7775,43 @@ impl Ui {
                 Some((url, if titled { p.title.clone() } else { String::new() }))
             })
             .collect()
+    }
+
+    fn lane_target(&self) -> Option<Vec<(String, String)>> {
+        let (s, _) = self.rows.focus_at()?;
+        self.lane_pages(&self.rows.row(s).pages)
+    }
+
+    fn add_page_favorite(&mut self, page: &Page) -> Option<String> {
+        if page.kind != Kind::Page {
+            return None;
+        }
+        let url = favorite_address(&page.url)?;
+        if self.favorites.contains(&url) {
+            return None;
+        }
+        let titled = self.titled.get(&page.id).is_some_and(|at| *at == url);
+        let title = if titled { page.title.as_str() } else { "" };
+        self.favorites.add(&url, title).then_some(url)
+    }
+
+    pub fn favorite_drop(&mut self, id: &str) -> Option<DroppedFavorite> {
+        if let Some(page) = self.rows.page(id).cloned() {
+            return self.add_page_favorite(&page).map(DroppedFavorite::Page);
+        }
+        let row = self.rows.rows().into_iter().find(|r| r.id == id)?.clone();
+        if row.pages.iter().any(|p| p.kind != Kind::Page) {
+            return None;
+        }
+        if row.pages.len() == 1 {
+            return self.add_page_favorite(&row.pages[0]).map(DroppedFavorite::Page);
+        }
+        let pages = self.lane_pages(&row.pages)?;
+        let urls: Vec<String> = pages.iter().map(|(u, _)| u.clone()).collect();
+        if self.favorites.contains_lane(&urls) {
+            return None;
+        }
+        (self.favorites.toggle_lane(&pages) == Some(true)).then_some(DroppedFavorite::Lane(urls))
     }
 
     pub fn toggle_lane_favorite(&mut self) -> Option<(Vec<String>, bool)> {
@@ -7744,51 +7834,59 @@ its starred form, as the address the title is for (`titled`), or
 forgets it where the address can't be starred.
 
 What a launcher's favorites' controls ask (`favorite_asked`) is done only
-for an address in the list: `open-favorite` answers the address to open
-(`Asked::Open`), and `remove-favorite` takes it off (`Asked::Removed`);
-for an address not in the list, however well formed, nothing is done and
-nothing answered.
+for a favorite the list holds. A page is named by its address, a lane by
+its addresses in order, as the Favorites tab names a lane
+(`tab_asked`): opening answers those addresses (`Asked::Open`), and
+removing takes that favorite off (`Asked::Removed`). A page of a lane
+is not the lane, and an address not in the list, however well formed,
+opens nothing and removes nothing.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Asked {
-    Open(String),
+    Open(Vec<String>),
     Removed,
 }
 
 impl Ui {
     pub fn favorite_asked(&mut self, message: &LauncherMessage) -> Option<Asked> {
         match message {
-            LauncherMessage::OpenFavorite { url } => self.favorites.contains(url).then(|| Asked::Open(url.clone())),
-            LauncherMessage::RemoveFavorite { url } => self.favorites.remove(url).then_some(Asked::Removed),
-            LauncherMessage::Ready {} | LauncherMessage::Terminal {} => None,
+            LauncherMessage::OpenFavorite { url } if self.favorites.contains(url) => Some(Asked::Open(vec![url.clone()])),
+            LauncherMessage::OpenLane { urls } if self.favorites.find(urls).is_some() => Some(Asked::Open(urls.clone())),
+            LauncherMessage::RemoveFavorite { url } if self.favorites.remove(url) => Some(Asked::Removed),
+            LauncherMessage::RemoveLane { urls } if self.favorites.remove_entry(urls) => Some(Asked::Removed),
+            _ => None,
         }
     }
 }
 ```
 
 The launcher is sent its state (`LauncherState`) when its page is ready
-and whenever the list changes: the favorites, which it shows each by its
-title, or by its address where it has none (`main.md`, "The launcher"),
-with a control to remove it; and
-for its Terminal card the shell a terminal runs (`shell`, its program's
-name) and the folder it starts in (`folder`, as the bar shows a
-terminal's, `folder_shown`), both main's to find (`main.md`,
-`push_launcher`). It only shows them: what it may ask is
-`open-favorite` and `remove-favorite`, naming a favorite by its address
-(under "The messages from the trusted views").
+and whenever the list changes. Its favorites are the Favorites tab's
+list with no filter (`favorites_listed`): every favorite, a lane as one
+item of its pages, in the list's order, and the sections in that order,
+each with `at`, the index in `items` where its favorites start. A
+collapsed section is still sent with its favorites, so the launcher can
+show every one; it draws no icons (initials stand for pages). For its
+Terminal card, the shell a terminal runs (`shell`, its program's name)
+and the folder it starts in (`folder`, as the bar shows a terminal's,
+`folder_shown`), both main's to find (`main.md`, `push_launcher`). It
+only shows them: what it may ask is `open-favorite` and
+`remove-favorite` for a page, and `open-lane` and `remove-lane` for a
+lane (under "The messages from the trusted views").
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LauncherState {
-    pub favorites: Vec<Favorite>,
+    pub favorites: PaneFavorites,
     pub shell: String,
     pub folder: String,
 }
 
 impl Ui {
     pub fn launcher(&self, shell: &str, folder: &str) -> LauncherState {
-        LauncherState { favorites: self.favorites.list(), shell: shell.to_string(), folder: folder.to_string() }
+        let none = std::collections::HashMap::new();
+        LauncherState { favorites: favorites_listed(&self.favorites, "", &none), shell: shell.to_string(), folder: folder.to_string() }
     }
 }
 ```
@@ -8083,47 +8181,57 @@ impl Ui {
     }
 
     pub fn favorites_pane(&self) -> PaneFavorites {
-        let icons = self.icons_by_address();
-        let filtering = !unfiltered(&self.favorites_filter);
-        let mut items = Vec::new();
-        let mut sections = Vec::new();
-        let mut total = 0;
-        let keep = |e: &Vec<Favorite>| {
-            let texts: Vec<&str> = e.iter().flat_map(|f| [f.url.as_str(), f.title.as_str()]).collect();
-            matches(&self.favorites_filter, &texts)
-        };
-        let card = |e: &Vec<Favorite>, section: &str| PaneFavorite {
-            urls: e.iter().map(|f| f.url.clone()).collect(),
-            section: section.to_string(),
-            pages: e.iter().map(|f| item_page(&f.url, Some(&f.title), from_where(&f.url), &icons)).collect(),
-        };
-        for item in &self.favorites.items {
-            match item {
-                FavItem::Entry(e) => {
-                    total += 1;
-                    if keep(e) {
-                        items.push(card(e, ""));
-                    }
-                }
-                FavItem::Section(s) => {
-                    let matched: Vec<&Vec<Favorite>> = s.entries.iter().filter(|e| keep(e)).collect();
-                    total += s.entries.len();
-                    if filtering && matched.is_empty() {
-                        continue;
-                    }
-                    sections.push(PaneSection {
-                        id: s.id.clone(),
-                        name: s.name.clone(),
-                        collapsed: !filtering && s.collapsed,
-                        at: items.len(),
-                    });
-                    let shown = if filtering { matched } else { s.entries.iter().collect() };
-                    items.extend(shown.into_iter().map(|e| card(e, &s.id)));
+        favorites_listed(&self.favorites, &self.favorites_filter, &self.icons_by_address())
+    }
+}
+```
+
+`favorites_listed` is that list for a filter: the same items and
+sections the Favorites tab is sent (`favorites_pane`), and, with no
+filter, the launcher (`Ui::launcher`). The launcher passes no icons,
+so each page's `icon` is empty.
+
+```rust
+fn favorites_listed(favorites: &Favorites, filter: &str, icons: &std::collections::HashMap<String, String>) -> PaneFavorites {
+    let filtering = !unfiltered(filter);
+    let mut items = Vec::new();
+    let mut sections = Vec::new();
+    let mut total = 0;
+    let keep = |e: &Vec<Favorite>| {
+        let texts: Vec<&str> = e.iter().flat_map(|f| [f.url.as_str(), f.title.as_str()]).collect();
+        matches(filter, &texts)
+    };
+    let card = |e: &Vec<Favorite>, section: &str| PaneFavorite {
+        urls: e.iter().map(|f| f.url.clone()).collect(),
+        section: section.to_string(),
+        pages: e.iter().map(|f| item_page(&f.url, Some(&f.title), from_where(&f.url), icons)).collect(),
+    };
+    for item in &favorites.items {
+        match item {
+            FavItem::Entry(e) => {
+                total += 1;
+                if keep(e) {
+                    items.push(card(e, ""));
                 }
             }
+            FavItem::Section(s) => {
+                let matched: Vec<&Vec<Favorite>> = s.entries.iter().filter(|e| keep(e)).collect();
+                total += s.entries.len();
+                if filtering && matched.is_empty() {
+                    continue;
+                }
+                sections.push(PaneSection {
+                    id: s.id.clone(),
+                    name: s.name.clone(),
+                    collapsed: !filtering && s.collapsed,
+                    at: items.len(),
+                });
+                let shown = if filtering { matched } else { s.entries.iter().collect() };
+                items.extend(shown.into_iter().map(|e| card(e, &s.id)));
+            }
         }
-        PaneFavorites { filter: self.favorites_filter.clone(), items, sections, total }
     }
+    PaneFavorites { filter: filter.to_string(), items, sections, total }
 }
 ```
 

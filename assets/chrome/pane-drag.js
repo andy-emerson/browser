@@ -28,6 +28,8 @@
 //   ["escape"]          Escape pressed.
 //   ["key", name]       the key `name` pressed (a keydown, as "Enter",
 //                       "Escape", "F2", " ") on what has the keyboard.
+//                       A third element "shift" holds Shift (Shift+F10).
+//   ["context", point]  the context menu (a right-click) at the point.
 //   ["focus", point]    the element at the point given the keyboard.
 //   ["type", text]      `text` put in the field that has the keyboard, as
 //                       typing replaces what is selected there (an input
@@ -214,7 +216,14 @@
     } else if (kind === "cancel") {
       fire("pointercancel", here, 0);
     } else if (kind === "key") {
-      (document.activeElement || document.body).dispatchEvent(new KeyboardEvent("keydown", { key: arg, bubbles: true, cancelable: true }));
+      (document.activeElement || document.body).dispatchEvent(new KeyboardEvent("keydown", { key: arg, bubbles: true, cancelable: true, shiftKey: extra === "shift" }));
+    } else if (kind === "context") {
+      at = point(arg);
+      if (at) {
+        here = at;
+        const el = document.elementFromPoint(at[0], at[1]) || document.body;
+        el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, composed: true, clientX: at[0], clientY: at[1], button: 2, view: window }));
+      }
     } else if (kind === "focus") {
       at = point(arg);
       const el = at && document.elementFromPoint(at[0], at[1]);
