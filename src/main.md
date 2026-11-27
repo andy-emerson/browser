@@ -2076,50 +2076,20 @@ impl Browser {
                 ));
                 return;
             }
-            PaneMessage::MoveSection { list, section, at } => match list {
-                ui::SectionList::Favorites => {
-                    let message = PaneMessage::MoveSection { list, section, at };
-                    if self.ui.favorites_section(&message) {
-                        return self.favorites_changed();
-                    }
-                    self.answer(ended);
-                    return;
+            fav @ (PaneMessage::MoveSection { list: ui::SectionList::Favorites, .. }
+            | PaneMessage::RenameSection { list: ui::SectionList::Favorites, .. }
+            | PaneMessage::DeleteSection { list: ui::SectionList::Favorites, .. }
+            | PaneMessage::CollapseSection { list: ui::SectionList::Favorites, .. }) => {
+                if self.ui.favorites_section(&fav) {
+                    return self.favorites_changed();
                 }
-                ui::SectionList::Open => self.ui.rows.move_section(&section, at),
-            },
-            PaneMessage::RenameSection { list, section, name } => match list {
-                ui::SectionList::Favorites => {
-                    let message = PaneMessage::RenameSection { list, section, name };
-                    if self.ui.favorites_section(&message) {
-                        return self.favorites_changed();
-                    }
-                    self.answer(ended);
-                    return;
-                }
-                ui::SectionList::Open => self.ui.rows.rename_section(&section, &name),
-            },
-            PaneMessage::DeleteSection { list, section } => match list {
-                ui::SectionList::Favorites => {
-                    let message = PaneMessage::DeleteSection { list, section };
-                    if self.ui.favorites_section(&message) {
-                        return self.favorites_changed();
-                    }
-                    self.answer(ended);
-                    return;
-                }
-                ui::SectionList::Open => self.ui.rows.delete_section(&section),
-            },
-            PaneMessage::CollapseSection { list, section, collapsed } => match list {
-                ui::SectionList::Favorites => {
-                    let message = PaneMessage::CollapseSection { list, section, collapsed };
-                    if self.ui.favorites_section(&message) {
-                        return self.favorites_changed();
-                    }
-                    self.answer(ended);
-                    return;
-                }
-                ui::SectionList::Open => self.ui.rows.set_collapsed(&section, collapsed),
-            },
+                self.answer(ended);
+                return;
+            }
+            PaneMessage::MoveSection { section, at, .. } => self.ui.rows.move_section(&section, at),
+            PaneMessage::RenameSection { section, name, .. } => self.ui.rows.rename_section(&section, &name),
+            PaneMessage::DeleteSection { section, .. } => self.ui.rows.delete_section(&section),
+            PaneMessage::CollapseSection { section, collapsed, .. } => self.ui.rows.set_collapsed(&section, collapsed),
             tabs @ (PaneMessage::ShowTab { .. }
             | PaneMessage::Filter { .. }
             | PaneMessage::MoreHistory {}
@@ -2137,23 +2107,29 @@ impl Browser {
                 return;
             }
             PaneMessage::FavoriteDrop { id } => {
-                match self.ui.favorite_drop(&id) {
+                let added = match self.ui.favorite_drop(&id) {
                     Some(ui::DroppedFavorite::Page(url)) => {
                         testlog::event!("favorite", { "url": url, "starred": true });
-                        self.favorites_changed();
+                        true
                     }
                     Some(ui::DroppedFavorite::Lane(urls)) => {
                         testlog::event!("favorite-lane", { "urls": urls, "starred": true });
-                        self.favorites_changed();
+                        true
                     }
-                    None => {}
+                    None => false,
+                };
+                if added {
+                    self.note_favorites(ended, false);
                 }
                 self.answer(ended);
                 return;
             }
-            PaneMessage::Command { command } => {
+            PaneMessage::Command { command, row } => {
                 if command == ui::Command::ToggleLaneFavorite {
-                    self.toggle_lane_favorite();
+                    if let Some((urls, starred)) = self.ui.toggle_lane_favorite_row(&row) {
+                        testlog::event!("favorite-lane", { "urls": urls, "starred": starred });
+                        self.note_favorites(ended, false);
+                    }
                 }
                 self.answer(ended);
                 return;
@@ -4305,12 +4281,13 @@ Its page (`assets/launcher/launcher.html`) is laid out as JupyterLab's
 launcher is: under a heading for each kind of thing, a grid of cards, one
 click each. **Start** holds the things it makes, Terminal now, naming the
 shell and the folder it starts in ("zsh in ~"); a kind added later is a card
-there, and none is shown before it is built. **Favorites** holds the starred
-pages (M6 T16), each a card that opens it in the launcher's place, with a
-small control to remove it. A favorite is shown by its title over its
+there, and none is shown before it is built. **Favorites** holds every favorite (M6 T16), a page or a lane, each a card
+with a small control to remove it. A page opens in the launcher's place;
+a lane card opens a new lane. A favorite is shown by its title over its
 site; one with no title by its address (its path over its host, a file's
-name over its folder), so no two untitled ones look alike. With none, a dashed outline
-says how one is added. Every card's face is a small picture of what it opens: Terminal's is
+name over its folder), so no two untitled ones look alike. With no favorite
+and no section, a dashed outline says how one is added. An empty section
+is still a section, and the outline stays hidden while one is drawn. Every card's face is a small picture of what it opens: Terminal's is
 a terminal, in the terminal's own colours, font and cursor; a favorite's is
 a page under a strip standing for the bar, with its site's initial (a
 site's icon is kept only while its page is open, D170, so an initial is
@@ -5742,16 +5719,20 @@ impl Browser {
 
 ## The favorites
 
-The favorites (M6 T16, `ui.md`, "The favorites") change in five places:
+The favorites (M6 T16, `ui.md`, "The favorites") change in seven places:
 the star, its menu item and its key (`toggle_favorite`); Add Lane to
-Favorites (`toggle_lane_favorite`); a launcher's remove control
-(`handle_launcher`, above); and the pane's Favorites tab, which removes
-and moves them (`handle_tabs`, under "Messages from the pane"); and a
-drop on the Favorites tab (`favorite-drop`), which only adds
+Favorites, the menu bar's item and its key, on the selected lane
+(`toggle_lane_favorite`); the lane's menu, on the row it names
+(`toggle_lane_favorite_row`); a launcher's remove controls
+(`handle_launcher`, above); the pane's Favorites tab, which removes and
+moves them (`handle_tabs`, under "Messages from the pane"); a drop
+on the Favorites tab (`favorite-drop`), which only adds
 (`ui::Ui::favorite_drop`) and logs as the star or Add Lane to Favorites
-does, with `starred` true. The lane's menu sends `command` with
-`toggle-lane-favorite`, which is this toggle, after the pane selects
-that lane when the command needs the selected one. `toggle_favorite`
+does, with `starred` true; and Favorites sections, a new one and a
+rename, collapse, delete or move (`favorites_section`). The lane's
+menu sends `command` with `toggle-lane-favorite` and that row's id. Rust
+acts on that row only, and an id the rows don't hold changes nothing.
+`toggle_favorite`
 stars or unstars what the bar shows, where the bar says the star applies
 (`ui::Ui::toggle_favorite`), and logs it (`favorite`, with the address
 and whether it is starred now). It is the user acting, as Home is, so
@@ -5783,17 +5764,22 @@ impl Browser {
 }
 ```
 
-`favorites_changed` follows any change of the list: the file is written
+`note_favorites` follows a change of the list: the file is written
 (`ui::FavoritesFile::save`, as the navigator's is: no timer, an unchanged
 list never rewritten, a failure on standard error, in the test log, and
-the first of a run in the pane, sent with the state that follows), the bar is told its state, so the star
-follows (a launcher's removal of the shown page's favorite empties it),
-the pane is sent its state, whose Favorites tab shows the list, and
-every launcher running is sent the list (`push_launcher`).
+the first of a run in the pane, sent with the state that follows), and
+every launcher running is sent the list (`push_launcher`). The bar is
+told its state, so the star follows (a launcher's removal of the shown
+page's favorite empties it), unless `ended`: a drag that has ended is
+answered by `apply_for`, which sends the bar itself. `pane` sends the
+pane, whose Favorites tab shows the list. A drop and the lane menu's
+command pass `pane` false and then call `answer`, so the pane is sent
+once. `favorites_changed` is that call with the bar and the pane both
+sent here, for every other change of the list.
 
 ```rust
 impl Browser {
-    fn favorites_changed(&mut self) {
+    fn note_favorites(&mut self, ended: bool, pane: bool) {
         match self.favorites.save(&self.ui.favorites) {
             ui::Saved::Unchanged => {}
             ui::Saved::Written => testlog::event!("favorites-saved", {}),
@@ -5805,13 +5791,21 @@ impl Browser {
                 }
             }
         }
-        self.push_bar("");
-        self.push_pane();
+        if !ended {
+            self.push_bar("");
+        }
+        if pane {
+            self.push_pane();
+        }
         let launchers: Vec<String> =
             self.running.iter().filter(|(_, r)| matches!(r, Running::Launcher(_))).map(|(id, _)| id.clone()).collect();
         for id in launchers {
             self.push_launcher(&id);
         }
+    }
+
+    fn favorites_changed(&mut self) {
+        self.note_favorites(false, true);
     }
 }
 ```

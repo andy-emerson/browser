@@ -31,10 +31,7 @@ from pathlib import Path
 ANDY = ("Andy Emerson", "156483017+andy-emerson@users.noreply.github.com")
 CLAUDE = ("Claude", "noreply@anthropic.com")
 IDENTITIES = {"browser": (ANDY, CLAUDE), "mako-browser": (ANDY, ANDY)}
-TRAILERS = (
-    "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\n"
-    "Claude-Session: https://claude.ai/code/session_01HYYxGGxeGS9NiLpxnMq3Mi\n"
-)
+COAUTHOR = "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\n"
 TEST_RESULT = re.compile(r"test result:.*?(\d+) passed; (\d+) failed; (\d+) ignored")
 FAIL_KEYS = ("FAILED", "panicked", "error")
 GROK_WORD = re.compile(r"\bgrok\b", re.IGNORECASE)
@@ -59,7 +56,8 @@ def parse_args(argv=None):
         prog="python3 tools/grokjob.py",
         usage=("%(prog)s --repo PATH --base REF --branch NAME --brief FILE "
                "--scope GLOB [--scope GLOB ...] --message FILE "
-               "[--identity browser|mako-browser] [--max-turns N] [--retries N] "
+               "[--identity browser|mako-browser] [--session-trailer URL] "
+               "[--max-turns N] [--retries N] "
                "[--timeout-min N] [--cargo-timeout-min N] [--dry-run] "
                "[--resume-worktree PATH]"),
         description="Run one coding task in a fresh worktree and print a JSON summary.")
@@ -71,6 +69,8 @@ def parse_args(argv=None):
     add("--scope", required=True, action="append", dest="scopes", metavar="GLOB")
     add("--message", required=True, type=Path)
     add("--identity", choices=tuple(IDENTITIES), default="browser")
+    add("--session-trailer", default="",
+        help="Claude-Session trailer on a browser-identity commit. Omitted when empty")
     add("--max-turns", type=int, default=40)
     add("--retries", type=int, default=2)
     add("--timeout-min", type=int, default=45, help="Minutes before the editor run is killed")
@@ -510,7 +510,15 @@ def stage(wt, files):
         must(["git", "rm", "--cached", "--ignore-unmatch", "-q", "--"] + missing, wt)
 
 
-def commit_and_push(wt, loop, name, branch, base, files, msg_file, identity, state):
+def commit_trailers(session):
+    text = COAUTHOR
+    session = (session or "").strip()
+    if session:
+        text += f"Claude-Session: {session}\n"
+    return text
+
+
+def commit_and_push(wt, loop, name, branch, base, files, msg_file, identity, state, session_trailer=""):
     # Names and emails come from the environment, never from git config.
     head = must(["git", "rev-parse", "HEAD"], wt).stdout.strip()
     base_sha = read_base(wt, base)
@@ -528,7 +536,7 @@ def commit_and_push(wt, loop, name, branch, base, files, msg_file, identity, sta
                 "clippy --all-targets -D warnings clean.")
     body = msg_file.read_text().rstrip() + "\n\n" + evidence + "\n"
     if identity == "browser":
-        body += "\n" + TRAILERS
+        body += "\n" + commit_trailers(session_trailer)
     (loop / f"{name}-commit-msg.txt").write_text(body)
     stage(wt, files)
     must(["git", "commit", "-F", str(loop / f"{name}-commit-msg.txt")], wt, env)
@@ -628,7 +636,7 @@ def main(argv=None):
                     if not files:
                         raise Fail("no-changes", ["no changes to commit"])
                     commit_and_push(wt, loop, name, args.branch, args.base, files, args.message,
-                                    args.identity, state)
+                                    args.identity, state, args.session_trailer)
                 break
             if args.dry_run or retries <= 0:
                 raise Fail("checks-failed", failures)

@@ -3008,7 +3008,7 @@ impl Icons {
 ```
 
 A kept icon is a file in `kept`, named by its address (`viewer::icon_file`).
-It is read for a trusted page only, and shown at once, a restart
+It is read only for a page that keeps its site data, and shown at once, a restart
 included; the icon is still fetched each time, as the page's images are:
 WebKit's own cache in the trusted store decides by the response's
 headers whether that asks the site again (no clock of ours,
@@ -3155,8 +3155,8 @@ the page's scripts can't reach or change, and chooses the icon's address
 (`viewer::icon_address`: the first icon link, else `/favicon.ico`; a page
 not on the web has none). With no address the page has no icon; a
 script that failed, or whose answer can't be read, is a failure, not no
-icon (`Found`). A trusted
-page's icon kept on disk is shown at once; either way the icon is then
+icon (`Found`). A page that keeps its site data shows the icon kept
+on disk at once; either way the icon is then
 fetched (`IconFetch::start`), and the new fetch takes the old one's place
 in the watch's cell (`replace`), the old one, if any, dropped (and so
 ended) once the cell is no longer borrowed. If the watch is gone by the
@@ -3218,7 +3218,7 @@ false), the image is checked (`ICON_READ`): one that loaded, the icon;
 one that didn't (blocked, missing, not an image), none, without a
 snapshot. A loaded one is snapshotted (`takeSnapshotWithConfiguration:`,
 the view as drawn), the snapshot turned into PNG bytes (`png_of`), kept
-on disk for a trusted page (as above), and handed over. Either way the
+on disk when the page keeps its site data (as above), and handed over. Either way the
 fetch ends (`finish`): the watch's cell lets it go, and dropping it
 unregisters its observer, stops its load and takes its view out of the
 window (`Drop`). However a fetch goes (finished, replaced by the next
@@ -3254,8 +3254,8 @@ selected or hovered row, whose grey is darker, those parts show the
 pane's ground. The ground is the scheme's at the moment of the snapshot,
 baked into the PNG: an icon fetched in the light scheme keeps the light
 ground after a switch to dark, until its page loads again and the icon
-is fetched again (a kept trusted icon is shown with its old ground until
-then too). The snapshot of a view off the window's edge worked on the
+is fetched again (a kept icon of a page that keeps its site data is shown
+with its old ground until then too). The snapshot of a view off the window's edge worked on the
 Mac (above); its size at the screen's scale and the colour scheme the
 hidden view follows are unchecked.
 
@@ -3344,7 +3344,7 @@ fn icon_document(address: &str) -> String {
 the fetch with what it found (`finish`). Each answer is first checked to
 be its fetch's, the one in the watch's cell (`is_current`): a stale one
 does nothing, not even to the kept file. An image that didn't load is no
-icon, and a trusted page's kept file goes. A script WebKit answered with
+icon, and the kept file of a page that keeps its site data goes. A script WebKit answered with
 an error or with nothing (the hidden view's web process died), a
 snapshot that failed, or one AppKit can't write as PNG, is a failure
 (`Found::Failed`): the kept file stays, and the watch leaves the shown
@@ -6379,8 +6379,8 @@ realm, the sign-in method, and whether it is a proxy
 (`NSURLProtectionSpace`, compared with its own `isEqual:`). Where it may
 be answered is whether the view keeps its site data (`FrontDelegate`'s `keeps_site_data`, which
 never changes in a living view, D154) and, when it keeps nothing, its store: the
-view's configuration's website data store (held weakly), an untrusted
-view's own, non-persistent one, which a page it opened is given with the
+view's configuration's website data store (held weakly), the view's own,
+non-persistent one, which a page it opened is given with the
 configuration WebKit hands for it (unchecked on a Mac: that the pop-up's
 store is the same object).
 

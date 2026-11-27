@@ -522,11 +522,12 @@ browser's own load in the view's navigator (`ViewNavigator::ended`,
 `ui.md`, "A page swapped for a blank one"), so a load that ended with
 the process is never taken for a swap later.
 
-An untrusted view not opened by another has a context of its own, which
-wry makes ephemeral (incognito): its icons are kept in memory only
-(`keep_icons_in_memory`, under "A page's icon"), before it loads
-anything. A trusted view's context is the saved store's, whose icons are
-kept in its folder ("The saved store"), and a new page's is its opener's.
+A view that keeps no site data, and was not opened by another, has a
+context of its own, which wry makes ephemeral (incognito): its icons are
+kept in memory only (`keep_icons_in_memory`, under "A page's icon"),
+before it loads anything. A view that keeps its site data uses the saved
+store's context, whose icons are kept in its folder ("The saved store"),
+and a new page's is its opener's.
 
 The boundary's one function takes all eleven things a platform needs to
 build the view.
@@ -3561,7 +3562,7 @@ space (`Space`) is read from WebKit's request: the server's protocol,
 host and port, its realm, the sign-in scheme, and whether it is a proxy.
 Where it may be answered is whether the view keeps its site data (`Dialogs`' `keeps_site_data`, which
 never changes in a living view, D154) and, when it keeps nothing, its store: the
-view's WebKit context (`Store`, held weakly), an untrusted view's own
+view's WebKit context (`Store`, held weakly), the view's own
 (wry makes an ephemeral one for each), which a pop-up built on its
 opener shares (WebKitGTK's related view).
 
