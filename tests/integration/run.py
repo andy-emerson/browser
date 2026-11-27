@@ -3850,9 +3850,11 @@ def step_message(message):
     """A predicate on the Debug form the browser logs (chrome-message or
     pane-message) for the bar or pane step `message`: its type, as the
     variant's name, and each of its fields as `name: value` (strings quoted,
-    the side as its variant)."""
+    an enum field as its variant: `side`, and a section message's `list`)."""
     name = "".join(w.capitalize() for w in message["type"].split("-"))
-    fields = [f"{k}: {json.dumps(v, ensure_ascii=False) if k != 'side' else v.capitalize()}"
+    # Debug prints an enum as its variant (`Open`, `Left`); the step sends the wire name.
+    enums = {"side", "list"}
+    fields = [f"{k}: {v.capitalize() if k in enums else json.dumps(v, ensure_ascii=False)}"
               for k, v in message.items() if k != "type"]
 
     def pred(text):
