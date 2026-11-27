@@ -158,6 +158,15 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
 #tabs button { flex: 1; min-width: 0; height: 26px; border-radius: 6px; font-size: 13px; color: var(--muted); }
 #tabs button:hover { color: var(--text); }
 #tabs button[aria-selected="true"] { background: var(--raised); color: var(--text); font-weight: 600; box-shadow: 0 0 0 1px var(--line); }
+/* A drag of a page or a lane held over the Favorites tab, when that drop
+   can add a favorite: the tab is the shown grey, still greys only. */
+#tab-favorites.drop { background: var(--shown); color: var(--text); box-shadow: inset 0 0 0 1px var(--raised-line); }
+#lane-menu { position: fixed; z-index: 4; margin: 0; padding: 4px; min-width: 220px; background: var(--raised);
+  border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18); }
+#lane-menu [role="menuitem"] { width: 100%; height: 28px; justify-content: flex-start; padding: 0 8px; border-radius: 4px;
+  color: var(--text); font-size: 13px; white-space: nowrap; }
+#lane-menu [role="menuitem"]:focus { background: var(--hover); outline: none; }
+#lane-menu [aria-disabled="true"] { color: var(--muted); }
 [hidden] { display: none !important; }
 .panel { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .filter { flex: none; padding: 6px 6px 2px; }
@@ -224,6 +233,7 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
 <template id="remove">
   <button class="close" type="button" title="Remove"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
 </template>
+<div id="lane-menu" role="menu" aria-label="Lane" hidden></div>
 <template id="pill">
   <div class="pill">
     <span class="slot"></span>
@@ -1142,7 +1152,8 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     const top = y - drag.dy;
     follow(page ? x : x - drag.dx + drag.w / 2, top + drag.h / 2);
     drag.out = outsidePane(x, y);
-    if (active.previews) preview(showing(drag));
+    const fav = favoriteAt(x, y, drag.model);
+    if (active.previews) preview(fav ? null : showing(drag));
     const place = root.querySelector(".placeholder") || root.querySelector(".target");
     const w = page ? place.getBoundingClientRect().width : drag.w;
     const lo = l.left + root.clientLeft;
@@ -1161,6 +1172,7 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     }
     root.classList.remove("dragging");
     document.body.classList.remove("dragging");
+    document.getElementById("tab-favorites").classList.remove("drop");
     swallowClick = true;
   }
 
@@ -1380,7 +1392,41 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // the pane, where it started, or where the drop no longer means
   // anything, nothing is sent and the list is put back.
   const outsidePane = (x, y) => x < 0 || y < 0 || x >= innerWidth || y >= innerHeight;
+  // A page or a lane held over the Favorites tab. A terminal or a launcher
+  // in what is dragged is none, and the tab is not marked: the drop is the
+  // list's, as it was. A section's drag is none too.
+  const favoritesTab = document.getElementById("tab-favorites");
+  function overFavoritesTab(x, y) {
+    const b = favoritesTab.getBoundingClientRect();
+    return x >= b.left && x < b.right && y >= b.top && y < b.bottom;
+  }
+  function favoriteAt(x, y, model) {
+    const on = model && model.kind !== "section" && overFavoritesTab(x, y) && starable(model);
+    favoritesTab.classList.toggle("drop", !!on);
+    return on ? { id: model.id } : null;
+  }
+  function starable(model) {
+    const rows = openHost.rows();
+    const blocked = (p) => p.detail === "Terminal" || p.detail === "Launcher";
+    if (model.kind === "page") {
+      const page = rows.flatMap((r) => r.pages).find((p) => p.id === model.id);
+      return !!page && !blocked(page);
+    }
+    const row = rows.find((r) => r.id === model.id);
+    return !!row && !row.pages.some(blocked);
+  }
   function release(x, y) {
+    const fav = favoriteAt(x, y, drag.model);
+    if (fav) {
+      letGo();
+      drag = null;
+      pending = null;
+      phase = "sent";
+      active.el().setAttribute("aria-busy", "true");
+      seq += 1;
+      send({ type: "favorite-drop", id: fav.id, seq });
+      return;
+    }
     const outside = outsidePane(x, y);
     const m = drag.model;
     const t = outside ? null : target(m);
@@ -1491,6 +1537,121 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     forget();
     cancel();
   });
+  // The Open tab's lane menu. One list of items, so another can be added
+  // beside Add Lane to Favorites. The item is greyed where the menu bar's
+  // is (`can_favorite_lane`) and named Remove while the lane is one
+  // (`lane_starred`). It sends that command, and selects the lane first
+  // only when the command acts on the selected lane and this one is not.
+  const laneMenu = document.getElementById("lane-menu");
+  const laneMenuItems = [
+    {
+      id: "lane-favorite",
+      needsSelection: true,
+      label: (row) => (row.lane_starred ? "Remove Lane from Favorites" : "Add Lane to Favorites"),
+      enabled: (row) => row.can_favorite_lane === true,
+      run: (row) => send({ type: "command", command: "toggle-lane-favorite" }),
+    },
+  ];
+  let laneMenuRow = null;
+  let laneMenuEls = [];
+  function closeLaneMenu() {
+    laneMenu.hidden = true;
+    laneMenu.replaceChildren();
+    laneMenuEls = [];
+    laneMenuRow = null;
+  }
+  function focusLaneItem(el) {
+    for (const item of laneMenuEls) item.tabIndex = item === el ? 0 : -1;
+    if (el) el.focus();
+  }
+  function openLaneMenu(row, x, y) {
+    if (!row || phase === "dragging" || phase === "pressed") return;
+    closeLaneMenu();
+    laneMenuRow = row;
+    laneMenuEls = laneMenuItems.map((spec) => {
+      const el = document.createElement("button");
+      el.type = "button";
+      el.className = "menuitem";
+      el.setAttribute("role", "menuitem");
+      el.dataset.mako = "lane-menu " + spec.id;
+      el.textContent = spec.label(row);
+      const on = spec.enabled(row);
+      el.setAttribute("aria-disabled", on ? "false" : "true");
+      el.tabIndex = -1;
+      el.addEventListener("click", () => {
+        if (!on || !laneMenuRow) return;
+        const chosen = laneMenuRow;
+        const selectFirst = spec.needsSelection && !chosen.selected;
+        closeLaneMenu();
+        if (selectFirst) send({ type: "select", row: chosen.id });
+        spec.run(chosen);
+      });
+      laneMenu.appendChild(el);
+      return el;
+    });
+    laneMenu.hidden = false;
+    laneMenu.style.left = `${x}px`;
+    laneMenu.style.top = `${y}px`;
+    const box = laneMenu.getBoundingClientRect();
+    if (box.right > innerWidth) laneMenu.style.left = `${Math.max(0, innerWidth - box.width - 4)}px`;
+    if (box.bottom > innerHeight) laneMenu.style.top = `${Math.max(0, innerHeight - box.height - 4)}px`;
+    focusLaneItem(laneMenuEls.find((el) => el.getAttribute("aria-disabled") === "false") || laneMenuEls[0]);
+  }
+  function laneOfFocus() {
+    const el = document.activeElement;
+    if (el && el.closest && (el.closest("input") || el.closest("#list .head"))) return null;
+    const inRow = el && el.closest && el.closest("#list .row");
+    if (inRow && rowOf.get(inRow)) return rowOf.get(inRow);
+    return (drawnState.rows || []).find((r) => r.selected) || null;
+  }
+  window.addEventListener("keydown", (e) => {
+    if (!laneMenu.hidden) {
+      const n = laneMenuEls.length;
+      const i = laneMenuEls.indexOf(document.activeElement);
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        closeLaneMenu();
+        return;
+      }
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (n) focusLaneItem(laneMenuEls[(i < 0 ? 0 : i + (e.key === "ArrowDown" ? 1 : -1) + n) % n]);
+        return;
+      }
+      if (e.key === "Home" || e.key === "End") {
+        e.preventDefault();
+        focusLaneItem(laneMenuEls[e.key === "Home" ? 0 : n - 1]);
+        return;
+      }
+      if ((e.key === "Enter" || e.key === " ") && i >= 0) {
+        e.preventDefault();
+        laneMenuEls[i].click();
+      }
+      return;
+    }
+    const menuKey = e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey);
+    if (menuKey && shownTab === "open" && phase !== "dragging") {
+      const row = laneOfFocus();
+      if (row && !(document.activeElement && document.activeElement.tagName === "INPUT")) {
+        e.preventDefault();
+        const el = [...list.querySelectorAll(".row")].find((n) => rowOf.get(n) && rowOf.get(n).id === row.id);
+        const b = el ? el.getBoundingClientRect() : { left: 8, top: 40, height: 0 };
+        openLaneMenu(row, b.left + 8, b.top + b.height);
+      }
+    }
+  }, true);
+  list.addEventListener("contextmenu", (e) => {
+    const rowEl = e.target.closest && e.target.closest(".row");
+    const row = rowEl && rowOf.get(rowEl);
+    if (!row) return;
+    e.preventDefault();
+    openLaneMenu(row, e.clientX, e.clientY);
+  });
+  window.addEventListener("pointerdown", (e) => {
+    if (!laneMenu.hidden && !laneMenu.contains(e.target)) closeLaneMenu();
+  }, true);
   window.addEventListener("keydown", (e) => {
     swallowClick = false;
     if (e.key === "Escape" && phase === "dragging") {

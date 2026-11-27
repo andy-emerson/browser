@@ -12001,6 +12001,50 @@ fn the_selected_lane_is_starred_whole() {
 }
 ```
 
+A drop on the Favorites tab (`favorite-drop`) parses as the page or lane
+it names, and is refused when the id is not one the rows give. It only
+adds: a page, a lane of one (its page), or a lane of two or three. A
+second drop of the same one changes nothing, and a terminal or a lane
+holding one is refused. This fails if a drop removes a favorite, or an
+unknown id is starred.
+
+```rust
+#[test]
+fn a_drop_on_the_favorites_tab_only_adds() {
+    assert_eq!(parse_pane(r#"{"type":"favorite-drop","id":"e2"}"#), Some(PaneMessage::FavoriteDrop { id: "e2".into() }));
+    assert_eq!(parse_pane(r#"{"type":"favorite-drop","id":"e2","extra":1}"#), None);
+    assert_eq!(parse_pane(r#"{"type":"favorite-drop","id":"not-an-id"}"#), None, "refused: not an id");
+    assert_eq!(parse_pane(r#"{"type":"favorite-drop"}"#), None);
+    assert_eq!(
+        parse_pane(r#"{"type":"command","command":"toggle-lane-favorite"}"#),
+        Some(PaneMessage::Command { command: Command::ToggleLaneFavorite })
+    );
+    assert_eq!(parse_pane(r#"{"type":"command","command":"new-row"}"#), None, "the lane menu sends only its command");
+
+    let mut ui = Ui::new(three(), String::new());
+    assert_eq!(ui.favorite_drop("missing"), None, "not in the rows");
+    assert_eq!(ui.favorite_drop("s2"), None, "a section is not a lane");
+    let lane = vec!["https://a1.example/".to_string(), "https://a2.example/".to_string(), "https://a3.example/".to_string()];
+    assert_eq!(ui.favorite_drop("t1"), Some(DroppedFavorite::Lane(lane.clone())));
+    assert_eq!(ui.favorite_drop("t1"), None, "already a favorite lane");
+    assert!(ui.favorites.contains_lane(&lane));
+    assert_eq!(ui.favorite_drop("b1"), Some(DroppedFavorite::Page("https://b1.example/".into())));
+    assert_eq!(ui.favorite_drop("t2"), None, "a lane of one, its page already a favorite");
+    assert_eq!(ui.favorite_drop("t4"), Some(DroppedFavorite::Page("https://d1.example/".into())));
+    assert_eq!(ui.favorite_drop("d1"), None, "the page, already added by its lane");
+
+    let mut term = sample_ui();
+    assert_eq!(term.favorite_drop("p1"), None, "a terminal");
+    assert_eq!(term.favorite_drop("r1"), None, "a lane of one terminal");
+    assert_eq!(term.favorite_drop("nope"), None);
+    let mut mixed = Ui::new(Navigator::from_rows(vec![row("x1", page("x2", Kind::Page), Some(page("x3", Kind::Terminal)))]), String::new());
+    assert_eq!(mixed.favorite_drop("x1"), None, "a lane holding a terminal");
+    assert_eq!(mixed.favorite_drop("x3"), None);
+    assert_eq!(mixed.favorite_drop("x2"), Some(DroppedFavorite::Page("https://x2.example/".into())));
+    assert_eq!(mixed.favorite_drop("x2"), None, "already a favorite");
+}
+```
+
 ### An item opens as a new lane
 
 `fill` makes New's launcher the item's lane: its first address in the

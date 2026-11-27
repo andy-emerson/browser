@@ -2631,7 +2631,17 @@ user typed in the History or the Favorites tab's field (`tab`, `text`);
 and `open-favorite`, `remove-favorite` and `move-favorite` (a
 favorite's drag, to place `at` of a section's favorites, or of the
 list's items when `section` is left out, counted as that list ends
-up), naming a favorite by its addresses, in order (`urls`). The
+up), naming a favorite by its addresses, in order (`urls`). A drop
+on the Favorites tab during a drag in Open (`favorite-drop`) names the
+page or the lane dropped, by its id. Main adds it as a favorite and
+never removes one (`Ui::favorite_drop`): a page, or a lane of one,
+by the star's rule for that page, and a lane of two or three by Add
+Lane to Favorites. An id the rows don't hold, or a lane holding a
+terminal or the launcher, is refused. The lane's own menu sends
+`command` with `toggle-lane-favorite`, the menu bar's item, and only
+that command: main runs it as the item (`toggle_lane_favorite`), after
+the pane has selected that lane when it was not the selected one.
+The
 section messages (`new-section`, `rename-section`, `delete-section`,
 `collapse-section`, `move-section`) are the Open list's or the
 Favorites list's, whichever tab is shown (`main.md`). `clear-history`
@@ -2694,6 +2704,11 @@ pub enum PaneMessage {
         at: usize,
     },
     ClearHistory {},
+    FavoriteDrop { id: String },
+    Command {
+        #[serde(deserialize_with = "command_by_name")]
+        command: Command,
+    },
 }
 ```
 
@@ -2850,6 +2865,7 @@ pub fn parse_pane_numbered(raw: &str) -> Option<(PaneMessage, Option<u64>)> {
         PaneMessage::OpenFavorite { urls } | PaneMessage::RemoveFavorite { urls } | PaneMessage::MoveFavorite { urls, .. } => {
             favorite_urls(urls)
         }
+        PaneMessage::Command { command } => *command == Command::ToggleLaneFavorite,
         _ => true,
     };
     (named && pane_ids(&message).iter().all(|id| valid_id(id))).then_some((message, seq))
@@ -2886,7 +2902,9 @@ fn pane_ids(message: &PaneMessage) -> Vec<&String> {
         | PaneMessage::RemoveHistory { .. }
         | PaneMessage::OpenFavorite { .. }
         | PaneMessage::RemoveFavorite { .. }
-        | PaneMessage::ClearHistory {} => vec![],
+        | PaneMessage::ClearHistory {}
+        | PaneMessage::Command { .. } => vec![],
+        PaneMessage::FavoriteDrop { id } => vec![id],
         PaneMessage::MoveFavorite { section, .. } => section.iter().collect(),
         PaneMessage::Preview { drop: Some(drop) } => pane_ids(drop),
         PaneMessage::Select { row, page: Some(page) } | PaneMessage::Press { row, page: Some(page) } => vec![row, page],
@@ -3174,7 +3192,11 @@ pub struct PaneState {
 
 A row has its id, the id of the section it is in (empty for a loose row),
 whether it is selected, and its pages, in order, one to three (D177): the
-pane draws a pill for each, the first on the left. The rows are every row,
+pane draws a pill for each, the first on the left. `can_favorite_lane`
+is whether Add Lane to Favorites would apply to this lane (the menu
+bar's rule, for this row), and `lane_starred` whether it is a favorite
+now, so the lane's menu greys and names its item as the menu bar's does.
+The rows are every row,
 in the list's order (`Navigator::rows`), a collapsed section's too, which
 the pane doesn't draw but for the selected one, drawn under its header.
 
@@ -3185,6 +3207,8 @@ pub struct PaneRow {
     pub section: String,
     pub selected: bool,
     pub pages: Vec<PanePage>,
+    pub can_favorite_lane: bool,
+    pub lane_starred: bool,
 }
 ```
 
@@ -4250,11 +4274,18 @@ impl Ui {
                 }
                 Item::Row(_) => "",
             };
-            rows.extend(item.rows().iter().map(|r| PaneRow {
-                id: r.id.clone(),
-                section: section.to_string(),
-                selected: Some(r.id.as_str()) == self.rows.selected(),
-                pages: r.pages.iter().map(page).collect(),
+            rows.extend(item.rows().iter().map(|r| {
+                let lane = self.lane_pages(&r.pages);
+                PaneRow {
+                    id: r.id.clone(),
+                    section: section.to_string(),
+                    selected: Some(r.id.as_str()) == self.rows.selected(),
+                    pages: r.pages.iter().map(page).collect(),
+                    can_favorite_lane: lane.is_some(),
+                    lane_starred: lane.is_some_and(|pages| {
+                        self.favorites.contains_lane(&pages.into_iter().map(|(u, _)| u).collect::<Vec<_>>())
+                    }),
+                }
             }));
         }
         let tab = self.rows.tab();
@@ -7706,12 +7737,27 @@ is Add Lane to / Remove Lane from Favorites (`Command::ToggleLaneFavorite`):
 it stars or unstars the lane, and answers its addresses and whether it is
 a favorite now, or `None` where there is no lane to star.
 
+`lane_pages` is that read of a lane, whichever row it is. The pane is
+told it for every row (`can_favorite_lane`, `lane_starred`), so the
+lane's menu greys and names its item as the menu bar's does.
+
+A drop on the Favorites tab (`favorite_drop`) adds and never removes.
+`DroppedFavorite::Page` is a page added as the star adds one (a lane of
+one adds its page). `DroppedFavorite::Lane` is a lane of two or three
+added as Add Lane to Favorites adds one. An id the rows don't hold,
+a page or lane already a favorite, or a lane holding a terminal or the
+launcher, answers `None`.
+
 ```rust
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DroppedFavorite {
+    Page(String),
+    Lane(Vec<String>),
+}
+
 impl Ui {
-    fn lane_target(&self) -> Option<Vec<(String, String)>> {
-        let (s, _) = self.rows.focus_at()?;
-        let pages = &self.rows.row(s).pages;
-        if pages.len() < 2 {
+    fn lane_pages(&self, pages: &[Page]) -> Option<Vec<(String, String)>> {
+        if !(2..=MAX_PAGES).contains(&pages.len()) {
             return None;
         }
         pages
@@ -7722,6 +7768,43 @@ impl Ui {
                 Some((url, if titled { p.title.clone() } else { String::new() }))
             })
             .collect()
+    }
+
+    fn lane_target(&self) -> Option<Vec<(String, String)>> {
+        let (s, _) = self.rows.focus_at()?;
+        self.lane_pages(&self.rows.row(s).pages)
+    }
+
+    fn add_page_favorite(&mut self, page: &Page) -> Option<String> {
+        if page.kind != Kind::Page {
+            return None;
+        }
+        let url = favorite_address(&page.url)?;
+        if self.favorites.contains(&url) {
+            return None;
+        }
+        let titled = self.titled.get(&page.id).is_some_and(|at| *at == url);
+        let title = if titled { page.title.as_str() } else { "" };
+        self.favorites.add(&url, title).then_some(url)
+    }
+
+    pub fn favorite_drop(&mut self, id: &str) -> Option<DroppedFavorite> {
+        if let Some(page) = self.rows.page(id).cloned() {
+            return self.add_page_favorite(&page).map(DroppedFavorite::Page);
+        }
+        let row = self.rows.rows().into_iter().find(|r| r.id == id)?.clone();
+        if row.pages.iter().any(|p| p.kind != Kind::Page) {
+            return None;
+        }
+        if row.pages.len() == 1 {
+            return self.add_page_favorite(&row.pages[0]).map(DroppedFavorite::Page);
+        }
+        let pages = self.lane_pages(&row.pages)?;
+        let urls: Vec<String> = pages.iter().map(|(u, _)| u.clone()).collect();
+        if self.favorites.contains_lane(&urls) {
+            return None;
+        }
+        (self.favorites.toggle_lane(&pages) == Some(true)).then_some(DroppedFavorite::Lane(urls))
     }
 
     pub fn toggle_lane_favorite(&mut self) -> Option<(Vec<String>, bool)> {
