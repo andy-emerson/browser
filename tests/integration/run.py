@@ -29909,6 +29909,48 @@ def read_favorites(data):
         return None
 
 
+def _fav_entry(item):
+    """One favorite table as [[url, title], ...]: a page, or a lane's pages."""
+    if "page" in item:
+        return [[p.get("url"), p.get("title")] for p in item["page"]]
+    return [[item.get("url"), item.get("title")]]
+
+
+def fav_shape(doc):
+    """A version-3 favorites.toml as ordered items: ("favorite", pages) or
+    ("section", id, name, collapsed, [pages, ...]), each page [url, title].
+    None when `doc` isn't version 3. A version-1 or version-2 file is not
+    this shape; those are still read, and checked by what the launcher and
+    the pane then show."""
+    if not isinstance(doc, dict) or doc.get("version") != 3:
+        return None
+    out = []
+    for item in doc.get("item") or []:
+        if item.get("kind") == "section":
+            out.append(("section", item.get("id"), item.get("name"), item.get("collapsed") is True,
+                        [_fav_entry(f) for f in item.get("favorite") or []]))
+        elif item.get("kind") == "favorite":
+            out.append(("favorite", _fav_entry(item)))
+        else:
+            return None
+    return out
+
+
+def fav_urls(doc):
+    """Every favorite's addresses in a version-3 file, in order, a section's
+    where the section is. None when `doc` isn't version 3."""
+    shape = fav_shape(doc)
+    if shape is None:
+        return None
+    out = []
+    for item in shape:
+        if item[0] == "favorite":
+            out.append([p[0] for p in item[1]])
+        else:
+            out.extend([p[0] for p in fav] for fav in item[4])
+    return out
+
+
 def star_state(raw):
     """What a bar_raw answer shows of the star: "on", "off", "disabled",
     "hidden" or "missing"."""
@@ -30536,15 +30578,14 @@ def scenario_favorites():
     check(f"{label}: ... which stars the page, without its fragment, and writes favorites.toml",
           bool(seen.get("fav on")) and bool(seen.get("saved on")))
     check(f"{label}: favorites.toml holds the page and its title as starred",
-          (seen.get("file on") or {}).get("version") == 2
-          and (seen.get("file on") or {}).get("favorite") == [{"url": FAV_A, "title": "hist fava"}], seen.get("file on"))
+          fav_shape(seen.get("file on")) == [("favorite", [[FAV_A, "hist fava"]])], seen.get("file on"))
     check(f"{label}: the star then shows pressed", star_state(seen.get("on")) == "on", star_state(seen.get("on")))
     a, b = seen.get("t_key"), seen.get("t_key_end")
     commands = [e["detail"]["command"] for e in ev if e["event"] == "command" and a is not None and b is not None and a <= e["t"] < b]
     check(f"{label}: Ctrl+D in the page is the command toggle-favorite, twice", commands == ["toggle-favorite"] * 2, commands)
     check(f"{label}: ... which unstars and stars again", bool(seen.get("key off")) and bool(seen.get("key on")))
-    check(f"{label}: ... the file following (no favorite after the first)", (seen.get("file key off") or {}).get("favorite", []) == []
-          and (seen.get("file key off") or {}).get("version") == 2, seen.get("file key off"))
+    check(f"{label}: ... the file following (no favorite after the first)", fav_shape(seen.get("file key off")) == [],
+          seen.get("file key off"))
     st_ = seen.get("state") or {}
     check(f"{label}: New's launcher is sent the list", (st_.get("detail") or {}).get("favorites") == [{"url": FAV_A, "title": "hist fava"}],
           st_.get("detail"))
@@ -30558,7 +30599,7 @@ def scenario_favorites():
     check(f"{label}: a real click on a launcher's remove control asks to remove it", bool(seen.get("remove msg")))
     check(f"{label}: ... which writes favorites.toml without it and sends the launcher the empty list",
           bool(seen.get("removed saved")) and bool(seen.get("removed state"))
-          and (seen.get("file removed") or {}).get("favorite", []) == [], seen.get("file removed"))
+          and fav_shape(seen.get("file removed")) == [], seen.get("file removed"))
     check(f"{label}: ... and the star on its page is no longer pressed", star_state(seen.get("after remove")) == "off",
           star_state(seen.get("after remove")))
     check(f"{label}: a click on the star on another page stars it", bool(seen.get("fav b")) and bool(seen.get("saved b")))
@@ -30739,6 +30780,220 @@ def scenario_favorites():
     check(f"{label}: Terminal's card names the shell a terminal made from it runs, in the home folder",
           bool(runs) and detail == f"{runs} in ~", (detail, runs))
 
+
+def fav_pane(d):
+    """A pane state's Favorites tab: (filter, [(urls, section)], [(id, name,
+    collapsed)], total). A loose favorite's section is ""."""
+    f = (d or {}).get("favorites") or {}
+    return (f.get("filter"),
+            [(it.get("urls"), it.get("section") or "") for it in f.get("items") or []],
+            [(s.get("id"), s.get("name"), s.get("collapsed") is True) for s in f.get("sections") or []],
+            f.get("total"))
+
+
+def scenario_favorites_sections():
+    """Favorites sections (version 3), by real clicks and a real drag, on
+    the Favorites tab. The same section controls as the Open tab
+    (`new-section`, the name field, the header, its ✕) and the same drag
+    as a favorite's move.
+
+    favorites.toml starts as version 3 with two loose favorites, fav1 and
+    other. Ctrl+B opens the Favorites tab.
+
+    1. "+ Section" makes a section named New Section at the top, its name
+       field shown with the keyboard. "Work" typed and Return renames it.
+    2. fav1 dragged onto Work's header goes into Work; dragged to just
+       above that header it is loose again; dragged onto the header it is
+       in Work again.
+    3. A click on Work's header collapses it (fav1 stays in it, and is not
+       drawn); another opens it.
+    4. A second section, Quiet, stays empty. With Work collapsed, typing
+       fav1 in the filter shows only Work, expanded, with fav1, and hides
+       Quiet and other. Escape restores the whole list, Work collapsed.
+    5. Relaunched, the pane shows that list, and favorites.toml is version
+       3 holding Quiet, Work collapsed with fav1, and other.
+    6. Work's ✕ deletes the section; fav1 stays, loose, in the list and
+       in the file."""
+    label = "favorites sections"
+    u = lambda n: TABS_BASE + n  # noqa: E731
+    data = WORK / f"favorites-sections-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", u("open"), "page"), None)])
+    fav1, other = u("fav1"), u("other")
+    (data / "favorites.toml").write_text(
+        f'version = 3\n\n[[item]]\nkind = "favorite"\nurl = "{fav1}"\ntitle = "hist fav1"\n\n'
+        f'[[item]]\nkind = "favorite"\nurl = "{other}"\ntitle = "hist other"\n')
+    s = {}
+
+    def secs(d, name, collapsed=None):
+        return [x for x in fav_pane(d)[2] if x[1] == name and (collapsed is None or x[2] is collapsed)]
+
+    def run1(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        click_field(wid)
+        t = time.time()
+        xdo("key", "ctrl+b")
+        s["opened"] = tab_sent("favorites", t, "the Favorites tab", lambda d: fav_pane(d)[1] == [([fav1], ""), ([other], "")]
+                               and fav_pane(d)[2] == [])
+        if not s["opened"]:
+            return
+        raw = shows(lambda: pane_raw(st, f"sec new {time.time_ns()}"),
+                    lambda r: pane_spot(r, "new-section") is not None, "+ Section drawn")
+        s["t_new"] = t = pane_click(wid, raw, "new-section")
+        if t is None:
+            return
+        s["new"] = logged(lambda e: e["event"] == "pane-message" and e["detail"]["message"] == "NewSection",
+                          "+ Section", after=t)
+        raw = shows(lambda: pane_raw(st, f"sec edit {time.time_ns()}"),
+                    lambda r: ((r or {}).get("edit e1") or {}).get("value") == "New Section"
+                    and ((r or {}).get("edit e1") or {}).get("focused") is True, "Work's name field")
+        if not raw:
+            return
+        s["edit"] = raw.get("edit e1")
+        s["t_name"] = t = time.time()
+        xdo("type", "--delay", "40", "Work")  # --delay: input pacing, not a wait
+        xdo("key", "Return")
+        s["named"] = tab_sent("favorites", t, "the section named Work", lambda d: bool(secs(d, "Work", False)))
+        if not s["named"]:
+            return
+
+        def drag(start, onto, fy, extra_y=0):
+            raw = shows(lambda: pane_raw(st, f"sec drag {time.time_ns()}"),
+                        lambda r: pane_spot(r, start) is not None and pane_spot(r, onto, fy) is not None,
+                        f"{start} and {onto} drawn")
+            a, b = pane_spot(raw, start), pane_spot(raw, onto, fy)
+            o = window_origin(wid)
+            if not (a and b and o):
+                return None
+            began = time.time()
+            pane_drag_real(o[0] + a[0], o[1] + a[1], o[0] + b[0], o[1] + b[1] + extra_y)
+            return began
+
+        open1 = f"open-favorite {fav1}"
+        s["t_in"] = t = drag(open1, "head e1", 0.5)
+        s["in"] = t and tab_sent("favorites", t, "fav1 in Work", lambda d: ([fav1], "e1") in fav_pane(d)[1])
+        s["moved in"] = t and logged(is_event("favorite-moved", urls=[fav1], section="e1"), "fav1 moved into Work", after=t)
+        if not s["in"]:
+            return
+        s["t_out"] = t = drag(open1, "head e1", 0.0, -8)
+        s["out"] = t and tab_sent("favorites", t, "fav1 loose again",
+                                  lambda d: ([fav1], "") in fav_pane(d)[1] and ([fav1], "e1") not in fav_pane(d)[1])
+        s["moved out"] = t and logged(is_event("favorite-moved", urls=[fav1], section=""), "fav1 moved out", after=t)
+        if not s["out"]:
+            return
+        s["t_in2"] = t = drag(open1, "head e1", 0.5)
+        s["in2"] = t and tab_sent("favorites", t, "fav1 in Work again", lambda d: ([fav1], "e1") in fav_pane(d)[1])
+        if not s["in2"]:
+            return
+        raw = pane_raw(st, "sec head")
+        s["t_col"] = t = pane_click(wid, raw, "head e1")
+        s["collapsed"] = t and tab_sent("favorites", t, "Work collapsed", lambda d: bool(secs(d, "Work", True))
+                                        and ([fav1], "e1") in fav_pane(d)[1])
+        s["hidden"] = s["collapsed"] and shows(lambda: pane_raw(st, f"sec hidden {time.time_ns()}"),
+                                               lambda r: ((r or {}).get("head e1") or {}).get("expanded") == "false"
+                                               and ((r or {}).get(f"row {fav1}") or {}).get("visible") is not True,
+                                               "Work's header collapsed, fav1 not drawn")
+        if not s["hidden"]:
+            return
+        s["t_open"] = t = pane_click(wid, s["hidden"], "head e1")
+        s["expanded"] = t and tab_sent("favorites", t, "Work open", lambda d: bool(secs(d, "Work", False)))
+        s["shown"] = s["expanded"] and shows(lambda: pane_raw(st, f"sec shown {time.time_ns()}"),
+                                             lambda r: ((r or {}).get("head e1") or {}).get("expanded") == "true"
+                                             and ((r or {}).get(f"row {fav1}") or {}).get("visible") is True,
+                                             "fav1 drawn in Work")
+        if not s["shown"]:
+            return
+        s["t_quiet"] = t = pane_click(wid, s["shown"], "new-section")
+        raw = t and shows(lambda: pane_raw(st, f"sec quiet {time.time_ns()}"),
+                          lambda r: ((r or {}).get("edit e2") or {}).get("focused") is True
+                          and ((r or {}).get("edit e2") or {}).get("value") == "New Section", "Quiet's name field")
+        if not raw:
+            return
+        t = time.time()
+        xdo("type", "--delay", "40", "Quiet")  # --delay: input pacing, not a wait
+        xdo("key", "Return")
+        s["quiet"] = tab_sent("favorites", t, "Quiet named", lambda d: bool(secs(d, "Quiet", False)) and bool(secs(d, "Work", False)))
+        if not s["quiet"]:
+            return
+        raw = shows(lambda: pane_raw(st, f"sec col2 {time.time_ns()}"),
+                    lambda r: pane_spot(r, "head e1") is not None, "Work's header")
+        s["t_col2"] = t = pane_click(wid, raw, "head e1")
+        if not (t and tab_sent("favorites", t, "Work collapsed again", lambda d: bool(secs(d, "Work", True)))):
+            return
+        raw = pane_raw(st, "sec filter")
+        if pane_click(wid, raw, "input#favorites-filter") is None:
+            return
+        t = time.time()
+        xdo("type", "--delay", "40", "fav1")  # --delay: input pacing, not a wait
+        s["filtered"] = tab_sent("favorites", t, "the filter fav1",
+                                 lambda d: fav_pane(d)[0] == "fav1" and fav_pane(d)[1] == [([fav1], "e1")]
+                                 and fav_pane(d)[2] == [("e1", "Work", False)] and fav_pane(d)[3] == 2)
+        s["filter drawn"] = s["filtered"] and shows(
+            lambda: pane_raw(st, f"sec match {time.time_ns()}"),
+            lambda r: ((r or {}).get("head e1") or {}).get("expanded") == "true"
+            and ((r or {}).get(f"row {fav1}") or {}).get("visible") is True
+            and ((r or {}).get("head e2") or {}).get("visible") is not True
+            and ((r or {}).get(f"row {other}") or {}).get("visible") is not True,
+            "only Work, expanded, with fav1")
+        if not s["filter drawn"]:
+            return
+        t = time.time()
+        xdo("key", "Escape")
+        s["cleared"] = tab_sent("favorites", t, "the filter emptied",
+                                lambda d: fav_pane(d)[0] == "" and bool(secs(d, "Work", True)) and bool(secs(d, "Quiet")))
+        s["file"] = s["cleared"] and read_favorites(data)
+
+    steps_run(None, run1, data_dir=data)
+    check(f"{label}: the Favorites tab lists the two loose favorites", bool(s.get("opened")))
+    check(f"{label}: + Section sends NewSection and shows the name field, New Section, with the keyboard",
+          bool(s.get("new")) and (s.get("edit") or {}).get("value") == "New Section" and (s.get("edit") or {}).get("focused") is True,
+          s.get("edit"))
+    check(f"{label}: typing Work and Return names the section Work", bool(s.get("named")))
+    check(f"{label}: dragging fav1 onto Work puts it in Work", bool(s.get("in")) and bool(s.get("moved in")))
+    check(f"{label}: dragging it to just above Work puts it back, loose", bool(s.get("out")) and bool(s.get("moved out")))
+    check(f"{label}: dragging it onto Work again puts it in Work", bool(s.get("in2")))
+    check(f"{label}: a click on Work's header collapses it, fav1 kept and not drawn",
+          bool(s.get("collapsed")) and bool(s.get("hidden")))
+    check(f"{label}: another click opens it and draws fav1", bool(s.get("expanded")) and bool(s.get("shown")))
+    check(f"{label}: a second section is named Quiet", bool(s.get("quiet")))
+    fd = (s.get("filtered") or {}).get("detail") or {}
+    check(f"{label}: a filter shows only the section with a match, expanded, and hides the one without",
+          fav_pane(fd)[:3] == ("fav1", [([fav1], "e1")], [("e1", "Work", False)]) and bool(s.get("filter drawn")), fav_pane(fd))
+    check(f"{label}: Escape shows the whole list again, Work collapsed as it was saved", bool(s.get("cleared")))
+    want = [("section", "e2", "Quiet", False, []),
+            ("section", "e1", "Work", True, [[[fav1, "hist fav1"]]]),
+            ("favorite", [[other, "hist other"]])]
+    check(f"{label}: favorites.toml is version 3 and holds Quiet, Work collapsed with fav1, and other",
+          fav_shape(s.get("file")) == want, fav_shape(s.get("file")))
+
+    r = {}
+
+    def run2(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        r["state"] = tab_sent("favorites", None, "the Favorites tab at launch",
+                              lambda d: fav_pane(d)[2] == [("e2", "Quiet", False), ("e1", "Work", True)]
+                              and ([fav1], "e1") in fav_pane(d)[1] and ([other], "") in fav_pane(d)[1])
+        raw = r["state"] and shows(lambda: pane_raw(st, f"sec relaunch {time.time_ns()}"),
+                                   lambda raw: pane_spot(raw, "delete e1") is not None, "Work's ✕")
+        r["t"] = t = raw and pane_click(wid, raw, "delete e1")
+        r["deleted"] = t and logged(lambda e: e["event"] == "pane-message" and e["detail"]["message"] == 'DeleteSection { section: "e1" }',
+                                    "Work deleted", after=t)
+        r["left"] = t and tab_sent("favorites", t, "fav1 loose, Quiet kept",
+                                   lambda d: fav_pane(d)[2] == [("e2", "Quiet", False)]
+                                   and ([fav1], "") in fav_pane(d)[1] and ([fav1], "e1") not in fav_pane(d)[1])
+        r["file"] = r["left"] and logged(is_event("favorites-saved"), "favorites.toml without Work", after=t) and read_favorites(data)
+
+    steps_run(None, run2, data_dir=data)
+    check(f"{label}: relaunched, the Favorites tab shows Quiet, Work collapsed, and both favorites", bool(r.get("state")))
+    check(f"{label}: Work's ✕ deletes the section", bool(r.get("deleted")))
+    check(f"{label}: ... and its favorite stays, loose, in the list and in favorites.toml",
+          bool(r.get("left")) and fav_shape(r.get("file")) == [
+              ("section", "e2", "Quiet", False, []),
+              ("favorite", [[fav1, "hist fav1"]]),
+              ("favorite", [[other, "hist other"]])], fav_shape(r.get("file")))
 
 
 # M6 T36: the sidebar's tabs, Open, History and Favorites (the Human's
@@ -31069,20 +31324,19 @@ def scenario_sidebar_tabs():
     check(f"{label}: a real click on the lane favorite opens it whole as one new lane, its pages in order",
           lrows[-1:] == [("e6", ["e5", "e7"])] and len(lrows) == 3 and all(s.get("lane loads") or [False]), lrows)
     fo, fn = s.get("file off") or {}, s.get("file on") or {}
-    entries = lambda f: [[p["url"] for p in x["page"]] if "page" in x else [x["url"]] for x in f.get("favorite", [])]  # noqa: E731
     check(f"{label}: Ctrl+Shift+D on that lane takes it off the favorites, and again puts it back, last",
-          bool(s.get("lane off")) and entries(fo) == [[u("fav1")], [u("fav3")]]
-          and bool(s.get("lane on")) and entries(fn) == [[u("fav1")], [u("fav3")], lane] and fn.get("version") == 2,
-          (entries(fo), entries(fn)))
+          bool(s.get("lane off")) and fav_urls(fo) == [[u("fav1")], [u("fav3")]]
+          and bool(s.get("lane on")) and fav_urls(fn) == [[u("fav1")], [u("fav3")], lane],
+          (fav_urls(fo), fav_urls(fn)))
     t = s.get("t_drag")
     moves = [e["detail"]["message"] for e in ev if e["event"] == "pane-message" and t and e["t"] >= t
              and e["detail"]["message"].startswith("MoveFavorite")]
     check(f"{label}: a real drag of the lane to the top sends move-favorite at 0, once",
           len(moves) == 1 and "at: 0" in moves[0] and bool(s.get("moved")), moves)
-    check(f"{label}: ... and favorites.toml holds the new order", entries(s.get("file moved") or {}) == [lane, [u("fav1")], [u("fav3")]],
-          entries(s.get("file moved") or {}))
+    check(f"{label}: ... and favorites.toml holds the new order", fav_urls(s.get("file moved")) == [lane, [u("fav1")], [u("fav3")]],
+          fav_urls(s.get("file moved")))
     check(f"{label}: a real click on a favorite's ✕ removes it, from the file too",
-          bool(s.get("removed fav")) and entries(s.get("file removed") or {}) == [lane, [u("fav1")]], entries(s.get("file removed") or {}))
+          bool(s.get("removed fav")) and fav_urls(s.get("file removed")) == [lane, [u("fav1")]], fav_urls(s.get("file removed")))
     check(f"{label}: the History tab's filter is kept while the browser runs (shown again with its text)", bool(s.get("kept filter")))
     hist = s.get("hist file") or ""
     check(f"{label}: a real click on a history item's ✕ removes it, from the list and the file",
@@ -31501,6 +31755,7 @@ SCENARIOS = {
     "new-on-bar": scenario_new_on_bar,
     "home": scenario_home,
     "favorites": scenario_favorites,
+    "favorites-sections": scenario_favorites_sections,
     "sidebar-tabs": scenario_sidebar_tabs,
     "history-clear": scenario_history_clear,
     "settings": scenario_settings,
