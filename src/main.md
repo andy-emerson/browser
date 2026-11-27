@@ -1969,6 +1969,11 @@ keyboard in the pane, as a press there gave it (`apply_for`, with
 in, a header renamed or collapsed keeps it for the next key (Enter, F2),
 and given to the selected page it would end the field at once. A
 section's drop (`move-section`) gives it to the page, as a row's does.
+On the Favorites tab the same messages act on the favorites' sections
+(`ui::Ui::favorites_section`, `Favorites::new_section`), and a change
+there is saved with the list (`favorites_changed`). An id that list
+doesn't hold changes nothing. The Open list is what they act on for
+every other tab.
 
 ```rust
 const NEW_SECTION: &str = "New Section";
@@ -2041,6 +2046,13 @@ impl Browser {
                 }
                 return;
             }
+            section @ PaneMessage::MoveSection { .. } if self.ui.rows.tab() == ui::Tab::Favorites => {
+                if self.ui.favorites_section(&section) {
+                    return self.favorites_changed();
+                }
+                self.answer(ended);
+                return;
+            }
             drop @ (PaneMessage::Move { .. }
             | PaneMessage::MovePage { .. }
             | PaneMessage::MoveOut { .. }
@@ -2049,10 +2061,25 @@ impl Browser {
             | PaneMessage::MoveSection { .. }) => self.ui.rows.apply_drop(&drop),
             PaneMessage::Preview { .. } | PaneMessage::EndPress {} => unreachable!("handled before the match"),
             PaneMessage::Close { page } => self.ui.rows.close(&page),
+            PaneMessage::NewSection {} if self.ui.rows.tab() == ui::Tab::Favorites => {
+                let id = self.ui.favorites.new_section(0, NEW_SECTION);
+                self.favorites_changed();
+                let _ = self.pane.evaluate_script(&format!("window.mako && window.mako.edit({});", serde_json::json!(id)));
+                return;
+            }
             PaneMessage::NewSection {} => {
                 let id = self.ui.rows.new_section(0, NEW_SECTION);
                 self.apply_for(false);
                 let _ = self.pane.evaluate_script(&format!("window.mako && window.mako.edit({});", serde_json::json!(id)));
+                return;
+            }
+            fav @ (PaneMessage::RenameSection { .. } | PaneMessage::DeleteSection { .. } | PaneMessage::CollapseSection { .. })
+                if self.ui.rows.tab() == ui::Tab::Favorites =>
+            {
+                if self.ui.favorites_section(&fav) {
+                    return self.favorites_changed();
+                }
+                self.answer(ended);
                 return;
             }
             PaneMessage::RenameSection { section, name } => self.ui.rows.rename_section(&section, &name),
@@ -2153,7 +2180,9 @@ impl Browser {
                 ui::TabAsked::Open(urls) => return self.open_lane(&urls),
                 ui::TabAsked::Changed => {
                     match asked {
-                        PaneMessage::MoveFavorite { urls, at } => testlog::event!("favorite-moved", { "urls": urls, "at": at }),
+                        PaneMessage::MoveFavorite { urls, section, at } => {
+                            testlog::event!("favorite-moved", { "urls": urls, "section": section.clone().unwrap_or_default(), "at": at })
+                        }
                         _ => testlog::event!("favorite-removed", { "urls": asked_urls(&asked) }),
                     }
                     return self.favorites_changed();

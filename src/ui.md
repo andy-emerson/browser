@@ -50,11 +50,12 @@ what it means:
    (`Appearance`), and the window's size and
    keys (`settings_size`, `closes_settings`).
 10. **The favorites** are `favorites.toml`, the pages the user starred
-   with the bar's star and the lanes starred whole, which the pane's
-   Favorites tab lists, and the launcher its one-page ones (`Favorites`,
-   `FavoritesFile`, M6 T16, T36); **the pane's History and Favorites
-   tabs** are what those two tabs show and how their lists are filtered,
-   paged and sent (`history_pane`, `favorites_pane`, M6 T36).
+   with the bar's star and the lanes starred whole, in named sections or
+   loose, which the pane's Favorites tab lists, and the launcher its
+   one-page ones in that order (`Favorites`, `FavoritesFile`, M6 T16, T36);
+   **the pane's History and Favorites tabs** are what those two tabs show
+   and how their lists are filtered, paged and sent (`history_pane`,
+   `favorites_pane`, M6 T36).
 11. **The keys** (D166, D180) are which command each key is on each
    system, which a page may never take, the second keys of Next and
    Previous lane (Linux's way out of a terminal), where a key goes by what holds the keyboard, the menus that carry them on each system (the Mac's
@@ -2628,8 +2629,12 @@ user typed in the History or the Favorites tab's field (`tab`, `text`);
 `more-history`, the History list's Show more; `open-history` and
 `remove-history`, naming a history item by its address and its day;
 and `open-favorite`, `remove-favorite` and `move-favorite` (a
-favorite's drag, to place `at` of the list, counted as the list ends
-up), naming a favorite by its addresses, in order (`urls`). `clear-history`
+favorite's drag, to place `at` of a section's favorites, or of the
+list's items when `section` is left out, counted as that list ends
+up), naming a favorite by its addresses, in order (`urls`). The
+section messages (`new-section`, `rename-section`, `delete-section`,
+`collapse-section`, `move-section`) are the Open list's or the
+Favorites list's, whichever tab is shown (`main.md`). `clear-history`
 names nothing: the History tab's Clear, after the foot has asked, empties
 the history as Clear Browsing Data… does (`main.md`, `clear_history`).
 Main acts on an item only if its list holds it.
@@ -2682,7 +2687,12 @@ pub enum PaneMessage {
     RemoveHistory { url: String, day: i64 },
     OpenFavorite { urls: Vec<String> },
     RemoveFavorite { urls: Vec<String> },
-    MoveFavorite { urls: Vec<String>, at: usize },
+    MoveFavorite {
+        urls: Vec<String>,
+        #[serde(default)]
+        section: Option<String>,
+        at: usize,
+    },
     ClearHistory {},
 }
 ```
@@ -2876,8 +2886,8 @@ fn pane_ids(message: &PaneMessage) -> Vec<&String> {
         | PaneMessage::RemoveHistory { .. }
         | PaneMessage::OpenFavorite { .. }
         | PaneMessage::RemoveFavorite { .. }
-        | PaneMessage::MoveFavorite { .. }
         | PaneMessage::ClearHistory {} => vec![],
+        PaneMessage::MoveFavorite { section, .. } => section.iter().collect(),
         PaneMessage::Preview { drop: Some(drop) } => pane_ids(drop),
         PaneMessage::Select { row, page: Some(page) } | PaneMessage::Press { row, page: Some(page) } => vec![row, page],
         PaneMessage::Select { row, page: None } | PaneMessage::Press { row, page: None } | PaneMessage::Move { row, .. } => {
@@ -6960,6 +6970,15 @@ they starred it. A page with no title yet is kept with none, and the
 lists show its address. `Favorite` is one such page, so a one-page
 favorite is one `Favorite`, as it was before lanes.
 
+The list is ordered items, as the navigator's is (`Item`): a loose
+favorite, or a section. A section has an id (the same form as a row's,
+`valid_id`), a name bounded as a title is (`bounded_name`), whether it
+is collapsed, and its favorites in order. Two sections may share a name.
+`next` is the id counter, above every id the list holds, as the
+navigator's is. The launcher lists one-page favorites in this order and
+draws no section headings (a heading in its state would be the
+launcher's page, which this part leaves as it is).
+
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -6968,9 +6987,38 @@ pub struct Favorite {
     pub title: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FavSection {
+    pub id: String,
+    pub name: String,
+    pub collapsed: bool,
+    pub entries: Vec<Vec<Favorite>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum FavItem {
+    Entry(Vec<Favorite>),
+    Section(FavSection),
+}
+
+#[derive(Debug)]
 pub struct Favorites {
-    list: Vec<Vec<Favorite>>,
+    items: Vec<FavItem>,
+    next: Ids,
+}
+
+impl PartialEq for Favorites {
+    fn eq(&self, other: &Self) -> bool {
+        self.items == other.items
+    }
+}
+
+impl Eq for Favorites {}
+
+impl Default for Favorites {
+    fn default() -> Self {
+        Favorites { items: Vec::new(), next: Ids(std::rc::Rc::new(std::cell::Cell::new(1))) }
+    }
 }
 ```
 
@@ -6984,11 +7032,12 @@ fn same(entry: &[Favorite], urls: &[String]) -> bool {
 }
 ```
 
-`entries` is the whole list, in the user's order: what the pane's
-Favorites tab shows. `list` is its one-page favorites, in the same
-order: what the launcher shows (it is left as it was, the Human's
-ruling of 2026-11-25, and a card opens one page in the launcher's
-place, which a lane can't be; the Agent's choice, flagged).
+`entries` is every favorite, in the user's order, a section's where the
+section is: what the pane's Favorites tab shows, and what the launcher
+walks. `list` is the one-page favorites in that same order, sections
+included and not labelled: what the launcher shows (it is left as it
+was, the Human's ruling of 2026-11-25, and a card opens one page in the
+launcher's place, which a lane can't be; the Agent's choice, flagged).
 
 `contains` says whether an address is a one-page favorite, `add` stars
 it at the end of the list, `remove` takes it off, and `toggle` does
@@ -7003,12 +7052,25 @@ page's.
 
 ```rust
 impl Favorites {
-    pub fn entries(&self) -> &[Vec<Favorite>] {
-        &self.list
+    pub fn entries(&self) -> Vec<&Vec<Favorite>> {
+        self.items
+            .iter()
+            .flat_map(|item| match item {
+                FavItem::Entry(e) => std::slice::from_ref(e),
+                FavItem::Section(s) => s.entries.as_slice(),
+            })
+            .collect()
     }
 
     pub fn list(&self) -> Vec<Favorite> {
-        self.list.iter().filter(|e| e.len() == 1).map(|e| e[0].clone()).collect()
+        self.entries().into_iter().filter(|e| e.len() == 1).map(|e| e[0].clone()).collect()
+    }
+
+    pub fn section(&self, id: &str) -> Option<&FavSection> {
+        self.items.iter().find_map(|item| match item {
+            FavItem::Section(s) if s.id == id => Some(s),
+            _ => None,
+        })
     }
 
     pub fn contains(&self, url: &str) -> bool {
@@ -7020,7 +7082,7 @@ impl Favorites {
         if self.find(std::slice::from_ref(&url)).is_some() {
             return false;
         }
-        self.list.push(vec![Favorite { url, title: bounded_title(title) }]);
+        self.items.push(FavItem::Entry(vec![Favorite { url, title: bounded_title(title) }]));
         true
     }
 
@@ -7047,11 +7109,14 @@ at the end, the titles bounded; the answer is whether it is a favorite
 now. `contains_lane` says whether it is.
 
 `find` is the favorite with these addresses, written as the list holds
-them, if there is one; `remove_entry` takes it off, and `move_entry`
-puts it at place `at` of the list, counted as the list ends up, as the
-pane's drag names a place (a place past the end is the end). Each
-answers whether it changed anything: a favorite the list doesn't hold
-changes nothing.
+them, if there is one, loose or in a section; `remove_entry` takes it
+off wherever it is (a section it leaves stays, empty if it was the
+last), and `move_entry` puts it at place `at` of `section`'s favorites,
+or of the list's items when `section` is none: loose favorites and
+sections, counted as that list ends up (a place past the end is the
+end). An unknown section is refused and the favorite stays. Each
+answers whether it changed anything: a favorite the list doesn't hold,
+or one already at that place, changes nothing.
 
 ```rust
 impl Favorites {
@@ -7064,7 +7129,7 @@ impl Favorites {
             return Some(false);
         }
         let entry = urls.into_iter().zip(pages).map(|(url, (_, title))| Favorite { url, title: bounded_title(title) }).collect();
-        self.list.push(entry);
+        self.items.push(FavItem::Entry(entry));
         Some(true)
     }
 
@@ -7074,21 +7139,179 @@ impl Favorites {
     }
 
     pub fn find(&self, urls: &[String]) -> Option<&[Favorite]> {
-        self.list.iter().find(|e| same(e, urls)).map(Vec::as_slice)
+        self.entries().into_iter().find(|e| same(e, urls)).map(Vec::as_slice)
     }
 
     pub fn remove_entry(&mut self, urls: &[String]) -> bool {
-        let before = self.list.len();
-        self.list.retain(|e| !same(e, urls));
-        self.list.len() != before
+        for item in &mut self.items {
+            match item {
+                FavItem::Entry(e) if same(e, urls) => {
+                    *item = FavItem::Entry(Vec::new());
+                }
+                FavItem::Section(s) => {
+                    let before = s.entries.len();
+                    s.entries.retain(|e| !same(e, urls));
+                    if s.entries.len() != before {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let before = self.items.len();
+        self.items.retain(|item| !matches!(item, FavItem::Entry(e) if e.is_empty()));
+        self.items.len() != before
     }
 
-    pub fn move_entry(&mut self, urls: &[String], at: usize) -> bool {
-        let Some(from) = self.list.iter().position(|e| same(e, urls)) else { return false };
-        let entry = self.list.remove(from);
-        let to = at.min(self.list.len());
-        self.list.insert(to, entry);
-        to != from
+    pub fn move_entry(&mut self, urls: &[String], section: Option<&str>, at: usize) -> bool {
+        let Some(dest) = self.dest(section) else { return false };
+        let Some(from) = self.place(urls) else { return false };
+        let dest = match (&from, dest) {
+            (Place::Top(i), Dest::In(s)) if *i < s => Dest::In(s - 1),
+            (_, dest) => dest,
+        };
+        let same_place = match (&from, &dest) {
+            (Place::Top(i), Dest::Top) => Some(*i),
+            (Place::In(s, i), Dest::In(d)) if s == d => Some(*i),
+            _ => None,
+        };
+        let entry = self.take(from);
+        let room = match &dest {
+            Dest::Top => self.items.len(),
+            Dest::In(s) => match &self.items[*s] {
+                FavItem::Section(sec) => sec.entries.len(),
+                _ => 0,
+            },
+        };
+        let to = at.min(room);
+        match dest {
+            Dest::Top => self.items.insert(to, FavItem::Entry(entry)),
+            Dest::In(s) => match &mut self.items[s] {
+                FavItem::Section(sec) => sec.entries.insert(to, entry),
+                _ => unreachable!("dest is a section"),
+            },
+        }
+        Some(to) != same_place
+    }
+}
+
+enum Place {
+    Top(usize),
+    In(usize, usize),
+}
+
+enum Dest {
+    Top,
+    In(usize),
+}
+
+impl Favorites {
+    fn place(&self, urls: &[String]) -> Option<Place> {
+        for (i, item) in self.items.iter().enumerate() {
+            match item {
+                FavItem::Entry(e) if same(e, urls) => return Some(Place::Top(i)),
+                FavItem::Section(s) => {
+                    if let Some(j) = s.entries.iter().position(|e| same(e, urls)) {
+                        return Some(Place::In(i, j));
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn dest(&self, section: Option<&str>) -> Option<Dest> {
+        match section {
+            None => Some(Dest::Top),
+            Some(id) => self.section_index(id).map(Dest::In),
+        }
+    }
+
+    fn section_index(&self, id: &str) -> Option<usize> {
+        self.items.iter().position(|item| matches!(item, FavItem::Section(s) if s.id == id))
+    }
+
+    fn take(&mut self, place: Place) -> Vec<Favorite> {
+        match place {
+            Place::Top(i) => match self.items.remove(i) {
+                FavItem::Entry(e) => e,
+                FavItem::Section(_) => unreachable!("a favorite's place"),
+            },
+            Place::In(s, j) => match &mut self.items[s] {
+                FavItem::Section(sec) => sec.entries.remove(j),
+                FavItem::Entry(_) => unreachable!("a section's place"),
+            },
+        }
+    }
+}
+```
+
+A Favorites section is made, renamed, collapsed, deleted and moved as an
+Open section is (`new_section`, `rename_section`, `set_collapsed`,
+`delete_section`, `move_section`). `new_section` puts an empty section
+named `name`, bounded as a title is, at place `at` of the list's items
+(clamped to the end) and gives its id. `delete_section` takes the
+section out and leaves its favorites in its place, as loose favorites,
+in their order, collapsed or not. `move_section` puts it at place `to`
+of the items after the move. Rename, collapse, delete and move answer
+false for an id that isn't one of this list's sections, and rename and
+collapse also for the name or state it already has. A move to the place
+it already occupies changes nothing.
+
+```rust
+impl Favorites {
+    pub fn new_section(&mut self, at: usize, name: &str) -> String {
+        let id = self.next.take();
+        let section = FavSection { id: id.clone(), name: bounded_name(name), collapsed: false, entries: Vec::new() };
+        self.items.insert(at.min(self.items.len()), FavItem::Section(section));
+        id
+    }
+
+    pub fn rename_section(&mut self, id: &str, name: &str) -> bool {
+        let name = bounded_name(name);
+        match self.section_mut(id) {
+            Some(s) if s.name != name => {
+                s.name = name;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn set_collapsed(&mut self, id: &str, collapsed: bool) -> bool {
+        match self.section_mut(id) {
+            Some(s) if s.collapsed != collapsed => {
+                s.collapsed = collapsed;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn delete_section(&mut self, id: &str) -> bool {
+        let Some(k) = self.section_index(id) else { return false };
+        let FavItem::Section(s) = self.items.remove(k) else { unreachable!("found as a section") };
+        for (i, entry) in s.entries.into_iter().enumerate() {
+            self.items.insert(k + i, FavItem::Entry(entry));
+        }
+        true
+    }
+
+    pub fn move_section(&mut self, id: &str, to: usize) -> bool {
+        let Some(k) = self.section_index(id) else { return false };
+        let section = self.items.remove(k);
+        let to = to.min(self.items.len());
+        let changed = to != k;
+        self.items.insert(to, section);
+        changed
+    }
+
+    fn section_mut(&mut self, id: &str) -> Option<&mut FavSection> {
+        self.items.iter_mut().find_map(|item| match item {
+            FavItem::Section(s) if s.id == id => Some(s),
+            _ => None,
+        })
     }
 }
 ```
@@ -7107,38 +7330,50 @@ pub fn favorite_urls(urls: &[String]) -> bool {
 ### The file's text
 
 `favorites.toml` is TOML, as the browser's other files are, with its
-format's version first (D31's way), then one `[[favorite]]` table per
-favorite, in the list's order, which a user can read and edit by hand;
-an empty list is the version alone. A one-page favorite is its `url` and
-`title`, as in version 1; a lane is its pages, one `[[favorite.page]]`
-table each, in order, each with its `url` and `title`. A lane's form is
-new in version 2 (M6 T36), which is what is written.
+format's version first (D31's way). Version 3, which is what is written,
+is one `[[item]]` table per item of the list, in order, the same shape
+`navigator.toml` version 5 uses for lanes and sections: a loose favorite,
+`kind = "favorite"`, or a section, `kind = "section"`. A one-page
+favorite is its `url` and `title`, as in version 1; a lane is its pages,
+one `[[item.page]]` table each, in order. A section has its `id`, its
+`name`, whether it is `collapsed`, and its favorites, none or more, as
+one `[[item.favorite]]` table each, in order, shaped as a loose favorite
+is but for the `kind`. An empty list is the version alone.
 
 ```toml
-version = 2
+version = 3
 
-[[favorite]]
+[[item]]
+kind = "favorite"
 url = "https://docs.example/"
 title = "Docs"
 
-[[favorite]]
+[[item]]
+kind = "section"
+id = "e1"
+name = "Work"
+collapsed = false
 
-[[favorite.page]]
+[[item.favorite]]
+
+[[item.favorite.page]]
 url = "https://app.example/"
 title = "App"
 
-[[favorite.page]]
+[[item.favorite.page]]
 url = "http://localhost:5173/"
 title = "Notes"
 ```
 
 A version-1 file (M6 T16) holds one-page favorites only, each a `url`
-and a `title`, and is read as such; the next change writes version 2. A
-build before version 2 refuses a version-2 file as a format version it
-doesn't know, and sets it aside (D31).
+and a `title` under `[[favorite]]`, and a version-2 file (M6 T36) the
+same with lanes as `[[favorite.page]]`. Both are read as loose favorites,
+no sections; the next change writes version 3. A build before version 3
+refuses a version-3 file as a format version it doesn't know, and sets
+it aside (D31).
 
 ```rust
-pub const FAVORITES_VERSION: u32 = 2;
+pub const FAVORITES_VERSION: u32 = 3;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -7168,38 +7403,116 @@ struct FavoritesTextV1 {
     list: Vec<Favorite>,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+enum ItemText {
+    Favorite(EntryText),
+    Section {
+        id: String,
+        name: String,
+        #[serde(default)]
+        collapsed: bool,
+        #[serde(default, rename = "favorite", skip_serializing_if = "Vec::is_empty")]
+        favorites: Vec<EntryText>,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FavoritesTextV3 {
+    version: u32,
+    #[serde(default, rename = "item", skip_serializing_if = "Vec::is_empty")]
+    items: Vec<ItemText>,
+}
+
+fn entry_text(entry: &[Favorite]) -> EntryText {
+    match entry {
+        [one] => EntryText { url: Some(one.url.clone()), title: Some(one.title.clone()), pages: Vec::new() },
+        pages => EntryText { url: None, title: None, pages: pages.to_vec() },
+    }
+}
+
 impl Favorites {
     pub fn to_toml(&self) -> String {
-        let entry = |e: &Vec<Favorite>| match e.as_slice() {
-            [one] => EntryText { url: Some(one.url.clone()), title: Some(one.title.clone()), pages: Vec::new() },
-            pages => EntryText { url: None, title: None, pages: pages.to_vec() },
-        };
-        let text = FavoritesText { version: FAVORITES_VERSION, list: self.list.iter().map(entry).collect() };
+        let items = self
+            .items
+            .iter()
+            .map(|item| match item {
+                FavItem::Entry(e) => ItemText::Favorite(entry_text(e)),
+                FavItem::Section(s) => ItemText::Section {
+                    id: s.id.clone(),
+                    name: s.name.clone(),
+                    collapsed: s.collapsed,
+                    favorites: s.entries.iter().map(|e| entry_text(e)).collect(),
+                },
+            })
+            .collect();
+        let text = FavoritesTextV3 { version: FAVORITES_VERSION, items };
         toml::to_string(&text).expect("the favorites are strings")
     }
 }
 ```
 
 `from_toml` reads the file whole, as the navigator's is read: it stands or
-falls as one. A file that isn't TOML, has a version other than 1 or 2, a
+falls as one. A file that isn't TOML, has a version other than 1, 2 or 3, a
 key the format doesn't have, a favorite that is neither one page (a
 `url` and a `title`, and no pages) nor a lane (two or three pages, and
 no `url` or `title` of its own), a page whose address can't be starred
 or isn't in its starred form (one edited by hand to `javascript:`, say,
-which the lists would otherwise open as the user's), or a favorite in
-the list twice, is damaged, with the reason.
+which the lists would otherwise open as the user's), a favorite in
+the list twice, or a section id `valid_id` refuses, is damaged, with the
+reason. A section id that repeats one before it, or is empty, gets a new
+id (`renew`), as a version-5 navigator file does, and a section's name
+is bounded. The id counter then starts above every id kept, and a file
+whose highest id leaves no room for another (`LAST_ID`) is damaged.
 
 ```rust
 impl Favorites {
     pub fn from_toml(text: &str) -> Result<Favorites, Damaged> {
-        let list: Vec<Vec<Favorite>> = match toml::from_str::<Version>(text).map_err(damaged)?.version {
-            1 => toml::from_str::<FavoritesTextV1>(text).map_err(damaged)?.list.into_iter().map(|f| vec![f]).collect(),
-            FAVORITES_VERSION => {
+        let items = match toml::from_str::<Version>(text).map_err(damaged)?.version {
+            1 => toml::from_str::<FavoritesTextV1>(text)
+                .map_err(damaged)?
+                .list
+                .into_iter()
+                .map(|f| FavItem::Entry(vec![f]))
+                .collect(),
+            2 => {
                 let file: FavoritesText = toml::from_str(text).map_err(damaged)?;
-                file.list.into_iter().map(entry_of).collect::<Result<_, _>>()?
+                file.list.into_iter().map(|e| Ok(FavItem::Entry(entry_of(e)?))).collect::<Result<_, _>>()?
             }
-            v => return Err(Damaged(format!("format version {v} isn't 1 or {FAVORITES_VERSION}"))),
+            FAVORITES_VERSION => items_of(toml::from_str::<FavoritesTextV3>(text).map_err(damaged)?.items)?,
+            v => return Err(Damaged(format!("format version {v} isn't 1, 2 or {FAVORITES_VERSION}"))),
         };
+        let mut favorites = Favorites::from_items(items);
+        favorites.check_entries()?;
+        favorites.renew_ids()?;
+        for item in &mut favorites.items {
+            if let FavItem::Section(s) = item {
+                s.name = bounded_name(&s.name);
+            }
+        }
+        if favorites.next.0.get() > LAST_ID {
+            return Err(Damaged(format!("id e{} leaves no room for a new section", favorites.next.0.get() - 1)));
+        }
+        Ok(favorites)
+    }
+
+    fn from_items(items: Vec<FavItem>) -> Favorites {
+        let next = items
+            .iter()
+            .filter_map(|item| match item {
+                FavItem::Section(s) => Some(s.id.as_str()),
+                FavItem::Entry(_) => None,
+            })
+            .filter(|id| valid_id(id))
+            .filter_map(|id| id[1..].parse::<u64>().ok())
+            .max()
+            .map_or(1, |n| n + 1);
+        Favorites { items, next: Ids(std::rc::Rc::new(std::cell::Cell::new(next))) }
+    }
+
+    fn check_entries(&self) -> Result<(), Damaged> {
+        let list = self.entries();
         for (n, entry) in list.iter().enumerate() {
             if let Some(f) = entry.iter().find(|f| favorite_address(&f.url).as_deref() != Some(f.url.as_str())) {
                 return Err(Damaged(format!("{} isn't an address that can be a favorite", f.url)));
@@ -7209,8 +7522,37 @@ impl Favorites {
                 return Err(Damaged(format!("{} is in the list twice", urls.join(" | "))));
             }
         }
-        Ok(Favorites { list })
+        Ok(())
     }
+
+    fn renew_ids(&mut self) -> Result<(), Damaged> {
+        let mut seen = std::collections::HashSet::new();
+        for item in &mut self.items {
+            let FavItem::Section(s) = item else { continue };
+            if !s.id.is_empty() && !valid_id(&s.id) {
+                return Err(Damaged(format!("bad id {:?}", s.id)));
+            }
+            if s.id.is_empty() || !seen.insert(s.id.clone()) {
+                s.id = self.next.take();
+            }
+        }
+        Ok(())
+    }
+}
+
+fn items_of(items: Vec<ItemText>) -> Result<Vec<FavItem>, Damaged> {
+    items
+        .into_iter()
+        .map(|item| match item {
+            ItemText::Favorite(e) => Ok(FavItem::Entry(entry_of(e)?)),
+            ItemText::Section { id, name, collapsed, favorites } => Ok(FavItem::Section(FavSection {
+                id,
+                name,
+                collapsed,
+                entries: favorites.into_iter().map(entry_of).collect::<Result<_, _>>()?,
+            })),
+        })
+        .collect()
 }
 
 fn entry_of(e: EntryText) -> Result<Vec<Favorite>, Damaged> {
@@ -7675,8 +8017,16 @@ matches nothing). A history item is named by its address and its day,
 which the pane's messages give back (`open-history`, `remove-history`).
 `favorites_pane` is the Favorites tab's: the filter, every favorite that
 matches, in the list's order, each with its addresses (by which the
-pane's messages name it) and a pill for each page, and how many
-favorites there are.
+pane's messages name it), the id of its section (empty when it is loose)
+and a pill for each page; the sections in order, each with `at`, the
+index in `items` where its favorites start, as the Open tab's sections
+sit in `rows`; and how many favorites there are (`total`, sections not
+counted). While a filter is set, a section is sent only when one of its
+favorites matches, and it is sent open (`collapsed` false) whatever it
+is saved as, so the match is in sight. A section with no match is left
+out. With no filter, a collapsed section is sent collapsed, its
+favorites still in `items`, as the Open tab sends a collapsed section's
+rows.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -7704,6 +8054,7 @@ pub struct PaneHistory {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PaneFavorite {
     pub urls: Vec<String>,
+    pub section: String,
     pub pages: Vec<PaneItemPage>,
 }
 
@@ -7711,6 +8062,7 @@ pub struct PaneFavorite {
 pub struct PaneFavorites {
     pub filter: String,
     pub items: Vec<PaneFavorite>,
+    pub sections: Vec<PaneSection>,
     pub total: usize,
 }
 
@@ -7732,19 +8084,45 @@ impl Ui {
 
     pub fn favorites_pane(&self) -> PaneFavorites {
         let icons = self.icons_by_address();
-        let entries = self.favorites.entries();
-        let items = entries
-            .iter()
-            .filter(|e| {
-                let texts: Vec<&str> = e.iter().flat_map(|f| [f.url.as_str(), f.title.as_str()]).collect();
-                matches(&self.favorites_filter, &texts)
-            })
-            .map(|e| PaneFavorite {
-                urls: e.iter().map(|f| f.url.clone()).collect(),
-                pages: e.iter().map(|f| item_page(&f.url, Some(&f.title), from_where(&f.url), &icons)).collect(),
-            })
-            .collect();
-        PaneFavorites { filter: self.favorites_filter.clone(), items, total: entries.len() }
+        let filtering = !unfiltered(&self.favorites_filter);
+        let mut items = Vec::new();
+        let mut sections = Vec::new();
+        let mut total = 0;
+        let keep = |e: &Vec<Favorite>| {
+            let texts: Vec<&str> = e.iter().flat_map(|f| [f.url.as_str(), f.title.as_str()]).collect();
+            matches(&self.favorites_filter, &texts)
+        };
+        let card = |e: &Vec<Favorite>, section: &str| PaneFavorite {
+            urls: e.iter().map(|f| f.url.clone()).collect(),
+            section: section.to_string(),
+            pages: e.iter().map(|f| item_page(&f.url, Some(&f.title), from_where(&f.url), &icons)).collect(),
+        };
+        for item in &self.favorites.items {
+            match item {
+                FavItem::Entry(e) => {
+                    total += 1;
+                    if keep(e) {
+                        items.push(card(e, ""));
+                    }
+                }
+                FavItem::Section(s) => {
+                    let matched: Vec<&Vec<Favorite>> = s.entries.iter().filter(|e| keep(e)).collect();
+                    total += s.entries.len();
+                    if filtering && matched.is_empty() {
+                        continue;
+                    }
+                    sections.push(PaneSection {
+                        id: s.id.clone(),
+                        name: s.name.clone(),
+                        collapsed: !filtering && s.collapsed,
+                        at: items.len(),
+                    });
+                    let shown = if filtering { matched } else { s.entries.iter().collect() };
+                    items.extend(shown.into_iter().map(|e| card(e, &s.id)));
+                }
+            }
+        }
+        PaneFavorites { filter: self.favorites_filter.clone(), items, sections, total }
     }
 }
 ```
@@ -7804,9 +8182,16 @@ after trimming, the same rule the lists use, so a field of only spaces
 is the whole list). A filtered list's places aren't the list's, so the
 drop of one would put the favorite elsewhere than it was shown. The
 pane doesn't drag a filtered list, and Rust refuses one all the same
-(`Nothing`). Anything else, an item not in its list among it, asks for
-`Nothing`. A history item's removal is the history's (`History::remove`),
-which changes nothing for an item it doesn't hold.
+(`Nothing`). A section the message names and this list doesn't hold
+refuses the move too. Anything else, an item not in its list among it,
+asks for `Nothing`. A history item's removal is the history's
+(`History::remove`), which changes nothing for an item it doesn't hold.
+
+The Favorites tab's section messages (`favorites_section`) are the same
+ones the Open tab sends, and they act only on this list: an id it
+doesn't hold changes nothing, and a move of a section is refused while
+the filter is set, as a favorite's move is. Main calls this while that
+tab is shown, and the Open list's methods otherwise.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -7822,10 +8207,25 @@ impl Ui {
             PaneMessage::OpenHistory { url } if visits.iter().any(|v| v.url == *url) => TabAsked::Open(vec![url.clone()]),
             PaneMessage::OpenFavorite { urls } if self.favorites.find(urls).is_some() => TabAsked::Open(urls.clone()),
             PaneMessage::RemoveFavorite { urls } if self.favorites.remove_entry(urls) => TabAsked::Changed,
-            PaneMessage::MoveFavorite { urls, at } if unfiltered(&self.favorites_filter) && self.favorites.move_entry(urls, *at) => {
+            PaneMessage::MoveFavorite { urls, section, at }
+                if unfiltered(&self.favorites_filter) && self.favorites.move_entry(urls, section.as_deref(), *at) =>
+            {
                 TabAsked::Changed
             }
             _ => TabAsked::Nothing,
+        }
+    }
+
+    pub fn favorites_section(&mut self, message: &PaneMessage) -> bool {
+        if !unfiltered(&self.favorites_filter) && matches!(message, PaneMessage::MoveSection { .. }) {
+            return false;
+        }
+        match message {
+            PaneMessage::RenameSection { section, name } => self.favorites.rename_section(section, name),
+            PaneMessage::DeleteSection { section } => self.favorites.delete_section(section),
+            PaneMessage::CollapseSection { section, collapsed } => self.favorites.set_collapsed(section, *collapsed),
+            PaneMessage::MoveSection { section, at } => self.favorites.move_section(section, *at),
+            _ => false,
         }
     }
 }

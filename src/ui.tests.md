@@ -11424,26 +11424,26 @@ fn favorites_are_added_removed_and_toggled_by_their_address() {
 
 ### The file's text
 
-The list is written as its version, 2, and one `[[favorite]]` table
-each, in order, a one-page favorite as its `url` and `title`, a lane as
-its `[[favorite.page]]` tables (M6 T36), and read back as it was; an
-empty list is the version alone. This fails if the round trip loses a
-favorite, a page of a lane, a title or a place.
+The list is written as its version, 3, and one `[[item]]` table each,
+in order, a one-page favorite as its `url` and `title`, a lane as its
+`[[item.page]]` tables (M6 T36), and read back as it was; an empty list
+is the version alone. This fails if the round trip loses a favorite, a
+page of a lane, a title or a place.
 
 ```rust
 #[test]
 fn the_favorites_file_round_trips() {
     let mut f = Favorites::default();
     assert_eq!(Favorites::from_toml(&f.to_toml()), Ok(Favorites::default()));
-    assert_eq!(f.to_toml().trim(), "version = 2");
+    assert_eq!(f.to_toml().trim(), "version = 3");
     f.add("https://b.example/", "B \"quoted\"");
     let lane = [("https://l1.example/".to_string(), "L1".to_string()), ("file:///tmp/l2.html".to_string(), String::new())];
     assert_eq!(f.toggle_lane(&lane), Some(true));
     f.add("https://a.example/", "A");
     let text = f.to_toml();
-    assert!(text.starts_with("version = 2\n"), "{text}");
-    assert_eq!(text.matches("[[favorite]]").count(), 3, "{text}");
-    assert_eq!(text.matches("[[favorite.page]]").count(), 2, "{text}");
+    assert!(text.starts_with("version = 3\n"), "{text}");
+    assert_eq!(text.matches("[[item]]").count(), 3, "{text}");
+    assert_eq!(text.matches("[[item.page]]").count(), 2, "{text}");
     assert!(text.find("b.example").unwrap() < text.find("l1.example").unwrap(), "in the list's order");
     assert!(text.find("l2.html").unwrap() < text.find("a.example").unwrap(), "in the list's order");
     assert_eq!(Favorites::from_toml(&text), Ok(f));
@@ -11451,9 +11451,9 @@ fn the_favorites_file_round_trips() {
 ```
 
 A version-1 file (M6 T16's, one-page favorites only) is read as it was
-written, each a one-page favorite in its order; the next save writes
-version 2, which reads back the same. This fails if an old file is
-refused, or loses a favorite.
+written, each a loose one-page favorite in its order; the next save
+writes version 3, which reads back the same. This fails if an old file
+is refused, or loses a favorite.
 
 ```rust
 #[test]
@@ -11468,9 +11468,9 @@ fn a_version_1_favorites_file_is_read() {
         ]
     );
     assert_eq!(f.entries().len(), 2);
-    let v2 = f.to_toml();
-    assert!(v2.starts_with("version = 2\n") && !v2.contains("[[favorite.page]]"), "{v2}");
-    assert_eq!(Favorites::from_toml(&v2), Ok(f));
+    let v3 = f.to_toml();
+    assert!(v3.starts_with("version = 3\n") && !v3.contains("[[item.page]]") && v3.contains("kind = \"favorite\""), "{v3}");
+    assert_eq!(Favorites::from_toml(&v3), Ok(f));
     assert!(Favorites::from_toml("version = 1\n[[favorite]]\n[[favorite.page]]\nurl = \"https://a.example/\"\ntitle = \"\"\n").is_err(),
         "version 1 has no lanes");
 }
@@ -11500,7 +11500,7 @@ fn a_favorites_file_the_list_cant_hold_is_damaged() {
     for bad in [
         "not toml [".to_string(),
         "[[favorite]]\nurl = \"https://a.example/\"\ntitle = \"\"\n".to_string(),
-        "version = 3\n".to_string(),
+        "version = 4\n".to_string(),
         format!("version = 2\n{}", lane(&[a])),
         format!("version = 2\n{}", lane(&[a, b, a, b])),
         format!("version = 2\n{}", lane(&[a, "javascript:alert(1)"])),
@@ -11582,6 +11582,99 @@ fn a_damaged_favorites_file_is_kept_aside() {
     let aside = aside.expect("a folder in its place is set aside too");
     assert!(aside.kept.is_dir() && f.list().is_empty());
     let _ = std::fs::remove_dir_all(&dir);
+}
+```
+
+### Sections in the list
+
+A version-3 file keeps sections and loose favorites in order, collapsed
+state included, and a version-2 file is read as loose favorites and
+written back as version 3. Deleting a section, collapsed or empty,
+leaves its favorites where it was. A favorite moves into a section, out
+of it, and from one section to another; a lane does too. An unknown
+section id is refused. Starring a page that is already inside a section
+takes it out of the section. While a filter is set, only a section that
+holds a match is sent, and it is sent open. This fails if a section
+swallows a favorite on delete, a move lands in the wrong list, a
+collapsed section comes back open, or an id the list doesn't hold
+changes it.
+
+```rust
+#[test]
+fn favorites_sections_round_trip_move_and_refuse_an_unknown_id() {
+    let page = |url: &str, title: &str| Favorite { url: url.into(), title: title.into() };
+    let urls = |list: &[&str]| -> Vec<String> { list.iter().map(|u| (*u).to_string()).collect() };
+    let (a, b, c) = ("https://a.example/", "https://b.example/", "https://c.example/");
+    let v2 = "version = 2\n\n[[favorite]]\nurl = \"https://a.example/\"\ntitle = \"A\"\n\n[[favorite]]\n\n[[favorite.page]]\nurl = \"https://b.example/\"\ntitle = \"B\"\n\n[[favorite.page]]\nurl = \"https://c.example/\"\ntitle = \"C\"\n";
+    let mut f = Favorites::from_toml(v2).expect("version 2 reads as loose favorites");
+    assert!(f.section("e1").is_none());
+    assert_eq!(f.entries().len(), 2);
+    let saved = f.to_toml();
+    assert!(saved.starts_with("version = 3\n") && saved.contains("kind = \"favorite\""), "{saved}");
+    assert_eq!(Favorites::from_toml(&saved).unwrap().entries().len(), 2, "saved as version 3");
+
+    let work = f.new_section(0, "  Work  ");
+    assert_eq!(f.section(&work).map(|s| s.name.as_str()), Some("Work"));
+    assert!(f.move_entry(&urls(&[a]), Some(&work), 0), "into the section");
+    let lane = urls(&[b, c]);
+    assert!(f.move_entry(&lane, Some(&work), 5), "a lane, past the end of the section");
+    assert_eq!(f.section(&work).map(|s| s.entries.len()), Some(2));
+    assert!(!f.entries().is_empty());
+    assert_eq!(f.list(), [page(a, "A")], "the launcher lists the page inside the section, in order");
+    assert!(f.contains_lane(&lane));
+    let other = f.new_section(9, "Other");
+    assert!(f.move_entry(&lane, Some(&other), 0), "between sections");
+    assert_eq!(f.section(&work).map(|s| s.entries.len()), Some(1));
+    assert!(f.move_entry(&lane, None, 0), "out of the section, to the top of the list");
+    assert!(f.section(&other).unwrap().entries.is_empty(), "the section it left is empty");
+    assert_eq!(f.entries()[0].len(), 2, "the lane is loose, first");
+    assert!(f.set_collapsed(&work, true));
+    assert!(!f.set_collapsed(&work, true), "already collapsed");
+    assert!(f.section(&work).unwrap().collapsed);
+    let text = f.to_toml();
+    let back = Favorites::from_toml(&text).unwrap();
+    assert_eq!(back.section(&work).map(|s| (s.collapsed, s.entries.len())), Some((true, 1)));
+    assert!(text.contains("collapsed = true"), "{text}");
+
+    assert!(f.delete_section(&work), "deleting a collapsed section");
+    assert!(f.section(&work).is_none());
+    assert!(f.contains(a), "its favorite stays, in its place");
+    let empty = f.new_section(0, "Empty");
+    assert!(f.delete_section(&empty));
+    assert!(!f.delete_section(&empty));
+    assert!(!f.rename_section("e9", "Nope"), "an id this list doesn't hold");
+    assert!(!f.set_collapsed("e9", true));
+    assert!(!f.move_section("e9", 0));
+    assert!(!f.move_entry(&urls(&[a]), Some("e9"), 0), "an unknown section refuses the move");
+    assert!(f.contains(a));
+
+    let again = f.new_section(0, "Again");
+    assert!(f.move_entry(&urls(&[a]), Some(&again), 0));
+    assert_eq!(f.toggle(a, "A"), Some(false), "unstarring removes it from its section");
+    assert!(f.section(&again).unwrap().entries.is_empty());
+    assert!(!f.contains(a));
+
+    let mut ui = sample_ui();
+    ui.favorites = f;
+    assert!(ui.rows.set_tab(Tab::Favorites));
+    let shown = ui.favorites_pane();
+    assert!(shown.sections.iter().any(|s| s.id == other && shown.items.iter().all(|i| i.section != other)));
+    let header = shown.sections.iter().find(|s| s.id == again).unwrap();
+    assert_eq!(header.at, 0);
+    assert!(ui.favorites.set_collapsed(&again, true));
+    ui.favorites.add("https://z.example/", "Zed");
+    assert!(ui.favorites.move_entry(&urls(&["https://z.example/"]), Some(&again), 0));
+    assert!(ui.set_filter(Tab::Favorites, "zed"));
+    let filtered = ui.favorites_pane();
+    assert_eq!(filtered.sections.len(), 1);
+    assert!(!filtered.sections[0].collapsed, "a match is shown open");
+    assert_eq!(filtered.items[0].section, again);
+    assert!(ui.favorites.section(&again).unwrap().collapsed, "the saved state stays collapsed");
+    assert!(!ui.favorites_section(&PaneMessage::DeleteSection { section: "e9".into() }));
+    assert!(!ui.favorites_section(&PaneMessage::MoveSection { section: again.clone(), at: 1 }), "filtered: a section isn't dragged");
+    assert!(ui.set_filter(Tab::Favorites, ""));
+    assert!(ui.favorites_section(&PaneMessage::RenameSection { section: again.clone(), name: "Named".into() }));
+    assert_eq!(ui.favorites.section(&again).map(|s| s.name.as_str()), Some("Named"));
 }
 ```
 
@@ -11859,12 +11952,12 @@ fn a_lane_is_one_favorite_of_its_pages_in_order() {
     assert!(f.add(c, "C"));
     let order = |f: &Favorites| f.entries().iter().map(|e| e.len()).collect::<Vec<_>>();
     assert_eq!(order(&f), [2, 3, 1]);
-    assert!(f.move_entry(&urls(&[c]), 0));
+    assert!(f.move_entry(&urls(&[c]), None, 0));
     assert_eq!(order(&f), [1, 2, 3]);
-    assert!(f.move_entry(&lane, 9), "past the end is the end");
+    assert!(f.move_entry(&lane, None, 9), "past the end is the end");
     assert_eq!(order(&f), [1, 3, 2]);
-    assert!(!f.move_entry(&lane, 2), "already there");
-    assert!(!f.move_entry(&urls(&[b]), 0), "not in the list");
+    assert!(!f.move_entry(&lane, None, 2), "already there");
+    assert!(!f.move_entry(&urls(&[b]), None, 0), "not in the list");
     assert!(f.remove_entry(&lane));
     assert!(!f.remove_entry(&lane));
     assert_eq!(f.toggle_lane(&pages(&[a, b, c])), Some(false), "toggled off");
@@ -12244,7 +12337,7 @@ fn the_tabs_messages_are_closed() {
     assert_eq!(ok(r#"{"type":"remove-favorite","urls":["https://a.example/"]}"#), PaneMessage::RemoveFavorite { urls: urls[..1].to_vec() });
     assert_eq!(
         parse_pane_numbered(r#"{"type":"move-favorite","urls":["https://a.example/","https://b.example/"],"at":0,"seq":7}"#),
-        Some((PaneMessage::MoveFavorite { urls, at: 0 }, Some(7)))
+        Some((PaneMessage::MoveFavorite { urls, section: None, at: 0 }, Some(7)))
     );
     let long = "x".repeat(MAX_TITLE_CHARS + 1);
     let long_url = format!("https://a.example/{}", "a".repeat(MAX_URL));
@@ -12362,7 +12455,7 @@ fn the_tabs_items_act_only_on_what_their_lists_hold() {
     assert_eq!(ui.tab_asked(&remove(&urls(&["https://x.example/"])), &[]), TabAsked::Nothing);
     assert_eq!(ui.favorites.entries().len(), 3, "nothing removed");
 
-    let move_to = |u: &[String], at| PaneMessage::MoveFavorite { urls: u.to_vec(), at };
+    let move_to = |u: &[String], at| PaneMessage::MoveFavorite { urls: u.to_vec(), section: None, at };
     assert!(ui.set_filter(Tab::Favorites, "c"));
     assert_eq!(ui.tab_asked(&move_to(&lane, 0), &[]), TabAsked::Nothing, "filtered: refused");
     assert_eq!(ui.favorites.entries()[2].len(), 2, "the lane where it was");
