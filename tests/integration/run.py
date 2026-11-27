@@ -29936,6 +29936,19 @@ def fav_shape(doc):
     return out
 
 
+def launcher_favorites(pages):
+    """A launcher-state `favorites` value: every favorite, as the Favorites
+    tab's list with no filter (`PaneFavorites`). `pages` is
+    [(url, title, detail), ...] for one-page favorites, loose."""
+    return {
+        "filter": "",
+        "items": [{"urls": [url], "section": "", "pages": [{"title": title, "detail": detail, "icon": ""}]}
+                  for url, title, detail in pages],
+        "sections": [],
+        "total": len(pages),
+    }
+
+
 def fav_urls(doc):
     """Every favorite's addresses in a version-3 file, in order, a section's
     where the section is. None when `doc` isn't version 3."""
@@ -30543,7 +30556,8 @@ def scenario_favorites():
                                     and e["detail"]["url"] == FAV_A, "the launcher's remove-favorite", after=t)
         seen["removed saved"] = logged(is_event("favorites-saved"), "favorites.toml written again", after=t)
         seen["removed state"] = logged(lambda e: e["event"] == "launcher-state" and e["detail"]["entry"] == "e7"
-                                       and e["detail"]["favorites"] == [], "the launcher sent the empty list", after=t)
+                                       and e["detail"]["favorites"] == launcher_favorites([]),
+                                       "the launcher sent the empty list", after=t)
         seen["file removed"] = read_favorites(data)
         t = time.time()
         if not (handled(st, "pane", {"type": "select", "row": "e2"}) and bar_shows(FAV_A + "#top", after=t)):
@@ -30587,7 +30601,8 @@ def scenario_favorites():
     check(f"{label}: ... the file following (no favorite after the first)", fav_shape(seen.get("file key off")) == [],
           seen.get("file key off"))
     st_ = seen.get("state") or {}
-    check(f"{label}: New's launcher is sent the list", (st_.get("detail") or {}).get("favorites") == [{"url": FAV_A, "title": "hist fava"}],
+    check(f"{label}: New's launcher is sent the list",
+          (st_.get("detail") or {}).get("favorites") == launcher_favorites([(FAV_A, "hist fava", "localhost")]),
           st_.get("detail"))
     check(f"{label}: ... with the shell for its Terminal card, and the folder it starts in, the home folder (~)",
           bool((st_.get("detail") or {}).get("shell")) and (st_.get("detail") or {}).get("folder") == "~", st_.get("detail"))
@@ -30632,7 +30647,7 @@ def scenario_favorites():
     check(f"{label}: after a relaunch the starred page shows its star pressed",
           bool(seen.get("starred")) and star_state(seen.get("raw")) == "on", star_state(seen.get("raw")))
     check(f"{label}: ... and the launcher lists it", ((seen.get("state") or {}).get("detail") or {}).get("favorites")
-          == [{"url": FAV_B, "title": "hist favb"}], seen.get("state"))
+          == launcher_favorites([(FAV_B, "hist favb", "localhost")]), seen.get("state"))
 
     # 4. A favorite edited by hand to hold credentials is refused when opened.
     data = WORK / f"favorites-cred-{time.time_ns()}"
@@ -30662,7 +30677,7 @@ def scenario_favorites():
     ev = events(log)
     t = seen.get("t")
     check(f"{label}: a favorite edited by hand to hold credentials is read (its address can be starred)",
-          ((seen.get("state") or {}).get("detail") or {}).get("favorites") == [{"url": FAV_CRED, "title": "cred"}],
+          ((seen.get("state") or {}).get("detail") or {}).get("favorites") == launcher_favorites([(FAV_CRED, "cred", "public.test")]),
           seen.get("state"))
     check(f"{label}: ... and opening it is refused as typed (credentials), with the error page in the launcher's place",
           bool(seen.get("msg")) and bool(seen.get("refused")) and bool(seen.get("error")))
@@ -30802,9 +30817,10 @@ def scenario_favorites_sections():
 
     1. "+ Section" makes a section named New Section at the top, its name
        field shown with the keyboard. "Work" typed and Return renames it.
-    2. fav1 dragged onto Work's header goes into Work; dragged to just
-       above that header it is loose again; dragged onto the header it is
-       in Work again.
+    2. fav1 dragged to just under Work's header goes into Work (from below,
+       the header's middle is already above the section); dragged to just
+       above that header it is loose again; dragged onto the header, now
+       from above, it is in Work again.
     3. A click on Work's header collapses it (fav1 stays in it, and is not
        drawn); another opens it.
     4. A second section, Quiet, stays empty. With Work collapsed, typing
@@ -30870,8 +30886,11 @@ def scenario_favorites_sections():
             pane_drag_real(o[0] + a[0], o[1] + a[1], o[0] + b[0], o[1] + b[1] + extra_y)
             return began
 
+        # Approached from below, the header's middle is already past the
+        # short line, so the drop is above the section. Just under the
+        # header is the place the rule counts as in it (an Open row's too).
         open1 = f"open-favorite {fav1}"
-        s["t_in"] = t = drag(open1, "head e1", 0.5)
+        s["t_in"] = t = drag(open1, "head e1", 1.0, 16)
         s["in"] = t and tab_sent("favorites", t, "fav1 in Work", lambda d: ([fav1], "e1") in fav_pane(d)[1])
         s["moved in"] = t and logged(is_event("favorite-moved", urls=[fav1], section="e1"), "fav1 moved into Work", after=t)
         if not s["in"]:
@@ -31074,10 +31093,24 @@ def favorites_shown(d):
 
 
 def local_day(at):
-    """A Unix time's day, local, counted from 1970-01-01, as ui::local_day
-    counts it with the system's offset."""
-    lt = time.localtime(at)
-    return (int(at) + lt.tm_gmtoff) // 86400
+    """A Unix time's day, counted from 1970-01-01, as ui::local_day:
+    (at + offset) // 86400, offset the local zone's then.
+
+    The browser is launched with clean_env, which does not pass TZ, so
+    the zone is the system's (/etc/localtime), not a TZ the runner
+    exported. With the runner in another zone the two disagree from UTC
+    midnight until that zone's local midnight."""
+    tz = os.environ.pop("TZ", None)
+    try:
+        time.tzset()
+        off = time.localtime(int(at)).tm_gmtoff
+    finally:
+        if tz is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = tz
+        time.tzset()
+    return (int(at) + off) // 86400
 
 
 def scenario_sidebar_tabs():

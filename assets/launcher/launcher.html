@@ -227,7 +227,9 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     const remove = el("button", "remove");
     remove.type = "button";
     remove.dataset.mako = `favorite-remove-${i}`;
-    remove.setAttribute("aria-label", `Remove ${name} from Favorites`);
+    // The detail is in the name: two untitled favorites can share a file
+    // name or a path ("notes.html") and still be distinct to remove.
+    remove.setAttribute("aria-label", `Remove ${name}, ${detail}, from Favorites`);
     remove.title = "Remove from Favorites";
     remove.append(icon("M6 6l12 12M18 6L6 18"));
     remove.addEventListener("click", () => send(lane ? { type: "remove-lane", urls: item.urls } : { type: "remove-favorite", url: item.urls[0] }));
