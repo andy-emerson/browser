@@ -30828,8 +30828,9 @@ def scenario_favorites_sections():
        Quiet and other. Escape restores the whole list, Work collapsed.
     5. Relaunched, the pane shows that list, and favorites.toml is version
        3 holding Quiet, Work collapsed with fav1, and other.
-    6. Work's ✕ deletes the section; fav1 stays, loose, in the list and
-       in the file."""
+    6. The pointer on Work's header shows its ✕ (hidden until hover or
+       focus, as on Open). That ✕ deletes the section; fav1 stays, loose,
+       in the list and in the file."""
     label = "favorites sections"
     u = lambda n: TABS_BASE + n  # noqa: E731
     data = WORK / f"favorites-sections-{time.time_ns()}"
@@ -30890,6 +30891,9 @@ def scenario_favorites_sections():
         # short line, so the drop is above the section. Just under the
         # header is the place the rule counts as in it (an Open row's too).
         open1 = f"open-favorite {fav1}"
+        # A favorite's row is `favorite` and its address, the name the
+        # pane keeps (a lane's row is `row` and its id).
+        drawn, other_row = f"favorite {fav1}", f"favorite {other}"
         s["t_in"] = t = drag(open1, "head e1", 1.0, 16)
         s["in"] = t and tab_sent("favorites", t, "fav1 in Work", lambda d: ([fav1], "e1") in fav_pane(d)[1])
         s["moved in"] = t and logged(is_event("favorite-moved", urls=[fav1], section="e1"), "fav1 moved into Work", after=t)
@@ -30911,7 +30915,7 @@ def scenario_favorites_sections():
                                         and ([fav1], "e1") in fav_pane(d)[1])
         s["hidden"] = s["collapsed"] and shows(lambda: pane_raw(st, f"sec hidden {time.time_ns()}"),
                                                lambda r: ((r or {}).get("head e1") or {}).get("expanded") == "false"
-                                               and ((r or {}).get(f"row {fav1}") or {}).get("visible") is not True,
+                                               and ((r or {}).get(drawn) or {}).get("visible") is not True,
                                                "Work's header collapsed, fav1 not drawn")
         if not s["hidden"]:
             return
@@ -30919,7 +30923,7 @@ def scenario_favorites_sections():
         s["expanded"] = t and tab_sent("favorites", t, "Work open", lambda d: bool(secs(d, "Work", False)))
         s["shown"] = s["expanded"] and shows(lambda: pane_raw(st, f"sec shown {time.time_ns()}"),
                                              lambda r: ((r or {}).get("head e1") or {}).get("expanded") == "true"
-                                             and ((r or {}).get(f"row {fav1}") or {}).get("visible") is True,
+                                             and ((r or {}).get(drawn) or {}).get("visible") is True,
                                              "fav1 drawn in Work")
         if not s["shown"]:
             return
@@ -30951,9 +30955,9 @@ def scenario_favorites_sections():
         s["filter drawn"] = s["filtered"] and shows(
             lambda: pane_raw(st, f"sec match {time.time_ns()}"),
             lambda r: ((r or {}).get("head e1") or {}).get("expanded") == "true"
-            and ((r or {}).get(f"row {fav1}") or {}).get("visible") is True
+            and ((r or {}).get(drawn) or {}).get("visible") is True
             and ((r or {}).get("head e2") or {}).get("visible") is not True
-            and ((r or {}).get(f"row {other}") or {}).get("visible") is not True,
+            and ((r or {}).get(other_row) or {}).get("visible") is not True,
             "only Work, expanded, with fav1")
         if not s["filter drawn"]:
             return
@@ -30996,7 +31000,13 @@ def scenario_favorites_sections():
                               lambda d: fav_pane(d)[2] == [("e2", "Quiet", False), ("e1", "Work", True)]
                               and ([fav1], "e1") in fav_pane(d)[1] and ([other], "") in fav_pane(d)[1])
         raw = r["state"] and shows(lambda: pane_raw(st, f"sec relaunch {time.time_ns()}"),
-                                   lambda raw: pane_spot(raw, "delete e1") is not None, "Work's ✕")
+                                   lambda raw: pane_spot(raw, "head e1") is not None, "Work's header")
+        # The ✕ is opacity 0 until the header is hovered or focused.
+        head = pane_spot(raw, "head e1", 0.3)
+        if head:
+            xdo("mousemove", "--window", wid, str(head[0]), str(head[1]))
+        raw = head and shows(lambda: pane_raw(st, f"sec x {time.time_ns()}"),
+                             lambda raw: pane_spot(raw, "delete e1") is not None, "Work's ✕")
         r["t"] = t = raw and pane_click(wid, raw, "delete e1")
         r["deleted"] = t and logged(lambda e: e["event"] == "pane-message" and e["detail"]["message"] == 'DeleteSection { section: "e1" }',
                                     "Work deleted", after=t)
