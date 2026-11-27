@@ -136,7 +136,8 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
 .copy { position: fixed; margin: 0; pointer-events: none; z-index: 2147483647; opacity: 0.92;
   background: var(--raised); border: 1px solid var(--raised-line); border-radius: 7px;
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.3); }
-#list.dragging .row:hover:not(.selected), #list.dragging .head:hover:not(.target) { background: transparent; }
+#list.dragging .row:hover:not(.selected), #list.dragging .head:hover:not(.target),
+#favorites-list.dragging .row:hover:not(.selected), #favorites-list.dragging .head:hover:not(.target) { background: transparent; }
 body.dragging, body.dragging * { cursor: grabbing !important; }
 /* Nothing in the pane is dragged by the engine: no image, no text. */
 * { -webkit-user-drag: none; }
@@ -151,7 +152,8 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
    "+ Section" foot under it), the History tab's a filter field above its
    list and a Clear History button in the foot (greyed when the history
    is empty; a press asks in the foot, then Clear sends clear-history),
-   and the Favorites tab's a filter field above its list (no foot). */
+   and the Favorites tab's a filter field above its list and the same
+   "+ Section" foot as Open. */
 #tabs { flex: none; display: flex; gap: 2px; margin: 8px 6px 2px; padding: 2px; border-radius: 8px; background: var(--hover); }
 #tabs button { flex: 1; min-width: 0; height: 26px; border-radius: 6px; font-size: 13px; color: var(--muted); }
 #tabs button:hover { color: var(--text); }
@@ -194,7 +196,7 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
 </div>
 <div id="favorites" class="panel" role="tabpanel" aria-labelledby="tab-favorites" hidden>
   <div class="filter"><input id="favorites-filter" type="text" maxlength="200" placeholder="Filter" aria-label="Filter favorites" autocomplete="off" spellcheck="false"></div>
-  <div id="favorites-list" class="items"></div>
+  <div id="favorites-list" class="items" role="list" aria-label="Favorites"></div>
 </div>
 <div id="foot">
   <button id="new-section" type="button" data-mako="new-section" title="New section"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Section</button>
@@ -251,9 +253,14 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
 
   // The state as drawn: Rust's last state, unless one came during a drag.
   let drawnState = { rows: [], sections: [] };
+  // The Favorites tab's last list, drawn by the same section code as Open
+  // (`favHost`, below): its items as rows, its sections beside them.
+  let favState = { items: [], sections: [], filter: "", total: 0 };
+  let favHost = null;
 
-  // The section whose name is being edited (`edit`), or null: { id, value,
-  // start, end }, the field's text and selection, kept across a redraw.
+  // The section whose name is being edited (`edit`), or null: { host, id,
+  // value, start, end }, the list it belongs to, the field's text and
+  // selection, kept across a redraw.
   let editing = null;
 
   // A drag (D178, D179) is made of the pointer's own events, not the
@@ -287,6 +294,8 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   let press = null;
   let drag = null;
   let pending = null;
+  // Which list a press or a drag belongs to (`openHost` or `favHost`).
+  let active = null;
   let seq = 0;
   // The drop last said to Rust as the one the drag shows (`preview`), as
   // JSON ("null" for none), or "" where Rust has been told nothing of the
@@ -376,6 +385,27 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     return el;
   }
 
+  // One list the section code draws and drags (`head`, `linesOf`,
+  // `drawLines`, the drag below). Open and Favorites each pass their own:
+  // which element, which rows and sections, how a row is drawn, the hint
+  // in an empty section, the ✕'s words, and whether a drag may start.
+  // Favorites sends no preview and no end-press: a preview may name only
+  // an Open drop, and end-press builds the navigator.
+  const openHost = {
+    key: "open",
+    el: () => list,
+    rows: () => drawnState.rows || [],
+    sections: () => drawnState.sections || [],
+    hint: "Drag lanes here",
+    stay: "its lanes stay",
+    previews: true,
+    endPress: true,
+    dragOff: () => false,
+    fromOpenButton: false,
+    row: (r, mark, inside) => row(r, mark, inside),
+  };
+  active = openHost;
+
   // A row is selected as the main button goes down on it, as a browser's
   // tab is chosen as it is pressed (the Human's ruling S3, 2026-11-24),
   // not at the release: on a pill, with the focus on that pill's page, so
@@ -434,7 +464,8 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // collapse and open it again, so it ends as it was, and the second click
   // begins the rename (no timer tells a click from a double-click's first: `toggle`).
   // `target` marks it as a drag's drop into it while collapsed.
-  function head(sec, target) {
+  function head(sec, target, host) {
+    host = host || openHost;
     const el = make("head");
     el.dataset.mako = "head " + sec.id;
     el.classList.toggle("collapsed", sec.collapsed);
@@ -446,24 +477,24 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     named(name, sec);
     const del = el.querySelector(".delete");
     del.dataset.mako = "delete " + sec.id;
-    del.setAttribute("aria-label", `Delete section ${shown} (its lanes stay)`);
-    del.title = "Delete section (its lanes stay)";
+    del.setAttribute("aria-label", `Delete section ${shown} (${host.stay})`);
+    del.title = `Delete section (${host.stay})`;
     button(del, { type: "delete-section", section: sec.id });
-    if (editing && editing.id === sec.id) name.replaceWith(field(sec));
+    if (editing && editing.host === host.key && editing.id === sec.id) name.replaceWith(field(sec));
     el.addEventListener("click", (e) => {
       if (e.target.closest("input")) return;
-      toggle(sec);
-      if (e.detail === 2 && e.target.closest(".name")) rename(sec.id);
+      toggle(sec, host);
+      if (e.detail === 2 && e.target.closest(".name")) rename(sec.id, host);
     });
-    el.addEventListener("pointerdown", (e) => pressed(e, { kind: "section", id: sec.id }));
+    el.addEventListener("pointerdown", (e) => pressed(e, { kind: "section", id: sec.id }, host));
     el.addEventListener("keydown", (e) => {
       if (e.target !== el) return;
       if (e.key === "Enter" || e.key === " ") {
         e.preventDefault();
-        toggle(sec);
+        toggle(sec, host);
       } else if (e.key === "F2") {
         e.preventDefault();
-        rename(sec.id);
+        rename(sec.id, host);
       }
     });
     return el;
@@ -482,10 +513,12 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // header drawn before it), and otherwise of the state drawn now, not of
   // the header clicked (`sec`), which may be one drawn before.
   const asked = new Map();
-  function toggle(sec) {
-    const now = drawnState.sections.find((s) => s.id === sec.id) || sec;
-    const collapsed = !(asked.has(sec.id) ? asked.get(sec.id) : now.collapsed);
-    asked.set(sec.id, collapsed);
+  function toggle(sec, host) {
+    host = host || openHost;
+    const key = host.key + "\n" + sec.id;
+    const now = host.sections().find((s) => s.id === sec.id) || sec;
+    const collapsed = !(asked.has(key) ? asked.get(key) : now.collapsed);
+    asked.set(key, collapsed);
     send({ type: "collapse-section", section: sec.id, collapsed });
   }
 
@@ -545,21 +578,22 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // A section not drawn yet (a state held back during a click, or during
   // a drag) is renamed once it is drawn (`asks`, taken up by `draw`).
   let asks = null;
-  function rename(id) {
-    if (!drawnState.sections.some((s) => s.id === id)) {
-      asks = id;
+  function rename(id, host) {
+    host = host || openHost;
+    if (!host.sections().some((s) => s.id === id)) {
+      asks = { host: host.key, id };
       return;
     }
     asks = null;
-    editing = { id, value: null, start: 0, end: null, shown: false };
-    redraw();
+    editing = { host: host.key, id, value: null, start: 0, end: null, shown: false };
+    redraw(host);
   }
 
   // The field, if one is drawn, given the keyboard with its text's
   // selection as it was (`keepField` keeps it, and what was typed, before
   // each redraw), and scrolled into sight the first time it is drawn.
-  function focusField() {
-    const input = editing && list.querySelector("input");
+  function focusField(host) {
+    const input = editing && host.el().querySelector("input");
     if (!input) return;
     input.focus();
     input.setSelectionRange(editing.start ?? 0, editing.end ?? input.value.length);
@@ -567,8 +601,9 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     editing.shown = true;
   }
 
-  function keepField() {
-    const input = editing && list.querySelector("input");
+  function keepField(host) {
+    if (!editing || editing.host !== host.key) return;
+    const input = host.el().querySelector("input");
     if (!input) return;
     editing.value = input.value;
     editing.start = input.selectionStart;
@@ -623,22 +658,24 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // element; the field a section is renamed in keeps it.
   let drawnLines = [];
   let redrawing = false;
-  function drawLines(lines, mark) {
-    const focus = document.activeElement && list.contains(document.activeElement) ? document.activeElement.dataset.mako : null;
-    keepField();
+  function drawLines(lines, mark, host) {
+    host = host || openHost;
+    const root = host.el();
+    const focus = document.activeElement && root.contains(document.activeElement) ? document.activeElement.dataset.mako : null;
+    keepField(host);
     redrawing = true;
-    list.replaceChildren();
+    root.replaceChildren();
     redrawing = false;
-    drawnLines = lines.map((l, i) => {
+    const els = lines.map((l, i) => {
       let el;
       if (l.kind === "head") {
-        el = head(l.sec, !!mark && mark.into === l.sec.id);
+        el = head(l.sec, !!mark && mark.into === l.sec.id, host);
         if (mark && mark.section === l.sec.id) {
           el.classList.add("placeholder");
           el.dataset.mako = "placeholder " + l.sec.id;
         }
       } else if (l.kind === "row") {
-        el = row(l.row, mark, !!l.sec);
+        el = host.row(l.row, mark, !!l.sec);
         if (mark && mark.section && l.sec && l.sec.id === mark.section) el.classList.add("ghost");
       } else if (l.kind === "gap") {
         el = document.createElement("div");
@@ -648,22 +685,26 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
         el = document.createElement("div");
         el.className = "end";
         el.dataset.mako = "end " + l.sec.id;
-        const empty = !drawnState.rows.some((r) => r.section === l.sec.id);
+        const empty = !host.rows().some((r) => r.section === l.sec.id);
         if (empty) el.classList.add("hint");
-        if (empty && lines[i - 1] && lines[i - 1].kind === "head") el.textContent = "Drag lanes here";
+        if (empty && lines[i - 1] && lines[i - 1].kind === "head") el.textContent = host.hint;
       }
-      list.appendChild(el);
+      root.appendChild(el);
       return el;
     });
-    if (editing) focusField();
+    // A drag reads the lines of the list it is in. Drawing the other list
+    // while one goes on (it doesn't: a state waits) must not replace them.
+    if (host === active || phase !== "dragging") drawnLines = els;
+    if (editing && editing.host === host.key) focusField(host);
     else if (focus) {
-      const again = [...list.querySelectorAll("[data-mako]")].find((el) => el.dataset.mako === focus);
+      const again = [...root.querySelectorAll("[data-mako]")].find((el) => el.dataset.mako === focus);
       if (again) again.focus();
     }
   }
 
-  const redraw = () => {
-    if (phase === "idle") drawLines(linesOf(drawnState.rows, drawnState.sections), null);
+  const redraw = (host) => {
+    host = host || openHost;
+    if (phase === "idle") drawLines(linesOf(host.rows(), host.sections()), null, host);
   };
 
   // D179's rule, as the copy crosses what is drawn: where the placeholder
@@ -853,7 +894,7 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // ({ gap }, where an item of the list begins), so it moves only among
   // the list's items, never into another section.
   function model(p) {
-    const lines = linesOf(drawnState.rows, drawnState.sections);
+    const lines = linesOf(active.rows(), active.sections());
     if (p.kind === "section") {
       const head = lines.findIndex((l) => l.kind === "head" && l.sec.id === p.id);
       if (head < 0) return null;
@@ -866,7 +907,7 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     if (from < 0) return null;
     const own = lines[from].row;
     const m = { kind: p.kind, id: p.id, own, homeSec: lines[from].sec };
-    if (p.kind === "row" || own.pages.length === 1) {
+    if (p.kind === "row" || own.pages.length === 1 || own.favorite) {
       m.base = lines.filter((_, i) => i !== from);
       m.home = { gap: from };
     } else {
@@ -922,7 +963,9 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // will be drawn with the page in it.
   const span = (el) => {
     const right = el.getBoundingClientRect().right - parseFloat(getComputedStyle(el).paddingRight);
-    return [el.querySelector(".grip").getBoundingClientRect().right + GAP / 2, right + GAP / 2];
+    const grip = el.querySelector(".grip");
+    const left = grip ? grip.getBoundingClientRect().right : el.getBoundingClientRect().left;
+    return [left + GAP / 2, right + GAP / 2];
   };
 
   // The drawn geometry `crossing` reads, for the copy's middle at (x, y).
@@ -946,7 +989,7 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
       const h = drawnLines[m.pos.into === "below" ? m.pos.gap + 1 : m.pos.gap - 1].getBoundingClientRect();
       return { x, y, top: box.top, bottom: box.bottom, into: m.pos.into, htop: h.top, hbottom: h.bottom, q: m.q };
     }
-    const ph = list.querySelector(".placeholder");
+    const ph = active.el().querySelector(".placeholder");
     const r = ph.classList.contains("row") ? ph : ph.closest(".row");
     const box = r.getBoundingClientRect();
     const g = { x, y, top: box.top, bottom: box.bottom, alone: m.pos.join === undefined, above: null, below: null };
@@ -984,7 +1027,7 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
         const at = starts(m.base);
         const i = at.indexOf(p.gap);
         m.pos = { gap: at[s.to === "pass-above" ? i - 1 : i + 1] };
-        drawLines(shownLines(m), markOf(m));
+        drawLines(shownLines(m), markOf(m), active);
         continue;
       }
       m.pos = s.to === "join-above" ? { join: p.gap - 1, at: s.at }
@@ -997,7 +1040,7 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
         : s.to === "new-above" ? { gap: p.join }
         : s.to === "new-below" ? { gap: p.join + 1 }
         : { join: p.join, at: p.at + (s.to === "left" ? -1 : 1) };
-      drawLines(shownLines(m), markOf(m));
+      drawLines(shownLines(m), markOf(m), active);
     }
   }
 
@@ -1005,8 +1048,12 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // button: a click, or a drag once it moves. Refused while a drop is
   // unanswered (sent); a drag still going when another press comes (its
   // release was lost) is ended first.
-  function pressed(e, what) {
-    if (e.button !== 0 || e.isPrimary === false || e.target.closest("button, input")) return;
+  function pressed(e, what, host) {
+    host = host || openHost;
+    if (e.button !== 0 || e.isPrimary === false) return;
+    const onButton = e.target.closest && e.target.closest("button, input");
+    if (onButton && !(host.fromOpenButton && e.target.closest(".open"))) return;
+    if (host.dragOff()) return;
     // Nothing of the engine's own starts from the press: no selection, and
     // no drag of anything selected (the click still comes). That keeps the
     // keyboard where it is too, so a section's name field is left here, as
@@ -1015,6 +1062,7 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     e.preventDefault();
     if (phase === "dragging") cancel();
     if (phase === "sent") return;
+    active = host;
     phase = "pressed";
     press = { ...what, x: e.clientX, y: e.clientY, pointer: e.pointerId };
   }
@@ -1030,7 +1078,8 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   function begin() {
     const m = model(press);
     const name = { row: "row", page: "pill", section: "head" }[press.kind];
-    const el = m && list.querySelector(`[data-mako="${name} ${press.id}"]`);
+    const want = `${name} ${press.id}`;
+    const el = m && [...active.el().querySelectorAll("[data-mako]")].find((n) => n.dataset.mako === want);
     if (!el) {
       phase = "idle";
       press = null;
@@ -1056,12 +1105,12 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     drag = { model: m, copy, dx: press.x - b.left, dy: press.y - b.top, w: b.width, h: tall, pointer: press.pointer };
     phase = "dragging";
     press = null;
-    preview(null);
-    list.classList.add("dragging");
+    if (active.previews) preview(null);
+    active.el().classList.add("dragging");
     document.body.classList.add("dragging");
-    drawLines(shownLines(m), markOf(m));
+    drawLines(shownLines(m), markOf(m), active);
     try {
-      list.setPointerCapture(drag.pointer);
+      active.el().setPointerCapture(drag.pointer);
     } catch (err) {
       // A pointer the engine doesn't know (a test's event): no capture.
     }
@@ -1085,30 +1134,32 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // scrolls the list a little (no timer: a pointer held still there
   // doesn't scroll).
   function moved(x, y) {
-    const l = list.getBoundingClientRect();
-    if (y < l.top + 16) list.scrollTop -= 8;
-    else if (y > l.bottom - 16) list.scrollTop += 8;
+    const root = active.el();
+    const l = root.getBoundingClientRect();
+    if (y < l.top + 16) root.scrollTop -= 8;
+    else if (y > l.bottom - 16) root.scrollTop += 8;
     const page = drag.model.kind === "page";
     const top = y - drag.dy;
     follow(page ? x : x - drag.dx + drag.w / 2, top + drag.h / 2);
     drag.out = outsidePane(x, y);
-    preview(showing(drag));
-    const place = list.querySelector(".placeholder") || list.querySelector(".target");
+    if (active.previews) preview(showing(drag));
+    const place = root.querySelector(".placeholder") || root.querySelector(".target");
     const w = page ? place.getBoundingClientRect().width : drag.w;
-    const lo = l.left + list.clientLeft;
-    const left = page ? Math.min(Math.max(x - w / 2, lo), Math.max(lo, lo + list.clientWidth - w)) : x - drag.dx;
+    const lo = l.left + root.clientLeft;
+    const left = page ? Math.min(Math.max(x - w / 2, lo), Math.max(lo, lo + root.clientWidth - w)) : x - drag.dx;
     Object.assign(drag.copy.style, { width: `${w}px`, left: `${left}px`, top: `${top}px` });
   }
 
   // The copy and the pointer's capture go; the release's click is the drag's.
   function letGo() {
     drag.copy.remove();
+    const root = active.el();
     try {
-      if (list.hasPointerCapture(drag.pointer)) list.releasePointerCapture(drag.pointer);
+      if (root.hasPointerCapture(drag.pointer)) root.releasePointerCapture(drag.pointer);
     } catch (err) {
       // Nothing captured.
     }
-    list.classList.remove("dragging");
+    root.classList.remove("dragging");
     document.body.classList.remove("dragging");
     swallowClick = true;
   }
@@ -1118,10 +1169,11 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // was, and the state that waited is drawn.
   function cancel() {
     if (phase !== "dragging") return;
+    const tell = active.endPress;
     letGo();
     drag = null;
     phase = "idle";
-    send({ type: "end-press" });
+    if (tell) send({ type: "end-press" });
     draw(pending || drawnState);
   }
 
@@ -1159,7 +1211,7 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   function showing(d) {
     if (d.out) return null;
     const t = target(d.model);
-    return (t && (pending ? inState(t, pending) : t.msg)) || null;
+    return (t && (pending ? inState(t, dragState(pending)) : t.msg)) || null;
   }
   function preview(drop) {
     const json = JSON.stringify(drop);
@@ -1202,8 +1254,8 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     // The section's rows now, less the row that moves (a row dragged, or
     // a page alone in its row); a page out of a row of several leaves its
     // row where it is, so it counts.
-    const moves = m.kind === "row" || m.own.pages.length === 1;
-    const rowsOf = (sec) => drawnState.rows.filter((r) => r.section === sec.id && !(moves && r.id === m.own.id)).map((r) => r.id);
+    const moves = m.kind === "row" || m.own.pages.length === 1 || m.own.favorite;
+    const rowsOf = (sec) => active.rows().filter((r) => r.section === sec.id && !(moves && r.id === m.own.id)).map((r) => r.id);
     if (p.into) {
       sec = intoOf(m);
       const of = rowsOf(sec);
@@ -1224,7 +1276,8 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
         at = above ? of.indexOf(above) + 1 : below ? of.indexOf(below) : of.length;
       }
     }
-    const msg = m.kind === "row" ? { type: "move-to", row: m.id } : { type: "move-out-to", page: m.id };
+    const msg = m.own.favorite ? { type: "move-favorite", urls: m.own.urls }
+      : m.kind === "row" ? { type: "move-to", row: m.id } : { type: "move-out-to", page: m.id };
     if (sec) msg.section = sec.id;
     msg.at = at;
     return { msg, into: sec ? sec.id : "", above, below };
@@ -1243,7 +1296,24 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // anything: the page or row dragged, the row joined or the section
   // dropped into, gone; every neighbour gone; the row joined full now; or
   // the drop would leave the rows now as they are.
+  // A favorite's drop is placed as a row's (`move-to`), then named back as
+  // `move-favorite`. The rows it is said in are that list's (`dragState`).
+  function favId(urls) { return urls.join("\n"); }
+  function dragState(state) {
+    if (!state || !active || active.key !== "favorites") return state;
+    const f = state.favorites || { items: [], sections: [] };
+    return { rows: favRows(f.items), sections: f.sections || [] };
+  }
   function inState(t, state) {
+    if (t.msg.type === "move-favorite") {
+      const mapped = { ...t, msg: { type: "move-to", row: favId(t.msg.urls), at: t.msg.at } };
+      if (t.msg.section) mapped.msg.section = t.msg.section;
+      const m = inState(mapped, state);
+      if (!m) return null;
+      const out = { type: "move-favorite", urls: t.msg.urls, at: m.at };
+      if (m.section) out.section = m.section;
+      return out;
+    }
     const m = said(t, state);
     if (!m) return null;
     const rows = state.rows;
@@ -1314,7 +1384,7 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     const outside = outsidePane(x, y);
     const m = drag.model;
     const t = outside ? null : target(m);
-    const msg = t && (pending ? inState(t, pending) : t.msg);
+    const msg = t && (pending ? inState(t, dragState(pending)) : t.msg);
     if (!msg) {
       cancel();
       return;
@@ -1323,8 +1393,8 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     drag = null;
     pending = null;
     phase = "sent";
-    drawLines(m.pos.into ? dropped(m) : shownLines(m), null);
-    list.setAttribute("aria-busy", "true");
+    drawLines(m.pos.into ? dropped(m) : shownLines(m), null, active);
+    active.el().setAttribute("aria-busy", "true");
     seq += 1;
     send({ ...msg, seq });
   }
@@ -1464,7 +1534,7 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // (`ended`, `endedByRust`).
   let held = false;
   function flush() {
-    if (pending && !held && !favBusy(pending) && (phase === "idle" || (phase === "sent" && pending.handled >= seq))) draw(pending);
+    if (pending && !held && (phase === "idle" || (phase === "sent" && pending.handled >= seq))) draw(pending);
   }
   window.addEventListener("click", () => flush(), true);
   window.addEventListener("pointermove", (e) => {
@@ -1506,12 +1576,26 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   const clearAsk = document.getElementById("clear-history-ask");
   const filters = { history: document.getElementById("history-filter"), favorites: document.getElementById("favorites-filter") };
   const boxes = { history: document.getElementById("history-list"), favorites: document.getElementById("favorites-list") };
+  // Favorites, drawn and dragged by the Open list's section code.
+  favHost = {
+    key: "favorites",
+    el: () => boxes.favorites,
+    rows: () => favRows(favState.items),
+    sections: () => favState.sections || [],
+    hint: "Drag favorites here",
+    stay: "its favorites stay",
+    previews: false,
+    endPress: false,
+    dragOff: () => !!(filters.favorites.value || "").trim(),
+    fromOpenButton: true,
+    row: (r, mark, inside) => favLine(r, mark, inside),
+  };
   let shownTab = "open";
   let askedTab = null;
   let confirming = false;
-  // The foot: "+ Section" on Open, Clear History on History (and, while a
-  // clear is being asked, the question in its place), nothing on Favorites.
-  // Leaving History puts the question away.
+  // The foot: "+ Section" on Open and on Favorites, Clear History on
+  // History (and, while a clear is being asked, the question in its
+  // place). Leaving History puts the question away.
   function setConfirm(on) {
     confirming = on;
     clearBtn.hidden = on;
@@ -1527,8 +1611,8 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
       tabButtons[t].tabIndex = on ? 0 : -1;
       panels[t].hidden = !on;
     }
-    foot.hidden = shownTab === "favorites";
-    newSection.hidden = shownTab !== "open";
+    foot.hidden = false;
+    newSection.hidden = shownTab === "history";
     clearRow.hidden = shownTab !== "history";
     if (left && shownTab !== "history") setConfirm(false);
   }
@@ -1600,8 +1684,7 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // shown): the pills are one button, which opens
   // the item as a new lane (`open`, the message), named by what it opens;
   // the ✕ after them removes it (`remove`), named by what it removes. A
-  // favorite's row is pressed to drag it (`favPressed`), unless its list
-  // is filtered.
+  // favorite's row is dragged by the same rules as an Open row (`favLine`).
   function item(kind, key, pages, open, remove, removeName) {
     const el = make("row");
     el.querySelector(".grip").remove();
@@ -1625,7 +1708,34 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     x.setAttribute("aria-label", removeName);
     button(x, remove);
     el.append(go, x);
-    if (kind === "favorite") go.addEventListener("pointerdown", (e) => favPressed(e, el, open.urls));
+    return el;
+  }
+
+  // A favorite as a row of its list (`host.row`): the same line a lane is,
+  // indented in a section, dragged by its open button (not its ✕) unless
+  // a filter is set. Its data-mako is `row` plus its id, as a lane's is,
+  // so the one drag finds it.
+  function favRows(items) {
+    return (items || []).map((fv) => ({
+      id: favId(fv.urls),
+      urls: fv.urls,
+      section: fv.section || "",
+      pages: fv.pages,
+      selected: false,
+      favorite: true,
+    }));
+  }
+  function favLine(r, mark, inside) {
+    const what = r.pages.map((p) => p.title).join(", ");
+    const el = item("favorite", r.urls.join(" "), r.pages, { type: "open-favorite", urls: r.urls },
+      { type: "remove-favorite", urls: r.urls }, `Remove ${what} from Favorites`);
+    el.dataset.mako = "row " + r.id;
+    el.classList.toggle("in", inside);
+    el.querySelector(".open").addEventListener("pointerdown", (e) => pressed(e, { kind: "row", id: r.id }, favHost));
+    if (mark && mark.row === r.id) {
+      el.classList.add("placeholder");
+      el.dataset.mako = "placeholder " + r.id;
+    }
     return el;
   }
 
@@ -1686,139 +1796,25 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     clearBtn.disabled = !h.total;
   }
 
-  // The Favorites tab's list, in the user's order, or a line saying there
-  // is nothing.
-  let favList = null;
+  // The Favorites tab's list, in the user's order, with its sections, by
+  // the same lines as Open (`linesOf`, `drawLines`). Rust already leaves
+  // out a section with no match and sends the rest open while a filter
+  // is set; dragging is off then (`favHost.dragOff`). Nothing drawn, and
+  // no section either, is a line saying so.
   function drawFavorites(f) {
     if (!f) return;
-    if (document.activeElement !== filters.favorites) filters.favorites.value = f.filter;
-    redrawn(boxes.favorites, () => {
-      favList = document.createElement("div");
-      favList.setAttribute("role", "list");
-      favList.setAttribute("aria-label", "Favorites");
-      f.items.forEach((fv) => {
-        const what = fv.pages.map((p) => p.title).join(", ");
-        favList.appendChild(item("favorite", fv.urls.join(" "), fv.pages, { type: "open-favorite", urls: fv.urls },
-          { type: "remove-favorite", urls: fv.urls }, `Remove ${what} from Favorites`));
-      });
-      boxes.favorites.appendChild(favList);
-      if (!f.items.length) empty(boxes.favorites, f.total ? "No favorites match" : "No favorites yet");
-    });
-  }
-
-  // A favorite's drag (M6 T36: reordered by dragging, the sidebar's drag
-  // rules where they fit, D185): a press on a favorite's row and a move
-  // past THRESHOLD begin it, the release ends it. The row's copy follows
-  // the pointer up and down, and its place is a placeholder that moves
-  // through the list as the copy's middle passes a neighbour's, by the
-  // rule a section's drag passes whole items (`crossing`, with `item`):
-  // BAND past the midpoint, so a still pointer never moves it twice. The
-  // release sends `move-favorite` with the place it shows, numbered, and
-  // the list stays as shown until Rust's answer to it; released where it
-  // started, or outside the pane, nothing is sent and the list is put
-  // back, as is it on Escape, a cancelled pointer or a lost capture. A
-  // filtered list isn't dragged: its places aren't the list's. `fav` is
-  // null, or { phase: "pressed" | "dragging" | "sent", ... }.
-  let fav = null;
-  function favPressed(e, el, urls) {
-    if (e.button !== 0 || e.isPrimary === false || filters.favorites.value.trim()) return;
-    if (fav && fav.phase === "sent") return;
-    fav = { phase: "pressed", el, urls, x: e.clientX, y: e.clientY, pointer: e.pointerId };
-  }
-  function favBegin() {
-    const b = fav.el.getBoundingClientRect();
-    const copy = fav.el.cloneNode(true);
-    copy.classList.add("copy");
-    copy.setAttribute("aria-hidden", "true");
-    for (const inner of copy.querySelectorAll("[data-mako]")) delete inner.dataset.mako;
-    copy.dataset.mako = "copy " + fav.el.dataset.mako;
-    Object.assign(copy.style, { width: `${b.width}px`, height: `${b.height}px`, left: `${b.left}px`, top: `${b.top}px` });
-    document.body.appendChild(copy);
-    fav.from = [...favList.children].indexOf(fav.el);
-    fav.el.classList.add("placeholder");
-    Object.assign(fav, { phase: "dragging", copy, dy: fav.y - b.top, h: b.height });
-    document.body.classList.add("dragging");
-    try {
-      boxes.favorites.setPointerCapture(fav.pointer);
-    } catch (err) {
-      // A pointer the engine doesn't know (a test's event): no capture.
+    favState = f;
+    if (document.activeElement !== filters.favorites) filters.favorites.value = f.filter || "";
+    if (phase === "dragging" && active === favHost) return;
+    drawLines(linesOf(favRows(f.items), f.sections || []), null, favHost);
+    if (!(f.items && f.items.length) && !(f.sections && f.sections.length)) {
+      empty(boxes.favorites, f.total ? "No favorites match" : "No favorites yet");
     }
   }
-  function favMoved(x, y) {
-    const box = boxes.favorites.getBoundingClientRect();
-    if (y < box.top + 16) boxes.favorites.scrollTop -= 8;
-    else if (y > box.bottom - 16) boxes.favorites.scrollTop += 8;
-    const top = y - fav.dy;
-    fav.copy.style.top = `${top}px`;
-    const mid = top + fav.h / 2;
-    for (let n = 0; n < 12; n++) {
-      const ph = fav.el;
-      const r = ph.getBoundingClientRect();
-      const prev = ph.previousElementSibling;
-      const next = ph.nextElementSibling;
-      const h = (el) => (el ? { h: el.getBoundingClientRect().height } : null);
-      const s = crossing({ item: true, x, y: mid, top: r.top, bottom: r.bottom, above: h(prev), below: h(next) });
-      if (!s) return;
-      if (s.to === "pass-above") prev.before(ph);
-      else next.after(ph);
-    }
-  }
-  function favLetGo() {
-    fav.copy.remove();
-    try {
-      if (boxes.favorites.hasPointerCapture(fav.pointer)) boxes.favorites.releasePointerCapture(fav.pointer);
-    } catch (err) {
-      // Nothing captured.
-    }
-    document.body.classList.remove("dragging");
-    swallowClick = true;
-  }
-  function favCancel() {
-    if (!fav) return;
-    const dragging = fav.phase === "dragging";
-    if (dragging) favLetGo();
-    fav = null;
-    if (dragging) draw(pending || drawnState);
-  }
-  function favRelease(x, y) {
-    const at = [...favList.children].indexOf(fav.el);
-    if (outsidePane(x, y) || at === fav.from) {
-      favCancel();
-      return;
-    }
-    favLetGo();
-    fav.el.classList.remove("placeholder");
-    fav.phase = "sent";
-    boxes.favorites.setAttribute("aria-busy", "true");
-    seq += 1;
-    send({ type: "move-favorite", urls: fav.urls, at, seq });
-  }
-  const favBusy = (state) => !!fav && (fav.phase === "dragging" || (fav.phase === "sent" && !(state.handled >= seq)));
-  window.addEventListener("pointermove", (e) => {
-    if (!fav || e.pointerId !== fav.pointer) return;
-    if (!(e.buttons & 1)) {
-      favCancel();
-    } else if (fav.phase === "pressed" && (Math.abs(e.clientX - fav.x) > THRESHOLD || Math.abs(e.clientY - fav.y) > THRESHOLD)) {
-      favBegin();
-      favMoved(e.clientX, e.clientY);
-    } else if (fav.phase === "dragging") {
-      favMoved(e.clientX, e.clientY);
-    }
+  boxes.favorites.addEventListener("lostpointercapture", () => {
+    forget();
+    cancel();
   });
-  window.addEventListener("pointerup", (e) => {
-    if (!fav || e.pointerId !== fav.pointer) return;
-    if (fav.phase === "dragging") favRelease(e.clientX, e.clientY);
-    else if (fav.phase === "pressed") fav = null;
-  });
-  window.addEventListener("pointercancel", () => { if (fav && fav.phase !== "sent") favCancel(); });
-  boxes.favorites.addEventListener("lostpointercapture", () => { if (fav && fav.phase === "dragging") favCancel(); });
-  window.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && fav && fav.phase === "dragging") {
-      e.preventDefault();
-      e.stopPropagation();
-      favCancel();
-    }
-  }, true);
 
   // "+ Section": Rust makes the section and then asks for its name to be
   // edited (`window.mako.edit`).
@@ -1864,23 +1860,26 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     drawnState = { sections: [], ...state };
     pending = null;
     if (phase === "sent") phase = "idle";
-    if (fav && fav.phase === "sent") fav = null;
     list.removeAttribute("aria-busy");
     boxes.favorites.removeAttribute("aria-busy");
     if (askedTab && state.handled >= askedTab.seq) askedTab = null;
     if (!askedTab) showTab(state.tab);
-    drawHistory(state.history);
-    drawFavorites(state.favorites);
-    if (editing && !drawnState.sections.some((s) => s.id === editing.id)) editing = null;
-    if (asks && drawnState.sections.some((s) => s.id === asks)) {
-      editing = { id: asks, value: null, start: 0, end: null, shown: false };
+    if (state.favorites) favState = state.favorites;
+    const hostOf = (key) => (key === "favorites" ? favHost : openHost);
+    if (editing && !hostOf(editing.host).sections().some((s) => s.id === editing.id)) editing = null;
+    if (asks && hostOf(asks.host).sections().some((s) => s.id === asks.id)) {
+      editing = { host: asks.host, id: asks.id, value: null, start: 0, end: null, shown: false };
       asks = null;
     }
-    for (const [id, collapsed] of asked) {
-      const now = drawnState.sections.find((s) => s.id === id);
-      if (!now || now.collapsed === collapsed) asked.delete(id);
+    for (const [key, collapsed] of asked) {
+      const nl = key.indexOf("\n");
+      const host = hostOf(key.slice(0, nl));
+      const now = host.sections().find((s) => s.id === key.slice(nl + 1));
+      if (!now || now.collapsed === collapsed) asked.delete(key);
     }
-    drawLines(linesOf(drawnState.rows, drawnState.sections), null);
+    drawHistory(state.history);
+    drawFavorites(state.favorites);
+    drawLines(linesOf(drawnState.rows, drawnState.sections), null, openHost);
     notice.textContent = state.notice;
     notice.hidden = !state.notice;
   }
@@ -1898,15 +1897,16 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
         draw(state);
         return;
       }
-      if (phase === "dragging" || held || (phase === "sent" && !(state.handled >= seq)) || favBusy(state)) pending = state;
+      if (phase === "dragging" || held || (phase === "sent" && !(state.handled >= seq))) pending = state;
       else draw(state);
-      // The drop shown, said in the rows Rust has now.
-      if (phase === "dragging") preview(showing(drag));
+      // The drop shown, said in the rows Rust has now. A Favorites drag
+      // sends none: a preview may name only an Open drop.
+      if (phase === "dragging" && active.previews) preview(showing(drag));
     },
     // Rust's word that section `id` is new (`main.md`): its name is
     // edited at once, selected, so typing replaces it.
     edit(id) {
-      rename(id);
+      rename(id, shownTab === "favorites" ? favHost : openHost);
     },
     // Rust's Show History or Show Favorites (`main.md`): the tab is shown
     // and its filter given the keyboard, its text selected, so typing
