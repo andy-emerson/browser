@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """One coding task in a fresh worktree: edit, check, commit, push, summarize.
 
-A run that hits --max-turns without committing reports status turn-cap and keeps
-that worktree and local branch. --resume-worktree continues it.
+A run that hits --max-turns or this script's timeout without committing reports
+status turn-cap or timeout and keeps that worktree and local branch.
+--resume-worktree continues it. Resume compares HEAD to the base commit recorded
+when the worktree was created, so a later move of origin/<base> is not a commit.
 
 Known limits:
 - After the editor's process group is killed, a grandchild that started its
@@ -37,8 +39,10 @@ TEST_RESULT = re.compile(r"test result:.*?(\d+) passed; (\d+) failed; (\d+) igno
 FAIL_KEYS = ("FAILED", "panicked", "error")
 GROK_WORD = re.compile(r"\bgrok\b", re.IGNORECASE)
 # Endings that leave no commit. The worktree and branch this run created are removed.
-# turn-cap is absent on purpose: --max-turns keeps the worktree and local branch.
-DISCARD = {"dry-run", "checks-failed", "scope-violation", "no-changes", "timeout", "grok-error"}
+# turn-cap and timeout are absent on purpose: those keep the worktree and local branch.
+DISCARD = {"dry-run", "checks-failed", "scope-violation", "no-changes", "grok-error"}
+# SHA of the base commit this worktree was created from, inside its git dir.
+BASE_FILE = "grokjob-base"
 # Live editor process, so a signal can kill its group and keep its output.
 ACTIVE = {"proc": None, "partial": ""}
 
@@ -220,6 +224,33 @@ def loop_name(branch):
     return encoded_name(branch)
 
 
+def worktree_git_dir(wt):
+    raw = must(["git", "rev-parse", "--absolute-git-dir"], wt).stdout.strip()
+    return Path(raw)
+
+
+def write_base(wt, sha):
+    (worktree_git_dir(wt) / BASE_FILE).write_text(sha + "\n")
+
+
+def read_base(wt, base):
+    """Base commit this worktree started from, not the moving origin/<base>."""
+    path = worktree_git_dir(wt) / BASE_FILE
+    if path.is_file():
+        sha = path.read_text().strip()
+        if sha:
+            return sha
+    proc = run(["git", "merge-base", "HEAD", f"origin/{base}"], wt)
+    if proc.returncode == 0 and proc.stdout.strip():
+        sha = proc.stdout.strip()
+        write_base(wt, sha)
+        return sha
+    parsed = run(["git", "rev-parse", f"origin/{base}"], wt)
+    if parsed.returncode == 0 and parsed.stdout.strip():
+        return parsed.stdout.strip()
+    raise Fail("error", [f"cannot resolve base {base}"])
+
+
 def setup_worktree(repo, base, branch):
     """Fetch origin. Fresh worktree at .loop/wt-<encoded-branch>, from origin/<base>."""
     canonical_branch(repo, branch)
@@ -239,11 +270,12 @@ def setup_worktree(repo, base, branch):
         raise Fail("branch-exists", [f"{branch} exists ({', '.join(where)})"])
     run(["git", "worktree", "prune"], repo)
     must(["git", "worktree", "add", "-b", branch, str(wt), f"origin/{base}"], repo)
+    write_base(wt, must(["git", "rev-parse", "HEAD"], wt).stdout.strip())
     return name, loop, wt
 
 
-def adopt_worktree(repo, wt, branch):
-    """Reuse a worktree kept after a turn cap. Never creates or removes it."""
+def adopt_worktree(repo, wt, branch, base):
+    """Reuse a worktree kept after a turn cap or timeout. Never creates or removes it."""
     canonical_branch(repo, branch)
     name = loop_name(branch)
     loop = repo / ".loop"
@@ -259,17 +291,29 @@ def adopt_worktree(repo, wt, branch):
         held = ref[len("refs/heads/"):] if ref and ref.startswith("refs/heads/") else (ref or "a detached HEAD")
         raise Fail("error", [f"{wt} is on {held}, not {branch}"])
     loop.mkdir(parents=True, exist_ok=True)
+    # Pin the base before fetch. A missing file uses merge-base with the local
+    # origin/<base>, which is still the commit this worktree was created from.
+    if wt.exists() and not (worktree_git_dir(wt) / BASE_FILE).is_file():
+        proc = run(["git", "merge-base", "HEAD", f"origin/{base}"], wt)
+        if proc.returncode == 0 and proc.stdout.strip():
+            write_base(wt, proc.stdout.strip())
     must(["git", "fetch", "origin"], repo)
     return name, loop, wt
 
 
 def tip_differs(repo, wt, branch, base):
-    """True when the branch or worktree HEAD is not origin/<base> (Grok committed)."""
+    """True when the branch or worktree HEAD is not the recorded base (Grok committed)."""
     where = wt if wt is not None and wt.exists() else repo
-    base_proc = run(["git", "rev-parse", f"origin/{base}"], where)
-    if base_proc.returncode != 0:
-        return ref_exists(repo, f"refs/heads/{branch}")
-    base_sha = base_proc.stdout.strip()
+    if wt is not None and wt.exists():
+        try:
+            base_sha = read_base(wt, base)
+        except Fail:
+            return ref_exists(repo, f"refs/heads/{branch}")
+    else:
+        base_proc = run(["git", "rev-parse", f"origin/{base}"], where)
+        if base_proc.returncode != 0:
+            return ref_exists(repo, f"refs/heads/{branch}")
+        base_sha = base_proc.stdout.strip()
     tips = []
     branch_proc = run(["git", "rev-parse", branch], repo)
     if branch_proc.returncode == 0:
@@ -336,7 +380,7 @@ def stop_if_turn_cap(data, repo, wt, branch, base):
         return
     if tip_differs(repo, wt, branch, base):
         raise Fail("grok-committed", [
-            f"HEAD of {branch} differs from origin/{base}; keeping the branch and worktree"])
+            f"HEAD of {branch} differs from the recorded base; keeping the branch and worktree"])
     raise Fail("turn-cap", [
         "grok hit --max-turns (max_turns_reached / stopReason max_turn_requests); committed nothing"])
 
@@ -469,10 +513,10 @@ def stage(wt, files):
 def commit_and_push(wt, loop, name, branch, base, files, msg_file, identity, state):
     # Names and emails come from the environment, never from git config.
     head = must(["git", "rev-parse", "HEAD"], wt).stdout.strip()
-    base_sha = must(["git", "rev-parse", f"origin/{base}"], wt).stdout.strip()
+    base_sha = read_base(wt, base)
     current = must(["git", "rev-parse", "--abbrev-ref", "HEAD"], wt).stdout.strip()
     if head != base_sha or current != branch:
-        raise Fail("grok-committed", [f"HEAD {head}", f"origin/{base} {base_sha}", f"branch {current}"])
+        raise Fail("grok-committed", [f"HEAD {head}", f"base {base_sha}", f"branch {current}"])
     author, committer = IDENTITIES[identity]
     env = os.environ.copy()
     env.update(GIT_AUTHOR_NAME=author[0], GIT_AUTHOR_EMAIL=author[1],
@@ -494,9 +538,9 @@ def commit_and_push(wt, loop, name, branch, base, files, msg_file, identity, sta
     if emails != [author[1], committer[1]]:
         got = (emails + ["", ""])[:2]
         raise Fail("identity-wrong", [f"author {got[0]}", f"committer {got[1]}"])
-    rev = [line for line in must(["git", "rev-list", f"origin/{base}..{branch}"], wt).stdout.splitlines() if line]
+    rev = [line for line in must(["git", "rev-list", f"{base_sha}..{branch}"], wt).stdout.splitlines() if line]
     if len(rev) != 1:
-        raise Fail("grok-committed", [f"{len(rev)} commits on origin/{base}..{branch}"])
+        raise Fail("grok-committed", [f"{len(rev)} commits on {base_sha}..{branch}"])
     proc = run(["git", "push", "-u", "origin", branch], wt)
     if proc.returncode != 0:
         raise Fail("error", (proc.stderr or proc.stdout or "push failed").strip().splitlines()[-40:])
@@ -542,7 +586,7 @@ def main(argv=None):
         if mentions_grok(args.message):
             raise Fail("message-mentions-grok", ["message contains grok"])
         if args.resume_worktree is not None:
-            name, loop, wt = adopt_worktree(repo, args.resume_worktree, args.branch)
+            name, loop, wt = adopt_worktree(repo, args.resume_worktree, args.branch, args.base)
         else:
             name, loop, wt = setup_worktree(repo, args.base, args.branch)
             created = True
@@ -576,11 +620,11 @@ def main(argv=None):
                     # A clean tree is no-changes only when HEAD and the branch are still ours.
                     # Grok's own commit leaves no porcelain, and no-changes would delete that branch.
                     head = must(["git", "rev-parse", "HEAD"], wt).stdout.strip()
-                    base_sha = must(["git", "rev-parse", f"origin/{args.base}"], wt).stdout.strip()
+                    base_sha = read_base(wt, args.base)
                     current = must(["git", "rev-parse", "--abbrev-ref", "HEAD"], wt).stdout.strip()
                     if head != base_sha or current != args.branch:
                         raise Fail("grok-committed",
-                                   [f"HEAD {head}", f"origin/{args.base} {base_sha}", f"branch {current}"])
+                                   [f"HEAD {head}", f"base {base_sha}", f"branch {current}"])
                     if not files:
                         raise Fail("no-changes", ["no changes to commit"])
                     commit_and_push(wt, loop, name, args.branch, args.base, files, args.message,
@@ -598,7 +642,7 @@ def main(argv=None):
         code = 0 if state["status"] in ("committed", "dry-run") else 1
     except Fail as exc:
         state["status"], state["failures"] = exc.status, exc.failures
-        if exc.status == "turn-cap" and wt is not None:
+        if exc.status in ("turn-cap", "timeout") and wt is not None:
             state["worktree"] = str(wt.resolve())
             state["branch"] = args.branch
         if exc.status in ("grok-error", "timeout", "turn-cap"):
@@ -613,7 +657,7 @@ def main(argv=None):
         if tip_differs(repo, wt, args.branch, args.base):
             state["status"] = "grok-committed"
             state["failures"] = list(state["failures"]) + [
-                f"HEAD of {args.branch} differs from origin/{args.base}; keeping the branch and worktree"]
+                f"HEAD of {args.branch} differs from the recorded base; keeping the branch and worktree"]
         else:
             try:
                 discard_created(repo, wt, args.branch)
