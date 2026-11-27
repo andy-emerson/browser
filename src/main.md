@@ -1969,11 +1969,14 @@ keyboard in the pane, as a press there gave it (`apply_for`, with
 in, a header renamed or collapsed keeps it for the next key (Enter, F2),
 and given to the selected page it would end the field at once. A
 section's drop (`move-section`) gives it to the page, as a row's does.
-On the Favorites tab the same messages act on the favorites' sections
-(`ui::Ui::favorites_section`, `Favorites::new_section`), and a change
-there is saved with the list (`favorites_changed`). An id that list
-doesn't hold changes nothing. The Open list is what they act on for
-every other tab.
+Each section message names its list (`open` or `favorites`). Main acts
+on that list, whichever tab is shown, so a rename that arrives after the
+tab changed still names the list it was typed on. The Favorites list's
+are `ui::Ui::favorites_section` and `Favorites::new_section`, and a
+change there is saved with the list (`favorites_changed`). An id the
+named list doesn't hold changes nothing. A new Favorites section clears
+the Favorites filter first, so the empty section is in the list the pane
+is sent and its name can be typed.
 
 ```rust
 const NEW_SECTION: &str = "New Section";
@@ -2046,45 +2049,74 @@ impl Browser {
                 }
                 return;
             }
-            section @ PaneMessage::MoveSection { .. } if self.ui.rows.tab() == ui::Tab::Favorites => {
-                if self.ui.favorites_section(&section) {
-                    return self.favorites_changed();
-                }
-                self.answer(ended);
-                return;
-            }
             drop @ (PaneMessage::Move { .. }
             | PaneMessage::MovePage { .. }
             | PaneMessage::MoveOut { .. }
             | PaneMessage::MoveTo { .. }
-            | PaneMessage::MoveOutTo { .. }
-            | PaneMessage::MoveSection { .. }) => self.ui.rows.apply_drop(&drop),
+            | PaneMessage::MoveOutTo { .. }) => self.ui.rows.apply_drop(&drop),
             PaneMessage::Preview { .. } | PaneMessage::EndPress {} => unreachable!("handled before the match"),
             PaneMessage::Close { page } => self.ui.rows.close(&page),
-            PaneMessage::NewSection {} if self.ui.rows.tab() == ui::Tab::Favorites => {
-                let id = self.ui.favorites.new_section(0, NEW_SECTION);
-                self.favorites_changed();
-                let _ = self.pane.evaluate_script(&format!("window.mako && window.mako.edit({});", serde_json::json!(id)));
-                return;
-            }
-            PaneMessage::NewSection {} => {
-                let id = self.ui.rows.new_section(0, NEW_SECTION);
-                self.apply_for(false);
-                let _ = self.pane.evaluate_script(&format!("window.mako && window.mako.edit({});", serde_json::json!(id)));
-                return;
-            }
-            fav @ (PaneMessage::RenameSection { .. } | PaneMessage::DeleteSection { .. } | PaneMessage::CollapseSection { .. })
-                if self.ui.rows.tab() == ui::Tab::Favorites =>
-            {
-                if self.ui.favorites_section(&fav) {
-                    return self.favorites_changed();
+            PaneMessage::NewSection { list } => {
+                let (id, which) = match list {
+                    ui::SectionList::Favorites => {
+                        self.ui.set_filter(ui::Tab::Favorites, "");
+                        (self.ui.favorites.new_section(0, NEW_SECTION), "favorites")
+                    }
+                    ui::SectionList::Open => (self.ui.rows.new_section(0, NEW_SECTION), "open"),
+                };
+                if list == ui::SectionList::Favorites {
+                    self.favorites_changed();
+                } else {
+                    self.apply_for(false);
                 }
-                self.answer(ended);
+                let _ = self.pane.evaluate_script(&format!(
+                    "window.mako && window.mako.edit({}, {});",
+                    serde_json::json!(id),
+                    serde_json::json!(which)
+                ));
                 return;
             }
-            PaneMessage::RenameSection { section, name } => self.ui.rows.rename_section(&section, &name),
-            PaneMessage::DeleteSection { section } => self.ui.rows.delete_section(&section),
-            PaneMessage::CollapseSection { section, collapsed } => self.ui.rows.set_collapsed(&section, collapsed),
+            PaneMessage::MoveSection { list, section, at } => match list {
+                ui::SectionList::Favorites => {
+                    let message = PaneMessage::MoveSection { list, section, at };
+                    if self.ui.favorites_section(&message) {
+                        return self.favorites_changed();
+                    }
+                    self.answer(ended);
+                    return;
+                }
+                ui::SectionList::Open => self.ui.rows.move_section(&section, at),
+            },
+            PaneMessage::RenameSection { list, section, name } => match list {
+                ui::SectionList::Favorites => {
+                    if self.ui.favorites.rename_section(&section, &name) {
+                        return self.favorites_changed();
+                    }
+                    self.answer(ended);
+                    return;
+                }
+                ui::SectionList::Open => self.ui.rows.rename_section(&section, &name),
+            },
+            PaneMessage::DeleteSection { list, section } => match list {
+                ui::SectionList::Favorites => {
+                    if self.ui.favorites.delete_section(&section) {
+                        return self.favorites_changed();
+                    }
+                    self.answer(ended);
+                    return;
+                }
+                ui::SectionList::Open => self.ui.rows.delete_section(&section),
+            },
+            PaneMessage::CollapseSection { list, section, collapsed } => match list {
+                ui::SectionList::Favorites => {
+                    if self.ui.favorites.set_collapsed(&section, collapsed) {
+                        return self.favorites_changed();
+                    }
+                    self.answer(ended);
+                    return;
+                }
+                ui::SectionList::Open => self.ui.rows.set_collapsed(&section, collapsed),
+            },
             tabs @ (PaneMessage::ShowTab { .. }
             | PaneMessage::Filter { .. }
             | PaneMessage::MoreHistory {}
@@ -5696,7 +5728,7 @@ impl Browser {
 
 ## The favorites
 
-The favorites (M6 T16, `ui.md`, "The favorites") change in four places:
+The favorites (M6 T16, `ui.md`, "The favorites") change in five places:
 the star, its menu item and its key (`toggle_favorite`); Add Lane to
 Favorites (`toggle_lane_favorite`); a launcher's remove control
 (`handle_launcher`, above); and the pane's Favorites tab, which removes

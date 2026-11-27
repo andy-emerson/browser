@@ -51,8 +51,8 @@ what it means:
    keys (`settings_size`, `closes_settings`).
 10. **The favorites** are `favorites.toml`, the pages the user starred
    with the bar's star and the lanes starred whole, in named sections or
-   loose, which the pane's Favorites tab lists, and the launcher its
-   one-page ones in that order (`Favorites`, `FavoritesFile`, M6 T16, T36);
+   loose, which the pane's Favorites tab lists, and the launcher every
+   favorite in that order (`Favorites`, `FavoritesFile`, M6 T16, T36);
    **the pane's History and Favorites tabs** are what those two tabs show
    and how their lists are filtered, paged and sent (`history_pane`,
    `favorites_pane`, M6 T36).
@@ -1174,7 +1174,8 @@ impl Navigator {
             PaneMessage::MoveOut { page, to } => self.move_out(page, *to),
             PaneMessage::MoveTo { row, section, at } => self.move_row_to(row, section.as_deref(), *at),
             PaneMessage::MoveOutTo { page, section, at } => self.move_out_to(page, section.as_deref(), *at),
-            PaneMessage::MoveSection { section, at } => self.move_section(section, *at),
+            PaneMessage::MoveSection { list: SectionList::Open, section, at } => self.move_section(section, *at),
+            PaneMessage::MoveSection { .. } => false,
             _ => false,
         }
     }
@@ -1298,49 +1299,88 @@ place, as loose rows, in its order: deleting a section closes nothing,
 and the selection, the focus and each row's split stay. `move_section`
 puts a section at place `to` of the list's items after the move, clamped
 to the last place, with its rows. Each reports false for an id that isn't
-a section's.
+a section's. It answers true whenever the section is there, including a
+move to the place it already occupies.
+
+The list work is one implementation, which the favorites' sections use
+too (`Favorites::new_section`, under "The favorites"): `insert_clamped`
+puts an item at a place clamped to the end; `rename_held` and
+`collapse_held` set a name, bounded as a title is, or a collapsed flag,
+and say whether it changed; `put_children` puts a section's children
+back in its place, in their order; `relocate` moves an item to a place
+in the list after it was taken out, and says whether that place differs;
+`renew_blank_or_seen` gives a new id to one that is empty or repeats one
+already kept, the first holder keeping its id. The two lists differ only
+in what a section holds and in what `move_section` answers.
+
+```rust
+fn insert_clamped<T>(items: &mut Vec<T>, at: usize, item: T) {
+    items.insert(at.min(items.len()), item);
+}
+
+fn rename_held(name: &mut String, next: &str) -> bool {
+    let next = bounded_name(next);
+    if *name == next {
+        return false;
+    }
+    *name = next;
+    true
+}
+
+fn collapse_held(collapsed: &mut bool, next: bool) -> bool {
+    if *collapsed == next {
+        return false;
+    }
+    *collapsed = next;
+    true
+}
+
+fn put_children<T>(items: &mut Vec<T>, at: usize, children: impl IntoIterator<Item = T>) {
+    items.splice(at..at, children);
+}
+
+fn relocate<T>(items: &mut Vec<T>, from: usize, to: usize) -> bool {
+    let item = items.remove(from);
+    let to = to.min(items.len());
+    let changed = to != from;
+    items.insert(to, item);
+    changed
+}
+
+fn renew_blank_or_seen(id: &mut String, seen: &mut std::collections::HashSet<String>, next: &Ids) {
+    if id.is_empty() || !seen.insert(id.clone()) {
+        *id = next.take();
+    }
+}
+```
 
 ```rust
 impl Navigator {
     pub fn new_section(&mut self, at: usize, name: &str) -> String {
         let id = self.new_id();
         let section = Section { id: id.clone(), name: bounded_name(name), collapsed: false, rows: Vec::new() };
-        self.items.insert(at.min(self.items.len()), Item::Section(section));
+        insert_clamped(&mut self.items, at, Item::Section(section));
         id
     }
 
     pub fn rename_section(&mut self, id: &str, name: &str) -> bool {
-        let name = bounded_name(name);
-        match self.section_mut(id) {
-            Some(s) if s.name != name => {
-                s.name = name;
-                true
-            }
-            _ => false,
-        }
+        self.section_mut(id).is_some_and(|s| rename_held(&mut s.name, name))
     }
 
     pub fn set_collapsed(&mut self, id: &str, collapsed: bool) -> bool {
-        match self.section_mut(id) {
-            Some(s) if s.collapsed != collapsed => {
-                s.collapsed = collapsed;
-                true
-            }
-            _ => false,
-        }
+        self.section_mut(id).is_some_and(|s| collapse_held(&mut s.collapsed, collapsed))
     }
 
     pub fn delete_section(&mut self, id: &str) -> bool {
         let Some(k) = self.section_index(id) else { return false };
         let Item::Section(s) = self.items.remove(k) else { unreachable!("found as a section") };
-        self.items.splice(k..k, s.rows.into_iter().map(Item::Row));
+        put_children(&mut self.items, k, s.rows.into_iter().map(Item::Row));
         true
     }
 
     pub fn move_section(&mut self, id: &str, to: usize) -> bool {
         let Some(k) = self.section_index(id) else { return false };
-        let s = self.items.remove(k);
-        self.items.insert(to.min(self.items.len()), s);
+        relocate(&mut self.items, k, to);
         true
     }
 
@@ -2608,7 +2648,11 @@ main decides its name and place (`main.md`, "Messages from the pane");
 `rename-section` with its new `name`; `delete-section`; `collapse-section`,
 with `collapsed`, true to collapse and false to open it; and
 `move-section`, to place `at` of the list's items, counted as the list ends
-up (the drag of a section by its header).
+up (the drag of a section by its header). Each names its list (`list`):
+`open` or `favorites`. The Open list and the Favorites list give section
+ids from counters of their own, so the same id in both is ordinary; main
+acts on the list the message names, and a message whose list doesn't hold
+the id changes nothing.
 
 While a drag goes on, the pane says which drop it shows (`preview`, the
 Human's ruling S4 of 2026-11-24): `drop` is the message its release would
@@ -2643,13 +2687,20 @@ that command: main runs it as the item (`toggle_lane_favorite`), after
 the pane has selected that lane when it was not the selected one.
 The
 section messages (`new-section`, `rename-section`, `delete-section`,
-`collapse-section`, `move-section`) are the Open list's or the
-Favorites list's, whichever tab is shown (`main.md`). `clear-history`
+`collapse-section`, `move-section`) name the list they act on (`list`,
+above). `clear-history`
 names nothing: the History tab's Clear, after the foot has asked, empties
 the history as Clear Browsing Data… does (`main.md`, `clear_history`).
 Main acts on an item only if its list holds it.
 
 ```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SectionList {
+    Open,
+    Favorites,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum PaneMessage {
@@ -2680,11 +2731,11 @@ pub enum PaneMessage {
         at: usize,
     },
     Close { page: String },
-    NewSection {},
-    RenameSection { section: String, name: String },
-    DeleteSection { section: String },
-    CollapseSection { section: String, collapsed: bool },
-    MoveSection { section: String, at: usize },
+    NewSection { list: SectionList },
+    RenameSection { list: SectionList, section: String, name: String },
+    DeleteSection { list: SectionList, section: String },
+    CollapseSection { list: SectionList, section: String, collapsed: bool },
+    MoveSection { list: SectionList, section: String, at: usize },
     Preview {
         #[serde(default)]
         drop: Option<Box<PaneMessage>>,
@@ -2896,7 +2947,7 @@ fn drop_is_object(raw: &str) -> bool {
 fn pane_ids(message: &PaneMessage) -> Vec<&String> {
     match message {
         PaneMessage::Ready {}
-        | PaneMessage::NewSection {}
+        | PaneMessage::NewSection { .. }
         | PaneMessage::EndPress {}
         | PaneMessage::Preview { drop: None }
         | PaneMessage::ShowTab { .. }
@@ -2921,7 +2972,7 @@ fn pane_ids(message: &PaneMessage) -> Vec<&String> {
             std::iter::once(id).chain(section).collect()
         }
         PaneMessage::RenameSection { section, .. }
-        | PaneMessage::DeleteSection { section }
+        | PaneMessage::DeleteSection { section, .. }
         | PaneMessage::CollapseSection { section, .. }
         | PaneMessage::MoveSection { section, .. } => vec![section],
     }
@@ -3241,14 +3292,17 @@ pub struct PaneSection {
 
 A page has its id, its title, a `detail` line (the page's host, "Local
 file" for a `file:` page, "Empty" for any other page with no host,
-"Launcher" for a launcher, or "Terminal" for a terminal), whether it is
+"Launcher" for a launcher, or "Terminal" for a terminal), its `kind`
+(`page`, `terminal` or `launcher`, the page's own, which the pane uses
+where the detail line would be the wrong test: a host is not a kind),
+whether it is
 running, which the pane shows as a dot, whether it is the active
 viewer (`active`, D176: the selected row's focused page), whose pill the
 pane marks in a row of two or three, and its `icon` (D170): the icon its
 view last reported, as a `data:` address of a PNG (`icon_url`), or empty
 for none, when the pane draws its placeholder. A page shown under an
 error page is sent the error page's pill instead (`error_pill`, under "A
-load that failed"), with no icon.
+load that failed"), with no icon, and still its own kind.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -3256,6 +3310,7 @@ pub struct PanePage {
     pub id: String,
     pub title: String,
     pub detail: String,
+    pub kind: Kind,
     pub running: bool,
     pub active: bool,
     pub icon: String,
@@ -4268,6 +4323,7 @@ impl Ui {
                 id: p.id.clone(),
                 title,
                 detail,
+                kind: p.kind,
                 running: running(&p.id),
                 active: active.as_deref() == Some(p.id.as_str()),
                 icon,
@@ -5435,11 +5491,7 @@ impl Navigator {
     fn renew_ids(&mut self) {
         let ids = self.next.clone();
         let mut seen = std::collections::HashSet::new();
-        let mut renew = |id: &mut String| {
-            if id.is_empty() || !seen.insert(id.clone()) {
-                *id = ids.take();
-            }
-        };
+        let mut renew = |id: &mut String| renew_blank_or_seen(id, &mut seen, &ids);
         for item in &mut self.items {
             if let Item::Section(s) = item {
                 renew(&mut s.id);
@@ -7073,9 +7125,8 @@ fn same(entry: &[Favorite], urls: &[String]) -> bool {
 
 `entries` is every favorite, in the user's order, a section's where the
 section is: what the pane's Favorites tab shows, and what the launcher
-walks. `list` is the one-page favorites in that same order, sections
-included and not labelled: what the star asks about. The launcher shows
-`entries`, lanes included, with the sections named.
+walks, lanes included, with the sections named. The star asks `contains`,
+whether an address is a one-page favorite.
 
 `contains` says whether an address is a one-page favorite, `add` stars
 it at the end of the list, `remove` takes it off, and `toggle` does
@@ -7098,10 +7149,6 @@ impl Favorites {
                 FavItem::Section(s) => s.entries.as_slice(),
             })
             .collect()
-    }
-
-    pub fn list(&self) -> Vec<Favorite> {
-        self.entries().into_iter().filter(|e| e.len() == 1).map(|e| e[0].clone()).collect()
     }
 
     pub fn section(&self, id: &str) -> Option<&FavSection> {
@@ -7287,62 +7334,45 @@ impl Favorites {
 
 A Favorites section is made, renamed, collapsed, deleted and moved as an
 Open section is (`new_section`, `rename_section`, `set_collapsed`,
-`delete_section`, `move_section`). `new_section` puts an empty section
+`delete_section`, `move_section`), by the same list operations
+(`insert_clamped`, `rename_held`, `collapse_held`, `put_children`,
+`relocate`). `new_section` puts an empty section
 named `name`, bounded as a title is, at place `at` of the list's items
 (clamped to the end) and gives its id. `delete_section` takes the
 section out and leaves its favorites in its place, as loose favorites,
 in their order, collapsed or not. `move_section` puts it at place `to`
-of the items after the move. Rename, collapse, delete and move answer
-false for an id that isn't one of this list's sections, and rename and
-collapse also for the name or state it already has. A move to the place
-it already occupies changes nothing.
+of the items after the move, and, unlike the navigator's, answers false
+when the place is the one it already occupies. Rename, collapse, delete
+and move answer false for an id that isn't one of this list's sections,
+and rename and collapse also for the name or state it already has.
 
 ```rust
 impl Favorites {
     pub fn new_section(&mut self, at: usize, name: &str) -> String {
         let id = self.next.take();
         let section = FavSection { id: id.clone(), name: bounded_name(name), collapsed: false, entries: Vec::new() };
-        self.items.insert(at.min(self.items.len()), FavItem::Section(section));
+        insert_clamped(&mut self.items, at, FavItem::Section(section));
         id
     }
 
     pub fn rename_section(&mut self, id: &str, name: &str) -> bool {
-        let name = bounded_name(name);
-        match self.section_mut(id) {
-            Some(s) if s.name != name => {
-                s.name = name;
-                true
-            }
-            _ => false,
-        }
+        self.section_mut(id).is_some_and(|s| rename_held(&mut s.name, name))
     }
 
     pub fn set_collapsed(&mut self, id: &str, collapsed: bool) -> bool {
-        match self.section_mut(id) {
-            Some(s) if s.collapsed != collapsed => {
-                s.collapsed = collapsed;
-                true
-            }
-            _ => false,
-        }
+        self.section_mut(id).is_some_and(|s| collapse_held(&mut s.collapsed, collapsed))
     }
 
     pub fn delete_section(&mut self, id: &str) -> bool {
         let Some(k) = self.section_index(id) else { return false };
         let FavItem::Section(s) = self.items.remove(k) else { unreachable!("found as a section") };
-        for (i, entry) in s.entries.into_iter().enumerate() {
-            self.items.insert(k + i, FavItem::Entry(entry));
-        }
+        put_children(&mut self.items, k, s.entries.into_iter().map(FavItem::Entry));
         true
     }
 
     pub fn move_section(&mut self, id: &str, to: usize) -> bool {
         let Some(k) = self.section_index(id) else { return false };
-        let section = self.items.remove(k);
-        let to = to.min(self.items.len());
-        let changed = to != k;
-        self.items.insert(to, section);
-        changed
+        relocate(&mut self.items, k, to)
     }
 
     fn section_mut(&mut self, id: &str) -> Option<&mut FavSection> {
@@ -7564,15 +7594,14 @@ impl Favorites {
     }
 
     fn renew_ids(&mut self) -> Result<(), Damaged> {
+        let next = self.next.clone();
         let mut seen = std::collections::HashSet::new();
         for item in &mut self.items {
             let FavItem::Section(s) = item else { continue };
             if !s.id.is_empty() && !valid_id(&s.id) {
                 return Err(Damaged(format!("bad id {:?}", s.id)));
             }
-            if s.id.is_empty() || !seen.insert(s.id.clone()) {
-                s.id = self.next.take();
-            }
+            renew_blank_or_seen(&mut s.id, &mut seen, &next);
         }
         Ok(())
     }
@@ -8296,10 +8325,11 @@ asks for `Nothing`. A history item's removal is the history's
 (`History::remove`), which changes nothing for an item it doesn't hold.
 
 The Favorites tab's section messages (`favorites_section`) are the same
-ones the Open tab sends, and they act only on this list: an id it
+ones the Open list sends, and they act only on this list: an id it
 doesn't hold changes nothing, and a move of a section is refused while
-the filter is set, as a favorite's move is. Main calls this while that
-tab is shown, and the Open list's methods otherwise.
+the filter is set, as a favorite's move is. Main calls this for a
+message whose list is favorites, and the Open list's methods for one
+whose list is open, whichever tab is shown.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -8329,10 +8359,10 @@ impl Ui {
             return false;
         }
         match message {
-            PaneMessage::RenameSection { section, name } => self.favorites.rename_section(section, name),
-            PaneMessage::DeleteSection { section } => self.favorites.delete_section(section),
-            PaneMessage::CollapseSection { section, collapsed } => self.favorites.set_collapsed(section, *collapsed),
-            PaneMessage::MoveSection { section, at } => self.favorites.move_section(section, *at),
+            PaneMessage::RenameSection { section, name, .. } => self.favorites.rename_section(section, name),
+            PaneMessage::DeleteSection { section, .. } => self.favorites.delete_section(section),
+            PaneMessage::CollapseSection { section, collapsed, .. } => self.favorites.set_collapsed(section, *collapsed),
+            PaneMessage::MoveSection { section, at, .. } => self.favorites.move_section(section, *at),
             _ => false,
         }
     }

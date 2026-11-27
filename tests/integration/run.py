@@ -11763,7 +11763,7 @@ def scenario_pane_sections():
         a drag after it. Rust's rows put back as they were after."""
         lv = seen.setdefault("live", {})
         if not (handled(st, "pane", {"type": "select", "row": "e4"})
-                and handled(st, "pane", {"type": "collapse-section", "section": "e20", "collapsed": True})):
+                and handled(st, "pane", {"type": "collapse-section", "list": "open", "section": "e20", "collapsed": True})):
             return
         logged(lambda e: e["event"] == "pane", "the pane's state, Work collapsed")
         onto = ["e2:e1", "*§e20+", "  e4:e3", "e8:e9", "§e21", "  (empty)", "§e22+"]
@@ -11784,7 +11784,7 @@ def scenario_pane_sections():
             lv[key + "-new"] = next((r.get("id") for r in (pane or {}).get("rows", [])
                                      if [p.get("id") for p in r.get("pages", [])] == ["e5"]), None)
             handled(st, "pane", move_page("e5", "e4", 1))
-        handled(st, "pane", {"type": "collapse-section", "section": "e20", "collapsed": False})
+        handled(st, "pane", {"type": "collapse-section", "list": "open", "section": "e20", "collapsed": False})
         # A drop Rust refuses (spoiled, at -1): answered all the same, so
         # the pane takes the next drag.
         logged(lambda e: e["event"] == "pane", "the pane's state, Work open")
@@ -12115,27 +12115,27 @@ def scenario_pane_sections():
     drop("e5-empty", e5_empty, {"type": "move-out-to", "page": "e5", "section": "e21", "at": 0})
     drop("e3-after", e3_after, {"type": "move-out-to", "page": "e3", "at": 2})
     drop("work-down", ["e2:e1", "e8:e9", "*§e20", "  e4:e3|e5", "  e6:e7", "§e21", "  (empty)", "§e22+"],
-         {"type": "move-section", "section": "e20", "at": 2})
+         {"type": "move-section", "list": "open", "section": "e20", "at": 2})
     drop("later-top", ["*§e22+", "e2:e1", "§e20", "  e4:e3|e5", "  e6:e7", "e8:e9", "§e21", "  (empty)"],
-         {"type": "move-section", "section": "e22", "at": 0})
+         {"type": "move-section", "list": "open", "section": "e22", "at": 0})
     check("pane sections: C. Escape over a collapsed header sends nothing, and the list is back",
           found("later-escape") and run_sent("later-escape") == [] and run_rows("later-escape") == SECTIONS_START,
           (run_sent("later-escape"), run_rows("later-escape")))
     # D.
     check("pane sections: D. a click on a header collapses it", run_sent("click-head") == [
-        {"type": "collapse-section", "section": "e20", "collapsed": True}], run_sent("click-head"))
+        {"type": "collapse-section", "list": "open", "section": "e20", "collapsed": True}], run_sent("click-head"))
     check("pane sections: D. its ✕ deletes it, and only that", run_sent("click-delete") == [
-        {"type": "delete-section", "section": "e20"}], run_sent("click-delete"))
-    check("pane sections: D. + Section sends new-section", run_sent("click-new") == [{"type": "new-section"}], run_sent("click-new"))
+        {"type": "delete-section", "list": "open", "section": "e20"}], run_sent("click-delete"))
+    check("pane sections: D. + Section sends new-section", run_sent("click-new") == [{"type": "new-section", "list": "open"}], run_sent("click-new"))
     k = (D.get("keys") or {}).get("ops") or []
     check("pane sections: D. Enter on a focused header collapses it",
-          len(k) == 5 and k[0]["focus"] == "head e20" and k[1]["sent"] == [{"type": "collapse-section", "section": "e20", "collapsed": True}],
+          len(k) == 5 and k[0]["focus"] == "head e20" and k[1]["sent"] == [{"type": "collapse-section", "list": "open", "section": "e20", "collapsed": True}],
           [(o.get("focus"), o.get("sent")) for o in k])
     check("pane sections: D. F2 renames: the field holds the name, all of it selected, with the keyboard",
           len(k) == 5 and k[2]["edit"] == {"name": "edit e20", "value": "Work", "focused": True, "selected": [0, 4]} and k[2]["sent"] == [],
           k[2].get("edit") if len(k) > 2 else None)
     check("pane sections: D. typing replaces it, and Enter sends rename-section with what was typed; the field goes, the header keeps the keyboard",
-          len(k) == 5 and k[3]["edit"]["value"] == "Play" and k[4]["sent"] == [{"type": "rename-section", "section": "e20", "name": "Play"}]
+          len(k) == 5 and k[3]["edit"]["value"] == "Play" and k[4]["sent"] == [{"type": "rename-section", "list": "open", "section": "e20", "name": "Play"}]
           and k[4]["edit"] is None and k[4]["focus"] == "head e20", [(o.get("edit"), o.get("sent"), o.get("focus")) for o in k[3:]])
     k = (D.get("escape-rename") or {}).get("ops") or []
     check("pane sections: D. Escape leaves the name as it was and sends nothing",
@@ -12144,8 +12144,8 @@ def scenario_pane_sections():
     check("pane sections: D. a name of spaces sends nothing", run_sent("blank-rename") == [], run_sent("blank-rename"))
     k = (D.get("double") or {}).get("ops") or []
     check("pane sections: D. a double-click's clicks collapse and open again, and the second begins the rename",
-          run_sent("double") == [{"type": "collapse-section", "section": "e20", "collapsed": True},
-                                 {"type": "collapse-section", "section": "e20", "collapsed": False}]
+          run_sent("double") == [{"type": "collapse-section", "list": "open", "section": "e20", "collapsed": True},
+                                 {"type": "collapse-section", "list": "open", "section": "e20", "collapsed": False}]
           and len(k) == 2 and (k[1]["edit"] or {}).get("name") == "edit e20", (run_sent("double"), k[-1].get("edit") if k else None))
     check("pane sections: no errors in the pane's handlers", not any(errors(n) for n in D), {n: errors(n) for n in D if errors(n)})
     # Review fixes (M6 T4 round 2).
@@ -12155,24 +12155,24 @@ def scenario_pane_sections():
           len(k) == 6 and k[3]["edit"] == {"name": "edit e20", "value": "Pl", "focused": True, "selected": [2, 2]},
           k[3].get("edit") if len(k) > 3 else None)
     check("pane sections: ... so typing goes on after it: renamed Play",
-          run_sent("rename-redraw") == [{"type": "rename-section", "section": "e20", "name": "Play"}], run_sent("rename-redraw"))
+          run_sent("rename-redraw") == [{"type": "rename-section", "list": "open", "section": "e20", "name": "Play"}], run_sent("rename-redraw"))
     for name, how in (("held-lost", "a move with the button up"), ("held-blur", "the window losing the keyboard")):
         k = (D.get(name) or {}).get("ops") or []
         check(f"pane sections: a state held during a press whose release was lost is drawn at {how}",
               len(k) == 3 and k[1]["names"] == ["Work", "Empty", "Later"] and k[2]["names"] == ["Work!", "Empty!", "Later!"],
               [o.get("names") for o in k])
     check("pane sections: a double-click whose second click lands on a header drawn before the first's answer ends open",
-          run_sent("double-stale") == [{"type": "collapse-section", "section": "e20", "collapsed": True},
-                                       {"type": "collapse-section", "section": "e20", "collapsed": False}], run_sent("double-stale"))
+          run_sent("double-stale") == [{"type": "collapse-section", "list": "open", "section": "e20", "collapsed": True},
+                                       {"type": "collapse-section", "list": "open", "section": "e20", "collapsed": False}], run_sent("double-stale"))
     k = (D.get("edit-held") or {}).get("ops") or []
     check("pane sections: Rust's edit for a section not drawn yet (its state held back) opens its field once it is drawn",
           len(k) == 4 and k[1]["edit"] is None and (k[3]["edit"] or {}).get("name") == "edit e99" and k[3]["edit"]["focused"]
           and k[3]["edit"]["value"] == "New Section", [o.get("edit") for o in k])
     check("pane sections: control characters typed or pasted in a name are left out of what is sent",
-          run_sent("strip") == [{"type": "rename-section", "section": "e20", "name": "ab"}], run_sent("strip"))
+          run_sent("strip") == [{"type": "rename-section", "list": "open", "section": "e20", "name": "ab"}], run_sent("strip"))
     sent = run_sent("click-away")
     check("pane sections: a press on another lane's grip leaves the name field, setting the name",
-          sent[:1] == [{"type": "rename-section", "section": "e20", "name": "Zed"}], sent)
+          sent[:1] == [{"type": "rename-section", "list": "open", "section": "e20", "name": "Zed"}], sent)
     k = (D.get("solo-out") or {}).get("ops") or []
     check("pane sections: a section's only lane dragged out leaves its short end, with no hint text in it",
           found("solo-out") and k[3]["rows"] == SECTIONS_SOLO_OUT and run_sent("solo-out") == [], (k[3].get("rows") if len(k) > 3 else None))
@@ -12280,19 +12280,19 @@ def scenario_pane_sections():
           and (pane_items_shape(after_e) or [None])[4][:4] == ("section", "e22", "Later", True)
           and len((pane_items_shape(after_e) or [None])[4][4]) == 2, pane_items_shape(after_e))
     # F.
-    check('pane sections: F. Empty\'s ✕ sends DeleteSection { section: "e21" }', seen.get("delete") == 'DeleteSection { section: "e21" }',
+    check('pane sections: F. Empty\'s ✕ sends DeleteSection { list: Open, section: "e21" }', seen.get("delete") == 'DeleteSection { list: Open, section: "e21" }',
           seen.get("delete"))
     after_d = pane_items_shape(last_pane(ev, T.get("delete") or 0, T.get("new")))
     check("pane sections: F. Empty is gone, e2 loose in its place, nothing closed",
           bool(after_d) and [i[:2] for i in after_d] == [("row", "e6"), ("section", "e20"), ("row", "e8"), ("row", "e2"), ("section", "e22")],
           after_d)
-    check("pane sections: F. + Section sends NewSection", seen.get("new") == "NewSection", seen.get("new"))
+    check("pane sections: F. + Section sends NewSection { list: Open }", seen.get("new") == "NewSection { list: Open }", seen.get("new"))
     er = seen.get("edit-raw") or {}
     check("pane sections: F. the new section's field shows New Section, with the keyboard",
           er.get("value") == "New Section" and er.get("focused") is True, er)
     nid = seen.get("new_id")
-    check(f'pane sections: F. "Reading" typed and Return sends RenameSection {{ section: "{nid}", name: "Reading" }}',
-          bool(nid) and seen.get("rename") == f'RenameSection {{ section: "{nid}", name: "Reading" }}', seen.get("rename"))
+    check(f'pane sections: F. "Reading" typed and Return sends RenameSection {{ list: Open, section: "{nid}", name: "Reading" }}',
+          bool(nid) and seen.get("rename") == f'RenameSection {{ list: Open, section: "{nid}", name: "Reading" }}', seen.get("rename"))
     after_r = pane_items_shape(last_pane(ev, T.get("new") or 0, T.get("nope")))
     check("pane sections: F. the new section is first in the list, named Reading, empty",
           bool(after_r) and after_r[0] == ("section", nid, "Reading", False, []), after_r)
@@ -12300,8 +12300,8 @@ def scenario_pane_sections():
             and e["detail"]["message"].startswith("RenameSection")]
     check("pane sections: F. a double-click, typing and Escape rename nothing", T.get("nope") and nope == [] and bool(R.get("nope-after"))
           and not any(k and k.startswith("edit ") for k in R.get("nope-after") or {}), nope)
-    check('pane sections: F. a click on Work\'s header sends CollapseSection { section: "e20", collapsed: true }',
-          seen.get("collapse") == 'CollapseSection { section: "e20", collapsed: true }', seen.get("collapse"))
+    check('pane sections: F. a click on Work\'s header sends CollapseSection { list: Open, section: "e20", collapsed: true }',
+          seen.get("collapse") == 'CollapseSection { list: Open, section: "e20", collapsed: true }', seen.get("collapse"))
     check("pane sections: F. e4's pill clicked selects e4", (seen.get("choose") or "").startswith('Select { row: "e4"'), seen.get("choose"))
     chose = last_pane(ev, T.get("choose") or 0, T.get("collapse"))
     check("pane sections: F. control: e4 was selected when Work was collapsed",
@@ -30860,7 +30860,7 @@ def scenario_favorites_sections():
         s["t_new"] = t = pane_click(wid, raw, "new-section")
         if t is None:
             return
-        s["new"] = logged(lambda e: e["event"] == "pane-message" and e["detail"]["message"] == "NewSection",
+        s["new"] = logged(lambda e: e["event"] == "pane-message" and e["detail"]["message"] == "NewSection { list: Favorites }",
                           "+ Section", after=t)
         raw = shows(lambda: pane_raw(st, f"sec edit {time.time_ns()}"),
                     lambda r: ((r or {}).get("edit e1") or {}).get("value") == "New Section"
@@ -31008,7 +31008,7 @@ def scenario_favorites_sections():
         raw = head and shows(lambda: pane_raw(st, f"sec x {time.time_ns()}"),
                              lambda raw: pane_spot(raw, "delete e1") is not None, "Work's ✕")
         r["t"] = t = raw and pane_click(wid, raw, "delete e1")
-        r["deleted"] = t and logged(lambda e: e["event"] == "pane-message" and e["detail"]["message"] == 'DeleteSection { section: "e1" }',
+        r["deleted"] = t and logged(lambda e: e["event"] == "pane-message" and e["detail"]["message"] == 'DeleteSection { list: Favorites, section: "e1" }',
                                     "Work deleted", after=t)
         r["left"] = t and tab_sent("favorites", t, "fav1 loose, Quiet kept",
                                    lambda d: fav_pane(d)[2] == [("e2", "Quiet", False)]

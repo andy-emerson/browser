@@ -489,7 +489,7 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     del.dataset.mako = "delete " + sec.id;
     del.setAttribute("aria-label", `Delete section ${shown} (${host.stay})`);
     del.title = `Delete section (${host.stay})`;
-    button(del, { type: "delete-section", section: sec.id });
+    button(del, { type: "delete-section", list: host.key, section: sec.id });
     if (editing && editing.host === host.key && editing.id === sec.id) name.replaceWith(field(sec));
     el.addEventListener("click", (e) => {
       if (e.target.closest("input")) return;
@@ -529,7 +529,7 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     const now = host.sections().find((s) => s.id === sec.id) || sec;
     const collapsed = !(asked.has(key) ? asked.get(key) : now.collapsed);
     asked.set(key, collapsed);
-    send({ type: "collapse-section", section: sec.id, collapsed });
+    send({ type: "collapse-section", list: host.key, section: sec.id, collapsed });
   }
 
   // The field a section is renamed in, holding what was typed so far
@@ -554,8 +554,9 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
       // A pasted tab or line break isn't sent (Rust refuses a name holding
       // one): control characters are taken out, as a one-line field would.
       const name = input.value.replace(/[\u0000-\u001f\u007f-\u009f]/g, "").trim();
+      const list = editing.host;
       editing = null;
-      if (keep && name && name !== sec.name) send({ type: "rename-section", section: sec.id, name });
+      if (keep && name && name !== sec.name) send({ type: "rename-section", list, section: sec.id, name });
       const span = document.createElement("span");
       span.className = "name";
       named(span, sec);
@@ -1261,7 +1262,7 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     if (m.kind === "section") {
       const before = members(m.base.slice(0, p.gap), null);
       const after = members(m.base.slice(p.gap), null);
-      return { msg: { type: "move-section", section: m.id, at: before.length }, into: "",
+      return { msg: { type: "move-section", list: active.key, section: m.id, at: before.length }, into: "",
                above: before[before.length - 1] || null, below: after[0] || null };
     }
     let sec;
@@ -1397,8 +1398,8 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // the pane, where it started, or where the drop no longer means
   // anything, nothing is sent and the list is put back.
   const outsidePane = (x, y) => x < 0 || y < 0 || x >= innerWidth || y >= innerHeight;
-  // A page or a lane held over the Favorites tab. A terminal or a launcher
-  // in what is dragged is none, and the tab is not marked: the drop is the
+  // A page or a lane held over the Favorites tab. A terminal or a launcher,
+  // by the page's kind, is none, and the tab is not marked: the drop is the
   // list's, as it was. A section's drag is none too.
   const favoritesTab = document.getElementById("tab-favorites");
   function overFavoritesTab(x, y) {
@@ -1412,7 +1413,7 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   }
   function starable(model) {
     const rows = openHost.rows();
-    const blocked = (p) => p.detail === "Terminal" || p.detail === "Launcher";
+    const blocked = (p) => p.kind === "terminal" || p.kind === "launcher";
     if (model.kind === "page") {
       const page = rows.flatMap((r) => r.pages).find((p) => p.id === model.id);
       return !!page && !blocked(page);
@@ -1982,8 +1983,19 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   });
 
   // "+ Section": Rust makes the section and then asks for its name to be
-  // edited (`window.mako.edit`).
-  button(newSection, { type: "new-section" });
+  // edited (`window.mako.edit`). On Favorites, a filter is cleared first,
+  // as a sidebar clears its search for a new item: an empty section matches
+  // nothing, so it would otherwise be left out of the list and the name
+  // would wait. The message names the list (`open` or `favorites`).
+  newSection.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const list = shownTab === "favorites" ? "favorites" : "open";
+    if (list === "favorites" && (filters.favorites.value || "").trim()) {
+      filters.favorites.value = "";
+      send({ type: "filter", tab: "favorites", text: "" });
+    }
+    send({ type: "new-section", list });
+  });
 
   // Clear History (the History tab's foot): a press asks in the foot
   // and gives the keyboard to Cancel, so a held Enter can't confirm.
@@ -2070,8 +2082,9 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     },
     // Rust's word that section `id` is new (`main.md`): its name is
     // edited at once, selected, so typing replaces it.
-    edit(id) {
-      rename(id, shownTab === "favorites" ? favHost : openHost);
+    edit(id, list) {
+      const host = list === "favorites" ? favHost : list === "open" ? openHost : (shownTab === "favorites" ? favHost : openHost);
+      rename(id, host);
     },
     // Rust's Show History or Show Favorites (`main.md`): the tab is shown
     // and its filter given the keyboard, its text selected, so typing
