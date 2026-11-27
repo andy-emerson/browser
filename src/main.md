@@ -2089,7 +2089,8 @@ impl Browser {
             },
             PaneMessage::RenameSection { list, section, name } => match list {
                 ui::SectionList::Favorites => {
-                    if self.ui.favorites.rename_section(&section, &name) {
+                    let message = PaneMessage::RenameSection { list, section, name };
+                    if self.ui.favorites_section(&message) {
                         return self.favorites_changed();
                     }
                     self.answer(ended);
@@ -2099,7 +2100,8 @@ impl Browser {
             },
             PaneMessage::DeleteSection { list, section } => match list {
                 ui::SectionList::Favorites => {
-                    if self.ui.favorites.delete_section(&section) {
+                    let message = PaneMessage::DeleteSection { list, section };
+                    if self.ui.favorites_section(&message) {
                         return self.favorites_changed();
                     }
                     self.answer(ended);
@@ -2109,7 +2111,8 @@ impl Browser {
             },
             PaneMessage::CollapseSection { list, section, collapsed } => match list {
                 ui::SectionList::Favorites => {
-                    if self.ui.favorites.set_collapsed(&section, collapsed) {
+                    let message = PaneMessage::CollapseSection { list, section, collapsed };
+                    if self.ui.favorites_section(&message) {
                         return self.favorites_changed();
                     }
                     self.answer(ended);
