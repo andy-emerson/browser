@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """One coding task in a fresh worktree: edit, check, commit, push, summarize.
 
+A run that hits --max-turns without committing reports status turn-cap and keeps
+that worktree and local branch. --resume-worktree continues it.
+
 Known limits:
 - After the editor's process group is killed, a grandchild that started its
   own session and still holds stdout can delay the run until it exits.
@@ -34,6 +37,7 @@ TEST_RESULT = re.compile(r"test result:.*?(\d+) passed; (\d+) failed; (\d+) igno
 FAIL_KEYS = ("FAILED", "panicked", "error")
 GROK_WORD = re.compile(r"\bgrok\b", re.IGNORECASE)
 # Endings that leave no commit. The worktree and branch this run created are removed.
+# turn-cap is absent on purpose: --max-turns keeps the worktree and local branch.
 DISCARD = {"dry-run", "checks-failed", "scope-violation", "no-changes", "timeout", "grok-error"}
 # Live editor process, so a signal can kill its group and keep its output.
 ACTIVE = {"proc": None, "partial": ""}
@@ -52,7 +56,8 @@ def parse_args(argv=None):
         usage=("%(prog)s --repo PATH --base REF --branch NAME --brief FILE "
                "--scope GLOB [--scope GLOB ...] --message FILE "
                "[--identity browser|mako-browser] [--max-turns N] [--retries N] "
-               "[--timeout-min N] [--cargo-timeout-min N] [--dry-run]"),
+               "[--timeout-min N] [--cargo-timeout-min N] [--dry-run] "
+               "[--resume-worktree PATH]"),
         description="Run one coding task in a fresh worktree and print a JSON summary.")
     add = p.add_argument
     add("--repo", required=True, type=Path)
@@ -67,6 +72,8 @@ def parse_args(argv=None):
     add("--timeout-min", type=int, default=45, help="Minutes before the editor run is killed")
     add("--cargo-timeout-min", type=int, default=30, help="Minutes before cargo test or clippy is killed")
     add("--dry-run", action="store_true")
+    add("--resume-worktree", type=Path, metavar="PATH",
+        help="Run grok --continue in this kept worktree, then check, commit, and push")
     return p.parse_args(argv)
 
 
@@ -235,6 +242,27 @@ def setup_worktree(repo, base, branch):
     return name, loop, wt
 
 
+def adopt_worktree(repo, wt, branch):
+    """Reuse a worktree kept after a turn cap. Never creates or removes it."""
+    canonical_branch(repo, branch)
+    name = loop_name(branch)
+    loop = repo / ".loop"
+    wt = Path(wt).expanduser().resolve()
+    if not (repo / ".git").exists():
+        raise Fail("error", [f"not a git repository: {repo}"])
+    if not wt.is_dir():
+        raise Fail("error", [f"resume worktree does not exist: {wt}"])
+    ref = next((b for path, b in worktrees(repo) if same_path(path, wt)), None)
+    if ref is None:
+        raise Fail("error", [f"{wt} is not a worktree of {repo}"])
+    if ref != f"refs/heads/{branch}":
+        held = ref[len("refs/heads/"):] if ref and ref.startswith("refs/heads/") else (ref or "a detached HEAD")
+        raise Fail("error", [f"{wt} is on {held}, not {branch}"])
+    loop.mkdir(parents=True, exist_ok=True)
+    must(["git", "fetch", "origin"], repo)
+    return name, loop, wt
+
+
 def tip_differs(repo, wt, branch, base):
     """True when the branch or worktree HEAD is not origin/<base> (Grok committed)."""
     where = wt if wt is not None and wt.exists() else repo
@@ -293,6 +321,26 @@ def read_grok(text, acc):
     return data
 
 
+def hit_turn_cap(data):
+    """True when Grok's JSON stopped for --max-turns."""
+    if not isinstance(data, dict):
+        return False
+    if data.get("max_turns_reached") is True or data.get("type") == "max_turns_reached":
+        return True
+    return data.get("stopReason") == "max_turn_requests"
+
+
+def stop_if_turn_cap(data, repo, wt, branch, base):
+    """A turn cap with no commit keeps the tree. A commit is still grok-committed."""
+    if not hit_turn_cap(data):
+        return
+    if tip_differs(repo, wt, branch, base):
+        raise Fail("grok-committed", [
+            f"HEAD of {branch} differs from origin/{base}; keeping the branch and worktree"])
+    raise Fail("turn-cap", [
+        "grok hit --max-turns (max_turns_reached / stopReason max_turn_requests); committed nothing"])
+
+
 def run_grok(wt, prompt, max_turns, out, acc, continue_, timeout_s):
     # -p takes the prompt on the command line. --prompt-file hangs headless here.
     cmd = ["grok", "-p", prompt, "--max-turns", str(max_turns), "--no-subagents",
@@ -313,8 +361,9 @@ def run_grok(wt, prompt, max_turns, out, acc, continue_, timeout_s):
         raise
     out.write_text(proc.stdout or "")
     data = read_grok(proc.stdout, acc)
-    if proc.returncode == 0:
-        return
+    # A turn cap is not a generic editor failure, even when the process exits non-zero.
+    if hit_turn_cap(data) or proc.returncode == 0:
+        return data
     lines = [str(data["message"])] if isinstance(data, dict) and data.get("message") else []
     lines += (proc.stderr or "").strip().splitlines()
     raise Fail("grok-error", (lines or [f"grok exited {proc.returncode}"])[-40:])
@@ -492,15 +541,19 @@ def main(argv=None):
         # Before fetch, worktree, or the editor, including on --dry-run.
         if mentions_grok(args.message):
             raise Fail("message-mentions-grok", ["message contains grok"])
-        name, loop, wt = setup_worktree(repo, args.base, args.branch)
-        created = True
+        if args.resume_worktree is not None:
+            name, loop, wt = adopt_worktree(repo, args.resume_worktree, args.branch)
+        else:
+            name, loop, wt = setup_worktree(repo, args.base, args.branch)
+            created = True
         summary = loop / f"{name}-summary.json"
         if not args.dry_run:
             prompt = args.brief.read_text() + footer(args.scopes)
             (loop / f"{name}-prompt.md").write_text(prompt)
             state["grok_runs"] = 1
-            run_grok(wt, prompt, args.max_turns, loop / f"{name}-grok-1.json", acc, False,
-                     args.timeout_min * 60)
+            data = run_grok(wt, prompt, args.max_turns, loop / f"{name}-grok-1.json", acc,
+                            args.resume_worktree is not None, args.timeout_min * 60)
+            stop_if_turn_cap(data, repo, wt, args.branch, args.base)
         retries, run_no = args.retries, state["grok_runs"]
         while True:
             files = changed_files(wt)
@@ -539,12 +592,16 @@ def main(argv=None):
             state["grok_runs"] = run_no
             fix = "\n".join(failures) + "\n\nfix this; same rules\n"
             (loop / f"{name}-fix-{run_no}.txt").write_text(fix)
-            run_grok(wt, fix, args.max_turns, loop / f"{name}-grok-{run_no}.json", acc, True,
-                     args.timeout_min * 60)
+            data = run_grok(wt, fix, args.max_turns, loop / f"{name}-grok-{run_no}.json", acc, True,
+                            args.timeout_min * 60)
+            stop_if_turn_cap(data, repo, wt, args.branch, args.base)
         code = 0 if state["status"] in ("committed", "dry-run") else 1
     except Fail as exc:
         state["status"], state["failures"] = exc.status, exc.failures
-        if exc.status in ("grok-error", "timeout"):
+        if exc.status == "turn-cap" and wt is not None:
+            state["worktree"] = str(wt.resolve())
+            state["branch"] = args.branch
+        if exc.status in ("grok-error", "timeout", "turn-cap"):
             record_files(state, wt)
     except KeyboardInterrupt:
         interrupted = True
