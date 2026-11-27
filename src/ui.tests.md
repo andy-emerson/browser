@@ -11102,16 +11102,19 @@ key, Close row closes it, Settings… is Settings', and every other
 command acts on the browser's window, brought to the front; with the
 chooser up, Close row does nothing (no Settings hidden under a sheet);
 anywhere else, and with Settings closed, every
-command acts as ever. On Linux every command acts as ever too, except a
-close of Settings while its folder chooser is up, which is ignored, and
-with the chooser down that close closes the window. Close row is judged as the command, never by its
+command acts as ever. On Linux every command acts as ever too, the
+browser's Close row included: while the chooser is up it still closes a
+lane. A close of the Settings window while the chooser is up is ignored
+(`settings_window_close`, which `close_settings` returns on), and with
+the chooser down that close closes the window. Close row is judged as the command, never by its
 key: Stop (plain Escape on Linux) is just another command. And Close
 row's item is enabled while the Settings window is key, though the
 browser's window shows nothing (its greyed state); with the browser's
 window key it is greyed as ever. This fails if ⌘W can close a row while
 Settings or its sheet is key, can hide Settings while its sheet is up or
 while the print sheet, the About panel or another app has the keyboard,
-if another command is taken for a close, or if a command acting on the
+if Linux's Close row does nothing while the chooser is up, if another
+command is taken for a close, or if a command acting on the
 browser's window leaves Settings in front.
 
 ```rust
@@ -11139,8 +11142,8 @@ fn commands_go_where_the_key_window_says_while_settings_is_open() {
     keys.apply(KeyEvent::Settings(false));
     assert!(keys.settings_key(), "its sheet counts as Settings'");
     assert_eq!(route(keys, Command::CloseRow), R::Ignore, "no Settings hidden under its sheet");
-    assert_eq!(settings_route(System::Linux, Command::CloseRow, true, keys), R::Ignore, "Linux: the close is ignored");
-    assert_eq!(settings_window_close(keys), R::Ignore, "the window's own close too");
+    assert_eq!(settings_route(System::Linux, Command::CloseRow, true, keys), R::Act { to_front: false }, "Linux: the browser's Close row still closes a lane");
+    assert_eq!(settings_window_close(keys), R::Ignore, "a Settings close is ignored via close_settings");
     assert_eq!(route(keys, Command::NewRow), R::Act { to_front: true });
     keys.apply(KeyEvent::Chooser(false));
     keys.apply(KeyEvent::Settings(true));

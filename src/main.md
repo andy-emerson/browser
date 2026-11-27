@@ -2836,9 +2836,10 @@ sends commands whichever window is key. On Linux every command comes
 from the browser's window (its keys, its ☰ menu), and acts as ever.
 A close of the Settings window itself (its close button, the window
 manager's, or the page's close key) does nothing while its folder
-chooser is up (`ui::settings_window_close`), as Close row does on the
-Mac: hiding the window would leave GTK's chooser transient for a hidden
-window.
+chooser is up (`close_settings`, via `ui::settings_window_close`), as
+Close row does on the Mac: hiding the window would leave GTK's chooser
+transient for a hidden window. On Linux that return is the whole of it:
+Close row never comes from Settings, so it still closes a lane.
 - **Add to / Remove from Favorites** (M6 T16) stars or unstars the
   active web page, as the bar's star does (`toggle_favorite`, under "The
   favorites"); **Add Lane to / Remove Lane from Favorites** (M6 T36) the

@@ -2289,9 +2289,6 @@ as the Mac's windows take it (`settings_route`):
   With the chooser up it does nothing (`Ignore`): Settings isn't hidden
   under a running sheet, as AppKit greys Close for a window with a
   sheet; ending the sheet first was the other way, and needs more.
-  The same holds on Linux (`settings_window_close`): a close while the
-  chooser is up is ignored there too, so the window is not hidden out
-  from under GTK's dialog.
 - **Settings…** brings Settings to the front again (main's
   `open_settings`).
 - **Every other command** acts on the browser's window, which is
@@ -2303,15 +2300,16 @@ Otherwise (Settings closed, or the browser's window key, or the
 keyboard elsewhere: the browser's print sheet, the About panel, another
 app) every command acts as ever, Settings untouched. On Linux the
 commands come from the browser's window's own keys and its ☰ menu, so
-they act as ever there too, apart from that close.
+they act as ever there too, Close row included while the chooser is up:
+that row closes a lane.
 
 A close request on the Settings window itself (`settings_window_close`)
 is its close button, the window manager's, or the page's close key.
-While the folder chooser is up it does nothing, on Linux as on the Mac:
-the chooser keeps the user's attention. On Linux the chooser is GTK's
-dialog, transient for the Settings window, and hiding Settings would
-leave that dialog up over a hidden window. With the chooser down the
-window closes.
+While the folder chooser is up it does nothing, on Linux as on the Mac
+(`Ignore`, which main's `close_settings` returns on): the chooser keeps
+the user's attention. On Linux the chooser is GTK's dialog, transient
+for the Settings window, and hiding Settings would leave that dialog up
+over a hidden window. With the chooser down the window closes.
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2330,11 +2328,11 @@ pub fn settings_window_close(keys: KeyWindows) -> SettingsRoute {
 }
 
 pub fn settings_route(system: System, command: Command, settings_open: bool, keys: KeyWindows) -> SettingsRoute {
-    if settings_open && command == Command::CloseRow && settings_window_close(keys) == SettingsRoute::Ignore {
-        return SettingsRoute::Ignore;
-    }
     if system == System::Linux || !settings_open || !keys.settings_key() {
         return SettingsRoute::Act { to_front: false };
+    }
+    if command == Command::CloseRow && settings_window_close(keys) == SettingsRoute::Ignore {
+        return SettingsRoute::Ignore;
     }
     match command {
         Command::CloseRow => SettingsRoute::CloseSettings,
