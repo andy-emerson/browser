@@ -2631,11 +2631,12 @@ from an old view, and the navigator refuses any page that isn't the
 launcher. It is the user acting, as a pane action is, so the bar's notice
 goes. When the page is ready it is sent the favorites
 (`push_launcher`), and its favorites' two controls (M6 T16) act only on
-an address in the list (`ui::Ui::favorite_asked`): opening one opens it in the launcher's place as
-one address dropped there is (`dropped`, below: checked as typed, the
-launcher's view dropped and the page built in its place), and removing
-one takes it off the list (`favorites_changed`, under "The
-favorites").
+a favorite in the list (`ui::Ui::favorite_asked`): opening a page opens
+it in the launcher's place as one address dropped there is (`dropped`,
+below: checked as typed, the launcher's view dropped and the page built
+in its place); opening a lane opens the whole lane as the Favorites tab
+does (`open_lane`, under "The tabs' messages"); and removing either
+takes it off the list (`favorites_changed`, under "The favorites").
 
 ```rust
 impl Browser {
@@ -2655,7 +2656,16 @@ impl Browser {
                 let name = if matches!(message, LauncherMessage::OpenFavorite { .. }) { "OpenFavorite" } else { "RemoveFavorite" };
                 testlog::event!("launcher-message", { "entry": id, "message": name, "url": url });
                 match self.ui.favorite_asked(&message) {
-                    Some(ui::Asked::Open(url)) => self.dropped(id, &[url], false),
+                    Some(ui::Asked::Open(urls)) => self.dropped(id, &urls, false),
+                    Some(ui::Asked::Removed) => self.favorites_changed(),
+                    None => {}
+                }
+            }
+            LauncherMessage::OpenLane { ref urls } | LauncherMessage::RemoveLane { ref urls } => {
+                let name = if matches!(message, LauncherMessage::OpenLane { .. }) { "OpenLane" } else { "RemoveLane" };
+                testlog::event!("launcher-message", { "entry": id, "message": name, "urls": urls });
+                match self.ui.favorite_asked(&message) {
+                    Some(ui::Asked::Open(urls)) => self.open_lane(&urls),
                     Some(ui::Asked::Removed) => self.favorites_changed(),
                     None => {}
                 }

@@ -11806,18 +11806,64 @@ fn a_launcher_acts_only_on_a_favorite_in_the_list() {
     assert_eq!(ui.favorite_asked(&remove("https://b.example/")), None);
     assert_eq!(ui.favorites.list().len(), 1, "nothing removed");
     assert_eq!(ui.favorite_asked(&LauncherMessage::Terminal {}), None);
-    assert_eq!(ui.favorite_asked(&open("https://a.example/")), Some(Asked::Open("https://a.example/".into())));
-    assert_eq!(
-        ui.launcher("zsh", "~"),
-        LauncherState {
-            favorites: vec![Favorite { url: "https://a.example/".into(), title: "A".into() }],
-            shell: "zsh".into(),
-            folder: "~".into()
-        }
-    );
+    assert_eq!(ui.favorite_asked(&open("https://a.example/")), Some(Asked::Open(vec!["https://a.example/".into()])));
+    let state = ui.launcher("zsh", "~");
+    assert_eq!(state.shell, "zsh");
+    assert_eq!(state.folder, "~");
+    assert_eq!(state.favorites.items.len(), 1);
+    assert_eq!(state.favorites.items[0].urls, ["https://a.example/"]);
+    assert!(state.favorites.sections.is_empty());
     assert_eq!(ui.favorite_asked(&remove("https://a.example/")), Some(Asked::Removed));
     assert!(ui.favorites.list().is_empty());
+    assert!(ui.launcher("zsh", "~").favorites.items.is_empty(), "empty only when none");
     assert_eq!(ui.favorite_asked(&open("https://a.example/")), None, "gone, so not opened");
+}
+```
+
+The launcher's state is every favorite, in the Favorites tab's order,
+lanes included and sections named where the tab puts them (`at` is the
+index in `items` where the section's favorites start). A lane is one
+item of its pages, and a collapsed section is still listed, so the
+launcher can show it. With no favorite the items are empty, even when a
+section is left; a lane alone is not empty. This fails if a lane is
+left out, a section is unnamed, or the list is called empty while a
+favorite remains.
+
+```rust
+#[test]
+fn the_launcher_lists_every_favorite_with_its_sections() {
+    let mut ui = sample_ui();
+    assert!(ui.launcher("zsh", "~").favorites.items.is_empty(), "empty only when none");
+    let (a, b, c) = ("https://a.example/", "https://b.example/x", "https://c.example/");
+    ui.favorites.add(a, "A");
+    assert_eq!(ui.favorites.toggle_lane(&[(a.into(), "A".into()), (b.into(), "Bee".into())]), Some(true));
+    ui.favorites.add(c, "");
+    let work = ui.favorites.new_section(1, "Work");
+    assert!(ui.favorites.move_entry(&[a.into(), b.into()], Some(&work), 0));
+    ui.favorites.new_section(3, "Later");
+    assert!(ui.favorites.set_collapsed(&work, true), "collapsed, and still listed");
+    let state = ui.launcher("fish", "/tmp");
+    assert_eq!(state.favorites.filter, "");
+    assert_eq!(state.favorites.total, 3, "the lane counts");
+    assert!(ui.favorites.list().len() < state.favorites.items.len(), "lanes are not the star's one-page list");
+    let urls: Vec<Vec<&str>> = state.favorites.items.iter().map(|i| i.urls.iter().map(String::as_str).collect()).collect();
+    assert_eq!(urls, [vec![a], vec![a, b], vec![c]]);
+    assert_eq!(state.favorites.items[1].section, work);
+    assert_eq!(state.favorites.items[1].pages.iter().map(|p| p.title.as_str()).collect::<Vec<_>>(), ["A", "Bee"]);
+    assert!(state.favorites.items[1].pages.iter().all(|p| p.icon.is_empty()), "the launcher draws initials");
+    assert_eq!(state.favorites.items[0].section, "");
+    assert_eq!(state.favorites.items[2].pages[0].title, c, "an untitled page is named by its address");
+    let sections: Vec<(&str, usize, bool)> = state.favorites.sections.iter().map(|s| (s.name.as_str(), s.at, s.collapsed)).collect();
+    assert_eq!(sections, [("Work", 1, true), ("Later", 3, false)]);
+    let open = LauncherMessage::OpenLane { urls: vec![a.into(), b.into()] };
+    assert_eq!(ui.favorite_asked(&open), Some(Asked::Open(vec![a.into(), b.into()])));
+    assert_eq!(ui.favorite_asked(&LauncherMessage::OpenFavorite { url: b.into() }), None, "a page of the lane is not the lane");
+    assert_eq!(ui.favorite_asked(&LauncherMessage::RemoveLane { urls: vec![a.into(), b.into()] }), Some(Asked::Removed));
+    assert_eq!(ui.launcher("fish", "/tmp").favorites.items.len(), 2, "the lane is gone; the pages remain");
+    assert!(ui.favorites.remove(a) && ui.favorites.remove(c));
+    let left = ui.launcher("fish", "/tmp").favorites;
+    assert!(left.items.is_empty(), "empty only when no favorite remains");
+    assert_eq!(left.sections.len(), 2, "the empty sections stay, in order");
 }
 ```
 
@@ -11844,7 +11890,17 @@ fn the_favorites_messages_are_closed_and_their_addresses_checked() {
         parse_launcher(r#"{"type":"remove-favorite","url":"https://a.example/"}"#),
         Some(LauncherMessage::RemoveFavorite { url: url.into() })
     );
+    let lane = vec!["https://a.example/".to_string(), "https://b.example/".to_string()];
+    assert_eq!(
+        parse_launcher(r#"{"type":"open-lane","urls":["https://a.example/","https://b.example/"]}"#),
+        Some(LauncherMessage::OpenLane { urls: lane.clone() })
+    );
+    assert_eq!(
+        parse_launcher(r#"{"type":"remove-lane","urls":["https://a.example/","https://b.example/"]}"#),
+        Some(LauncherMessage::RemoveLane { urls: lane })
+    );
     for raw in [
+        r#"{"type":"open-favorite","urls":["https://a.example/"]}"#,
         r#"{"type":"open-favorite","url":"javascript:alert(1)"}"#,
         r#"{"type":"open-favorite","url":"data:text/html,x"}"#,
         r#"{"type":"open-favorite","url":"https://a.example/#f"}"#,
@@ -11853,6 +11909,10 @@ fn the_favorites_messages_are_closed_and_their_addresses_checked() {
         r#"{"type":"open-favorite","url":1}"#,
         r#"{"type":"open-favorite","url":"https://a.example/","row":"e1"}"#,
         r#"{"type":"remove-favorite","url":"about:blank"}"#,
+        r#"{"type":"open-lane","urls":["https://a.example/"]}"#,
+        r#"{"type":"open-lane","urls":["javascript:alert(1)","https://a.example/"]}"#,
+        r#"{"type":"open-lane","url":"https://a.example/"}"#,
+        r#"{"type":"remove-lane","urls":["https://a.example/","https://b.example/","https://c.example/","https://d.example/"]}"#,
     ] {
         assert_eq!(parse_launcher(raw), None, "{raw}");
     }
@@ -11944,7 +12004,7 @@ fn a_lane_is_one_favorite_of_its_pages_in_order() {
     assert!(!f.contains_lane(&urls(&["https://b.example/x", a])), "another order is another lane");
     assert!(!f.contains_lane(&urls(&[a])), "a page is no lane");
     assert_eq!(f.find(&lane).map(|e| e.iter().map(|p| p.title.as_str()).collect::<Vec<_>>()), Some(vec!["T https://a.example/", "T https://b.example/x#frag"]));
-    assert_eq!(f.list(), [Favorite { url: a.into(), title: "A".into() }], "the launcher's list is the one-page favorites");
+    assert_eq!(f.list(), [Favorite { url: a.into(), title: "A".into() }], "the star's list is the one-page favorites");
     assert!(f.contains(a), "the page is still its own favorite");
     assert_eq!(f.toggle(a, "A"), Some(false), "the star takes off the page, not the lane");
     assert!(f.contains_lane(&lane));
