@@ -485,13 +485,15 @@
     return r.width === 0 && r.height === 0;
   };
   // The floating box `el` lies in, or null. Only fixed and absolute:
-  // sticky and relative stay put with the page. The box is the outermost
-  // element of the unbroken run of fixed and absolute elements from `el`
-  // out through its slot or its host, so an absolutely positioned link
-  // and the overlay it fills are one box. A static, relative or sticky
-  // ancestor ends the run, so a virtualised row positioned against a
-  // relative list is its own box even when an app shell further out is
-  // absolute. The page's own root is not a floating box.
+  // sticky and relative stay put with the page. Walking outward from
+  // `el` (itself included), through its slot or its host, it finds the
+  // first fixed or absolute element. That element begins an unbroken run
+  // of fixed and absolute elements, and the box is the outermost of the
+  // run, so an absolutely positioned link and the overlay it fills are
+  // one box. The first ancestor that is not fixed or absolute ends the
+  // run, so a virtualised row positioned against a relative list is its
+  // own box even when an app shell further out is absolute. The page's
+  // own root is not a floating box.
   const floatingBox = (el) => {
     let box = null;
     for (let up = el; up && up !== document.body && up !== document.documentElement; up = outer(up)) {
@@ -501,6 +503,9 @@
     }
     return box;
   };
+  // `el` lies inside `box` (or is `box`), walking out through its slot or
+  // its host. An element is beneath a floating box only when this is false
+  // both ways: it neither lies inside the box nor contains it.
   const within = (el, box) => {
     for (let up = el; up; up = outer(up)) if (up === box) return true;
     return false;
@@ -512,7 +517,8 @@
   // is an empty box: both are skipped, and the next element at the pointer
   // is tried. A clickable element with a box that lies in a floating box
   // is `{ float, box, floater }`: `box` is held, unless a qualifying
-  // element lies beneath that box (pointed, below). The clickable element
+  // element lies beneath that box (neither inside it nor containing it;
+  // pointed, below). The clickable element
   // is judged, not a badge inside it, so an absolutely positioned badge in
   // a button in normal flow is the button. An image map's area is judged
   // by its image.
@@ -530,23 +536,30 @@
   // normal flow, with a box, is the anchor and no list is made. An empty
   // box is skipped. A clickable element in a floating box is the anchor,
   // unless the list finds a qualifying element beneath that box (clickable,
-  // with a box, and not inside it): the box then overlays other clickable
-  // content, and what is underneath is held instead (the Human's ruling of
-  // 2026-11-26, option A). Nothing qualifying beneath means the candidate
-  // is kept: a virtualised row, a masonry tile, the page inside an app
-  // shell. The list is made only then, and for an empty box. A hit that
-  // isn't clickable and isn't floating ends the search, the first hit and
-  // every hit after it (so a link merely painted under some text is not
-  // held). Nothing is listed while the pointer is in a frame of this
-  // document (away), or while its place isn't known: the element under it
-  // there is the frame, and a list would take whatever of this document
-  // lies behind the frame; a floating candidate is then not the anchor,
-  // because what is beneath it wasn't seen. If none qualifies, there is
-  // no pointer anchor.
+  // with a box, and neither inside it nor containing it): the box then
+  // overlays other clickable content, and what is underneath is held
+  // instead (the Human's ruling of 2026-11-26, option A). An ancestor of
+  // the box contains it, so it is not underneath: a virtualised list with
+  // a tabindex of 0, or a click role, is not returned in place of the row,
+  // and a row re-rendered inside that list is still held. Nothing
+  // qualifying beneath means the candidate is kept: a virtualised row, a
+  // masonry tile, the page inside an app shell. The list is made only
+  // then, and for an empty box. A hit that isn't clickable and isn't
+  // floating ends the search, the first hit and every hit after it (so a
+  // link merely painted under some text is not held). Nothing is listed
+  // while the pointer is in a frame of this document (away), or while its
+  // place isn't known: the element under it there is the frame, and a
+  // list would take whatever of this document lies behind the frame; a
+  // floating candidate is then not the anchor, because what is beneath it
+  // wasn't seen. If none qualifies, there is no pointer anchor.
   // The list and the walks that judge a floating box are not made again
-  // on a scroll while the pointer has not moved and the page has not
-  // changed: the last result is reused. A mutation, a resize or a load
-  // changes the page (`pointedStamp`, below); a move changes the pointer.
+  // while the pointer has not moved and the last result has not been
+  // invalidated: it is reused. What invalidates it is a mutation the
+  // document's observer hears, a resize or a load (`pointedStamp` in
+  // `keep`, below), and any scroll event the window hears, the page's or
+  // a box's (the scroll listener, below). A move changes the pointer. A
+  // style sheet's insertRule, and a change inside a shadow root, bump no
+  // stamp.
   let pointedStamp = 0;
   let pointedCache = null;
   const pointedNow = () => {
@@ -561,7 +574,7 @@
     for (const hit of document.elementsFromPoint(cx, cy)) {
       if (!(hit instanceof Element) || seen.has(hit)) continue;
       seen.add(hit);
-      if (keeper && within(hit, keeper.floater)) continue;
+      if (keeper && (within(hit, keeper.floater) || within(keeper.floater, hit))) continue;
       answer = considered(hit);
       if (answer === 'no') break;
       if (answer === 'float' || answer === 'empty') continue;
@@ -609,8 +622,9 @@
   // more than that: the walk's first replacement used it. What is being
   // read is never found with it. The pointer's anchor uses it only to see
   // through an empty box, or to decide whether a floating box overlays
-  // other clickable content, and reuses what it found while the pointer
-  // has not moved and the page has not changed.) The element
+  // other clickable content, and reuses what it found until a mutation, a
+  // resize, a load or a scroll invalidates it, or the pointer moves
+  // (`pointed`, above).) The element
   // hit is the candidate, unless it is excluded or inside something
   // excluded (a fixed header over the top of the view, say): then the
   // point moves down to just below that, and the hit test is made again.
@@ -870,8 +884,10 @@
       changes.disconnect();
       return;
     }
-    // The page changed (a mutation, a resize or a load), so the pointer's
-    // element is found again. A scroll alone doesn't come through here.
+    // A mutation, a resize or a load: the pointer's element is found again.
+    // A scroll does not come through here; it invalidates the same cache
+    // on its own listener (below). A style sheet's insertRule and a change
+    // inside a shadow root are neither, and bump no stamp.
     pointedStamp++;
     // After the adjustment, so what the guard is told is what is under the
     // pointer once the anchoring has held it.
@@ -894,12 +910,16 @@
   }
   const changes = new MutationObserver(keep);
   if (topLevel) {
-    // Any scroll, the page's or an element's, the user's or the page's
-    // own: choose and measure again, so no scroll is undone by the next
+    // Any scroll, the page's or a box's, the user's or the page's own:
+    // choose and measure again, so no scroll is undone by the next
     // change (the spec's anchor is chosen afresh after a scroll too).
-    // The pointer's element is the one already found, while the pointer
-    // has not moved and the page has not changed (pointed, above).
-    listen('scroll', remember);
+    // The same event invalidates the pointer's cached element (`pointed`):
+    // a script can scroll under a still pointer and change what the list
+    // would find, with no mutation, resize or load.
+    listen('scroll', () => {
+      pointedStamp++;
+      remember();
+    });
     // The page's load. The engine sends the event of a scroll only at its
     // next frame, and a page that scrolls itself as it loads and then
     // changes may do both before that frame. So once the page's own

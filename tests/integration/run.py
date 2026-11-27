@@ -23266,13 +23266,18 @@ def scenario_anchor_overlay():
     scroll nothing, and card A would move down by the block.
 
     A box is that kind of overlay only when a clickable element lies beneath
-    it and outside it. A virtualised list whose rows are all position
-    absolute, in a relative list, has nothing clickable beneath the row the
-    pointer rests on: the row is the anchor. A block inserted before the
-    list moves the list, and every row with it, unless that row is held.
-    An app shell (#app position absolute, overflow auto, filling the view)
-    likewise: the link inside it is the anchor, and a block inserted above
-    the link scrolls the shell, not the page.
+    it and outside it: not inside the box, and not an ancestor that contains
+    it. A hit that is not clickable and not floating ends the search, so a
+    link merely painted under plain text is not held. A virtualised list
+    whose rows are all position absolute, in a relative list, has nothing
+    clickable beneath the row the pointer rests on. The list may be
+    clickable itself (tabindex 0) and still is not beneath the row, because
+    it contains the row: the row is the anchor. A block inserted before the
+    list moves the list, and every row with it, unless that row is held. The
+    same row laid out again inside the list (its top moved) stays where it
+    was on screen. An app shell (#app position absolute, overflow auto,
+    filling the view) likewise: the link inside it is the anchor, and a
+    block inserted above the link scrolls the shell, not the page.
 
     The same note as scenario_anchor_vanished: no existing scenario's
     expectation changes. Those that rest on a fixed or absolute control
@@ -23349,7 +23354,8 @@ hold('act', () => {
           inserted)
 
     # Every row absolutely positioned: not an overlay, so the row under the
-    # resting pointer is the anchor and stays where it was.
+    # resting pointer is the anchor and stays where it was. The list is
+    # clickable (tabindex 0) and contains the row, so it is not beneath it.
     virtual = _anchor_case_page("anchor-virtual.html", _ANCHOR_CASE_HEAD + """
 <style>
   #list { position: relative; height: 2400px; }
@@ -23359,7 +23365,7 @@ hold('act', () => {
   #r2 { top: 400px; }
   #r3 { top: 800px; }
 </style>
-<div id="list">
+<div id="list" tabindex="0">
   <a id="r0" class="row" href="#0">row 0</a>
   <a id="row" class="row" href="#r">row</a>
   <a id="r2" class="row" href="#2">row 2</a>
@@ -23376,7 +23382,15 @@ hold('act', () => {
   const block = document.createElement('div');
   block.id = 'block';
   document.body.insertBefore(block, document.getElementById('list'));
-  frames(() => report('settled', { sy: scrollY, nscroll: nscroll, row: topOf('row') }));
+  frames(() => {
+    report('settled', { sy: scrollY, nscroll: nscroll, row: topOf('row'), which: 'insert' });
+    hold('act2', () => {
+      watch = true;
+      nscroll = 0;
+      document.getElementById('row').style.top = '550px';
+      frames(() => report('settled', { sy: scrollY, nscroll: nscroll, row: topOf('row'), which: 'render' }));
+    });
+  });
 });
 </script>
 """)
@@ -23391,8 +23405,16 @@ hold('act', () => {
         out["settled"] = anchor_report(run, "settled")
         return out
 
-    got = _anchor_case_run(virtual, "rows", drive_virtual)
+    def drive_rows(run, wid):
+        out = drive_virtual(run, wid)
+        if not out.get("settled") or not release(run, "act2"):
+            return out
+        out["rendered"] = anchor_report(run, "settled", after_n=1)
+        return out
+
+    got = _anchor_case_run(virtual, "rows", drive_rows)
     ready, over, settled = got.get("ready"), got.get("over"), got.get("settled")
+    rendered = got.get("rendered")
     label = "anchoring, a virtualised list of absolutely positioned rows under a still pointer"
     check(f"{label}: control: the page was at its top, the row at 250, and the pointer rested on that row",
           ready is not None and near(num(ready, "sy"), 0) and near(num(ready, "row"), 250)
@@ -23401,6 +23423,10 @@ hold('act', () => {
           "(the row stays at 250, the page scrolled by the block's 300 px)",
           settled is not None and near(num(settled, "row"), 250) and near(num(settled, "sy"), ANCHOR_SHIFT),
           settled)
+    check(f"{label}: the list's tabindex 0 does not take the anchor, so the row laid out again inside the list "
+          "stays at 250 and the page scrolls by another 300 px",
+          rendered is not None and near(num(rendered, "row"), 250) and near(num(rendered, "sy"), 2 * ANCHOR_SHIFT),
+          rendered)
 
     # The app shell is position absolute and scrolls, and it does not overlay
     # other clickable content, so the link inside it is the anchor.
