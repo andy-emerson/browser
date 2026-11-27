@@ -447,8 +447,8 @@ impl Divider {
 ## Building a content view
 
 `wrapper/mod.md` hands over a content view's builder, the downloads to follow, `opener`, given for a new page a page
-opened, `nav`, the view's navigator, `trusted`, the trust switch as the
-view is made (for the sign-in passwords kept, by trust, under
+opened, `nav`, the view's navigator, `keeps_site_data`, whether the view
+keeps its site data (its sign-in passwords are kept by that, under
 "Dialogs"), `navigate`, which judges every navigation,
 `behind`, which opens a link in the background, and `on_link`, which
 logs a link's action (all under "Navigations"), `judge`, how a download chosen from
@@ -457,8 +457,8 @@ address that failed.
 The view is built, its navigations judged (`judge_navigations`, under
 "Navigations"), and the browser's keys that the page doesn't take heard
 (`keys_after_page`, under "The keys"); then its downloads followed (`Downloads::watch`, under
-"Downloads"; a new page's are its opener's, below, and a trusted page's
-the saved store's, which are followed once, as the store is made, under
+"Downloads"; a new page's are its opener's, below, and a page that keeps
+its site data, the saved store's, which are followed once, as the store is made, under
 "The saved store"), given the failure
 hook, its drops watched (`watch_drops`, under "Watching drops on a
 page"), its dialogs (`watch_dialogs`, under "Dialogs") and its link menu
@@ -539,7 +539,7 @@ pub fn build_content(
     downloads: &Downloads,
     opener: Option<&wry::NewWindowFeatures>,
     nav: Rc<RefCell<mako::ui::ViewNavigator>>,
-    trusted: bool,
+    keeps_site_data: bool,
     navigate: impl Fn(String) -> bool + 'static,
     behind: impl Fn(String) + 'static,
     on_link: impl Fn(i64, &str) + 'static,
@@ -554,7 +554,7 @@ pub fn build_content(
     judge_navigations(&view, navigate, behind, on_link);
     keys_after_page(&view, container.keys.clone());
     container.mark_keyboard(&view, Holder::Page);
-    if opener.is_none() && !trusted {
+    if opener.is_none() && !keeps_site_data {
         downloads.watch(&view);
         keep_icons_in_memory(&view);
     }
@@ -562,7 +562,7 @@ pub fn build_content(
     let ended = nav.clone();
     view.webview().connect_web_process_terminated(move |_, _| ended.borrow_mut().ended());
     watch_drops(&view, nav);
-    watch_dialogs(&view, &container.fixed, trusted);
+    watch_dialogs(&view, &container.fixed, keeps_site_data);
     view.webview().connect_load_failed(move |_webview, event, uri, error| {
         on_failed(super::LoadFailed {
             url: uri.to_string(),
@@ -3000,8 +3000,9 @@ reports each, and the icon already there as the watch is made (a new
 page's view is watched only once it is given its row, after its load
 began): as the bytes of a PNG (`icon_png`), or none. Like the address's
 watch, the handler lives as long as the view, so the watch is `()`, and
-`Icons`, what the platform needs to fetch icons, is nothing here: the
-trust (`trusted`) and the folders are the contexts' own, set above.
+`Icons`, what the platform needs to fetch icons, is nothing here, and so
+is `keeps_site_data`: where an icon is kept is the context's own, set
+above.
 
 ```rust
 #[derive(Clone)]
@@ -3015,7 +3016,7 @@ impl Icons {
 
 pub type IconWatch = ();
 
-pub fn watch_icon(view: &WebView, _trusted: bool, _icons: &Icons, on_icon: impl Fn(Option<Vec<u8>>) + 'static) -> IconWatch {
+pub fn watch_icon(view: &WebView, _keeps_site_data: bool, _icons: &Icons, on_icon: impl Fn(Option<Vec<u8>>) + 'static) -> IconWatch {
     let webview = view.webview();
     let report = Rc::new(move |v: &webkit2gtk::WebView| on_icon(v.favicon().and_then(|s| icon_png(&s))));
     if webview.favicon().is_some() {
@@ -3558,8 +3559,8 @@ until quit for every trusted view.
 What is kept here is the key and the credential. The key's protection
 space (`Space`) is read from WebKit's request: the server's protocol,
 host and port, its realm, the sign-in scheme, and whether it is a proxy.
-Where it may be answered is the view's trust (`Dialogs`' `trusted`, which
-never changes in a living view, D154) and, untrusted, its store: the
+Where it may be answered is whether the view keeps its site data (`Dialogs`' `keeps_site_data`, which
+never changes in a living view, D154) and, when it keeps nothing, its store: the
 view's WebKit context (`Store`, held weakly), an untrusted view's own
 (wry makes an ephemeral one for each), which a pop-up built on its
 opener shares (WebKitGTK's related view).
@@ -3610,7 +3611,7 @@ thread_local! {
 }
 ```
 
-`sign_in_key` is a request's key in `webview`, of trust `trusted`; `keep`
+`sign_in_key` is a request's key in `webview`, for a view that keeps its site data or not (`keeps_site_data`); `keep`
 keeps a name and password the user gave in a box; `answer_from_kept` is
 the credential the request is answered with, if one is kept (`mod.md`'s
 `answer`): a request that comes after a failure (WebKit's `is_retry`)
@@ -3625,10 +3626,10 @@ included, is still sent the credentials, with no box: a documented
 limit on Linux, which `clear-data` checks as it is.
 
 ```rust
-fn sign_in_key(request: &webkit2gtk::AuthenticationRequest, webview: &webkit2gtk::WebView, trusted: bool) -> SignInKey {
+fn sign_in_key(request: &webkit2gtk::AuthenticationRequest, webview: &webkit2gtk::WebView, keeps_site_data: bool) -> SignInKey {
     use webkit2gtk::{AuthenticationRequestExt, WebViewExt};
     let text = |s: Option<glib::GString>| s.map(|s| s.to_string());
-    let holder = if trusted {
+    let holder = if keeps_site_data {
         super::SignInHolder::Trusted
     } else {
         super::SignInHolder::Untrusted(webview.context().map(|c| c.downgrade()).unwrap_or_default())
@@ -3684,7 +3685,7 @@ on the panel calls as a press on the page would, what to call when a
 dialog is asked (`on_dialog`), and whether `main.rs`
 wants the view able to take the keyboard (`focusable`; it can only while
 no panel is over it), the committed page's host (`page_host`), and the
-view's trust (`trusted`, under which its sign-in passwords are kept). The first dialog is
+whether the view keeps its site data (`keeps_site_data`, under which its sign-in passwords are kept). The first dialog is
 shown, the rest wait behind it: WebKit asks one page dialog at a time
 (the page's process waits in it), but a sign-in box can come while one
 shows, or another sign-in.
@@ -3702,7 +3703,7 @@ struct Dialogs {
     asked: RefCell<Option<Rc<dyn Fn()>>>,
     focusable: Cell<bool>,
     page_host: RefCell<Option<String>>,
-    trusted: bool,
+    keeps_site_data: bool,
 }
 ```
 
@@ -3763,7 +3764,7 @@ the view's `Dialogs` and connects:
 The handlers hold the `Dialogs` weakly; the entry holds it strongly.
 
 ```rust
-fn watch_dialogs(view: &WebView, fixed: &gtk::Fixed, trusted: bool) {
+fn watch_dialogs(view: &WebView, fixed: &gtk::Fixed, keeps_site_data: bool) {
     let webview = view.webview();
     let (width, height) = webview.size_request();
     let dialogs = Rc::new(Dialogs {
@@ -3778,7 +3779,7 @@ fn watch_dialogs(view: &WebView, fixed: &gtk::Fixed, trusted: bool) {
         asked: RefCell::new(None),
         focusable: Cell::new(webview.can_focus()),
         page_host: RefCell::new(None),
-        trusted,
+        keeps_site_data,
     });
     DIALOGS.with(|d| d.borrow_mut().insert(dialogs_key(&webview), dialogs.clone()));
     style_dialogs();
@@ -3794,7 +3795,7 @@ fn watch_dialogs(view: &WebView, fixed: &gtk::Fixed, trusted: bool) {
     webview.connect_authenticate(move |webview, request| {
         use webkit2gtk::AuthenticationRequestExt;
         let Some(dialogs) = me.upgrade().filter(|_| is_sign_in(request)) else { return false };
-        let key = sign_in_key(request, webview, dialogs.trusted);
+        let key = sign_in_key(request, webview, dialogs.keeps_site_data);
         if let Some(credential) = key.answer_from_kept(request) {
             authenticate(request, Some(&credential));
             return true;

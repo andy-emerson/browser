@@ -771,8 +771,8 @@ built also hooks the link menu of wry's view class, once for all views
 (`hook_link_menu`, under "Downloading from the link menu", if no view
 of the browser's own has yet). The front
 piece is made with `judge`, how a download chosen from that menu is
-judged (there), and with the view's trust, which keeps the sign-in
-passwords it uses apart by trust ("The sign-in box"). The builder is given wry's
+judged (there), and with whether the view keeps its site data, which keeps the sign-in
+passwords it uses apart ("The sign-in box"). The builder is given wry's
 drag-and-drop handler, which marks an address dropped on the page in the
 view's navigator, `nav`, and keeps every drag from a page under a dialog
 (`watch_drop`, under "Watching drops on a page"), told the view once it
@@ -835,9 +835,9 @@ click opened a page. So each content view has it turned off, as Linux has
 it by default. (A pop-up's view has its own copy of the preferences,
 above, so it is turned off in that copy too.)
 
-The view's trust (`trusted`) is for the sign-in passwords kept, by
-trust ("The sign-in box", M5 T18, R1), by the rule both systems share
-(`mod.md`, "The kept sign-ins").
+`keeps_site_data` is whether the view keeps its site data, which is how
+its sign-in passwords are kept ("The sign-in box", M5 T18, R1), by the
+rule both systems share (`mod.md`, "The kept sign-ins").
 
 ```rust
 #[allow(clippy::too_many_arguments)]
@@ -847,7 +847,7 @@ pub fn build_content(
     downloads: &Downloads,
     opener: Option<&wry::NewWindowFeatures>,
     nav: Rc<RefCell<mako::ui::ViewNavigator>>,
-    trusted: bool,
+    keeps_site_data: bool,
     navigate: impl Fn(String) -> bool + 'static,
     behind: impl Fn(String) + 'static,
     on_link: impl Fn(i64, &str) + 'static,
@@ -882,7 +882,7 @@ pub fn build_content(
     let pressed = Rc::new(mako::ui::PressSeen::default());
     watch_presses(&view, pressed.clone());
     let behind = Behind { navigate, open: Box::new(behind), log: Box::new(on_link), pressed };
-    front_delegates(&view, downloads, trusted, judge, behind, on_failed, ended);
+    front_delegates(&view, downloads, keeps_site_data, judge, behind, on_failed, ended);
     if opener.is_none() {
         add_anchoring(&view)?;
     }
@@ -3099,7 +3099,7 @@ impl Drop for IconWatch {
     }
 }
 
-pub fn watch_icon(view: &WebView, trusted: bool, icons: &Icons, on_icon: impl Fn(Option<Vec<u8>>) + 'static) -> IconWatch {
+pub fn watch_icon(view: &WebView, keeps_site_data: bool, icons: &Icons, on_icon: impl Fn(Option<Vec<u8>>) + 'static) -> IconWatch {
     let webview: Retained<WKWebView> = Retained::into_super(view.webview());
     let fetch: Rc<FetchCell> = Rc::default();
     let shown: RefCell<Option<String>> = RefCell::new(None);
@@ -3132,7 +3132,7 @@ pub fn watch_icon(view: &WebView, trusted: bool, icons: &Icons, on_icon: impl Fn
         }
         let old = pending.borrow_mut().take();
         drop(old);
-        find_icon(&webview, trusted, &icons, &pending, report.clone());
+        find_icon(&webview, keeps_site_data, &icons, &pending, report.clone());
     };
     let observer = UrlObserver::alloc().set_ivars(UrlObserverIvars { webview: webview.clone(), on_change: Box::new(on_change) });
     let observer: Retained<UrlObserver> = unsafe { msg_send![super(observer), init] };
@@ -3175,7 +3175,7 @@ struct IconLinks {
 
 fn find_icon(
     webview: &WKWebView,
-    trusted: bool,
+    keeps_site_data: bool,
     icons: &Icons,
     pending: &Rc<FetchCell>,
     report: Rc<dyn Fn(Found)>,
@@ -3194,13 +3194,13 @@ fn find_icon(
         let Some(address) = mako::viewer::icon_address(&found.page, &found.links) else {
             return report(Found::NoIcon);
         };
-        if trusted {
+        if keeps_site_data {
             if let Some(png) = icons.kept_icon(&address) {
                 report(Found::Icon(address.clone(), png));
             }
         }
         let Some(webview) = weak.load() else { return };
-        let fetch = IconFetch::start(&webview, &icons, &found.page, &address, trusted, report.clone(), &pending);
+        let fetch = IconFetch::start(&webview, &icons, &found.page, &address, keeps_site_data, report.clone(), &pending);
         let old = pending.replace(fetch);
         drop(old);
     });
@@ -3274,7 +3274,7 @@ impl IconFetch {
         icons: &Icons,
         page_url: &str,
         address: &str,
-        trusted: bool,
+        keeps_site_data: bool,
         report: Rc<dyn Fn(Found)>,
         pending: &Rc<FetchCell>,
     ) -> Option<IconFetch> {
@@ -3299,7 +3299,7 @@ impl IconFetch {
             if unsafe { view.isLoading() } || done.replace(true) {
                 return;
             }
-            read_icon(&view, id, &icons, &address, trusted, report.clone(), &pending);
+            read_icon(&view, id, &icons, &address, keeps_site_data, report.clone(), &pending);
         };
         let observer = UrlObserver::alloc().set_ivars(UrlObserverIvars { webview: view.clone(), on_change: Box::new(on_change) });
         let observer: Retained<UrlObserver> = unsafe { msg_send![super(observer), init] };
@@ -3358,7 +3358,7 @@ fn read_icon(
     id: u64,
     icons: &Icons,
     address: &str,
-    trusted: bool,
+    keeps_site_data: bool,
     report: Rc<dyn Fn(Found)>,
     pending: &std::rc::Weak<FetchCell>,
 ) {
@@ -3376,7 +3376,7 @@ fn read_icon(
         match loaded {
             None => return finish(&pending, id, &report, Found::Failed(Some(address.clone()))),
             Some(false) => {
-                if trusted {
+                if keeps_site_data {
                     icons.keep_icon(&address, None);
                 }
                 return finish(&pending, id, &report, Found::NoIcon);
@@ -3390,7 +3390,7 @@ fn read_icon(
             }
             let found = match unsafe { image.as_ref() }.and_then(png_of) {
                 Some(png) => {
-                    if trusted {
+                    if keeps_site_data {
                         icons.keep_icon(&address, Some(png.as_slice()));
                     }
                     Found::Icon(address.clone(), png)
@@ -4048,7 +4048,7 @@ the view would get no front piece, and run on wry's delegates alone.
 fn front_delegates(
     view: &WebView,
     downloads: &Downloads,
-    trusted: bool,
+    keeps_site_data: bool,
     judge: impl Fn(String) -> bool + 'static,
     behind: Behind,
     on_failed: impl Fn(super::LoadFailed) -> bool + 'static,
@@ -4066,7 +4066,7 @@ fn front_delegates(
         on_close: RefCell::new(None),
         download_next: Cell::new(false),
         judge: Box::new(judge),
-        trusted,
+        keeps_site_data,
         behind,
         on_failed: Box::new(on_failed),
         nav,
@@ -4135,7 +4135,7 @@ the page closes its window, once `on_close` has said, and whether the next
 new window WebKit asks for is a download the user chose from the link menu
 (`download_next`), and how such a download is judged (`judge`, given
 when the front piece is made; both under "Downloading from the link
-menu"), and the view's trust, which never changes in a living view
+menu"), and whether the view keeps its site data (`keeps_site_data`), which never changes in a living view
 (D154), for the sign-in passwords ("The sign-in box"), and what to do when
 the main frame's load fails (`on_failed`, from `build_content`), and how a link opened in the
 background is judged and opened (`behind`, below), and the view's
@@ -4150,7 +4150,7 @@ struct FrontDelegateIvars {
     on_close: RefCell<Option<Box<dyn Fn()>>>,
     download_next: Cell<bool>,
     judge: Box<dyn Fn(String) -> bool>,
-    trusted: bool,
+    keeps_site_data: bool,
     behind: Behind,
     on_failed: Box<dyn Fn(super::LoadFailed) -> bool>,
     nav: Rc<RefCell<mako::ui::ViewNavigator>>,
@@ -4445,7 +4445,7 @@ define_class!(
             if !is_sign_in(challenge) {
                 return done.call((NSURLSessionAuthChallengeDisposition::PerformDefaultHandling, std::ptr::null_mut()));
             }
-            let key = sign_in_key(webview, self.ivars().trusted, challenge);
+            let key = sign_in_key(webview, self.ivars().keeps_site_data, challenge);
             if let Some(kept) = key.answer_from_kept(challenge) {
                 return done.call((NSURLSessionAuthChallengeDisposition::UseCredential, Retained::as_ptr(&kept) as *mut NSURLCredential));
             }
@@ -6377,8 +6377,8 @@ never written anywhere. A protection space is Foundation's own name for
 what a credential is for: the server's protocol, host and port, its
 realm, the sign-in method, and whether it is a proxy
 (`NSURLProtectionSpace`, compared with its own `isEqual:`). Where it may
-be answered is the view's trust (`FrontDelegate`'s `trusted`, which
-never changes in a living view, D154) and, untrusted, its store: the
+be answered is whether the view keeps its site data (`FrontDelegate`'s `keeps_site_data`, which
+never changes in a living view, D154) and, when it keeps nothing, its store: the
 view's configuration's website data store (held weakly), an untrusted
 view's own, non-persistent one, which a page it opened is given with the
 configuration WebKit hands for it (unchecked on a Mac: that the pop-up's
@@ -6423,7 +6423,7 @@ thread_local! {
 }
 ```
 
-`sign_in_key` is a challenge's key in `webview`, of trust `trusted`;
+`sign_in_key` is a challenge's key in `webview`, for a view that keeps its site data or not (`keeps_site_data`);
 `keep` keeps a credential the user gave in a box; `answer_from_kept` is
 the credential the challenge is answered with, if one is kept (`mod.md`'s
 `answer`): a challenge after a failure (WebKit counts them,
@@ -6434,8 +6434,8 @@ store's clear. Whether WebKit's own session copy of a sign-in survives
 the clear on macOS is unchecked.
 
 ```rust
-fn sign_in_key(webview: &WKWebView, trusted: bool, challenge: &NSURLAuthenticationChallenge) -> SignInKey {
-    let holder = if trusted {
+fn sign_in_key(webview: &WKWebView, keeps_site_data: bool, challenge: &NSURLAuthenticationChallenge) -> SignInKey {
+    let holder = if keeps_site_data {
         super::SignInHolder::Trusted
     } else {
         let configuration: Retained<AnyObject> = unsafe { msg_send![webview, configuration] };

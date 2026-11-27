@@ -2289,6 +2289,9 @@ as the Mac's windows take it (`settings_route`):
   With the chooser up it does nothing (`Ignore`): Settings isn't hidden
   under a running sheet, as AppKit greys Close for a window with a
   sheet; ending the sheet first was the other way, and needs more.
+  The same holds on Linux (`settings_window_close`): a close while the
+  chooser is up is ignored there too, so the window is not hidden out
+  from under GTK's dialog.
 - **Settings…** brings Settings to the front again (main's
   `open_settings`).
 - **Every other command** acts on the browser's window, which is
@@ -2300,7 +2303,15 @@ Otherwise (Settings closed, or the browser's window key, or the
 keyboard elsewhere: the browser's print sheet, the About panel, another
 app) every command acts as ever, Settings untouched. On Linux the
 commands come from the browser's window's own keys and its ☰ menu, so
-they act as ever there too.
+they act as ever there too, apart from that close.
+
+A close request on the Settings window itself (`settings_window_close`)
+is its close button, the window manager's, or the page's close key.
+While the folder chooser is up it does nothing, on Linux as on the Mac:
+the chooser keeps the user's attention. On Linux the chooser is GTK's
+dialog, transient for the Settings window, and hiding Settings would
+leave that dialog up over a hidden window. With the chooser down the
+window closes.
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2310,12 +2321,22 @@ pub enum SettingsRoute {
     Act { to_front: bool },
 }
 
+pub fn settings_window_close(keys: KeyWindows) -> SettingsRoute {
+    if keys.chooser {
+        SettingsRoute::Ignore
+    } else {
+        SettingsRoute::CloseSettings
+    }
+}
+
 pub fn settings_route(system: System, command: Command, settings_open: bool, keys: KeyWindows) -> SettingsRoute {
+    if settings_open && command == Command::CloseRow && settings_window_close(keys) == SettingsRoute::Ignore {
+        return SettingsRoute::Ignore;
+    }
     if system == System::Linux || !settings_open || !keys.settings_key() {
         return SettingsRoute::Act { to_front: false };
     }
     match command {
-        Command::CloseRow if keys.chooser => SettingsRoute::Ignore,
         Command::CloseRow => SettingsRoute::CloseSettings,
         Command::Settings => SettingsRoute::Act { to_front: false },
         _ => SettingsRoute::Act { to_front: true },
@@ -4623,8 +4644,10 @@ browser asked the view to load a real address, not `about:blank` itself
 (`asked`, from `main.md`'s `user_navigates`, the one place the user's
 navigations in a view begin: an address typed or dropped, a launcher's
 or a favorite's, a saved page opened, Reload on a failed load's error
-page); no commit, failure, stop or end of the page's process came since;
-and what commits is `about:blank` (`swapped_for`, asked before the
+page); no commit, failure, stop, end of the page's process, or refusal
+by the engine's navigation hook came since (`refused`: the hook reports
+no failure when it cancels a load); and what commits is `about:blank`
+(`swapped_for`, asked before the
 commit is recorded). Then the browser shows the failed load's error page
 over the blank page (`wrapper/mod.md`, `record_page_load`).
 
@@ -4684,6 +4707,12 @@ impl ViewNavigator {
     pub fn swapped_for(&self, committed: &str) -> Option<String> {
         let asked = self.asked.as_deref().filter(|a| !a.is_empty() && !is_blank(a))?;
         is_blank(committed).then(|| asked.to_string())
+    }
+
+    pub fn refused(&mut self, url: &str) {
+        if self.asked.as_deref().is_some_and(|a| standard(a) == standard(url)) {
+            self.asked = None;
+        }
     }
 }
 

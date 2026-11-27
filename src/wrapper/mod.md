@@ -1055,21 +1055,20 @@ fn bundled(path: &str) -> Option<(&'static [u8], &'static str, &'static str)> {
 its view key, and `nav` is the navigator it shares with `main.rs`. It must never get a message
 handler. `opener` is given for a new page a page opened (below): what the
 engine gave about its opener, which the new view is built on. `open` is
-what to do when this view's page opens a new page. `trusted` is whether
-the view keeps its site data: the site-data member of the trust switch
-as the view is made (`ui::TrustLinks`; the switch itself unless the user
-fixed it in Settings, D154), which the view keeps for its life: a flip,
-or a change of that setting that changes it, ends every web page. A
-view's trust, here and in the platforms' files, means that: it decides
-the view's store, its kept sign-ins and where its icon is kept, never
-its blocking, which main gives it (`main.md`, `Maker::blocking`).
-`saved` is the store trusted pages keep their site data in (`SavedStore`,
+what to do when this view's page opens a new page. `keeps_site_data` is
+whether the view keeps its site data: the site-data member of the trust
+switch as the view is made (`ui::TrustLinks`; the switch itself unless the user
+fixed it in Settings, D154), which the view keeps for its life. A flip,
+or a change of that setting that changes it, ends every web page. It
+decides the view's store, its kept sign-ins and where its icon is kept.
+Blocking is separate, and main gives it (`main.md`, `Maker::blocking`).
+`saved` is the store pages that keep their site data share (`SavedStore`,
 below).
 
-Where the view keeps its site data follows that (D167). Untrusted,
-it is built incognito, which gives it a site-data store of its own, in
-memory only (D46; spike T4), which goes with the view. Trusted, it is
-built on the saved store's context, which every trusted page shares, and
+Where the view keeps its site data follows `keeps_site_data` (D167). When
+it keeps nothing, it is built incognito, which gives it a site-data store of its own, in
+memory only (D46; spike T4), which goes with the view. When it keeps its
+site data, it is built on the saved store's context, which every such page shares, and
 which the engine saves (`SavedStore::context`); the store is made the
 first time it is needed. Either way a view built on its opener shares the
 opener's store instead (`build_content`), so it is built incognito, as
@@ -1090,7 +1089,7 @@ rules (`NewWindow`, below).
 The builder is given, in order, the handlers below: new windows handed to
 `open`, titles passed on, and page loads recorded. Last it is given wry's download hooks, by the platform
 (`wrapper::download_hooks`), with `downloads`, which follows every
-download of every content view (D94, D101), except a trusted view built
+download of every content view (D94, D101), except a view that keeps its site data, built
 on the saved store where the platform's hooks belong to the context
 (`DOWNLOAD_HOOKS_ON_CONTEXT`, Linux): there the store's own view was given
 them once, as the store was made (`linux.md`, "The saved store"), and a
@@ -1123,8 +1122,8 @@ read on each system.
 The platform builds the view with the
 downloads to follow it for, `opener` for a new page a page opened (D126,
 below), the navigator, in which the platform marks an address dropped on
-the page (below), the view's trust, for the sign-in passwords kept by
-trust ("The kept sign-ins", below; `macos.md`, "The sign-in box"; `linux.md`,
+the page (below), whether the view keeps its site data, for the sign-in passwords kept by
+that ("The kept sign-ins", below; `macos.md`, "The sign-in box"; `linux.md`,
 "Dialogs"), how a download chosen from the link menu is judged
 (on Linux WebKit starts it without asking the navigation hook, B61; on
 macOS WebKit's own item does nothing, D160): as a navigation is (`allowed`, below),
@@ -1157,10 +1156,10 @@ pub fn build_content_view(
     saved: &SavedStore,
     opener: Option<&NewWindowFeatures>,
     open: NewWindow,
-    trusted: bool,
+    keeps_site_data: bool,
 ) -> wry::Result<WebView> {
     let judged = to.clone();
-    let on_saved = trusted && opener.is_none();
+    let on_saved = keeps_site_data && opener.is_none();
     let mut shared = if on_saved { Some(saved.context()?) } else { None };
     let builder = match shared.as_deref_mut() {
         Some(context) => WebViewBuilder::new_with_web_context(context.wry()),
@@ -1187,7 +1186,7 @@ pub fn build_content_view(
         downloads,
         opener,
         marks,
-        trusted,
+        keeps_site_data,
         navigate,
         move |url: String| behind.send(ViewEvent::OpenBehind(url)),
         move |button: i64, modifiers: &str| {
@@ -1632,15 +1631,23 @@ fn record_page_load(to: &ViewSender, nav: &Rc<RefCell<ViewNavigator>>) -> impl F
 whoever started it. A navigation to the address just dropped on the page
 is refused first (D144, above), and logged as `Refuse(Dropped)`, with no
 notice: the user dropped it, and nothing in the page changed. Otherwise it
-is judged by the request policy (`allowed`, below).
+is judged by the request policy (`allowed`, below). A refusal ends the
+blank-swap record of that address (`ViewNavigator::refused`, `ui.md`):
+the hook reports no failure, so nothing else would end it, and a later
+blank page would be read as WebKit's swap of the load.
 
 ```rust
 fn judge(to: &ViewSender, nav: &RefCell<ViewNavigator>, url: String) -> bool {
     if nav.borrow_mut().refuses_drop(&url) {
+        nav.borrow_mut().refused(&url);
         testlog::event!("navigation", { "entry": to.key.page, "url": url, "decision": "Refuse(Dropped)" });
         return false;
     }
-    allowed(to, url)
+    if allowed(to, url.clone()) {
+        return true;
+    }
+    nav.borrow_mut().refused(&url);
+    false
 }
 ```
 
