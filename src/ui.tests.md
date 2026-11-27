@@ -5700,6 +5700,7 @@ fn the_pane_is_sent_the_rows_and_the_notice() {
         running,
         active,
         icon: String::new(),
+        can_add_favorite: kind == Kind::Page && detail != "Empty",
     };
     assert_eq!(s.rows[0].pages, [pane_page("p1", "Terminal", Kind::Terminal, false, false)]);
     assert_eq!(s.rows[5].pages, [pane_page("e1", "e1.example", Kind::Page, false, true), pane_page("e2", "e2.example", Kind::Page, true, false)]);
@@ -5725,7 +5726,8 @@ fn the_pane_is_sent_the_rows_and_the_notice() {
             kind: Kind::Launcher,
             running: false,
             active: false,
-            icon: String::new()
+            icon: String::new(),
+            can_add_favorite: false,
         }]
     );
 }
@@ -12178,10 +12180,16 @@ fn the_selected_lane_is_starred_whole() {
 
 A drop on the Favorites tab (`favorite-drop`) parses as the page or lane
 it names, and is refused when the id is not one the rows give. It only
-adds: a page, a lane of one (its page), or a lane of two or three. A
-second drop of the same one changes nothing, and a terminal or a lane
-holding one is refused. This fails if a drop removes a favorite, or an
-unknown id is starred.
+adds: a page, a lane of one (its page), or a lane of two or three, and
+only by the star's rule (`favorite_of`): an error page, a `data:` or
+`about:` address, a terminal or the launcher, or a lane that holds one
+of those, is refused. A second drop of the same one changes nothing.
+The lane menu's `command` names its row. An unknown row, or a lane of
+one, changes nothing, including a lane that is already selected. The
+pane's `can_add_favorite` is that same rule, and false once the page or
+lane is already a favorite. This fails if a drop removes a favorite, an
+unknown id is starred, or the highlight would light for a drop Rust
+refuses.
 
 ```rust
 #[test]
@@ -12191,10 +12199,12 @@ fn a_drop_on_the_favorites_tab_only_adds() {
     assert_eq!(parse_pane(r#"{"type":"favorite-drop","id":"not-an-id"}"#), None, "refused: not an id");
     assert_eq!(parse_pane(r#"{"type":"favorite-drop"}"#), None);
     assert_eq!(
-        parse_pane(r#"{"type":"command","command":"toggle-lane-favorite"}"#),
-        Some(PaneMessage::Command { command: Command::ToggleLaneFavorite })
+        parse_pane(r#"{"type":"command","command":"toggle-lane-favorite","row":"e2"}"#),
+        Some(PaneMessage::Command { command: Command::ToggleLaneFavorite, row: "e2".into() })
     );
-    assert_eq!(parse_pane(r#"{"type":"command","command":"new-row"}"#), None, "the lane menu sends only its command");
+    assert_eq!(parse_pane(r#"{"type":"command","command":"toggle-lane-favorite"}"#), None, "the row is required");
+    assert_eq!(parse_pane(r#"{"type":"command","command":"toggle-lane-favorite","row":"lane"}"#), None, "not an id");
+    assert_eq!(parse_pane(r#"{"type":"command","command":"new-row","row":"e2"}"#), None, "the lane menu sends only its command");
 
     let mut ui = Ui::new(three(), String::new());
     assert_eq!(ui.favorite_drop("missing"), None, "not in the rows");
@@ -12209,6 +12219,8 @@ fn a_drop_on_the_favorites_tab_only_adds() {
     assert_eq!(ui.favorite_drop("d1"), None, "the page, already added by its lane");
 
     let mut term = sample_ui();
+    let shown = term.pane(|_| false);
+    assert!(!shown.rows[0].can_add_favorite && !shown.rows[0].pages[0].can_add_favorite, "a terminal");
     assert_eq!(term.favorite_drop("p1"), None, "a terminal");
     assert_eq!(term.favorite_drop("r1"), None, "a lane of one terminal");
     assert_eq!(term.favorite_drop("nope"), None);
@@ -12217,6 +12229,40 @@ fn a_drop_on_the_favorites_tab_only_adds() {
     assert_eq!(mixed.favorite_drop("x3"), None);
     assert_eq!(mixed.favorite_drop("x2"), Some(DroppedFavorite::Page("https://x2.example/".into())));
     assert_eq!(mixed.favorite_drop("x2"), None, "already a favorite");
+
+    ui.rows.select("t3");
+    let other = vec!["https://c1.example/".to_string(), "https://c2.example/".to_string()];
+    assert_eq!(ui.toggle_lane_favorite_row("missing"), None);
+    assert!(!ui.favorites.contains_lane(&other), "an unknown row does not star the selected lane");
+    assert!(ui.favorites.contains_lane(&lane), "the lane already starred stays");
+    assert_eq!(ui.toggle_lane_favorite_row("t2"), None, "a lane of one");
+    assert!(!ui.favorites.contains_lane(&other));
+    assert_eq!(ui.toggle_lane_favorite_row("t3"), Some((other.clone(), true)));
+    assert!(ui.favorites.contains_lane(&lane), "the named row, not some other lane");
+
+    let mut erred = Ui::new(three(), String::new());
+    erred.set_error("a2", Some(error_pill(&load_refusal("https://a2.example/", Failure::CantConnect, "down"))));
+    assert_eq!(erred.favorite_drop("a2"), None, "an error page");
+    assert_eq!(erred.favorite_drop("t1"), None, "a lane that holds an error page");
+    assert!(erred.rows.set_url("d1", "data:text/html,hi"));
+    assert_eq!(erred.favorite_drop("d1"), None, "a data address");
+    assert!(erred.rows.set_url("d1", "about:blank"));
+    assert_eq!(erred.favorite_drop("d1"), None, "an about page");
+    let pane = erred.pane(|_| false);
+    let page_flag = |id: &str| pane.rows.iter().flat_map(|r| &r.pages).find(|p| p.id == id).unwrap().can_add_favorite;
+    let row_flag = |id: &str| pane.rows.iter().find(|r| r.id == id).unwrap().can_add_favorite;
+    assert!(!page_flag("a2") && !row_flag("t1"), "the error page and its lane");
+    assert!(page_flag("b1") && row_flag("t2"), "a page the star could add");
+    assert!(page_flag("c1") && row_flag("t3"), "a lane of two");
+    assert!(!page_flag("d1") && !row_flag("t4"), "about:blank, a lane of one");
+    assert!(erred.favorites.add("https://b1.example/", ""));
+    let pane = erred.pane(|_| false);
+    assert!(!pane.rows.iter().flat_map(|r| &r.pages).any(|p| p.id == "b1" && p.can_add_favorite), "already a favorite");
+    assert!(!pane.rows.iter().any(|r| r.id == "t2" && r.can_add_favorite), "its lane of one neither");
+
+    let launch = Ui::new(Navigator::from_rows(vec![row("l1", page("l2", Kind::Launcher), None)]), String::new());
+    let pane = launch.pane(|_| false);
+    assert!(!pane.rows[0].can_add_favorite && !pane.rows[0].pages[0].can_add_favorite, "a launcher");
 }
 ```
 

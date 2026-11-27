@@ -1398,9 +1398,11 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // the pane, where it started, or where the drop no longer means
   // anything, nothing is sent and the list is put back.
   const outsidePane = (x, y) => x < 0 || y < 0 || x >= innerWidth || y >= innerHeight;
-  // A page or a lane held over the Favorites tab. A terminal or a launcher,
-  // by the page's kind, is none, and the tab is not marked: the drop is the
-  // list's, as it was. A section's drag is none too.
+  // A page or a lane held over the Favorites tab. Rust says whether that
+  // drop would add a favorite (`can_add_favorite`): a page the star could
+  // add that is not one yet, or a lane that is not a favorite yet. Anything
+  // else, a terminal, a launcher, an error page, or a section's drag, is
+  // none, and the tab is not marked: the drop is the list's, as it was.
   const favoritesTab = document.getElementById("tab-favorites");
   function overFavoritesTab(x, y) {
     const b = favoritesTab.getBoundingClientRect();
@@ -1413,13 +1415,12 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   }
   function starable(model) {
     const rows = openHost.rows();
-    const blocked = (p) => p.kind === "terminal" || p.kind === "launcher";
     if (model.kind === "page") {
       const page = rows.flatMap((r) => r.pages).find((p) => p.id === model.id);
-      return !!page && !blocked(page);
+      return !!page && page.can_add_favorite === true;
     }
     const row = rows.find((r) => r.id === model.id);
-    return !!row && !row.pages.some(blocked);
+    return !!row && row.can_add_favorite === true;
   }
   function release(x, y) {
     const fav = favoriteAt(x, y, drag.model);
@@ -1546,16 +1547,16 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // The Open tab's lane menu. One list of items, so another can be added
   // beside Add Lane to Favorites. The item is greyed where the menu bar's
   // is (`can_favorite_lane`) and named Remove while the lane is one
-  // (`lane_starred`). It sends that command, and selects the lane first
-  // only when the command acts on the selected lane and this one is not.
+  // (`lane_starred`). The favorite command names this row. Rust acts on
+  // that row only, so the menu does not select it first.
   const laneMenu = document.getElementById("lane-menu");
   const laneMenuItems = [
     {
       id: "lane-favorite",
-      needsSelection: true,
+      needsSelection: false,
       label: (row) => (row.lane_starred ? "Remove Lane from Favorites" : "Add Lane to Favorites"),
       enabled: (row) => row.can_favorite_lane === true,
-      run: (row) => send({ type: "command", command: "toggle-lane-favorite" }),
+      run: (row) => send({ type: "command", command: "toggle-lane-favorite", row: row.id }),
     },
   ];
   let laneMenuRow = null;
@@ -1983,17 +1984,12 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   });
 
   // "+ Section": Rust makes the section and then asks for its name to be
-  // edited (`window.mako.edit`). On Favorites, a filter is cleared first,
-  // as a sidebar clears its search for a new item: an empty section matches
-  // nothing, so it would otherwise be left out of the list and the name
-  // would wait. The message names the list (`open` or `favorites`).
+  // edited (`window.mako.edit`). On Favorites, Rust clears the filter as
+  // it makes the section, so an empty section is in the list and the name
+  // can be edited. The message names the list (`open` or `favorites`).
   newSection.addEventListener("click", (e) => {
     e.stopPropagation();
     const list = shownTab === "favorites" ? "favorites" : "open";
-    if (list === "favorites" && (filters.favorites.value || "").trim()) {
-      filters.favorites.value = "";
-      send({ type: "filter", tab: "favorites", text: "" });
-    }
     send({ type: "new-section", list });
   });
 

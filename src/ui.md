@@ -1298,9 +1298,10 @@ show one.
 place, as loose rows, in its order: deleting a section closes nothing,
 and the selection, the focus and each row's split stay. `move_section`
 puts a section at place `to` of the list's items after the move, clamped
-to the last place, with its rows. Each reports false for an id that isn't
-a section's. It answers true whenever the section is there, including a
-move to the place it already occupies.
+to the last place, with its rows. `delete_section` and `move_section`
+each answer false for an id that isn't a section's, and true when the
+section is there. `move_section` answers true even for a move to the
+place it already occupies.
 
 The list work is one implementation, which the favorites' sections use
 too (`Favorites::new_section`, under "The favorites"): `insert_clamped`
@@ -2701,9 +2702,10 @@ never removes one (`Ui::favorite_drop`): a page, or a lane of one,
 by the star's rule for that page, and a lane of two or three by Add
 Lane to Favorites. An id the rows don't hold, or a lane holding a
 terminal or the launcher, is refused. The lane's own menu sends
-`command` with `toggle-lane-favorite`, the menu bar's item, and only
-that command: main runs it as the item (`toggle_lane_favorite`), after
-the pane has selected that lane when it was not the selected one.
+`command` with `toggle-lane-favorite` and that row's id, the menu bar's
+item and only that command. Main runs it on the named row
+(`toggle_lane_favorite_row`) and refuses an id the rows don't hold, so a
+select that was refused cannot star the lane that was already selected.
 The
 section messages (`new-section`, `rename-section`, `delete-section`,
 `collapse-section`, `move-section`) name the list they act on (`list`,
@@ -2778,6 +2780,7 @@ pub enum PaneMessage {
     Command {
         #[serde(deserialize_with = "command_by_name")]
         command: Command,
+        row: String,
     },
 }
 ```
@@ -2939,7 +2942,7 @@ pub fn parse_pane_numbered(raw: &str) -> Option<(PaneMessage, Option<u64>)> {
         PaneMessage::OpenFavorite { urls } | PaneMessage::RemoveFavorite { urls } | PaneMessage::MoveFavorite { urls, .. } => {
             favorite_urls(urls)
         }
-        PaneMessage::Command { command } => *command == Command::ToggleLaneFavorite,
+        PaneMessage::Command { command, .. } => *command == Command::ToggleLaneFavorite,
         _ => true,
     };
     (named && pane_ids(&message).iter().all(|id| valid_id(id))).then_some((message, seq))
@@ -2976,9 +2979,8 @@ fn pane_ids(message: &PaneMessage) -> Vec<&String> {
         | PaneMessage::RemoveHistory { .. }
         | PaneMessage::OpenFavorite { .. }
         | PaneMessage::RemoveFavorite { .. }
-        | PaneMessage::ClearHistory {}
-        | PaneMessage::Command { .. } => vec![],
-        PaneMessage::FavoriteDrop { id } => vec![id],
+        | PaneMessage::ClearHistory {} => vec![],
+        PaneMessage::FavoriteDrop { id } | PaneMessage::Command { row: id, .. } => vec![id],
         PaneMessage::MoveFavorite { section, .. } => section.iter().collect(),
         PaneMessage::Preview { drop: Some(drop) } => pane_ids(drop),
         PaneMessage::Select { row, page: Some(page) } | PaneMessage::Press { row, page: Some(page) } => vec![row, page],
@@ -3275,6 +3277,9 @@ pane draws a pill for each, the first on the left. `can_favorite_lane`
 is whether Add Lane to Favorites would apply to this lane (the menu
 bar's rule, for this row), and `lane_starred` whether it is a favorite
 now, so the lane's menu greys and names its item as the menu bar's does.
+`can_add_favorite` is whether a drop of this row on the Favorites tab
+would add one: a lane of two or three that is not a favorite yet, or a
+lane of one whose page the star could add and that is not a favorite yet.
 The rows are every row,
 in the list's order (`Navigator::rows`), a collapsed section's too, which
 the pane doesn't draw but for the selected one, drawn under its header.
@@ -3288,6 +3293,7 @@ pub struct PaneRow {
     pub pages: Vec<PanePage>,
     pub can_favorite_lane: bool,
     pub lane_starred: bool,
+    pub can_add_favorite: bool,
 }
 ```
 
@@ -3322,6 +3328,10 @@ view last reported, as a `data:` address of a PNG (`icon_url`), or empty
 for none, when the pane draws its placeholder. A page shown under an
 error page is sent the error page's pill instead (`error_pill`, under "A
 load that failed"), with no icon, and still its own kind.
+`can_add_favorite` is whether a drop of this page on the Favorites tab
+would add it: a page the star could add (`favorite_of`) that is not a
+one-page favorite yet. The Favorites tab's highlight reads these flags
+and lights only for a drop Rust will accept.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -3333,6 +3343,7 @@ pub struct PanePage {
     pub running: bool,
     pub active: bool,
     pub icon: String,
+    pub can_add_favorite: bool,
 }
 ```
 
@@ -4346,6 +4357,7 @@ impl Ui {
                 running: running(&p.id),
                 active: active.as_deref() == Some(p.id.as_str()),
                 icon,
+                can_add_favorite: self.can_add_page(p),
             }
         };
         let mut rows = Vec::new();
@@ -4360,15 +4372,22 @@ impl Ui {
             };
             rows.extend(item.rows().iter().map(|r| {
                 let lane = self.lane_pages(&r.pages);
+                let lane_starred = lane.as_ref().is_some_and(|pages| {
+                    self.favorites.contains_lane(&pages.iter().map(|(u, _)| u.clone()).collect::<Vec<_>>())
+                });
+                let can_add_favorite = if r.pages.len() == 1 {
+                    self.can_add_page(&r.pages[0])
+                } else {
+                    lane.is_some() && !lane_starred
+                };
                 PaneRow {
                     id: r.id.clone(),
                     section: section.to_string(),
                     selected: Some(r.id.as_str()) == self.rows.selected(),
                     pages: r.pages.iter().map(page).collect(),
                     can_favorite_lane: lane.is_some(),
-                    lane_starred: lane.is_some_and(|pages| {
-                        self.favorites.contains_lane(&pages.into_iter().map(|(u, _)| u).collect::<Vec<_>>())
-                    }),
+                    lane_starred,
+                    can_add_favorite,
                 }
             }));
         }
@@ -7036,8 +7055,9 @@ title it had when it was starred. The star that adds and removes a page
 is the bar's, at the right of the address field, as Chrome's is; a lane
 is added and removed with Add Lane to Favorites. The whole list is the
 pane's Favorites tab, where each opens as a new lane (under "The pane's
-History and Favorites tabs", below); the launcher shows the one-page
-favorites, each opening in the launcher's place.
+History and Favorites tabs", below). The launcher shows every favorite,
+in this order, a lane as one card: a page opens in the launcher's place,
+and a lane card opens a new lane.
 
 A page is starred in untrusted mode too, and the list kept either way:
 starring is the user's own act, not a record the browser keeps of what
@@ -7470,11 +7490,12 @@ it aside (D31).
 ```rust
 pub const FAVORITES_VERSION: u32 = 3;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FavoritesText {
-    version: u32,
-    #[serde(default, rename = "favorite", skip_serializing_if = "Vec::is_empty")]
+    #[serde(rename = "version")]
+    _version: u32,
+    #[serde(default, rename = "favorite")]
     list: Vec<EntryText>,
 }
 
@@ -7744,15 +7765,19 @@ impl FavoritesFile {
 
 ### The star and the launcher's list
 
-`Ui::favorites` holds the list, read at launch. What the star acts on is
-one thing, read from one place (`star_target`, M6 T16's review): the
-focused page, if it is a web page, its address as the navigator holds it
-(the address its view last committed or showed, `Navigator::set_url`) in
-its starred form, and its title, but only a title the page reported at
-that address (`title_seen`). Right after a navigation the page still
-holds the title of the page before until the new one reports its own;
-that title is then none, and the launcher shows the address. A change of
-the fragment alone keeps the title (the starred form is the same).
+`Ui::favorites` holds the list, read at launch. What can be a favorite is
+one rule (`favorite_of`): a web page, not one an error page is over, whose
+address can be starred, with the title it reported at that address
+(`title_seen`) or none. `star_target`, `lane_pages` and
+`add_page_favorite` all use it, so a drop on the Favorites tab applies
+the same rule as the star. The star acts on the focused page
+(`star_target`): its address as the navigator holds it (the address its
+view last committed or showed, `Navigator::set_url`). Right after a
+navigation the page still holds the title of the page before until the
+new one reports its own; that title is then none, and the launcher shows
+the address. A change of the fragment alone keeps the title (the starred
+form is the same). The bar also requires the field to show an address
+and no error page (`bar`).
 
 Whether the star applies and whether it is filled are the bar's state
 (`ChromeState::starrable`, `starred`, under "The state sent to the
@@ -7766,11 +7791,21 @@ whether it is starred now, or `None` where nothing changed.
 
 ```rust
 impl Ui {
+    fn favorite_of(&self, page: &Page) -> Option<(String, String)> {
+        if page.kind != Kind::Page || self.errors.contains_key(&page.id) {
+            return None;
+        }
+        let url = favorite_address(&page.url)?;
+        let titled = self.titled.get(&page.id).is_some_and(|at| *at == url);
+        Some((url, if titled { page.title.clone() } else { String::new() }))
+    }
+
+    fn can_add_page(&self, page: &Page) -> bool {
+        self.favorite_of(page).is_some_and(|(url, _)| !self.favorites.contains(&url))
+    }
+
     fn star_target(&self) -> Option<(String, String)> {
-        let p = self.rows.focused_page().filter(|p| p.kind == Kind::Page)?;
-        let url = favorite_address(&p.url)?;
-        let titled = self.titled.get(&p.id).is_some_and(|at| *at == url);
-        Some((url, if titled { p.title.clone() } else { String::new() }))
+        self.favorite_of(self.rows.focused_page()?)
     }
 
     pub fn title_seen(&mut self, page: &str) {
@@ -7794,15 +7829,17 @@ A lane's favorite (M6 T36) is the selected lane, read the same way
 address can be starred, its title as the star's is read; a lane holding
 a terminal, the launcher or a page that can't be starred, or a lane of
 one, has none, and Add Lane to Favorites is greyed (a lane of one is the
-star's). An error page over one of its pages doesn't change it: the lane
-is what is starred, by its pages' own addresses. `toggle_lane_favorite`
+star's). An error page over one of its pages keeps the lane from being a
+favorite, the same rule as the star (`favorite_of`). `toggle_lane_favorite`
 is Add Lane to / Remove Lane from Favorites (`Command::ToggleLaneFavorite`):
 it stars or unstars the lane, and answers its addresses and whether it is
 a favorite now, or `None` where there is no lane to star.
 
-`lane_pages` is that read of a lane, whichever row it is. The pane is
-told it for every row (`can_favorite_lane`, `lane_starred`), so the
-lane's menu greys and names its item as the menu bar's does.
+`lane_pages` is that read of a lane, whichever row it is, each page by
+`favorite_of`. The pane is told it for every row (`can_favorite_lane`,
+`lane_starred`), so the lane's menu greys and names its item as the menu
+bar's does. It is also told, for every row and every page, whether a
+drop of it on the Favorites tab would add a favorite (`can_add_favorite`).
 
 A drop on the Favorites tab (`favorite_drop`) adds and never removes.
 `DroppedFavorite::Page` is a page added as the star adds one (a lane of
@@ -7823,14 +7860,7 @@ impl Ui {
         if !(2..=MAX_PAGES).contains(&pages.len()) {
             return None;
         }
-        pages
-            .iter()
-            .map(|p| {
-                let url = favorite_address(&p.url).filter(|_| p.kind == Kind::Page)?;
-                let titled = self.titled.get(&p.id).is_some_and(|at| *at == url);
-                Some((url, if titled { p.title.clone() } else { String::new() }))
-            })
-            .collect()
+        pages.iter().map(|p| self.favorite_of(p)).collect()
     }
 
     fn lane_target(&self) -> Option<Vec<(String, String)>> {
@@ -7839,16 +7869,11 @@ impl Ui {
     }
 
     fn add_page_favorite(&mut self, page: &Page) -> Option<String> {
-        if page.kind != Kind::Page {
-            return None;
-        }
-        let url = favorite_address(&page.url)?;
+        let (url, title) = self.favorite_of(page)?;
         if self.favorites.contains(&url) {
             return None;
         }
-        let titled = self.titled.get(&page.id).is_some_and(|at| *at == url);
-        let title = if titled { page.title.as_str() } else { "" };
-        self.favorites.add(&url, title).then_some(url)
+        self.favorites.add(&url, &title).then_some(url)
     }
 
     pub fn favorite_drop(&mut self, id: &str) -> Option<DroppedFavorite> {
@@ -7856,9 +7881,6 @@ impl Ui {
             return self.add_page_favorite(&page).map(DroppedFavorite::Page);
         }
         let row = self.rows.rows().into_iter().find(|r| r.id == id)?.clone();
-        if row.pages.iter().any(|p| p.kind != Kind::Page) {
-            return None;
-        }
         if row.pages.len() == 1 {
             return self.add_page_favorite(&row.pages[0]).map(DroppedFavorite::Page);
         }
@@ -7872,6 +7894,13 @@ impl Ui {
 
     pub fn toggle_lane_favorite(&mut self) -> Option<(Vec<String>, bool)> {
         let pages = self.lane_target()?;
+        let starred = self.favorites.toggle_lane(&pages)?;
+        Some((pages.into_iter().map(|(u, _)| u).collect(), starred))
+    }
+
+    pub fn toggle_lane_favorite_row(&mut self, id: &str) -> Option<(Vec<String>, bool)> {
+        let pages = self.rows.rows().into_iter().find(|r| r.id == id).map(|r| r.pages.clone())?;
+        let pages = self.lane_pages(&pages)?;
         let starred = self.favorites.toggle_lane(&pages)?;
         Some((pages.into_iter().map(|(u, _)| u).collect(), starred))
     }

@@ -168,7 +168,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5v.01"/></svg>
     </button>
   </div>
-  <button id="shield" type="button" aria-label="Blocking: click to trust the web" title="Blocking: click to trust the web" aria-pressed="false">
+  <button id="shield" type="button" aria-label="Blocking: click to trust the web" aria-pressed="false">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path class="outline" d="M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6z"/></svg>
   </button>
   <button id="downloads" type="button" aria-label="Downloads" aria-expanded="false">
@@ -196,8 +196,10 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   const [before, domain, after] = display.children;
   let state = { url: "", before: "", domain: "", after: "", loading: false, canGoBack: false, canGoForward: false,
     notice: "", paneOpen: false, terminal: false, folder: "", emptyPage: false, nothingShown: false, trusted: false,
-    // The shield's words before Rust's first state: untrusted, nothing fixed (ui.md, shield_label).
-    shield: "Blocking: click to trust the web",
+    // The shield's words before Rust's first state: the button's label
+    // (ui.md, shield_label: untrusted, nothing fixed). `render` copies it
+    // to the tooltip.
+    shield: $("shield").getAttribute("aria-label"),
     refused: false, canReload: false, canGoHome: false,
     starrable: false, starred: false, menuButton: { opens: "menu", label: "Menu", title: "Menu" } };
   // Whether the downloads panel is open (`window.mako.downloadsOpen`).
