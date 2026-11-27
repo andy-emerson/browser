@@ -1059,7 +1059,10 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     // keyboard where it is too, so a section's name field is left here, as
     // a press elsewhere leaves it, setting the name.
     if (document.activeElement && document.activeElement.tagName === "INPUT") document.activeElement.blur();
-    e.preventDefault();
+    // A favorite's open button is also the click that opens it. WebKit
+    // drops that click when pointerdown is cancelled, so the press is left
+    // alone; a drag's own click is swallowed later (`swallowClick`).
+    if (!(host.fromOpenButton && onButton)) e.preventDefault();
     if (phase === "dragging") cancel();
     if (phase === "sent") return;
     active = host;
@@ -1078,7 +1081,9 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   function begin() {
     const m = model(press);
     const name = { row: "row", page: "pill", section: "head" }[press.kind];
-    const want = `${name} ${press.id}`;
+    // A favorite's row keeps the name the tests click (`favorite` and its
+    // addresses). A lane's row is `row` and its id.
+    const want = m && m.own && m.own.favorite ? `favorite ${m.own.urls.join(" ")}` : `${name} ${press.id}`;
     const el = m && [...active.el().querySelectorAll("[data-mako]")].find((n) => n.dataset.mako === want);
     if (!el) {
       phase = "idle";
@@ -1713,8 +1718,8 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
 
   // A favorite as a row of its list (`host.row`): the same line a lane is,
   // indented in a section, dragged by its open button (not its ✕) unless
-  // a filter is set. Its data-mako is `row` plus its id, as a lane's is,
-  // so the one drag finds it.
+  // a filter is set. Its data-mako stays `favorite` and its addresses
+  // (`item`), which is how a click and a drag find it.
   function favRows(items) {
     return (items || []).map((fv) => ({
       id: favId(fv.urls),
@@ -1729,7 +1734,6 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     const what = r.pages.map((p) => p.title).join(", ");
     const el = item("favorite", r.urls.join(" "), r.pages, { type: "open-favorite", urls: r.urls },
       { type: "remove-favorite", urls: r.urls }, `Remove ${what} from Favorites`);
-    el.dataset.mako = "row " + r.id;
     el.classList.toggle("in", inside);
     el.querySelector(".open").addEventListener("pointerdown", (e) => pressed(e, { kind: "row", id: r.id }, favHost));
     if (mark && mark.row === r.id) {
