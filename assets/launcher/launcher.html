@@ -39,6 +39,8 @@ main { height: 100%; overflow-y: auto; padding: 40px clamp(16px, 5vw, 56px) 56px
 h1 { margin: 0; font-size: 22px; line-height: 1.2; font-weight: 600; letter-spacing: -0.01em; }
 .lede { margin: 6px 0 0; color: var(--muted); }
 h2 { margin: 36px 0 12px; font-size: 15px; font-weight: 600; }
+/* A Favorites section, smaller than the section it sits in, in the same grey as a card's detail. */
+h3 { margin: 16px 0 8px; font-size: 12px; font-weight: 600; color: var(--muted); }
 svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 /* A section's cards: as many columns as fit, every card the same width in
    both sections, so a favorite sits under Terminal as Terminal's equal.
@@ -74,6 +76,11 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   border-bottom: 1px solid var(--line); }
 .site .initial { position: absolute; inset: 12px 0 0; display: flex; align-items: center; justify-content: center;
   font-size: 30px; font-weight: 600; color: var(--quiet); }
+/* A lane is one card: its pages' sketches side by side, each the same page
+   the one-page card draws, sharing the face. */
+.lane { display: flex; gap: 3px; background: transparent; box-shadow: none; }
+.lane .site { position: relative; flex: 1; min-width: 0; height: 100%; border-radius: 6px; }
+.lane .site .initial { font-size: 20px; }
 /* Remove: small, quiet, always there (the keyboard reaches it after its
    favorite), at the face's top right, over the strip. */
 .remove { position: absolute; top: 2px; right: 2px; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 12px;
@@ -112,9 +119,9 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
       <h2 id="favorites-heading">Favorites</h2>
       <p id="favorites-empty" class="empty">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z"/></svg>
-        <span>No favorites yet. The star in the address field adds the page it shows.</span>
+        <span>No favorites yet. The star adds the page you're on; drag a lane onto Favorites to add it.</span>
       </p>
-      <ul id="favorites" class="cards" aria-labelledby="favorites-heading"></ul>
+      <div id="favorites"></div>
     </section>
   </div>
 </main>
@@ -185,34 +192,81 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
       shell && folder ? `${shell} in ${folder}` : shell || folder || "Your shell";
   }
 
-  // The favorites (M6 T16), as Rust sends them: only shown, set as text,
-  // never trusted back. Each names its favorite by its address in what it
-  // sends; Rust acts only on one in its list.
-  const list = document.getElementById("favorites");
+  // The favorites, as Rust sends them (the Favorites tab's list, with no
+  // filter): only shown, set as text, never trusted back. Each names its
+  // favorite by its addresses, in order; Rust acts only on one in its list.
+  // A page whose pill title is its address was stored with no title.
+  const block = document.getElementById("favorites");
+  const sketch = (url, title) => {
+    const stored = title && title !== url ? title : "";
+    const described = describe({ url, title: stored });
+    const face = el("span", "site");
+    face.append(el("span", "initial", initial(described.from)));
+    return { described, face };
+  };
+  const card = (item, i) => {
+    const pages = item.urls.map((url, p) => sketch(url, (item.pages[p] || {}).title || ""));
+    const lane = pages.length > 1;
+    const name = pages.map((p) => p.described.name).join(" · ");
+    const detail = pages.map((p) => p.described.detail).join(" · ");
+    const open = el("button", "card");
+    open.type = "button";
+    open.dataset.mako = `favorite-open-${i}`;
+    open.title = item.urls.join("\n");
+    let face;
+    if (lane) {
+      face = el("span", "face lane");
+      face.append(...pages.map((p) => p.face));
+    } else {
+      face = pages[0].face;
+      face.className = "face site";
+    }
+    face.setAttribute("aria-hidden", "true");
+    open.append(face, el("span", "name", name), el("span", "detail", detail));
+    open.addEventListener("click", () => send(lane ? { type: "open-lane", urls: item.urls } : { type: "open-favorite", url: item.urls[0] }));
+    const remove = el("button", "remove");
+    remove.type = "button";
+    remove.dataset.mako = `favorite-remove-${i}`;
+    // The detail is in the name: two untitled favorites can share a file
+    // name or a path ("notes.html") and still be distinct to remove.
+    remove.setAttribute("aria-label", `Remove ${name}, ${detail}, from Favorites`);
+    remove.title = "Remove from Favorites";
+    remove.append(icon("M6 6l12 12M18 6L6 18"));
+    remove.addEventListener("click", () => send(lane ? { type: "remove-lane", urls: item.urls } : { type: "remove-favorite", url: item.urls[0] }));
+    const li = el("li");
+    li.append(open, remove);
+    return li;
+  };
   function showFavorites(favorites) {
-    document.getElementById("favorites-empty").hidden = favorites.length > 0;
-    list.replaceChildren(...favorites.map((f, i) => {
-      const { name, detail, from } = describe(f);
-      const open = el("button", "card");
-      open.type = "button";
-      open.dataset.mako = `favorite-open-${i}`;
-      open.title = f.url;
-      const face = el("span", "face site");
-      face.setAttribute("aria-hidden", "true");
-      face.append(el("span", "initial", initial(from)));
-      open.append(face, el("span", "name", name), el("span", "detail", detail));
-      open.addEventListener("click", () => send({ type: "open-favorite", url: f.url }));
-      const remove = el("button", "remove");
-      remove.type = "button";
-      remove.dataset.mako = `favorite-remove-${i}`;
-      remove.setAttribute("aria-label", `Remove ${name}, ${detail}, from Favorites`);
-      remove.title = "Remove from Favorites";
-      remove.append(icon("M6 6l12 12M18 6L6 18"));
-      remove.addEventListener("click", () => send({ type: "remove-favorite", url: f.url }));
-      const li = el("li");
-      li.append(open, remove);
-      return li;
-    }));
+    const items = (favorites && favorites.items) || [];
+    const sections = (favorites && favorites.sections) || [];
+    document.getElementById("favorites-empty").hidden = items.length > 0;
+    const nodes = [];
+    let at = 0;
+    let n = 0;
+    const loose = (until) => {
+      if (at >= until) return;
+      const ul = el("ul", "cards");
+      ul.setAttribute("aria-labelledby", "favorites-heading");
+      while (at < until) ul.append(card(items[at++], n++));
+      nodes.push(ul);
+    };
+    sections.forEach((section, s) => {
+      loose(section.at);
+      const heading = el("h3", "", section.name);
+      heading.id = `favorites-section-${s}`;
+      nodes.push(heading);
+      const start = at;
+      while (at < items.length && items[at].section === section.id) at++;
+      if (at > start) {
+        const ul = el("ul", "cards");
+        ul.setAttribute("aria-labelledby", heading.id);
+        for (let i = start; i < at; i++) ul.append(card(items[i], n++));
+        nodes.push(ul);
+      }
+    });
+    loose(items.length);
+    block.replaceChildren(...nodes);
   }
   window.mako = {
     update(state) {
