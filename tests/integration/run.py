@@ -23265,6 +23265,15 @@ def scenario_anchor_overlay():
     pointer anchor, the page is at its top and what is being read would
     scroll nothing, and card A would move down by the block.
 
+    A box is that kind of overlay only when a clickable element lies beneath
+    it and outside it. A virtualised list whose rows are all position
+    absolute, in a relative list, has nothing clickable beneath the row the
+    pointer rests on: the row is the anchor. A block inserted before the
+    list moves the list, and every row with it, unless that row is held.
+    An app shell (#app position absolute, overflow auto, filling the view)
+    likewise: the link inside it is the anchor, and a block inserted above
+    the link scrolls the shell, not the page.
+
     The same note as scenario_anchor_vanished: no existing scenario's
     expectation changes. Those that rest on a fixed or absolute control
     judge the click guard, not a scroll."""
@@ -23338,6 +23347,101 @@ hold('act', () => {
           "(card A stays at 250, the page scrolled by the block's 300 px)",
           inserted is not None and near(num(inserted, "card"), 250) and near(num(inserted, "sy"), ANCHOR_SHIFT),
           inserted)
+
+    # Every row absolutely positioned: not an overlay, so the row under the
+    # resting pointer is the anchor and stays where it was.
+    virtual = _anchor_case_page("anchor-virtual.html", _ANCHOR_CASE_HEAD + """
+<style>
+  #list { position: relative; height: 2400px; }
+  a.row { position: absolute; left: 0; width: 100%; height: 120px; background: #ccc; color: #111; }
+  #r0 { top: 0; }
+  #row { top: 250px; }
+  #r2 { top: 400px; }
+  #r3 { top: 800px; }
+</style>
+<div id="list">
+  <a id="r0" class="row" href="#0">row 0</a>
+  <a id="row" class="row" href="#r">row</a>
+  <a id="r2" class="row" href="#2">row 2</a>
+  <a id="r3" class="row" href="#3">row 3</a>
+</div>
+<script>
+addEventListener('mousemove', (e) => report('pmove', { px: e.clientX, py: e.clientY }), true);
+addEventListener('mouseover', (e) => report('over', { cx: e.clientX, cy: e.clientY, on: e.target.id || '' }), true);
+const topOf = (id) => document.getElementById(id).getBoundingClientRect().top;
+frames(() => report('ready', { sy: scrollY, row: topOf('row') }));
+hold('act', () => {
+  watch = true;
+  nscroll = 0;
+  const block = document.createElement('div');
+  block.id = 'block';
+  document.body.insertBefore(block, document.getElementById('list'));
+  frames(() => report('settled', { sy: scrollY, nscroll: nscroll, row: topOf('row') }));
+});
+</script>
+""")
+
+    def drive_virtual(run, wid):
+        xdo("mousemove", "--window", wid, "--sync", *map(str, ANCHOR_AWAY))
+        if not arrive(wid, "", run):
+            return {}
+        out = {"over": anchor_report(run, "over")}
+        if not out["over"] or not release(run, "act"):
+            return out
+        out["settled"] = anchor_report(run, "settled")
+        return out
+
+    got = _anchor_case_run(virtual, "rows", drive_virtual)
+    ready, over, settled = got.get("ready"), got.get("over"), got.get("settled")
+    label = "anchoring, a virtualised list of absolutely positioned rows under a still pointer"
+    check(f"{label}: control: the page was at its top, the row at 250, and the pointer rested on that row",
+          ready is not None and near(num(ready, "sy"), 0) and near(num(ready, "row"), 250)
+          and over is not None and over.get("on") == "row", (ready, over))
+    check(f"{label}: a block inserted before the list keeps that row still "
+          "(the row stays at 250, the page scrolled by the block's 300 px)",
+          settled is not None and near(num(settled, "row"), 250) and near(num(settled, "sy"), ANCHOR_SHIFT),
+          settled)
+
+    # The app shell is position absolute and scrolls, and it does not overlay
+    # other clickable content, so the link inside it is the anchor.
+    shell = _anchor_case_page("anchor-shell.html", _ANCHOR_CASE_HEAD + """
+<style>
+  #app { position: absolute; left: 0; top: 0; right: 0; bottom: 0; overflow: auto; }
+  #lead { height: 250px; background: #eee; }
+  #link { display: block; height: 120px; background: #ccc; color: #111; }
+  #tail { height: 2000px; }
+</style>
+<div id="app">
+  <div id="lead"></div>
+  <a id="link" href="#l">link</a>
+  <div id="tail"></div>
+</div>
+<script>
+addEventListener('mousemove', (e) => report('pmove', { px: e.clientX, py: e.clientY }), true);
+addEventListener('mouseover', (e) => report('over', { cx: e.clientX, cy: e.clientY, on: e.target.id || '' }), true);
+const topOf = (id) => document.getElementById(id).getBoundingClientRect().top;
+const appTop = () => document.getElementById('app').scrollTop;
+frames(() => report('ready', { sy: scrollY, link: topOf('link'), app: appTop() }));
+hold('act', () => {
+  watch = true;
+  nscroll = 0;
+  const block = document.createElement('div');
+  block.id = 'block';
+  document.getElementById('app').insertBefore(block, document.getElementById('lead'));
+  frames(() => report('settled', { sy: scrollY, nscroll: nscroll, link: topOf('link'), app: appTop() }));
+});
+</script>
+""")
+    got = _anchor_case_run(shell, "shell", drive_virtual)
+    ready, over, settled = got.get("ready"), got.get("over"), got.get("settled")
+    label = "anchoring, a link inside an absolutely positioned app shell under a still pointer"
+    check(f"{label}: control: the page was at its top, the link at 250, and the pointer rested on the link",
+          ready is not None and near(num(ready, "sy"), 0) and near(num(ready, "link"), 250)
+          and over is not None and over.get("on") == "link" and near(num(ready, "app"), 0), (ready, over))
+    check(f"{label}: a block inserted above the link keeps the link still "
+          "(the link stays at 250, the shell scrolled by the block's 300 px, the page stays at its top)",
+          settled is not None and near(num(settled, "link"), 250) and near(num(settled, "app"), ANCHOR_SHIFT)
+          and near(num(settled, "sy"), 0), settled)
 
 
 # ------------------------------------------- M4, T10: the block lists

@@ -373,11 +373,12 @@
   // ruling of 2026-11-19, which replaces D158's reliance on the engine's
   // own scroll anchoring). One routine and two anchors:
   //   - pointer anchoring: while the pointer rests on something clickable
-  //     that is in normal flow and has a box, the thing under it stays
-  //     still. A floating overlay the page positions itself (computed
-  //     position fixed or absolute) is not that thing: what is underneath
-  //     it is (the Human's ruling of 2026-11-26, option A). An element
-  //     with an empty box is never the anchor, of either kind;
+  //     that has a box, the thing under it stays still. A floating box the
+  //     page positions itself (computed position fixed or absolute) is
+  //     that thing too, unless it overlays other clickable content, in
+  //     which case what is underneath it is held (the Human's ruling of
+  //     2026-11-26, option A). An element with an empty box is never the
+  //     anchor, of either kind;
   //   - our own scroll anchoring: otherwise, the element being read stays
   //     still, chosen as the CSS scroll-anchoring spec chooses its anchor
   //     node (https://drafts.csswg.org/css-scroll-anchoring/).
@@ -471,72 +472,114 @@
     return at || images[0] || el;
   };
   // Gone, hidden, or with nothing to hold still. Hidden is display: none
-  // (which the hidden attribute gives), on the element or on anything
-  // around it, out through its slot or its host; or not rendered at all.
-  // An empty box measures 0×0. Visibility hidden and opacity 0 still have
-  // a box, and still count. A width or a height the stand-in document
-  // doesn't give is not 0.
+  // (which the hidden attribute gives), on the element or on anything it
+  // is shown inside, out through its slot or its host: it then has no
+  // client rects, which is also what not being rendered gives. An empty
+  // box measures 0×0. Visibility hidden and opacity 0 still have a box,
+  // and still count. A width or a height the stand-in document doesn't
+  // give is not 0 (it has no getClientRects).
   const vanished = (el) => {
     if (!(el instanceof Element) || !el.isConnected) return true;
-    for (let up = el; up; up = outer(up)) if (getComputedStyle(up).display === 'none') return true;
     if (typeof el.getClientRects === 'function' && el.getClientRects().length === 0) return true;
     const r = el.getBoundingClientRect();
     return r.width === 0 && r.height === 0;
   };
-  // Whether the element is, or lies inside, something the page positions
-  // itself. Only fixed and absolute: sticky and relative stay put with
-  // the page, and are anchors as they were. The page's own root is not a
-  // floating overlay.
-  const floats = (el) => {
+  // The floating box `el` lies in, or null. Only fixed and absolute:
+  // sticky and relative stay put with the page. The box is the outermost
+  // element of the unbroken run of fixed and absolute elements from `el`
+  // out through its slot or its host, so an absolutely positioned link
+  // and the overlay it fills are one box. A static, relative or sticky
+  // ancestor ends the run, so a virtualised row positioned against a
+  // relative list is its own box even when an app shell further out is
+  // absolute. The page's own root is not a floating box.
+  const floatingBox = (el) => {
+    let box = null;
     for (let up = el; up && up !== document.body && up !== document.documentElement; up = outer(up)) {
       const p = getComputedStyle(up).position;
-      if (p === 'fixed' || p === 'absolute') return true;
+      if (p === 'fixed' || p === 'absolute') box = up;
+      else if (box) break;
     }
+    return box;
+  };
+  const within = (el, box) => {
+    for (let up = el; up; up = outer(up)) if (up === box) return true;
     return false;
   };
   // What `el` is as the pointer's anchor: the element to hold, or why it
   // isn't one. 'no' is not clickable and not floating (plain text, the
   // page's margin): the search stops and what is being read is held, as
-  // before. 'float' is a floating overlay, and 'empty' an empty box:
-  // both are skipped, and the next element at the pointer is tried. The
-  // clickable element is judged, not a badge inside it, so an absolutely
-  // positioned badge in a button in normal flow is the button. An image
-  // map's area is judged by its image.
+  // before. 'float' is in a floating box but not clickable, and 'empty'
+  // is an empty box: both are skipped, and the next element at the pointer
+  // is tried. A clickable element with a box that lies in a floating box
+  // is `{ float, box, floater }`: `box` is held, unless a qualifying
+  // element lies beneath that box (pointed, below). The clickable element
+  // is judged, not a badge inside it, so an absolutely positioned badge in
+  // a button in normal flow is the button. An image map's area is judged
+  // by its image.
   const considered = (el) => {
     if (!(el instanceof Element)) return 'no';
     const found = nearestClickable(inside(el));
-    if (!found) return floats(el) ? 'float' : 'no';
+    if (!found) return floatingBox(el) ? 'float' : 'no';
     const box = boxOf(found);
-    if (floats(found) || (box && floats(box))) return 'float';
     if (!box || vanished(box)) return 'empty';
+    const floater = floatingBox(box) || (found !== box ? floatingBox(found) : null);
+    if (floater) return { float: true, box, floater };
     return box;
   };
-  // The element under the pointer when it stopped, or, if that one is a
-  // floating overlay or has an empty box, the next element at the point
-  // that is in normal flow, clickable as above, and has a box. The hit
-  // test that lists every element under the point is made only then: a
-  // clickable element in normal flow is the anchor with no list, and a
-  // hit that isn't clickable and isn't floating ends the search (so a
-  // link merely painted under some text is not held). Nothing is listed
-  // while the pointer is in a frame of this document (away): the element
-  // under it there is the frame, and a list would take whatever of this
-  // document lies behind the frame. If none qualifies, there is no
-  // pointer anchor.
-  const pointed = () => {
+  // The element under the pointer when it stopped. A clickable element in
+  // normal flow, with a box, is the anchor and no list is made. An empty
+  // box is skipped. A clickable element in a floating box is the anchor,
+  // unless the list finds a qualifying element beneath that box (clickable,
+  // with a box, and not inside it): the box then overlays other clickable
+  // content, and what is underneath is held instead (the Human's ruling of
+  // 2026-11-26, option A). Nothing qualifying beneath means the candidate
+  // is kept: a virtualised row, a masonry tile, the page inside an app
+  // shell. The list is made only then, and for an empty box. A hit that
+  // isn't clickable and isn't floating ends the search, the first hit and
+  // every hit after it (so a link merely painted under some text is not
+  // held). Nothing is listed while the pointer is in a frame of this
+  // document (away), or while its place isn't known: the element under it
+  // there is the frame, and a list would take whatever of this document
+  // lies behind the frame; a floating candidate is then not the anchor,
+  // because what is beneath it wasn't seen. If none qualifies, there is
+  // no pointer anchor.
+  // The list and the walks that judge a floating box are not made again
+  // on a scroll while the pointer has not moved and the page has not
+  // changed: the last result is reused. A mutation, a resize or a load
+  // changes the page (`pointedStamp`, below); a move changes the pointer.
+  let pointedStamp = 0;
+  let pointedCache = null;
+  const pointedNow = () => {
     let el = under;
     if (el !== null && !el.isConnected && sx !== null && !away) el = document.elementFromPoint(cx, cy);
     if (!(el instanceof Element)) return null;
     let answer = considered(el);
-    if (typeof answer !== 'string') return answer;
+    if (answer instanceof Element) return answer;
     if (answer === 'no' || sx === null || away || typeof document.elementsFromPoint !== 'function') return null;
+    let keeper = answer.float ? answer : null;
     const seen = new Set([el]);
     for (const hit of document.elementsFromPoint(cx, cy)) {
       if (!(hit instanceof Element) || seen.has(hit)) continue;
       seen.add(hit);
+      if (keeper && within(hit, keeper.floater)) continue;
       answer = considered(hit);
-      if (typeof answer !== 'string') return answer;
+      if (answer === 'no') break;
+      if (answer === 'float' || answer === 'empty') continue;
+      if (answer instanceof Element) return answer;
+      if (keeper) return answer.box;
+      keeper = answer;
     }
-    return null;
+    return keeper ? keeper.box : null;
+  };
+  const pointed = () => {
+    const cache = pointedCache;
+    if (cache && cache.stamp === pointedStamp && cache.cx === cx && cache.cy === cy && cache.sx === sx
+      && cache.sy === sy && cache.under === under && cache.deep === deep && cache.away === away) {
+      return cache.result;
+    }
+    const result = pointedNow();
+    pointedCache = { stamp: pointedStamp, cx, cy, sx, sy, under, deep, away, result };
+    return result;
   };
 
   // Our own scroll anchoring chooses its anchor as the spec does: none if
@@ -548,8 +591,9 @@
   // fixed or sticky; overflow-anchor: none; each with all it holds), and
   // not one with an empty box (not rendered, or a border box of 0×0).
   // Absolutely positioned elements are not excluded here: the spec's
-  // exclusion doesn't apply to the page, and the ruling that skips them
-  // is the pointer's anchor only.
+  // exclusion doesn't apply to the page. The pointer's anchor skips a
+  // floating box only when it overlays other clickable content (above);
+  // this anchor doesn't.
   //
   // The spec finds that element by examining the page's elements in
   // document order from its root; on a long page that costs as much as
@@ -564,7 +608,9 @@
   // (elementsFromPoint, which gives every element under a point, costs
   // more than that: the walk's first replacement used it. What is being
   // read is never found with it. The pointer's anchor uses it only to see
-  // through a floating overlay or an empty box.) The element
+  // through an empty box, or to decide whether a floating box overlays
+  // other clickable content, and reuses what it found while the pointer
+  // has not moved and the page has not changed.) The element
   // hit is the candidate, unless it is excluded or inside something
   // excluded (a fixed header over the top of the view, say): then the
   // point moves down to just below that, and the hit test is made again.
@@ -620,8 +666,8 @@
   //     from here. Scroll snapping is not taken into account.
   //   - The spec excludes an absolutely positioned element whose containing
   //     block is outside the scroller; for the page that never happens, so
-  //     nothing is excluded for it. Fixed and absolute are skipped only
-  //     for the pointer's anchor (above), not for this one.
+  //     nothing is excluded for it. A floating overlay is a question for
+  //     the pointer's anchor only (above), not for this one.
   //   - The page's scroll is taken on the block axis only (y).
   const excluded = (s) => s.display === 'none' || s.position === 'fixed' || s.position === 'sticky'
     || s.overflowAnchor === 'none';
@@ -824,6 +870,9 @@
       changes.disconnect();
       return;
     }
+    // The page changed (a mutation, a resize or a load), so the pointer's
+    // element is found again. A scroll alone doesn't come through here.
+    pointedStamp++;
     // After the adjustment, so what the guard is told is what is under the
     // pointer once the anchoring has held it.
     adjust(records);
@@ -848,6 +897,8 @@
     // Any scroll, the page's or an element's, the user's or the page's
     // own: choose and measure again, so no scroll is undone by the next
     // change (the spec's anchor is chosen afresh after a scroll too).
+    // The pointer's element is the one already found, while the pointer
+    // has not moved and the page has not changed (pointed, above).
     listen('scroll', remember);
     // The page's load. The engine sends the event of a scroll only at its
     // next frame, and a page that scrolls itself as it loads and then
