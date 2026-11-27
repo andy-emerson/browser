@@ -6052,6 +6052,29 @@ fn a_blank_commit_after_our_own_load_with_nothing_ending_it_is_a_swap() {
 }
 ```
 
+The engine's navigation hook can refuse a load the browser asked for and
+report no failure (it cancels the navigation). That ends the blank-swap
+record, in the address's standard form, so a later `about:blank` is not
+read as WebKit's swap of that load. A refusal of another address leaves
+the record: it is not the load asked for. This fails if a refused load
+of ours is still taken for a swap, or if some other refusal ends it.
+
+```rust
+#[test]
+fn a_refused_navigation_ends_the_blank_swap_record() {
+    let swap = |n: &ViewNavigator| n.swapped_for("about:blank");
+    let mut n = ViewNavigator::default();
+    n.asked(Some("http://plain.example/"), "");
+    n.refused("https://other.example/");
+    assert_eq!(swap(&n), Some("http://plain.example/".into()), "another address refused leaves our load");
+    n.refused("http://Plain.example/");
+    assert_eq!(swap(&n), None, "the load we asked for, refused, with no failure");
+    n.asked(Some("http://localhost:9/"), "");
+    n.refused("http://localhost:9");
+    assert_eq!(swap(&n), None, "the engine's form of the same address");
+}
+```
+
 The bar shows the engine's URL before anything commits, but `about:blank`
 as nothing. After a commit it shows the engine's URL only when that has the
 committed page's origin and no load is under way; otherwise the committed
@@ -11078,15 +11101,20 @@ state the commands route as the Mac's windows take them: with Settings
 key, Close row closes it, Settings… is Settings', and every other
 command acts on the browser's window, brought to the front; with the
 chooser up, Close row does nothing (no Settings hidden under a sheet);
-anywhere else, and with Settings closed, and always on Linux, every
-command acts as ever. Close row is judged as the command, never by its
+anywhere else, and with Settings closed, every
+command acts as ever. On Linux every command acts as ever too, the
+browser's Close row included: while the chooser is up it still closes a
+lane. A close of the Settings window while the chooser is up is ignored
+(`settings_window_close`, which `close_settings` returns on), and with
+the chooser down that close closes the window. Close row is judged as the command, never by its
 key: Stop (plain Escape on Linux) is just another command. And Close
 row's item is enabled while the Settings window is key, though the
 browser's window shows nothing (its greyed state); with the browser's
 window key it is greyed as ever. This fails if ⌘W can close a row while
 Settings or its sheet is key, can hide Settings while its sheet is up or
 while the print sheet, the About panel or another app has the keyboard,
-if another command is taken for a close, or if a command acting on the
+if Linux's Close row does nothing while the chooser is up, if another
+command is taken for a close, or if a command acting on the
 browser's window leaves Settings in front.
 
 ```rust
@@ -11108,11 +11136,14 @@ fn commands_go_where_the_key_window_says_while_settings_is_open() {
     }
     assert_eq!(route(keys, Command::Stop), R::Act { to_front: true }, "Escape's Stop is no close");
     assert_eq!(settings_route(System::Linux, Command::CloseRow, true, keys), R::Act { to_front: false }, "Linux: as ever");
+    assert_eq!(settings_window_close(keys), R::CloseSettings, "chooser down: the window closes");
 
     keys.apply(KeyEvent::Chooser(true));
     keys.apply(KeyEvent::Settings(false));
     assert!(keys.settings_key(), "its sheet counts as Settings'");
     assert_eq!(route(keys, Command::CloseRow), R::Ignore, "no Settings hidden under its sheet");
+    assert_eq!(settings_route(System::Linux, Command::CloseRow, true, keys), R::Act { to_front: false }, "Linux: the browser's Close row still closes a lane");
+    assert_eq!(settings_window_close(keys), R::Ignore, "a Settings close is ignored via close_settings");
     assert_eq!(route(keys, Command::NewRow), R::Act { to_front: true });
     keys.apply(KeyEvent::Chooser(false));
     keys.apply(KeyEvent::Settings(true));

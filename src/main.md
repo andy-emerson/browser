@@ -2834,6 +2834,12 @@ which is first brought back if minimized and to the front
 nothing to a minimized window). That is the Mac's case: its menu bar
 sends commands whichever window is key. On Linux every command comes
 from the browser's window (its keys, its ☰ menu), and acts as ever.
+A close of the Settings window itself (its close button, the window
+manager's, or the page's close key) does nothing while its folder
+chooser is up (`close_settings`, via `ui::settings_window_close`), as
+Close row does on the Mac: hiding the window would leave GTK's chooser
+transient for a hidden window. On Linux that return is the whole of it:
+Close row never comes from Settings, so it still closes a lane.
 - **Add to / Remove from Favorites** (M6 T16) stars or unstars the
   active web page, as the bar's star does (`toggle_favorite`, under "The
   favorites"); **Add Lane to / Remove Lane from Favorites** (M6 T36) the
@@ -3396,7 +3402,8 @@ Xvfb: 0 by 0, which centred Settings on the browser's corner); `close_settings` 
 was), and the page is sent its state (`push_settings`), so it puts back
 a half-typed Home address as it closes; the menus follow, for Close
 row's item (`show_menus`). Its own window events
-(`settings_window_event`): its close button closes it, and its gaining
+(`settings_window_event`): its close button closes it, unless its folder
+chooser is up (`ui::settings_window_close`), and its gaining
 or losing the keyboard is kept (`keys`) and logged
 (`settings-window-focused`), and the menus follow, for Close row's item.
 
@@ -3434,6 +3441,9 @@ impl Browser {
     }
 
     fn close_settings(&mut self) {
+        if ui::settings_window_close(self.keys) == ui::SettingsRoute::Ignore {
+            return;
+        }
         if !std::mem::replace(&mut self.settings_open, false) {
             return;
         }
@@ -3468,9 +3478,10 @@ What the window's page sends (`ui::SettingsMessage`) is logged as
 `settings-message`. A key comes first:
 
 - **Key** (Escape, or W with its modifiers): closes the window if it is
-  one the system's windows close on (`ui::closes_settings`), and is
-  otherwise nothing to Rust (on the Mac, Escape only puts back a
-  half-typed Home address, which the page does itself).
+  one the system's windows close on (`ui::closes_settings`) and the
+  folder chooser is not up, and is otherwise nothing to Rust (on the
+  Mac, Escape only puts back a half-typed Home address, which the page
+  does itself).
 
 Every other message is the user setting something there, so the
 window's notice goes first (`settings_notice`: why the last thing the
@@ -4045,8 +4056,8 @@ replaces (`refresh_blocking`); the lists are a member of the switch, so
 view with no rule store of its own is not used. The view is told, as
 it is made, whether it keeps its site data (`kept`: the site-data
 member's form, `Maker::keeps`), which it keeps for its life (its sign-in
-passwords are kept apart by it; the wrapper calls it the view's trust,
-`wrapper::build_content_view`). `content_view` returns the
+passwords are kept apart by it; `wrapper::build_content_view`'s
+`keeps_site_data`). `content_view` returns the
 view with the rule store that governs it (`Maker::store_for`). Content views are built by
 `Maker` (above), a new page's too (`opener`, under "New pages"), and
 `maker.gen` hands out the generations. The view's site data is kept as
