@@ -191,7 +191,9 @@ Shift+`[` is `{` with Shift, which no command uses. A character that
 isn't ASCII (a Cyrillic or Greek letter) is the key at the same place on
 a US keyboard, by its keycode, so Ctrl and the key where T is are New
 row on a Cyrillic layout (round 2), and Cyrillic `т`, at the US N
-(keycode 57), is N, not T. Shift+Tab, which X reports as `ISO_Left_Tab`, is Tab with Shift; Alt
+(keycode 57), is N, not T. Shift+Tab, which X reports as `ISO_Left_Tab`, is Tab with Shift; Page
+Up and Page Down, the keypad's too (without Num Lock), are those keys
+(the way out of a terminal, G33); Alt
 is GDK's Mod1 and Super is ⌘'s place (`command`); the modifiers that
 don't change what a key is (Num Lock, Caps Lock, the pointer's buttons)
 are left out. A key that is only a modifier, or none the commands use, is
@@ -199,7 +201,7 @@ none. GDK's keyval functions need no display. The keycodes are X's (the
 evdev code plus 8): 28 is T, 34 is `[`, 46 is L. This fails if Ctrl+Shift+T
 reads as anything but T with Ctrl and Shift, an ASCII character is read
 by its key's US place (Dvorak's `,` as W), a Cyrillic letter isn't its
-key's place, Ctrl+Shift+Tab isn't Tab, Num Lock
+key's place, Ctrl+Shift+Tab isn't Tab, Ctrl+Page Down isn't Page Down, Num Lock
 makes a key no command, or a lone modifier is a chord.
 
 ```rust
@@ -228,12 +230,34 @@ fn a_gdk_key_is_its_chord() {
         (keys::r, 27, M::CONTROL_MASK | M::BUTTON1_MASK, Some(Chord { key: Key::Char('r'), mods: mods(true, false, false, false) })),
         (keys::t, 28, M::SUPER_MASK, Some(Chord { key: Key::Char('t'), mods: mods(false, false, false, true) })),
         (keys::bracketleft, 34, M::CONTROL_MASK, Some(Chord { key: Key::Char('['), mods: mods(true, false, false, false) })),
+        (keys::Page_Down, 117, M::CONTROL_MASK, Some(Chord { key: Key::PageDown, mods: mods(true, false, false, false) })),
+        (keys::Page_Up, 112, M::CONTROL_MASK | M::MOD2_MASK, Some(Chord { key: Key::PageUp, mods: mods(true, false, false, false) })),
+        (keys::KP_Page_Down, 89, M::CONTROL_MASK, Some(Chord { key: Key::PageDown, mods: mods(true, false, false, false) })),
         (keys::Control_L, 37, M::CONTROL_MASK, None),
         (keys::Shift_L, 50, M::empty(), None),
         (keys::F5, 71, M::empty(), None),
     ];
     for (keyval, keycode, state, want) in cases {
         assert_eq!(chord_of(keyval, keycode, state), want, "{keyval:?} {keycode} {state:?}");
+    }
+}
+```
+
+## The keys' hand-back follows the display
+
+A key coming round is handed back to its view only on X11 (`linux.md`,
+"The keys"): on Wayland GTK 3 gives a held key's repeats the time of the
+last real key, so a repeat can't be told from WebKit's second pass of
+it, and the hand-back is off; any other display, or none, is off too,
+the old way. This fails if the hand-back is on anywhere but X11's
+display.
+
+```rust
+#[test]
+fn keys_are_handed_back_only_on_x11() {
+    assert!(hands_back_keys("GdkX11Display"));
+    for other in ["GdkWaylandDisplay", "GdkBroadwayDisplay", "", "GdkDisplay"] {
+        assert!(!hands_back_keys(other), "{other}");
     }
 }
 ```

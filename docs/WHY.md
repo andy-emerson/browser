@@ -27,7 +27,7 @@ Security can't be judged until what's trusted is stated. For this project:
 
 | Level | What | How it gets there | What it gets |
 |---|---|---|---|
-| 1. Built in | Our own interface: the bar, the rows pane, the launcher, the panels over the page, the settings and error pages, the terminal's page | Only by being ours, never by a toggle | What only our own views may do, such as talking to the browser. The one exception is two narrow handlers for our own scripts in a web page's isolated worlds (D184) |
+| 1. Built in | Our own interface: the bar, the Sidebar, the launcher, the panels over the page, the settings and error pages, the terminal's page | Only by being ours, never by a toggle | What only our own views may do, such as talking to the browser. The one exception is two narrow handlers for our own scripts in a web page's isolated worlds (D184) |
 | 2. Trusted | Sites the user trusts | Only the user's opt-in | Security relaxed for function, keeping the protections that guard it from untrusted content. Never level 1's powers |
 | 3. Untrusted | Everything else, local apps included | The default | Every protection |
 
@@ -66,7 +66,7 @@ Where the platforms differ, a question can get a different answer on each platfo
 | **Simplicity** | The root: only the things | Focusing on the one thing keeps the code small, with fewer bugs, and easier to build and maintain. | The Simplicity tree | Through Minimalism and Familiarity, and directly D3, D5, D13, D27, D28, D31, D52, D55, D57, D58, D61, D62, D63, D71, D72, D73, D74, D80, D81, D84, D85, D86, D91, D93, D94, D98, D103, D105, D106, D107, D108, D109, D110, D111, D115, D116, D117, D119, D120, D121, D124, D125, D129, D132, D134, D135, D137, D138, D140, D144, D146, D149, D150, D158, D163, D164, D166, D168, D173, D175, D179, D180, D181, D182, D185, D186, D188, D192, D193, D195 |
 | **Security** | The root: all of the things | Keep the trusted from being corrupted by the untrusted. | The Security tree | Through Trust |
 | **Minimalism** | Simplicity | Build less: nothing the project doesn't need, and nothing before the milestone that needs it. | Drop it, Defer it | D6, D15, D16, D18, D19, D20, D22, D36, D42, D43, D47, D49, D50, D51, D54, D59, D64, D65, D72, D75, D79, D80, D89, D104, D109, D118, D126, D130, D131, D142, D172, D181, D188 |
-| **Familiarity** | Simplicity | Do what people expect. Developers don't invent anything new, and users don't learn anything new. | Meet expectations | D12, D17, D20, D27, D30, D32, D35, D38, D39, D40, D41, D45, D53, D56, D66, D76, D77, D78, D83, D87, D88, D90, D94, D95, D96, D97, D98, D99, D100, D101, D102, D104, D105, D112, D113, D114, D118, D121, D122, D123, D126, D128, D131, D136, D139, D141, D142, D143, D144, D145, D158, D159, D160, D161, D164, D166, D167, D168, D169, D170, D171, D172, D174, D176, D177, D178, D179, D180, D183, D188, D190, D192, D193, D194, D198. Made against it: D42, D127, D189 |
+| **Familiarity** | Simplicity | Do what people expect. Developers don't invent anything new, and users don't learn anything new. | Meet expectations | D12, D17, D20, D27, D30, D32, D35, D38, D39, D40, D41, D45, D53, D56, D66, D76, D77, D78, D83, D87, D88, D90, D94, D95, D96, D97, D98, D99, D100, D101, D102, D104, D105, D112, D113, D114, D118, D121, D122, D123, D126, D128, D131, D136, D139, D141, D142, D143, D144, D145, D158, D159, D160, D161, D164, D166, D167, D168, D169, D170, D171, D172, D174, D176, D177, D178, D179, D180, D183, D188, D190, D192, D193, D194, D198. Made against it: D42, D127, D189, D199, D201, D202, D203, D204, D205, D206, D207, D209, D211, D212 |
 | **Trust** | Simplicity and Security | Rely on trusted parts to do their job, without rebuilding or second-guessing them. Where we must do the job ourselves, we're asking the user to trust our code instead, so we earn that trust and say plainly what remains. | Let it do its job, Leave it alone, Keep it apart, Harden it | D1, D2, D3, D7, D8, D9, D11, D12, D18, D19, D20, D21, D28, D30, D36, D44, D45, D46, D47, D48, D49, D50, D58, D60, D65, D66, D67, D68, D69, D70, D75, D76, D77, D82, D86, D87, D88, D93, D97, D102, D103, D106, D107, D110, D111, D158, D160, D162, D167, D170, D182, D183, D191, D195. Made against it: D92; D184 (an exception to D7, to be revisited after its test) |
 
 **Familiarity applied to the engine** (the Human, 2026-11-10): the engine's own behaviour is what people expect, because the browsers built on it behave that way. So it's where every feature starts. We depart from it only to optimize for the niche, which the engine isn't built for, or where it proves insufficient, and say why. Evidence: D20's list of what is left to WebKit, D45, D66, D76, D87, D95, D96, D99, D100, D101, D102, D159, D174, D189, D197. Made against it, for loaded pages: D97; for our dialogs on Linux: D114 as changed (one rule on both systems, over WebKitGTK's own box).
@@ -77,7 +77,13 @@ Where the platforms differ, a question can get a different answer on each platfo
 
 **The colour rule** (the Human, 2026-11-19 and 2026-11-20; closed by the Human, 2026-11-23): **what we make is grey; what we use keeps its own colour.** The browser adds no colour of its own anywhere in its interface, and removes none from what it uses: a terminal program's output keeps its colours, and WebKit's own text selection and focus rings, and AppKit's own push buttons, are the engine's and the system's. Evidence: D130 (the shield), Q11 (the pane's greys), D165 (the logo), D176 (the outline), D188 (the ☰ menu drawn by us, not GTK's blue), and `tests/no_colour.rs` (every shipped page of ours). Open: AppKit's dialog buttons in the system's colour, accepted for now (2026-11-21), to be revisited near the end.
 
-**The shield's one rule** (the Human, 2026-11-23, R1; closed by the Human, 2026-11-23): **everything tied to the shield follows one rule, for now.** Untrusted, nothing outlives the page's store: cookies, site data, sign-ins and icons go at the first of its row closing, quitting and a flip, and no visit is recorded. Trusted, they are kept. Each may later become an option the user sets. Evidence: D167, D168, D170, D182.
+**The shield's one rule** (the Human, 2026-11-23, R1; closed by the Human, 2026-11-23): **everything tied to the shield follows one rule, for now.** Untrusted, nothing outlives the page's store: cookies, site data, sign-ins and icons go at the first of its lane closing, quitting and a flip, and no visit is recorded. Trusted, they are kept. Each may later become an option the user sets. Evidence: D167, D168, D170, D182.
+
+**Trust is a customizable master switch** (the Human, 2026-11-25 00:59; its open question closed by the Human, 2026-11-27 23:08): the trust switch owns no behaviour of its own. It switches a set of behaviours, its members, each with a safer form and a looser one: untrusted gives the safer, trusted the looser. Each member has a setting that follows the switch or fixes it at one form (one form, not a form for each side). A new behaviour with a safer and a looser form joins the set, following the switch. Evidence: D154, D167, D168, and M6's Trust settings. Reopen trigger: a behaviour that can't be stated as safer or looser.
+
+**The shield governs what sites leave behind, not what the user chooses to keep** (the Human, 2026-11-27 23:08): a scope on the shield's one rule. Untrusted, nothing a site stores outlives the page; what the user keeps by their own act, such as a favorite, is kept either way, as a bookmark made in a private window is. Evidence: D204.
+
+**The container decides** (the Human, 2026-11-25 11:31; recorded 2026-11-27 23:08): where one thing works inside another, the one it works inside decides how it looks. Websites follow Mako's Appearance, not the system's. Evidence: D208.
 
 Optimization isn't a principle. It's the one justified exception to Simplicity, and the root itself guides it: being better at the one thing. Evidence: D5, D11, D13, D31, D32, D37, D43, D44.
 
@@ -220,7 +226,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Strategy:** Optimize for the niche.
 - **Principles:** One thing well, Simplicity.
 - **Reopen trigger:** Not recorded.
-- **Changed by:** D171 (the bar's order), D180 (the rows-pane button is "Rows", a sidebar icon, and opens the rows pane; Linux's ☰ is a menu; macOS has a menu bar, which settles this entry's "[Human to rule]" on the macOS menu bar). The pane is called the rows pane.
+- **Changed by:** D171 (the bar's order), D180 (the lanes-pane button is "Rows", a sidebar icon, and opens the Sidebar; Linux's ☰ is a menu; macOS has a menu bar, which settles this entry's "[Human to rule]" on the macOS menu bar). The pane is called the Sidebar.
 
 ### D14. Collapsed pane fully hidden
 - **Question:** What does the menu pane leave on screen when collapsed?
@@ -380,6 +386,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Strategy:** Replaced; see its replacement.
 - **Principles:** Replaced; see its replacement.
 - **Reopen trigger:** Not recorded.
+- **Changed by:** D199 (sections replace folders).
 
 ### D30. Hidden entries keep running (closing changed by D41)
 - **Question:** What happens to an entry when another is clicked in its place?
@@ -399,6 +406,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Principles:** One thing well, Simplicity.
 - **Changed by:** D79 (the id limit).
 - **Reopen trigger:** Not recorded.
+- **Changed by:** D199, D200 (a `folder` is read as a section; version 5).
 
 ### D32. Several terminals ("New" changed by D43)
 - **Question:** Can the navigator hold more than one terminal entry?
@@ -447,16 +455,16 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Changes:** D36 as first recorded (A); D83 (better pastes placed in M7).
 - **Reopen trigger:** The race just after a shell turns bracketed paste off, in which the markers can reach a program, is ruled (open in HOW).
 
-### D37. Rows in the navigator
+### D37. Lanes in the navigator
 - **Question:** How does the navigator choose what's on screen, now that two pages can share it?
-- **Options:** Not recorded in detail. The choice was between the last two entries clicked (D25, D29) and explicit rows of one or two pages.
-- **Decision:** The navigator is a list of rows, each holding one or two pages (web pages or terminals), in the user's order. At most one row is selected and shown. With none selected, the empty view shows (D54). Left in the row is left on screen.
-- **Why:** What's on screen is something the user arranged, not a side effect of click order, and a row says exactly which two pages go together.
+- **Options:** Not recorded in detail. The choice was between the last two entries clicked (D25, D29) and explicit lanes of one or two pages.
+- **Decision:** The navigator is a list of lanes, each holding one or two pages (web pages or terminals), in the user's order. At most one lane is selected and shown. With none selected, the empty view shows (D54). Left in the lane is left on screen.
+- **Why:** What's on screen is something the user arranged, not a side effect of click order, and a lane says exactly which two pages go together.
 - **Strategy:** Optimize for the niche.
 - **Principles:** One thing well.
 - **Replaces:** D25, and D29's "the last two clicked".
-- **Reopen trigger:** [Human to rule: M3's review phase has passed; confirm it kept this decision, and set the new trigger. Draft: planning G23 (two chrome modes) or folders (M8), which change what a row shows.]
-- **Changed by:** D177 (up to three pages per row).
+- **Reopen trigger:** [Human to rule: M3's review phase has passed; confirm it kept this decision, and set the new trigger. Draft: planning G23 (two chrome modes) or folders (M8), which change what a lane shows.]
+- **Changed by:** D177 (up to three pages per lane).
 
 ### D38. The focused view
 - **Question:** In a split, which page do the keys, the address bar and back, forward and reload act on?
@@ -471,26 +479,27 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 ### D39. The divider
 - **Question:** How is a split's width shared?
 - **Options:** Fixed 50/50; draggable.
-- **Decision:** It starts at 50/50 and can be dragged. It isn't saved, and resets when another row is selected or the browser restarts.
+- **Decision:** It starts at 50/50 and can be dragged. It isn't saved, and resets when another lane is selected or the browser restarts.
 - **Why:** Dragging lets a narrow terminal sit beside a wide page. Not saving it keeps `navigator.toml` to what the user arranged on purpose.
 - **Strategy:** Meet expectations.
 - **Principles:** Familiarity.
 - **Reopen trigger:** [Human to rule: M3's review phase has passed; confirm it kept this decision, and set the new trigger. Draft: the divider proves wrong in use, or G23 changes the split.]
 - **Changed by:** D177 (a divider between each pair of neighbours; one of three moves only its two neighbours).
+- **Changed by:** D201: a lane keeps its split until a restart, not over it, and it is evened when its pages change.
 
-### D40. Rearranging rows and pages
-- **Question:** How does the user reorder rows, pair pages and unpair them?
+### D40. Rearranging lanes and pages
+- **Question:** How does the user reorder lanes, pair pages and unpair them?
 - **Options:** Not recorded.
-- **Decision:** A row's grip reorders rows. A page's pill dropped into a single-page row pairs on the side it lands. A pair's unpair button makes two rows, left first.
+- **Decision:** A lane's grip reorders lanes. A page's pill dropped into a single-page lane pairs on the side it lands. A pair's unpair button makes two lanes, left first.
 - **Why:** Dragging is how people expect to arrange such a list, and each gesture does one thing.
 - **Strategy:** Meet expectations.
 - **Principles:** Familiarity.
 - **Reopen trigger:** Met (the Human's macOS check). **Replaced by** D178 and D179, and the mechanism by D185: there is no unpair button.
 
 ### D41. Closing a page
-- **Question:** What does closing do, now that a row can hold two pages?
+- **Question:** What does closing do, now that a lane can hold two pages?
 - **Options:** Close stops a page and keeps it listed, with delete removing it (D30); one close that removes the page.
-- **Decision:** A pill's close button removes that page, and an empty row disappears. There is no "stopped but listed" state. Hidden pages keep running.
+- **Decision:** A pill's close button removes that page, and an empty lane disappears. There is no "stopped but listed" state. Hidden pages keep running.
 - **Why:** One action instead of two, and the same as closing a tab.
 - **Strategy:** Meet expectations.
 - **Principles:** Familiarity.
@@ -510,23 +519,23 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 ### D43. New
 - **Question:** What does New make, and where?
 - **Options:** A page or a terminal (D32); a terminal only.
-- **Decision:** New makes a terminal in a new row at the end, and selects it. It is how a terminal is reached from the empty view (D54). A page starts by typing an address.
+- **Decision:** New makes a terminal in a new lane at the end, and selects it. It is how a terminal is reached from the empty view (D54). A page starts by typing an address.
 - **Why:** One action, and the address field already starts a page.
 - **Strategy:** Optimize for the niche.
 - **Principles:** One thing well, Minimalism.
 - **Replaces:** D29 and D32's "New" choices.
-- **Reopen trigger:** The Human's macOS check: where new rows go (New at the top, a page opened from another page directly below its row) is reopened then.
+- **Reopen trigger:** The Human's macOS check: where new lanes go (New at the top, a page opened from another page directly below its lane) is reopened then.
 
 ### D44. The navigator file, version 2
-- **Question:** How does `navigator.toml` record rows?
+- **Question:** How does `navigator.toml` record lanes?
 - **Options:** Not recorded.
-- **Decision:** Version 2 has `[[row]]` blocks. Each holds an id, a folder, a `left` page and an optional `right` page (id, title, URL, kind). It holds no selection, focus or divider. Version-1 files are read as one row per entry.
-- **Why:** The fewest fields that describe rows. Selection, focus and the divider are state, not arrangement.
+- **Decision:** Version 2 has `[[row]]` blocks. Each holds an id, a folder, a `left` page and an optional `right` page (id, title, URL, kind). It holds no selection, focus or divider. Version-1 files are read as one lane per entry.
+- **Why:** The fewest fields that describe lanes. Selection, focus and the divider are state, not arrangement.
 - **Strategy:** Optimize for the niche. Only the trusted side writes: Keep it apart.
 - **Principles:** One thing well, Trust.
 - **Changes:** D31.
 - **Changed by:** D79 (the id limit).
-- **Reopen trigger:** [Human to rule: M3's review phase has passed; confirm it kept this decision, and set the new trigger. Draft: planning folders (M8) or the queue, which change what a row holds.]
+- **Reopen trigger:** [Human to rule: M3's review phase has passed; confirm it kept this decision, and set the new trigger. Draft: planning folders (M8) or the queue, which change what a lane holds.]
 
 ### D45. Drags inside the pane
 - **Question:** Can the pane accept drags, given that trusted views ignore drops (D7)?
@@ -568,6 +577,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Strategy:** Holding passwords: Let it do its job (the keychain). Saving and filling: Harden it.
 - **Principles:** Trust.
 - **Reopen trigger:** Planning M6.
+- **Reopened** at M6's planning and moved to the Chromium track (D213).
 
 ### D49. Platforms
 - **Question:** Which operating systems does the browser support?
@@ -584,13 +594,14 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Question:** Does the browser keep a history of its own, beyond WebKit's back and forward?
 - **Options:** (A) A saved list of visited pages (`history.toml`), as D24 planned. (B) A branching history: a tree of visits stored as flat records that name their parent, so back and forward can offer branches. (C) Only WebKit's back and forward within each view.
 - **Decision:** C. Back, forward and reload use WebKit's own per-view history. The browser saves no history, and the old M6 is removed. A more capable history, branching history included, is a future feature.
-- **Why:** The navigator now restores your rows at launch, which was the job D24 gave history. WebKit's back and forward already work, with nothing to build. B was the strongest option and would use TOML with parent links rather than a new format, but it isn't needed for the vertical slice.
+- **Why:** The navigator now restores your lanes at launch, which was the job D24 gave history. WebKit's back and forward already work, with nothing to build. B was the strongest option and would use TOML with parent links rather than a new format, but it isn't needed for the vertical slice.
 - **Strategy:** Let it do its job (WebKit's history).
 - **Principles:** Trust, Minimalism.
 - **Replaces:** D24.
 - **Reopen trigger:** A history feature is proposed that clearly benefits this browser's users.
 - **Reopened:** by the Human, 2026-11-15, with the pane-as-tabs idea (G26).
 - **Changed by:** D168 (the browser records trusted visits in `history.toml`; Show History and a branching history are still future features).
+- **Changed by:** D207: Show History is built, as the Sidebar's History tab. A branching history stays open.
 
 ### D51. Logins until M6
 - **Question:** Until M6 is built, how does a user log in to pages that are isolated with in-memory stores (D46)?
@@ -601,6 +612,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Principles:** Minimalism.
 - **Reopen trigger:** Planning M6.
 - **Changed by:** D167 (trusted logins survive a restart, kept by WebKit's saved store; the browser still saves and fills no passwords).
+- **Reopened** at M6's planning and moved to the Chromium track (D213).
 
 ### D52. Literate source (changed by D63)
 - **Question:** Where do the explanations of the code live, and how are they reviewed?
@@ -627,13 +639,14 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 
 ### D54. The empty view
 - **Question:** What does the browser show at launch, and when the last page has closed?
-- **Options:** (1) A terminal at launch (D23), and an empty view only after the last page closes. (2) An empty view in both cases. (3) An empty view with the menu pane opened automatically. (4) The first saved row at launch.
+- **Options:** (1) A terminal at launch (D23), and an empty view only after the last page closes. (2) An empty view in both cases. (3) An empty view with the menu pane opened automatically. (4) The first saved lane at launch.
 - **Decision:** 2. One default: an empty view, at launch and whenever nothing is left to show. The address field is ready, with a hint; nothing is running; the menu pane stays closed unless the user opens it. A terminal is reached through the menu's New.
-- **Why:** One state instead of case-by-case defaults, and the simplest secure one: nothing starts until the user chooses. Over 1, it avoids starting a shell nobody asked for. Over 3, the pane opens only when the user asks. Over 4, it doesn't start whatever row happens to be first.
+- **Why:** One state instead of case-by-case defaults, and the simplest secure one: nothing starts until the user chooses. Over 1, it avoids starting a shell nobody asked for. Over 3, the pane opens only when the user asks. Over 4, it doesn't start whatever lane happens to be first.
 - **Strategy:** Drop it (nothing starts unasked).
 - **Principles:** Minimalism.
 - **Replaces:** D23.
 - **Reopen trigger:** Reaching a terminal from the empty view proves inconvenient in use (then consider opening the pane, or a direct way to start a terminal).
+- **Changed by:** D201: every launch starts at the launcher, untrusted, with nothing selected or loaded, and the launcher shows whenever nothing is selected.
 
 ### D55. The Working milestone
 - **Question:** Which milestone is Working (G6)?
@@ -715,7 +728,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Options:** (A) By module, as it grew: sixteen modules, with `main` holding 1,666 lines of wiring. (B) Four parts by job: main, the UI, the viewer and the wrapper. (C) Three parts, with main folded into the wrapper.
 - **Decision:** B.
   - **Main:** the event loop that connects the user's actions, the UI and the viewers. It's the same on every platform.
-  - **The UI:** where the viewers are, how they look, and what the user controls: the navigation bar, the menu pane, the address field, the rows and their file, the layout, the messages from the bar and the pane, and the mark of a navigation the user started.
+  - **The UI:** where the viewers are, how they look, and what the user controls: the navigation bar, the menu pane, the address field, the lanes and their file, the layout, the messages from the bar and the pane, and the mark of a navigation the user started.
   - **The viewer:** what's inside each viewer. Pages: their rules (the local-network guard, the typed-address checks and the content rules). The terminal: the shell, the paste guard and the terminal page.
   - **The wrapper:** talking to wry and the engine on each platform: building views, and the platform code. It's one shared document, one per platform, and `unix.md`, which is compiled into the library as part of the viewer (D71).
   - Main, the UI and the viewer are one Markdown document each, and the wrapper four. The UI and the viewer each have a tests document beside them; main and the wrapper are tested by the integration suite.
@@ -869,7 +882,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Question:** WebKit grants a full-screen request made up to about a second and a half after a click or key in the page. Which pages may go full screen, and how is any other refused?
 - **Options:** (A) Any page the engine allows. (B) Only the page that is shown and focused. For how B refuses (2026-11-23): keep the engine's own setting off for every other page, as first decided; on Linux only, turn the setting off per page; a script in the page's world; keep the setting on for every page and take a refused page straight out when it asks.
 - **Decision:** B (from the Simplify T6 review). **Amended** (the Human, 2026-11-23 22:50 and 23:28): element full screen stays on in the engine for every page. Mako refuses a page that isn't the shown, focused page when it asks, by taking it straight out, on both systems. The page sees full screen begin and end, and nothing of the browser's changes. Neither engine has a public refusal before the page is in: WebKitGTK 2.52.6 emits `enter-fullscreen` after the page is full screen, and on macOS the request shows only as `fullscreenState` leaves 0. On macOS a brief flash is possible (unchecked).
-- **Why:** A page out of sight, or another page of its row, could otherwise take the whole window from the page the user is looking at, just after the user moved on. The engine's setting was the wrong place for the refusal: a page reads `document.fullscreenEnabled` as it loads, so one loaded while it wasn't focused read false and kept it, and YouTube offered no full screen once it had the focus (M5's Mac session, 2026-11-23). Over keeping D77 as it was: YouTube stays broken. Over the setting per page on Linux only: the bug returns on Linux. Over a script in the page's world: it works against the engine instead of following it.
+- **Why:** A page out of sight, or another page of its lane, could otherwise take the whole window from the page the user is looking at, just after the user moved on. The engine's setting was the wrong place for the refusal: a page reads `document.fullscreenEnabled` as it loads, so one loaded while it wasn't focused read false and kept it, and YouTube offered no full screen once it had the focus (M5's Mac session, 2026-11-23). Over keeping D77 as it was: YouTube stays broken. Over the setting per page on Linux only: the bug returns on Linux. Over a script in the page's world: it works against the engine instead of following it.
 - **Strategy:** Let it do its job (the engine's full screen); the refusal is ours.
 - **Principles:** Trust, Familiarity.
 - **Known gap:** Before macOS 13 nothing reports full screen, so nothing refuses an unfocused page's request (B33; macOS 13 is the minimum, D155).
@@ -887,9 +900,9 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 
 ### D79. Ids have at most nine digits
 - **Question:** A navigator id is `e` and a number. How large may the number grow, and what if a file leaves no room for new ids (B12)?
-- **Options:** (A) Any number that fits. (B) One to nine digits, no leading zero; a file whose highest ids leave no room for a new row's two ids is damaged, as D31 treats one.
+- **Options:** (A) Any number that fits. (B) One to nine digits, no leading zero; a file whose highest ids leave no room for a new lane's two ids is damaged, as D31 treats one.
 - **Decision:** B (in the Simplify build, T7). [Human to rule: the plan records this ruling without saying who made it; confirm it.]
-- **Why:** Every id fits a `u64` with one spelling, and a file the browser saves always reads again. A file the browser saves reaches the last id only after about a billion rows, an accepted limit.
+- **Why:** Every id fits a `u64` with one spelling, and a file the browser saves always reads again. A file the browser saves reaches the last id only after about a billion lanes, an accepted limit.
 - **Strategy:** Optimize for the niche.
 - **Principles:** Minimalism.
 - **Changes:** D31, D44.
@@ -931,7 +944,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Principles:** Familiarity.
 - **Changes:** D18 (the queue in M8, permission prompts in M6), D47 (Markdown in M9). v1 is the version ready for public release and includes M7–M9 (the Human, 2026-11-11), so D18 and D47 no longer call these features beyond v1.
 - **Reopen trigger:** G23 (two chrome modes) changes what M5 holds.
-- **Changed by:** D36 (better pastes built in M5, not M7); D177 and D179 (rows of three and leaving a row by dragging, built in M5, not M8); D186 (M6 opens with the refactor); D187 (M5.5, outside v1).
+- **Changed by:** D36 (better pastes built in M5, not M7); D177 and D179 (lanes of three and leaving a lane by dragging, built in M5, not M8); D186 (M6 opens with the refactor); D187 (M5.5, outside v1).
 
 ### D84. The unit tests run on Linux and macOS
 - **Question:** The unit tests read Linux's `/proc` to check processes, threads and signal masks. How do they run on a Mac?
@@ -1048,8 +1061,8 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 
 ### D96. Pop-ups
 - **Question:** Which pop-ups open, where, and with whose logins (G2)?
-- **Options:** Where: a new row after the opener, the other half of its row, a separate window. When: on a click only, or none until M5's banner.
-- **Decision:** Follow the engine (the Human, 2026-11-14: "if it sucks then we will fix it in M5"). A pop-up opens only when the page asks during the user's click, WebKit's own rule. It shares the opener's logins, which WebKit needs to keep the two linked for sign-ins, and may close itself. Where it opens the engine leaves to the app: as a new row right after its opener, a row being our nearest thing to Safari's tab. [Human to rule: confirm the new row after the opener.]
+- **Options:** Where: a new lane after the opener, the other half of its lane, a separate window. When: on a click only, or none until M5's banner.
+- **Decision:** Follow the engine (the Human, 2026-11-14: "if it sucks then we will fix it in M5"). A pop-up opens only when the page asks during the user's click, WebKit's own rule. It shares the opener's logins, which WebKit needs to keep the two linked for sign-ins, and may close itself. Where it opens the engine leaves to the app: as a new lane right after its opener, a lane being our nearest thing to Safari's tab. [Human to rule: confirm the new lane after the opener.]
 - **Why:** Sign-ins are an app essential (D17); ads that open on their own stay blocked.
 - **Principles:** Familiarity applied to the engine.
 - **Changes:** D12 (M5's banner adds allowing the rest); D46 (a pop-up shares its opener's store).
@@ -1128,14 +1141,14 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 
 ### D105. Pop-ups, by how much is asked for
 - **Question:** How does a pop-up open?
-- **Options:** As D96 had it (every pop-up a loaded row); by how much the page asks for.
+- **Options:** As D96 had it (every pop-up a loaded lane); by how much the page asks for.
 - **Decision** (the Human, 2026-11-15), only ever from a click:
-  - **Dialogs** (alert, confirm, prompt, a sign-in box) show over the page that asked, never as a row.
-  - **A new page that keeps its link to its opener** (a sign-in window) opens at once, as a new row after the opener, sharing its logins, so the sign-in isn't interrupted.
-  - **Any other new page** becomes a new row that waits, unloaded, until the user clicks it.
+  - **Dialogs** (alert, confirm, prompt, a sign-in box) show over the page that asked, never as a lane.
+  - **A new page that keeps its link to its opener** (a sign-in window) opens at once, as a new lane after the opener, sharing its logins, so the sign-in isn't interrupted.
+  - **Any other new page** becomes a new lane that waits, unloaded, until the user clicks it.
 
   Built simple and easy to reverse, to judge in use.
-- **Why:** A new address is a new row, but a process the page is in the middle of mustn't be broken. Browsers already cut a new page's link to its opener when it's opened from a link, so waiting loses those pages nothing.
+- **Why:** A new address is a new lane, but a process the page is in the middle of mustn't be broken. Browsers already cut a new page's link to its opener when it's opened from a link, so waiting loses those pages nothing.
 - **Principles:** Familiarity, Simplicity.
 - **Changes:** D96.
 - **Reopen trigger:** Seen in use, it doesn't match what the Human means.
@@ -1163,7 +1176,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 
 ### D109. No pop-up banner
 - **Question:** Does a blocked or waiting pop-up need a banner (D12)?
-- **Decision:** No (the Human, 2026-11-15). D105 covers every case: dialogs show over the page, a sign-in window opens at once, and any other new page is a row that waits, unloaded. Nothing is hidden from the user, so there's nothing for a banner to announce.
+- **Decision:** No (the Human, 2026-11-15). D105 covers every case: dialogs show over the page, a sign-in window opens at once, and any other new page is a lane that waits, unloaded. Nothing is hidden from the user, so there's nothing for a banner to announce.
 - **Why:** A banner was only needed while pop-ups could be refused or hidden.
 - **Principles:** Minimalism, Simplicity.
 - **Changes:** D12. The banner comes off M5.
@@ -1208,7 +1221,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 
 ### D113. A page that closes itself, and a cancelled download's file
 - **Decisions** (the Human, 2026-11-15):
-  - **A page goes when its window goes,** however it closes: by the user, or by the page itself (`window.close()`, as a sign-in window does after handing back its result). Its part of the row goes as if the user had closed it: a page alone in its row takes the row with it; a page in a pair leaves the other page, unpaired.
+  - **A page goes when its window goes,** however it closes: by the user, or by the page itself (`window.close()`, as a sign-in window does after handing back its result). Its part of the lane goes as if the user had closed it: a page alone in its lane takes the lane with it; a page in a pair leaves the other page, unpaired.
   - **A cancelled download's partial file** is left as WebKit leaves it, until decided otherwise.
 - **Why:** Familiarity for M4–M6 (the Human): behave as browsers do, and as the engine does.
 - **Principles:** Familiarity.
@@ -1244,11 +1257,12 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 
 ### D118. New opens a launcher
 - **Question:** What does New open (D98)?
-- **Options:** (A) An empty page with a Terminal button in the bar. (B) A small view of ours over the empty page. (C) A launcher: our own screen in the new row from which the user picks what to open, as Jupyter's launcher does.
-- **Decision:** C (the Human, 2026-11-15). For M4 the launcher holds a Terminal button and takes dropped files, which open there (D97). It has no address field: the bar's address field already turns the row into the page typed. The cursor starts in the bar's address field, so typing needs no click. Nothing turns a page into a terminal: choosing makes that thing in the row. More choices (opening a file, other kinds) are for later milestones.
+- **Options:** (A) An empty page with a Terminal button in the bar. (B) A small view of ours over the empty page. (C) A launcher: our own screen in the new lane from which the user picks what to open, as Jupyter's launcher does.
+- **Decision:** C (the Human, 2026-11-15). For M4 the launcher holds a Terminal button and takes dropped files, which open there (D97). It has no address field: the bar's address field already turns the lane into the page typed. The cursor starts in the bar's address field, so typing needs no click. Nothing turns a page into a terminal: choosing makes that thing in the lane. More choices (opening a file, other kinds) are for later milestones.
 - **Why:** One place to start anything, familiar from Jupyter and new-tab pages, with no button in the bar that comes and goes. A file dropped on the launcher reaches the browser as a path through the native drop, never the page, so our own view needs no exception to the drop guard.
 - **Principles:** Familiarity, Minimalism.
 - **Changes:** D98.
+- **Changed by:** D205 (the launcher's cards).
 
 ### D119. The converter skips self-contradicting filters
 - **Decision:** A filter that can match nothing (for example `$third-party,~third-party`) is skipped, a known difference from Brave, which turns it into a rule blocking every load (the Human, 2026-11-15).
@@ -1298,13 +1312,13 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Principles:** Simplicity; the Brave principle.
 - **Changes:** D110, D120.
 
-### D126. New pages: the link decides, and a row opened in the background waits
+### D126. New pages: the link decides, and a lane opened in the background waits
 - **Question:** Neither engine says, when a new page is created, whether it keeps its link to its opener, so D105's rule can't be built as written (T3's stop).
 - **Decision** (the Human, 2026-11-15):
-  - **A left click does what the link or page asks:** load in the same row, or open a new page as a new row, shown at once. A page opened by script (a sign-in window) is one of these.
-  - **The user can choose instead,** from the right-click menu: open the link in a new row without going to it.
-  - **Any new row the user isn't taken to waits, unloaded, until the user selects it,** however it came about: the user's choice, or a page opening one in the background.
-- **Why:** The user decides how a link opens, as in every browser, and the page can still ask. A row the user didn't go to costs nothing until they do. Every page-opened window is created at once, so a sign-in window keeps its opener on both platforms without the engine having to say.
+  - **A left click does what the link or page asks:** load in the same lane, or open a new page as a new lane, shown at once. A page opened by script (a sign-in window) is one of these.
+  - **The user can choose instead,** from the right-click menu: open the link in a new lane without going to it.
+  - **Any new lane the user isn't taken to waits, unloaded, until the user selects it,** however it came about: the user's choice, or a page opening one in the background.
+- **Why:** The user decides how a link opens, as in every browser, and the page can still ask. A lane the user didn't go to costs nothing until they do. Every page-opened window is created at once, so a sign-in window keeps its opener on both platforms without the engine having to say.
 - **Principles:** Familiarity, Minimalism.
 - **Changes:** D105.
 
@@ -1316,6 +1330,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Principles:** Security, Familiarity (made against it: no browser does this yet).
 - **Changes:** D7 (a narrow exception: our script in untrusted pages, isolated, with no bridge).
 - **Changed by:** D158 (rewritten: held over what you'd click, beside our own scroll anchoring); D184 (the widget guard's channel, an exception to "no channel to the browser").
+- **Changed by:** D210 (what's underneath a floating box is held).
 
 ### D128. An interrupted download
 - **Question:** WebKitGTK reports a download whose connection was cut as finished, so the list showed "Finished, 20 KB of 100 KB" (found by T2).
@@ -1414,7 +1429,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Changes:** the notices of M1–M3 (WHAT.md, "Notices"), D130 (a notice no longer changes what the field shows).
 
 ### D142. The link menu is the engine's
-- **Decision** (the Human, 2026-11-15): on both systems the right-click menu is WebKit's own (Open Link, Open Link in New Window, Download Linked File, Copy Link…), except on macOS its download items, which are ours (D160). "Open Link in New Window" makes a new row and goes to it (D126). Opening a link in a row that waits unloaded is left for later, with the shortcuts' background-open clicks (G16).
+- **Decision** (the Human, 2026-11-15): on both systems the right-click menu is WebKit's own (Open Link, Open Link in New Window, Download Linked File, Copy Link…), except on macOS its download items, which are ours (D160). "Open Link in New Window" makes a new lane and goes to it (D126). Opening a link in a lane that waits unloaded is left for later, with the shortcuts' background-open clicks (G16).
 - **Why:** Follow the engine; its menu already holds what's needed.
 - **Principles:** Familiarity applied to the engine, Minimalism.
 - **Changes:** D126 (the right-click choice).
@@ -1422,7 +1437,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 
 ### D143. Drops on the launcher, and files withheld from pages on Linux
 - **Decisions** (the Human, 2026-11-15, and the standing rule "follow the engine, except for the niche"):
-  - **Several files dropped on the launcher:** the first opens in the launcher's row; each of the others opens in a new row of its own, after it.
+  - **Several files dropped on the launcher:** the first opens in the launcher's lane; each of the others opens in a new lane of its own, after it.
   - **A link or an address dropped on the launcher** opens there, as on an empty tab; **a folder** opens as WebKit shows it.
   - **On Linux, WebKitGTK never gives a web page a dropped file** (`DataTransfer::allowsFileAccess()` is false off Apple's platforms, deliberately; webkit.org/b/271957). Followed as the engine's; a page that takes drops gets dropped files on macOS only.
 - **Principles:** Familiarity applied to the engine.
@@ -1463,8 +1478,8 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Changes:** D144.
 
 ### D149. A page change that changes trust never unblocks an untrusted page
-- **Question:** Going between an untrusted and a trusted site in the same row, when do the blocking rules switch? Found building T10: at the response, the old untrusted page is briefly unblocked; WebKitGTK can't stop the old page at the response without losing the new load, nor tell a page's navigation from a frame's when it starts.
-- **Options:** (A) End the old page, set the rules, load the new page, before anything is requested, for every navigation. (A, narrowed) The same for typed addresses and saved rows; links, scripts, back/forward, redirects and form submissions switch when the new page commits. (B) Re-request a page that crosses trust levels. (C) Switch at the response. (D) A web-process extension to tell page from frame.
+- **Question:** Going between an untrusted and a trusted site in the same lane, when do the blocking rules switch? Found building T10: at the response, the old untrusted page is briefly unblocked; WebKitGTK can't stop the old page at the response without losing the new load, nor tell a page's navigation from a frame's when it starts.
+- **Options:** (A) End the old page, set the rules, load the new page, before anything is requested, for every navigation. (A, narrowed) The same for typed addresses and saved lanes; links, scripts, back/forward, redirects and form submissions switch when the new page commits. (B) Re-request a page that crosses trust levels. (C) Switch at the response. (D) A web-process extension to tell page from frame.
 - **Decision:** A, narrowed (the Human, 2026-11-16): "I'd rather not trust a trusted site than trust an untrusted one, even for a couple of milliseconds." No automatic retry: if a trusted site reached by a link looks broken, the user reloads.
 - **Why:** An untrusted page is never unblocked. A is impossible on WebKitGTK; B re-sends requests and breaks one-time links; C unblocks the old page; D puts new code where untrusted pages run, and Linux only. The browser can't know what the rules blocked, so a retry would mean a reload, which is the user's to make.
 - **Principles:** Security, Simplicity.
@@ -1479,14 +1494,14 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 ### D151. Pages tied by an opener share one blocking setting
 - **Question:** A page opened from another page shares its opener's web process (Linux) and rule set (macOS), so it can keep its opener (D126). T10's blocking by trust (D149) ended the old page by ending its process, and set rules per page, which a shared process or rule set breaks (the M4 merge stop).
 - **Options:** For a new page's blocking: rules of its own; its opener's trust; one setting for pages tied by an opener, on unless all are trusted; cut the tie to the opener. For ending the old page before the rules lift: ending its process; loading a blank page first; not ending it, and lifting the rules only once the new page has arrived.
-- **Decision** (the Human, 2026-11-16, 2026-11-17): Pages tied by an opener share one blocking setting: blocking is on unless every one of them is trusted. For every page change of every kind (typed, a saved row, a link, a script, back and forward, a redirect), blocking goes on at once and comes off only when the new page has arrived (its commit); no page is ended first and no blank page is loaded. No automatic retry: a trusted page whose first requests were blocked in that instant is fixed by Reload.
+- **Decision** (the Human, 2026-11-16, 2026-11-17): Pages tied by an opener share one blocking setting: blocking is on unless every one of them is trusted. For every page change of every kind (typed, a saved lane, a link, a script, back and forward, a redirect), blocking goes on at once and comes off only when the new page has arrived (its commit); no page is ended first and no blank page is loaded. No automatic retry: a trusted page whose first requests were blocked in that instant is fixed by Reload.
 - **Why:** An untrusted page is never trusted, sign-in windows keep their opener, and one rule covers every page change on both systems. Rules of its own were the first ruling, but WebKitGTK applies the opener's rules to a page it opened whatever rule set that page is given (`blocklists-popups` at `m4/merge` 9417d2b). Sharing the opener's trust would unblock an ad page opened from a trusted site; cutting the tie breaks sign-in windows; ending a process would end the other page too. A blank page first was the second ruling; four review rounds each found another way its load could go wrong (a stray finish, a failure, Stop or Back, "Stay on Page", a late event from the stopped load), all from steering one extra load. The cost: a trusted page's first requests can be blocked in the instant between its commit and the browser hearing of it.
 - **Principles:** Simplicity.
 - **Changes:** D149.
 
 ### D152. Dialogs are drawn inside the page's view (rewritten)
 - **Question:** On macOS, WebKit leaves alert, confirm, prompt and the HTTP sign-in box to the app, and wry draws none, so D114's "as WebKit shows them" shows nothing there (B49).
-- **Options:** Show nothing (WebKit's macOS default); the system's standard dialog boxes (NSAlert), which block the whole browser and can show a hidden row's dialog over another page; a hidden row's dialog held until the row is shown; drawn inside the page's own view, as WebKitGTK does.
+- **Options:** Show nothing (WebKit's macOS default); the system's standard dialog boxes (NSAlert), which block the whole browser and can show a hidden lane's dialog over another page; a hidden lane's dialog held until the lane is shown; drawn inside the page's own view, as WebKitGTK does.
 - **Decision** (the Human, 2026-11-16, 2026-11-17): the browser draws all four inside the page's own view. The dialog belongs to its page, and the rest of the browser stays usable. Since Q20 (D114, changed) this is the rule on Linux too.
 - **Sign-ins kept** (the Human, 2026-11-19, T18; 2026-11-21, F5; 2026-11-23, R1):
   - A name and password typed in a sign-in box are kept in memory, never written, and answer the next request for the same protection space with no box.
@@ -1494,7 +1509,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
   - Untrusted ones last only as long as their page's store (D182).
   - Trusted and untrusted sign-ins are kept apart (Q24, the Agent's default, by D154's separation).
   - Within one view WebKit itself also sends a kept sign-in to the signed-in page's folder and below, whatever the realm. This is WebKit's own, and kept (F5, ruled B).
-- **Why:** D114 decided dialogs follow the engine. Where the engine on macOS draws nothing, the engine's own behaviour on Linux is the one to follow, and it makes the two systems alike. A standard dialog box blocked every row and could appear over another site's page, and showing nothing breaks pages silently. A password used once and dropped would be asked for at every protected request.
+- **Why:** D114 decided dialogs follow the engine. Where the engine on macOS draws nothing, the engine's own behaviour on Linux is the one to follow, and it makes the two systems alike. A standard dialog box blocked every lane and could appear over another site's page, and showing nothing breaks pages silently. A password used once and dropped would be asked for at every protected request.
 - **Principles:** Familiarity applied to the engine.
 - **Changes:** D114.
 - **Changed by:** D164 (the text's cap and breaks), D182 (untrusted sign-ins), D186 (one shared page in M6).
@@ -1509,11 +1524,11 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 
 ### D154. Trust is one switch for the open web
 - **Question:** How blocking follows trust without a rule changing inside a living view. Per-page designs raced (four review rounds of D151's blank page) or blocked trusted pages (the measurement at `m4/merge` b0715ea: a typed trusted page after an untrusted one lost all its load-time listed requests in 20 of 20 trials, and after Reload in 19 of 20).
-- **Options:** Trust per page (D107, D149, D151); trusted and untrusted rows in the pane, each view's trust fixed for its life; one switch for the whole open web.
-- **Decision** (the Human, 2026-11-17): Trust is one switch for the whole open web (levels 2 and 3). Each web page's view takes its rules from the switch once, when it is made. Flipping the switch ends every web page: the pages on screen load again at once, and every other row waits unloaded until it is selected. The browser always starts untrusted. The shield changes only when the user clicks it, so it has no hold (D130, D140) and is never greyed (D121's rule that buttons don't appear or disappear). Our own views (level 1) and the local-network guard (D133) are unchanged. One change inside a living view is allowed (the Human, 2026-11-17, after T17's review): when a newer set of lists comes into force, it is swapped into every living untrusted view, the new set added before the old is removed, so blocking never lifts; a view opened before the first set (first launch) becomes blocked from its next request.
-- **Why:** No trust change ever happens inside a living view, so the races and their machinery go; it is the same on all three systems, WebView2 included (G27). Rows by trust would be built on the same base, so the switch is built first and judged in use. Trust per page beat it on keeping a memory per site; rows by trust on that too, at two to three times the work and with a redirect question unchecked.
+- **Options:** Trust per page (D107, D149, D151); trusted and untrusted lanes in the pane, each view's trust fixed for its life; one switch for the whole open web.
+- **Decision** (the Human, 2026-11-17): Trust is one switch for the whole open web (levels 2 and 3). Each web page's view takes its rules from the switch once, when it is made. Flipping the switch ends every web page: the pages on screen load again at once, and every other lane waits unloaded until it is selected. The browser always starts untrusted. The shield changes only when the user clicks it, so it has no hold (D130, D140) and is never greyed (D121's rule that buttons don't appear or disappear). Our own views (level 1) and the local-network guard (D133) are unchanged. One change inside a living view is allowed (the Human, 2026-11-17, after T17's review): when a newer set of lists comes into force, it is swapped into every living untrusted view, the new set added before the old is removed, so blocking never lifts; a view opened before the first set (first launch) becomes blocked from its next request.
+- **Why:** No trust change ever happens inside a living view, so the races and their machinery go; it is the same on all three systems, WebView2 included (G27). Lanes by trust would be built on the same base, so the switch is built first and judged in use. Trust per page beat it on keeping a memory per site; lanes by trust on that too, at two to three times the work and with a redirect question unchecked.
 - **Principles:** Simplicity.
-- **Reopen if:** In use, one switch is too coarse; rows by trust is then the next step.
+- **Reopen if:** In use, one switch is too coarse; lanes by trust is then the next step.
 - **Changes:** D107, D111, D130, D140, D149, D151; D103's swap "for the next page load" stands for living untrusted views.
 - **Changed by:** D167 and D182 (what the switch governs besides blocking), D195 (a flip ends each page in the engine before its view is dropped).
 
@@ -1535,7 +1550,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 ### D157. One layout
 - **Question:** G23: two chrome modes (a familiar top bar with tabs, or the pane holding everything) switched by a menu button.
 - **Options:** Two modes; today's layout only.
-- **Decision** (the Human, 2026-11-17): Today's layout only: the bar along the top and the pane of rows at the side. G23 is closed.
+- **Decision** (the Human, 2026-11-17): Today's layout only: the bar along the top and the pane of lanes at the side. G23 is closed.
 - **Why:** One version to build, test and explain.
 - **Principles:** Simplicity, Minimalism.
 
@@ -1622,8 +1637,8 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
   - The web and PDF viewers and the launcher use the browser's keys. A web page may take any key except the set browsers reserve for themselves (new, close, next and previous, reopen closed; the exact list per Chrome and Safari when built).
   - The terminal gets even the reserved keys while it is active (Ctrl+W deletes a word).
   - The Option key on macOS keeps the terminal's convention (it types characters; "Option as Meta" is a possible setting).
-  - Middle-click and Ctrl/⌘-click on a link keep their browser meanings (open in the background; D126: such a row waits until shown).
-  - Because the same key can do different things in different viewers, the active viewer is made obvious: an outline on it, the bar showing its kind, the pane marking its row or half, and a caret only in it (not dimming the others, not name strips). The design is mocked up, and built as soon as it is approved.
+  - Middle-click and Ctrl/⌘-click on a link keep their browser meanings (open in the background; D126: such a lane waits until shown).
+  - Because the same key can do different things in different viewers, the active viewer is made obvious: an outline on it, the bar showing its kind, the pane marking its lane or half, and a caret only in it (not dimming the others, not name strips). The design is mocked up, and built as soon as it is approved.
 - **Why:** Familiarity: each viewer keeps its own users' habits; pages behave as in every browser.
 - **Principles:** Familiarity, Simplicity.
 - **Reopen trigger:** A new viewer whose conventions clash with the browser's reserved keys; users missing a keyboard route out of a terminal on Linux.
@@ -1631,24 +1646,25 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **As built (approved by the Human, 2026-11-23; follow the engine, Familiarity):**
   - **The reserved set** is Chromium's (`IsReservedCommandOrKey`: new, close, reopen closed, next and previous tab). Safari publishes none.
   - **Linux:** Back, Forward and Home are also the browser's before the page, because WebKitGTK's scrolling swallows them otherwise (Epiphany does the same). Escape is Stop only from a page. Commands map by physical key.
-  - **The Mac:** wry hands every ⌘ key to the menus first, so a page can take none of Mako's command keys. Next and Previous row are greyed in a terminal, so ⌃Tab reaches it.
-  - **Reopen closed row** keeps 10 user-closed web pages, in memory.
-  - **Opening behind:** links opened behind go after the page's row, in click order. Ctrl/⌘+Return on a focused link opens it behind (Chrome).
+  - **The Mac:** wry hands every ⌘ key to the menus first, so a page can take none of Mako's command keys. Next and Previous lane are greyed in a terminal, so ⌃Tab reaches it.
+  - **Reopen closed lane** keeps 10 user-closed web pages, in memory.
+  - **Opening behind:** links opened behind go after the page's lane, in click order. Ctrl/⌘+Return on a focused link opens it behind (Chrome).
   - **Full screen:** in a page's full screen, commands that change what's shown do nothing.
   - **Home's keys:** ⇧⌘H on the Mac (Safari), Alt+Home on Linux (Firefox).
 - **Reopen trigger reached:** on Linux a terminal takes every key, Ctrl+Tab included, so there is no keyboard way out of a terminal (the Agent's question, 2026-11-23; G33 in HOW).
+- **Changed by:** D202 (the way out of a terminal: Ctrl+Page Up/Down on Linux, ⇧⌘] and ⇧⌘[ on the Mac).
 
 ### D167. What the trust switch keeps: cookies (G28)
 - **Question:** Where do trusted pages keep cookies and site data, and when are an untrusted page's new cookies cleared?
-- **Options:** Clear untrusted cookies when the row closes; when the browser quits; when the row is flipped to trusted; at the first of the three. Trusted: our own saved store, or WebKit's own saved store.
-- **Decision** (the Human, 2026-11-22): untrusted pages keep D46's store in memory, and their new cookies go at the first of: the row closes, the browser quits, or the row is flipped to trusted. Trusted pages use WebKit's own saved website-data store (WebKit chooses its place and format: under `~/Library/WebKit` on macOS, a folder we name on Linux).
+- **Options:** Clear untrusted cookies when the lane closes; when the browser quits; when the lane is flipped to trusted; at the first of the three. Trusted: our own saved store, or WebKit's own saved store.
+- **Decision** (the Human, 2026-11-22): untrusted pages keep D46's store in memory, and their new cookies go at the first of: the lane closes, the browser quits, or the lane is flipped to trusted. Trusted pages use WebKit's own saved website-data store (WebKit chooses its place and format: under `~/Library/WebKit` on macOS, a folder we name on Linux).
 - **Why:** Untrusted mode will be read as close to private browsing, so nothing of it outlives the session. Trusted mode is for sites you keep, so their logins stay. WebKit already stores site data; we don't write our own.
 - **Principles:** Trust, Familiarity.
 - **Changes:** D46 (trusted pages now keep a saved store).
 - **Reopen trigger:** The secrets manager (M6).
 - **Changed by:** D182 (untrusted sign-ins go as cookies do).
 - **As built (approved by the Human, 2026-11-23):**
-  - **What goes:** an untrusted store lives until the last view on it goes, so a pop-up whose opener's row has closed keeps it until its own row closes. A running download keeps what it needs of the store until it ends.
+  - **What goes:** an untrusted store lives until the last view on it goes, so a pop-up whose opener's lane has closed keeps it until its own lane closes. A running download keeps what it needs of the store until it ends.
   - **Where trusted data lives:** on Linux the trusted store is `web-data` in the data folder (wry's one folder, cookies as SQLite). On macOS it is WebKit's default store, because a store by identifier needs macOS 14 (D155).
   - **Sign-ins:** trusted pages share HTTP sign-ins for the session.
 - **Closes:** G28, with D168 and D182.
@@ -1663,7 +1679,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **The file (approved by the Human, 2026-11-23).** It freezes a format.
   - **Layout:** `history.toml` begins with `version = 1`, then one `[[visit]]` table per visit: `url`, `title` (the first non-empty one), and `time`, a TOML date-time in UTC to the second.
   - **What is a visit:** only `http`, `https` and `file` pages are recorded. Fragments and `pushState` aren't visits; reloads and Back/Forward are. The switch at the commit decides.
-  - **Writing it:** a visit is written at its first title, its view's end, its page's next commit or quit. Titles and addresses are bounded as the rows bound them (the review's fix, 2026-11-23).
+  - **Writing it:** a visit is written at its first title, its view's end, its page's next commit or quit. Titles and addresses are bounded as the lanes bound them (the review's fix, 2026-11-23).
   - **Reading and clearing it:** the file is checked strictly at launch, and set aside if damaged. Clear history deletes it, and its damaged copies.
 - **Closes:** G28, with D167.
 
@@ -1691,7 +1707,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Why:** Familiarity: every browser puts Downloads right of the address. The shield is the one trust switch (D154), not a setting of the address in the field, so inside the field it read as per-site; browser-wide toggles sit right of the address in other browsers.
 - **Principles:** Familiarity.
 - **Changes:** D131 (one side for every control; the shield inside the field).
-- **As built (approved by the Human, 2026-11-23):** left to right, Rows (the rows-pane button, a sidebar icon), Back, Forward, Reload, Home, New, the field, the shield and Downloads; on Linux, the ☰ menu last. Home sits right after Reload (Chrome's place); D171 didn't place it. The keyboard's order is the order seen.
+- **As built (approved by the Human, 2026-11-23):** left to right, Lanes (the lanes-pane button, a sidebar icon), Back, Forward, Reload, Home, New, the field, the shield and Downloads; on Linux, the ☰ menu last. Home sits right after Reload (Chrome's place); D171 didn't place it. The keyboard's order is the order seen.
 
 ### D172. The downloads panel
 - **Decision** (the Human, 2026-11-22, the mockup "Bar and downloads panel"): the list drops from its button as a small panel, about 380 px wide, over the page rather than pushing it down; each download shows its name, progress and Pause, Resume and Cancel (greyed when they don't apply). The button never goes away.
@@ -1717,64 +1733,67 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Principles:** Simplicity.
 
 ### D176. Showing the active viewer (part of D166)
-- **Decision** (the Human, 2026-11-22, the mockup "Active viewer"): a grey outline around the active viewer; the bar's field shows the active viewer's kind (a terminal or page icon); the pane marks the active row or half; a live caret only in the active viewer (the terminal's block hollow when not active). Not dimming the others; not name strips. Built first in M5 part 2.
+- **Decision** (the Human, 2026-11-22, the mockup "Active viewer"): a grey outline around the active viewer; the bar's field shows the active viewer's kind (a terminal or page icon); the pane marks the active lane or half; a live caret only in the active viewer (the terminal's block hollow when not active). Not dimming the others; not name strips. Built first in M5 part 2.
 - **Principles:** Familiarity, No surprises.
 - **The outline's grey adapts** (the Human, 2026-11-23): dark on a light background, light on a dark one, from the background the engine reports (macOS `underPageBackgroundColor`; Linux the page's computed background). It isn't two-toned. The launcher's kind icon is a dashed empty square (the Human).
 - **As built (approved by the Human, 2026-11-23):**
-  - The outline is drawn on single-page rows too.
-  - The active pill is marked only in rows of two or three.
+  - The outline is drawn on single-page lanes too.
+  - The active pill is marked only in lanes of two or three.
   - The empty view and error pages show the globe.
   - A web page's kind icon is the globe, whatever the scheme.
 
-### D177. Rows of up to three pages (changes D37, D39, D40; moved from M8 to M5)
-- **Question:** How many pages can a row hold?
+### D177. Lanes of up to three pages (changes D37, D39, D40; moved from M8 to M5)
+- **Question:** How many pages can a lane hold?
 - **Options:** Two, as now; up to three; up to four, as Arc allows.
-- **Decision** (the Human, 2026-11-22): up to three, built in M5 part 2, looking and working as rows do now with three places instead of two. The row's width starts in equal shares, with a divider between each pair of neighbours, reset as D39 says. `navigator.toml` goes to version 4 (version 3 is UB-P1's, with the launcher's kind), each row's pages a list, and versions 1 to 3 are read and converted. How pages join, move and leave is D178 and D179.
+- **Decision** (the Human, 2026-11-22): up to three, built in M5 part 2, looking and working as lanes do now with three places instead of two. The lane's width starts in equal shares, with a divider between each pair of neighbours, reset as D39 says. `navigator.toml` goes to version 4 (version 3 is UB-P1's, with the launcher's kind), each lane's pages a list, and versions 1 to 3 are read and converted. How pages join, move and leave is D178 and D179.
 - **Why:** Three fits the five viewers (a page, its docs and a terminal side by side) and, done now, the active viewer, the keys and M6's features are built for it once instead of reworked. More than three makes every page narrower than most sites' phone layout on a laptop.
 - **Principles:** Familiarity; Optimization (being better at the one thing).
 
-### D178. Reordering the pages in a row
-- **Question:** How does the user change a page's place within its row?
-- **Decision** (the Human, 2026-11-22; part of the original design, missing from D40): dragging a pill sideways within its row moves it to the place where it's dropped. Built with D177.
+### D178. Reordering the pages in a lane
+- **Question:** How does the user change a page's place within its lane?
+- **Decision** (the Human, 2026-11-22; part of the original design, missing from D40): dragging a pill sideways within its lane moves it to the place where it's dropped. Built with D177.
 - **Principles:** Familiarity.
 
 ### D179. Where a dragged pill goes (changes D40; closes M8's "leaving a pair by dragging")
-- **Question:** When a pill is dragged out of its place, does it make a new row or join another row, and how does a page leave a row?
-- **Options:** (A) By where it's dropped, as a file tree does: onto a row joins it, between rows makes a new row. (B) The divider dragged to the edge. (C) The unpair button splits off the clicked page. (D) A "Move to new row" menu item.
-- **Decision** (the Human, 2026-11-22): A, with one rule. A dropped pill makes a new row between the two rows nearest the drop, unless both hold: the drop is inside a row's inner area, not its top or bottom edge band, and that row has room (fewer than three pages). Then it joins that row at the place where it lands. A full row therefore only ever offers above and below another page; the new row goes in the nearer gap (the lower half of a row means below it). The place within a row is set by the pill the drop lands on: its left half before it, its right half after it. A page can still be moved within its own row when the row is full (D178). Out-of-range places are clamped, as rows are. The page moved or joined takes the focus; a page leaving the selected row leaves the row selected, with the focus on the page now at its place, or the last. Dragging one of three dividers moves only its two neighbours. While dragging, a line in the gap shows a new row, and a highlighted row shows joining. The unpair button is removed. The row's grip still moves a whole row.
-- **Why:** One gesture for everything a pill does (move within its row, join a row, leave as a new row), told apart by where it lands, as file trees tell "into" from "between". One rule covers the full row without a special case. The button did one thing badly (the Human: "I don't like what works") and dragging now does it.
+- **Question:** When a pill is dragged out of its place, does it make a new lane or join another lane, and how does a page leave a lane?
+- **Options:** (A) By where it's dropped, as a file tree does: onto a lane joins it, between lanes makes a new lane. (B) The divider dragged to the edge. (C) The unpair button splits off the clicked page. (D) A "Move to new row" menu item.
+- **Decision** (the Human, 2026-11-22): A, with one rule. A dropped pill makes a new lane between the two lanes nearest the drop, unless both hold: the drop is inside a lane's inner area, not its top or bottom edge band, and that lane has room (fewer than three pages). Then it joins that lane at the place where it lands. A full lane therefore only ever offers above and below another page; the new lane goes in the nearer gap (the lower half of a lane means below it). The place within a lane is set by the pill the drop lands on: its left half before it, its right half after it. A page can still be moved within its own lane when the lane is full (D178). Out-of-range places are clamped, as lanes are. The page moved or joined takes the focus; a page leaving the selected lane leaves the lane selected, with the focus on the page now at its place, or the last. Dragging one of three dividers moves only its two neighbours. While dragging, a line in the gap shows a new lane, and a highlighted lane shows joining. The unpair button is removed. The lane's grip still moves a whole lane.
+- **Why:** One gesture for everything a pill does (move within its lane, join a lane, leave as a new lane), told apart by where it lands, as file trees tell "into" from "between". One rule covers the full lane without a special case. The button did one thing badly (the Human: "I don't like what works") and dragging now does it.
 - **Principles:** Familiarity, Simplicity.
 - **Reopen trigger:** In use, the edge bands are too thin or too wide to hit reliably.
-- **Changed by:** D185: how the drag is made, and where in a row a page lands (the portion of the row the pointer is in, not the half of a pill), with a moving placeholder in place of the line and the highlight. Its outcomes are unchanged.
+- **Changed by:** D185: how the drag is made, and where in a lane a page lands (the portion of the lane the pointer is in, not the half of a pill), with a moving placeholder in place of the line and the highlight. Its outcomes are unchanged.
 
 ### D180. Menus and settings (M5 part 2's named stop; the table "Mako menus and settings")
 - **Question:** Which menus and items Mako has on each system, which settings, and where they are kept.
 - **Decision** (the Human, 2026-11-22, the table's recommendations except where he said otherwise):
-  - **Familiar to each system.** macOS: the menu bar only (as Safari), no menu button on the bar. Linux: no menu bar; a ☰ menu button at the right end of the bar holds what the Mac menu bar holds (as GNOME's apps, Firefox and Chrome there). The bar's rows-pane button gets a sidebar icon on both systems, so Linux has one ☰.
-  - **Menus (macOS):** Mako (About, Settings… ⌘,, Services, Hide/Hide Others/Show All, Quit, and macOS's own Quit and Keep Windows); File (New row, Reopen closed row, Open address, Close row, Print…; Open file… later; no New window, Share or Save as yet); Edit (Undo, Redo, Cut, Copy, Paste, Paste and Match Style, Select All, Find…, Find Next/Previous, Use Selection for Find, and the items macOS adds itself); View (rows pane, Downloads, Reload, Stop, Zoom In/Out/Actual Size, Enter Full Screen; Web Inspector later); History (Back, Forward, Home, Clear Browsing Data…; Show History later); Window (macOS's own items, plus Next row and Previous row, as Safari's tabs); Help (menu search, Keyboard Shortcuts).
+  - **Familiar to each system.** macOS: the menu bar only (as Safari), no menu button on the bar. Linux: no menu bar; a ☰ menu button at the right end of the bar holds what the Mac menu bar holds (as GNOME's apps, Firefox and Chrome there). The bar's lanes-pane button gets a sidebar icon on both systems, so Linux has one ☰.
+  - **Menus (macOS):** Mako (About, Settings… ⌘,, Services, Hide/Hide Others/Show All, Quit, and macOS's own Quit and Keep Windows); File (New lane, Reopen closed lane, Open address, Close lane, Print…; Open file… later; no New window, Share or Save as yet); Edit (Undo, Redo, Cut, Copy, Paste, Paste and Match Style, Select All, Find…, Find Next/Previous, Use Selection for Find, and the items macOS adds itself); View (Sidebar, Downloads, Reload, Stop, Zoom In/Out/Actual Size, Enter Full Screen; Web Inspector later); History (Back, Forward, Home, Clear Browsing Data…; Show History later); Window (macOS's own items, plus Next lane and Previous lane, as Safari's tabs); Help (menu search, Keyboard Shortcuts).
   - **Every Mako command with a key has a menu item;** an item that doesn't apply to the active viewer is greyed. Later viewers add their own commands the same way. The shell's own keys aren't Mako's and get no items: a **Keyboard Shortcuts** window lists Mako's keys per viewer and the shell's common keys, marked as the shell's.
   - **Clear Browsing Data…** is one item with three choices, history, cookies and cache (as Chrome and Firefox; Safari clears all three in one), in place of separate clear items. Untrusted pages keep nothing on disk, so it clears what trusted pages kept.
-  - **Settings:** Home address (D169), Downloads folder, Default zoom, Terminal: Option as Meta (macOS, off by default, D166), block lists' "Check for updates now" with when they last updated. Later: which block lists, the terminal's shell and font size, the secrets manager's own settings. None: light or dark (follows the system), searching from the field (Mako doesn't search), restoring rows (always).
+  - **Settings:** Home address (D169), Downloads folder, Default zoom, Terminal: Option as Meta (macOS, off by default, D166), block lists' "Check for updates now" with when they last updated. Later: which block lists, the terminal's shell and font size, the secrets manager's own settings. None: light or dark (follows the system), searching from the field (Mako doesn't search), restoring lanes (always).
   - **Kept in** `settings.toml` in the data folder, beside `navigator.toml`.
-  - **Bookmarks:** not dropped. How they'd live in the rows pane is open: a new gate, moved to M6 (the Human, 2026-11-22); no Bookmarks menu until then.
+  - **Bookmarks:** not dropped. How they'd live in the Sidebar is open: a new gate, moved to M6 (the Human, 2026-11-22); no Bookmarks menu until then.
 - **Why:** Familiarity per system; one place to find every command and its key.
 - **Principles:** Familiarity, Simplicity.
 - **Settings and Keyboard Shortcuts as built:** see D188. Clear Browsing Data's semantics: see D188.
+- **Changed by:** D215 (searching from the address field is no longer excluded).
 
-### D181. The rows pane's width
-- **Question:** With rows of up to three pages, how wide is the rows pane?
+### D181. The Sidebar's width
+- **Question:** With lanes of up to three pages, how wide is the Sidebar?
 - **Options:** (A) wider and fixed, about 300 px; (B) resizable by dragging its edge, remembered; (C) 240 px with compact pills (favicon and short title).
 - **Decision** (the Human, 2026-11-22): A, 300 px, fixed, for now.
-- **Why:** The simplest change that gives a row of three room; B is familiar (Safari, Edge, Arc) but adds a handle and a saved setting.
+- **Why:** The simplest change that gives a lane of three room; B is familiar (Safari, Edge, Arc) but adds a handle and a saved setting.
 - **Principles:** Simplicity.
 - **Reopen trigger:** A doesn't work as well as hoped in use; B is the next option.
 - **As built (approved by the Human, 2026-11-23):** the window's minimum width goes from 480 to 500, so the content keeps its 200 px beside the 300 px pane.
 - **Changed by:** D198 (the minimum width becomes 600 px, built in M6).
+- **As built in M6:** the window's minimum size is 600 by 320 (D198).
+
 ### D182. Untrusted sign-ins go as cookies do (amends D167, D152)
-- **Question:** T18 kept a sign-in typed in a sign-in box until quit, apart by trust (Q24). D167, written after it, clears untrusted state at the first of the row closing, quitting and a flip. An untrusted sign-in was answered automatically in any later untrusted row, after its row closed and across a flip, which links sessions as a cookie does (M5's code review, R1).
-- **Options:** (a) forget them at the first of row close, quit and a flip, as D167 does for cookies; (b) keep "until quit" and record it as an exception to D167.
+- **Question:** T18 kept a sign-in typed in a sign-in box until quit, apart by trust (Q24). D167, written after it, clears untrusted state at the first of the lane closing, quitting and a flip. An untrusted sign-in was answered automatically in any later untrusted lane, after its lane closed and across a flip, which links sessions as a cookie does (M5's code review, R1).
+- **Options:** (a) forget them at the first of lane close, quit and a flip, as D167 does for cookies; (b) keep "until quit" and record it as an exception to D167.
 - **Decision** (the Human, 2026-11-23 20:28, R1): (a). Everything tied to the shield follows one rule for now, since each will become a user-set option.
-  - **As built:** an untrusted sign-in is answered only on the store of the view that was asked (its own, and a page it opened), and goes when the last view on that store goes. That is per page, which is stricter than per row.
+  - **As built:** an untrusted sign-in is answered only on the store of the view that was asked (its own, and a page it opened), and goes when the last view on that store goes. That is per page, which is stricter than per lane.
   - **Unchecked on macOS:** whether WebKit frees the store at once.
 - **Why:** Untrusted mode is read as close to private browsing (D167). A credential sent with no box is a link between sessions, so it must go when the cookies go.
 - **Principles:** Trust; the shield's one rule.
@@ -1782,7 +1801,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Reopen trigger:** The shield's settings are split into user-set options.
 
 ### D183. A link opened behind on macOS needs a real press (D96)
-- **Question:** On macOS a page's script could fire a ⌘-click or middle-click on a link and open a background row with no user action. WebKit publishes no "user initiated" for a navigation action (`_isUserInitiated` is private, D160), while Linux has `is_user_gesture()` (M5's code review, R2).
+- **Question:** On macOS a page's script could fire a ⌘-click or middle-click on a link and open a background lane with no user action. WebKit publishes no "user initiated" for a navigation action (`_isUserInitiated` is private, D160), while Linux has `is_user_gesture()` (M5's code review, R2).
 - **Options:** (a) record it as a known gap; (b) honour a background open only after a real press or key in that view since the last one, counting events, with no timer; (c) open behind only from native events Mako saw itself.
 - **Decision** (the Human, 2026-11-23 20:28, R2): (b). As built:
   - The platform counts the presses and keys it sees in the view before the engine does. One that could open a link behind adds one, and any other sets the count to none.
@@ -1809,20 +1828,20 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Reopen trigger:** After its test (the Human's words): the review of the probe that a pop-up's messages don't reach its opener's guard (HOW), and the widget guard on macOS.
 
 ### D185. The pane's drag is the pointer's own (supersedes the HTML-drag designs)
-- **Question:** The rows pane's drag was built on HTML drag and drop, first with an insertion marker, then with a live preview, then rebuilt so that nothing moves up or down and the release does what's shown. On the Mac it proved fragile: a hidden 200×200 view at the window's corner took drags, and macOS draws its own drag image. Rebuilt, where in a row does a page land, and how is its copy drawn?
-- **Options:** Fix the HTML drag again; rebuild it on the pointer's own events. Where a page lands in a row: the half of the pill under the pointer (D179's wording); the copy's leading edge past its neighbour's middle (about half a pill); the portion of the row the copy's middle is in. The copy: unchanged, with the pointer deciding; fitted to the row it is over.
-- **Decision** (the Human, 2026-11-23 21:11): rebuild it on pointer events, with no HTML drag and drop, in literate.online's pattern: a floating copy, a placeholder that moves, and swaps by crossing, within and between rows. D177's and D178's rules are unchanged, and every outcome of D179's is reachable; D179's wording changes as below (approved by the Human, 2026-11-23).
-  - **Up and down:** the placeholder moves as the copy's middle crosses a row's edge band (a quarter of its height, D179): the page leaves for a new row in the gap, or joins the row above or below if it has room. The thresholds that undo a move lie apart, so a still pointer never moves the placeholder again, and where a lone page joins depends on the way it comes (the row below after about 11 px, the row above after about 33 px).
-  - **Sideways** (the Human, 2026-11-23 22:26): a page's place in a row is the portion of the row its copy's middle, the pointer's x, is in, one equal portion per place the row would have with the page in it. Within a row the place changes only 4 px past a boundary, so a still or wavering pointer doesn't flip it.
-  - **The copy** (the Human, 2026-11-23 22:50): fitted to the row it is over, as wide as its place there, and centred on the pointer.
+- **Question:** The Sidebar's drag was built on HTML drag and drop, first with an insertion marker, then with a live preview, then rebuilt so that nothing moves up or down and the release does what's shown. On the Mac it proved fragile: a hidden 200×200 view at the window's corner took drags, and macOS draws its own drag image. Rebuilt, where in a lane does a page land, and how is its copy drawn?
+- **Options:** Fix the HTML drag again; rebuild it on the pointer's own events. Where a page lands in a lane: the half of the pill under the pointer (D179's wording); the copy's leading edge past its neighbour's middle (about half a pill); the portion of the lane the copy's middle is in. The copy: unchanged, with the pointer deciding; fitted to the lane it is over.
+- **Decision** (the Human, 2026-11-23 21:11): rebuild it on pointer events, with no HTML drag and drop, in literate.online's pattern: a floating copy, a placeholder that moves, and swaps by crossing, within and between lanes. D177's and D178's rules are unchanged, and every outcome of D179's is reachable; D179's wording changes as below (approved by the Human, 2026-11-23).
+  - **Up and down:** the placeholder moves as the copy's middle crosses a lane's edge band (a quarter of its height, D179): the page leaves for a new lane in the gap, or joins the lane above or below if it has room. The thresholds that undo a move lie apart, so a still pointer never moves the placeholder again, and where a lone page joins depends on the way it comes (the lane below after about 11 px, the lane above after about 33 px).
+  - **Sideways** (the Human, 2026-11-23 22:26): a page's place in a lane is the portion of the lane its copy's middle, the pointer's x, is in, one equal portion per place the lane would have with the page in it. Within a lane the place changes only 4 px past a boundary, so a still or wavering pointer doesn't flip it.
+  - **The copy** (the Human, 2026-11-23 22:50): fitted to the lane it is over, as wide as its place there, and centred on the pointer.
   - **The Agent's (approved by the Human, 2026-11-23):**
     - the copy is held inside the list, so near the pane's edge it stops at the edge while the place still follows the pointer;
     - the list always keeps its scroll bar's room (`overflow-y: scroll`; WebKitGTK 2.52 accepts `scrollbar-gutter: stable` but keeps no room), so a scroll bar coming or going after a join never moves a page;
     - the drag doesn't end on blur, because focus moving between Mako's own views fires blur. A lost button is caught by the next move's button check, `pointercancel`, and lost pointer capture.
-- **Why:** The system's drag brings the system's behaviour with it (the drag image, the drop targets of every view in the window), which the pane doesn't need. A drag inside one page needs only that page's pointer events, and the pane then takes no drop from outside at all (D45). The portion rule is one rule for moves within a row and for joins, whatever the copy's width; over the leading edge past the neighbour's middle, which depended on the copy's width and changed where a page joining a pair lands. A copy fitted to its place shows where the page will land; over the pointer deciding with the copy unchanged, where the copy didn't show it. The scroll bar's room: a page that moves under a still pointer is a wrong drop, at the cost of an empty track with classic scroll bars.
+- **Why:** The system's drag brings the system's behaviour with it (the drag image, the drop targets of every view in the window), which the pane doesn't need. A drag inside one page needs only that page's pointer events, and the pane then takes no drop from outside at all (D45). The portion rule is one rule for moves within a lane and for joins, whatever the copy's width; over the leading edge past the neighbour's middle, which depended on the copy's width and changed where a page joining a pair lands. A copy fitted to its place shows where the page will land; over the pointer deciding with the copy unchanged, where the copy didn't show it. The scroll bar's room: a page that moves under a still pointer is a wrong drop, at the cost of an empty track with classic scroll bars.
 - **Principles:** Simplicity, Familiarity (the floating copy and moving placeholder of list editors).
 - **Changes:** the HTML-drag designs of 2026-11-22 and 23 (the Agent's decision log); D45; D179's wording.
-- **Reopen trigger:** The empty scroll-bar track found ugly (then re-measure the row after the join's redraw instead); D179's own: the edge bands too thin or too wide in use.
+- **Reopen trigger:** The empty scroll-bar track found ugly (then re-measure the lane after the join's redraw instead); D179's own: the edge bands too thin or too wide in use.
 
 ### D186. M6 opens with the refactor
 - **Decision** (the Human, 2026-11-23 20:34; the dialogs part first ruled "now", 20:28): the refactor toward a thinner platform layer opens M6, losing no feature:
@@ -1847,10 +1866,10 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 
 ### D188. Settings, Keyboard Shortcuts and Clear Browsing Data as built
 - **Question:** D180 decided the menus' items and the settings. Where do Settings…, Keyboard Shortcuts and Clear Browsing Data… show, in a one-window browser, and what does each clear?
-- **Options:** a window of their own (Safari's Settings); a page in a row (Chrome's and Firefox's settings tab); a panel over the page.
+- **Options:** a window of their own (Safari's Settings); a page in a lane (Chrome's and Firefox's settings tab); a panel over the page.
 - **Decision** (the Agent, 2026-11-23, T9a and T9b, approved by the Human, 2026-11-23; Simplicity: one window; Familiarity: Chrome, Firefox):
-  - **The settings page** shows in a row of its own. There is at most one at a time, and it is never saved in `navigator.toml`, which stays at version 4.
-  - **Keyboard Shortcuts and Clear Browsing Data…** are panels over the page: they are read and dismissed. A row's page would be a new viewer kind saved in the navigator's format, which outlives the change.
+  - **The settings page** shows in a lane of its own. There is at most one at a time, and it is never saved in `navigator.toml`, which stays at version 4.
+  - **Keyboard Shortcuts and Clear Browsing Data…** are panels over the page: they are read and dismissed. A lane's page would be a new viewer kind saved in the navigator's format, which outlives the change.
   - **Linux's ☰ menu** is a trusted view of ours, not GTK's menu or popover, which would draw in the theme's blue and be out of the tests' reach. It uses sections, not submenus.
   - **Clear Browsing Data…** starts with all three choices checked (Chrome), and Clear is greyed with none checked.
     - "Cookies" clears all site data, not the cache.
@@ -1870,6 +1889,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Principles:** Simplicity, Familiarity, Minimalism.
 - **Changes:** D180.
 - **Changed by:** D198 (Settings becomes a panel from a bar button, built in M6).
+- **Changed by:** D206: Settings is a window of its own; an old file's settings page is dropped on reading (D200).
 
 ### D189. The find bar's count
 - **Question:** Chrome, Firefox and Epiphany show "2 of 3". WebKitGTK's found-text gives a count only, and WebKit moves the page's selection itself, so a position we count can disagree with where the engine is (it did, in tests). macOS's find gives no count.
@@ -1884,9 +1904,9 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Decision:**
   - **The look** (the Human, 2026-11-19, Q19; the Agent's recommendation): an error page in the view for a refused address, what browsers do. For the rest, an icon at the field's right end that explains on click, always present and greyed when there's no notice (the standing rule). Only the existing notices were moved: a blocked pop-up and a started download get none.
   - **The details** (the Agent's, under the 2026-11-19 go-ahead, approved by the Human, 2026-11-23; Q39):
-    1. A refused address typed with nothing selected shows the error page with no row made, and Back returns to the empty view.
+    1. A refused address typed with nothing selected shows the error page with no lane made, and Back returns to the empty view.
     2. Reload and Forward are greyed on the error page.
-    3. The error page lasts per page across row changes and trust flips, and goes on Back, a new typed address, or the page's close.
+    3. The error page lasts per page across lane changes and trust flips, and goes on Back, a new typed address, or the page's close.
     4. A partly refused launcher drop goes behind the icon, not an error page.
     5. Drops on the error page do nothing.
     6. A page's own refused navigation goes behind the icon.
@@ -1910,8 +1930,8 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Principles:** Simplicity, Familiarity.
 - **Changes:** D118, D31's version history.
 
-### D193. After a row closes, a neighbour is selected (Q27)
-- **Decision** (the Agent's default, by the Human's standing rules, 2026-11-20 19:42; approved by the Human, 2026-11-23): when the selected row closes, the row that takes its place is selected, or the last row. When a page closes its own window (a sign-in window), its opener's row is selected.
+### D193. After a lane closes, a neighbour is selected (Q27)
+- **Decision** (the Agent's default, by the Human's standing rules, 2026-11-20 19:42; approved by the Human, 2026-11-23): when the selected lane closes, the lane that takes its place is selected, or the last lane. When a page closes its own window (a sign-in window), its opener's lane is selected.
 - **Why:** As tabs do; a self-closing pop-up's user came from its opener.
 - **Principles:** Familiarity.
 - **Closes:** B54.
@@ -1948,10 +1968,135 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Changes:** D159.
 
 ### D198. Settings on the bar, as a panel (G34; amends D181, D188)
-- **Question:** Settings is a page in a row of its own, reachable only from the menus (D188). On the Mac (request 75, 2026-11-24) the Human found it unfamiliar. Where should Settings live?
+- **Question:** Settings is a page in a lane of its own, reachable only from the menus (D188). On the Mac (request 75, 2026-11-24) the Human found it unfamiliar. Where should Settings live?
 - **Options:** (a) keep Settings a page reachable from the menus only; (b) an entry in the launcher; (c) a dialog; (d) a bar button with a panel like the downloads panel (D172).
 - **Decision** (the Human, 2026-11-24): (d). Settings is a bar button beside Downloads, opening a downloads-style panel, on both systems. ⌘, (Ctrl+, on Linux) and the menus' Settings… open the same panel. The window's minimum width becomes 600 px, replacing D181's 500 px. Both are built in M6.
 - **Why:** A button on the bar with a panel is a familiar place and pattern, the same as Downloads beside it. It is reachable without the menus, and ⌘, and the menus open the same panel, so there is one Settings. Over (a): it is reachable without the menus. Over (b) and (c): the bar's panel is the place and pattern Mako already uses for Downloads.
 - **Principles:** Familiarity.
 - **Changes:** D181 (the minimum width), D188 (the settings page).
 - **Reopen trigger:** The panel can't hold the settings without scrolling at 600 px.
+- **Changed by:** D206: Settings is a window of its own, not a panel.
+
+### D199. Sections in the Sidebar (G15)
+- **Question:** How are lanes grouped? G15 asked about folders, and noted that grouping comes first.
+- **Options:** (a) D31's per-lane `folder` field, with pairing only within a folder; (b) named, collapsible sections that a lane may or may not be in, moved by the existing drag; (c) wait for bookmarks (G31).
+- **Decision** (the Human, 2026-11-24, M6's plan): (b). "+ Section" makes one; a section can be renamed, collapsed and deleted (its lanes stay, loose); lanes and pages move in and out by the same drag. "Folder" becomes "section".
+- **Why:** It is the grouping Arc and Safari's tab groups use, and it adds no second way to move a lane. Over (a): pairing limited to a folder is what G15 wanted gone. Over (c): grouping was needed now.
+- **Principles:** Familiarity, Simplicity. **Closes:** G15. **Changes:** D29, D31.
+- **Reopen trigger:** In use, sections don't do the grouping that favorites or bookmarks would.
+
+### D200. `navigator.toml` version 5
+- **Question:** How are sections saved, with the rest that launch now keeps?
+- **Options:** (a) D31's per-lane `folder` field; (b) a section record of its own, in a new version.
+- **Decision** (2026-11-24, as built): (b). One ordered `[[item]]` list of loose lanes (`kind = "row"`) and sections (`kind = "section"`: `id`, `name`, `collapsed`, its lanes); `pane`; `tab`; `[window]`; and a web page's `zoom` when it isn't the default. Versions 1–4 are read and converted, and a non-empty `folder` becomes a section. Repeated ids are renewed in v5 and refused in v1–v4.
+- **Why:** TOML can't interleave two arrays of tables, so one list is the only way to keep loose lanes and sections in order. Over (a): a field can't hold a section's name, its state, or an empty section.
+- **Principles:** Simplicity; D31's versioning. **Changes:** D31, D44, D177.
+- **Reopen trigger:** A field that is needed doesn't fit the item list.
+
+### D201. Launch at the launcher (changes D54, D39)
+- **Question:** What does a launch show?
+- **Options:** (a) the empty view, as D54 had it; (b) everything as it was at quit, with the shown lane loading again; (c) the arrangement as it was, but nothing selected and nothing loaded, at the launcher.
+- **Decision** (the Human, 2026-11-24 22:00–22:45 and 2026-11-25 00:35): (c). Every launch starts untrusted (D154) at the launcher, with no lane marked and nothing loaded. The lanes and sections (open or collapsed), each page's zoom, the Sidebar's state and tab, and the window's frame are as they were. The launcher shows whenever nothing is selected, after the last lane closes too. A lane keeps its divider split until a restart, not over it.
+- **Why:** Nothing loads or reaches the network until the user chooses, and the user who quit trusted is not signed out by a surprise untrusted load (draft 1's C21). The arrangement the user made is kept. Over (b): a launch would load a page untrusted with no action of the user's. Over (a): the user's arrangement would be lost.
+- **Principles:** The shield's one rule; Security; Familiarity (the arrangement kept). **Changes:** D54, D39 (kept until a restart).
+- **Reopen trigger:** Users expect the last lane to come back loaded.
+
+### D202. The way out of a terminal (G33)
+- **Question:** On Linux a terminal takes every key, so only a click left it (D166's reopen trigger). On the Mac, ⌃Tab reaches the terminal.
+- **Options:** (a) leave it; (b) Ctrl+Page Up and Ctrl+Page Down as previous and next lane from anywhere on Linux; (c) a key that focuses the address field.
+- **Decision** (the Human, 2026-11-24): (b). On the Mac (2026-11-25 10:48): ⇧⌘] and ⇧⌘[ as Next and Previous Lane, since ⌘ keys are the app's.
+- **Why:** GNOME Terminal and Chrome use Ctrl+Page keys for tabs, and terminal programs rarely bind them. ⇧⌘] and ⇧⌘[ are Safari's. Over (c): it moves between lanes, which is what leaving is for.
+- **Principles:** Familiarity. **Changes:** D166. **Closes:** G33.
+- **Reopen trigger:** A terminal program the user relies on needs these keys.
+
+### D203. "Lane" and "Sidebar"
+- **Decision** (the Human, 2026-11-24; for the developer documents, 2026-11-27 17:29): "lane" replaces "row" and "Sidebar" replaces "rows pane" in everything the user sees and in the durable documents. The code keeps `Row`; a code rename is open work.
+- **Why:** The Human's words; "Sidebar" is what Safari and Arc call it.
+- **Principles:** Familiarity. **Reopen trigger:** None.
+
+### D204. Favorites
+- **Question:** How does a user keep a page or a lane to come back to, while bookmarks (G31) stay open?
+- **Decision** (the Human, 2026-11-24, 2026-11-25 10:58–11:04, 2026-11-26 12:52–12:59): a favorite is a page or a whole lane. It is added by the star in the address field (⌘D, Ctrl+D), by Add Lane to Favorites (⇧⌘D, Ctrl+Shift+D), by right-clicking a lane, or by dragging a page or lane onto the Favorites tab. Favorites live in `favorites.toml` (version 3: loose or in sections, in `navigator.toml`'s shape; versions 1 and 2 read). Only `http`, `https` and `file` pages can be favorites. No star on a lane.
+- **Why:** Every browser has favorites, and lanes are what Mako arranges, so a lane can be one too.
+- **Principles:** Familiarity; the shield's one rule, scoped (the user's own keeping is not a site's). **Open beside it:** G31 (bookmarks).
+- **Reopen trigger:** Bookmarks are designed (G31).
+
+### D205. The launcher's cards (changes D118)
+- **Decision** (the Human, 2026-11-24, 2026-11-26 12:59, 2026-11-27 21:53): JupyterLab-style cards under Start (Terminal) and Favorites. Every favorite is shown, in the list's order, with sections as headings; a lane favorite is one card. A card opens its page, or its lane's pages, in the launcher's place, checked as a typed address is. From the launcher shown when nothing is selected, a lane favorite opens as a new lane. Cards show the site's initial, not its icon (icons are kept only for open pages, D170).
+- **Why:** JupyterLab's launcher is the model D118 named, and opening in place is what the launcher is for: choosing what the lane becomes.
+- **Principles:** Familiarity. **Changes:** D118.
+- **Reopen trigger:** A new kind outgrows the two headings.
+
+### D206. Settings is a window of its own (changes D198)
+- **Question:** D198 made Settings a panel from a bar button. On the Mac, the Human found the panel too small and unfamiliar.
+- **Options:** (a) keep the panel; (b) a window of its own, as Safari's.
+- **Decision** (the Human, 2026-11-25 01:05–01:09; the Mac's icon, 2026-11-26 12:59): (b). The settings are in groups. The bar's last button is a gear on the Mac, which opens Settings, and ☰ on Linux, which opens the menu holding Settings…. ⌘, and Ctrl+, open it too.
+- **Why:** A Mac app's settings are a window of their own. On each system the button's icon matches what it does: the same layout, different icons.
+- **Principles:** Familiarity. **Changes:** D198 (panel → window), D188.
+- **Reopen trigger:** None.
+
+### D207. The Sidebar's tabs: Open, History, Favorites
+- **Decision** (the Human, 2026-11-25 10:58–11:04; N1, 2026-11-26 12:52): three tabs, alike in look and behaviour. History and Favorites are complete lists with a filter. Clicking an item opens it as a new lane in Open. History's foot has Clear History, with a confirmation in place.
+- **Why:** One familiar place for what is open, what was visited and what was kept.
+- **Principles:** Familiarity, Simplicity. **Changes:** D50 ("Show History" is built).
+- **Reopen trigger:** History grows past what a filtered list serves.
+
+### D208. Appearance
+- **Decision** (the Human, 2026-11-25 10:43, 11:31; 2026-11-26 12:42): a setting with Light, Dark, or the system's (the default). It governs our pages, the windows' own parts, and the websites' colour scheme. Sites that read the scheme only at load change at their next load; Mako forces no reload. A notice on a forced system change is deferred.
+- **Why:** The container decides (principle).
+- **Principles:** The container decides.
+- **Reopen trigger:** A site's scheme can't be governed this way.
+
+### D209. Safari's user agent on macOS
+- **Question:** Gmail warns "browser no longer supported" because WKWebView's user agent lacks Safari's token.
+- **Options:** (a) Safari's user agent with the installed Safari's version; (b) WKWebView's own; (c) a Mako token appended.
+- **Decision** (the Human, 2026-11-25 14:45): (a). If the version can't be read, the view keeps WKWebView's own.
+- **Why:** Sites serve WebKit browsers by Safari's token, and the engine is Safari's. Over (c): sites don't know a Mako token.
+- **Principles:** Familiarity.
+- **Reopen trigger:** A site blocks or misserves because the agent says Safari.
+
+### D210. Pointer anchoring holds what's underneath floating boxes (changes D127)
+- **Question:** On YouTube, the hover preview floating over the list was held, and the page jumped as cards were added.
+- **Options:** (a) don't hold a floating box the page positions; hold what's underneath; (b) hold it as now.
+- **Decision** (the Human, 2026-11-26 20:08): (a). As built, narrowed by review: a candidate in a fixed or absolutely placed box is skipped only when a clickable element lies beneath it, outside the box and not around it. Virtualised lists and absolutely placed app shells keep their anchoring.
+- **Why:** What the user points at is the content, not a preview that floats over it.
+- **Changes:** D127.
+- **Reopen trigger:** A common site's floating control needs holding.
+
+### D211. Selecting on press, and the drop preview (S3, S4)
+- **Decision** (the Human, 2026-11-24 21:24): a lane is selected on press (Chrome's tabs). While dragging, the viewers preview the drop: live for running lanes, a placeholder card for the others, so a drag never starts a site.
+- **Why:** Familiarity; and Security for the placeholder (no visit without a choice).
+- **Reopen trigger:** None.
+
+### D212. A refused port shows our error page
+- **Question:** WebKit shows `about:blank` with no failure for a refused port (`localhost:9`).
+- **Options:** (a) our own blocked-port list; (b) detect WebKit's swap to a blank page and show our error page over it; (c) leave it.
+- **Decision** (the Human, 2026-11-24 22:40): (b). No list of our own (D122 kept).
+- **Why:** The user sees why nothing loaded, and the engine keeps the only list.
+- **Principles:** Familiarity; Trust (the engine's own list, D122).
+- **Reopen trigger:** WebKit reports the refusal itself.
+
+### D213. Chromium on a track of its own; the engine work leaves M6 (G32)
+- **Question:** The CEF probe's verdict: should Mako move to Chromium, and what happens to M6's engine-bound tasks?
+- **Decision** (the Human, 2026-11-25 13:39–16:24; 2026-11-27 22:19): stock CEF in the Alloy style, Mac first, in its own repo, `mako-browser`. Our own Chromium build is rejected. WebView2 goes. The dialogs refactor (D186), permission prompts (P1's ruling: ask every time untrusted, remember per site trusted) and saved passwords (G19) leave M6 for that track (its C4). `browser` keeps progressing on WebKit. `mako-browser` uses `browser` as its oracle: it reuses what fits, but isn't bound to it.
+- **Why:** The probe met the judged criteria the Human weighed, and stock CEF follows Chromium's updates without our own build. The oracle avoids a shared crate's setup cost and a copy's drift, and WebKit work keeps moving.
+- **Rejected:** our own Chromium build (an estimated 10–20% smaller, unmeasured, for a build at every update); a shared crate; a copy ported by hand; one repo with the engine chosen at build time.
+- **Changes:** D49 (WebView2), D186 (moves). **Closes:** G32. **Reopens:** D1 for `mako-browser` only.
+- **Reopen trigger:** The Chromium track can't catch up, or WebKit becomes the demo's engine for good.
+
+### D214. The pill over an error page
+- **Question:** When a page fails and our error page covers it, what does its pill show?
+- **Options:** (a) the page under it (its title and host); (b) the failed address's host as the title, with the error page's heading as detail (Chrome's tab); (c) the error page's heading as the title.
+- **Decision** (the Human, 2026-11-24 21:24; built in M6, T27): (b). The port shows only when it was named, never userinfo; there is no icon, since the page under may be another site's. The page's own pill returns when the error page goes. The Human will revisit it now that it is built (2026-11-27).
+- **Why:** The pill names what failed, as Chrome's tab does, so the Sidebar doesn't show a page that isn't there.
+- **Principles:** Familiarity; Security (no other site's icon or title beside the failed address).
+- **Reopen trigger:** The Human's revisit, in use.
+
+### D215. Searching from the address field (reopens D180's exclusion)
+- **Question:** What does the address field do with text that isn't an address?
+- **Options:** (a) nothing, as D180 has it; (b) search with a fixed engine; (c) search with an engine chosen in Settings, with a default.
+- **Decision** (the Human, 2026-11-27 23:09–23:20): (c), with Brave Search as the default. Text with a space, or with no dot and no scheme, is a search; `localhost`, IP addresses and anything with a scheme stay addresses. Autofill is the familiar kind, inside the trust model: suggestions from history, favorites and open lanes always show (they stay on the machine, and history holds only what the trust settings record); the search service's suggestions send keystrokes out, so they are a member of the trust switch, off while untrusted and on while trusted.
+- **Why:** Every browser searches from its address field, so the exclusion cost familiarity and bought nothing. Brave Search has its own index, profiles no one and offers an API. Over DuckDuckGo: mostly Bing's index, with its ads through Microsoft. Over Google: it profiles users.
+- **Principles:** Familiarity; trust is a customizable master switch.
+- **Changes:** D180.
+- **Reopen trigger:** Brave's results prove too weak in use, or its terms change.

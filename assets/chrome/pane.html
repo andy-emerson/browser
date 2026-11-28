@@ -11,6 +11,11 @@
    box. A page's icon (D170) is the site's own picture, the page's content
    as the page itself is, and is drawn in its own colours; the placeholder
    where a page has none is ours, in grey. */
+/* The engine's own drawing in the scheme too: without a color-scheme the
+   page is light to the engine whatever the system's, and a classic scroll
+   bar's track is drawn light (a white strip down the list's edge in the
+   dark scheme while there is nothing to scroll). */
+:root { color-scheme: light dark; }
 :root {
   --bg: #f4f4f4; --line: #dcdcdc; --text: #1e1e1e; --muted: #5f5f5f; --hover: #e6e6e6;
   --shown: #d2d2d2; --accent: #1e1e1e; --running: #7a7a7a; --notice-bg: #e2e2e2; --notice-text: #1e1e1e;
@@ -36,11 +41,54 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
    auto): a scroll bar that takes room (a classic one) coming or going as
    the list grows or shrinks by a row (a join, say) would change every
    row's width and move the pages in it. With no rows to scroll its track
-   is drawn empty. scrollbar-gutter: stable would keep the room without
-   the track, but WebKitGTK parses it and keeps no room. An overlay scroll
+   is drawn empty, in the scheme (color-scheme, above). scrollbar-gutter:
+   stable would keep the room without the track, but WebKitGTK parses it and keeps no room. An overlay scroll
    bar, the default, takes no room either way. */
 #list { position: relative; flex: 1; overflow-y: scroll; padding: 8px 6px 12px; }
-.heading { padding: 10px 8px 4px; font-size: 12px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
+/* A section (M6): its header, its rows indented under it (so a row's place
+   in it or out of it can be seen, at rest and during a drag), and its end,
+   a short space after its rows, or in an empty open section a faint hint
+   where lanes go. A collapsed section is its header alone, the chevron
+   turned to point right, but for its selected lane, which stays drawn
+   under it, indented, while it is selected (the Human's ruling of
+   2026-11-24, as Arc keeps a collapsed folder's open tab in sight). The
+   header's name is in the sidebar's heading type; its ✕ (delete) shows on hover or with the keyboard's focus. Every
+   line keeps 2 px below it, as a row does. Greys only. */
+.head { display: flex; align-items: center; gap: 2px; height: 30px; margin-bottom: 2px; padding: 0 2px 0 2px;
+  border-radius: 6px; cursor: pointer; color: var(--muted); }
+.head:hover { background: var(--hover); }
+.head:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.chevron { flex: none; width: 16px; height: 16px; display: flex; align-items: center; justify-content: center; }
+.chevron svg { width: 10px; height: 10px; transition: none; }
+.head.collapsed .chevron svg { transform: rotate(-90deg); }
+.head .name { flex: 1; min-width: 0; padding-left: 2px; font-size: 12px; font-weight: 600; letter-spacing: 0.05em;
+  text-transform: uppercase; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.head .name.untitled { font-style: italic; }
+.head input { flex: 1; min-width: 0; height: 22px; margin: 0; padding: 0 4px; border: 1px solid var(--raised-line); border-radius: 4px;
+  background: var(--raised); color: var(--text); font: inherit; font-size: 12px; font-weight: 600; letter-spacing: 0.05em;
+  -webkit-user-select: text; user-select: text; outline: none; }
+.head .delete { width: 22px; height: 22px; border-radius: 5px; opacity: 0; }
+.head:hover .delete, .head:focus-within .delete, .delete:focus-visible { opacity: 1; }
+.head .delete:hover { background: var(--line); color: var(--text); }
+.head .delete svg { width: 12px; height: 12px; }
+.head.target { outline: 1px dashed var(--muted); outline-offset: -1px; background: var(--hover); }
+.end { height: 10px; margin-bottom: 2px; }
+.end.hint { display: flex; align-items: center; height: 28px; margin-left: 10px; padding-left: 10px; font-size: 12px;
+  color: var(--muted); opacity: 0.7; border-radius: 6px; }
+.row.in { margin-left: 10px; }
+.gap { margin-bottom: 2px; }
+.ghost { visibility: hidden; }
+#foot { flex: none; padding: 4px 6px 8px; }
+#new-section, #clear-history { width: 100%; justify-content: flex-start; gap: 6px; height: 28px; padding: 0 8px; border-radius: 6px; font-size: 13px; }
+#new-section:hover, #clear-history:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+#clear-history:disabled { opacity: 0.4; cursor: default; }
+#new-section svg { width: 12px; height: 12px; }
+/* The History tab's confirmation, in the foot (never a dialog): the question, then Clear and Cancel. */
+#clear-history-ask { display: flex; align-items: center; gap: 6px; min-height: 28px; padding: 0 4px 0 8px; font-size: 13px; color: var(--text); }
+#clear-history-ask[hidden] { display: none !important; }
+#clear-history-ask span { flex: 1; min-width: 0; }
+#clear-history-ask button { height: 24px; padding: 0 8px; border-radius: 6px; font-size: 13px; color: var(--text); }
+#clear-history-ask button:hover { background: var(--hover); }
 .row { position: relative; display: flex; align-items: center; min-height: 44px; margin-bottom: 2px; padding-right: 2px;
   border-radius: 8px; cursor: pointer; }
 .row:hover { background: var(--hover); }
@@ -88,22 +136,104 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
 .copy { position: fixed; margin: 0; pointer-events: none; z-index: 2147483647; opacity: 0.92;
   background: var(--raised); border: 1px solid var(--raised-line); border-radius: 7px;
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.3); }
-#list.dragging .row:hover:not(.selected) { background: transparent; }
+#list.dragging .row:hover:not(.selected), #list.dragging .head:hover:not(.target),
+#favorites-list.dragging .row:hover:not(.selected), #favorites-list.dragging .head:hover:not(.target) { background: transparent; }
 body.dragging, body.dragging * { cursor: grabbing !important; }
 /* Nothing in the pane is dragged by the engine: no image, no text. */
 * { -webkit-user-drag: none; }
 .pill, .grip { touch-action: none; }
 #notice { margin: 8px; padding: 8px 10px; border-radius: 8px; background: var(--notice-bg); color: var(--notice-text); font-size: 13px; }
+/* The tabs (M6 T36): Open, History and Favorites, at the sidebar's top,
+   as one segmented control, its three equal parts across the 300 px
+   pane, the shown one raised as the active pill is (white, or the dark
+   scheme's raised grey, with a grey line), the others in the muted grey
+   on the control's light grey; greys only. Each is a tab of a tablist,
+   and its panel below it: the Open tab's is the list of lanes (and the
+   "+ Section" foot under it), the History tab's a filter field above its
+   list and a Clear History button in the foot (greyed when the history
+   is empty; a press asks in the foot, then Clear sends clear-history),
+   and the Favorites tab's a filter field above its list and the same
+   "+ Section" foot as Open. */
+#tabs { flex: none; display: flex; gap: 2px; margin: 8px 6px 2px; padding: 2px; border-radius: 8px; background: var(--hover); }
+#tabs button { flex: 1; min-width: 0; height: 26px; border-radius: 6px; font-size: 13px; color: var(--muted); }
+#tabs button:hover { color: var(--text); }
+#tabs button[aria-selected="true"] { background: var(--raised); color: var(--text); font-weight: 600; box-shadow: 0 0 0 1px var(--line); }
+/* A drag of a page or a lane held over the Favorites tab, when that drop
+   can add a favorite: the tab is the shown grey, still greys only. */
+#tab-favorites.drop { background: var(--shown); color: var(--text); box-shadow: inset 0 0 0 1px var(--raised-line); }
+#lane-menu { position: fixed; z-index: 4; margin: 0; padding: 4px; min-width: 220px; background: var(--raised);
+  border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18); }
+#lane-menu [role="menuitem"] { width: 100%; height: 28px; justify-content: flex-start; padding: 0 8px; border-radius: 4px;
+  color: var(--text); font-size: 13px; white-space: nowrap; }
+#lane-menu [role="menuitem"]:focus { background: var(--hover); outline: none; }
+#lane-menu [aria-disabled="true"] { color: var(--muted); }
+[hidden] { display: none !important; }
+.panel { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.filter { flex: none; padding: 6px 6px 2px; }
+.filter input { display: block; width: 100%; height: 28px; margin: 0; padding: 0 8px; border: 1px solid var(--line); border-radius: 6px;
+  background: var(--raised); color: var(--text); font: inherit; font-size: 13px; outline: none; -webkit-user-select: text; user-select: text; }
+.filter input::placeholder { color: var(--muted); }
+.filter input:focus { border-color: var(--raised-line); box-shadow: 0 0 0 1px var(--raised-line); }
+/* A list's items are drawn as the Open tab's lanes are: a row of pills,
+   one per page (a favorite lane two or three), each with its icon (or
+   the placeholder), its title and its line under it; no grip and no dot,
+   one ✕ (remove) at the row's end. The whole row but the ✕ is one
+   button, which opens the item as a new lane. A day of the history has a
+   heading as a section's name is drawn. */
+.items { flex: 1; min-height: 0; overflow-y: scroll; padding: 4px 6px 12px; }
+.day { height: 26px; display: flex; align-items: center; margin-top: 4px; padding: 0 8px; color: var(--muted); font-size: 12px;
+  font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row.item .open { flex: 1; min-width: 0; align-self: stretch; justify-content: flex-start; gap: 4px; padding: 0 0 0 6px;
+  border-radius: 8px; color: var(--text); text-align: left; cursor: pointer; }
+.row.item .pill .slot { width: 0; }
+.empty { padding: 12px 10px; color: var(--muted); font-size: 13px; }
+#history-more { width: 100%; height: 30px; margin-top: 4px; border-radius: 6px; font-size: 13px; }
+#history-more:hover { background: var(--hover); color: var(--text); }
 </style>
 </head>
 <body>
 <div id="notice" role="status" hidden></div>
-<nav id="list" aria-label="Page navigator"></nav>
+<div id="tabs" role="tablist" aria-label="Sidebar">
+  <button id="tab-open" type="button" role="tab" aria-selected="true" aria-controls="list" tabindex="0">Open</button>
+  <button id="tab-history" type="button" role="tab" aria-selected="false" aria-controls="history" tabindex="-1">History</button>
+  <button id="tab-favorites" type="button" role="tab" aria-selected="false" aria-controls="favorites" tabindex="-1">Favorites</button>
+</div>
+<nav id="list" role="tabpanel" aria-labelledby="tab-open"></nav>
+<div id="history" class="panel" role="tabpanel" aria-labelledby="tab-history" hidden>
+  <div class="filter"><input id="history-filter" type="text" maxlength="200" placeholder="Filter" aria-label="Filter history" autocomplete="off" spellcheck="false"></div>
+  <div id="history-list" class="items"></div>
+</div>
+<div id="favorites" class="panel" role="tabpanel" aria-labelledby="tab-favorites" hidden>
+  <div class="filter"><input id="favorites-filter" type="text" maxlength="200" placeholder="Filter" aria-label="Filter favorites" autocomplete="off" spellcheck="false"></div>
+  <div id="favorites-list" class="items" role="list" aria-label="Favorites"></div>
+</div>
+<div id="foot">
+  <button id="new-section" type="button" data-mako="new-section" title="New section"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Section</button>
+  <div id="clear-history-row" hidden>
+    <button id="clear-history" type="button" data-mako="clear-history" disabled>Clear History</button>
+    <div id="clear-history-ask" role="group" aria-labelledby="clear-history-q" hidden>
+      <span id="clear-history-q" data-mako="clear-ask" data-mako-text>Clear all history?</span>
+      <button id="clear-history-yes" type="button" data-mako="clear-history-yes" data-mako-text>Clear</button>
+      <button id="clear-history-no" type="button" data-mako="clear-history-no" data-mako-text>Cancel</button>
+    </div>
+  </div>
+</div>
+<template id="head">
+  <div class="head" role="button" tabindex="0">
+    <span class="chevron" aria-hidden="true"><svg viewBox="0 0 10 10"><path d="M2 3.5l3 3 3-3"/></svg></span>
+    <span class="name"></span>
+    <button class="delete" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+  </div>
+</template>
 <template id="row">
   <div class="row">
     <span class="grip" title="Drag to move"><svg viewBox="0 0 10 16" aria-hidden="true"><circle cx="3" cy="3" r="1.4"/><circle cx="7" cy="3" r="1.4"/><circle cx="3" cy="8" r="1.4"/><circle cx="7" cy="8" r="1.4"/><circle cx="3" cy="13" r="1.4"/><circle cx="7" cy="13" r="1.4"/></svg></span>
   </div>
 </template>
+<template id="remove">
+  <button class="close" type="button" title="Remove"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+</template>
+<div id="lane-menu" role="menu" aria-label="Lane" hidden></div>
 <template id="pill">
   <div class="pill">
     <span class="slot"></span>
@@ -115,26 +245,42 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
 <script>
 "use strict";
 (() => {
-  const send = (msg) => window.ipc.postMessage(JSON.stringify(msg));
+  // Any message but a preview ends a drag in Rust (S4, `main.md`), so
+  // after one the drop shown is said again at the next move (`preview`).
+  const send = (msg) => {
+    if (msg.type !== "preview") previewed = "";
+    window.ipc.postMessage(JSON.stringify(msg));
+  };
   const list = document.getElementById("list");
   const notice = document.getElementById("notice");
   const make = (id) => document.getElementById(id).content.firstElementChild.cloneNode(true);
   // A button sends its own message and nothing else: not the row's select.
   const button = (el, msg) => el.addEventListener("click", (e) => { e.stopPropagation(); send(msg); });
 
-  // The row each row element shows.
+  // The row each row element shows, and the page each pill shows.
   const rowOf = new WeakMap();
+  const pageOf = new WeakMap();
 
   // The state as drawn: Rust's last state, unless one came during a drag.
-  let drawnState = { rows: [] };
+  let drawnState = { rows: [], sections: [] };
+  // The Favorites tab's last list, drawn by the same section code as Open
+  // (`favHost`, below): its items as rows, its sections beside them.
+  let favState = { items: [], sections: [], filter: "", total: 0 };
+  let favHost = null;
+
+  // The section whose name is being edited (`edit`), or null: { host, id,
+  // value, start, end }, the list it belongs to, the field's text and
+  // selection, kept across a redraw.
+  let editing = null;
 
   // A drag (D178, D179) is made of the pointer's own events, not the
   // engine's drag and drop: a press on a pill (a page) or a grip (a row),
   // and a move past THRESHOLD, begin it; the release ends it. Its phases:
   //   - idle: no press of ours.
-  //   - pressed: the button went down on a pill or a grip (`press`) and
-  //     hasn't moved past THRESHOLD: a release now is a click, which
-  //     selects as ever.
+  //   - pressed: the button went down on a pill or a grip (`press`),
+  //     which selected its row then (`chosen`), and hasn't moved past
+  //     THRESHOLD: a release now sends its `select`, which gives the
+  //     selected page the keyboard.
   //   - dragging: `drag` holds the drag's model (below). The list is
   //     drawn from it, the placeholder where the drag would drop, so a
   //     state Rust sends meanwhile waits in `pending`; it is drawn when the
@@ -158,7 +304,13 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   let press = null;
   let drag = null;
   let pending = null;
+  // Which list a press or a drag belongs to (`openHost` or `favHost`).
+  let active = null;
   let seq = 0;
+  // The drop last said to Rust as the one the drag shows (`preview`), as
+  // JSON ("null" for none), or "" where Rust has been told nothing of the
+  // drag since its last other message.
+  let previewed = "";
   // The click a drag's release makes is the drag's, not a select.
   let swallowClick = false;
 
@@ -182,9 +334,7 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     const marked = page.active && r.pages.length > 1;
     el.classList.toggle("active", marked);
     if (marked) el.setAttribute("aria-current", "true");
-    // A click on the pill selects its row with the focus on its page, so
-    // that page is the active viewer (D176, F14), not the row's first.
-    el.addEventListener("click", (e) => { e.stopPropagation(); send({ type: "select", row: r.id, page: page.id }); });
+    pageOf.set(el, page);
     if (page.running) {
       const dot = document.createElement("span");
       dot.className = "dot";
@@ -221,14 +371,14 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   }
 
   // A row: its grip, and a pill for each of its pages, one to three, side
-  // by side in their order (D177). A click on a pill selects the row with
-  // the focus on that pill's page; a click anywhere else on it selects it.
-  // There is no unpair button: a page leaves its row by being dragged out
-  // of it (D179).
-  function row(r, mark) {
+  // by side in their order (D177), indented in a section (`inside`). A
+  // press on it selects it (`chosen`). There is no unpair button: a page
+  // leaves its row by being dragged out of it (D179).
+  function row(r, mark, inside) {
     const el = make("row");
     el.dataset.mako = "row " + r.id;
     el.classList.toggle("selected", r.selected === true);
+    el.classList.toggle("in", inside);
     el.setAttribute("aria-current", r.selected ? "page" : "false");
     rowOf.set(el, r);
     const grip = el.querySelector(".grip");
@@ -236,7 +386,8 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     grip.addEventListener("pointerdown", (e) => pressed(e, { kind: "row", id: r.id }));
     el.classList.toggle("several", r.pages.length > 1);
     for (const page of r.pages) el.appendChild(pill(page, r, mark && mark.page));
-    el.addEventListener("click", () => send({ type: "select", row: r.id }));
+    el.addEventListener("pointerdown", (e) => chosen(e, r));
+    el.addEventListener("click", (e) => clicked(e, r));
     if (mark && mark.row === r.id) {
       el.classList.add("placeholder");
       el.dataset.mako = "placeholder " + r.id;
@@ -244,26 +395,328 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     return el;
   }
 
-  // The rows drawn in the list, in order, with a folder's heading where its
-  // rows start; `mark` names the drag's placeholder ({ page } or { row }),
-  // or is null. The rows come in the order they are shown, top-level rows
-  // first, then each folder's together (the navigator keeps them so,
-  // `ui.md`), so the list is drawn in one pass.
-  function drawRows(rows, mark) {
-    list.replaceChildren();
-    let folder = "";
-    for (const r of rows) {
-      if (r.folder !== folder) {
-        folder = r.folder;
-        const h = document.createElement("div");
-        h.className = "heading";
-        h.dataset.mako = "heading " + folder;
-        h.textContent = folder;
-        list.appendChild(h);
+  // One list the section code draws and drags (`head`, `linesOf`,
+  // `drawLines`, the drag below). Open and Favorites each pass their own:
+  // which element, which rows and sections, how a row is drawn, the hint
+  // in an empty section, the ✕'s words, and whether a drag may start.
+  // Favorites sends no preview and no end-press: a preview may name only
+  // an Open drop, and end-press builds the navigator.
+  const openHost = {
+    key: "open",
+    el: () => list,
+    rows: () => drawnState.rows || [],
+    sections: () => drawnState.sections || [],
+    hint: "Drag lanes here",
+    stay: "its lanes stay",
+    previews: true,
+    endPress: true,
+    dragOff: () => false,
+    fromOpenButton: false,
+    row: (r, mark, inside) => row(r, mark, inside),
+  };
+  active = openHost;
+
+  // A row is selected as the main button goes down on it, as a browser's
+  // tab is chosen as it is pressed (the Human's ruling S3, 2026-11-24),
+  // not at the release: on a pill, with the focus on that pill's page, so
+  // that page is the active viewer (D176, F14), not the row's first;
+  // anywhere else on it (its grip, beside its pills), with the focus on
+  // its first page, or, the row selected already, on the page focused in
+  // it, which stays (`selectOf`). Not on a pill's ✕, whose click closes the
+  // page. The press sends `press`, and Rust selects the row and shows it,
+  // leaving the keyboard in the pane, so Escape still ends the drag the
+  // press may become; the release, if the press didn't become a drag,
+  // sends `select` (`chose`, sent by the release's handler, below), which
+  // gives the selected page the keyboard, as the click that selected did
+  // before (`main.md`, "Messages from the pane"). A drag's drop gives it
+  // the keyboard as ever, and a drag ended without one leaves it here. A
+  // press that would change nothing (on the row selected, its focused
+  // page staying) sends no `press`. `pressed`, for a pill or a grip, runs
+  // first, so a name field the press leaves sends its name before the
+  // press. Rust's answer is drawn as it comes, with the button still down
+  // (`held` ends here): nothing of the row waits on the release's click,
+  // and a drag begun after it is worked out from the rows drawn then
+  // (`begin`).
+  //
+  // A click with no press of the pointer before it on the row (an
+  // assistive tool's press, `el.click()`) selects it, sending `select`
+  // as the release would: `downOn` is the row the pointer's last press
+  // was on, so the pointer's own click, which follows its press, sends
+  // nothing more.
+  let chose = null;
+  let downOn = null;
+  function selectOf(e, r) {
+    const p = e.target.closest(".pill");
+    const page = p ? pageOf.get(p) : r.selected ? r.pages.find((pg) => pg.active) : null;
+    return page ? { type: "select", row: r.id, page: page.id } : { type: "select", row: r.id };
+  }
+  function chosen(e, r) {
+    if (e.button !== 0 || e.isPrimary === false || e.target.closest("button, input")) return;
+    downOn = r.id;
+    chose = selectOf(e, r);
+    const focus = chose.page ? r.pages.find((pg) => pg.id === chose.page) : r.pages[0];
+    if (!(r.selected && focus && focus.active)) send({ ...chose, type: "press" });
+    held = false;
+  }
+  function clicked(e, r) {
+    const pointer = downOn === r.id;
+    downOn = null;
+    if (pointer || e.target.closest("button, input")) return;
+    send(selectOf(e, r));
+  }
+
+  // A section's header (M6): its chevron, its name (or, while it is being
+  // renamed, the field for it) and its ✕. It is one control, focusable: a
+  // click on it, or Enter or Space with the keyboard on it, collapses or
+  // opens the section; a double-click on its name, or F2, renames it; the
+  // ✕ deletes it, its lanes staying where it was (the navigator's rule:
+  // nothing is lost, so nothing asks first). A double-click's two clicks
+  // collapse and open it again, so it ends as it was, and the second click
+  // begins the rename (no timer tells a click from a double-click's first: `toggle`).
+  // `target` marks it as a drag's drop into it while collapsed.
+  function head(sec, target, host) {
+    host = host || openHost;
+    const el = make("head");
+    el.dataset.mako = "head " + sec.id;
+    el.classList.toggle("collapsed", sec.collapsed);
+    el.classList.toggle("target", target);
+    el.setAttribute("aria-expanded", String(!sec.collapsed));
+    const shown = sec.name || "Untitled";
+    el.setAttribute("aria-label", `Section ${shown}, ${sec.collapsed ? "collapsed" : "open"}`);
+    const name = el.querySelector(".name");
+    named(name, sec);
+    const del = el.querySelector(".delete");
+    del.dataset.mako = "delete " + sec.id;
+    del.setAttribute("aria-label", `Delete section ${shown} (${host.stay})`);
+    del.title = `Delete section (${host.stay})`;
+    button(del, { type: "delete-section", list: host.key, section: sec.id });
+    if (editing && editing.host === host.key && editing.id === sec.id) name.replaceWith(field(sec));
+    el.addEventListener("click", (e) => {
+      if (e.target.closest("input")) return;
+      toggle(sec, host);
+      if (e.detail === 2 && e.target.closest(".name")) rename(sec.id, host);
+    });
+    el.addEventListener("pointerdown", (e) => pressed(e, { kind: "section", id: sec.id }, host));
+    el.addEventListener("keydown", (e) => {
+      if (e.target !== el) return;
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        toggle(sec, host);
+      } else if (e.key === "F2") {
+        e.preventDefault();
+        rename(sec.id, host);
       }
-      list.appendChild(row(r, mark));
+    });
+    return el;
+  }
+
+  // A header's name: the section's, or "Untitled" for an empty one.
+  function named(el, sec) {
+    el.dataset.mako = "name " + sec.id;
+    el.textContent = sec.name || "Untitled";
+    el.classList.toggle("untitled", !sec.name);
+  }
+
+  // Collapses or opens a section: the opposite of what was last asked for
+  // it, until a state from Rust says it is so (a double-click's second
+  // click can come before the answer to its first, or after it, on the
+  // header drawn before it), and otherwise of the state drawn now, not of
+  // the header clicked (`sec`), which may be one drawn before.
+  const asked = new Map();
+  function toggle(sec, host) {
+    host = host || openHost;
+    const key = host.key + "\n" + sec.id;
+    const now = host.sections().find((s) => s.id === sec.id) || sec;
+    const collapsed = !(asked.has(key) ? asked.get(key) : now.collapsed);
+    asked.set(key, collapsed);
+    send({ type: "collapse-section", list: host.key, section: sec.id, collapsed });
+  }
+
+  // The field a section is renamed in, holding what was typed so far
+  // (`editing`), kept to the length Rust keeps a name to (ui::MAX_TITLE_CHARS).
+  // Enter, or the field losing the keyboard, sets the name; Escape leaves
+  // it as it was. A name left empty, or only spaces, leaves it as it was
+  // too, as Finder does; control characters (a pasted tab) are left out
+  // of what is sent. Either way the field gives way to the name it has
+  // until Rust's answer brings the new one, in place: the list isn't drawn
+  // again, so a click whose press took the keyboard from the field (on
+  // another section's ✕, say) still lands on what it was pressed on. Enter
+  // and Escape leave the keyboard on the header.
+  function field(sec) {
+    const input = document.createElement("input");
+    input.type = "text";
+    input.maxLength = 200;
+    input.dataset.mako = "edit " + sec.id;
+    input.setAttribute("aria-label", "Section name");
+    input.value = editing.value ?? sec.name;
+    const done = (keep, refocus) => {
+      if (!editing || editing.id !== sec.id) return;
+      // A pasted tab or line break isn't sent (Rust refuses a name holding
+      // one): control characters are taken out, as a one-line field would.
+      const name = input.value.replace(/[\u0000-\u001f\u007f-\u009f]/g, "").trim();
+      const list = editing.host;
+      editing = null;
+      if (keep && name && name !== sec.name) send({ type: "rename-section", list, section: sec.id, name });
+      const span = document.createElement("span");
+      span.className = "name";
+      named(span, sec);
+      const header = input.closest(".head");
+      input.replaceWith(span);
+      if (refocus && header) header.focus();
+    };
+    input.addEventListener("input", () => { editing.value = input.value; });
+    input.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Enter") {
+        e.preventDefault();
+        done(true, true);
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        done(false, true);
+      }
+    });
+    // A redraw takes the field out of the page, which may blur it: that
+    // isn't the user leaving it.
+    input.addEventListener("blur", () => { if (!redrawing) done(true, false); });
+    input.addEventListener("pointerdown", (e) => e.stopPropagation());
+    input.addEventListener("click", (e) => e.stopPropagation());
+    input.addEventListener("dblclick", (e) => e.stopPropagation());
+    return input;
+  }
+
+  // Begins renaming section `id`, its whole name selected so typing
+  // replaces it, if it is drawn; the list is drawn again with the field.
+  // A section not drawn yet (a state held back during a click, or during
+  // a drag) is renamed once it is drawn (`asks`, taken up by `draw`).
+  let asks = null;
+  function rename(id, host) {
+    host = host || openHost;
+    if (!host.sections().some((s) => s.id === id)) {
+      asks = { host: host.key, id };
+      return;
+    }
+    asks = null;
+    editing = { host: host.key, id, value: null, start: 0, end: null, shown: false };
+    redraw(host);
+  }
+
+  // The field, if one is drawn, given the keyboard with its text's
+  // selection as it was (`keepField` keeps it, and what was typed, before
+  // each redraw), and scrolled into sight the first time it is drawn.
+  function focusField(host) {
+    const input = editing && host.el().querySelector("input");
+    if (!input) return;
+    input.focus();
+    input.setSelectionRange(editing.start ?? 0, editing.end ?? input.value.length);
+    if (!editing.shown) input.scrollIntoView({ block: "nearest" });
+    editing.shown = true;
+  }
+
+  function keepField(host) {
+    if (!editing || editing.host !== host.key) return;
+    const input = host.el().querySelector("input");
+    if (!input) return;
+    editing.value = input.value;
+    editing.start = input.selectionStart;
+    editing.end = input.selectionEnd;
+  }
+
+  // The list as it is drawn, line by line, made from the rows and the
+  // sections Rust sends (`ui.md`, "The state sent to the views"): a
+  // section's header (`head`) before the row at its `at`, after an empty
+  // section with the same `at`; its rows (`row`, with their section,
+  // `sec`); and, for an open section, its end (`end`). A collapsed
+  // section's rows aren't lines, they aren't drawn, but for the selected
+  // row, which is drawn under its header while it is selected (so it
+  // tucks back in as another row is selected). A collapsed section has no
+  // end: the place just after that row is the list's.
+  function linesOf(rows, sections) {
+    const out = [];
+    let s = 0;
+    let cur = null;
+    const end = () => {
+      if (cur && !cur.collapsed) out.push({ kind: "end", sec: cur });
+      cur = null;
+    };
+    for (let i = 0; i <= rows.length; i++) {
+      const r = rows[i];
+      if (cur && !(r && r.section === cur.id)) end();
+      while (!cur && s < sections.length && sections[s].at === i) {
+        const sec = sections[s++];
+        out.push({ kind: "head", sec });
+        cur = sec;
+        if (!(r && r.section === sec.id)) end();
+      }
+      if (r && !(cur && cur.collapsed && !r.selected)) out.push({ kind: "row", row: r, sec: cur });
+    }
+    return out;
+  }
+
+  // The list drawn from `lines`, the elements kept in `drawnLines` in the
+  // same order, which a drag's geometry reads. `mark` names the drag's
+  // placeholder ({ page } or { row }; { section }, the section's header
+  // the placeholder and its rows kept in place, unseen) or its target
+  // ({ into: section id }),
+  // or is null; a drop into a collapsed section keeps the placeholder's
+  // place as an empty line (`gap`), the row's height. An open section's end is the height of its hint when the
+  // section holds no row in Rust's state (`drawnState`), so it keeps its
+  // height through a drag (a placeholder dropped into it, or its last row
+  // dragged out, changes no line's height, which the rule for passing it
+  // needs), and, that tall, shows the hint's text when no row is drawn in
+  // it (a section whose last row is dragged out keeps its short end, and
+  // no text, until the drop makes it empty). The
+  // keyboard's focus, on an element the list redraws, stays on its new
+  // element; the field a section is renamed in keeps it.
+  let drawnLines = [];
+  let redrawing = false;
+  function drawLines(lines, mark, host) {
+    host = host || openHost;
+    const root = host.el();
+    const focus = document.activeElement && root.contains(document.activeElement) ? document.activeElement.dataset.mako : null;
+    keepField(host);
+    redrawing = true;
+    root.replaceChildren();
+    redrawing = false;
+    const els = lines.map((l, i) => {
+      let el;
+      if (l.kind === "head") {
+        el = head(l.sec, !!mark && mark.into === l.sec.id, host);
+        if (mark && mark.section === l.sec.id) {
+          el.classList.add("placeholder");
+          el.dataset.mako = "placeholder " + l.sec.id;
+        }
+      } else if (l.kind === "row") {
+        el = host.row(l.row, mark, !!l.sec);
+        if (mark && mark.section && l.sec && l.sec.id === mark.section) el.classList.add("ghost");
+      } else if (l.kind === "gap") {
+        el = document.createElement("div");
+        el.className = "gap";
+        el.style.height = `${l.h}px`;
+      } else {
+        el = document.createElement("div");
+        el.className = "end";
+        el.dataset.mako = "end " + l.sec.id;
+        const empty = !host.rows().some((r) => r.section === l.sec.id);
+        if (empty) el.classList.add("hint");
+        if (empty && lines[i - 1] && lines[i - 1].kind === "head") el.textContent = host.hint;
+      }
+      root.appendChild(el);
+      return el;
+    });
+    // A drag reads the lines of the list it is in. Drawing the other list
+    // while one goes on (it doesn't: a state waits) must not replace them.
+    if (host === active || phase !== "dragging") drawnLines = els;
+    if (editing && editing.host === host.key) focusField(host);
+    else if (focus) {
+      const again = [...root.querySelectorAll("[data-mako]")].find((el) => el.dataset.mako === focus);
+      if (again) again.focus();
     }
   }
+
+  const redraw = (host) => {
+    host = host || openHost;
+    if (phase === "idle") drawLines(linesOf(host.rows(), host.sections()), null, host);
+  };
 
   // D179's rule, as the copy crosses what is drawn: where the placeholder
   // goes next, given the drawn geometry `g`, or null for nowhere (it
@@ -272,12 +725,17 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // x is the pointer's, `moved`); the box
   // of the placeholder's row as drawn (top, bottom); whether the
   // placeholder is alone in its row (a new row, or a lone page's own;
-  // a row dragged by its grip is always alone); the rows drawn just above
-  // and below it in its folder (null at the folder's ends), each with
-  // whether it has room for the page (never, for a row's drag), its
-  // portions' span (`span`, below) and its number of pages; and, in a row
-  // of several, that row's span, its number of places (`n`, the
-  // placeholder's among them) and the placeholder's place (`at`).
+  // a row dragged by its grip is always alone); the lines drawn just above
+  // and below it (null at the list's ends), each a row, with whether it
+  // has room for the page (never, for a row's drag), its portions' span
+  // (`span`, below) and its number of pages; a short line, an open
+  // section's header or end (`short`, with its height `h`); or a collapsed
+  // section's header (`into`, with its box's `bottom`); and, in a row of
+  // several, that row's span,
+  // its number of places (`n`, the placeholder's among them) and the
+  // placeholder's place (`at`). Over a collapsed section's header it holds
+  // `into`, "below" or "above", where the header is from the placeholder's
+  // place (kept, empty), the header's box (`htop`, `hbottom`) and `q`.
   //
   // Up and down, q is a quarter of the row's height (D179's edge band):
   //   - in a row of several, the copy's middle above the row's top quarter
@@ -301,6 +759,42 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // shift is what keeps the alternation stable: a page joining the row
   // below takes the placeholder's place, while one joining the row above
   // moves up into it.)
+  //
+  // A section's lines (M6) are passed the same way, by what they are:
+  //   - a short line, an open section's header or its end, which moves the
+  //     placeholder by only its own height and 2 px (d), is passed when the
+  //     copy's middle is BAND past the midpoint between the placeholder's
+  //     middle and where its middle would be after passing it (d / 2 from
+  //     its middle). Passed, the middle is BAND past that midpoint the
+  //     other way, so the dead band is 2 * BAND (8 px), as sideways, and a
+  //     still pointer never flips it. Passing a header goes into the
+  //     section, at its top, or out of it, above the header; passing an
+  //     end goes out of the section, just after it, or into it at its end.
+  //     So just below a section's last row are two places, its end and the
+  //     list after it, which the end's height tells apart.
+  //   - a collapsed section's header is a drop into the section, at its
+  //     end. Below the placeholder it is entered when the copy's middle is
+  //     within q of the placeholder's bottom, as a row below with room is
+  //     joined; above it, when the copy's middle is on the header (past
+  //     its box's bottom), not within q of the placeholder's top: a page
+  //     taken out of a lane of several just under the header is put just
+  //     above the lane with its middle within q of the new row's top, so
+  //     the header would take it at once. Between the header's bottom and
+  //     the lane's top quarter line the new row is kept. The header is
+  //     marked as the target, the section stays collapsed, and the
+  //     placeholder's place is kept, empty, so nothing moves (a header
+  //     moved into the placeholder's place would leave the pointer past
+  //     it). It is left back to the placeholder where the copy's middle
+  //     goes 2 * BAND back past where it entered, and past the header, the
+  //     placeholder on its far side, where the middle leaves the header's
+  //     box: while the pointer is on the header, the header is the
+  //     target.
+  //
+  // A section, dragged by its header, passes a whole item of the list at a
+  // time (a loose row, or a section with its rows), by the short line's
+  // rule, the middle being that of the section's lines (`item`, with the
+  // heights `h` of the items above and below): as its placeholder moves by
+  // the item's height, the dead band is 2 * BAND whatever the heights.
   //
   // Sideways, the Human's rule: a page's place in a row is the portion of
   // the row the copy's middle is in. The row is divided into equal
@@ -328,18 +822,52 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // keeps (so `follow` never moves it on, the pointer still).
   const GAP = 4;
   const BAND = 4;
+  // The space below every line of the list (.row's, .head's and .end's
+  // margin-bottom).
+  const LINE_GAP = 2;
   function crossing(g) {
-    const q = (g.bottom - g.top) / 4;
+    const q = g.q ?? (g.bottom - g.top) / 4;
     const edge = ([left, right], n, k) => left + (k * (right - left)) / n;
     const at = (r) => {
       const n = r.pages + 1;
       const k = Math.floor(((g.x - r.span[0]) * n) / (r.span[1] - r.span[0]));
       return Math.min(n - 1, Math.max(0, k));
     };
+    if (g.item) {
+      const mid = (g.top + g.bottom) / 2;
+      if (g.above && g.y < mid - (g.above.h + LINE_GAP) / 2 - BAND) return { to: "pass-above" };
+      if (g.below && g.y > mid + (g.below.h + LINE_GAP) / 2 + BAND) return { to: "pass-below" };
+      return null;
+    }
+    if (g.into === "below") {
+      if (g.y < g.bottom - q - 2 * BAND) return { to: "out" };
+      if (g.y > g.hbottom) return { to: "pass-below" };
+      return null;
+    }
+    if (g.into === "above") {
+      if (g.y > g.hbottom + 2 * BAND) return { to: "out" };
+      if (g.y < g.htop) return { to: "pass-above" };
+      return null;
+    }
     if (g.alone) {
-      if (g.above && g.y < g.top - q) return g.above.room ? { to: "join-above", at: at(g.above) } : { to: "pass-above" };
-      if (g.below && g.below.room && g.y > g.bottom - q) return { to: "join-below", at: at(g.below) };
-      if (g.below && !g.below.room && g.y > g.bottom + q) return { to: "pass-below" };
+      const a = g.above;
+      const b = g.below;
+      const mid = (g.top + g.bottom) / 2;
+      if (a && a.into) {
+        if (g.y < a.bottom) return { to: "into-above" };
+      } else if (a && a.short) {
+        if (g.y < mid - (a.h + LINE_GAP) / 2 - BAND) return { to: "pass-above" };
+      } else if (a && g.y < g.top - q) {
+        return a.room ? { to: "join-above", at: at(a) } : { to: "pass-above" };
+      }
+      if (b && b.into) {
+        if (g.y > g.bottom - q) return { to: "into-below" };
+      } else if (b && b.short) {
+        if (g.y > mid + (b.h + LINE_GAP) / 2 + BAND) return { to: "pass-below" };
+      } else if (b) {
+        if (b.room && g.y > g.bottom - q) return { to: "join-below", at: at(b) };
+        if (!b.room && g.y > g.bottom + q) return { to: "pass-below" };
+      }
       return null;
     }
     if (g.y < g.top + q) return { to: "new-above" };
@@ -349,52 +877,93 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     return null;
   }
 
-  // The drag's model. `base` is the drawn rows without what is dragged: a
+  // The section the place before `lines[g]` is in, or null for the list
+  // itself: the section of the row or the end drawn there; before a
+  // header, a loose row or the list's end, none. So the place right after
+  // a section's last row is its own (the end follows), and the place after
+  // its end is the list's.
+  const sectionAt = (lines, g) => {
+    const l = lines[g];
+    return l && (l.kind === "end" || (l.kind === "row" && l.sec)) ? l.sec : null;
+  };
+
+  // The drag's model. `base` is the drawn lines without what is dragged: a
   // row dragged by its grip taken out, a page taken out of its row (and a
   // row it leaves empty gone). `pos` is where it would drop, in `base`'s
   // places: { gap } a row of its own (the row dragged, a lone page's row,
-  // or a new row) put at index `gap` of `base`, or { join, at } the page
-  // at place `at` of `base[join]`. `home` is where it started. `lo` and
-  // `hi` bound the gaps of its folder: a drag stays within its folder, as
-  // the navigator requires of a page's move (G15) and the pane of a row's.
+  // or a new row) put before line `gap` of `base`, in the section that
+  // place is in (`sectionAt`); { join, at } the page at place `at` of the
+  // row `base[join]`; or { gap, into } into the collapsed section whose
+  // header is just below the place `gap` (`into` "below": `base[gap]`) or
+  // just above it ("above": `base[gap - 1]`). `home` is where it started,
+  // and `homeSec` the section it was drawn in there (the collapsed
+  // section of a selected row drawn under its header, which `sectionAt`
+  // can't tell: that place has no line of the section after it). A drag
+  // goes anywhere in the list, into a section, out of one or from one to
+  // another. A section's drag, by its header, is { kind: "section", block }, its
+  // lines (header, rows, end) taken out of `base` and put back at `pos`
+  // ({ gap }, where an item of the list begins), so it moves only among
+  // the list's items, never into another section.
   function model(p) {
-    const rows = drawnState.rows;
-    const from = p.kind === "row" ? rows.findIndex((r) => r.id === p.id)
-                                  : rows.findIndex((r) => r.pages.some((pg) => pg.id === p.id));
+    const lines = linesOf(active.rows(), active.sections());
+    if (p.kind === "section") {
+      const head = lines.findIndex((l) => l.kind === "head" && l.sec.id === p.id);
+      if (head < 0) return null;
+      let end = head + 1;
+      while (end < lines.length && lines[end].kind !== "head" && lines[end].sec && lines[end].sec.id === p.id) end++;
+      const block = lines.slice(head, end);
+      return { kind: "section", id: p.id, block, base: lines.filter((_, i) => i < head || i >= end), home: { gap: head }, pos: { gap: head } };
+    }
+    const from = lines.findIndex((l) => l.kind === "row" && (p.kind === "row" ? l.row.id === p.id : l.row.pages.some((pg) => pg.id === p.id)));
     if (from < 0) return null;
-    const own = rows[from];
-    const m = { kind: p.kind, id: p.id, folder: own.folder, own };
-    if (p.kind === "row" || own.pages.length === 1) {
-      m.base = rows.filter((_, i) => i !== from);
+    const own = lines[from].row;
+    const m = { kind: p.kind, id: p.id, own, homeSec: lines[from].sec };
+    if (p.kind === "row" || own.pages.length === 1 || own.favorite) {
+      m.base = lines.filter((_, i) => i !== from);
       m.home = { gap: from };
     } else {
-      m.base = rows.map((r, i) => (i === from ? { ...r, pages: r.pages.filter((pg) => pg.id !== p.id) } : r));
+      m.base = lines.map((l, i) => (i === from ? { ...l, row: { ...own, pages: own.pages.filter((pg) => pg.id !== p.id) } } : l));
       m.home = { join: from, at: own.pages.findIndex((pg) => pg.id === p.id) };
     }
     m.page = p.kind === "page" ? own.pages.find((pg) => pg.id === p.id) : null;
-    const of = m.base.map((r, i) => (r.folder === m.folder ? i : -1)).filter((i) => i >= 0);
-    m.lo = of.length ? of[0] : from;
-    m.hi = of.length ? of[of.length - 1] + 1 : from;
     m.pos = { ...m.home };
     return m;
   }
 
-  // The rows as the drag shows them: `base` with what is dragged at `pos`.
-  function shownRows(m) {
-    const rows = m.base.slice();
-    if (m.kind === "row") {
-      rows.splice(m.pos.gap, 0, m.own);
-    } else if (m.pos.join !== undefined) {
-      const r = rows[m.pos.join];
-      const pages = r.pages.slice();
-      pages.splice(m.pos.at, 0, m.page);
-      rows[m.pos.join] = { ...r, pages };
-    } else {
-      const lone = m.own.pages.length === 1;
-      rows.splice(m.pos.gap, 0, { id: lone ? m.own.id : "new", folder: m.folder, pages: [m.page], selected: lone && m.own.selected });
+  // The lines as the drag shows them: `base` with what is dragged at `pos`.
+  function shownLines(m) {
+    const lines = m.base.slice();
+    const p = m.pos;
+    if (m.kind === "section") {
+      lines.splice(p.gap, 0, ...m.block);
+      return lines;
     }
-    return rows;
+    if (p.into) {
+      lines.splice(p.gap, 0, { kind: "gap", h: m.q * 4 });
+      return lines;
+    }
+    if (p.join !== undefined) {
+      const l = lines[p.join];
+      const pages = l.row.pages.slice();
+      pages.splice(p.at, 0, m.page);
+      lines[p.join] = { ...l, row: { ...l.row, pages } };
+      return lines;
+    }
+    const sec = p.gap === m.home.gap ? m.homeSec : sectionAt(lines, p.gap);
+    const lone = m.kind === "row" || m.own.pages.length === 1;
+    const r = m.kind === "row" ? m.own
+      : { id: lone ? m.own.id : "new", section: sec ? sec.id : "", pages: [m.page], selected: lone && m.own.selected };
+    lines.splice(p.gap, 0, { kind: "row", row: r, sec });
+    return lines;
   }
+
+  const intoOf = (m) => m.base[m.pos.into === "below" ? m.pos.gap : m.pos.gap - 1].sec;
+  const markOf = (m) => (m.pos.into ? { into: intoOf(m).id } : m.kind === "section" ? { section: m.id } : m.kind === "row" ? { row: m.id } : { page: m.id });
+
+  // A section's drag moves it among the list's items, a block at a time:
+  // `starts` is where each item's lines begin in `lines` (a loose row's
+  // line, or a section's header, its rows and end after it), and the end.
+  const starts = (lines) => [...lines.keys()].filter((i) => lines[i].kind === "head" || (lines[i].kind === "row" && !lines[i].sec)).concat([lines.length]);
 
   // A row's portions' span [left, right]: its content box right of its
   // grip (where its pills are, a row of several's 4 px gaps among them,
@@ -405,25 +974,49 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // will be drawn with the page in it.
   const span = (el) => {
     const right = el.getBoundingClientRect().right - parseFloat(getComputedStyle(el).paddingRight);
-    return [el.querySelector(".grip").getBoundingClientRect().right + GAP / 2, right + GAP / 2];
+    const grip = el.querySelector(".grip");
+    const left = grip ? grip.getBoundingClientRect().right : el.getBoundingClientRect().left;
+    return [left + GAP / 2, right + GAP / 2];
   };
-  const rowEl = (id) => [...list.querySelectorAll(".row")].find((el) => rowOf.get(el).id === id);
 
   // The drawn geometry `crossing` reads, for the copy's middle at (x, y).
   function geometry(x, y) {
     const m = drag.model;
-    const ph = list.querySelector(".placeholder");
+    if (m.kind === "section") {
+      // The section's lines drawn from `gap`; the items drawn either side.
+      const box = (a, b) => [drawnLines[a].getBoundingClientRect().top, drawnLines[b - 1].getBoundingClientRect().bottom];
+      const k = m.block.length;
+      const at = starts(m.base);
+      const i = at.indexOf(m.pos.gap);
+      const [top, bottom] = box(m.pos.gap, m.pos.gap + k);
+      const height = ([a, b]) => b - a;
+      const g = { x, y, top, bottom, item: true, above: null, below: null };
+      if (i > 0) g.above = { h: height(box(at[i - 1], m.pos.gap)) };
+      if (i < at.length - 1) g.below = { h: height(box(m.pos.gap + k, at[i + 1] + k)) };
+      return g;
+    }
+    if (m.pos.into) {
+      const box = drawnLines[m.pos.gap].getBoundingClientRect();
+      const h = drawnLines[m.pos.into === "below" ? m.pos.gap + 1 : m.pos.gap - 1].getBoundingClientRect();
+      return { x, y, top: box.top, bottom: box.bottom, into: m.pos.into, htop: h.top, hbottom: h.bottom, q: m.q };
+    }
+    const ph = active.el().querySelector(".placeholder");
     const r = ph.classList.contains("row") ? ph : ph.closest(".row");
     const box = r.getBoundingClientRect();
     const g = { x, y, top: box.top, bottom: box.bottom, alone: m.pos.join === undefined, above: null, below: null };
     if (g.alone) {
-      const near = (i) => {
-        if (i < m.lo || i >= m.hi) return null;
-        const el = rowEl(m.base[i].id);
-        return { room: m.kind === "page" && m.base[i].pages.length < MAX_PAGES, span: span(el), pages: m.base[i].pages.length };
+      // The lines drawn around the placeholder: base's line i is drawn at
+      // i below it, and at i + 1 from it on.
+      const near = (i, drawn) => {
+        const l = m.base[i];
+        if (!l) return null;
+        const el = drawnLines[drawn];
+        if (l.kind === "head" && l.sec.collapsed) return { into: true, bottom: el.getBoundingClientRect().bottom };
+        if (l.kind !== "row") return { short: true, h: el.getBoundingClientRect().height };
+        return { room: m.kind === "page" && l.row.pages.length < MAX_PAGES, span: span(el), pages: l.row.pages.length };
       };
-      g.above = near(m.pos.gap - 1);
-      g.below = near(m.pos.gap);
+      g.above = near(m.pos.gap - 1, m.pos.gap - 1);
+      g.below = near(m.pos.gap, m.pos.gap + 1);
     } else {
       const pills = [...r.querySelectorAll(".pill")];
       g.span = span(r);
@@ -441,14 +1034,24 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
       const s = crossing(geometry(x, y));
       if (!s) return;
       const p = m.pos;
+      if (m.kind === "section") {
+        const at = starts(m.base);
+        const i = at.indexOf(p.gap);
+        m.pos = { gap: at[s.to === "pass-above" ? i - 1 : i + 1] };
+        drawLines(shownLines(m), markOf(m), active);
+        continue;
+      }
       m.pos = s.to === "join-above" ? { join: p.gap - 1, at: s.at }
         : s.to === "join-below" ? { join: p.gap, at: s.at }
         : s.to === "pass-above" ? { gap: p.gap - 1 }
         : s.to === "pass-below" ? { gap: p.gap + 1 }
+        : s.to === "into-above" ? { gap: p.gap, into: "above" }
+        : s.to === "into-below" ? { gap: p.gap, into: "below" }
+        : s.to === "out" ? { gap: p.gap }
         : s.to === "new-above" ? { gap: p.join }
         : s.to === "new-below" ? { gap: p.join + 1 }
         : { join: p.join, at: p.at + (s.to === "left" ? -1 : 1) };
-      drawRows(shownRows(m), m.kind === "row" ? { row: m.id } : { page: m.id });
+      drawLines(shownLines(m), markOf(m), active);
     }
   }
 
@@ -456,25 +1059,43 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // button: a click, or a drag once it moves. Refused while a drop is
   // unanswered (sent); a drag still going when another press comes (its
   // release was lost) is ended first.
-  function pressed(e, what) {
-    if (e.button !== 0 || e.isPrimary === false || e.target.closest("button")) return;
+  function pressed(e, what, host) {
+    host = host || openHost;
+    if (e.button !== 0 || e.isPrimary === false) return;
+    const onButton = e.target.closest && e.target.closest("button, input");
+    if (onButton && !(host.fromOpenButton && e.target.closest(".open"))) return;
+    if (host.dragOff()) return;
     // Nothing of the engine's own starts from the press: no selection, and
-    // no drag of anything selected (the click still comes).
-    e.preventDefault();
+    // no drag of anything selected (the click still comes). That keeps the
+    // keyboard where it is too, so a section's name field is left here, as
+    // a press elsewhere leaves it, setting the name.
+    if (document.activeElement && document.activeElement.tagName === "INPUT") document.activeElement.blur();
+    // A favorite's open button is also the click that opens it. WebKit
+    // drops that click when pointerdown is cancelled, so the press is left
+    // alone; a drag's own click is swallowed later (`swallowClick`).
+    if (!(host.fromOpenButton && onButton)) e.preventDefault();
     if (phase === "dragging") cancel();
     if (phase === "sent") return;
+    active = host;
     phase = "pressed";
     press = { ...what, x: e.clientX, y: e.clientY, pointer: e.pointerId };
   }
 
   // The drag begins: the copy made of what is pressed, as drawn, and the
   // grab's offset from its corner (dx, dy) and its size (w, h) kept for
-  // `moved`; the placeholder drawn in its place (the list looks the same,
-  // but for the outline); the pointer captured by the list, so the drag's
-  // moves and its release come here even outside the pane.
+  // `moved`, and a quarter of its row's height kept in the model (q, for
+  // `geometry` and the line a drop into a collapsed section keeps); the
+  // placeholder drawn in its place (the list looks the same, but for the
+  // outline); the pointer captured by the list, so the drag's moves and
+  // its release come here even outside the pane. A section being renamed
+  // keeps its field.
   function begin() {
     const m = model(press);
-    const el = m && list.querySelector(`[data-mako="${press.kind === "row" ? "row" : "pill"} ${press.id}"]`);
+    const name = { row: "row", page: "pill", section: "head" }[press.kind];
+    // A favorite's row keeps the name the tests click (`favorite` and its
+    // addresses). A lane's row is `row` and its id.
+    const want = m && m.own && m.own.favorite ? `favorite ${m.own.urls.join(" ")}` : `${name} ${press.id}`;
+    const el = m && [...active.el().querySelectorAll("[data-mako]")].find((n) => n.dataset.mako === want);
     if (!el) {
       phase = "idle";
       press = null;
@@ -482,7 +1103,7 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     }
     const b = el.getBoundingClientRect();
     const copy = el.cloneNode(true);
-    copy.classList.remove("selected", "active");
+    copy.classList.remove("selected", "active", "in", "target");
     copy.classList.add("copy");
     copy.removeAttribute("aria-current");
     copy.setAttribute("aria-hidden", "true");
@@ -490,14 +1111,22 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     copy.dataset.mako = "copy " + press.id;
     Object.assign(copy.style, { width: `${b.width}px`, height: `${b.height}px` });
     document.body.appendChild(copy);
-    drag = { model: m, copy, dx: press.x - b.left, dy: press.y - b.top, w: b.width, h: b.height, pointer: press.pointer };
+    const own = m.kind === "section" ? null : el.classList.contains("row") ? el : el.closest(".row");
+    m.q = own ? own.getBoundingClientRect().height / 4 : 0;
+    // A section's copy is its header, but where it goes is read from the
+    // middle of all its lines, as if the copy were the whole section.
+    const tall = m.kind === "section" ? drawnLines[m.home.gap + m.block.length - 1].getBoundingClientRect().bottom - b.top : b.height;
+    chose = null;
+    downOn = null;
+    drag = { model: m, copy, dx: press.x - b.left, dy: press.y - b.top, w: b.width, h: tall, pointer: press.pointer };
     phase = "dragging";
     press = null;
-    list.classList.add("dragging");
+    if (active.previews) preview(null);
+    active.el().classList.add("dragging");
     document.body.classList.add("dragging");
-    drawRows(shownRows(m), m.kind === "row" ? { row: m.id } : { page: m.id });
+    drawLines(shownLines(m), markOf(m), active);
     try {
-      list.setPointerCapture(drag.pointer);
+      active.el().setPointerCapture(drag.pointer);
     } catch (err) {
       // A pointer the engine doesn't know (a test's event): no capture.
     }
@@ -509,7 +1138,8 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // in the row it would drop into (its portion of the row, `span`, less
   // the gap between pills in a row of several: the whole row in a row of
   // its own, half of a pair, a third of a row of three or of a pair it
-  // joins), so its width changes as it crosses rows; its middle is the
+  // joins), so its width changes as it crosses rows (over a collapsed
+  // section's header, the header's width); its middle is the
   // pointer's x, held inside the list's content box, so near the pane's
   // edge the copy stops at the edge instead of hanging off it (where the
   // page lands reads the pointer's x, not the copy's). Up and down it keeps the grab's offset from the pointer
@@ -520,28 +1150,35 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // scrolls the list a little (no timer: a pointer held still there
   // doesn't scroll).
   function moved(x, y) {
-    const l = list.getBoundingClientRect();
-    if (y < l.top + 16) list.scrollTop -= 8;
-    else if (y > l.bottom - 16) list.scrollTop += 8;
+    const root = active.el();
+    const l = root.getBoundingClientRect();
+    if (y < l.top + 16) root.scrollTop -= 8;
+    else if (y > l.bottom - 16) root.scrollTop += 8;
     const page = drag.model.kind === "page";
     const top = y - drag.dy;
     follow(page ? x : x - drag.dx + drag.w / 2, top + drag.h / 2);
-    const w = page ? list.querySelector(".placeholder").getBoundingClientRect().width : drag.w;
-    const lo = l.left + list.clientLeft;
-    const left = page ? Math.min(Math.max(x - w / 2, lo), Math.max(lo, lo + list.clientWidth - w)) : x - drag.dx;
+    drag.out = outsidePane(x, y);
+    const fav = favoriteAt(x, y, drag.model);
+    if (active.previews) preview(fav ? null : showing(drag));
+    const place = root.querySelector(".placeholder") || root.querySelector(".target");
+    const w = page ? place.getBoundingClientRect().width : drag.w;
+    const lo = l.left + root.clientLeft;
+    const left = page ? Math.min(Math.max(x - w / 2, lo), Math.max(lo, lo + root.clientWidth - w)) : x - drag.dx;
     Object.assign(drag.copy.style, { width: `${w}px`, left: `${left}px`, top: `${top}px` });
   }
 
   // The copy and the pointer's capture go; the release's click is the drag's.
   function letGo() {
     drag.copy.remove();
+    const root = active.el();
     try {
-      if (list.hasPointerCapture(drag.pointer)) list.releasePointerCapture(drag.pointer);
+      if (root.hasPointerCapture(drag.pointer)) root.releasePointerCapture(drag.pointer);
     } catch (err) {
       // Nothing captured.
     }
-    list.classList.remove("dragging");
+    root.classList.remove("dragging");
     document.body.classList.remove("dragging");
+    document.getElementById("tab-favorites").classList.remove("drop");
     swallowClick = true;
   }
 
@@ -550,45 +1187,160 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // was, and the state that waited is drawn.
   function cancel() {
     if (phase !== "dragging") return;
+    const tell = active.endPress;
     letGo();
     drag = null;
     phase = "idle";
+    if (tell) send({ type: "end-press" });
     draw(pending || drawnState);
   }
 
-  // The drop the drag shows: its message, and for a row of its own the
-  // rows drawn just above and below it, and its folder, for `inState`; or
-  // null where it started.
+  // Rust ended the press or the drag on its own (the window lost the
+  // keyboard, or the user acted elsewhere: `main.md`, "Messages from the
+  // pane"), and has built what it shows: the pane ends it too, as Escape
+  // does, but sends nothing, Rust having heard the end already. The
+  // release still to come is the drag's (its click swallowed) or a press's
+  // that selects nothing more.
+  function endedByRust() {
+    chose = null;
+    previewed = "";
+    if (phase === "pressed") {
+      phase = "idle";
+      press = null;
+    } else if (phase === "dragging") {
+      letGo();
+      drag = null;
+      phase = "idle";
+      return true;
+    }
+    return false;
+  }
+
+  // While a drag goes on, Rust is told which drop it shows, as it begins
+  // (none yet) and each time that changes, so the viewers show what the
+  // drop would make (the Human's ruling S4, `main.md`, "Messages from the
+  // pane"): the message its release would send now (`showing`: `target`,
+  // said in Rust's rows if a state came during the drag, as `release`
+  // says it), or null where the release would send nothing (back where it
+  // started, the pointer outside the pane, or a drop that no longer means
+  // anything). A drag ended without a drop sends `end-press` (`cancel`),
+  // and Rust then builds what it shows; a drop ends the drag in Rust by
+  // itself. The preview is never numbered: Rust doesn't answer it.
+  function showing(d) {
+    if (d.out) return null;
+    const t = target(d.model);
+    return (t && (pending ? inState(t, dragState(pending)) : t.msg)) || null;
+  }
+  function preview(drop) {
+    const json = JSON.stringify(drop);
+    if (json === previewed) return;
+    previewed = json;
+    send({ type: "preview", drop });
+  }
+
+  // The members of a section, or of the list itself (`sec` null), in
+  // `lines`, by id: a section's rows; the list's loose rows and sections.
+  const members = (lines, sec) => lines
+    .filter((l) => (sec ? l.kind === "row" && l.sec && l.sec.id === sec.id : (l.kind === "row" && !l.sec) || l.kind === "head"))
+    .map((l) => (l.kind === "head" ? l.sec.id : l.row.id));
+
+  // The drop the drag shows: its message, with, for a row of its own, its
+  // section (`into`, the section's id or "" for the list) and the members
+  // of it drawn just above and below it (`above`, `below`), for
+  // `inState`; or null where it started. A row of its own is named by the
+  // section it lands in, or none, and its place among that section's rows
+  // or the list's items: a row's drag sends `move-to`, a page's
+  // `move-out-to`, which for a page alone in its row moves the row, as
+  // before sections; into a collapsed section, its place is the section's
+  // end.
   function target(m) {
     const p = m.pos;
     const h = m.home;
-    if (p.join === undefined ? p.gap === h.gap && h.join === undefined : p.join === h.join && p.at === h.at) return null;
-    if (p.join !== undefined) return { msg: { type: "move-page", page: m.id, row: m.base[p.join].id, at: p.at } };
-    const msg = m.kind === "row" ? { type: "move", row: m.id, to: p.gap } : { type: "move-out", page: m.id, to: p.gap };
-    return { msg, folder: m.folder, above: m.base[p.gap - 1] || null, below: m.base[p.gap] || null };
+    if (p.gap !== undefined && p.gap === h.gap && !p.into) return null;
+    if (p.join !== undefined && p.join === h.join && p.at === h.at) return null;
+    if (p.join !== undefined) return { msg: { type: "move-page", page: m.id, row: m.base[p.join].row.id, at: p.at } };
+    if (m.kind === "section") {
+      const before = members(m.base.slice(0, p.gap), null);
+      const after = members(m.base.slice(p.gap), null);
+      return { msg: { type: "move-section", list: active.key, section: m.id, at: before.length }, into: "",
+               above: before[before.length - 1] || null, below: after[0] || null };
+    }
+    let sec;
+    let at;
+    let above;
+    let below;
+    // The section's rows now, less the row that moves (a row dragged, or
+    // a page alone in its row); a page out of a row of several leaves its
+    // row where it is, so it counts.
+    const moves = m.kind === "row" || m.own.pages.length === 1 || m.own.favorite;
+    const rowsOf = (sec) => active.rows().filter((r) => r.section === sec.id && !(moves && r.id === m.own.id)).map((r) => r.id);
+    if (p.into) {
+      sec = intoOf(m);
+      const of = rowsOf(sec);
+      at = of.length;
+      above = of[of.length - 1] || null;
+      below = null;
+    } else {
+      sec = sectionAt(m.base, p.gap);
+      const before = members(m.base.slice(0, p.gap), sec);
+      const after = members(m.base.slice(p.gap), sec);
+      at = before.length;
+      above = before[before.length - 1] || null;
+      below = after[0] || null;
+      // In a collapsed section only its selected row is drawn, so the
+      // place is counted among all its rows, from that row.
+      if (sec && sec.collapsed) {
+        const of = rowsOf(sec);
+        at = above ? of.indexOf(above) + 1 : below ? of.indexOf(below) : of.length;
+      }
+    }
+    const msg = m.own.favorite ? { type: "move-favorite", urls: m.own.urls }
+      : m.kind === "row" ? { type: "move-to", row: m.id } : { type: "move-out-to", page: m.id };
+    if (sec) msg.section = sec.id;
+    msg.at = at;
+    return { msg, into: sec ? sec.id : "", above, below };
   }
 
   // The drop `t` shows, worked out on the drawn rows, as the message that
   // makes it in `state`, Rust's rows now (they may have changed during the
   // drag: a state that came meanwhile, `pending`). Messages name places by
-  // index, so the same place is found again by its neighbours' ids: a new
-  // row, or a row moved, goes just below the row drawn above it (or, with
-  // that one gone, just above the row drawn below it), counted in `state`
-  // as the navigator counts (the row moved, or the page's own row if the
-  // page is alone in it, left out); a page joining or moving in a row goes
-  // to that row by its id, at its place clamped to the row's pages now.
-  // Null where the drop no longer means anything: the page or row dragged,
-  // or the row joined, gone; every neighbour gone; the row joined full
-  // now; or the drop would leave the rows now as they are.
+  // number, so the same place is found again by its neighbours' ids: a
+  // row of its own goes just below the member of its section (or of the
+  // list) drawn above it (or, with that one gone, just above the one drawn
+  // below it), counted in `state` as the navigator counts (the row moved,
+  // or the page's own row if the page is alone in it, left out); a page
+  // joining or moving in a row goes to that row by its id, at its place
+  // clamped to the row's pages now. Null where the drop no longer means
+  // anything: the page or row dragged, the row joined or the section
+  // dropped into, gone; every neighbour gone; the row joined full now; or
+  // the drop would leave the rows now as they are.
+  // A favorite's drop is placed as a row's (`move-to`), then named back as
+  // `move-favorite`. The rows it is said in are that list's (`dragState`).
+  function favId(urls) { return urls.join("\n"); }
+  function dragState(state) {
+    if (!state || !active || active.key !== "favorites") return state;
+    const f = state.favorites || { items: [], sections: [] };
+    return { rows: favRows(f.items), sections: f.sections || [] };
+  }
   function inState(t, state) {
+    if (t.msg.type === "move-favorite") {
+      const mapped = { ...t, msg: { type: "move-to", row: favId(t.msg.urls), at: t.msg.at } };
+      if (t.msg.section) mapped.msg.section = t.msg.section;
+      const m = inState(mapped, state);
+      if (!m) return null;
+      const out = { type: "move-favorite", urls: t.msg.urls, at: m.at };
+      if (m.section) out.section = m.section;
+      return out;
+    }
     const m = said(t, state);
     if (!m) return null;
     const rows = state.rows;
-    const at = (id) => rows.findIndex((r) => r.id === id);
-    if (m.type === "move") return at(m.row) === m.to ? null : m;
-    const own = rows.find((r) => r.pages.some((p) => p.id === m.page));
-    if (m.type === "move-out") return own.pages.length === 1 && at(own.id) === m.to ? null : m;
-    return own.id === m.row && own.pages.findIndex((p) => p.id === m.page) === m.at ? null : m;
+    if (m.type === "move-section") return members(linesOf(rows, state.sections), null).indexOf(m.section) === m.at ? null : m;
+    const own = rows.find((r) => (m.type === "move-to" ? r.id === m.row : r.pages.some((p) => p.id === m.page)));
+    if (m.type === "move-page") return own.id === m.row && own.pages.findIndex((p) => p.id === m.page) === m.at ? null : m;
+    if (m.type === "move-out-to" && own.pages.length > 1) return m;
+    const now = members(linesOf(rows, state.sections.map((s) => ({ ...s, collapsed: false }))), own.section ? { id: own.section } : null);
+    return (own.section || "") === t.into && now.indexOf(own.id) === m.at ? null : m;
   }
 
   // `t` said in `state`'s places (`inState`), or null where it can't be.
@@ -603,21 +1355,40 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
       if (into.pages.length === others && others >= MAX_PAGES) return null;
       return { ...m, at: Math.min(m.at, others) };
     }
-    let left;
-    if (m.type === "move") {
-      if (!rows.some((r) => r.id === m.row)) return null;
-      left = rows.filter((r) => r.id !== m.row);
-    } else {
-      const own = rowOfPage(m.page);
-      if (!own) return null;
-      left = own.pages.length === 1 ? rows.filter((r) => r !== own) : rows;
+    if (m.type === "move-section") {
+      if (!state.sections.some((x) => x.id === m.section)) return null;
+      return placed(m, t, members(linesOf(rows, state.sections), null).filter((id) => id !== m.section));
     }
-    // A drawn row's index in `left`, if it is there, in the drag's folder.
-    const near = (r) => (r && r.folder === t.folder ? left.findIndex((l) => l.id === r.id && l.folder === t.folder) : -1);
-    const above = near(t.above);
-    if (above >= 0) return { ...m, to: above + 1 };
-    const below = near(t.below);
-    return below >= 0 ? { ...m, to: below } : null;
+    const own = m.type === "move-to" ? rows.find((r) => r.id === m.row) : rowOfPage(m.page);
+    if (!own) return null;
+    if (t.into && !state.sections.some((s) => s.id === t.into)) return null;
+    // The members of the section now, every section open (a collapsed
+    // section's rows count), the row that moves left out.
+    const moves = m.type === "move-to" || own.pages.length === 1;
+    const left = moves ? rows.filter((r) => r !== own) : rows;
+    return placed(m, t, members(linesOf(left, atsOf(left, state)), t.into ? { id: t.into } : null));
+  }
+
+  // `m` at the place in `now` (the members of its section, or of the list,
+  // what moves left out) just below the one drawn above it, or just above
+  // the one drawn below it; at the first place where it was drawn with
+  // neither; or null with both gone.
+  function placed(m, t, now) {
+    if (t.above === null && t.below === null) return { ...m, at: 0 };
+    const above = t.above === null ? -1 : now.indexOf(t.above);
+    if (above >= 0) return { ...m, at: above + 1 };
+    const below = t.below === null ? -1 : now.indexOf(t.below);
+    return below >= 0 ? { ...m, at: below } : null;
+  }
+
+  // `state`'s sections, open, as they start among `rows` (a list of
+  // `state`'s rows with one left out): each `at` counted again.
+  function atsOf(rows, state) {
+    const old = state.rows;
+    return state.sections.map((s) => {
+      const start = old.slice(0, s.at);
+      return { ...s, collapsed: false, at: rows.filter((r) => start.includes(r)).length };
+    });
   }
 
   // The release at (x, y): the drop shown at that moment is sent (no last
@@ -626,11 +1397,47 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // as shown until Rust's answer redraws the list; or, released outside
   // the pane, where it started, or where the drop no longer means
   // anything, nothing is sent and the list is put back.
+  const outsidePane = (x, y) => x < 0 || y < 0 || x >= innerWidth || y >= innerHeight;
+  // A page or a lane held over the Favorites tab. Rust says whether that
+  // drop would add a favorite (`can_add_favorite`): a page the star could
+  // add that is not one yet, or a lane that is not a favorite yet. Anything
+  // else, a terminal, a launcher, an error page, or a section's drag, is
+  // none, and the tab is not marked: the drop is the list's, as it was.
+  const favoritesTab = document.getElementById("tab-favorites");
+  function overFavoritesTab(x, y) {
+    const b = favoritesTab.getBoundingClientRect();
+    return x >= b.left && x < b.right && y >= b.top && y < b.bottom;
+  }
+  function favoriteAt(x, y, model) {
+    const on = model && model.kind !== "section" && overFavoritesTab(x, y) && starable(model);
+    favoritesTab.classList.toggle("drop", !!on);
+    return on ? { id: model.id } : null;
+  }
+  function starable(model) {
+    const rows = openHost.rows();
+    if (model.kind === "page") {
+      const page = rows.flatMap((r) => r.pages).find((p) => p.id === model.id);
+      return !!page && page.can_add_favorite === true;
+    }
+    const row = rows.find((r) => r.id === model.id);
+    return !!row && row.can_add_favorite === true;
+  }
   function release(x, y) {
-    const outside = x < 0 || y < 0 || x >= innerWidth || y >= innerHeight;
+    const fav = favoriteAt(x, y, drag.model);
+    if (fav) {
+      letGo();
+      drag = null;
+      pending = null;
+      phase = "sent";
+      active.el().setAttribute("aria-busy", "true");
+      seq += 1;
+      send({ type: "favorite-drop", id: fav.id, seq });
+      return;
+    }
+    const outside = outsidePane(x, y);
     const m = drag.model;
     const t = outside ? null : target(m);
-    const msg = t && (pending ? inState(t, pending) : t.msg);
+    const msg = t && (pending ? inState(t, dragState(pending)) : t.msg);
     if (!msg) {
       cancel();
       return;
@@ -639,17 +1446,47 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     drag = null;
     pending = null;
     phase = "sent";
-    drawRows(shownRows(m), null);
-    list.setAttribute("aria-busy", "true");
+    drawLines(m.pos.into ? dropped(m) : shownLines(m), null, active);
+    active.el().setAttribute("aria-busy", "true");
     seq += 1;
     send({ ...msg, seq });
+  }
+
+  // The lines a drop into a collapsed section leaves until Rust's answer:
+  // a page dragged out of a row of several is hidden in it; a row (or a
+  // page alone in its row, which moves the row) is the row its press
+  // selected, so it is drawn under the header, at the section's end
+  // (after any row of it drawn still), where the answer will draw it.
+  function dropped(m) {
+    const lines = m.base.slice();
+    if (m.kind === "row" || m.own.pages.length === 1) {
+      const head = m.pos.into === "below" ? m.pos.gap : m.pos.gap - 1;
+      const sec = lines[head].sec;
+      let end = head + 1;
+      while (end < lines.length && lines[end].kind === "row" && lines[end].sec && lines[end].sec.id === sec.id) end++;
+      lines.splice(end, 0, { kind: "row", row: { ...m.own, section: sec.id, selected: true }, sec });
+    }
+    return lines;
   }
 
   // The pointer's events, wherever they land (the list holds the capture
   // during a drag): a move past THRESHOLD begins a drag, a move with the
   // button no longer down loses it, and the release ends it.
+  // A press whose select wasn't sent, over without a drag (the button
+  // lost, released off its row, or a press beside the pills released
+  // elsewhere): Rust is told (`end-press`), so it builds the row the press
+  // selected, as the select would have (S4: the press builds nothing).
+  function forget() {
+    if (!chose) return;
+    chose = null;
+    if (phase !== "dragging") send({ type: "end-press" });
+  }
   window.addEventListener("pointermove", (e) => {
-    if (!(e.buttons & 1)) swallowClick = false;
+    if (!(e.buttons & 1)) {
+      swallowClick = false;
+      forget();
+      downOn = null;
+    }
     if (phase === "pressed" && e.pointerId === press.pointer) {
       if (!(e.buttons & 1)) {
         phase = "idle";
@@ -663,15 +1500,28 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
       else cancel();
     }
   });
+  // The release's select, for a press that didn't become a drag: one
+  // still a press (phase pressed), or, where no drag could begin (a drop
+  // unanswered, or a press beside the pills), one released on the row it
+  // was pressed on, as a click is a press and a release on one thing.
   window.addEventListener("pointerup", (e) => {
+    const over = e.target && e.target.closest ? e.target.closest(".row") : null;
+    const on = over && rowOf.get(over);
+    if (chose && phase !== "dragging" && (phase === "pressed" || (on && on.id === chose.row))) {
+      send(chose);
+      chose = null;
+    }
+    forget();
     if (phase === "pressed" && e.pointerId === press.pointer) {
       phase = "idle";
       press = null;
     } else if (phase === "dragging" && e.pointerId === drag.pointer) {
       release(e.clientX, e.clientY);
     }
+    held = false;
   });
   const lost = () => {
+    forget();
     if (phase === "pressed") {
       phase = "idle";
       press = null;
@@ -680,13 +1530,135 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   };
   // Not the window's blur: the keyboard moving between the browser's own
   // views (a page given it as it loads, say) blurs the pane too, and
-  // mustn't end a drag. A release lost elsewhere is caught by the button
+  // mustn't end a press or a drag. A release lost elsewhere is caught by the button
   // check on the next move, pointercancel or the capture lost; so a drag
   // whose release went to another window (and no pointercancel came)
   // stays shown, copy and placeholder, until the pointer next moves over
   // the pane, which then puts the list back.
-  window.addEventListener("pointercancel", lost);
-  list.addEventListener("lostpointercapture", () => cancel());
+  window.addEventListener("pointercancel", () => {
+    held = false;
+    lost();
+    flush();
+  });
+  list.addEventListener("lostpointercapture", () => {
+    forget();
+    cancel();
+  });
+  // The Open tab's lane menu. One list of items, so another can be added
+  // beside Add Lane to Favorites. The item is greyed where the menu bar's
+  // is (`can_favorite_lane`) and named Remove while the lane is one
+  // (`lane_starred`). The favorite command names this row. Rust acts on
+  // that row only, so the menu does not select it first.
+  const laneMenu = document.getElementById("lane-menu");
+  const laneMenuItems = [
+    {
+      id: "lane-favorite",
+      needsSelection: false,
+      label: (row) => (row.lane_starred ? "Remove Lane from Favorites" : "Add Lane to Favorites"),
+      enabled: (row) => row.can_favorite_lane === true,
+      run: (row) => send({ type: "command", command: "toggle-lane-favorite", row: row.id }),
+    },
+  ];
+  let laneMenuRow = null;
+  let laneMenuEls = [];
+  function closeLaneMenu() {
+    laneMenu.hidden = true;
+    laneMenu.replaceChildren();
+    laneMenuEls = [];
+    laneMenuRow = null;
+  }
+  function focusLaneItem(el) {
+    for (const item of laneMenuEls) item.tabIndex = item === el ? 0 : -1;
+    if (el) el.focus();
+  }
+  function openLaneMenu(row, x, y) {
+    if (!row || phase === "dragging" || phase === "pressed") return;
+    closeLaneMenu();
+    laneMenuRow = row;
+    laneMenuEls = laneMenuItems.map((spec) => {
+      const el = document.createElement("button");
+      el.type = "button";
+      el.className = "menuitem";
+      el.setAttribute("role", "menuitem");
+      el.dataset.mako = "lane-menu " + spec.id;
+      el.textContent = spec.label(row);
+      const on = spec.enabled(row);
+      el.setAttribute("aria-disabled", on ? "false" : "true");
+      el.tabIndex = -1;
+      el.addEventListener("click", () => {
+        if (!on || !laneMenuRow) return;
+        const chosen = laneMenuRow;
+        const selectFirst = spec.needsSelection && !chosen.selected;
+        closeLaneMenu();
+        if (selectFirst) send({ type: "select", row: chosen.id });
+        spec.run(chosen);
+      });
+      laneMenu.appendChild(el);
+      return el;
+    });
+    laneMenu.hidden = false;
+    laneMenu.style.left = `${x}px`;
+    laneMenu.style.top = `${y}px`;
+    const box = laneMenu.getBoundingClientRect();
+    if (box.right > innerWidth) laneMenu.style.left = `${Math.max(0, innerWidth - box.width - 4)}px`;
+    if (box.bottom > innerHeight) laneMenu.style.top = `${Math.max(0, innerHeight - box.height - 4)}px`;
+    focusLaneItem(laneMenuEls.find((el) => el.getAttribute("aria-disabled") === "false") || laneMenuEls[0]);
+  }
+  function laneOfFocus() {
+    const el = document.activeElement;
+    if (el && el.closest && (el.closest("input") || el.closest("#list .head"))) return null;
+    const inRow = el && el.closest && el.closest("#list .row");
+    if (inRow && rowOf.get(inRow)) return rowOf.get(inRow);
+    return (drawnState.rows || []).find((r) => r.selected) || null;
+  }
+  window.addEventListener("keydown", (e) => {
+    if (!laneMenu.hidden) {
+      const n = laneMenuEls.length;
+      const i = laneMenuEls.indexOf(document.activeElement);
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        closeLaneMenu();
+        return;
+      }
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (n) focusLaneItem(laneMenuEls[(i < 0 ? 0 : i + (e.key === "ArrowDown" ? 1 : -1) + n) % n]);
+        return;
+      }
+      if (e.key === "Home" || e.key === "End") {
+        e.preventDefault();
+        focusLaneItem(laneMenuEls[e.key === "Home" ? 0 : n - 1]);
+        return;
+      }
+      if ((e.key === "Enter" || e.key === " ") && i >= 0) {
+        e.preventDefault();
+        laneMenuEls[i].click();
+      }
+      return;
+    }
+    const menuKey = e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey);
+    if (menuKey && shownTab === "open" && phase !== "dragging") {
+      const row = laneOfFocus();
+      if (row && !(document.activeElement && document.activeElement.tagName === "INPUT")) {
+        e.preventDefault();
+        const el = [...list.querySelectorAll(".row")].find((n) => rowOf.get(n) && rowOf.get(n).id === row.id);
+        const b = el ? el.getBoundingClientRect() : { left: 8, top: 40, height: 0 };
+        openLaneMenu(row, b.left + 8, b.top + b.height);
+      }
+    }
+  }, true);
+  list.addEventListener("contextmenu", (e) => {
+    const rowEl = e.target.closest && e.target.closest(".row");
+    const row = rowEl && rowOf.get(rowEl);
+    if (!row) return;
+    e.preventDefault();
+    openLaneMenu(row, e.clientX, e.clientY);
+  });
+  window.addEventListener("pointerdown", (e) => {
+    if (!laneMenu.hidden && !laneMenu.contains(e.target)) closeLaneMenu();
+  }, true);
   window.addEventListener("keydown", (e) => {
     swallowClick = false;
     if (e.key === "Escape" && phase === "dragging") {
@@ -699,9 +1671,52 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // the drag's: the next press, key (but the Escape that ends a drag, whose
   // release is still to come) or move with the button up ends the
   // swallowing, so a click made with the keyboard later still acts.
-  window.addEventListener("pointerdown", () => { swallowClick = false; }, true);
+  window.addEventListener("pointerdown", (e) => {
+    swallowClick = false;
+    forget();
+    downOn = null;
+    flush();
+    if (e.button === 0) held = true;
+  }, true);
 
-  document.addEventListener("selectstart", (e) => e.preventDefault());
+  // A click is a press and a release on the same element, so a state drawn
+  // between the two (Rust's answer to a rename the press sent, by taking
+  // the keyboard from a section's name field, or any change that comes
+  // then) would replace the element and lose the click. So while the main
+  // button is down on the pane (`held`, from the press to the release), a
+  // state waits in `pending`, as during a drag. The release and the click
+  // it makes are one task, so nothing is drawn between them; the state
+  // that waited is drawn as the click begins (its way through the page is
+  // fixed by then: the elements it was pressed on still get it), or, where
+  // no click follows (the release was elsewhere, or a drag's), at the next
+  // move, press or key. A press on a row ends the hold at once (`chosen`):
+  // the row is selected at the press, and its release sends its own
+  // message, not its click. A release lost elsewhere ends the hold at the
+  // next move with the button up, or when the window loses the keyboard.
+  // The page losing the keyboard ends neither a press nor a drag (as
+  // above): the keyboard moves among the browser's own views. A press
+  // whose release was lost ends at the next move with the button up,
+  // which says so to Rust (`forget`: `end-press`, so Rust builds the row
+  // it selected); the browser's window losing the keyboard ends a press
+  // or a drag in Rust, which then says so in the next state it sends
+  // (`ended`, `endedByRust`).
+  let held = false;
+  function flush() {
+    if (pending && !held && (phase === "idle" || (phase === "sent" && pending.handled >= seq))) draw(pending);
+  }
+  window.addEventListener("click", () => flush(), true);
+  window.addEventListener("pointermove", (e) => {
+    if (e.buttons & 1) return;
+    held = false;
+    flush();
+  });
+  window.addEventListener("blur", () => {
+    held = false;
+    flush();
+  });
+  window.addEventListener("keydown", () => flush(), true);
+
+  document.addEventListener("selectstart", (e) => { if (!e.target.closest || !e.target.closest("input")) e.preventDefault(); });
   document.addEventListener("click", (e) => {
     if (!swallowClick) return;
     swallowClick = false;
@@ -709,26 +1724,372 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     e.stopPropagation();
   }, true);
 
-  // Draws the rows and the notice, and ends a drop that was sent: Rust's
-  // answer.
+  // The tabs (M6 T36, the Human's ruling of 2026-11-25): Open, History and
+  // Favorites, a tablist as WAI-ARIA's pattern has it. A click on a tab,
+  // or Left and Right (round), Home and End with the keyboard on the
+  // tablist, shows its panel at once and tells Rust (`show-tab`), which
+  // keeps it, saved over a restart, and sends the tab's list; the tab
+  // with the keyboard is the shown one (the others are out of the Tab
+  // order, tabindex -1), so Tab goes from it into its panel. The message
+  // is numbered (`seq`, as a drop is): until Rust's answer to it, the tab
+  // the user chose stays shown whatever an earlier state says
+  // (`askedTab`).
+  const TABS = ["open", "history", "favorites"];
+  const tabButtons = Object.fromEntries(TABS.map((t) => [t, document.getElementById("tab-" + t)]));
+  const panels = { open: list, history: document.getElementById("history"), favorites: document.getElementById("favorites") };
+  const foot = document.getElementById("foot");
+  const newSection = document.getElementById("new-section");
+  const clearRow = document.getElementById("clear-history-row");
+  const clearBtn = document.getElementById("clear-history");
+  const clearAsk = document.getElementById("clear-history-ask");
+  const filters = { history: document.getElementById("history-filter"), favorites: document.getElementById("favorites-filter") };
+  const boxes = { history: document.getElementById("history-list"), favorites: document.getElementById("favorites-list") };
+  // Favorites, drawn and dragged by the Open list's section code.
+  favHost = {
+    key: "favorites",
+    el: () => boxes.favorites,
+    rows: () => favRows(favState.items),
+    sections: () => favState.sections || [],
+    hint: "Drag favorites here",
+    stay: "its favorites stay",
+    previews: false,
+    endPress: false,
+    dragOff: () => !!(filters.favorites.value || "").trim(),
+    fromOpenButton: true,
+    row: (r, mark, inside) => favLine(r, mark, inside),
+  };
+  let shownTab = "open";
+  let askedTab = null;
+  let confirming = false;
+  // The foot: "+ Section" on Open and on Favorites, Clear History on
+  // History (and, while a clear is being asked, the question in its
+  // place). Leaving History puts the question away.
+  function setConfirm(on) {
+    confirming = on;
+    clearBtn.hidden = on;
+    clearAsk.hidden = !on;
+  }
+  function showTab(tab) {
+    const next = TABS.includes(tab) ? tab : "open";
+    const left = shownTab !== next;
+    shownTab = next;
+    for (const t of TABS) {
+      const on = t === shownTab;
+      tabButtons[t].setAttribute("aria-selected", String(on));
+      tabButtons[t].tabIndex = on ? 0 : -1;
+      panels[t].hidden = !on;
+    }
+    foot.hidden = false;
+    newSection.hidden = shownTab === "history";
+    clearRow.hidden = shownTab !== "history";
+    if (left && shownTab !== "history") setConfirm(false);
+  }
+  function chooseTab(tab, keyboard) {
+    if (keyboard) tabButtons[tab].focus();
+    if (tab === shownTab) return;
+    showTab(tab);
+    seq += 1;
+    askedTab = { tab, seq };
+    send({ type: "show-tab", tab, seq });
+  }
+  for (const t of TABS) {
+    tabButtons[t].addEventListener("click", () => chooseTab(t, false));
+    tabButtons[t].addEventListener("keydown", (e) => {
+      const i = TABS.indexOf(t);
+      const to = { ArrowRight: TABS[(i + 1) % 3], ArrowLeft: TABS[(i + 2) % 3], Home: TABS[0], End: TABS[2] }[e.key];
+      if (!to) return;
+      e.preventDefault();
+      chooseTab(to, true);
+    });
+  }
+
+  // The History and Favorites tabs' filter fields: what is typed is sent
+  // as it changes (`filter`), and Rust sends the list that matches; the
+  // field's text is the user's, and Rust's copy of it is put in only
+  // while the field doesn't have the keyboard (a new page of the pane, say).
+  // Control characters are left out, as a section's name leaves them out
+  // (Rust refuses a filter holding one), and Escape empties a field that
+  // holds something.
+  for (const t of ["history", "favorites"]) {
+    const input = filters[t];
+    const sent = () => send({ type: "filter", tab: t, text: input.value.replace(/[\u0000-\u001f\u007f-\u009f]/g, "") });
+    input.addEventListener("input", sent);
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && input.value) {
+        e.preventDefault();
+        e.stopPropagation();
+        input.value = "";
+        sent();
+      }
+    });
+  }
+
+  // One page of a list's item, as a pill is drawn (`pill`, above): its
+  // icon (a data: address of a PNG, or the placeholder), its title and
+  // the line under it, set as text. No dot, no ✕.
+  function itemPill(p) {
+    const el = make("pill");
+    el.querySelector(".close").remove();
+    const icon = el.querySelector(".icon");
+    if (typeof p.icon === "string" && p.icon.startsWith("data:image/png;base64,")) {
+      const img = document.createElement("img");
+      img.alt = "";
+      img.src = p.icon;
+      icon.appendChild(img);
+    } else {
+      icon.classList.add("none");
+    }
+    el.querySelector(".title").textContent = p.title;
+    el.querySelector(".detail").textContent = p.detail;
+    return el;
+  }
+
+  // A list's item, a row of its pages' pills (`kind` "visit" or
+  // "favorite"), named by what it is (`key`: a visit's day and address,
+  // a favorite's addresses), not by its place, so the keyboard's focus,
+  // given back by name after a redraw (`redrawn`), stays on the same item
+  // when items come or go above it (a visit written while the list is
+  // shown): the pills are one button, which opens
+  // the item as a new lane (`open`, the message), named by what it opens;
+  // the ✕ after them removes it (`remove`), named by what it removes. A
+  // favorite's row is dragged by the same rules as an Open row (`favLine`).
+  function item(kind, key, pages, open, remove, removeName) {
+    const el = make("row");
+    el.querySelector(".grip").remove();
+    el.classList.add("item");
+    el.classList.toggle("several", pages.length > 1);
+    el.setAttribute("role", "listitem");
+    el.dataset.mako = `${kind} ${key}`;
+    const go = document.createElement("button");
+    go.type = "button";
+    go.className = "open";
+    go.dataset.mako = `open-${kind} ${key}`;
+    const what = pages.map((p) => `${p.title}, ${p.detail}`).join("; ");
+    go.setAttribute("aria-label", pages.length > 1 ? `Open the lane ${what}` : `Open ${what}`);
+    for (const p of pages) go.appendChild(itemPill(p));
+    go.addEventListener("click", (e) => {
+      e.stopPropagation();
+      send(open);
+    });
+    const x = make("remove");
+    x.dataset.mako = `remove-${kind} ${key}`;
+    x.setAttribute("aria-label", removeName);
+    button(x, remove);
+    el.append(go, x);
+    return el;
+  }
+
+  // A favorite as a row of its list (`host.row`): the same line a lane is,
+  // indented in a section, dragged by its open button (not its ✕) unless
+  // a filter is set. Its data-mako stays `favorite` and its addresses
+  // (`item`), which is how a click and a drag find it.
+  function favRows(items) {
+    return (items || []).map((fv) => ({
+      id: favId(fv.urls),
+      urls: fv.urls,
+      section: fv.section || "",
+      pages: fv.pages,
+      selected: false,
+      favorite: true,
+    }));
+  }
+  function favLine(r, mark, inside) {
+    const what = r.pages.map((p) => p.title).join(", ");
+    const el = item("favorite", r.urls.join(" "), r.pages, { type: "open-favorite", urls: r.urls },
+      { type: "remove-favorite", urls: r.urls }, `Remove ${what} from Favorites`);
+    el.classList.toggle("in", inside);
+    el.querySelector(".open").addEventListener("pointerdown", (e) => pressed(e, { kind: "row", id: r.id }, favHost));
+    if (mark && mark.row === r.id) {
+      el.classList.add("placeholder");
+      el.dataset.mako = "placeholder " + r.id;
+    }
+    return el;
+  }
+
+  // What has the keyboard in a list, by its data-mako, so a redraw gives
+  // it to the new element of the same name.
+  function redrawn(box, fill) {
+    const had = document.activeElement && box.contains(document.activeElement) ? document.activeElement.dataset.mako : null;
+    box.replaceChildren();
+    fill();
+    const again = had && [...box.querySelectorAll("[data-mako]")].find((el) => el.dataset.mako === had);
+    if (again) again.focus();
+  }
+
+  function empty(box, text) {
+    const el = document.createElement("div");
+    el.className = "empty";
+    el.dataset.mako = "empty " + box.id;
+    el.textContent = text;
+    box.appendChild(el);
+  }
+
+  // The History tab's list, as Rust sends it (`ui.md`, "The pane's
+  // History and Favorites tabs"): each day's heading, then its items, a
+  // list of their own, newest first; Show more at the end while there are
+  // more; or a line saying there is nothing.
+  function drawHistory(h) {
+    if (!h) return;
+    if (document.activeElement !== filters.history) filters.history.value = h.filter;
+    redrawn(boxes.history, () => {
+      for (const d of h.days) {
+        const head = document.createElement("div");
+        head.className = "day";
+        head.setAttribute("role", "heading");
+        head.setAttribute("aria-level", "2");
+        head.dataset.mako = "day " + d.day;
+        head.textContent = d.label;
+        const group = document.createElement("div");
+        group.setAttribute("role", "list");
+        group.setAttribute("aria-label", d.label);
+        for (const v of d.items) {
+          group.appendChild(item("visit", `${v.day} ${v.url}`, [v.page], { type: "open-history", url: v.url },
+            { type: "remove-history", url: v.url, day: v.day }, `Remove ${v.page.title}, ${v.page.detail}, from history`));
+        }
+        boxes.history.append(head, group);
+      }
+      if (h.more) {
+        const more = document.createElement("button");
+        more.type = "button";
+        more.id = "history-more";
+        more.dataset.mako = "history-more";
+        more.textContent = "Show more";
+        button(more, { type: "more-history" });
+        boxes.history.appendChild(more);
+      }
+      if (!h.days.length) empty(boxes.history, h.total ? "No visits match" : "No history yet");
+    });
+    // Greyed when the history itself is empty, a filter or not.
+    clearBtn.disabled = !h.total;
+  }
+
+  // The Favorites tab's list, in the user's order, with its sections, by
+  // the same lines as Open (`linesOf`, `drawLines`). Rust already leaves
+  // out a section with no match and sends the rest open while a filter
+  // is set; dragging is off then (`favHost.dragOff`). Nothing drawn, and
+  // no section either, is a line saying so.
+  function drawFavorites(f) {
+    if (!f) return;
+    favState = f;
+    if (document.activeElement !== filters.favorites) filters.favorites.value = f.filter || "";
+    if (phase === "dragging" && active === favHost) return;
+    drawLines(linesOf(favRows(f.items), f.sections || []), null, favHost);
+    if (!(f.items && f.items.length) && !(f.sections && f.sections.length)) {
+      empty(boxes.favorites, f.total ? "No favorites match" : "No favorites yet");
+    }
+  }
+  boxes.favorites.addEventListener("lostpointercapture", () => {
+    forget();
+    cancel();
+  });
+
+  // "+ Section": Rust makes the section and then asks for its name to be
+  // edited (`window.mako.edit`). On Favorites, Rust clears the filter as
+  // it makes the section, so an empty section is in the list and the name
+  // can be edited. The message names the list (`open` or `favorites`).
+  newSection.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const list = shownTab === "favorites" ? "favorites" : "open";
+    send({ type: "new-section", list });
+  });
+
+  // Clear History (the History tab's foot): a press asks in the foot
+  // and gives the keyboard to Cancel, so a held Enter can't confirm.
+  // Clear sends `clear-history` and gives the keyboard to the History
+  // filter. Cancel or Escape puts the button back and returns the
+  // keyboard to it. Escape does that from an empty filter too; a filter
+  // that holds text still empties itself (its handler, after this one
+  // leaves it).
+  clearBtn.addEventListener("click", () => {
+    if (clearBtn.disabled) return;
+    setConfirm(true);
+    document.getElementById("clear-history-no").focus();
+  });
+  function cancelClear() {
+    if (!confirming) return;
+    setConfirm(false);
+    if (shownTab === "history") clearBtn.focus();
+  }
+  document.getElementById("clear-history-no").addEventListener("click", cancelClear);
+  document.getElementById("clear-history-yes").addEventListener("click", () => {
+    setConfirm(false);
+    send({ type: "clear-history" });
+    filters.history.focus();
+  });
+  window.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || !confirming) return;
+    const field = e.target && e.target.closest && e.target.closest("input");
+    if (field && field.value) return;
+    e.preventDefault();
+    e.stopPropagation();
+    cancelClear();
+  }, true);
+
+  // Draws the rows, the tab and its list, and the notice, and ends a drop
+  // that was sent: Rust's answer. A section being renamed that is gone
+  // ends its renaming. The tab the user chose stays shown until Rust has
+  // handled the choice (`askedTab`).
   function draw(state) {
-    drawnState = state;
+    drawnState = { sections: [], ...state };
     pending = null;
     if (phase === "sent") phase = "idle";
     list.removeAttribute("aria-busy");
-    drawRows(state.rows, null);
+    boxes.favorites.removeAttribute("aria-busy");
+    if (askedTab && state.handled >= askedTab.seq) askedTab = null;
+    if (!askedTab) showTab(state.tab);
+    if (state.favorites) favState = state.favorites;
+    const hostOf = (key) => (key === "favorites" ? favHost : openHost);
+    if (editing && !hostOf(editing.host).sections().some((s) => s.id === editing.id)) editing = null;
+    if (asks && hostOf(asks.host).sections().some((s) => s.id === asks.id)) {
+      editing = { host: asks.host, id: asks.id, value: null, start: 0, end: null, shown: false };
+      asks = null;
+    }
+    for (const [key, collapsed] of asked) {
+      const nl = key.indexOf("\n");
+      const host = hostOf(key.slice(0, nl));
+      const now = host.sections().find((s) => s.id === key.slice(nl + 1));
+      if (!now || now.collapsed === collapsed) asked.delete(key);
+    }
+    drawHistory(state.history);
+    drawFavorites(state.favorites);
+    drawLines(linesOf(drawnState.rows, drawnState.sections), null, openHost);
     notice.textContent = state.notice;
     notice.hidden = !state.notice;
   }
 
   // Called by Rust with the navigator. Only displayed, never trusted back.
   window.mako = {
-    // During a drag the state waits (`pending`), and after a drop was sent
-    // until Rust's answer, the first state that says it has handled the
-    // drop (`handled`); otherwise it is drawn.
+    // During a drag the state waits (`pending`), and during a click
+    // (`held`), and after a drop was sent until Rust's answer, the first
+    // state that says it has handled the drop (`handled`); otherwise it is
+    // drawn.
     update(state) {
-      if (phase === "dragging" || (phase === "sent" && !(state.handled >= seq))) pending = state;
+      // A drag Rust ended is put back at once (as Escape puts it back),
+      // the button still down or not.
+      if (state.ended && endedByRust()) {
+        draw(state);
+        return;
+      }
+      if (phase === "dragging" || held || (phase === "sent" && !(state.handled >= seq))) pending = state;
       else draw(state);
+      // The drop shown, said in the rows Rust has now. A Favorites drag
+      // sends none: a preview may name only an Open drop.
+      if (phase === "dragging" && active.previews) preview(showing(drag));
+    },
+    // Rust's word that section `id` is new (`main.md`): its name is
+    // edited at once, selected, so typing replaces it.
+    edit(id, list) {
+      const host = list === "favorites" ? favHost : list === "open" ? openHost : (shownTab === "favorites" ? favHost : openHost);
+      rename(id, host);
+    },
+    // Rust's Show History or Show Favorites (`main.md`): the tab is shown
+    // and its filter given the keyboard, its text selected, so typing
+    // filters at once.
+    focusFilter(tab) {
+      if (!filters[tab]) return;
+      if (shownTab !== tab) showTab(tab);
+      filters[tab].focus();
+      filters[tab].select();
     },
     // The rule, for the tests to check as a function.
     crossing,

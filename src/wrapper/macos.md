@@ -224,6 +224,28 @@ const UNPLACED: wry::Rect = wry::Rect {
 };
 ```
 
+Every view in the browser window says what Safari on this Mac says (`viewer.md`, "How a page sees
+the browser"): Safari's user agent with the version of the Safari installed,
+read once from its bundle's `CFBundleShortVersionString`, by public
+Foundation API. With no Safari there, or a version that isn't digits and
+dots, the view keeps WKWebView's own user agent, as before. A page's
+pop-up is built here too. The Settings window's view (`ViewWindow`) keeps
+WKWebView's own: it is our page and asks no site for anything.
+
+```rust
+fn user_agent() -> Option<String> {
+    static AGENT: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    AGENT
+        .get_or_init(|| {
+            let bundle = objc2_foundation::NSBundle::bundleWithPath(ns_string!("/Applications/Safari.app"))?;
+            let info = bundle.infoDictionary()?;
+            let version = info.objectForKey(ns_string!("CFBundleShortVersionString"))?.downcast::<NSString>().ok()?;
+            mako::viewer::safari_user_agent(&version.to_string())
+        })
+        .clone()
+}
+```
+
 ```rust
 impl Container {
     pub fn new(window: &Rc<Window>) -> Container {
@@ -231,6 +253,10 @@ impl Container {
     }
 
     pub fn build(&self, builder: WebViewBuilder) -> wry::Result<WebView> {
+        let builder = match user_agent() {
+            Some(agent) => builder.with_user_agent(agent),
+            None => builder,
+        };
         builder.with_bounds(UNPLACED).build_as_child(&*self.window)
     }
 
@@ -447,15 +473,15 @@ pub fn place(_view: &WebView, _x: i32, _y: i32, _width: i32, _height: i32, _seen
 
 ### Over the others
 
-The views tile the window (`ui.md`), all but one: the downloads panel
-(D172) lies over the pages. AppKit draws a view's later subviews over its
+The views tile the window (`ui.md`), all but the ones over the pages:
+the downloads panel (D172), the find bar and the popup. AppKit draws a view's later subviews over its
 earlier ones, and wry adds each web view to the window's content view as
-it is built (`build_as_child`), so a page's view built after the panel's,
+it is built (`build_as_child`), so a page's view built after a panel's,
 which is made at launch, would cover it. Main calls `raise` for the
-find bar, the panel and the popup each time it shows one and each time
+find bar, the panels and the popup each time it shows one and each time
 the outline is set while one is shown (`draw_outline`, in `main.md`:
-the outline first, then the find bar, the panel and the popup, in that
-order, each over the one before). `raise` remembers each view it is
+the outline first, then the find bar, the downloads panel and the
+popup, in that order, each over the one before). `raise` remembers each view it is
 given (`RAISED`, held weakly), which the outline then stays below
 (above), and each view given since the arrangement began
 (`THIS_PASS`, emptied by `Container::arranging`, which main calls first
@@ -745,8 +771,8 @@ built also hooks the link menu of wry's view class, once for all views
 (`hook_link_menu`, under "Downloading from the link menu", if no view
 of the browser's own has yet). The front
 piece is made with `judge`, how a download chosen from that menu is
-judged (there), and with the view's trust, which keeps the sign-in
-passwords it uses apart by trust ("The sign-in box"). The builder is given wry's
+judged (there), and with whether the view keeps its site data, which keeps the sign-in
+passwords it uses apart ("The sign-in box"). The builder is given wry's
 drag-and-drop handler, which marks an address dropped on the page in the
 view's navigator, `nav`, and keeps every drag from a page under a dialog
 (`watch_drop`, under "Watching drops on a page"), told the view once it
@@ -757,7 +783,10 @@ The front piece is given `on_failed` too, which it calls when the main
 frame's load fails, before or after its commit, as Linux's `load-failed`
 does ("In front of wry's delegates"; D174): so the user's mark of a
 failed load ends then, as on Linux, where before O7 it lasted until the
-next commit (`ui.md`, B9). The anchoring script is described in `wrapper/mod.md`
+next commit (`ui.md`, B9). The front piece is given the view's navigator
+too, which it tells when the page's web process ends (`process_ended`,
+under "In front of wry's delegates"; `ViewNavigator::ended`), as Linux
+does. The anchoring script is described in `wrapper/mod.md`
 (D127).
 
 A new page's view (`opener`, D126) is built on the configuration WebKit
@@ -806,9 +835,9 @@ click opened a page. So each content view has it turned off, as Linux has
 it by default. (A pop-up's view has its own copy of the preferences,
 above, so it is turned off in that copy too.)
 
-The view's trust (`trusted`) is for the sign-in passwords kept, by
-trust ("The sign-in box", M5 T18, R1), by the rule both systems share
-(`mod.md`, "The kept sign-ins").
+`keeps_site_data` is whether the view keeps its site data, which is how
+its sign-in passwords are kept ("The sign-in box", M5 T18, R1), by the
+rule both systems share (`mod.md`, "The kept sign-ins").
 
 ```rust
 #[allow(clippy::too_many_arguments)]
@@ -818,7 +847,7 @@ pub fn build_content(
     downloads: &Downloads,
     opener: Option<&wry::NewWindowFeatures>,
     nav: Rc<RefCell<mako::ui::ViewNavigator>>,
-    trusted: bool,
+    keeps_site_data: bool,
     navigate: impl Fn(String) -> bool + 'static,
     behind: impl Fn(String) + 'static,
     on_link: impl Fn(i64, &str) + 'static,
@@ -828,6 +857,7 @@ pub fn build_content(
     let navigate: Rc<dyn Fn(String) -> bool> = Rc::new(navigate);
     let built: Rc<std::cell::OnceCell<objc2::rc::Weak<WKWebView>>> = Rc::default();
     let wry_judges = navigate.clone();
+    let ended = nav.clone();
     let builder = builder
         .with_navigation_handler(move |url| wry_judges(url))
         .with_drag_drop_handler(watch_drop(nav, built.clone()));
@@ -852,7 +882,7 @@ pub fn build_content(
     let pressed = Rc::new(mako::ui::PressSeen::default());
     watch_presses(&view, pressed.clone());
     let behind = Behind { navigate, open: Box::new(behind), log: Box::new(on_link), pressed };
-    front_delegates(&view, downloads, trusted, judge, behind, on_failed);
+    front_delegates(&view, downloads, keeps_site_data, judge, behind, on_failed, ended);
     if opener.is_none() {
         add_anchoring(&view)?;
     }
@@ -1344,11 +1374,98 @@ define_class!(
 static PRINT_KEY: [u8; 1] = [0];
 ```
 
-## The folder chooser
+## The Settings window
+
+The Settings window (D198, a window since the Human's ruling of
+2026-11-25) is a second tao window, which main describes (`main.md`,
+"The settings") and this makes: a window of its own, not a child of the
+browser's (a child window moves with its parent, which Safari's
+Settings doesn't). Its one view is built as the browser's views are, a
+child view of the window (`build_as_child`), placed to fill it once,
+since the window isn't resizable: so it is wry's view as every other,
+which refuses key equivalents, and the ⌘ keys go to the menu bar as
+they do from the browser's window (under "The menu bar"): ⌘C, ⌘V and
+the other editing items to the first responder, the Settings page's
+field, and the browser's commands to main. tao, wry and AppKit's public
+`NSWindow` only; no private API.
+
+Unchecked on a Mac: all of it, written from tao's, wry's and Apple's
+documentation and wry's source; among it, whether AppKit lists the
+window in the Window menu (Safari's Settings isn't listed), and what
+it does over the browser's window full screen.
+
+`show` places it at `at`, if given, before showing it: logical points,
+with y down from the top of the primary screen, as tao's positions are,
+turned into AppKit's, whose origin is the primary screen's bottom left
+with y up (the first of `NSScreen`'s `screens` is the primary; its
+height less `at`'s y), and sent straight to the window
+(`setFrameTopLeftPoint:`), at once. Not tao's `set_outer_position`,
+which on macOS queues that call on the main queue (tao 0.37.2,
+`set_frame_top_left_point_async`), so a window shown right after it
+appeared at its old place and then moved. Points are the same whatever
+a screen's scale, so a second screen at another scale is no matter.
+Then it brings it back if it was minimized (it can't be,
+`with_minimizable(false)`, but AppKit's Window menu or a script could)
+and shows it and makes it the key window: tao's `set_minimized`
+(`deminiaturize:`), `set_visible` and `set_focus`, which are calls made
+at once; `set_focus` does nothing to a window still minimized, hence
+the order.
+
+```rust
+pub struct ViewWindow {
+    window: Window,
+}
+
+impl ViewWindow {
+    pub fn new(
+        event_loop: &tao::event_loop::EventLoopWindowTarget<super::AppEvent>,
+        builder: tao::window::WindowBuilder,
+        _parent: &Window,
+    ) -> ViewWindow {
+        ViewWindow { window: builder.build(event_loop).expect("settings window") }
+    }
+
+    pub fn window(&self) -> &Window {
+        &self.window
+    }
+
+    pub fn show(&self, at: Option<tao::dpi::LogicalPosition<i32>>) {
+        if let Some(at) = at {
+            let window = self.window.ns_window() as *mut AnyObject;
+            // SAFETY: the window is tao's, alive while `self` is; NSScreen's
+            // `screens` and `frame` and NSWindow's `setFrameTopLeftPoint:` are
+            // public AppKit, called on the main thread, as tao is.
+            unsafe {
+                let screens: *mut AnyObject = msg_send![objc2::class!(NSScreen), screens];
+                let first: *mut AnyObject = if screens.is_null() { std::ptr::null_mut() } else { msg_send![screens, firstObject] };
+                if !first.is_null() {
+                    let primary: NSRect = msg_send![first, frame];
+                    let top_left = NSPoint::new(f64::from(at.x), primary.origin.y + primary.size.height - f64::from(at.y));
+                    let _: () = msg_send![window, setFrameTopLeftPoint: top_left];
+                }
+            }
+        }
+        self.window.set_minimized(false);
+        self.window.set_visible(true);
+        self.window.set_focus();
+    }
+
+    pub fn build(&self, builder: WebViewBuilder) -> wry::Result<WebView> {
+        let size: wry::dpi::LogicalSize<f64> = self.window.inner_size().to_logical(self.window.scale_factor());
+        let bounds = wry::Rect {
+            position: wry::dpi::Position::Logical(wry::dpi::LogicalPosition { x: 0.0, y: 0.0 }),
+            size: wry::dpi::Size::Logical(size),
+        };
+        builder.with_bounds(bounds).build_as_child(&self.window)
+    }
+}
+```
+
+### Its folder chooser
 
 The settings' Downloads folder (D180) is chosen with AppKit's own open
 panel (`NSOpenPanel`), choosing folders only, one, with New Folder, run
-as a sheet on the browser's window (`beginSheetModalForWindow:completionHandler:`),
+as a sheet on the Settings window (`beginSheetModalForWindow:completionHandler:`),
 as Safari asks for its downloads folder. A sheet doesn't block the event
 loop. Its answer comes to the completion handler: the folder's URL for
 `NSModalResponseOK` (1), a cancel otherwise; its path is handed on
@@ -1363,7 +1480,7 @@ with the path or none).
 Unchecked on a Mac: all of it, written from Apple's documentation.
 
 ```rust
-impl Container {
+impl ViewWindow {
     pub fn choose_folder(&self, title: &str, start: Option<&Path>, done: impl Fn(mako::ui::FolderChoice) + 'static) {
         use mako::ui::FolderChoice;
         let window = self.window.ns_window() as *mut AnyObject;
@@ -1412,8 +1529,10 @@ menu bar"), which AppKit hands the menu before any view, so the container
 reads no keys: `on_command` and `mark_keyboard` do nothing, and a command
 comes from the menu instead. A page can't take any of them first, as
 Linux lets it take the unreserved ones (`ui::route`; `linux.md`, "The
-keys"); and in a terminal, Next and Previous row are greyed (`ui::Ui::menu_items`),
-so AppKit gives ⌃Tab to the terminal, which is unchecked on a Mac.
+keys"); and in a terminal, ⇧⌘] and ⇧⌘[ still change rows, and the
+hidden items of Next and Previous row's second keys are greyed
+(`ui::MenuItemState::second_key`), so AppKit gives ⌃Tab to the
+terminal, which is unchecked on a Mac.
 
 ```rust
 impl Container {
@@ -1904,8 +2023,9 @@ view before it loads anything, and the browser exits if they don't compile.
 The block lists' rules, two lists of one set (blocking and hiding, T21
 part C), are compiled by the helper process into the same store (D137),
 each under its own identifier, and attached to each view as it is made,
-while the browser is untrusted (D154); a newer set is swapped into every
-living untrusted view, added before the older is taken off. A controller
+while blocking takes its safer form (by default, untrusted: D154;
+`main.md`, `Maker::blocking`); a newer set is swapped into every living
+view that blocks, added before the older is taken off. A controller
 holding several lists applies each on its own, as WebKitGTK's manager
 does with its filters (the same `ContentExtensionsBackend`). Everything
 under this heading mirrors `linux.md`. Checked on a Mac by the manual
@@ -2794,6 +2914,28 @@ pub fn is_loading(view: &WebView) -> bool {
 }
 ```
 
+`read_title` reads the document's own title, `document.title`, in a
+content world of the browser's own (`run_in_world`), and gives it to
+`then` when WebKit answers, as on Linux; an answer that isn't a string
+(an error) gives nothing. Written by reading, not built here.
+
+```rust
+pub fn read_title(view: &WebView, then: impl Fn(String) + 'static) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let webview: Retained<WKWebView> = Retained::into_super(view.webview());
+    let done = RcBlock::new(move |value: *mut AnyObject, _error: *mut NSError| {
+        if value.is_null() {
+            return;
+        }
+        let text: bool = unsafe { msg_send![value, isKindOfClass: objc2::class!(NSString)] };
+        if text {
+            then(unsafe { &*(value as *const NSString) }.to_string());
+        }
+    });
+    run_in_world(mtm, &webview, "mako-title", "document.title", Some(&*done));
+}
+```
+
 ## A page's icon
 
 WebKit on macOS fetches no icon by itself (M5 part 2's T0 probe, on the
@@ -2866,7 +3008,7 @@ impl Icons {
 ```
 
 A kept icon is a file in `kept`, named by its address (`viewer::icon_file`).
-It is read for a trusted page only, and shown at once, a restart
+It is read only for a page that keeps its site data, and shown at once, a restart
 included; the icon is still fetched each time, as the page's images are:
 WebKit's own cache in the trusted store decides by the response's
 headers whether that asks the site again (no clock of ours,
@@ -2957,7 +3099,7 @@ impl Drop for IconWatch {
     }
 }
 
-pub fn watch_icon(view: &WebView, trusted: bool, icons: &Icons, on_icon: impl Fn(Option<Vec<u8>>) + 'static) -> IconWatch {
+pub fn watch_icon(view: &WebView, keeps_site_data: bool, icons: &Icons, on_icon: impl Fn(Option<Vec<u8>>) + 'static) -> IconWatch {
     let webview: Retained<WKWebView> = Retained::into_super(view.webview());
     let fetch: Rc<FetchCell> = Rc::default();
     let shown: RefCell<Option<String>> = RefCell::new(None);
@@ -2990,7 +3132,7 @@ pub fn watch_icon(view: &WebView, trusted: bool, icons: &Icons, on_icon: impl Fn
         }
         let old = pending.borrow_mut().take();
         drop(old);
-        find_icon(&webview, trusted, &icons, &pending, report.clone());
+        find_icon(&webview, keeps_site_data, &icons, &pending, report.clone());
     };
     let observer = UrlObserver::alloc().set_ivars(UrlObserverIvars { webview: webview.clone(), on_change: Box::new(on_change) });
     let observer: Retained<UrlObserver> = unsafe { msg_send![super(observer), init] };
@@ -3013,8 +3155,8 @@ the page's scripts can't reach or change, and chooses the icon's address
 (`viewer::icon_address`: the first icon link, else `/favicon.ico`; a page
 not on the web has none). With no address the page has no icon; a
 script that failed, or whose answer can't be read, is a failure, not no
-icon (`Found`). A trusted
-page's icon kept on disk is shown at once; either way the icon is then
+icon (`Found`). A page that keeps its site data shows the icon kept
+on disk at once; either way the icon is then
 fetched (`IconFetch::start`), and the new fetch takes the old one's place
 in the watch's cell (`replace`), the old one, if any, dropped (and so
 ended) once the cell is no longer borrowed. If the watch is gone by the
@@ -3033,7 +3175,7 @@ struct IconLinks {
 
 fn find_icon(
     webview: &WKWebView,
-    trusted: bool,
+    keeps_site_data: bool,
     icons: &Icons,
     pending: &Rc<FetchCell>,
     report: Rc<dyn Fn(Found)>,
@@ -3052,13 +3194,13 @@ fn find_icon(
         let Some(address) = mako::viewer::icon_address(&found.page, &found.links) else {
             return report(Found::NoIcon);
         };
-        if trusted {
+        if keeps_site_data {
             if let Some(png) = icons.kept_icon(&address) {
                 report(Found::Icon(address.clone(), png));
             }
         }
         let Some(webview) = weak.load() else { return };
-        let fetch = IconFetch::start(&webview, &icons, &found.page, &address, trusted, report.clone(), &pending);
+        let fetch = IconFetch::start(&webview, &icons, &found.page, &address, keeps_site_data, report.clone(), &pending);
         let old = pending.replace(fetch);
         drop(old);
     });
@@ -3076,7 +3218,7 @@ false), the image is checked (`ICON_READ`): one that loaded, the icon;
 one that didn't (blocked, missing, not an image), none, without a
 snapshot. A loaded one is snapshotted (`takeSnapshotWithConfiguration:`,
 the view as drawn), the snapshot turned into PNG bytes (`png_of`), kept
-on disk for a trusted page (as above), and handed over. Either way the
+on disk when the page keeps its site data (as above), and handed over. Either way the
 fetch ends (`finish`): the watch's cell lets it go, and dropping it
 unregisters its observer, stops its load and takes its view out of the
 window (`Drop`). However a fetch goes (finished, replaced by the next
@@ -3112,8 +3254,8 @@ selected or hovered row, whose grey is darker, those parts show the
 pane's ground. The ground is the scheme's at the moment of the snapshot,
 baked into the PNG: an icon fetched in the light scheme keeps the light
 ground after a switch to dark, until its page loads again and the icon
-is fetched again (a kept trusted icon is shown with its old ground until
-then too). The snapshot of a view off the window's edge worked on the
+is fetched again (a kept icon of a page that keeps its site data is shown
+with its old ground until then too). The snapshot of a view off the window's edge worked on the
 Mac (above); its size at the screen's scale and the colour scheme the
 hidden view follows are unchecked.
 
@@ -3132,7 +3274,7 @@ impl IconFetch {
         icons: &Icons,
         page_url: &str,
         address: &str,
-        trusted: bool,
+        keeps_site_data: bool,
         report: Rc<dyn Fn(Found)>,
         pending: &Rc<FetchCell>,
     ) -> Option<IconFetch> {
@@ -3157,7 +3299,7 @@ impl IconFetch {
             if unsafe { view.isLoading() } || done.replace(true) {
                 return;
             }
-            read_icon(&view, id, &icons, &address, trusted, report.clone(), &pending);
+            read_icon(&view, id, &icons, &address, keeps_site_data, report.clone(), &pending);
         };
         let observer = UrlObserver::alloc().set_ivars(UrlObserverIvars { webview: view.clone(), on_change: Box::new(on_change) });
         let observer: Retained<UrlObserver> = unsafe { msg_send![super(observer), init] };
@@ -3202,7 +3344,7 @@ fn icon_document(address: &str) -> String {
 the fetch with what it found (`finish`). Each answer is first checked to
 be its fetch's, the one in the watch's cell (`is_current`): a stale one
 does nothing, not even to the kept file. An image that didn't load is no
-icon, and a trusted page's kept file goes. A script WebKit answered with
+icon, and the kept file of a page that keeps its site data goes. A script WebKit answered with
 an error or with nothing (the hidden view's web process died), a
 snapshot that failed, or one AppKit can't write as PNG, is a failure
 (`Found::Failed`): the kept file stays, and the watch leaves the shown
@@ -3216,7 +3358,7 @@ fn read_icon(
     id: u64,
     icons: &Icons,
     address: &str,
-    trusted: bool,
+    keeps_site_data: bool,
     report: Rc<dyn Fn(Found)>,
     pending: &std::rc::Weak<FetchCell>,
 ) {
@@ -3234,7 +3376,7 @@ fn read_icon(
         match loaded {
             None => return finish(&pending, id, &report, Found::Failed(Some(address.clone()))),
             Some(false) => {
-                if trusted {
+                if keeps_site_data {
                     icons.keep_icon(&address, None);
                 }
                 return finish(&pending, id, &report, Found::NoIcon);
@@ -3248,7 +3390,7 @@ fn read_icon(
             }
             let found = match unsafe { image.as_ref() }.and_then(png_of) {
                 Some(png) => {
-                    if trusted {
+                    if keeps_site_data {
                         icons.keep_icon(&address, Some(png.as_slice()));
                     }
                     Found::Icon(address.clone(), png)
@@ -3906,10 +4048,11 @@ the view would get no front piece, and run on wry's delegates alone.
 fn front_delegates(
     view: &WebView,
     downloads: &Downloads,
-    trusted: bool,
+    keeps_site_data: bool,
     judge: impl Fn(String) -> bool + 'static,
     behind: Behind,
     on_failed: impl Fn(super::LoadFailed) -> bool + 'static,
+    nav: Rc<RefCell<mako::ui::ViewNavigator>>,
 ) {
     let webview: Retained<WKWebView> = Retained::into_super(view.webview());
     let navigation: Option<Retained<AnyObject>> = unsafe { msg_send![&*webview, navigationDelegate] };
@@ -3923,9 +4066,10 @@ fn front_delegates(
         on_close: RefCell::new(None),
         download_next: Cell::new(false),
         judge: Box::new(judge),
-        trusted,
+        keeps_site_data,
         behind,
         on_failed: Box::new(on_failed),
+        nav,
     };
     let front = FrontDelegate::alloc().set_ivars(ivars);
     let front: Retained<FrontDelegate> = unsafe { msg_send![super(front), init] };
@@ -3991,10 +4135,11 @@ the page closes its window, once `on_close` has said, and whether the next
 new window WebKit asks for is a download the user chose from the link menu
 (`download_next`), and how such a download is judged (`judge`, given
 when the front piece is made; both under "Downloading from the link
-menu"), and the view's trust, which never changes in a living view
+menu"), and whether the view keeps its site data (`keeps_site_data`), which never changes in a living view
 (D154), for the sign-in passwords ("The sign-in box"), and what to do when
 the main frame's load fails (`on_failed`, from `build_content`), and how a link opened in the
-background is judged and opened (`behind`, below).
+background is judged and opened (`behind`, below), and the view's
+navigator, told when the page's web process ends (`nav`).
 
 ```rust
 struct FrontDelegateIvars {
@@ -4005,9 +4150,10 @@ struct FrontDelegateIvars {
     on_close: RefCell<Option<Box<dyn Fn()>>>,
     download_next: Cell<bool>,
     judge: Box<dyn Fn(String) -> bool>,
-    trusted: bool,
+    keeps_site_data: bool,
     behind: Behind,
     on_failed: Box<dyn Fn(super::LoadFailed) -> bool>,
+    nav: Rc<RefCell<mako::ui::ViewNavigator>>,
 }
 ```
 
@@ -4146,7 +4292,17 @@ load calls other than the commit are logged for the manual check too
 (`log_load`). The two failures are reported to `on_failed`
 (`report_failure`, "What the engine says of a page's loads"), the first
 as before the commit, the second as after it; WebKit draws no error page
-of its own on macOS, so what `on_failed` answers changes nothing here. The UI delegate's request for a new window is answered
+of its own on macOS, so what `on_failed` answers changes nothing here.
+The web process ending also ends the browser's own load in the view's
+navigator (`ViewNavigator::ended`). Whether a commit is WebKit swapping
+a page for a blank one is decided from what the browser asked and the
+commit, the same on both systems (`ui.md`, "A page swapped for a blank
+one"), with nothing read here. Unchecked on a Mac: that WebKit swaps a
+page on a port it won't load from (`http://localhost:9/`) for
+`about:blank` with no failure, as WebKitGTK does, and so shows the error
+page, rather than failing its load (WebKit's "restricted port" error,
+103 of `WebKitErrorDomain`, which would show the error page as any
+failure of kind `Other` does, with the engine's message). The UI delegate's request for a new window is answered
 here too: when the link menu's Download item asked for it, it becomes a
 download and no window (`download_instead`); otherwise it is passed on to
 wry's UI delegate, which answers it as before (D126). And the menu's
@@ -4289,7 +4445,7 @@ define_class!(
             if !is_sign_in(challenge) {
                 return done.call((NSURLSessionAuthChallengeDisposition::PerformDefaultHandling, std::ptr::null_mut()));
             }
-            let key = sign_in_key(webview, self.ivars().trusted, challenge);
+            let key = sign_in_key(webview, self.ivars().keeps_site_data, challenge);
             if let Some(kept) = key.answer_from_kept(challenge) {
                 return done.call((NSURLSessionAuthChallengeDisposition::UseCredential, Retained::as_ptr(&kept) as *mut NSURLCredential));
             }
@@ -4344,6 +4500,7 @@ define_class!(
         #[unsafe(method(webViewWebContentProcessDidTerminate:))]
         fn process_ended(&self, webview: &WKWebView) {
             end_dialogs_of(webview, Gone::Page);
+            self.ivars().nav.borrow_mut().ended();
             if let Some(wry) = self.navigation_answering(sel!(webViewWebContentProcessDidTerminate:)) {
                 let _: () = unsafe { msg_send![&*wry, webViewWebContentProcessDidTerminate: webview] };
             }
@@ -4708,7 +4865,7 @@ items' are above (D160's option E, iCab's way), taken to be
 to differ or change, nothing is removed and the menu is WebKit's, as
 before. It is removed in all of the browser's own views (any view with
 no front piece: the bar, the pane, the popup, the find bar, the
-settings page, a launcher), not only the bar's: none of them is a page
+Settings window's page, a launcher), not only the bar's: none of them is a page
 of the web, and Mako searches the web from none of its own interface,
 so the item would be the same offer, out of place, wherever its text
 can be selected; the field is only the place it was seen. The system's own items stay, as in Safari's field (Familiarity),
@@ -6220,10 +6377,10 @@ never written anywhere. A protection space is Foundation's own name for
 what a credential is for: the server's protocol, host and port, its
 realm, the sign-in method, and whether it is a proxy
 (`NSURLProtectionSpace`, compared with its own `isEqual:`). Where it may
-be answered is the view's trust (`FrontDelegate`'s `trusted`, which
-never changes in a living view, D154) and, untrusted, its store: the
-view's configuration's website data store (held weakly), an untrusted
-view's own, non-persistent one, which a page it opened is given with the
+be answered is whether the view keeps its site data (`FrontDelegate`'s `keeps_site_data`, which
+never changes in a living view, D154) and, when it keeps nothing, its store: the
+view's configuration's website data store (held weakly), the view's own,
+non-persistent one, which a page it opened is given with the
 configuration WebKit hands for it (unchecked on a Mac: that the pop-up's
 store is the same object).
 
@@ -6266,7 +6423,7 @@ thread_local! {
 }
 ```
 
-`sign_in_key` is a challenge's key in `webview`, of trust `trusted`;
+`sign_in_key` is a challenge's key in `webview`, for a view that keeps its site data or not (`keeps_site_data`);
 `keep` keeps a credential the user gave in a box; `answer_from_kept` is
 the credential the challenge is answered with, if one is kept (`mod.md`'s
 `answer`): a challenge after a failure (WebKit counts them,
@@ -6277,8 +6434,8 @@ store's clear. Whether WebKit's own session copy of a sign-in survives
 the clear on macOS is unchecked.
 
 ```rust
-fn sign_in_key(webview: &WKWebView, trusted: bool, challenge: &NSURLAuthenticationChallenge) -> SignInKey {
-    let holder = if trusted {
+fn sign_in_key(webview: &WKWebView, keeps_site_data: bool, challenge: &NSURLAuthenticationChallenge) -> SignInKey {
+    let holder = if keeps_site_data {
         super::SignInHolder::Trusted
     } else {
         let configuration: Retained<AnyObject> = unsafe { msg_send![webview, configuration] };
@@ -6697,6 +6854,47 @@ impl Termination {
 }
 ```
 
+## The appearance
+
+The appearance the user chose (`ui::Appearance`, M6 T34) is the
+application's `NSAppearance`, which every window inherits, and with it
+each window's title bar, menus and sheets, every WKWebView's
+`prefers-color-scheme`, and the system colours our own drawing uses
+(`NSColor`'s, resolved as each view draws): `NSAppearanceNameAqua` for
+light, `NSAppearanceNameDarkAqua` for dark, and none (nil) for the
+system's, which the application then follows live, as before the
+setting. tao 0.37 sets it so (`Window::set_theme`, whose macOS code sets
+`NSApp.appearance`, public since macOS 10.14; tao's own words: the theme
+"is app-wide and not specific to this window"), so the window passed
+only reaches it. `system_appearance_changed` (tao's `ThemeChanged`,
+which on the Mac comes as a window's effective appearance changes, by
+the system or by this setting) does nothing: an appearance set holds
+over the system's, and with none the application follows the system by
+itself. `appearance_is_dark` is tao's reading of the theme now:
+the one set, or for the system's the application's effective
+appearance as tao read it then.
+
+Unchecked on a Mac (not run here): that each of our pages, the title
+bars and the menus turn at once with no restart, and that "the system's"
+follows a later change of the system's own.
+
+```rust
+pub fn set_appearance(window: &Window, appearance: mako::ui::Appearance) {
+    use tao::window::Theme;
+    window.set_theme(match appearance {
+        mako::ui::Appearance::System => None,
+        mako::ui::Appearance::Light => Some(Theme::Light),
+        mako::ui::Appearance::Dark => Some(Theme::Dark),
+    });
+}
+
+pub fn system_appearance_changed(_window: &Window, _dark: bool, _appearance: mako::ui::Appearance) {}
+
+pub fn appearance_is_dark(window: &Window) -> bool {
+    window.theme() == tao::window::Theme::Dark
+}
+```
+
 ## Waking from sleep
 
 On macOS the system's word that it has woken is the workspace's
@@ -6808,8 +7006,25 @@ though AppKit calls it on the main thread). `show` sets each item's title
 and whether it is enabled, from `ui::Ui::menu_items`, which `main.rs`
 calls after every change: greyed where it doesn't apply to the active
 viewer (D180). A greyed item takes no key: AppKit passes a key whose item
-is disabled on to the window's views, which is how ⌃Tab reaches a
-terminal (`ui::route`; unchecked on a Mac). The Window menu is also
+is disabled on to the window's views.
+
+Next and Previous row have two keys each (`ui::second_key`): the item
+shows its first, ⇧⌘] and ⇧⌘[, and a hidden item after it carries the
+second, ⌃Tab and ⌃⇧Tab, with the same id, so it sends the same command.
+Safari's keyboard shortcuts page gives both keys for its tabs; that its
+Window menu shows ⇧⌘] is the Human's ruling (2026-11-25), unchecked on a
+Mac. AppKit draws no hidden item, but matches its key while
+`allowsKeyEquivalentWhenHidden` is set (macOS 10.13 and later):
+`hide_second_keys` sets it and hides them, after the menu bar is the
+application's, since muda makes the menu bar's own copies of a
+submenu's items only as the submenu is added to it. It finds them by
+their keys: the menu's only items with ⌃ and Tab (`tests/mac_keys.rs`
+checks that every Mac second key is one and no first key is). `show`
+enables each hidden item while its second key is the browser's
+(`MenuItemState::second_key`): greyed while a terminal is active, so ⌃Tab
+goes on to the terminal, while ⇧⌘], whose item stays enabled, changes
+rows from it; a ⌘ key an item takes never reaches the terminal or page
+(above). Unchecked on a Mac. The Window menu is also
 AppKit's windows menu (`set_as_windows_menu_for_nsapp`), so AppKit adds
 its own items (the window list, and Minimize and the rest where it puts
 them, unchecked); Minimize and Zoom are muda's predefined items before
@@ -6830,8 +7045,15 @@ others are (`show`); then a separator and AppKit's own items (above).
 
 `muda` is in `Cargo.toml` for macOS only, with none of its features: its
 one default feature is its GTK backend, for Linux, and its AppKit backend
-is always on, on macOS. Linux has no menu bar: its ☰ menu is a view of
-the browser's own (D180; `main.md`, "The popup").
+is always on, on macOS. Linux has no menu bar: its menu is the bar's ☰
+menu, a view of the browser's own (D180; `main.md`, "The popup"). The
+Mac's bar has the ☰ button too, but its menus are this menu bar's: there
+☰ opens the Settings window, as Settings… here does (`ui::MenuButton`).
+While the Settings window has the keyboard, the menu bar still sends
+its commands to main, which acts on the browser's window, bringing it
+to the front, but for Close row's ⌘W, which closes the Settings window,
+as Safari's ⌘W closes its Settings, and does nothing while its folder
+chooser's sheet is up (`ui::settings_route`; unchecked on a Mac).
 
 The Window and Help menus are made AppKit's windows menu and help menu
 only once the menu bar is the application's (`init_for_nsapp`): muda
@@ -6874,6 +7096,7 @@ greyed item's key going on to the view (step 217).
 pub struct MenuBar {
     _menu: muda::Menu,
     items: Vec<(mako::ui::Command, muda::MenuItem)>,
+    seconds: Vec<(mako::ui::Command, muda::MenuItem)>,
 }
 
 pub fn menu_bar(name: &str, proxy: tao::event_loop::EventLoopProxy<super::AppEvent>) -> MenuBar {
@@ -6883,7 +7106,7 @@ pub fn menu_bar(name: &str, proxy: tao::event_loop::EventLoopProxy<super::AppEve
         .name(Some(name))
         .version(Some(env!("CARGO_PKG_VERSION")))
         .build();
-    let mut items = Vec::new();
+    let (mut items, mut seconds) = (Vec::new(), Vec::new());
     let app = Submenu::with_items(
         name,
         true,
@@ -6891,7 +7114,7 @@ pub fn menu_bar(name: &str, proxy: tao::event_loop::EventLoopProxy<super::AppEve
     )
     .expect("app menu");
     for command in mako::ui::APP_MENU {
-        let item = MenuItem::with_id(command.name(), command.name(), false, accelerator(*command));
+        let item = MenuItem::with_id(command.name(), command.name(), false, mako::ui::chord(System::Mac, *command).map(accelerator));
         app.append(&item).expect("menu item");
         items.push((*command, item));
     }
@@ -6938,9 +7161,14 @@ pub fn menu_bar(name: &str, proxy: tao::event_loop::EventLoopProxy<super::AppEve
             match entry {
                 None => submenu.append(&PredefinedMenuItem::separator()).expect("separator"),
                 Some(command) => {
-                    let item = MenuItem::with_id(command.name(), command.name(), false, accelerator(*command));
+                    let item = MenuItem::with_id(command.name(), command.name(), false, mako::ui::chord(System::Mac, *command).map(accelerator));
                     submenu.append(&item).expect("menu item");
                     items.push((*command, item));
+                    if let Some(key) = mako::ui::second_key(System::Mac, *command) {
+                        let hidden = MenuItem::with_id(command.name(), command.name(), false, Some(accelerator(key)));
+                        submenu.append(&hidden).expect("menu item");
+                        seconds.push((*command, hidden));
+                    }
                 }
             }
         }
@@ -6968,6 +7196,7 @@ pub fn menu_bar(name: &str, proxy: tao::event_loop::EventLoopProxy<super::AppEve
         }
     }));
     menu.init_for_nsapp();
+    hide_second_keys();
     if let Some(windows) = windows {
         windows.set_as_windows_menu_for_nsapp();
     }
@@ -6977,7 +7206,36 @@ pub fn menu_bar(name: &str, proxy: tao::event_loop::EventLoopProxy<super::AppEve
     if let Some(mtm) = MainThreadMarker::new() {
         objc2_app_kit::NSWindow::setAllowsAutomaticWindowTabbing(false, mtm);
     }
-    MenuBar { _menu: menu, items }
+    MenuBar { _menu: menu, items, seconds }
+}
+
+fn hide_second_keys() {
+    use objc2_app_kit::NSEventModifierFlags as F;
+    unsafe {
+        let app: *mut AnyObject = msg_send![objc2::class!(NSApplication), sharedApplication];
+        let bar: *mut AnyObject = msg_send![app, mainMenu];
+        if bar.is_null() {
+            return;
+        }
+        let menus: isize = msg_send![bar, numberOfItems];
+        for m in 0..menus {
+            let top: *mut AnyObject = msg_send![bar, itemAtIndex: m];
+            let menu: *mut AnyObject = msg_send![top, submenu];
+            if menu.is_null() {
+                continue;
+            }
+            let count: isize = msg_send![menu, numberOfItems];
+            for i in 0..count {
+                let item: *mut AnyObject = msg_send![menu, itemAtIndex: i];
+                let key: *mut NSString = msg_send![item, keyEquivalent];
+                let mask: F = msg_send![item, keyEquivalentModifierMask];
+                if !key.is_null() && (*key).to_string() == "\t" && mask.contains(F::Control) {
+                    let _: () = msg_send![item, setHidden: true];
+                    let _: () = msg_send![item, setAllowsKeyEquivalentWhenHidden: true];
+                }
+            }
+        }
+    }
 }
 
 impl MenuBar {
@@ -6991,24 +7249,40 @@ impl MenuBar {
                     item.set_enabled(state.enabled);
                 }
             }
+            if let Some((_, hidden)) = self.seconds.iter().find(|(c, _)| *c == state.command) {
+                if hidden.is_enabled() != state.second_key {
+                    hidden.set_enabled(state.second_key);
+                }
+            }
         }
     }
 }
 ```
 
-`accelerator` is a command's key as muda's accelerator, if it has one
-(every command has one on the Mac but Clear Browsing Data… and Keyboard
-Shortcuts, as in Safari): the UI's chord
-(`ui::chord`, the Mac's), its modifiers as muda's (⌘ is `META`, muda's
-name for it), its key as the physical key that types it on a US layout
-(muda's `Code`; muda gives AppKit the character, so AppKit matches it on
-the user's layout).
+`accelerator` is a key as muda's accelerator: a command's key (every
+command has one on the Mac but Clear Browsing Data… and Keyboard
+Shortcuts, as in Safari; `ui::chord`, the Mac's) or its second key
+(`ui::second_key`). Its modifiers are muda's (⌘ is `META`, muda's name
+for it), its key the physical key that types it on a US layout (muda's
+`Code`; muda gives AppKit the character, so AppKit matches it on the
+user's layout). A key with Shift keeps it as a modifier: ⇧⌘] is
+`BracketRight` with Shift and ⌘, which muda gives AppKit as the key
+equivalent `]` with the ⇧⌘ mask (muda 0.21.2's AppKit backend, read),
+and AppKit draws it as ⇧⌘], as `ui::key_label` writes it. The other way
+AppKit takes it, `}` with ⌘ alone (what ⇧] types on a US layout),
+AppKit draws as ⌘}, and on a layout where `}` isn't ⇧] it would be
+another key. Whether AppKit matches `]` with ⇧⌘ when ⇧] types `}` is
+unchecked on a Mac; if it doesn't, muda's key accelerator
+(`KeyAccelerator`, `}` with ⌘) is the fallback. Every character a Mac
+key uses has its arm here: a missing one would end the browser at
+launch as the menu bar is built, so `tests/mac_keys.rs` reads this
+block on any system and checks it against `ui::chord` and
+`ui::second_key` (M6 T16's review: ⌘D had none).
 
 ```rust
-fn accelerator(command: mako::ui::Command) -> Option<muda::accelerator::Accelerator> {
+fn accelerator(chord: mako::ui::Chord) -> muda::accelerator::Accelerator {
     use mako::ui::Key;
     use muda::accelerator::{Accelerator, Code, Modifiers};
-    let chord = mako::ui::chord(mako::ui::System::Mac, command)?;
     let mut mods = Modifiers::empty();
     for (on, m) in [
         (chord.mods.ctrl, Modifiers::CONTROL),
@@ -7026,6 +7300,8 @@ fn accelerator(command: mako::ui::Command) -> Option<muda::accelerator::Accelera
         Key::Left => Code::ArrowLeft,
         Key::Right => Code::ArrowRight,
         Key::Home => Code::Home,
+        Key::PageUp => Code::PageUp,
+        Key::PageDown => Code::PageDown,
         Key::Char('t') => Code::KeyT,
         Key::Char('l') => Code::KeyL,
         Key::Char('w') => Code::KeyW,
@@ -7035,6 +7311,9 @@ fn accelerator(command: mako::ui::Command) -> Option<muda::accelerator::Accelera
         Key::Char('f') => Code::KeyF,
         Key::Char('g') => Code::KeyG,
         Key::Char('e') => Code::KeyE,
+        Key::Char('d') => Code::KeyD,
+        Key::Char('y') => Code::KeyY,
+        Key::Char('b') => Code::KeyB,
         Key::Char('=') => Code::Equal,
         Key::Char('-') => Code::Minus,
         Key::Char('0') => Code::Digit0,
@@ -7044,6 +7323,6 @@ fn accelerator(command: mako::ui::Command) -> Option<muda::accelerator::Accelera
         Key::Char(',') => Code::Comma,
         Key::Char(other) => unreachable!("no Mac key is {other:?} (ui::chord)"),
     };
-    Some(Accelerator::new(mods, code))
+    Accelerator::new(mods, code)
 }
 ```

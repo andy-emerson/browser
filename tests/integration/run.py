@@ -18,7 +18,9 @@ scenarios outside RUN_ALONE, is one process, as before.
 Exits non-zero if any check fails. Screenshots and crash logs go to the
 run's own artifacts folder, which the run prints: kept (moved to
 /tmp/mako-artifacts/<run>) if a check failed, removed if all passed. Set
-$MAKO_ARTIFACTS to choose the folder; it is then always kept. Callers need no lock: run it as it is, as many
+$MAKO_ARTIFACTS to choose the folder; it is then always kept. Set
+$MAKO_SHOTS_DIR to have the favorites scenario copy its shots of the star
+and the launcher's list there too (off by default). Callers need no lock: run it as it is, as many
 times at once as wanted, alongside builds and `cargo test`.
 
 The browser's test hooks (MAKO_TEST_SCRIPT, MAKO_EXIT_AFTER_MS and the rest) are
@@ -43,8 +45,12 @@ own /etc/hosts holding the test hosts' line (public.test, other.test and a
 long look-alike name, all 127.0.0.1), and its own Xvfb, with its own X
 socket folder.
 
-At launch the browser shows the empty view (D54): nothing is selected and
-nothing runs. So a scenario that needs a terminal makes one first, with the
+Every launch shows the empty view (D54): nothing is selected, and the
+only view running is the launcher's, under the empty id (EMPTY_LAUNCHER:
+the arrangement's `running` is [""]), with nothing loaded; a relaunch on
+a file the browser wrote shows the rows as they were, none selected (the
+Human's rulings of 2026-11-24: relaunch-rows, relaunch-restores), and an
+earlier version-5 file's selection, focus and splits are ignored. So a scenario that needs a terminal makes one first, with the
 bar's `new` (M5 T13) and then the launcher's Terminal button (D118; make_terminal,
 new_terminal), and one that types an address with nothing selected gets a
 new page row (MAKO_START_URL does the same).
@@ -101,6 +107,7 @@ import subprocess
 import urllib.parse
 import sys
 import tempfile
+import textwrap
 import time
 from pathlib import Path
 
@@ -128,6 +135,9 @@ LONG_HOST = "accounts.google.com.signin.v3.challenge.0123456789abcdef0123456789a
 HOSTS_LINE = f"127.0.0.1 public.test other.test {LONG_HOST}\n"
 
 WORK = Path(tempfile.mkdtemp(prefix="mako-it-"))
+# What runs in the empty view (D54 as the Human ruled it on 2026-11-24):
+# the launcher's view alone, under the empty id, which no page has.
+EMPTY_LAUNCHER = [""]
 SERVER_LOG = WORK / "server.log"
 # The run's own copies of what it runs, so a build elsewhere can't change them.
 BIN = WORK / "mako-browser"
@@ -934,7 +944,9 @@ def popup_opens_run(label, opener_url, target_path, report_ok=None, ask=None, no
     its row selected, its page on screen, asked for and its view built with
     no select. With `no_opener`, the page has no opener (browsers cut the
     link for a target=_blank link and for noopener); otherwise whether it
-    has one is the engine's, and only reported."""
+    has one is the engine's, and only reported. No error page shows: the
+    new page's load, at an address, is the page's, not one the browser
+    asked for, so it is never taken for a refused page's swap (T23)."""
     reset_server_log()
     data = popup_rows_data(opener_url)
     seen = {}
@@ -977,6 +989,9 @@ def popup_opens_run(label, opener_url, target_path, report_ok=None, ask=None, no
     check(f"{label}: ... and its view is built",
           bool(page) and any(e["event"] == "entry-opened" and e["detail"]["entry"] == page for e in later),
           [e["detail"] for e in later if e["event"] == "entry-opened"])
+    wrong = [(e["event"], e["detail"]) for e in later if e["event"] in ("blank-swap", "error-page")]
+    check(f"{label}: no error page: the new page's load is the page's, not one the browser asked for (T23)",
+          wrong == [], wrong)
     if no_opener:
         check(f"{label}: the new page has no opener (its link was cut, as browsers do)",
               any(x.startswith("/report/opener-check?") and "opener=0" in x for x in p), p)
@@ -1011,7 +1026,9 @@ def scenario_popup_empty():
     launcher is its own kind, so such a page is never taken for the
     launcher; with it focused, before its first commit, the bar is never
     sent the launcher's state (`emptyPage`, which opens the address field
-    for typing), as the `address` event's `empty` records it.
+    for typing), as the `address` event's `empty` records it. The new
+    page's own about:blank is no swap of a refused page (T23,
+    `refused-port`): no error page shows.
 
     This fails if WebKitGTK starts giving such a page an address (then the
     URL checks fail, and the case is gone), if a born page stops being
@@ -1051,6 +1068,8 @@ def scenario_popup_empty():
               "state, and never as the launcher (its address field isn't opened for typing: emptyPage)",
               bool(sent) and not any(d.get("empty") for d in sent),
               (start, end, [(d.get("url"), d.get("empty")) for d in sent]))
+        wrong = [(e["event"], e["detail"]) for e in ev if e["event"] in ("blank-swap", "error-page")]
+        check(f"{label}: the new page's own about:blank is no swap: no error page (T23)", wrong == [], wrong)
 
 
 def visible_ids():
@@ -1244,13 +1263,21 @@ def scenario_save_failed():
     seen = {}
 
     def drive(st):
+        # The pane is opened before the write is made to fail: opening it
+        # saves too, since the file keeps whether the pane is open (D54 as
+        # the Human changed it on 2026-11-24), and the first failure must be
+        # New's, a bar action, which leaves the pane's notice alone.
         if not (window_id() and bar_ready()):
+            return
+        t = time.time()
+        if not (handled(st, "bar", {"type": "toggle-pane"})
+                and logged(is_event("navigator-saved"), "the pane's opening to be saved", after=t)):
             return
         f.unlink()
         f.mkdir()
         (f / "in-the-way").write_text("x")
         t = time.time()
-        if not (handled(st, "bar", {"type": "toggle-pane"}) and handled(st, "bar", {"type": "new"})):
+        if not handled(st, "bar", {"type": "new"}):
             return
         seen["fail1"] = logged(is_event("navigator-save-failed"), "the first save to fail", after=t)
         seen["pane1"] = logged(lambda e: e["event"] == "pane" and "couldn't be saved" in (e["detail"]["notice"] or ""),
@@ -3285,25 +3312,37 @@ def read_nav(data):
     return parse_nav(f.read_text()) if f.exists() else None
 
 
-# The navigator file's version the browser writes. M5 part 2's T0b (D177,
-# rows of up to three pages) made it 4, a row's pages a list of
-# [[row.page]] tables, in order; before it, UB-P1's version 3 (the
-# launcher's own kind) in version 2's shape, a `left` page and an optional
-# `right` one. D177's text names the new version 3, which UB-P1 had
-# already taken: 4 is the tests' guess, for the Human to confirm. The
-# scenarios' own files are written in version 2 (write_rows), which the
-# browser reads too.
-NAV_VERSION = 4
+# The navigator file's version the browser writes. M6's T1 made it 5: the
+# list as items, each a loose row or a section with its rows, and the
+# selection, the focus and each row's split; version 4 (D177, rows of up to
+# three pages as [[row.page]] tables) and the versions before it are read
+# and converted. The scenarios' own files are written in version 2
+# (write_rows), which the browser reads too.
+NAV_VERSION = 5
+
+
+def nav_row_tables(nav):
+    """A parsed file's row tables, in the list's order: version 5's loose
+    rows and sections' rows, or an older file's [[row]] tables."""
+    if not isinstance(nav, dict):
+        return []
+    if nav.get("version") != NAV_VERSION:
+        return [r for r in nav.get("row", []) if isinstance(r, dict)]
+    out = []
+    for item in nav.get("item", []):
+        if isinstance(item, dict):
+            out += [item] if item.get("kind") == "row" else [r for r in item.get("row", []) if isinstance(r, dict)]
+    return out
 
 
 def nav_rows(nav):
-    """A parsed version-2, -3 or -4 file's rows as (row id, [page, ...]),
+    """A parsed version-2 to -5 file's rows as (row id, [page, ...]),
     first on the left; each page a dict with id, title, url and kind. None
     if `nav` is none of them."""
-    if not nav or nav.get("version") not in (2, 3, NAV_VERSION):
+    if not nav or nav.get("version") not in (2, 3, 4, NAV_VERSION):
         return None
-    if nav.get("version") == NAV_VERSION:
-        return [(r.get("id"), list(r.get("page") or [])) for r in nav.get("row", [])]
+    if nav.get("version") in (4, NAV_VERSION):
+        return [(r.get("id"), list(r.get("page") or [])) for r in nav_row_tables(nav)]
     return [(r.get("id"), [r["left"]] + ([r["right"]] if r.get("right") else [])) for r in nav.get("row", [])]
 
 
@@ -3316,12 +3355,12 @@ def saved_page(r, i):
 
 
 def nav_pages(nav):
-    """Every page in a parsed version-2, -3 or -4 file, in row order, first on the left."""
+    """Every page in a parsed version-2 to -5 file, in row order, first on the left."""
     return [p for _, pages in (nav_rows(nav) or []) for p in pages]
 
 
 def nav_shape(nav):
-    """A version-2, -3 or -4 file's rows as [(row id, [page id, ...])], or None."""
+    """A version-2 to -5 file's rows as [(row id, [page id, ...])], or None."""
     rows = nav_rows(nav)
     return None if rows is None else [(r, [p.get("id") for p in pages]) for r, pages in rows]
 
@@ -3575,6 +3614,9 @@ def scenario_blank_field():
     an address in the same field, and its message arrives: the bar's
     messages reach the browser in the order they are sent, so a message
     for about:blank, if sent, comes before it, with no wait on a time.
+    Neither about:blank, the page's own or the typed, is taken for the
+    engine's swap of a refused page (T23, `refused-port`): no error page
+    shows.
 
     Fails on master: the bar blanks about:blank when the field opens, so
     the field the display showed about:blank in opens empty, and Return
@@ -3614,6 +3656,8 @@ def scenario_blank_field():
     again = out.get("again")
     check(f"{label}: Return on the committed about:blank loads it again, as the user's navigation",
           bool(again) and again["detail"].get("user") is True, again and again["detail"])
+    wrong = [(e["event"], e["detail"]) for e in ev if e["event"] in ("blank-swap", "error-page")]
+    check(f"{label}: a page's own about:blank, and one typed, are no swap: no error page (T23)", wrong == [], wrong)
 
 
 def scenario_attacks():
@@ -3806,9 +3850,11 @@ def step_message(message):
     """A predicate on the Debug form the browser logs (chrome-message or
     pane-message) for the bar or pane step `message`: its type, as the
     variant's name, and each of its fields as `name: value` (strings quoted,
-    the side as its variant)."""
+    an enum field as its variant: `side`, and a section message's `list`)."""
     name = "".join(w.capitalize() for w in message["type"].split("-"))
-    fields = [f"{k}: {json.dumps(v, ensure_ascii=False) if k != 'side' else v.capitalize()}"
+    # Debug prints an enum as its variant (`Open`, `Left`); the step sends the wire name.
+    enums = {"side", "list"}
+    fields = [f"{k}: {v.capitalize() if k in enums else json.dumps(v, ensure_ascii=False)}"
               for k, v in message.items() if k != "type"]
 
     def pred(text):
@@ -4426,7 +4472,7 @@ def scenario_address_after_last_terminal():
                        "the terminal's shell to end")
         if not (wid and ended and bar_ready()
                 and logged(lambda e: e["event"] == "arrange" and e["detail"]["selected"] is None
-                           and e["detail"]["running"] == [], "the empty view", after=ended["t"])):
+                           and e["detail"]["running"] == EMPTY_LAUNCHER, "the empty view", after=ended["t"])):
             return
         seen["typed_at"] = round(time.time() - t0, 1)
         t = time.time()
@@ -4441,20 +4487,20 @@ def scenario_address_after_last_terminal():
                   and "after-last-terminal" in e["detail"]["message"]), None)
     before_typing = ev[:i_nav] if i_nav is not None else ev
     arr = arranges(before_typing)
-    opened = [e["detail"]["entry"] for e in ev if e["event"] == "entry-opened"]
+    opened = [e["detail"]["entry"] for e in ev if e["event"] == "entry-opened" and e["detail"]["entry"]]
     p = paths()
     # Controls: the terminal was opened, its shell really ended and the
     # browser stopped the page; before the typing, the empty view showed
-    # (nothing selected or shown, nothing running); the window was found to
-    # type into.
+    # (nothing selected or shown, only its launcher running, D54); the
+    # window was found to type into.
     check("control (last terminal): the terminal (New, then the Terminal button, D118) opened",
           seen.get("made") is True and opened[:1] == ["e1"], (seen.get("made"), opened))
     check("control (last terminal): its shell ended", i_end is not None,
           [e["event"] for e in ev][:20])
     check("control (last terminal): the page stopped",
           any(e["event"] == "entry-stopped" and e["detail"]["entry"] == "e1" for e in ev), [])
-    check("control (last terminal): the empty view showed before typing (nothing selected, shown or running)",
-          bool(arr) and arr[-1]["selected"] is None and arr[-1]["shown"] == [] and arr[-1]["running"] == [], arr[-1:])
+    check("control (last terminal): the empty view showed before typing (nothing selected or shown, only its launcher running)",
+          bool(arr) and arr[-1]["selected"] is None and arr[-1]["shown"] == [] and arr[-1]["running"] == EMPTY_LAUNCHER, arr[-1:])
     check("control (last terminal): the window was found and typed into", seen["wid"] is not None, seen)
     # Claim: the address field works after the last terminal closed.
     check("after the last terminal closes, the typed address reaches the browser", i_nav is not None,
@@ -4808,8 +4854,8 @@ def scenario_pane_and_navigator():
           not any(o["kind"] == "page" for o in opened)
           and not any(p.get("kind") == "page" for p in nav_pages(nav)), (opened, nav))
     arr = arranges(ev)
-    check("closing the only terminal shows the empty view (nothing selected, shown or running)",
-          arr and arr[-1]["selected"] is None and arr[-1]["shown"] == [] and arr[-1]["running"] == [], arr[-1:])
+    check("closing the only terminal shows the empty view (nothing selected or shown, only its launcher running)",
+          arr and arr[-1]["selected"] is None and arr[-1]["shown"] == [] and arr[-1]["running"] == EMPTY_LAUNCHER, arr[-1:])
     check("closing the only terminal leaves no rows", nav_shape(nav) == [], nav)
     exited = [e for e in ev if e["event"] == "shell-exited"]
     stale = [e["detail"]["key"] for e in ev if e["event"] == "stale-event"]
@@ -4840,15 +4886,16 @@ def latest_log(before):
 
 
 def scenario_navigator_writes():
-    """navigator.toml (version 4: rows of up to three pages, D177) is written when its text changes, and
-    only then: after each structural action (a page moved into a row, a
-    page moved out of it into a new row, a row moved, a page closed; the
-    first two were pairing and unpairing before D179) the
-    file holds the rows as they now are; selecting rows and clicking views,
-    which change only the selection and the focus, don't rewrite it; exit
-    with nothing pending doesn't either (that quitting writes what is
-    pending is page-changes'). Observed from outside, by the file's stat
-    and text."""
+    """navigator.toml (version 5: the rows and sections, the pane and the
+    window, M6) is written when its text changes, and only then: after
+    each structural action (a page moved into a row, a page moved out of
+    it into a new row, a row moved, a page closed; the first two were
+    pairing and unpairing before D179) the file holds the rows as they now
+    are; selecting rows and clicking views, which change the selection and
+    the focus, don't rewrite it, since neither is saved (D54 as the Human
+    ruled it on 2026-11-24: nothing records where the user was); exit with nothing pending doesn't (that quitting writes
+    what is pending is page-changes'). Observed from outside, by the
+    file's stat and text."""
     data = WORK / f"writes-{time.time_ns()}"
     f = data / "navigator.toml"
     states = FileStates(f)  # (wall time, stat, text) while the browser runs
@@ -4862,8 +4909,8 @@ def scenario_navigator_writes():
         # (watch_on): what the checks observe is that nothing is written in
         # them, and only a clock makes a span of quiet. After the selects,
         # real clicks on the right view of the selected pair, then (once it
-        # has the focus) its left view, which move the focus (D38) and
-        # change nothing in the file.
+        # has the focus) its left view, which move the focus (D38), which
+        # the file doesn't hold.
         states.start()
         wid = window_id()
         if not wid:
@@ -4958,9 +5005,15 @@ def scenario_navigator_writes():
           [p for t, p in clicks if clicked and t >= clicked["right"]][:2] == ["e3", "e1"], (clicks, clicked))
     check("writes: control: the clicks moved the focus (to e3, then to e1)", focus[:2] == ["e3", "e1"], focus)
 
-    # The claim, quiet part: selects and clicks don't rewrite the file.
+    # The claim: selects and clicks don't rewrite the file, which holds
+    # no selection or focus (D54).
     n = changes(t_select, t_unpair) if ok else None
-    check("selecting rows and clicking views doesn't rewrite navigator.toml", n == 0, f"{n} rewrites")
+    check("selecting rows and clicking views doesn't rewrite navigator.toml (D54)", n == 0, f"{n} rewrites")
+    texts = [x for tt, _, x in polls if ok and tt < t_unpair]
+    at_unpair = parse_nav(texts[-1]) if texts else None
+    check("after the selects and clicks, the file holds no selection or focus",
+          at_unpair is not None and "selected" not in at_unpair and "focused" not in at_unpair,
+          at_unpair and sorted(at_unpair))
     # The claim, structural part: each action rewrites the file, which then
     # holds the version the browser writes, with the rows as they now are.
     for label, t, want in [
@@ -5241,14 +5294,41 @@ def notice_pixel_run(label, point, trigger, notice_seen, action, hold, setup=(),
 # middle, x 1096) starts at x 1090, so x 1086 at the bar's middle is on
 # the grey, clear of the glyph. The terminal's notice ends 12 px from the
 # content view's right and bottom.
-BAR_NOTICE_POINT = (1086 - 38, 22)  # M5 part 2 T9a: the ☰ button (34 px and a 4 px gap) after Downloads
-# The first row in the open pane, as the pane is laid out today: the pane
-# starts below the bar (44 px); the list's padding takes 8 px, and a row is
-# at least 44 px tall, with 2 px below it (pane.html), so y 72 is inside the
-# first row and y 112 inside the second. T10 redraws the pane and may move
-# it. M5 T13: the pane's buttons (53 px, New alone) are gone, so the rows
-# start 53 px higher.
-PANE_FIRST_ENTRY = ("100", "72")
+# M5 part 2 T9a: the ☰ button (34 px and a 4 px gap) after Downloads. M6
+# T8 (D198) put a Settings button there too, and M6 T20 took it off the
+# bar (the Human, 2026-11-24: the ☰ menu's Settings… is the way to the
+# settings, on both systems). So the icon is at x 1045 to 1071, and the
+# point 3 px inside its left edge.
+BAR_NOTICE_POINT = (1086 - 38, 22)
+# The rows in the open pane, as the pane lays them out: the pane starts
+# below the bar (44 px); above the list are the tabs (M6 T36: #tabs's
+# margin and padding and its buttons' height), then the list's own top
+# padding, and each row is at least 44 px tall with 2 px below it. Each
+# is read from pane.html's own rules (pane_css), so a change to the
+# pane's layout moves the points with it; the sidebar-tabs scenario checks
+# that pane_entry(0) is inside the first row as drawn.
+def pane_css(selector, prop):
+    """The px numbers of `prop` in pane.html's rule for `selector` (its
+    first rule beginning a line), in order."""
+    text = (ROOT / "assets/chrome/pane.html").read_text()
+    m = re.search(r"^" + re.escape(selector) + r" \{([^}]*)\}", text, re.M)
+    v = m and re.search(r"(?:^|[;{\s])" + re.escape(prop) + r":\s*([^;]+);", m.group(1))
+    if not v:
+        raise RuntimeError(f"pane.html has no {prop} for {selector}")
+    return [int(x) for x in re.findall(r"(\d+)px", v.group(1))]
+
+
+def pane_entry(n):
+    """A point (x, y), in the window, inside the open pane's n-th row (0
+    the first), the list unscrolled and drawn under the tabs."""
+    margin = pane_css("#tabs", "margin")
+    tabs = margin[0] + 2 * pane_css("#tabs", "padding")[0] + pane_css("#tabs button", "height")[0] + margin[-1]
+    row = pane_css(".row", "min-height")[0] + pane_css(".row", "margin-bottom")[0]
+    top = 44 + tabs + pane_css("#list", "padding")[0]
+    return (100, top + n * row + pane_css(".row", "min-height")[0] // 2)
+
+
+PANE_FIRST_ENTRY = tuple(str(c) for c in pane_entry(0))
 TERMINAL_NOTICE_POINT = (1184, 784)
 # The terminal page's test hook (assets/terminal/test-hooks.js) reports its
 # notice coming on screen as {"type":"test-notice"}, logged as ipc-dropped.
@@ -5332,29 +5412,31 @@ def scenario_notices():
     # bar. The click's position assumes today's pane layout
     # (PANE_FIRST_ENTRY); T10 redraws the pane.
     def click_pane_entry(wid):
-        # The browser tells the bar to hide its notice before it applies the
-        # pane's select, then sends the bar its state: once the bar's page
-        # has run that state (bar_ran) it has run the hiding too. The select
-        # also rearranges the window, which redraws it whole (reported as
-        # two rectangles, the bar's 1200 x 44 and the rest), and that frame
-        # may hold the bar's old picture, still showing the notice; the
-        # bar's new picture then follows as a drawing of the bar alone, or
-        # it is already in the whole window's frame and no drawing of the
-        # bar follows. Both come about 0.1 s after the click, often before
-        # the harness has read bar_ran from the log. So no drawing's shape
-        # or order says which one hid it (B45): the screen at the notice's
-        # point is read once the bar has run its state, and again at each
-        # drawing reported, until it no longer shows the notice. When that
-        # was seen is kept (`cleared`): within 1 s of bar_ran, so a notice
+        # The browser tells the bar to hide its notice as it handles any
+        # message of the pane's (`main.md`, "Messages from the pane"), here
+        # the click's select. That select may send the bar no state: the
+        # row clicked (e2, its page e1 focused) is selected already once
+        # the second terminal's row has closed, so the press sends nothing
+        # and the release's select changes nothing (S3: it gives e1 the
+        # keyboard and answers the pane, and no more). So the wait is
+        # anchored on Rust's handling of the select (its pane-message),
+        # when the hiding is sent. The select also rearranges the window,
+        # which redraws it whole (reported as two rectangles, the bar's
+        # 1200 x 44 and the rest), and that frame may hold the bar's old
+        # picture, still showing the notice; the bar's new picture then
+        # follows as a drawing of the bar alone, or it is already in the
+        # whole window's frame. So no drawing's shape or order says which
+        # one hid it (B45): the screen at the notice's point is read once
+        # the select is handled, and again at each drawing reported, until
+        # it no longer shows the notice. When that was seen is kept
+        # (`cleared`): within 1 s of the select's handling, so a notice
         # hidden later by something else (a timer) fails.
         notice = [css_colour("chrome/index.html", "--notice-bg")]
         t = time.time()
         xdo("mousemove", "--window", wid, *PANE_FIRST_ENTRY, "click", "1")
         sel = logged(is_pane_msg("Select"), "the pane's select", after=t)
-        sent = sel and logged(lambda e: e["event"] == "address", "the bar's state after the select", after=sel["t"])
-        ran = sent and bar_ran(sent)
-        if ran:
-            cleared["ran"] = ran["t"]
+        if sel:
+            cleared["ran"] = sel["t"]
 
             def gone(v):
                 if v is not None and v != notice:
@@ -5381,7 +5463,7 @@ def scenario_notices():
           any('"e2"' in m for m in selects), selects)
     check("bar notice, pane click: control: nothing reached the bar after the notice", bar_msgs == [], bar_msgs)
     gap = cleared.get("at") and cleared.get("ran") and cleared["at"] - cleared["ran"]
-    check("bar notice, pane click: the notice was seen gone within 1 s of the bar running the select's state",
+    check("bar notice, pane click: the notice was seen gone within 1 s of Rust handling the click's select",
           isinstance(gap, float) and gap < 1.0, cleared)
     check_run("bar (a shell's error end), cleared from the pane", pane, 4.0)
 
@@ -5443,9 +5525,12 @@ def scenario_refusal_pages():
     the page as it was (not reloaded), and nothing of the refusal is saved.
     A navigator with one row, e2 (e1, /bright):
 
-    1. With nothing selected (the empty view, D54), "hello" (not an
-       address): the error page fills the content area; no row is made;
-       Back leaves it, to the empty view.
+    1. With nothing selected (the empty view, D54, which shows the
+       launcher), "hello" (not an address): the error page fills the
+       content area, over the launcher; no row is made; Back leaves it,
+       to the empty view, its launcher drawn again. The launcher's ground
+       is the error page's grey, so the screen is read at the middle of
+       its Terminal card's dark face.
     2. e2 selected, e1 showing /bright, then in turn: "hello", a typed
        `javascript:` URL, a public `http://` address, and (round 2) text
        holding a right-to-left override (U+202E), which the field and the
@@ -5454,7 +5539,10 @@ def scenario_refusal_pages():
        from the page's text), e1's own view still running under it, the
        field holding the refused address with `refused` and no notice
        until Back, the saved file unchanged while it shows; Back shows
-       /bright again with no load of e1.
+       /bright again with no load of e1. While it shows, e1's pill names
+       the refused address's host, or the address whole when it has none,
+       and the error page's heading, with no icon (M6 T27); after Back it
+       is e1's own again ("bright", localhost).
     Then the run quits (saving): the file holds e2 (e1, /bright) only.
 
     Fails on the code before T9: no error page is shown (error-page is
@@ -5472,10 +5560,20 @@ def scenario_refusal_pages():
              # on the page; the rest as typed.
              ("typed text with a right-to-left override", "abc\u202edef.moc", "abc%E2%80%AEdef.moc",
               "This isn't an address", NOT_AN_ADDRESS_SENTENCE)]
+    # e1's pill over each one's error page (M6 T27): the host, or with
+    # none the address as the error page shows it.
+    pill_titles = {"a typed non-address": "hello", "a typed javascript: URL": "javascript:alert(1)",
+                   "a typed public http:// address": "public.test",
+                   "typed text with a right-to-left override": "abc%E2%80%AEdef.moc"}
     seen = {"cases": {}}
 
     error_bg = css_colour("error/error.html", "--bg")
     white = "rgb(255,255,255)"
+    # The empty view shows the launcher (D54 as the Human ruled it on
+    # 2026-11-24), whose ground is the error page's own grey, so the two
+    # are told apart where the launcher draws something else: the middle
+    # of its Terminal card's face, the terminal's dark ground.
+    screen_bg = css_colour("launcher/launcher.html", "--screen")
 
     def drive(st):
         wid = window_id()
@@ -5486,15 +5584,26 @@ def scenario_refusal_pages():
             # The screen at ERROR_POINT, once it shows what `ok` says.
             return shows(lambda: window_pixels(wid, [ERROR_POINT]), ok, what)
 
-        # 1. The empty view.
+        # 1. The empty view, its launcher drawn first.
+        items = terminal_button(st, "the empty view's launcher")
+        card = (ui_shown(items, LAUNCHER_TERMINAL) or [{}])[0].get("rect") if items else None
+        face = (int(card[0] + card[2] / 2), int(card[1] + card[2] * 10 / 32)) if isinstance(card, list) else None
+        seen["face"] = face
+
+        def at_face(ok, what):
+            return shows(lambda: window_pixels(wid, [face]), ok, what) if face else None
+
+        seen["launcher"] = at_face(lambda v: v == [screen_bg], "the empty view's launcher drawn (its Terminal card)")
         r = refusal_run(st, "", "hello", "the empty view")
         seen["empty"] = {"t": r[0], "shown": r[1], "read": r[2], "held": r[3]}
         seen["empty"]["drawn"] = on_screen(lambda v: v == [error_bg], "the empty view's error page drawn")
+        seen["empty"]["covered"] = at_face(lambda v: v is not None and v != [screen_bg],
+                                           "the launcher's card covered by the error page")
         screenshot("t9-error-empty-view")
         tb, gone = back_from_refusal(st, "", "the empty view")
         seen["empty"].update(back=tb, gone=gone)
-        seen["empty"]["undrawn"] = on_screen(lambda v: v is not None and v != [error_bg],
-                                             "the empty view drawn again without the error page")
+        seen["empty"]["undrawn"] = at_face(lambda v: v == [screen_bg],
+                                           "the empty view's launcher drawn again without the error page")
         after = gone and logged(lambda e: e["event"] == "address" and e["detail"].get("refused") is False,
                                 "the bar's state after Back from the empty view's error page", after=gone["t"])
         seen["empty"]["after"] = after
@@ -5546,8 +5655,12 @@ def scenario_refusal_pages():
     held = between(sh and sh["t"], gone and gone["t"], lambda e: e["event"] == "address")
     check(f"{label}, empty view: the field holds the typed text throughout, with no notice",
           bool(held) and all(field_holds("hello")(e) for e in held), [e["detail"] for e in held])
-    check(f"{label}, empty view: on screen, the error page is drawn, and gone after Back",
-          em.get("drawn") == [error_bg] and em.get("undrawn") not in (None, [error_bg]), (em.get("drawn"), em.get("undrawn")))
+    check(f"{label}, empty view: control: before the refusal the empty view's launcher is drawn (its Terminal card's "
+          "dark face)", seen.get("launcher") == [screen_bg], (seen.get("face"), seen.get("launcher")))
+    check(f"{label}, empty view: on screen, the error page is drawn over the launcher, and gone after Back, the "
+          "launcher drawn again",
+          em.get("drawn") == [error_bg] and em.get("covered") not in (None, [screen_bg]) and em.get("undrawn") == [screen_bg],
+          (em.get("drawn"), em.get("covered"), em.get("undrawn")))
     rows = [e["detail"]["rows"] for e in between(em.get("t"), em.get("back"), lambda e: e["event"] == "pane")]
     check(f"{label}, empty view: the navigator still holds its one row (none made for the refusal)",
           all(len(r) == 1 for r in rows), rows[-1:])
@@ -5589,6 +5702,13 @@ def scenario_refusal_pages():
                         and e["detail"].get("entry") == "e1")
         check(f"{name}: Back leaves it and shows e1 as it was ({T9_PAGE}, no load, not stopped or rebuilt)",
               bool(gone) and bool(c.get("after")) and loads == [], [(e["event"], e["detail"]) for e in loads])
+        pill = (pill_titles[case_label], heading, "")
+        over = pane_pills(ev, sh and sh["t"], gone and gone["t"], "e1")
+        check(f"{name}: while it shows, e1's pill reads {pill[:2]}, with no icon",
+              bool(over) and all(p == pill for p in over), over)
+        back = pane_pills(ev, gone and gone["t"], None, "e1")
+        check(f"{name}: after Back, e1's pill is its own again (bright, localhost)",
+              bool(back) and back[0][:2] == ("bright", "localhost"), back[:1])
     check(f"{label}: control: e1's view was built once, at its row's selection", len(first_open) == 1,
           [e["detail"] for e in first_open])
     refused = [a for _, _, a, _, _ in cases] + ["hello", "\u202e"]
@@ -5602,21 +5722,24 @@ def scenario_refusal_pages():
 
 
 def notice_icon(ev, label):
-    """The notice icon (button#notice), the panel (section#notice-panel)
-    and the panel's text (p#notice-text) in the bar-rects answer `label`:
-    {name: item}."""
+    """The notice icon (button#notice), the panel (section#notice-panel),
+    the panel's text (p#notice-text) and the field (closed or open) in the
+    bar-rects answer `label`: {name: item}."""
     for e in ev:
         if e["event"] == "bar-rects" and e["detail"]["label"] == label:
             return {i.get("mako"): i for i in e["detail"]["items"] if isinstance(i, dict)
-                    and i.get("mako") in ("button#notice", "section#notice-panel", "p#notice-text", BAR_FIELD)}
+                    and i.get("mako") in ("button#notice", "section#notice-panel", "p#notice-text", BAR_FIELD, "input#input")}
     return {}
 
 
 def icon_at_field_end(items):
     """Whether the visible notice icon lies inside the address field, at its
     right end (its right edge within 12 px of the field's, wholly in the
-    field's right quarter)."""
-    icon, field = items.get("button#notice", {}), items.get(BAR_FIELD, {})
+    field's right quarter). The field is its display, or its input while
+    open, as it is in the empty view, which shows the launcher (D54)."""
+    open_field = items.get("input#input", {})
+    icon = items.get("button#notice", {})
+    field = open_field if open_field.get("visible") is True else items.get(BAR_FIELD, {})
     i, f = icon.get("rect"), field.get("rect")
     if not (icon.get("visible") is True and isinstance(i, list) and isinstance(f, list)):
         return False
@@ -5847,8 +5970,11 @@ def scenario_notice_keyboard():
     for k, (key, _) in enumerate(want):
         items = [e for e in ev if e["event"] == "bar-rects" and e["detail"]["label"] == f"kb move {k}"]
         its = items[0]["detail"]["items"] if items else []
+        # The field is div#display, or input#input while open, as it is
+        # in the empty view, which shows the launcher (D54).
         focused = next((i.get("mako") for i in its if i.get("focused") and i.get("mako") in
-                        ("div#display", "button#shield", "button#notice")), None)
+                        ("div#display", "input#input", "button#shield", "button#notice")), None)
+        focused = "div#display" if focused == "input#input" else focused
         got.append((key, focused, bar_item(ev, f"kb move {k}", "button#notice").get("disabled")))
     check(f"{label}: round 3: the focus moves field, icon, shield (Tab from the icon to the shield, Shift+Tab back to "
           "the icon and the field, Tab forward again), and Super alone keeps it on the icon",
@@ -6064,7 +6190,8 @@ def scenario_user_navigation_saves():
     ok = bool(t_typed and t_commit2 and t_new and t_commit2 + 2.0 < t_new)
     check("user nav: control: the typed address committed on the shown page, 2 s before the next action",
           ok and "/commit-second" in paths(), (t_typed, t_commit2, t_new))
-    opened_before_new = [e["detail"]["entry"] for e in ev if e["event"] == "entry-opened"
+    # The empty view's launcher at launch (entry "", D54) is no page.
+    opened_before_new = [e["detail"]["entry"] for e in ev if e["event"] == "entry-opened" and e["detail"]["entry"]
                          and t_new is not None and e["t"] < t_new]
     check("user nav: control: the typed address made no new page (it loaded in e1)",
           opened_before_new == ["e1"], opened_before_new)
@@ -7280,7 +7407,8 @@ def terminal_ready_address_field():
 
 def scenario_keys_terminal():
     """M5 part 2 T4 (D166): the terminal gets every key while it holds the
-    keyboard, the browser's reserved ones included. Ctrl+W deletes a word
+    keyboard, the browser's reserved ones included, but the way out
+    (Ctrl+Page Down and Up, G33: keys-way-out). Ctrl+W deletes a word
     in the shell (bash): "echo abc def", Ctrl+W, "X" prints "abc X". Then
     each of the browser's keys pressed in the terminal reaches it (its
     page sends the shell their bytes, logged as terminal-input, where
@@ -7337,6 +7465,123 @@ def scenario_keys_terminal():
           a is not None and not moved and not opened and not panes and not lists, (moved, opened, panes, len(lists)))
     check("keys in the terminal: the terminal still has the keyboard after them (a command typed runs)",
           "done-2" in (seen.get("done") or "").replace("echo done-$((1+1))", ""), (seen.get("done") or "")[-200:])
+
+
+def scenario_keys_way_out():
+    """M6 T7 (G33): Ctrl+Page Down is Next row and Ctrl+Page Up Previous
+    row from anywhere on Linux, a terminal included, and the view holding
+    the keyboard never gets them. Row e2 is page P, which takes every key
+    it sees; row e4 a terminal (bash). Each step's control shows first
+    that the view the key is pressed in holds the keyboard:
+
+    - in the terminal (typed text shows; Ctrl+Tab reaches it, logged as
+      its input, and is no command): Ctrl+Page Down is Next row, to P;
+    - in P (it reports Ctrl+R, which it takes): Ctrl+Page Up is Previous
+      row, back to the terminal; P never reports Page Up or Page Down;
+    - in the terminal again (Ctrl+Tab reaches it): Ctrl+Page Up is
+      Previous row, wrapping round to P;
+    - in the launcher made by Ctrl+T from P: Ctrl+Page Down is Next row,
+      wrapping round to P, and Ctrl+Page Up from P Previous row, back to
+      the launcher.
+
+    The terminal logs no input from the press of a way-out key until the
+    next press, or a second after the last (xterm.js sends Ctrl+Page Down's bytes, ESC [6;5~,
+    when it has the key). Fails on the code before T7: no command, and
+    the terminal takes both keys."""
+    reset_server_log()
+    data = WORK / f"keys-way-out-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", KEYS_P, "page"), None), ("e4", ("e3", "", "terminal"), None)])
+    seen = {"marks": {}, "out": []}
+
+    def arranged(pred, what, after):
+        return logged(lambda e: e["event"] == "arrange" and pred(e["detail"]), what, after=after)
+
+    def shows(row, page, what, after):
+        return arranged(lambda a: a["selected"] == row and a["focus"] == page, what, after)
+
+    def terminal_has_keys(label):
+        t = time.time()
+        seen["marks"][label] = t
+        xdo("key", "ctrl+Tab")
+        got = logged(is_event("terminal-input", entry="e3"), f"Ctrl+Tab to reach the terminal ({label})", after=t)
+        watch_on(t, 0.5)  # Ctrl+Tab's command, if it were one, logged by then
+        seen[label] = bool(got) and not [e for e in events(CURRENT["log"]) if e["event"] == "command" and e["t"] >= t]
+        return seen[label]
+
+    def way_out(label, keys, command):
+        t = time.time()
+        seen["marks"][label] = t
+        xdo("key", keys)
+        seen["out"].append(t)
+        return logged(is_command(command), f"{command} from {label}", after=t) and t
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(is_event("terminal-ready", entry="e3"), "the terminal ready")):
+            return
+        t = time.time()
+        xdo("mousemove", "--window", wid, "600", "450", "click", "1")
+        xdo("type", "--delay", "40", "echo zq9")  # --delay: input pacing, not a wait
+        if "echo zq9" not in (screen_until(st, lambda s: "echo zq9" in s, "the typed text in the terminal") or ""):
+            return
+        if not terminal_has_keys("terminal first"):
+            return
+        t = way_out("the terminal", "ctrl+Page_Down", "next-row")
+        seen["terminal_next"] = bool(t and shows("e2", "e1", "P shown", t))
+        if not (seen["terminal_next"] and logged(loaded("e1"), "P to load")):
+            return
+        t = time.time()
+        seen["marks"]["P ctrl+r"] = t
+        xdo("key", "ctrl+r")
+        seen["p_has_keys"] = bool(keys_reported("P", ["r"], t))
+        t = way_out("P", "ctrl+Page_Up", "previous-row")
+        seen["page_previous"] = bool(t and shows("e4", "e3", "the terminal shown", t))
+        if not (seen["page_previous"] and terminal_has_keys("terminal again")):
+            return
+        t = way_out("the terminal again", "ctrl+Page_Up", "previous-row")
+        seen["terminal_previous"] = bool(t and shows("e2", "e1", "P shown, wrapping round", t))
+        if not seen["terminal_previous"]:
+            return
+        t = time.time()
+        xdo("key", "ctrl+t")
+        made = logged(is_command("new-row"), "New row", after=t) and \
+            logged(lambda e: e["event"] == "entry-opened" and e["detail"]["kind"] == "launcher", "the launcher", after=t)
+        launcher = made and made["detail"]["entry"]
+        shown = launcher and arranged(lambda a: a["shown"] == [launcher] and a["focus"] == launcher, "the launcher shown", t)
+        if not (shown and logged(is_event("launcher-ready", entry=launcher), "the launcher ready", after=t)):
+            return
+        row = shown["detail"]["selected"]
+        t = way_out("the launcher", "ctrl+Page_Down", "next-row")
+        seen["launcher_next"] = bool(t and shows("e2", "e1", "P shown from the launcher, wrapping round", t))
+        if not seen["launcher_next"]:
+            return
+        t = way_out("P to the launcher", "ctrl+Page_Up", "previous-row")
+        seen["launcher_previous"] = bool(t and shows(row, launcher, "the launcher shown again", t))
+        watch_on(seen["out"][-1], 1.0)  # the last press's terminal input, if any, logged by then
+        seen["end"] = time.time()
+
+    log = steps_run(None, with_setup([("pane", {"type": "select", "row": "e4"})], drive), data_dir=data,
+                    extra={"MAKO_TEST_SHELL": BASH})
+    ev = events(log)
+    label = "keys, the way out"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen["marks"]))
+    check(f"{label}: control: the terminal had the keyboard, Ctrl+Tab its own (its input, no command), both times",
+          seen.get("terminal first") and seen.get("terminal again"), seen)
+    check(f"{label}: Ctrl+Page Down in a terminal is Next row", seen.get("terminal_next"), seen)
+    check(f"{label}: control: page P had the keyboard (it reported Ctrl+R)", seen.get("p_has_keys"), seen)
+    check(f"{label}: Ctrl+Page Up in a page that takes every key is Previous row", seen.get("page_previous"), seen)
+    check(f"{label}: Ctrl+Page Up in a terminal is Previous row", seen.get("terminal_previous"), seen)
+    check(f"{label}: in the launcher, Ctrl+Page Down is Next row, and Ctrl+Page Up back to it Previous row",
+          seen.get("launcher_next") and seen.get("launcher_previous"), seen)
+    presses = sorted(seen["marks"].values())
+    spans = [(t, min([p for p in presses if p > t] + [t + 1.0])) for t in seen["out"]]
+    inputs = [e["t"] for e in ev if e["event"] == "terminal-input" and e["detail"].get("entry") == "e3"
+              and any(a <= e["t"] < b for a, b in spans)]
+    check(f"{label}: the terminal never got a way-out key (no input logged from one until the next press)",
+          seen.get("end") is not None and not inputs, inputs)
+    p_keys = key_reports(server_log(), "P", min(seen["marks"].values(), default=None), seen.get("end"))
+    check(f"{label}: page P never saw Page Up or Page Down", seen.get("end") is not None
+          and not {"PageUp", "PageDown"} & set(p_keys), p_keys)
 
 
 BEHIND = "http://localhost:8080/behind"
@@ -7754,6 +7999,261 @@ def scenario_find():
     check("find: in the launcher, Ctrl+F opens no find bar",
           a is not None and not [e for e in later if e["event"] == "find" and e["detail"]["open"]]
           and not [e for e in later if e["event"] == "arrange" and e["detail"].get("find")], [e["event"] for e in later][:12])
+
+
+def scenario_find_field():
+    """M6 T31: the find bar's field is the user's while they type. Each
+    change of the field is sent as a search, and the state the browser
+    sends back for it can come after the next key has changed the field:
+    on a busy machine "apple" was found as "aple", a late "ap" having put
+    the field back (seen in `find` with CPU load). Here the browser's text
+    is put behind the field's at once, by a search of "ap" sent as if from
+    the bar's page (the `find` step) once "apple" is typed; once the
+    browser has sent the bar its state for "ap" (the engine's answer, after
+    it), a letter typed is added to the field as the user has it: the bar
+    asks for "apples", never "aps"."""
+    reset_server_log()
+    data = WORK / f"find-field-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", FIND_A, "page"), None)])
+    seen = {}
+
+    def searches(after):
+        return [e["detail"]["message"] for e in events(CURRENT["log"])
+                if e["event"] == "find-message" and e["t"] >= after and e["detail"]["message"].startswith("Search")]
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(loaded("e1"), "the page to load")):
+            return
+        t = time.time()
+        xdo("mousemove", "--window", wid, *map(str, IN_PAGE), "click", "1")
+        if not logged(is_event("view-clicked", page="e1"), "the click on the page", after=t):
+            return
+        t = time.time()
+        xdo("key", "ctrl+f")
+        if not (logged(is_event("find-focus"), "the find bar given the keyboard", after=t)
+                and logged(lambda e: e["event"] == "find-message" and e["detail"]["message"] == "Ready", "the find bar ready")):
+            return
+        t = time.time()
+        xdo("type", "--delay", "60", "apple")  # --delay: input pacing, not a wait
+        seen["typed"] = bool(find_says("apple", "3 matches", t))
+        if not seen["typed"]:
+            return
+        t = st.send("find", {"type": "search", "text": "ap"})
+        seen["behind"] = bool(find_says("ap", "3 matches", t))
+        if not seen["behind"]:
+            return
+        t = time.time()
+        xdo("type", "--delay", "60", "s")  # --delay: input pacing, not a wait
+        seen["after"] = bool(logged(lambda e: e["event"] == "find-message" and e["detail"]["message"].startswith("Search"),
+                                    "the field's next search", after=t))
+        seen["searches"] = searches(t)
+        seen["end"] = True
+
+    steps_run(None, with_setup([("pane", {"type": "select", "row": "e2"})], drive), data_dir=data)
+    check("find-field: control: every step was reached (\"apple\" found, then the browser's text put behind)",
+          seen.get("end") is True, seen)
+    check("find-field: a state sent for an older text leaves the field as typed: the next letter asks for \"apples\"",
+          seen.get("searches") == ['Search { text: "apples" }'], seen.get("searches"))
+
+
+def scenario_find_late_key():
+    """M6 T31: a key answered late by the page it went to, once the
+    keyboard has moved on, doesn't cost that view its next key. WebKitGTK
+    gives a key its page didn't take to GTK again, to whatever has the
+    focus then, and the view it came from lets its own next key go by
+    (wrapper/linux.md, "The keys"). Seen in `find` under CPU load: Ctrl+J
+    in the find bar opened the downloads panel before the bar's page had
+    answered the Ctrl, and once the panel closed, the Escape for the find
+    bar was lost. Here the page is late by force: every web process is
+    stopped (SIGSTOP) while Ctrl+J is pressed in the find bar, and
+    continued once the panel is open; once the bar's page has answered
+    (the `find-probe` step, run after the keys), a press in the bar closes
+    the panel, and Escape then closes the find bar. Then a letter typed
+    reaches the page, as after any Escape."""
+    reset_server_log()
+    data = WORK / f"find-late-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", FIND_A, "page"), ("e3", FIND_B, "page"))])
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(loaded("e1"), "A to load") and logged(loaded("e3"), "B to load")):
+            return
+        t = time.time()
+        xdo("mousemove", "--window", wid, *map(str, L_PAIR), "click", "1")
+        if not logged(is_event("view-clicked", page="e1"), "the click on A", after=t):
+            return
+        t = time.time()
+        xdo("key", "ctrl+f")
+        if not (logged(is_event("find-focus"), "the find bar given the keyboard", after=t)
+                and logged(lambda e: e["event"] == "find-message" and e["detail"]["message"] == "Ready", "the find bar ready")):
+            return
+        t = time.time()
+        xdo("type", "--delay", "60", "apple")  # --delay: input pacing, not a wait
+        if not find_says("apple", "3 matches", t):
+            return
+        t = st.send("watch-keys", {"view": "downloads", "read": False})
+        if not logged(lambda e: e["event"] == "keys-watched" and e["detail"]["view"] == "downloads", "the panel's keys watched", after=t):
+            return
+        procs = web_processes(CURRENT["proc"].pid)
+        seen["procs"] = len(procs)
+        for p in procs:
+            os.kill(p, signal.SIGSTOP)
+        t = time.time()
+        xdo("key", "ctrl+j")
+        seen["open"] = bool(logged(lambda e: e["event"] == "downloads" and e["detail"]["open"], "the downloads panel open", after=t))
+        for p in procs:
+            os.kill(p, signal.SIGCONT)
+        t = st.send("find-probe", "late")
+        seen["answered"] = bool(logged(is_event("find-probe", label="late"), "the find bar's page past the keys", after=t))
+        bar = next((e["detail"]["find"] for e in reversed(events(CURRENT["log"])) if e["event"] == "arrange"), None)
+        if not (seen["open"] and seen["answered"] and bar):
+            return
+        t = time.time()
+        xdo("mousemove", "--window", wid, str(bar[0] + 40), str(bar[1] + bar[3] // 2), "click", "1")
+        seen["panel_closed"] = bool(logged(lambda e: e["event"] == "downloads" and not e["detail"]["open"],
+                                           "the downloads panel closed by the press in the find bar", after=t))
+        t = time.time()
+        xdo("key", "Escape")
+        seen["closed"] = bool(logged(lambda e: e["event"] == "find" and e["detail"]["open"] is False, "the find bar closed", after=t))
+        seen["handed_back"] = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "key-handed-back"]
+        t = time.time()
+        xdo("type", "--delay", "60", "k")  # --delay: input pacing, not a wait
+        seen["key_in_page"] = find_report("A", "key", "k", "the key typed after Escape to reach the page", t)
+        t = st.send("watch-keys", {"view": "downloads", "read": True})
+        read = logged(lambda e: e["event"] == "keys-watched" and e["detail"]["view"] == "downloads"
+                      and e["detail"]["keys"] is not None, "the panel's keys read", after=t)
+        seen["panel_keys"] = read and read["detail"]["keys"]
+        seen["end"] = True
+
+    steps_run(None, with_setup([("pane", {"type": "select", "row": "e2"})], drive), data_dir=data)
+    check("find-late-key: control: the web processes stopped across Ctrl+J, the panel opened, the bar's page answered after",
+          seen.get("end") is True and seen.get("procs") and seen.get("open") and seen.get("answered") and seen.get("panel_closed"), seen)
+    start = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "keys-hand-back"]
+    check("find-late-key: on X11 (Xvfb) the hand-back is on, as the display's type says",
+          start == [{"display": "GdkX11Display", "on": True}], start)
+    check("find-late-key: the race was had: Ctrl's press came round after the panel took the keyboard, and was handed back",
+          {"key": "Control_L", "release": False} in (seen.get("handed_back") or []), seen.get("handed_back"))
+    check("find-late-key: the panel's page never got the bar's Ctrl", seen.get("panel_keys") == [], seen.get("panel_keys"))
+    check("find-late-key: Escape then closes the find bar", seen.get("closed"), seen)
+    check("find-late-key: and a letter typed after reaches the page", seen.get("key_in_page") == "k", seen.get("key_in_page"))
+
+
+def scenario_keys_late_page():
+    """M6 T31: a page's key that comes round after the keyboard has moved
+    to another page is the first page's only. WebKitGTK gives a key its
+    page didn't take to GTK again, to whatever has the focus then
+    (wrapper/linux.md, "The keys"): without the hand-back, a late key of
+    A's reached B's page, and A let its own next key go by. In A | B (two
+    /find pages, which report each key they get), with every web process
+    stopped (SIGSTOP), x is pressed in A and B is clicked, which moves
+    GTK's focus at once; continued, A's x comes round with B focused.
+    B's page must not get x (z typed in B afterwards shows it is past
+    any key sent before), and A's next key, after a click back, must
+    reach A's page."""
+    reset_server_log()
+    data = WORK / f"keys-late-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", FIND_A, "page"), ("e3", FIND_B, "page"))])
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(loaded("e1"), "A to load") and logged(loaded("e3"), "B to load")):
+            return
+        t = time.time()
+        xdo("mousemove", "--window", wid, *map(str, L_PAIR), "click", "1")
+        if not logged(is_event("view-clicked", page="e1"), "the click on A", after=t):
+            return
+        t = time.time()
+        xdo("key", "a")
+        if not find_report("A", "key", "a", "A's page given the keyboard", t):
+            return
+        start = time.time()
+        procs = web_processes(CURRENT["proc"].pid)
+        for p in procs:
+            os.kill(p, signal.SIGSTOP)
+        xdo("key", "x")
+        t = time.time()
+        xdo("mousemove", "--window", wid, *map(str, R_PAIR), "click", "1")
+        seen["moved"] = bool(logged(is_event("view-clicked", page="e3"), "the click on B", after=t))
+        for p in procs:
+            os.kill(p, signal.SIGCONT)
+        seen["procs"] = len(procs)
+        seen["a_x"] = find_report("A", "key", "x", "A's page got x", start)
+        t = time.time()
+        xdo("key", "z")
+        seen["b_z"] = find_report("B", "key", "z", "B's page got z", t)
+        seen["b_keys"] = find_reports("B", "key", start)
+        seen["handed_back"] = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "key-handed-back" and e["t"] >= start]
+        t = time.time()
+        xdo("mousemove", "--window", wid, *map(str, L_PAIR), "click", "1")
+        if not logged(is_event("view-clicked", page="e1"), "the click back on A", after=t):
+            return
+        t = time.time()
+        xdo("key", "y")
+        seen["a_y"] = find_report("A", "key", "y", "A's next key reaching its page", t)
+        seen["end"] = True
+
+    steps_run(None, with_setup([("pane", {"type": "select", "row": "e2"})], drive), data_dir=data)
+    check("keys-late-page: control: the web processes stopped across x and the click on B; A got x, B got z",
+          seen.get("end") is True and seen.get("procs") and seen.get("moved") and seen.get("a_x") == "x" and seen.get("b_z") == "z", seen)
+    check("keys-late-page: the race was had: A's x came round with B focused, and was handed back to A",
+          {"key": "x", "release": False} in (seen.get("handed_back") or []), seen.get("handed_back"))
+    check("keys-late-page: B's page never got A's x", seen.get("b_keys") == ["z"], seen.get("b_keys"))
+    check("keys-late-page: A's next key reaches A's page", seen.get("a_y") == "y", seen.get("a_y"))
+
+
+def scenario_keys_view_closed():
+    """M6 T31: a view's keys still in flight go with it when it is
+    destroyed (wrapper/linux.md, "The keys": `key-view-ended`), so a
+    later view at its address doesn't inherit them. In A | B (two /find
+    pages), with every web process stopped (SIGSTOP), x is pressed in A,
+    which A's page hasn't answered, and A is closed (the pane's close);
+    A's view must end with its keys waiting dropped. Continued, B still
+    takes a key."""
+    reset_server_log()
+    data = WORK / f"keys-closed-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", FIND_A, "page"), ("e3", FIND_B, "page"))])
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(loaded("e1"), "A to load") and logged(loaded("e3"), "B to load")):
+            return
+        t = time.time()
+        xdo("mousemove", "--window", wid, *map(str, L_PAIR), "click", "1")
+        if not logged(is_event("view-clicked", page="e1"), "the click on A", after=t):
+            return
+        t = time.time()
+        xdo("key", "a")
+        if not find_report("A", "key", "a", "A's page given the keyboard", t):
+            return
+        procs = web_processes(CURRENT["proc"].pid)
+        for p in procs:
+            os.kill(p, signal.SIGSTOP)
+        seen["procs"] = len(procs)
+        xdo("key", "x")
+        t = st.send("pane", {"type": "close", "page": "e1"})
+        ended = logged(lambda e: e["event"] == "key-view-ended" and e["detail"]["waiting"] > 0, "A's view ended with its keys", after=t)
+        seen["ended"] = ended and ended["detail"]
+        for p in procs:
+            os.kill(p, signal.SIGCONT)
+        t = time.time()
+        xdo("mousemove", "--window", wid, *map(str, L_PAIR), "click", "1")
+        clicked = logged(lambda e: e["event"] == "view-clicked" and e["detail"]["page"] == "e3", "the click on B, alone in the row", after=t)
+        if not clicked:
+            return
+        t = time.time()
+        xdo("key", "z")
+        seen["b_z"] = find_report("B", "key", "z", "B's page got z", t)
+        seen["end"] = True
+
+    steps_run(None, with_setup([("pane", {"type": "select", "row": "e2"})], drive), data_dir=data)
+    check("keys-view-closed: control: the web processes stopped across x and A's close, and B took a key after",
+          seen.get("end") is True and seen.get("procs") and seen.get("b_z") == "z", seen)
+    check("keys-view-closed: A's view ended with its waiting keys dropped",
+          bool(seen.get("ended")) and seen["ended"]["waiting"] >= 1, seen.get("ended"))
 
 
 def scenario_find_follows():
@@ -9485,7 +9985,7 @@ def scenario_outside_drops():
     saved = (data / "navigator.toml").read_text() if (data / "navigator.toml").exists() else ""
     try:
         import tomllib
-        saved_rows = tomllib.loads(saved).get("row", [])
+        saved_rows = nav_row_tables(tomllib.loads(saved))
     except Exception as e:  # noqa: BLE001  (a damaged file is a failed check, below)
         saved_rows = [str(e)]
     saved_e8 = [saved_page(r, 0) for r in saved_rows if isinstance(r, dict) and r.get("id") == "e8"]
@@ -9643,7 +10143,9 @@ def scenario_outside_drops():
           f"them (text, js, long): {[e for (v, _), e in effects.items() if v == 'launcher-refused']}")
     # The launcher's page never sees a drag (test-hooks listener, above).
     hook = [e["detail"]["len"] for e in ev if e["event"] == "ipc-dropped" and e["detail"]["page"] == "/launcher.html"]
-    n_launchers = len([e for e in ev if e["event"] == "entry-opened" and e["detail"]["kind"] == "launcher"])
+    # Counted by their pages' loads: the empty view's launcher at launch
+    # (D54) can be dropped, by the first selection, before its page loads.
+    n_launchers = len([e for e in ev if e["event"] == "launcher-ready"])
     check("T4: control: every launcher's page has the test-hooks drag listener (it said so once at load)",
           n_launchers > 0 and hook.count(LAUNCHER_HOOK_LEN) == n_launchers, (hook, n_launchers))
     check("T4: no launcher's page ever saw a drag event (no other message from it was dropped)",
@@ -10241,6 +10743,30 @@ def pane_items(ev, label):
     return None
 
 
+def unpressed(ms):
+    """Logged pane messages `ms` of one press's action, without the press's
+    own Press (S3: the row is selected as the button goes down), which
+    comes first or not at all (none for a press on the page already focused
+    in the selected row, or off a row); a Press anywhere else is kept, so a
+    check on the rest fails. The pane-drag scenario checks the Press itself."""
+    return ms[1:] if ms and ms[0].startswith("Press") and not any(m.startswith("Press") for m in ms[1:]) else ms
+
+
+def act_message(e):
+    """Whether `e` is a pane message that acts: not the page saying it is
+    ready, nor a press's Press (S3), which comes before a release's Select
+    or a drag's drop."""
+    return e["event"] == "pane-message" and e["detail"]["message"] != "Ready" and not e["detail"]["message"].startswith("Press")
+
+
+def hook_sent(ops):
+    """The messages the pane sent in a pane-drag run's `ops`, but a press's
+    own `press` (S3: the row selected as the button goes down), which the
+    pane-drag scenario's press checks look at on their own: what a drag
+    drops, or a click sends, is the rest."""
+    return [m for o in ops for m in o.get("sent", []) if not (o.get("op") == "press" and m.get("type") == "press")]
+
+
 def pane_point(store, origin, label, name, fx=0.5, fy=0.5):
     """The screen point at (fx, fy) of element `name` in the answer `label`
     kept in `store`, with the window at `origin`; None if unknown."""
@@ -10344,17 +10870,28 @@ def scenario_pane_ui():
             hit = logged(lambda e: e["event"] == "pane-rects" and e["detail"]["label"] == label,
                          f"the pane's answer {label}", after=t)
             seen["rects"][label] = pane_items([hit], label) if hit else None
+            seen.setdefault("current", {})[label] = {i.get("mako"): i.get("current") for i in hit["detail"]["items"]
+                                                     if isinstance(i, dict)} if hit else None
+            seen.setdefault("scheme", {})[label] = {i.get("mako"): i.get("scheme") for i in hit["detail"]["items"]
+                                                    if isinstance(i, dict)} if hit else None
             return seen["rects"][label]
 
         def at(label, name, fx=0.5, fy=0.5):
             return pane_point(seen["rects"], bo, label, name, fx, fy)
 
-        def hover(where, label, name, shown):
+        def hover(where, label, name, shown, still=False):
             # The pane's answer `label` once the pane has redrawn after the
             # mouse moved `where`: asked again after each later redrawing
             # until `name` is `shown` (or hidden), since a redrawing of the
             # pane's last change may come first. If it never is, the pane
-            # stops redrawing and the wait fails, naming it.
+            # stops redrawing and the wait fails, naming it. `still`: the
+            # move draws nothing new (on or off the selected row, which
+            # draws no hover), so the pane is asked once after it; its
+            # answer comes after the move's events.
+            if still:
+                xdo("mousemove", *where)
+                rects(label)
+                return
             XCONN.drain()
             since = XCONN.drawn_count
             xdo("mousemove", *where)
@@ -10365,7 +10902,7 @@ def scenario_pane_ui():
                     return
 
         def done(name, t):
-            msg = logged(lambda e: e["event"] == "pane-message", f"the pane's message for {name}", after=t)
+            msg = logged(act_message, f"the pane's message for {name}", after=t)
             return msg and logged(lambda e: e["event"] == "pane", f"the pane's state after {name}", after=msg["t"])
 
         # Each action "sends nothing else" until the next one: the next
@@ -10412,12 +10949,13 @@ def scenario_pane_ui():
         drag_from(at("pair-left", "pill e7"), at("pair-left", "row e4", 0.2), "pair-left")
         rects("paired")
         screenshot("t10-paired")
-        # Off the pane first (the drop left the pointer on row e4, so a hover
-        # of e3 there might draw nothing new to wait for).
-        hover(["--window", wid, "700", "600"], "off-paired", "close e3", True)
+        # Off the pane, then onto e3. Row e4 is selected (the press on e7
+        # selected e7's row, S3, and e7 then joined e4), and a selected row
+        # draws no hover, so neither move draws anything to wait for.
+        hover(["--window", wid, "700", "600"], "off-paired", "close e3", True, still=True)
         p = at("paired", "pill e3")
         if p:
-            hover(list(map(str, p)), "hover-e3", "close e3", True)
+            hover(list(map(str, p)), "hover-e3", "close e3", True, still=True)
         click(at("hover-e3", "close e3"), "close")
         rects("move")
         drag_from(at("move", "grip e4"), at("move", "row e2", 0.5, 0.2), "move")
@@ -10473,6 +11011,13 @@ def scenario_pane_ui():
           bool(hover) and all(shown_in_pane(hover, u) for u in closes), {u: (hover or {}).get(u) for u in closes})
     check("pane ui: after the pointer leaves e5's pill, every close button still shows",
           bool(nohover) and all(shown_in_pane(nohover, u) for u in closes), {u: (nohover or {}).get(u) for u in closes})
+    # The list's scroll bar is drawn in the scheme (the bug of 0dd29a8: a
+    # page with no color-scheme is light to the engine, and a classic
+    # scroll bar's track was a white strip in the dark scheme). How the
+    # engine then draws it, on a Mac above all, isn't read here.
+    schemes = (seen.get("scheme") or {}).get("start") or {}
+    check("pane ui: the list (and so its scroll bar) has the color-scheme light dark",
+          schemes.get("nav#list") == "light dark", schemes.get("nav#list"))
     # The running dot. Control: a page not running has none, and gets one once it runs.
     check("pane ui: the running page e1 shows a dot", shown_in_pane(start, "dot e1"), (start or {}).get("dot e1"))
     check("pane ui: pages not running show no dot (e3, e5, e7)",
@@ -10487,6 +11032,11 @@ def scenario_pane_ui():
     check("pane ui: control: the pairs e2 and e4 are shown, two pills each",
           bool(paired) and all(shown_in_pane(paired, f"pill {p}") for p in ("e1", "e5", "e7", "e3")),
           sorted(u for u in paired or {} if u and u.startswith("pill ")))
+    cur = (seen.get("current") or {}).get("off-paired") or {}
+    check("pane ui: control: e4 is the selected row when the pointer leaves the pane after the pairs (the press on e7 "
+          "selected it, S3), so the hovers there draw nothing and aren't waited for",
+          cur.get("row e4") == "page" and [k for k, v in cur.items() if k and k.startswith("row ") and v == "page"] == ["row e4"],
+          {k: v for k, v in cur.items() if k and k.startswith("row ")})
     check("pane ui: a pair has no unpair button (D179)",
           bool(paired) and not any(u and u.startswith("unpair ") for u in paired), sorted(u for u in paired or {} if u and "unpair" in u))
 
@@ -10496,7 +11046,7 @@ def scenario_pane_ui():
     want = [("pair-right", 'MovePage { page: "e5", row: "e2", at: 1 }', [("e2", "e1", "e5"), ("e4", "e3", None), ("e8", "e7", None)]),
             ("pair-left", 'MovePage { page: "e7", row: "e4", at: 0 }', [("e2", "e1", "e5"), ("e4", "e7", "e3")]),
             ("close", 'Close { page: "e3" }', [("e2", "e1", "e5"), ("e4", "e7", None)]),
-            ("move", 'Move { row: "e4", to: 0 }', [("e4", "e7", None), ("e2", "e1", "e5")]),
+            ("move", 'MoveTo { row: "e4", section: None, at: 0 }', [("e4", "e7", None), ("e2", "e1", "e5")]),
             ("new", "New", None),
             # A pill's click selects its row with the focus on its page
             # (D176, F14: M5 part 2's T1), so the message names the page.
@@ -10511,8 +11061,8 @@ def scenario_pane_ui():
         b = next((times[n] for n in order[i + 1:] if n in times), None)
         # New is the bar's (M5 T13): its message is the bar's, and the pane sends none.
         source = "chrome-message" if name == "new" else "pane-message"
-        got = [e["detail"]["message"] for e in ev if e["event"] == source and a is not None
-               and e["t"] >= a and (b is None or e["t"] < b)]
+        got = unpressed([e["detail"]["message"] for e in ev if e["event"] == source and a is not None
+                         and e["t"] >= a and (b is None or e["t"] < b)])
         check(f"pane ui: {name} sends {msg}", msg in got, got)
         check(f"pane ui: {name} sends nothing else", a is not None and got == [msg], got)
         if name == "new":
@@ -10621,7 +11171,7 @@ def scenario_pane_ui_refresh():
 
         def user_msg(after, what):
             # The pane's next message from the user's drag (not the scripted move).
-            return logged(lambda e: e["event"] == "pane-message" and e["detail"]["message"] != "Ready"
+            return logged(lambda e: act_message(e)
                           and not e["detail"]["message"].startswith('Move { row: "e2"'), what, after=after)
 
         # A, once e2's page runs (its title changing).
@@ -10716,9 +11266,9 @@ def scenario_pane_ui_refresh():
     R, T = seen["rects"], seen["t"]
 
     def user_msgs(a, b):
-        return [e["detail"]["message"] for e in ev if e["event"] == "pane-message" and a is not None
-                and e["t"] >= a and (b is None or e["t"] < b) and e["detail"]["message"] != "Ready"
-                and not e["detail"]["message"].startswith('Move { row: "e2"')]
+        return unpressed([e["detail"]["message"] for e in ev if e["event"] == "pane-message" and a is not None
+                          and e["t"] >= a and (b is None or e["t"] < b) and e["detail"]["message"] != "Ready"
+                          and not e["detail"]["message"].startswith('Move { row: "e2"')])
 
     def marker(label):
         return bool(preview_shown(R.get(label)))
@@ -10740,8 +11290,8 @@ def scenario_pane_ui_refresh():
     # sent earlier (settled), and the message checks would test GTK's lag.
     check("pane refresh: control: before A's release, the pane showed e8's placeholder below e2",
           seen["settled"].get("a") is True, (seen["settled"].get("a"), layout_of(R.get("a-held")), layout_of(R.get("a-settled"))))
-    check('pane refresh: A, dropped below e2 after a redraw, sends Move { row: "e8", to: 3 } (the current index)',
-          got == ['Move { row: "e8", to: 3 }'], got)
+    check('pane refresh: A, dropped below e2 after a redraw, sends MoveTo { row: "e8", section: None, at: 3 } (the current index)',
+          got == ['MoveTo { row: "e8", section: None, at: 3 }'], got)
     after = last_pane(ev, T.get("a-drop") or 0, T.get("b"))
     check("pane refresh: after A, e8 is last", after and [r[0] for r in pane_shape(after)] == ["e4", "e6", "e2", "e8"],
           after and pane_shape(after))
@@ -10761,8 +11311,8 @@ def scenario_pane_ui_refresh():
         else (order_c.index("e8") if "e8" in order_c else None)
     check("pane refresh: control: before C's release, the pane showed its drop preview above e8",
           seen["settled"].get("c") is True, seen["settled"].get("c"))
-    check(f"pane refresh: C, a fresh drag of e4 above e8, sends Move {{ row: \"e4\", to: {want_to} }}",
-          T.get("c") and got == [f'Move {{ row: "e4", to: {want_to} }}'], (order_c, got))
+    check(f"pane refresh: C, a fresh drag of e4 above e8, sends MoveTo {{ row: \"e4\", section: None, at: {want_to} }}",
+          T.get("c") and got == [f'MoveTo {{ row: "e4", section: None, at: {want_to} }}'], (order_c, got))
     end = last_pane(ev, T.get("c") or 0)
     s = [r[0] for r in pane_shape(end)] if end else []
     check("pane refresh: after C, e4 is just above e8, and no drop preview is left",
@@ -10771,21 +11321,25 @@ def scenario_pane_ui_refresh():
 
 
 def scenario_pane_folders():
-    """VP-PN19 (a bug): one order for the rows. A navigator.toml written by
-    hand (G15) interleaves a folder: e2 (top level), e4 (folder Work), e6
-    (top level). The pane shows the top level first, then each folder, so
-    e2, e6, Work: e4; the navigator must keep its rows in that same order,
-    since the pane works out a drop's place from the list. Pane open.
+    """VP-PN19 (a bug): one order for the rows. A version-2 navigator.toml
+    holds loose rows e2 and e6, then e4 and e8 in folder Work, which reads
+    as the section Work (M6 T1). The pane draws the list in the
+    navigator's order, the section's rows under its heading, and works out
+    a drop's place from it, so the two must agree. Pane open. (A file that
+    interleaves a folder is read with the section where its first row was,
+    `interleaved_folders_become_one_section_each_where_they_first_appear`
+    in ui.tests.md; the pane's drag between loose rows a section separates
+    is the drag into sections' task, M6.)
 
-    A. The pane is told the rows grouped: e2, e6, e4 (today: the file's
-       order, e2, e4, e6).
+    A. The pane is told the rows in that order, e2, e6, e4, e8, the last
+       two with the section's id and its name, Work.
     B. A real drag of e2's grip over the lower half of e6 shows e2 below
        e6 (control). Moved back to where it was pressed, its placeholder is
        back in its place, right above e6. Released there, nothing is sent
        (an order of the list that isn't the navigator's would send a move
        that changes nothing on the screen).
     C. Control: a fresh drag of e6's grip onto e2's upper half sends
-       Move { row: "e6", to: 0 }, and the pane shows e6, e2, e4.
+       MoveTo { row: "e6", section: None, at: 0 }, and the pane shows e6, e2, e4.
     D. New (a pane step) adds its row after the last top-level row, before
        the folder's: e6, e2, the new row, e4, e8 (today: at the very end).
     E. (T1 round 3) A real drag of e8's grip, the folder's second row, held
@@ -10799,7 +11353,7 @@ def scenario_pane_folders():
     data.mkdir(parents=True, exist_ok=True)
     q = json.dumps
     out = ["version = 2", ""]
-    for row, folder, page, path in [("e2", "", "e1", "pn19-a"), ("e4", "Work", "e3", "pn19-b"), ("e6", "", "e5", "pn19-c"),
+    for row, folder, page, path in [("e2", "", "e1", "pn19-a"), ("e6", "", "e5", "pn19-c"), ("e4", "Work", "e3", "pn19-b"),
                                     ("e8", "Work", "e7", "pn19-d")]:
         out += ["[[row]]", f"id = {q(row)}", f"folder = {q(folder)}", "",
                 "[row.left]", f"id = {q(page)}", 'title = ""', f"url = {q('http://localhost:8080/' + path)}",
@@ -10867,8 +11421,7 @@ def scenario_pane_folders():
         if g and dst:
             seen["t"]["c"] = time.time()
             pane_drag_real(*g, *dst)
-            msg = logged(lambda e: e["event"] == "pane-message" and e["detail"]["message"] != "Ready",
-                         "the pane's message for drag C", after=seen["t"]["c"])
+            msg = logged(act_message, "the pane's message for drag C", after=seen["t"]["c"])
             if msg:
                 logged(lambda e: e["event"] == "pane", "the pane's state after drag C", after=msg["t"])
         # D.
@@ -10894,8 +11447,8 @@ def scenario_pane_folders():
     R, T = seen["rects"], seen["t"]
 
     def msgs(a, b):
-        return [e["detail"]["message"] for e in ev if e["event"] == "pane-message" and a is not None
-                and e["t"] >= a and (b is None or e["t"] < b) and e["detail"]["message"] != "Ready"]
+        return unpressed([e["detail"]["message"] for e in ev if e["event"] == "pane-message" and a is not None
+                          and e["t"] >= a and (b is None or e["t"] < b) and e["detail"]["message"] != "Ready"])
 
     def order(detail):
         return [r[0] for r in pane_shape(detail)] if detail else None
@@ -10903,11 +11456,14 @@ def scenario_pane_folders():
     # A.
     first = next((e["detail"] for e in ev if e["event"] == "pane"), None)
     check("pane folders: control: the pane answered where its elements are", bool(R.get("start")), sorted(R))
-    check("pane folders: control: the pane was told the four rows, e4 and e8 in folder Work",
-          first and sorted(order(first)) == ["e2", "e4", "e6", "e8"]
-          and {r.get("id"): r.get("folder") for r in first.get("rows", [])} == {"e2": "", "e4": "Work", "e6": "", "e8": "Work"},
+    rows = (first or {}).get("rows", [])
+    work = {r.get("section") for r in rows if r.get("id") in ("e4", "e8")}
+    check("pane folders: control: the pane was told the four rows, e4 and e8 in one section named Work",
+          first and sorted(order(first)) == ["e2", "e4", "e6", "e8"] and len(work) == 1 and "" not in work
+          and [(s.get("name"), s.get("at"), s.get("collapsed")) for s in (first or {}).get("sections", [])] == [("Work", 2, False)]
+          and {r.get("section") for r in rows if r.get("id") in ("e2", "e6")} == {""},
           first)
-    check("pane folders: the rows of a file that interleaves a folder are kept top level first: e2, e6, e4, e8",
+    check("pane folders: the rows are told in the list's order: e2, e6, then the section's e4, e8",
           order(first) == ["e2", "e6", "e4", "e8"], order(first))
     # B.
     check("pane folders: control: dragging e2 over e6's lower half shows it below e6",
@@ -10918,8 +11474,8 @@ def scenario_pane_folders():
     check("pane folders: dropping e2 right above e6, where it already is, sends nothing", T.get("b") and got == [], got)
     # C.
     got = msgs(T.get("c"), T.get("d"))
-    check('pane folders: control: dragging e6 onto e2\'s upper half sends Move { row: "e6", to: 0 }',
-          T.get("c") and got == ['Move { row: "e6", to: 0 }'], got)
+    check('pane folders: control: dragging e6 onto e2\'s upper half sends MoveTo { row: "e6", section: None, at: 0 }',
+          T.get("c") and got == ['MoveTo { row: "e6", section: None, at: 0 }'], got)
     after_c = last_pane(ev, T.get("c") or 0, T.get("d"))
     check("pane folders: control: after it, the pane shows e6, e2, e4, e8", order(after_c) == ["e6", "e2", "e4", "e8"],
           order(after_c))
@@ -10931,13 +11487,848 @@ def scenario_pane_folders():
     # E.
     check("pane folders: e8 held on the top band of e4, the folder's first row, previews the row at the folder's top: "
           "below the folder's heading and above e4 (T1 round 3)", folder_top(R.get("e-held"), "Work", "e4"),
-          ((R.get("e-held") or {}).get("heading Work"), layout_of(R.get("e-held"))))
+          ([k for k in (R.get("e-held") or {}) if k and k.startswith("head ")], layout_of(R.get("e-held"))))
     check("pane folders: ... and after Escape nothing is sent, and no preview is left",
           T.get("e") is not None and msgs(T.get("e"), None) == [] and R.get("e-after") is not None
           and not preview_shown(R.get("e-after")), (msgs(T.get("e"), None), preview_shown(R.get("e-after"))))
     nav = nav_shape(read_nav(data))
     check("pane folders: navigator.toml holds the rows in the same order", nav and [r for r, _ in nav] == o,
           (nav, o))
+
+
+# M6 T4 and T5 (the Human's ruling of 2026-11-24): the sidebar's sections,
+# collapsible and named, made, renamed and deleted in the pane, and the
+# drag into and out of them. A section is its header (`head SECTION`: a
+# chevron, its name, `name SECTION`, and a ✕, `delete SECTION`), its rows
+# indented under it, and its end (`end SECTION`, an empty section's hint);
+# the field a name is edited in is `edit SECTION`, and "+ Section" is
+# `new-section`. pane-drag logs a header as "§SECTION" ("§e22+" collapsed,
+# "*§e22+" the target of a drop into it), a row in a section indented by
+# two spaces, and an empty section's hint as "  (empty)". A collapsed
+# section's selected lane is drawn under its header while it is selected
+# (the Human's ruling of 2026-11-24, M6 T24).
+
+
+def write_items(data, items):
+    """Writes a version-5 navigator.toml into `data`: `items` is a list of
+    ("row", row id, [(page id, url)]) and ("section", id, name, collapsed,
+    [(row id, [(page id, url)])]), every page a web page."""
+    data.mkdir(parents=True, exist_ok=True)
+    q = json.dumps
+
+    def pages(prefix, ps):
+        out = []
+        for pid, url in ps:
+            out += [f"[[{prefix}.page]]", f"id = {q(pid)}", 'title = ""', f"url = {q(url)}", 'kind = "page"', ""]
+        return out
+    out = ["version = 5", ""]
+    for item in items:
+        if item[0] == "row":
+            out += ["[[item]]", 'kind = "row"', f"id = {q(item[1])}", ""] + pages("item", item[2])
+        else:
+            _, sid, name, collapsed, rows = item
+            out += ["[[item]]", 'kind = "section"', f"id = {q(sid)}", f"name = {q(name)}",
+                    f"collapsed = {'true' if collapsed else 'false'}", ""]
+            for rid, ps in rows:
+                out += ["[[item.row]]", f"id = {q(rid)}", ""] + pages("item.row", ps)
+    (data / "navigator.toml").write_text("\n".join(out))
+
+
+def nav_items(nav):
+    """A parsed version-5 file's items as [("row", id) or ("section", id,
+    name, collapsed, [row id, ...])], or None."""
+    if not isinstance(nav, dict) or nav.get("version") != NAV_VERSION:
+        return None
+    out = []
+    for i in nav.get("item", []):
+        if i.get("kind") == "row":
+            out.append(("row", i.get("id")))
+        else:
+            out.append(("section", i.get("id"), i.get("name"), i.get("collapsed", False), [r.get("id") for r in i.get("row", [])]))
+    return out
+
+
+def pane_items_shape(detail):
+    """A `pane` event's list as items, as nav_items gives them (its rows'
+    sections and its sections' `at` put together)."""
+    if not detail:
+        return None
+    rows, out = detail.get("rows", []), []
+    secs = list(detail.get("sections", []))
+    i = 0
+    while i <= len(rows):
+        while secs and secs[0].get("at") == i:
+            s = secs.pop(0)
+            mine = []
+            while i < len(rows) and rows[i].get("section") == s.get("id"):
+                mine.append(rows[i].get("id"))
+                i += 1
+            out.append(("section", s.get("id"), s.get("name"), s.get("collapsed"), mine))
+        if i < len(rows):
+            out.append(("row", rows[i].get("id")))
+        i += 1
+    return out
+
+
+SECTIONS_START = ["e2:e1", "§e20", "  e4:e3|e5", "  e6:e7", "e8:e9", "§e21", "  (empty)", "§e22+"]
+# Work's only lane, e6, dragged out just below it (e4 left out of the state).
+SECTIONS_SOLO_OUT = ["e2:e1", "§e20", "*e6:e7", "e8:e9", "§e21", "  (empty)", "§e22+"]
+# Work collapsed with e6 selected: e6 drawn under its header, alone (T24).
+SECTIONS_SHOWN = ["e2:e1", "§e20+", "  e6:e7", "e8:e9", "§e21", "  (empty)", "§e22+"]
+# T30: pill e5 out of a lane of several just under Work's collapsed header,
+# with the lane shown in Work (e4, selected) or loose (e8: e9 | e5).
+T30 = {"t30-shown": {"rest": ["e2:e1", "§e20+", "  e4:e3|e5", "e8:e9", "§e21", "  (empty)", "§e22+"],
+                     "above": ["e2:e1", "§e20+", "  new:*e5", "  e4:e3", "e8:e9", "§e21", "  (empty)", "§e22+"],
+                     "onto": ["e2:e1", "*§e20+", "  e4:e3", "e8:e9", "§e21", "  (empty)", "§e22+"],
+                     "drop": {"type": "move-out-to", "page": "e5", "section": "e20", "at": 0}},
+       "t30-loose": {"rest": ["e2:e1", "§e20+", "e8:e9|e5", "§e21", "  (empty)", "§e22+"],
+                     "above": ["e2:e1", "§e20+", "new:*e5", "e8:e9", "§e21", "  (empty)", "§e22+"],
+                     "onto": ["e2:e1", "*§e20+", "e8:e9", "§e21", "  (empty)", "§e22+"],
+                     "drop": {"type": "move-out-to", "page": "e5", "at": 2}}}
+
+
+def scenario_pane_sections():
+    """M6 T4/T5: sections in the pane, and the drag into and out of them.
+    navigator.toml (version 5) holds the loose row e2: e1, the section
+    Work (e20: e4: e3 | e5, e6: e7), the loose row e8: e9, the empty
+    section Empty (e21) and the collapsed section Later (e22: e10: e11);
+    the pane open.
+
+    In the page (pane-drag, the pointer's own events; nothing sent goes on
+    to Rust):
+    A. The list as drawn: e2, Work's header and its two rows indented,
+       e8, Empty's header and its hint, Later's header alone, collapsed.
+    B. The rule (window.mako.crossing): a short line (an open section's
+       header or end) is passed BAND past the midpoint of the placeholder's
+       move, either way; a collapsed header below is dropped into within q
+       of the placeholder's bottom, one above once the copy's middle is on
+       it (and not in the stretch between, where a page taken out of a
+       lane under the header is put), its place kept, and left 2 * BAND
+       back past where it was entered or past the header; a section passes
+       a whole item by the short line's rule.
+    C. Drags, each sought 1 px at a time until the list shows it, then a
+       still move (nothing changes) and the release, which sends exactly
+       what is shown: e8's grip up to Work's end (move-to e20 at 2); e6's
+       grip down out of Work, just after it (move-to the list at 2), and
+       back in within the dead band (8 px, nothing changes), and out
+       again; e2's grip into the empty section (move-to e21 at 0); e2's
+       grip onto Later's header, which is marked and stays collapsed
+       (move-to e22 at 1, its end); pill e5 out of its pair into a new row
+       in Work (move-out-to e20 at 1), and into Empty (move-out-to e21 at
+       0); pill e3 out of Work to a new loose row after it (move-out-to
+       the list at 2); Work by its header down past e8, its rows with it
+       (move-section at 2), and Later up to the top (move-section at 0);
+       Escape over Later's header sends nothing.
+    D. The header: a click collapses it (collapse-section); its ✕ deletes
+       it, and only that (delete-section); "+ Section" sends new-section;
+       with the keyboard on a header, Enter collapses it and F2 renames:
+       the field holds the name, all of it selected, with the keyboard;
+       typing and Enter send rename-section with what was typed; Escape,
+       or a name of spaces, sends nothing and leaves the name; a
+       double-click's two clicks collapse and open again and its second
+       begins the rename.
+    T24 (the Human's ruling of 2026-11-24, in the page): a collapsed
+       section's selected lane is drawn under its header, alone, the header
+       still collapsed, and tucked back when another lane is selected;
+       Later's e10 selected, then e8. With Work collapsed and e6 selected:
+       e6's grip pressed keeps its place under the header, and dragged
+       down past e8 it is loose (move-to the list at 3); e8's grip dragged
+       up just above e6 is in Work before e6, counted among all Work's
+       lanes (move-to e20 at 1, after the hidden e4). e2 dropped onto
+       Later's header is drawn under it until Rust's answer (its press
+       selected it).
+    T30, the drop places between a collapsed header and the lane of
+       several under it, each reached moving toward it and kept by a still
+       move: with Work collapsed and e4 (e3 | e5) selected, drawn under its
+       header, pill e5 dragged up is first a new row in Work just above
+       e4, then on the header a drop into Work, then back down just above
+       e4 again; released just above e4, it sends move-out-to e20 at 0.
+       The same with the lane loose, e8 (e9 | e5) under Work's header
+       (Work collapsed, e2 selected): a new loose row just above e8
+       (move-out-to the list at 2), Work's header, and back.
+
+    With the real mouse and keyboard (xdotool; Rust applies each):
+    E. e2's grip dragged onto Empty (screenshot held there): e2 in
+       Empty. Pill e5 dragged onto Later's collapsed header: a new row
+       of e5 at Later's end, Later still collapsed. e6's grip dragged to
+       just above Work's header: e6 loose, before Work.
+    F. Empty's ✕ (hovered, then clicked): Empty gone, e2 loose in its
+       place. "+ Section": a section named New Section at the top, its
+       name's field shown with the keyboard and all of it selected
+       (screenshot); "Reading" typed and Return: renamed Reading. A
+       double-click on its name, "Nope" typed and Escape: still Reading.
+       e4's pill clicked (selected), then a click on Work's header: Work
+       collapsed, e4 still drawn under it (screenshot); e8's pill clicked:
+       e4 tucked back, Work's header alone.
+    G. navigator.toml holds that list, and a relaunch shows it: Work
+       collapsed, Reading, Later collapsed with e5's row at its end."""
+    reset_server_log()
+    data = WORK / f"sections-{time.time_ns()}"
+    u = lambda n: f"http://localhost:8080/bright?n={n}"
+    write_items(data, [("row", "e2", [("e1", u(1))]),
+                       ("section", "e20", "Work", False, [("e4", [("e3", u(3)), ("e5", u(5))]), ("e6", [("e7", u(7))])]),
+                       ("row", "e8", [("e9", u(9))]),
+                       ("section", "e21", "Empty", False, []),
+                       ("section", "e22", "Later", True, [("e10", [("e11", u(11))])])])
+    seen = {"rects": {}, "t": {}}
+    PANE_AREA = (PANE_AT[0], PANE_AT[1], 300, 756)
+
+    def g(y, alone=True, above=None, below=None, top=100, bottom=144, **kw):
+        return {"x": 100, "y": y, "top": top, "bottom": bottom, "alone": alone, "above": above, "below": below, **kw}
+    short10, short30, into = {"short": True, "h": 10}, {"short": True, "h": 30}, {"into": True}
+    # A collapsed header just above the placeholder: its box ends 2 px
+    # above the placeholder's top (100).
+    head_above = {"into": True, "bottom": 98}
+    RULE = [("a short line above (h 10) is passed BAND past the midpoint of the move: 122 - 6 - 4 = 112", g(111.9, above=short10), {"to": "pass-above"}),
+            ("... not before", g(112.1, above=short10), None),
+            ("a short line below (h 30): 122 + 16 + 4 = 142", g(142.1, below=short30), {"to": "pass-below"}),
+            ("... not before", g(141.9, below=short30), None),
+            ("a collapsed header above: dropped into once the copy's middle is on it (its bottom, 98)",
+             g(97.9, above=head_above), {"to": "into-above"}),
+            ("... not before", g(98.1, above=head_above), None),
+            ("... nor anywhere from there to the top quarter line (111), where a page out of a lane of several under the "
+             "header is put: that new row is kept", g(110.9, above=head_above), None),
+            ("a collapsed header below: dropped into within q of the placeholder's bottom", g(133.1, below=into), {"to": "into-below"}),
+            ("... not before", g(132.9, below=into), None)]
+    held_below = {"alone": False, "into": "below", "htop": 146, "hbottom": 176, "q": 11}
+    held_above = {"alone": False, "into": "above", "htop": 68, "hbottom": 98, "q": 11}
+    RULE += [("into a header below: back to the placeholder 2 * BAND back past where it entered (133 - 8 = 125)", g(124.9, **held_below), {"to": "out"}),
+             ("... not before", g(125.1, **held_below), None),
+             ("... past the header below it, below the header (its bottom, 176)", g(176.1, **held_below), {"to": "pass-below"}),
+             ("... not before: on the header, it is the target", g(175.9, **held_below), None),
+             ("into a header above: back 2 * BAND past where it entered, its bottom (98 + 8 = 106)", g(106.1, **held_above), {"to": "out"}),
+             ("... not before", g(105.9, **held_above), None),
+             ("... past the header above it (its top, 68), above the header", g(67.9, **held_above), {"to": "pass-above"}),
+             ("... not before", g(68.1, **held_above), None),
+             ("a section's lines (100 to 200, middle 150) pass an item above (h 44) BAND past the move's midpoint: 150 - 23 - 4 = 123",
+              g(122.9, alone=False, bottom=200, item=True, above={"h": 44}), {"to": "pass-above"}),
+             ("... not before", g(123.1, alone=False, bottom=200, item=True, above={"h": 44}), None),
+             ("... and an item below (a section, h 120): 150 + 61 + 4 = 215", g(215.1, alone=False, bottom=200, item=True, below={"h": 120}),
+              {"to": "pass-below"}),
+             ("... not before", g(214.9, alone=False, bottom=200, item=True, below={"h": 120}), None)]
+
+    def seek(start, rows, dy, extra=None):
+        """A drag from `start` sought `dy` px a step until the list is drawn
+        as `rows`, then a still move, then `extra` ops, then the release."""
+        return {"ops": [["press", start], ["move", {"from": "here", "dx": 0, "dy": 6 if dy > 0 else -6}],
+                        ["seek", rows, [0, dy], 400], ["move", "here"], *(extra or []), ["release", "here"]]}
+    e8_in = ["e2:e1", "§e20", "  e4:e3|e5", "  e6:e7", "  *e8:e9", "§e21", "  (empty)", "§e22+"]
+    e6_out = ["e2:e1", "§e20", "  e4:e3|e5", "*e6:e7", "e8:e9", "§e21", "  (empty)", "§e22+"]
+    e6_home = ["e2:e1", "§e20", "  e4:e3|e5", "  *e6:e7", "e8:e9", "§e21", "  (empty)", "§e22+"]
+    e2_empty = ["§e20", "  e4:e3|e5", "  e6:e7", "e8:e9", "§e21", "  *e2:e1", "§e22+"]
+    e2_later = ["§e20", "  e4:e3|e5", "  e6:e7", "e8:e9", "§e21", "  (empty)", "*§e22+"]
+    e5_work = ["e2:e1", "§e20", "  e4:e3", "  new:*e5", "  e6:e7", "e8:e9", "§e21", "  (empty)", "§e22+"]
+    e5_empty = ["e2:e1", "§e20", "  e4:e3", "  e6:e7", "e8:e9", "§e21", "  new:*e5", "§e22+"]
+    e3_after = ["e2:e1", "§e20", "  e4:e5", "  e6:e7", "new:*e3", "e8:e9", "§e21", "  (empty)", "§e22+"]
+    DRAGS = {
+        "rest": {"ops": [["escape"]]},
+        "e8-in": seek(on("grip e8"), e8_in, -1),
+        "e6-out": seek(on("grip e6"), e6_out, 1, [["move", {"from": "here", "dx": 0, "dy": -3}], ["move", {"from": "here", "dx": 0, "dy": 3}]]),
+        "e6-back": {"ops": [["press", on("grip e6")], ["move", {"from": "here", "dx": 0, "dy": 6}], ["seek", e6_out, [0, 1], 400],
+                            ["seek", e6_home, [0, -1], 30], ["escape"], ["release", "here"]]},
+        "e2-empty": seek(on("grip e2"), e2_empty, 1),
+        "e2-later": seek(on("grip e2"), e2_later, 1),
+        "e5-work": seek(on("pill e5"), e5_work, 1),
+        "e5-empty": seek(on("pill e5"), e5_empty, 1),
+        "e3-after": seek(on("pill e3"), e3_after, 1),
+        "work-down": seek(on("head e20", 0.6), ["e2:e1", "e8:e9", "*§e20", "  e4:e3|e5", "  e6:e7", "§e21", "  (empty)", "§e22+"], 1),
+        "later-top": seek(on("head e22", 0.6), ["*§e22+", "e2:e1", "§e20", "  e4:e3|e5", "  e6:e7", "e8:e9", "§e21", "  (empty)"], -1),
+        "later-escape": {"ops": [["press", on("grip e8")], ["move", {"from": "here", "dx": 0, "dy": 6}],
+                                 ["seek", ["e2:e1", "§e20", "  e4:e3|e5", "  e6:e7", "§e21", "  (empty)", "*§e22+"], [0, 1], 400],
+                                 ["escape"], ["release", "here"]]},
+        # D.
+        "click-head": {"ops": [["click", on("head e20", 0.6, 0.5)]]},
+        "click-delete": {"ops": [["click", on("delete e20")]]},
+        "click-new": {"ops": [["click", on("new-section")]]},
+        "keys": {"ops": [["focus", on("head e20", 0.6)], ["key", "Enter"], ["key", "F2"], ["type", "Play"], ["key", "Enter"]]},
+        "escape-rename": {"ops": [["focus", on("head e20", 0.6)], ["key", "F2"], ["type", "Nope"], ["key", "Escape"]]},
+        "blank-rename": {"ops": [["focus", on("head e20", 0.6)], ["key", "F2"], ["type", "   "], ["key", "Enter"]]},
+        "double": {"ops": [["click", on("name e20", 0.3)], ["click", on("name e20", 0.3), 2]]},
+        # Last, the pane as Rust's state draws it, the field closed.
+        "reset": {"ops": [["escape"]]},
+    }
+
+    def answered(t, what):
+        """Rust's handling of a live drop sent after `t` (its MoveOutTo or
+        MoveTo, or its refusal), and the pane's state after it."""
+        m = logged(lambda e: (e["event"] == "pane-message" and e["detail"]["message"].startswith(("MoveOutTo", "MoveTo")))
+                   or e["event"] == "pane-refused", what, after=t)
+        if m:
+            logged(lambda e: e["event"] == "pane", f"the pane's state after {what}", after=m["t"])
+        return m
+
+    def live_shown(st):
+        """T24 round 3, live (the pane's drops go on to Rust): Work collapsed
+        with e4 (e3 | e5) selected, drawn under its header, e6 hidden. Pill
+        e5 dragged out onto Work's own header, then (put back) to just above
+        e4; then a drop the pane sends spoiled (at -1, refused by Rust) and
+        a drag after it. Rust's rows put back as they were after."""
+        lv = seen.setdefault("live", {})
+        if not (handled(st, "pane", {"type": "select", "row": "e4"})
+                and handled(st, "pane", {"type": "collapse-section", "list": "open", "section": "e20", "collapsed": True})):
+            return
+        logged(lambda e: e["event"] == "pane", "the pane's state, Work collapsed")
+        onto = ["e2:e1", "*§e20+", "  e4:e3", "e8:e9", "§e21", "  (empty)", "§e22+"]
+        above = ["e2:e1", "§e20+", "  new:*e5", "  e4:e3", "e8:e9", "§e21", "  (empty)", "§e22+"]
+
+        def up(*seeks):
+            ops = [["press", on("pill e5")], ["move", {"from": "here", "dx": 0, "dy": -6}]]
+            ops += [["seek", rows, [0, dy], 400] for rows, dy in seeks]
+            return {"live": True, "ops": ops + [["move", "here"], ["release", "here"]]}
+        # Just above e4 is reached moving up, before the header (T30).
+        for key, seeks in (("onto-header", [(onto, -1)]), ("above", [(above, -1)])):
+            t = time.time()
+            lv[key + "-run"] = pane_drag(st, "live " + key, [up(*seeks)])
+            m = answered(t, f"the live drop {key}")
+            lv[key] = m and (m["detail"]["message"] if m["event"] == "pane-message" else ("refused", m["detail"]["seq"]))
+            pane = last_pane(events(CURRENT.get("log")), t)
+            lv[key + "-work"] = [r.get("id") for r in (pane or {}).get("rows", []) if r.get("section") == "e20"]
+            lv[key + "-new"] = next((r.get("id") for r in (pane or {}).get("rows", [])
+                                     if [p.get("id") for p in r.get("pages", [])] == ["e5"]), None)
+            handled(st, "pane", move_page("e5", "e4", 1))
+        handled(st, "pane", {"type": "collapse-section", "list": "open", "section": "e20", "collapsed": False})
+        # A drop Rust refuses (spoiled, at -1): answered all the same, so
+        # the pane takes the next drag.
+        logged(lambda e: e["event"] == "pane", "the pane's state, Work open")
+        t = time.time()
+        e8_in = ["e2:e1", "§e20", "  e4:e3|e5", "  e6:e7", "  *e8:e9", "§e21", "  (empty)", "§e22+"]
+        drag = [["press", on("grip e8")], ["move", {"from": "here", "dx": 0, "dy": -6}], ["seek", e8_in, [0, -1], 400],
+                ["move", "here"], ["release", "here"]]
+        # Spoiled after the press (whose own message is the press's).
+        lv["spoiled-run"] = pane_drag(st, "live spoiled", [{"live": True, "ops": [drag[0], ["spoil", {"at": -1}], *drag[1:]]}])
+        m = answered(t, "the spoiled drop")
+        lv["spoiled"] = m and (m["detail"]["message"] if m["event"] == "pane-message" else ("refused", m["detail"]["seq"]))
+        lv["spoiled-handled"] = (last_pane(events(CURRENT.get("log")), t) or {}).get("handled")
+        # S4: the drag previewed its drop, and the refusal ends the preview.
+        if m:
+            arr = [e for e in events(CURRENT.get("log")) if e["event"] == "arrange" and e["t"] >= t]
+            lv["spoiled-previewed"] = any(e["detail"]["preview"] is True for e in arr if e["t"] < m["t"])
+            after = logged(lambda e: e["event"] == "arrange", "the arrangement after the refused drop", after=m["t"])
+            lv["spoiled-after"] = after and after["detail"]["preview"]
+        lv["after-run"] = pane_drag(st, "after spoiled", [{"fresh": False, "ops": drag}])
+        # That drop was kept from Rust, so the pane waits for its answer:
+        # drawn afresh from Rust's state, for the real drags.
+        pane_drag(st, "after spoiled reset", [{"ops": []}])
+        # S4: a message the pane sends mid-drag (Enter on Work's header,
+        # which collapses it, and again, which opens it, so the pane's
+        # record of what it asked ends as Rust's state has it) ends the
+        # drag in Rust, so the pane says the drop it shows again at its
+        # next move.
+        lv["resaid-run"] = pane_drag(st, "resaid", [{"ops": [
+            ["press", on("pill e1")], ["move", {"from": "here", "dx": 0, "dy": 6}], ["move", {"from": "here", "dx": 0, "dy": 6}],
+            ["focus", on("head e20")], ["key", "Enter"], ["key", "Enter"], ["move", "here"], ["escape"], ["release", "here"]]}])
+
+    def drive(st):
+        wid = window_id()
+        if not wid or not logged(lambda e: e["event"] == "pane-message" and e["detail"]["message"] == "Ready",
+                                 "the pane to be ready"):
+            return
+        xdo("mousemove", "--window", wid, "700", "600")
+        bo = window_origin(wid)
+        # Rust's state now, and states made from it, given the pane mid-run
+        # as Rust's pushes (each a redraw).
+        state = last_pane(events(CURRENT.get("log")), 0) or {}
+        import copy as _copy
+
+        def variant(change):
+            v = _copy.deepcopy(state)
+            change(v)
+            return v
+
+        def renamed(v):
+            for sec in v.get("sections", []):
+                sec["name"] += "!"
+
+        def collapse_work(v):
+            next(sec for sec in v["sections"] if sec["id"] == "e20")["collapsed"] = True
+
+        def with_new(v):
+            v["sections"].insert(0, {"id": "e99", "name": "New Section", "collapsed": False, "at": 0})
+
+        def chosen(row):
+            def change(v):
+                for r in v["rows"]:
+                    r["selected"] = r["id"] == row
+            return change
+
+        def collapsed_on(row):
+            def change(v):
+                collapse_work(v)
+                chosen(row)(v)
+            return change
+
+        def loose_lane(v):
+            # Work collapsed, e2 selected (Work's lanes hidden), and e5
+            # moved from e4 to e8: the loose lane e8 (e9 | e5) just under
+            # Work's collapsed header.
+            collapse_work(v)
+            chosen("e2")(v)
+            r4 = next(r for r in v["rows"] if r["id"] == "e4")
+            r8 = next(r for r in v["rows"] if r["id"] == "e8")
+            p5 = next(p for p in r4["pages"] if p["id"] == "e5")
+            r4["pages"].remove(p5)
+            r8["pages"].append(p5)
+
+        def solo(v):
+            i = next(k for k, row in enumerate(v["rows"]) if row["id"] == "e4")
+            del v["rows"][i]
+            for sec in v["sections"]:
+                if sec["at"] > i:
+                    sec["at"] -= 1
+        FIXES = {
+            "rename-redraw": {"ops": [["focus", on("head e20", 0.6)], ["key", "F2"], ["type", "Pl"], ["update", state],
+                                      ["type", "ay"], ["key", "Enter"]]},
+            # A press on a section's ✕ holds the state for its click (a
+            # press on a row doesn't: it selects at once, S3).
+            "held-lost": {"ops": [["press", on("delete e20")], ["update", variant(renamed)], ["lose", on("delete e20")]]},
+            "held-blur": {"ops": [["press", on("delete e20")], ["update", variant(renamed)], ["blur"]]},
+            "double-stale": {"ops": [["click", on("name e20", 0.3)], ["press", on("name e20", 0.3)], ["update", variant(collapse_work)],
+                                     ["release", on("name e20", 0.3)]]},
+            "edit-held": {"ops": [["press", on("delete e20")], ["edit", "e99"], ["update", variant(with_new)],
+                                  ["lose", on("delete e20")]]},
+            "strip": {"ops": [["focus", on("head e20", 0.6)], ["key", "F2"], ["type", "a\tb\n"], ["key", "Enter"]]},
+            "click-away": {"ops": [["focus", on("head e20", 0.6)], ["key", "F2"], ["type", "Zed"], ["press", on("grip e2")],
+                                   ["release", on("grip e2")]]},
+            "solo-out": {"ops": [["update", variant(solo)], ["press", on("grip e6")], ["move", {"from": "here", "dx": 0, "dy": 6}],
+                                 ["seek", SECTIONS_SOLO_OUT, [0, 1], 400], ["escape"], ["release", "here"]]},
+            # T24: a collapsed section's selected lane, drawn and tucked back.
+            "shown": {"ops": [["update", variant(chosen("e10"))], ["update", variant(chosen("e8"))]]},
+            "shown-own": {"ops": [["update", variant(collapsed_on("e6"))], ["press", on("grip e6")],
+                                  ["move", {"from": "here", "dx": 0, "dy": 6}],
+                                  ["seek", ["e2:e1", "§e20+", "e8:e9", "*e6:e7", "§e21", "  (empty)", "§e22+"], [0, 1], 400],
+                                  ["move", "here"], ["release", "here"]]},
+            "shown-before": {"ops": [["update", variant(collapsed_on("e6"))], ["press", on("grip e8")],
+                                     ["move", {"from": "here", "dx": 0, "dy": -6}],
+                                     ["seek", ["e2:e1", "§e20+", "  *e8:e9", "  e6:e7", "§e21", "  (empty)", "§e22+"], [0, -1], 400],
+                                     ["move", "here"], ["release", "here"]]},
+            "shown-into": {"ops": [["update", variant(collapsed_on("e6"))], ["press", on("grip e8")],
+                                   ["move", {"from": "here", "dx": 0, "dy": -6}],
+                                   ["seek", ["e2:e1", "*§e20+", "  e6:e7", "§e21", "  (empty)", "§e22+"], [0, -1], 400],
+                                   ["move", "here"], ["release", "here"]]},
+            # T30: pill e5 up out of a lane of several just under a
+            # collapsed header: just above the lane, the header, and back.
+            **{f"{case}-{kind}": {"ops": [["update", variant(change)], ["press", on("pill e5")],
+                                           ["move", {"from": "here", "dx": 0, "dy": -6}],
+                                           ["seek", T30[case]["above"], [0, -1], 400], ["move", "here"],
+                                           *([["seek", T30[case]["onto"], [0, -1], 400], ["move", "here"],
+                                              ["seek", T30[case]["above"], [0, 1], 400], ["move", "here"], ["escape"]]
+                                             if kind == "path" else []),
+                                           ["release", "here"]]}
+               for case, change in (("t30-shown", collapsed_on("e4")), ("t30-loose", loose_lane)) for kind in ("path", "drop")},
+            "reset-again": {"ops": [["escape"]]},
+        }
+        seen["fix-state"] = bool(state.get("sections"))
+        answer = pane_drag(st, "sections", [{"rule": [c for _, c, _ in RULE]}, *DRAGS.values(), *FIXES.values()])
+        seen["drags"] = dict(zip(["rule", *DRAGS, *FIXES], (answer or {}).get("runs", []))) if answer else None
+        seen["answer"] = answer
+        live_shown(st)
+
+        def rects(label):
+            t = st.send("pane-rects", label)
+            hit = logged(lambda e: e["event"] == "pane-rects" and e["detail"]["label"] == label,
+                         f"the pane's answer {label}", after=t)
+            seen["rects"][label] = pane_items([hit], label) if hit else None
+            if hit:
+                seen.setdefault("raw", {})[label] = hit["detail"]["items"]
+            return seen["rects"][label]
+
+        def at(label, name, fx=0.5, fy=0.5):
+            return pane_point(seen["rects"], bo, label, name, fx, fy)
+
+        def glide(p, q, steps=12):
+            for i in range(1, steps + 1):
+                xdo("mousemove", str(p[0] + (q[0] - p[0]) * i // steps), str(p[1] + (q[1] - p[1]) * i // steps))
+
+        def settled_on(label, p, ok):
+            def mark():
+                XCONN.drain()
+                return XCONN.drawn_count
+            return settled(rects, label, p, ok, mark, lambda since: drawn_after(PANE_AREA, f"the pane redrawn for {label}", since))
+
+        def message_after(t, what):
+            msg = logged(act_message, what, after=t)
+            if msg:
+                logged(lambda e: e["event"] == "pane", f"the pane's state after {what}", after=msg["t"])
+            return msg
+
+        def real_drag(key, start_label, start, end, ok, shot=None):
+            """A held drag from `start` to `end` (screen points), settled on
+            `ok` there, a screenshot `shot`, and its release; the message it
+            sent kept as `key`."""
+            if not (start and end):
+                return
+            t = time.time()
+            began = pane_press(*start, [(start[0], start[1] + (4 if end[1] > start[1] else -4) * i) for i in range(1, 4)])
+            glide((start[0], start[1] + (12 if end[1] > start[1] else -12)), end)
+            seen["held-" + key] = settled_on("held-" + key, end, ok)
+            if shot:
+                # Drawn on the screen, not only in the page: a pixel's
+                # move in place, and its drawing waited for.
+                XCONN.drain()
+                since = XCONN.drawn_count
+                xdo("mousemove", str(end[0] + 1), str(end[1]))
+                drawn_after(PANE_AREA, f"the held drag {key} drawn", since)
+                screenshot(shot)
+            pane_release(began)
+            seen["t"][key] = t
+            m = message_after(t, f"the drop {key}")
+            seen[key] = m["detail"]["message"] if m else None
+
+        if not rects("start"):
+            return
+        # The pointer on Work's header (its hover, its ✕ shown), once that is drawn.
+        wh = at("start", "head e20", 0.6, 0.5)
+        if wh:
+            XCONN.drain()
+            since = XCONN.drawn_count
+            xdo("mousemove", str(wh[0]), str(wh[1]))
+            drawn_after(PANE_AREA, "the hovered header drawn", since)
+        screenshot("sections-open")
+        xdo("mousemove", "700", "600")
+        # E.
+        # Empty's header as drawn before the drag: with e2 out of the top
+        # and its placeholder in Empty, the placeholder is under it.
+        real_drag("e2-empty", "start", at("start", "grip e2"), at("start", "head e21"),
+                  lambda r: bool(preview_box(r)) and bool((r or {}).get("head e21"))
+                  and 0 <= preview_box(r)[1] - sum(r["head e21"][0][1::2]) < 6 and preview_box(r)[0] >= 15,
+                  shot="sections-drag")
+        rects("e1")
+        # The header as drawn while e5 is a new row above it, 46 px lower.
+        real_drag("e5-later", "e1", at("e1", "pill e5"), at("e1", "head e22", 0.5, 2.0),
+                  lambda r: bool(r) and not preview_shown(r) and shown_in_pane(r, "copy e5"))
+        rects("e2")
+        real_drag("e6-top", "e2", at("e2", "grip e6"), at("e2", "head e20", 0.5, 0.1),
+                  lambda r: bool(preview_box(r)) and bool((r or {}).get("head e20"))
+                  and preview_box(r)[1] + preview_box(r)[3] <= r["head e20"][0][1] + 1 and preview_box(r)[0] < 15)
+        # F.
+        rects("f")
+        h, d = at("f", "head e21", 0.5, 0.5), at("f", "delete e21")
+        if h and d:
+            xdo("mousemove", str(h[0]), str(h[1]))
+            xdo("mousemove", str(d[0]), str(d[1]))
+            seen["t"]["delete"] = time.time()
+            xdo("click", "1")
+            m = message_after(seen["t"]["delete"], "the delete")
+            seen["delete"] = m["detail"]["message"] if m else None
+        rects("f2")
+        n = at("f2", "new-section")
+        if n:
+            seen["t"]["new"] = time.time()
+            xdo("mousemove", str(n[0]), str(n[1]))
+            xdo("click", "1")
+            m = message_after(seen["t"]["new"], "the new section")
+            seen["new"] = m["detail"]["message"] if m else None
+            # The field, once the pane has been told to edit.
+            wait_until(lambda: any(k and k.startswith("edit ") for k in (rects("editing") or {})), "the new section's field")
+            seen["edit-raw"] = next((i for i in (seen.get("raw", {}).get("editing") or []) if str(i.get("mako", "")).startswith("edit ")), None)
+            screenshot("sections-rename")
+            seen["t"]["typed"] = time.time()
+            xdo("type", "--delay", "40", "Reading")
+            xdo("key", "Return")
+            m = message_after(seen["t"]["typed"], "the rename")
+            seen["rename"] = m["detail"]["message"] if m else None
+        rects("f3")
+        new_id = next((k.split(" ", 1)[1] for k in (seen["rects"].get("f3") or {}) if k and k.startswith("name ")
+                       and k.split(" ", 1)[1] not in ("e20", "e22")), None)
+        seen["new_id"] = new_id
+        nm = new_id and at("f3", f"name {new_id}", 0.3)
+        if nm:
+            seen["t"]["nope"] = time.time()
+            xdo("mousemove", str(nm[0]), str(nm[1]))
+            xdo("click", "--repeat", "2", "--delay", "80", "1")
+            wait_until(lambda: any(k and k.startswith("edit ") for k in (rects("nope-editing") or {})), "the rename's field")
+            xdo("type", "--delay", "40", "Nope")
+            xdo("key", "Escape")
+            watch_on(time.time(), 1.0)
+            rects("nope-after")
+            seen["t"]["nope-end"] = time.time()
+        # T24: e4 chosen (its pill e3), then Work collapsed: e4 stays drawn.
+        p3 = at("f3", "pill e3", 0.3)
+        if p3:
+            seen["t"]["choose"] = time.time()
+            xdo("mousemove", str(p3[0]), str(p3[1]))
+            xdo("click", "1")
+            m = message_after(seen["t"]["choose"], "e4 chosen")
+            seen["choose"] = m["detail"]["message"] if m else None
+        wh = at("f3", "head e20", 0.6, 0.5)
+        if wh:
+            seen["t"]["collapse"] = time.time()
+            xdo("mousemove", str(wh[0]), str(wh[1]))
+            xdo("click", "1")
+            m = message_after(seen["t"]["collapse"], "the collapse")
+            seen["collapse"] = m["detail"]["message"] if m else None
+            xdo("mousemove", "700", "600")
+            rects("end")
+            screenshot("sections-collapsed")
+        # e8 chosen (its pill e9): e4 tucks back into Work.
+        p9 = at("end", "pill e9", 0.3)
+        if p9:
+            seen["t"]["tuck"] = time.time()
+            xdo("mousemove", str(p9[0]), str(p9[1]))
+            xdo("click", "1")
+            m = message_after(seen["t"]["tuck"], "e8 chosen")
+            seen["tuck"] = m["detail"]["message"] if m else None
+            xdo("mousemove", "700", "600")
+            rects("tucked")
+        seen["t"]["end"] = time.time()
+
+    log = steps_run(None, with_setup([("bar", {"type": "toggle-pane"})], drive), data_dir=data)
+    ev = events(log)
+    D, R, T = seen.get("drags") or {}, seen["rects"], seen["t"]
+
+    def run_rows(name, i=-1):
+        ops = (D.get(name) or {}).get("ops") or []
+        return ops[i]["rows"] if ops else None
+
+    def run_sent(name):
+        return hook_sent((D.get(name) or {}).get("ops") or [])
+
+    def found(name):
+        return any(o.get("found") for o in (D.get(name) or {}).get("ops") or [])
+
+    def errors(name):
+        return [e for o in (D.get(name) or {}).get("ops") or [] for e in o.get("errors", [])]
+
+    check("pane sections: control: the pane-drag step answered", bool(D), seen.get("answer"))
+    # A.
+    check("pane sections: A. drawn: e2, Work's header and its rows indented, e8, Empty's header and its hint, Later collapsed",
+          run_rows("rest") == SECTIONS_START, run_rows("rest"))
+    # B.
+    for (what, _, want), got in zip(RULE, (D.get("rule") or {}).get("rule") or [None] * len(RULE)):
+        check(f"pane sections: B. the rule: {what}", got == want, got)
+    # C.
+    def drop(name, rows, msg, also=None):
+        ops = (D.get(name) or {}).get("ops") or []
+        still = len(ops) >= 4 and ops[3]["rows"] == rows
+        check(f"pane sections: C. {name}: the list shows it, and a still move keeps it", found(name) and still,
+              [o.get("rows") for o in ops[2:4]])
+        check(f"pane sections: C. {name}: released, it sends {msg}", run_sent(name) == [msg], (run_sent(name), errors(name)))
+    drop("e8-in", e8_in, {"type": "move-to", "row": "e8", "section": "e20", "at": 2})
+    drop("e6-out", e6_out, {"type": "move-to", "row": "e6", "at": 2})
+    ops = (D.get("e6-out") or {}).get("ops") or []
+    check("pane sections: C. e6-out: 3 px back up and down again, within the 8 px dead band, changes nothing",
+          len(ops) >= 6 and ops[4]["rows"] == e6_out and ops[5]["rows"] == e6_out, [o.get("rows") for o in ops[4:6]])
+    check("pane sections: C. e6 out of Work and back up into it: its place again, and Escape sends nothing",
+          found("e6-back") and run_rows("e6-back", 3) == e6_home and run_sent("e6-back") == [],
+          (run_rows("e6-back", 3), run_sent("e6-back")))
+    drop("e2-empty", e2_empty, {"type": "move-to", "row": "e2", "section": "e21", "at": 0})
+    drop("e2-later", e2_later, {"type": "move-to", "row": "e2", "section": "e22", "at": 1})
+    drop("e5-work", e5_work, {"type": "move-out-to", "page": "e5", "section": "e20", "at": 1})
+    drop("e5-empty", e5_empty, {"type": "move-out-to", "page": "e5", "section": "e21", "at": 0})
+    drop("e3-after", e3_after, {"type": "move-out-to", "page": "e3", "at": 2})
+    drop("work-down", ["e2:e1", "e8:e9", "*§e20", "  e4:e3|e5", "  e6:e7", "§e21", "  (empty)", "§e22+"],
+         {"type": "move-section", "list": "open", "section": "e20", "at": 2})
+    drop("later-top", ["*§e22+", "e2:e1", "§e20", "  e4:e3|e5", "  e6:e7", "e8:e9", "§e21", "  (empty)"],
+         {"type": "move-section", "list": "open", "section": "e22", "at": 0})
+    check("pane sections: C. Escape over a collapsed header sends nothing, and the list is back",
+          found("later-escape") and run_sent("later-escape") == [] and run_rows("later-escape") == SECTIONS_START,
+          (run_sent("later-escape"), run_rows("later-escape")))
+    # D.
+    check("pane sections: D. a click on a header collapses it", run_sent("click-head") == [
+        {"type": "collapse-section", "list": "open", "section": "e20", "collapsed": True}], run_sent("click-head"))
+    check("pane sections: D. its ✕ deletes it, and only that", run_sent("click-delete") == [
+        {"type": "delete-section", "list": "open", "section": "e20"}], run_sent("click-delete"))
+    check("pane sections: D. + Section sends new-section", run_sent("click-new") == [{"type": "new-section", "list": "open"}], run_sent("click-new"))
+    k = (D.get("keys") or {}).get("ops") or []
+    check("pane sections: D. Enter on a focused header collapses it",
+          len(k) == 5 and k[0]["focus"] == "head e20" and k[1]["sent"] == [{"type": "collapse-section", "list": "open", "section": "e20", "collapsed": True}],
+          [(o.get("focus"), o.get("sent")) for o in k])
+    check("pane sections: D. F2 renames: the field holds the name, all of it selected, with the keyboard",
+          len(k) == 5 and k[2]["edit"] == {"name": "edit e20", "value": "Work", "focused": True, "selected": [0, 4]} and k[2]["sent"] == [],
+          k[2].get("edit") if len(k) > 2 else None)
+    check("pane sections: D. typing replaces it, and Enter sends rename-section with what was typed; the field goes, the header keeps the keyboard",
+          len(k) == 5 and k[3]["edit"]["value"] == "Play" and k[4]["sent"] == [{"type": "rename-section", "list": "open", "section": "e20", "name": "Play"}]
+          and k[4]["edit"] is None and k[4]["focus"] == "head e20", [(o.get("edit"), o.get("sent"), o.get("focus")) for o in k[3:]])
+    k = (D.get("escape-rename") or {}).get("ops") or []
+    check("pane sections: D. Escape leaves the name as it was and sends nothing",
+          len(k) == 4 and k[2]["edit"] and k[2]["edit"]["value"] == "Nope" and k[3]["edit"] is None and run_sent("escape-rename") == []
+          and "§e20" in k[3]["rows"], [(o.get("edit"), o.get("sent")) for o in k])
+    check("pane sections: D. a name of spaces sends nothing", run_sent("blank-rename") == [], run_sent("blank-rename"))
+    k = (D.get("double") or {}).get("ops") or []
+    check("pane sections: D. a double-click's clicks collapse and open again, and the second begins the rename",
+          run_sent("double") == [{"type": "collapse-section", "list": "open", "section": "e20", "collapsed": True},
+                                 {"type": "collapse-section", "list": "open", "section": "e20", "collapsed": False}]
+          and len(k) == 2 and (k[1]["edit"] or {}).get("name") == "edit e20", (run_sent("double"), k[-1].get("edit") if k else None))
+    check("pane sections: no errors in the pane's handlers", not any(errors(n) for n in D), {n: errors(n) for n in D if errors(n)})
+    # Review fixes (M6 T4 round 2).
+    check("pane sections: control: Rust's state was read for the redraws", seen.get("fix-state"), None)
+    k = (D.get("rename-redraw") or {}).get("ops") or []
+    check("pane sections: a redraw while renaming keeps what was typed and the caret after it",
+          len(k) == 6 and k[3]["edit"] == {"name": "edit e20", "value": "Pl", "focused": True, "selected": [2, 2]},
+          k[3].get("edit") if len(k) > 3 else None)
+    check("pane sections: ... so typing goes on after it: renamed Play",
+          run_sent("rename-redraw") == [{"type": "rename-section", "list": "open", "section": "e20", "name": "Play"}], run_sent("rename-redraw"))
+    for name, how in (("held-lost", "a move with the button up"), ("held-blur", "the window losing the keyboard")):
+        k = (D.get(name) or {}).get("ops") or []
+        check(f"pane sections: a state held during a press whose release was lost is drawn at {how}",
+              len(k) == 3 and k[1]["names"] == ["Work", "Empty", "Later"] and k[2]["names"] == ["Work!", "Empty!", "Later!"],
+              [o.get("names") for o in k])
+    check("pane sections: a double-click whose second click lands on a header drawn before the first's answer ends open",
+          run_sent("double-stale") == [{"type": "collapse-section", "list": "open", "section": "e20", "collapsed": True},
+                                       {"type": "collapse-section", "list": "open", "section": "e20", "collapsed": False}], run_sent("double-stale"))
+    k = (D.get("edit-held") or {}).get("ops") or []
+    check("pane sections: Rust's edit for a section not drawn yet (its state held back) opens its field once it is drawn",
+          len(k) == 4 and k[1]["edit"] is None and (k[3]["edit"] or {}).get("name") == "edit e99" and k[3]["edit"]["focused"]
+          and k[3]["edit"]["value"] == "New Section", [o.get("edit") for o in k])
+    check("pane sections: control characters typed or pasted in a name are left out of what is sent",
+          run_sent("strip") == [{"type": "rename-section", "list": "open", "section": "e20", "name": "ab"}], run_sent("strip"))
+    sent = run_sent("click-away")
+    check("pane sections: a press on another lane's grip leaves the name field, setting the name",
+          sent[:1] == [{"type": "rename-section", "list": "open", "section": "e20", "name": "Zed"}], sent)
+    k = (D.get("solo-out") or {}).get("ops") or []
+    check("pane sections: a section's only lane dragged out leaves its short end, with no hint text in it",
+          found("solo-out") and k[3]["rows"] == SECTIONS_SOLO_OUT and run_sent("solo-out") == [], (k[3].get("rows") if len(k) > 3 else None))
+    k = (D.get("shown") or {}).get("ops") or []
+    check("pane sections: T24. Later's e10 selected: drawn under Later's header, alone, the header still collapsed",
+          len(k) == 2 and k[0]["rows"] == SECTIONS_START + ["  e10:e11"] and k[0]["selected"] == ["row e10"],
+          [(o.get("rows"), o.get("selected")) for o in k])
+    check("pane sections: T24. e8 selected then: e10 tucked back, Later's header alone",
+          len(k) == 2 and k[1]["rows"] == SECTIONS_START and k[1]["selected"] == ["row e8"],
+          [(o.get("rows"), o.get("selected")) for o in k[1:]])
+    k = (D.get("shown-own") or {}).get("ops") or []
+    check("pane sections: T24. Work collapsed, e6 selected: drawn under Work's header; pressed and moved, its place is kept there",
+          len(k) >= 3 and k[0]["rows"] == SECTIONS_SHOWN
+          and k[2]["rows"] == ["e2:e1", "§e20+", "  *e6:e7", "e8:e9", "§e21", "  (empty)", "§e22+"],
+          [o.get("rows") for o in k[:3]])
+    check("pane sections: T24. e6 dragged down past e8 is loose, and the release sends move-to the list at 3",
+          found("shown-own") and len(k) >= 5 and k[4]["rows"] == ["e2:e1", "§e20+", "e8:e9", "*e6:e7", "§e21", "  (empty)", "§e22+"]
+          and run_sent("shown-own") == [{"type": "move-to", "row": "e6", "at": 3}], (run_sent("shown-own"), errors("shown-own")))
+    k = (D.get("shown-before") or {}).get("ops") or []
+    check("pane sections: T24. e8 dragged up just above the shown e6 is in Work, and the release counts all Work's lanes (move-to e20 at 1)",
+          found("shown-before") and run_sent("shown-before") == [{"type": "move-to", "row": "e8", "section": "e20", "at": 1}],
+          (run_sent("shown-before"), errors("shown-before"), [o.get("rows") for o in k[3:5]]))
+    k = (D.get("shown-into") or {}).get("ops") or []
+    check("pane sections: T24. e8 dropped onto Work's collapsed header, e6 shown: drawn after e6, at Work's end, until Rust's answer",
+          found("shown-into") and len(k) == 6 and k[5]["rows"] == ["e2:e1", "§e20+", "  e6:e7", "  e8:e9", "§e21", "  (empty)", "§e22+"]
+          and run_sent("shown-into") == [{"type": "move-to", "row": "e8", "section": "e20", "at": 2}],
+          (k[5].get("rows") if len(k) == 6 else None, run_sent("shown-into")))
+    k = (D.get("e2-later") or {}).get("ops") or []
+    check("pane sections: T24. e2 dropped onto Later's header (its press selected it) is drawn under it until Rust's answer",
+          len(k) == 5 and k[4]["rows"] == ["§e20", "  e4:e3|e5", "  e6:e7", "e8:e9", "§e21", "  (empty)", "§e22+", "  e2:e1"],
+          k[4].get("rows") if len(k) == 5 else None)
+    for case, where in (("t30-shown", "in Work (e4 shown under its header)"), ("t30-loose", "loose (e8)")):
+        w = T30[case]
+        k = (D.get(f"{case}-path") or {}).get("ops") or []
+        rows = [o.get("rows") for o in k]
+        check(f"pane sections: T30. {where}: the lane of several drawn just under Work's collapsed header",
+              len(k) == 11 and k[0]["rows"] == w["rest"], rows[:1])
+        check(f"pane sections: T30. {where}: pill e5 dragged up is just above the lane before the header takes it, "
+              "and a still move keeps it", len(k) == 11 and k[3].get("found") and k[4]["rows"] == w["above"], rows[3:5])
+        # From where the new row is made (the lane's top quarter line) to
+        # the header's bottom is q and the 2 px between, 13 px.
+        up = k[3]["at"][1] - k[5]["at"][1] if len(k) == 11 and k[3].get("at") and k[5].get("at") else None
+        check(f"pane sections: T30. {where}: further up, once on the header (about 13 px on), a drop into Work, "
+              "and a still move keeps it", len(k) == 11 and k[5].get("found") and k[6]["rows"] == w["onto"]
+              and up is not None and 12 <= up <= 14, (rows[5:7], up))
+        check(f"pane sections: T30. {where}: back down off the header, just above the lane again, and a still move keeps it",
+              len(k) == 11 and k[7].get("found") and k[8]["rows"] == w["above"] and run_sent(f"{case}-path") == [],
+              (rows[7:9], run_sent(f"{case}-path")))
+        check(f"pane sections: T30. {where}: released just above the lane, it sends {w['drop']}",
+              found(f"{case}-drop") and run_rows(f"{case}-drop", 4) == w["above"] and run_sent(f"{case}-drop") == [w["drop"]],
+              (run_rows(f"{case}-drop", 4) if D.get(f"{case}-drop") else None, run_sent(f"{case}-drop"), errors(f"{case}-drop")))
+    lv = seen.get("live") or {}
+
+    def lv_ops(key):
+        return (((lv.get(key + "-run") or {}).get("runs") or [{}])[0].get("ops")) or []
+
+    def lv_found(key):
+        seeks = [o for o in lv_ops(key) if o.get("op") == "seek"]
+        return bool(seeks) and seeks[-1].get("found")
+    check("pane sections: T24. live: e5 out of the shown e4 onto Work's own header sends MoveOutTo at 2, Work's end (e4 stays)",
+          lv_found("onto-header") and lv.get("onto-header") == 'MoveOutTo { page: "e5", section: Some("e20"), at: 2 }'
+          and lv.get("onto-header-work") == ["e4", "e6", lv.get("onto-header-new")], (lv.get("onto-header"), lv.get("onto-header-work")))
+    check("pane sections: T24. live: e5 out of the shown e4 to just above it sends MoveOutTo at 0, before e4",
+          lv_found("above") and lv.get("above") == 'MoveOutTo { page: "e5", section: Some("e20"), at: 0 }'
+          and lv.get("above-work") == [lv.get("above-new"), "e4", "e6"], (lv.get("above"), lv.get("above-work")))
+    sp = lv_ops("spoiled")
+    sp_seq = next((s for o in sp for s in o.get("seq") or [] if s is not None), None)
+    check("pane sections: a numbered drop Rust refuses (spoiled, at -1) is answered with its number as handled",
+          sp_seq is not None and lv.get("spoiled") == ("refused", sp_seq) and (lv.get("spoiled-handled") or 0) >= sp_seq,
+          (lv.get("spoiled"), sp_seq, lv.get("spoiled-handled")))
+    check("pane sections: ... the drag had previewed its drop, and the refusal ends the preview (the next arrangement's "
+          "preview is false; S4)", lv.get("spoiled-previewed") is True and lv.get("spoiled-after") is False,
+          (lv.get("spoiled-previewed"), lv.get("spoiled-after")))
+    rs = (((lv.get("resaid-run") or {}).get("runs") or [{}])[0].get("ops")) or []
+    check("pane sections: a message sent mid-drag (Enter on a header: collapse-section) is followed, at the next move, "
+          "by the drop shown said again (S4: Rust ended the drag on that message)",
+          len(rs) == 9 and any(m.get("type") == "collapse-section" for m in rs[4].get("sent") or [])
+          and any(m.get("type") == "collapse-section" for m in rs[5].get("sent") or [])
+          and len(rs[6].get("previews") or []) == 1 and (rs[1].get("previews") or rs[2].get("previews"))
+          and rs[7].get("previews") == ["end"],
+          [(o.get("op"), o.get("sent"), o.get("previews")) for o in rs])
+    check("pane sections: ... and the pane isn't left waiting: the next drag is made and sends its drop",
+          lv_found("after") and hook_sent(lv_ops("after")) == [{"type": "move-to", "row": "e8", "section": "e20", "at": 2}],
+          (hook_sent(lv_ops("after")), [o.get("busy") for o in lv_ops("after")]))
+    check("pane sections: control: the last run draws the list as Rust's state has it, no field open",
+          run_rows("reset-again") == SECTIONS_START and not (D.get("reset-again") or {}).get("ops", [{}])[-1].get("edit"),
+          run_rows("reset-again"))
+    # E.
+    check("pane sections: E. e2 held over Empty previews it in Empty, indented, below its header", seen.get("held-e2-empty"),
+          layout_of(R.get("held-e2-empty")))
+    check('pane sections: E. released, it sends MoveTo { row: "e2", section: Some("e21"), at: 0 }',
+          seen.get("e2-empty") == 'MoveTo { row: "e2", section: Some("e21"), at: 0 }', seen.get("e2-empty"))
+    check("pane sections: E. e5 held over Later's collapsed header shows no placeholder (the header is the target)",
+          seen.get("held-e5-later"), sorted(k for k in (R.get("held-e5-later") or {}) if k and (k.startswith("copy") or k.startswith("placeholder"))))
+    check('pane sections: E. released, it sends MoveOutTo { page: "e5", section: Some("e22"), at: 1 }',
+          seen.get("e5-later") == 'MoveOutTo { page: "e5", section: Some("e22"), at: 1 }', seen.get("e5-later"))
+    check("pane sections: E. e6 held just above Work's header previews it loose, above the header", seen.get("held-e6-top"),
+          layout_of(R.get("held-e6-top")))
+    check('pane sections: E. released, it sends MoveTo { row: "e6", section: None, at: 0 }',
+          seen.get("e6-top") == 'MoveTo { row: "e6", section: None, at: 0 }', seen.get("e6-top"))
+    after_e = last_pane(ev, T.get("e6-top") or 0, T.get("delete"))
+    check("pane sections: E. then the list is e6, Work (e4: e3), e8, Empty (e2), Later (collapsed; e10, e5's new row)",
+          (pane_items_shape(after_e) or [None])[:4] == [("row", "e6"), ("section", "e20", "Work", False, ["e4"]), ("row", "e8"),
+                                                         ("section", "e21", "Empty", False, ["e2"])]
+          and (pane_items_shape(after_e) or [None])[4][:4] == ("section", "e22", "Later", True)
+          and len((pane_items_shape(after_e) or [None])[4][4]) == 2, pane_items_shape(after_e))
+    # F.
+    check('pane sections: F. Empty\'s ✕ sends DeleteSection { list: Open, section: "e21" }', seen.get("delete") == 'DeleteSection { list: Open, section: "e21" }',
+          seen.get("delete"))
+    after_d = pane_items_shape(last_pane(ev, T.get("delete") or 0, T.get("new")))
+    check("pane sections: F. Empty is gone, e2 loose in its place, nothing closed",
+          bool(after_d) and [i[:2] for i in after_d] == [("row", "e6"), ("section", "e20"), ("row", "e8"), ("row", "e2"), ("section", "e22")],
+          after_d)
+    check("pane sections: F. + Section sends NewSection { list: Open }", seen.get("new") == "NewSection { list: Open }", seen.get("new"))
+    er = seen.get("edit-raw") or {}
+    check("pane sections: F. the new section's field shows New Section, with the keyboard",
+          er.get("value") == "New Section" and er.get("focused") is True, er)
+    nid = seen.get("new_id")
+    check(f'pane sections: F. "Reading" typed and Return sends RenameSection {{ list: Open, section: "{nid}", name: "Reading" }}',
+          bool(nid) and seen.get("rename") == f'RenameSection {{ list: Open, section: "{nid}", name: "Reading" }}', seen.get("rename"))
+    after_r = pane_items_shape(last_pane(ev, T.get("new") or 0, T.get("nope")))
+    check("pane sections: F. the new section is first in the list, named Reading, empty",
+          bool(after_r) and after_r[0] == ("section", nid, "Reading", False, []), after_r)
+    nope = [e["detail"]["message"] for e in ev if e["event"] == "pane-message" and T.get("nope") and T["nope"] <= e["t"] < T.get("nope-end", 1e12)
+            and e["detail"]["message"].startswith("RenameSection")]
+    check("pane sections: F. a double-click, typing and Escape rename nothing", T.get("nope") and nope == [] and bool(R.get("nope-after"))
+          and not any(k and k.startswith("edit ") for k in R.get("nope-after") or {}), nope)
+    check('pane sections: F. a click on Work\'s header sends CollapseSection { list: Open, section: "e20", collapsed: true }',
+          seen.get("collapse") == 'CollapseSection { list: Open, section: "e20", collapsed: true }', seen.get("collapse"))
+    check("pane sections: F. e4's pill clicked selects e4", (seen.get("choose") or "").startswith('Select { row: "e4"'), seen.get("choose"))
+    chose = last_pane(ev, T.get("choose") or 0, T.get("collapse"))
+    check("pane sections: F. control: e4 was selected when Work was collapsed",
+          bool(chose) and [r.get("id") for r in chose.get("rows", []) if r.get("selected")] == ["e4"], chose and chose.get("rows"))
+    after_c = last_pane(ev, T.get("collapse") or 0, T.get("tuck"))
+    check("pane sections: T24. collapsed, Work's selected e4 is still drawn, under its header, the header collapsed",
+          bool(R.get("end")) and shown_in_pane(R.get("end"), "row e4") and shown_in_pane(R.get("end"), "head e20")
+          and R["end"]["row e4"][0][1] > R["end"]["head e20"][0][1] and R["end"]["row e4"][0][0] > R["end"]["head e20"][0][0]
+          and bool(after_c) and [sec.get("collapsed") for sec in after_c.get("sections", []) if sec.get("id") == "e20"] == [True],
+          sorted((k, v) for k, v in (R.get("end") or {}).items() if k and k.startswith(("row", "head"))))
+    check("pane sections: T24. e8 chosen, e4 tucks back into Work: its header alone", (seen.get("tuck") or "").startswith('Select { row: "e8"')
+          and bool(R.get("tucked")) and not shown_in_pane(R.get("tucked"), "row e4") and shown_in_pane(R.get("tucked"), "head e20")
+          and shown_in_pane(R.get("tucked"), "row e8"),
+          (seen.get("tuck"), sorted(k for k in R.get("tucked") or {} if k and k.startswith(("row", "head")))))
+    # G.
+    want = [("section", nid, "Reading", False, []), ("row", "e6"), ("section", "e20", "Work", True, ["e4"]), ("row", "e8"), ("row", "e2")]
+    saved = nav_items(read_nav(data))
+    check("pane sections: G. navigator.toml holds the list: Reading, e6, Work (collapsed: e4), e8, e2, Later (collapsed: e10, e5's row)",
+          bool(saved) and saved[:5] == want and saved[5][:4] == ("section", "e22", "Later", True) and len(saved[5][4]) == 2
+          and saved[5][4][0] == "e10", saved)
+    log2 = steps_run(None, with_setup([("bar", {"type": "toggle-pane"})], lambda st: None), data_dir=data)
+    first = next((e["detail"] for e in events(log2) if e["event"] == "pane"), None)
+    shape = pane_items_shape(first)
+    check("pane sections: G. relaunched, the pane is told the same list, Work and Later collapsed", bool(shape) and saved and shape == saved,
+          (shape, saved))
 
 
 # M5 part 2, T0b (D177, D178, D179): rows of up to three pages, and where a
@@ -11027,10 +12418,10 @@ def new_row_at(items, row, below):
 
 def folder_top(items, folder, first):
     """Whether the answer `items` shows the placeholder alone in a row at
-    the top of folder `folder`: below the folder's heading ("heading
-    FOLDER") and just above its first row `first`."""
+    the top of section `folder`, the list's only one: below its header
+    ("head SECTION", M6) and just above its first row `first`."""
     r = items or {}
-    h = (r.get(f"heading {folder}") or (None,))[0]
+    h = next((v[0] for k, v in r.items() if k and k.startswith("head ") and v), None)
     box = preview_box(r)
     return bool(h and box) and box[1] >= h[1] + h[3] - 3 and new_row_at(r, first, False)
 
@@ -11060,7 +12451,7 @@ def scenario_rows_drops():
     by the time the copy reaches it.
 
     1. new row: pill e5 (from the pair e4) moved down to e8's middle,
-       past e6 (joined and left again): MoveOut { page: "e5", to: 3 }, a
+       past e6 (joined and left again): MoveOutTo { page: "e5", section: None, at: 3 }, a
        new row of e5 between e6 and e8, e4 keeping e3.
     2. new row, past rows with room: pill e7 (alone in e6) moved down to
        e8's middle: e7's row goes just above e10.
@@ -11149,8 +12540,7 @@ def scenario_rows_drops():
             pane_release(began)
             seen["t"][name + "-up"] = time.time()
             msg = None if name == "lone" else logged(
-                lambda e: e["event"] == "pane-message" and e["detail"]["message"] != "Ready",
-                f"the pane's message for {name}", after=seen["t"][name])
+                act_message, f"the pane's message for {name}", after=seen["t"][name])
             if msg:
                 logged(lambda e: e["event"] == "pane", f"the pane's state after {name}", after=msg["t"])
             rects(f"{name}-after")
@@ -11214,8 +12604,8 @@ def scenario_rows_drops():
 
     def msgs(name):
         a, b = window(name)
-        return [e["detail"]["message"] for e in ev if e["event"] == "pane-message" and a is not None
-                and e["t"] >= a and (b is None or e["t"] < b) and e["detail"]["message"] != "Ready"]
+        return unpressed([e["detail"]["message"] for e in ev if e["event"] == "pane-message" and a is not None
+                          and e["t"] >= a and (b is None or e["t"] < b) and e["detail"]["message"] != "Ready"])
 
     def rows_after(name):
         a, b = window(name)
@@ -11239,7 +12629,7 @@ def scenario_rows_drops():
               bool(items) and not any(u and u.startswith("unpair ") for u in items), sorted(u for u in items or {} if u and "unpair" in u))
 
     # 1. The gap.
-    check('rows drops: dropped there, it sends MoveOut { page: "e5", to: 3 }', msgs("gap") == ['MoveOut { page: "e5", to: 3 }'],
+    check('rows drops: dropped there, it sends MoveOutTo { page: "e5", section: None, at: 3 }', msgs("gap") == ['MoveOutTo { page: "e5", section: None, at: 3 }'],
           msgs("gap"))
     rows = rows_after("gap") or []
     check("rows drops: ... and e5 is in a new row of its own between e6 and e8, e4 keeping e3",
@@ -11247,8 +12637,8 @@ def scenario_rows_drops():
           and [r for r, _ in rows][:3] == ["e2", "e4", "e6"] and rows[3][0] not in ("e2", "e4", "e6", "e8", "e10"), rows)
     # 2. The edge band.
     got = msgs("edge")
-    check('rows drops: dropped there, it sends Move { row: "e6", to: 4 } or MoveOut { page: "e7", to: 4 }',
-          got in (['Move { row: "e6", to: 4 }'], ['MoveOut { page: "e7", to: 4 }']), got)
+    check('rows drops: dropped there, it sends MoveTo { row: "e6", section: None, at: 4 } or MoveOutTo { page: "e7", section: None, at: 4 }',
+          got in (['MoveTo { row: "e6", section: None, at: 4 }'], ['MoveOutTo { page: "e7", section: None, at: 4 }']), got)
     check("rows drops: ... and e7's row is just above e10, which still holds e11 alone",
           pages_after("edge") == [["e1"], ["e3"], ["e5"], ["e9"], ["e7"], ["e11"]], rows_after("edge"))
     # 3. The inner area of a row with room.
@@ -11270,8 +12660,8 @@ def scenario_rows_drops():
           (rows_after("join-middle"), sorted(u for u in R.get("join-middle-after") or {} if u and u.startswith("pill "))))
     # 6. The inner area of a full row.
     got = msgs("full")
-    check('rows drops: dropped there, it sends Move { row: "e2", to: 1 } or MoveOut { page: "e1", to: 1 }',
-          got in (['Move { row: "e2", to: 1 }'], ['MoveOut { page: "e1", to: 1 }']), got)
+    check('rows drops: dropped there, it sends MoveTo { row: "e2", section: None, at: 1 } or MoveOutTo { page: "e1", section: None, at: 1 }',
+          got in (['MoveTo { row: "e2", section: None, at: 1 }'], ['MoveOutTo { page: "e1", section: None, at: 1 }']), got)
     check("rows drops: ... e1's row is just below e4, which keeps its three pages",
           pages_after("full")[:2] == [["e9", "e11", "e3"], ["e1"]], rows_after("full"))
     # 7. Reorder in a row of three.
@@ -11284,8 +12674,8 @@ def scenario_rows_drops():
           seen.get("own"))
     check("rows drops: e1, alone in its row, dropped right below its own row, sends nothing", "lone" in steps and msgs("lone") == [], msgs("lone"))
     # 9. The grip still moves a whole row.
-    check('rows drops: e4\'s grip dropped below the last row sends Move { row: "e4", to: 3 }',
-          msgs("grip") == ['Move { row: "e4", to: 3 }'], msgs("grip"))
+    check('rows drops: e4\'s grip dropped below the last row sends MoveTo { row: "e4", section: None, at: 3 }',
+          msgs("grip") == ['MoveTo { row: "e4", section: None, at: 3 }'], msgs("grip"))
     check("rows drops: ... e4 is last, with its three pages", (rows_after("grip") or [(None, None)])[-1] == ("e4", ["e11", "e3", "e9"]),
           rows_after("grip"))
     nav = nav_shape(read_nav(data))
@@ -11381,7 +12771,27 @@ def scenario_drop_preview():
     The drags are real (xdotool): each is held until the pane shows its
     placeholder where it will drop (settled), then released; the drops'
     messages, the rows they make and that no placeholder is left after
-    each are checked. The rule's every place and threshold is pane-drag's."""
+    each are checked. The rule's every place and threshold is pane-drag's.
+
+    The viewers preview the drop (the Human's ruling S4, 2026-11-24): while
+    a drag is held, the content area shows what its drop would make, from
+    the browser's log (the arrangement's `preview`, `shown`, `cards`,
+    `running`) and on the display. Only e1 runs at the start (e2 is
+    selected by the setup); each drag's press selects its row (S3) and
+    builds nothing.
+    - one-0, the placeholder case: e9 joining e4, neither running, shows
+      e4 as the pair e9 | e3, each a placeholder card (its grey on the
+      display, not a page's white).
+    - one-1, the live case: e11 joining e2 shows e1 | e11, e1's own view
+      (running, never loaded again: no load logged for it, nothing asked
+      of the server for it) beside e11's card.
+    - Each drop then shows what was previewed, its pages built only then.
+    - escape: e7 dragged out of e6 (e13 | e5 | e7, running since two-0's
+      drop) previews e6 as e13 | e5, live; Escape puts back what was shown
+      before the drag, e13 | e5 | e7.
+    - Nothing is started during any drag: no view is built (no
+      `entry-opened`, which a shell's start logs too) from its press to its
+      drop or its end, and the keyboard isn't moved (no `focus`)."""
     rows = [("e2", ("e1", "http://localhost:8080/bright?n=1", "page"), None),
             ("e4", ("e3", "http://localhost:8080/bright?n=3", "page"), None),
             ("e6", ("e5", "http://localhost:8080/bright?n=5", "page"), ("e7", "http://localhost:8080/bright?n=7", "page"))] \
@@ -11436,7 +12846,33 @@ def scenario_drop_preview():
             return alone_at(r)[0] is not None
         row, at = place[name]
         return preview_at(r, row, page_of[name], at)
-    ev, seen = held_drops("drop-preview", rows, drops, held, busy)
+
+    # What the viewers show while held (S4): the arrangement logged for the
+    # preview, and the display at each place, a little inside its corner
+    # (clear of the outline and of the card's text).
+    previewed = {"one-0": ["e9", "e3"], "one-1": ["e1", "e11"], "escape": ["e13", "e5"]}
+
+    def while_held(name, wid, seen, st):
+        want = previewed.get(name)
+        if not want:
+            return
+        hit = logged(lambda e: e["event"] == "arrange" and e["detail"]["preview"] is True and e["detail"]["shown"] == want,
+                     f"the viewers arranged for {name}'s preview", after=seen["t"][name])
+        if not hit:
+            return
+        pts = [(r[0] + 14, r[1] + 14) for r in hit["detail"]["pages"]]
+        cards = hit["detail"]["cards"] or {}
+        ok = lambda px: px is not None and all(  # noqa: E731
+            (p == CARD_GREY) == (page in cards) for p, page in zip(px, want))
+        px = None
+        for _ in range(20):
+            XCONN.drain()
+            since = XCONN.drawn_count
+            px = window_pixels(wid, pts)
+            if ok(px) or not drawn_after(CONTENT_SHOWN, f"the content area redrawn for {name}", since):
+                break
+        seen.setdefault("pixels", {})[name] = px
+    ev, seen = held_drops("drop-preview", rows, drops, held, busy, while_held)
     R = seen["rects"]
     check("drop preview: control: every drag was made", seen["steps"] == [d[0] for d in drops], seen["steps"])
     start = R.get("start") or {}
@@ -11466,13 +12902,14 @@ def scenario_drop_preview():
     raw, T = seen["raw"], seen["t"]
     busy_of = lambda name: ((raw.get(name) or {}).get("nav#list") or {}).get("busy")  # noqa: E731
     check("drop preview, busy: control: the drop of e1 below the last row was sent while the answer was held",
-          "busy" in T and any(e["event"] == "pane-message" and e["detail"]["message"].startswith('MoveOut { page: "e1"')
+          "busy" in T and any(e["event"] == "pane-message" and e["detail"]["message"].startswith('MoveOutTo { page: "e1"')
                               and e["t"] >= T["busy"] for e in ev), T.get("busy"))
     check("drop preview, busy: while the drop is unanswered, the list is marked busy (aria-busy)",
           busy_of("busy-held") == "true", busy_of("busy-held"))
-    tried = [e["detail"]["message"] for e in ev if e["event"] == "pane-message" and "busy-try" in T
-             and e["t"] >= T["busy-try"] and e["detail"]["message"] != "Ready"]
-    check("drop preview, busy: a drag of e11 tried before the answer doesn't start: nothing is sent", "busy-try" in T
+    tried = unpressed([e["detail"]["message"] for e in ev if e["event"] == "pane-message" and "busy-try" in T
+                       and e["t"] >= T["busy-try"] and e["detail"]["message"] != "Ready"])
+    check("drop preview, busy: a drag of e11 tried before the answer doesn't start: nothing is sent (but its press's "
+          "Press, S3: the press still selects)", "busy-try" in T
           and tried == [], tried)
     final = pane_rows(last_pane(ev, 0))
     check("drop preview, busy: once the answer comes, e1 is in a new last row, e11 still in e2, and the list isn't busy",
@@ -11482,9 +12919,259 @@ def scenario_drop_preview():
           "e6: e13 | e5 | e7)",
           ("e2", ["e11", "e17"]) in final and ("e4", ["e9", "e15", "e3"]) in final
           and ("e6", ["e13", "e5", "e7"]) in final, final)
+    viewers_previewed(ev, seen, previewed)
 
 
-def held_drops(label, rows, drops, held_ok=None, tail=None):
+# The placeholder card's grey on the display (assets/chrome/card.html's
+# --bg, the light scheme the virtual display has), and the content area
+# beside the open pane (ui::PANE_WIDTH) for its redraws, on the screen.
+CARD_GREY = "rgb(244,244,244)"
+CONTENT_SHOWN = (PANE_AT[0] + 300, PANE_AT[1], 900, 756)
+
+
+def viewers_previewed(ev, seen, previewed):
+    """drop-preview's checks of what the viewers showed (S4): `previewed`
+    is the pages each named drag's preview shows."""
+    T, steps = seen["t"], seen["steps"]
+
+    def window(name):
+        i = steps.index(name)
+        return T[name], T.get(steps[i + 1]) if i + 1 < len(steps) else T.get("tail")
+
+    def between(kind, a, b, pred=lambda d: True):
+        return [e for e in ev if e["event"] == kind and e["t"] >= a and (b is None or e["t"] < b) and pred(e["detail"])]
+
+    def drop_of(name):
+        a, b = window(name)
+        return next((e for e in between("pane-message", a, b) if act_message(e)), None)
+
+    def held_arrange(name):
+        a, b = window(name)
+        end = drop_of(name)
+        cut = end["t"] if end else next((e["t"] for e in between("pane-end-press", a, b)), b)
+        return ([e["detail"] for e in between("arrange", a, cut) if e["detail"]["preview"] is True] or [None])[-1]
+
+    px = seen.get("pixels", {})
+    # The placeholder case.
+    h = held_arrange("one-0") if "one-0" in steps else None
+    check("drop preview, one-0: held, the viewers show e4 as the pair it would be, e9 | e3, focused on e9 (S4)",
+          h is not None and h["shown"] == ["e9", "e3"] and h["focus"] == "e9", h and (h["shown"], h["focus"]))
+    check("drop preview, one-0: ... neither runs, so each is its placeholder card, in its place",
+          h is not None and sorted(h["cards"]) == ["e3", "e9"] and h["cards"]["e9"] == h["pages"][0]
+          and h["cards"]["e3"] == h["pages"][1] and not {"e9", "e3"} & set(h["running"]),
+          h and (h["cards"], h["pages"], h["running"]))
+    check(f"drop preview, one-0: ... and the display shows both cards' grey ({CARD_GREY}) there",
+          px.get("one-0") == [CARD_GREY, CARD_GREY], px.get("one-0"))
+    # The live case.
+    h = held_arrange("one-1") if "one-1" in steps else None
+    check("drop preview, one-1: held, the viewers show e2 as e1 | e11, e1 live (its own view, running), e11 a card",
+          h is not None and h["shown"] == ["e1", "e11"] and "e1" in h["running"] and list(h["cards"]) == ["e11"]
+          and h["cards"]["e11"] == h["pages"][1], h and (h["shown"], h["running"], h["cards"]))
+    shown_px = px.get("one-1")
+    check(f"drop preview, one-1: ... on the display, e1's white page at its place and e11's card grey ({CARD_GREY})",
+          bool(shown_px) and shown_px[0] == "rgb(255,255,255)" and shown_px[1] == CARD_GREY, shown_px)
+    if "one-1" in steps:
+        a, b = window("one-1")
+        loads = [e["detail"] for e in between("page-load", a, b, lambda d: d["entry"] == "e1")]
+        asked = pages_asked("/bright?n=1", a, b)
+        check("drop preview, one-1: e1, moved for the preview and by the drop, isn't loaded again (no load logged, "
+              "nothing asked of the server for it)", loads == [] and asked == [], (loads, asked))
+        check("drop preview, one-1: control: e1 was loaded at the start", bool(pages_asked("/bright?n=1", 0, a)),
+              pages_asked("/bright?n=1", 0, a))
+    # The drop makes the preview real.
+    for name in ("one-0", "one-1", "two-0", "two-1", "two-2"):
+        if name not in steps:
+            continue
+        h, d = held_arrange(name), drop_of(name)
+        a, b = window(name)
+        after = [e["detail"] for e in between("arrange", d["t"], b) if e["detail"]["preview"] is False] if d else []
+        built = entries("entry-opened", d["t"], b) if d else []
+        check(f"drop preview, {name}: the drop shows what was previewed, every page of it running, its cards gone",
+              h is not None and bool(after) and after[0]["shown"] == h["shown"] and after[0]["cards"] == {}
+              and set(h["cards"]) <= set(built), (h and h["shown"], after and after[0]["shown"], after and after[0]["cards"],
+                                                   h and sorted(h["cards"]), built))
+    # Cancelled.
+    if "escape" in steps:
+        a, b = window("escape")
+        first = next((e for e in between("pane-preview", a, b)), None)
+        before = ([e["detail"]["shown"] for e in between("arrange", a, first["t"])] if first else [])
+        h = held_arrange("escape")
+        ended = next((e for e in between("pane-end-press", a, b)), None)
+        back = [e["detail"] for e in between("arrange", ended["t"], b)] if ended else []
+        check("drop preview, escape: control: the press selected e6, already running, shown e13 | e5 | e7 before the drag",
+              before[-1:] == [["e13", "e5", "e7"]], before)
+        check("drop preview, escape: held, the viewers show e6 without e7, e13 | e5, live (no card)",
+              h is not None and h["shown"] == ["e13", "e5"] and h["cards"] == {}, h and (h["shown"], h["cards"]))
+        check("drop preview, escape: Escape ends the drag (end-press), and the viewers show what they did before it",
+              bool(back) and back[0]["preview"] is False and back[0]["shown"] == ["e13", "e5", "e7"] and back[0]["cards"] == {},
+              back[:1])
+    # Nothing started, the keyboard not moved: from the drag's press as the
+    # browser handles it (a state the browser was busy with before, such as
+    # the bar's page saying it is ready at launch, isn't the drag's) to its
+    # drop or the next drag.
+    for name in steps:
+        a, b = window(name)
+        press = next((e for e in between("pane-message", a, b) if e["detail"]["message"].startswith("Press")), None)
+        d = drop_of(name) if name in place_names() else None
+        start, end = (press["t"] if press else a), (d["t"] if d else b)
+        opened = [e["detail"] for e in between("entry-opened", start, end)]
+        moved = [e["detail"] for e in between("focus", start, end)]
+        check(f"drop preview, {name}: nothing is started during the drag (no view built, no shell), "
+              "and the keyboard isn't moved", press is not None and opened == [] and moved == [], (bool(press), opened, moved))
+    opened = entries("entry-opened", T["one-0"], None)
+    check("drop preview: control: the pages built by the drops are logged as opened (e9, e3 after one-0's drop)",
+          {"e9", "e3"} <= set(opened), opened)
+
+
+def scenario_drag_ends():
+    """S4: a drag builds nothing, and once it is over the lane it selected
+    loads, as a click would: placeholder cards are up only during a drag.
+    Rows e2: e1, e4: e3, e6: e5, e8: e7; e2 selected (e1 runs), the others
+    not loaded.
+    1. cancel: e5 dragged onto e3's left half (the pane shows it there),
+       then Escape: the viewers previewed e4 as two cards, and once the
+       drag ends e6, the lane its press selected, is shown with e5 running,
+       no card left.
+    2. a sloppy click: a press beside e7's pill (no drag can begin there)
+       moved 3 px down, off its lane, and released: no select is sent, the
+       pane says the press is over (end-press), and e8 loads.
+    3. the window losing the keyboard mid-drag (another window, the drop
+       receiver, given it): e9 held over e3's left half; the browser ends
+       the drag on its own (drag-ended-here, window), builds e10, the
+       lane the press selected, with no card left, and tells the pane,
+       which puts its list back with nothing sent (no drop, no end-press)
+       and the release after it sending nothing either.
+    4. a drop Rust refuses ends the drag too (pane-sections, its spoiled
+       drop); moving outside the pane and a lost release are pane-drag's."""
+    rows = [("e2", ("e1", "http://localhost:8080/bright?n=1", "page"), None),
+            ("e4", ("e3", "http://localhost:8080/bright?n=3", "page"), None),
+            ("e6", ("e5", "http://localhost:8080/bright?n=5", "page"), None),
+            ("e8", ("e7", "http://localhost:8080/bright?n=7", "page"), None),
+            ("e10", ("e9", "http://localhost:8080/bright?n=9", "page"), None)]
+    drops = [("cancel", "e5", "e3", 0.25, "escape")]
+
+    def held(name, r):
+        return preview_at(r, "e4", "e5", 0)
+
+    def probe(name, wid, seen, st):
+        t = st.send("focus-probe", "held")
+        seen["probe"] = logged(lambda e: e["event"] == "focus-probe" and e["detail"]["label"] == "held",
+                                     "the focus probe", after=t)
+
+    def sloppy(st, rects, bo, seen):
+        if not rects("sloppy-start"):
+            return
+        p = pane_point(seen["rects"], bo, "sloppy-start", "row e8", 0.5, 0.96)
+        if not p:
+            return
+        seen["t"]["sloppy"] = time.time()
+        pane_release(pane_press(p[0], p[1], [(p[0], p[1] + 3)]))
+        built = logged(lambda e: e["event"] == "entry-opened" and e["detail"]["entry"] == "e7", "e7 built after the sloppy click",
+                       after=seen["t"]["sloppy"])
+        if built:
+            logged(lambda e: e["event"] == "arrange" and e["detail"]["preview"] is False, "the arrangement after it",
+                   after=built["t"])
+        seen["t"]["sloppy-end"] = time.time()
+        focus_lost(st, rects, bo, seen)
+
+    def focus_lost(st, rects, bo, seen):
+        if not rects("focus-start"):
+            return
+        src = pane_point(seen["rects"], bo, "focus-start", "pill e9")
+        dst = pane_point(seen["rects"], bo, "focus-start", "pill e3", 0.25, 0.5)
+        wid = window_id()
+        if not (src and dst and wid):
+            return
+        rec = subprocess.Popen(["dbus-run-session", "--", str(DROP_RECEIVER)], env=clean_env({"RECEIVER_SECONDS": "60"}),
+                               cwd=str(WORK), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        try:
+            rid = wait_until(lambda: xdo("search", "--onlyvisible", "--name", "^drop-receiver$").split(),
+                             "the drop receiver's window", x=True, pids=[rec.pid])
+            xdo("windowfocus", "--sync", wid)
+            T = seen["t"]
+            T["focus"] = time.time()
+            pane_press(*src, [(src[0] + 3 * i, src[1]) for i in range(1, 6)]
+                       + [(src[0] + 15 + (dst[0] - src[0] - 15) * i // 10, src[1] + (dst[1] - src[1]) * i // 10)
+                          for i in range(1, 11)])
+            seen["focus-held"] = logged(lambda e: e["event"] == "arrange" and e["detail"]["preview"] is True
+                                        and e["detail"]["shown"] == ["e9", "e3"], "the viewers previewing e4 as e9 | e3",
+                                        after=T["focus"])
+            if rid and seen["focus-held"]:
+                T["unfocus"] = time.time()
+                xdo("windowfocus", "--sync", rid[0])
+                seen["ended-here"] = logged(is_event("drag-ended-here", cause="window"), "the browser ending the drag",
+                                            after=T["unfocus"])
+                seen["told"] = logged(lambda e: e["event"] == "pane" and e["detail"]["ended"] is True,
+                                      "the pane told the drag ended", after=T["unfocus"])
+                seen["built"] = logged(lambda e: e["event"] == "entry-opened" and e["detail"]["entry"] == "e9",
+                                       "e9 built once the drag ended", after=T["unfocus"])
+                rects("focus-ended")
+            T["focus-release"] = time.time()
+            pane_release(True)
+            xdo("windowfocus", "--sync", wid)
+            logged(is_event("window-focused", focused=True), "the browser's window focused again", after=T["focus-release"])
+            rects("focus-after")
+            T["focus-end"] = time.time()
+        finally:
+            os.killpg(rec.pid, signal.SIGTERM)
+            rec.wait()
+    ev, seen = held_drops("drag-ends", rows, drops, held, sloppy, probe)
+    T = seen["t"]
+    check("drag ends: control: the drag was made, and held where it would drop", seen["steps"] == ["cancel"]
+          and seen["held"].get("cancel") is True, (seen["steps"], seen["held"]))
+
+    def between(kind, a, b=None):
+        return [e for e in ev if e["event"] == kind and a is not None and e["t"] >= a and (b is None or e["t"] < b)]
+    a, b = T.get("cancel"), T.get("tail")
+    end = next((e for e in between("pane-end-press", a, b)), None)
+    held_arr = [e["detail"] for e in between("arrange", a, end["t"] if end else b) if e["detail"]["preview"] is True]
+    check("drag ends, cancel: during the drag the viewers previewed e4 as e5 | e3, two cards, and nothing was built",
+          any(d["shown"] == ["e5", "e3"] and sorted(d["cards"]) == ["e3", "e5"] for d in held_arr)
+          and between("entry-opened", a, end["t"] if end else b) == [], [(d["shown"], d["cards"]) for d in held_arr])
+    after = [e["detail"] for e in between("arrange", end["t"], b)] if end else []
+    built = sorted(e["detail"]["entry"] for e in between("entry-opened", end["t"], b)) if end else []
+    check("drag ends, cancel: Escape ends the drag (end-press), and e6, the lane its press selected, loads: e5 built, "
+          "shown with no card", end is not None and built == ["e5"] and bool(after) and after[-1]["preview"] is False
+          and after[-1]["shown"] == ["e5"] and after[-1]["cards"] == {}, (end is not None, built, after[-1:]))
+    s0, s1 = T.get("sloppy"), T.get("sloppy-end")
+    msgs = [e["detail"]["message"] for e in between("pane-message", s0, s1)]
+    ended = between("pane-end-press", s0, s1)
+    arr = [e["detail"] for e in between("arrange", s0, s1)]
+    check("drag ends, sloppy click: the press selects e8 and sends no select (released off its lane)",
+          msgs == ['Press { row: "e8", page: None }'], msgs)
+    check("drag ends, sloppy click: ... the pane says the press is over, and e8 loads: e7 built, shown with no card",
+          len(ended) == 1 and sorted(e["detail"]["entry"] for e in between("entry-opened", s0, s1)) == ["e7"]
+          and bool(arr) and arr[-1]["shown"] == ["e7"] and arr[-1]["cards"] == {}, (len(ended), arr[-1:]))
+    probe = (seen.get("probe") or {}).get("detail") or {}
+    check("drag ends: no placeholder card holds the keyboard while two are shown (Linux: they can't take it)", bool(probe) and not str(probe.get("keyboard")).startswith("card"), probe.get("keyboard"))
+    a, b = T.get("unfocus"), T.get("focus-end")
+    check("drag ends, focus lost: control: the drag was held, the viewers previewing e4 as e9 | e3",
+          bool(seen.get("focus-held")), None)
+    check("drag ends, focus lost: the browser ends the drag on its own (drag-ended-here, window) and tells the pane "
+          "(its state's ended)", bool(seen.get("ended-here")) and bool(seen.get("told")),
+          (bool(seen.get("ended-here")), bool(seen.get("told"))))
+    later = [e["detail"] for e in between("arrange", a, b)]
+    check("drag ends, focus lost: ... and builds e10, the lane its press selected: e9 running, shown with no card",
+          bool(seen.get("built")) and bool(later) and later[-1]["preview"] is False and later[-1]["shown"] == ["e9"]
+          and later[-1]["cards"] == {} and "e9" in later[-1]["running"], later[-1:])
+    sent = [e["detail"]["message"] for e in between("pane-message", a, b)] + [e["event"] for e in between("pane-end-press", a, b)]
+    check("drag ends, focus lost: the pane ends its drag too, sending nothing (no drop, no end-press), and the release "
+          "after it sends nothing", a is not None and sent == [], sent)
+    R = seen["rects"]
+    check("drag ends, focus lost: the pane's list is put back (no placeholder) once told, and after the release",
+          R.get("focus-ended") is not None and not preview_shown(R.get("focus-ended"))
+          and R.get("focus-after") is not None and not preview_shown(R.get("focus-after")),
+          (preview_shown(R.get("focus-ended")), preview_shown(R.get("focus-after"))))
+    check("drag ends: cards were up only during the drag or the press: none in any arrangement after each ended",
+          all(d["cards"] == {} for d in after[-1:] + arr[-1:]), (after[-1:], arr[-1:]))
+
+
+def place_names():
+    """drop-preview's drags that end in a drop."""
+    return ("one-0", "one-1", "two-0", "two-1", "two-2")
+
+
+def held_drops(label, rows, drops, held_ok=None, tail=None, while_held=None):
     """Real held drags of pills in the pane (as rows-drops makes them):
     rows from the file `rows`, e2 selected, the pane open. Each drop is
     (name, page, onto, fx): the pill of `page` dragged onto the point at
@@ -11499,7 +13186,9 @@ def held_drops(label, rows, drops, held_ok=None, tail=None):
     for: no check is made of it), and
     seen["rects"] every pane answer, and seen["raw"] its items as the hook
     gave them. `tail(st, rects, bo, seen)`, if given, runs after the
-    drops, in the same run."""
+    drops, in the same run. `while_held(name, wid, seen, st)`, if given, runs
+    once each drag is held where it will drop (after `held_ok`'s wait),
+    before its release or Escape, with the window's id."""
     reset_server_log()
     data = WORK / f"{label}-{time.time_ns()}"
     write_rows(data, rows)
@@ -11551,17 +13240,27 @@ def held_drops(label, rows, drops, held_ok=None, tail=None):
             if held_ok:
                 seen["held"][name] = settled(rects, f"{name}-held", dst, lambda r, name=name: held_ok(name, r), mark,
                                              lambda since: drawn_after(PANE_AREA, f"the pane redrawn for {name}", since))
+            if while_held:
+                while_held(name, wid, seen, st)
+            since = mark()
             if how == "escape":
                 xdo("key", "Escape")
             pane_release(began)
             if how != "drop":
-                # Nothing is sent: the pane is asked once the drag has
-                # ended, and answers in order, after any message it sent.
+                # Nothing is sent, so there is no message to wait for: the
+                # pane is asked once it has been redrawn since the drag's
+                # end (its placeholder taken away), and answers in order.
+                # Asked at once, the step could reach the pane before the
+                # release did (xdotool returns once X has the event, which
+                # GTK and the pane's page handle later): seen under --jobs 2
+                # as a placeholder "left" by no-change. A placeholder truly
+                # left draws nothing, so the wait fails and the check after
+                # it still reads the placeholder.
+                drawn_after(PANE_AREA, f"the pane redrawn after {name}'s drag ended", since)
                 now = f"{name}-after"
                 rects(now)
                 continue
-            msg = logged(lambda e: e["event"] == "pane-message" and e["detail"]["message"] != "Ready",
-                         f"the pane's message for {name}", after=seen["t"][name])
+            msg = logged(act_message, f"the pane's message for {name}", after=seen["t"][name])
             if msg:
                 logged(lambda e: e["event"] == "pane", f"the pane's state after {name}", after=msg["t"])
             now = f"{name}-after"
@@ -11578,9 +13277,9 @@ def held_drops(label, rows, drops, held_ok=None, tail=None):
     for i, name in enumerate(steps):
         a = seen["t"].get(name)
         b = seen["t"].get(steps[i + 1]) if i + 1 < len(steps) else seen["t"].get("tail")
-        seen["msgs"][name] = [e["detail"]["message"] for e in ev if e["event"] == "pane-message" and e["t"] >= a
-                              and (b is None or e["t"] < b) and e["detail"]["message"] != "Ready"
-                              and not e["detail"]["message"].startswith("Select")]
+        seen["msgs"][name] = unpressed([e["detail"]["message"] for e in ev if e["event"] == "pane-message" and e["t"] >= a
+                                        and (b is None or e["t"] < b) and e["detail"]["message"] != "Ready"
+                                        and not e["detail"]["message"].startswith("Select")])
     return ev, seen
 
 
@@ -11677,11 +13376,14 @@ def move_page(page, row, at):
 
 
 def move_out(page, to):
-    return {"type": "move-out", "page": page, "to": to}
+    """The pane's drop of a page into a new row of its own at place `to` of
+    the list (M6: by section, none here; a lone page's row moves)."""
+    return {"type": "move-out-to", "page": page, "at": to}
 
 
 def move_row(row, to):
-    return {"type": "move", "row": row, "to": to}
+    """The pane's drop of a row, by its grip, at place `to` of the list."""
+    return {"type": "move-to", "row": row, "at": to}
 
 
 def layout_of(items):
@@ -11689,7 +13391,8 @@ def layout_of(items):
     (rect, visible)}), as pane-drag logs it: each row "ROW:PAGE|PAGE", top
     to bottom, its pills left to right, the placeholder starred. A row's
     placeholder (a grip's drag) is told from a pill's by where it starts:
-    at the list's left, where a pill never is (the grip is left of it)."""
+    at the list's left, or 10 px in for a row in a section (M6), where a
+    pill never is (the grip is left of it)."""
     rows, pills = [], []
     for k, v in (items or {}).items():
         if not (k and v and isinstance(v[0], list)):
@@ -11698,7 +13401,7 @@ def layout_of(items):
         # A row dragged by its grip hides its pills, which still say what it holds.
         if v[1] is not True and kind != "pill":
             continue
-        if kind == "row" or (kind == "placeholder" and v[0][0] < 15):
+        if kind == "row" or (kind == "placeholder" and v[0][0] < 20):
             rows.append((v[0], ("*" if kind == "placeholder" else "") + name))
         elif kind == "pill" or kind == "placeholder":
             pills.append((v[0], ("*" if kind == "placeholder" else "") + name))
@@ -12069,6 +13772,44 @@ def scenario_pane_drag():
             {"ops": [["press", on("pill e9", 0.4)], ["glide", {"from": "here", "dx": 0, "dy": 40}, 10], ["cancel"],
                      ["key-click", on("close e11")]]}])
         pane0 = last_pane(events(CURRENT.get("log")), 0) or {}
+        # Presses (S3): a press alone, the button still down, selects; the
+        # release then sends select. `chosen` is Rust's state with e8
+        # selected, e9 focused (what Rust answers a press on e9 with).
+        chosen = json.loads(json.dumps(pane0))
+        for r in chosen.get("rows", []):
+            r["selected"] = r.get("id") == "e8"
+            for pg in r.get("pages") or []:
+                pg["active"] = pg.get("id") == "e9"
+        # The same with e11 focused in e8.
+        chosen11 = json.loads(json.dumps(chosen))
+        for r in chosen11.get("rows", []):
+            for pg in r.get("pages") or []:
+                pg["active"] = pg.get("id") == "e11"
+        seen["presses"] = pane_drag(st, "presses", [
+            {"ops": [["press", on("pill e9", 0.4)], ["update", chosen], ["release", "here"]]},
+            {"ops": [["press", on("grip e8")], ["release", "here"]]},
+            {"ops": [["press", on("row e8", 0.5, 0.97)], ["release", "here"]]},
+            {"ops": [["press", on("close e11")], ["release", "here"]]},
+            {"ops": [["press", on("pill e9", 0.4)], ["update", chosen], ["glide", {"from": "here", "dx": 0, "dy": 40}, 10],
+                     ["release", "here"]]},
+            # A release lost: the pointer moves on with the button up (no
+            # release, no click comes here).
+            {"ops": [["press", on("pill e9", 0.4)], ["lose", "here"], ["lose", {"from": "here", "dx": 0, "dy": 30}]]},
+            {"ops": [["update", chosen], ["press", on("pill e9", 0.4)], ["release", "here"]]},
+            {"ops": [["update", chosen], ["press", on("pill e11", 0.4)], ["release", "here"]]},
+            {"ops": [["update", chosen11], ["press", on("grip e8")], ["release", "here"]]},
+            {"ops": [["update", chosen11], ["press", on("row e8", 0.5, 0.97)], ["release", "here"]]},
+            {"ops": [["el-click", on("pill e9", 0.4)]]},
+            {"ops": [["el-click", on("row e8", 0.5, 0.97)]]},
+            {"ops": [["el-click", on("close e11")]]}])
+        # S4's word to Rust: a drag moved outside the pane and released
+        # there; a drag whose drop Rust's rows, given mid-drag, no longer
+        # allow (e8 full there), then Escape.
+        full8 = rows_now(pane0, [("e2", ["e1"]), ("e4", ["e3", "e5"]), ("e8", ["e9", "e11", "e7"]), ("e10", ["e13"])])
+        seen["previews"] = pane_drag(st, "previews", [
+            {"ops": [["press", on("pill e9")], ["glide", {"from": "here", "dx": 0, "dy": 40}, 20], ["move", [-20, 120]],
+                     ["release", [-20, 120]]]},
+            {"ops": seek_ops("pill e1", (10, 0), (0, 2), 80, S2, [["update", full8], ["escape"], ["release", "here"]])}])
         seen["changed"] = pane_drag(st, "changed", [
             {"ops": seek_ops(src, first, step, 80, want, [["update", rows_now(pane0, shape)], ["move", "here"],
                                                           ["release", "here", "drawn"]])}
@@ -12173,8 +13914,7 @@ def scenario_pane_drag():
             REAL["t"][name + "-up"] = time.time()
             xdo("mouseup", "1")
             if want != layout_of(r0) and end is None and off is None:
-                m = logged(lambda e: e["event"] == "pane-message" and e["detail"]["message"] != "Ready",
-                           f"the pane's message for {name}", after=REAL["t"][name])
+                m = logged(act_message, f"the pane's message for {name}", after=REAL["t"][name])
                 if m:
                     logged(lambda e: e["event"] == "pane", f"the pane's state after {name}", after=m["t"])
             else:
@@ -12197,6 +13937,33 @@ def scenario_pane_drag():
         held("outside", "pill e13", [(0, 40)], [rows[1], "e10:*e13"] + rows[2:], off=(700, 400))
         # Off the pane, held, and back: the pane holds the pointer's capture.
         held("return", "pill e13", [(500, 0), (-500, 40)], [rows[1], "e10:*e13"] + rows[2:])
+        # A press alone (S3): e3's pill pressed and held, e4 not selected.
+        # Before the release: Rust has the press, the pane draws e4
+        # selected, and the keyboard is still the pane's; after it: the
+        # release's select, and the keyboard is e3's.
+        p = pane_point(R, bo, "return-after", "pill e3")
+        if p:
+            P = REAL.setdefault("press", {})
+            P["t"] = REAL["t"]["press"] = time.time()
+            xdo("mousemove", *map(str, p))
+            xdo("mousedown", "1")
+            P["press"] = logged(lambda e: e["event"] == "pane-message" and e["detail"]["message"].startswith("Press"),
+                                "the press's message", after=P["t"])
+            P["drawn"] = wait_until(lambda: (lambda h: h and any(i.get("mako") == "row e4" and i.get("current") == "page"
+                                                                 for i in h["detail"]["items"]) or None)(
+                logged(lambda e: e["event"] == "pane-rects" and e["detail"]["label"] == "press-held", "the pane held",
+                       after=st.send("pane-rects", "press-held"))), "the pane to draw e4 selected, held")
+            P["held"] = focus_probe(st, "press-held")
+            P["sent"] = [e["detail"]["message"] for e in events(CURRENT.get("log")) if e["event"] == "pane-message"
+                         and e["t"] >= P["t"] and e["detail"]["message"] != "Ready"]
+            P["up"] = time.time()
+            xdo("mouseup", "1")
+            P["select"] = logged(lambda e: e["event"] == "pane-message" and e["detail"]["message"].startswith("Select"),
+                                 "the release's select", after=P["up"])
+            if P["select"]:
+                logged(lambda e: e["event"] == "focus" and e["detail"].get("page") == "e3", "the focus on e3", after=P["up"])
+            P["released"] = focus_probe(st, "press-released")
+            rects("press-after")
         REAL["t"]["click"] = time.time()
         p = pane_point(R, bo, "return-after", "pill e9", 0.4)
         if p:
@@ -12209,7 +13976,8 @@ def scenario_pane_drag():
 
     def runs(name):
         return ((seen.get(name) or {}).get("runs") or []) if isinstance(seen.get(name), dict) else []
-    for name in ("rule", "rest", "gutter", "joins", "sweeps", "releases", "ends", "blur", "clicks", "changed", "sent", "refused", "live"):
+    for name in ("rule", "rest", "gutter", "joins", "sweeps", "releases", "ends", "blur", "clicks", "presses", "previews",
+                 "changed", "sent", "refused", "live"):
         a = seen.get(name)
         check(f"pane drag: control: the step answered ({name})", bool(runs(name)) and "error" not in a,
               a.get("error") if isinstance(a, dict) else "no answer")
@@ -12430,8 +14198,8 @@ def scenario_pane_drag():
     for (name, rows, msg), r in zip(cases, rr + [None] * (len(cases) - len(rr))):
         ops = (r or {}).get("ops") or []
         sought = ops[2] if len(ops) > 2 else {}
-        sent = [m for o in ops for m in o.get("sent", [])]
-        seqs = [s for o in ops for s in o.get("seq", [])]
+        sent = hook_sent(ops)
+        seqs = [s for o in ops if o.get("op") != "press" for s in o.get("seq", [])]
         check(f"pane drag, release, {name}, shown {' / '.join(rows)}: sends {msg or 'nothing'}",
               sought.get("found") is True and sent == ([msg] if msg else [])
               and (not msg or (len(seqs) == 1 and isinstance(seqs[0], int))), (sought.get("found"), sought.get("rows"), sent, seqs))
@@ -12444,7 +14212,7 @@ def scenario_pane_drag():
     # Ending without a drop.
     for (how, _), r in zip(ENDS, runs("ends") or [None] * len(ENDS)):
         ops = (r or {}).get("ops") or []
-        sent = [m for o in ops for m in o.get("sent", [])]
+        sent = hook_sent(ops)
         moved = ops[1].get("rows") if len(ops) > 1 else None
         ended = ops[2] if len(ops) > 2 else {}
         check(f"pane drag, ended by {how}: control: the drag showed e9 in a new row below e8",
@@ -12455,9 +14223,9 @@ def scenario_pane_drag():
 
     bo_ = ((runs("blur") or [{}])[0].get("ops")) or []
     check("pane drag, the window's blur: the drag goes on (e9 still in a new row below e8, the copy shown), "
-          "and released, it sends MoveOut { e9, 3 }",
+          "and released, it sends MoveOutTo { e9, at 3 }",
           len(bo_) == 4 and bo_[2].get("rows") == ["e2:e1", E4, "e8:e11", "new:*e9", "e10:e13"] and bo_[2].get("copy") is not None
-          and [m for o in bo_ for m in o.get("sent", [])] == [move_out("e9", 3)],
+          and hook_sent(bo_) == [move_out("e9", 3)],
           [(o.get("rows"), o.get("sent")) for o in bo_])
 
     # Clicks.
@@ -12470,13 +14238,86 @@ def scenario_pane_drag():
                                       ("a drag ended with no release's click doesn't eat a later click made with the keyboard",
                                        [{"type": "close", "page": "e11"}])]):
         ops = (cl[i] if i < len(cl) else {}).get("ops") or []
-        sent = [m for o in ops for m in o.get("sent", [])]
+        sent = hook_sent(ops)
         check(f"pane drag, clicks: {name}", sent == want, sent)
+
+    # S4: what the pane tells Rust of each drag (the hook's `previews`: the
+    # drop shown, null for none, "end" for an end-press), op by op.
+    def told(run):
+        return [o.get("previews") or [] for o in (run or {}).get("ops") or []]
+
+    def flat(run):
+        return [p for ps in told(run) for p in ps]
+    en = runs("ends")
+    for i, (name, _) in enumerate(ENDS):
+        t = flat(en[i] if i < len(en) else None)
+        check(f"pane drag, previews: a drag ended by {name}: Rust is told the drag began (null), the drop shown "
+              "(e9 out to a new row), and its end, once, last",
+              len(t) >= 3 and t[0] is None and any(isinstance(p, dict) and p.get("type") == "move-out-to" for p in t)
+              and t[-1] == "end" and t.count("end") == 1, t)
+    pv = runs("previews")
+    out = told(pv[0] if pv else None)
+    check("pane drag, previews: moved outside the pane, the drop shown is none (a release there drops nothing), "
+          "and the release outside ends the drag",
+          len(out) == 4 and any(isinstance(p, dict) for p in out[1]) and out[2] == [None] and out[3] == ["end"], out)
+    upd = told(pv[1] if len(pv) > 1 else None)
+    check("pane drag, previews: Rust's rows given mid-drag, where the drop shown no longer applies (e8 full), "
+          "make the drop shown none; Escape then ends the drag",
+          len(upd) >= 4 and any(isinstance(p, dict) and p.get("type") == "move-page" for ps in upd[:-3] for p in ps)
+          and upd[-3] == [None] and upd[-2] == ["end"] and upd[-1] == [], upd)
+    pr = runs("presses")
+    lose = flat(pr[5] if len(pr) > 5 else None)
+    check("pane drag, previews: a press whose release is lost (no drag) ends with an end-press, so Rust builds its row",
+          lose == ["end"], lose)
+    clicks = [flat(r) for r in pr[:4]]
+    check("pane drag, previews: a press released where it was pressed sends its select and no end-press",
+          all("end" not in c for c in clicks), clicks)
+
+    def by_op(i):
+        return [o.get("sent") for o in ((pr[i] if i < len(pr) else {}).get("ops") or [])]
+
+    def press_(row, page=None):
+        return {"type": "press", "row": row, **({"page": page} if page else {})}
+
+    def select_(row, page=None):
+        return {"type": "select", "row": row, **({"page": page} if page else {})}
+    p0 = (pr[0].get("ops") or []) if pr else []
+    check("pane drag, presses: the button down on e9 (e8 not selected) sends Press { e8, e9 } before any release; "
+          "the release sends Select { e8, e9 }", by_op(0) == [[press_("e8", "e9")], [], [select_("e8", "e9")]], by_op(0))
+    check("pane drag, presses: ... Rust's answer, given with the button still down, is drawn at once: e8 selected",
+          len(p0) == 3 and p0[0].get("selected") == [] and p0[1].get("selected") == ["row e8"], [o.get("selected") for o in p0])
+    check("pane drag, presses: the button down on e8's grip sends Press { e8 }; the release Select { e8 }",
+          by_op(1) == [[press_("e8")], [select_("e8")]], by_op(1))
+    check("pane drag, presses: the button down on e8 beside its pills sends Press { e8 }; the release Select { e8 }",
+          by_op(2) == [[press_("e8")], [select_("e8")]], by_op(2))
+    check("pane drag, presses: the button down on e11's close button sends nothing; its click closes e11",
+          by_op(3) == [[], [{"type": "close", "page": "e11"}]], by_op(3))
+    p4 = (pr[4].get("ops") or []) if len(pr) > 4 else []
+    check("pane drag, presses: a press that becomes a drag sends Press, its answer drawn mid-press, and the drag, from "
+          "the rows drawn then, drags e9 out to a new row below e8 and sends only MoveOutTo { e9, at 3 } at the release",
+          by_op(4) == [[press_("e8", "e9")], [], [], [move_out("e9", 3)]] and len(p4) == 4
+          and p4[2].get("rows") == ["e2:e1", E4, "e8:e11", "new:*e9", "e10:e13"] and p4[2].get("copy") is not None,
+          (by_op(4), [o.get("rows") for o in p4]))
+    check("pane drag, presses: a press whose release was lost (moves with the button up) sends no select later",
+          by_op(5) == [[press_("e8", "e9")], [], []], by_op(5))
+    check("pane drag, presses: the button down on the page focused in the selected row sends nothing; the release "
+          "Select { e8, e9 } (the keyboard back to e9, as a click's)", by_op(6) == [[], [], [select_("e8", "e9")]], by_op(6))
+    check("pane drag, presses: ... on the selected row's other page, Press { e8, e11 }, then Select { e8, e11 }",
+          by_op(7) == [[], [press_("e8", "e11")], [select_("e8", "e11")]], by_op(7))
+    check("pane drag, presses: the button down on the selected row's grip (e11 focused in it) sends nothing; the release "
+          "Select { e8, e11 }: the focused page stays, not the row's first",
+          by_op(8) == [[], [], [select_("e8", "e11")]], by_op(8))
+    check("pane drag, presses: ... and so beside its pills", by_op(9) == [[], [], [select_("e8", "e11")]], by_op(9))
+    check("pane drag, presses: a click with no pointer (el.click(), as an assistive tool's) on e9's pill selects: "
+          "Select { e8, e9 }, once", by_op(10) == [[select_("e8", "e9")]], by_op(10))
+    check("pane drag, presses: ... beside e8's pills: Select { e8 }", by_op(11) == [[select_("e8")]], by_op(11))
+    check("pane drag, presses: ... on e11's close button: Close { e11 }, no select",
+          by_op(12) == [[{"type": "close", "page": "e11"}]], by_op(12))
 
     # Rows changed during the drag.
     for (name, _, _, _, want_rows, shape, want), r in zip(CHANGED, runs("changed") or [None] * len(CHANGED)):
         ops = (r or {}).get("ops") or []
-        sent = [m for o in ops for m in o.get("sent", [])]
+        sent = hook_sent(ops)
         sought = ops[2] if len(ops) > 2 else {}
         upd = ops[3] if len(ops) > 3 else {}
         check(f"pane drag, rows changed mid-drag: {name}: the drop shown ({' / '.join(want_rows)}) stays shown; released, it sends "
@@ -12518,7 +14359,7 @@ def scenario_pane_drag():
 
     # Live.
     lr = (runs("live") or [{}])[0].get("ops") or []
-    sent = [m for o in lr for m in o.get("sent", [])]
+    sent = hook_sent(lr)
     check("pane drag, live: the update given mid-drag isn't drawn: the placeholder stays where it was",
           len(lr) == 6 and lr[3]["rows"] == lr[2]["rows"] == S2, [o.get("rows") for o in lr[2:4]])
     check("pane drag, live: released, it sends exactly what it showed: MovePage { e1, e8, 1 }",
@@ -12546,13 +14387,14 @@ def scenario_pane_drag():
           REAL.get("steps") == ["right", "join", "out", "grip", "escape", "outside", "return"], REAL.get("steps"))
     for name, want in (("right", 'MovePage { page: "e9", row: "e8", at: 1 }'),
                        ("join", 'MovePage { page: "e1", row: "e8", at: 1 }'),
-                       ("out", 'MoveOut { page: "e5", to: 1 }'),
-                       ("grip", 'Move { row: "e10", to: 0 }'),
-                       ("return", 'MoveOut { page: "e13", to: 1 }')):
+                       ("out", 'MoveOutTo { page: "e5", section: None, at: 1 }'),
+                       ("grip", 'MoveTo { row: "e10", section: None, at: 0 }'),
+                       ("return", 'MoveOutTo { page: "e13", section: None, at: 1 }')):
         check(f"pane drag, real mouse, {name}: held, the pane showed the drop ({' / '.join((REAL.get('layout') or {}).get(name) or [])}), "
               "with the copy", bool((REAL.get("held") or {}).get(name)) and (REAL.get("copy") or {}).get(name) is True,
               ((REAL.get("layout") or {}).get(name), (REAL.get("copy") or {}).get(name)))
-        check(f"pane drag, real mouse, {name}: released, it sends {want}", msgs(name) == [want], msgs(name))
+        check(f"pane drag, real mouse, {name}: released, it sends {want} (after the press's Press, if its page wasn't "
+              "the one focused in the selected row, S3)", unpressed(msgs(name)) == [want], msgs(name))
         after = layout_of(REAL.get("rects", {}).get(f"{name}-after"))
         shown = [x.replace("*", "").replace("new:", "") for x in (REAL.get("layout") or {}).get(name) or []]
         check(f"pane drag, real mouse, {name}: ... and the pane then draws the rows as shown",
@@ -12563,9 +14405,22 @@ def scenario_pane_drag():
         check(f"pane drag, real mouse, {name}: held, the pane showed e13 moved", bool((REAL.get("held") or {}).get(name)),
               (REAL.get("layout") or {}).get(name))
         check(f"pane drag, real mouse, {name}: ... ended {'by Escape' if name == 'escape' else 'by a release outside the pane'}, "
-              "nothing is sent and the rows are as they were", msgs(name) == [] and bool(before) and after == before
+              "nothing is sent (but the press's Press, if any) and the rows are as they were",
+              unpressed(msgs(name)) == [] and bool(before) and after == before
               and not any(k and k.startswith(("placeholder", "copy")) for k in REAL.get("rects", {}).get(f"{name}-after") or {}),
               (msgs(name), before, after))
+    P = REAL.get("press") or {}
+    check("pane drag, real mouse, press: the button down on e3's pill (e4 not selected) sends Press { e4, e3 }, and "
+          "nothing more before the release", (P.get("sent") or [None])[:1] == ['Press { row: "e4", page: Some("e3") }']
+          and len(P.get("sent") or []) == 1, P.get("sent"))
+    check("pane drag, real mouse, press: ... with the button still down the pane draws e4 selected",
+          bool(P.get("drawn")), P.get("drawn"))
+    check("pane drag, real mouse, press: ... and the keyboard is still the pane's (so Escape would reach a drag)",
+          (P.get("held") or {}).get("keyboard") == "pane", (P.get("held") or {}).get("keyboard"))
+    check("pane drag, real mouse, press: released, it sends Select { e4, e3 }, and the keyboard is e3's, as a click's was",
+          bool(P.get("select")) and P["select"]["detail"]["message"] == 'Select { row: "e4", page: Some("e3") }'
+          and keyboard_only(P.get("released"), "e3"),
+          ((P.get("select") or {}).get("detail"), P.get("released")))
     check("pane drag, real mouse: a click on e9 selects its row, on e9", bool(REAL.get("click"))
           and REAL["click"]["detail"]["message"] == 'Select { row: "e8", page: Some("e9") }',
           (REAL.get("click") or {}).get("detail"))
@@ -12579,8 +14434,11 @@ def scenario_rows_dividers():
     divider between each two neighbours; real xdotool drags of divider 1
     (to x 900) and then of divider 0 (to x 300) each move only that
     divider, centred on the pointer, the third page and the other divider
-    staying where they were; selecting e6 and e2 again gives equal shares
-    again (D39); and navigator.toml is not rewritten by the drags."""
+    staying where they were; selecting e6 and e2 again keeps the row's
+    shares (the split is the row's own, M6 T1); navigator.toml is not
+    rewritten by the drags, and at quit it holds the row of three but not
+    its split (D39 as the Human ruled it on 2026-11-24: kept until a
+    restart, not over it)."""
     reset_server_log()
     data = WORK / f"t0b-dividers-{time.time_ns()}"
     f = data / "navigator.toml"
@@ -12662,13 +14520,17 @@ def scenario_rows_dividers():
           bool(moved) and missed == [], (len(moved), missed[:5]))
     t_sel6 = first_time(ev, is_pane_msg('Select { row: "e6"'))
     again = [d for t, d in rows3 if t_sel6 and t > t_sel6]
-    check("rows dividers: selecting another row and this one again gives equal shares again (D39)",
-          bool(again) and arranged_pages(again[0]) == [rect(0, 396), rect(402, 396), rect(804, 396)],
+    check("rows dividers: selecting another row and this one again keeps the row's shares (e1 297, e3 594, e5 297)",
+          bool(again) and arranged_pages(again[0]) == [rect(0, 297), rect(303, 594), rect(903, 297)],
           again[:1] and arranged_pages(again[0]))
     fb, fa = seen.get("file_before"), seen.get("file_after")
     check("rows dividers: control: before the drags the file held the row of three",
           fb and nav_shape(parse_nav(fb)) == [("e2", ["e1", "e3", "e5"]), ("e6", ["e7"])], fb)
     check("rows dividers: the drags don't rewrite navigator.toml", fb is not None and fa is not None and fb == fa, (fb, fa))
+    nav = read_nav(data)
+    e2 = next((r for r in nav_row_tables(nav) if r.get("id") == "e2"), {})
+    check("rows dividers: at quit navigator.toml holds the row of three and not its split (D39: kept until a restart, not over it)",
+          nav_shape(nav) == [("e2", ["e1", "e3", "e5"]), ("e6", ["e7"])] and "dividers" not in e2, (nav_shape(nav), e2))
 
 
 def rgb_at(wid, points):
@@ -12749,10 +14611,14 @@ def scenario_divider():
     over both content views: the `arrange` event's left and right
     rectangles follow the pointer (the divider centred on it), never
     narrower than MIN_PAGE_WIDTH; the screen shows the pages where the log
-    says. A click on a page after the drag keeps the split (the control
-    for the reset); selecting another row and this one again resets it to
-    50/50. A drag that starts on a page, not the divider, moves nothing.
-    navigator.toml is unchanged by the drags."""
+    says. A click on a page after the drag keeps the split; selecting
+    another row and this one again keeps it too, since the split is the
+    row's own (M6 T1). A drag that starts on a page, not the divider,
+    moves nothing. navigator.toml is unchanged by the drags and by the
+    click after them, and at quit holds neither the split nor the
+    selection (the Human's rulings of 2026-11-24: D39, a split is kept
+    until a restart, not over it; D54, nothing records where the user
+    was)."""
     reset_server_log()
     data = WORK / f"divider-{time.time_ns()}"
     f = data / "navigator.toml"
@@ -12801,7 +14667,11 @@ def scenario_divider():
         x2 = MIN_PAGE_WIDTH + DIVIDER_WIDTH // 2
         seen["drags"]["back"] = pointer_drag([x2] + list(range(x2 + 50, 501, 50)) + [500], y, seen)
         screenshot("divider-500")
-        # Control: a click on the right page (focus moves; the views are placed again).
+        # The file 0.8 s from the last drag's release: the drags wrote nothing.
+        watch_on(seen["drags"]["back"][1], 0.8)
+        seen["file_after"] = (file_stat(f), f.read_text() if f.exists() else "")
+        # Control: a click on the right page (the focus moves, which isn't
+        # saved, and nor is the split; the views are placed again).
         seen["t_click"] = input_handled(wid, at=(900, y))
         # A drag that starts on the left page, not the divider; then a click
         # handled after it, so any motion of the split it caused is logged.
@@ -12810,7 +14680,7 @@ def scenario_divider():
         seen["t_after_page"] = input_handled(wid, at=(900, y))
         # The file is read 0.8 s from the release (54ff932: 0.8 s).
         watch_on(seen["drags"]["page"][1], 0.8)
-        seen["file_after"] = (file_stat(f), f.read_text() if f.exists() else "")
+        seen["file_clicked"] = (file_stat(f), f.read_text() if f.exists() else "")
         seen["t_done"] = time.time()
 
     def drive_and_reselect(st):
@@ -12914,19 +14784,26 @@ def scenario_divider():
     other = [a for t, a in timed if t_sel6 and t >= t_sel6 and (t_sel2 is None or t < t_sel2)]
     check("divider: control: selecting row e6 shows its page alone", other and other[-1]["shown"] == ["e5"], other[-1:])
     again = [a for t, a in pair if t_sel2 and t >= t_sel2]
-    check("divider: selecting another row and this one again resets the split to 50/50",
-          again and arranged_at(again[0], 0) == [0, 44, available // 2, below]
-          and arranged_at(again[0], 1) == [available // 2 + DIVIDER_WIDTH, 44, available - available // 2, below],
+    check("divider: selecting another row and this one again keeps the row's split (at 497)",
+          again and arranged_at(again[0], 0) == [0, 44, expect(500), below]
+          and arranged_at(again[0], 1) == [expect(500) + DIVIDER_WIDTH, 44, available - expect(500), below],
           again[:1])
     # Not saved.
     fb, fa = seen.get("file_before"), seen.get("file_after")
     check("divider: control: before the drags the file held the pair (the pair rewrote it)",
           fb and nav_shape(parse_nav(fb[1])) == [("e2", ["e1", "e3"]), ("e6", ["e5"])], fb and fb[1])
     check("divider: the drags don't rewrite navigator.toml", fb and fa and fb == fa, (fb and fb[0], fa and fa[0]))
+
+    fc = seen.get("file_clicked")
+    check("divider: control: the click after the drags moved the focus to e3",
+          any(a["focus"] == "e3" for t, a in pair if seen.get("t_click") and t >= seen["t_click"]), pair[-1:])
+    check("divider: the click after the drags doesn't rewrite navigator.toml either (the focus isn't saved)",
+          fc and fa and fc == fa, (fc and fc[0], fa and fa[0]))
     nav = read_nav(data)
-    extra = sorted({k for k in (nav or {}) if k not in ("version", "row")}
-                   | {k for r in (nav or {}).get("row", []) for k in r if k not in ("id", "folder", "page")})
-    check("divider: the file keeps no divider (only version and rows)", nav is not None and extra == [], extra)
+    e2 = next((r for r in nav_row_tables(nav) if r.get("id") == "e2"), {})
+    check("divider: at quit the file holds the pair, and neither its split nor a selection or focus (D39, D54)",
+          nav_shape(nav) == [("e2", ["e1", "e3"]), ("e6", ["e5"])] and "dividers" not in e2
+          and "selected" not in (nav or {}) and "focused" not in (nav or {}), (nav_shape(nav), e2, nav and sorted(nav)))
     divider_buttons()
     divider_repair()
 
@@ -13236,7 +15113,7 @@ def scenario_old_launcher():
           [e["detail"] for e in ev if e["event"] == "navigator-damaged"])
     check(f"{label}: selecting e2 opens e1 as a web page (a content view), never the launcher",
           bool(opened) and opened["detail"]["kind"] == "page"
-          and not any(e["event"] == "entry-opened" and e["detail"]["kind"] == "launcher" for e in ev),
+          and not any(e["event"] == "entry-opened" and e["detail"]["kind"] == "launcher" and e["detail"]["entry"] for e in ev),
           opened and opened["detail"])
     t0 = opened["t"] if opened else None
     after = [e for e in ev if t0 is not None and e["t"] >= t0]
@@ -13256,13 +15133,16 @@ def scenario_old_launcher():
 
 def scenario_relaunch_rows():
     """T12, D44, D54: rows, sides and order survive a relaunch, and the
-    relaunch shows the empty view. Run 1 pairs e3 into e2 on the LEFT and e7
-    into e6 on the right, moves e6 to the top, selects both rows (so every
-    page runs, the terminal e5 too) and quits. Run 2 launches on that file:
-    the pane is told the same rows, sides and order, nothing is selected,
-    nothing runs (no view, no request, no shell), and the file is not
-    rewritten. Run 3, the control: selecting e6 shows e5 on the left and e7
-    on the right, the page loads and the shell starts."""
+    selection doesn't: every launch starts at the launcher with nothing
+    loaded (the Human's ruling of 2026-11-24). Run 1 pairs e3 into e2 on
+    the LEFT and e7 into e6 on the right, moves e6 to the top, selects
+    both rows (so every page runs, the terminal e5 too), ending on e2, and
+    quits. Run 2 launches on that file: the pane is told the same rows,
+    sides and order, none of them selected, nothing is shown and only the
+    empty view's launcher runs, no page of either row loads (no view, no
+    request, no shell), and the file is not rewritten. Run 3, the
+    control: selecting e6 from the launch launcher shows e5 on the left
+    and e7 on the right, the page loads and the shell starts."""
     reset_server_log()
     data = WORK / f"relaunch-rows-{time.time_ns()}"
     pid1, pid2 = WORK / f"rr-pid1-{time.time_ns()}", WORK / f"rr-pid2-{time.time_ns()}"
@@ -13304,10 +15184,10 @@ def scenario_relaunch_rows():
         return [(r.get("id"), (page_at(r, 0) or {}).get("id"), (page_at(r, 0) or {}).get("title"),
                  (page_at(r, 1) or {}).get("id"), (page_at(r, 1) or {}).get("title")) for r in detail.get("rows", [])]
     reset_server_log()
-    # Kept timed: this run checks that nothing happens (no view, request,
-    # shell or write), and no event marks that nothing more will; the exit
-    # time bounds the observation: 4 s from start-up, as at 54ff932
-    # (unchanged).
+    # Kept timed: this run checks that nothing of the other row happens (no
+    # view, request, shell or write), and no event marks that nothing more
+    # will; the exit time bounds the observation: 4 s from start-up, as at
+    # 54ff932 (unchanged).
     log = run_browser(None, ms=4000, data_dir=data, extra={"MAKO_TEST_SHELL": shell_end(pid2, end_fifo())})
     ev2 = events(log)
     p2 = [e["detail"] for e in ev2 if e["event"] == "pane"]
@@ -13315,14 +15195,15 @@ def scenario_relaunch_rows():
     check("after a relaunch, the pane is told the same rows, sides and order (and titles)",
           p1 and p2 and titled(p2[0]) == titled(p1[-1]) and pane_shape(p2[0]) == [("e6", "e5", "e7"), ("e2", "e3", "e1")],
           (titled(p1[-1]) if p1 else None, titled(p2[0]) if p2 else None))
-    check("after a relaunch, no row is selected (the selection isn't saved)",
-          p2 and all(not r.get("selected") for r in p2[0].get("rows", [])) and a2 and all(a["selected"] is None for a in a2),
-          (p2[:1], a2[:1]))
-    check("after a relaunch, nothing is shown, running or focused",
-          a2 and all(a["shown"] == [] and a["running"] == [] and a["focus"] is None for a in a2), a2[:1])
-    check("after a relaunch, no view is built, no page is asked for, no shell starts",
-          not any(e["event"] == "entry-opened" for e in ev2) and server_log() == [] and not pid2.exists(),
-          ([e["detail"] for e in ev2 if e["event"] == "entry-opened"], paths(), pid2.exists()))
+    check("after a relaunch, no row is selected, the one selected at quit included (D54), in the pane and every arrangement",
+          p2 and all(not r.get("selected") for p in p2 for r in p.get("rows", []))
+          and a2 and all(a["selected"] is None for a in a2), (p2[:1], a2[:1]))
+    check("after a relaunch, nothing is shown or focused, and only the empty view's launcher runs",
+          a2 and all(a["shown"] == [] and a["running"] == EMPTY_LAUNCHER and a["focus"] is None for a in a2), a2[:1])
+    opened2 = [(e["detail"]["entry"], e["detail"]["kind"]) for e in ev2 if e["event"] == "entry-opened"]
+    check("after a relaunch, no row's page loads: only the launcher's view is built, and no page is asked for, no shell started",
+          opened2 == [("", "launcher")] and not {"/t12-a", "/t12-b", "/t12-c"} & set(paths()) and not pid2.exists(),
+          (opened2, paths(), pid2.exists()))
     check("the relaunch doesn't rewrite navigator.toml", stat1 and file_stat(f) == stat1 and f.read_text() == text1,
           (stat1, file_stat(f)))
     # Control: the sides are the sides on screen, and selecting starts them.
@@ -13339,12 +15220,341 @@ def scenario_relaunch_rows():
           "/t12-c" in paths() and pid2.exists(), (paths(), pid2.exists()))
 
 
+
+def write_v5(data, text):
+    """Writes `text`, a version-5 navigator.toml, into `data`."""
+    data.mkdir(parents=True, exist_ok=True)
+    (data / "navigator.toml").write_text(text)
+
+
+def window_geometry(wid):
+    """The window's place and size on the screen, as the X server gives
+    them: (x, y, width, height), or None."""
+    m = re.search(r"Position: (-?\d+),(-?\d+).*?Geometry: (\d+)x(\d+)", xdo("getwindowgeometry", wid), re.S) if wid else None
+    return tuple(int(g) for g in m.groups()) if m else None
+
+
+# M6 T3: the rows and pages the relaunch-restores scenario starts from, a
+# version-5 file written by hand (sections can't be made from the pane
+# yet): a loose row e2 (e1), a collapsed section e10 holding e4 (e3), an
+# open section e11 holding e6 (e5), and a loose pair e8 (e7 | e9). Nothing
+# is selected in it.
+RESTORE_FILE = textwrap.dedent("""\
+    version = 5
+
+    [[item]]
+    kind = "row"
+    id = "e2"
+
+    [[item.page]]
+    id = "e1"
+    title = ""
+    url = "http://localhost:8080/t3r-a"
+    kind = "page"
+
+    [[item]]
+    kind = "section"
+    id = "e10"
+    name = "Work"
+    collapsed = true
+
+    [[item.row]]
+    id = "e4"
+
+    [[item.row.page]]
+    id = "e3"
+    title = ""
+    url = "http://localhost:8080/t3r-b"
+    kind = "page"
+
+    [[item]]
+    kind = "section"
+    id = "e11"
+    name = "Open"
+    collapsed = false
+
+    [[item.row]]
+    id = "e6"
+
+    [[item.row.page]]
+    id = "e5"
+    title = ""
+    url = "http://localhost:8080/t3r-c"
+    kind = "page"
+
+    [[item]]
+    kind = "row"
+    id = "e8"
+
+    [[item.page]]
+    id = "e7"
+    title = ""
+    url = "http://localhost:8080/t3r-d"
+    kind = "page"
+
+    [[item.page]]
+    id = "e9"
+    title = ""
+    url = "http://localhost:8080/t3r-e"
+    kind = "page"
+""")
+
+
+def scenario_relaunch_restores():
+    """M6 T3 and the Human's rulings of 2026-11-24 (D54, D39): every launch
+    starts at the launcher with nothing loaded and no row selected, and
+    the rest is as it was at quit. Run 1 starts from RESTORE_FILE (the
+    empty view, D54), selects the pair e8, clicks its right page e9 (the
+    focus), zooms e9 in (Ctrl+=, a real key, to 1.1), drags the pair's
+    divider to x 500 (a real drag), opens the pane, and resizes and moves
+    the window (xdotool: 1000 by 700 at 50, 40), and quits with the
+    suite's exit step; its file holds the pane, the window and the zoom,
+    and not the selection, the focus or the split. Run 2 launches on that
+    file: until a row is chosen nothing is selected, shown or loaded, only
+    the empty view's launcher runs and the keyboard is the bar's, with
+    the pane open, the window where run 1 left it, at its size, and the
+    sections collapsed and open as saved; choosing e8 in the pane then
+    shows e7 | e9 evenly split, the focus on e7 (its first), e9's view
+    built at 1.1 and e7's at the default, and no other row's page is
+    asked for; the relaunch, the choice and the quit don't rewrite the
+    file. Run 3: an earlier version-5 file holding `selected`, `focused`
+    and `dividers` starts the same way, and e8 chosen is evenly split.
+    Runs 4 and 5: a terminal's row selected at quit starts no shell at
+    the relaunch; chosen, it starts exactly one, which has the keyboard
+    (real keys typed reach it). Run 6: the test hooks' start address
+    opens in a row of its own, and no shell starts."""
+    reset_server_log()
+    data = WORK / f"relaunch-restores-{time.time_ns()}"
+    f = data / "navigator.toml"
+    write_v5(data, RESTORE_FILE)
+    seen = {"moves": []}
+    pages = ["/t3r-a", "/t3r-b", "/t3r-c", "/t3r-d", "/t3r-e"]
+
+    def pair(e):
+        return e["event"] == "arrange" and e["detail"]["shown"] == ["e7", "e9"]
+
+    def run1(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(loaded("e7"), "e7 to load") and logged(loaded("e9"), "e9 to load")):
+            return
+        seen["origin"] = window_origin(wid)
+        t = time.time()
+        xdo("mousemove", "--window", wid, *map(str, R_PAIR), "click", "1")
+        if not logged(lambda e: e["event"] == "arrange" and e["detail"]["focus"] == "e9", "e9 focused", after=t):
+            return
+        t = time.time()
+        xdo("key", "ctrl+equal")
+        seen["zoom"] = logged(lambda e: e["event"] == "zoom" and e["detail"]["entry"] == "e9", "e9 zoomed", after=t)
+        arr = logged(pair, "the pair arranged")
+        ds = arr and arranged_dividers(arr["detail"])
+        if not (seen["zoom"] and ds and seen["origin"]):
+            return
+        c0 = ds[0][0] + DIVIDER_WIDTH // 2
+        seen["drag"] = divider_drag(0, [c0] + list(range(c0 - 20, 500, -20)) + [500], 400, seen)
+        if not handled(st, "bar", {"type": "toggle-pane"}):
+            return
+        t = time.time()
+        xdo("windowsize", wid, "1000", "700")
+        xdo("windowmove", wid, "50", "40")
+        logged(lambda e: e["event"] == "arrange" and e["detail"]["area"] and e["detail"]["area"][2] + e["detail"]["area"][0] == 1000,
+               "the views arranged for a window 1000 wide", after=t)
+        seen["geometry"] = wait_until(lambda: window_geometry(wid) == (50, 40, 1000, 700) and window_geometry(wid),
+                                      "the window at 50, 40, 1000 by 700", x=True, alive=CURRENT.get("proc"))
+        seen["last"] = logged(lambda e: pair(e) and e["detail"]["pane"] and e["detail"]["area"][0] + e["detail"]["area"][2] == 1000,
+                              "the pair arranged with the pane open, 1000 wide", after=t)
+
+    log = steps_run(None, with_setup([("pane", {"type": "select", "row": "e8"})], run1), data_dir=data)
+    ev1 = events(log)
+    a1 = arranges(ev1)
+    nav1 = read_nav(data)
+    text1, stat1 = (f.read_text(), file_stat(f)) if f.exists() else ("", None)
+    check("relaunch restores: control: the first launch shows the empty view (D54), only its launcher running",
+          a1 and a1[0]["selected"] is None and a1[0]["shown"] == [] and a1[0]["running"] == EMPTY_LAUNCHER, a1[:1])
+    check("relaunch restores: control: run 1 zoomed e9, dragged the divider, opened the pane and moved and resized the window",
+          seen.get("zoom") and seen.get("drag") and seen.get("geometry") and seen.get("last"), sorted(seen))
+    e8 = next((r for r in nav_row_tables(nav1) if r.get("id") == "e8"), {})
+    e9 = next((p for p in e8.get("page", []) if p.get("id") == "e9"), {})
+    check("relaunch restores: run 1's file holds the pane, the window and the zoom, not the selection, the focus or the split",
+          nav1 and "selected" not in nav1 and "focused" not in nav1 and nav1.get("pane") is True
+          and nav1.get("window") == {"x": 50, "y": 40, "width": 1000, "height": 700}
+          and "dividers" not in e8 and e9.get("zoom") == 1.1, text1)
+
+    def even(detail):
+        """The shown pages are evenly split: their widths differ by a pixel at most."""
+        widths = [p[2] for p in arranged_pages(detail)]
+        return len(widths) > 1 and max(widths) - min(widths) <= 1
+
+    def choose_pair(st, seen, what):
+        """Waits for the empty view's launcher, watches 2 s for anything
+        loading unasked (a span of this scenario's own), then chooses e8 in
+        the pane and waits for its pages to load."""
+        wid = window_id()
+        if not (wid and bar_ready() and logged(is_event("launcher-ready", entry=""), f"{what}: the empty view's launcher")):
+            return
+        seen["geometry"] = window_geometry(wid)
+        watch_on(time.time(), 2.0)
+        seen["unasked"] = [p for p in pages if p in paths()]
+        sel = handled(st, "pane", {"type": "select", "row": "e8"})
+        if sel and logged(loaded("e7"), f"{what}: e7 to load once chosen", after=sel["t"]) \
+                and logged(loaded("e9"), f"{what}: e9 to load once chosen", after=sel["t"]):
+            seen["chosen"] = sel["t"]
+            # No other row's page must be asked for: watched 1 s from the
+            # pair's loads (a span of this scenario's own).
+            watch_on(time.time(), 1.0)
+
+    reset_server_log()
+    seen2 = {}
+    log = steps_run(None, lambda st: choose_pair(st, seen2, "run 2"), data_dir=data)
+    ev2 = events(log)
+    t2 = seen2.get("chosen")
+    before2 = [e["detail"] for e in ev2 if e["event"] == "arrange" and t2 and e["t"] < t2]
+    after2 = [e["detail"] for e in ev2 if e["event"] == "arrange" and t2 and e["t"] >= t2]
+    check("relaunch restores: until a row is chosen, nothing is selected, shown or focused, only the empty view's launcher runs",
+          before2 and all(a["selected"] is None and a["shown"] == [] and a["focus"] is None and a["running"] == EMPTY_LAUNCHER
+                          for a in before2), before2[:1])
+    panes2 = [e["detail"] for e in ev2 if e["event"] == "pane" and t2 and e["t"] < t2]
+    check("relaunch restores: the pane marks no row selected at launch (no last lane shown)",
+          panes2 and all(not r.get("selected") for p in panes2 for r in p.get("rows", [])), panes2[:1])
+    check("relaunch restores: until a row is chosen, no page is asked for", seen2.get("unasked") == [], seen2.get("unasked"))
+    focus2 = [e["detail"] for e in ev2 if e["event"] == "focus" and t2 and e["t"] < t2]
+    check("relaunch restores: at launch the keyboard is given as the launcher gives it, to the bar (focus on the empty id)",
+          focus2 and focus2[-1].get("page") == "", focus2[-3:])
+    check("relaunch restores: the pane is open as it was at quit", before2 and all(a["pane"] for a in before2), before2[:1])
+    check("relaunch restores: the window opens where run 1 left it, at its size (50, 40, 1000 by 700)",
+          seen2.get("geometry") == (50, 40, 1000, 700), seen2.get("geometry"))
+    check("relaunch restores: e8 chosen from the launch launcher is shown, e7 | e9, the focus on its first page, evenly split (D39)",
+          after2 and after2[-1]["selected"] == "e8" and after2[-1]["shown"] == ["e7", "e9"] and after2[-1]["focus"] == "e7"
+          and even(after2[-1]), after2[-1:])
+    zooms2 = {e["detail"]["entry"]: e["detail"]["level"] for e in ev2 if e["event"] == "view-zoom"}
+    check("relaunch restores: e9's view is built at its zoom, 1.1, and e7's at the default", zooms2 == {"e7": 1.0, "e9": 1.1}, zooms2)
+    opened2 = [(e["detail"]["entry"], e["detail"]["kind"]) for e in ev2 if e["event"] == "entry-opened"]
+    asked2 = [p for p in pages if p in paths()]
+    check("relaunch restores: the launcher's view first, then the chosen row's pages; no other row's page is built or asked for",
+          opened2[:1] == [("", "launcher")] and sorted(opened2[1:]) == [("e7", "page"), ("e9", "page")]
+          and asked2 == ["/t3r-d", "/t3r-e"], (opened2, asked2))
+    nav2 = read_nav(data)
+    collapsed = {i.get("id"): i.get("collapsed") for i in (nav2 or {}).get("item", []) if i.get("kind") == "section"}
+    # The file alone is no evidence (it is the one shown unchanged below);
+    # the pane's state after the relaunch is what the user sees (M6 T4's
+    # sections in the pane).
+    panes_all = [e["detail"] for e in ev2 if e["event"] == "pane"]
+    shown_sections = {sec.get("id"): sec.get("collapsed") for sec in (panes_all[-1].get("sections") or [])} if panes_all else None
+    check("relaunch restores: the pane shows the sections collapsed and open as saved (e10 collapsed, e11 open)",
+          shown_sections == {"e10": True, "e11": False} and collapsed == {"e10": True, "e11": False},
+          (shown_sections, collapsed))
+    check("relaunch restores: the relaunch, the choice and the quit don't rewrite navigator.toml (the selection isn't saved)",
+          stat1 and file_stat(f) == stat1 and f.read_text() == text1, (stat1, file_stat(f)))
+
+    # Run 3: a version-5 file written before the rulings, holding the
+    # selection, the focus and a dragged split, starts the same way, and
+    # the split is even when the row is chosen.
+    earlier = text1.replace("version = 5\n", 'version = 5\nselected = "e8"\nfocused = "e9"\n', 1) \
+                   .replace('id = "e8"\n', 'id = "e8"\ndividers = [0.3]\n', 1)
+    write_v5(data, earlier)
+    reset_server_log()
+    seen3 = {}
+    log = steps_run(None, lambda st: choose_pair(st, seen3, "run 3"), data_dir=data)
+    ev3 = events(log)
+    t3 = seen3.get("chosen")
+    before3 = [e["detail"] for e in ev3 if e["event"] == "arrange" and t3 and e["t"] < t3]
+    after3 = [e["detail"] for e in ev3 if e["event"] == "arrange" and t3 and e["t"] >= t3]
+    check("relaunch restores: control: run 3's file holds an earlier version 5's selection, focus and split",
+          'selected = "e8"' in earlier and 'focused = "e9"' in earlier and "dividers = [0.3]" in earlier, earlier[:200])
+    check("relaunch restores: an earlier file's selection is ignored: nothing selected, shown or asked for, only the launcher runs",
+          before3 and all(a["selected"] is None and a["shown"] == [] and a["running"] == EMPTY_LAUNCHER for a in before3)
+          and seen3.get("unasked") == [], (before3[:1], seen3.get("unasked")))
+    check("relaunch restores: an earlier file's split and focus are ignored: e8 chosen is evenly split, focused on e7",
+          after3 and after3[-1]["shown"] == ["e7", "e9"] and after3[-1]["focus"] == "e7" and even(after3[-1]), after3[-1:])
+
+    # Runs 4 and 5: a terminal's row selected at quit. Every shell the
+    # browser starts runs `counting`, which appends its PID to `starts`
+    # and then becomes bash, so the number of lines is the number of
+    # shells started. Run 4 selects the terminal e1's row (e2) and quits
+    # once its shell is up; run 5, the relaunch, must start no shell
+    # until e2 is chosen, then exactly one, e1's (not the unselected
+    # terminal e3's), and give it the keyboard: real keys typed into the
+    # window reach it.
+    tdata = WORK / f"relaunch-terminal-{time.time_ns()}"
+    starts = WORK / f"rt-starts-{time.time_ns()}"
+    counting = WORK / f"rt-shell-{time.time_ns()}.sh"
+    counting.write_text(f"#!/bin/sh\necho $$ >> {starts}\nexec {BASH}\n")
+    counting.chmod(0o755)
+    write_rows(tdata, [("e2", ("e1", "", "terminal"), None), ("e4", ("e3", "", "terminal"), None),
+                       ("e6", ("e5", "http://localhost:8080/t3r-f", "page"), None)])
+
+    def shells():
+        return starts.read_text().split() if starts.exists() else []
+
+    def run4(st):
+        if handled(st, "pane", {"type": "select", "row": "e2"}):
+            wait_until(lambda: len(shells()) == 1, "run 4's shell to start", alive=CURRENT.get("proc"))
+            logged(lambda e: e["event"] == "terminal-ready" and e["detail"]["entry"] == "e1", "e1 ready")
+
+    steps_run(None, run4, data_dir=tdata, extra={"MAKO_TEST_SHELL": str(counting)})
+    nav4 = read_nav(tdata)
+    check("relaunch restores: control: run 4 quit with the terminal's row selected, one shell started, no selection saved",
+          nav4 and "selected" not in nav4 and "focused" not in nav4 and len(shells()) == 1, (nav4, shells()))
+    starts.write_text("")
+    reset_server_log()
+    t5 = {}
+
+    def run5(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(is_event("launcher-ready", entry=""), "the empty view's launcher after the relaunch")):
+            return
+        # No shell must start before the user chooses: watched 1.5 s from
+        # the launcher ready (a span of this scenario's own).
+        watch_on(time.time(), 1.5)
+        t5["before"] = list(shells())
+        sel = handled(st, "pane", {"type": "select", "row": "e2"})
+        if not (sel and logged(lambda e: e["event"] == "terminal-ready" and e["detail"]["entry"] == "e1",
+                               "e1's terminal ready once chosen", after=sel["t"])):
+            return
+        if not logged(lambda e: e["event"] == "focus" and e["detail"].get("page") == "e1", "the keyboard given to e1", after=sel["t"]):
+            return
+        t5["chosen"] = sel["t"]
+        xdo("type", "echo t3-$((40+2))")
+        xdo("key", "Return")
+        t5["screen"] = screen_until(st, lambda t: "t3-42" in t.replace("echo t3-$((40+2))", ""), "the typed command's output")
+        # A second shell must not start: watched 1 s after the output (a
+        # span of this scenario's own).
+        watch_on(time.time(), 1.0)
+
+    log = steps_run(None, run5, data_dir=tdata, extra={"MAKO_TEST_SHELL": str(counting)})
+    ev5 = events(log)
+    a5 = arranges(ev5)
+    check("relaunch restores: a terminal's row selected at quit starts no shell at the relaunch (nothing loaded, D54)",
+          t5.get("before") == [] and a5 and a5[0]["selected"] is None and a5[0]["running"] == EMPTY_LAUNCHER, (t5.get("before"), a5[:1]))
+    check("relaunch restores: chosen, the terminal's row is shown, its terminal focused",
+          a5 and a5[-1]["selected"] == "e2" and a5[-1]["shown"] == ["e1"] and a5[-1]["focus"] == "e1", a5[-1:])
+    check("relaunch restores: exactly one shell starts, once chosen, the chosen terminal's (the launcher's view, then e1's, built)",
+          len(shells()) == 1 and [e["detail"]["entry"] for e in ev5 if e["event"] == "entry-opened"] == ["", "e1"],
+          (shells(), [e["detail"] for e in ev5 if e["event"] == "entry-opened"]))
+    check("relaunch restores: the chosen terminal has the keyboard: real keys typed reach its shell (echo t3-42)",
+          "t3-42" in (t5.get("screen") or "").replace("echo t3-$((40+2))", ""), (t5.get("screen") or "")[-200:])
+    check("relaunch restores: no other row's page is asked for", "/t3r-f" not in paths(), paths())
+
+    # Run 6: the test hooks' start address (MAKO_START_URL) on that file
+    # opens in a new row of its own, and no other row's view is built (no
+    # shell starts, and the empty view's launcher isn't built for nothing).
+    starts.write_text("")
+    reset_server_log()
+    start = "http://localhost:8080/t3r-g"
+    log = steps_run(start, lambda st: logged(loaded("e7"), "the start address's page to load"),
+                    data_dir=tdata, extra={"MAKO_TEST_SHELL": str(counting)})
+    ev6 = events(log)
+    a6 = arranges(ev6)
+    check("relaunch restores: the start address opens in a new row (e8: e7), and no shell starts nor launcher is built",
+          a6 and a6[-1]["selected"] == "e8" and a6[-1]["shown"] == ["e7"] and "/t3r-g" in paths() and shells() == []
+          and not any("e1" in a["running"] or "" in a["running"] for a in a6)
+          and [e["detail"]["entry"] for e in ev6 if e["event"] == "entry-opened"] == ["e7"], (a6[:1], a6[-1:], shells()))
+
 def scenario_close_last():
     """T12, D41, D54: closing the last page shows the empty view. A pair of
     two web pages is selected; closing its right page leaves the left one
     shown (the control: closing isn't clearing); closing that one, the last
-    page there is, shows the empty view: nothing selected, shown or
-    running, no rows in the pane or the file, and the bar shows no address.
+    page there is, shows the empty view: nothing selected or shown, and
+    only the empty view's launcher running, no rows in the pane or the file, and the bar shows no address.
     Already covered elsewhere: the only terminal closed (pane-navigator),
     a terminal's shell ending (shell-end, address-after-last-terminal), and
     the selected row's last page closed with other rows left (terminal's
@@ -13380,8 +15590,8 @@ def scenario_close_last():
           and "/t12-x" in paths() and "/t12-y" in paths(), paths())
     check("close last: control: closing the right page leaves the left one shown, running",
           mid and mid[-1]["selected"] == "e2" and mid[-1]["shown"] == ["e1"] and mid[-1]["running"] == ["e1"], mid[-1:])
-    check("closing the last page shows the empty view (nothing selected, shown or running)",
-          end and end[-1]["selected"] is None and end[-1]["shown"] == [] and end[-1]["running"] == []
+    check("closing the last page shows the empty view (nothing selected or shown, only its launcher running)",
+          end and end[-1]["selected"] is None and end[-1]["shown"] == [] and end[-1]["running"] == EMPTY_LAUNCHER
           and end[-1]["focus"] is None, end[-1:])
     stopped = [e["detail"]["entry"] for e in ev if e["event"] == "entry-stopped"]
     check("closing the last page stops both views", stopped == ["e3", "e1"], stopped)
@@ -14170,9 +16380,9 @@ def late_run(case):
         clicked = wait_server(lambda p: fsd(p) == "/report/fsd-clicked?n=A", "the page to report the click",
                               after=seen["t_click"])
         if clicked and case == "hidden":
-            # Row e4, the pane's second row (PANE_FIRST_ENTRY, 40 px down: inside it, see there).
+            # Row e4, the pane's second row (pane_entry(1)).
             seen["t_select"] = time.time()
-            xdo("mousemove", "--window", wid, PANE_FIRST_ENTRY[0], str(int(PANE_FIRST_ENTRY[1]) + 40), "click", "1")
+            xdo("mousemove", "--window", wid, *map(str, pane_entry(1)), "click", "1")
             wait_for(before, lambda e: e["event"] == "arrange" and e["detail"]["selected"] == "e4",
                      "the click in the pane to select row e4", after=seen["t_select"])
         if clicked and case == "pair-unfocused" and isinstance(right, list):
@@ -15100,6 +17310,8 @@ def shield_shown(items):
 # the bar outside the field, right of it, first; the notice icon stays
 # inside the field at its right end (D141; D171 doesn't move it). The
 # rows-pane button is button#rows; its icon is a sidebar (D180), not ☰.
+# The bar has no Settings button (M6 T20; the Human, 2026-11-24): the ☰
+# menu's Settings… is the way there, and ☰ is last on the Mac's bar too.
 BAR_ORDER = ["button#rows", "button#back", "button#forward", "button#reload", "button#home", "button#new", "field",
              "shield", "button#downloads", "button#menu"]
 
@@ -15118,8 +17330,8 @@ def bar_field(items):
 
 def bar_order(items):
     """D171 in a bar-rects answer: the bar's visible controls (every visible
-    button, the shield and the address field), but the notice icon, which
-    is inside the field (D141), read left to right by their left edges,
+    button, the shield and the address field), but the notice icon and the
+    favorites star, which are inside the field (D141, M6 T16), read left to right by their left edges,
     are BAR_ORDER, the shield named "shield" whatever its state; each ends
     before the next begins (none overlaps the next), and all are on the
     bar's line (inside its top 44 px). Returns (ok, what was seen: the
@@ -15133,7 +17345,7 @@ def bar_order(items):
             continue
         if name.startswith("shield "):
             seen.append(("shield", r))
-        elif name != "button#notice" and (name.startswith("button#") or name in BAR_MAKO_BUTTONS):
+        elif name not in ("button#notice", "button#star") and (name.startswith("button#") or name in BAR_MAKO_BUTTONS):
             seen.append((name, r))
     seen.sort(key=lambda s: s[1][0])
     names = [n for n, _ in seen]
@@ -15227,7 +17439,7 @@ def scenario_bar_order():
     keeps its job); a terminal focused; the launcher (its field open for
     typing). Buttons don't appear or disappear (D121), so the same nine
     are there in each. The rows-pane button, as the bar's page ships it,
-    is named "Rows" (not "Menu": D180 gives Linux a ☰ menu of its own) and
+    is named "Sidebar" (T15; not "Menu": D180 gives Linux a ☰ menu of its own) and
     its icon is a sidebar, not ☰ (rows_button_icon).
 
     What fails on the code before T2: the first button is button#menu,
@@ -15272,15 +17484,17 @@ def scenario_bar_order():
               f"(D171) ({state})", ok, what)
         ok, what = shield_placed(items)
         check(f"{label}: the shield is outside the field, right of it, first (D171) ({state})", ok, what)
-        if state != "launcher":  # the field open for typing hides div#display, which icon_at_field_end reads
-            icon = {k: {"rect": r, "visible": v} for k, (r, v) in (items or {}).items()
-                    if k in ("button#notice", BAR_FIELD)}
-            check(f"{label}: the notice icon is inside the field at its right end (D141) ({state})",
-                  icon_at_field_end(icon), icon)
+        # The field open for typing (the launcher's, and the empty view's,
+        # which shows the launcher, D54) is input#input, which
+        # icon_at_field_end reads in place of the hidden div#display.
+        icon = {k: {"rect": r, "visible": v} for k, (r, v) in (items or {}).items()
+                if k in ("button#notice", BAR_FIELD, "input#input")}
+        check(f"{label}: the notice icon is inside the field at its right end (D141) ({state})",
+              icon_at_field_end(icon), icon)
     check(f"{label}: a real click on the rows-pane button opens the pane (its job is unchanged)",
           bool(seen.get("pane")), seen.get("t_rows"))
     name, sidebar, shapes = rows_button_icon()
-    check(f"{label}: the rows-pane button is named \"Rows\" (aria-label)", name == "Rows", name)
+    check(f"{label}: the rows-pane button is named \"Sidebar\" (aria-label)", name == "Sidebar", name)
     check(f"{label}: its icon is a sidebar (a window outline with a panel down its left side), not ☰ (D180)",
           sidebar, shapes)
 
@@ -15307,7 +17521,7 @@ MENU_SECTIONS = [
     ["new-row", "reopen-closed-row", "open-address", "close-row", "print"],
     ["find", "find-next", "find-previous"],
     ["toggle-rows", "show-downloads", "reload", "stop", "zoom-in", "zoom-out", "actual-size"],
-    ["back", "forward", "home", "clear-browsing-data"],
+    ["back", "forward", "home", "show-history", "show-favorites", "toggle-favorite", "toggle-lane-favorite", "clear-browsing-data"],
     ["next-row", "previous-row"],
     ["settings", "keyboard-shortcuts"],
 ]
@@ -15318,17 +17532,21 @@ MENU_KEYS = {
     "print": "Ctrl+P", "find": "Ctrl+F", "find-next": "Ctrl+G", "find-previous": "Ctrl+Shift+G",
     "toggle-rows": "Ctrl+Shift+L", "show-downloads": "Ctrl+J", "reload": "Ctrl+R", "stop": "Esc",
     "zoom-in": "Ctrl++", "zoom-out": "Ctrl+-", "actual-size": "Ctrl+0", "back": "Alt+Left", "forward": "Alt+Right",
-    "home": "Alt+Home", "clear-browsing-data": "", "next-row": "Ctrl+Tab", "previous-row": "Ctrl+Shift+Tab",
+    "home": "Alt+Home", "show-history": "Ctrl+H", "show-favorites": "Ctrl+B", "toggle-favorite": "Ctrl+D",
+    "toggle-lane-favorite": "Ctrl+Shift+D", "clear-browsing-data": "", "next-row": "Ctrl+Tab", "previous-row": "Ctrl+Shift+Tab",
     "settings": "Ctrl+,", "keyboard-shortcuts": "",
 }
-# 300 px wide under the ☰ button, as tall as its 23 items (28 px), 5
-# separators (9 px) and 6 px above and below: 701 (ui.md, menu_height).
-MENU_PANEL = [1200 - 8 - 300, 44, 300, 701]
+# 300 px wide under the ☰ button, as tall as its 27 items (25 px; M6 T16
+# added Add to Favorites, T36 Show History, Show Favorites and Add Lane to
+# Favorites, and made the items 25 px so they fit 800 px unscrolled), 5
+# separators (9 px) and 6 px above and below: 732 (ui.md, menu_height).
+MENU_PANEL = [1200 - 8 - 300, 44, 300, 732]
 CLEAR_PANEL = [(1200 - 360) // 2, 44 + 12, 360, 240]
 SHORTCUTS_PANEL = [(1200 - 640) // 2, 44 + 12, 640, 720]
 # Greyed with nothing shown (the empty view): what acts on a viewer.
 MENU_EMPTY_GREYED = {"reopen-closed-row", "close-row", "print", "find", "find-next", "find-previous", "reload", "stop",
-                     "zoom-in", "zoom-out", "actual-size", "back", "forward", "home", "next-row", "previous-row"}
+                     "zoom-in", "zoom-out", "actual-size", "back", "forward", "home", "toggle-favorite",
+                     "toggle-lane-favorite", "next-row", "previous-row"}
 
 POPUP_READS = {"n": 0}
 
@@ -15897,11 +18115,15 @@ SHORTCUT_PAGE_KEYS = [
     ("print", "Ctrl+P"), ("find", "Ctrl+F"), ("find-next", "Ctrl+G"), ("find-previous", "Ctrl+Shift+G"),
     ("toggle-rows", "Ctrl+Shift+L"), ("show-downloads", "Ctrl+J"), ("reload", "Ctrl+R"), ("stop", "Esc"),
     ("zoom-in", "Ctrl++"), ("zoom-out", "Ctrl+-"), ("actual-size", "Ctrl+0"), ("back", "Alt+Left"),
-    ("forward", "Alt+Right"), ("home", "Alt+Home"), ("next-row", "Ctrl+Tab"), ("previous-row", "Ctrl+Shift+Tab"),
+    ("forward", "Alt+Right"), ("home", "Alt+Home"), ("show-history", "Ctrl+H"), ("show-favorites", "Ctrl+B"),
+    ("toggle-favorite", "Ctrl+D"), ("toggle-lane-favorite", "Ctrl+Shift+D"), ("next-row", "Ctrl+Tab or Ctrl+Page Down"),
+    ("previous-row", "Ctrl+Shift+Tab or Ctrl+Page Up"),
 ]
+# In a terminal on Linux only the way out reaches Mako (G33).
+SHORTCUT_TERMINAL_KEYS = [("next-row", "Ctrl+Page Down"), ("previous-row", "Ctrl+Page Up")]
 # Home is among them (d097dd6): while home is an address it opens it there.
 SHORTCUT_LAUNCHER = ["settings", "new-row", "reopen-closed-row", "open-address", "close-row", "toggle-rows", "show-downloads",
-                     "home", "next-row", "previous-row"]
+                     "home", "show-history", "show-favorites", "next-row", "previous-row"]
 
 
 def scenario_shortcuts():
@@ -15911,8 +18133,8 @@ def scenario_shortcuts():
     keys per viewer, from the bindings: for web pages and PDFs every bound
     key, in order, as SHORTCUT_PAGE_KEYS (each row's key read from the
     page); for the launcher the keys that act there (SHORTCUT_LAUNCHER);
-    for a terminal none on Linux (every key is the terminal's, D166), said
-    in words; and the shell's common keys (Ctrl+C, Ctrl+D, Ctrl+Z, Ctrl+L,
+    for a terminal on Linux the way out alone (SHORTCUT_TERMINAL_KEYS:
+    every other key is the terminal's, D166, G33), said in words; and the shell's common keys (Ctrl+C, Ctrl+D, Ctrl+Z, Ctrl+L,
     Ctrl+R, Tab) under a heading marking them as the shell's. Escape closes
     it.
 
@@ -15956,8 +18178,9 @@ def scenario_shortcuts():
     check(f"{label}: the launcher: the keys that act there", listed("launcher") == SHORTCUT_LAUNCHER,
           listed("launcher"))
     note = (items.get("p#shortcuts-terminal-note") or {}).get("text") or ""
-    check(f"{label}: a terminal: none on Linux, said in words (every key is the terminal's)",
-          listed("terminal") == [] and "terminal" in note.lower(), (listed("terminal"), note))
+    terminal = [(c, (items.get(f"shortcut-key-terminal-{c}") or {}).get("text")) for c in listed("terminal")]
+    check(f"{label}: a terminal: the way out alone on Linux, said in words (every other key is the terminal's)",
+          terminal == SHORTCUT_TERMINAL_KEYS and "Ctrl+Page Down" in note, (terminal, note))
     shell = [(items.get(k) or {}).get("text") for k in sorted((k for k in items if isinstance(k, str)
                                                                 and k.startswith("shell-key-")),
                                                                key=lambda k: int(k.rsplit("-", 1)[1]))]
@@ -17177,14 +19400,14 @@ def scenario_downloads():
         # addresses all went to e1, the page the first one made.
         if new_terminal(st, entry="e3"):
             button_seen(st, "a terminal focused", 1200, out["button"])
-        # The narrowest window the layout is for, MIN_WIDTH (500 since
-        # D181's 300 px pane; ui.md): a narrower one is laid out as it and
-        # clipped, by design.
+        # The narrowest window the layout is for, MIN_WIDTH (600 since
+        # D198's Settings button; ui.md): a narrower one is laid out as it
+        # and clipped, by design.
         t = time.time()
-        xdo("windowsize", wid, "500", "400")
-        if logged(lambda e: e["event"] == "layout" and e["detail"]["width"] == 500, "the views laid out at 500 wide",
+        xdo("windowsize", wid, "600", "400")
+        if logged(lambda e: e["event"] == "layout" and e["detail"]["width"] == 600, "the views laid out at 600 wide",
                   after=t):
-            button_seen(st, "a narrow window (500 wide, the minimum)", 500, out["button"])
+            button_seen(st, "a narrow window (600 wide, the minimum)", 600, out["button"])
 
     log = steps_run(None, drive, data_dir=data, cwd=str(cwd), extra={"HOME": str(home), "MAKO_TEST_SHELL": BASH})
     ev = events(log)
@@ -17213,7 +19436,7 @@ def scenario_downloads():
 
     # The button.
     for state in ["the empty view", "a page shown, after a download", "the list open", "a download running",
-                  "the pane open", "a terminal focused", "a narrow window (500 wide, the minimum)"]:
+                  "the pane open", "a terminal focused", "a narrow window (600 wide, the minimum)"]:
         ok, r = out["button"].get(state, (False, "not read"))
         check(f"{label}: the Downloads button is on the bar and visible: {state}", ok, r)
 
@@ -17579,7 +19802,11 @@ def scenario_downloads_panel():
     where it was pressed); on Escape, the panel having the keyboard; on
     the button again; on a click in the bar outside the button (the
     address field); and on a click in the rows pane. A real click on its
-    Cancel cancels the download, and leaves the panel open.
+    Cancel cancels the download, and leaves the panel open. On screen the
+    panel is drawn down to its last row, at 1200 by 800 and, opened again
+    after a resize, at 600 by 400 over the page (M6 T18: before it, the
+    page's view, put in the container after the panel, was drawn over the
+    panel's lower rows there).
 
     Fails on the code before T3: the list is in the bar's view, which grows
     by 240 px and pushes the page down; there is no panel of its own.
@@ -17707,6 +19934,27 @@ def scenario_downloads_panel():
                 out["cancelled"] = logged(lambda e: e["event"] == "downloads" and any(
                     i.get("id") == item.get("id") and i.get("state") == "cancelled" for i in dl_items(e["detail"])),
                     "the download cancelled", after=t)
+        # 8. On screen, drawn whole: at 1200 by 800 (open since 7), and at
+        # 600 by 400, opened after the resize, over the page.
+        out["t_resize"] = time.time()
+        if out.get("cancelled"):
+            out["drawn 1200"] = panel_bottom_drawn(wid, DL_PANEL, "at 1200 by 800", "downloads")
+        t = time.time()
+        if handled(st, "bar", {"type": "toggle-downloads"}) and closed(t, "before the resize"):
+            # The pane, open since 6, is closed, so the panel lies over the page.
+            t = time.time()
+            if handled(st, "bar", {"type": "toggle-pane"}):
+                arranged(t, "the views arranged with the pane closed", lambda d: d.get("pane") is False)
+            t = time.time()
+            xdo("windowsize", wid, "600", "400")
+            if logged(lambda e: e["event"] == "layout" and e["detail"]["width"] == 600,
+                      "the views laid out at 600 wide", after=t):
+                t = time.time()
+                if handled(st, "bar", {"type": "toggle-downloads"}):
+                    arr = out["open 600"] = arranged(t, "the views arranged with the panel open at 600",
+                                                     lambda d: isinstance(d.get("downloads"), list))
+                    out["drawn 600"] = arr and panel_bottom_drawn(wid, arr["downloads"], "at 600 by 400",
+                                                                  "downloads")
 
     try:
         log = steps_run(None, drive, extra={"HOME": str(home)})
@@ -17765,6 +20013,17 @@ def scenario_downloads_panel():
     check(f"{label}: a click on the page outside the panel reaches the page, where it was pressed",
           q.get("x") == "300" and q.get("y") == str(160 - 44), press)
     check(f"{label}: ... and closes the panel", bool(out.get("closed-page")))
+    check(f"{label}: on screen, the panel is drawn down to its last row at 1200 by 800",
+          is_panel_ground(out.get("drawn 1200")), out.get("drawn 1200"))
+    o600 = (out.get("open 600") or {}).get("downloads")
+    a600 = out.get("open 600") or {}
+    p600 = (a600.get("pages") or [None])[0]
+    check(f"{label}: control: at 600 by 400 the panel opens inside the window, its last row over the page",
+          isinstance(o600, list) and o600[0] >= 0 and o600[0] + o600[2] <= 600 and o600[1] + o600[3] <= 400
+          and a600.get("shown") == ["e1"] and a600.get("pane") is False and isinstance(p600, list)
+          and inside_rect([o600[0] + 6, o600[1] + o600[3] - 6, 1, 1], p600), a600)
+    check(f"{label}: on screen, the panel is drawn down to its last row at 600 by 400",
+          is_panel_ground(out.get("drawn 600")), out.get("drawn 600"))
     check(f"{label}: Escape closes it (the panel's close)", bool(out.get("closed-escape")) and bool(out.get("escape-msg")))
     check(f"{label}: the button again closes it", bool(out.get("closed-button")))
     check(f"{label}: a click in the bar outside the button closes it (the bar's close-downloads)",
@@ -17776,7 +20035,8 @@ def scenario_downloads_panel():
     check(f"{label}: a real click on its Cancel sends the panel's cancel-download, and the download is cancelled",
           bool(out.get("cancel-msg")) and bool(out.get("cancelled")), (out.get("cancel-msg"), out.get("cancelled")))
     t = out.get("t_cancel")
-    after = [e["detail"]["open"] for e in ev if e["event"] == "downloads" and t and e["t"] >= t]
+    end = out.get("t_resize") or float("inf")
+    after = [e["detail"]["open"] for e in ev if e["event"] == "downloads" and t and t <= e["t"] < end]
     check(f"{label}: a click inside the panel leaves it open", bool(after) and all(after), after)
 
     downloads_panel_keys_and_closing()
@@ -19100,7 +21360,7 @@ def scenario_home():
           and rows[1] == ("e4", "New", "Launcher"), rows)
     nav = read_nav(data) or {}
     saved = {r.get("id"): [(p.get("id"), p.get("kind"), p.get("url", "")) for p in
-                           [saved_page(r, i) for i in range(3)] if p] for r in nav.get("row", []) if isinstance(r, dict)}
+                           [saved_page(r, i) for i in range(3)] if p] for r in nav_row_tables(nav)}
     check(f"{label}: navigator.toml keeps it: e5 holds e3 (a page) and e4 (the launcher), e2 the page typed",
           saved.get("e5") == [("e3", "page", HOME_B), ("e4", "launcher", "")]
           and saved.get("e2") == [("e1", "page", HOME_TYPED)], saved)
@@ -20876,6 +23136,342 @@ def scenario_own_anchoring():
               and num(first, "u") == num(w0, "u") and num(first, "c") == num(w0, "c") and num(first, "x") == num(w0, "x"),
               (w0, ws))
 
+
+def _anchor_case_page(name, html):
+    """Writes one file:// page for the anchoring cases below and returns its
+    path. The pages are not server.py's: that file is out of this change.
+    Each reads run and mode from its query, reports with an image to
+    https://other.test:8443 (a file page may ask that; a request to
+    127.0.0.1 would be refused), and waits on /hold by a fetch whose body
+    it never reads (the response is text/plain with no CORS header, so the
+    fetch fails once the harness releases it, and that is the signal)."""
+    f = WORK / name
+    f.write_text(html)
+    return f
+
+
+# Greys only. No clock: the change is reported from the second frame, as
+# server.py's anchoring pages do, so the report is after the anchoring
+# script's observers have scrolled or declined to.
+_ANCHOR_CASE_HEAD = """<!doctype html><meta charset="utf-8"><title>anchor case</title>
+<style>
+  html, body { margin: 0; background: #fff; color: #111; }
+  #block { height: 300px; background: #ddd; }
+</style>
+<script>
+var q = new URLSearchParams(location.search);
+var run = q.get('run');
+var mode = q.get('mode');
+var nscroll = 0;
+var watch = false;
+addEventListener('scroll', () => { if (watch) nscroll++; }, true);
+function report(what, extra) {
+  var p = new URLSearchParams(extra || {});
+  p.set('run', run);
+  new Image().src = 'https://other.test:8443/report/anc-' + what + '?' + p.toString();
+}
+function hold(name, act) {
+  fetch('https://other.test:8443/hold/' + run + '-' + name).then(act, act);
+}
+function frames(fn) { requestAnimationFrame(() => requestAnimationFrame(fn)); }
+</script>
+"""
+
+
+def _anchor_case_run(path, mode, drive_fn):
+    """One load of a file:// anchoring case, named so the harness's
+    anchor_report sees it. drive_fn(run, wid) runs after anc-ready."""
+    reset_server_log()
+    run = f"{path.stem}-{mode}-{time.time_ns()}"
+    got = {}
+
+    def drive():
+        wid = window_id()
+        if not wid or not anchor_report(run, "ready") or not logged(loaded("e1"), f"{path.name} to load"):
+            return
+        got["ready"] = anchor_reports(run, "ready")[0]
+        got.update(drive_fn(run, wid) or {})
+    run_browser("file://" + str(path) + f"?run={run}&mode={mode}", during=drive, stop_after=True)
+    print(f"     (reported) {path.name} mode={mode}: " + json.dumps(got))
+    return got
+
+
+def scenario_anchor_vanished():
+    """A vanished reading anchor is not a move (the first YouTube jump).
+
+    The page is scrolled so #read, a plain block, is the element being
+    read. The pointer is on the bar. In one turn the page inserts a block
+    above #read and hides it (the hidden attribute, which is display: none
+    and is not a suppression: suppression is a style attribute naming
+    position, offsets or size) or removes it. The page must not scroll.
+    Hiding #read also takes its own height out of the flow, so a marker's
+    place on screen is not what is held still; the page's scroll is.
+
+    Rule B changes no expectation of the scenarios already here. The runs
+    that rest on an absolutely or fixedly positioned control (reopen, grab,
+    reshow, inframe) judge the click guard, which learns the event's
+    target, and none of them asserts a scroll. An in-flow clickable is
+    still chosen before elementsFromPoint. The sim's elements are not
+    floating, and a box whose width the sim doesn't give is not empty."""
+    page = _anchor_case_page("anchor-vanished.html", _ANCHOR_CASE_HEAD + """
+<style>#spacer { height: 1000px; background: #eee; } #read { height: 120px; background: #ccc; } #rest { height: 2000px; }</style>
+<div id="spacer"></div><div id="read">read</div><div id="rest"></div>
+<script>
+scrollTo({ top: 1000, left: 0, behavior: 'instant' });
+frames(() => {
+  const hit = document.elementFromPoint(innerWidth / 2, 1);
+  report('ready', { sy: scrollY, at: hit && hit.id || '' });
+});
+hold('act', () => {
+  watch = true;
+  nscroll = 0;
+  const block = document.createElement('div');
+  block.id = 'block';
+  document.body.insertBefore(block, document.body.firstChild);
+  const read = document.getElementById('read');
+  if (mode === 'remove') read.remove();
+  else read.hidden = true;
+  frames(() => report('settled', { sy: scrollY, nscroll: nscroll }));
+});
+</script>
+""")
+
+    def drive(run, wid):
+        xdo("mousemove", "--window", wid, "--sync", *map(str, ANCHOR_AWAY))
+        if not release(run, "act"):
+            return {}
+        return {"settled": anchor_report(run, "settled")}
+
+    for mode, how in (("hide", "hidden"), ("remove", "removed")):
+        got = _anchor_case_run(page, mode, drive)
+        ready, settled = got.get("ready"), got.get("settled")
+        label = f"anchoring, the reading anchor {how} as a block is inserted above it"
+        check(f"{label}: control: the page was scrolled to 1000 and #read was what the top of the view hit",
+              ready is not None and near(num(ready, "sy"), 1000) and ready.get("at") == "read", ready)
+        check(f"{label}: the page does not jump (its scroll stays at 1000, and it saw no scroll from the change)",
+              settled is not None and near(num(settled, "sy"), 1000) and near(num(settled, "nscroll"), 0), settled)
+
+
+def scenario_anchor_overlay():
+    """A floating overlay the page moves itself is not the pointer's anchor
+    (the Human's ruling of 2026-11-26, option A; the second YouTube jump).
+
+    At scroll 0, card A (an in-flow link, document y 250, height 120) fills
+    the point the harness rests on, client (900, 310). An absolutely
+    positioned overlay covers that card, and the link inside the overlay is
+    itself absolutely positioned, so the pointer's target is the overlay.
+    The page then moves the overlay down onto card B (document y 600). The
+    page must not scroll to follow it. A block inserted above, with the
+    pointer still, must keep card A where it was on screen: the anchor is
+    the card underneath, so the page scrolls by the block. Were there no
+    pointer anchor, the page is at its top and what is being read would
+    scroll nothing, and card A would move down by the block.
+
+    A box is that kind of overlay only when a clickable element lies beneath
+    it and outside it: not inside the box, and not an ancestor that contains
+    it. A hit that is not clickable and not floating ends the search, so a
+    link merely painted under plain text is not held. A virtualised list
+    whose rows are all position absolute, in a relative list, has nothing
+    clickable beneath the row the pointer rests on. The list may be
+    clickable itself (tabindex 0) and still is not beneath the row, because
+    it contains the row: the row is the anchor. A block inserted before the
+    list moves the list, and every row with it, unless that row is held. The
+    same row laid out again inside the list (its top moved) stays where it
+    was on screen. An app shell (#app position absolute, overflow auto,
+    filling the view) likewise: the link inside it is the anchor, and a
+    block inserted above the link scrolls the shell, not the page.
+
+    The same note as scenario_anchor_vanished: no existing scenario's
+    expectation changes. Those that rest on a fixed or absolute control
+    judge the click guard, not a scroll."""
+    page = _anchor_case_page("anchor-overlay.html", _ANCHOR_CASE_HEAD + """
+<style>
+  #lead { height: 250px; background: #eee; }
+  #cardA, #cardB { display: block; height: 120px; background: #ccc; color: #111; }
+  #gap { height: 230px; }
+  #overlay { position: absolute; left: 0; top: 250px; width: 100%; height: 120px; z-index: 2; background: #bbb; }
+  #oa { position: absolute; left: 0; top: 0; right: 0; bottom: 0; }
+  #oz { position: absolute; left: 0; top: 0; width: 100%; height: 0; }
+  #tail { height: 800px; }
+</style>
+<div id="lead"></div>
+<a id="cardA" href="#a">card A</a>
+<div id="gap"></div>
+<a id="cardB" href="#b">card B</a>
+<div id="tail"></div>
+<div id="overlay">
+  <a id="oz" href="#z"></a>
+  <a id="oa" href="#o">preview</a>
+</div>
+<script>
+addEventListener('mousemove', (e) => report('pmove', { px: e.clientX, py: e.clientY }), true);
+addEventListener('mouseover', (e) => report('over', { cx: e.clientX, cy: e.clientY, on: e.target.id || '' }), true);
+const topOf = (id) => document.getElementById(id).getBoundingClientRect().top;
+frames(() => report('ready', { sy: scrollY, card: topOf('cardA'), overlay: topOf('overlay') }));
+hold('act', () => {
+  watch = true;
+  nscroll = 0;
+  document.getElementById('overlay').style.top = '600px';
+  frames(() => {
+    report('settled', { sy: scrollY, nscroll: nscroll, card: topOf('cardA'), overlay: topOf('overlay'), which: 'move' });
+    hold('act2', () => {
+      watch = true;
+      nscroll = 0;
+      const block = document.createElement('div');
+      block.id = 'block';
+      document.body.insertBefore(block, document.body.firstChild);
+      frames(() => report('settled', { sy: scrollY, nscroll: nscroll, card: topOf('cardA'), which: 'insert' }));
+    });
+  });
+});
+</script>
+""")
+
+    def drive(run, wid):
+        xdo("mousemove", "--window", wid, "--sync", *map(str, ANCHOR_AWAY))
+        if not arrive(wid, "", run):
+            return {}
+        out = {"over": anchor_report(run, "over")}
+        if not out["over"] or not release(run, "act"):
+            return out
+        out["moved"] = anchor_report(run, "settled")
+        if not out["moved"] or not release(run, "act2"):
+            return out
+        out["inserted"] = anchor_report(run, "settled", after_n=1)
+        return out
+
+    got = _anchor_case_run(page, "move", drive)
+    ready, over = got.get("ready"), got.get("over")
+    moved, inserted = got.get("moved"), got.get("inserted")
+    label = "anchoring, an absolutely positioned overlay moved under a still pointer"
+    check(f"{label}: control: the page was at its top, card A at 250, and the pointer rested on the overlay's link",
+          ready is not None and near(num(ready, "sy"), 0) and near(num(ready, "card"), 250)
+          and over is not None and over.get("on") == "oa", (ready, over))
+    check(f"{label}: the page does not follow the overlay (no scroll, card A stays at 250, the overlay is at 600)",
+          moved is not None and near(num(moved, "sy"), 0) and near(num(moved, "nscroll"), 0)
+          and near(num(moved, "card"), 250) and near(num(moved, "overlay"), 600), moved)
+    check(f"{label}: a block inserted above keeps the card under the pointer still "
+          "(card A stays at 250, the page scrolled by the block's 300 px)",
+          inserted is not None and near(num(inserted, "card"), 250) and near(num(inserted, "sy"), ANCHOR_SHIFT),
+          inserted)
+
+    # Every row absolutely positioned: not an overlay, so the row under the
+    # resting pointer is the anchor and stays where it was. The list is
+    # clickable (tabindex 0) and contains the row, so it is not beneath it.
+    virtual = _anchor_case_page("anchor-virtual.html", _ANCHOR_CASE_HEAD + """
+<style>
+  #list { position: relative; height: 2400px; }
+  a.row { position: absolute; left: 0; width: 100%; height: 120px; background: #ccc; color: #111; }
+  #r0 { top: 0; }
+  #row { top: 250px; }
+  #r2 { top: 400px; }
+  #r3 { top: 800px; }
+</style>
+<div id="list" tabindex="0">
+  <a id="r0" class="row" href="#0">row 0</a>
+  <a id="row" class="row" href="#r">row</a>
+  <a id="r2" class="row" href="#2">row 2</a>
+  <a id="r3" class="row" href="#3">row 3</a>
+</div>
+<script>
+addEventListener('mousemove', (e) => report('pmove', { px: e.clientX, py: e.clientY }), true);
+addEventListener('mouseover', (e) => report('over', { cx: e.clientX, cy: e.clientY, on: e.target.id || '' }), true);
+const topOf = (id) => document.getElementById(id).getBoundingClientRect().top;
+frames(() => report('ready', { sy: scrollY, row: topOf('row') }));
+hold('act', () => {
+  watch = true;
+  nscroll = 0;
+  const block = document.createElement('div');
+  block.id = 'block';
+  document.body.insertBefore(block, document.getElementById('list'));
+  frames(() => {
+    report('settled', { sy: scrollY, nscroll: nscroll, row: topOf('row'), which: 'insert' });
+    hold('act2', () => {
+      watch = true;
+      nscroll = 0;
+      document.getElementById('row').style.top = '550px';
+      frames(() => report('settled', { sy: scrollY, nscroll: nscroll, row: topOf('row'), which: 'render' }));
+    });
+  });
+});
+</script>
+""")
+
+    def drive_virtual(run, wid):
+        xdo("mousemove", "--window", wid, "--sync", *map(str, ANCHOR_AWAY))
+        if not arrive(wid, "", run):
+            return {}
+        out = {"over": anchor_report(run, "over")}
+        if not out["over"] or not release(run, "act"):
+            return out
+        out["settled"] = anchor_report(run, "settled")
+        return out
+
+    def drive_rows(run, wid):
+        out = drive_virtual(run, wid)
+        if not out.get("settled") or not release(run, "act2"):
+            return out
+        out["rendered"] = anchor_report(run, "settled", after_n=1)
+        return out
+
+    got = _anchor_case_run(virtual, "rows", drive_rows)
+    ready, over, settled = got.get("ready"), got.get("over"), got.get("settled")
+    rendered = got.get("rendered")
+    label = "anchoring, a virtualised list of absolutely positioned rows under a still pointer"
+    check(f"{label}: control: the page was at its top, the row at 250, and the pointer rested on that row",
+          ready is not None and near(num(ready, "sy"), 0) and near(num(ready, "row"), 250)
+          and over is not None and over.get("on") == "row", (ready, over))
+    check(f"{label}: a block inserted before the list keeps that row still "
+          "(the row stays at 250, the page scrolled by the block's 300 px)",
+          settled is not None and near(num(settled, "row"), 250) and near(num(settled, "sy"), ANCHOR_SHIFT),
+          settled)
+    check(f"{label}: the list's tabindex 0 does not take the anchor, so the row laid out again inside the list "
+          "stays at 250 and the page scrolls by another 300 px",
+          rendered is not None and near(num(rendered, "row"), 250) and near(num(rendered, "sy"), 2 * ANCHOR_SHIFT),
+          rendered)
+
+    # The app shell is position absolute and scrolls, and it does not overlay
+    # other clickable content, so the link inside it is the anchor.
+    shell = _anchor_case_page("anchor-shell.html", _ANCHOR_CASE_HEAD + """
+<style>
+  #app { position: absolute; left: 0; top: 0; right: 0; bottom: 0; overflow: auto; }
+  #lead { height: 250px; background: #eee; }
+  #link { display: block; height: 120px; background: #ccc; color: #111; }
+  #tail { height: 2000px; }
+</style>
+<div id="app">
+  <div id="lead"></div>
+  <a id="link" href="#l">link</a>
+  <div id="tail"></div>
+</div>
+<script>
+addEventListener('mousemove', (e) => report('pmove', { px: e.clientX, py: e.clientY }), true);
+addEventListener('mouseover', (e) => report('over', { cx: e.clientX, cy: e.clientY, on: e.target.id || '' }), true);
+const topOf = (id) => document.getElementById(id).getBoundingClientRect().top;
+const appTop = () => document.getElementById('app').scrollTop;
+frames(() => report('ready', { sy: scrollY, link: topOf('link'), app: appTop() }));
+hold('act', () => {
+  watch = true;
+  nscroll = 0;
+  const block = document.createElement('div');
+  block.id = 'block';
+  document.getElementById('app').insertBefore(block, document.getElementById('lead'));
+  frames(() => report('settled', { sy: scrollY, nscroll: nscroll, link: topOf('link'), app: appTop() }));
+});
+</script>
+""")
+    got = _anchor_case_run(shell, "shell", drive_virtual)
+    ready, over, settled = got.get("ready"), got.get("over"), got.get("settled")
+    label = "anchoring, a link inside an absolutely positioned app shell under a still pointer"
+    check(f"{label}: control: the page was at its top, the link at 250, and the pointer rested on the link",
+          ready is not None and near(num(ready, "sy"), 0) and near(num(ready, "link"), 250)
+          and over is not None and over.get("on") == "link" and near(num(ready, "app"), 0), (ready, over))
+    check(f"{label}: a block inserted above the link keeps the link still "
+          "(the link stays at 250, the shell scrolled by the block's 300 px, the page stays at its top)",
+          settled is not None and near(num(settled, "link"), 250) and near(num(settled, "app"), ANCHOR_SHIFT)
+          and near(num(settled, "sy"), 0), settled)
+
+
 # ------------------------------------------- M4, T10: the block lists
 #
 # Written before the code (M4 T10; D102, D103, D107, D110, D120 B, D137).
@@ -21465,11 +24061,18 @@ def scenario_load_failures():
       notice; it never goes back to /bright while the error page shows;
     - WebKit's own error page never loads in e1 (no commit at the failed
       address), and the page asked for never reached the server;
+    - e1's pill, while the error page shows, names the failed host (with
+      its port when the address names one) and the error page's heading,
+      with no icon, as Chrome's tab does (M6 T27, the Human's ruling of
+      2026-11-24); before it shows and after it goes, the pill is e1's
+      own, "bright" and localhost, so the navigator never held the failed
+      address, even briefly;
     - Back leaves it and shows /bright again, with no load of e1.
 
     Fails on the code before O7: no error page is shown (error-page is
     never logged), WebKit's own error page commits in e1 instead, and
-    main-load-failed has no domain or code."""
+    main-load-failed has no domain or code. Fails on the code before T27
+    at the pill: it stayed "bright" and localhost over the error page."""
     reset_server_log()
     label = "load-failures"
     name = f"lf-{time.time_ns()}"
@@ -21542,22 +24145,179 @@ def scenario_load_failures():
         check(f"{n}: while the error page shows, the file holds e1's committed address, not the failed one",
               during is not None and [(p.get("id"), p.get("url")) for p in nav_pages(during)] == [("e1", T9_PAGE)],
               during)
-        details = pane_details(ev, c.get("t"), c.get("after") and c["after"]["t"], "e1")
-        check(f"{n}: the navigator never holds the failed address for e1, even briefly (the pane's line for it "
-              "stays localhost's)", bool(details) and set(details) == {"localhost"}, details)
+        host = urllib.parse.urlsplit(url).netloc
+        error, own = (host, heading, ""), ("bright", "localhost")
+        a, b = c.get("t"), c.get("after") and c["after"]["t"]
+        over = pane_pills(ev, sh and sh["t"], gone and gone["t"], "e1")
+        check(f"{n}: while the error page shows, e1's pill names {host} and the error page's heading, with no icon",
+              bool(over) and all(p == error for p in over), over)
+        outside = pane_pills(ev, a, sh and sh["t"], "e1") + pane_pills(ev, gone and gone["t"], b, "e1")
+        check(f"{n}: before the error page and after Back, e1's pill is its own (bright, localhost): the navigator "
+              "never holds the failed address for e1, even briefly", bool(sh) and bool(gone)
+              and all(p[:2] == own for p in outside) and bool(pane_pills(ev, gone and gone["t"], b, "e1")),
+              outside)
     nav = read_nav(data)
     check(f"{label}: the file holds e2 (e1, {T9_PAGE}) at the end, no failed address",
           nav is not None and [(p.get("id"), p.get("url")) for p in nav_pages(nav)] == [("e1", T9_PAGE)], nav)
 
 
-def pane_details(ev, a, b, page):
-    """The detail line (the host) the pane was sent for `page` in each pane
-    event in [a, b): what the navigator held for it then."""
+
+UNTITLED_PAGE = "data:text/html,untitled"
+TITLED_PAGE = "http://localhost:8080/download-page"  # titled "download"
+SAME_SITE_UNTITLED = "http://localhost:8080/untitled"  # no title, the same site as /bright
+OTHER_SITE_TITLED = "https://public.test:8443/download-page"  # titled "download", another site
+# A page that titles itself, then blanks its own title half a second later.
+SELF_BLANKED_PAGE = ("data:text/html,%3Ctitle%3Eown%3C/title%3E%3Cscript%3EsetTimeout(function()"
+                     "{document.title=''},500)%3C/script%3E")
+
+
+def scenario_untitled_after_titled():
+    """M6 T11 (the Mac, 2026-11-24: a pill read "Full s…" over a page with
+    no title, its detail "Empty"): a page with no title that commits over
+    a titled one takes the old title away, so its pill reads its detail,
+    as a browser's tab shows the address of a page with no title. Rows
+    from a file, e2 (e1, /bright):
+
+    1. e1 loads /bright: its pill is titled "bright". A titled page of
+       the same site (/download-page, "download") then replaces it, and
+       Back and Forward go between the two: WebKit blanks the title at
+       each commit, but the pill goes from one title to the other and is
+       never sent e1 with no title (within a site the old title is kept
+       until a title comes, or until the page, its load ended, is found
+       to have none). Back again to /bright.
+    2. A load that fails before it commits (nothing on localhost:8999):
+       the error page shows over /bright, and e1's pill names the failed
+       host and the error page's kind ("localhost:8999", "This site can't
+       be reached"), as Chrome's tab does (M6 T27, the Human's ruling of
+       2026-11-24), never "bright" beside the failed address. Back leaves
+       it, and the pill is "bright" and localhost again.
+    3. A page of the same site with no title (/untitled): the pill ends
+       with no title and localhost, once the page is found to have none
+       (its load ended, its document asked).
+    4. Back to /bright, then a titled page of another site
+       (public.test's /download-page): from its commit on, the pill never
+       shows "bright" (the old site's title is cleared at the commit), and
+       it ends titled "download" with public.test.
+    5. A page with no title and no site (a typed data: address): its
+       pill has no title, and its detail is "Empty", the line a page with
+       no host shows.
+    6. A page that titles itself ("own") and blanks its own title after
+       its load: the pill goes to "own", then to no title.
+
+    Fails on the code before T11 at 3: a blank title was ignored, so the
+    pill kept "bright" over the untitled page; on T11's first fix
+    (2c0dcc4) at 1: the pill was sent e1 with no title at each commit."""
+    label = "untitled-after-titled"
+    data = WORK / f"untitled-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", T9_PAGE, "page"), None)])
+    failed = "http://localhost:8999/"
+    s = {}
+
+    def pill(e):
+        return next(((p.get("title"), p.get("detail")) for p in pane_pages(e["detail"]) if p.get("id") == "e1"), None)
+
+    def pane_pill(want, what, after):
+        return logged(lambda e: e["event"] == "pane" and pill(e) == want, what, after=after)
+
+    def drive(st):
+        if not bar_ready():
+            return
+        t = time.time()
+        if not (handled(st, "pane", {"type": "select", "row": "e2"}) and finished(T9_PAGE, after=t)):
+            return
+        s["titled"] = pane_pill(("bright", "localhost"), "e1's pill titled bright", t)
+        if not s["titled"]:
+            return
+        s["t swap"] = time.time()
+        steps = [({"type": "navigate", "input": TITLED_PAGE}, TITLED_PAGE, "download"),
+                 ({"type": "back"}, T9_PAGE, "bright"), ({"type": "forward"}, TITLED_PAGE, "download"),
+                 ({"type": "back"}, T9_PAGE, "bright")]
+        for n, (msg, url, title) in enumerate(steps):
+            t = time.time()
+            handled(st, "bar", msg)
+            if not (finished(url, after=t) and pane_pill((title, "localhost"), f"e1's pill {title} ({n})", t)
+                    and bar_shows(url, after=t)):
+                return
+        s["swapped"] = time.time()
+        s["t fail"] = st.send("bar", {"type": "navigate", "input": failed})
+        s["shown"] = logged(is_error_page("e1", failed), "the error page for the failed load", after=s["t fail"])
+        held = s["shown"] and logged(field_holds(failed), f"the bar to hold {failed}", after=s["shown"]["t"])
+        if not (held and bar_ran(held)):
+            return
+        s["t back"], s["gone"] = back_from_refusal(st, "e1", "the failed load")
+        if not (s["gone"] and bar_shows(T9_PAGE, after=s["gone"]["t"])):
+            return
+        t = st.send("bar", {"type": "navigate", "input": SAME_SITE_UNTITLED})
+        s["same untitled"] = finished(SAME_SITE_UNTITLED, after=t) and pane_pill(
+            ("", "localhost"), "e1's pill with no title, localhost", t)
+        if not s["same untitled"]:
+            return
+        t = time.time()
+        handled(st, "bar", {"type": "back"})
+        if not (finished(T9_PAGE, after=t) and pane_pill(("bright", "localhost"), "e1's pill bright again", t)
+                and bar_shows(T9_PAGE, after=t)):
+            return
+        t = st.send("bar", {"type": "navigate", "input": OTHER_SITE_TITLED})
+        s["t other"] = t
+        s["other commit"] = logged(lambda e: e["event"] == "page-load" and e["detail"]["started"]
+                                   and e["detail"]["url"] == OTHER_SITE_TITLED, "the other site's commit", after=t)
+        s["other titled"] = s["other commit"] and pane_pill(("download", "public.test"), "e1's pill download, "
+                                                            "public.test", s["other commit"]["t"])
+        if not (s["other titled"] and bar_shows(OTHER_SITE_TITLED, after=t)):
+            return
+        s["other end"] = time.time()
+        t = st.send("bar", {"type": "navigate", "input": UNTITLED_PAGE})
+        s["t untitled"] = t
+        if not finished(UNTITLED_PAGE, after=t):
+            return
+        s["untitled"] = pane_pill(("", "Empty"), "e1's pill with no title, detail Empty", t)
+        t = st.send("bar", {"type": "navigate", "input": SELF_BLANKED_PAGE})
+        s["t own"] = t
+        s["own"] = pane_pill(("own", "Empty"), "e1's pill titled own", t)
+        s["own blanked"] = s["own"] and pane_pill(("", "Empty"), "e1's pill blanked by the page", s["own"]["t"])
+        s["end"] = time.time()
+
+    log = steps_run(None, drive, data_dir=data)
+    ev = events(log)
+    check(f"{label}: control: e1's pill is titled bright, with localhost", bool(s.get("titled")))
+    swaps = [pill(e) for e in ev if e["event"] == "pane" and s.get("t swap") and s.get("swapped")
+             and s["t swap"] <= e["t"] <= s["swapped"]]
+    check(f"{label}: titled to titled (a typed page, Back, Forward, Back): the pill goes from title to title and "
+          "is never sent with no title", bool(s.get("swapped")) and ("download", "localhost") in swaps
+          and all(p is not None and p[0] for p in swaps), swaps)
+    sh = s.get("shown")
+    over = [pill(e) for e in ev if e["event"] == "pane" and sh and s.get("t back") and sh["t"] <= e["t"] < s["t back"]]
+    before = [pill(e) for e in ev if e["event"] == "pane" and sh and s.get("t fail") and s["t fail"] <= e["t"] < sh["t"]]
+    check(f"{label}: over a failed load's error page, e1's pill names localhost:8999 and the error page's kind, "
+          "never bright", bool(over) and all(p == ("localhost:8999", "This site can't be reached") for p in over)
+          and all(p == ("bright", "localhost") for p in before), (before, over))
+    gone = s.get("gone")
+    back = [pill(e) for e in ev if e["event"] == "pane" and gone and e["t"] >= gone["t"]]
+    check(f"{label}: Back from the error page: e1's pill is bright and localhost again",
+          bool(back) and back[0] == ("bright", "localhost"), back[:1])
+    check(f"{label}: a page of the same site with no title: e1's pill ends with no title and localhost",
+          bool(s.get("same untitled")), s.get("same untitled") and s["same untitled"]["detail"])
+    oc = s.get("other commit")
+    other = [pill(e) for e in ev if e["event"] == "pane" and oc and s.get("other end")
+             and oc["t"] <= e["t"] <= s["other end"]]
+    check(f"{label}: a titled page of another site: from its commit the pill never shows the old site's title, "
+          "and ends titled download with public.test", bool(s.get("other titled")) and other
+          and all(p is not None and p[0] != "bright" for p in other), other)
+    after = [pill(e) for e in ev if e["event"] == "pane" and s.get("t untitled") and e["t"] >= s["t untitled"]]
+    check(f"{label}: a page with no title over a titled one: e1's pill has no title, its detail Empty",
+          bool(s.get("untitled")) and ("", "Empty") in after, after)
+    check(f"{label}: a page that blanks its own title after its load: the pill goes to own, then to no title",
+          bool(s.get("own blanked")), s.get("own") and s["own"]["detail"])
+
+
+def pane_pills(ev, a, b, page):
+    """The pill the pane was sent for `page` in each pane event in [a, b),
+    as (title, detail, icon)."""
     out = []
     for e in ev:
         if a is None or e["t"] < a or (b is not None and e["t"] >= b) or e["event"] != "pane":
             continue
-        out += [p.get("detail") for p in pane_pages(e["detail"]) if p.get("id") == page]
+        out += [(p.get("title"), p.get("detail"), p.get("icon")) for p in pane_pages(e["detail"]) if p.get("id") == page]
     return out
 
 
@@ -21570,23 +24330,308 @@ def buttons_on_error_page(ev, label):
 REFUSED_PORT_URL = "https://public.test:8444/lf-{what}"
 
 
+def scenario_refused_port():
+    """M6 T23 (the Mac, 2026-11-24: `localhost:9/` left the page at
+    about:blank with no error page; the Human's ruling of 2026-11-24):
+    WebKit refuses a page on a port it won't load from (one of the Fetch
+    standard's bad ports) by committing about:blank in the page's place,
+    with no failure reported. The browser tells that swap with no list of
+    ports of its own (ui.md, "A page swapped for a blank one"): it asked
+    the view to load a real address, nothing ended that load, and
+    about:blank committed. It then shows the failed load's error page
+    over the blank page, naming the address.
+    Rows from a file, e2 (e1, /bright), e1 loaded:
+
+    1. "localhost:9/" typed: about:blank commits in e1 (the engine's
+       swap, logged as blank-swap for http://localhost:9/), and the error
+       page shows for e1, the generic failed load's ("This page couldn't
+       be loaded", "The page couldn't be loaded": the engine gave no
+       reason), its text naming the address; the field holds
+       http://localhost:9/, refused, with no notice, while it shows, and
+       e1's pill reads as over any failed load's error page (M6 T27):
+       "localhost:9" and "This page couldn't be loaded", with no icon.
+    2. Back, as on a failed load's error page: the error page goes, and
+       the page under it shows, as it is: the blank page that replaced
+       /bright (as in Chrome, the page before is replaced), with no load;
+       e1's pill is the blank page's own (no title, "Empty").
+       Back again is the engine's: /bright shows. Forward then goes to
+       the blank history entry: about:blank commits with no error page
+       (history is no load the browser asked an address for).
+    3. Control: the user typing about:blank (a real navigation to it)
+       commits about:blank with no error page and no blank-swap. Then
+       "localhost:9/" typed again, and Reload on its error page tries the
+       address again, as a failed load's Reload does: the engine swaps
+       it again, and the error page shows again.
+    4. A path besides typing, end to end: with no rows, New's launcher
+       lists one favorite, http://localhost:9/ (favorites.toml written
+       here); a real click on it opens it in the launcher's place, and
+       the same error page shows for that page (e1), naming it, and its
+       pill reads "localhost:9" and "This page couldn't be loaded".
+
+    Not here: a page's own navigation to the port (/nav sending itself to
+    http://localhost:9/, probed in T23) never reached the navigation
+    policy and committed nothing: WebKitGTK refuses it inside the page,
+    which stays as it was, so there is no swap to tell.
+
+    Fails on the code before T23 at 1: no error page (about:blank
+    commits and the field shows it)."""
+    label = "refused-port"
+    data = WORK / f"refused-port-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", T9_PAGE, "page"), None)])
+    url = "http://localhost:9/"
+    s = {}
+
+    def blank_commit(after):
+        return logged(lambda e: e["event"] == "page-load" and e["detail"]["entry"] == "e1" and e["detail"]["started"]
+                      and e["detail"]["url"] == "about:blank", "about:blank to commit in e1", after=after)
+
+    def drive(st):
+        if not bar_ready():
+            return
+        t = time.time()
+        if not (handled(st, "pane", {"type": "select", "row": "e2"}) and finished(T9_PAGE, after=t)
+                and bar_shows(T9_PAGE, after=t)):
+            return
+        s["t"] = st.send("bar", {"type": "navigate", "input": "localhost:9/"})
+        s["blank"] = blank_commit(s["t"])
+        s["shown"] = logged(is_error_page("e1", url), "the error page for the refused port", after=s["t"])
+        s["read"] = s["shown"] and logged(is_event("error-page-text", entry="e1"), "the error page's text",
+                                          after=s["shown"]["t"])
+        held = s["shown"] and logged(field_holds(url), f"the bar to hold {url}, refused", after=s["shown"]["t"])
+        if not (held and bar_ran(held)):
+            return
+        s["back"], s["gone"] = back_from_refusal(st, "e1", "the refused port")
+        s["under"] = s["gone"] and bar_shows("about:blank", after=s["gone"]["t"])
+        if not s["under"]:
+            return
+        s["t back"] = time.time()
+        s["engine back"] = handled(st, "bar", {"type": "back"}) and finished(T9_PAGE, after=s["t back"]) \
+            and bar_shows(T9_PAGE, after=s["t back"])
+        if not s["engine back"]:
+            return
+        s["t forward"] = time.time()
+        s["forward"] = handled(st, "bar", {"type": "forward"}) and blank_commit(s["t forward"]) \
+            and bar_shows("about:blank", after=s["t forward"])
+        if not s["forward"]:
+            return
+        s["t typed"] = st.send("bar", {"type": "navigate", "input": "about:blank"})
+        s["typed blank"] = blank_commit(s["t typed"]) and bar_shows("about:blank", after=s["t typed"])
+        if not s["typed blank"]:
+            return
+        s["t again"] = st.send("bar", {"type": "navigate", "input": "localhost:9/"})
+        again = logged(is_error_page("e1", url), "the error page again, typed", after=s["t again"])
+        held = again and logged(field_holds(url), f"the bar to hold {url}, typed again", after=again["t"])
+        if not (held and bar_ran(held)):
+            return
+        s["t reload"] = time.time()
+        handled(st, "bar", {"type": "reload"})
+        s["reload swap"] = logged(is_event("blank-swap", entry="e1", url=url), "Reload's swap", after=s["t reload"])
+        s["reload shown"] = s["reload swap"] and logged(is_error_page("e1", url), "the error page again, after Reload",
+                                                        after=s["reload swap"]["t"])
+
+    log = steps_run(None, drive, data_dir=data)
+    ev = events(log)
+
+    def between(a, b, pred):
+        return [e for e in ev if a is not None and e["t"] >= a and (b is None or e["t"] < b) and pred(e)]
+
+    sh = s.get("shown")
+    swaps = between(s.get("t"), sh and sh["t"], lambda e: e["event"] == "blank-swap")
+    check(f"{label}: about:blank commits in e1, and the browser takes it for the engine's swap of {url}",
+          bool(s.get("blank")) and [e["detail"] for e in swaps] == [{"entry": "e1", "url": url}],
+          (bool(s.get("blank")), [e["detail"] for e in swaps]))
+    check(f"{label}: the failed load's error page shows for e1, naming {url}, with the generic kind's heading and "
+          "reason", bool(sh) and sh["detail"] == {"entry": "e1", "address": url, "heading": "This page couldn't be "
+                                                   "loaded", "reason": "The page couldn't be loaded"},
+          sh and sh["detail"])
+    read = s.get("read")
+    check(f"{label}: the page says so (its text holds the address and the reason)",
+          bool(read) and all(x in read["detail"]["text"] for x in (url, "The page couldn't be loaded")),
+          read and read["detail"])
+    gone = s.get("gone")
+    held = between(sh and sh["t"], gone and gone["t"], lambda e: e["event"] == "address")
+    check(f"{label}: the field holds {url} throughout, refused, with no notice",
+          bool(held) and all(field_holds(url)(e) for e in held), [e["detail"] for e in held])
+    under = s.get("under")
+    loads = between(gone and gone["t"], under and under["t"],
+                    lambda e: e["event"] in ("page-load", "entry-stopped", "entry-opened")
+                    and e["detail"].get("entry") == "e1")
+    check(f"{label}: Back leaves it and shows the blank page under it, as it is (no load)",
+          bool(gone) and bool(under) and loads == [], [(e["event"], e["detail"]) for e in loads])
+    error = ("localhost:9", "This page couldn't be loaded", "")
+    over = pane_pills(ev, sh and sh["t"], gone and gone["t"], "e1")
+    check(f"{label}: while the error page shows, e1's pill names localhost:9 and the generic kind, with no icon",
+          bool(over) and all(p == error for p in over), over)
+    back = pane_pills(ev, gone and gone["t"], None, "e1")
+    check(f"{label}: Back from it: e1's pill is the blank page's own (no title, Empty)",
+          bool(back) and back[0][:2] == ("", "Empty"), back[:1])
+    check(f"{label}: Back again is the engine's, to {T9_PAGE}", bool(s.get("engine back")))
+    fwd = between(s.get("t forward"), s.get("t typed"), lambda e: e["event"] in ("blank-swap", "error-page"))
+    check(f"{label}: Forward to the blank history entry commits about:blank with no error page and no swap",
+          bool(s.get("forward")) and fwd == [], [(e["event"], e["detail"]) for e in fwd])
+    typed = s.get("typed blank")
+    after_typed = between(s.get("t typed"), s.get("t again"), lambda e: e["event"] in ("blank-swap", "error-page"))
+    check(f"{label}: control: about:blank typed commits with no error page and no swap",
+          bool(typed) and s.get("t again") is not None and after_typed == [],
+          [(e["event"], e["detail"]) for e in after_typed])
+    check(f"{label}: Reload on the error page tries {url} again: swapped again, the error page again",
+          bool(s.get("reload shown")))
+
+    # 4. From a favorite, opened by a real click in New's launcher.
+    data = WORK / f"refused-port-fav-{time.time_ns()}"
+    data.mkdir(parents=True, exist_ok=True)
+    (data / "favorites.toml").write_text(f'version = 1\n\n[[favorite]]\nurl = "{url}"\ntitle = "port"\n')
+    f = {}
+
+    def fav(st):
+        wid = window_id()
+        t = time.time()
+        if not (wid and bar_ready() and handled(st, "bar", {"type": "new"}) and made_home("e1", t, "New's launcher")):
+            return
+        items = launcher_items(st, "refused-port fav")
+        if not items:
+            return
+        f["t"] = fav_click(wid, ui_shown(items, "favorite-open-0")[0].get("rect"), window_origin(wid))
+        f["msg"] = logged(lambda e: e["event"] == "launcher-message" and e["detail"]["message"] == "OpenFavorite"
+                          and e["detail"]["url"] == url, "the launcher's open-favorite", after=f["t"])
+        f["swap"] = logged(is_event("blank-swap", entry="e1", url=url), "the swap of the favorite", after=f["t"])
+        f["shown"] = logged(is_error_page("e1", url), "the error page for the favorite", after=f["t"])
+
+    fev = events(steps_run(None, fav, data_dir=data))
+    sh = f.get("shown")
+    check(f"{label}: a favorite on the refused port, opened from the launcher, shows the same error page for e1",
+          bool(f.get("msg")) and bool(f.get("swap")) and bool(sh)
+          and sh["detail"] == {"entry": "e1", "address": url, "heading": "This page couldn't be loaded",
+                               "reason": "The page couldn't be loaded"}, sh and sh["detail"])
+    over = pane_pills(fev, sh and sh["t"], None, "e1")
+    check(f"{label}: ... and its pill names localhost:9 and the generic kind, with no icon",
+          bool(over) and all(p == error for p in over), over)
+
+
+def scenario_blank_over_slow():
+    """M6 T23's review: the swap of a refused page for about:blank is told
+    only for a load the browser asked for, and a page's own navigation
+    to about:blank ends that load, so it is no swap. Rows from a file, e2
+    (e1, public.test's /nav, which sends itself to about:blank 1.5 s
+    after it loads):
+
+    1. Once /nav has loaded, localhost's /slow (2 s to answer) is typed.
+    2. Before /slow answers, the page sends itself to about:blank, which
+       commits in e1.
+    Then: no blank-swap and no error page, from the typed address on.
+    The slow load's end, as WebKit reports it, is logged and not checked.
+
+    The review's case against T23's first cut, which read WebKitGTK's
+    address at each load's start (not run on that cut)."""
+    label = "blank-over-slow"
+    data = WORK / f"blank-over-slow-{time.time_ns()}"
+    page = "https://public.test:8443/nav?after=1500&to=about%3Ablank"
+    slow = "http://localhost:8080/slow"
+    write_rows(data, [("e2", ("e1", page, "page"), None)])
+    s = {}
+
+    def drive(st):
+        if not bar_ready():
+            return
+        t = time.time()
+        if not (handled(st, "pane", {"type": "select", "row": "e2"}) and finished(page, after=t)):
+            return
+        s["t"] = st.send("bar", {"type": "navigate", "input": slow})
+        s["blank"] = logged(lambda e: e["event"] == "page-load" and e["detail"]["entry"] == "e1"
+                            and e["detail"]["started"] and e["detail"]["url"] == "about:blank",
+                            "the page's own about:blank to commit in e1", after=s["t"])
+        s["shown"] = s["blank"] and bar_shows("about:blank", after=s["blank"]["t"])
+
+    log = steps_run(None, drive, data_dir=data)
+    ev = events(log)
+    t = s.get("t")
+    later = [e for e in ev if t is not None and e["t"] >= t]
+    slow_commits = [e["t"] for e in later if e["event"] == "page-load" and e["detail"]["started"]
+                    and e["detail"]["url"] == slow]
+    blank = s.get("blank")
+    check(f"{label}: the page's own about:blank commits in e1 while {slow} is still loading (before any commit of it)",
+          bool(blank) and all(c > blank["t"] for c in slow_commits), (bool(blank), slow_commits))
+    print(f"     (reported, not checked) {label}: the slow load's end: "
+          f"{[e['detail'] for e in later if e['event'] == 'main-load-failed']}")
+    wrong = [(e["event"], e["detail"]) for e in later if e["event"] in ("blank-swap", "error-page")]
+    check(f"{label}: no blank-swap and no error page", bool(s.get("shown")) and wrong == [], wrong)
+
+
+
+def scenario_blank_after_no_load():
+    """M6 T23's second review: a load of ours that ends with no commit
+    leaves no record for a page's own about:blank to be taken for a
+    refused page's swap. Rows from a file, e2 (e1, /bright); each case
+    types public.test's /nav (which sends itself to about:blank 1.5 s
+    after it loads), waits for it to load, then types:
+
+    1. the same address with a fragment (#frag): a same-document
+       address, which WebKit only scrolls to, with no commit and no
+       failure, so the browser doesn't record it;
+    2. /no-content (a 204), which WebKitGTK reports failed (102);
+    3. /download (a download), which WebKitGTK reports failed (102).
+    Each: about:blank then commits (the page's own), with no blank-swap
+    and no error page.
+
+    Failed at 1 on T23's second cut (4890b5d), where every address of
+    ours was recorded: the fragment's record stood, and the page's
+    about:blank showed the error page for it (T23's probe)."""
+    label = "blank-after-no-load"
+    data = WORK / f"blank-after-no-load-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", T9_PAGE, "page"), None)])
+    page = "https://public.test:8443/nav?after=1500&to=about%3Ablank"
+    cases = [("a same-document address", page + "#frag"), ("a 204", "https://public.test:8443/no-content"),
+             ("a download", "https://public.test:8443/download")]
+    seen = {}
+
+    def drive(st):
+        if not bar_ready():
+            return
+        t = time.time()
+        if not (handled(st, "pane", {"type": "select", "row": "e2"}) and finished(T9_PAGE, after=t)):
+            return
+        for what, address in cases:
+            t = st.send("bar", {"type": "navigate", "input": page})
+            if not finished(page, after=t):
+                return
+            c = seen[what] = {"t": st.send("bar", {"type": "navigate", "input": address})}
+            c["blank"] = logged(lambda e: e["event"] == "page-load" and e["detail"]["entry"] == "e1"
+                                and e["detail"]["started"] and e["detail"]["url"] == "about:blank",
+                                f"the page's own about:blank after {what}", after=c["t"])
+            c["shown"] = c["blank"] and bar_shows("about:blank", after=c["blank"]["t"])
+            if not c["shown"]:
+                return
+
+    log = steps_run(None, drive, data_dir=data)
+    ev = events(log)
+    for n, (what, address) in enumerate(cases):
+        c = seen.get(what, {})
+        end = seen.get(cases[n + 1][0], {}).get("t") if n + 1 < len(cases) else None
+        wrong = [(e["event"], e["detail"]) for e in ev if c.get("t") is not None and e["t"] >= c["t"]
+                 and (end is None or e["t"] < end) and e["event"] in ("blank-swap", "error-page")]
+        check(f"{label}: {what} ({address}), then the page's own about:blank: no blank-swap and no error page",
+              bool(c.get("shown")) and wrong == [], (bool(c.get("shown")), wrong))
+
+
 def scenario_load_failure_new_row():
-    """O7 round 1 (D174; Familiarity): a load that fails with nothing before
-    it. With nothing selected, a typed address whose connection is refused
-    (nothing listens on public.test:8444) makes a new row, e2 (e1), whose
-    first load fails before it commits. As a browser's new tab does:
+    """O7 round 1 (D174; Familiarity), as D54 changed it (the Human,
+    2026-11-24: the empty view shows the launcher): a load that fails with
+    nothing before it but the empty view's launcher. With nothing
+    selected, a typed address whose connection is refused (nothing listens
+    on public.test:8444) makes a new row, e2 (e1), whose first load fails
+    before it commits. It was typed over the launcher, so it goes as an
+    address typed on a launcher row does (load-failure-launcher):
 
-    - the error page shows for e1, the field holding the address;
-    - Back is greyed (there is nothing to go back to), and a Back message
-      changes nothing: the error page stays;
-    - Reload is not greyed (it retries the address, scenario
-      load-failure-reload);
-    - the failed address is the row's address: the file holds e1 with it
-      while the error page shows and at the end (as Chrome restores a
-      failed tab to its failed address).
+    - the error page shows for e1, the field holding the address, with
+      Back and Reload not greyed;
+    - while it shows, the file holds e1 as a page with the failed address
+      (as Chrome restores a failed tab to its failed address);
+    - Back returns to the launcher: the error page goes, e1 is a launcher
+      in its row e2 (its view opened as one, the bar in the launcher's
+      state), and the file holds e1 as a launcher.
 
-    Fails on the code before round 1: Back is enabled, and Back leaves an
-    empty view; Reload is greyed."""
+    Fails on the code before T22's review: Back is greyed and does
+    nothing, unlike a favorite or a drop on the same launcher."""
     reset_server_log()
     label = "load-failure-new-row"
     url = REFUSED_PORT_URL.format(what="new-row")
@@ -21594,7 +24639,7 @@ def scenario_load_failure_new_row():
     s = {}
 
     def drive(st):
-        if not bar_ready():
+        if not (bar_ready() and logged(is_event("launcher-ready", entry=""), "the empty view's launcher")):
             return
         s["t"] = st.send("bar", {"type": "navigate", "input": url})
         s["shown"] = logged(is_error_page("e1", url), "the error page for the new row's failed load", after=s["t"])
@@ -21603,9 +24648,16 @@ def scenario_load_failure_new_row():
             return
         s["rects"] = bar_rects(st, "lf new row")
         s["nav_during"] = read_nav(data)
-        s["back"] = time.time()
-        handled(st, "bar", {"type": "back"})
-        s["rects after back"] = bar_rects(st, "lf new row after back")
+        s["back"], s["gone"] = back_from_refusal(st, "e1", "the new row's error page")
+        s["relaunched"] = s["gone"] and logged(
+            lambda e: e["event"] == "entry-opened" and e["detail"] == {"entry": "e1", "kind": "launcher"},
+            "e1's launcher view", after=s["back"])
+        s["arranged"] = s["gone"] and logged(
+            lambda e: e["event"] == "arrange" and e["detail"]["selected"] == "e2" and e["detail"]["shown"] == ["e1"],
+            "e2 shown with the launcher e1", after=s["back"])
+        s["empty"] = s["gone"] and logged(lambda e: e["event"] == "address" and e["detail"]["empty"] is True
+                                          and e["detail"]["refused"] is False, "the bar in the launcher's state",
+                                          after=s["gone"]["t"])
         s["end"] = time.time()
 
     log = steps_run(None, drive, data_dir=data)
@@ -21614,17 +24666,19 @@ def scenario_load_failure_new_row():
     check(f"{label}: the error page shows for the new row's page, e1, with the address",
           bool(sh) and sh["detail"]["address"] == url and sh["detail"]["heading"] == "This site can't be reached",
           sh and sh["detail"])
-    check(f"{label}: on the error page Back is greyed and Reload is not", buttons_on_error_page(ev, "lf new row")
-          == (True, False), buttons_on_error_page(ev, "lf new row"))
-    gone = [e for e in ev if e["event"] == "error-page-gone" and s.get("back") and e["t"] >= s["back"]]
-    check(f"{label}: a Back message changes nothing: the error page stays", gone == [] and buttons_on_error_page(
-        ev, "lf new row after back") == (True, False), (gone, buttons_on_error_page(ev, "lf new row after back")))
+    check(f"{label}: on the error page Back and Reload are both not greyed (typed over the empty view's launcher)",
+          buttons_on_error_page(ev, "lf new row") == (False, False), buttons_on_error_page(ev, "lf new row"))
     during = s.get("nav_during")
-    check(f"{label}: while the error page shows, the file holds e1 with the failed address",
-          during is not None and [(p.get("id"), p.get("url")) for p in nav_pages(during)] == [("e1", url)], during)
+    check(f"{label}: while the error page shows, the file holds e1 as a page with the failed address",
+          during is not None and [(p.get("id"), p.get("url"), p.get("kind")) for p in nav_pages(during)]
+          == [("e1", url, "page")], during)
+    check(f"{label}: Back returns to the launcher: the error page goes, e1's launcher view opens in its row e2, and "
+          "the bar is in the launcher's state",
+          bool(s.get("gone")) and bool(s.get("relaunched")) and bool(s.get("arranged")) and bool(s.get("empty")),
+          (s.get("gone"), s.get("relaunched"), s.get("arranged"), s.get("empty")))
     nav = read_nav(data)
-    check(f"{label}: at the end too", nav is not None and [(p.get("id"), p.get("url")) for p in nav_pages(nav)]
-          == [("e1", url)], nav)
+    check(f"{label}: the file holds e1 as a launcher at the end",
+          nav is not None and [(p.get("id"), p.get("kind")) for p in nav_pages(nav)] == [("e1", "launcher")], nav)
 
 
 def scenario_load_failure_launcher():
@@ -21734,7 +24788,10 @@ def scenario_load_failure_reload():
     connection is refused and the error page shows, Reload not greyed.
     Then a server comes up on that port (PortUp), and Reload: the error
     page goes, the address loads in e1 (it commits and finishes there,
-    the server is asked for it), and the bar shows it, loaded.
+    the server is asked for it), and the bar shows it, loaded. e1's pill
+    names public.test:8444 and "This site can't be reached" while the
+    error page shows (M6 T27), and once the address commits it is the
+    page's own (public.test, never the error page's nor "bright").
 
     Fails on the code before round 1: Reload is greyed on the error page,
     and its message changes nothing."""
@@ -21783,6 +24840,13 @@ def scenario_load_failure_reload():
     # once the page loads, since T8).
     asked = [p for p in up.get("paths", []) if p != "/favicon.ico"]
     check(f"{label}: the server was asked for it", asked == ["/lf-reload"], up.get("paths"))
+    sh, gone = s.get("shown"), s.get("gone")
+    over = pane_pills(ev, sh and sh["t"], gone and gone["t"], "e1")
+    check(f"{label}: while the error page shows, e1's pill names public.test:8444 and the error page's kind",
+          bool(over) and all(p == ("public.test:8444", "This site can't be reached", "") for p in over), over)
+    after = pane_pills(ev, commit[0]["t"] if commit else None, None, "e1")
+    check(f"{label}: once Reload's load commits, e1's pill is the page's own (public.test, not bright)",
+          bool(after) and all(p[1] == "public.test" and p[0] != "bright" for p in after), after)
 
 
 
@@ -21825,21 +24889,23 @@ def scenario_error_page_back():
 
     1. A refused address over a failed new row: nothing selected, an
        address whose connection is refused makes e1 in a new row, and its
-       load fails; then "hello" typed over its error page. Back is greyed
-       on the refusal's error page too, and a Back message changes nothing
-       (the refusal's page stays; nothing is committed under it).
+       load fails; then "hello" typed over its error page. The address
+       was typed over the empty view's launcher (D54, the Human's ruling
+       of 2026-11-24), so it goes as 2 does: Back is not greyed, and goes
+       back to a launcher, e1 in its row (its launcher view opened, the
+       bar in the launcher's state, the file holds e1 as a launcher).
     2. A refused address over a failed page from the launcher: New's
        launcher e1, the address typed there fails, then "hello" over it.
        Back is not greyed, and goes back to the launcher (e1's launcher view
        opened again, the bar in the launcher's state, the file holds e1 as a
-       launcher).
+       launcher); e1's pill goes from the error page's straight to the
+       launcher's (M6 T27).
     3. A trust flip over a failed page from the launcher: as 2, but the
        switch flipped instead of "hello": the page's view is rebuilt and
        its load fails again (a new error page). Back is still not greyed,
        and goes back to the launcher.
 
-    Fails on the code before round 3: in 1 Back is enabled on the refusal's
-    page and leaves a blank view; in 2 Back leaves a blank view, not the
+    Fails on the code before round 3: in 2 Back leaves a blank view, not the
     launcher; in 3 Back is greyed after the flip."""
     label = "error-page-back"
     s = {}
@@ -21854,19 +24920,19 @@ def scenario_error_page_back():
         if not refused_over(st, "over the new row"):
             return
         bar_rects(st, "epb1 refused")
-        s["back1"] = time.time()
-        handled(st, "bar", {"type": "back"})
-        bar_rects(st, "epb1 after back")
-        s["end1"] = time.time()
+        s["back1"], s["gone1"] = back_from_refusal(st, "e1", "run 1")
+        s["opened1"], s["empty1"] = launcher_shown_again(st, s["back1"], "run 1")
 
     ev = events(steps_run(None, drive1, data_dir=data1))
-    check(f"{label}, 1: on the refusal's error page over a failed new row, Back is greyed (Reload too: a refused "
-          "address has nothing to reload)", buttons_on_error_page(ev, "epb1 refused") == (True, True),
-          buttons_on_error_page(ev, "epb1 refused"))
-    gone = [e for e in ev if s.get("back1") and e["t"] >= s["back1"] and e["event"] == "error-page-gone"]
-    check(f"{label}, 1: a Back message changes nothing: the refusal's error page stays",
-          bool(s.get("end1")) and gone == [] and buttons_on_error_page(ev, "epb1 after back")[0] is True,
-          (gone, buttons_on_error_page(ev, "epb1 after back")))
+    check(f"{label}, 1: on the refusal's error page over a failed new row typed over the empty view's launcher, "
+          "Back is not greyed (Reload is: a refused address has nothing to reload)",
+          buttons_on_error_page(ev, "epb1 refused") == (False, True), buttons_on_error_page(ev, "epb1 refused"))
+    check(f"{label}, 1: Back goes back to a launcher (the error page goes, e1's launcher view opens, the bar is "
+          "the launcher's)", bool(s.get("gone1")) and bool(s.get("opened1")) and bool(s.get("empty1")),
+          (s.get("gone1"), s.get("opened1"), s.get("empty1")))
+    nav = read_nav(data1)
+    check(f"{label}, 1: the file holds e1 as a launcher at the end",
+          nav is not None and [(p.get("id"), p.get("kind")) for p in nav_pages(nav)] == [("e1", "launcher")], nav)
 
     # 2. and 3.
     for n, flip in ((2, False), (3, True)):
@@ -21910,6 +24976,11 @@ def scenario_error_page_back():
         check(f"{label}, {n}: Back goes back to the launcher (the error page goes, e1's launcher view opens, the bar "
               "is the launcher's)", bool(c.get("gone")) and bool(c.get("opened")) and bool(c.get("empty")),
               (c.get("gone"), c.get("opened"), c.get("empty")))
+        gone = c.get("gone")
+        pills = pane_pills(ev, gone and gone["t"], None, "e1")
+        check(f"{label}, {n}: from the error page's pill, e1's goes straight to the launcher's (New, Launcher), never "
+              "the failed page's own (M6 T27)", bool(pills) and all(p[:2] == ("New", "Launcher") for p in pills),
+              pills)
         nav = read_nav(data)
         check(f"{label}, {n}: the file holds e1 as a launcher at the end",
               nav is not None and [(p.get("id"), p.get("kind")) for p in nav_pages(nav)] == [("e1", "launcher")], nav)
@@ -21925,7 +24996,16 @@ def scenario_error_page_commit():
     view is rebuilt and loads its address, /bright (the navigator kept it),
     which commits. At that commit the error page goes, the bar shows /bright
     (not refused), and Back is the page's own again: Back from it doesn't
-    throw /bright away. The file holds /bright throughout.
+    throw /bright away. The file holds /bright until the page typed below.
+
+    The pill (M6 T27): while the error page shows, e1's pill names
+    public.test:8444 and "This site can't be reached", with no icon; from
+    the commit on it is e1's own ("bright", localhost). Then the failed
+    address is typed again, and over its error page a loadable page of
+    another site (public.test's /download-page, titled "download"): the
+    error page goes as the address is taken, the pill is never the error
+    page's again, never shows "bright" from the new page's commit on, and
+    ends as that page's own ("download", public.test).
 
     Fails on the code before round 3: the error page stays over the newly
     loaded /bright, the field holding the failed address."""
@@ -21943,7 +25023,8 @@ def scenario_error_page_commit():
         if not (handled(st, "pane", {"type": "select", "row": "e2"}) and finished(T9_PAGE, after=t)
                 and bar_shows(T9_PAGE, after=t)):
             return
-        if not failed_page(st, url, "the refused connection over /bright"):
+        s["shown"] = failed_page(st, url, "the refused connection over /bright")
+        if not s["shown"]:
             return
         s["flip"] = time.time()
         handled(st, "bar", TOGGLE)
@@ -21955,6 +25036,23 @@ def scenario_error_page_commit():
         s["bar"] = s["commit"] and logged(lambda e: e["event"] == "address" and e["detail"]["url"] == T9_PAGE
                                           and e["detail"]["refused"] is False and e["detail"]["loading"] is False,
                                           "the bar to show /bright, loaded, not refused", after=s["commit"]["t"])
+        if not s["bar"]:
+            return
+        s["nav"] = read_nav(data)
+        s["again"] = failed_page(st, url, "the refused connection again")
+        if not s["again"]:
+            return
+        s["t typed"] = st.send("bar", {"type": "navigate", "input": OTHER_SITE_TITLED})
+        s["typed gone"] = logged(is_event("error-page-gone", entry="e1"), "the error page to go as the address is "
+                                 "taken", after=s["t typed"])
+        s["typed commit"] = logged(lambda e: e["event"] == "page-load" and e["detail"]["entry"] == "e1"
+                                   and e["detail"]["started"] and e["detail"]["url"] == OTHER_SITE_TITLED,
+                                   "the typed page to commit in e1", after=s["t typed"])
+        s["typed own"] = s["typed commit"] and logged(
+            lambda e: e["event"] == "pane" and ("download", "public.test") in
+            [(p.get("title"), p.get("detail")) for p in pane_pages(e["detail"]) if p.get("id") == "e1"],
+            "e1's pill titled download, public.test", after=s["typed commit"]["t"])
+        s["end"] = time.time()
 
     log = steps_run(None, drive, data_dir=data)
     ev = events(log)
@@ -21962,12 +25060,34 @@ def scenario_error_page_commit():
           s.get("commit"))
     check(f"{label}: the error page goes when the page under it commits, and the bar shows /bright, not refused",
           bool(s.get("gone")) and bool(s.get("bar")), (s.get("gone"), s.get("bar")))
-    errors = [e["detail"]["errors"] for e in ev if e["event"] == "arrange" and s.get("bar") and e["t"] >= s["bar"]["t"]]
-    check(f"{label}: no error page is placed after that", bool(s.get("bar")) and all(not x for x in errors),
-          errors[-1:])
-    nav = read_nav(data)
-    check(f"{label}: the file holds e2 (e1, {T9_PAGE}) at the end",
+    again = s.get("again")
+    errors = [e["detail"]["errors"] for e in ev if e["event"] == "arrange" and s.get("bar") and e["t"] >= s["bar"]["t"]
+              and (again is None or e["t"] < again["t"])]
+    check(f"{label}: no error page is placed after that (until the address is typed again)",
+          bool(s.get("bar")) and all(not x for x in errors), errors[-1:])
+    error = ("public.test:8444", "This site can't be reached", "")
+    gone, commit = s.get("gone"), s.get("commit")
+    sh = s.get("shown")
+    over = pane_pills(ev, sh and sh["t"], gone and gone["t"], "e1")
+    check(f"{label}: while the error page shows, e1's pill names public.test:8444 and the error page's kind",
+          bool(over) and all(p == error for p in over), over)
+    after = pane_pills(ev, commit and commit["t"], again and again["t"], "e1")
+    check(f"{label}: from the commit under the error page on, e1's pill is its own (bright, localhost)",
+          bool(after) and all(p[:2] == ("bright", "localhost") for p in after), after)
+    tg, tc = s.get("typed gone"), s.get("typed commit")
+    typed = pane_pills(ev, tg and tg["t"], s.get("end"), "e1")
+    check(f"{label}: a loadable page typed over the error page: e1's pill is never the error page's again, never "
+          "bright from its commit on, and ends as that page's own (download, public.test)",
+          bool(tg) and bool(tc) and bool(s.get("typed own")) and all(p != error for p in typed)
+          and all(p[0] != "bright" for p in pane_pills(ev, tc["t"], s.get("end"), "e1"))
+          and typed[-1][:2] == ("download", "public.test"), typed)
+    nav = s.get("nav")
+    check(f"{label}: the file holds e2 (e1, {T9_PAGE}) until the typed page",
           nav is not None and [(p.get("id"), p.get("url")) for p in nav_pages(nav)] == [("e1", T9_PAGE)], nav)
+    nav = read_nav(data)
+    check(f"{label}: the file holds e2 (e1, {OTHER_SITE_TITLED}) at the end, the page typed over the error page",
+          nav is not None and [(p.get("id"), p.get("url")) for p in nav_pages(nav)] == [("e1", OTHER_SITE_TITLED)],
+          nav)
 
 def scenario_no_error_pages():
     """O7 round 1 (D174's evidence gap): the failures the engine shows no
@@ -23891,7 +27011,9 @@ def scenario_list_updates_no_expiry():
     after the first lists are installed, with the clock not moved: a wake
     asks EasyPrivacy only, conditionally (304); then a page load asks
     EasyPrivacy again, and not EasyList. Run 2, a relaunch on the same data
-    folder: launch asks EasyPrivacy only."""
+    folder: launch asks EasyPrivacy only. The relaunch starts at the
+    launcher with nothing loaded (D54 as the Human ruled it on
+    2026-11-24), so no page load at launch is a trigger."""
     reset_server_log()
     label = "list updates no expiry"
     name = f"ln-{time.time_ns()}"
@@ -25249,14 +28371,22 @@ def scenario_favicons():
     def run3(st):
         if not bar_ready():
             return
+        # The relaunch starts at the launcher with nothing loaded (D54 as
+        # the Human ruled it on 2026-11-24): what e1 asks for is asked
+        # after the flip, by the trusted page (checked below).
+        q["before_flip"] = list(paths())
         f = flip(st, True)
         sel = f and handled(st, "pane", {"type": "select", "row": "e2"})
-        if not (sel and finished(kept, sel["t"])):
+        if not (sel and finished(kept, f["t"])):
             return
-        q["icon"] = icon_shown("e1", sel["t"], "e1's kept icon")
+        q["flip"] = f["t"]
+        q["icon"] = icon_shown("e1", f["t"], "e1's kept icon")
 
     steps_run(None, run3, data_dir=data2)
-    asked = paths()
+    check(f"{label}: after a relaunch, nothing of e1 (its page or its icon) is asked for before the flip (D54)",
+          "before_flip" in q and not any(p.startswith(("/icon-page", "/icon/")) for p in q["before_flip"]),
+          q.get("before_flip"))
+    asked = paths_between(q["flip"]) if q.get("flip") else paths()
     check(f"{label}: after a relaunch, trusted, the page's pill shows its icon",
           near_rgb(png_pixel(q.get("icon") and icon_of(q["icon"]["detail"], "e1")), (255, 0, 255)), bool(q.get("icon")))
     check(f"{label}: ... and its icon is never asked for again: it was kept across the restart",
@@ -25335,62 +28465,124 @@ def scenario_favicons():
           bool(c.get("icon 6")) and any(p.startswith("/icon/kept.png") for p in asked), asked)
 
 
-# M5 part 2 T9 part b, written before its code (D180, D169, D166): the
-# settings. Settings… (Ctrl+, on Linux; ⌘, on the Mac, in the Mako menu)
-# opens the settings page, one of the browser's own pages, as the viewer
-# of a new row (as Chrome and Firefox show theirs in a tab), or selects
-# the one already open. It holds D180's settings, kept in settings.toml
-# in the data folder beside navigator.toml: the Home address (empty for
-# the launcher), the Downloads folder (with Choose…, the system's folder
-# chooser), the Default zoom (T5's steps), Terminal: Option as Meta (the
-# Mac's only) and the block lists' Check for updates now with when they
-# last updated. The events the scenarios read, as the code is to log
-# them:
-#   entry-opened {entry, kind: "settings"}  the settings page's view made
-#   settings-ready {entry}                  its page loaded
-#   settings-message {message}              a message from it handled (Debug)
-#   settings {entry, home, downloads, zoom, option_as_meta, lists_updated,
-#             checking, notice}             the state sent to the page
+# M6 T8 and T9 (D198, D180, D169, D166): the settings. M6 T25 (the Human,
+# 2026-11-25): Settings is a window of its own, as Safari's, in place of
+# the panel from the bar it was. On Linux the ☰ button opens its menu,
+# whose Settings… opens the window; so does Ctrl+, (Settings…'s key). The
+# window is titled Settings, 400 px wide and as tall as its rows
+# (SETTINGS_SIZE, ui.md settings_size), not resizable, transient for the
+# browser's window, and first put in the middle of it; one window only.
+# It holds D180's settings, kept in settings.toml in the data folder
+# beside navigator.toml: the Home address (empty for the launcher), the
+# Downloads folder (with Choose…, the system's folder chooser), the
+# Default zoom (T5's steps), Terminal: Option as Meta (the Mac's only) and
+# the block lists' Check for updates now with when they last updated. The
+# browser window's minimum width is 600 (D198). The events the scenarios
+# read:
+#   settings {open, home, downloads, zoom, option_as_meta, lists_updated,
+#             checking, notice, trust}  the state sent to the window's page,
+#                                       and whether the window is open;
+#                                       trust: [[member, setting]] (M6 T28)
+#   trust-links {members, ends_pages}   a member of the trust switch set
+#                                       (members: {key: {link, looser}});
+#                                       ends_pages: every web page ended
+#   settings-window {open, was?}        the window shown (was: it was open
+#                                       already) or hidden
+#   settings-window-focused {focused}   the window gaining or losing the
+#                                       keyboard
+#   settings-ready {}                   its page loaded
+#   settings-message {message}          a message from it handled (Debug)
 #   settings-saved {} / settings-save-failed {error}
-#   settings-damaged {problems}             at launch, a file not wholly read
-#   view-zoom {entry, level}                a page's view set to its zoom as made
-#   folder-chooser {state}                  "open", "closed" (with "path",
-#                                           null when cancelled) or "hook"
+#   settings-damaged {problems}         at launch, a file not wholly read
+#   view-zoom {entry, level}            a page's view set to its zoom as made
+#   folder-chooser {state}              "open", "closed" (with "path",
+#                                       null when cancelled) or "hook"
 #   blocklist-update {trigger: "settings"}  Check for updates now's round
 # The test hooks: the `settings` step target, a message as if from the
-# settings page (parse_settings), and `settings-rects`, its elements as
-# log_rects gives them; MAKO_TEST_FOLDER_CHOICE, a JSON list of folders
-# the chooser answers in turn, as if chosen, before the real chooser
-# shows once they run out.
+# page (parse_settings), and `settings-rects`, its elements as log_rects
+# gives them, in the Settings window's own coordinates; MAKO_TEST_FOLDER_CHOICE, a JSON
+# list of folders the chooser answers in turn, as if chosen, before the
+# real chooser shows once they run out.
 
 SETTINGS_HOME = "http://localhost:8080/settings-home"
+# The alternative kept (M6 T20): a Settings gear, not on the bar.
+GEAR_ICON = ROOT / "assets" / "chrome" / "icons" / "gear-a.svg"
+# The Settings window's size on Linux (ui.md, settings_size): 8 px above
+# and below its three groups, each under a 28 px heading (M6 T35):
+# General's four settings' rows, Trust's note and its three members'
+# rows, and the block lists' (Terminal's group is the Mac's only).
+SETTINGS_SIZE = (400, 8 + 3 * 28 + 8 * 44 + 56 + 8)
+# Its groups (M6 T35): each a role=group labelled by its heading's id.
+SETTINGS_GROUPS = (("general-head", "General"), ("trust-head", "Trust"), ("lists-head", "Block lists"))
+# Which group each of the window's elements sits in on Linux (M6 T35), by
+# the id of the heading that labels it (settings-rects' `group`, its
+# nearest role=group as the page is laid out, not as its text reads).
+SETTINGS_MEMBERSHIP = {
+    "input#home": "general-head", "p#home-notice": "general-head", "span#downloads-folder": "general-head",
+    "button#choose-downloads": "general-head", "p#downloads-notice": "general-head", "select#zoom": "general-head",
+    "select#appearance": "general-head",
+    "div#option-row": "terminal-head", "div#terminal-head": "terminal-head", "input#option-as-meta": "terminal-head",
+    "div#trust-head": "trust-head", "span#trust-note": "trust-head", "select#trust-blocking": "trust-head",
+    "select#trust-site-data": "trust-head", "select#trust-history": "trust-head",
+    "div#lists-head": "lists-head", "button#check-lists": "lists-head", "span#lists-updated": "lists-head",
+    "div#general-head": "general-head",
+}
+SETTINGS_PLACE = [0, 0, *SETTINGS_SIZE]  # its page's place, in its own window
 
 
 def settings_step(st, message):
-    """Sends the settings page's message `message` (the `settings` step)
+    """Sends the Settings window's message `message` (the `settings` step)
     and waits for the browser to have handled it (settings-message, its
     Debug form matched as the bar's are, step_message)."""
     t = st.send("settings", message)
     own = step_message(message)
     return logged(lambda e: e["event"] == "settings-message" and own(e["detail"]["message"]),
-                  f"the settings page's {message.get('type')} handled", after=t)
+                  f"the Settings window's {message.get('type')} handled", after=t)
 
 
-def settings_state(after, pred=lambda d: True, what="the settings page's state"):
-    """The `settings` state sent to the page at or after `after` that
-    `pred` holds for: its detail, or None."""
+def settings_state(after, pred=lambda d: True, what="the Settings window's state"):
+    """The `settings` state sent to the window's page at or after `after`
+    that `pred` holds for: its detail, or None."""
     e = logged(lambda e: e["event"] == "settings" and pred(e["detail"]), what, after=after)
     return e and e["detail"]
 
 
 def settings_items(st, label):
     """Sends ["settings-rects", label] and waits for its answer: {name:
-    item}, by the name bar_item_name gives (`input#home`), or None."""
+    item}, by the name bar_item_name gives (`input#home`), each rect in
+    the Settings window's coordinates, or None."""
     t = st.send("settings-rects", label)
     e = logged(lambda e: e["event"] == "settings-rects" and e["detail"]["label"] == label,
-               f"the settings page's elements ({label})", after=t)
+               f"the Settings window's elements ({label})", after=t)
     items = e and e["detail"]["items"]
     return {bar_item_name(i): i for i in items if isinstance(i, dict)} if isinstance(items, list) else None
+
+
+def settings_windows():
+    """The X ids of the viewable windows named Settings."""
+    return xdo("search", "--onlyvisible", "--name", "^Settings$").split()
+
+
+def settings_opened(after, what):
+    """Waits for the Settings window to be sent its state open, logged
+    shown, on the display (viewable, named Settings) and given the
+    keyboard; returns its X id, or None."""
+    s = settings_state(after, lambda d: d.get("open") is True, f"the Settings window's page told it is open ({what})")
+    shown = s and logged(is_event("settings-window", open=True), f"the Settings window shown ({what})", after=after)
+    found = shown and wait_until(settings_windows, f"the Settings window on the display ({what})", x=True,
+                                 alive=CURRENT.get("proc"))
+    focus = found and logged(is_event("settings-window-focused", focused=True),
+                             f"the Settings window to have the keyboard ({what})", after=after)
+    return found[0] if focus else None
+
+
+def settings_closed(after, what):
+    """Waits for the window's page to be told it is closed, the window
+    hidden and off the display; returns the state's detail, or None."""
+    s = settings_state(after, lambda d: d.get("open") is False, f"the Settings window closed {what}")
+    hid = s and logged(is_event("settings-window", open=False), f"the Settings window hidden {what}", after=after)
+    gone = hid and wait_until(lambda: not settings_windows(), f"the Settings window off the display {what}", x=True)
+    return s if gone else None
 
 
 def open_settings_key(what, after=None):
@@ -25400,13 +28592,88 @@ def open_settings_key(what, after=None):
     return t if logged(is_command("settings"), f"Settings… from Ctrl+, ({what})", after=after or t) else None
 
 
-def settings_opened(after, what):
-    """Waits for a settings page's view to be made and its page ready;
-    returns its page id, or None."""
-    made = logged(is_event("entry-opened", kind="settings"), f"the settings page made ({what})", after=after)
-    entry = made and made["detail"]["entry"]
-    return entry if entry and logged(is_event("settings-ready", entry=entry), f"the settings page ready ({what})",
-                                     after=made["t"]) else None
+def settings_by_key(what):
+    """Opens the window with Ctrl+,; returns its X id, or None."""
+    t = open_settings_key(what)
+    return t and settings_opened(t, what)
+
+
+def settings_by_menu(st, wid, what):
+    """Opens the window as Linux's bar does (M6 T20): a real click on the
+    ☰ button, then on its menu's Settings…. Returns the time just before
+    the item's click, or None if the menu or its item isn't seen."""
+    _, items = open_menu(st, wid, f"for Settings…, {what}")
+    r = (items or {}).get("item-settings", {}).get("rect")
+    return click_at(wid, r) if r else None
+
+
+def menu_button_click(st, wid, what):
+    """A real click on the ☰ button; returns its time, or None if the
+    button isn't seen."""
+    r = (bar_items_live(st, f"the ☰ button, {what}") or {}).get(MENU_BUTTON)
+    if not (r and r[1] is True):
+        return None
+    t = time.time()
+    click_rect(wid, r[0])
+    return t
+
+
+def close_button(wid):
+    """What a window manager does when its close button is pressed
+    (ICCCM): a WM_PROTOCOLS client message, WM_DELETE_WINDOW, sent to the
+    window, which GTK turns into its delete-event and tao into
+    CloseRequested. Xvfb has no window manager, so this stands in for
+    one's button. Returns the time just before."""
+    import ctypes
+    from ctypes import byref, c_char_p, c_int, c_long, c_ulong, c_void_p
+
+    class Message(ctypes.Structure):
+        _fields_ = [("type", c_int), ("serial", c_ulong), ("send_event", c_int), ("display", c_void_p),
+                    ("window", c_ulong), ("message_type", c_ulong), ("format", c_int), ("data", c_long * 5)]
+
+    class Event(ctypes.Union):
+        _fields_ = [("xclient", Message), ("pad", c_long * 24)]
+    x = ctypes.CDLL("libX11.so.6")
+    x.XOpenDisplay.restype, x.XOpenDisplay.argtypes = c_void_p, [c_char_p]
+    x.XInternAtom.restype, x.XInternAtom.argtypes = c_ulong, [c_void_p, c_char_p, c_int]
+    x.XSendEvent.argtypes = [c_void_p, c_ulong, c_int, c_long, c_void_p]
+    x.XFlush.argtypes = x.XCloseDisplay.argtypes = [c_void_p]
+    t = time.time()
+    d = x.XOpenDisplay(DISPLAY.encode())
+    if not d:
+        return None
+    ev = Event()
+    ev.xclient.type, ev.xclient.window, ev.xclient.format = 33, int(wid), 32  # ClientMessage
+    ev.xclient.message_type = x.XInternAtom(d, b"WM_PROTOCOLS", 0)
+    ev.xclient.data[0] = x.XInternAtom(d, b"WM_DELETE_WINDOW", 0)
+    x.XSendEvent(d, int(wid), 0, 0, byref(ev))
+    x.XFlush(d)
+    x.XCloseDisplay(d)
+    return t
+
+
+def xprop(wid, prop):
+    """The window's property `prop` as xprop prints it ("" if unread)."""
+    return subprocess.run(["xprop", "-id", str(wid), prop], capture_output=True, text=True,
+                          env={"DISPLAY": DISPLAY, "PATH": "/usr/bin:/bin"}).stdout if wid else ""
+
+
+def panel_bottom_drawn(wid, place, what, panel="settings"):
+    """On screen, not only in the page's own measurements (the
+    coordinator's review: at 600 by 400 two rows were invisible while
+    the page's rects had them inside its view): the ground just inside
+    the bottom-left corner of `place` in the window `wid`, in its last
+    row (for the downloads panel, its list's; for the Settings window,
+    under the block lists' name). Returns the pixel read last, or None. A
+    page's view put in the container after the downloads panel was drawn
+    over its lower rows at 600 by 400 (M6 T18; `draw_stacked`,
+    wrapper/linux.md)."""
+    if not isinstance(place, list):
+        return None
+    point = (place[0] + 6, place[1] + place[3] - 6)
+    got = shows(lambda: rgb_at(wid, [point]), lambda v: bool(v[0]) and is_panel_ground(v[0]),
+                f"the last row drawn on screen ({panel}, {what})", timeout=10)
+    return got and got[0]
 
 
 def settings_file(data):
@@ -25416,38 +28683,101 @@ def settings_file(data):
         return None
 
 
+def gear_kept():
+    """The kept alternative (M6 T20): the gear's icon, drawn as the bar's
+    icons are (24-unit viewBox, currentColor strokes, no fill of its
+    own), and the bar's page without a Settings button. Returns (ok,
+    what was read)."""
+    try:
+        icon = GEAR_ICON.read_text()
+    except OSError:
+        icon = ""
+    bar = (ROOT / "assets" / "chrome" / "index.html").read_text()
+    shapes = re.findall(r"<(\w+)[ />]", icon.split("<svg", 1)[-1])
+    ok = ('viewBox="0 0 24 24"' in icon and 'stroke="currentColor"' in icon and 'fill="none"' in icon
+          and "path" in shapes and "circle" in shapes and 'id="settings"' not in bar)
+    return ok, (shapes, 'id="settings"' in bar)
+
+
+def inside_all(items, names, place):
+    """Whether each of `names` in a settings-rects answer is visible and
+    wholly inside `place`: [(name, ok, rect)]."""
+    out = []
+    for n in names:
+        i = (items or {}).get(n) or {}
+        r = i.get("rect")
+        out.append((n, i.get("visible") is True and isinstance(r, list) and inside_rect(r, place), r))
+    return out
+
+
+SETTINGS_CONTROLS = ("input#home", "span#downloads-folder", "button#choose-downloads", "select#zoom", "select#appearance",
+                     "span#trust-note", "select#trust-blocking", "select#trust-site-data", "select#trust-history",
+                     "button#check-lists", "span#lists-updated")
+# The trust switch's members (ui.md, MEMBERS), by their keys, and each
+# one's three settings as the file and the page's lists write them.
+TRUST_MEMBERS = ("blocking", "site-data", "history")
+TRUST_DEFAULTS = [[m, "follow-trust"] for m in TRUST_MEMBERS]
+
+
 def scenario_settings():
-    """M5 part 2 T9b (D180): Settings… and the settings page, on Linux.
+    """M6 T8, T9 and T25 (D198, as the Human amended it on 2026-11-25):
+    the Settings window, on Linux.
 
-    1. Rows from a file: e2 (e1, /find A). Ctrl+, with the page holding
-       the keyboard opens the settings page in a new row, selected and
-       focused, and the bar says so (its `settings` flag); Ctrl+, again,
-       there and from row e2, makes no second one but selects it. It
-       starts at the defaults: home empty (the launcher), the system's
-       Downloads folder, zoom 1, and Option as Meta not shown (the Mac's
-       only).
-    2. A Home address that isn't one ("hello") is refused with the address
-       field's own words, the old value kept and nothing saved; a valid
-       one is kept and saved to settings.toml. Home on the settings page
-       then opens it there, as if typed; New is still the launcher
-       (D169: Home isn't New), and Home on that launcher opens the
-       address in its place.
-    3. Default zoom 1.25: the page open (A, e1) keeps its zoom (no new
-       width, no view set again); a page opened after (B) is made at 1.25
-       and its width follows.
-    4. Choose… for the downloads folder (MAKO_TEST_FOLDER_CHOICE): /proc,
-       which can't be written to, is refused with a notice and the folder
-       kept; a writable folder is taken and saved, and the next download
-       lands in it. With the hook's answers used up, the system's folder
-       chooser opens on the display; Escape cancels it, and the folder
-       stays.
-    5. A relaunch reads settings.toml back: the page shows the same home,
-       zoom and folder; Home on a launcher opens the address.
-    6. A settings.toml with a bad zoom: the other values read, the zoom
-       at its default, the file left as it was, and the pane says so.
+    1. Rows from a file: e2 (e1, /find A). The bar has no Settings
+       button (M6 T20): its order is D171's, the ☰ button last; the gear,
+       the alternative, is kept as an icon file. The ☰ menu's Settings…
+       (real clicks) opens the Settings window: one window, titled
+       Settings, 400 px wide and as tall as its rows (SETTINGS_SIZE), not
+       resizable (its size hints' minimum and maximum its size),
+       transient for the browser's window, in the middle of it, with the
+       keyboard; the browser's window loses the keyboard to it, and
+       nothing of it moves (no arrangement). Its controls are inside it,
+       drawn to its last row, and it starts at the defaults: home empty
+       (the launcher), the system's Downloads folder, zoom 1, Option as
+       Meta not shown (the Mac's only). The ☰ button shows nothing of it
+       (no expanded, no ground), and pressed while the window is open it
+       opens its menu, the window staying.
+    2. Ctrl+, from the browser's window while it is open brings it to
+       the front with the keyboard, the same window, still one; the ☰
+       menu's Settings… likewise.
+    3. Closing, as Linux's windows close: Escape (the page's key, judged
+       by Rust), Ctrl+W (no row closed) and its close button (the
+       window manager's WM_DELETE_WINDOW): each hides it and gives the
+       browser's window the keyboard back. Tab goes round its controls,
+       staying in it. A click in the browser's window leaves it open (a
+       window, not a panel). The downloads panel closes as it opens (the
+       browser's window losing the keyboard), and opens over the page
+       while it is up, leaving it open. Moved, closed and opened again,
+       it comes back where it was.
+    4. The settings: a Home address that isn't one is refused with the
+       address field's own words, the old value kept and nothing saved; a
+       valid one is kept and saved; what the user types in its field stays
+       while the page is sent its state; Home then opens it in the active
+       viewer's place, New is still the launcher, and Home there opens it.
+       Default zoom 1.25: the page open keeps its zoom, a page opened after
+       is made at 1.25. Option as Meta is kept in the file (not shown on
+       Linux). Choose… (MAKO_TEST_FOLDER_CHOICE): a network place and /proc
+       are refused with a notice, a writable folder is taken and saved, and
+       the next download lands in it, under the site's name: the
+       system's folder holds that name and its "(1)", so wry numbers it
+       "(2)" there, and the number is undone in the chosen folder, which
+       has neither (M6 T11; the code before it saved "settings (2).txt").
+       With the hook's answers used up, the system's folder chooser
+       opens over the Settings window (transient for it), which stays
+       open while the chooser has the keyboard; Escape cancels it, and
+       the folder stays. With the chosen folder gone, the window says so.
+    5. The minimum width: the browser's window asks for 600 by 320 (its
+       size hints); at 600 wide the bar's controls are all on it in D171's
+       order, none overlapping the next, and the field keeps its room.
+    6. A relaunch reads settings.toml back.
+    7. A settings.toml with a bad zoom: the other values read, the zoom at
+       its default, the file left as it was, and the pane says so; and a
+       navigator.toml holding a page of the old kind `settings` (D188's
+       page in a row) reads without it, not damaged.
 
-    What fails on the code before T9b: there is no Settings… command, no
-    settings page and no settings.toml (every step from 1 on)."""
+    Fails on the code before T25: Settings is a panel in the browser's
+    window, no window named Settings shows, and a click on the page
+    closes it."""
     reset_server_log()
     DL_SEEN.clear()  # another scenario's download ids, in a run of several
     label = "settings"
@@ -25456,7 +28786,11 @@ def scenario_settings():
     chosen.mkdir()
     data = WORK / f"settings-{time.time_ns()}"
     write_rows(data, [("e2", ("e1", FIND_A, "page"), None)])
-    seen = {}
+    seen = {"tabs": []}
+
+    def keyboard_back(after, what):
+        return logged(is_event("window-focused", focused=True), f"the browser's window to have the keyboard back ({what})",
+                      after=after)
 
     def run1(st):
         wid = window_id()
@@ -25464,33 +28798,118 @@ def scenario_settings():
         if not (wid and bar_ready() and handled(st, "pane", {"type": "select", "row": "e2"})
                 and logged(loaded("e1"), "A to load", after=t) and find_report("A", "loaded", "1", "A's first report", t)):
             return
+        seen["wid"] = wid
         seen["a0"] = int(find_reports("A", "w")[-1])
-        t = time.time()
-        xdo("mousemove", "--window", wid, *map(str, IN_PAGE), "click", "1")
-        if not logged(is_event("view-clicked", page="e1"), "the click on A", after=t):
+        seen["main"] = window_geometry(wid)
+        # 1. The ☰ menu's Settings…, and the window it opens.
+        seen["bar"] = bar_items_live(st, "the bar at 1200")
+        t = settings_by_menu(st, wid, "to open")
+        sid = seen["open"] = t and settings_opened(t, "by the ☰ menu's Settings…")
+        if not sid:
             return
-        # 1. Opened by its key, once.
-        t = open_settings_key("from a page")
-        entry = t and settings_opened(t, "Ctrl+,")
-        if not entry:
-            return
-        seen["entry"] = entry
-        seen["arrange"] = logged(lambda e: e["event"] == "arrange" and e["detail"]["focus"] == entry,
-                                 "the settings page focused", after=t)
-        seen["bar"] = logged(lambda e: e["event"] == "address" and e["detail"].get("settings") is True,
-                             "the bar told the settings page", after=t)
-        seen["first"] = settings_state(t, lambda d: d.get("entry") == entry, "the settings page's first state")
-        seen["items"] = settings_items(st, "settings first")
-        t = open_settings_key("on the settings page")
+        seen["t_open"] = t
+        seen["main lost"] = logged(is_event("window-focused", focused=False),
+                                   "the browser's window losing the keyboard to it", after=t)
+        seen["first"] = settings_state(t, lambda d: d.get("open") is True, "the window's first state")
+        seen["geometry"] = window_geometry(sid)
+        seen["hints"] = xprop(sid, "WM_NORMAL_HINTS")
+        seen["transient"] = xprop(sid, "WM_TRANSIENT_FOR")
+        seen["drawn"] = panel_bottom_drawn(sid, SETTINGS_PLACE, "at its size", "Settings window")
+        seen["items"] = settings_items(st, "open")
+        b = next((i for i in our_items(st, "bar-rects", "☰, Settings open") or [] if i.get("mako") == MENU_BUTTON), {})
+        seen["button"] = (b.get("expanded"), b.get("ground"))
+        t = menu_button_click(st, wid, "with Settings open")
+        seen["menu over"] = t and popup_opened("menu", t, "by ☰, the Settings window open")
         if t:
-            watch_on(t, 1.0)  # the subject: no second settings page in that span
-        if not handled(st, "pane", {"type": "select", "row": "e2"}):
-            return
-        t = open_settings_key("from row e2")
-        seen["again"] = t and logged(lambda e: e["event"] == "arrange" and e["detail"]["focus"] == entry,
-                                     "the same settings page selected again", after=t)
-        seen["t_once_end"] = time.time()
-        # 2. The Home address.
+            # No window manager: the click gave the browser's window no
+            # keyboard, so it is given it, for the menu's Escape (and for
+            # Ctrl+, below).
+            t2 = time.time()
+            xdo("windowfocus", "--sync", wid)
+            seen["main focused"] = logged(is_event("window-focused", focused=True), "the browser's window focused",
+                                          after=t2)
+            t2 = time.time()
+            xdo("key", "Escape")
+            popup_closed(t2, "by Escape")
+            watch_on(t, 0.5)  # the subject: the window doesn't close on that press
+            seen["menu kept it"] = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "settings-window"
+                                    and e["t"] >= t]
+        # 2. One window: Ctrl+, and the menu's Settings… bring it back.
+        t = open_settings_key("while it is open")
+        seen["front"] = t and settings_opened(t, "Ctrl+, while it is open")
+        seen["front was"] = t and logged(is_event("settings-window", open=True, was=True),
+                                         "the window shown again, open already", after=t)
+        seen["count"] = settings_windows()
+        xdo("windowfocus", "--sync", wid)
+        t = settings_by_menu(st, wid, "while it is open")
+        seen["menu front"] = t and settings_opened(t, "the menu's Settings… while it is open")
+        seen["menu command"] = t and logged(is_command("settings"), "the menu's Settings…", after=t)
+        # 3. Closing. Escape.
+        t = time.time()
+        xdo("key", "Escape")
+        seen["escape"] = settings_closed(t, "by Escape")
+        seen["escape msg"] = logged(lambda e: e["event"] == "settings-message"
+                                    and e["detail"]["message"].startswith("Key { key: Escape"),
+                                    "the page's Escape, passed on", after=t)
+        seen["escape back"] = keyboard_back(t, "after Escape")
+        # Ctrl+W, no row closed.
+        sid = settings_by_key("for Ctrl+W")
+        if sid:
+            t = seen["t_ctrl_w"] = time.time()
+            xdo("key", "ctrl+w")
+            seen["ctrl w"] = settings_closed(t, "by Ctrl+W")
+            seen["ctrl w back"] = keyboard_back(t, "after Ctrl+W")
+            watch_on(t, 0.5)  # the subject: no row closes on that Ctrl+W
+            seen["ctrl w rows"] = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "command"
+                                   and e["t"] >= t]
+        # Its close button.
+        sid = settings_by_key("for its close button")
+        if sid:
+            t = close_button(sid)
+            seen["button closed"] = t and settings_closed(t, "by its close button")
+            seen["button back"] = t and keyboard_back(t, "after its close button")
+        # Tab goes round its controls and stays in it.
+        sid = seen["for tabs"] = settings_by_key("for Tab")
+        names = ["input#home", "button#choose-downloads", "select#zoom", "select#appearance", "select#trust-blocking",
+                 "select#trust-site-data", "select#trust-history", "button#check-lists"]
+        for key, want in [("Tab", n) for n in names] + [("Tab", names[0]), ("shift+Tab", names[-1])]:
+            xdo("key", key)
+            got = shows(lambda: focused_in(st, "settings-rects", "tab"), lambda v: v == want,
+                        f"{key} to move the keyboard to {want}")
+            seen["tabs"].append((key, want, got))
+        # A click in the browser's window leaves it open.
+        t = click_window(wid, 700, 400)
+        watch_on(t, 0.5)  # the subject: no close on a click in the browser's window
+        seen["click kept"] = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "settings-window" and e["t"] >= t]
+        seen["click shown"] = settings_windows()
+        # The downloads panel: it opens over the page with Settings up,
+        # which stays, and closes as Settings opens.
+        dl = (bar_items_live(st, "Downloads, Settings open") or {}).get(DL_BUTTON)
+        if dl and dl[1] is True:
+            t = time.time()
+            click_rect(wid, dl[0])
+            seen["dl opened"] = logged(lambda e: e["event"] == "downloads" and e["detail"]["open"] is True,
+                                       "the downloads panel open", after=t)
+            watch_on(t, 0.5)  # the subject: the Settings window stays
+            seen["dl kept"] = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "settings-window"
+                               and e["t"] >= t]
+            xdo("windowfocus", "--sync", wid)  # no window manager: the click gave it no keyboard
+            t = open_settings_key("over Downloads")
+            seen["settings over dl"] = t and settings_opened(t, "by Ctrl+,, Downloads open")
+            seen["dl closed"] = t and logged(lambda e: e["event"] == "downloads" and e["detail"]["open"] is False,
+                                             "the downloads panel closed as the window lost the keyboard", after=t)
+        # Moved, closed and opened again: where it was.
+        sid = settings_windows()
+        if sid:
+            xdo("windowmove", "--sync", sid[0], "60", "70")
+            seen["moved"] = window_geometry(sid[0])
+            xdo("windowfocus", "--sync", sid[0])
+            t = time.time()
+            xdo("key", "Escape")
+            if settings_closed(t, "after the move"):
+                again = settings_by_key("after the move")
+                seen["moved back"] = again and window_geometry(again)
+        # 4. The settings, the window open. The Home address.
         seen["t_refuse"] = time.time()
         if not settings_step(st, {"type": "home", "address": "hello"}):
             return
@@ -25506,12 +28925,11 @@ def scenario_settings():
         # Review round 1: what the user is typing in the Home field stays
         # there while the page is sent its state (here, Check for updates
         # now's answers).
-        items = settings_items(st, "settings home field")
-        r = (items or {}).get("input#home", {}).get("rect")
-        at = seen["arrange"]["detail"]["pages"][0] if seen.get("arrange") else None
-        if not (r and at):
+        sid = (settings_windows() or [None])[0]
+        r = ((settings_items(st, "settings home field") or {}).get("input#home") or {}).get("rect")
+        if not (r and sid):
             return
-        xdo("mousemove", "--window", wid, str(int(at[0] + r[0] + r[2] / 2)), str(int(at[1] + r[1] + r[3] / 2)), "click", "1")
+        click_rect(sid, r)
         xdo("key", "ctrl+a")
         xdo("type", "--delay", "30", "half-typ")  # --delay: input pacing, not a wait
         t = time.time()
@@ -25520,32 +28938,44 @@ def scenario_settings():
         settings_state(t, what="a state sent while typing")
         watch_on(time.time(), 0.5)  # the subject: more states may follow; none may take the text
         seen["typing"] = ((settings_items(st, "settings typing") or {}).get("input#home") or {}).get("value")
-        xdo("key", "ctrl+a")
-        xdo("type", "--delay", "15", SETTINGS_HOME)  # the setting as it is: nothing to send
+        # Escape puts the unfinished address back and closes the window:
+        # nothing is sent for it.
         t = time.time()
-        if not handled(st, "bar", {"type": "home"}):
-            return
-        seen["home here"] = logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
-                                   and e["detail"]["entry"] == entry and e["detail"]["url"] == SETTINGS_HOME,
-                                   "Home opening the address in the settings page's place", after=t)
+        xdo("key", "Escape")
+        seen["typed escape"] = settings_closed(t, "by Escape while typing")
+        watch_on(time.time(), 0.5)  # the subject: no Home message after the Escape
+        seen["typed sent"] = [e["detail"]["message"] for e in events(CURRENT["log"]) if e["event"] == "settings-message"
+                              and e["t"] >= t and e["detail"]["message"].startswith("Home")]
+        # The coordinator's review: any other close puts it back too.
+        # Typed, then Ctrl+W; reopened, the field shows the address kept,
+        # and a Tab from it sends nothing.
+        seen["file before half"] = settings_file(data)
+        t_half = seen["t_half"] = time.time()
+        sid = settings_by_key("for a half-typed Home")
+        if sid:
+            r = ((settings_items(st, "home, half") or {}).get("input#home") or {}).get("rect")
+            if r:
+                click_rect(sid, r)
+                xdo("key", "ctrl+a")
+                xdo("type", "--delay", "30", "half")  # --delay: input pacing, not a wait
+                seen["half typed"] = shows(lambda: ((settings_items(st, f"half typed {time.time()}") or {})
+                                                    .get("input#home") or {}).get("value"),
+                                           lambda v: v == "half", "the half-typed address in the field")
+                t = time.time()
+                xdo("key", "ctrl+w")
+                seen["half closed"] = settings_closed(t, "by Ctrl+W, with an address half typed")
+                if settings_by_key("after the half-typed close"):
+                    seen["half after"] = ((settings_items(st, "home after the close") or {}).get("input#home") or {}) \
+                        .get("value")
+                    xdo("key", "Tab")
+                    watch_on(time.time(), 0.5)  # the subject: no Home message from the Tab
+        seen["half sent"] = [e["detail"]["message"] for e in events(CURRENT["log"]) if e["event"] == "settings-message"
+                             and e["t"] >= t_half and e["detail"]["message"].startswith("Home")]
+        seen["file after half"] = settings_file(data)
         t = time.time()
-        xdo("key", "ctrl+t")
-        made = logged(lambda e: e["event"] == "entry-opened" and e["detail"]["kind"] == "launcher", "New's launcher", after=t)
-        seen["new launcher"] = made and made["detail"]["entry"]
-        if not (made and logged(is_event("launcher-ready", entry=made["detail"]["entry"]), "the launcher ready", after=t)):
-            return
-        t = time.time()
-        if not handled(st, "bar", {"type": "home"}):
-            return
-        seen["home launcher"] = logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
-                                       and e["detail"]["entry"] == seen["new launcher"]
-                                       and e["detail"]["url"] == SETTINGS_HOME,
-                                       "Home opening the address in the launcher's place", after=t)
-        # 3. The default zoom.
-        t = open_settings_key("for the zoom")
-        entry2 = t and settings_opened(t, "again, for the zoom")
-        if not entry2:
-            return
+        xdo("key", "Escape")
+        settings_closed(t, "before the zoom")
+        # The default zoom, before Home takes A's place.
         seen["t_zoom"] = t = time.time()
         if not settings_step(st, {"type": "zoom", "level": 1.25}):
             return
@@ -25567,15 +28997,38 @@ def scenario_settings():
             return
         watch_on(time.time(), 1.0)  # A shown again: no new width may come
         seen["a after"] = find_reports("A", "w", seen["t_zoom"])
-        # 4. The downloads folder.
-        t = open_settings_key("for the downloads folder")
-        if not (t and logged(lambda e: e["event"] == "arrange" and e["detail"]["focus"] == entry2,
-                             "the settings page selected again", after=t)):
+        # Home on A, then New and Home on the launcher.
+        t = time.time()
+        if not handled(st, "bar", {"type": "home"}):
             return
+        seen["home here"] = logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                                   and e["detail"]["entry"] == "e1" and e["detail"]["url"] == SETTINGS_HOME,
+                                   "Home opening the address in A's place", after=t)
+        t = time.time()
+        xdo("key", "ctrl+t")
+        made = logged(lambda e: e["event"] == "entry-opened" and e["detail"]["kind"] == "launcher", "New's launcher", after=t)
+        seen["new launcher"] = made and made["detail"]["entry"]
+        if not (made and logged(is_event("launcher-ready", entry=made["detail"]["entry"]), "the launcher ready", after=t)):
+            return
+        t = time.time()
+        if not handled(st, "bar", {"type": "home"}):
+            return
+        seen["home launcher"] = logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                                       and e["detail"]["entry"] == seen["new launcher"]
+                                       and e["detail"]["url"] == SETTINGS_HOME,
+                                       "Home opening the address in the launcher's place", after=t)
+        # Option as Meta: kept in the file, though Linux doesn't show it.
+        t = time.time()
+        if settings_step(st, {"type": "option-as-meta", "on": True}):
+            seen["meta"] = settings_state(t, lambda d: d.get("option_as_meta") is True, "Option as Meta taken")
+            seen["file meta"] = settings_file(data)
+        # The downloads folder, the window open again (Escape closed it).
+        sid = seen["folder window"] = settings_by_key("for the downloads folder")
         t = time.time()
         if not settings_step(st, {"type": "choose-downloads"}):
             return
         seen["not local"] = settings_state(t, lambda d: d.get("notice"), "a network place refused")
+        seen["not local items"] = settings_items(st, "a notice shown")
         t = time.time()
         if not settings_step(st, {"type": "choose-downloads"}):
             return
@@ -25585,12 +29038,13 @@ def scenario_settings():
             return
         seen["chosen"] = settings_state(t, lambda d: d.get("downloads") == str(chosen), "the chosen folder taken")
         seen["file chosen"] = settings_file(data)
+        # M6 T11: the system's folder holds the name and its "(1)", so wry
+        # numbers it "(2)" there; the chosen folder has neither.
+        for taken in ("settings.txt", "settings (1).txt"):
+            (system_folder / taken).write_bytes(b"there already\n")
         seen["download"] = download(st, dl_url("file", "settings.txt", 3000, "S"), "a download after the choice")
-        t = open_settings_key("for the real chooser")
-        entry3 = t and settings_opened(t, "for the real chooser")
-        if not entry3:
-            return
-        t = time.time()
+        # The real chooser, over the Settings window, which stays open.
+        t = seen["t_chooser"] = time.time()
         if not settings_step(st, {"type": "choose-downloads"}):
             return
         seen["chooser open"] = logged(is_event("folder-chooser", state="open"), "the real chooser run", after=t)
@@ -25600,61 +29054,160 @@ def scenario_settings():
         seen["chooser window"] = seen["chooser open"] and wait_until(choosers, "the folder chooser on the display", x=True)
         if not seen["chooser window"]:
             return
+        seen["chooser transient"] = xprop(seen["chooser window"][0], "WM_TRANSIENT_FOR")
         xdo("windowfocus", "--sync", seen["chooser window"][0])
+        seen["chooser focus"] = logged(is_event("settings-window-focused", focused=False),
+                                       "the Settings window losing the keyboard to the chooser", after=t)
         t = time.time()
         xdo("key", "Escape")
         seen["chooser closed"] = logged(is_event("folder-chooser", state="closed"), "the chooser closed", after=t)
         seen["chooser gone"] = wait_until(lambda: not choosers(), "the chooser off the display", x=True)
-        watch_on(time.time(), 0.5)  # the subject: no change of folder after a cancel
+        watch_on(time.time(), 0.5)  # the subject: no change of folder after a cancel, and the window open
         seen["after cancel"] = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "settings" and e["t"] >= t]
+        seen["t_chooser_end"] = time.time()
+        seen["open after chooser"] = settings_windows()
         # Review round 1: the chosen folder gone (a drive unplugged): the
-        # page says so, rather than only showing the system's folder.
+        # window says so, rather than only showing the system's folder.
         away = chosen.with_name(chosen.name + "-away")
         chosen.rename(away)
         try:
             t = time.time()
             if settings_step(st, {"type": "check-lists"}):
                 seen["missing"] = settings_state(t, lambda d: "isn't there" in (d.get("notice") or ""),
-                                                 "the page saying the chosen folder is missing")
+                                                 "the window saying the chosen folder is missing")
         finally:
             away.rename(chosen)
+        # 5. The minimum width.
+        seen["main hints"] = xprop(wid, "WM_NORMAL_HINTS")
+        t = time.time()
+        xdo("windowsize", wid, "600", "400")
+        if logged(lambda e: e["event"] == "layout" and e["detail"]["width"] == 600, "the views laid out at 600 wide",
+                  after=t):
+            seen["hints 600"] = xprop(wid, "WM_NORMAL_HINTS")
+            seen["bar 600"] = bar_items_live(st, "the bar at 600")
         seen["end1"] = time.time()
 
     log = steps_run(None, run1, data_dir=data, extra={"HOME": str(home_dir),
                                                       "MAKO_TEST_FOLDER_CHOICE": json.dumps(
                                                           ["smb://server/share", "/proc", str(chosen)])})
     ev = events(log)
-    entry = seen.get("entry")
     check(f"{label}: control: every step of the first run was reached", seen.get("end1") is not None, sorted(seen))
-    check(f"{label}: Ctrl+, opens the settings page in a new row, focused",
-          bool(entry) and bool(seen.get("arrange")), seen.get("arrange") and seen["arrange"]["detail"])
-    check(f"{label}: the bar shows the settings page as the active viewer", bool(seen.get("bar")))
-    made = [e["detail"]["entry"] for e in ev if e["event"] == "entry-opened" and e["detail"]["kind"] == "settings"
-            and seen.get("t_once_end") and e["t"] < seen["t_once_end"]]
-    check(f"{label}: Ctrl+, again makes no second settings page, and selects the one open",
-          made == [entry] and bool(seen.get("again")), made)
-    first = seen.get("first") or {}
-    check(f"{label}: it starts at the defaults: home the launcher, zoom 1, the system's Downloads folder, Option off",
-          first.get("home") == "" and first.get("zoom") == 1.0 and first.get("downloads") == str(system_folder)
-          and first.get("option_as_meta") is False, first)
+
+    # 1. The ☰ menu's Settings…, and the window.
+    bar = seen.get("bar") or {}
+    ok, what = bar_order(bar)
+    check(f"{label}: the bar's order is D171's, the ☰ button last, no Settings button (D198, M6 T20)", ok, what)
+    ok, what = gear_kept()
+    check(f"{label}: the gear, the alternative, is kept as an icon in the bar's style, off the bar (M6 T20)", ok, what)
+    check(f"{label}: the ☰ menu's Settings… (real clicks) opens a window named Settings, with the keyboard (M6 T25)",
+          bool(seen.get("open")))
+    check(f"{label}: ... the browser's window losing the keyboard to it", bool(seen.get("main lost")))
+    geo, main = seen.get("geometry"), seen.get("main")
+    check(f"{label}: ... 400 px wide and as tall as its rows (ui.md settings_size)",
+          bool(geo) and tuple(geo[2:]) == SETTINGS_SIZE, geo)
+    check(f"{label}: ... in the middle of the browser's window, the first time (ui.md settings_at)",
+          bool(geo) and bool(main) and geo[0] == main[0] + (main[2] - SETTINGS_SIZE[0]) // 2
+          and geo[1] == main[1] + (main[3] - SETTINGS_SIZE[1]) // 2,
+          (geo, main, next((e["detail"] for e in ev if e["event"] == "settings-place"), None)))
+    hints = seen.get("hints") or ""
+    size = f"{SETTINGS_SIZE[0]} by {SETTINGS_SIZE[1]}"
+    check(f"{label}: ... not resizable: its size hints hold it at its size",
+          f"minimum size: {size}" in hints and f"maximum size: {size}" in hints, hints)
+    wid_hex = hex(int(seen["wid"])) if seen.get("wid") else "?"
+    check(f"{label}: ... transient for the browser's window, as GNOME's preferences windows are",
+          wid_hex in (seen.get("transient") or ""), (seen.get("transient"), wid_hex))
+    check(f"{label}: on screen, the window is drawn down to its last row",
+          is_panel_ground(seen.get("drawn")), seen.get("drawn"))
+    for n, ok, r in inside_all(seen.get("items"), SETTINGS_CONTROLS, SETTINGS_PLACE):
+        check(f"{label}: the window has {n}, shown, inside it", ok, r)
     items = seen.get("items") or {}
-    for name in ("input#home", "select#zoom", "button#choose-downloads", "button#check-lists"):
-        check(f"{label}: the page has {name}, shown", (items.get(name) or {}).get("visible") is True, sorted(items))
     check(f"{label}: Option as Meta isn't shown on Linux (the Mac's only)",
           (items.get("div#option-row") or {}).get("visible") is False, items.get("div#option-row"))
+    page = (ROOT / "assets" / "chrome" / "settings.html").read_text()
+    check(f"{label}: its page has no heading of its own (its title bar says Settings)", "<h1" not in page)
+    # Its groups (M6 T35): each labelled by a small heading, shown inside
+    # the window above its rows, in order; Terminal's hidden on Linux.
+    labelled = re.findall(r'role="group" aria-labelledby="([\w-]+)"', page)
+    check(f"{label}: its rows are in labelled groups (role=group, aria-labelledby): General, Terminal, Trust, Block lists",
+          labelled == ["general-head", "terminal-head", "trust-head", "lists-head"], labelled)
+    for n, ok, r in inside_all(items, [f"div#{h}" for h, _ in SETTINGS_GROUPS], SETTINGS_PLACE):
+        check(f"{label}: the group heading {n} is shown, inside the window", ok, r)
+    top = lambda n: ((items.get(n) or {}).get("rect") or [None, None])[1]  # noqa: E731
+    order = ["div#general-head", "input#home", "select#appearance", "div#trust-head", "span#trust-note",
+             "select#trust-history", "div#lists-head", "button#check-lists"]
+    tops = [top(n) for n in order]
+    check(f"{label}: ... each above its own rows, the groups in the Human's order",
+          all(isinstance(t, (int, float)) for t in tops) and tops == sorted(tops) and len(set(tops)) == len(tops),
+          list(zip(order, tops)))
+    groups = {n: (items.get(n) or {}).get("group", "missing") for n in sorted(items)}
+    check(f"{label}: ... each control and line sits in its own group, as laid out (settings-rects' group)",
+          groups == SETTINGS_MEMBERSHIP,
+          {n: (g, SETTINGS_MEMBERSHIP.get(n, "unexpected")) for n, g in groups.items() if g != SETTINGS_MEMBERSHIP.get(n)}
+          or groups)
+    heads = re.findall(r'<div class="group-head" id="([\w-]+)">([^<]*)</div>', page)
+    check(f"{label}: ... the headings are labels, not controls, named as asked",
+          [h for h in heads if h[0] != "terminal-head"] == list(SETTINGS_GROUPS)
+          and ("terminal-head", "Terminal") in heads, heads)
+    first = seen.get("first") or {}
+    check(f"{label}: it starts at the defaults: home the launcher, zoom 1, the system's Downloads folder, Option off, "
+          "every member of the trust switch following it",
+          first.get("home") == "" and first.get("zoom") == 1.0 and first.get("downloads") == str(system_folder)
+          and first.get("option_as_meta") is False and first.get("trust") == TRUST_DEFAULTS, first)
+    clear = "rgba(0, 0, 0, 0)"
+    check(f"{label}: the ☰ button shows nothing of the window: aria-expanded false, no ground",
+          seen.get("button") == ("false", clear), seen.get("button"))
+    check(f"{label}: the ☰ button, the window open, opens its menu", bool(seen.get("menu over")))
+    check(f"{label}: ... and the window stays open", seen.get("menu kept it") == [], seen.get("menu kept it"))
+    # 2. One window.
+    check(f"{label}: control: the browser's window had the keyboard again", bool(seen.get("main focused")))
+    check(f"{label}: Ctrl+, while it is open brings it to the front with the keyboard, the same window",
+          bool(seen.get("front")) and seen.get("front") == seen.get("open") and bool(seen.get("front was")),
+          (seen.get("front"), seen.get("open")))
+    check(f"{label}: ... one window only", seen.get("count") == [seen.get("open")], seen.get("count"))
+    check(f"{label}: the ☰ menu's Settings… while it is open does the same",
+          bool(seen.get("menu front")) and seen.get("menu front") == seen.get("open") and bool(seen.get("menu command")))
+    # 3. Closing.
+    check(f"{label}: Escape closes it (the page's key, judged by Rust)",
+          bool(seen.get("escape")) and bool(seen.get("escape msg")))
+    check(f"{label}: ... the browser's window given the keyboard back", bool(seen.get("escape back")))
+    check(f"{label}: Ctrl+W closes it, the browser's window given the keyboard back",
+          bool(seen.get("ctrl w")) and bool(seen.get("ctrl w back")))
+    check(f"{label}: ... and closes no row (no command)", seen.get("ctrl w rows") == [], seen.get("ctrl w rows"))
+    check(f"{label}: its close button (WM_DELETE_WINDOW) closes it, the keyboard back to the browser's window",
+          bool(seen.get("button closed")) and bool(seen.get("button back")))
+    for key, want, got in seen.get("tabs") or [("Tab", "?", None)]:
+        check(f"{label}: {key} moves the keyboard to {want}, staying in the window", got == want, got)
+    check(f"{label}: a click in the browser's window leaves it open (a window, not a panel)",
+          seen.get("click kept") == [] and bool(seen.get("click shown")), (seen.get("click kept"), seen.get("click shown")))
+    check(f"{label}: the downloads panel opens with the window up, which stays",
+          bool(seen.get("dl opened")) and seen.get("dl kept") == [], seen.get("dl kept"))
+    check(f"{label}: ... and Ctrl+, brings Settings back, the downloads panel closing as the browser's window loses "
+          "the keyboard", bool(seen.get("settings over dl")) and bool(seen.get("dl closed")))
+    moved, back = seen.get("moved"), seen.get("moved back")
+    check(f"{label}: moved, closed and opened again, it comes back where it was (for the run)",
+          bool(moved) and moved[:2] == (60, 70) and bool(back) and back[:2] == moved[:2], (moved, back))
+    # 4. The settings.
     refused = seen.get("refused") or {}
     check(f"{label}: a Home address that isn't one is refused with the address field's words, the old value kept",
           refused.get("notice") == NOT_AN_ADDRESS and refused.get("home") == "", refused)
     note = (seen.get("refused items") or {}).get("p#home-notice") or {}
-    check(f"{label}: ... and the page shows the notice", note.get("visible") is True and note.get("text") == NOT_AN_ADDRESS,
+    check(f"{label}: ... and the window shows the notice", note.get("visible") is True and note.get("text") == NOT_AN_ADDRESS,
           note)
     check(f"{label}: ... and nothing is saved", seen.get("file refused") is None, seen.get("file refused"))
     check(f"{label}: a valid Home address is kept and saved in settings.toml",
           bool(seen.get("taken")) and bool(seen.get("saved home"))
           and f'home = "{SETTINGS_HOME}"' in (seen.get("file home") or ""), seen.get("file home"))
-    check(f"{label}: Home opens the address, as if typed, in the active viewer's place", bool(seen.get("home here")))
-    check(f"{label}: New is still the launcher (D169: Home isn't New)", bool(seen.get("new launcher")))
-    check(f"{label}: Home on that launcher opens the address there", bool(seen.get("home launcher")))
+    check(f"{label}: what the user is typing in the Home field stays while the window is sent its state",
+          seen.get("typing") == "half-typ", seen.get("typing"))
+    check(f"{label}: Escape while typing closes the window and sends nothing of the unfinished address",
+          bool(seen.get("typed escape")) and seen.get("typed sent") == [], seen.get("typed sent"))
+    check(f"{label}: control: an address half typed in the Home field, then Ctrl+W closed the window",
+          seen.get("half typed") == "half" and bool(seen.get("half closed")), seen.get("half typed"))
+    check(f"{label}: reopened, the Home field shows the address kept, not the half-typed one",
+          seen.get("half after") == SETTINGS_HOME, seen.get("half after"))
+    check(f"{label}: ... and nothing of it was sent or saved, a Tab from the field included",
+          seen.get("half sent") == [] and seen.get("file after half") == seen.get("file before half")
+          and bool(seen.get("file after half")), seen.get("half sent"))
     check(f"{label}: the default zoom is taken", bool(seen.get("zoom")), seen.get("zoom"))
     bz = seen.get("b zoom")
     check(f"{label}: a page opened after is made at the new default", bool(bz) and bz["detail"]["level"] == 1.25
@@ -25663,14 +29216,17 @@ def scenario_settings():
              and seen.get("t_zoom") and e["t"] >= seen["t_zoom"]]
     check(f"{label}: the page already open keeps its zoom (no new width, its view not set again)",
           seen.get("a after") == [] and a_set == [], (seen.get("a after"), a_set))
-    check(f"{label}: what the user is typing in the Home field stays while the page is sent its state",
-          seen.get("typing") == "half-typ", seen.get("typing"))
+    check(f"{label}: Home opens the address, as if typed, in the active viewer's place", bool(seen.get("home here")))
+    check(f"{label}: New is still the launcher (D169: Home isn't New)", bool(seen.get("new launcher")))
+    check(f"{label}: Home on that launcher opens the address there", bool(seen.get("home launcher")))
+    check(f"{label}: Option as Meta is taken and kept in settings.toml (on Linux too, not shown)",
+          bool(seen.get("meta")) and "option-as-meta = true" in (seen.get("file meta") or ""), seen.get("file meta"))
     nl = seen.get("not local") or {}
     check(f"{label}: a folder with no local path (a network place) is refused with a notice, the folder kept",
           "on this computer" in (nl.get("notice") or "") and nl.get("downloads") == str(system_folder), nl)
-    miss = seen.get("missing") or {}
-    check(f"{label}: with the chosen folder gone, the page says it is missing",
-          str(chosen) in (miss.get("notice") or ""), miss)
+    dn = (seen.get("not local items") or {}).get("p#downloads-notice") or {}
+    check(f"{label}: ... the window shows the notice under the folder", dn.get("visible") is True
+          and "on this computer" in (dn.get("text") or ""), dn)
     proc = seen.get("proc") or {}
     check(f"{label}: a folder that can't be written to is refused, the folder kept",
           bool(proc.get("notice")) and proc.get("downloads") == str(system_folder), proc)
@@ -25679,22 +29235,61 @@ def scenario_settings():
     it = seen.get("download") or {}
     check(f"{label}: the next download lands in the chosen folder", under(it.get("path"), chosen)
           and file_text(it.get("path")) == dl_body("S", 3000), it.get("path"))
+    check(f"{label}: named as the site named it, numbered in the chosen folder only (settings.txt there, though "
+          "the system's folder holds settings.txt and settings (1).txt)",
+          it.get("path") == str(chosen / "settings.txt"), it.get("path"))
     check(f"{label}: with the hook's answers used up, the system's folder chooser opens", bool(seen.get("chooser window")))
+    sid_hex = hex(int(seen["folder window"])) if seen.get("folder window") else "?"
+    check(f"{label}: ... over the Settings window (transient for it)", sid_hex in (seen.get("chooser transient") or ""),
+          (seen.get("chooser transient"), sid_hex))
+    check(f"{label}: control: the chooser took the Settings window's keyboard", bool(seen.get("chooser focus")))
+    t0, t1 = seen.get("t_chooser"), seen.get("t_chooser_end")
+    shut = [e["detail"] for e in ev if e["event"] == "settings-window" and e["detail"].get("open") is False
+            and t0 and t1 and t0 <= e["t"] <= t1]
+    check(f"{label}: the window stays open while its folder chooser is up", bool(seen.get("open after chooser"))
+          and bool(t1) and shut == [], (seen.get("open after chooser"), shut))
     closed = seen.get("chooser closed")
     check(f"{label}: Escape cancels it, and the folder stays", bool(closed) and closed["detail"].get("path") is None
           and bool(seen.get("chooser gone"))
           and all(d.get("downloads") == str(chosen) for d in seen.get("after cancel") or []),
           (closed and closed["detail"], seen.get("after cancel")))
+    miss = seen.get("missing") or {}
+    check(f"{label}: with the chosen folder gone, the window says it is missing",
+          str(chosen) in (miss.get("notice") or ""), miss)
+    # 5. The minimum width.
+    # GTK writes the minimum tao gives it (gtk_window_set_geometry_hints'
+    # MIN_SIZE, with no base size) as the hints' base size too; the hints'
+    # minimum size is the larger of it and the window's own size request.
+    check(f"{label}: the browser window's size hints carry the minimum, 600 by 320 (D198), as their base size",
+          "base size: 600 by 320" in (seen.get("main hints") or ""), seen.get("main hints"))
+    print(f"     (reported, not checked) the hints at 600 wide: {(seen.get('hints 600') or '').split(chr(10))[1:3]}")
+    b600 = seen.get("bar 600") or {}
+    ok, what = bar_order(b600)
+    check(f"{label}: at 600 wide the bar's controls are all on it in order, none overlapping the next", ok, what)
+    ends = [r for n, (r, v) in b600.items() if v is True and isinstance(r, list) and isinstance(n, str)
+            and (n.startswith("button#") or n.startswith("shield"))]
+    field = bar_field(b600)
+    print(f"     (reported) the address field at 600 wide, measured: {field and round(field[2])} px "
+          "(ui.md's 234 is computed from the CSS)")
+    check(f"{label}: ... none cut at the window's right edge, and the field keeps its room (190 px or more)",
+          bool(ends) and all(r[0] + r[2] <= 600 + 0.5 for r in ends) and bool(field) and field[2] >= 190,
+          (field, max((r[0] + r[2] for r in ends), default=None)))
 
-    # 5. A relaunch.
+    # 6. A relaunch.
     again = {}
 
     def run2(st):
-        if not bar_ready():
+        wid = window_id()
+        if not (wid and bar_ready()):
             return
-        t = open_settings_key("after a relaunch")
-        entry = t and settings_opened(t, "after a relaunch")
-        again["state"] = entry and settings_state(t, lambda d: d.get("entry") == entry, "the settings read back")
+        # The window comes back where it was at quit (M6 T3's restore),
+        # and with no window manager nothing gives it the keyboard.
+        xdo("windowfocus", "--sync", wid)
+        again["focused"] = logged(is_event("window-focused", focused=True), "the restored window focused")
+        t = time.time()
+        again["open"] = settings_by_key("after a relaunch")
+        again["state"] = again["open"] and settings_state(t, lambda d: d.get("open") is True, "the settings read back")
+        xdo("windowfocus", "--sync", wid)
         t = time.time()
         xdo("key", "ctrl+t")
         made = logged(lambda e: e["event"] == "entry-opened" and e["detail"]["kind"] == "launcher", "a launcher", after=t)
@@ -25710,11 +29305,46 @@ def scenario_settings():
           s2.get("home") == SETTINGS_HOME and s2.get("zoom") == 1.25 and s2.get("downloads") == str(chosen), s2)
     check(f"{label}: ... and Home opens the address set", bool(again.get("home")))
 
-    # 6. A damaged value.
+    # 6b. Quitting, and closing the browser's window, with Settings open:
+    # either ends the browser, the Settings window with it.
+    for how in ("quit", "close"):
+        ended = {}
+
+        def run_end(st):
+            wid = window_id()
+            if not (wid and bar_ready()):
+                return
+            xdo("windowfocus", "--sync", wid)
+            if not settings_by_key(f"before the browser {how}s"):
+                return
+            ended["open"] = True
+            proc = CURRENT.get("proc")
+            if how == "quit":
+                pid = proc and browser_pid(proc.pid)
+                if pid:
+                    os.kill(pid, signal.SIGTERM)
+            else:
+                close_button(wid)
+            ended["proc"] = proc
+            # Both windows off the display; run_browser then waits for the
+            # process itself, with no exit step sent, as it has ended.
+            ended["gone"] = wait_until(lambda: not (settings_windows() or xdo("search", "--onlyvisible", "--name", "Mako")),
+                                       f"the browser's windows gone ({how}, Settings open)", x=True)
+
+        ev_end = events(steps_run(None, run_end, data_dir=data, extra={"HOME": str(home_dir)}))
+        ended["code"] = ended["proc"].returncode if ended.get("proc") else None
+        what = {"quit": "quitting (a termination signal)", "close": "closing the browser's window"}[how]
+        check(f"{label}: {what} with Settings open ends the browser, status 0, the Settings window gone",
+              ended.get("open") is True and ended.get("code") == 0 and ended.get("gone") is True, ended)
+        if how == "quit":
+            check(f"{label}: ... and it saved and logged its quit", any(e["event"] == "quit" for e in ev_end))
+
+    # 7. A damaged value, and a navigator file holding the old settings page.
     bad = WORK / f"settings-bad-{time.time_ns()}"
     bad.mkdir()
     text = f'version = 1\nhome = "{SETTINGS_HOME}"\nzoom = 1.3\n'
     (bad / "settings.toml").write_text(text)
+    write_rows(bad, [("e2", ("e1", FIND_A, "page"), ("e3", "", "settings")), ("e5", ("e4", "", "settings"), None)])
     damaged = {}
 
     def run3(st):
@@ -25722,9 +29352,9 @@ def scenario_settings():
             return
         damaged["pane"] = logged(lambda e: e["event"] == "pane" and "settings" in (e["detail"].get("notice") or "").lower(),
                                  "the pane's notice about the settings")
-        t = open_settings_key("with a damaged file")
-        entry = t and settings_opened(t, "with a damaged file")
-        damaged["state"] = entry and settings_state(t, lambda d: d.get("entry") == entry, "the settings read")
+        t = time.time()
+        damaged["open"] = settings_by_key("with a damaged file")
+        damaged["state"] = damaged["open"] and settings_state(t, lambda d: d.get("open") is True, "the settings read")
 
     ev3 = events(steps_run(None, run3, data_dir=bad))
     logged_damage = [e["detail"] for e in ev3 if e["event"] == "settings-damaged"]
@@ -25734,14 +29364,21 @@ def scenario_settings():
     check(f"{label}: ... the damage is logged and the pane says so", bool(logged_damage) and bool(damaged.get("pane")),
           logged_damage)
     check(f"{label}: ... and the file is left as it was", settings_file(bad) == text, settings_file(bad))
+    nav_damaged = [e["detail"] for e in ev3 if e["event"] == "navigator-damaged"]
+    panes = [e["detail"] for e in ev3 if e["event"] == "pane"]
+    shape = [(r.get("id"), [p.get("id") for p in row_pages(r)]) for r in (panes[-1].get("rows") or [])] if panes else None
+    check(f"{label}: a navigator.toml holding the old settings page reads without it, not damaged (D198)",
+          nav_damaged == [] and shape == [("e2", ["e1"])], (nav_damaged, shape))
 
 
 def scenario_settings_controls():
-    """M5's review: the settings page's own controls, driven as a person
-    does, with no message injected (every other settings scenario sends
-    the page's messages as the `settings` step). So each message logged
-    here (settings-message) came from the page's own handler. Ctrl+,
-    opens the page; then, each by real input at its place on screen:
+    """M5's review, for the Settings window (D198; a window since M6 T25):
+    its own controls, driven as a person does, with no message injected
+    (every other settings scenario sends the page's messages as the
+    `settings` step). So each message logged here (settings-message) came
+    from the page's own handler. Ctrl+, opens the window; then, each by
+    real input at its place on screen (settings-rects, in the Settings
+    window's own coordinates):
 
     1. Home: a click in the field, its text selected, an address typed and
        Return: the page sends it, and it is taken and saved. Then another
@@ -25750,11 +29387,18 @@ def scenario_settings_controls():
        Return, so that handler alone removed can't fail this (the change
        handler removed fails the Tab check).
     2. Default zoom: a click on the select opens its list; Down and Return
-       choose the next level, 110%: the page sends it, and it is taken.
+       choose the next level, 110%: the page sends it, and it is taken; the
+       list's own menu leaves the window open.
     3. Check for updates now: a click: the page sends it, and the lists'
        check runs for the settings (blocklist-update).
     4. Choose…: a click: the page sends it, and the folder the test hook's
        chooser answers (MAKO_TEST_FOLDER_CHOICE) is taken.
+    5. The Trust group's history list (M6 T28): a click opens it; Down
+       and Return choose "Never record": the page sends it, and it is
+       taken and saved.
+    6. Appearance (M6 T34): a click opens its list; Down and Return
+       choose Light, after Follow the system: the page sends it, and it
+       is applied and saved.
 
     Fails if a control's handler in settings.html is gone or sends what
     Rust doesn't read."""
@@ -25765,41 +29409,35 @@ def scenario_settings_controls():
     chosen.mkdir()
     s = {}
 
-    def click(wid, at, r):
-        xdo("mousemove", "--window", wid, str(int(at[0] + r[0] + r[2] / 2)), str(int(at[1] + r[1] + r[3] / 2)),
-            "click", "1")
-
     def focused_on(st, name):
-        for n in range(40):
-            if ((settings_items(st, f"{name} focused? {n}") or {}).get(name) or {}).get("focused") is True:
-                return True
-        return False
+        # Read again after each drawing the X server reports (the field's
+        # or the list's focus ring is one): a view whose page has just
+        # loaded, at launch, has been seen to take a click a second late.
+        reads = iter(range(10 ** 6))
+        return shows(lambda: ((settings_items(st, f"{name} focused? {next(reads)}") or {}).get(name) or {}).get("focused"),
+                     lambda v: v is True, f"{name} to have the keyboard") is True
 
     def message(variant, after):
         return logged(lambda e: e["event"] == "settings-message" and e["detail"]["message"].startswith(variant),
                       f"the page's own {variant} message", after=after)
 
     def drive(st):
-        wid = window_id()
-        if not (wid and bar_ready()):
+        if not (window_id() and bar_ready()):
             return
-        t = open_settings_key("for its controls")
-        entry = t and settings_opened(t, "for its controls")
-        arr = entry and logged(lambda e: e["event"] == "arrange" and e["detail"]["focus"] == entry,
-                               "the settings page shown", after=t)
-        items = arr and settings_items(st, "controls")
+        wid = settings_by_key("for its controls")
+        items = wid and settings_items(st, "controls")
         if not items:
             return
-        at = arr["detail"]["pages"][0]
         rect = lambda name: (items.get(name) or {}).get("rect")  # noqa: E731
-        if not all(rect(n) for n in ("input#home", "select#zoom", "button#check-lists", "button#choose-downloads")):
+        if not all(rect(n) for n in ("input#home", "select#zoom", "button#check-lists", "button#choose-downloads",
+                                     "select#trust-history", "select#appearance")):
             s["missing"] = sorted(items)
             return
         # 1. Home. The click reaches the page a little after xdotool
         # returns: read until the field has the keyboard (each read waits
         # for the last one's answer).
         t = time.time()
-        click(wid, at, rect("input#home"))
+        click_rect(wid, rect("input#home"))
         s["field focused"] = focused_on(st, "input#home")
         xdo("key", "ctrl+a")
         xdo("type", "--delay", "15", SETTINGS_HOME)  # --delay: input pacing, not a wait
@@ -25809,7 +29447,7 @@ def scenario_settings_controls():
         s["home saved"] = logged(is_event("settings-saved"), "settings.toml written", after=t)
         # 1b. Home again, left by Tab (the field's change, with no Return).
         t = time.time()
-        click(wid, at, rect("input#home"))
+        click_rect(wid, rect("input#home"))
         s["field focused again"] = focused_on(st, "input#home")
         xdo("key", "ctrl+a")
         xdo("type", "--delay", "15", SETTINGS_HOME + "-tab")  # --delay: input pacing, not a wait
@@ -25818,27 +29456,49 @@ def scenario_settings_controls():
         s["home tab state"] = settings_state(t, lambda d: d.get("home") == SETTINGS_HOME + "-tab",
                                              "the address left by Tab taken")
         # 2. The default zoom.
-        t = time.time()
-        click(wid, at, rect("select#zoom"))
+        t = s["t_zoom"] = time.time()
+        click_rect(wid, rect("select#zoom"))
         s["select focused"] = focused_on(st, "select#zoom")
         xdo("key", "Down")
         xdo("key", "Return")
         s["zoom"] = message("Zoom", t)
         s["zoom state"] = settings_state(t, lambda d: d.get("zoom") == 1.1, "the default zoom taken")
+        s["t_zoom_end"] = time.time()
         # 3. Check for updates now.
         t = time.time()
-        click(wid, at, rect("button#check-lists"))
+        click_rect(wid, rect("button#check-lists"))
         s["check"] = message("CheckLists", t)
         s["round"] = logged(is_event("blocklist-update", trigger="settings"), "the lists' check for the settings",
                             after=t)
         # 4. Choose…, answered by the test hook's chooser.
         t = time.time()
-        click(wid, at, rect("button#choose-downloads"))
+        click_rect(wid, rect("button#choose-downloads"))
         s["choose"] = message("ChooseDownloads", t)
         s["chosen"] = settings_state(t, lambda d: d.get("downloads") == str(chosen), "the chosen folder taken")
+        # 5. A member of the trust switch (M6 T28): the history's list,
+        # Down and Return choose its next setting, never recording.
+        t = time.time()
+        click_rect(wid, rect("select#trust-history"))
+        s["trust focused"] = focused_on(st, "select#trust-history")
+        xdo("key", "Down")
+        xdo("key", "Return")
+        s["trust"] = message("Trust", t)
+        s["trust state"] = settings_state(t, lambda d: ["history", "always-safer"] in (d.get("trust") or []),
+                                          "the history fixed at never recording")
+        s["trust saved"] = logged(is_event("settings-saved"), "settings.toml written for the member", after=t)
+        # 6. The appearance (M6 T34): Down and Return choose Light.
+        t = time.time()
+        click_rect(wid, rect("select#appearance"))
+        s["appearance focused"] = focused_on(st, "select#appearance")
+        xdo("key", "Down")
+        xdo("key", "Return")
+        s["appearance"] = message("Appearance", t)
+        s["appearance applied"] = logged(is_event("appearance", appearance="light"), "Light applied", after=t)
+        s["appearance saved"] = logged(is_event("settings-saved"), "settings.toml written for the appearance", after=t)
 
     log = steps_run(None, drive, extra={"HOME": str(home_dir), "MAKO_TEST_FOLDER_CHOICE": json.dumps([str(chosen)])})
-    check(f"{label}: control: the page's controls were found on it, and the clicks reached the field and the list",
+    ev = events(log)
+    check(f"{label}: control: the window's controls were found on it, and the clicks reached the field and the list",
           "missing" not in s and s.get("field focused") is True and s.get("select focused") is True,
           (s.get("missing"), s.get("field focused"), s.get("select focused")))
     check(f"{label}: Home typed and Return: the page sends the address, which is taken and saved",
@@ -25849,24 +29509,35 @@ def scenario_settings_controls():
           s.get("home tab") and s["home tab"]["detail"])
     check(f"{label}: the zoom chosen from its list: the page sends 110%, which is taken",
           bool(s.get("zoom")) and bool(s.get("zoom state")), s.get("zoom") and s["zoom"]["detail"])
+    t0, t1 = s.get("t_zoom"), s.get("t_zoom_end")
+    shut = [e["detail"] for e in ev if e["event"] == "settings-window" and e["detail"].get("open") is False
+            and t0 and t1 and t0 <= e["t"] <= t1]
+    check(f"{label}: the zoom's list leaves the window open", bool(t1) and shut == [], shut)
     check(f"{label}: Check for updates now clicked: the page sends it, and the lists' check runs",
           bool(s.get("check")) and bool(s.get("round")))
     check(f"{label}: Choose… clicked: the page sends it, and the chooser's folder is taken",
           bool(s.get("choose")) and bool(s.get("chosen")))
+    check(f"{label}: the history's list in the Trust group, its next choice taken: the page sends it, and the "
+          "history is fixed at never recording and saved",
+          s.get("trust focused") is True and bool(s.get("trust")) and bool(s.get("trust state"))
+          and bool(s.get("trust saved")), s.get("trust") and s["trust"]["detail"])
+    check(f"{label}: the appearance's list, its next choice taken: the page sends Light, which is applied and saved",
+          s.get("appearance focused") is True and bool(s.get("appearance")) and bool(s.get("appearance applied"))
+          and bool(s.get("appearance saved")), s.get("appearance") and s["appearance"]["detail"])
 
 
 def scenario_settings_lists():
-    """M5 part 2 T9b (D180, D103): the block lists' Check for updates now,
-    on the settings page. A first launch downloads the lists (the test
-    server standing in for EasyList); the settings page shows when they
-    last updated. Check for updates now asks the server about both lists
-    at once, though neither is due (their expiry is days off), through
-    the browser's own updater (a conditional request each, sending back
-    the validators); while it runs the page says it is checking; the
-    server's 304s restart the lists' checks, and the page shows the new
-    time. No timer: the page changes as the updater's answers come.
+    """M5 part 2 T9b (D180, D103), in the Settings window (D198): the block
+    lists' Check for updates now. A first launch downloads the lists (the
+    test server standing in for EasyList); the window shows when they last
+    updated. Check for updates now asks the server about both lists at
+    once, though neither is due (their expiry is days off), through the
+    browser's own updater (a conditional request each, sending back the
+    validators); while it runs the window says it is checking; the server's
+    304s restart the lists' checks, and the window shows the new time. No
+    timer: the window changes as the updater's answers come.
 
-    What fails on the code before T9b: there is no settings page."""
+    What fails on the code before T9b: there are no settings."""
     reset_server_log()
     label = "settings lists"
     name = f"sl-{time.time_ns()}"
@@ -25877,17 +29548,17 @@ def scenario_settings_lists():
             r["installed"] = installed_after(0)
             if not (r["installed"] and bar_ready()):
                 return
-            t = open_settings_key("for the lists")
-            entry = t and settings_opened(t, "for the lists")
-            r["before"] = entry and settings_state(t, lambda d: d.get("entry") == entry and d.get("lists_updated"),
-                                                   "the lists' last update shown")
+            t = time.time()
+            r["open"] = settings_by_key("for the lists")
+            r["before"] = r["open"] and settings_state(t, lambda d: d.get("open") is True and d.get("lists_updated"),
+                                                       "the lists' last update shown")
             if not r["before"]:
                 return
             r["t"] = t = time.time()
             if not settings_step(st, {"type": "check-lists"}):
                 return
             r["update"] = logged(is_event("blocklist-update", trigger="settings"), "the updater's round", after=t)
-            r["checking"] = settings_state(t, lambda d: d.get("checking") is True, "the page told it is checking")
+            r["checking"] = settings_state(t, lambda d: d.get("checking") is True, "the window told it is checking")
             r["asked"] = wait_lists_asked(name, after=t, what="both lists asked about")
             r["unchanged"] = [logged(is_event("blocklist-unchanged", list=f), f"{f} found unchanged", after=t)
                               for f in LIST_FILES]
@@ -25897,18 +29568,2497 @@ def scenario_settings_lists():
             r["items"] = settings_items(st, "settings lists")
         steps_run(None, drive, extra={"MAKO_TEST_LIST_BASE": list_base(name)})
     check(f"{label}: control: the lists were installed at launch", bool(r.get("installed")))
-    check(f"{label}: the page shows when the lists last updated", bool(r.get("before")), r.get("before"))
+    check(f"{label}: the window shows when the lists last updated", bool(r.get("before")), r.get("before"))
     u = r.get("update") and r["update"]["detail"]
     check(f"{label}: Check for updates now runs the updater on both lists, though neither is due",
           bool(u) and sorted(u.get("asked") or []) == LIST_FILES, u)
-    check(f"{label}: ... the page says it is checking while it runs", bool(r.get("checking")))
+    check(f"{label}: ... the window says it is checking while it runs", bool(r.get("checking")))
     asked = r.get("asked") or []
     check(f"{label}: ... with a conditional request for each", len(asked) >= 2
           and all(e.get("inm") or e.get("ims") for e in asked), asked)
     check(f"{label}: ... the server's answers reach the lists", all(r.get("unchanged") or [None]))
-    check(f"{label}: ... and the page shows the new time", bool(r.get("after")), r.get("after"))
-    shown = (r.get("items") or {}).get("p#lists-updated") or {}
+    check(f"{label}: ... and the window shows the new time", bool(r.get("after")), r.get("after"))
+    shown = (r.get("items") or {}).get("span#lists-updated") or {}
     check(f"{label}: ... in its text", shown.get("visible") is True and bool(shown.get("text")), shown)
+
+
+# ------------------------------------------------------------------ M6 T28: the trust switch's members
+#
+# The trust switch is a master switch (the Human's principle, 2026-11-25;
+# ui.md, "What the trust switch switches"): its members (blocking, site
+# data, history) each take their safer form untrusted and their looser one
+# trusted, unless the Settings window's Trust group fixes them
+# ("always-safer", "always-looser"; "follow-trust" by default). The
+# settings step's Trust message is the page's {type: "trust", member,
+# link}, logged as settings-message "Trust { member: <Member>, link:
+# <Link> }"; a change logs trust-links {members, ends_pages}, and ends
+# every web page, as a flip does, when it changes what a view made now
+# would take.
+
+TRUST_VARIANTS = {"blocking": "Blocking", "site-data": "SiteData", "history": "History",
+                  "follow-trust": "Follows", "always-safer": "Safer", "always-looser": "Looser"}
+
+
+def trust_step(st, member, link):
+    """Sends the Settings window's Trust message for `member` set to `link`
+    (the `settings` step) and waits for it to be handled; returns the
+    settings-message event, or None."""
+    t = st.send("settings", {"type": "trust", "member": member, "link": link})
+    want = f"Trust {{ member: {TRUST_VARIANTS[member]}, link: {TRUST_VARIANTS[link]} }}"
+    return logged(lambda e: e["event"] == "settings-message" and e["detail"]["message"] == want,
+                  f"the Trust group's {member} set to {link}", after=t)
+
+
+def trust_links(after, what):
+    """The trust-links event at or after `after`: its detail, or None."""
+    e = logged(is_event("trust-links"), what, after=after)
+    return e and e["detail"]
+
+
+def write_trust_settings(data, **links):
+    """Writes settings.toml into `data` with only a [trust] table: each
+    keyword a member (site_data for site-data) and its setting."""
+    data.mkdir(parents=True, exist_ok=True)
+    lines = [f'{k.replace("_", "-")} = "{v}"' for k, v in links.items()]
+    (data / "settings.toml").write_text("version = 1\n\n[trust]\n" + "\n".join(lines) + "\n")
+
+
+def trust_table(data):
+    """The [trust] table of data/settings.toml, or None."""
+    import tomllib
+    try:
+        return tomllib.loads((data / "settings.toml").read_text()).get("trust")
+    except (OSError, tomllib.TOMLDecodeError):
+        return None
+
+
+SHIELD_FIXED = "Some trust settings are fixed in Settings"
+SHIELD_UNTRUSTED_FIXED = "Untrusted: click to trust the web. Some trust settings are fixed in Settings"
+SHIELD_TRUSTED_FIXED = "Trusted: click to stop trusting the web. Some trust settings are fixed in Settings"
+
+
+def shield_words(st, label):
+    """The shield's aria-label and title as the bar's page has them now
+    (bar-rects), or None."""
+    b = next((i for i in our_items(st, "bar-rects", label) or [] if i.get("mako") == "button#shield"), None)
+    return b and (b.get("label"), b.get("title"), b.get("pressed"))
+
+
+def shield_after(after, pred, what):
+    """The bar's `address` state's shield words at or after `after` that
+    `pred` holds for, or None."""
+    e = logged(lambda e: e["event"] == "address" and pred(e["detail"].get("shield") or ""), what, after=after)
+    return e and e["detail"]["shield"]
+
+
+def scenario_trust_settings():
+    """M6 T28: the Settings window's Trust group, its file and when a
+    change ends the pages.
+
+    Run 1, rows e2 (e1, /seen?at=tsa), a settings.toml of before the
+    members (version 1, a zoom only): read with no damage, every member
+    following the switch, in the window's state; the page's Trust group
+    has a list for each member and its note, inside the window. Untrusted:
+    history set to never record: saved in [trust], and nothing ends (it
+    applies live); site data fixed safer: nothing ends either (untrusted,
+    it is safer already). Blocking fixed looser: no lists are installed
+    (none is served), so no view has any to lose and nothing ends. Site
+    data fixed looser: a view made now would be on the saved store, so
+    every web page ends and e1 loads again (trust-links ends_pages,
+    entry-stopped). Flipped to trusted: the pages
+    load again as ever (D154, unchanged). The shield's words (its
+    aria-label and tooltip) are the usual ones while every member follows
+    the switch, and, once one is fixed, add that some trust settings are
+    fixed in Settings, without claiming blocking; its icon (aria-pressed)
+    is the switch's alone.
+
+    Run 2, a relaunch: it starts untrusted (D154), the members as set, no
+    damage reported, the window's state showing them."""
+    reset_server_log()
+    label = "trust settings"
+    b = T6_BASE
+    url = f"{b}/seen?at=tsa"
+    data = WORK / f"trust-settings-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", url, "page"), None)])
+    (data / "settings.toml").write_text("version = 1\nzoom = 1.0\n")
+    s = {}
+
+    def run1(st):
+        if not bar_ready():
+            return
+        sel = handled(st, "pane", {"type": "select", "row": "e2"})
+        if not (sel and finished(url, sel["t"])):
+            return
+        t = time.time()
+        s["open"] = settings_by_key("for the Trust group")
+        s["first"] = s["open"] and settings_state(t, lambda d: d.get("open") is True, "the window's first state")
+        s["items"] = s["open"] and settings_items(st, "trust")
+        s["shield before"] = shield_words(st, "the shield, every member following")
+        for name, member, link in (("history", "history", "always-safer"), ("site data", "site-data", "always-safer")):
+            m = trust_step(st, member, link)
+            if not m:
+                return
+            s[f"{name} links"] = trust_links(m["t"], f"{name}'s change logged")
+            s[f"{name} state"] = settings_state(m["t"], lambda d, k=member, v=link: [k, v] in (d.get("trust") or []),
+                                                f"the window shown {name} {link}")
+            watch_on(m["t"], 0.5)  # the subject: no page ends on that change
+            s[f"{name} stopped"] = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "entry-stopped"
+                                    and e["t"] >= m["t"]]
+            if name == "history":
+                s["shield bar"] = shield_after(m["t"], lambda w: SHIELD_FIXED in w, "the bar sent the shield's new words")
+                s["shield fixed"] = shows(lambda: shield_words(st, "the shield, history fixed"),
+                                          lambda v: bool(v) and SHIELD_FIXED in (v[0] or ""),
+                                          "the shield's words to say a member is fixed")
+        s["file 1"] = trust_table(data)
+        m = trust_step(st, "blocking", "always-looser")
+        if not m:
+            return
+        s["blocking links"] = trust_links(m["t"], "blocking's change logged")
+        watch_on(m["t"], 0.5)  # the subject: with no lists installed, no page ends
+        s["blocking stopped"] = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "entry-stopped"
+                                 and e["t"] >= m["t"]]
+        m = trust_step(st, "site-data", "always-looser")
+        if not m:
+            return
+        s["keep links"] = trust_links(m["t"], "site data's change logged")
+        s["keep stopped"] = logged(is_event("entry-stopped", entry="e1"), "e1 ended by the change", after=m["t"])
+        s["keep again"] = finished(url, m["t"])
+        f = flip(st, True)
+        s["flip again"] = f and finished(url, f["t"])
+        s["shield trusted"] = f and shows(lambda: shield_words(st, "the shield, trusted, members fixed"),
+                                          lambda v: bool(v) and v[2] == "true" and SHIELD_FIXED in (v[0] or ""),
+                                          "the shield trusted, saying members are fixed")
+
+    log = steps_run(None, run1, data_dir=data)
+    ev = events(log)
+    check(f"{label}: a settings.toml from before the members is no damage", not any(e["event"] == "settings-damaged"
+                                                                                    for e in ev))
+    first = s.get("first") or {}
+    check(f"{label}: ... and every member follows the switch, in the window's state", first.get("trust") == TRUST_DEFAULTS,
+          first.get("trust"))
+    for n, ok, r in inside_all(s.get("items"), ("span#trust-note", "select#trust-blocking", "select#trust-site-data",
+                                                "select#trust-history"), SETTINGS_PLACE):
+        check(f"{label}: the Trust group has {n}, shown, inside the window", ok, r)
+    note = ((s.get("items") or {}).get("span#trust-note") or {}).get("text") or ""
+    check(f"{label}: ... its note says a change to blocking or site data may reload open pages",
+          "blocking or site data may reload open pages" in note, note)
+    for name in ("history", "site data"):
+        links = s.get(f"{name} links") or {}
+        check(f"{label}: {name} fixed safer while untrusted: logged, shown, and no page ends",
+              links.get("ends_pages") is False and bool(s.get(f"{name} state")) and s.get(f"{name} stopped") == [],
+              (links, s.get(f"{name} stopped")))
+    hist = ((s.get("history links") or {}).get("members") or {}).get("history") or {}
+    check(f"{label}: ... the history, never recording, is safer whatever the switch",
+          hist == {"link": "always-safer", "looser": False}, hist)
+    check(f"{label}: saved in settings.toml's [trust] table",
+          s.get("file 1") == {"blocking": "follow-trust", "site-data": "always-safer", "history": "always-safer"},
+          s.get("file 1"))
+    bl = s.get("blocking links") or {}
+    check(f"{label}: blocking fixed looser while untrusted, with no lists installed: looser now, and no page ends "
+          "(no view has lists to lose)",
+          (bl.get("members") or {}).get("blocking") == {"link": "always-looser", "looser": True}
+          and bl.get("ends_pages") is False and s.get("blocking stopped") == [], (bl, s.get("blocking stopped")))
+    kl = s.get("keep links") or {}
+    check(f"{label}: site data fixed looser while untrusted ends every web page, as a flip does",
+          kl.get("ends_pages") is True and bool(s.get("keep stopped")) and bool(s.get("keep again")), kl)
+    check(f"{label}: the switch still flips, and the page loads again (D154)", bool(s.get("flip again")))
+    check(f"{label}: the shield's words, every member following, are the usual ones, its icon untrusted",
+          s.get("shield before") == ("Blocking: click to trust the web", "Blocking: click to trust the web", "false"),
+          s.get("shield before"))
+    fixed = s.get("shield fixed") or (None, None, None)
+    check(f"{label}: one member fixed: the bar is sent words saying so, and the shield's label and tooltip say "
+          "it, naming the switch, not blocking; its icon still untrusted",
+          s.get("shield bar") == SHIELD_UNTRUSTED_FIXED
+          and fixed == (SHIELD_UNTRUSTED_FIXED, SHIELD_UNTRUSTED_FIXED, "false"), (s.get("shield bar"), fixed))
+    tr = s.get("shield trusted") or (None, None, None)
+    check(f"{label}: ... and flipped to trusted, the icon is trusted and the words still say it",
+          tr == (SHIELD_TRUSTED_FIXED, SHIELD_TRUSTED_FIXED, "true"), tr)
+
+    r = {}
+
+    def run2(st):
+        if not bar_ready():
+            return
+        t = time.time()
+        r["open"] = settings_by_key("after a relaunch")
+        r["state"] = r["open"] and settings_state(t, lambda d: d.get("open") is True, "the window's state")
+        r["address"] = logged(lambda e: e["event"] == "address", "the bar's state")
+        r["shield"] = shows(lambda: shield_words(st, "the shield after a relaunch"),
+                            lambda v: bool(v) and SHIELD_FIXED in (v[0] or ""), "the shield to say members are fixed")
+
+    log = steps_run(None, run2, data_dir=data)
+    ev = events(log)
+    want = [["blocking", "always-looser"], ["site-data", "always-looser"], ["history", "always-safer"]]
+    check(f"{label}: after a relaunch the members are as set, with no damage",
+          (r.get("state") or {}).get("trust") == want and not any(e["event"] == "settings-damaged" for e in ev),
+          (r.get("state") or {}).get("trust"))
+    check(f"{label}: ... the shield saying so from the start, untrusted",
+          r.get("shield") == (SHIELD_UNTRUSTED_FIXED, SHIELD_UNTRUSTED_FIXED, "false"), r.get("shield"))
+    check(f"{label}: ... and the browser starts untrusted (D154)",
+          bool(r.get("address")) and r["address"]["detail"].get("trust") == "untrusted",
+          r.get("address") and r["address"]["detail"].get("trust"))
+
+
+def scenario_trust_fixed_history():
+    """M6 T28: the history's setting overrides the switch.
+
+    Rows e2 (e1, /hist?n=ha); settings.toml fixes the history at never
+    recording. Flipped to trusted, e1 loads again, then /hist?n=hb and
+    /hist?n=hc: no visit is written and there is no history.toml. Set to
+    always record (live: no page ends), flipped back to untrusted, e1
+    loads /hist?n=hd: that untrusted visit is written.
+
+    The control, on a data folder of its own with no settings.toml (every
+    member following the switch): the same trusted visits are written."""
+    reset_server_log()
+    label = "trust fixed history"
+    b = T6_BASE
+    data = WORK / f"trust-history-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", f"{b}/hist?n=ha", "page"), None)])
+    write_trust_settings(data, history="always-safer")
+    s = {}
+
+    def run(st):
+        if not bar_ready():
+            return
+        f = flip(st, True)
+        sel = f and handled(st, "pane", {"type": "select", "row": "e2"})
+        if not (sel and finished(f"{b}/hist?n=ha", sel["t"])):
+            return
+        s["t0"] = sel["t"]
+        if not (go(st, f"{b}/hist?n=hb") and go(st, f"{b}/hist?n=hc")):
+            return
+        watch_on(time.time(), 0.5)  # the subject: no visit is written for the last one's title
+        s["t1"] = time.time()
+        s["file while never"] = (data / "history.toml").exists()
+        m = trust_step(st, "history", "always-looser")
+        s["links"] = m and trust_links(m["t"], "the history's change logged")
+        f2 = m and flip(st, False)
+        if not (f2 and finished(f"{b}/hist?n=hc", f2["t"])):
+            return
+        t = go(st, f"{b}/hist?n=hd")
+        s["hd"] = t and logged(lambda e: e["event"] == "history-visit" and e["detail"]["url"] == f"{b}/hist?n=hd"
+                               and e["detail"]["title"] is not None, "the untrusted visit hd written", after=t)
+
+    log = steps_run(None, run, data_dir=data)
+    ev = events(log)
+    t0, t1 = s.get("t0"), s.get("t1")
+    written = [e["detail"]["url"] for e in ev if e["event"] == "history-visit" and t0 and t1 and t0 <= e["t"] <= t1]
+    check(f"{label}: control: the trusted visits were made", bool(t1))
+    check(f"{label}: never recording while trusted: no visit is written", bool(t1) and written == [], written)
+    check(f"{label}: ... and there is no history.toml", s.get("file while never") is False, s.get("file while never"))
+    links = s.get("links") or {}
+    check(f"{label}: set to always record: live, no page ended", links.get("ends_pages") is False, links)
+    visits, _ = history_visits(data)
+    urls = [u for u, _ in visits]
+    check(f"{label}: always recording while untrusted: the untrusted visit is written",
+          bool(s.get("hd")) and f"{b}/hist?n=hd" in urls, urls)
+    check(f"{label}: ... and nothing of the visits made while it never recorded",
+          not any(u in urls for u in (f"{b}/hist?n=ha", f"{b}/hist?n=hb")), urls)
+
+    control = WORK / f"trust-history-control-{time.time_ns()}"
+    write_rows(control, [("e2", ("e1", f"{b}/hist?n=ha", "page"), None)])
+    c = {}
+
+    def run_control(st):
+        if not bar_ready():
+            return
+        f = flip(st, True)
+        sel = f and handled(st, "pane", {"type": "select", "row": "e2"})
+        if not (sel and finished(f"{b}/hist?n=ha", sel["t"])):
+            return
+        t = go(st, f"{b}/hist?n=hb") and go(st, f"{b}/hist?n=hc")
+        c["hc"] = t and logged(lambda e: e["event"] == "history-visit" and e["detail"]["url"] == f"{b}/hist?n=hc"
+                               and e["detail"]["title"] is not None, "the trusted visit hc written", after=t)
+
+    steps_run(None, run_control, data_dir=control)
+    got = [u for u, _ in history_visits(control)[0]]
+    want = [f"{b}/hist?n=ha", f"{b}/hist?n=hb", f"{b}/hist?n=hc"]
+    check(f"{label}: control: following the switch, the same trusted visits are written", got == want, (got, want))
+
+
+def scenario_trust_fixed_site_data():
+    """M6 T28: the site data's setting overrides the switch.
+
+    Run 1: settings.toml fixes site data at never keeping. Flipped to
+    trusted before e1 is shown, e1 (/cookie-named?n=mksA) gets a store of
+    its own in memory (untrusted-store), and sends its cookie at
+    /seen?at=sd1 (the control: the store works). Run 2, a relaunch,
+    trusted: e1 sends no cookie: nothing was kept over the relaunch, and no
+    file in the data folder holds it.
+
+    Run 3: always keeping. Untrusted, e1 (/cookie-named?n=mksL) gets no
+    store of its own. Run 4, a relaunch, untrusted: e1 sends mksL at
+    /seen?at=sd4: kept over the relaunch while untrusted.
+
+    Run 2 follows the switch, so trusted it is on the saved store, where a
+    cookie run 1 had kept would show. Run 5, a live change from the
+    Settings message (below)."""
+    reset_server_log()
+    label = "trust fixed site data"
+    b = T6_BASE
+    data = WORK / f"trust-site-data-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", f"{b}/cookie-named?n=mksA", "page"), None)])
+    write_trust_settings(data, site_data="always-safer")
+    s = {}
+
+    def run1(st):
+        if not bar_ready():
+            return
+        f = flip(st, True)
+        sel = f and handled(st, "pane", {"type": "select", "row": "e2"})
+        if not (sel and finished(f"{b}/cookie-named?n=mksA", sel["t"])):
+            return
+        s["store"] = store_of("e1", sel["t"])
+        s["t1"] = go(st, f"{b}/seen?at=sd1")
+
+    steps_run(None, run1, data_dir=data)
+    sent = cookies_sent(f"{b}/seen?at=sd1", 0)
+    check(f"{label}: never keeping while trusted: the page's view has a store of its own (untrusted-store)",
+          s.get("store") is not None, s.get("store"))
+    check(f"{label}: control: the page sends the cookie it set", bool(sent) and all("mksA=yes" in c for c in sent), sent)
+
+    # Run 2 follows the switch, so trusted it is on the saved store, where
+    # a cookie run 1 had kept would be.
+    write_rows(data, [("e2", ("e1", f"{b}/seen?at=sd2", "page"), None)])
+    write_trust_settings(data, site_data="follow-trust")
+    r = {}
+
+    def run2(st):
+        if not bar_ready():
+            return
+        f = flip(st, True)
+        sel = f and handled(st, "pane", {"type": "select", "row": "e2"})
+        r["loaded"] = sel and finished(f"{b}/seen?at=sd2", sel["t"])
+
+    log = steps_run(None, run2, data_dir=data)
+    own = [e for e in events(log) if e["event"] == "untrusted-store"]
+    sent = cookies_sent(f"{b}/seen?at=sd2", 0)
+    check(f"{label}: control: after a relaunch following the switch, trusted, the page is on the saved store",
+          bool(r.get("loaded")) and own == [], own)
+    check(f"{label}: ... and sends no cookie: nothing of the never-keeping run was kept",
+          bool(r.get("loaded")) and bool(sent) and all("mksA" not in c for c in sent), sent)
+    # The history follows the switch, so it holds the trusted visit's
+    # address and title, which name the cookie; it is left out, as the
+    # rows' file is.
+    holding = files_holding(data, ["mksA"], skip=("navigator.toml", "history.toml"))
+    check(f"{label}: ... and no file in the data folder holds it", holding == [], holding)
+
+    write_rows(data, [("e2", ("e1", f"{b}/cookie-named?n=mksL", "page"), None)])
+    write_trust_settings(data, site_data="always-looser")
+    q = {}
+
+    def run3(st):
+        if not bar_ready():
+            return
+        sel = handled(st, "pane", {"type": "select", "row": "e2"})
+        q["loaded"] = sel and finished(f"{b}/cookie-named?n=mksL", sel["t"])
+        q["t"] = sel and sel["t"]
+
+    log = steps_run(None, run3, data_dir=data)
+    own = [e for e in events(log) if e["event"] == "untrusted-store"]
+    check(f"{label}: always keeping while untrusted: the page's view has no store of its own",
+          bool(q.get("loaded")) and own == [], own)
+
+    write_rows(data, [("e2", ("e1", f"{b}/seen?at=sd4", "page"), None)])
+    v = {}
+
+    def run4(st):
+        if not bar_ready():
+            return
+        sel = handled(st, "pane", {"type": "select", "row": "e2"})
+        v["loaded"] = sel and finished(f"{b}/seen?at=sd4", sel["t"])
+
+    steps_run(None, run4, data_dir=data)
+    sent = cookies_sent(f"{b}/seen?at=sd4", 0)
+    check(f"{label}: ... after a relaunch, untrusted, the page sends the cookie it set: kept",
+          bool(v.get("loaded")) and bool(sent) and all("mksL=yes" in c for c in sent), sent)
+
+    # Run 5, live, on a folder of its own with every member following:
+    # untrusted, e1 sets mksV in its own store and sends it at
+    # /seen?at=sv1. Set to always keep from the Settings message: every web
+    # page ends, and e1 loads /seen?at=sv1 again on the saved store, with
+    # no store of its own and without mksV. There it sets mksW and sends it
+    # at /seen?at=sv2; set to never keep: e1 loads /seen?at=sv2 again on a
+    # store of its own, without mksW.
+    live = WORK / f"trust-site-data-live-{time.time_ns()}"
+    write_rows(live, [("e2", ("e1", f"{b}/cookie-named?n=mksV", "page"), None)])
+    w = {}
+
+    def run5(st):
+        if not bar_ready():
+            return
+        sel = handled(st, "pane", {"type": "select", "row": "e2"})
+        if not (sel and finished(f"{b}/cookie-named?n=mksV", sel["t"])):
+            return
+        w["store 1"] = store_of("e1", sel["t"])
+        w["t sv1"] = go(st, f"{b}/seen?at=sv1")
+        m = w["t keep"] = w["t sv1"] and trust_step(st, "site-data", "always-looser")
+        if not m:
+            return
+        w["keep links"] = trust_links(m["t"], "site data set to always keep")
+        w["keep stopped"] = logged(is_event("entry-stopped", entry="e1"), "e1 ended by the change", after=m["t"])
+        w["keep freed"] = freed(w["store 1"], m["t"], "e1's own store freed by the change")
+        w["keep again"] = finished(f"{b}/seen?at=sv1", m["t"])
+        w["t mksW"] = go(st, f"{b}/cookie-named?n=mksW") and go(st, f"{b}/seen?at=sv2")
+        m2 = w["t forget"] = w["t mksW"] and trust_step(st, "site-data", "always-safer")
+        if not m2:
+            return
+        w["forget links"] = trust_links(m2["t"], "site data set to never keep")
+        w["forget store"] = store_of("e1", m2["t"])
+        w["forget again"] = finished(f"{b}/seen?at=sv2", m2["t"])
+
+    log = steps_run(None, run5, data_dir=live)
+    ev = events(log)
+    tk = w.get("t keep") and w["t keep"]["t"]
+    tf = w.get("t forget") and w["t forget"]["t"]
+    before = cookies_sent(f"{b}/seen?at=sv1", 0, tk) if tk else None
+    check(f"{label}: live: control: untrusted, on its own store, the page sends the cookie it set",
+          w.get("store 1") is not None and bool(before) and all("mksV=yes" in c for c in before), before)
+    kept_own = [e for e in ev if e["event"] == "untrusted-store" and tk and e["t"] >= tk and (not tf or e["t"] < tf)]
+    after = cookies_sent(f"{b}/seen?at=sv1", tk) if tk else None
+    check(f"{label}: live: set to always keep from Settings, every web page ends and the page loads again",
+          (w.get("keep links") or {}).get("ends_pages") is True and bool(w.get("keep stopped"))
+          and bool(w.get("keep again")), w.get("keep links"))
+    check(f"{label}: ... on the saved store: its own store freed, none made, and the cookie of its own store "
+          "not sent", bool(w.get("keep freed")) and kept_own == [] and bool(after)
+          and all("mksV" not in c for c in after), (kept_own, after))
+    on_saved = cookies_sent(f"{b}/seen?at=sv2", 0, tf) if tf else None
+    check(f"{label}: ... where it sets a cookie and sends it", bool(on_saved) and all("mksW=yes" in c for c in on_saved),
+          on_saved)
+    gone = cookies_sent(f"{b}/seen?at=sv2", tf) if tf else None
+    check(f"{label}: live: set to never keep, every web page ends and the page loads again on a store of its own, "
+          "without the saved store's cookie",
+          (w.get("forget links") or {}).get("ends_pages") is True and w.get("forget store") is not None
+          and bool(w.get("forget again")) and bool(gone) and all("mksW" not in c for c in gone), gone)
+
+
+def scenario_trust_fixed_blocking():
+    """M6 T28: blocking's setting overrides the switch, and a change of it
+    ends the pages.
+
+    The lists installed at a first launch; settings.toml fixes blocking at
+    never. Untrusted, e1 (a block-list page on public.test) loads with
+    every listed request reaching the server, the local-network guard
+    still holding. Flipped to trusted: the same (the control). Set to
+    always block while trusted: every web page ends, and e1 loads again
+    blocked.
+
+    Then two launches on folders of their own, whose lists are held at
+    the server so none is installed when blocking changes: fixed safer
+    while trusted (tc), and fixed looser while untrusted (tu). Either
+    change ends no page; once the lists are released and installed, e1
+    keeps its view and its next load in it is blocked (tc) or stays
+    unblocked (tu)."""
+    reset_server_log()
+    label = "trust fixed blocking"
+    name = f"tb-{time.time_ns()}"
+    write_lists(name)
+    data = WORK / f"trust-blocking-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", blocklist_page("public.test", "tb1"), "page"), None)])
+    write_trust_settings(data, blocking="always-looser")
+    s = {}
+
+    def drive(st):
+        if not (installed_after(0) and bar_ready()):
+            return
+        sel = handled(st, "pane", {"type": "select", "row": "e2"})
+        if not sel:
+            return
+        s["untrusted"] = settled_after("tb1", sel["t"], "e1 to settle, untrusted, never blocking")
+        f = flip(st, True)
+        if not f:
+            return
+        s["trusted"] = settled_after("tb1", f["t"], "e1 to settle, trusted")
+        m = trust_step(st, "blocking", "always-safer")
+        if not m:
+            return
+        s["links"] = trust_links(m["t"], "blocking's change logged")
+        s["always"] = settled_after("tb1", m["t"], "e1 to load again, always blocking")
+
+    steps_run(None, drive, data_dir=data, extra={"MAKO_TEST_LIST_BASE": list_base(name)})
+    check(f"{label}: never blocking while untrusted: nothing listed is blocked, the guard holding",
+          unblocked_ok(s.get("untrusted")), s.get("untrusted"))
+    check(f"{label}: control: trusted, nothing listed is blocked", unblocked_ok(s.get("trusted")), s.get("trusted"))
+    links = s.get("links") or {}
+    check(f"{label}: set to always block while trusted: every web page ends (trust-links ends_pages)",
+          links.get("ends_pages") is True, links)
+    check(f"{label}: ... and the page loads again blocked, while trusted", blocked_ok(s.get("always")), s.get("always"))
+
+    # The lists arriving after a change made with none installed: the
+    # change ended nothing (no view had lists to take or lose), so the
+    # living view must take the lists as the change's form says when they
+    # come (refresh_blocking), or keep without them.
+    for case, trusted, link, tag in (("safer while trusted", True, "always-safer", "tc"),
+                                     ("looser while untrusted", False, "always-looser", "tu")):
+        held = f"tb{tag}-{time.time_ns()}"
+        write_lists(held, hold=True)
+        later = WORK / f"trust-blocking-{tag}-{time.time_ns()}"
+        write_rows(later, [("e2", ("e1", blocklist_page("public.test", f"{tag}1"), "page"), None)])
+        r = {}
+
+        def drive_later(st, trusted=trusted, link=link, tag=tag, held=held, r=r):
+            try:
+                if not (wait_lists_asked(held, what="the held lists to be asked for") and bar_ready()):
+                    return
+                if trusted and not flip(st, True):
+                    return
+                sel = handled(st, "pane", {"type": "select", "row": "e2"})
+                if not sel:
+                    return
+                r["before"] = settled_after(f"{tag}1", sel["t"], f"e1 to settle, {case}, no lists installed")
+                m = trust_step(st, "blocking", link)
+                if not m:
+                    return
+                r["t"] = m["t"]
+                r["links"] = trust_links(m["t"], f"blocking set to {link}")
+                watch_on(m["t"], 0.5)  # the subject: with no lists installed, no page ends
+                r["tr"] = release_lists(held)
+                r["installed"] = installed_after(r["tr"])
+                if not r["installed"]:
+                    return
+                _, r["after"] = blocklist_load(st, blocklist_page("public.test", f"{tag}2"), f"{tag}2")
+                r["end"] = time.time()
+            finally:
+                release_lists(held)  # never left held, whatever stopped the drive
+
+        log = steps_run(None, drive_later, data_dir=later, extra={"MAKO_TEST_LIST_BASE": list_base(held)})
+        ev = events(log)
+        a, z = r.get("t"), r.get("end")
+        early = [e for e in ev if e["event"] == "blocklist-installed" and a and e["t"] < r.get("tr", a)]
+        rebuilt = [(e["event"], e["detail"]["entry"]) for e in ev if e["event"] in ("entry-stopped", "entry-opened")
+                   and a and z and a <= e["t"] <= z]
+        lk = r.get("links") or {}
+        check(f"{label}: blocking fixed {case} with no lists installed: control: nothing listed blocked yet, "
+              "no set installed before the lists were released, and no page ends",
+              unblocked_ok(r.get("before")) and bool(a) and early == [] and lk.get("ends_pages") is False,
+              (r.get("before"), early, lk))
+        check(f"{label}: ... once the lists arrive, the living page keeps its view (no entry stopped or opened)",
+              bool(r.get("installed")) and bool(z) and rebuilt == [], rebuilt)
+        if trusted:
+            check(f"{label}: ... and, fixed safer while trusted, its next load is blocked", blocked_ok(r.get("after")),
+                  r.get("after"))
+        else:
+            check(f"{label}: ... and, fixed looser while untrusted, its next load stays unblocked",
+                  unblocked_ok(r.get("after")), r.get("after"))
+
+
+def scenario_trust_during_drag():
+    """M6 T28 with S4: a Trust setting that ends every web page, changed
+    while a drag is held in the pane, ends the drag first (drag-ended-here,
+    elsewhere), as a flip from the shield does, and the pages are then
+    built for what the drag left shown, on the new store. Rows e2: e1
+    (running), e4: e3, e6: e5; e5 held over e3's left half (the viewers
+    previewing e4 as two cards), then site data set to always keep (the
+    Settings message): the browser ends the drag, tells the pane, ends e1,
+    and builds e5, the lane the press selected, with no card left and no
+    store of its own (the saved store), and built once: exactly one
+    entry-opened for e5 from the change until it has loaded, which a
+    second build (the pages ended and built again) would break; the
+    release after it sends no drop. That handle_settings skips its own
+    apply after the change's is unchecked here: that apply found e5
+    running and built nothing, so one entry-opened holds either way, and
+    what else it did (arrange, save, send the pane and bar their state)
+    nothing here tells from the change's own."""
+    rows = [("e2", ("e1", "http://localhost:8080/bright?n=1", "page"), None),
+            ("e4", ("e3", "http://localhost:8080/bright?n=3", "page"), None),
+            ("e6", ("e5", "http://localhost:8080/bright?n=5", "page"), None)]
+    drops = [("held", "e5", "e3", 0.25, "escape")]
+
+    def held(name, r):
+        return preview_at(r, "e4", "e5", 0)
+
+    def during(name, wid, seen, st):
+        T = seen["t"]
+        T["trust"] = time.time()
+        m = trust_step(st, "site-data", "always-looser")
+        seen["links"] = m and trust_links(m["t"], "site data set to always keep")
+        seen["ended-here"] = logged(is_event("drag-ended-here", cause="elsewhere"), "the browser ending the drag",
+                                    after=T["trust"])
+        seen["told"] = logged(lambda e: e["event"] == "pane" and e["detail"]["ended"] is True,
+                              "the pane told the drag ended", after=T["trust"])
+        seen["stopped"] = logged(is_event("entry-stopped", entry="e1"), "e1 ended by the change", after=T["trust"])
+        seen["built"] = logged(lambda e: e["event"] == "entry-opened" and e["detail"]["entry"] == "e5",
+                               "e5 built once the drag ended", after=T["trust"])
+        seen["loaded"] = finished("http://localhost:8080/bright?n=5", T["trust"])
+        T["trust-end"] = time.time()
+
+    ev, seen = held_drops("trust-during-drag", rows, drops, held, None, during)
+    T = seen["t"]
+    check("trust during drag: control: the drag was held where it would drop", seen["held"].get("held") is True,
+          seen["held"])
+    check("trust during drag: the change ends every web page (trust-links ends_pages)",
+          (seen.get("links") or {}).get("ends_pages") is True, seen.get("links"))
+    check("trust during drag: ... and ends the drag first (drag-ended-here, elsewhere), telling the pane",
+          bool(seen.get("ended-here")) and bool(seen.get("told")) and bool(seen.get("stopped"))
+          and seen["ended-here"]["t"] <= seen["stopped"]["t"], (bool(seen.get("ended-here")), bool(seen.get("told"))))
+    a, b = T.get("trust"), T.get("trust-end")
+    arr = [e["detail"] for e in ev if e["event"] == "arrange" and a and b and a <= e["t"] <= b]
+    own = [e["detail"] for e in ev if e["event"] == "untrusted-store" and a and e["t"] >= a]
+    opened = [e for e in ev if e["event"] == "entry-opened" and e["detail"]["entry"] == "e5" and a and b
+              and a <= e["t"] <= b]
+    check("trust during drag: ... then builds e5, the lane the press selected: shown with no card, loaded, on the "
+          "saved store (no store of its own)",
+          bool(seen.get("built")) and bool(seen.get("loaded")) and bool(arr) and arr[-1]["preview"] is False
+          and arr[-1]["shown"] == ["e5"] and arr[-1]["cards"] == {} and own == [], (arr[-1:], own))
+    check("trust during drag: ... built once (one entry-opened for e5 from the change until it loaded)",
+          len(opened) == 1, len(opened))
+    drops_sent = [e["detail"]["message"] for e in ev if e["event"] == "pane-message" and b and e["t"] >= b
+                  and e["detail"]["message"].startswith("Move")]
+    check("trust during drag: ... and the release after it drops nothing", drops_sent == [], drops_sent)
+
+
+# ------------------------------------------------------------------ M6 T16: favorites
+#
+# The favorites (M6 T16; ui.md, "The favorites"): the bar's star, at the
+# address field's right just left of the notice icon (button#star,
+# aria-pressed "true" while the shown page is a favorite, disabled where
+# the active viewer can't be starred), stars or unstars the shown page;
+# its message is the bar's `toggle-favorite` (chrome-message
+# "ToggleFavorite"), and Ctrl+D is the same command where a web page holds
+# the keyboard (command "toggle-favorite"), the terminal's own where a
+# terminal does. The list is favorites.toml in the data folder; the
+# launcher shows it (data-mako favorite-open-<n> and favorite-remove-<n>,
+# in the list's order) and asks to open or remove one by its address. The
+# browser logs
+#   favorite {url, starred}         a toggle, with the address as starred
+#   favorites-saved {}              favorites.toml written
+#   launcher-state {entry, favorites}  the list sent to a launcher
+#   launcher-message {entry, message: "OpenFavorite"|"RemoveFavorite"|"OpenLane"|"RemoveLane", url or urls}
+# and the `address` event carries the star's `starrable` and `starred`.
+
+FAV_A = "http://localhost:8080/hist?n=fava"
+FAV_B = "http://localhost:8080/hist?n=favb"
+FAV_CRED = "https://user:pw@public.test:8443/fav-cred"
+FAV_TAKES = "http://localhost:8080/keys?name=FD&prevent=1"
+BAR_STAR = "button#star"
+# Where the favorites scenario also copies its shots, for a record outside
+# the run: only when $MAKO_SHOTS_DIR names a folder; by default nowhere.
+SHOTS = Path(os.environ["MAKO_SHOTS_DIR"]) if os.environ.get("MAKO_SHOTS_DIR") else None
+
+
+def read_favorites(data):
+    """favorites.toml in `data`, parsed, or None."""
+    import tomllib
+    f = data / "favorites.toml"
+    try:
+        return tomllib.loads(f.read_text()) if f.exists() else None
+    except tomllib.TOMLDecodeError:
+        return None
+
+
+def _fav_entry(item):
+    """One favorite table as [[url, title], ...]: a page, or a lane's pages."""
+    if "page" in item:
+        return [[p.get("url"), p.get("title")] for p in item["page"]]
+    return [[item.get("url"), item.get("title")]]
+
+
+def fav_shape(doc):
+    """A version-3 favorites.toml as ordered items: ("favorite", pages) or
+    ("section", id, name, collapsed, [pages, ...]), each page [url, title].
+    None when `doc` isn't version 3. A version-1 or version-2 file is not
+    this shape; those are still read, and checked by what the launcher and
+    the pane then show."""
+    if not isinstance(doc, dict) or doc.get("version") != 3:
+        return None
+    out = []
+    for item in doc.get("item") or []:
+        if item.get("kind") == "section":
+            out.append(("section", item.get("id"), item.get("name"), item.get("collapsed") is True,
+                        [_fav_entry(f) for f in item.get("favorite") or []]))
+        elif item.get("kind") == "favorite":
+            out.append(("favorite", _fav_entry(item)))
+        else:
+            return None
+    return out
+
+
+def launcher_favorites(pages):
+    """A launcher-state `favorites` value: every favorite, as the Favorites
+    tab's list with no filter (`PaneFavorites`). `pages` is
+    [(url, title, detail), ...] for one-page favorites, loose."""
+    return {
+        "filter": "",
+        "items": [{"urls": [url], "section": "", "pages": [{"title": title, "detail": detail, "icon": ""}]}
+                  for url, title, detail in pages],
+        "sections": [],
+        "total": len(pages),
+    }
+
+
+def fav_urls(doc):
+    """Every favorite's addresses in a version-3 file, in order, a section's
+    where the section is. None when `doc` isn't version 3."""
+    shape = fav_shape(doc)
+    if shape is None:
+        return None
+    out = []
+    for item in shape:
+        if item[0] == "favorite":
+            out.append([p[0] for p in item[1]])
+        else:
+            out.extend([p[0] for p in fav] for fav in item[4])
+    return out
+
+
+def star_state(raw):
+    """What a bar_raw answer shows of the star: "on", "off", "disabled",
+    "hidden" or "missing"."""
+    item = (raw or {}).get(BAR_STAR)
+    if not item:
+        return "missing"
+    if item.get("visible") is not True:
+        return "hidden"
+    if item.get("disabled"):
+        return "disabled"
+    return {"true": "on", "false": "off"}.get(item.get("pressed"), f"pressed={item.get('pressed')}")
+
+
+def star_button():
+    """The star as the bar's page ships it: its aria-label, and whether it
+    is inside the address field's div.field (the notice icon's place, D141)."""
+    from html.parser import HTMLParser
+
+    class Find(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.stack, self.label, self.in_field = [], None, False
+
+        def handle_starttag(self, tag, attrs):
+            a = dict(attrs)
+            if tag == "button" and a.get("id") == "star":
+                self.label = a.get("aria-label")
+                self.in_field = any("field" in (c or "").split() for c in self.stack)
+            if tag not in ("path", "circle", "rect", "input", "svg"):
+                self.stack.append(a.get("class"))
+
+        def handle_endtag(self, tag):
+            if tag not in ("path", "circle", "rect", "input", "svg") and self.stack:
+                self.stack.pop()
+    f = Find()
+    f.feed((ROOT / "assets/chrome/index.html").read_text())
+    return f.label, f.in_field
+
+
+def fav_click(wid, r, origin=None):
+    """A real click at the middle of `r` (window coordinates, or the
+    screen's with `origin`), then the pointer moved into the content area."""
+    t = time.time()
+    if origin:
+        xdo("mousemove", str(origin[0] + int(r[0] + r[2] / 2)), str(origin[1] + int(r[1] + r[3] / 2)), "click", "1")
+    else:
+        xdo("mousemove", "--window", wid, str(int(r[0] + r[2] / 2)), str(int(r[1] + r[3] / 2)), "click", "1")
+    xdo("mousemove", "--window", wid, "700", "500")
+    return t
+
+
+def click_star(st, wid, label):
+    """A real click on the star where the bar's page says it is. Returns
+    (the click's time or None, the raw items)."""
+    raw = bar_raw(st, label)
+    item = (raw or {}).get(BAR_STAR) or {}
+    r = item.get("rect")
+    if not (item.get("visible") is True and isinstance(r, list) and len(r) == 4):
+        return None, raw
+    return fav_click(wid, r), raw
+
+
+def starred_sent(starred, what, after):
+    """Waits for the bar to be sent a state with the star `starred` and
+    to have run it. Returns the address event, or None."""
+    sent = logged(lambda e: e["event"] == "address" and e["detail"].get("starred") is starred
+                  and e["detail"].get("starrable") is True, what, after=after)
+    return sent if sent and bar_ran(sent) else None
+
+
+def titled(page, title):
+    """A predicate: a pane state in which `page` has `title`."""
+    return lambda e: e["event"] == "pane" and any(
+        p.get("id") == page and p.get("title") == title for r in e["detail"].get("rows", []) for p in row_pages(r))
+
+
+def save_shot(shot, name):
+    """Copies an artifact shot to SHOTS, for the record (M6 T16's brief),
+    if $MAKO_SHOTS_DIR set one; otherwise does nothing."""
+    if SHOTS is None:
+        return
+    try:
+        SHOTS.mkdir(parents=True, exist_ok=True)
+        if shot and Path(shot).exists():
+            shutil.copy(shot, SHOTS / f"{name}.png")
+    except OSError:
+        pass
+
+
+def fav_shot(name, rect, least):
+    """A shot of the whole screen (the window is at 0, 0), taken again
+    after each drawing until the part `rect` holds at least `least`
+    colours (something is drawn there). Returns the shot's path."""
+    def take():
+        screenshot(name)
+        return ART / f"{name}.png"
+    return shows(take, lambda p: colours(crop(p, tuple(rect), f"{name}-part")) >= least, f"the shot {name} to show its part")
+
+
+def launcher_items(st, what):
+    """Waits for a launcher's favorites to show: asks our views for their
+    elements, again after each drawing, until favorite-open-0 is visible
+    or nothing more is drawn. Returns the ui-rects items, or None."""
+    deadline = time.monotonic() + WAIT
+    while True:
+        XCONN.drain()
+        since = XCONN.drawn_count
+        UI_ASKS["n"] += 1
+        items = ui_rects(st, f"{what} {UI_ASKS['n']}")
+        if items is None or ui_shown(items, "favorite-open-0"):
+            return items
+        left = deadline - time.monotonic()
+        if left <= 0 or not wait_until(lambda: XCONN.drawn_in(since, WINDOW_AREA), f"a drawing that may show the favorites ({what})",
+                                       timeout=left, x=True, alive=CURRENT.get("proc")):
+            check(f"waited for the launcher's favorites to show ({what})", False, "not seen")
+            return None
+
+
+# ---------------------------------------------------------------- M6 T34: the appearance
+#
+# The test-log events read here, beside the Settings window's (above):
+#   appearance {appearance, dark}   the appearance given to the platform, at
+#                                   launch and at each change; dark: GTK's
+#                                   gtk-application-prefer-dark-theme after it
+#   system-theme {system_dark, appearance, dark}  tao's report that the
+#                                   system's changed (the portal's signal),
+#                                   and the appearance after it is given again
+# and `dark` in each answer of log_rects (bar-rects, pane-rects,
+# downloads-rects, popup-rects, settings-rects) and in each ui-rects item:
+# whether the engine prefers dark for that view's page, which our pages'
+# style sheets follow (prefers-color-scheme).
+
+APPEARANCE_PLAIN = "http://localhost:8080/appearance-plain"  # no scheme of its own: white in either
+APPEARANCE_OWN = "http://localhost:8080/appearance-own"      # a dark scheme of its own: black in dark
+APPEARANCE_VIEWS = ("bar-rects", "pane-rects", "downloads-rects", "popup-rects", "settings-rects")
+
+
+def scheme_colour(page, name, dark):
+    """The colour the stylesheet of `page` (under assets/) gives the custom
+    property `name` in its light scheme (its first) or in its dark one (the
+    first after its prefers-color-scheme: dark rule), as (r, g, b)."""
+    text = (ROOT / "assets" / page).read_text()
+    if dark:
+        text = text.split("prefers-color-scheme: dark", 1)[1]
+    m = re.search(rf"{name}:\s*#([0-9a-fA-F]{{6}})", text)
+    return tuple(int(m.group(1)[i:i + 2], 16) for i in (0, 2, 4)) if m else None
+
+
+def portal_scheme(scheme):
+    """Emulates the desktop portal telling the browser's session that the
+    system's colour scheme changed (org.freedesktop.portal.Settings
+    SettingChanged, org.freedesktop.appearance color-scheme: 1 dark, 2
+    light), as a desktop's portal does; tao 0.37 listens for it on the
+    session bus. Sent on the browser's own session bus (dbus-run-session's,
+    read from the browser's environment). Returns the time just before,
+    or None if it couldn't be sent."""
+    pid = CURRENT.get("proc") and browser_pid(CURRENT["proc"].pid)
+    try:
+        env = dict(kv.split("=", 1) for kv in open(f"/proc/{pid}/environ").read().split("\0") if "=" in kv)
+    except (OSError, TypeError):
+        return None
+    bus = env.get("DBUS_SESSION_BUS_ADDRESS")
+    if not bus:
+        return None
+    t = time.time()
+    done = subprocess.run(["dbus-send", "--session", "--type=signal", "/org/freedesktop/portal/desktop",
+                           "org.freedesktop.portal.Settings.SettingChanged", "string:org.freedesktop.appearance",
+                           "string:color-scheme", f"variant:uint32:{scheme}"],
+                          env={"DBUS_SESSION_BUS_ADDRESS": bus, "PATH": "/usr/bin:/bin"}, capture_output=True)
+    return t if done.returncode == 0 else None
+
+
+def scenario_appearance():
+    """M6 T34: the Appearance setting (light, dark, or the system's, the
+    default), on Linux, where the system's (Xvfb's GTK, no desktop portal
+    answering) is light unless GTK's settings.ini says dark. Rows from a
+    file: e2 (e1, a page with no colour scheme of its own; e3, a page with
+    a dark scheme of its own).
+
+    1. No settings.toml: the appearance is the system's, logged at launch
+       light; every page of ours read (the bar, the pane, the downloads
+       panel, the popup, the Settings window, the empty view's launcher)
+       is told light, and the launcher's ground and the Settings window's
+       are drawn in the light scheme's grey; the window shows "system".
+    2. Dark, chosen in the window: applied live, logged dark; each of our
+       pages told dark, the launcher's ground and the Settings window's
+       now the dark scheme's grey on screen, with no restart; saved.
+    3. e2 selected, while dark: the page with a dark scheme of its own
+       shows it (web pages see the browser's preference); the one with
+       none stays white (nothing forced dark).
+    4. Straight from Dark to the system's: light (the system's, not the
+       last choice), saved as "system".
+    5. The system turning dark while the browser runs (the desktop
+       portal's signal, emulated): the system's follows it, dark, on
+       screen. Light chosen then holds when the system says dark again;
+       the system's chosen after is dark (the system's as it is now, not
+       as it was at launch). Dark chosen holds when the system turns
+       light. No web page loads again for any of it.
+    6. A relaunch with Dark: applied at launch, before our pages draw;
+       the window shows "dark". The first pixel of the launcher's ground,
+       read as the window shows with no wait, is printed, not checked: it
+       is GTK's light window ground in every run, a dark system's too.
+    7. A launch whose system is dark (GTK's settings.ini,
+       gtk-application-prefer-dark-theme=1) and no settings.toml: the
+       system's gives dark; Light, then the system's, gives dark again.
+
+    Fails on the code before T34: there is no appearance message (the
+    step is dropped) and nothing turns dark. Fails on the code before the
+    review's fix: the system's change overrides Dark, and the system's
+    chosen after it gives the launch's light."""
+    reset_server_log()
+    label = "appearance"
+    data = WORK / f"appearance-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", APPEARANCE_PLAIN, "page"), ("e3", APPEARANCE_OWN, "page"))])
+    launcher = {d: scheme_colour("launcher/launcher.html", "--bg", d) for d in (False, True)}
+    settings_bg = {d: scheme_colour("chrome/settings.html", "--bg", d) for d in (False, True)}
+    ground = (WIN_W - 8, WIN_H - 8)  # the empty view's launcher, clear of its cards
+    under_lists = (6, SETTINGS_SIZE[1] - 6)  # the Settings window, under the block lists' name
+    s = {}
+
+    def told(st, what):
+        """Each of our views' `dark`, by its hook: {target: dark}, the
+        launcher's (ui-rects) as `launcher`."""
+        out = {}
+        for target in APPEARANCE_VIEWS:
+            t = st.send(target, f"{what} {target}")
+            e = logged(lambda e, target=target: e["event"] == target and e["detail"]["label"] == f"{what} {target}",
+                       f"{target} ({what})", after=t)
+            out[target] = e and e["detail"].get("dark")
+        items = ui_rects(st, f"{what} ui-rects") or []
+        out["launcher"] = sorted({i.get("dark") for i in items if i.get("view") == "launcher"}, key=str)
+        return out
+
+    def pixel(wid, point, want, what):
+        got = shows(lambda: rgb_at(wid, [point]), lambda v: near_rgb(v[0], want), what)
+        return got and got[0]
+
+    def choose(st, appearance):
+        # Sent as the page sends it; its Debug form names the variant
+        # (Appearance { appearance: Dark }), not the string step_message
+        # matches.
+        t = st.send("settings", {"type": "appearance", "appearance": appearance})
+        m = logged(lambda e: e["event"] == "settings-message"
+                   and e["detail"]["message"] == f"Appearance {{ appearance: {appearance.capitalize()} }}",
+                   f"the Settings window's {appearance} handled", after=t)
+        a = m and logged(is_event("appearance", appearance=appearance), f"{appearance} applied", after=m["t"])
+        saved = m and logged(is_event("settings-saved"), f"settings.toml written for {appearance}", after=m["t"])
+        state = m and settings_state(m["t"], lambda d: d.get("appearance") == appearance, f"the window shown {appearance}")
+        return {"t": m and m["t"], "applied": a and a["detail"], "saved": bool(saved), "state": bool(state),
+                "file": settings_file(data)}
+
+    def system_turns(scheme, what):
+        """The portal's signal, and the browser's answer (system-theme)."""
+        t = portal_scheme(scheme)
+        e = t and logged(lambda e: e["event"] == "system-theme" and e["detail"]["system_dark"] is (scheme == 1),
+                         f"the system's change taken ({what})", after=t)
+        return e and e["detail"]
+
+    def run1(st):
+        wid = window_id()
+        if not wid:
+            return
+        s["first pixel"] = rgb_at(wid, [ground])[0]  # no wait: the control for run 2's
+        if not (bar_ready() and terminal_button(st, "the empty view's launcher")):
+            return
+        t0 = time.time()
+        s["launch"] = next((e["detail"] for e in events(CURRENT["log"]) if e["event"] == "appearance"), None)
+        s["light told"] = told(st, "system")
+        s["light ground"] = pixel(wid, ground, launcher[False], "the launcher's ground light")
+        sid = settings_by_key("for the appearance")
+        if not sid:
+            return
+        s["first"] = settings_state(t0, lambda d: d.get("open") is True, "the window's first state")
+        s["light settings"] = pixel(sid, under_lists, settings_bg[False], "the Settings window's ground light")
+        # 2. Dark, live.
+        c = s["dark"] = choose(st, "dark")
+        if not c["t"]:
+            return
+        s["dark told"] = told(st, "dark")
+        s["dark ground"] = pixel(wid, ground, launcher[True], "the launcher's ground dark, live")
+        s["dark settings"] = pixel(sid, under_lists, settings_bg[True], "the Settings window's ground dark, live")
+        # 3. Web pages while dark.
+        t = time.time()
+        if not (handled(st, "pane", {"type": "select", "row": "e2"}) and logged(loaded("e1"), "e1 to load", after=t)
+                and logged(loaded("e3"), "e3 to load", after=t)):
+            return
+        a = logged(lambda e: e["event"] == "arrange" and len(arranged_pages(e["detail"])) == 2, "e2's pages arranged",
+                   after=t)
+        pages = a and arranged_pages(a["detail"])
+        if not pages:
+            return
+        mid = [(int(p[0] + p[2] / 2), int(p[1] + p[3] / 2)) for p in pages[:2]]
+        s["plain dark"] = pixel(wid, mid[0], (255, 255, 255), "the page with no scheme white, while dark")
+        s["own dark"] = pixel(wid, mid[1], (0, 0, 0), "the page with a dark scheme of its own dark")
+        s["t_live"] = time.time()
+        # 4. Straight from Dark to the system's.
+        xdo("windowfocus", "--sync", sid)
+        s["system"] = choose(st, "system")
+        s["system told"] = told(st, "system from dark")
+        s["system settings"] = pixel(sid, under_lists, settings_bg[False], "the Settings window light, the system's")
+        # 5. The system turns dark while the browser runs.
+        s["turn dark"] = system_turns(1, "dark, following")
+        s["turn dark told"] = told(st, "the system turned dark")
+        s["turn dark settings"] = pixel(sid, under_lists, settings_bg[True], "the Settings window dark, following")
+        s["turn dark own"] = pixel(wid, mid[1], (0, 0, 0), "the page with a dark scheme dark, following")
+        s["light"] = choose(st, "light")
+        s["light settings 2"] = pixel(sid, under_lists, settings_bg[False], "the Settings window light, Light chosen")
+        s["hold light"] = system_turns(1, "dark again, Light chosen")
+        s["hold light told"] = told(st, "Light held")
+        s["hold light settings"] = pixel(sid, under_lists, settings_bg[False], "the Settings window still light")
+        s["system now"] = choose(st, "system")
+        s["system now told"] = told(st, "the system's, now dark")
+        s["dark again"] = choose(st, "dark")
+        s["hold dark"] = system_turns(2, "light, Dark chosen")
+        s["hold dark told"] = told(st, "Dark held")
+        s["hold dark settings"] = pixel(sid, under_lists, settings_bg[True], "the Settings window still dark")
+        s["loads"] = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "page-load"
+                      and e["detail"].get("started") and e["t"] >= s["t_live"]]
+
+    log = steps_run(None, run1, data_dir=data)
+    ev = events(log)
+    check(f"{label}: control: no settings.toml, so no damage", not any(e["event"] == "settings-damaged" for e in ev))
+    check(f"{label}: control: the light and dark greys read from the pages' style sheets",
+          None not in (*launcher.values(), *settings_bg.values()) and launcher[False] != launcher[True],
+          (launcher, settings_bg))
+    check(f"{label}: an old file (none): the system's, applied at launch, light under Xvfb",
+          s.get("launch") == {"appearance": "system", "dark": False}, s.get("launch"))
+    check(f"{label}: ... and the window shows the system's", (s.get("first") or {}).get("appearance") == "system",
+          (s.get("first") or {}).get("appearance"))
+
+    def all_told(got, want, launcher_shown):
+        return all(got.get(t) is want for t in APPEARANCE_VIEWS) and \
+            got.get("launcher") == ([want] if launcher_shown else [])
+    # The empty view's launcher is on screen, and so read, until e2 is selected (step 3).
+    for name, want, launcher_shown, what in (
+            ("light told", False, True, "the system's at launch"), ("dark told", True, True, "Dark"),
+            ("system told", False, False, "the system's, straight from Dark"),
+            ("turn dark told", True, False, "the system's, the system turned dark"),
+            ("hold light told", False, False, "Light, the system dark again"),
+            ("system now told", True, False, "the system's again, the system dark"),
+            ("hold dark told", True, False, "Dark, the system turned light")):
+        got = s.get(name) or {}
+        check(f"{label}: {what}: each of our pages is told {'dark' if want else 'light'} "
+              f"(bar, pane, downloads, popup, Settings{', launcher' if launcher_shown else ''})",
+              all_told(got, want, launcher_shown), got)
+    check(f"{label}: light: the launcher's ground and the Settings window's drawn light",
+          near_rgb(s.get("light ground"), launcher[False]) and near_rgb(s.get("light settings"), settings_bg[False]),
+          (s.get("light ground"), s.get("light settings")))
+    d = s.get("dark") or {}
+    check(f"{label}: Dark chosen: applied and logged dark, shown in the window, and saved",
+          d.get("applied") == {"appearance": "dark", "dark": True} and d.get("state") and d.get("saved")
+          and 'appearance = "dark"' in (d.get("file") or ""), d)
+    check(f"{label}: ... live: the launcher's ground and the Settings window's drawn dark, no restart",
+          near_rgb(s.get("dark ground"), launcher[True]) and near_rgb(s.get("dark settings"), settings_bg[True]),
+          (s.get("dark ground"), s.get("dark settings")))
+    check(f"{label}: web pages, while dark: a page with a dark scheme of its own shows it",
+          near_rgb(s.get("own dark"), (0, 0, 0)), s.get("own dark"))
+    check(f"{label}: ... and one with none stays white: nothing is forced dark",
+          near_rgb(s.get("plain dark"), (255, 255, 255)), s.get("plain dark"))
+    sy = s.get("system") or {}
+    check(f"{label}: straight from Dark, the system's: light (the system's, not the last choice), drawn light, "
+          "saved as system",
+          sy.get("applied") == {"appearance": "system", "dark": False} and sy.get("saved")
+          and 'appearance = "system"' in (sy.get("file") or "") and near_rgb(s.get("system settings"), settings_bg[False]),
+          (sy, s.get("system settings")))
+    check(f"{label}: the system turning dark while the browser runs (the portal's signal): the system's follows, "
+          "dark, drawn dark, a web page's own dark scheme too",
+          s.get("turn dark") == {"system_dark": True, "appearance": "system", "dark": True}
+          and near_rgb(s.get("turn dark settings"), settings_bg[True]) and near_rgb(s.get("turn dark own"), (0, 0, 0)),
+          (s.get("turn dark"), s.get("turn dark settings"), s.get("turn dark own")))
+    li = s.get("light") or {}
+    check(f"{label}: Light chosen then: applied light, saved, drawn light",
+          li.get("applied") == {"appearance": "light", "dark": False} and li.get("saved")
+          and 'appearance = "light"' in (li.get("file") or "") and near_rgb(s.get("light settings 2"), settings_bg[False]),
+          (li, s.get("light settings 2")))
+    check(f"{label}: ... and it holds when the system says dark again: still light, drawn light",
+          s.get("hold light") == {"system_dark": True, "appearance": "light", "dark": False}
+          and near_rgb(s.get("hold light settings"), settings_bg[False]), (s.get("hold light"), s.get("hold light settings")))
+    sn = s.get("system now") or {}
+    check(f"{label}: the system's chosen after: dark, the system's as it is now, not light as at launch",
+          sn.get("applied") == {"appearance": "system", "dark": True}, sn)
+    check(f"{label}: Dark chosen holds when the system turns light: still dark, drawn dark",
+          (s.get("dark again") or {}).get("applied") == {"appearance": "dark", "dark": True}
+          and s.get("hold dark") == {"system_dark": False, "appearance": "dark", "dark": True}
+          and near_rgb(s.get("hold dark settings"), settings_bg[True]),
+          (s.get("dark again"), s.get("hold dark"), s.get("hold dark settings")))
+    check(f"{label}: no web page loaded again for any change of the choice or the system's (each applies live)",
+          s.get("loads") == [], s.get("loads"))
+
+    r = {}
+
+    def run2(st):
+        wid = window_id()
+        if not wid:
+            return
+        r["first pixel"] = rgb_at(wid, [ground])[0]  # no wait: as the window first shows
+        if not (bar_ready() and terminal_button(st, "the launcher after a relaunch")):
+            return
+        t = time.time()
+        r["launch"] = next((e["detail"] for e in events(CURRENT["log"]) if e["event"] == "appearance"), None)
+        r["ground"] = pixel(wid, ground, launcher[True], "the launcher's ground dark after a relaunch")
+        r["told"] = told(st, "relaunch")
+        r["open"] = settings_by_key("after a relaunch")
+        r["state"] = r["open"] and settings_state(t, lambda d: d.get("open") is True, "the window's state")
+
+    log = steps_run(None, run2, data_dir=data)
+    ev = events(log)
+    check(f"{label}: after a relaunch: dark, applied at launch, no damage",
+          r.get("launch") == {"appearance": "dark", "dark": True}
+          and not any(e["event"] == "settings-damaged" for e in ev), r.get("launch"))
+    check(f"{label}: ... the launcher drawn dark, each page told dark, the window showing dark",
+          near_rgb(r.get("ground"), launcher[True]) and all((r.get("told") or {}).get(t) is True for t in APPEARANCE_VIEWS)
+          and (r.get("state") or {}).get("appearance") == "dark", (r.get("ground"), r.get("told"), r.get("state")))
+    first = next((e for e in ev if e["event"] == "appearance"), None)
+    ready = next((e for e in ev if e["event"] == "chrome-message" and e["detail"]["message"] == "Ready"), None)
+    check(f"{label}: ... applied before our pages draw: logged before the bar's page says it is ready",
+          bool(first and ready) and first["t"] <= ready["t"], (first, ready and ready["t"]))
+    # Measured, not checked (the coordinator's review, item 3): the first
+    # pixel read as the window shows, with no wait, was GTK's light window
+    # ground (#f6f5f4) in every run, light, Dark and a system dark by
+    # GTK's own settings.ini (run 3) alike, and setting the appearance
+    # before the window was made didn't change it; so it isn't this
+    # setting's, and a check would fail on what it can't change.
+    print(f"     appearance: the first pixel at the launcher's ground, read with no wait: run 1 (light) "
+          f"{s.get('first pixel')}, run 2 (Dark) {r.get('first pixel')}")
+
+    q = {}
+    dark_data = WORK / f"appearance-dark-{time.time_ns()}"
+    write_rows(dark_data, [("e2", ("e1", APPEARANCE_PLAIN, "page"), None)])
+    config = WORK / f"appearance-config-{time.time_ns()}"
+    (config / "gtk-3.0").mkdir(parents=True)
+    (config / "gtk-3.0" / "settings.ini").write_text("[Settings]\ngtk-application-prefer-dark-theme=1\n")
+
+    def choose_dark_system(st, appearance):
+        t = st.send("settings", {"type": "appearance", "appearance": appearance})
+        a = logged(is_event("appearance", appearance=appearance), f"{appearance} applied (a dark system)", after=t)
+        return a and a["detail"]
+
+    def run3(st):
+        wid = window_id()
+        if not wid:
+            return
+        q["first pixel"] = rgb_at(wid, [ground])[0]  # no wait, for comparison with run 2's
+        if not (bar_ready() and terminal_button(st, "the launcher, a dark system")):
+            return
+        q["launch"] = next((e["detail"] for e in events(CURRENT["log"]) if e["event"] == "appearance"), None)
+        q["told"] = told(st, "a dark system")
+        q["ground"] = pixel(wid, ground, launcher[True], "the launcher's ground dark, a dark system")
+        q["light"] = choose_dark_system(st, "light")
+        q["light ground"] = pixel(wid, ground, launcher[False], "the launcher's ground light, Light on a dark system")
+        q["system"] = choose_dark_system(st, "system")
+        q["system ground"] = pixel(wid, ground, launcher[True], "the launcher's ground dark again, the system's")
+
+    steps_run(None, run3, data_dir=dark_data, extra={"XDG_CONFIG_HOME": str(config)})
+    print(f"     appearance: the first pixel at the launcher's ground, read with no wait, a dark system: "
+          f"{q.get('first pixel')}")
+    check(f"{label}: a dark system (settings.ini), no settings.toml: the system's is dark at launch, every page "
+          "told dark, drawn dark",
+          q.get("launch") == {"appearance": "system", "dark": True}
+          and all_told(q.get("told") or {}, True, True) and near_rgb(q.get("ground"), launcher[True]),
+          (q.get("launch"), q.get("told"), q.get("ground")))
+    check(f"{label}: ... Light there is light, drawn light",
+          q.get("light") == {"appearance": "light", "dark": False} and near_rgb(q.get("light ground"), launcher[False]),
+          (q.get("light"), q.get("light ground")))
+    check(f"{label}: ... and the system's after it is dark again (the system's, not light), drawn dark",
+          q.get("system") == {"appearance": "system", "dark": True} and near_rgb(q.get("system ground"), launcher[True]),
+          (q.get("system"), q.get("system ground")))
+
+
+def scenario_favorites():
+    """M6 T16: the favorites star, by real clicks and keys.
+
+    1. Rows from a file: e2 (e1, FAV_A#top) and e4 (e3, FAV_B). e2 selected
+       and loaded, its title known: the star is in the address field (the
+       page's markup: inside div.field, aria-label "Add to Favorites"),
+       visible, enabled, not pressed; the bar's order of controls is still
+       D171's (the star, like the notice icon, is inside the field). A real
+       click on it sends the bar's toggle-favorite; the browser stars FAV_A
+       without its fragment, writes favorites.toml (one favorite, FAV_A,
+       titled "hist fava"), and the bar shows it pressed. Ctrl+D with the
+       page holding the keyboard (clicked) is the command toggle-favorite:
+       it unstars, and again stars (the file follows).
+    2. New: the launcher (e5) is sent the list and shows it; the star is
+       greyed there. A real click on the favorite opens FAV_A in the
+       launcher's place (e5 a web page loading it), and the star there is
+       pressed. A second New (e7): a real click on its remove control takes
+       FAV_A off (favorites.toml empty, the launcher sent the empty list);
+       back on e2 the star is no longer pressed. A click on the star on e4
+       stars FAV_B.
+    3. Relaunched on the same data folder: e4 shows FAV_B starred, and a
+       New launcher lists FAV_B.
+    4. A favorites.toml written by hand with an address holding
+       credentials: the launcher lists it, and opening it is refused as a
+       typed address is (Refuse(Credentials), the error page in the
+       launcher's place), nothing loaded.
+    5. A page that takes every key (/keys?prevent=1): Ctrl+D reaches it
+       (it reports the key) and, taken, gives no command and stars
+       nothing (D166: a page has the browser's keys first but the
+       reserved ones).
+    6. A terminal: Ctrl+D reaches the shell (a `read` at its prompt ends
+       on end of input), and no command is given; the star is greyed.
+    7. The launcher's cards (M6 T17), from a hand-written list of five
+       untitled favorites (two pages on one site, two files of one name in
+       two folders, the site's root) and a titled one, with no test shell:
+       the Tab order is Terminal, then each favorite's card and its Remove
+       (the page's document order, and no tabindex anywhere in it); each
+       untitled card is named by its address and every card's and every
+       Remove's name is distinct; and Terminal's card names the shell that
+       a terminal made from it says it is ($0), "in ~".
+    8. A lane favorite (two pages) written in favorites.toml: New's launcher
+       lists it, and a real click on its card opens it in that launcher's
+       place. The lane count is unchanged, the launcher is gone, and the
+       same row shows the lane's pages in order."""
+    reset_server_log()
+    label = "favorites"
+    name, in_field = star_button()
+    check(f"{label}: the bar's page has a star in the address field, aria-label \"Add to Favorites\"",
+          name == "Add to Favorites" and in_field, (name, in_field))
+    data = WORK / f"favorites-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", FAV_A + "#top", "page"), None), ("e4", ("e3", FAV_B, "page"), None)])
+    seen = {}
+
+    def run1(st):
+        wid = window_id()
+        t = time.time()
+        if not (wid and bar_ready() and handled(st, "pane", {"type": "select", "row": "e2"})
+                and logged(loaded("e1"), "e1 to load", after=t) and logged(titled("e1", "hist fava"), "e1's title")
+                and bar_shows(FAV_A + "#top", after=t)):
+            return
+        seen["off"] = bar_raw(st, "fav off")
+        seen["order"] = bar_rects(st, "fav order")
+        star_r = ((seen.get("off") or {}).get(BAR_STAR) or {}).get("rect") or [0, 0, 1, 1]
+        star_r = [int(x) for x in star_r]
+        seen["shot off"] = fav_shot("favorites-star-off", star_r, 2)
+        t, _ = click_star(st, wid, "fav click")
+        seen["t_click"] = t
+        if t is None:
+            return
+        seen["fav on"] = logged(is_event("favorite", url=FAV_A, starred=True), "the click to star FAV_A", after=t)
+        seen["saved on"] = logged(is_event("favorites-saved"), "favorites.toml written", after=t)
+        if not starred_sent(True, "the bar told the star is on", after=t):
+            return
+        seen["on"] = shows(lambda: bar_raw(st, f"fav on {time.time_ns()}"), lambda r: star_state(r) == "on", "the star pressed")
+        seen["file on"] = read_favorites(data)
+        seen["shot on"] = fav_shot("favorites-star-on", star_r, 2)
+        # Ctrl+D with the page holding the keyboard.
+        t = time.time()
+        xdo("mousemove", "--window", wid, "600", "450", "click", "1")
+        if not logged(is_event("view-clicked", page="e1"), "the click on the page", after=t):
+            return
+        seen["t_key"] = t = time.time()
+        xdo("key", "ctrl+d")
+        seen["key off"] = logged(is_event("favorite", url=FAV_A, starred=False), "Ctrl+D to unstar", after=t)
+        if not (seen["key off"] and starred_sent(False, "the bar told the star is off", after=t)):
+            return
+        seen["file key off"] = read_favorites(data)
+        t = time.time()
+        xdo("key", "ctrl+d")
+        seen["key on"] = logged(is_event("favorite", url=FAV_A, starred=True), "Ctrl+D to star again", after=t)
+        if not (seen["key on"] and starred_sent(True, "the bar told the star is on again", after=t)):
+            return
+        seen["t_key_end"] = time.time()
+        # 2. The launcher lists it.
+        t = time.time()
+        if not (handled(st, "bar", {"type": "new"}) and made_home("e5", t, "New's launcher")):
+            return
+        seen["state"] = logged(lambda e: e["event"] == "launcher-state" and e["detail"]["entry"] == "e5",
+                               "the launcher sent the list")
+        sent = logged(lambda e: e["event"] == "address" and e["detail"]["empty"] is True, "the bar told the launcher", after=t)
+        seen["launcher star"] = sent and bar_ran(sent) and bar_raw(st, "fav launcher")
+        items = launcher_items(st, "fav list")
+        if not items:
+            return
+        r = ui_shown(items, "favorite-open-0")[0].get("rect")
+        seen["shot list"] = fav_shot("favorites-launcher-list", [int(x) for x in r], 3)
+        t = fav_click(wid, r, window_origin(wid))
+        seen["t_open"] = t
+        seen["open msg"] = logged(lambda e: e["event"] == "launcher-message" and e["detail"]["message"] == "OpenFavorite"
+                                  and e["detail"]["url"] == FAV_A, "the launcher's open-favorite", after=t)
+        seen["opened"] = logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"] and e["detail"]["entry"] == "e5"
+                                and e["detail"]["url"] == FAV_A, "FAV_A to load in e5", after=t)
+        seen["opened star"] = seen["opened"] and starred_sent(True, "the star pressed on the favorite opened", after=t)
+        # A second launcher removes it.
+        t = time.time()
+        if not (handled(st, "bar", {"type": "new"}) and made_home("e7", t, "a second launcher")):
+            return
+        items = launcher_items(st, "fav list 2")
+        if not items:
+            return
+        r = ui_shown(items, "favorite-remove-0")[0].get("rect")
+        t = fav_click(wid, r, window_origin(wid))
+        seen["t_remove"] = t
+        seen["remove msg"] = logged(lambda e: e["event"] == "launcher-message" and e["detail"]["message"] == "RemoveFavorite"
+                                    and e["detail"]["url"] == FAV_A, "the launcher's remove-favorite", after=t)
+        seen["removed saved"] = logged(is_event("favorites-saved"), "favorites.toml written again", after=t)
+        seen["removed state"] = logged(lambda e: e["event"] == "launcher-state" and e["detail"]["entry"] == "e7"
+                                       and e["detail"]["favorites"] == launcher_favorites([]),
+                                       "the launcher sent the empty list", after=t)
+        seen["file removed"] = read_favorites(data)
+        t = time.time()
+        if not (handled(st, "pane", {"type": "select", "row": "e2"}) and bar_shows(FAV_A + "#top", after=t)):
+            return
+        seen["after remove"] = bar_raw(st, "fav after remove")
+        t = time.time()
+        if not (handled(st, "pane", {"type": "select", "row": "e4"}) and logged(loaded("e3"), "e3 to load", after=t)
+                and logged(titled("e3", "hist favb"), "e3's title") and bar_shows(FAV_B, after=t)):
+            return
+        t, _ = click_star(st, wid, "fav click b")
+        seen["fav b"] = t and logged(is_event("favorite", url=FAV_B, starred=True), "the click to star FAV_B", after=t)
+        seen["saved b"] = t and logged(is_event("favorites-saved"), "favorites.toml written with FAV_B", after=t)
+        seen["t_end"] = time.time()
+
+    log = steps_run(None, run1, data_dir=data)
+    ev = events(log)
+    ok, what = bar_order(seen.get("order"))
+    check(f"{label}: the bar's order of controls is D171's, the star inside the field", ok, what)
+    check(f"{label}: on a web page the star is there, enabled and not pressed", star_state(seen.get("off")) == "off",
+          star_state(seen.get("off")))
+    field = (seen.get("off") or {}).get(BAR_FIELD, {}).get("rect")
+    star = (seen.get("off") or {}).get(BAR_STAR, {}).get("rect")
+    notice = (seen.get("off") or {}).get("button#notice", {}).get("rect")
+    check(f"{label}: the star is at the field's right, inside it, just left of the notice icon",
+          all(isinstance(x, list) and len(x) == 4 for x in (field, star, notice))
+          and field[0] + field[2] / 2 < star[0] and star[0] + star[2] <= notice[0] + 0.5 and notice[0] + notice[2] <= field[0] + field[2] + 0.5
+          and field[1] <= star[1] and star[1] + star[3] <= field[1] + field[3] + 0.5, (field, star, notice))
+    t = seen.get("t_click")
+    msgs = [e["detail"]["message"] for e in ev if e["event"] == "chrome-message" and t is not None
+            and t <= e["t"] < (seen.get("t_key") or float("inf"))]
+    check(f"{label}: a click on the star sends the bar's toggle-favorite, and only it", msgs == ["ToggleFavorite"], msgs)
+    check(f"{label}: ... which stars the page, without its fragment, and writes favorites.toml",
+          bool(seen.get("fav on")) and bool(seen.get("saved on")))
+    check(f"{label}: favorites.toml holds the page and its title as starred",
+          fav_shape(seen.get("file on")) == [("favorite", [[FAV_A, "hist fava"]])], seen.get("file on"))
+    check(f"{label}: the star then shows pressed", star_state(seen.get("on")) == "on", star_state(seen.get("on")))
+    a, b = seen.get("t_key"), seen.get("t_key_end")
+    commands = [e["detail"]["command"] for e in ev if e["event"] == "command" and a is not None and b is not None and a <= e["t"] < b]
+    check(f"{label}: Ctrl+D in the page is the command toggle-favorite, twice", commands == ["toggle-favorite"] * 2, commands)
+    check(f"{label}: ... which unstars and stars again", bool(seen.get("key off")) and bool(seen.get("key on")))
+    check(f"{label}: ... the file following (no favorite after the first)", fav_shape(seen.get("file key off")) == [],
+          seen.get("file key off"))
+    st_ = seen.get("state") or {}
+    check(f"{label}: New's launcher is sent the list",
+          (st_.get("detail") or {}).get("favorites") == launcher_favorites([(FAV_A, "hist fava", "localhost")]),
+          st_.get("detail"))
+    check(f"{label}: ... with the shell for its Terminal card, and the folder it starts in, the home folder (~)",
+          bool((st_.get("detail") or {}).get("shell")) and (st_.get("detail") or {}).get("folder") == "~", st_.get("detail"))
+    check(f"{label}: the star is greyed on the launcher, still there (D121)", star_state(seen.get("launcher star")) == "disabled",
+          star_state(seen.get("launcher star")))
+    check(f"{label}: a real click on the launcher's favorite asks to open it", bool(seen.get("open msg")))
+    check(f"{label}: ... and it opens in the launcher's place (e5 loads it)", bool(seen.get("opened")))
+    check(f"{label}: ... with the star pressed there", bool(seen.get("opened star")))
+    check(f"{label}: a real click on a launcher's remove control asks to remove it", bool(seen.get("remove msg")))
+    check(f"{label}: ... which writes favorites.toml without it and sends the launcher the empty list",
+          bool(seen.get("removed saved")) and bool(seen.get("removed state"))
+          and fav_shape(seen.get("file removed")) == [], seen.get("file removed"))
+    check(f"{label}: ... and the star on its page is no longer pressed", star_state(seen.get("after remove")) == "off",
+          star_state(seen.get("after remove")))
+    check(f"{label}: a click on the star on another page stars it", bool(seen.get("fav b")) and bool(seen.get("saved b")))
+    # The window (at 0, 0, 1200 by 800) and the bar's line, for the record.
+    for key, name in (("shot off", "favorites-star-off"), ("shot on", "favorites-star-on"), ("shot list", "favorites-launcher-list")):
+        if seen.get(key):
+            save_shot(crop(seen[key], WINDOW_AREA, f"{name}-window"), name)
+    for name in ("off", "on"):
+        if seen.get(f"shot {name}"):
+            save_shot(crop(seen[f"shot {name}"], (0, 0, 1200, 44), f"favorites-bar-{name}"), f"favorites-bar-{name}")
+
+    # 3. Relaunched.
+    seen = {}
+
+    def run2(st):
+        # The relaunch starts at the launcher (D54), so e4 is selected
+        # here and e3 loads; the star is read from a state sent from the
+        # bar's Ready on.
+        if not (window_id() and bar_ready() and handled(st, "pane", {"type": "select", "row": "e4"})
+                and logged(loaded("e3"), "e3 to load")):
+            return
+        ready = logged(lambda e: e["event"] == "chrome-message" and e["detail"]["message"] == "Ready", "the bar's Ready")
+        seen["starred"] = ready and starred_sent(True, "the bar told FAV_B is starred", after=ready["t"])
+        seen["raw"] = seen["starred"] and bar_raw(st, "fav relaunch")
+        if not handled(st, "bar", {"type": "new"}):
+            return
+        seen["state"] = logged(lambda e: e["event"] == "launcher-state", "the launcher sent the list")
+
+    steps_run(None, run2, data_dir=data)
+    check(f"{label}: after a relaunch the starred page shows its star pressed",
+          bool(seen.get("starred")) and star_state(seen.get("raw")) == "on", star_state(seen.get("raw")))
+    check(f"{label}: ... and the launcher lists it", ((seen.get("state") or {}).get("detail") or {}).get("favorites")
+          == launcher_favorites([(FAV_B, "hist favb", "localhost")]), seen.get("state"))
+
+    # 4. A favorite edited by hand to hold credentials is refused when opened.
+    data = WORK / f"favorites-cred-{time.time_ns()}"
+    data.mkdir(parents=True, exist_ok=True)
+    (data / "favorites.toml").write_text(f'version = 1\n\n[[favorite]]\nurl = "{FAV_CRED}"\ntitle = "cred"\n')
+    reset_server_log()
+    seen = {}
+
+    def run5(st):
+        wid = window_id()
+        t = time.time()
+        if not (wid and bar_ready() and handled(st, "bar", {"type": "new"}) and made_home("e1", t, "New's launcher")):
+            return
+        seen["state"] = logged(lambda e: e["event"] == "launcher-state" and e["detail"]["entry"] == "e1", "the list sent")
+        items = launcher_items(st, "fav cred")
+        if not items:
+            return
+        t = fav_click(wid, ui_shown(items, "favorite-open-0")[0].get("rect"), window_origin(wid))
+        seen["t"] = t
+        seen["msg"] = logged(lambda e: e["event"] == "launcher-message" and e["detail"]["url"] == FAV_CRED,
+                             "the launcher's open-favorite", after=t)
+        seen["refused"] = logged(lambda e: e["event"] == "navigation" and e["detail"].get("decision") == "Refuse(Credentials)",
+                                 "the address refused as typed", after=t)
+        seen["error"] = logged(is_event("error-page", entry="e1"), "the error page in the launcher's place", after=t)
+
+    log = steps_run(None, run5, data_dir=data)
+    ev = events(log)
+    t = seen.get("t")
+    check(f"{label}: a favorite edited by hand to hold credentials is read (its address can be starred)",
+          ((seen.get("state") or {}).get("detail") or {}).get("favorites") == launcher_favorites([(FAV_CRED, "cred", "public.test")]),
+          seen.get("state"))
+    check(f"{label}: ... and opening it is refused as typed (credentials), with the error page in the launcher's place",
+          bool(seen.get("msg")) and bool(seen.get("refused")) and bool(seen.get("error")))
+    loads = [e["detail"] for e in ev if e["event"] == "page-load" and t is not None and e["t"] >= t]
+    asked = [x for x in paths() if "fav-cred" in x]
+    check(f"{label}: ... nothing loads and the server is never asked", t is not None and not loads and not asked, (loads, asked))
+
+    # 5. A page that takes Ctrl+D keeps it: the page has the key first (D166).
+    data = WORK / f"favorites-taken-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", FAV_TAKES, "page"), None)])
+    reset_server_log()
+    seen = {}
+
+    def run6(st):
+        wid = window_id()
+        t = time.time()
+        if not (wid and bar_ready() and handled(st, "pane", {"type": "select", "row": "e2"})
+                and logged(loaded("e1"), "the page that takes keys to load", after=t) and bar_shows(FAV_TAKES, after=t)):
+            return
+        t = time.time()
+        xdo("mousemove", "--window", wid, "600", "450", "click", "1")
+        if not logged(is_event("view-clicked", page="e1"), "the click on the page", after=t):
+            return
+        seen["t"] = t = time.time()
+        xdo("key", "ctrl+d")
+        seen["seen"] = wait_server(lambda x: x.startswith("/key?name=FD&") and x.endswith("&k=d"), "the page to see Ctrl+D",
+                                   after=t)
+        watch_on(t, 1.0)  # the subject: no toggle comes in that span
+        seen["end"] = time.time()
+
+    log = steps_run(None, run6, data_dir=data)
+    ev = events(log)
+    a, b = seen.get("t"), seen.get("end")
+    during = [(e["event"], e["detail"]) for e in ev if a is not None and b is not None and a <= e["t"] <= b
+              and e["event"] in ("command", "favorite", "favorites-saved")]
+    check(f"{label}: a page has Ctrl+D first: it sees it", bool(seen.get("seen")))
+    check(f"{label}: ... and, taking it, keeps it: no command, nothing starred",
+          b is not None and during == [] and not (data / "favorites.toml").exists(), during)
+
+    # 6. A terminal's Ctrl+D is the shell's.
+    data = WORK / f"favorites-terminal-{time.time_ns()}"
+    data.mkdir(parents=True, exist_ok=True)
+    seen = {}
+
+    def run3(st):
+        if not (window_id() and bar_ready() and new_terminal(st, "e1")):
+            return
+        sent = logged(lambda e: e["event"] == "address" and e["detail"]["terminal"] is True, "the bar told the terminal")
+        seen["raw"] = sent and bar_ran(sent) and bar_raw(st, "fav terminal")
+        seen["start"] = time.time()
+        # The marker is printed by the command line itself, once readline
+        # has handed it over and the terminal is back in canonical mode, so
+        # the Ctrl+D after it is the read's end of input.
+        xdo("type", "--delay", "40", "echo wait-$((2+2)); read -r x; echo eof-$((1+$?))")  # --delay: input pacing, not a wait
+        xdo("key", "Return")
+        seen["ready"] = screen_until(st, lambda s: "wait-4" in s, "the read waiting")
+        xdo("key", "ctrl+d")
+        seen["eof"] = screen_until(st, lambda s: "eof-2" in s.replace("echo eof-$((1+$?))", ""), "Ctrl+D to end the read")
+        seen["end"] = time.time()
+
+    log = steps_run(None, run3, data_dir=data, extra={"MAKO_TEST_SHELL": BASH})
+    ev = events(log)
+    a, b = seen.get("start"), seen.get("end")
+    check(f"{label}: the star is greyed on a terminal", star_state(seen.get("raw")) == "disabled", star_state(seen.get("raw")))
+    check(f"{label}: Ctrl+D in a terminal reaches the shell (a read ends on end of input)",
+          "eof-2" in (seen.get("eof") or "").replace("echo eof-$((1+$?))", ""), (seen.get("eof") or "")[-200:])
+    commands = [e["detail"] for e in ev if e["event"] == "command" and a is not None and b is not None and a <= e["t"] <= b]
+    favs = [e["detail"] for e in ev if e["event"] == "favorite"]
+    check(f"{label}: ... and gives no command, stars nothing", b is not None and not commands and not favs, (commands, favs))
+    check(f"{label}: nothing was written for the terminal's run", not (data / "favorites.toml").exists())
+
+    # 7. The launcher's cards (M6 T17), with the user's own shell (no test shell).
+    data = WORK / f"favorites-cards-{time.time_ns()}"
+    data.mkdir(parents=True, exist_ok=True)
+    cards = ["https://public.test/a", "https://public.test/b?x=1", "file:///tmp/one/notes.html",
+             "file:///tmp/two/notes.html", "https://public.test/"]
+    long_title = "A favorite title long enough to cross into the next card if it is not cut"
+    (data / "favorites.toml").write_text("version = 1\n" + "".join(f'\n[[favorite]]\nurl = "{u}"\ntitle = ""\n' for u in cards)
+                                         + '\n[[favorite]]\nurl = "https://other.test/"\ntitle = "Other"\n'
+                                         + f'\n[[favorite]]\nurl = "https://long.test/"\ntitle = "{long_title}"\n')
+    seen = {}
+
+    def run4(st):
+        if not (window_id() and bar_ready() and handled(st, "bar", {"type": "new"})
+                and logged(is_event("launcher-ready", entry="e1"), "the launcher ready")):
+            return
+        items = launcher_items(st, "cards")
+        seen["items"] = [i for i in items or [] if i.get("view") == "launcher"]
+        t = press_terminal_button(st, "cards terminal")
+        if not (t and logged(is_event("terminal-ready", entry="e1"), "the terminal ready", after=t)):
+            return
+        # The shell's own name for itself ($0, "-bash" for a login shell).
+        xdo("type", "--delay", "40", "printf 'sh-%s-ell\\n' \"${0#-}\"")  # --delay: input pacing, not a wait
+        xdo("key", "Return")
+        seen["screen"] = screen_until(st, lambda s: re.search(r"sh-([A-Za-z0-9_.+/-]+)-ell", s), "the shell to name itself")
+
+    steps_run(None, run4, data_dir=data)
+    items = seen.get("items") or []
+    focusable = [i for i in items if i.get("mako") == LAUNCHER_TERMINAL or str(i.get("mako")).startswith("favorite-")]
+    want = [LAUNCHER_TERMINAL] + [f"favorite-{k}-{n}" for n in range(len(cards) + 2) for k in ("open", "remove")]
+    check(f"{label}: the launcher's Tab order is Terminal, then each favorite and its Remove, in the list's order "
+          "(document order, and no element of the page sets a tabindex)",
+          [i.get("mako") for i in focusable] == want and all(i.get("tabindex") is None for i in items)
+          and "tabindex" not in (ROOT / "assets/launcher/launcher.html").read_text(),
+          [(i.get("mako"), i.get("tabindex")) for i in focusable])
+    names = {i.get("mako"): i.get("name") for i in focusable}
+    opens = [names.get(f"favorite-open-{n}") for n in range(len(cards) + 1)]
+    removes = [names.get(f"favorite-remove-{n}") for n in range(len(cards) + 1)]
+    check(f"{label}: untitled favorites are named by their address, each card and each Remove distinctly",
+          opens[:5] == ["/a public.test", "/b?x=1 public.test", "notes.html /tmp/one", "notes.html /tmp/two",
+                        "public.test https://public.test"]
+          and opens[5] == "Other other.test" and len(set(opens)) == len(opens) and len(set(removes)) == len(removes)
+          and removes[0] == "Remove /a, public.test, from Favorites", (opens, removes))
+    detail = next((i.get("name") for i in items if i.get("mako") == "span#terminal-detail"), None)
+    m = re.search(r"sh-([A-Za-z0-9_.+/-]+)-ell", seen.get("screen") or "")
+    runs = m and Path(m.group(1)).name
+    check(f"{label}: Terminal's card names the shell a terminal made from it runs, in the home folder",
+          bool(runs) and detail == f"{runs} in ~", (detail, runs))
+    # The long title is the last card. Its face must be drawn (WebKit gives a
+    # button's absolute-only flex child width 0, then aspect-ratio height 0),
+    # and the name's right edge must stay inside that card.
+    long_i = len(cards) + 1
+    by_mako = {i.get("mako"): i for i in items}
+    face, name_el, card_el = (by_mako.get(f"card-face-{long_i}"), by_mako.get(f"card-name-{long_i}"),
+                              by_mako.get(f"favorite-open-{long_i}"))
+    face_r, name_r, card_r = (face or {}).get("rect"), (name_el or {}).get("rect"), (card_el or {}).get("rect")
+    check(f"{label}: a favorite card draws its face, and a title longer than the card stays inside it",
+          isinstance(face_r, list) and face_r[3] > 0 and isinstance(name_r, list) and isinstance(card_r, list)
+          and name_r[2] < card_r[2] and name_r[0] + name_r[2] <= card_r[0] + card_r[2] + 0.5
+          and len(long_title) > 40 and card_r[2] < 400,
+          (face_r, name_r, card_r))
+
+    # 8. A lane favorite opened from a launcher replaces that launcher.
+    data = WORK / f"favorites-lane-{time.time_ns()}"
+    data.mkdir(parents=True, exist_ok=True)
+    lane = ["http://localhost:8080/hist?n=lane1", "http://localhost:8080/hist?n=lane2"]
+    (data / "favorites.toml").write_text(
+        "version = 2\n\n[[favorite]]\n"
+        + "".join(f'\n[[favorite.page]]\nurl = "{u}"\ntitle = "lane"\n' for u in lane))
+    seen = {}
+
+    def run5(st):
+        wid = window_id()
+        t = time.time()
+        if not (wid and bar_ready() and handled(st, "bar", {"type": "new"}) and made_home("e1", t, "New's launcher")):
+            return
+        seen["before"] = logged(lambda e: e["event"] == "pane" and pane_rows(e["detail"]) == [("e2", ["e1"])]
+                                and e["detail"]["rows"][0]["pages"][0].get("kind") == "launcher",
+                                "one launcher row", after=t)
+        items = launcher_items(st, "lane favorite")
+        if not items:
+            return
+        seen["t"] = fav_click(wid, ui_shown(items, "favorite-open-0")[0].get("rect"), window_origin(wid))
+        seen["msg"] = logged(lambda e: e["event"] == "launcher-message" and e["detail"]["message"] == "OpenLane"
+                             and e["detail"]["urls"] == lane, "the launcher's open-lane", after=seen["t"])
+        seen["pane"] = logged(lambda e: e["event"] == "pane" and pane_rows(e["detail"]) == [("e2", ["e1", "e3"])]
+                              and all(p.get("kind") == "page" for p in row_pages(e["detail"]["rows"][0]))
+                              and e["detail"]["rows"][0].get("selected") is True,
+                              "the same row, the lane's two pages", after=seen["t"])
+        seen["loads"] = [logged(lambda e, p=p, u=u: e["event"] == "page-load" and not e["detail"]["started"]
+                                and e["detail"]["entry"] == p and e["detail"]["url"] == u, f"{p} to load", after=seen["t"])
+                         for p, u in (("e1", lane[0]), ("e3", lane[1]))]
+
+    steps_run(None, run5, data_dir=data)
+    saved = nav_rows(read_nav(data)) or []
+    check(f"{label}: a real click on a lane favorite from the launcher asks to open that lane", bool(seen.get("msg")))
+    check(f"{label}: ... the lane count is unchanged, the launcher is gone, and the same row shows the lane's pages",
+          bool(seen.get("before")) and bool(seen.get("pane")) and all(seen.get("loads") or [False])
+          and len(saved) == 1 and saved[0][0] == "e2"
+          and [p.get("url") for p in saved[0][1]] == lane
+          and all(p.get("kind") == "page" for p in saved[0][1]),
+          (pane_rows((seen.get("pane") or {}).get("detail")), saved))
+
+
+def fav_pane(d):
+    """A pane state's Favorites tab: (filter, [(urls, section)], [(id, name,
+    collapsed)], total). A loose favorite's section is ""."""
+    f = (d or {}).get("favorites") or {}
+    return (f.get("filter"),
+            [(it.get("urls"), it.get("section") or "") for it in f.get("items") or []],
+            [(s.get("id"), s.get("name"), s.get("collapsed") is True) for s in f.get("sections") or []],
+            f.get("total"))
+
+
+def scenario_favorites_sections():
+    """Favorites sections (version 3), by real clicks and a real drag, on
+    the Favorites tab. The same section controls as the Open tab
+    (`new-section`, the name field, the header, its ✕) and the same drag
+    as a favorite's move.
+
+    favorites.toml starts as version 3 with two loose favorites, fav1 and
+    other. Ctrl+B opens the Favorites tab.
+
+    1. "+ Section" makes a section named New Section at the top, its name
+       field shown with the keyboard. "Work" typed and Return renames it.
+    2. fav1 dragged to just under Work's header goes into Work (from below,
+       the header's middle is already above the section); dragged to just
+       above that header it is loose again; dragged onto the header, now
+       from above, it is in Work again.
+    3. A click on Work's header collapses it (fav1 stays in it, and is not
+       drawn); another opens it.
+    4. A second section, Quiet, stays empty. With Work collapsed, typing
+       fav1 in the filter shows only Work, expanded, with fav1, and hides
+       Quiet and other. Escape restores the whole list, Work collapsed.
+    5. Relaunched, the pane shows that list, and favorites.toml is version
+       3 holding Quiet, Work collapsed with fav1, and other.
+    6. The pointer on Work's header shows its ✕ (hidden until hover or
+       focus, as on Open). That ✕ deletes the section; fav1 stays, loose,
+       in the list and in the file."""
+    label = "favorites sections"
+    u = lambda n: TABS_BASE + n  # noqa: E731
+    data = WORK / f"favorites-sections-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", u("open"), "page"), None)])
+    fav1, other = u("fav1"), u("other")
+    (data / "favorites.toml").write_text(
+        f'version = 3\n\n[[item]]\nkind = "favorite"\nurl = "{fav1}"\ntitle = "hist fav1"\n\n'
+        f'[[item]]\nkind = "favorite"\nurl = "{other}"\ntitle = "hist other"\n')
+    s = {}
+
+    def secs(d, name, collapsed=None):
+        return [x for x in fav_pane(d)[2] if x[1] == name and (collapsed is None or x[2] is collapsed)]
+
+    def run1(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        click_field(wid)
+        t = time.time()
+        xdo("key", "ctrl+b")
+        s["opened"] = tab_sent("favorites", t, "the Favorites tab", lambda d: fav_pane(d)[1] == [([fav1], ""), ([other], "")]
+                               and fav_pane(d)[2] == [])
+        if not s["opened"]:
+            return
+        raw = shows(lambda: pane_raw(st, f"sec new {time.time_ns()}"),
+                    lambda r: pane_spot(r, "new-section") is not None, "+ Section drawn")
+        s["t_new"] = t = pane_click(wid, raw, "new-section")
+        if t is None:
+            return
+        s["new"] = logged(lambda e: e["event"] == "pane-message" and e["detail"]["message"] == "NewSection { list: Favorites }",
+                          "+ Section", after=t)
+        raw = shows(lambda: pane_raw(st, f"sec edit {time.time_ns()}"),
+                    lambda r: ((r or {}).get("edit e1") or {}).get("value") == "New Section"
+                    and ((r or {}).get("edit e1") or {}).get("focused") is True, "Work's name field")
+        if not raw:
+            return
+        s["edit"] = raw.get("edit e1")
+        s["t_name"] = t = time.time()
+        xdo("type", "--delay", "40", "Work")  # --delay: input pacing, not a wait
+        xdo("key", "Return")
+        s["named"] = tab_sent("favorites", t, "the section named Work", lambda d: bool(secs(d, "Work", False)))
+        if not s["named"]:
+            return
+
+        def drag(start, onto, fy, extra_y=0):
+            raw = shows(lambda: pane_raw(st, f"sec drag {time.time_ns()}"),
+                        lambda r: pane_spot(r, start) is not None and pane_spot(r, onto, fy) is not None,
+                        f"{start} and {onto} drawn")
+            a, b = pane_spot(raw, start), pane_spot(raw, onto, fy)
+            o = window_origin(wid)
+            if not (a and b and o):
+                return None
+            began = time.time()
+            pane_drag_real(o[0] + a[0], o[1] + a[1], o[0] + b[0], o[1] + b[1] + extra_y)
+            return began
+
+        # Approached from below, the header's middle is already past the
+        # short line, so the drop is above the section. Just under the
+        # header is the place the rule counts as in it (an Open row's too).
+        open1 = f"open-favorite {fav1}"
+        # A favorite's row is `favorite` and its address, the name the
+        # pane keeps (a lane's row is `row` and its id).
+        drawn, other_row = f"favorite {fav1}", f"favorite {other}"
+        s["t_in"] = t = drag(open1, "head e1", 1.0, 16)
+        s["in"] = t and tab_sent("favorites", t, "fav1 in Work", lambda d: ([fav1], "e1") in fav_pane(d)[1])
+        s["moved in"] = t and logged(is_event("favorite-moved", urls=[fav1], section="e1"), "fav1 moved into Work", after=t)
+        if not s["in"]:
+            return
+        s["t_out"] = t = drag(open1, "head e1", 0.0, -8)
+        s["out"] = t and tab_sent("favorites", t, "fav1 loose again",
+                                  lambda d: ([fav1], "") in fav_pane(d)[1] and ([fav1], "e1") not in fav_pane(d)[1])
+        s["moved out"] = t and logged(is_event("favorite-moved", urls=[fav1], section=""), "fav1 moved out", after=t)
+        if not s["out"]:
+            return
+        s["t_in2"] = t = drag(open1, "head e1", 0.5)
+        s["in2"] = t and tab_sent("favorites", t, "fav1 in Work again", lambda d: ([fav1], "e1") in fav_pane(d)[1])
+        if not s["in2"]:
+            return
+        raw = pane_raw(st, "sec head")
+        s["t_col"] = t = pane_click(wid, raw, "head e1")
+        s["collapsed"] = t and tab_sent("favorites", t, "Work collapsed", lambda d: bool(secs(d, "Work", True))
+                                        and ([fav1], "e1") in fav_pane(d)[1])
+        s["hidden"] = s["collapsed"] and shows(lambda: pane_raw(st, f"sec hidden {time.time_ns()}"),
+                                               lambda r: ((r or {}).get("head e1") or {}).get("expanded") == "false"
+                                               and ((r or {}).get(drawn) or {}).get("visible") is not True,
+                                               "Work's header collapsed, fav1 not drawn")
+        if not s["hidden"]:
+            return
+        s["t_open"] = t = pane_click(wid, s["hidden"], "head e1")
+        s["expanded"] = t and tab_sent("favorites", t, "Work open", lambda d: bool(secs(d, "Work", False)))
+        s["shown"] = s["expanded"] and shows(lambda: pane_raw(st, f"sec shown {time.time_ns()}"),
+                                             lambda r: ((r or {}).get("head e1") or {}).get("expanded") == "true"
+                                             and ((r or {}).get(drawn) or {}).get("visible") is True,
+                                             "fav1 drawn in Work")
+        if not s["shown"]:
+            return
+        s["t_quiet"] = t = pane_click(wid, s["shown"], "new-section")
+        raw = t and shows(lambda: pane_raw(st, f"sec quiet {time.time_ns()}"),
+                          lambda r: ((r or {}).get("edit e2") or {}).get("focused") is True
+                          and ((r or {}).get("edit e2") or {}).get("value") == "New Section", "Quiet's name field")
+        if not raw:
+            return
+        t = time.time()
+        xdo("type", "--delay", "40", "Quiet")  # --delay: input pacing, not a wait
+        xdo("key", "Return")
+        s["quiet"] = tab_sent("favorites", t, "Quiet named", lambda d: bool(secs(d, "Quiet", False)) and bool(secs(d, "Work", False)))
+        if not s["quiet"]:
+            return
+        raw = shows(lambda: pane_raw(st, f"sec col2 {time.time_ns()}"),
+                    lambda r: pane_spot(r, "head e1") is not None, "Work's header")
+        s["t_col2"] = t = pane_click(wid, raw, "head e1")
+        if not (t and tab_sent("favorites", t, "Work collapsed again", lambda d: bool(secs(d, "Work", True)))):
+            return
+        raw = pane_raw(st, "sec filter")
+        if pane_click(wid, raw, "input#favorites-filter") is None:
+            return
+        t = time.time()
+        xdo("type", "--delay", "40", "fav1")  # --delay: input pacing, not a wait
+        s["filtered"] = tab_sent("favorites", t, "the filter fav1",
+                                 lambda d: fav_pane(d)[0] == "fav1" and fav_pane(d)[1] == [([fav1], "e1")]
+                                 and fav_pane(d)[2] == [("e1", "Work", False)] and fav_pane(d)[3] == 2)
+        s["filter drawn"] = s["filtered"] and shows(
+            lambda: pane_raw(st, f"sec match {time.time_ns()}"),
+            lambda r: ((r or {}).get("head e1") or {}).get("expanded") == "true"
+            and ((r or {}).get(drawn) or {}).get("visible") is True
+            and ((r or {}).get("head e2") or {}).get("visible") is not True
+            and ((r or {}).get(other_row) or {}).get("visible") is not True,
+            "only Work, expanded, with fav1")
+        if not s["filter drawn"]:
+            return
+        t = time.time()
+        xdo("key", "Escape")
+        s["cleared"] = tab_sent("favorites", t, "the filter emptied",
+                                lambda d: fav_pane(d)[0] == "" and bool(secs(d, "Work", True)) and bool(secs(d, "Quiet")))
+        s["file"] = s["cleared"] and read_favorites(data)
+
+    steps_run(None, run1, data_dir=data)
+    check(f"{label}: the Favorites tab lists the two loose favorites", bool(s.get("opened")))
+    check(f"{label}: + Section sends NewSection and shows the name field, New Section, with the keyboard",
+          bool(s.get("new")) and (s.get("edit") or {}).get("value") == "New Section" and (s.get("edit") or {}).get("focused") is True,
+          s.get("edit"))
+    check(f"{label}: typing Work and Return names the section Work", bool(s.get("named")))
+    check(f"{label}: dragging fav1 onto Work puts it in Work", bool(s.get("in")) and bool(s.get("moved in")))
+    check(f"{label}: dragging it to just above Work puts it back, loose", bool(s.get("out")) and bool(s.get("moved out")))
+    check(f"{label}: dragging it onto Work again puts it in Work", bool(s.get("in2")))
+    check(f"{label}: a click on Work's header collapses it, fav1 kept and not drawn",
+          bool(s.get("collapsed")) and bool(s.get("hidden")))
+    check(f"{label}: another click opens it and draws fav1", bool(s.get("expanded")) and bool(s.get("shown")))
+    check(f"{label}: a second section is named Quiet", bool(s.get("quiet")))
+    fd = (s.get("filtered") or {}).get("detail") or {}
+    check(f"{label}: a filter shows only the section with a match, expanded, and hides the one without",
+          fav_pane(fd)[:3] == ("fav1", [([fav1], "e1")], [("e1", "Work", False)]) and bool(s.get("filter drawn")), fav_pane(fd))
+    check(f"{label}: Escape shows the whole list again, Work collapsed as it was saved", bool(s.get("cleared")))
+    want = [("section", "e2", "Quiet", False, []),
+            ("section", "e1", "Work", True, [[[fav1, "hist fav1"]]]),
+            ("favorite", [[other, "hist other"]])]
+    check(f"{label}: favorites.toml is version 3 and holds Quiet, Work collapsed with fav1, and other",
+          fav_shape(s.get("file")) == want, fav_shape(s.get("file")))
+
+    r = {}
+
+    def run2(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        r["state"] = tab_sent("favorites", None, "the Favorites tab at launch",
+                              lambda d: fav_pane(d)[2] == [("e2", "Quiet", False), ("e1", "Work", True)]
+                              and ([fav1], "e1") in fav_pane(d)[1] and ([other], "") in fav_pane(d)[1])
+        raw = r["state"] and shows(lambda: pane_raw(st, f"sec relaunch {time.time_ns()}"),
+                                   lambda raw: pane_spot(raw, "head e1") is not None, "Work's header")
+        # The ✕ is opacity 0 until the header is hovered or focused.
+        head = pane_spot(raw, "head e1", 0.3)
+        if head:
+            xdo("mousemove", "--window", wid, str(head[0]), str(head[1]))
+        raw = head and shows(lambda: pane_raw(st, f"sec x {time.time_ns()}"),
+                             lambda raw: pane_spot(raw, "delete e1") is not None, "Work's ✕")
+        r["t"] = t = raw and pane_click(wid, raw, "delete e1")
+        r["deleted"] = t and logged(lambda e: e["event"] == "pane-message" and e["detail"]["message"] == 'DeleteSection { list: Favorites, section: "e1" }',
+                                    "Work deleted", after=t)
+        r["left"] = t and tab_sent("favorites", t, "fav1 loose, Quiet kept",
+                                   lambda d: fav_pane(d)[2] == [("e2", "Quiet", False)]
+                                   and ([fav1], "") in fav_pane(d)[1] and ([fav1], "e1") not in fav_pane(d)[1])
+        r["file"] = r["left"] and logged(is_event("favorites-saved"), "favorites.toml without Work", after=t) and read_favorites(data)
+
+    steps_run(None, run2, data_dir=data)
+    check(f"{label}: relaunched, the Favorites tab shows Quiet, Work collapsed, and both favorites", bool(r.get("state")))
+    check(f"{label}: Work's ✕ deletes the section", bool(r.get("deleted")))
+    check(f"{label}: ... and its favorite stays, loose, in the list and in favorites.toml",
+          bool(r.get("left")) and fav_shape(r.get("file")) == [
+              ("section", "e2", "Quiet", False, []),
+              ("favorite", [[fav1, "hist fav1"]]),
+              ("favorite", [[other, "hist other"]])], fav_shape(r.get("file")))
+
+
+# M6 T36: the sidebar's tabs, Open, History and Favorites (the Human's
+# design of 2026-11-25). New test-log events, each from main.md:
+#   pane-focus         {tab}: Show History or Show Favorites gave the pane
+#                      the keyboard, in the tab's filter.
+#   open-lane          {items, urls}: a history item or a favorite opened as
+#                      a new lane, the addresses asked for and those kept.
+#   history-removed    {url, day, file}: a history item removed, and what
+#                      the file then did ("written", "unchanged", "failed").
+#   favorite-removed   {urls}, favorite-moved {urls, at}: the Favorites
+#                      tab's removal and drag.
+#   favorite-lane      {urls, starred}: Add Lane to / Remove Lane from
+#                      Favorites.
+# The pane's state carries `tab`, and on the History or the Favorites tab
+# its list (`history`: filter, days [{day, label, items [{url, day,
+# page}]}], more, total; `favorites`: filter, items [{urls, pages}],
+# total). pane-rects gives each element's `selected` (aria-selected),
+# `tabindex` and `role` too.
+TABS_BASE = "http://localhost:8080/hist?n="
+TAB_IDS = {"open": "button#tab-open", "history": "button#tab-history", "favorites": "button#tab-favorites"}
+
+
+def pane_raw(st, label):
+    """Sends ["pane-rects", label] and waits for its answer: the raw
+    items, by name ({name: item}), or None."""
+    t = st.send("pane-rects", label)
+    e = logged(lambda e: e["event"] == "pane-rects" and e["detail"]["label"] == label, f"the pane's elements ({label})",
+               after=t)
+    items = e and e["detail"]["items"]
+    return {i.get("mako"): i for i in items if isinstance(i, dict)} if isinstance(items, list) else None
+
+
+def pane_spot(raw, name, fy=0.5):
+    """Element `name`'s point at height fy, in the window's coordinates,
+    from a pane_raw answer; None if it isn't visible there."""
+    item = (raw or {}).get(name) or {}
+    r = item.get("rect")
+    if not (item.get("visible") is True and isinstance(r, list) and len(r) == 4):
+        return None
+    return (int(PANE_AT[0] + r[0] + r[2] / 2), int(PANE_AT[1] + r[1] + r[3] * fy))
+
+
+def pane_click(wid, raw, name):
+    """A real click on the pane's element `name`; its time, or None
+    (a failed check) if it isn't there to click."""
+    p = pane_spot(raw, name)
+    if not p:
+        check(f"the pane's {name} is there to click", False, sorted(k for k in (raw or {}) if k))
+        return None
+    t = time.time()
+    xdo("mousemove", "--window", wid, str(p[0]), str(p[1]), "click", "1")
+    return t
+
+
+def tab_state(raw):
+    """Each tab's (aria-selected, tabindex, role, focused), from a
+    pane_raw answer."""
+    return {t: ((raw or {}).get(n) or {}).get("selected") for t, n in TAB_IDS.items()}, \
+        {t: ((raw or {}).get(n) or {}).get("tabindex") for t, n in TAB_IDS.items()}, \
+        {t: ((raw or {}).get(n) or {}).get("role") for t, n in TAB_IDS.items()}, \
+        [t for t, n in TAB_IDS.items() if ((raw or {}).get(n) or {}).get("focused")]
+
+
+def tab_sent(tab, after, what, pred=lambda d: True):
+    """Waits for a pane state on `tab` that `pred` holds of."""
+    return logged(lambda e: e["event"] == "pane" and e["detail"].get("tab") == tab and pred(e["detail"]), what, after=after)
+
+
+def history_shown(d):
+    """A pane state's history items as [(url, day)], in order."""
+    return [(v["url"], v["day"]) for day in ((d.get("history") or {}).get("days") or []) for v in day["items"]]
+
+
+def favorites_shown(d):
+    """A pane state's favorites as [urls], in order."""
+    return [f["urls"] for f in ((d.get("favorites") or {}).get("items") or [])]
+
+
+def local_day(at):
+    """A Unix time's day, counted from 1970-01-01, as ui::local_day:
+    (at + offset) // 86400, offset the local zone's then.
+
+    The browser is launched with clean_env, which does not pass TZ, so
+    the zone is the system's (/etc/localtime), not a TZ the runner
+    exported. With the runner in another zone the two disagree from UTC
+    midnight until that zone's local midnight."""
+    tz = os.environ.pop("TZ", None)
+    try:
+        time.tzset()
+        off = time.localtime(int(at)).tm_gmtoff
+    finally:
+        if tz is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = tz
+        time.tzset()
+    return (int(at) + off) // 86400
+
+
+def scenario_sidebar_tabs():
+    """M6 T36: the sidebar's three tabs, by real keys and clicks.
+
+    From a file: one lane e2 (e1, hist?n=open1), a history.toml of five
+    visits on three days (alpha twice on the same day but its last; beta;
+    gamma), and a favorites.toml of version 2: fav1, the lane (lane1,
+    lane2) and fav3. The browser starts untrusted, the pane closed.
+
+    1. Ctrl+H (Show History) with the keyboard in the bar: the pane opens
+       on its History tab, the tab is a tab of a tablist, selected and in
+       the Tab order (the others not), the history's filter has the
+       keyboard, and the list is the file's, one item per address per local
+       day, newest first, the days named (Today, Yesterday): untrusted
+       doesn't hide it.
+    2. Typing "beta" filters it to beta's item; Escape empties the filter
+       and the list is whole again; "beta" again, and a real click on its
+       item opens it as a new lane (e3 in e4, selected, the Open tab
+       shown), e2 left as it was, and nothing is recorded (untrusted).
+    3. Ctrl+B (Show Favorites): the Favorites tab, its filter with the
+       keyboard, the list in the file's order. A real click on the lane
+       opens it whole, as one new lane of its two pages, in their order.
+    4. Ctrl+Shift+D (Add Lane to Favorites) on that lane takes it off (it
+       is one), and again puts it back, last.
+    5. A real drag of the lane, on the Favorites tab, to the top: the pane
+       sends move-favorite at 0, and favorites.toml holds that order. A
+       real click on the last favorite's ✕ removes it, from the file too.
+    6. Ctrl+H: the History tab with its filter as left ("beta"), which
+       Escape empties; a real click on today's alpha's ✕: it goes from the
+       list and from history.toml, the other days' alpha stays, and the file
+       is still a history the browser reads.
+    7. The tabs by the keyboard: a click on Open, then Right shows History,
+       End shows Favorites, the tab moving with the keyboard.
+    8. Relaunched: the pane opens on its Favorites tab, as it was left,
+       and lists the favorites as left.
+    9. With the history recording always and three visits, Tab from the
+       filter puts the keyboard on the second item's ✕ (beta's); a visit
+       written then (a held page let go) goes first in the list, and the
+       keyboard stays on beta's ✕, which Return then removes: items are
+       named by what they are, not their place.
+    10. A page that takes every key (/keys?prevent=1) sees Ctrl+H and
+       Ctrl+B and keeps them: no command, the pane stays closed."""
+    reset_server_log()
+    label = "sidebar tabs"
+    u = lambda n: TABS_BASE + n  # noqa: E731
+    data = WORK / f"sidebar-tabs-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", u("open1"), "page"), None)])
+    now = int(time.time())
+    visits = [("alpha", now - 2 * 86400), ("beta", now - 86400), ("alpha", now - 86400 + 60), ("gamma", now - 120),
+              ("alpha", now - 60)]
+    stamp = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))  # noqa: E731
+    (data / "history.toml").write_text("version = 1\n" + "".join(
+        f'\n[[visit]]\nurl = "{u(n)}"\ntitle = "hist {n}"\ntime = {stamp(t)}\n' for n, t in visits))
+    lane = [u("lane1"), u("lane2")]
+    (data / "favorites.toml").write_text(
+        f'version = 2\n\n[[favorite]]\nurl = "{u("fav1")}"\ntitle = "hist fav1"\n\n[[favorite]]\n'
+        f'\n[[favorite.page]]\nurl = "{lane[0]}"\ntitle = "hist lane1"\n\n[[favorite.page]]\nurl = "{lane[1]}"\ntitle = "hist lane2"\n'
+        f'\n[[favorite]]\nurl = "{u("fav3")}"\ntitle = "hist fav3"\n')
+    # The items the list should show: per local day, newest first, one per address.
+    want_items = []
+    for n, t in sorted(visits, key=lambda v: -v[1]):
+        if (u(n), local_day(t)) not in want_items:
+            want_items.append((u(n), local_day(t)))
+    s = {}
+
+    def run1(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        click_field(wid)
+        # 1. Show History.
+        s["t1"] = t = time.time()
+        xdo("key", "ctrl+h")
+        s["cmd1"] = logged(is_event("command", command="show-history"), "Ctrl+H as Show History", after=t)
+        s["focus1"] = logged(is_event("pane-focus", tab="history"), "the pane given the keyboard", after=t)
+        s["state1"] = tab_sent("history", t, "the History tab's list", lambda d: bool(history_shown(d)))
+        if not s["state1"]:
+            return
+        s["raw1"] = shows(lambda: pane_raw(st, f"tabs 1 {time.time_ns()}"),
+                          lambda r: ((r or {}).get("input#history-filter") or {}).get("focused") is True, "the filter focused")
+        # 2. The filter, then a click on beta's item.
+        t = time.time()
+        xdo("type", "--delay", "40", "beta")  # --delay: input pacing, not a wait
+        s["beta"] = tab_sent("history", t, "the list filtered to beta",
+                             lambda d: (d.get("history") or {}).get("filter") == "beta")
+        s["raw2"] = s["beta"] and pane_raw(st, "tabs 2")
+        t = time.time()
+        xdo("key", "Escape")
+        s["whole"] = tab_sent("history", t, "the filter emptied", lambda d: (d.get("history") or {}).get("filter") == "")
+        t = time.time()
+        xdo("type", "--delay", "40", "beta")  # --delay: input pacing, not a wait
+        if not tab_sent("history", t, "beta again", lambda d: (d.get("history") or {}).get("filter") == "beta"):
+            return
+        raw = pane_raw(st, "tabs 3")
+        s["t_open"] = t = pane_click(wid, raw, f"open-visit {local_day(now - 86400)} {u('beta')}")
+        if t is None:
+            return
+        s["opened"] = tab_sent("open", t, "the Open tab with beta's new lane", lambda d: any(
+            r["selected"] and [p.get("detail") for p in row_pages(r)] and r["id"] == "e4" for r in d.get("rows", [])))
+        s["beta load"] = logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"] and e["detail"]["entry"] == "e3"
+                                and e["detail"]["url"] == u("beta"), "beta to load in e3", after=t)
+        if not s["beta load"]:
+            return
+        # 3. Show Favorites, and the lane opened.
+        s["t3"] = t = time.time()
+        xdo("key", "ctrl+b")
+        s["cmd3"] = logged(is_event("command", command="show-favorites"), "Ctrl+B as Show Favorites", after=t)
+        s["state3"] = tab_sent("favorites", t, "the Favorites tab's list", lambda d: len(favorites_shown(d)) == 3)
+        s["focus3"] = logged(is_event("pane-focus", tab="favorites"), "the pane given the keyboard for favorites", after=t)
+        if not s["state3"]:
+            return
+        name = f"open-favorite {lane[0]} {lane[1]}"
+        raw = shows(lambda: pane_raw(st, f"tabs 4 {time.time_ns()}"), lambda r: pane_spot(r, name) is not None,
+                    "the lane favorite drawn")
+        s["t_lane"] = t = pane_click(wid, raw, name)
+        if t is None:
+            return
+        s["lane state"] = tab_sent("open", t, "the lane opened", lambda d: any(
+            r["selected"] and [p["id"] for p in row_pages(r)] == ["e5", "e7"] for r in d.get("rows", [])))
+        s["lane loads"] = [logged(lambda e, p=p, x=x: e["event"] == "page-load" and not e["detail"]["started"]
+                                  and e["detail"]["entry"] == p and e["detail"]["url"] == x, f"{p} to load", after=t)
+                           for p, x in (("e5", lane[0]), ("e7", lane[1]))]
+        if not all(s["lane loads"]):
+            return
+        # 4. Add Lane to Favorites, twice, the page holding the keyboard.
+        if not logged(lambda e: e["event"] == "focus" and e["detail"].get("page") == "e5", "e5 given the keyboard", after=t):
+            return
+        s["t4"] = t = time.time()
+        xdo("key", "ctrl+shift+d")
+        s["lane off"] = logged(is_event("favorite-lane", urls=lane, starred=False), "the lane taken off", after=t)
+        s["file off"] = s["lane off"] and logged(is_event("favorites-saved"), "favorites.toml written", after=t) and read_favorites(data)
+        t = time.time()
+        xdo("key", "ctrl+shift+d")
+        s["lane on"] = logged(is_event("favorite-lane", urls=lane, starred=True), "the lane put back", after=t)
+        s["file on"] = s["lane on"] and logged(is_event("favorites-saved"), "favorites.toml written again", after=t) and read_favorites(data)
+        # 5. The lane dragged to the top, and the last favorite removed.
+        t = time.time()
+        xdo("key", "ctrl+b")
+        if not tab_sent("favorites", t, "the Favorites tab again", lambda d: favorites_shown(d)[-1:] == [lane]):
+            return
+        name = f"favorite {lane[0]} {lane[1]}"
+        raw = shows(lambda: pane_raw(st, f"tabs 5 {time.time_ns()}"), lambda r: pane_spot(r, name) is not None,
+                    "the favorites drawn")
+        a, top = pane_spot(raw, name), pane_spot(raw, f"favorite {u('fav1')}", 0.0)
+        o = window_origin(wid)
+        if not (a and top and o):
+            return
+        s["t_drag"] = t = time.time()
+        pane_drag_real(o[0] + a[0], o[1] + a[1], o[0] + a[0], o[1] + top[1] - 6)
+        s["moved"] = logged(is_event("favorite-moved", urls=lane, at=0), "the lane moved to the top", after=t)
+        s["file moved"] = s["moved"] and logged(is_event("favorites-saved"), "the order written", after=t) and read_favorites(data)
+        s["state moved"] = tab_sent("favorites", t, "the list in its new order", lambda d: favorites_shown(d)[:1] == [lane])
+        raw = s["state moved"] and pane_raw(st, "tabs 6")
+        t = raw and pane_click(wid, raw, f"remove-favorite {u('fav3')}")
+        s["removed fav"] = t and logged(is_event("favorite-removed", urls=[u("fav3")]), "fav3 removed", after=t)
+        s["file removed"] = s["removed fav"] and logged(is_event("favorites-saved"), "favorites.toml without fav3", after=t) \
+            and read_favorites(data)
+        # 6. A history item removed. The History tab's filter is as it was
+        # left ("beta"), given the keyboard with its text selected; Escape
+        # empties it.
+        t = time.time()
+        xdo("key", "ctrl+h")
+        s["kept filter"] = tab_sent("history", t, "the History tab again, its filter kept",
+                                    lambda d: (d.get("history") or {}).get("filter") == "beta")
+        if not (s["kept filter"] and logged(is_event("pane-focus", tab="history"), "the filter given the keyboard", after=t)):
+            return
+        t = time.time()
+        xdo("key", "Escape")
+        if not tab_sent("history", t, "the History tab whole", lambda d: history_shown(d) == want_items):
+            return
+        raw = pane_raw(st, "tabs 7")
+        s["t_rm"] = t = pane_click(wid, raw, f"remove-visit {want_items[0][1]} {want_items[0][0]}")
+        s["removed visit"] = t and logged(is_event("history-removed", url=u("alpha"), day=want_items[0][1], file="written"),
+                                          "today's alpha removed", after=t)
+        s["state rm"] = t and tab_sent("history", t, "the list without it", lambda d: history_shown(d) == want_items[1:])
+        s["hist file"] = (data / "history.toml").read_text() if (data / "history.toml").exists() else None
+        # 7. The tabs by the keyboard.
+        raw = pane_raw(st, "tabs 8")
+        t = pane_click(wid, raw, TAB_IDS["open"])
+        s["kb open"] = t and logged(lambda e: e["event"] == "pane-message" and e["detail"]["message"] == "ShowTab { tab: Open }",
+                                    "a click on Open", after=t)
+        if not s["kb open"]:
+            return
+        s["open rows"] = pane_raw(st, "tabs open rows")
+        t = time.time()
+        xdo("key", "Right")
+        s["kb right"] = logged(lambda e: e["event"] == "pane-message" and e["detail"]["message"] == "ShowTab { tab: History }",
+                               "Right to History", after=t)
+        s["raw right"] = s["kb right"] and pane_raw(st, "tabs 9")
+        t = time.time()
+        xdo("key", "End")
+        s["kb end"] = logged(lambda e: e["event"] == "pane-message" and e["detail"]["message"] == "ShowTab { tab: Favorites }",
+                             "End to Favorites", after=t)
+        s["raw end"] = s["kb end"] and tab_sent("favorites", t, "the Favorites tab by End") and pane_raw(st, "tabs 10")
+        s["end"] = time.time()
+
+    log = steps_run(None, run1, data_dir=data)
+    ev = events(log)
+    selected, tabindex, role, focused = tab_state(s.get("raw1"))
+    check(f"{label}: Ctrl+H is Show History (command show-history)", bool(s.get("cmd1")))
+    check(f"{label}: ... which opens the pane on its History tab and gives the pane the keyboard",
+          bool(s.get("state1")) and bool(s.get("focus1"))
+          and any(e["event"] == "arrange" and e["detail"]["pane"] is True and e["t"] >= (s.get("t1") or 0) for e in ev))
+    check(f"{label}: the tabs are a tablist's tabs, History selected and alone in the Tab order",
+          selected == {"open": "false", "history": "true", "favorites": "false"}
+          and tabindex == {"open": "-1", "history": "0", "favorites": "-1"} and set(role.values()) == {"tab"}
+          and ((s.get("raw1") or {}).get("div#tabs") or {}).get("role") == "tablist", (selected, tabindex, role))
+    check(f"{label}: ... its filter has the keyboard, its panel shown and the lanes' hidden",
+          ((s.get("raw1") or {}).get("input#history-filter") or {}).get("focused") is True
+          and ((s.get("raw1") or {}).get("div#history") or {}).get("visible") is True
+          and ((s.get("raw1") or {}).get("nav#list") or {}).get("visible") is False)
+    d1 = (s.get("state1") or {}).get("detail") or {}
+    check(f"{label}: the list is the file's, one item per address per local day, newest first (untrusted: shown all the same)",
+          history_shown(d1) == want_items and d1.get("history", {}).get("total") == len(want_items), (history_shown(d1), want_items))
+    labels = [d["label"] for d in (d1.get("history") or {}).get("days", [])]
+    today = local_day(now)
+    want_labels = ["Today" if dd == today else "Yesterday" if dd == today - 1 else None for dd in sorted({d for _, d in want_items}, reverse=True)]
+    check(f"{label}: ... its days headed Today and Yesterday, and the day before by its date",
+          labels[:2] == want_labels[:2] and len(labels) == 3 and labels[2] not in ("Today", "Yesterday"), labels)
+    check(f"{label}: ... drawn: one row per item", len([k for k in (s.get("raw1") or {}) if str(k).startswith("visit ")]) == len(want_items))
+    bd = (s.get("beta") or {}).get("detail") or {}
+    check(f"{label}: typing in the filter sends it, and the list is beta's item alone",
+          history_shown(bd) == [(u("beta"), local_day(now - 86400))]
+          and [k for k in (s.get("raw2") or {}) if str(k).startswith("visit ")] == [f"visit {local_day(now - 86400)} {u('beta')}"],
+          history_shown(bd))
+    check(f"{label}: Escape empties the filter and the list is whole again",
+          history_shown((s.get("whole") or {}).get("detail") or {}) == want_items)
+    t = s.get("t_open")
+    msgs = [e["detail"]["message"] for e in ev if e["event"] == "pane-message" and t and t <= e["t"] < (s.get("t3") or 1e18)]
+    check(f"{label}: a real click on the item sends open-history for its address", bool(msgs) and msgs[0] == f'OpenHistory {{ url: "{u("beta")}" }}', msgs)
+    od = (s.get("opened") or {}).get("detail") or {}
+    rows = [(r["id"], [p["id"] for p in row_pages(r)], r["selected"]) for r in od.get("rows", [])]
+    check(f"{label}: ... it opens as a new lane, selected, the Open tab shown, the lane that was there kept",
+          rows == [("e2", ["e1"], False), ("e4", ["e3"], True)] and bool(s.get("beta load")), rows)
+    visited = [e["detail"] for e in ev if e["event"] == "history-visit"]
+    check(f"{label}: ... and, untrusted, nothing is recorded", visited == [], visited)
+    check(f"{label}: Ctrl+B is Show Favorites, its filter given the keyboard",
+          bool(s.get("cmd3")) and bool(s.get("focus3")))
+    check(f"{label}: ... the list in the file's order, the lane one favorite of two pages",
+          favorites_shown((s.get("state3") or {}).get("detail") or {}) == [[u("fav1")], lane, [u("fav3")]])
+    ld = (s.get("lane state") or {}).get("detail") or {}
+    lrows = [(r["id"], [p["id"] for p in row_pages(r)]) for r in ld.get("rows", [])]
+    check(f"{label}: a real click on the lane favorite opens it whole as one new lane, its pages in order",
+          lrows[-1:] == [("e6", ["e5", "e7"])] and len(lrows) == 3 and all(s.get("lane loads") or [False]), lrows)
+    fo, fn = s.get("file off") or {}, s.get("file on") or {}
+    check(f"{label}: Ctrl+Shift+D on that lane takes it off the favorites, and again puts it back, last",
+          bool(s.get("lane off")) and fav_urls(fo) == [[u("fav1")], [u("fav3")]]
+          and bool(s.get("lane on")) and fav_urls(fn) == [[u("fav1")], [u("fav3")], lane],
+          (fav_urls(fo), fav_urls(fn)))
+    t = s.get("t_drag")
+    moves = [e["detail"]["message"] for e in ev if e["event"] == "pane-message" and t and e["t"] >= t
+             and e["detail"]["message"].startswith("MoveFavorite")]
+    check(f"{label}: a real drag of the lane to the top sends move-favorite at 0, once",
+          len(moves) == 1 and "at: 0" in moves[0] and bool(s.get("moved")), moves)
+    check(f"{label}: ... and favorites.toml holds the new order", fav_urls(s.get("file moved")) == [lane, [u("fav1")], [u("fav3")]],
+          fav_urls(s.get("file moved")))
+    check(f"{label}: a real click on a favorite's ✕ removes it, from the file too",
+          bool(s.get("removed fav")) and fav_urls(s.get("file removed")) == [lane, [u("fav1")]], fav_urls(s.get("file removed")))
+    check(f"{label}: the History tab's filter is kept while the browser runs (shown again with its text)", bool(s.get("kept filter")))
+    hist = s.get("hist file") or ""
+    check(f"{label}: a real click on a history item's ✕ removes it, from the list and the file",
+          bool(s.get("removed visit")) and bool(s.get("state rm")) and hist.count("[[visit]]") == 4
+          and hist.startswith("version = 1\n"), hist)
+    try:
+        import tomllib
+        kept = [(v["url"], v["time"]) for v in tomllib.loads(hist).get("visit", [])]
+    except Exception as e:  # noqa: BLE001
+        kept = str(e)
+    check(f"{label}: ... the other days' visits to it kept, the file a history the browser reads",
+          isinstance(kept, list) and [x for x, _ in kept] == [u("alpha"), u("beta"), u("alpha"), u("gamma")], kept)
+    first = ((s.get("open rows") or {}).get("row e2") or {}).get("rect")
+    x, y = pane_entry(0)
+    check(f"{label}: the Open tab's first row, drawn under the tabs, holds pane_entry(0), the point other scenarios click",
+          isinstance(first, list) and first[1] + PANE_AT[1] < y < first[1] + first[3] + PANE_AT[1]
+          and first[0] < x < first[0] + first[2], (first, (x, y)))
+    sel_r, _, _, foc_r = tab_state(s.get("raw right"))
+    sel_e, _, _, foc_e = tab_state(s.get("raw end"))
+    check(f"{label}: Right on the Open tab shows History, the keyboard moving with it",
+          bool(s.get("kb right")) and sel_r.get("history") == "true" and foc_r == ["history"], (sel_r, foc_r))
+    check(f"{label}: End shows Favorites, the keyboard moving with it",
+          bool(s.get("kb end")) and sel_e.get("favorites") == "true" and foc_e == ["favorites"], (sel_e, foc_e))
+    nav = read_nav(data) or {}
+    check(f"{label}: navigator.toml keeps the tab shown, and the pane open", nav.get("tab") == "favorites" and nav.get("pane") is True,
+          {k: nav.get(k) for k in ("version", "pane", "tab")})
+
+    # 8. Relaunched: the tab as it was left.
+    r = {}
+
+    def run2(st):
+        if not (window_id() and bar_ready()):
+            return
+        r["state"] = tab_sent("favorites", None, "the Favorites tab at launch", lambda d: bool(favorites_shown(d)))
+        r["raw"] = r["state"] and pane_raw(st, "tabs relaunch")
+
+    steps_run(None, run2, data_dir=data)
+    sel, _, _, _ = tab_state(r.get("raw"))
+    check(f"{label}: after a relaunch the pane shows the Favorites tab, as left, with the favorites as left",
+          sel.get("favorites") == "true" and favorites_shown((r.get("state") or {}).get("detail") or {}) == [lane, [u("fav1")]]
+          and ((r.get("raw") or {}).get("div#favorites") or {}).get("visible") is True, sel)
+
+    # 9. The keyboard's focus stays on its item while a visit written
+    # moves the list down (the review of 2a1d481): the history records
+    # always (Trust's history fixed looser, so the run can stay untrusted
+    # and no flip moves the keyboard), and e1's page is held by the server
+    # until the ✕ has the keyboard.
+    data = WORK / f"sidebar-tabs-focus-{time.time_ns()}"
+    gate = f"t36-{time.time_ns()}"
+    held = f"http://localhost:8080/held-page?gate={gate}&tag=t36"
+    write_rows(data, [("e2", ("e1", held, "page"), None)])
+    write_trust_settings(data, history="always-looser")
+    now = int(time.time())
+    (data / "history.toml").write_text("version = 1\n" + "".join(
+        f'\n[[visit]]\nurl = "{u(n)}"\ntitle = "hist {n}"\ntime = {stamp(now - k)}\n'
+        for n, k in (("alpha", 300), ("beta", 200), ("gamma", 100))))
+    beta = f"remove-visit {local_day(now - 200)} {u('beta')}"
+    f = {}
+
+    def run3(st):
+        wid = window_id()
+        if not (wid and bar_ready() and handled(st, "pane", {"type": "select", "row": "e2"})
+                and wait_server(lambda x: x == "/held-page-answered?tag=t36", "the held page answered")):
+            return
+        click_field(wid)
+        t = time.time()
+        xdo("key", "ctrl+h")
+        if not (tab_sent("history", t, "the History tab", lambda d: len(history_shown(d)) == 3)
+                and logged(is_event("pane-focus", tab="history"), "the filter given the keyboard", after=t)):
+            return
+        for _ in range(4):
+            xdo("key", "Tab")
+        focused = lambda r: [k for k, i in (r or {}).items() if i.get("focused")]  # noqa: E731
+        f["before"] = focused(shows(lambda: pane_raw(st, f"focus 1 {time.time_ns()}"), lambda r: focused(r) == [beta],
+                                    "beta's ✕ given the keyboard by Tab"))
+        t = time.time()
+        direct_get(f"http://127.0.0.1:8080/release/{gate}")
+        f["visit"] = logged(lambda e: e["event"] == "history-visit" and e["detail"]["url"] == held, "the held page's visit", after=t)
+        f["state"] = f["visit"] and tab_sent("history", t, "the list with the visit first",
+                                             lambda d: (history_shown(d) or [("", 0)])[0][0] == held)
+        if not f["state"]:
+            return
+        f["after"] = focused(shows(lambda: pane_raw(st, f"focus 2 {time.time_ns()}"),
+                                   lambda r: any(str(k).startswith(f"visit {local_day(now)} {held}") for k in (r or {})),
+                                   "the visit drawn"))
+        t = time.time()
+        xdo("key", "Return")
+        f["removed"] = logged(lambda e: e["event"] == "history-removed", "Return on the ✕", after=t)
+
+    steps_run(None, run3, data_dir=data)
+    check(f"{label}: Tab from the filter reaches the second item's ✕ (beta's)", f.get("before") == [beta], f.get("before"))
+    check(f"{label}: a visit written while the list is shown puts it first", bool(f.get("state")))
+    check(f"{label}: ... and the keyboard stays on beta's ✕, its place in the list moved", f.get("after") == [beta], f.get("after"))
+    rm = (f.get("removed") or {}).get("detail") or {}
+    check(f"{label}: ... so Return removes beta, not what is now in its old place",
+          rm.get("url") == u("beta") and rm.get("day") == local_day(now - 200) and rm.get("file") == "written", rm)
+
+    # 10. On Linux a page that takes Ctrl+H and Ctrl+B keeps them (D166:
+    # a page has the browser's keys first, but the reserved ones).
+    data = WORK / f"sidebar-tabs-taken-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", FAV_TAKES, "page"), None)])
+    reset_server_log()
+    k = {}
+
+    def run4(st):
+        wid = window_id()
+        t = time.time()
+        if not (wid and bar_ready() and handled(st, "pane", {"type": "select", "row": "e2"})
+                and logged(loaded("e1"), "the page that takes keys to load", after=t) and bar_shows(FAV_TAKES, after=t)):
+            return
+        t = time.time()
+        xdo("mousemove", "--window", wid, "600", "450", "click", "1")
+        if not logged(is_event("view-clicked", page="e1"), "the click on the page", after=t):
+            return
+        k["t"] = t = time.time()
+        xdo("key", "ctrl+h")
+        k["h"] = wait_server(lambda x: x.startswith("/key?name=FD&") and x.endswith("&k=h"), "the page to see Ctrl+H", after=t)
+        xdo("key", "ctrl+b")
+        k["b"] = wait_server(lambda x: x.startswith("/key?name=FD&") and x.endswith("&k=b"), "the page to see Ctrl+B", after=t)
+        watch_on(time.time(), 1.0)  # the subject: no command comes in that span
+        k["end"] = time.time()
+
+    log = steps_run(None, run4, data_dir=data)
+    ev = events(log)
+    a, b = k.get("t"), k.get("end")
+    during = [(e["event"], e["detail"]) for e in ev if a and b and a <= e["t"] <= b and e["event"] in ("command", "pane-focus")]
+    opened = [e["detail"]["pane"] for e in ev if a and b and a <= e["t"] <= b and e["event"] == "arrange"]
+    check(f"{label}: a page that takes Ctrl+H and Ctrl+B sees them", bool(k.get("h")) and bool(k.get("b")))
+    check(f"{label}: ... and keeps them: no command, the pane not opened", b is not None and during == [] and True not in opened,
+          (during, opened))
+
+
+def scenario_history_clear():
+    """The History tab's Clear (M6 T40), by real clicks, on Linux.
+
+    history.toml holds two visits. Ctrl+H opens History. Typing a filter
+    that matches one leaves Clear History enabled (the history is not
+    empty). Clear, then Open, puts the question away. Clear, then Escape,
+    and Clear, then Cancel, leave the list and the file, and the keyboard
+    is back on Clear History. The question gives the keyboard to Cancel.
+    Clear, then Clear, empties the list, removes history.toml, greys the
+    button and leaves the keyboard on the filter; a second press asks
+    nothing. The bar's last button stays ☰ (the gear is hidden)."""
+    label = "history clear"
+    u = lambda n: TABS_BASE + n  # noqa: E731
+    data = WORK / f"history-clear-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", u("open"), "page"), None)])
+    now = int(time.time())
+    stamp = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))  # noqa: E731
+    (data / "history.toml").write_text(
+        "version = 1\n"
+        + f'\n[[visit]]\nurl = "{u("one")}"\ntitle = "hist one"\ntime = {stamp(now - 60)}\n'
+        + f'\n[[visit]]\nurl = "{u("two")}"\ntitle = "hist two"\ntime = {stamp(now - 120)}\n')
+    s = {}
+
+    def run(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        click_field(wid)
+        s["t0"] = t = time.time()
+        xdo("key", "ctrl+h")
+        s["state"] = tab_sent("history", t, "the History tab", lambda d: len(history_shown(d)) == 2)
+        if not (s["state"] and logged(is_event("pane-focus", tab="history"), "the filter given the keyboard", after=t)):
+            return
+        t = time.time()
+        xdo("type", "--delay", "40", "one")  # --delay: input pacing, not a wait
+        s["filtered"] = tab_sent("history", t, "the list filtered to one",
+                                 lambda d: (d.get("history") or {}).get("filter") == "one"
+                                 and (d.get("history") or {}).get("total") == 2
+                                 and len(history_shown(d)) == 1)
+        if not s["filtered"]:
+            return
+        raw = pane_raw(st, "clear 1")
+        s["enabled"] = ((raw or {}).get("clear-history") or {}).get("disabled") is False
+        s["t_ask"] = t = pane_click(wid, raw, "clear-history")
+        if t is None:
+            return
+        s["ask"] = shows(lambda: pane_raw(st, f"clear ask {time.time_ns()}"),
+                         lambda r: ((r or {}).get("clear-ask") or {}).get("visible") is True
+                         and ((r or {}).get("clear-ask") or {}).get("text") == "Clear all history?"
+                         and ((r or {}).get("clear-history") or {}).get("visible") is not True
+                         and ((r or {}).get("clear-history-yes") or {}).get("text") == "Clear"
+                         and ((r or {}).get("clear-history-no") or {}).get("text") == "Cancel",
+                         "the foot asks")
+        raw = s["ask"]
+        s["t_open"] = t = pane_click(wid, raw, TAB_IDS["open"])
+        s["away"] = t and tab_sent("open", t, "the Open tab") and shows(
+            lambda: pane_raw(st, f"clear away {time.time_ns()}"),
+            lambda r: ((r or {}).get("clear-ask") or {}).get("visible") is not True
+            and ((r or {}).get("new-section") or {}).get("visible") is True, "the question gone on Open")
+        if not s["away"]:
+            return
+        raw = s["away"]
+        t = pane_click(wid, raw, TAB_IDS["history"])
+        s["back"] = t and tab_sent("history", t, "History again",
+                                   lambda d: (d.get("history") or {}).get("filter") == "one" and len(history_shown(d)) == 1)
+        raw = s["back"] and shows(lambda: pane_raw(st, f"clear back {time.time_ns()}"),
+                                  lambda r: ((r or {}).get("clear-ask") or {}).get("visible") is not True
+                                  and ((r or {}).get("clear-history") or {}).get("visible") is True, "Clear History back")
+        s["t_esc"] = t = raw and pane_click(wid, raw, "clear-history")
+        if not t:
+            return
+        if not shows(lambda: pane_raw(st, f"clear esc ask {time.time_ns()}"),
+                     lambda r: ((r or {}).get("clear-history-no") or {}).get("focused") is True, "Cancel has the keyboard"):
+            return
+        xdo("key", "Escape")
+        s["esc"] = shows(lambda: pane_raw(st, f"clear esc {time.time_ns()}"),
+                         lambda r: ((r or {}).get("clear-history") or {}).get("focused") is True
+                         and ((r or {}).get("clear-ask") or {}).get("visible") is not True, "Escape returns to Clear History")
+        raw = s["esc"]
+        t = raw and pane_click(wid, raw, "clear-history")
+        if not t:
+            return
+        raw = shows(lambda: pane_raw(st, f"clear cancel ask {time.time_ns()}"),
+                    lambda r: ((r or {}).get("clear-history-no") or {}).get("visible") is True, "Cancel is there")
+        s["t_cancel"] = t = pane_click(wid, raw, "clear-history-no")
+        s["cancel"] = t and shows(lambda: pane_raw(st, f"clear cancel {time.time_ns()}"),
+                                  lambda r: ((r or {}).get("clear-history") or {}).get("focused") is True
+                                  and ((r or {}).get("clear-ask") or {}).get("visible") is not True,
+                                  "Cancel returns to Clear History")
+        s["still"] = tab_sent("history", s["t0"], "the list still filtered",
+                              lambda d: len(history_shown(d)) == 1 and (d.get("history") or {}).get("total") == 2)
+        raw = s["cancel"]
+        s["t_yes"] = t = raw and pane_click(wid, raw, "clear-history")
+        if not t:
+            return
+        raw = shows(lambda: pane_raw(st, f"clear yes ask {time.time_ns()}"),
+                    lambda r: ((r or {}).get("clear-history-yes") or {}).get("visible") is True, "Clear is there")
+        s["t_do"] = t = pane_click(wid, raw, "clear-history-yes")
+        s["cleared"] = t and logged(is_event("cleared", what="history", ok=True), "the history cleared", after=t)
+        s["empty"] = s["cleared"] and tab_sent("history", t, "the History list empty",
+                                               lambda d: (d.get("history") or {}).get("total") == 0 and not history_shown(d))
+        s["grey"] = s["empty"] and shows(lambda: pane_raw(st, f"clear grey {time.time_ns()}"),
+                                         lambda r: ((r or {}).get("clear-history") or {}).get("disabled") is True
+                                         and ((r or {}).get("clear-history") or {}).get("visible") is True
+                                         and ((r or {}).get("clear-ask") or {}).get("visible") is not True
+                                         and ((r or {}).get("empty history-list") or {}).get("visible") is True
+                                         and ((r or {}).get("input#history-filter") or {}).get("focused") is True,
+                                         "Clear History greyed, the filter has the keyboard")
+        s["t_again"] = time.time()
+        raw = s["grey"]
+        if raw:
+            pane_click(wid, raw, "clear-history")
+        # The subject: a second press on an empty history asks nothing
+        # (clear-ask stays hidden) and sends nothing. 0.6 s from the
+        # press, the quiet 54ff932 left between a click and the next thing
+        # it watched (the divider run: 0.6 s, then a move).
+        watch_on(time.time(), 0.6)
+        s["again_ask"] = shows(lambda: pane_raw(st, f"clear again {time.time_ns()}"),
+                               lambda r: ((r or {}).get("clear-ask") or {}).get("visible") is not True
+                               and ((r or {}).get("clear-history") or {}).get("visible") is True,
+                               "a second press asks nothing")
+        s["end"] = time.time()
+        bar = our_items(st, "bar-rects", "linux menu")
+        s["bar"] = {i.get("mako"): i for i in bar} if bar else None
+
+    log = steps_run(None, run, data_dir=data)
+    ev = events(log)
+    check(f"{label}: History lists both visits, and a filter leaves Clear History enabled",
+          bool(s.get("filtered")) and s.get("enabled") is True)
+    check(f"{label}: Clear asks in the foot", bool(s.get("ask")))
+    check(f"{label}: switching to Open puts the question away", bool(s.get("away")))
+    check(f"{label}: History again shows Clear History, not the question", bool(s.get("back")))
+    check(f"{label}: Escape leaves the list and returns the keyboard to Clear History", bool(s.get("esc")))
+    check(f"{label}: Cancel leaves the list and returns the keyboard to Clear History",
+          bool(s.get("cancel")) and bool(s.get("still")))
+    hist = (data / "history.toml").read_text() if (data / "history.toml").exists() else ""
+    cleared_n = [e for e in ev if e["event"] == "cleared" and e["detail"].get("what") == "history"]
+    again = [e for e in ev if s.get("t_again") and e["t"] >= s["t_again"] and e["event"] in ("pane-message", "cleared")]
+    check(f"{label}: Clear sends clear-history once and the list is empty",
+          bool(s.get("cleared")) and bool(s.get("empty"))
+          and sum(1 for e in ev if e["event"] == "pane-message" and e["detail"].get("message") == "ClearHistory") == 1,
+          [e["detail"].get("message") for e in ev if e["event"] == "pane-message"])
+    check(f"{label}: history.toml is gone, the filter has the keyboard, and a second press asks nothing",
+          hist == "" and bool(s.get("grey")) and bool(s.get("again_ask")) and len(cleared_n) == 1 and again == [], (hist, again))
+    bar = s.get("bar") or {}
+    menu, icon, gear = bar.get("button#menu") or {}, bar.get("svg#menu-icon") or {}, bar.get("svg#menu-gear") or {}
+    check(f"{label}: Linux's last button stays ☰, named Menu",
+          menu.get("label") == "Menu" and menu.get("visible") is True and icon.get("visible") is True and gear.get("visible") is not True,
+          (menu.get("label"), icon.get("visible"), gear.get("visible")))
 
 
 SCENARIOS = {
@@ -25919,6 +32069,8 @@ SCENARIOS = {
     "downloads-panel": scenario_downloads_panel,
     "anchoring": scenario_anchoring,
     "own-anchoring": scenario_own_anchoring,
+    "anchor-vanished": scenario_anchor_vanished,
+    "anchor-overlay": scenario_anchor_overlay,
     "anchor-sim": scenario_anchor_sim,
     "reshow-click": scenario_reshow_click,
     "upload": scenario_upload,
@@ -25945,6 +32097,10 @@ SCENARIOS = {
     "notices": scenario_notices,
     "refusal-pages": scenario_refusal_pages,
     "load-failures": scenario_load_failures,
+    "untitled-after-titled": scenario_untitled_after_titled,
+    "refused-port": scenario_refused_port,
+    "blank-over-slow": scenario_blank_over_slow,
+    "blank-after-no-load": scenario_blank_after_no_load,
     "load-failure-new-row": scenario_load_failure_new_row,
     "load-failure-launcher": scenario_load_failure_launcher,
     "load-failure-reload": scenario_load_failure_reload,
@@ -25991,8 +32147,13 @@ SCENARIOS = {
     "keys-terminal": scenario_keys_terminal,
     "terminal-ready-panel": scenario_terminal_ready_panel,
     "keys-click-terminal": scenario_keys_click_terminal,
+    "keys-way-out": scenario_keys_way_out,
     "open-behind": scenario_open_behind,
     "find": scenario_find,
+    "find-field": scenario_find_field,
+    "find-late-key": scenario_find_late_key,
+    "keys-late-page": scenario_keys_late_page,
+    "keys-view-closed": scenario_keys_view_closed,
     "find-follows": scenario_find_follows,
     "zoom": scenario_zoom,
     "print": scenario_print,
@@ -26013,13 +32174,16 @@ SCENARIOS = {
     "pane-ui": scenario_pane_ui,
     "pane-ui-refresh": scenario_pane_ui_refresh,
     "pane-folders": scenario_pane_folders,
+    "pane-sections": scenario_pane_sections,
     "divider": scenario_divider,
     "rows-drops": scenario_rows_drops,
     "drop-preview": scenario_drop_preview,
+    "drag-ends": scenario_drag_ends,
     "reorder": scenario_reorder,
     "pane-drag": scenario_pane_drag,
     "rows-dividers": scenario_rows_dividers,
     "relaunch-rows": scenario_relaunch_rows,
+    "relaunch-restores": scenario_relaunch_restores,
     "old-launcher": scenario_old_launcher,
     "close-last": scenario_close_last,
     "trust-switch": scenario_trust_switch,
@@ -26033,8 +32197,18 @@ SCENARIOS = {
     "bar-drops": scenario_bar_drops,
     "new-on-bar": scenario_new_on_bar,
     "home": scenario_home,
+    "favorites": scenario_favorites,
+    "favorites-sections": scenario_favorites_sections,
+    "sidebar-tabs": scenario_sidebar_tabs,
+    "history-clear": scenario_history_clear,
     "settings": scenario_settings,
     "settings-lists": scenario_settings_lists,
+    "trust-settings": scenario_trust_settings,
+    "appearance": scenario_appearance,
+    "trust-fixed-history": scenario_trust_fixed_history,
+    "trust-fixed-site-data": scenario_trust_fixed_site_data,
+    "trust-fixed-blocking": scenario_trust_fixed_blocking,
+    "trust-during-drag": scenario_trust_during_drag,
     "settings-controls": scenario_settings_controls,
     "blocklists": scenario_blocklists,
     "blocklists-document": scenario_blocklists_document,

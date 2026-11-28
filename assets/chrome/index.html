@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <title>Navigation bar</title>
 <style>
+/* The engine's own drawing (a scroll bar, a control) in the scheme too. */
+:root { color-scheme: light dark; }
 :root {
   --bg: #f4f4f4; --line: #dcdcdc; --field: #ffffff; --field-line: #d5d5d5;
   --text: #1e1e1e; --muted: #5f5f5f; --button: #3e3e3e; --hover: #e6e6e6;
@@ -37,7 +39,7 @@ button:focus-visible, #downloads.keyboard:focus, #menu.keyboard:focus { outline:
    Never greyed out; no colour. */
 #shield .outline { fill: currentColor; }
 #shield[aria-pressed="true"] .outline { fill: none; }
-.field #display, .field #input { padding-left: 32px; padding-right: 32px; }
+.field #display, .field #input { padding-left: 32px; padding-right: 60px; }
 /* The active viewer's kind (D176), at the field's left end: a web page's
    globe, a terminal's prompt, or the launcher's empty square, dashed and
    rounded (the Human's choice: nothing chosen there yet), whichever the
@@ -54,6 +56,17 @@ button:focus-visible, #downloads.keyboard:focus, #menu.keyboard:focus { outline:
   width: 26px; height: 26px; border-radius: 6px; }
 #notice svg { width: 16px; height: 16px; }
 #notice:not(:disabled) { background: var(--notice-bg); color: var(--notice-text); }
+/* The favorites star (M6 T16), in the address field at its right, as
+   Chrome's is, just left of the notice icon: a setting of the page the
+   field shows, so inside it (the shield, which isn't, is outside). Empty
+   while the shown page isn't a favorite, filled while it is; greyed where
+   the active viewer can't be starred (a terminal, the launcher, an
+   error page, a data: or about: page), never hidden
+   (D121's rule). Greys only. */
+#star { position: absolute; right: 31px; top: 50%; transform: translateY(-50%); z-index: 1;
+  width: 26px; height: 26px; border-radius: 6px; }
+#star svg { width: 16px; height: 16px; }
+#star[aria-pressed="true"] svg { fill: currentColor; }
 #notice-panel { height: calc(100% - 44px); display: flex; justify-content: flex-end; align-items: flex-start;
   padding: 8px; border-bottom: 1px solid var(--line); }
 #notice-panel .box { display: flex; gap: 10px; align-items: flex-start; max-width: 480px; max-height: 100%; overflow-y: auto;
@@ -79,30 +92,40 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 /* The focused field's ring is a grey of the page's own in each scheme,
    not the engine's accent (no colour). */
 #input:focus { border-color: var(--focus); box-shadow: 0 0 0 2px var(--focus-ring); }
-/* Downloads (D104, D172): the bar's last control. The list it opens is a
+/* Downloads (D104, D172), right of the shield. The list it opens is a
    panel of its own, a view that drops from it over the page
    (assets/chrome/downloads.html; ui.md, downloads_panel), not part of
    this page. */
 #downloads[aria-expanded="true"] { background: var(--hover); }
-/* The ☰ menu (D180): the bar's last control on Linux, which has no menu
-   bar; the menu it opens is a view of its own over the page
-   (assets/chrome/popup.html; ui.md, popup_panel). The Mac's bar has none:
-   its menus are the menu bar's. Whether it is there is the system's
-   (menuButton), so it never comes or goes in a run. */
+/* The bar's last button: the same place on both systems, and working as
+   each system expects (the Human, 2026-11-24; ui.md, MenuButton, which
+   the bar's state gives as menuButton). On Linux it is ☰ and opens the
+   ☰ menu (D180), a view of its own over the page
+   (assets/chrome/popup.html; ui.md, popup_panel), whose Settings… opens
+   the Settings window (D198, a window of its own since the Human's
+   ruling of 2026-11-25). On the Mac, whose menus are the menu bar's, it
+   is Settings, and opens that window itself, and it shows the gear
+   (assets/chrome/icons/gear-a.svg). The inline copy below must match
+   that file. The button shows its menu open by
+   its ground, and aria-expanded says so to a screen reader; the
+   Settings window is a window, which nothing on the bar marks. */
 #menu[aria-expanded="true"] { background: var(--hover); }
 [hidden] { display: none !important; }
 </style>
 </head>
 <body>
 <!-- The bar, left to right (D171): the rows-pane button, Back, Forward,
-     Reload, Home, New, the address field, the shield, Downloads, and on
-     Linux the ☰ menu (D180). The document's
-     order is the bar's, so the keyboard reaches them in the order seen. -->
+     Reload, Home, New, the address field, the shield, Downloads, and the
+     last button, the bar's way to the settings (D198): on Linux ☰, by
+     its menu (D180), whose Settings… opens them, and on the Mac the
+     gear, which opens them directly (menuButton).
+     The document's order is the bar's, so the keyboard reaches them in
+     the order seen. -->
 <nav aria-label="Navigation bar">
   <!-- The rows pane's button (D180): a sidebar, a window outline with a
        panel down its left side (as Safari's sidebar button), not ☰, which
        is the menu's on Linux. -->
-  <button id="rows" type="button" aria-label="Rows" title="Rows" aria-expanded="false">
+  <button id="rows" type="button" aria-label="Sidebar" title="Sidebar" aria-expanded="false">
     <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
   </button>
   <button id="back" type="button" aria-label="Back" disabled>
@@ -134,21 +157,27 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     <svg id="kind-page" class="kind" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/></svg>
     <svg id="kind-launcher" class="kind" viewBox="0 0 24 24" aria-hidden="true" hidden><rect x="4" y="4" width="16" height="16" rx="4" stroke-dasharray="3 3"/></svg>
     <svg id="kind-terminal" class="kind" viewBox="0 0 24 24" aria-hidden="true" hidden><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M12 15h5"/></svg>
-    <svg id="kind-settings" class="kind" viewBox="0 0 24 24" aria-hidden="true" hidden><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg>
+    <!-- The star (M6 T16), at the field's right, before the notice icon,
+         as they are seen: the keyboard reaches it after the address. -->
+    <button id="star" type="button" aria-label="Add to Favorites" title="Add to Favorites" aria-pressed="false" disabled>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z"/></svg>
+    </button>
     <!-- Last in the field, after the address, as it is seen at the
          field's right end: the keyboard reaches it before the shield. -->
     <button id="notice" type="button" aria-label="No notice" title="No notice" aria-expanded="false" disabled>
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5v.01"/></svg>
     </button>
   </div>
-  <button id="shield" type="button" aria-label="Blocking: click to trust the web" title="Blocking: click to trust the web" aria-pressed="false">
+  <button id="shield" type="button" aria-label="Blocking: click to trust the web" aria-pressed="false">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path class="outline" d="M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6z"/></svg>
   </button>
   <button id="downloads" type="button" aria-label="Downloads" aria-expanded="false">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>
   </button>
-  <button id="menu" type="button" aria-label="Menu" title="Menu" aria-haspopup="menu" aria-expanded="false" hidden>
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14"/><path d="M5 12h14"/><path d="M5 17h14"/></svg>
+  <button id="menu" type="button" aria-label="Menu" title="Menu" aria-haspopup="menu" aria-expanded="false">
+    <svg id="menu-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14"/><path d="M5 12h14"/><path d="M5 17h14"/></svg>
+    <!-- Inline copy of assets/chrome/icons/gear-a.svg; the two must match. -->
+    <svg id="menu-gear" viewBox="0 0 24 24" aria-hidden="true" hidden><path d="M9.67 5.61L9.86 2.74A9.5 9.5 0 0 1 14.14 2.74L14.33 5.61A6.8 6.8 0 0 1 16.37 6.79L18.95 5.52A9.5 9.5 0 0 1 21.08 9.22L18.70 10.82A6.8 6.8 0 0 1 18.70 13.18L21.08 14.78A9.5 9.5 0 0 1 18.95 18.48L16.37 17.21A6.8 6.8 0 0 1 14.33 18.39L14.14 21.26A9.5 9.5 0 0 1 9.86 21.26L9.67 18.39A6.8 6.8 0 0 1 7.63 17.21L5.05 18.48A9.5 9.5 0 0 1 2.92 14.78L5.30 13.18A6.8 6.8 0 0 1 5.30 10.82L2.92 9.22A9.5 9.5 0 0 1 5.05 5.52L7.63 6.79A6.8 6.8 0 0 1 9.67 5.61Z"/><circle cx="12" cy="12" r="3"/></svg>
   </button>
 </nav>
 <div id="notice-live" role="status" aria-live="polite" data-mako-text></div>
@@ -167,9 +196,16 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   const [before, domain, after] = display.children;
   let state = { url: "", before: "", domain: "", after: "", loading: false, canGoBack: false, canGoForward: false,
     notice: "", paneOpen: false, terminal: false, folder: "", emptyPage: false, nothingShown: false, trusted: false,
-    refused: false, canReload: false, canGoHome: false, settings: false, menuButton: false };
+    // The shield's words before Rust's first state: the button's label
+    // (ui.md, shield_label: untrusted, nothing fixed). `render` copies it
+    // to the tooltip.
+    shield: $("shield").getAttribute("aria-label"),
+    refused: false, canReload: false, canGoHome: false,
+    starrable: false, starred: false, menuButton: { opens: "menu", label: "Menu", title: "Menu" } };
   // Whether the downloads panel is open (`window.mako.downloadsOpen`).
   let downloadsOpen = false;
+  // The ☰ button is expanded while its menu is open.
+  const expanded = () => $("menu").setAttribute("aria-expanded", String(popupOpen === "menu"));
   // What the popup shows, if anything (`window.mako.popupOpen`): "menu",
   // "clear-data" or "shortcuts", or null.
   let popupOpen = null;
@@ -190,14 +226,6 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
       before.textContent = "";
       domain.textContent = "Terminal";
       after.textContent = state.folder;
-      return;
-    }
-    // The settings page is the active viewer (D180): the field says so,
-    // by its icon, as for a terminal.
-    if (state.settings) {
-      before.textContent = "";
-      domain.textContent = "Settings";
-      after.textContent = "";
       return;
     }
     const hint = state.nothingShown ? NOTHING_SHOWN_HINT : "";
@@ -225,15 +253,27 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   function render() {
     fit();
     // An address typed over a terminal replaces it with a web page (D42).
-    input.placeholder = state.nothingShown ? NOTHING_SHOWN_HINT : state.terminal || state.settings ? "Type an address to open a page" : "";
+    input.placeholder = state.nothingShown ? NOTHING_SHOWN_HINT : state.terminal ? "Type an address to open a page" : "";
     // The active viewer's kind (D176): SVG elements have no `hidden`
-    // property, so the attribute itself is set. The globe otherwise: a web
-    // page, the empty view (nothingShown), and an error page (refused),
-    // whatever it is over.
-    const kind = state.terminal ? "terminal" : state.settings ? "settings" : state.emptyPage ? "launcher" : "page";
-    for (const k of ["page", "terminal", "launcher", "settings"]) $("kind-" + k).toggleAttribute("hidden", k !== kind);
+    // property, so the attribute itself is set. The launcher's for the
+    // empty view too (nothingShown, which shows the launcher, D54, so
+    // emptyPage is set with it). The globe otherwise: a web page, and an
+    // error page (refused), whatever it is over.
+    const kind = state.terminal ? "terminal" : state.emptyPage ? "launcher" : "page";
+    for (const k of ["page", "terminal", "launcher"]) $("kind-" + k).toggleAttribute("hidden", k !== kind);
     $("rows").setAttribute("aria-expanded", String(state.paneOpen));
-    $("menu").hidden = !state.menuButton;
+    // What the last button is on this system (menuButton): Linux's ☰
+    // menu, or the Mac's gear, which opens Settings, a window, not a
+    // menu (no aria-haspopup). The gear is gear-a.svg's drawing, and this
+    // inline copy must match that file.
+    const last = state.menuButton;
+    $("menu").setAttribute("aria-label", last.label);
+    $("menu").title = last.title;
+    const gear = last.opens === "settings";
+    $("menu-icon").toggleAttribute("hidden", gear);
+    $("menu-gear").toggleAttribute("hidden", !gear);
+    if (last.opens === "menu") $("menu").setAttribute("aria-haspopup", "menu");
+    else $("menu").removeAttribute("aria-haspopup");
     $("back").disabled = !state.canGoBack;
     $("forward").disabled = !state.canGoForward;
     $("home").disabled = !state.canGoHome;
@@ -250,9 +290,20 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     // The trust switch (D154): it never hides and is never greyed out.
     const shield = $("shield"), trusted = state.trusted;
     shield.setAttribute("aria-pressed", String(trusted));
-    const label = trusted ? "Trusted: click to block again" : "Blocking: click to trust the web";
-    shield.setAttribute("aria-label", label);
-    shield.title = label;
+    // Its words are Rust's (ui.md, shield_label): they say so while a
+    // member of the switch is fixed in Settings. With none yet, the
+    // button keeps the words it was given.
+    if (state.shield != null) {
+      shield.setAttribute("aria-label", state.shield);
+      shield.title = state.shield;
+    }
+    // The star (M6 T16): it says what a click will do, as the menu item does.
+    const star = $("star");
+    star.disabled = !state.starrable;
+    star.setAttribute("aria-pressed", String(state.starred));
+    const starLabel = state.starred ? "Remove from Favorites" : "Add to Favorites";
+    star.setAttribute("aria-label", starLabel);
+    star.title = starLabel;
   }
 
   function activate() {
@@ -295,7 +346,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     // whether its menu is open, and a press elsewhere in the bar closes it.
     popupOpen(open) {
       popupOpen = open;
-      $("menu").setAttribute("aria-expanded", String(open === "menu"));
+      expanded();
     },
     // The menu closed on Escape: the keyboard comes back to its button,
     // with its ring, as for the downloads panel (focusDownloads).
@@ -394,7 +445,11 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   $("rows").addEventListener("click", () => send({ type: "toggle-pane" }));
   $("downloads").addEventListener("click", () => send({ type: "toggle-downloads" }));
   $("downloads").addEventListener("blur", () => $("downloads").classList.remove("keyboard"));
-  $("menu").addEventListener("click", () => send({ type: "toggle-menu" }));
+  // On the Mac the gear is Settings: it opens the Settings window, or
+  // brings it to the front, as Settings… does. On Linux ☰ opens or
+  // closes its menu.
+  $("menu").addEventListener("click", () => send({
+    type: state.menuButton.opens === "settings" ? "open-settings" : "toggle-menu" }));
   $("menu").addEventListener("blur", () => $("menu").classList.remove("keyboard"));
   $("new").addEventListener("click", () => send({ type: "new" }));
   $("home").addEventListener("click", () => send({ type: "home" }));
@@ -403,6 +458,8 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   $("reload").addEventListener("click", () => send({ type: state.loading ? "stop" : "reload" }));
   // Names nothing: it flips the one switch (D154).
   $("shield").addEventListener("click", () => send({ type: "toggle-trust" }));
+  // Names nothing either: it stars or unstars the page the field shows.
+  $("star").addEventListener("click", () => send({ type: "toggle-favorite" }));
   display.addEventListener("click", activate);
   display.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); activate(); } });
   input.addEventListener("keydown", (e) => {

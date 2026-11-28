@@ -49,6 +49,14 @@
 //! named colours only the system's greys in `NS_GREYS` pass (an accent or
 //! a system hue is refused).
 //!
+//! The engine's own drawing that a page names no colour for (a classic
+//! scroll bar's track and thumb, a control) is drawn in the scheme the
+//! page declares, light by default whatever the system's: so each page
+//! declares its schemes, `color-scheme: light dark` on its root where it
+//! has a dark scheme, `dark` for the terminal, which is dark in both
+//! (`our_pages_declare_their_schemes`). That the engine then draws a
+//! scroll bar in greys is the platform's, and not read here.
+//!
 //! Controls: each colourful form is found in a sample, each grey form is
 //! passed, a colour in a comment is left out, and each page's style sheet
 //! and each native file's colours are read (at least as many as it names
@@ -64,6 +72,7 @@ use std::path::Path;
 const PAGES: &[(&str, usize, bool)] = &[
     ("assets/chrome/pane.html", 20, true),
     ("assets/error/error.html", 8, true),
+    ("assets/chrome/card.html", 8, true),
     ("assets/chrome/index.html", 22, true),
     ("assets/chrome/downloads.html", 10, true),
     ("assets/chrome/find.html", 12, true),
@@ -319,6 +328,49 @@ fn our_pages_name_no_colour() {
         assert!(!dark || html.contains("prefers-color-scheme: dark"), "{rel}: no dark scheme to read");
         let colourful: Vec<&String> = found.iter().filter(|(_, grey)| !grey).map(|(c, _)| c).collect();
         assert!(colourful.is_empty(), "{rel} names colours that aren't greys: {colourful:?}");
+    }
+}
+
+/// The `color-scheme` a page's style sheets declare on its root, outside
+/// any at-rule (a top-level `:root { … }` rule), comments left out; None
+/// if none does.
+fn root_scheme(html: &str) -> Option<String> {
+    let mut found = None;
+    for style in re(r"(?s)<style[^>]*>(.*?)</style>").captures_iter(html) {
+        let css = re(r"(?s)/\*.*?\*/").replace_all(&style[1], "");
+        for rule in re(r"(?m)^:root\s*\{([^{}]*)\}").captures_iter(&css) {
+            if let Some(v) = re(r"(?:^|[;\s])color-scheme\s*:\s*([^;}]*)").captures(&rule[1]) {
+                found = Some(v[1].split_whitespace().collect::<Vec<_>>().join(" "));
+            }
+        }
+    }
+    found
+}
+
+/// The bug of 0dd29a8 on a Mac in dark mode: a page that declares no
+/// scheme is light to the engine, so a classic scroll bar's track down the
+/// pane's list was drawn white while there was nothing to scroll. Each
+/// shipped page declares its schemes on its root: `light dark` where it
+/// has a dark scheme (PAGES), `dark` for a page dark in both. Fails if a
+/// page declares none, or another.
+#[test]
+fn our_pages_declare_their_schemes() {
+    // Controls: a root rule's declaration is read, one inside @media or a
+    // comment isn't.
+    assert_eq!(root_scheme("<style>\n:root { color-scheme: light  dark; }\n</style>").as_deref(), Some("light dark"));
+    assert_eq!(root_scheme("<style>\n:root { --bg: #fff; }\n</style>"), None);
+    assert_eq!(root_scheme("<style>\n@media (x) {\n  :root { color-scheme: dark; }\n}\n</style>"), None);
+    assert_eq!(root_scheme("<style>\n/* :root { color-scheme: dark; } */\n</style>"), None);
+    let shipped = shipped_pages();
+    assert!(shipped.len() >= PAGES.len(), "{shipped:?}");
+    for rel in &shipped {
+        let &(_, _, dark) = PAGES
+            .iter()
+            .find(|(p, _, _)| p == rel)
+            .unwrap_or_else(|| panic!("{rel} is shipped but has no controls in PAGES"));
+        let want = if dark { "light dark" } else { "dark" };
+        let got = root_scheme(&read(rel));
+        assert_eq!(got.as_deref(), Some(want), "{rel}: its root's color-scheme");
     }
 }
 

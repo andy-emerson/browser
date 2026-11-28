@@ -98,6 +98,8 @@ const CLOCK_READERS: &[(&str, &str)] = &[
     // M5 part 2 T6: a damaged history set aside (D168), and a visit's time.
     ("src/ui.md", "set_history_aside"),
     ("src/main.md", "visit_time"),
+    // M6 T16: a damaged favorites file set aside, named by the time.
+    ("src/ui.md", "set_favorites_aside"),
     ("src/testlog.md", "write"),
 ];
 

@@ -309,6 +309,55 @@ fn a_download_goes_to_the_folder_the_user_chose() {
 }
 ```
 
+wry numbers a name in its own folder, the system's, before the hook sees
+it: with `file.bin` to `file (19).bin` already in Downloads, it gives
+`file (20).bin`. Saved in a chosen folder, the file has the name the
+site gave, numbered there and only there (`placed`, with wry's folder
+and the chosen one given): `file.bin` in a chosen folder that has no
+`file.bin`, `file (1).bin` in one that has it. A name the site gave with
+a number of its own that wry didn't add (`notes (3).txt`, with no
+`notes.txt` in wry's folder) is kept as the site gave it. This fails if
+wry's number is carried to the chosen folder (the Mac's `file (20).bin`,
+2026-11-24).
+
+```rust
+#[test]
+fn a_name_numbered_in_the_system_folder_is_numbered_afresh_in_the_chosen_one() {
+    let mut taken = vec!["file.bin".to_string()];
+    taken.extend((1..20).map(|n| format!("file ({n}).bin")));
+    let wry = Folder::with("wry-numbered", &taken.iter().map(String::as_str).collect::<Vec<_>>());
+    let empty = Folder::with("chosen-empty", &[]);
+    let mut path = wry.0.join("file (20).bin");
+    assert!(placed(&mut path, Some(&wry.0), &empty.0));
+    assert_eq!(path, empty.0.join("file.bin"), "the site's name, unnumbered, where it is free");
+    let has = Folder::with("chosen-has", &["file.bin"]);
+    let mut path = wry.0.join("file (20).bin");
+    assert!(placed(&mut path, Some(&wry.0), &has.0));
+    assert_eq!(path, has.0.join("file (1).bin"), "numbered in the chosen folder alone");
+    let mut path = wry.0.join("notes (3).txt");
+    assert!(placed(&mut path, Some(&wry.0), &empty.0));
+    assert_eq!(path, empty.0.join("notes (3).txt"), "a number wry didn't add is the site's own");
+}
+```
+
+wry writes its number as a plain count, with no leading zero, so a name
+whose number starts with one is the site's, even with the name and the
+lower numbers all in wry's folder (`file.bin` there): `file (01).bin`
+is kept as it is. This fails if a zero-led number is taken for wry's.
+
+```rust
+#[test]
+fn a_number_with_a_leading_zero_is_the_sites_own() {
+    let wry = Folder::with("wry-zero", &["file.bin", "file (1).bin", "file (2).bin"]);
+    let empty = Folder::with("chosen-zero", &[]);
+    for name in ["file (01).bin", "file (02).bin", "file (00).bin", "file (0).bin"] {
+        let mut path = wry.0.join(name);
+        assert!(placed(&mut path, Some(&wry.0), &empty.0));
+        assert_eq!(path, empty.0.join(name), "{name}");
+    }
+}
+```
+
 ## The kept sign-ins
 
 The rule both systems share (`KeptSignIns`, R1, D167), with a stand-in

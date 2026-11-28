@@ -71,6 +71,16 @@ platform (D49). Each platform's document takes these in this order:
   `selected_text`) and the print dialog (`print`, and on the Mac
   `printing`, whether a print sheet is up); the zoom is wry's
   own (`WebView::zoom`), the same on both;
+- the **Settings window** (D198, a window of its own since the Human's
+  ruling of 2026-11-25, as Safari's): a second top-level window, of tao's,
+  holding one view that fills it (`ViewWindow`), on Linux kept over the
+  browser's window as GNOME's preferences windows are (transient for
+  it), and on macOS a window of its own, as Safari's Settings; and the
+  system's folder chooser over it (`ViewWindow::choose_folder`).
+- the **appearance** (M6 T34): light, dark or the system's, set for the
+  whole application, its windows and every view in them
+  (`set_appearance`): GTK's `gtk-application-prefer-dark-theme` on
+  Linux, the application's `NSAppearance` on macOS.
 - the **browser's keys** (D166): on Linux read by the container itself,
   ahead of the page for the keys a page may not take, and after it for
   the others, by what has GTK's focus (`on_command`, `mark_keyboard`); on
@@ -79,7 +89,9 @@ platform (D49). Each platform's document takes these in this order:
   AppKit's own items, so the standard ⌘ keys work in every view (B40),
   and the browser's commands in File, View, History and Window (D180),
   greyed where they don't apply (`show`); on Linux none: its menu is the
-  ☰ button's, drawn by the popup view (D180, `main.md`, "The popup").
+  bar's ☰ button's, drawn by the popup view (D180, `main.md`, "The
+  popup"). The Mac's ☰ button opens the Settings window instead
+  (`ui::MenuButton`).
 
 On Linux (`linux.md`) the engine is WebKitGTK; on macOS (`macos.md`) it is
 WKWebView. Windows is designed for but not built (D49): a Windows module
@@ -111,8 +123,10 @@ its `build`, `outline`, `arranging`, `add_divider`, `set_focusable`, `on_command
 `watch_icon`, `Downloads` (with its `new`,
 `cancel`, `pause` and `resume`), `download_hooks`, `CAN_PAUSE`, `is_loading`, `focus`, `has_keyboard`, `end_page_dialogs`, `fetch`, `stop`, only when the `test-hooks` feature is on `wake_at`
 and `mock_capture`, and
-`catch_termination` (with its `Termination`), `watch_wake`, and `menu_bar`
-(with its `MenuBar` and its `show`). Where a platform can't do
+`catch_termination` (with its `Termination`), `set_appearance`,
+`system_appearance_changed` and `appearance_is_dark`, `watch_wake`, `menu_bar`
+(with its `MenuBar` and its `show`), and `ViewWindow` (with its `new`,
+`build`, `window`, `show` and `choose_folder`). Where a platform can't do
 what an item asks, the item does less, and its file says so. What the
 platforms report back of full screen, `FullScreen`, is the same on both,
 so it is defined once, below, and so are `Drops` and `Carried`, what a
@@ -262,8 +276,10 @@ sent through tao's proxy. They are defined here, beside the views that send
 them, so the wrapper never names anything of `main`'s. An event from a
 page's view or shell carries its view key (under "View keys").
 
-The bar's messages are `Chrome`, the pane's `Pane`, the downloads
-panel's `Downloads` (D172), the popup's `Popup` (the ☰ menu and the
+The bar's messages are `Chrome`, the pane's `Pane` (and `PaneRefused`, a
+numbered message of its that didn't parse, by its number:
+`ui::refused_pane_seq`), the downloads
+panel's `Downloads` (D172), the Settings window's `Settings` (D198), the popup's `Popup` (the ☰ menu and the
 panels it opens, D180) and the end of its web process `PopupEnded`, the find bar's `Find` (D139), a press in the
 find bar `FindPressed`, a press in the bar `BarPressed`, a press in the pane `PaneClicked`, and what a drag from
 outside dropped on the bar is `BarDropped`: the one item the bar took
@@ -278,12 +294,14 @@ panel (D172);
 `Download`, what the engine reports of a download, by the number
 `Downloads` gave it (`ui::DownloadEvent`), which is not a view's event
 because a download outlives the page that started it;
+`Card`, a validated message from the placeholder card at a place in the
+content area (`build_card`, below), by its place;
 `Born`, sent when a page has opened a new page and its view has been built
 (`build_content_view`, below), for main to give it a row;
 `Command`, one of the browser's commands (`ui::Command`, D166), from its
 key (Linux: the container's keys, `linux.md`, "The keys") or its menu
 item (the Mac: `macos.md`, "The menu bar");
-`FolderChosen`, the system's folder chooser answered (`Container::choose_folder`,
+`FolderChosen`, the system's folder chooser answered (`ViewWindow::choose_folder`,
 for the settings' Downloads folder, D180): the folder chosen, a place
 with no local path, or a cancel (`ui::FolderChoice`);
 `Quit`, sent when the operating system asks the browser to end (a
@@ -299,7 +317,9 @@ steps"), a target and its message; a plain build has no such event.
 pub enum AppEvent {
     Chrome(ChromeMessage),
     Pane(PaneMessage, Option<u64>),
+    PaneRefused(u64),
     Downloads(DownloadsMessage),
+    Settings(SettingsMessage),
     Popup(PopupMessage),
     PopupEnded,
     Find(FindMessage),
@@ -311,6 +331,7 @@ pub enum AppEvent {
     View { key: ViewKey, event: ViewEvent },
     Divider(usize, f64),
     Download { id: u64, event: DownloadEvent },
+    Card(usize, ui::CardMessage),
     Born,
     Command(ui::Command),
     FolderChosen(ui::FolderChoice),
@@ -352,7 +373,6 @@ What a page's view or shell reports:
 
 - `Terminal`: a validated message from a terminal view's page.
 - `Launcher`: a validated message from a launcher view's page (D118).
-- `Settings`: a validated message from the settings page's view (D180).
 - `ErrorPage`: a validated message from an error page's view (D141).
 - `Dropped`: what a drag from outside dropped on a launcher (`Drops`,
   D143), unchecked, and whether it came from one of our views (D147).
@@ -372,6 +392,14 @@ What a page's view or shell reports:
   changed, including changes made without loading (`history.pushState`, a
   hash change).
 - `Title`: a page's title changed.
+- `LoadEnded`: the page's load failed after its commit (a Stop, or the
+  connection lost mid-page). macOS reports no finish for such a load
+  (wry's `PageLoadEvent::Finished` comes only from
+  `didFinishNavigation:`), so main takes this for its end (`main.md`,
+  `title_changed`); WebKitGTK reports a finish too, and the second end
+  changes nothing.
+- `TitleRead`: the page's document's own title, as `wrapper::read_title`
+  read it when main asked (`main.md`, `title_changed`).
 - `FullScreen`: a page asked for full screen, went full screen or left it,
   or its refusal ended (`FullScreen`, above).
 - `Closed`: the page closed its window (`window.close()`), which the
@@ -397,7 +425,6 @@ What a page's view or shell reports:
 pub enum ViewEvent {
     Terminal(TerminalMessage),
     Launcher(LauncherMessage),
-    Settings(SettingsMessage),
     ErrorPage(ErrorPageMessage),
     Dropped { items: Vec<String>, from_view: bool },
     Clicked,
@@ -407,6 +434,8 @@ pub enum ViewEvent {
     LoadFailed { url: String, kind: ui::Failure, message: String },
     UrlChanged,
     Title(String),
+    TitleRead(String),
+    LoadEnded,
     FullScreen(FullScreen),
     Closed,
     PtyOutput(Vec<u8>),
@@ -425,10 +454,10 @@ Every web view in the window is built here, and this is where web content
 is kept apart from the browser's trusted code (D7). Views come in two kinds:
 
 - **Trusted views** are the browser's own: the navigation bar, the rows
-  pane, the downloads panel (D172), the find bar (D139), the popup (the ☰
-  menu, Clear Browsing Data… and Keyboard Shortcuts, D180), the launchers
-  New opens (D118), the terminals, the error pages (D141) and the settings
-  page (D180). They load only
+  pane, the downloads panel (D172), the Settings window's page (D198), the find
+  bar (D139), the popup (the ☰ menu, Clear Browsing Data… and Keyboard
+  Shortcuts, D180), the launchers New opens (D118), the terminals and the
+  error pages (D141). They load only
   pages bundled into the browser, served from the browser's own `app`
   scheme with a strict Content-Security-Policy. Each gets a message bridge
   to Rust, and every message it sends is validated (by `ui.md` for every
@@ -441,10 +470,11 @@ is kept apart from the browser's trusted code (D7). Views come in two kinds:
   bridge of any kind, so no website has a path to the Rust side, the
   toolbar or the shell. Every navigation they make goes through the request
   policy (D20, `viewer.md`), downloads go to the Downloads folder (D94),
-  and, while the browser is untrusted, each has a site-data store of its
-  own, in memory only (D46), except a new page a page opens, which shares
-  its opener's (D126); while trusted, they share WebKit's saved store
-  (D167, "The saved store", below).
+  and, while their site data isn't kept (by default, while the browser is
+  untrusted; the trust switch's site-data member), each has a site-data
+  store of its own, in memory only (D46), except a new page a page opens,
+  which shares its opener's (D126); while it is kept, they share WebKit's
+  saved store (D167, "The saved store", below).
 
 The bridge is made in one place only, `build_trusted_view`, and every
 trusted view above is built through it. `tests/no_bridge.rs`
@@ -468,8 +498,9 @@ they call, directly or through each other, so that work is checked too.
 Two more layers sit outside this section. `main.rs` hardens each content view
 (`wrapper::harden_content_view`) and attaches the content-blocking rules
 that keep a public page's own requests off the local network
-(`wrapper::ContentRules`, D60), and, while the browser is untrusted, the
-block lists' (D154), all before the view loads anything.
+(`wrapper::ContentRules`, D60), and, while blocking takes its safer form
+(by default, while untrusted), the block lists' (D154), all before the
+view loads anything.
 
 After the trusted views and the content views, the section names the
 views of pages by key, reports clicks on them, and last places views in
@@ -480,7 +511,7 @@ the viewer's checks.
 ```rust
 use std::borrow::Cow;
 use std::cell::{RefCell, RefMut};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -530,9 +561,32 @@ the trusted view's contract (D7):
   D118, D143).
 - **New windows** are denied.
 
+Every trusted view is built in the browser's window (its `Container`)
+but the Settings window's page, which is built in that window
+(`ViewWindow`): `ViewHost` is either, so the contract below is one for
+both.
+
+```rust
+pub trait ViewHost {
+    fn build_view(&self, builder: WebViewBuilder) -> wry::Result<WebView>;
+}
+
+impl ViewHost for Container {
+    fn build_view(&self, builder: WebViewBuilder) -> wry::Result<WebView> {
+        self.build(builder)
+    }
+}
+
+impl ViewHost for ViewWindow {
+    fn build_view(&self, builder: WebViewBuilder) -> wry::Result<WebView> {
+        self.build(builder)
+    }
+}
+```
+
 ```rust
 pub fn build_trusted_view(
-    container: &Container,
+    host: &impl ViewHost,
     page: &'static str,
     name: &'static str,
     proxy: EventLoopProxy<AppEvent>,
@@ -563,7 +617,7 @@ pub fn build_trusted_view(
         Some(takes) => crate::wrapper::take_drops(builder, takes),
         None => builder.with_drag_drop_handler(move |_| page != PANE_PAGE),
     };
-    let view = container.build(builder)?;
+    let view = host.build_view(builder)?;
     crate::wrapper::guard_drags(
         &view,
         move || testlog::event!("drag-refused", { "view": name }),
@@ -608,7 +662,8 @@ fn deliver(
 
 The trusted views differ only in their page, their name, their
 parser, and the event their messages become. The bar's messages become
-`AppEvent::Chrome`, the pane's `AppEvent::Pane`. The bar also takes drops
+`AppEvent::Chrome`, the pane's `AppEvent::Pane`, or `AppEvent::PaneRefused`
+for a numbered one refused. The bar also takes drops
 from outside (M5 T12): anything with an address dropped on it, a link, a
 URL as text or a file (M5 Q10, the Human), opens in the focused row as
 that address typed would. It takes the first item of a drop
@@ -668,7 +723,9 @@ that changes nothing.
 pub fn build_pane(container: &Container, proxy: EventLoopProxy<AppEvent>) -> wry::Result<WebView> {
     let to = proxy.clone();
     let view = build_trusted_view(container, PANE_PAGE, "pane", proxy, None, None, |raw| {
-        ui::parse_pane_numbered(raw).map(|(message, seq)| AppEvent::Pane(message, seq))
+        ui::parse_pane_numbered(raw)
+            .map(|(message, seq)| AppEvent::Pane(message, seq))
+            .or_else(|| ui::refused_pane_seq(raw).map(AppEvent::PaneRefused))
     })?;
     // Fails only once the event loop has ended; nothing to do then.
     crate::wrapper::on_click(&view, move || drop(to.send_event(AppEvent::PaneClicked)));
@@ -686,6 +743,24 @@ send the bar's.
 pub fn build_downloads(container: &Container, proxy: EventLoopProxy<AppEvent>) -> wry::Result<WebView> {
     build_trusted_view(container, DOWNLOADS_PAGE, "downloads", proxy, None, None, |raw| {
         ui::parse_downloads(raw).map(AppEvent::Downloads)
+    })
+}
+```
+
+The Settings window's page (D198) is the user's settings, in a trusted
+view of its own that fills the Settings window (`ViewWindow`, built by
+main; "The settings" there), the window opened by Settings… and the
+Mac's ☰ button.
+Its messages are its own (`ui::parse_settings`, which refuses a zoom that
+isn't one of the levels): it can't send the bar's or the downloads
+panel's. It is given no path and sends none: the downloads folder comes
+from the system's chooser (`ViewWindow::choose_folder`), never from the
+page. It takes no drops.
+
+```rust
+pub fn build_settings(window: &ViewWindow, proxy: EventLoopProxy<AppEvent>) -> wry::Result<WebView> {
+    build_trusted_view(window, SETTINGS_PAGE, "settings", proxy, None, None, |raw| {
+        ui::parse_settings(raw).map(AppEvent::Settings)
     })
 }
 ```
@@ -753,27 +828,6 @@ pub fn build_launcher(container: &Container, to: &ViewSender) -> wry::Result<Web
 }
 ```
 
-The settings page (D180, M5 part 2 T9b) is the browser's own page for
-the user's settings, shown as a viewer in a row, as the launcher is. Its
-messages carry its view key, through `to`, and become
-`ViewEvent::Settings`; its parser is the UI's (`ui::parse_settings`),
-which refuses a zoom that isn't one of the levels. It is given no path
-and sends none: the downloads folder comes from the system's chooser
-(`Container::choose_folder`), never from the page. Clicks on it are
-reported like a launcher's, so a click puts the focus on its place in
-the row (D38). It takes no drops.
-
-```rust
-pub fn build_settings(container: &Container, to: &ViewSender) -> wry::Result<WebView> {
-    let me = to.clone();
-    let view = build_trusted_view(container, SETTINGS_PAGE, "settings", to.proxy.clone(), None, None, move |raw| {
-        ui::parse_settings(raw).map(|message| me.event(ViewEvent::Settings(message)))
-    })?;
-    report_clicks(&view, to);
-    Ok(view)
-}
-```
-
 An error page (D141) shows that an address the user asked for was
 refused, in the place of the page it was asked for, or of the empty view.
 Like the launcher it is one of our own pages, and there can be several,
@@ -794,6 +848,27 @@ pub fn build_error_page(container: &Container, to: &ViewSender, refusal: &ui::Re
         ui::parse_error_page(raw).map(|message| me.event(ViewEvent::ErrorPage(message)))
     })?;
     report_clicks(&view, to);
+    Ok(view)
+}
+```
+
+A placeholder card shows, during a drag in the pane, a page that has no
+view of its own in the place the drag's drop would show it (the Human's
+ruling S4; `ui.md`, "What the viewers show during a drag"): one of ours,
+built at launch, one for each place the content area has
+(`ui::MAX_PAGES`), so a drag builds no view. Its one message is its own
+(`ui::parse_card`), carrying its place. A card is shown only while a
+drag goes on, with the pointer held by the pane, so it is never clicked.
+On Linux it can't take the keyboard either (`Container::set_focusable`),
+so Tab can't move the keyboard onto it; on macOS that call does nothing
+(B31), and nothing else keeps the keyboard off it (unchecked there).
+
+```rust
+pub fn build_card(container: &Container, proxy: EventLoopProxy<AppEvent>, place: usize) -> wry::Result<WebView> {
+    let view = build_trusted_view(container, CARD_PAGE, "card", proxy, None, None, move |raw| {
+        ui::parse_card(raw).map(|message| AppEvent::Card(place, message))
+    })?;
+    container.set_focusable(&view, false);
     Ok(view)
 }
 ```
@@ -892,6 +967,7 @@ const POPUP_PAGE: &str = "/popup.html";
 const LAUNCHER_PAGE: &str = "/launcher.html";
 const TERMINAL_PAGE: &str = "/terminal.html";
 const ERROR_PAGE: &str = "/error.html";
+const CARD_PAGE: &str = "/card.html";
 const SETTINGS_PAGE: &str = "/settings.html";
 ```
 
@@ -922,8 +998,10 @@ the browser with `include_bytes!`, so nothing is read from disk at run time.
 Each file comes with its content type and the Content-Security-Policy it is
 served with:
 
-- The bar, the pane, the downloads panel, the popup (D180), the find bar, the launcher, the error page and the
-  settings page (`assets/chrome/settings.html`) are single,
+- The bar, the pane, the downloads panel, the Settings window's page
+  (`assets/chrome/settings.html`), the popup (D180), the find bar, the
+  launcher, the error page and the placeholder card
+  (`assets/chrome/card.html`) are single,
   self-contained pages (the launcher's is `assets/launcher/launcher.html`,
   the error page's `assets/error/error.html`). Their policy,
   `PAGE_CSP`, allows nothing to load (`default-src 'none'`) except the
@@ -958,6 +1036,7 @@ fn bundled(path: &str) -> Option<(&'static [u8], &'static str, &'static str)> {
         POPUP_PAGE => (include_bytes!("../../assets/chrome/popup.html"), HTML, PAGE_CSP),
         LAUNCHER_PAGE => (include_bytes!("../../assets/launcher/launcher.html"), HTML, PAGE_CSP),
         ERROR_PAGE => (include_bytes!("../../assets/error/error.html"), HTML, PAGE_CSP),
+        CARD_PAGE => (include_bytes!("../../assets/chrome/card.html"), HTML, PAGE_CSP),
         SETTINGS_PAGE => (include_bytes!("../../assets/chrome/settings.html"), HTML, PAGE_CSP),
         TERMINAL_PAGE => (include_bytes!("../../assets/terminal/terminal.html"), HTML, TERMINAL_CSP),
         "/terminal/xterm.js" => (include_bytes!("../../assets/terminal/vendor/xterm.js"), "text/javascript", TERMINAL_CSP),
@@ -976,15 +1055,20 @@ fn bundled(path: &str) -> Option<(&'static [u8], &'static str, &'static str)> {
 its view key, and `nav` is the navigator it shares with `main.rs`. It must never get a message
 handler. `opener` is given for a new page a page opened (below): what the
 engine gave about its opener, which the new view is built on. `open` is
-what to do when this view's page opens a new page. `trusted` is the trust
-switch as the view is made (D154), which the view keeps for its life: a
-flip ends every web page. `saved` is the store trusted pages keep their
-site data in (`SavedStore`, below).
+what to do when this view's page opens a new page. `keeps_site_data` is
+whether the view keeps its site data: the site-data member of the trust
+switch as the view is made (`ui::TrustLinks`; the switch itself unless the user
+fixed it in Settings, D154), which the view keeps for its life. A flip,
+or a change of that setting that changes it, ends every web page. It
+decides the view's store, its kept sign-ins and where its icon is kept.
+Blocking is separate, and main gives it (`main.md`, `Maker::blocking`).
+`saved` is the store pages that keep their site data share (`SavedStore`,
+below).
 
-Where the view keeps its site data follows the switch (D167). Untrusted,
-it is built incognito, which gives it a site-data store of its own, in
-memory only (D46; spike T4), which goes with the view. Trusted, it is
-built on the saved store's context, which every trusted page shares, and
+Where the view keeps its site data follows `keeps_site_data` (D167). When
+it keeps nothing, it is built incognito, which gives it a site-data store of its own, in
+memory only (D46; spike T4), which goes with the view. When it keeps its
+site data, it is built on the saved store's context, which every such page shares, and
 which the engine saves (`SavedStore::context`); the store is made the
 first time it is needed. Either way a view built on its opener shares the
 opener's store instead (`build_content`), so it is built incognito, as
@@ -1005,7 +1089,7 @@ rules (`NewWindow`, below).
 The builder is given, in order, the handlers below: new windows handed to
 `open`, titles passed on, and page loads recorded. Last it is given wry's download hooks, by the platform
 (`wrapper::download_hooks`), with `downloads`, which follows every
-download of every content view (D94, D101), except a trusted view built
+download of every content view (D94, D101), except a view that keeps its site data, built
 on the saved store where the platform's hooks belong to the context
 (`DOWNLOAD_HOOKS_ON_CONTEXT`, Linux): there the store's own view was given
 them once, as the store was made (`linux.md`, "The saved store"), and a
@@ -1038,8 +1122,8 @@ read on each system.
 The platform builds the view with the
 downloads to follow it for, `opener` for a new page a page opened (D126,
 below), the navigator, in which the platform marks an address dropped on
-the page (below), the view's trust, for the sign-in passwords kept by
-trust ("The kept sign-ins", below; `macos.md`, "The sign-in box"; `linux.md`,
+the page (below), whether the view keeps its site data, for the sign-in passwords kept by
+that ("The kept sign-ins", below; `macos.md`, "The sign-in box"; `linux.md`,
 "Dialogs"), how a download chosen from the link menu is judged
 (on Linux WebKit starts it without asking the navigation hook, B61; on
 macOS WebKit's own item does nothing, D160): as a navigation is (`allowed`, below),
@@ -1072,10 +1156,10 @@ pub fn build_content_view(
     saved: &SavedStore,
     opener: Option<&NewWindowFeatures>,
     open: NewWindow,
-    trusted: bool,
+    keeps_site_data: bool,
 ) -> wry::Result<WebView> {
     let judged = to.clone();
-    let on_saved = trusted && opener.is_none();
+    let on_saved = keeps_site_data && opener.is_none();
     let mut shared = if on_saved { Some(saved.context()?) } else { None };
     let builder = match shared.as_deref_mut() {
         Some(context) => WebViewBuilder::new_with_web_context(context.wry()),
@@ -1102,7 +1186,7 @@ pub fn build_content_view(
         downloads,
         opener,
         marks,
-        trusted,
+        keeps_site_data,
         navigate,
         move |url: String| behind.send(ViewEvent::OpenBehind(url)),
         move |button: i64, modifiers: &str| {
@@ -1116,6 +1200,9 @@ pub fn build_content_view(
             );
             nav.borrow_mut().failed(&f.url);
             let shown = ui::failure(&f.domain, f.code, f.peer_trust).filter(|_| f.before_commit && !f.url.is_empty());
+            if !f.before_commit {
+                failed.send(ViewEvent::LoadEnded);
+            }
             if let Some(kind) = shown {
                 failed.send(ViewEvent::LoadFailed { url: f.url, kind, message: f.message });
             }
@@ -1315,12 +1402,17 @@ and wry's folder is the Downloads folder, is left
 as it is: wry's name and numbering stand. The comparison is of the text of
 the path, not of its parts, which would take `x/.` and `x/` for `x`.
 Otherwise the file gets wry's plain name, or `download`, in the Downloads
-folder, numbered there as wry numbers names (`numbered`). Last, the path is
+folder, with any number wry gave it in its own folder taken off
+(`unnumbered`, below), and numbered afresh there as wry numbers names
+(`numbered`): a name wry numbered because the system's folder had it is
+numbered only if the folder it is saved to has it too. Last, the path is
 checked the same way to be a plain name directly in the Downloads folder
 (`directly_in`). The hook says whether the download may go ahead: not when
 there is no home folder or `~/Downloads` can't be made, nor when that last
 check fails, so a download never lands anywhere else. wry then cancels it,
-and the list shows it failed: the user didn't cancel it.
+and the list shows it failed: the user didn't cancel it. `placed` does
+all this for wry's folder and the Downloads folder as given, so the
+tests can give their own.
 
 ```rust
 pub fn in_downloads_folder(path: &mut PathBuf) -> bool {
@@ -1328,12 +1420,50 @@ pub fn in_downloads_folder(path: &mut PathBuf) -> bool {
     let wry_folder = set.clone().or_else(|| std::env::current_dir().ok());
     let chosen = CHOSEN_DOWNLOADS.with(|c| c.borrow().clone()).filter(|d| d.is_dir());
     let Some(folder) = chosen.or_else(|| set.filter(|d| d.is_dir())).or_else(home_downloads) else { return false };
-    let name = wry_folder.as_deref().and_then(|w| directly_in(path, w)).map(OsStr::to_os_string);
-    let too_long = name.as_ref().is_some_and(|n| n.len() > MAX_NAME);
-    if name.is_none() || too_long || wry_folder.as_deref() != Some(folder.as_path()) {
-        *path = numbered(&folder, name.as_deref().unwrap_or(OsStr::new("download")));
+    placed(path, wry_folder.as_deref(), &folder)
+}
+
+fn placed(path: &mut PathBuf, wry_folder: Option<&Path>, folder: &Path) -> bool {
+    let name = wry_folder.and_then(|w| directly_in(path, w).map(|n| (w, n.to_os_string())));
+    let too_long = name.as_ref().is_some_and(|(_, n)| n.len() > MAX_NAME);
+    if name.is_none() || too_long || wry_folder != Some(folder) {
+        let name = name.map_or_else(|| OsString::from("download"), |(w, n)| unnumbered(w, &n));
+        *path = numbered(folder, &name);
     }
-    directly_in(path, &folder).is_some()
+    directly_in(path, folder).is_some()
+}
+```
+
+`unnumbered` undoes wry's numbering of `name` in wry's folder, so a name
+numbered there is numbered afresh in the folder the file is saved to
+(`numbered`): wry gave "name (k).ext" only because "name.ext" and "name
+(1).ext" to "name (k-1).ext" were all in its folder (it tries them in
+turn), so a name of that shape whose forerunners are all there is taken
+for wry's numbering of "name.ext", and any other name is the site's
+own: wry writes its number with no leading zero, so "name (01).ext" is
+the site's.
+wry puts the number before the suggested name's first dot, and the part
+before that dot has none, so the number sits before the first dot of
+the name wry gave. A name that isn't UTF-8 is left as it is. A site
+that suggests a numbered name itself ("notes (3).txt") while its
+forerunners happen to all be in the system's folder is saved as
+"notes.txt" (numbered if need be): the one case this can't tell apart,
+and the file is still saved under a free name.
+
+```rust
+fn unnumbered(wry_folder: &Path, name: &OsStr) -> OsString {
+    let Some(text) = name.to_str() else { return name.to_os_string() };
+    let (stem, ext) = text.split_once('.').map_or((text, String::new()), |(s, e)| (s, format!(".{e}")));
+    let Some((base, n)) = stem.strip_suffix(')').and_then(|s| s.rsplit_once(" (")) else { return name.to_os_string() };
+    let Some(k) = n.parse::<u32>().ok().filter(|k| *k >= 1 && !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit())) else {
+        return name.to_os_string();
+    };
+    let forerunner = |i: u32| if i == 0 { format!("{base}{ext}") } else { format!("{base} ({i}){ext}") };
+    if (0..k).all(|i| wry_folder.join(forerunner(i)).exists()) {
+        OsString::from(forerunner(0))
+    } else {
+        name.to_os_string()
+    }
 }
 ```
 
@@ -1342,7 +1472,7 @@ calls with nothing of the browser's in reach: one per thread, the main
 thread's being the browser's, where wry calls the hooks and main sets it
 (`set_downloads_folder`, from the settings at launch and on each
 change). `downloads_folder` is the folder the next download goes to, for
-the settings page to show: the chosen one while it is there, else the
+the Settings window to show: the chosen one while it is there, else the
 system's, else `~/Downloads` (which isn't made just to be shown).
 
 ```rust
@@ -1468,13 +1598,31 @@ known as soon as the engine has it. The event then goes to the event loop
 as well, saying whether the navigator took the commit for that of a
 navigation the user started.
 
+A commit that is WebKit swapping a page the browser asked for for a
+blank one (a page on a port the engine won't load from,
+`ViewNavigator::swapped_for`, `ui.md`) is a load that failed, though the engine reported no failure:
+after the commit, which main records as any (the blank page is what the
+view shows, and the page before is gone, as in Chrome), the failure is
+sent as a failed load's (`LoadFailed`), so main shows the failed load's
+error page over the blank page, naming the address asked for, with
+Back and Reload as on any failed load's error page (`main.md`, "Refused
+addresses"). It is logged (`blank-swap`). Its kind is `Other`, the
+generic one, with no message of the engine's, since the engine gave
+none: the page says the page couldn't be loaded, and guesses no reason
+from the address.
+
 ```rust
 fn record_page_load(to: &ViewSender, nav: &Rc<RefCell<ViewNavigator>>) -> impl Fn(PageLoadEvent, String) + 'static {
     let (to, nav) = (to.clone(), nav.clone());
     move |event, url| {
         let started = matches!(event, PageLoadEvent::Started);
+        let swapped = if started { nav.borrow().swapped_for(&url) } else { None };
         let user = started && nav.borrow_mut().commit(&url);
         to.send(ViewEvent::PageLoad { started, user, url });
+        if let Some(asked) = swapped {
+            testlog::event!("blank-swap", { "entry": to.key.page, "url": asked });
+            to.send(ViewEvent::LoadFailed { url: asked, kind: ui::Failure::Other, message: String::new() });
+        }
     }
 }
 ```
@@ -1483,15 +1631,23 @@ fn record_page_load(to: &ViewSender, nav: &Rc<RefCell<ViewNavigator>>) -> impl F
 whoever started it. A navigation to the address just dropped on the page
 is refused first (D144, above), and logged as `Refuse(Dropped)`, with no
 notice: the user dropped it, and nothing in the page changed. Otherwise it
-is judged by the request policy (`allowed`, below).
+is judged by the request policy (`allowed`, below). A refusal ends the
+blank-swap record of that address (`ViewNavigator::refused`, `ui.md`):
+the hook reports no failure, so nothing else would end it, and a later
+blank page would be read as WebKit's swap of the load.
 
 ```rust
 fn judge(to: &ViewSender, nav: &RefCell<ViewNavigator>, url: String) -> bool {
     if nav.borrow_mut().refuses_drop(&url) {
+        nav.borrow_mut().refused(&url);
         testlog::event!("navigation", { "entry": to.key.page, "url": url, "decision": "Refuse(Dropped)" });
         return false;
     }
-    allowed(to, url)
+    if allowed(to, url.clone()) {
+        return true;
+    }
+    nav.borrow_mut().refused(&url);
+    false
 }
 ```
 

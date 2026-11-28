@@ -65,7 +65,9 @@ use super::FullScreen;
 tao's window on Linux holds a vertical box. The container is a `gtk::Fixed`
 packed into it to fill the window: a `Fixed` places each child at an exact
 position, which is what the layout (`ui.md`) needs, since it gives every
-view its own rectangle and they never overlap. Every view, trusted or
+view its own rectangle. The views tile the window but for the few the
+browser lays over a page (under "Over the others"), which the container
+draws above it (under "Drawing in stacking order"). Every view, trusted or
 content, is built into this one container.
 
 Besides the views, the container holds the active viewer's outline
@@ -95,7 +97,9 @@ impl Container {
         fixed.show_all();
         let (outline, clear) = new_outline(&fixed);
         let focused = hold_focus(window);
-        let keys = Rc::new(Keys::default());
+        let display = gdk::Display::default().map(|d| d.type_().name().to_string()).unwrap_or_default();
+        let keys = Rc::new(Keys { hand_back: hands_back_keys(&display), ..Keys::default() });
+        crate::testlog::event!("keys-hand-back", { "display": display, "on": keys.hand_back });
         take_keys(window, keys.clone());
         Container { fixed, outline, clear, focused, keys }
     }
@@ -106,11 +110,71 @@ impl Container {
 }
 ```
 
+### Drawing in stacking order
+
+Each view is a widget with a GDK window of its own, and GDK stacks those
+windows: the one on top gets the pointer, and `raise` (under "Over the
+others") puts a view's window on top. But in GTK 3 those windows are
+GDK's own, not the X server's: the whole window is drawn in one pass,
+each container drawing its children in turn, so what is drawn last is
+what is seen. `GtkContainer`'s own drawing goes in the windows' stacking
+order, lowest first (`gtk_container_draw`), but `GtkFixed` replaces it
+with one that goes in the order its children were put. Drawn that way, a
+view put in the `Fixed` after a panel, as a page's view is (the panels
+are made at launch), is drawn over the panel wherever WebKit's drawing of
+the page reaches, while the pointer goes to the panel. How far that is
+depends on the sizes, for reasons in WebKit's drawing not looked into:
+at 600 by 400 it hides a panel's lower rows, at 1200 by 800 none of
+them (the downloads panel's on-screen check, `downloads-panel` in the
+integration tests).
+
+So the container draws its children itself, as `GtkContainer` does: in
+the stacking order of their windows, lowest first, and a child without a
+window of its own (none here, but GTK's rule covers it) before those
+with one. Ties keep the order the children were put. What is drawn on
+top is then what gets the pointer, whichever was made first, and `raise`
+decides both. `new_outline` calls it from the container's `draw` handler
+(below).
+
+```rust
+fn draw_stacked(fixed: &gtk::Fixed, cr: &gtk::cairo::Context) {
+    let own = fixed.window();
+    // Each parent's list of windows, read once per drawing, not once per child.
+    let mut lists: Vec<(gtk::gdk::Window, Vec<gtk::gdk::Window>)> = Vec::new();
+    let mut depth = |child: &gtk::Widget| match child.window() {
+        Some(w) if Some(&w) != own.as_ref() => w
+            .parent()
+            .and_then(|p| {
+                let at = match lists.iter().position(|(q, _)| q == &p) {
+                    Some(i) => i,
+                    None => {
+                        lists.push((p.clone(), p.children()));
+                        lists.len() - 1
+                    }
+                };
+                lists[at].1.iter().position(|c| c == &w)
+            })
+            .map_or(-1, |i| i as i64),
+        _ => i64::MAX,
+    };
+    let mut children: Vec<(i64, gtk::Widget)> = fixed.children().into_iter().map(|c| (depth(&c), c)).collect();
+    children.sort_by_key(|(d, _)| std::cmp::Reverse(*d));
+    for (_, child) in &children {
+        fixed.propagate_draw(child, cr);
+    }
+}
+```
+
+GDK lists a window's children topmost first, so a child's depth is its
+place in that list, and the deepest is drawn first. A window GDK doesn't
+list under its parent (`-1`, as GTK's own `g_list_index` gives) is drawn
+last, as GTK does.
+
 ### The outline
 
 The active viewer's outline (D176, `ui::Ui::outline`) is four grey bands,
 `ui::OUTLINE_WIDTH` pixels wide, just inside the edges of the active
-view's place, in the grey the UI chose from the view's background. It is not a widget: the `Fixed`'s own drawing paints it, after
+view's place, in the grey the UI chose from the view's background. It is not a widget: the container's drawing paints it, after
 the views have drawn, so it lies over the view's edge, and there is
 nothing under the pointer but the view. A widget there would take the
 drops meant for the view: GTK finds a drop's widget as the topmost widget
@@ -118,18 +182,22 @@ under the pointer and then looks only up its parents (B42, found with the
 dimming that was here before, D148). No other view is dimmed (D176).
 
 Painted over the views, it would be painted over the downloads panel too
-(D172), and the find bar (D139), the views that lie over a page: they are
+(D172), the find bar (D139) and the popup (D180), the views that lie
+over a page: they are
 the browser's own, drawn above the page and its outline (the
 coordinator's ruling, T3). So while they are shown their places are left
 out of the painting (`clear`): a clip of the whole container less those
-rectangles, as a cairo region (the two may overlap, which a path clipped
+rectangles, as a cairo region (two may overlap, which a path clipped
 by the even-odd rule would paint again), inside a saved state of the
 context (`save`, `restore`), so the clip ends with the outline's painting
 and nothing drawn after it inherits it.
 
-`new_outline` connects the painting, after the `Fixed`'s own `draw`
-handler, which draws the views, and returns the outline it paints, which
-starts as none, and the place it leaves out, none to start.
+`new_outline` connects the container's drawing to its `draw` signal: the
+views, in stacking order (`draw_stacked`), and then the outline over
+them. The handler runs before the `Fixed`'s own and stops the signal
+there, so the `Fixed` doesn't draw the views again in the order they were
+put. It returns the outline it paints, which starts as none, and the
+place it leaves out, none to start.
 
 `Painted` is what the painting reads and the container sets: the outline,
 or the place left out, or none.
@@ -141,13 +209,13 @@ fn new_outline(fixed: &gtk::Fixed) -> (Painted<Outline>, Painted<[Option<Rect>; 
     let outline: Painted<Outline> = Rc::default();
     let clear: Painted<[Option<Rect>; 3]> = Rc::default();
     let (shown, kept) = (outline.clone(), clear.clone());
-    fixed.connect_local("draw", true, move |args| {
-        let cr = args[1].get::<gtk::cairo::Context>().expect("draw is given a cairo context");
-        let Some(o) = shown.get() else { return Some(false.to_value()) };
+    fixed.connect_draw(move |fixed, cr| {
+        draw_stacked(fixed, cr);
+        let Some(o) = shown.get() else { return glib::Propagation::Stop };
         let _ = cr.save();
         if let Some(clear) = kept.get() {
             use gtk::cairo::{Region, RectangleInt};
-            let a = args[0].get::<gtk::Fixed>().expect("draw is the Fixed's").allocation();
+            let a = fixed.allocation();
             let region = Region::create_rectangle(&RectangleInt::new(0, 0, a.width(), a.height()));
             for c in clear.into_iter().flatten() {
                 let _ = region.subtract_rectangle(&RectangleInt::new(c.x as i32, c.y as i32, c.width as i32, c.height as i32));
@@ -164,7 +232,7 @@ fn new_outline(fixed: &gtk::Fixed) -> (Painted<Outline>, Painted<[Option<Rect>; 
         }
         let _ = cr.fill();
         let _ = cr.restore();
-        Some(false.to_value())
+        glib::Propagation::Stop
     });
     (outline, clear)
 }
@@ -183,8 +251,8 @@ fn bands(r: Rect, b: f64) -> [(f64, f64, f64, f64); 4] {
 ```
 
 `outline` sets the outline to paint, none for none, and `keep_clear` the
-places it leaves out, the shown find bar's, downloads panel's and popup's, each or
-none; each has the `Fixed` drawn again where it changed.
+places it leaves out, the shown find bar's, downloads panel's and
+popup's, each or none; each has the `Fixed` drawn again where it changed.
 
 ```rust
 impl Container {
@@ -232,11 +300,13 @@ pub fn place(view: &WebView, x: i32, y: i32, width: i32, height: i32, seen: bool
 
 ### Over the others
 
-The views tile the window (`ui.md`), all but one: the downloads panel
-(D172) lies over the pages. GTK stacks a widget's window made later over
+The views tile the window (`ui.md`), all but the ones over the pages:
+the downloads panel (D172), the find bar and the popup. GTK stacks a widget's window made later over
 its siblings, and a page's view, a dialog's panel and a divider can be
-made after the panel's view, which is made at launch, so `raise` puts a
-view's window over every sibling's, each time main shows the panel and
+made after a panel's view, which is made at launch, so `raise` puts a
+view's window over every sibling's, which puts the view on top both for
+the pointer and in the container's drawing (`draw_stacked`, under "The
+container"), each time main shows a panel and
 each time the outline is set while it is shown (`draw_outline`, in
 `main.md`); a raise changes nothing of the keyboard here. A
 view not yet realized has no window, and nothing to raise; it is
@@ -377,8 +447,8 @@ impl Divider {
 ## Building a content view
 
 `wrapper/mod.md` hands over a content view's builder, the downloads to follow, `opener`, given for a new page a page
-opened, `nav`, the view's navigator, `trusted`, the trust switch as the
-view is made (for the sign-in passwords kept, by trust, under
+opened, `nav`, the view's navigator, `keeps_site_data`, whether the view
+keeps its site data (its sign-in passwords are kept by that, under
 "Dialogs"), `navigate`, which judges every navigation,
 `behind`, which opens a link in the background, and `on_link`, which
 logs a link's action (all under "Navigations"), `judge`, how a download chosen from
@@ -387,8 +457,8 @@ address that failed.
 The view is built, its navigations judged (`judge_navigations`, under
 "Navigations"), and the browser's keys that the page doesn't take heard
 (`keys_after_page`, under "The keys"); then its downloads followed (`Downloads::watch`, under
-"Downloads"; a new page's are its opener's, below, and a trusted page's
-the saved store's, which are followed once, as the store is made, under
+"Downloads"; a new page's are its opener's, below, and a page that keeps
+its site data, the saved store's, which are followed once, as the store is made, under
 "The saved store"), given the failure
 hook, its drops watched (`watch_drops`, under "Watching drops on a
 page"), its dialogs (`watch_dialogs`, under "Dialogs") and its link menu
@@ -447,11 +517,17 @@ handler is connected after the dialogs' (`watch_dialogs`, under
 "Dialogs"), whose own handler, which ends a sign-in box with its load
 (D159) and returns `false`, must run for every failure.
 
-An untrusted view not opened by another has a context of its own, which
-wry makes ephemeral (incognito): its icons are kept in memory only
-(`keep_icons_in_memory`, under "A page's icon"), before it loads
-anything. A trusted view's context is the saved store's, whose icons are
-kept in its folder ("The saved store"), and a new page's is its opener's.
+The end of the page's web process (`web-process-terminated`) ends the
+browser's own load in the view's navigator (`ViewNavigator::ended`,
+`ui.md`, "A page swapped for a blank one"), so a load that ended with
+the process is never taken for a swap later.
+
+A view that keeps no site data, and was not opened by another, has a
+context of its own, which wry makes ephemeral (incognito): its icons are
+kept in memory only (`keep_icons_in_memory`, under "A page's icon"),
+before it loads anything. A view that keeps its site data uses the saved
+store's context, whose icons are kept in its folder ("The saved store"),
+and a new page's is its opener's.
 
 The boundary's one function takes all eleven things a platform needs to
 build the view.
@@ -464,7 +540,7 @@ pub fn build_content(
     downloads: &Downloads,
     opener: Option<&wry::NewWindowFeatures>,
     nav: Rc<RefCell<mako::ui::ViewNavigator>>,
-    trusted: bool,
+    keeps_site_data: bool,
     navigate: impl Fn(String) -> bool + 'static,
     behind: impl Fn(String) + 'static,
     on_link: impl Fn(i64, &str) + 'static,
@@ -479,13 +555,15 @@ pub fn build_content(
     judge_navigations(&view, navigate, behind, on_link);
     keys_after_page(&view, container.keys.clone());
     container.mark_keyboard(&view, Holder::Page);
-    if opener.is_none() && !trusted {
+    if opener.is_none() && !keeps_site_data {
         downloads.watch(&view);
         keep_icons_in_memory(&view);
     }
     add_anchoring(&view)?;
+    let ended = nav.clone();
+    view.webview().connect_web_process_terminated(move |_, _| ended.borrow_mut().ended());
     watch_drops(&view, nav);
-    watch_dialogs(&view, &container.fixed, trusted);
+    watch_dialogs(&view, &container.fixed, keeps_site_data);
     view.webview().connect_load_failed(move |_webview, event, uri, error| {
         on_failed(super::LoadFailed {
             url: uri.to_string(),
@@ -947,12 +1025,15 @@ pub fn on_click(view: &WebView, on: impl Fn() + 'static) {
 }
 ```
 
-`watch_menus` follows a view's own right-click menu (WebKit's, for our
-views): whether one is up, from WebKit's `context-menu` (as it is about
-to show; returning `false` lets it show) to `context-menu-dismissed`.
-The menu takes GTK's grab, and the window is then reported as having
+`watch_menus` follows a view's own menus (WebKit's, for our views):
+whether one is up. Its right-click menu, from WebKit's `context-menu` (as
+it is about to show; returning `false` lets it show) to
+`context-menu-dismissed`; and a list's menu (a `<select>`'s), from
+`show-option-menu` (returning `false`
+lets WebKit show its own) to that menu's `close`. Each menu takes GTK's grab, and the window is then reported as having
 lost the keyboard (tao's `Focused(false)`; seen in T3's review, round 3,
-on a right-click in the downloads panel), so main asks this before it
+on a right-click in the downloads panel, and in M6 T8 on a `<select>`'s
+list in a view over the page), so main asks this before it
 takes a focus loss for the user leaving the window. The dismissal is
 logged (`menu-dismissed`) with whether the window is active then
 (`gtk::Window::is_active`). That can't tell the user leaving for another
@@ -969,6 +1050,14 @@ pub fn watch_menus(view: &WebView) -> Rc<Cell<bool>> {
     let webview = view.webview();
     webview.connect_context_menu(move |_, _, _, _| {
         shown.set(true);
+        false
+    });
+    let (listed, unlisted) = (up.clone(), up.clone());
+    webview.connect_show_option_menu(move |_, menu, _, _| {
+        use webkit2gtk::OptionMenuExt;
+        listed.set(true);
+        let closed = unlisted.clone();
+        menu.connect_close(move |_| closed.set(false));
         false
     });
     webview.connect_context_menu_dismissed(move |webview| {
@@ -1438,11 +1527,70 @@ pub fn print(view: &WebView, id: &str) {
 }
 ```
 
-## The folder chooser
+## The Settings window
+
+The Settings window (D198, a window since the Human's ruling of
+2026-11-25) is a second tao window, which main describes
+(`main.md`, "The settings") and this makes: transient for the browser's
+window (`with_transient_for`), as GNOME's preferences windows are, so
+the window manager keeps it over the browser's window and puts it by
+it, and it goes when the browser does. Its one view is built into the
+window's own vertical box, which wry fills with it
+(`build_gtk` on a `gtk::Box` packs it to fill). None of the container's
+handlers are on it: it holds no outline, no focus lock and no browser
+keys, so every key goes to its page, which passes on those that may
+close it (`ui::closes_settings`).
+
+`show` puts the window at `at`, if given, in GTK's own coordinates,
+which are logical pixels, before it is mapped, so it never appears
+where the window manager would put it and then jumps; then shows it
+and gives it the keyboard, GTK's own way (`present`, which also brings
+back a minimized window), at once: tao's `set_visible` and `set_focus` are requests
+it carries out later, and its `set_focus` does nothing to a window not
+yet visible, so the two in a row left the window shown without the
+keyboard (seen under Xvfb, M6 T25). With no window manager, GDK gives it
+the X server's input focus itself.
+
+```rust
+pub struct ViewWindow {
+    window: Window,
+}
+
+impl ViewWindow {
+    pub fn new(
+        event_loop: &tao::event_loop::EventLoopWindowTarget<super::AppEvent>,
+        builder: tao::window::WindowBuilder,
+        parent: &Window,
+    ) -> ViewWindow {
+        use tao::platform::unix::WindowBuilderExtUnix;
+        let window = builder.with_transient_for(parent.gtk_window()).build(event_loop).expect("settings window");
+        ViewWindow { window }
+    }
+
+    pub fn window(&self) -> &Window {
+        &self.window
+    }
+
+    pub fn show(&self, at: Option<tao::dpi::LogicalPosition<i32>>) {
+        let window = self.window.gtk_window();
+        if let Some(at) = at {
+            window.move_(at.x, at.y);
+        }
+        window.show_all();
+        window.present_with_time(gdk::ffi::GDK_CURRENT_TIME as u32);
+    }
+
+    pub fn build(&self, builder: WebViewBuilder) -> wry::Result<WebView> {
+        builder.build_gtk(self.window.default_vbox().expect("tao provides a default vbox"))
+    }
+}
+```
+
+### Its folder chooser
 
 The settings' Downloads folder (D180) is chosen with GTK's own folder
 chooser (`GtkFileChooserDialog`, choosing a folder, with a button to make
-a new one), over the browser's window and modal to it, as a GTK app asks
+a new one), over the Settings window and modal to it, as a GTK app asks
 for a folder. It is shown, not run: `show`, not `run`, so it needs no
 main loop of its own, and the browser's events go on being handled while
 it is up (unlike print's `run_dialog`). Its answer comes through its
@@ -1461,17 +1609,17 @@ thread_local! {
     static CHOOSING: Cell<bool> = const { Cell::new(false) };
 }
 
-impl Container {
+impl ViewWindow {
     pub fn choose_folder(&self, title: &str, start: Option<&Path>, done: impl Fn(mako::ui::FolderChoice) + 'static) {
         use mako::ui::FolderChoice;
         if CHOOSING.with(Cell::get) {
             crate::testlog::event!("folder-chooser", { "state": "skipped" });
             return;
         }
-        let parent = self.fixed.toplevel().and_then(|w| w.downcast::<gtk::Window>().ok());
+        let parent: &gtk::Window = self.window.gtk_window().upcast_ref();
         let dialog = gtk::FileChooserDialog::with_buttons(
             Some(title),
-            parent.as_ref(),
+            Some(parent),
             gtk::FileChooserAction::SelectFolder,
             &[("_Cancel", gtk::ResponseType::Cancel), ("_Select", gtk::ResponseType::Accept)],
         );
@@ -1506,9 +1654,8 @@ impl Container {
 ## The keys
 
 The browser's keys (D166) are read here, from GTK's key presses: each
-press is made a `Chord` (`chord_of`), which the UI says is a command or
-not (`ui::command`), and where the command's key goes is the UI's too
-(`ui::route`), by what holds the keyboard. A command is handed to the
+press is made a `Chord` (`chord_of`), and the UI says whether it is a
+command and where it goes (`ui::routed`), by what holds the keyboard. A command is handed to the
 container's `on_command`, which `main.rs` gives (`Container::on_command`),
 and acted on there.
 
@@ -1535,6 +1682,9 @@ type OnCommand = Rc<dyn Fn(Command)>;
 struct Keys {
     marked: RefCell<Vec<(glib::WeakRef<gtk::Widget>, Holder)>>,
     on: RefCell<Option<OnCommand>>,
+    hand_back: bool,
+    sent: RefCell<mako::ui::KeysInFlight<usize>>,
+    views: RefCell<HashMap<usize, glib::WeakRef<gtk::Widget>>>,
 }
 
 impl Keys {
@@ -1576,22 +1726,39 @@ it at once (`Route::Now`) is taken here, and the press stops, so the view
 never sees it. A web page can't take a reserved key that way: WebKit,
 and the page in it, never hear of it. Every other press goes on as
 before: to the page first (`Route::AfterPage`), or to the view
-(`Route::Pass`, a terminal's every key).
+(`Route::Pass`, a terminal's every key but the way out). The way out of
+a terminal, Ctrl+Page Down and Ctrl+Page Up (`ui::second_key`, G33), is
+`Route::Now` wherever the keyboard is, so it is taken here before the
+terminal's page, or a web page, hears of it.
 
 ```rust
 fn take_keys(window: &Window, keys: Rc<Keys>) {
-    window.gtk_window().connect_key_press_event(move |w, event| {
-        let chord = chord_of(event.keyval(), event.hardware_keycode(), event.state());
-        let Some(command) = chord.and_then(|c| mako::ui::command(System::Linux, c)) else {
-            return glib::Propagation::Proceed;
-        };
-        let holder = keys.holder_of(w.focused_widget().as_ref());
-        if mako::ui::route(System::Linux, holder, command) == Route::Now {
-            keys.send(command);
-            glib::Propagation::Stop
-        } else {
-            glib::Propagation::Proceed
+    let released = keys.clone();
+    window.gtk_window().connect_key_release_event(move |w, event| {
+        let seen = key_seen(event, true);
+        match released.pass(w.focused_widget(), event, seen) {
+            Pass::HandedBack => return glib::Propagation::Stop,
+            Pass::First => Keys::remember(&released, w.focused_widget(), seen),
+            Pass::Second => {}
         }
+        glib::Propagation::Proceed
+    });
+    window.gtk_window().connect_key_press_event(move |w, event| {
+        let seen = key_seen(event, false);
+        let pass = keys.pass(w.focused_widget(), event, seen);
+        if pass == Pass::HandedBack {
+            return glib::Propagation::Stop;
+        }
+        let route = chord_of(event.keyval(), event.hardware_keycode(), event.state())
+            .and_then(|chord| mako::ui::routed(System::Linux, keys.holder_of(w.focused_widget().as_ref()), chord));
+        if let Some((command, Route::Now)) = route {
+            keys.send(command);
+            return glib::Propagation::Stop;
+        }
+        if pass == Pass::First {
+            Keys::remember(&keys, w.focused_widget(), seen);
+        }
+        glib::Propagation::Proceed
     });
 }
 ```
@@ -1616,8 +1783,9 @@ fn keys_after_page(view: &WebView, keys: Rc<Keys>) {
             .get(1)
             .and_then(|a| a.get::<gdk::Event>().ok())
             .and_then(|e| e.downcast_ref::<gdk::EventKey>().and_then(|k| chord_of(k.keyval(), k.hardware_keycode(), k.state())))
-            .and_then(|c| mako::ui::command(System::Linux, c))
-            .filter(|&c| mako::ui::route(System::Linux, Holder::Page, c) == Route::AfterPage);
+            .and_then(|c| mako::ui::routed(System::Linux, Holder::Page, c))
+            .filter(|&(_, r)| r == Route::AfterPage)
+            .map(|(c, _)| c);
         if let Some(command) = command {
             keys.send(command);
         }
@@ -1626,9 +1794,133 @@ fn keys_after_page(view: &WebView, keys: Rc<Keys>) {
 }
 ```
 
+WebKitGTK's second pass of a key has a flaw the browser must make up
+for. The view marks itself to let the next key it is given go by (its
+`shouldForwardNextKeyEvent`, one flag for presses and releases: from
+memory of WebKit's code; the behaviour is what the `find-late-key` and
+`keys-late-page` scenarios show) and gives the key to GTK again, which
+hands it to whatever has the focus *then*. If the keyboard moved between
+the key and the page's answer, as it does when a key opens a panel or a
+click moves to another view and the page answers late (a busy machine),
+another view gets that key, and the first view's flag stays set: the
+next key the user gives that view is let go by, and never reaches its
+page. Seen in the `find` scenario under CPU load: Ctrl+J in the find bar,
+whose Ctrl the bar's page answered only after J had opened the
+downloads panel and given it the keyboard; once the panel closed, the
+Escape that should close the find bar was lost (M6 T31). The other view
+got a key that wasn't its own, too: a page's late Return could reach a
+terminal the user had clicked meanwhile, and run its line.
+
+So each key the window passes on to a web view is remembered with that
+view (`ui::KeysInFlight`, by the widget's address, with the view held
+weakly: `ui.md`, "Keys in flight", says how the keys are matched, kept in
+order per view and dropped, and why a key with time 0 is left alone).
+When a key comes round while another widget has the focus, it is given
+to the view it was first given to (`gtk_widget_event`), which uses its
+flag on it, and nothing else gets it (logged as `key-handed-back`, with
+the key's name). Its second pass is then as it would have been with the
+keyboard kept: a key the page didn't take reaches the view's own
+handlers after WebKit's (`keys_after_page`). A key coming round to the
+view with the focus goes on as before (`Pass::Second`). A view's keys
+are dropped when it is destroyed, so a later view at its address starts
+afresh (logged as `key-view-ended`, with how many were waiting).
+
+What this leaves as it was:
+
+- A command from a key handed back (a page's Reload, say, that the page
+  didn't take) is sent as any command is, and acts on the active viewer
+  now, not on the view the key came from: no worse than before, when the
+  key went to whatever had the focus.
+- Keys typed on after a shortcut that opens a panel, before the page
+  has answered the shortcut (type-ahead), went to the page, as it still
+  had the keyboard. Those it didn't take come round once the panel has
+  the keyboard, and are now given back to the page, where they end,
+  rather than reaching the panel as before: a key typed at the page
+  never acts in the panel.
+- On Wayland the hand-back is off (`hands_back_keys`), and every key goes
+  as it did before it, the flaw included: a known gap there. GTK 3's
+  Wayland backend makes a held key's repeats itself, and gives each the
+  time of the last real key event (`gdkdevice-wayland.c` in 3.24.41,
+  which the build links: `keyboard_handle_key` sets `seat->keyboard_time
+  = time`, and each repeat is `deliver_key_event (seat,
+  seat->keyboard_time, seat->repeat_key, 1, TRUE)`, whose event's
+  `key.time = time_`), and GTK 3's event says nothing of a repeat. So a
+  repeat is the same press, by every field kept, as the key held and as
+  WebKit's copy of it: held in one view with another clicked, the other's
+  repeats would be handed back to the first, and a repeat in the first
+  would match its own key and drop its keys still waiting. On X11 each
+  repeat is the X server's, with a time of its own. The hand-back is on
+  only on X11's display (`GdkX11Display`); any other backend, or none
+  known, takes the old way. Logged at start (`keys-hand-back`, with the
+  display's type).
+- While a GTK grab is up (WebKit's own right-click menu, a list's menu,
+  the modal folder chooser), GTK gives every key to the grab's widget,
+  so a second pass then never reaches the window's handlers and goes to
+  the grab, and the first view's flag stays set as before: a known gap,
+  unfixed. GTK's way to see keys before a grab, its key snoopers, is
+  deprecated.
+
+```rust
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pass {
+    First,
+    Second,
+    HandedBack,
+}
+
+fn key_seen(event: &gdk::EventKey, release: bool) -> mako::ui::KeySeen {
+    mako::ui::KeySeen {
+        release,
+        time: event.time(),
+        keycode: event.hardware_keycode(),
+        keyval: *event.keyval(),
+        state: event.state().bits(),
+    }
+}
+
+fn hands_back_keys(display: &str) -> bool {
+    display == "GdkX11Display"
+}
+
+impl Keys {
+    fn pass(&self, focus: Option<gtk::Widget>, event: &gdk::EventKey, seen: mako::ui::KeySeen) -> Pass {
+        if !self.hand_back {
+            return Pass::First;
+        }
+        let Some(id) = self.sent.borrow_mut().came_round(seen) else { return Pass::First };
+        let first = self.views.borrow().get(&id).and_then(|v| v.upgrade());
+        let Some(first) = first.filter(|f| Some(f) != focus.as_ref()) else {
+            return Pass::Second;
+        };
+        crate::testlog::event!("key-handed-back", { "key": event.keyval().name().map(|n| n.to_string()), "release": seen.release });
+        first.event(event);
+        Pass::HandedBack
+    }
+
+    fn remember(keys: &Rc<Keys>, focus: Option<gtk::Widget>, seen: mako::ui::KeySeen) {
+        let Some(view) = focus.filter(|f| keys.hand_back && f.is::<webkit2gtk::WebView>()) else { return };
+        let id = view.as_ptr() as usize;
+        if !keys.views.borrow().contains_key(&id) {
+            keys.views.borrow_mut().insert(id, view.downgrade());
+            let gone = Rc::downgrade(keys);
+            view.connect_destroy(move |_| {
+                if let Some(keys) = gone.upgrade() {
+                    let waiting = keys.sent.borrow().waiting(&id);
+                    crate::testlog::event!("key-view-ended", { "waiting": waiting });
+                    keys.sent.borrow_mut().ended(&id);
+                    keys.views.borrow_mut().remove(&id);
+                }
+            });
+        }
+        keys.sent.borrow_mut().sent(id, seen);
+    }
+}
+```
+
 `chord_of` is the chord of the key GTK reports: the named keys the
 commands use (X reports Shift+Tab as `ISO_Left_Tab`, which is Tab with
-Shift here), or the key's character, with the modifiers (`mods_of`):
+Shift here; the keypad's Page Up and Page Down, without Num Lock, are
+those keys), or the key's character, with the modifiers (`mods_of`):
 Ctrl, Shift, Alt (GDK's Mod1) and Super (GDK's Super, or Mod4, where X
 puts it), and none of the others (Num Lock, Caps Lock, the pointer's
 buttons), which don't change what a key is. A key that types nothing the
@@ -1663,6 +1955,10 @@ fn chord_of(keyval: gdk::keys::Key, keycode: u16, state: gdk::ModifierType) -> O
         Key::Right
     } else if keyval == k::Home || keyval == k::KP_Home {
         Key::Home
+    } else if keyval == k::Page_Up || keyval == k::KP_Page_Up {
+        Key::PageUp
+    } else if keyval == k::Page_Down || keyval == k::KP_Page_Down {
+        Key::PageDown
     } else {
         let typed = keyval.to_lower().to_unicode().filter(|c| !c.is_control() && !c.is_whitespace())?;
         Key::Char(if typed.is_ascii() { typed } else { us_key(keycode).unwrap_or(typed) })
@@ -1920,9 +2216,10 @@ list and the hiding list of one set (T21 part C), compiled by a helper
 process into a store in the data folder (D137), and loaded from there by
 the browser. Each content view has its own user content manager (wry
 builds one per view), and `main.rs` adds the lists' filters to it as
-the view is made, while the browser is untrusted (D154), alongside the
+the view is made, while blocking takes its safer form (by default,
+while untrusted: D154; `main.md`, `Maker::blocking`), alongside the
 guard's, which every content view always has. A newer set of the lists
-is swapped into every living untrusted view, added before the older set
+is swapped into every living view that blocks, added before the older set
 is taken off; the guard's filter is never taken off. WebKit applies each
 filter on its own: a request is blocked if any filter blocks it, and an
 exception (`ignore-previous-rules`) in one filter never undoes another's
@@ -2292,8 +2589,9 @@ closed it (D113, `on_close` below), is connected after.
 WebKit's page cache is left on, as WebKit sets it: it was turned off only
 so that back and forward couldn't wake a page under another page's rules
 (D149). With one trust switch no trust change happens inside a living
-view, and a newer set of lists is swapped into every living untrusted
-view, whatever page it shows (D154). That this reaches a page woken
+view (a flip, or a change of a Trust setting that alters what a view
+takes, ends every web page), and a newer set of lists is swapped into
+every living view that blocks, whatever page it shows (D154). That this reaches a page woken
 from the cache is by reading, not tested.
 
 ```rust
@@ -2640,6 +2938,27 @@ pub fn is_loading(view: &WebView) -> bool {
 }
 ```
 
+`read_title` reads the title of the document a view shows now,
+`document.title`, in a script world of the browser's own (`TITLE_WORLD`),
+so the page's script can't change what it reads, and gives it to `then`
+when the engine answers; a read that fails (the view gone, or the page
+replaced mid-read) gives nothing. Unlike the engine's title property,
+which follows its title reports and can lag the page, this is the
+document's own: the `<title>` the parser read, or the page's script set.
+
+```rust
+pub fn read_title(view: &WebView, then: impl Fn(String) + 'static) {
+    use javascriptcore::ValueExt;
+    view.webview().evaluate_javascript("document.title", Some(TITLE_WORLD), None, None::<&gio::Cancellable>, move |answer| {
+        if let Ok(value) = answer {
+            then(value.to_str().to_string());
+        }
+    });
+}
+
+const TITLE_WORLD: &str = "mako-title";
+```
+
 ## A page's icon
 
 WebKitGTK finds a page's icon by itself (D170): the page's `<link
@@ -2682,8 +3001,9 @@ reports each, and the icon already there as the watch is made (a new
 page's view is watched only once it is given its row, after its load
 began): as the bytes of a PNG (`icon_png`), or none. Like the address's
 watch, the handler lives as long as the view, so the watch is `()`, and
-`Icons`, what the platform needs to fetch icons, is nothing here: the
-trust (`trusted`) and the folders are the contexts' own, set above.
+`Icons`, what the platform needs to fetch icons, is nothing here, and so
+is `keeps_site_data`: where an icon is kept is the context's own, set
+above.
 
 ```rust
 #[derive(Clone)]
@@ -2697,7 +3017,7 @@ impl Icons {
 
 pub type IconWatch = ();
 
-pub fn watch_icon(view: &WebView, _trusted: bool, _icons: &Icons, on_icon: impl Fn(Option<Vec<u8>>) + 'static) -> IconWatch {
+pub fn watch_icon(view: &WebView, _keeps_site_data: bool, _icons: &Icons, on_icon: impl Fn(Option<Vec<u8>>) + 'static) -> IconWatch {
     let webview = view.webview();
     let report = Rc::new(move |v: &webkit2gtk::WebView| on_icon(v.favicon().and_then(|s| icon_png(&s))));
     if webview.favicon().is_some() {
@@ -3240,9 +3560,9 @@ until quit for every trusted view.
 What is kept here is the key and the credential. The key's protection
 space (`Space`) is read from WebKit's request: the server's protocol,
 host and port, its realm, the sign-in scheme, and whether it is a proxy.
-Where it may be answered is the view's trust (`Dialogs`' `trusted`, which
-never changes in a living view, D154) and, untrusted, its store: the
-view's WebKit context (`Store`, held weakly), an untrusted view's own
+Where it may be answered is whether the view keeps its site data (`Dialogs`' `keeps_site_data`, which
+never changes in a living view, D154) and, when it keeps nothing, its store: the
+view's WebKit context (`Store`, held weakly), the view's own
 (wry makes an ephemeral one for each), which a pop-up built on its
 opener shares (WebKitGTK's related view).
 
@@ -3292,7 +3612,7 @@ thread_local! {
 }
 ```
 
-`sign_in_key` is a request's key in `webview`, of trust `trusted`; `keep`
+`sign_in_key` is a request's key in `webview`, for a view that keeps its site data or not (`keeps_site_data`); `keep`
 keeps a name and password the user gave in a box; `answer_from_kept` is
 the credential the request is answered with, if one is kept (`mod.md`'s
 `answer`): a request that comes after a failure (WebKit's `is_retry`)
@@ -3307,10 +3627,10 @@ included, is still sent the credentials, with no box: a documented
 limit on Linux, which `clear-data` checks as it is.
 
 ```rust
-fn sign_in_key(request: &webkit2gtk::AuthenticationRequest, webview: &webkit2gtk::WebView, trusted: bool) -> SignInKey {
+fn sign_in_key(request: &webkit2gtk::AuthenticationRequest, webview: &webkit2gtk::WebView, keeps_site_data: bool) -> SignInKey {
     use webkit2gtk::{AuthenticationRequestExt, WebViewExt};
     let text = |s: Option<glib::GString>| s.map(|s| s.to_string());
-    let holder = if trusted {
+    let holder = if keeps_site_data {
         super::SignInHolder::Trusted
     } else {
         super::SignInHolder::Untrusted(webview.context().map(|c| c.downgrade()).unwrap_or_default())
@@ -3366,7 +3686,7 @@ on the panel calls as a press on the page would, what to call when a
 dialog is asked (`on_dialog`), and whether `main.rs`
 wants the view able to take the keyboard (`focusable`; it can only while
 no panel is over it), the committed page's host (`page_host`), and the
-view's trust (`trusted`, under which its sign-in passwords are kept). The first dialog is
+whether the view keeps its site data (`keeps_site_data`, under which its sign-in passwords are kept). The first dialog is
 shown, the rest wait behind it: WebKit asks one page dialog at a time
 (the page's process waits in it), but a sign-in box can come while one
 shows, or another sign-in.
@@ -3384,7 +3704,7 @@ struct Dialogs {
     asked: RefCell<Option<Rc<dyn Fn()>>>,
     focusable: Cell<bool>,
     page_host: RefCell<Option<String>>,
-    trusted: bool,
+    keeps_site_data: bool,
 }
 ```
 
@@ -3445,7 +3765,7 @@ the view's `Dialogs` and connects:
 The handlers hold the `Dialogs` weakly; the entry holds it strongly.
 
 ```rust
-fn watch_dialogs(view: &WebView, fixed: &gtk::Fixed, trusted: bool) {
+fn watch_dialogs(view: &WebView, fixed: &gtk::Fixed, keeps_site_data: bool) {
     let webview = view.webview();
     let (width, height) = webview.size_request();
     let dialogs = Rc::new(Dialogs {
@@ -3460,7 +3780,7 @@ fn watch_dialogs(view: &WebView, fixed: &gtk::Fixed, trusted: bool) {
         asked: RefCell::new(None),
         focusable: Cell::new(webview.can_focus()),
         page_host: RefCell::new(None),
-        trusted,
+        keeps_site_data,
     });
     DIALOGS.with(|d| d.borrow_mut().insert(dialogs_key(&webview), dialogs.clone()));
     style_dialogs();
@@ -3476,7 +3796,7 @@ fn watch_dialogs(view: &WebView, fixed: &gtk::Fixed, trusted: bool) {
     webview.connect_authenticate(move |webview, request| {
         use webkit2gtk::AuthenticationRequestExt;
         let Some(dialogs) = me.upgrade().filter(|_| is_sign_in(request)) else { return false };
-        let key = sign_in_key(request, webview, dialogs.trusted);
+        let key = sign_in_key(request, webview, dialogs.keeps_site_data);
         if let Some(credential) = key.answer_from_kept(request) {
             authenticate(request, Some(&credential));
             return true;
@@ -4663,6 +4983,59 @@ impl Termination {
 }
 ```
 
+## The appearance
+
+The appearance the user chose (`ui::Appearance`, M6 T34) is GTK's
+`gtk-application-prefer-dark-theme`, the application's own, which GTK
+draws its widgets by (Adwaita's dark variant) and WebKitGTK gives every
+view's page as its `prefers-color-scheme` (measured: the `appearance`
+scenario). It is one setting for the whole process, so it can't be one
+window's or one view's: the window passed is unused here (the Mac's
+setting is the application's too).
+
+The system's is the value the setting held before this browser first
+set it (`SYSTEM_DARK`, read once): what GTK read from the desktop, or
+what tao set from the desktop portal's colour scheme as each of the
+browser's windows was made (tao 0.37, its `dbus` feature), which is why
+main sets it only once both windows exist. While the browser runs, tao
+also listens for the portal's colour scheme changing, and on each
+change sets the setting to it itself, over the user's choice, then
+reports `ThemeChanged` (`main.md`, `system_theme_changed`).
+`system_appearance_changed` takes that: the system's is now the
+portal's new value, and the user's choice is given again, so Light and
+Dark hold (after a moment at the system's, between tao's write and the
+event reaching the loop, which the tests don't look for) and the system's follows. Only the portal's change is
+followed: GTK 3 itself follows nothing of it, and a desktop without the
+portal tells nothing. A theme named dark by the user
+(`GTK_THEME=Adwaita:dark`) is dark whatever the setting.
+
+`appearance_is_dark` is the setting as GTK holds it now, for the log.
+
+```rust
+thread_local! {
+    static SYSTEM_DARK: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+pub fn set_appearance(_window: &Window, appearance: mako::ui::Appearance) {
+    let Some(settings) = gtk::Settings::default() else { return };
+    let system = SYSTEM_DARK.with(|s| {
+        let dark = s.get().unwrap_or_else(|| settings.is_gtk_application_prefer_dark_theme());
+        s.set(Some(dark));
+        dark
+    });
+    settings.set_gtk_application_prefer_dark_theme(appearance.dark(system));
+}
+
+pub fn system_appearance_changed(window: &Window, dark: bool, appearance: mako::ui::Appearance) {
+    SYSTEM_DARK.with(|s| s.set(Some(dark)));
+    set_appearance(window, appearance);
+}
+
+pub fn appearance_is_dark(_window: &Window) -> bool {
+    gtk::Settings::default().is_some_and(|s| s.is_gtk_application_prefer_dark_theme())
+}
+```
+
 ## Waking from sleep
 
 On Linux the system's word that it has woken comes from logind: before
@@ -4760,7 +5133,7 @@ pub fn watch_wake(woke: impl Fn() + Send + 'static, listening: impl FnOnce(&'sta
 
 ## The menu bar
 
-Linux has no menu bar (D180): its ☰ menu, at the bar's right end, is a view of the browser's own (`main.md`, "The popup"), which the bar's state's `menu_button` puts there.
+Linux has no menu bar (D180): its menu is the ☰ menu, at the bar's right end (where the Mac's bar has ☰ for Settings, `ui::MenuButton`), a view of the browser's own (`main.md`, "The popup").
 The browser's keys are taken by the container itself (under "The keys"),
 and the keyboard's copy, paste and select-all need no menu here:
 WebKitGTK takes Ctrl+C, Ctrl+V and the rest itself. So `menu_bar` makes

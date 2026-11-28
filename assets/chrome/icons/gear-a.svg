@@ -1,0 +1,5 @@
+<!-- Settings as a gear (M6 T20, candidate A of three): six wide-apart teeth, the
+     bar's 24-unit viewBox and 2-unit strokes, drawn in the bar's text grey
+     (currentColor). This is the Mac bar's Settings icon. index.html copies
+     it inline on #menu-gear, and that copy must match this file. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.67 5.61L9.86 2.74A9.5 9.5 0 0 1 14.14 2.74L14.33 5.61A6.8 6.8 0 0 1 16.37 6.79L18.95 5.52A9.5 9.5 0 0 1 21.08 9.22L18.70 10.82A6.8 6.8 0 0 1 18.70 13.18L21.08 14.78A9.5 9.5 0 0 1 18.95 18.48L16.37 17.21A6.8 6.8 0 0 1 14.33 18.39L14.14 21.26A9.5 9.5 0 0 1 9.86 21.26L9.67 18.39A6.8 6.8 0 0 1 7.63 17.21L5.05 18.48A9.5 9.5 0 0 1 2.92 14.78L5.30 13.18A6.8 6.8 0 0 1 5.30 10.82L2.92 9.22A9.5 9.5 0 0 1 5.05 5.52L7.63 6.79A6.8 6.8 0 0 1 9.67 5.61Z"/><circle cx="12" cy="12" r="3"/></svg>

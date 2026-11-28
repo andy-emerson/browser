@@ -4,81 +4,160 @@
 <meta charset="utf-8">
 <title>Settings</title>
 <style>
-/* The settings page (D180): the browser's own page, shown as a row's
-   viewer. Greys only, in light and dark as the system is; the familiar
-   form controls, with the keyboard's focus rings and the checkbox in
-   greys of our own, never the engine's accent colour. */
+/* The Settings window (D180, D198; a window of its own, as Safari's, the
+   Human, 2026-11-25): the user's settings, in a view that fills the
+   window (ui.md, settings_size). The window's title bar says Settings,
+   so the page has no heading of its own; its groups (General, Terminal,
+   Trust, Block lists) each have a small label over them. Its sizes are
+   ui.md's: SETTINGS_PADDING above and below, each group's label
+   SETTINGS_HEADING, each setting's row SETTINGS_ROW, the block lists'
+   SETTINGS_LISTS_ROW (the Trust group's note and each of its members a
+   SETTINGS_ROW too), so the settings fit without scrolling; a notice
+   makes its row taller, and the page then scrolls. Greys only,
+   in light and dark as the engine prefers (the Appearance setting, or
+   the system's: ui.md, "The appearance"); the familiar form controls, with
+   the keyboard's focus rings and the checkbox in greys of our own, never
+   the engine's accent colour (B56). */
+/* The engine's own drawing (a scroll bar, a control) in the scheme too. */
+:root { color-scheme: light dark; }
 :root { --bg: #f4f4f4; --line: #dcdcdc; --field: #ffffff; --field-line: #d5d5d5; --text: #1e1e1e; --muted: #5f5f5f;
   --hover: #e6e6e6; --notice-bg: #e2e2e2; --focus: #5e5e5e; --focus-ring: rgba(94, 94, 94, 0.35); }
 @media (prefers-color-scheme: dark) {
-  :root { --bg: #242424; --line: #363636; --field: #1b1b1b; --field-line: #3c3c3c; --text: #ededed; --muted: #a4a4a4;
+  :root { --bg: #242424; --line: #3c3c3c; --field: #1b1b1b; --field-line: #3c3c3c; --text: #ededed; --muted: #a4a4a4;
     --hover: #333333; --notice-bg: #3a3a3a; --focus: #a4a4a4; --focus-ring: rgba(164, 164, 164, 0.35); }
 }
 * { box-sizing: border-box; }
-html, body { margin: 0; min-height: 100%; background: var(--bg); color: var(--text);
-  font: 14px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, system-ui, sans-serif; }
-main { max-width: 600px; margin: 0 auto; padding: 40px 24px; }
-h1 { margin: 0 0 24px; font-size: 20px; font-weight: 600; }
-section { padding: 16px 0; border-top: 1px solid var(--line); }
-h2 { margin: 0 0 4px; font-size: 13px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
-label, .label { display: block; margin: 0 0 6px; font-weight: 600; }
-.hint, .value { margin: 6px 0 0; color: var(--muted); font-size: 13px; }
-.value { color: var(--text); overflow-wrap: anywhere; user-select: text; }
-.row { display: flex; gap: 8px; align-items: center; }
-input[type="text"], select { height: 32px; border: 1px solid var(--field-line); border-radius: 8px; background: var(--field);
-  color: var(--text); padding: 0 10px; font: inherit; }
-input[type="text"] { flex: 1; min-width: 0; }
-input[type="checkbox"] { width: 16px; height: 16px; margin: 0; accent-color: var(--focus); }
-.check { display: flex; gap: 8px; align-items: center; font-weight: 400; }
-button { height: 32px; padding: 0 14px; border: 1px solid var(--field-line); border-radius: 8px; background: var(--field);
+html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--text);
+  font: 13px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, system-ui, sans-serif; user-select: none; }
+main { height: 100%; overflow-y: auto; padding: 8px 12px; }
+/* A setting's row: its name on the left, its control on the right, a
+   line between each two rows. */
+.setting { display: grid; grid-template-columns: 112px minmax(0, 1fr); column-gap: 8px; align-items: center;
+  min-height: 44px; padding: 6px 0; }
+.setting + .setting { border-top: 1px solid var(--line); }
+.setting.lists { min-height: 56px; padding: 4px 0; }
+/* A group's note: a row of its own, the whole width. */
+.setting.note { grid-template-columns: minmax(0, 1fr); }
+.setting.note .when { line-height: 1.25; }
+/* A group's heading: a small label over its rows, no line above its
+   first row (SETTINGS_HEADING tall). */
+.group-head { height: 28px; padding: 12px 0 4px; color: var(--muted); font-size: 11px; font-weight: 600; line-height: 12px; }
+.name { font-weight: 600; }
+.control { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.line { display: flex; gap: 8px; align-items: center; min-width: 0; }
+.value { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; user-select: text; }
+.when { color: var(--muted); font-size: 12px; }
+input[type="text"], select { height: 30px; border: 1px solid var(--field-line); border-radius: 7px; background: var(--field);
+  color: var(--text); padding: 0 8px; font: inherit; min-width: 0; }
+input[type="text"] { width: 100%; user-select: text; }
+select { align-self: flex-start; }
+input[type="checkbox"] { width: 16px; height: 16px; margin: 0; accent-color: var(--focus); align-self: flex-start; }
+button { height: 28px; padding: 0 10px; border: 1px solid var(--field-line); border-radius: 7px; background: var(--field);
   color: var(--text); font: inherit; cursor: pointer; flex: none; }
+.lists button { align-self: flex-start; }
 button:hover:not(:disabled) { background: var(--hover); }
 button:disabled { opacity: 0.5; cursor: default; }
 input:focus, select:focus { outline: none; border-color: var(--focus); box-shadow: 0 0 0 2px var(--focus-ring); }
 button:focus-visible, input[type="checkbox"]:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-.notice { margin: 8px 0 0; padding: 8px 10px; border-radius: 8px; background: var(--notice-bg); font-size: 13px; }
+.notice { margin: 0; padding: 6px 8px; border-radius: 7px; background: var(--notice-bg); font-size: 12px; line-height: 1.3;
+  overflow-wrap: anywhere; user-select: text; }
 [hidden] { display: none !important; }
 </style>
 </head>
 <body>
 <main>
-  <h1>Settings</h1>
-  <section>
-    <h2>General</h2>
-    <label for="home">Home address</label>
-    <div class="row"><input id="home" type="text" spellcheck="false" autocomplete="off" autocapitalize="off"
-      placeholder="New (the launcher)" aria-describedby="home-hint"></div>
-    <p id="home-hint" class="hint">What Home opens. Leave it empty for the launcher.</p>
-    <p id="home-notice" class="notice" role="status" data-mako-text hidden></p>
-  </section>
-  <section>
-    <h2>Downloads</h2>
-    <span class="label">Downloads folder</span>
-    <div class="row"><p id="downloads-folder" class="value" data-mako-text></p><button id="choose-downloads" type="button">Choose…</button></div>
-    <p id="downloads-notice" class="notice" role="status" data-mako-text hidden></p>
-  </section>
-  <section>
-    <h2>Pages</h2>
-    <label for="zoom">Default zoom</label>
-    <select id="zoom"></select>
-    <p class="hint">For pages opened from now on. Pages open keep their own.</p>
-  </section>
-  <section id="option-section">
-    <h2>Terminal</h2>
-    <div id="option-row"><label class="check"><input id="option-as-meta" type="checkbox"> Use Option as Meta</label>
-      <p class="hint">Off, Option types characters, as in other Mac terminals.</p></div>
-  </section>
-  <section>
-    <h2>Block lists</h2>
-    <div class="row"><p id="lists-updated" class="value" data-mako-text></p><button id="check-lists" type="button">Check for updates now</button></div>
-  </section>
+  <!-- The groups (the Human, 2026-11-25): each a labelled group under a
+       small heading, its rows in the order they had, so Tab's order is
+       as it was. -->
+  <div class="group" role="group" aria-labelledby="general-head">
+  <div class="group-head" id="general-head">General</div>
+  <div class="setting">
+    <label class="name" for="home">Home address</label>
+    <div class="control">
+      <input id="home" type="text" spellcheck="false" autocomplete="off" autocapitalize="off"
+        placeholder="New (the launcher)" title="What Home opens. Leave it empty for the launcher.">
+      <p id="home-notice" class="notice" role="status" data-mako-text hidden></p>
+    </div>
+  </div>
+  <div class="setting">
+    <span class="name">Downloads folder</span>
+    <div class="control">
+      <div class="line"><span id="downloads-folder" class="value" data-mako-text></span><button id="choose-downloads" type="button">Choose…</button></div>
+      <p id="downloads-notice" class="notice" role="status" data-mako-text hidden></p>
+    </div>
+  </div>
+  <div class="setting">
+    <label class="name" for="zoom">Default zoom</label>
+    <div class="control"><select id="zoom" title="For pages opened from now on. Pages open keep their own."></select></div>
+  </div>
+  <!-- The option values are ui.md's Appearance. -->
+  <div class="setting">
+    <label class="name" for="appearance">Appearance</label>
+    <div class="control"><select id="appearance" title="For the browser's own pages and windows. Websites that have a dark look of their own follow it too.">
+      <option value="system">Follow the system</option>
+      <option value="light">Light</option>
+      <option value="dark">Dark</option></select></div>
+  </div>
+  </div>
+  <!-- The Mac's only: the whole group is hidden elsewhere. -->
+  <div class="group" id="option-row" role="group" aria-labelledby="terminal-head">
+  <div class="group-head" id="terminal-head">Terminal</div>
+  <div class="setting">
+    <label class="name" for="option-as-meta">Option as Meta</label>
+    <div class="control"><input id="option-as-meta" type="checkbox"
+      title="Off, Option types characters, as in other Mac terminals."></div>
+  </div>
+  </div>
+  <!-- The trust switch's members (ui.md, "What the trust switch
+       switches"): each follows the shield, or is fixed at its safer or
+       looser form. The option values are ui.md's Link, the ids
+       trust-<Member::key>. -->
+  <div class="group" role="group" aria-labelledby="trust-head">
+  <div class="group-head" id="trust-head">Trust</div>
+  <div class="setting note">
+    <span id="trust-note" class="when" data-mako-text>What the shield switches. Changing blocking or site data may reload open pages.</span>
+  </div>
+  <div class="setting">
+    <label class="name" for="trust-blocking">Blocking</label>
+    <div class="control"><select id="trust-blocking" data-member="blocking"
+      title="Ads and trackers, blocked by the block lists.">
+      <option value="follow-trust">Follow the trust switch</option>
+      <option value="always-safer">Always block</option>
+      <option value="always-looser">Never block</option></select></div>
+  </div>
+  <div class="setting">
+    <label class="name" for="trust-site-data">Site data</label>
+    <div class="control"><select id="trust-site-data" data-member="site-data"
+      title="Cookies, site data, sign-ins and icons. Kept, they stay over a restart; not kept, they go when the page's lane closes.">
+      <option value="follow-trust">Follow the trust switch</option>
+      <option value="always-safer">Never keep</option>
+      <option value="always-looser">Always keep</option></select></div>
+  </div>
+  <div class="setting">
+    <label class="name" for="trust-history">History</label>
+    <div class="control"><select id="trust-history" data-member="history" title="The pages you visit, in history.toml.">
+      <option value="follow-trust">Follow the trust switch</option>
+      <option value="always-safer">Never record</option>
+      <option value="always-looser">Always record</option></select></div>
+  </div>
+  </div>
+  <div class="group" role="group" aria-labelledby="lists-head">
+  <div class="group-head" id="lists-head">Block lists</div>
+  <div class="setting lists">
+    <span class="name">Updates</span>
+    <div class="control">
+      <button id="check-lists" type="button">Check for updates now</button>
+      <span id="lists-updated" class="when" data-mako-text></span>
+    </div>
+  </div>
+  </div>
 </main>
 <script>
 "use strict";
 (() => {
   const $ = (id) => document.getElementById(id);
   const send = (msg) => window.ipc.postMessage(JSON.stringify(msg));
-  const home = $("home"), zoom = $("zoom"), meta = $("option-as-meta");
+  const home = $("home"), zoom = $("zoom"), appearance = $("appearance"), meta = $("option-as-meta");
   let state = null;
 
   // The Home address goes to Rust when the user is done with it (Return,
@@ -88,11 +167,43 @@ button:focus-visible, input[type="checkbox"]:focus-visible { outline: 2px solid 
   home.addEventListener("change", sendHome);
   home.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); sendHome(); } });
   zoom.addEventListener("change", () => send({ type: "zoom", level: Number(zoom.value) }));
+  appearance.addEventListener("change", () => send({ type: "appearance", appearance: appearance.value }));
   meta.addEventListener("change", () => send({ type: "option-as-meta", on: meta.checked }));
   // The folder comes from the system's chooser, never from this page.
   $("choose-downloads").addEventListener("click", () => send({ type: "choose-downloads" }));
   $("check-lists").addEventListener("click", () => send({ type: "check-lists" }));
-  // A drag that starts in the page itself isn't dropped on it.
+  const members = [...document.querySelectorAll("select[data-member]")];
+  for (const m of members) m.addEventListener("change", () => send({ type: "trust", member: m.dataset.member, link: m.value }));
+
+  // Escape and W go to Rust with their modifiers (`key`), which closes
+  // the window on the keys the system's own windows close on (ui.md,
+  // closes_settings: Escape and Ctrl+W on Linux, ⌘W on the Mac); this
+  // page keeps no table of its own. An unfinished Home address is put
+  // back first on Escape, as Escape ends an edit of the bar's address
+  // field without taking it, whether or not the window then closes; and
+  // however else the window closes (`update`, below). Tab and Shift+Tab
+  // go round the controls that can be used and stay in the page, the
+  // window's one view.
+  const key = (e, name) => send({ type: "key", key: name, ctrl: e.ctrlKey, shift: e.shiftKey, alt: e.altKey, meta: e.metaKey });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      if (state) home.value = state.home;
+      key(e, "escape");
+    } else if ((e.ctrlKey || e.metaKey) && (e.code === "KeyW" || e.key.toLowerCase() === "w")) {
+      e.preventDefault();
+      key(e, "w");
+    } else if (e.key === "Tab" || e.code === "Tab" || e.keyCode === 9) {
+      e.preventDefault();
+      const controls = [...document.querySelectorAll("input, select, button")]
+        .filter((c) => !c.disabled && c.checkVisibility());
+      if (!controls.length) return;
+      const at = controls.indexOf(document.activeElement);
+      const next = e.shiftKey ? (at <= 0 ? controls.length - 1 : at - 1) : (at + 1) % controls.length;
+      controls[next].focus();
+    }
+  });
+  // The page never takes a drop (D7, D45).
   for (const ev of ["dragover", "drop"]) document.addEventListener(ev, (e) => e.preventDefault(), true);
 
   // When the lists last updated, in the user's own way of writing a date
@@ -108,18 +219,29 @@ button:focus-visible, input[type="checkbox"]:focus-visible { outline: 2px solid 
       // The Home field keeps what the user is typing while it has the
       // keyboard, whatever else the state brings (the block lists' answers,
       // a folder chosen), until the setting itself changes, when it shows
-      // the address as kept (review round 1).
-      if (document.activeElement !== home || next.home !== was) home.value = next.home;
+      // the address as kept (review round 1). Closed, however it was
+      // closed (its close button, its keys), an unfinished address is
+      // put back, as Escape puts it
+      // back, and the field gives up the keyboard with nothing changed
+      // since it took it, so its change sends nothing, then or later.
+      if (document.activeElement !== home || next.home !== was || !next.open) home.value = next.home;
+      if (!next.open && document.activeElement === home) home.blur();
       showNotice($("home-notice"), next.noticeFor === "home" ? next.notice : "");
-      $("downloads-folder").textContent = next.downloads || "The system's Downloads folder";
+      const folder = next.downloads || "The system's Downloads folder";
+      $("downloads-folder").textContent = folder;
+      $("downloads-folder").title = folder;
       showNotice($("downloads-notice"), next.noticeFor === "downloads" ? next.notice : "");
       if (zoom.options.length !== next.zooms.length) {
         zoom.replaceChildren(...next.zooms.map((l) => new Option(Math.round(l * 100) + "%", String(l))));
       }
       zoom.value = String(next.zoom);
-      $("option-section").hidden = !next.showsOptionAsMeta;
+      appearance.value = next.appearance;
       $("option-row").hidden = !next.showsOptionAsMeta;
       meta.checked = next.optionAsMeta;
+      for (const [member, link] of next.trust) {
+        const m = members.find((s) => s.dataset.member === member);
+        if (m) m.value = link;
+      }
       const check = $("check-lists");
       check.disabled = next.checking;
       check.textContent = next.checking ? "Checking…" : "Check for updates now";

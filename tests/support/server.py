@@ -249,6 +249,8 @@ document.getElementById('b').addEventListener('click', () => {
 <iframe src="https://other.test:8443/sub/frame-https"></iframe>
 <iframe src="http://localhost:8080/sub/frame-local-from-public"></iframe>""",
     "/download-page": "<!doctype html><title>download</title>ok",
+    # A page with no title (M6 T11's untitled-after-titled).
+    "/untitled": "<!doctype html><p>no title here</p>",
     # Calls window.open with no click: WebKit's own pop-up blocking applies.
     "/popup-noclick": """<!doctype html><title>popup no click</title><script>
 const w = window.open('https://other.test:8443/popup-target-noclick');
@@ -440,6 +442,12 @@ addEventListener('drop', () => { told = false; });
     # background of its own (T1 round 4: the outline's grey for it, and
     # what WebKitGTK paints under it).
     "/dark-scheme": """<!doctype html><meta name="color-scheme" content="dark"><title>dark scheme</title>""",
+    # The appearance (M6 T34): a page with no colour scheme of its own,
+    # white in either, and one with a dark scheme of its own, black while
+    # the browser's appearance is dark.
+    "/appearance-plain": """<!doctype html><title>plain</title>""",
+    "/appearance-own": """<!doctype html><meta name="color-scheme" content="light dark"><title>own</title>
+<style>html { background: #fff } @media (prefers-color-scheme: dark) { html { background: #000 } }</style>""",
     # A plain white page with nothing on it, for reading brightness.
     # Three links, each a block 200 px tall, for the keys' middle and
     # Ctrl-clicks (D126, D166: open-behind): to /keys?name=BG1, BG2 and
@@ -2621,6 +2629,11 @@ def make_handler(port):
                 )
                 self._send(200, "text/html", body.encode())
                 return
+            if path == "/no-content":
+                # A 204: the server answers with nothing to show.
+                self.send_response(204)
+                self.end_headers()
+                return
             if path.startswith("/redirect"):
                 from urllib.parse import unquote
                 target = unquote(self.path.split("to=", 1)[1]) if "to=" in self.path else "/"
@@ -2631,8 +2644,12 @@ def make_handler(port):
                 return
             if path.startswith("/nav"):
                 # /nav?to=<url>: navigate the top-level page to <url> after load;
-                # /nav?post=1&to=<url>: submit a POST form to <url> instead.
+                # /nav?post=1&to=<url>: submit a POST form to <url> instead;
+                # /nav?after=<ms>&to=<url>: after <ms> ms, not 300 (`after`
+                # before `to`, which takes the rest of the query).
                 target = self.path.split("to=", 1)[1] if "to=" in self.path else ""
+                from urllib.parse import parse_qs, urlsplit
+                after = int(parse_qs(urlsplit(self.path.split("to=", 1)[0]).query).get("after", ["300"])[0])
                 from urllib.parse import unquote
                 go = (f"location.href = {json.dumps(unquote(target))};" if "post=1" not in self.path else
                       "const f = document.createElement('form'); f.method = 'post'; "
@@ -2640,7 +2657,7 @@ def make_handler(port):
                 body = (
                     "<!doctype html><title>nav</title><body><script>"
                     "fetch('/report/nav-ran');"
-                    f"setTimeout(() => {{ {go} }}, 300);"
+                    f"setTimeout(() => {{ {go} }}, {after});"
                     "</script>"
                 )
                 self._send(200, "text/html", body.encode())
