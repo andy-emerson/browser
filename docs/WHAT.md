@@ -589,7 +589,7 @@ flowchart TD
 
 ## Built map
 
-M1, M2, M3, Simplify and M4 are earned on Linux, M4 is earned on macOS too (the Human, 2026-11-22), and M5 is earned (the Human, 2026-11-24). Whether M1–Simplify are earned on macOS is `HOW.md`'s to record. M6's nodes aren't shown here until the Human rules M6 earned (`HOW.md`). This map is the intended map with only the built nodes and the edges between them. The built nodes are these:
+M1, M2, M3, Simplify and M4 are earned on Linux, M4 is earned on macOS too (the Human, 2026-11-22), M5 is earned (the Human, 2026-11-24), and M6 is earned (the Human, 2026-11-27). Whether M1–Simplify are earned on macOS is `HOW.md`'s to record. This map is the intended map with only the built nodes and the edges between them. The built nodes are these:
 
 ```mermaid
 flowchart TD
@@ -620,7 +620,7 @@ flowchart TD
     pane["Sidebar<br/>M2"]
     nav["Page navigator and navigator.toml<br/>M2"]
     lanes["Lanes, split view, focus, the launcher at launch<br/>M3; three per lane M5"]
-    launcher["The launcher<br/>M4"]
+    launcher["The launcher<br/>M4; cards and favorites M6"]
     dlist["Downloads button and list<br/>M4"]
     shield["The shield<br/>M4"]
     keys["Keys and opening behind; find, zoom, printing<br/>M5"]
@@ -631,7 +631,12 @@ flowchart TD
     field["Error pages and the notice icon; drops on the bar<br/>M5"]
     dpanel["The downloads panel<br/>M5"]
     trustdata["Trusted mode's store and history; Clear Browsing Data<br/>M5"]
-    settings["Settings and settings.toml<br/>page M5"]
+    settings["Settings and settings.toml<br/>page M5; window, Appearance and trust settings M6"]
+    sections["Sections in the Sidebar; navigator.toml v5<br/>M6"]
+    tabs["The Sidebar's History and Favorites tabs<br/>M6"]
+    favorites["Favorites: the star, lanes, sections, favorites.toml<br/>M6"]
+    members["The trust switch's members and their settings<br/>M6"]
+    ua["Safari's user agent (macOS)<br/>M6"]
   end
   subgraph Viewer
     content1["Content view and its store<br/>M1; a store per page M3"]
@@ -669,6 +674,14 @@ flowchart TD
   content1 --> nav
   nav --> lanes
   layout --> lanes
+  lanes --> sections
+  lanes --> tabs
+  trustdata --> tabs
+  tabs --> favorites
+  launcher --> favorites
+  trustdata --> members
+  settings --> members
+  content1 --> ua
   content1 --> popview
   lanes --> popview
   wrap --> downloads
