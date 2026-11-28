@@ -994,7 +994,8 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Why:** A local page needs its own images, stylesheets and scripts, which usually sit beside it or below it. On macOS, wry's ordinary load did nothing for a `file:` address, so a typed file opened blank. C would let any local page read the user's whole disk.
 - **Strategy:** Meet expectations (it's what browsers do with a local page).
 - **Principles:** Familiarity, Trust.
-- **Reopen trigger:** M9, which decides what local file pages may reach; or the Linux check shows WebKitGTK allows more or less.
+- **Reopened and kept** (the Human, 2026-11-28 09:21, planning W3): a local file page keeps its own folder and below, with the network as for any page. Rejected: no network for file pages (local pages loading fonts or libraries from the web would break); only the file itself (pages with images beside them would break).
+- **Reopen trigger:** The Linux check (W3) shows WebKitGTK allows more or less.
 
 ### D89. M10 is not part of v1
 - **Question:** Is M10 (what the window research doesn't fold into M4, and Windows) part of v1?
