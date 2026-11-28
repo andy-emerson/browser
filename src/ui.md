@@ -120,8 +120,8 @@ The rules it implements:
   that is still there, and otherwise on the page now at its place, or on
   the last. The focus is the selected row's only, so it isn't saved
   either.
-- **New.** New makes a launcher in a new loose row after the last loose
-  row, selects it, and focuses it (D118). The launcher is a page of the
+- **New.** New makes a launcher in a new loose row at the start of the
+  Open tab, before any section, selects it, and focuses it (D118, D217). The launcher is a page of the
   launcher's kind, with no address; from it the user makes the row a terminal, or types an address in
   the bar, which makes it that web page. Either keeps the page's id.
 - **A typed URL.** With a row selected, a typed URL navigates the focused
@@ -376,7 +376,7 @@ impl Item {
 
 The navigator holds the items, the selected row's id with the place that
 has the focus, what the file keeps of the window (`pane` and `frame`,
-below), and where new ids come from (`Ids`). The items are kept in the one order the
+below) and of the trust switch (`trusted`, D227), and where new ids come from (`Ids`). The items are kept in the one order the
 pane shows them (PN19), a section's rows right after it, so the pane draws
 the list in that order and works out where a drag drops from it, and the
 two can't disagree. The selection and the focus are one `Option`, so with
@@ -391,8 +391,9 @@ over a restart), and keeping them
 here keeps one file and one save. `Ui` opens and closes the pane through
 `set_pane` and changes its tab through `set_tab`, which says whether it
 changed; main sets the frame as it saves (`set_frame`) and reads it as
-it opens the window. A new navigator has the pane closed, on its Open
-tab, and no frame.
+it opens the window. `trusted` is the trust switch as last saved, off
+in a new navigator and in a file that doesn't say (`set_trusted`). A new navigator has the pane closed, on its Open
+tab, no frame, and the switch off.
 
 The pane has three tabs (M6 T36, the Human's ruling of 2026-11-25):
 **Open**, the list of lanes and sections this section is about;
@@ -434,6 +435,7 @@ pub struct Navigator {
     pane: bool,
     tab: Tab,
     frame: Option<Frame>,
+    trusted: bool,
     openers: std::collections::HashMap<String, String>,
     reopenable: Vec<ClosedPage>,
     next: Ids,
@@ -492,10 +494,19 @@ impl Navigator {
             pane: false,
             tab: Tab::Open,
             frame: None,
+            trusted: false,
             openers: std::collections::HashMap::new(),
             reopenable: Vec::new(),
             next: Ids(std::rc::Rc::new(std::cell::Cell::new(next))),
         }
+    }
+
+    pub fn trusted(&self) -> bool {
+        self.trusted
+    }
+
+    pub fn set_trusted(&mut self, trusted: bool) {
+        self.trusted = trusted;
     }
 
     pub fn pane(&self) -> bool {
@@ -690,9 +701,9 @@ impl Navigator {
 }
 ```
 
-`top_place` is where a new loose row goes: right after the last loose row,
-or first if there is none, so in a list converted from an older file new
-rows go before its sections, where they went before (PN19).
+`top_place` is where a loose row comes back when the section it was in
+has gone (`reopen`): right after the last loose row, or first if there
+is none. A new lane does not go there (D217): `push` puts it first.
 
 ```rust
 impl Navigator {
@@ -830,8 +841,8 @@ New adds a launcher row (D118). A typed URL with a row selected replaces the
 focused page with a web page of that URL, keeping its id so its view and its
 place stay, and with an empty title until the engine reports one. Typed over the launcher, that makes the
 launcher's row the page typed. With nothing selected it adds a page
-row. Both add a single row the same way (`push`): a loose row after the
-last loose row (`top_place`), selected and focused, and return its page's id. `typed` returns the id of
+row. Both add a single row the same way (`push`): a loose row first in the
+list, before any section (D217), selected and focused, and return its page's id. `typed` returns the id of
 the page the URL went to, so main knows which view to load it in. The page's id is
 taken first, then the row's.
 
@@ -884,7 +895,7 @@ impl Navigator {
         let page = self.new_id();
         let id = self.new_id();
         let p = Page { id: page.clone(), title: String::new(), url: url.to_string(), kind, zoom: None };
-        let place = self.top_place();
+        let place = Spot { section: None, at: 0 };
         self.insert_row(place, Row::lone(id.clone(), p));
         self.selected = Some((id, 0));
         page
@@ -1227,6 +1238,7 @@ impl Navigator {
             pane: self.pane,
             tab: self.tab,
             frame: self.frame,
+            trusted: self.trusted,
             openers: std::collections::HashMap::new(),
             reopenable: Vec::new(),
             next: Ids(std::rc::Rc::new(std::cell::Cell::new(self.next.0.get()))),
@@ -1500,7 +1512,7 @@ address and title, at the default zoom as a new page is: into the row it left, a
 that row is still there with room; into a new row right after that row if
 it is there but full; and if it has gone, into a new row at the row's old
 place (clamped) in its section, if that is still there, or in the list if
-it was loose, and where a new loose row goes (`top_place`) if its section
+it was loose, and after the last loose row (`top_place`) if its section
 has gone. It is selected and focused, as a reopened tab is shown. The
 page's id is taken first, then a new row's. `can_reopen` says whether any
 is kept.
@@ -2281,11 +2293,11 @@ filling a window (`assets/chrome/settings.html`), which is sized here
 a `SETTINGS_HEADING` for its small label and its rows: General, a
 `SETTINGS_ROW` for each of Home address, Downloads folder, Default zoom
 and Appearance; on the Mac only, Terminal, one for Option as Meta;
-Trust, one for its note and one for each member of the trust switch
+Trust, one for its note, one for At launch and one for each member of the trust switch
 (`MEMBERS`); then Block lists, `SETTINGS_LISTS_ROW` for their check,
 whose time goes under its button. The page's CSS gives the same sizes.
 So the settings fit without scrolling. The window is this size on
-every screen: the Mac's, the taller, is 580 high, its title bar
+every screen: the Mac's, the taller, is 624 high, its title bar
 besides, and a screen with less room than that cuts its bottom off,
 since only its place is put on a screen (`settings_frame`), not its
 size. The window isn't
@@ -2306,7 +2318,7 @@ pub fn settings_size(system: System) -> (u32, u32) {
     let mac = system == System::Mac;
     let general = 4;
     let terminal = u32::from(mac);
-    let trust = 1 + MEMBERS.len() as u32;
+    let trust = 2 + MEMBERS.len() as u32;
     let groups = 3 + terminal;
     let rows = general + terminal + trust;
     (SETTINGS_WIDTH, SETTINGS_PADDING + groups * SETTINGS_HEADING + rows * SETTINGS_ROW + SETTINGS_LISTS_ROW + SETTINGS_PADDING)
@@ -5403,6 +5415,9 @@ selected and nothing loaded, D54). It holds:
 
 - `version`, first;
 - `pane`, whether the menu pane is open, left out while it is closed;
+- `trusted`, whether the trust switch was on, left out while it is off
+  (D227): absent means untrusted, so a file from before it and a first
+  launch start untrusted;
 - `tab`, which of the pane's tabs it shows (`Tab`, M6 T36), left out
   while it is Open;
 - `[window]`, the window's frame (`x`, `y`, `width`, `height`, in logical
@@ -5462,7 +5477,7 @@ kind = "page"
 ```
 
 So the file changes when the rows, the sections, a page's zoom, the
-pane, its tab or the window's frame do, and only then: after a relaunch the rows
+pane, its tab, the window's frame or the trust switch do, and only then: after a relaunch the rows
 are as they were at quit, none selected and none loaded, and the window
 is where it was (the Human's ruling of 2026-11-24). The selection and
 the focus aren't saved (D54: nothing records where the user was), nor is
@@ -5478,9 +5493,9 @@ split even, and the next save that writes anything writes it without
 them. The version stays 5: no reader takes a file without them for
 anything but what it is, since each was optional.
 
-`pane`, `tab`, `[window]` and `zoom` may each be left out: a file
-without them reads with the pane closed on its Open tab, no frame and
-every page at the default. The tab came after version 5 was first
+`pane`, `tab`, `[window]`, `zoom` and `trusted` may each be left out: a file
+without them reads with the pane closed on its Open tab, no frame,
+every page at the default and the switch off. The tab came after version 5 was first
 written, in the same unreleased milestone, so it stays version 5, as
 the pane and the frame did (M6 T3): a build before it refuses a file
 holding it as a key it doesn't know (D31), and keeps the file aside. A
@@ -5537,7 +5552,7 @@ failure as a bug.
 ```rust
 impl Navigator {
     pub fn to_toml(&self) -> String {
-        let file = File { version: FORMAT_VERSION, pane: self.pane, tab: self.tab, window: self.frame, items: self.items.clone() };
+        let file = File { version: FORMAT_VERSION, pane: self.pane, tab: self.tab, window: self.frame, trusted: self.trusted, items: self.items.clone() };
         toml::to_string(&file).expect("navigator serializes")
     }
 }
@@ -5588,7 +5603,7 @@ zoom on a page that isn't a web page, or one outside the zoom's levels
 missing or unknown, a number of the wrong kind, a size below zero) is no
 frame (`lenient_frame`), and a tab that isn't one is the Open tab
 (`lenient_tab`). The navigator then has the file's pane, its tab and its
-frame, as given, and nothing selected, as a new one (D54): main puts the
+frame and its switch, as given, and nothing selected, as a new one (D54): main puts the
 frame on a screen as it opens the window (`on_screen`), and shows the
 launcher.
 
@@ -5639,6 +5654,7 @@ impl Navigator {
         n.pane = file.pane;
         n.tab = file.tab;
         n.frame = file.window;
+        n.trusted = file.trusted;
         continues(n)
     }
 
@@ -5724,7 +5740,8 @@ struct Version {
 }
 ```
 
-A version-5 file is the version, the pane, its tab, the window's frame, and the
+A version-5 file is the version, the pane, its tab, the window's frame, the
+trust switch, and the
 items, each written as an `[[item]]` table
 (`Item`, with its rows and pages as `Row` and `Page` write them, `File`);
 read, it is the same tables (`FileRead`, `ReadItem`, `ReadSection`,
@@ -5745,6 +5762,8 @@ struct File {
     tab: Tab,
     #[serde(skip_serializing_if = "Option::is_none")]
     window: Option<Frame>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    trusted: bool,
     #[serde(rename = "item")]
     items: Vec<Item>,
 }
@@ -5764,6 +5783,8 @@ struct FileRead {
     tab: Tab,
     #[serde(default, deserialize_with = "lenient_frame")]
     window: Option<Frame>,
+    #[serde(default)]
+    trusted: bool,
     #[serde(default, rename = "item")]
     items: Vec<ReadItem>,
 }
@@ -6764,10 +6785,36 @@ What the user sets in the Settings window (D180, D198), kept in
   but shown and applied only on the Mac.
 - **Trust** (`trust`): what the trust switch switches, each behaviour
   with its own setting (`TrustLinks`, below).
+- **At launch** (`trust-at-launch`, D227): whether the switch starts as
+  it was at quit (`as-quit`, the default) or always untrusted
+  (`always-untrusted`). The switch itself is kept in `navigator.toml`
+  (`trusted`), not here.
 
 The block lists' "Check for updates now", and when they last updated, are
 in the panel too, but are the lists' own state (`main.md`, "Block lists"),
 not settings: nothing of them is kept here.
+
+The switch at the next launch (D227) is as it was at quit, or always
+untrusted. `at_launch` is which, given the switch the navigator kept.
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TrustAtLaunch {
+    #[default]
+    AsQuit,
+    AlwaysUntrusted,
+}
+
+impl TrustAtLaunch {
+    pub fn at_launch(self, kept: bool) -> bool {
+        match self {
+            TrustAtLaunch::AsQuit => kept,
+            TrustAtLaunch::AlwaysUntrusted => false,
+        }
+    }
+}
+```
 
 ```rust
 #[derive(Debug, Clone, PartialEq)]
@@ -6778,6 +6825,7 @@ pub struct Settings {
     pub appearance: Appearance,
     pub option_as_meta: bool,
     pub trust: TrustLinks,
+    pub trust_at_launch: TrustAtLaunch,
 }
 
 impl Default for Settings {
@@ -6789,6 +6837,7 @@ impl Default for Settings {
             appearance: Appearance::default(),
             option_as_meta: false,
             trust: TrustLinks::default(),
+            trust_at_launch: TrustAtLaunch::default(),
         }
     }
 }
@@ -7005,7 +7054,8 @@ The file is TOML, as `navigator.toml` is, with its format's version first
 (D31's way), then every setting, each as one line a user can read and
 edit by hand: `home` and `downloads` as text (empty for the default),
 `zoom` as a number, `appearance` as `"system"`, `"light"` or `"dark"`,
-`option-as-meta` as `true` or `false`, then a table,
+`option-as-meta` as `true` or `false`, `trust-at-launch` as
+`"as-quit"` or `"always-untrusted"`, then a table,
 `[trust]`, with a line for each member, by its key (`blocking`,
 `site-data`, `history`), whose value is its setting: `"follow-trust"`,
 `"always-safer"` or `"always-looser"`. A folder is
@@ -7024,6 +7074,8 @@ struct SettingsText<'a> {
     appearance: Appearance,
     #[serde(rename = "option-as-meta")]
     option_as_meta: bool,
+    #[serde(rename = "trust-at-launch")]
+    trust_at_launch: TrustAtLaunch,
     trust: std::collections::BTreeMap<&'static str, Link>,
 }
 
@@ -7038,6 +7090,7 @@ impl Settings {
             zoom: self.zoom,
             appearance: self.appearance,
             option_as_meta: self.option_as_meta,
+            trust_at_launch: self.trust_at_launch,
             trust,
         };
         toml::to_string(&text).expect("the settings are strings, a number, a flag and a table of strings")
@@ -7062,7 +7115,8 @@ found, one line each, naming its key:
   Choose… would refuse (`downloads_choice`: not a folder, not writable,
   or an I/O error reaching it, such as a path through a file or one the
   user may not look in), a zoom that isn't one of the levels, an
-  appearance that isn't `system`, `light` or `dark`, or a value of the
+  appearance that isn't `system`, `light` or `dark`, an At launch value
+  that isn't `as-quit` or `always-untrusted`, or a value of the
   wrong type. A key missing is its default, unreported (a file from
   before a setting existed: one from before the appearance follows the
   system), so a new setting needs no new version. A key the format doesn't have is
@@ -7149,6 +7203,13 @@ impl Settings {
                         None
                     }
                     Err(_) => Some(format!("{v} isn't system, light or dark")),
+                },
+                ("trust-at-launch", v) => match v.clone().try_into::<TrustAtLaunch>() {
+                    Ok(t) => {
+                        s.trust_at_launch = t;
+                        None
+                    }
+                    Err(_) => Some(format!("{v} isn't as-quit or always-untrusted")),
                 },
                 ("home" | "downloads", _) => Some("not text".to_string()),
                 ("option-as-meta", _) => Some("not true or false".to_string()),
@@ -7419,7 +7480,8 @@ the downloads folder (the folder comes from the system's chooser, never
 from the page), Check for updates now, and a member of the trust
 switch set (`trust`: a member and its setting, each only one of those
 this browser has, `Member` and `Link`, or the message is dropped as it
-is read). It names nothing else: there is one Settings window, and main
+is read), and At launch set (`trust-at-launch`: `as-quit` or
+`always-untrusted`, or the message is dropped as it is read). It names nothing else: there is one Settings window, and main
 knows it by the view the message came through. Only the Settings
 window's view has a bridge for these messages (`wrapper/mod.md`,
 "Trusted views"); a web page has none, so no page can fix a member at
@@ -7438,6 +7500,7 @@ pub enum SettingsMessage {
     ChooseDownloads {},
     CheckLists {},
     Trust { member: Member, link: Link },
+    TrustAtLaunch { value: TrustAtLaunch },
 }
 
 pub fn parse_settings(raw: &str) -> Option<SettingsMessage> {
@@ -7500,7 +7563,7 @@ with the setting it is about (`home` or `downloads`): why what the user
 set was refused; whether the window is open (`open`), so that it puts
 an unfinished Home address back as it closes, whatever closed it; and
 each member of the trust switch with its setting (`trust`, in `MEMBERS`'
-order, each a pair of keys). Every field is a string, a number, a flag
+order, each a pair of keys), and At launch (`trustAtLaunch`). Every field is a string, a number, a flag
 or a list of them, so it always serializes.
 
 ```rust
@@ -7520,6 +7583,7 @@ pub struct SettingsState {
     pub notice: String,
     pub notice_for: String,
     pub trust: Vec<(Member, Link)>,
+    pub trust_at_launch: TrustAtLaunch,
 }
 ```
 

@@ -4813,8 +4813,8 @@ def scenario_pane_and_navigator():
     check("the rows-pane button closes the pane, and the content takes the space",
           arr and arr[-1]["pane"] is False and arr[-1]["area"][0] == 0 and (arranged_at(arr[-1], 0) or [None])[0] == 0,
           arr[-1:])
-    check("two terminals are saved, one row each",
-          nav_shape(read_nav(data)) == [("e2", ["e1"]), ("e4", ["e3"])]
+    check("two terminals are saved, one row each, the newer first",
+          nav_shape(read_nav(data)) == [("e4", ["e3"]), ("e2", ["e1"])]
           and [p.get("kind") for p in nav_pages(read_nav(data))] == ["terminal", "terminal"], read_nav(data))
 
     # A refused typed address makes no page; closing the only terminal shows
@@ -7127,27 +7127,24 @@ def scenario_keys():
         seen["launcher"] = (launcher, launcher_row)
         if not logged(is_event("launcher-ready", entry=launcher), "the launcher ready", after=t):
             return
-        # In the launcher: Next wraps round to the first row, Previous back.
+        # In the launcher, which is first: Next is the next row, Previous back.
         t = press("launcher ctrl+Tab", "ctrl+Tab")
         seen["launcher_next"] = bool(logged(is_command("next-row"), "Next row from the launcher", after=t)
-                                     and shows("e2", "e1", "row e2 shown, wrapping round", t))
+                                     and shows("e2", "e1", "row e2 shown, the next row", t))
         t = press("p ctrl+shift+Tab again", "ctrl+shift+Tab")
-        seen["launcher_previous"] = bool(logged(is_command("previous-row"), "Previous row, wrapping round", after=t)
+        seen["launcher_previous"] = bool(logged(is_command("previous-row"), "Previous row, back to the launcher", after=t)
                                          and shows(launcher_row, launcher, "the launcher's row shown again", t))
         if not seen["launcher_previous"]:
             return
-        # Ctrl+W closes the launcher; Ctrl+Shift+T has nothing to reopen.
+        # Ctrl+W closes the launcher; the next row, e2, is shown. Ctrl+Shift+T has nothing to reopen.
         t = press("launcher ctrl+w", "ctrl+w")
         seen["launcher_close"] = bool(logged(is_command("close-row"), "Close row in the launcher", after=t)
-                                      and shows("e4", "e3", "row e4 shown after the launcher closed", t))
+                                      and shows("e2", "e1", "row e2 shown after the launcher closed", t))
         t = press("ctrl+shift+t, nothing to reopen", "ctrl+shift+t")
         seen["reopen_nothing"] = bool(logged(is_command("reopen-closed-row"), "Reopen with nothing kept", after=t))
         watch_on(t, 1.0)
         seen["reopen_nothing_end"] = time.time()
-        # Ctrl+W in P, which takes every key: its row closes all the same.
-        t = press("r ctrl+shift+Tab to P", "ctrl+shift+Tab")
-        if not shows("e2", "e1", "row e2 shown for the close", t):
-            return
+        # Ctrl+W in P, already shown, which takes every key: its row closes all the same.
         t = press("p ctrl+w", "ctrl+w")
         seen["close"] = bool(logged(is_command("close-row"), "Close row in P", after=t)
                              and logged(is_event("entry-stopped", entry="e1"), "P stopped", after=t)
@@ -7225,7 +7222,7 @@ def scenario_keys():
     check("keys: Escape while a page loads is Stop: the stopped page never commits", seen.get("stop") and not slow, slow)
     check("keys: Ctrl+Shift+Tab is Previous row", seen.get("previous"), seen)
     check("keys: Ctrl+T in a page that takes every key makes a launcher in a new row (reserved)", seen.get("new"), seen)
-    check("keys: in the launcher, Ctrl+Tab and Ctrl+Shift+Tab move between rows, wrapping round",
+    check("keys: in the launcher, Ctrl+Tab and Ctrl+Shift+Tab move between rows",
           seen.get("launcher_next") and seen.get("launcher_previous"), seen)
     check("keys: Ctrl+W in the launcher closes its row", seen.get("launcher_close"), seen)
     a, b = m.get("ctrl+shift+t, nothing to reopen"), seen.get("reopen_nothing_end")
@@ -7480,8 +7477,8 @@ def scenario_keys_way_out():
       row, back to the terminal; P never reports Page Up or Page Down;
     - in the terminal again (Ctrl+Tab reaches it): Ctrl+Page Up is
       Previous row, wrapping round to P;
-    - in the launcher made by Ctrl+T from P: Ctrl+Page Down is Next row,
-      wrapping round to P, and Ctrl+Page Up from P Previous row, back to
+    - in the launcher made by Ctrl+T from P, which is first: Ctrl+Page Down
+      is Next row, to P, and Ctrl+Page Up from P Previous row, back to
       the launcher.
 
     The terminal logs no input from the press of a way-out key until the
@@ -7552,7 +7549,7 @@ def scenario_keys_way_out():
             return
         row = shown["detail"]["selected"]
         t = way_out("the launcher", "ctrl+Page_Down", "next-row")
-        seen["launcher_next"] = bool(t and shows("e2", "e1", "P shown from the launcher, wrapping round", t))
+        seen["launcher_next"] = bool(t and shows("e2", "e1", "P shown from the launcher, the next row", t))
         if not seen["launcher_next"]:
             return
         t = way_out("P to the launcher", "ctrl+Page_Up", "previous-row")
@@ -11075,10 +11072,11 @@ def scenario_pane_ui():
                   after and pane_shape(after) == shape, pane_shape(after) if after else None)
         if name == "new":
             rows = (after or {}).get("rows", [])
-            check("pane ui: after New, a launcher row (not a terminal) is added at the end, selected (D118)",
-                  len(rows) == 3 and (page_at(rows[-1], 0) or {}).get("detail") != "Terminal" and rows[-1].get("selected"),
-                  rows[-1:] if rows else rows)
-            left = (page_at(rows[-1], 0) or {}) if rows else {}
+            check("pane ui: after New, a launcher row (not a terminal) is added first, selected (D118, D217)",
+                  len(rows) == 3 and (page_at(rows[0], 0) or {}).get("detail") != "Terminal" and rows[0].get("selected")
+                  and [r.get("id") for r in rows[1:]] == ["e4", "e2"],
+                  rows)
+            left = (page_at(rows[0], 0) or {}) if rows else {}
             check("pane ui: ... its pill is titled New, with the detail Launcher (Q17, D90's kind word)",
                   (left.get("title"), left.get("detail")) == ("New", "Launcher"), left)
         if name == "select":
@@ -11340,8 +11338,8 @@ def scenario_pane_folders():
        that changes nothing on the screen).
     C. Control: a fresh drag of e6's grip onto e2's upper half sends
        MoveTo { row: "e6", section: None, at: 0 }, and the pane shows e6, e2, e4.
-    D. New (a pane step) adds its row after the last top-level row, before
-       the folder's: e6, e2, the new row, e4, e8 (today: at the very end).
+    D. New (a pane step) adds its row first, before the loose rows and the
+       folder: the new row, e6, e2, e4, e8 (D217).
     E. (T1 round 3) A real drag of e8's grip, the folder's second row, held
        on the top band of e4, the folder's first: the row's placeholder is
        at the top of the folder, below its heading and above e4, not above
@@ -11482,8 +11480,8 @@ def scenario_pane_folders():
     # D.
     after_d = last_pane(ev, T.get("d") or 0)
     o = order(after_d) or []
-    check("pane folders: New adds its row after the last top-level row, before the folder's: e6, e2, new, e4, e8",
-          len(o) == 5 and o[:2] == ["e6", "e2"] and o[3:] == ["e4", "e8"], o)
+    check("pane folders: New adds its row first, before the loose rows and the folder: new, e6, e2, e4, e8",
+          len(o) == 5 and o[1:] == ["e6", "e2", "e4", "e8"], o)
     # E.
     check("pane folders: e8 held on the top band of e4, the folder's first row, previews the row at the folder's top: "
           "below the folder's heading and above e4 (T1 round 3)", folder_top(R.get("e-held"), "Work", "e4"),
@@ -18245,6 +18243,18 @@ def flip(st, trusted):
     return msg and flipped(trusted, msg["t"])
 
 
+def trust_now(st, trusted):
+    """The switch at `trusted`: as it already is, or flipped there.
+    A relaunch keeps the switch (D227), so a run that follows one which
+    ended trusted is already there. Returns the address or trust-changed
+    event, or None."""
+    addr = logged(lambda e: e["event"] == "address", "the bar's trust")
+    want = "trusted" if trusted else "untrusted"
+    if addr and addr["detail"].get("trust") == want:
+        return addr
+    return flip(st, trusted)
+
+
 def reached_after(tag, t):
     """The BLOCK_RESOURCES names whose request for the page tagged `tag`
     reached the test server at or after time `t`."""
@@ -18311,9 +18321,10 @@ def scenario_trust_switch():
     bar's New, M5 T13) the shield shows the switch, and a real click on it flips
     it; the launcher's view is left as it is. The run ends trusted.
 
-    Run 2, a relaunch on the same data folder: it starts untrusted: e1
-    and e3 are blocked when e2 is selected. The trust.toml is untouched in
-    both runs, and no other trust file is written."""
+    Run 2, a relaunch on the same data folder: the switch is as it was at
+    quit (D227), trusted, so e1 and e3 are unblocked when e2 is selected.
+    The trust.toml is untouched in both runs, and no other trust file is
+    written."""
     reset_server_log()
     label = "trust switch"
     name = f"ts-{time.time_ns()}"
@@ -18497,7 +18508,7 @@ def scenario_trust_switch():
           file_stat(data / "trust.toml") == stat0 and (data / "trust.toml").read_text() == old_trust
           and trust_files(data) == ["trust.toml"], trust_files(data))
 
-    # Run 2: a relaunch starts untrusted.
+    # Run 2: a relaunch keeps the switch, which the first run left trusted.
     r = {}
 
     def drive2(st):
@@ -18510,9 +18521,9 @@ def scenario_trust_switch():
             r["w9"] = settled_after("w9", sel["t"])
             r["w3"] = settled_after("w3", sel["t"])
     steps_run(None, drive2, data_dir=data, extra=hooks)
-    check(f"{label}: a relaunch after a run that ended trusted starts untrusted (address trust)",
-          tr(r.get("empty")) == "untrusted", r.get("empty"))
-    check(f"{label}: ... and its pages are blocked", blocked_ok(r.get("w9")) and blocked_ok(r.get("w3")),
+    check(f"{label}: a relaunch after a run that ended trusted starts trusted (address trust)",
+          tr(r.get("empty")) == "trusted", r.get("empty"))
+    check(f"{label}: ... and its pages are unblocked", unblocked_ok(r.get("w9")) and unblocked_ok(r.get("w3")),
           (r.get("w9"), r.get("w3")))
     check(f"{label}: ... the trust.toml is still untouched", file_stat(data / "trust.toml") == stat0
           and trust_files(data) == ["trust.toml"], trust_files(data))
@@ -20382,8 +20393,8 @@ def scenario_new_page():
 
     def second(detail, want):
         rows = rows_of(detail)
-        return len(rows) == 2 and rows[0] == ("e2", False, rows[0][2], None) and rows[1][:2] == ("e4", True) \
-            and rows[1][3] is None and want(rows[1][2])
+        return len(rows) == 2 and rows[0][:2] == ("e4", True) and rows[0][3] is None and want(rows[0][2]) \
+            and rows[1] == ("e2", False, rows[1][2], None)
 
     def terminals(ev, a=None, b=None):
         return [e["detail"] for e in ev if (e["event"] == "terminal-ready" or
@@ -20458,7 +20469,7 @@ def scenario_new_page():
             and e["t"] >= t_new and (t_type is None or e["t"] < t_type)]
     check(f"{label}: the click on New sends New, and only it", msgs == ["New"], msgs)
     after_new = last_pane(ev, t_new, t_type) if t_new is not None else None
-    check(f"{label}: after New, a new row e4 at the end, selected, holds one thing, not a terminal; e2 is left alone",
+    check(f"{label}: after New, a new row e4 first, selected, holds one thing, not a terminal; e2 is left alone",
           second(after_new, lambda x: x != "Terminal"), rows_of(after_new))
     check(f"{label}: New makes no terminal (no terminal view built, no shell started)", terminals(ev) == [],
           terminals(ev))
@@ -20479,7 +20490,7 @@ def scenario_new_page():
     nav = read_nav(data)
     shape = [(r, [(p.get("kind"), p.get("url")) for p in pages]) for r, pages in nav_rows(nav) or []] if nav else None
     check(f"{label}: the file holds the two rows, row e4 the typed page",
-          shape == [("e2", [("page", NP_FIRST)]), ("e4", [("page", NP_TYPED)])], nav)
+          shape == [("e4", [("page", NP_TYPED)]), ("e2", [("page", NP_FIRST)])], nav)
     check(f"{label}: once the typed page has replaced the launcher, no Terminal button shows",
           seen.get("loaded") is not None and not ui_shown(seen["loaded"], LAUNCHER_TERMINAL), seen.get("loaded"))
 
@@ -20519,7 +20530,7 @@ def scenario_new_page():
     t_new, t_press = seen.get("t_new"), seen.get("t_press")
     label = "launcher, Terminal button"
     after_new = last_pane(ev, t_new, t_press) if t_new is not None else None
-    check(f"{label}: after New, a new row e4 at the end, selected, holds one thing, not a terminal",
+    check(f"{label}: after New, a new row e4 first, selected, holds one thing, not a terminal",
           second(after_new, lambda x: x != "Terminal"), rows_of(after_new))
     check(f"{label}: New alone makes no terminal", t_new is not None and terminals(ev, None, t_press) == [],
           terminals(ev, None, t_press))
@@ -20541,7 +20552,7 @@ def scenario_new_page():
     nav = read_nav(data)
     shape = [(r, [p.get("kind") for p in pages]) for r, pages in nav_rows(nav) or []] if nav else None
     check(f"{label}: the file holds the two rows, row e4 the terminal (made by the button)",
-          made == [True] and shape == [("e2", ["page"]), ("e4", ["terminal"])], nav)
+          made == [True] and shape == [("e4", ["terminal"]), ("e2", ["page"])], nav)
     check(f"{label}: once the terminal has replaced the launcher, no Terminal button shows",
           seen.get("after") is not None and not ui_shown(seen["after"], LAUNCHER_TERMINAL), seen.get("after"))
     check(f"{label}: nothing was loaded from the server (the launcher asks for nothing)",
@@ -20941,7 +20952,7 @@ def scenario_new_on_bar():
        answers where its elements are (its row e2 among them), and holds no
        New (no button#new at all, shown or hidden); the bar's New is still
        there. A real click on the bar's New sends the bar's New (and no pane
-       message), opens a launcher (D118) in a new row e4 at the end,
+       message), opens a launcher (D118, D217) in a new row e4 first,
        selected and focused, its page e3 ready, and leaves the keyboard in
        the address field: shown focused, and an address typed with no
        click opens in the launcher's row. New stays on the bar, left of the
@@ -21021,8 +21032,8 @@ def scenario_new_on_bar():
     after = last_pane(ev, t_new, t_type) if t_new is not None else None
     entry = seen.get("entry")
     rows = [(r.get("id"), r.get("selected"), (page_at(r, 0) or {}).get("id")) for r in (after or {}).get("rows", [])]
-    check(f"{label}: it opens a launcher (D118) in a new row e4 at the end, selected, holding the launcher e3",
-          entry == "e3" and rows == [("e2", False, "e1"), ("e4", True, "e3")], (entry, rows))
+    check(f"{label}: it opens a launcher (D118, D217) in a new row e4 first, selected, holding the launcher e3",
+          entry == "e3" and rows == [("e4", True, "e3"), ("e2", False, "e1")], (entry, rows))
     arr = (seen.get("arrange") or {}).get("detail") or {}
     check(f"{label}: ... the launcher's row shown and the launcher focused",
           arr.get("selected") == "e4" and arr.get("shown") == ["e3"] and arr.get("focus") == "e3", arr)
@@ -28371,11 +28382,11 @@ def scenario_favicons():
     def run3(st):
         if not bar_ready():
             return
-        # The relaunch starts at the launcher with nothing loaded (D54 as
-        # the Human ruled it on 2026-11-24): what e1 asks for is asked
-        # after the flip, by the trusted page (checked below).
+        # The relaunch starts at the launcher with nothing loaded (D201):
+        # what e1 asks for is asked after its row is selected, by the
+        # trusted page (checked below). The switch is already trusted.
         q["before_flip"] = list(paths())
-        f = flip(st, True)
+        f = trust_now(st, True)
         sel = f and handled(st, "pane", {"type": "select", "row": "e2"})
         if not (sel and finished(kept, f["t"])):
             return
@@ -28383,7 +28394,7 @@ def scenario_favicons():
         q["icon"] = icon_shown("e1", f["t"], "e1's kept icon")
 
     steps_run(None, run3, data_dir=data2)
-    check(f"{label}: after a relaunch, nothing of e1 (its page or its icon) is asked for before the flip (D54)",
+    check(f"{label}: after a relaunch, nothing of e1 (its page or its icon) is asked for before its row is selected (D201)",
           "before_flip" in q and not any(p.startswith(("/icon-page", "/icon/")) for p in q["before_flip"]),
           q.get("before_flip"))
     asked = paths_between(q["flip"]) if q.get("flip") else paths()
@@ -28421,7 +28432,7 @@ def scenario_favicons():
     def run5(st):
         if not bar_ready():
             return
-        f = flip(st, True)
+        f = trust_now(st, True)
         sel = f and handled(st, "pane", {"type": "select", "row": "e2"})
         if not (sel and finished(kept, sel["t"])):
             return
@@ -28454,7 +28465,7 @@ def scenario_favicons():
     def run6(st):
         if not bar_ready():
             return
-        f = flip(st, True)
+        f = trust_now(st, True)
         sel = f and handled(st, "pane", {"type": "select", "row": "e2"})
         if sel and finished(kept, sel["t"]):
             c["icon 6"] = icon_shown("e1", sel["t"], "e1's icon after the second clear")
@@ -28509,9 +28520,9 @@ SETTINGS_HOME = "http://localhost:8080/settings-home"
 GEAR_ICON = ROOT / "assets" / "chrome" / "icons" / "gear-a.svg"
 # The Settings window's size on Linux (ui.md, settings_size): 8 px above
 # and below its three groups, each under a 28 px heading (M6 T35):
-# General's four settings' rows, Trust's note and its three members'
-# rows, and the block lists' (Terminal's group is the Mac's only).
-SETTINGS_SIZE = (400, 8 + 3 * 28 + 8 * 44 + 56 + 8)
+# General's four settings' rows, Trust's note, At launch and its three
+# members' rows, and the block lists' (Terminal's group is the Mac's only).
+SETTINGS_SIZE = (400, 8 + 3 * 28 + 9 * 44 + 56 + 8)
 # Its groups (M6 T35): each a role=group labelled by its heading's id.
 SETTINGS_GROUPS = (("general-head", "General"), ("trust-head", "Trust"), ("lists-head", "Block lists"))
 # Which group each of the window's elements sits in on Linux (M6 T35), by
@@ -28524,6 +28535,7 @@ SETTINGS_MEMBERSHIP = {
     "div#option-row": "terminal-head", "div#terminal-head": "terminal-head", "input#option-as-meta": "terminal-head",
     "div#trust-head": "trust-head", "span#trust-note": "trust-head", "select#trust-blocking": "trust-head",
     "select#trust-site-data": "trust-head", "select#trust-history": "trust-head",
+    "select#trust-at-launch": "trust-head",
     "div#lists-head": "lists-head", "button#check-lists": "lists-head", "span#lists-updated": "lists-head",
     "div#general-head": "general-head",
 }
@@ -28712,7 +28724,7 @@ def inside_all(items, names, place):
 
 SETTINGS_CONTROLS = ("input#home", "span#downloads-folder", "button#choose-downloads", "select#zoom", "select#appearance",
                      "span#trust-note", "select#trust-blocking", "select#trust-site-data", "select#trust-history",
-                     "button#check-lists", "span#lists-updated")
+                     "select#trust-at-launch", "button#check-lists", "span#lists-updated")
 # The trust switch's members (ui.md, MEMBERS), by their keys, and each
 # one's three settings as the file and the page's lists write them.
 TRUST_MEMBERS = ("blocking", "site-data", "history")
@@ -28871,7 +28883,7 @@ def scenario_settings():
         # Tab goes round its controls and stays in it.
         sid = seen["for tabs"] = settings_by_key("for Tab")
         names = ["input#home", "button#choose-downloads", "select#zoom", "select#appearance", "select#trust-blocking",
-                 "select#trust-site-data", "select#trust-history", "button#check-lists"]
+                 "select#trust-site-data", "select#trust-history", "select#trust-at-launch", "button#check-lists"]
         for key, want in [("Tab", n) for n in names] + [("Tab", names[0]), ("shift+Tab", names[-1])]:
             xdo("key", key)
             got = shows(lambda: focused_in(st, "settings-rects", "tab"), lambda v: v == want,
@@ -29134,7 +29146,7 @@ def scenario_settings():
         check(f"{label}: the group heading {n} is shown, inside the window", ok, r)
     top = lambda n: ((items.get(n) or {}).get("rect") or [None, None])[1]  # noqa: E731
     order = ["div#general-head", "input#home", "select#appearance", "div#trust-head", "span#trust-note",
-             "select#trust-history", "div#lists-head", "button#check-lists"]
+             "select#trust-history", "select#trust-at-launch", "div#lists-head", "button#check-lists"]
     tops = [top(n) for n in order]
     check(f"{label}: ... each above its own rows, the groups in the Human's order",
           all(isinstance(t, (int, float)) for t in tops) and tops == sorted(tops) and len(set(tops)) == len(tops),
@@ -29150,9 +29162,10 @@ def scenario_settings():
           and ("terminal-head", "Terminal") in heads, heads)
     first = seen.get("first") or {}
     check(f"{label}: it starts at the defaults: home the launcher, zoom 1, the system's Downloads folder, Option off, "
-          "every member of the trust switch following it",
+          "every member of the trust switch following it, At launch as it was at quit",
           first.get("home") == "" and first.get("zoom") == 1.0 and first.get("downloads") == str(system_folder)
-          and first.get("option_as_meta") is False and first.get("trust") == TRUST_DEFAULTS, first)
+          and first.get("option_as_meta") is False and first.get("trust") == TRUST_DEFAULTS
+          and first.get("trust_at_launch") == "as-quit", first)
     clear = "rgba(0, 0, 0, 0)"
     check(f"{label}: the ☰ button shows nothing of the window: aria-expanded false, no ground",
           seen.get("button") == ("false", clear), seen.get("button"))
@@ -29672,8 +29685,8 @@ def scenario_trust_settings():
     fixed in Settings, without claiming blocking; its icon (aria-pressed)
     is the switch's alone.
 
-    Run 2, a relaunch: it starts untrusted (D154), the members as set, no
-    damage reported, the window's state showing them."""
+    Run 2, a relaunch: the switch is as it was at quit (D227), trusted,
+    the members as set, no damage reported, the window's state showing them."""
     reset_server_log()
     label = "trust settings"
     b = T6_BASE
@@ -29737,7 +29750,7 @@ def scenario_trust_settings():
     check(f"{label}: ... and every member follows the switch, in the window's state", first.get("trust") == TRUST_DEFAULTS,
           first.get("trust"))
     for n, ok, r in inside_all(s.get("items"), ("span#trust-note", "select#trust-blocking", "select#trust-site-data",
-                                                "select#trust-history"), SETTINGS_PLACE):
+                                                "select#trust-history", "select#trust-at-launch"), SETTINGS_PLACE):
         check(f"{label}: the Trust group has {n}, shown, inside the window", ok, r)
     note = ((s.get("items") or {}).get("span#trust-note") or {}).get("text") or ""
     check(f"{label}: ... its note says a change to blocking or site data may reload open pages",
@@ -29792,11 +29805,110 @@ def scenario_trust_settings():
     check(f"{label}: after a relaunch the members are as set, with no damage",
           (r.get("state") or {}).get("trust") == want and not any(e["event"] == "settings-damaged" for e in ev),
           (r.get("state") or {}).get("trust"))
-    check(f"{label}: ... the shield saying so from the start, untrusted",
-          r.get("shield") == (SHIELD_UNTRUSTED_FIXED, SHIELD_UNTRUSTED_FIXED, "false"), r.get("shield"))
-    check(f"{label}: ... and the browser starts untrusted (D154)",
-          bool(r.get("address")) and r["address"]["detail"].get("trust") == "untrusted",
+    check(f"{label}: ... the shield saying so from the start, trusted",
+          r.get("shield") == (SHIELD_TRUSTED_FIXED, SHIELD_TRUSTED_FIXED, "true"), r.get("shield"))
+    check(f"{label}: ... and the browser starts trusted, as it was at quit (D227)",
+          bool(r.get("address")) and r["address"]["detail"].get("trust") == "trusted",
           r.get("address") and r["address"]["detail"].get("trust"))
+
+
+def scenario_trust_at_launch():
+    """D227: the trust switch at launch.
+
+    One row e2 (e1, /tal), written and never selected, so nothing loads
+    (D201).
+
+    1. A first launch, the setting at its default and the navigator's key
+       absent: the bar says untrusted, nothing is selected, and /tal is
+       not asked for.
+    2. The switch flipped to trusted, then quit: navigator.toml holds
+       trusted = true.
+    3. A relaunch: the bar says trusted, and still nothing is loaded.
+       At launch is then set to Always untrusted. This run stays trusted.
+       settings.toml holds trust-at-launch at the top, not under [trust].
+    4. A relaunch: the bar says untrusted, and nothing is loaded.
+    """
+    reset_server_log()
+    label = "trust at launch"
+    url = "http://localhost:8080/tal"
+    data = WORK / f"trust-at-launch-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", url, "page"), None)])
+
+    def quiet(st, bag):
+        if not bar_ready():
+            return
+        bag["address"] = logged(lambda e: e["event"] == "address", "the bar's trust")
+        bag["arrange"] = logged(lambda e: e["event"] == "arrange", "the first arrangement")
+        watch_on(time.time(), 0.4)  # a load at launch would have been asked for
+        bag["opened"] = [e["detail"] for e in events(CURRENT["log"])
+                         if e["event"] == "entry-opened" and e["detail"].get("kind") == "page"]
+        bag["paths"] = list(paths())
+
+    def nothing_loaded(bag):
+        arrange = (bag.get("arrange") or {}).get("detail") or {}
+        return (bool(bag.get("address")) and arrange.get("selected") is None and bag.get("opened") == []
+                and not any(p.startswith("/tal") for p in bag.get("paths") or []))
+
+    first = {}
+
+    def run1(st):
+        quiet(st, first)
+
+    steps_run(None, run1, data_dir=data)
+    check(f"{label}: a first launch starts untrusted",
+          (first.get("address") or {}).get("detail", {}).get("trust") == "untrusted", first.get("address"))
+    check(f"{label}: ... and nothing is loaded", nothing_loaded(first), first)
+
+    flipped_to = {}
+
+    def run2(st):
+        if not bar_ready():
+            return
+        flipped_to["flip"] = flip(st, True)
+
+    steps_run(None, run2, data_dir=data)
+    nav = (data / "navigator.toml").read_text() if (data / "navigator.toml").is_file() else ""
+    check(f"{label}: flipped to trusted, quit keeps trusted = true",
+          bool(flipped_to.get("flip")) and "trusted = true" in nav, nav[:400])
+
+    kept = {}
+
+    def run3(st):
+        quiet(st, kept)
+        if not kept.get("address"):
+            return
+        t = st.send("settings", {"type": "trust-at-launch", "value": "always-untrusted"})
+        want = "TrustAtLaunch { value: AlwaysUntrusted }"
+        kept["message"] = logged(lambda e: e["event"] == "settings-message" and e["detail"]["message"] == want,
+                                 "At launch set to always untrusted", after=t)
+        kept["saved"] = logged(lambda e: e["event"] == "settings-saved", "the setting saved", after=t)
+        kept["still"] = logged(lambda e: e["event"] == "address" and e["detail"].get("trust") == "trusted",
+                               "the switch stays trusted this run", after=t)
+
+    steps_run(None, run3, data_dir=data)
+    check(f"{label}: a relaunch after a trusted quit starts trusted",
+          (kept.get("address") or {}).get("detail", {}).get("trust") == "trusted", kept.get("address"))
+    check(f"{label}: ... and nothing is loaded", nothing_loaded(kept), kept)
+    import tomllib
+    settings = (data / "settings.toml").read_text() if (data / "settings.toml").is_file() else ""
+    try:
+        doc = tomllib.loads(settings)
+    except tomllib.TOMLDecodeError:
+        doc = {}
+    check(f"{label}: At launch set to always untrusted is saved, and this run stays trusted",
+          bool(kept.get("message")) and bool(kept.get("saved")) and bool(kept.get("still"))
+          and doc.get("trust-at-launch") == "always-untrusted"
+          and "trust-at-launch" not in (doc.get("trust") or {}), settings)
+
+    forced = {}
+
+    def run4(st):
+        quiet(st, forced)
+
+    steps_run(None, run4, data_dir=data)
+    check(f"{label}: with Always untrusted, a relaunch starts untrusted",
+          (forced.get("address") or {}).get("detail", {}).get("trust") == "untrusted", forced.get("address"))
+    check(f"{label}: ... and nothing is loaded", nothing_loaded(forced), forced)
 
 
 def scenario_trust_fixed_history():
@@ -31753,7 +31865,7 @@ def scenario_sidebar_tabs():
     od = (s.get("opened") or {}).get("detail") or {}
     rows = [(r["id"], [p["id"] for p in row_pages(r)], r["selected"]) for r in od.get("rows", [])]
     check(f"{label}: ... it opens as a new lane, selected, the Open tab shown, the lane that was there kept",
-          rows == [("e2", ["e1"], False), ("e4", ["e3"], True)] and bool(s.get("beta load")), rows)
+          rows == [("e4", ["e3"], True), ("e2", ["e1"], False)] and bool(s.get("beta load")), rows)
     visited = [e["detail"] for e in ev if e["event"] == "history-visit"]
     check(f"{label}: ... and, untrusted, nothing is recorded", visited == [], visited)
     check(f"{label}: Ctrl+B is Show Favorites, its filter given the keyboard",
@@ -31763,7 +31875,7 @@ def scenario_sidebar_tabs():
     ld = (s.get("lane state") or {}).get("detail") or {}
     lrows = [(r["id"], [p["id"] for p in row_pages(r)]) for r in ld.get("rows", [])]
     check(f"{label}: a real click on the lane favorite opens it whole as one new lane, its pages in order",
-          lrows[-1:] == [("e6", ["e5", "e7"])] and len(lrows) == 3 and all(s.get("lane loads") or [False]), lrows)
+          lrows == [("e6", ["e5", "e7"]), ("e4", ["e3"]), ("e2", ["e1"])] and all(s.get("lane loads") or [False]), lrows)
     fo, fn = s.get("file off") or {}, s.get("file on") or {}
     check(f"{label}: Ctrl+Shift+D on that lane takes it off the favorites, and again puts it back, last",
           bool(s.get("lane off")) and fav_urls(fo) == [[u("fav1")], [u("fav3")]]
@@ -31790,7 +31902,7 @@ def scenario_sidebar_tabs():
         kept = str(e)
     check(f"{label}: ... the other days' visits to it kept, the file a history the browser reads",
           isinstance(kept, list) and [x for x, _ in kept] == [u("alpha"), u("beta"), u("alpha"), u("gamma")], kept)
-    first = ((s.get("open rows") or {}).get("row e2") or {}).get("rect")
+    first = ((s.get("open rows") or {}).get("row e6") or {}).get("rect")
     x, y = pane_entry(0)
     check(f"{label}: the Open tab's first row, drawn under the tabs, holds pane_entry(0), the point other scenarios click",
           isinstance(first, list) and first[1] + PANE_AT[1] < y < first[1] + first[3] + PANE_AT[1]
@@ -32310,6 +32422,7 @@ SCENARIOS = {
     "settings": scenario_settings,
     "settings-lists": scenario_settings_lists,
     "trust-settings": scenario_trust_settings,
+    "trust-at-launch": scenario_trust_at_launch,
     "appearance": scenario_appearance,
     "trust-fixed-history": scenario_trust_fixed_history,
     "trust-fixed-site-data": scenario_trust_fixed_site_data,

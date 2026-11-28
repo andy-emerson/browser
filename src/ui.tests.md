@@ -535,8 +535,8 @@ fn choose_says_whether_the_selection_changed() {
 
 ### New
 
-New makes a launcher (D118) in a new single row after the last top-level row
-(PN19), a loose row, so before the section's rows; it selects that row and focuses its page, and leaves the other
+New makes a launcher (D118, D217) in a new single row at the start of the
+list, index 0 of the items, a loose row, so before the section's rows; it selects that row and focuses its page, and leaves the other
 rows alone. The launcher is a page of the launcher's kind, with no address
 and no title (`is_launcher`). It works on an empty navigator too. This
 fails if New makes a terminal or a web page, puts the row elsewhere, in a
@@ -550,9 +550,9 @@ fn new_makes_a_selected_launcher_row_after_the_last_top_level_row() {
     n.click(1);
     let id = n.new_launcher();
     assert_eq!(n.rows().len(), 5);
-    assert_eq!(&n.items()[..2], &sample_items()[..2]);
-    assert_eq!(&n.items()[3..], &sample_items()[2..]);
-    let last = n.rows()[2];
+    assert_eq!(&n.items()[1..], &sample_items());
+    let last = n.rows()[0];
+    assert_eq!(n.items().iter().position(|i| matches!(i, Item::Section(_))), Some(3), "before the first section");
     assert_eq!(last.pages[0].id, id);
     assert_eq!(last.pages[0], Page { id: id.clone(), title: String::new(), url: String::new(), kind: Kind::Launcher, zoom: None });
     assert!(last.pages[0].is_launcher());
@@ -607,9 +607,8 @@ fn choosing_terminal_makes_only_the_launcher_a_terminal_in_its_row() {
     assert!(n.choose_terminal(&id));
     assert_ne!(n.to_toml(), written, "the choice changes what is written, so main saves it");
     assert_eq!(n.items().len(), before.len());
-    assert_eq!(&n.items()[..2], &before[..2]);
-    assert_eq!(&n.items()[3..], &before[3..]);
-    let last = n.rows()[2];
+    assert_eq!(&n.items()[1..], &before[1..]);
+    let last = n.rows()[0];
     assert_eq!(last.id, row);
     assert_eq!(last.pages[0], Page { id: id.clone(), title: String::new(), url: String::new(), kind: Kind::Terminal, zoom: None });
     assert_eq!(n.selected(), Some(row.as_str()));
@@ -644,9 +643,9 @@ fn a_page_goes_back_to_the_launcher_in_its_place() {
     assert!(n.back_to_launcher(&id));
     assert_ne!(n.to_toml(), written, "the change is written, so main saves it");
     assert_eq!(n.items().len(), before.len());
-    assert_eq!(&n.items()[..2], &before[..2]);
-    assert_eq!(n.rows()[2].id, row);
-    assert_eq!(n.rows()[2].pages[0], Page { id: id.clone(), title: String::new(), url: String::new(), kind: Kind::Launcher, zoom: None });
+    assert_eq!(&n.items()[1..], &before[1..]);
+    assert_eq!(n.rows()[0].id, row);
+    assert_eq!(n.rows()[0].pages[0], Page { id: id.clone(), title: String::new(), url: String::new(), kind: Kind::Launcher, zoom: None });
     assert_eq!(focused(&n), Some(id.clone()));
     let after = n.items().to_vec();
     assert!(!n.back_to_launcher(&id), "already a launcher");
@@ -904,8 +903,8 @@ fn a_typed_url_navigates_the_focused_page_even_a_terminal() {
 }
 ```
 
-With nothing selected, a typed URL makes a new page row after the last
-top-level row (PN19), a loose row, selected and focused, and leaves the other rows
+With nothing selected, a typed URL makes a new page row at the start of
+the list (D217), index 0 of the items, a loose row, selected and focused, and leaves the other rows
 alone. This fails if `typed` with nothing selected changes an existing row
 or doesn't select the new one.
 
@@ -915,9 +914,8 @@ fn a_typed_url_with_nothing_selected_makes_a_new_row() {
     let mut n = sample();
     let id = n.typed("https://c.example/");
     assert_eq!(n.rows().len(), 5);
-    assert_eq!(&n.items()[..2], &sample_items()[..2]);
-    assert_eq!(&n.items()[3..], &sample_items()[2..]);
-    let last = n.rows()[2];
+    assert_eq!(&n.items()[1..], &sample_items());
+    let last = n.rows()[0];
     assert_eq!(last.pages[0].id, id);
     assert_eq!(last.pages[0].kind, Kind::Page);
     assert_eq!(last.pages[0].url, "https://c.example/");
@@ -935,12 +933,11 @@ fn a_typed_url_with_nothing_selected_makes_a_new_row() {
 ### New loose rows
 
 A new loose row, from New or from a typed URL with nothing selected, goes
-right after the last loose row, before a section that follows it, not at
-the very end of the list (PN19). With no loose rows it goes first. It is
+first in the list, before any section and before the loose rows already
+there (D217). A second one goes first too, so the newest is first. With
+only a section it is still first, before that section. It is
 selected and focused as before. This fails if `push` appends the row
-after the sections, as it did before PN19: the list is then `[r1, Local:
-r2, r3, new]`, and a file converted from an older version's folders gets
-its new rows below them.
+after the sections, or after the last loose row, as it did before D217.
 
 ```rust
 #[test]
@@ -954,19 +951,19 @@ fn a_new_loose_row_goes_after_the_last_loose_row() {
     let mut n = Navigator::from_items(items());
     let id = n.new_launcher();
     let made = n.selected().unwrap().to_string();
-    assert_eq!(row_ids(&n), ["r1", made.as_str(), "r2", "r3"], "New");
+    assert_eq!(row_ids(&n), [made.as_str(), "r1", "r2", "r3"], "New");
     assert_eq!(section_of(&n, &made), None, "New makes a loose row");
     assert_eq!(focused(&n), Some(id));
     let made2 = {
         n.new_launcher();
         n.selected().unwrap().to_string()
     };
-    assert_eq!(row_ids(&n), ["r1", made.as_str(), made2.as_str(), "r2", "r3"], "a second New");
+    assert_eq!(row_ids(&n), [made2.as_str(), made.as_str(), "r1", "r2", "r3"], "a second New");
 
     let mut n = Navigator::from_items(items());
     let id = n.typed("https://c.example/");
     let made = n.selected().unwrap().to_string();
-    assert_eq!(row_ids(&n), ["r1", made.as_str(), "r2", "r3"], "a typed URL");
+    assert_eq!(row_ids(&n), [made.as_str(), "r1", "r2", "r3"], "a typed URL");
     assert_eq!(focused(&n), Some(id));
 
     let mut n = Navigator::from_items(items().split_off(1));
@@ -2213,7 +2210,7 @@ fn row_of<'a>(n: &'a Navigator, page: &str) -> Option<&'a Row> {
 Each operation's result is also checked against what the rules say it
 should be, and an operation that returns false must have changed nothing.
 New, a typed URL, moving a page and moving one out are checked further, as
-their tests above pin them: new rows are loose, after the last loose row,
+their tests above pin them: new rows are loose, first in the list,
 a navigated page's title is empty, a moved page lands at its place and the
 selection and focus move as stated, and a page moved out of a row of
 several is in a new row of its own, in the old row's section, the row it
@@ -2410,26 +2407,26 @@ fn step_select_page(n: &mut Navigator, rng: &mut Lcg, rows: &[String], pages: &[
 }
 ```
 
-New: the new launcher is focused, in the last loose row (PN19), which is
-selected.
+New: the new launcher is focused, in the first loose row (D217), which is
+selected and is the first item.
 
 ```rust
 fn step_new(n: &mut Navigator, step: usize) -> (bool, bool) {
     let id = n.new_launcher();
     assert_eq!(focused(n), Some(id), "step {step}");
-    let new = last_loose(n, step);
+    let new = first_loose(n, step);
     assert_eq!(n.selected(), Some(new.id.as_str()), "step {step}");
+    assert!(matches!(&n.items()[0], Item::Row(r) if r.id == new.id), "step {step}: first in the items");
     (true, true)
 }
 ```
 
-`last_loose` is the last loose row, where a new row goes.
+`first_loose` is the first loose row, where a new row goes.
 
 ```rust
-fn last_loose(n: &Navigator, step: usize) -> &Row {
+fn first_loose(n: &Navigator, step: usize) -> &Row {
     n.items()
         .iter()
-        .rev()
         .find_map(|i| match i {
             Item::Row(r) => Some(r),
             Item::Section(_) => None,
@@ -2440,7 +2437,7 @@ fn last_loose(n: &Navigator, step: usize) -> &Row {
 
 A typed URL: with a page focused, that page is navigated, with an empty
 title, and the selection and the number of rows stay; with nothing selected,
-a new row, the last loose row, is selected. Either way the focused page has
+a new row, the first loose row, is selected. Either way the focused page has
 the URL.
 
 ```rust
@@ -2455,7 +2452,7 @@ fn step_typed(n: &mut Navigator, before: &Snapshot, step: usize) -> (bool, bool)
             assert_eq!(n.rows().len(), before.items.iter().map(|i| i.rows().len()).sum::<usize>(), "step {step}");
         }
         None => {
-            let new = last_loose(n, step);
+            let new = first_loose(n, step);
             assert_eq!(new.pages[0].id, page, "step {step}");
             assert_eq!(n.selected(), Some(new.id.as_str()), "step {step}");
         }
@@ -6560,7 +6557,7 @@ fn reload(n: &Navigator) -> Navigator {
 
 `held` is what a navigator holds for the file: the items, each row
 evenly split (`unsplit`: a split is kept until a restart, not over it,
-D39), the pane and the frame, so two navigators hold the same when `held`
+D39), the pane, the frame and the trust switch, so two navigators hold the same when `held`
 is the same. The selection and the focus aren't among them (D54).
 
 ```rust
@@ -6575,10 +6572,10 @@ fn unsplit(items: &[Item]) -> Vec<Item> {
     items
 }
 
-type Held = (Vec<Item>, bool, Option<Frame>);
+type Held = (Vec<Item>, bool, Option<Frame>, bool);
 
 fn held(n: &Navigator) -> Held {
-    (unsplit(n.items()), n.pane(), n.frame())
+    (unsplit(n.items()), n.pane(), n.frame(), n.trusted())
 }
 ```
 
@@ -6700,6 +6697,35 @@ fn hand_made_rows_survive_the_file() {
         assert_eq!(again.selected(), None);
         assert_eq!(again.to_toml(), n.to_toml());
     }
+}
+```
+
+The trust switch is kept as `trusted`, left out while it is off, so a
+file that doesn't say, and one with the line taken out, starts
+untrusted. A value that isn't true or false damages the file, as `pane`
+does. This fails if the switch is written while off, lost on the way
+through the file, or a bad value is read as trusted.
+
+```rust
+#[test]
+fn the_trust_switch_is_kept_and_absent_means_untrusted() {
+    let n = Navigator::new();
+    assert!(!n.trusted());
+    assert!(!n.to_toml().contains("trusted"), "{}", n.to_toml());
+    let mut n = n;
+    n.set_trusted(true);
+    let text = n.to_toml();
+    assert!(text.lines().any(|l| l == "trusted = true"), "{text}");
+    let again = reload(&n);
+    assert!(again.trusted());
+    assert_eq!(held(&again), held(&n));
+    n.set_trusted(false);
+    assert!(!n.to_toml().contains("trusted"), "{}", n.to_toml());
+    let stripped: String = text.lines().filter(|l| *l != "trusted = true").collect::<Vec<_>>().join("\n") + "\n";
+    let gone = Navigator::from_toml(&stripped).unwrap_or_else(|d| panic!("{d:?}\n{stripped}"));
+    assert!(!gone.trusted(), "absent means untrusted");
+    let bad = text.replace("trusted = true", "trusted = \"yes\"");
+    assert!(Navigator::from_toml(&bad).is_err(), "{bad}");
 }
 ```
 
@@ -7019,7 +7045,8 @@ fn a_page_with_no_address_stays_a_page_from_version_3_on() {
 ### Nothing else is written
 
 `assert_only_v5` checks that a file's text is version 5, first, and holds
-only the keys version 5 writes for converted rows: `version` and `item`
+only the keys version 5 writes for converted rows: `version`, `item`
+and, when the switch is on, `trusted`
 at the top; `kind`, `id` and `page` in a row item, and `kind`, `id`,
 `name`, `collapsed` and `row` in a section; `id` and `page` in a
 section's row; `page` a list of one to three pages, and `id`,
@@ -7047,7 +7074,7 @@ fn assert_only_v5(text: &str) {
             only(p.as_table().expect("a page is a table"), &["id", "title", "url", "kind"], &["id", "title", "url", "kind"], "a page");
         }
     };
-    only(&file, &["version", "item"], &["version"], "the file");
+    only(&file, &["version", "item", "trusted"], &["version"], "the file");
     assert_eq!(file["version"].as_integer(), Some(5));
     let Some(items) = file.get("item") else { return };
     for i in items.as_array().expect("item is an array") {
@@ -8565,8 +8592,8 @@ fn a_failed_append_is_reported_once() {
 
 These tests check the bar's side of the trust switch (D154): trust is one
 switch for the whole open web (levels 2 and 3), shown by the shield. It is
-main's to hold and to flip (`main.md`, "Trust"), and the browser starts
-untrusted at every launch; nothing here stores it. They are written
+main's to hold and to flip (`main.md`, "Trust"). The switch itself is kept
+in the navigator's file (D227, below), not by the bar. They are written
 before the code (M4, T17), against this shape:
 
 - `Ui::bar(page, trusted, notice)` is the bar's state with the switch as
@@ -10754,9 +10781,11 @@ fn the_settings_default_and_survive_their_file() {
     assert_eq!(d.zoom, DEFAULT_ZOOM);
     assert!(!d.option_as_meta, "off by default (D166)");
     assert_eq!(d.appearance, Appearance::System, "the system's by default (M6 T34)");
+    assert_eq!(d.trust_at_launch, TrustAtLaunch::AsQuit, "as it was at quit (D227)");
     assert_eq!(SETTINGS_VERSION, 1);
     let text = d.to_toml();
     assert!(text.starts_with("version = 1\n"), "{text}");
+    assert!(text.contains("trust-at-launch = \"as-quit\""), "{text}");
     assert_eq!(Settings::from_toml(&text, false), (d.clone(), vec![]));
 
     let somewhere = settings_folder("somewhere else");
@@ -10767,6 +10796,7 @@ fn the_settings_default_and_survive_their_file() {
         appearance: Appearance::Dark,
         option_as_meta: true,
         trust: TrustLinks { blocking: Link::Looser, site_data: Link::Safer, history: Link::Follows },
+        trust_at_launch: TrustAtLaunch::AlwaysUntrusted,
     };
     let text = set.to_toml();
     for key in ["home", "downloads", "zoom", "appearance", "option-as-meta"] {
@@ -10780,6 +10810,7 @@ fn the_settings_default_and_survive_their_file() {
     assert!(read.option_as_meta);
     assert_eq!(read.appearance, set.appearance);
     assert_eq!(read.trust, set.trust);
+    assert_eq!(read.trust_at_launch, TrustAtLaunch::AlwaysUntrusted);
     let _ = std::fs::remove_dir_all(&somewhere);
 }
 ```
@@ -10839,6 +10870,36 @@ fn the_appearance_is_kept_over_a_relaunch() {
     let (_, again, notice) = SettingsFile::read(&dir, false);
     assert_eq!((notice, again.appearance, again.zoom), (None, Appearance::Light, 1.5));
     let _ = std::fs::remove_dir_all(&dir);
+}
+```
+
+At launch (D227) is `as-quit` by default and `always-untrusted` when set,
+each written and read back. A file that doesn't say is the default, with
+nothing reported, and the other settings kept. A value that isn't one of
+the two falls back to the default alone, reported by its key. `at_launch`
+is untrusted when the setting says always, and the kept switch otherwise.
+
+```rust
+#[test]
+fn trust_at_launch_is_kept_and_a_bad_value_falls_back_alone() {
+    assert!(TrustAtLaunch::AsQuit.at_launch(true) && !TrustAtLaunch::AsQuit.at_launch(false));
+    assert!(!TrustAtLaunch::AlwaysUntrusted.at_launch(true));
+    let set = Settings { trust_at_launch: TrustAtLaunch::AlwaysUntrusted, ..Settings::default() };
+    let text = set.to_toml();
+    assert!(text.contains("trust-at-launch = \"always-untrusted\""), "{text}");
+    assert!(!text.contains("[trust-at-launch]"), "a top-level key, not a table");
+    assert_eq!(Settings::from_toml(&text, false), (set, vec![]));
+    let old = "version = 1\nzoom = 1.5\n";
+    let (s, problems) = Settings::from_toml(old, false);
+    assert_eq!(problems, Vec::<String>::new(), "a missing key is the default, unreported");
+    assert_eq!((s.trust_at_launch, s.zoom), (TrustAtLaunch::AsQuit, 1.5));
+    for bad in ["\"always\"", "true", "1"] {
+        let text = format!("version = 1\nzoom = 1.5\ntrust-at-launch = {bad}\n");
+        let (s, problems) = Settings::from_toml(&text, false);
+        assert_eq!((s.trust_at_launch, s.zoom), (TrustAtLaunch::AsQuit, 1.5), "{bad}");
+        assert_eq!(problems.len(), 1, "{bad}: {problems:?}");
+        assert!(problems[0].starts_with("trust-at-launch ("), "{problems:?}");
+    }
 }
 ```
 
@@ -11440,7 +11501,7 @@ of 2026-11-25) is `SETTINGS_WIDTH` wide and as tall as its rows, with
 title bar has it); each group (General, Terminal, Trust, Block lists)
 has a `SETTINGS_HEADING` for its label. The Mac's is a group taller,
 Terminal's, with its heading and Option as Meta's row. The Trust group
-is a row for its note and one for each member. It is no panel of
+is a row for its note, one for At launch and one for each member. It is no panel of
 the main window: the layout gives it no place, and the panels closing
 (`close_panels`) or the popup opening leave the downloads panel's rule
 as it was, one panel at a time. This fails if the window's size isn't
@@ -11452,12 +11513,12 @@ fn the_settings_window_is_as_big_as_its_rows() {
     let rows = |groups: u32, n: u32| SETTINGS_PADDING + groups * SETTINGS_HEADING + n * SETTINGS_ROW + SETTINGS_LISTS_ROW + SETTINGS_PADDING;
     assert_eq!(
         settings_size(System::Linux),
-        (SETTINGS_WIDTH, rows(3, 8)),
-        "General's four, Trust's note and its three, then the lists, under three headings"
+        (SETTINGS_WIDTH, rows(3, 9)),
+        "General's four, Trust's note, At launch and its three, then the lists, under three headings"
     );
-    assert_eq!(settings_size(System::Mac), (SETTINGS_WIDTH, rows(4, 9)), "and Terminal's heading and Option as Meta's row");
-    assert_eq!(settings_size(System::Linux), (400, 508), "the page's CSS has these numbers");
-    assert_eq!(settings_size(System::Mac), (400, 580), "and the Mac's");
+    assert_eq!(settings_size(System::Mac), (SETTINGS_WIDTH, rows(4, 10)), "and Terminal's heading and Option as Meta's row");
+    assert_eq!(settings_size(System::Linux), (400, 552), "the page's CSS has these numbers");
+    assert_eq!(settings_size(System::Mac), (400, 624), "and the Mac's");
 
     let mut ui = sample_ui();
     assert!(ui.downloads.toggle());
@@ -11714,6 +11775,11 @@ fn the_settings_windows_messages_are_its_own() {
     }
     assert_eq!(parse_settings(r#"{"type":"choose-downloads"}"#), Some(M::ChooseDownloads {}));
     assert_eq!(parse_settings(r#"{"type":"check-lists"}"#), Some(M::CheckLists {}));
+    assert_eq!(
+        parse_settings(r#"{"type":"trust-at-launch","value":"always-untrusted"}"#),
+        Some(M::TrustAtLaunch { value: TrustAtLaunch::AlwaysUntrusted })
+    );
+    assert_eq!(parse_settings(r#"{"type":"trust-at-launch","value":"as-quit"}"#), Some(M::TrustAtLaunch { value: TrustAtLaunch::AsQuit }));
     for (member, key) in [(Member::Blocking, "blocking"), (Member::SiteData, "site-data"), (Member::History, "history")] {
         for (link, word) in [(Link::Follows, "follow-trust"), (Link::Safer, "always-safer"), (Link::Looser, "always-looser")] {
             let raw = format!(r#"{{"type":"trust","member":"{key}","link":"{word}"}}"#);
@@ -11737,6 +11803,9 @@ fn the_settings_windows_messages_are_its_own() {
         r#"{"type":"home"}"#,
         r#"{"type":"choose-downloads","path":"/etc"}"#,
         r#"{"type":"navigate","input":"x"}"#,
+        r#"{"type":"trust-at-launch","value":"always"}"#,
+        r#"{"type":"trust-at-launch","value":true}"#,
+        r#"{"type":"trust-at-launch"}"#,
         r#"{"type":"option-as-meta","on":1}"#,
         r#"{"type":"close"}"#,
         r#"{"type":"key","key":"q","ctrl":true,"shift":false,"alt":false,"meta":false}"#,
@@ -11775,6 +11844,11 @@ fn the_pages_trust_lists_are_the_members() {
         }
     }
     assert_eq!(page.matches("data-member=").count(), MEMBERS.len(), "no list for a member this browser hasn't");
+    let launch = page.find(r#"<select id="trust-at-launch""#).expect("At launch");
+    let list = &page[launch..launch + page[launch..].find("</select>").unwrap()];
+    assert!(list.contains("as-quit") && list.contains("As it was at quit"));
+    assert!(list.contains("always-untrusted") && list.contains("Always untrusted"));
+    assert!(!list.contains("data-member"), "At launch is not a member");
     let state = serde_json::to_value(MEMBERS.map(|m| (m, Link::Safer))).unwrap();
     assert_eq!(state, serde_json::json!([["blocking", "always-safer"], ["site-data", "always-safer"], ["history", "always-safer"]]));
 }
@@ -12673,6 +12747,8 @@ fn an_item_opens_as_one_new_lane() {
     let urls: Vec<String> = ["https://a.example/", "https://b.example/", "https://c.example/", "https://d.example/"].iter().map(|u| u.to_string()).collect();
     assert!(n.fill(&id, &urls[..3]));
     assert_eq!(n.rows().len(), before + 1, "one new lane");
+    assert!(matches!(&n.items()[0], Item::Row(r) if r.pages[0].id == id), "a favorite lane is first");
+    assert!(n.items().iter().position(|i| matches!(i, Item::Section(_))).unwrap() > 0, "before the first section");
     let row = n.rows().into_iter().find(|r| r.pages[0].id == id).unwrap().clone();
     assert_eq!(n.selected(), Some(row.id.as_str()), "selected, as New's is");
     assert_eq!(row.pages.iter().map(|p| p.url.as_str()).collect::<Vec<_>>(), &urls[..3]);
@@ -12685,6 +12761,9 @@ fn an_item_opens_as_one_new_lane() {
     assert!(!n.fill(&id, &[]), "no address");
     assert!(n.fill(&id, &urls), "four given");
     assert_eq!(n.rows().into_iter().find(|r| r.pages[0].id == id).unwrap().pages.len(), MAX_PAGES, "three taken");
+    let history = n.new_launcher();
+    assert!(n.fill(&history, &urls[..1]), "a history item is one address, opened the same way");
+    assert!(matches!(&n.items()[0], Item::Row(r) if r.pages[0].id == history), "a history item is first");
 }
 ```
 

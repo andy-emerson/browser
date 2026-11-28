@@ -653,7 +653,10 @@ store trusted pages keep their site data in (`wrapper::SavedStore`) is
 named here, in the data folder, and made only when a page that keeps its
 site data or a clear first needs it, so a run that never keeps any
 writes nothing of it. The
-trust switch starts untrusted, at every launch: it is never stored (D154).
+trust switch starts as the settings say (D227): untrusted when At launch
+is Always untrusted, and otherwise as the navigator's file kept it
+(`trusted`, left out while off, so a file from before it and a first
+launch start untrusted). Nothing loads either way (D201).
 What it switches is the settings' (`trust`), read with them.
 The container is told to send the browser's
 commands from their keys to the event loop (`Container::on_command`; on
@@ -669,8 +672,9 @@ event loop runs and so before any of our pages has loaded
 the other scheme. It is logged (`appearance`, with
 whether it is dark). Generations start at 1.
 
-Every launch starts untrusted at the launcher, with nothing loaded (D54
-as the Human ruled it on 2026-11-24, D154): nothing is selected, so the
+Every launch starts at the launcher, with nothing loaded (D54
+as the Human ruled it on 2026-11-24, D201), and the trust switch as the
+settings say (D227): nothing is selected, so the
 empty view shows the launcher (`open_shown`, "The launcher"), no web page
 loads and no shell starts until the user chooses, and every row is in the
 pane as it was, none of them marked as selected. Everything else is as it
@@ -763,6 +767,8 @@ impl Browser {
         let mut ui = ui::Ui::new(rows, notice);
         ui.start_with(settings);
         ui.favorites = favorites;
+        let trusted = ui.settings.trust_at_launch.at_launch(ui.rows.trusted());
+        ui.rows.set_trusted(trusted);
         let maker = Maker {
             container: container.clone(),
             rules: Rc::new(rules),
@@ -772,7 +778,7 @@ impl Browser {
             next_gen: Rc::new(std::cell::Cell::new(1)),
             born: Rc::default(),
             saved: Rc::new(wrapper::SavedStore::new(&data, &downloads)),
-            trusted: Rc::new(std::cell::Cell::new(false)),
+            trusted: Rc::new(std::cell::Cell::new(trusted)),
             links: Rc::new(std::cell::Cell::new(ui.settings.trust)),
             lists: lists.installed.clone(),
             stores: Rc::default(),
@@ -3766,6 +3772,8 @@ its state after (`push_settings`):
   (D153), and the window says a check is under way until it ends.
 - **Trust**: a member of the trust switch linked to it or fixed
   (`change_settings`, which applies it).
+- **At launch**: whether the switch starts trusted after a restart
+  (`change_settings`, which saves it; the next launch applies it).
 
 A message that ended a held drag applies what the drag left shown after
 it is handled (`apply_for`), unless the change it made ended every web
@@ -3818,6 +3826,7 @@ impl Browser {
             M::Trust { member, link } => {
                 self.change_settings(ui::Settings { trust: self.ui.settings.trust.with(member, link), ..self.ui.settings.clone() })
             }
+            M::TrustAtLaunch { value } => self.change_settings(ui::Settings { trust_at_launch: value, ..self.ui.settings.clone() }),
         };
         // A change that ended every web page applied already (`end_web_pages`),
         // building what the drag left shown; applying again would only retry a
@@ -4095,6 +4104,7 @@ impl Browser {
             notice_for: notice.0.clone(),
             notice: notice.1.clone(),
             trust: ui::MEMBERS.into_iter().map(|m| (m, s.trust.get(m))).collect(),
+            trust_at_launch: s.trust_at_launch,
         };
         let mut state = state;
         if let Some(chosen) = s.downloads.as_ref().filter(|d| !d.is_dir() && notice.1.is_empty()) {
@@ -4111,6 +4121,7 @@ impl Browser {
                 "open": open, "home": state.home, "downloads": state.downloads, "zoom": state.zoom,
                 "appearance": state.appearance, "option_as_meta": state.option_as_meta, "lists_updated": state.lists_updated,
                 "checking": state.checking, "notice": state.notice, "trust": state.trust,
+                "trust_at_launch": state.trust_at_launch,
             },
         );
         let json = serde_json::to_string(&state).expect("the settings' state serializes");
@@ -6084,8 +6095,9 @@ impl Browser {
 
 Trust is one switch for the whole open web, levels 2 and 3 (D154), shown
 by the shield, a button of the bar right of the address field (D171),
-whose click sends `toggle-trust`. The browser starts untrusted at every launch, and
-the switch is never stored. Each web page's view takes its rules from the
+whose click sends `toggle-trust`. The switch is kept in the navigator's
+file and restored at launch unless Settings says Always untrusted (D227,
+changing D154's rule that it was never stored). Each web page's view takes its rules from the
 switch once, when it is made (`Maker::content_view`). No trust change
 happens inside a living view. The one change inside a living view is a
 newer set of lists, swapped into every living view that blocks
@@ -6111,7 +6123,8 @@ impl Maker {
 }
 ```
 
-So `toggle_trust` flips the switch, logs it, and ends every web page
+So `toggle_trust` flips the switch, logs it, saves it (`save`, so a quit
+after the flip keeps it), and ends every web page
 (`end_web_pages`), whatever the members' settings: every page loads
 again, so what holds for a flip holds with every member fixed too.
 `end_web_pages` ends them, and gives the focused page the keyboard
@@ -6146,7 +6159,9 @@ impl Browser {
     fn toggle_trust(&mut self) {
         let trusted = !self.maker.trusted.get();
         self.maker.trusted.set(trusted);
+        self.ui.rows.set_trusted(trusted);
         testlog::event!("trust-changed", { "trusted": trusted });
+        self.save();
         self.end_web_pages(true);
     }
 

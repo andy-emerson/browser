@@ -11,7 +11,7 @@
    Trust, Block lists) each have a small label over them. Its sizes are
    ui.md's: SETTINGS_PADDING above and below, each group's label
    SETTINGS_HEADING, each setting's row SETTINGS_ROW, the block lists'
-   SETTINGS_LISTS_ROW (the Trust group's note and each of its members a
+   SETTINGS_LISTS_ROW (the Trust group's note, At launch and each of its members a
    SETTINGS_ROW too), so the settings fit without scrolling; a notice
    makes its row taller, and the page then scrolls. Greys only,
    in light and dark as the engine prefers (the Appearance setting, or
@@ -140,6 +140,13 @@ button:focus-visible, input[type="checkbox"]:focus-visible { outline: 2px solid 
       <option value="always-safer">Never record</option>
       <option value="always-looser">Always record</option></select></div>
   </div>
+  <div class="setting">
+    <label class="name" for="trust-at-launch">At launch</label>
+    <div class="control"><select id="trust-at-launch"
+      title="Whether the shield starts trusted after a restart.">
+      <option value="as-quit">As it was at quit</option>
+      <option value="always-untrusted">Always untrusted</option></select></div>
+  </div>
   </div>
   <div class="group" role="group" aria-labelledby="lists-head">
   <div class="group-head" id="lists-head">Block lists</div>
@@ -174,6 +181,8 @@ button:focus-visible, input[type="checkbox"]:focus-visible { outline: 2px solid 
   $("check-lists").addEventListener("click", () => send({ type: "check-lists" }));
   const members = [...document.querySelectorAll("select[data-member]")];
   for (const m of members) m.addEventListener("change", () => send({ type: "trust", member: m.dataset.member, link: m.value }));
+  const launch = $("trust-at-launch");
+  launch.addEventListener("change", () => send({ type: "trust-at-launch", value: launch.value }));
 
   // Escape and W go to Rust with their modifiers (`key`), which closes
   // the window on the keys the system's own windows close on (ui.md,
@@ -242,6 +251,7 @@ button:focus-visible, input[type="checkbox"]:focus-visible { outline: 2px solid 
         const m = members.find((s) => s.dataset.member === member);
         if (m) m.value = link;
       }
+      launch.value = next.trustAtLaunch;
       const check = $("check-lists");
       check.disabled = next.checking;
       check.textContent = next.checking ? "Checking…" : "Check for updates now";
