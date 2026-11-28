@@ -85,7 +85,7 @@ Where the platforms differ, a question can get a different answer on each platfo
 
 **The container decides** (the Human, 2026-11-25 11:31; recorded 2026-11-27 23:08): where one thing works inside another, the one it works inside decides how it looks. Websites follow Mako's Appearance, not the system's. Evidence: D208.
 
-**A debug build may add logging, never behaviour** (the Human, 2026-11-28 09:00–09:07): a debug or test build differs from the release build only in what it records. It opens no port, takes no extra command, and loosens no check. Tests drive the app from outside, as a person would. It applies to both tracks, this repository and `mako-browser`. Evidence: the Mako Debug build (logs only); the removal of the Chromium track's test-only remote debugging port (2026-11-28).
+**A debug build may add logging, never behaviour** (the Human, 2026-11-28 09:00–09:07): a debug or test build differs from the release build only in what it records. It opens no port, takes no extra command, and loosens no check. Tests drive the app from outside, as a person would. It applies to both tracks, this repository and `mako-browser`. Evidence: the removal of the Chromium track's test-only remote debugging port (2026-11-28). Open against it: this repository's `test-hooks` build (WHAT, "Test hooks") adds behaviour the integration suite drives (stand-in servers, exit timers, the pane's drag driver); how the principle applies to it is for the Human to rule.
 
 Optimization isn't a principle. It's the one justified exception to Simplicity, and the root itself guides it: being better at the one thing. Evidence: D5, D11, D13, D31, D32, D37, D43, D44.
 
