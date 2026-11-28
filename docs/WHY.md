@@ -2086,10 +2086,11 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 
 ### D214. The pill over an error page
 - **Question:** When a page fails and our error page covers it, what does its pill show?
-- **Options:** (a) the page under it (its title and host), as built; (b) the failed address's host as the title (Chrome); (c) the error page's heading, with the host as detail.
-- **Decision** (the Human, 2026-11-27 23:08): (a), for now.
-- **Why:** It is what is built and tested (`load-failures`); the Human will judge it in use.
-- **Reopen trigger:** The Human revisits it once it is built (his words, 2026-11-27).
+- **Options:** (a) the page under it (its title and host); (b) the failed address's host as the title, with the error page's heading as detail (Chrome's tab); (c) the error page's heading as the title.
+- **Decision** (the Human, 2026-11-24 21:24; built in M6, T27): (b). The port shows only when it was named, never userinfo; there is no icon, since the page under may be another site's. The page's own pill returns when the error page goes. The Human will revisit it now that it is built (2026-11-27).
+- **Why:** The pill names what failed, as Chrome's tab does, so the Sidebar doesn't show a page that isn't there.
+- **Principles:** Familiarity; Security (no other site's icon or title beside the failed address).
+- **Reopen trigger:** The Human's revisit, in use.
 
 ### D215. Searching from the address field (reopens D180's exclusion)
 - **Question:** What does the address field do with text that isn't an address?
