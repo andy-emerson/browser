@@ -1536,6 +1536,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Reopen if:** In use, one switch is too coarse; lanes by trust is then the next step.
 - **Changes:** D107, D111, D130, D140, D149, D151; D103's swap "for the next page load" stands for living untrusted views.
 - **Changed by:** D167 and D182 (what the switch governs besides blocking), D195 (a flip ends each page in the engine before its view is dropped).
+- **Changed by:** D227 (trust at launch is a setting, defaulting to as it was at quit).
 
 ### D155. The minimum macOS is 13
 - **Question:** Which macOS versions the browser supports; the code already needed 11.3 (`WKDownload`) and kept workarounds below 13 (the M4 code review, WR-P4).
@@ -2190,4 +2191,25 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Left out:** Mermaid diagrams (they need JavaScript; shown as code), tool plugins (Dataview, MkDocs tabs), `==highlight==`.
 - **Principles:** Familiarity; Trust (no scripts, no raw HTML); D88. **Changes:** D47 (taken up). **Closes:** G35.
 - **Reopen trigger:** The parser can't cover the dialect without code of our own; or users ask for Mermaid.
+
+### D226. The Markdown editor: a toggle or a split, and files in and out by upload and download (G36)
+- **Question:** Which files may the Markdown editor write, when does it save, and what if the file changes on disk while it is open?
+- **Options:** which files: (a) only the opened file, plus New through the Save dialog; (b) any `.md` in its folder and below; (c) anywhere. When: (a) on ⌘S; (b) automatically; (c) automatically with a version history. Outside changes: (a) reload, or warn when there are unsaved edits; (b) ignore.
+- **Decision** (the Human, 2026-11-28 10:43–10:49), none of the options as offered:
+  - A Markdown page opens in one view with an Edit/Preview toggle, as GitHub's file view has. The two can be split into two pages side by side in the lane, the preview updating live as the editor changes.
+  - Files come in by upload: from the computer (the file picker or a drop) or from a web page (a link to a `.md`). They go out by download, through the browser's downloads, under the original file's name (`notes.md`, or `notes (1).md` when that name is taken in the folder).
+  - The editor never changes the original file. Saving is downloading. Mako writes nothing else.
+  - Closing a lane or quitting with edits not downloaded asks first: Download, Discard or Cancel.
+- **Why:** The editor stays a viewer's companion, not a file manager: Mako never writes where the user didn't point it, so there is no conflict with outside edits and nothing to lose by a bad save. The toggle is GitHub's familiar form; the split gives the live preview.
+- **Principles:** Familiarity (GitHub's toggle); Trust (Mako writes only downloads); Minimalism.
+- **Closes:** G36.
+- **Reopen trigger:** Downloading to save proves too slow in use (many small edits to one file).
+
+### D227. Trust at launch: as it was at quit, by a setting (changes D154)
+- **Question:** D154 starts every launch untrusted. The Human found it annoying. Should the switch be remembered?
+- **Options:** (a) remember it as it was at quit; (b) a setting, "At launch: as it was at quit / always untrusted", defaulting to as it was at quit; (c) as before, always untrusted.
+- **Decision** (the Human, 2026-11-28 10:43–10:49): (b). The very first launch, with nothing remembered, is untrusted.
+- **Why:** Since D201 a launch loads nothing until the user chooses, so starting trusted no longer signs a page in on its own: the switch is just already on when the user chooses. The setting keeps "always untrusted" for someone who shares a computer, under the master-switch principle.
+- **Principles:** Trust is a customizable master switch; Familiarity (browsers keep their state). **Changes:** D154 ("the switch is never stored"), and through it WHAT's Launch and Trust sections and README's "how it starts every time", to be redrawn when it is built.
+- **Reopen trigger:** A shared-computer user is surprised by a trusted launch.
 
