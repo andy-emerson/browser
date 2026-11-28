@@ -52,7 +52,9 @@ what it means:
 10. **The favorites** are `favorites.toml`, the pages the user starred
    with the bar's star and the lanes starred whole, in named sections or
    loose, which the pane's Favorites tab lists, and the launcher every
-   favorite in that order (`Favorites`, `FavoritesFile`, M6 T16, T36);
+   favorite in that order (`Favorites`, `FavoritesFile`, M6 T16, T36).
+   Opening a lane favorite from the launcher opens it in the launcher's
+   place; opening one from the Favorites tab still opens a new lane;
    **the pane's History and Favorites tabs** are what those two tabs show
    and how their lists are filtered, paged and sent (`history_pane`,
    `favorites_pane`, M6 T36).
@@ -1023,6 +1025,44 @@ impl Navigator {
             let at = r.pages.len();
             r.insert_page(at, page);
         }
+        true
+    }
+}
+```
+
+`place_lane` is a lane favorite opened from a launcher row (M6 T48):
+opening a lane opens it in the launcher's place. The row keeps its id
+and its place, in its section or loose as it is. The lane's pages take
+the launcher's place in the row, in order, starting at the launcher's
+index: its own page keeps its id and takes the first address, as in
+`fill`, and the others are inserted right after it, each a new id. Only
+as many fit in the room left, `MAX_PAGES` minus the row's other pages;
+the addresses beyond that are left out. The row stays selected and the
+first placed page, at the launcher's index, is focused. Only a launcher,
+and only with an address: anything else is left as it is and the call
+reports false. Checking the addresses is main's, as for a typed address.
+
+```rust
+impl Navigator {
+    pub fn place_lane(&mut self, id: &str, urls: &[String]) -> bool {
+        let Some((first, rest)) = urls.split_first() else { return false };
+        let Some(s) = self.spot_of(id) else { return false };
+        let row = self.row(s).id.clone();
+        let at = self.row(s).place_of(id).expect("the launcher is in its row");
+        match self.page_mut(id) {
+            Some(p) if p.is_launcher() => {
+                p.url = first.clone();
+                p.kind = Kind::Page;
+            }
+            _ => return false,
+        }
+        let others = self.row(s).pages.len() - 1;
+        let room = MAX_PAGES.saturating_sub(others).saturating_sub(1);
+        for (n, url) in rest.iter().take(room).enumerate() {
+            let page = Page { id: self.new_id(), title: String::new(), url: url.clone(), kind: Kind::Page, zoom: None };
+            self.row_mut(s).insert_page(at + 1 + n, page);
+        }
+        self.selected = Some((row, at));
         true
     }
 }
@@ -7057,7 +7097,7 @@ is added and removed with Add Lane to Favorites. The whole list is the
 pane's Favorites tab, where each opens as a new lane (under "The pane's
 History and Favorites tabs", below). The launcher shows every favorite,
 in this order, a lane as one card: a page opens in the launcher's place,
-and a lane card opens a new lane.
+and opening a lane opens it in the launcher's place too.
 
 A page is starred in untrusted mode too, and the list kept either way:
 starring is the user's own act, not a record the browser keeps of what

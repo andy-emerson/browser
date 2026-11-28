@@ -2239,6 +2239,45 @@ fn asked_urls(message: &PaneMessage) -> Vec<String> {
 }
 ```
 
+`open_lane_here` is a lane favorite opened from a launcher row: opening
+a lane opens it in the launcher's place (`ui::Navigator::place_lane`).
+Each address is checked as a typed address is (`user_address`), and one
+the checks leave out is said as a drop says one (`dropped`): the first
+left out, behind the bar's notice icon when the others opened, or, with
+nothing left, as an address refused in that launcher, and the row is
+unchanged. The launcher's view is dropped and `apply` builds the pages,
+then saves. The Favorites tab still opens a new lane (`open_lane`).
+
+```rust
+impl Browser {
+    fn open_lane_here(&mut self, id: &str, items: &[String]) {
+        let _ = self.bar.evaluate_script("window.mako && window.mako.clearNotice();");
+        let mut urls = Vec::new();
+        let mut refused = None;
+        for item in items {
+            match self.user_address(item) {
+                Ok(url) => urls.push(url),
+                Err(why) => {
+                    refused.get_or_insert((item.clone(), why));
+                }
+            }
+        }
+        testlog::event!("open-lane", { "items": items, "urls": urls });
+        if self.ui.rows.place_lane(id, &urls) {
+            self.stop(id);
+            self.apply();
+            if let Some((_, why)) = refused {
+                self.push_bar(why.reason());
+            }
+        } else if let Some((_, why @ (ui::Refused::NotAnAddress | ui::Refused::Folder))) = refused {
+            self.push_bar(why.reason());
+        } else if let Some((item, why)) = refused {
+            self.show_refusal(id.to_string(), ui::refusal(&item, why));
+        }
+    }
+}
+```
+
 `open_lane` opens a history item or a favorite, one page or a lane of
 two or three, as a new lane: New's lane (`ui::Navigator::new_launcher`,
 placed as New places one, and selected), filled with the item's
@@ -2645,9 +2684,12 @@ goes. When the page is ready it is sent the favorites
 a favorite in the list (`ui::Ui::favorite_asked`): opening a page opens
 it in the launcher's place as one address dropped there is (`dropped`,
 below: checked as typed, the launcher's view dropped and the page built
-in its place); opening a lane opens the whole lane as the Favorites tab
-does (`open_lane`, under "The tabs' messages"); and removing either
-takes it off the list (`favorites_changed`, under "The favorites").
+in its place); opening a lane opens it in the launcher's place
+(`open_lane_here`: the same row, checked as typed, the launcher's view
+dropped and `apply` building the pages); from the empty view's launcher
+it opens as a new lane (`open_lane`, under "The tabs' messages"); and
+removing either takes it off the list (`favorites_changed`, under "The
+favorites").
 
 ```rust
 impl Browser {
@@ -2676,7 +2718,8 @@ impl Browser {
                 let name = if matches!(message, LauncherMessage::OpenLane { .. }) { "OpenLane" } else { "RemoveLane" };
                 testlog::event!("launcher-message", { "entry": id, "message": name, "urls": urls });
                 match self.ui.favorite_asked(&message) {
-                    Some(ui::Asked::Open(urls)) => self.open_lane(&urls),
+                    Some(ui::Asked::Open(urls)) if id == EMPTY => self.open_lane(&urls),
+                    Some(ui::Asked::Open(urls)) => self.open_lane_here(id, &urls),
                     Some(ui::Asked::Removed) => self.favorites_changed(),
                     None => {}
                 }
