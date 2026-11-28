@@ -52,13 +52,18 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 /* A card is one button: its face, a small picture of what it opens, then
    its name and one line under it. No shadow and no border at rest; the
    pointer and the keyboard ground it in the bar's hover grey. */
-.card { display: flex; flex-direction: column; width: 100%; padding: 6px 6px 8px; border: 0; border-radius: 12px;
+.card { display: flex; flex-direction: column; width: 100%; min-width: 0; overflow: hidden; padding: 6px 6px 8px; border: 0; border-radius: 12px;
   background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
 .card:hover { background: var(--hover); }
 .card:focus-visible, .remove:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-.face { position: relative; display: block; aspect-ratio: 16 / 10; border-radius: 8px; overflow: hidden; }
-.name { display: block; margin: 8px 2px 0; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.detail { display: block; margin: 1px 2px 0; font-size: 12px; color: var(--muted);
+/* On WebKit a column-flex button sizes a child with only absolute content
+   to width 0, and aspect-ratio then gives that face height 0. Width 100%
+   (min-width 0 so a long title can shrink) gives the face, the name and
+   the detail the card's inner width, so the sketch is drawn and the title
+   ellipsizes inside the card. */
+.face { position: relative; display: block; width: 100%; min-width: 0; aspect-ratio: 16 / 10; border-radius: 8px; overflow: hidden; }
+.name { display: block; width: 100%; min-width: 0; margin: 8px 2px 0; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.detail { display: block; width: 100%; min-width: 0; margin: 1px 2px 0; font-size: 12px; color: var(--muted);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* Terminal's face is a terminal: its ground, its font, the folder the
    shell starts in and a block cursor, still (no blinking: nothing here
@@ -78,9 +83,9 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   font-size: 30px; font-weight: 600; color: var(--quiet); }
 /* A lane is one card: its pages' sketches side by side, each the same page
    the one-page card draws (.site), in that one face. The row fills the
-   face; the face stays a block, so its aspect ratio holds. A flex face
-   collapses on WebKit and its overflow then hides the sketches, leaving
-   the title and the remove control with nothing above them. */
+   face. The face keeps the card's width (above): a flex face, or one whose
+   children are only absolute, collapses to height 0 on WebKit and its
+   overflow then hides the sketches. */
 .lane { position: absolute; inset: 0; display: flex; gap: 3px; }
 .lane .site { flex: 1; min-width: 0; height: 100%; overflow: hidden; }
 /* Remove: small, quiet, always there (the keyboard reaches it after its
@@ -226,7 +231,10 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
       face.className = "face site";
     }
     face.setAttribute("aria-hidden", "true");
-    open.append(face, el("span", "name", name), el("span", "detail", detail));
+    face.dataset.mako = `card-face-${i}`;
+    const nameEl = el("span", "name", name);
+    nameEl.dataset.mako = `card-name-${i}`;
+    open.append(face, nameEl, el("span", "detail", detail));
     open.addEventListener("click", () => send(lane ? { type: "open-lane", urls: item.urls } : { type: "open-favorite", url: item.urls[0] }));
     const remove = el("button", "remove");
     remove.type = "button";

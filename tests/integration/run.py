@@ -31092,8 +31092,10 @@ def scenario_favorites():
     data.mkdir(parents=True, exist_ok=True)
     cards = ["https://public.test/a", "https://public.test/b?x=1", "file:///tmp/one/notes.html",
              "file:///tmp/two/notes.html", "https://public.test/"]
+    long_title = "A favorite title long enough to cross into the next card if it is not cut"
     (data / "favorites.toml").write_text("version = 1\n" + "".join(f'\n[[favorite]]\nurl = "{u}"\ntitle = ""\n' for u in cards)
-                                         + '\n[[favorite]]\nurl = "https://other.test/"\ntitle = "Other"\n')
+                                         + '\n[[favorite]]\nurl = "https://other.test/"\ntitle = "Other"\n'
+                                         + f'\n[[favorite]]\nurl = "https://long.test/"\ntitle = "{long_title}"\n')
     seen = {}
 
     def run4(st):
@@ -31113,7 +31115,7 @@ def scenario_favorites():
     steps_run(None, run4, data_dir=data)
     items = seen.get("items") or []
     focusable = [i for i in items if i.get("mako") == LAUNCHER_TERMINAL or str(i.get("mako")).startswith("favorite-")]
-    want = [LAUNCHER_TERMINAL] + [f"favorite-{k}-{n}" for n in range(len(cards) + 1) for k in ("open", "remove")]
+    want = [LAUNCHER_TERMINAL] + [f"favorite-{k}-{n}" for n in range(len(cards) + 2) for k in ("open", "remove")]
     check(f"{label}: the launcher's Tab order is Terminal, then each favorite and its Remove, in the list's order "
           "(document order, and no element of the page sets a tabindex)",
           [i.get("mako") for i in focusable] == want and all(i.get("tabindex") is None for i in items)
@@ -31132,6 +31134,19 @@ def scenario_favorites():
     runs = m and Path(m.group(1)).name
     check(f"{label}: Terminal's card names the shell a terminal made from it runs, in the home folder",
           bool(runs) and detail == f"{runs} in ~", (detail, runs))
+    # The long title is the last card. Its face must be drawn (WebKit gives a
+    # button's absolute-only flex child width 0, then aspect-ratio height 0),
+    # and the name's right edge must stay inside that card.
+    long_i = len(cards) + 1
+    by_mako = {i.get("mako"): i for i in items}
+    face, name_el, card_el = (by_mako.get(f"card-face-{long_i}"), by_mako.get(f"card-name-{long_i}"),
+                              by_mako.get(f"favorite-open-{long_i}"))
+    face_r, name_r, card_r = (face or {}).get("rect"), (name_el or {}).get("rect"), (card_el or {}).get("rect")
+    check(f"{label}: a favorite card draws its face, and a title longer than the card stays inside it",
+          isinstance(face_r, list) and face_r[3] > 0 and isinstance(name_r, list) and isinstance(card_r, list)
+          and name_r[2] < card_r[2] and name_r[0] + name_r[2] <= card_r[0] + card_r[2] + 0.5
+          and len(long_title) > 40 and card_r[2] < 400,
+          (face_r, name_r, card_r))
 
 
 def fav_pane(d):
