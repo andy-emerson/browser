@@ -2178,3 +2178,16 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Principles:** Familiarity (Safari); Security; a debug build may add logging, never behaviour.
 - **Reopen trigger:** None.
 
+### D225. Markdown: Pandoc's dialect with GitHub's additions; no raw HTML; links as local files; dollar maths (G35)
+- **Question:** D47 decided how Markdown is shown (parsed in Rust to HTML, LaTeX as MathML, in a view that runs no scripts). Which Markdown, and what may a file contain or reach?
+- **Options, the flavour:** (a) GitHub's (GFM); (b) plain CommonMark; (d) GFM plus extensions several tools share; (f) Pandoc's dialect as the base, with GitHub's additions; (e) a setting. Pandoc the program is not an option: it is a large Haskell program under the GPL, which a proprietary app can't bundle (the Agent's reading, not a lawyer's).
+- **Decision** (the Human, 2026-11-28 10:29–10:35):
+  - **Flavour: (f).** Pandoc's Markdown is the base: tables, footnotes, `~~strike~~`, task lists, definition lists, `^super^` and `~sub~` (a single tilde is subscript, as in Pandoc), `:::` divs, heading ids, citations shown as written, front matter shown as a small table. GitHub's additions: bare web addresses become links, callouts (`> [!NOTE]`, shared with Obsidian), and GitHub's looser blank-line rule. Obsidian's wiki links (`[[note]]`) open the matching `.md` file in the same folder or below. Whatever the parser can't do shows as plain text; code of our own for a missing extension comes back to the Human first.
+  - **Raw HTML: (a)**, dropped. Only what Markdown makes is shown, so a file can't run or embed anything.
+  - **Links and images: (a)**, as the local-file rule (D88): links to `.md` files open in the viewer, web links open as pages in a new lane at the top (D217), images load from the file's folder and below or from the web.
+  - **Maths: (a)**, `$…$` inline and `$$…$$` for display, as MathML (D47).
+- **Why:** Pandoc's dialect covers most uses (notes, documentation, academic writing), and GitHub's additions cover the largest single source of files; the two clash only on a single tilde and on blank lines, settled as above. Syntax a viewer doesn't know shows as plain text, so the wider dialect costs nothing for files that don't use it. Over (e): a setting is more to learn and test for little gain.
+- **Left out:** Mermaid diagrams (they need JavaScript; shown as code), tool plugins (Dataview, MkDocs tabs), `==highlight==`.
+- **Principles:** Familiarity; Trust (no scripts, no raw HTML); D88. **Changes:** D47 (taken up). **Closes:** G35.
+- **Reopen trigger:** The parser can't cover the dialect without code of our own; or users ask for Mermaid.
+
