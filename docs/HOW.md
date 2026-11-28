@@ -41,7 +41,7 @@ The Chromium track lives in `mako-browser`, with its own plans (C1 first). It us
 
 **Working** is M3 (D55). The critical path is M1 → M2 → M3. After it come two tracks (D213; the Human, 2026-11-27): this repository's milestones, each about two days of work, grouped by related features; and the Chromium track, catching up.
 
-**Ungated:** W1, W2, W3, W9, W10 and W11 (W10 needs the Human's Apple developer account). W5 on G36; W6–W8 on G37; and W8 on G38.
+**Ungated:** W1, W2, W3, W4, W9, W10 and W11 (W10 needs the Human's Apple developer account). W5 waits on G36; W6–W8 on G37; and W8 on G38.
 
 v1 is the version ready for public release: M4–M6 and W1–W10 (D83 as regrouped 2026-11-27).
 
