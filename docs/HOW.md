@@ -29,7 +29,6 @@ flowchart LR
   G17{{"G17 Frames judged by their own origin"}} -.-> W3
   G20{{"G20 Drops onto the terminal"}} -.-> W1
   G22{{"G22 Middle-click into the terminal"}} -.-> W1
-  G31{{"G31 Bookmarks"}} -.-> W2
   G35{{"G35 Markdown's rendering"}} -.-> W4
   G36{{"G36 The editor's write access"}} -.-> W5
   G37{{"G37 Where the table engine runs"}} -.-> W6
@@ -45,7 +44,7 @@ The Chromium track lives in `mako-browser`, with its own plans (C1 first). It us
 
 **Working** is M3 (D55). The critical path is M1 → M2 → M3. After it come two tracks (D213; the Human, 2026-11-27): this repository's milestones, each about two days of work, grouped by related features; and the Chromium track, catching up.
 
-**Ungated:** W0, W9 and W10 (W10 needs the Human's Apple developer account). W1 waits on G20 and G22; W2 on G31; W3 on G17; W4 on G35; W5 on G36; W6–W8 on G37; and W8 on G38.
+**Ungated:** W0, W9 and W10 (W10 needs the Human's Apple developer account). W1 waits on G20 and G22; W3 on G17; W4 on G35; W5 on G36; W6–W8 on G37; and W8 on G38.
 
 v1 is the version ready for public release: M4–M6 and W1–W10 (D83 as regrouped 2026-11-27).
 
@@ -63,7 +62,7 @@ v1 is the version ready for public release: M4–M6 and W1–W10 (D83 as regroup
 | M6 | **Everyday features: the Sidebar, favorites and Settings** (`claude/plans/M6.md` and its two amendments, approved by the Human 2026-11-24 to 26): sections and `navigator.toml` v5 (D199, D200); launch at the launcher (D201); the way out of a terminal (D202); lane and Sidebar (D203); favorites, pages and lanes, in sections, `favorites.toml` v3 (D204); the launcher's cards (D205); Settings as a window, with Appearance and Trust settings (D206, D208); the Sidebar's History and Favorites tabs and Clear History (D207); Safari's user agent (D209); anchoring under floating boxes (D210); select on press and the drop preview (D211); the refused port's error page (D212). | The full Linux suite; `cargo test` and Clippy on Linux and the Mac; the Human's checks on the Mac. | M5 | — | **Earned** (the Human, 2026-11-27 23:20). Linux full suite at `8b7889b`: 3,977 passed, 11 failed, all in `keys-way-out`, which passed 4/4 alone (B71). Each later fix passed its touched scenarios: T46 684/0; T47 and T47b `launcher-pair` and `favorites` 49/0; T48 and T48b the same, 51/0. Mac (Intel, macOS 15.7): `cargo test` 594/0, Clippy clean. The Human's checks on the Mac passed, 2026-11-25 to 27. **Moved out:** T12–T14 (the refactor D186, permission prompts, saved passwords) to the Chromium track (D213). |
 | W0 | **Close M6:** README updated; `m6/merge` merged to `main`. | README reviewed; the merge. | M6 | — | **Done** (2026-11-28: README approved; merged at the Human's request, `7c4573b`). |
 | W1 | **Terminal:** drops onto it, checked like pastes; the middle-click route guarded; a terminal's link opens in a page; shell and font settings. | Scenarios; Mac steps. | W0 | G20, G22 | **Not started.** About two days (the Agent's estimate). |
-| W2 | **Sidebar and address field:** where new lanes go (D43); the queue; bookmarks as ruled; searching from the address field with autofill (D215). | Unit tests; scenarios. | W0 | G31 | **Not started.** About two days (the Agent's estimate). |
+| W2 | **The address field and new lanes:** searching with Brave from the address field (D215); the list under the field filtering what's saved, best fit first, with inline completion (D216); new lanes at the top (D217); lanes added without visiting, loading only when selected (D218). | Unit tests (the address-or-search rule, the ranking); scenarios (the list's keys, nothing sent out while typing, unloaded lanes); Mac steps. | W0 | — | **Planning:** decisions closed 2026-11-28; the task list next. |
 | W3 | **Local files:** frames judged as ruled; what local pages may reach; local search. | Scenarios. | W0 | G17 | **Not started.** About two days (the Agent's estimate). |
 | W4 | **Markdown viewer:** a `.md` file opens as a rendered page (D47). | Scenarios; screenshots. | W3 | G35 | **Not started.** About two days (the Agent's estimate). |
 | W5 | **Markdown editor:** an editor page and a live preview side by side in one lane, saving to the file. | Scenarios: an edit shows in the preview; a save round-trips. | W4 | G36 | **Not started.** About two days (the Agent's estimate). |
@@ -97,13 +96,13 @@ On 2026-11-27 the Human regrouped the milestones after M6: M7 (terminal) is W1, 
 | G17 | A public page framed inside a local app is judged as part of that app (B1). Should frames be judged by their own origin? | W3 | Found in the M1 build; reach accepted for now by the Human, 2026-11-10 |
 | G20 | Drops onto the terminal: accept them, checked like pastes (D45's reopen trigger)? | W1 | Planning Simplify |
 | G22 | Middle-click into the terminal: on Linux a page's script can fill the middle-click buffer without a click; guard it with the paste check, or turn middle-click paste off in the terminal? (A4) | W1 | The old-M5 spike |
-| G31 | Bookmarks: not dropped (D180). How they'd live in the Sidebar is open, and there is no Bookmarks menu until then (the Human, 2026-11-22). Favorites (D204) and the Sidebar's tabs (D207) are built; G26 (the pane as tabs) is folded in here (the Human, 2026-11-27). | W2 | D180 |
 | G35 | Markdown's rendering: in Rust or in the page, and which flavour. | W4 | Milestone regrouping, 2026-11-27 |
 | G36 | The Markdown editor's write access: which files may be written; saving as you type or on Save. | W5 | Milestone regrouping, 2026-11-27 |
 | G37 | Where the table engine runs, and which: in Rust with lanes sent to the page, or in the page; GlueSQL for local files and an Arrow Flight SQL client for servers are the Human's leaning; DataFusion ruled out as too large (the Human, 2026-11-27). | W6–W8 | Milestone regrouping, 2026-11-27 |
 | G38 | Flight SQL and trust: which servers, the local network or not, and where credentials live. | W8 | Milestone regrouping, 2026-11-27 |
 
 **Closed gates:**
+- **Closed for W2:** G31 (bookmarks) by D219, 2026-11-28.
 - **Closed in M6:** G15 (folders) by D199; G33 (a way out of a terminal) by D202; G32 (Chromium) by D213; G19 (passwords) moved to the Chromium track by D213; G26 folded into G31 and G27 (lean on wry) closed as overtaken by D213 (the Human, 2026-11-27); G34 (Settings on the bar) by D198, 2026-11-24, with the window's minimum width 600 px.
 - **Closed in M5:**
   - G16 (which keys) by D166, 2026-11-22;
