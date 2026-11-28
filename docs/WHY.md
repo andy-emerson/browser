@@ -994,7 +994,8 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Why:** A local page needs its own images, stylesheets and scripts, which usually sit beside it or below it. On macOS, wry's ordinary load did nothing for a `file:` address, so a typed file opened blank. C would let any local page read the user's whole disk.
 - **Strategy:** Meet expectations (it's what browsers do with a local page).
 - **Principles:** Familiarity, Trust.
-- **Reopen trigger:** M9, which decides what local file pages may reach; or the Linux check shows WebKitGTK allows more or less.
+- **Reopened and kept** (the Human, 2026-11-28 09:21, planning W3): a local file page keeps its own folder and below, with the network as for any page. Rejected: no network for file pages (local pages loading fonts or libraries from the web would break); only the file itself (pages with images beside them would break).
+- **Reopen trigger:** The Linux check (W3) shows WebKitGTK allows more or less.
 
 ### D89. M10 is not part of v1
 - **Question:** Is M10 (what the window research doesn't fold into M4, and Windows) part of v1?
@@ -1535,6 +1536,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Reopen if:** In use, one switch is too coarse; lanes by trust is then the next step.
 - **Changes:** D107, D111, D130, D140, D149, D151; D103's swap "for the next page load" stands for living untrusted views.
 - **Changed by:** D167 and D182 (what the switch governs besides blocking), D195 (a flip ends each page in the engine before its view is dropped).
+- **Changed by:** D227 (trust at launch is a setting, defaulting to as it was at quit).
 
 ### D155. The minimum macOS is 13
 - **Question:** Which macOS versions the browser supports; the code already needed 11.3 (`WKDownload`) and kept workarounds below 13 (the M4 code review, WR-P4).
@@ -2152,3 +2154,71 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Why:** Every terminal accepts drops, and the paste check already guards what text may reach the shell.
 - **Principles:** Familiarity; Security (the paste check). **Changes:** D45. **Closes:** G20.
 - **Reopen trigger:** A drop finds a way past the paste check.
+
+### D222. Middle-click into the terminal (G22)
+- **Question:** On Linux, middle-click pastes the primary selection, which a page's script can fill without a click. What does a terminal do with it?
+- **Options:** (a) run it through the paste check; (b) turn middle-click paste off in the terminal.
+- **Decision** (the Human, 2026-11-28 09:18): (a). A middle-click paste into a terminal goes through the same paste check as any paste. Linux only; the Mac has no middle-click paste.
+- **Why:** It keeps a familiar Linux habit, and the paste check already guards what reaches the shell. Over (b): safer, but surprising to Linux users.
+- **Principles:** Familiarity; Security (the paste check). **Closes:** G22.
+- **Reopen trigger:** A selection finds a way past the paste check.
+
+### D223. Frames are judged by their own address (G17)
+- **Question:** A public page framed inside a local app is judged as part of that app, so it borrows the app's local reach (B1). Should frames be judged by their own origin?
+- **Options:** (a) each frame by its own address; (b) as now, as part of the page holding it.
+- **Decision** (the Human, 2026-11-28 09:18): (a). A public page inside a local app gets only what a public page gets: the local-network guard and the trust rules apply to the frame's own address.
+- **Why:** A frame is another site, and Chrome and Safari judge it so. Over (b): simpler, but a public frame borrows local access.
+- **Principles:** Trust, Security, Familiarity. **Closes:** G17.
+- **Reopen trigger:** A local app the user relies on needs a framed public page to reach its local services.
+
+### D224. Remote automation: a hidden switch, off by default
+- **Question:** Should the browser ever open the engine's remote debugging port, which lets a program outside it drive it?
+- **Options:** (a) never; (b) only by a launch switch, as Chrome, Edge and Firefox; (c) a setting in the hidden Develop menu, off by default, as Safari's "Allow Remote Automation".
+- **Decision** (the Human, 2026-11-28 09:00–09:28): (c), with the Develop menu (D220). Until then the port stays closed whatever the launch switches say (removed from the Chromium track's app, 2026-11-28).
+- **Why:** Only developers automating the browser need it, and Safari's pattern keeps it out of everyone else's way. Over (b): a launch switch is how malware has opened Chrome's port to read cookies (Chrome stopped honouring it on the default profile in 2025, from the Agent's knowledge, unchecked here).
+- **Principles:** Familiarity (Safari); Security; a debug build may add logging, never behaviour.
+- **Reopen trigger:** None.
+
+### D225. Markdown: Pandoc's dialect with GitHub's additions; no raw HTML; links as local files; dollar maths (G35)
+- **Question:** D47 decided how Markdown is shown (parsed in Rust to HTML, LaTeX as MathML, in a view that runs no scripts). Which Markdown, and what may a file contain or reach?
+- **Options, the flavour:** (a) GitHub's (GFM); (b) plain CommonMark; (d) GFM plus extensions several tools share; (f) Pandoc's dialect as the base, with GitHub's additions; (e) a setting. Pandoc the program is not an option: it is a large Haskell program under the GPL, which a proprietary app can't bundle (the Agent's reading, not a lawyer's).
+- **Decision** (the Human, 2026-11-28 10:29–10:35):
+  - **Flavour: (f).** Pandoc's Markdown is the base: tables, footnotes, `~~strike~~`, task lists, definition lists, `^super^` and `~sub~` (a single tilde is subscript, as in Pandoc), `:::` divs, heading ids, citations shown as written, front matter shown as a small table. GitHub's additions: bare web addresses become links, callouts (`> [!NOTE]`, shared with Obsidian), and GitHub's looser blank-line rule. Obsidian's wiki links (`[[note]]`) open the matching `.md` file in the same folder or below. Whatever the parser can't do shows as plain text; code of our own for a missing extension comes back to the Human first.
+  - **Raw HTML: (a)**, dropped. Only what Markdown makes is shown, so a file can't run or embed anything.
+  - **Links and images: (a)**, as the local-file rule (D88): links to `.md` files open in the viewer, web links open as pages in a new lane at the top (D217), images load from the file's folder and below or from the web.
+  - **Maths: (a)**, `$…$` inline and `$$…$$` for display, as MathML (D47).
+- **Why:** Pandoc's dialect covers most uses (notes, documentation, academic writing), and GitHub's additions cover the largest single source of files; the two clash only on a single tilde and on blank lines, settled as above. Syntax a viewer doesn't know shows as plain text, so the wider dialect costs nothing for files that don't use it. Over (e): a setting is more to learn and test for little gain.
+- **Left out:** Mermaid diagrams (they need JavaScript; shown as code), tool plugins (Dataview, MkDocs tabs), `==highlight==`.
+- **Principles:** Familiarity; Trust (no scripts, no raw HTML); D88. **Changes:** D47 (taken up). **Closes:** G35.
+- **Reopen trigger:** The parser can't cover the dialect without code of our own; or users ask for Mermaid.
+
+### D226. The Markdown editor: a toggle or a split, and files in and out by upload and download (G36)
+- **Question:** Which files may the Markdown editor write, when does it save, and what if the file changes on disk while it is open?
+- **Options:** which files: (a) only the opened file, plus New through the Save dialog; (b) any `.md` in its folder and below; (c) anywhere. When: (a) on ⌘S; (b) automatically; (c) automatically with a version history. Outside changes: (a) reload, or warn when there are unsaved edits; (b) ignore.
+- **Decision** (the Human, 2026-11-28 10:43–10:49), none of the options as offered:
+  - A Markdown page opens in one view with an Edit/Preview toggle, as GitHub's file view has. The two can be split into two pages side by side in the lane, the preview updating live as the editor changes.
+  - Files come in by upload: from the computer (the file picker or a drop) or from a web page (a link to a `.md`). They go out by download, through the browser's downloads, under the original file's name (`notes.md`, or `notes (1).md` when that name is taken in the folder).
+  - The editor never changes the original file. Saving is downloading. Mako writes nothing else.
+  - Closing a lane or quitting with edits not downloaded asks first: Download, Discard or Cancel.
+- **Why:** The editor stays a viewer's companion, not a file manager: Mako never writes where the user didn't point it, so there is no conflict with outside edits and nothing to lose by a bad save. The toggle is GitHub's familiar form; the split gives the live preview.
+- **Principles:** Familiarity (GitHub's toggle); Trust (Mako writes only downloads); Minimalism.
+- **Closes:** G36.
+- **Reopen trigger:** Downloading to save proves too slow in use (many small edits to one file).
+
+### D227. Trust at launch: as it was at quit, by a setting (changes D154)
+- **Question:** D154 starts every launch untrusted. The Human found it annoying. Should the switch be remembered?
+- **Options:** (a) remember it as it was at quit; (b) a setting, "At launch: as it was at quit / always untrusted", defaulting to as it was at quit; (c) as before, always untrusted.
+- **Decision** (the Human, 2026-11-28 10:43–10:49): (b). The very first launch, with nothing remembered, is untrusted.
+- **Why:** Since D201 a launch loads nothing until the user chooses, so starting trusted no longer signs a page in on its own: the switch is just already on when the user chooses. The setting keeps "always untrusted" for someone who shares a computer, under the master-switch principle.
+- **Principles:** Trust is a customizable master switch; Familiarity (browsers keep their state). **Changes:** D154 ("the switch is never stored"), and through it WHAT's Launch and Trust sections and README's "how it starts every time", to be redrawn when it is built.
+- **Reopen trigger:** A shared-computer user is surprised by a trusted launch.
+
+### D228. The table viewer: files only, on Polars (G37)
+- **Question:** Where does the table viewer's engine run, and which engine?
+- **Options:** (a) GlueSQL with Arrow; (b) DuckDB embedded; (c) Polars, trimmed to the formats used, in Rust; (d) DuckDB compiled to WebAssembly in the page; Arrow alone with no SQL; Arrow with a SQL subset of our own. DataFusion was ruled out earlier as too large (the Human, 2026-11-27).
+- **Decision** (the Human, 2026-11-28 11:07): (c). The viewer opens files (CSV, Parquet, JSON, Arrow IPC), not databases. Polars runs in Rust, built with only the formats and SQL used; rows go to the page as it scrolls. The query bar takes Polars' SQL, a practical PostgreSQL-flavoured subset for querying (joins, `WITH`, window functions, aggregates; no `INSERT` or `UPDATE`). Arrow Flight SQL (W8) is dropped for now: databases are a later addition, as a client whose Arrow results become one more table in the same grid.
+- **Why:** Polars is a data-frame library, not a database: it reads files directly with no import and no database file, which is what the Human meant. It is Arrow-based, fast, MIT-licensed, and has the analysis functions a data viewer needs. Over GlueSQL and DuckDB: both are embedded databases, which the Human didn't want. Over the WebAssembly engine: a large script in our own page, with the data passing through the page. Over Arrow alone: no query bar.
+- **Principles:** One thing well; Minimalism (files only, databases later); Trust (data stays in Rust).
+- **Closes:** G37. **Drops for now:** W8 and its gate G38.
+- **Reopen trigger:** W6's first task finds Polars' added size or its speed unacceptable (a stop, back to the Human); or the Human wants databases.
+
