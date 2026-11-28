@@ -87,6 +87,7 @@ On 2026-11-27 the Human regrouped the milestones after M6: M7 (terminal) is W1, 
 | ID | Question | Gates | Source |
 |---|---|---|---|
 | G40 | Databases in the table viewer: through ADBC, with a driver downloaded the first time a kind of database is used (not shipped), sign-ins kept with saved passwords, and results as one more table in the same grid. The Human is fine with the idea; revisit after the Polars viewer is built (2026-11-28 11:19). To check then: licences, signing of downloaded drivers, sizes (`claude/research/polars-databases.md`). | A databases milestone, after W7 | W6–W7 planning |
+| G41 | Charts in the table viewer: a Chart toggle beside the grid drawing the current table or query result as a bar, line, scatter or histogram chart. Options: a small chart script in our own grid page (uPlot); drawn in Rust as SVG (`plotters`); a full charting library. The Human likes the idea and isn't ready to decide (2026-11-28 11:42). | A charts milestone after W7 | W6 planning |
 | G39 | Local search: what it means (file names and contents from the address field, Spotlight on the Mac; search within opened local folders; or nothing beyond D216's filter). Deferred by the Human until D216 is built and the options reconsidered (2026-11-28 09:21). | Local search (not yet in a milestone) | W3's planning |
 
 **Closed gates:**
