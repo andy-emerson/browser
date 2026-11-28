@@ -30224,7 +30224,7 @@ def scenario_trust_during_drag():
 #   favorite {url, starred}         a toggle, with the address as starred
 #   favorites-saved {}              favorites.toml written
 #   launcher-state {entry, favorites}  the list sent to a launcher
-#   launcher-message {entry, message: "OpenFavorite"|"RemoveFavorite", url}
+#   launcher-message {entry, message: "OpenFavorite"|"RemoveFavorite"|"OpenLane"|"RemoveLane", url or urls}
 # and the `address` event carries the star's `starrable` and `starred`.
 
 FAV_A = "http://localhost:8080/hist?n=fava"
@@ -30810,7 +30810,11 @@ def scenario_favorites():
        (the page's document order, and no tabindex anywhere in it); each
        untitled card is named by its address and every card's and every
        Remove's name is distinct; and Terminal's card names the shell that
-       a terminal made from it says it is ($0), "in ~"."""
+       a terminal made from it says it is ($0), "in ~".
+    8. A lane favorite (two pages) written in favorites.toml: New's launcher
+       lists it, and a real click on its card opens it in that launcher's
+       place. The lane count is unchanged, the launcher is gone, and the
+       same row shows the lane's pages in order."""
     reset_server_log()
     label = "favorites"
     name, in_field = star_button()
@@ -31147,6 +31151,47 @@ def scenario_favorites():
           and name_r[2] < card_r[2] and name_r[0] + name_r[2] <= card_r[0] + card_r[2] + 0.5
           and len(long_title) > 40 and card_r[2] < 400,
           (face_r, name_r, card_r))
+
+    # 8. A lane favorite opened from a launcher replaces that launcher.
+    data = WORK / f"favorites-lane-{time.time_ns()}"
+    data.mkdir(parents=True, exist_ok=True)
+    lane = ["http://localhost:8080/hist?n=lane1", "http://localhost:8080/hist?n=lane2"]
+    (data / "favorites.toml").write_text(
+        "version = 2\n\n[[favorite]]\n"
+        + "".join(f'\n[[favorite.page]]\nurl = "{u}"\ntitle = "lane"\n' for u in lane))
+    seen = {}
+
+    def run5(st):
+        wid = window_id()
+        t = time.time()
+        if not (wid and bar_ready() and handled(st, "bar", {"type": "new"}) and made_home("e1", t, "New's launcher")):
+            return
+        seen["before"] = logged(lambda e: e["event"] == "pane" and pane_rows(e["detail"]) == [("e2", ["e1"])]
+                                and e["detail"]["rows"][0]["pages"][0].get("kind") == "launcher",
+                                "one launcher row", after=t)
+        items = launcher_items(st, "lane favorite")
+        if not items:
+            return
+        seen["t"] = fav_click(wid, ui_shown(items, "favorite-open-0")[0].get("rect"), window_origin(wid))
+        seen["msg"] = logged(lambda e: e["event"] == "launcher-message" and e["detail"]["message"] == "OpenLane"
+                             and e["detail"]["urls"] == lane, "the launcher's open-lane", after=seen["t"])
+        seen["pane"] = logged(lambda e: e["event"] == "pane" and pane_rows(e["detail"]) == [("e2", ["e1", "e3"])]
+                              and all(p.get("kind") == "page" for p in row_pages(e["detail"]["rows"][0]))
+                              and e["detail"]["rows"][0].get("selected") is True,
+                              "the same row, the lane's two pages", after=seen["t"])
+        seen["loads"] = [logged(lambda e, p=p, u=u: e["event"] == "page-load" and not e["detail"]["started"]
+                                and e["detail"]["entry"] == p and e["detail"]["url"] == u, f"{p} to load", after=seen["t"])
+                         for p, u in (("e1", lane[0]), ("e3", lane[1]))]
+
+    steps_run(None, run5, data_dir=data)
+    saved = nav_rows(read_nav(data)) or []
+    check(f"{label}: a real click on a lane favorite from the launcher asks to open that lane", bool(seen.get("msg")))
+    check(f"{label}: ... the lane count is unchanged, the launcher is gone, and the same row shows the lane's pages",
+          bool(seen.get("before")) and bool(seen.get("pane")) and all(seen.get("loads") or [False])
+          and len(saved) == 1 and saved[0][0] == "e2"
+          and [p.get("url") for p in saved[0][1]] == lane
+          and all(p.get("kind") == "page" for p in saved[0][1]),
+          (pane_rows((seen.get("pane") or {}).get("detail")), saved))
 
 
 def fav_pane(d):

@@ -12299,6 +12299,48 @@ fn an_item_opens_as_one_new_lane() {
 }
 ```
 
+### A lane favorite replaces the launcher it was opened from
+
+`place_lane` turns that launcher's row into the lane: the same row id, in
+the same place and the same section, its pages the addresses in order, at
+most three. The launcher's page keeps its id; each further page is a new
+id. An address `user_address` refuses is left out before the row is
+filled, and a fourth kept address is left out too. The row stays selected
+and its first page is focused. This fails if the lane is a new row, the
+pages are out of order, or a refused address is opened.
+
+```rust
+#[test]
+fn a_lane_favorite_replaces_the_launcher_it_was_opened_from() {
+    let mut items = sample_items();
+    let launcher = Page { id: "p5".into(), title: String::new(), url: String::new(), kind: Kind::Launcher, zoom: None };
+    let Item::Section(local) = &mut items[2] else { panic!("the sample's section") };
+    local.rows.insert(1, row("r5", launcher, None));
+    let mut n = Navigator::from_items(items);
+    assert!(n.select("r5"));
+    let before = row_ids(&n);
+    let asked = ["https://a.example/", "not an address", "https://b.example/", "https://c.example/", "https://d.example/"];
+    let urls: Vec<String> = asked.iter().filter_map(|u| user_address(u, true).ok()).collect();
+    assert_eq!(urls.len(), 4, "the address that is not one is left out");
+    assert!(urls.iter().all(|u| u.starts_with("https://")));
+    assert!(n.place_lane("p5", &urls));
+    assert_eq!(row_ids(&n), before, "the same rows, in the same places");
+    assert_eq!(section_of(&n, "r5").as_deref(), Some("s1"));
+    let row = get(&n, "r5").clone();
+    assert_eq!(row.pages.iter().map(|p| p.url.as_str()).collect::<Vec<_>>(), &urls[..3]);
+    assert_eq!(page_ids(&row), ["p5", "e4", "e5"]);
+    assert!(row.pages.iter().all(|p| p.kind == Kind::Page && p.title.is_empty()));
+    assert!(row.pages.iter().all(|p| !p.url.contains("not an address")));
+    assert_eq!(n.selected(), Some("r5"));
+    assert_eq!(focused(&n).as_deref(), Some("p5"));
+    let kept = n.items().to_vec();
+    assert!(!n.place_lane("p5", &urls), "a web page now, not a launcher");
+    assert!(!n.place_lane("p2", &urls), "never an open page");
+    assert!(!n.place_lane("p5", &[]), "no address");
+    assert_eq!(n.items(), kept.as_slice());
+}
+```
+
 ### The history is kept in memory
 
 The visits the file holds are read at launch, with their titles and
