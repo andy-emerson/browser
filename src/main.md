@@ -1533,7 +1533,13 @@ history, the favorites and the open lanes (`ui::suggest`, at most
 without its scheme, starts with the typed text is completed in the field
 (`ui::inline_completion`); a search row never is. The rows are drawn in
 the list's view, under the field. An empty field, or a query with no
-row, closes it. ↑↓ moves the highlight (`suggest_move`). Return opens
+row, closes it. The field sends `suggest` for text the user typed, and
+sends an empty one only to close a list that query opened. A blur, or an
+empty field, when nothing was typed closes the list in the page and
+sends no message: a click on a bar button blurs the field inside the
+bar's view, which Rust does not hear as the window losing the keyboard.
+The list exists only while typing. ↑↓ moves the highlight
+(`suggest_move`). Return opens
 the row the arrows moved to (`open_moved_suggestion`); a page loads as
 an address only (`address_only`, through `navigate_user` with search
 false) and the search row loads Brave (`user_address`). A press on a

@@ -311,12 +311,16 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   // chosen a row. `suggestDismissed` is a typed string whose completion
   // Backspace removed, so the same text is not completed again.
   // `suggestApplying` is set while this page writes the field, so that
-  // write is not sent as a new query. Nothing is fetched while typing.
+  // write is not sent as a new query. `suggestLive` is set once a query
+  // for typed text has been sent, until that list is closed. A blur or an
+  // empty field sends nothing when nothing was typed: the list exists only
+  // while typing. Nothing is fetched while typing.
   let suggestTyped = "";
   let suggestOpen = false;
   let suggestMoved = false;
   let suggestDismissed = null;
   let suggestApplying = false;
+  let suggestLive = false;
 
   function closeSuggest() {
     suggestOpen = false;
@@ -328,6 +332,17 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
       input.setSelectionRange(suggestTyped.length, suggestTyped.length);
       suggestApplying = false;
     }
+  }
+
+  // Closes the list. An empty `suggest` goes to Rust only when a typed
+  // query opened it or is still unanswered. A blur, or an empty field,
+  // with nothing typed sends no message (a click on a bar button blurs
+  // the field inside this page; Rust does not see that blur).
+  function endSuggest() {
+    const live = suggestOpen || suggestLive;
+    closeSuggest();
+    suggestLive = false;
+    if (live) send({ type: "suggest", input: "" });
   }
 
   function applySuggest(info) {
@@ -350,6 +365,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     input.hidden = false;
     // The field opens with the address it displays (a terminal has none).
     // Writing it is not the user typing, so it does not ask for a list.
+    if (suggestOpen || suggestLive) endSuggest();
     suggestApplying = true;
     input.value = state.url;
     suggestApplying = false;
@@ -357,6 +373,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     suggestDismissed = null;
     suggestMoved = false;
     suggestOpen = false;
+    suggestLive = false;
     input.focus();
     input.select();
   }
@@ -533,6 +550,11 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     suggestTyped = input.value;
     if (suggestDismissed !== suggestTyped) suggestDismissed = null;
     suggestMoved = false;
+    if (!suggestTyped) {
+      endSuggest();
+      return;
+    }
+    suggestLive = true;
     send({ type: "suggest", input: suggestTyped });
   });
   input.addEventListener("keydown", (e) => {
@@ -560,21 +582,15 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
         const value = input.value.trim();
         if (value) send({ type: "navigate", input: value });
       }
-      send({ type: "suggest", input: "" });
-      suggestOpen = false;
-      suggestMoved = false;
+      endSuggest();
       deactivate();
     } else if (e.key === "Escape") {
-      send({ type: "suggest", input: "" });
-      suggestOpen = false;
-      suggestMoved = false;
+      endSuggest();
       deactivate();
     }
   });
   input.addEventListener("blur", () => {
-    send({ type: "suggest", input: "" });
-    suggestOpen = false;
-    suggestMoved = false;
+    endSuggest();
     if (!state.emptyPage) deactivate();
   });
   // The page never takes a drop (D7, D45): a drop from outside is taken

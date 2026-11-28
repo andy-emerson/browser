@@ -32118,14 +32118,25 @@ def scenario_address_suggest():
         seen["beta"] = logged(lambda e: e["event"] == "page-load" and not e["detail"].get("started")
                               and str(e["detail"].get("url", "")).endswith("/suggest-beta"),
                               "the second favorite to load", after=t)
-        before = list(paths())
+        # The row's text is its accessible name (`data-mako-text` is the
+        # button's textContent; it has no aria-label). WebKitGTK asks for
+        # /favicon.ico once the page just opened has loaded (D170), after
+        # the load-finished event, so that request can land while the next
+        # address is typed. It is the page's, not the list's (D216 fetches
+        # nothing).
+        def content_paths():
+            return [p for p in paths() if p.split("?", 1)[0] != "/favicon.ico"]
+
+        before = content_paths()
         click_field(wid)
         t = time.time()
         xdo("type", "--delay", "50", "two words")  # --delay: input pacing, not a wait
         if not logged(lambda e: e["event"] == "suggest" and e["detail"].get("query") == "two words"
                       and e["detail"].get("open") is True, "the search row", after=t):
             return
-        seen["search_quiet"] = paths() == before
+        after = content_paths()
+        seen["search_quiet"] = after == before
+        seen["search_fetched"] = after[len(before):] if after[:len(before)] == before else after
         rows = our_items(st, "suggest-rects", "the search row") or []
         seen["search"] = next((i for i in rows if i.get("mako") == "row-0"), None)
         t = time.time()
@@ -32159,7 +32170,8 @@ def scenario_address_suggest():
     check("address-suggest: Return opens that row", bool(seen.get("beta")))
     search = seen.get("search") or {}
     check("address-suggest: a search row is Search Brave, and typing it fetched nothing",
-          "Search Brave" in (search.get("text") or "") and seen.get("search_quiet") is True, search)
+          "Search Brave" in (search.get("text") or "") and seen.get("search_quiet") is True,
+          {"text": search.get("text"), "fetched": seen.get("search_fetched"), "row": search})
     brave = seen.get("brave") or {}
     detail = json.dumps(brave.get("detail") or {})
     check("address-suggest: the search row asks for search.brave.com",
