@@ -274,6 +274,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Changed by:** D46 (in-memory site data is now the design, per page); D83 (the queue in M8, permission prompts in M6).
 - **Known risk:** On macOS, camera and microphone requests are likely granted, not refused (B21).
 - **Reopen trigger:** v1 is complete.
+- **Changed by:** D218 (no queue; lanes added without visiting).
 
 ### D19. Cryptography deferred
 - **Question:** Does v1 include cryptography of its own, such as encrypting stored data?
@@ -525,6 +526,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Principles:** One thing well, Minimalism.
 - **Replaces:** D29 and D32's "New" choices.
 - **Reopen trigger:** The Human's macOS check: where new lanes go (New at the top, a page opened from another page directly below its lane) is reopened then.
+- **Changed by:** D217 (new lanes go at the top).
 
 ### D44. The navigator file, version 2
 - **Question:** How does `navigator.toml` record lanes?
@@ -2095,8 +2097,40 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 ### D215. Searching from the address field (reopens D180's exclusion)
 - **Question:** What does the address field do with text that isn't an address?
 - **Options:** (a) nothing, as D180 has it; (b) search with a fixed engine; (c) search with an engine chosen in Settings, with a default.
-- **Decision** (the Human, 2026-11-27 23:09–23:20): (c), with Brave Search as the default. Text with a space, or with no dot and no scheme, is a search; `localhost`, IP addresses and anything with a scheme stay addresses. Autofill is the familiar kind, inside the trust model: suggestions from history, favorites and open lanes always show (they stay on the machine, and history holds only what the trust settings record); the search service's suggestions send keystrokes out, so they are a member of the trust switch, off while untrusted and on while trusted.
-- **Why:** Every browser searches from its address field, so the exclusion cost familiarity and bought nothing. Brave Search has its own index, profiles no one and offers an API. Over DuckDuckGo: mostly Bing's index, with its ads through Microsoft. Over Google: it profiles users.
-- **Principles:** Familiarity; trust is a customizable master switch.
+- **Decision** (the Human, 2026-11-27 23:09–23:20; changed 2026-11-28 08:27 from (c) to (b)): (b), Brave Search, with no Search setting. Text with a space, or with no dot and no scheme, is a search; `localhost`, IP addresses and anything with a scheme stay addresses. What the field suggests is D216.
+- **Why:** Every browser searches from its address field, so the exclusion cost familiarity and bought nothing. Brave Search has its own index, profiles no one and offers an API. One engine needs no setting and no list to keep (Minimalism); a setting can come later without a format break, since nothing is stored. Over DuckDuckGo: mostly Bing's index, with its ads through Microsoft. Over Google: it profiles users.
+- **Principles:** Familiarity, Minimalism.
 - **Changes:** D180.
-- **Reopen trigger:** Brave's results prove too weak in use, or its terms change.
+- **Reopen trigger:** Brave's results prove too weak in use, its terms change, or the Human wants another engine.
+
+### D216. The address field filters what you've saved
+- **Question:** How does the address field suggest what you might mean?
+- **Options:** (a) a dropdown with inline completion; (b) a dropdown only; (c) inline completion only.
+- **Decision** (the Human, 2026-11-28 08:27–08:45): (a). While the user types, a list under the field filters their saved pages (history, only what the trust settings record; favorites; open lanes), best fit at the top, with "Search Brave for …" last. The best fit is also completed inline in the field. ↑↓ move, Return opens, Escape or a click elsewhere closes it. The list exists only while typing: there is no menu button for it. Nothing leaves the machine. Suggestions from the search engine are deferred; if they come, they are a member of the trust switch, off while untrusted.
+- **Why:** The field becomes a filter over what the user already keeps, which is what most typing is for. The list only while typing keeps the bar free of another control. Remote suggestions are deferred because Brave's API needs a paid key that would ship in the app.
+- **Principles:** Familiarity; Minimalism; trust is a customizable master switch (for remote suggestions).
+- **Reopen trigger:** A source for remote suggestions is confirmed.
+
+### D217. New lanes go at the top (reopens D43's placement)
+- **Question:** Where do new lanes go?
+- **Options:** (a) after the last loose lane, as before; (b) right after the selected lane; (c) at the top.
+- **Decision** (the Human, 2026-11-28 08:27): (c). A lane made by New, by an address typed with nothing selected, or from a favorite or history item goes first in the Open tab, loose. A page opened from a page still goes right after its opener.
+- **Why:** The newest is the easiest to find, as Arc's new tabs on top. Over (b): the place would depend on what is selected. Over (a): new lanes land at the bottom of a long list.
+- **Principles:** Familiarity (Arc). **Changes:** D43.
+- **Reopen trigger:** In use, lanes at the top push the user's arranged lanes out of sight.
+
+### D218. Lanes added without visiting; no queue (closes D18's future feature)
+- **Question:** Is there a read-later queue?
+- **Options:** (a) none; (b) a "Later" section in Favorites; (c) a Queue tab.
+- **Decision** (the Human, 2026-11-28 08:27–08:39): (a), no designated queue. Instead, pages can be added to the Open tab without going to them, and a page doesn't load until its lane is selected: ⌘-click or middle-click on a link makes such a lane (it no longer loads in the background), as does dragging an item from History or Favorites into the Open tab. A drag's preview shows only pages already loaded, and placeholder cards for the rest (as built, D211).
+- **Why:** Saving for later is the Open tab itself plus Favorites, with nothing loading until wanted, so nothing new to learn and nothing reaching the network unasked.
+- **Principles:** Minimalism; Security (no load without the user's choice). **Changes:** D18, D83 (the queue in M8), the background open of a link (it no longer loads).
+- **Reopen trigger:** Unloaded lanes pile up unread.
+
+### D219. Favorites are what other browsers call bookmarks (closes G31)
+- **Question:** How do bookmarks live in the Sidebar?
+- **Options:** (a) Favorites are the bookmarks; (b) as (a), plus importing from other browsers; (c) a separate Bookmarks tab.
+- **Decision** (the Human, 2026-11-28 08:39–08:45): (a). One feature, called Favorites. On the Chromium track, Favorites use Chromium's own infrastructure where CEF provides it, whatever Chromium calls it (whether CEF's Alloy style exposes Chrome's bookmarks is unchecked). Importing from other browsers, and exporting to them, are future features; an export has to flatten sections and lane favorites into a form other browsers read.
+- **Why:** Two words for one feature. Over (c): two lists doing the same thing.
+- **Principles:** Minimalism, Familiarity. **Closes:** G31.
+- **Reopen trigger:** Users moving from another browser ask to import.
