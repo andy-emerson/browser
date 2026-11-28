@@ -2152,3 +2152,20 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Why:** Every terminal accepts drops, and the paste check already guards what text may reach the shell.
 - **Principles:** Familiarity; Security (the paste check). **Changes:** D45. **Closes:** G20.
 - **Reopen trigger:** A drop finds a way past the paste check.
+
+### D222. Middle-click into the terminal (G22)
+- **Question:** On Linux, middle-click pastes the primary selection, which a page's script can fill without a click. What does a terminal do with it?
+- **Options:** (a) run it through the paste check; (b) turn middle-click paste off in the terminal.
+- **Decision** (the Human, 2026-11-28 09:18): (a). A middle-click paste into a terminal goes through the same paste check as any paste. Linux only; the Mac has no middle-click paste.
+- **Why:** It keeps a familiar Linux habit, and the paste check already guards what reaches the shell. Over (b): safer, but surprising to Linux users.
+- **Principles:** Familiarity; Security (the paste check). **Closes:** G22.
+- **Reopen trigger:** A selection finds a way past the paste check.
+
+### D223. Frames are judged by their own address (G17)
+- **Question:** A public page framed inside a local app is judged as part of that app, so it borrows the app's local reach (B1). Should frames be judged by their own origin?
+- **Options:** (a) each frame by its own address; (b) as now, as part of the page holding it.
+- **Decision** (the Human, 2026-11-28 09:18): (a). A public page inside a local app gets only what a public page gets: the local-network guard and the trust rules apply to the frame's own address.
+- **Why:** A frame is another site, and Chrome and Safari judge it so. Over (b): simpler, but a public frame borrows local access.
+- **Principles:** Trust, Security, Familiarity. **Closes:** G17.
+- **Reopen trigger:** A local app the user relies on needs a framed public page to reach its local services.
+
