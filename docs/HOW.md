@@ -62,8 +62,7 @@ v1 is the version ready for public release: M4–M6 and W1–W10 (D83 as regroup
 | W1 | **Terminal:** drops onto it, checked like pastes; the middle-click route guarded; a terminal's link opens in a page; shell and font settings. | Scenarios; Mac steps. | W0 | — | **Not started.** About two days (the Agent's estimate). |
 | W2 | **The address field and new lanes:** searching with Brave from the address field (D215); the list under the field filtering what's saved, best fit first, with inline completion (D216); new lanes at the top (D217); lanes added without visiting, loading only when selected (D218). | Unit tests (the address-or-search rule, the ranking); scenarios (the list's keys, nothing sent out while typing, unloaded lanes); Mac steps. | W0 | — | **Planning:** decisions closed 2026-11-28; the task list next. |
 | W3 | **Local files:** frames judged by their own address (D223); what local file pages may reach, kept (D88), with the Linux check D88 never had. Local search waits on G39. | Scenarios. | W0 | — | **Not started.** About two days (the Agent's estimate). |
-| W4 | **Markdown viewer:** a `.md` file opens as a rendered page (D47). | Scenarios; screenshots. | W3 | G39 | Local search: what it means (file names and contents from the address field, Spotlight on the Mac; search within opened local folders; or nothing beyond D216's filter). Deferred by the Human until D216 is built and the options reconsidered (2026-11-28 09:21). | Local search (not yet in a milestone) | W3's planning |
-| G35 | **Not started.** About two days (the Agent's estimate). |
+| W4 | **Markdown viewer:** a `.md` file opens as a rendered page (D47). | Scenarios; screenshots. | W3 | G35 | **Not started.** About two days (the Agent's estimate). |
 | W5 | **Markdown editor:** an editor page and a live preview side by side in one lane, saving to the file. | Scenarios: an edit shows in the preview; a save round-trips. | W4 | G36 | **Not started.** About two days (the Agent's estimate). |
 | W6 | **Table viewer:** a page kind with a grid like Excel's and a query bar where the formula bar is; it opens a local CSV, Parquet or JSON file. | Unit tests of reading; scenarios: open, scroll, select a cell. | W3 | G37 | **Not started.** About two days (the Agent's estimate). |
 | W7 | **Table queries:** SQL typed in the query bar runs over the open tables and fills the grid; errors show in the bar. | Unit tests of queries; scenarios. | W6 | G37 | **Not started.** About two days (the Agent's estimate). |
@@ -93,6 +92,7 @@ On 2026-11-27 the Human regrouped the milestones after M6: M7 (terminal) is W1, 
 
 | ID | Question | Gates | Source |
 |---|---|---|---|
+| G39 | Local search: what it means (file names and contents from the address field, Spotlight on the Mac; search within opened local folders; or nothing beyond D216's filter). Deferred by the Human until D216 is built and the options reconsidered (2026-11-28 09:21). | Local search (not yet in a milestone) | W3's planning |
 | G35 | Markdown's rendering: in Rust or in the page, and which flavour. | W4 | Milestone regrouping, 2026-11-27 |
 | G36 | The Markdown editor's write access: which files may be written; saving as you type or on Save. | W5 | Milestone regrouping, 2026-11-27 |
 | G37 | Where the table engine runs, and which: in Rust with lanes sent to the page, or in the page; GlueSQL for local files and an Arrow Flight SQL client for servers are the Human's leaning; DataFusion ruled out as too large (the Human, 2026-11-27). | W6–W8 | Milestone regrouping, 2026-11-27 |
