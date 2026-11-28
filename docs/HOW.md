@@ -265,7 +265,7 @@ Open entries only. The closed line follows the table.
 
 ## Latest check results
 
-Linux (Xvfb, WebKitGTK 2.52.6) unless a lane says otherwise.
+Linux (Xvfb, WebKitGTK 2.52.6) unless a row says otherwise.
 
 | Check | Result |
 |---|---|
