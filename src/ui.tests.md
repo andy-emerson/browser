@@ -2953,6 +2953,268 @@ fn a_backslash_before_an_at_is_read_as_a_slash() {
 }
 ```
 
+### Searching from the address field (D215)
+
+`search_or_address` trims, then follows the rule: a space, or no dot and
+no scheme, is a search; `localhost`, an IP address and a scheme stay
+addresses. `user_address` turns a search into a Brave Search URL with the
+text percent-encoded, and leaves a real address to the checks it already
+had. Empty text is refused as before. This fails if a space is kept as
+an address, a host with a dot is searched, or `+` and `?` are left raw
+in the query.
+
+```rust
+#[test]
+fn text_with_a_space_or_no_dot_and_no_scheme_is_a_search() {
+    let brave = |query: &str| format!("https://search.brave.com/search?q={query}");
+    let searches = [
+        ("foo bar.com", "foo bar.com", "foo%20bar.com"),
+        ("  foo bar.com  ", "foo bar.com", "foo%20bar.com"),
+        ("example", "example", "example"),
+        ("  example  ", "example", "example"),
+        ("what is 2+2?", "what is 2+2?", "what%20is%202%2B2%3F"),
+        ("  what is 2+2?  ", "what is 2+2?", "what%20is%202%2B2%3F"),
+        ("café", "café", "caf%C3%A9"),
+        ("東京", "東京", "%E6%9D%B1%E4%BA%AC"),
+        ("nas:8080", "nas:8080", "nas%3A8080"),
+    ];
+    for (input, trimmed, query) in searches {
+        assert_eq!(search_or_address(input), Typed::Search(trimmed.into()), "{input}");
+        assert_eq!(user_address(input, false), Ok(brave(query)), "{input}");
+    }
+    let addresses = [
+        "example.com",
+        "  example.com  ",
+        "localhost",
+        "localhost:8080",
+        "127.0.0.1",
+        "[::1]:3000",
+        "http://x",
+        "file:///tmp",
+        "about:blank",
+    ];
+    for input in addresses {
+        assert_eq!(search_or_address(input), Typed::Address(input.trim().into()), "{input}");
+        assert_eq!(user_address(input, true), address_only(input, true), "{input} stays on the address checks");
+    }
+    assert_eq!(user_address("example.com", false).as_deref(), Ok("https://example.com/"));
+    assert_eq!(user_address("  example.com  ", false).as_deref(), Ok("https://example.com/"));
+    assert_eq!(user_address("localhost", false).as_deref(), Ok("http://localhost/"));
+    assert_eq!(user_address("localhost:8080", false).as_deref(), Ok("http://localhost:8080/"));
+    assert_eq!(user_address("127.0.0.1", false).as_deref(), Ok("http://127.0.0.1/"));
+    assert_eq!(user_address("[::1]:3000", false).as_deref(), Ok("http://[::1]:3000/"));
+    assert_eq!(user_address("about:blank", false).as_deref(), Ok("about:blank"));
+    assert_eq!(user_address("http://x", false).as_deref(), Ok("http://x/"));
+    assert_eq!(user_address("file:///tmp", true).ok().as_deref(), normalize_input("file:///tmp").as_deref());
+    assert_eq!(search_or_address(""), Typed::Address(String::new()));
+    assert_eq!(search_or_address("   "), Typed::Address(String::new()));
+    assert_eq!(user_address("", false), Err(Refused::NotAnAddress));
+    assert_eq!(user_address("   ", false), Err(Refused::NotAnAddress));
+}
+```
+
+A drop, a favorite and a history item are addresses only (`address_only`):
+the same text the address field would search is refused, and a real
+address is the one `user_address` would open. This fails if a saved item
+or a drop becomes a search.
+
+```rust
+#[test]
+fn a_drop_a_favorite_and_a_history_item_stay_addresses() {
+    for input in ["foo bar.com", "example", "what is 2+2?", "café", "東京", "", "   "] {
+        assert_eq!(address_only(input, false), Err(Refused::NotAnAddress), "{input}");
+    }
+    assert_eq!(address_only("nas:8080", false).as_deref(), Ok("http://nas:8080/"));
+    assert_ne!(user_address("nas:8080", false).as_deref(), address_only("nas:8080", false).as_deref());
+    for input in ["example.com", "  example.com  ", "localhost", "localhost:8080", "127.0.0.1", "[::1]:3000", "about:blank", "http://x"] {
+        assert_eq!(address_only(input, false), user_address(input, false), "{input}");
+        assert!(address_only(input, false).is_ok(), "{input}");
+    }
+    assert_eq!(address_only("javascript:alert(1)", false), user_address("javascript:alert(1)", false));
+}
+```
+
+### What the address field suggests (D216)
+
+`suggest` ranks history, favorites and open lanes. These helpers build
+the three from the pages a test names: an address, a title and, for a
+visit, its time.
+
+```rust
+fn history_of(visits: &[(&str, &str, u64)]) -> History {
+    History {
+        dir: std::path::PathBuf::new(),
+        recording: true,
+        visits: visits
+            .iter()
+            .map(|(url, title, at)| Visit {
+                url: (*url).to_string(),
+                title: (!title.is_empty()).then(|| (*title).to_string()),
+                at: *at,
+            })
+            .collect(),
+        generation: 0,
+        waiting: std::collections::HashMap::new(),
+        failure_reported: false,
+    }
+}
+
+fn favorites_of(pages: &[(&str, &str)]) -> Favorites {
+    let mut favorites = Favorites::default();
+    for (url, title) in pages {
+        assert!(favorites.add(url, title), "{url}");
+    }
+    favorites
+}
+
+fn lanes_of(pages: &[(&str, &str)]) -> Navigator {
+    let pages = pages
+        .iter()
+        .enumerate()
+        .map(|(i, (url, title))| Page {
+            id: format!("p{i}"),
+            title: (*title).to_string(),
+            url: (*url).to_string(),
+            kind: Kind::Page,
+            zoom: None,
+        })
+        .collect();
+    Navigator::from_rows(vec![row_with("r0", pages)])
+}
+
+fn page_urls(items: &[Suggestion]) -> Vec<&str> {
+    items
+        .iter()
+        .filter_map(|item| match item {
+            Suggestion::Page { url, .. } => Some(url.as_str()),
+            Suggestion::Search(_) => None,
+        })
+        .collect()
+}
+```
+
+An address prefix beats a title that only starts with the query, even
+when that title was visited later and is a favorite. The match ignores
+case. The query is a search, so Brave is last. This fails if the title
+outranks the address, or the search row leads.
+
+```rust
+#[test]
+fn an_address_prefix_beats_a_title_word_start() {
+    let history = history_of(&[
+        ("https://example.com/", "Notes", 1),
+        ("https://other.example/notes", "Example", 100),
+    ]);
+    let favorites = favorites_of(&[("https://other.example/notes", "Example")]);
+    let got = suggest("example", &history, &favorites, &Navigator::new(), 8);
+    assert_eq!(page_urls(&got), ["https://example.com/", "https://other.example/notes"]);
+    assert_eq!(got.last().map(Suggestion::line).as_deref(), Some("Search Brave for \"example\""));
+    let upper = suggest("EXAMPLE", &history, &favorites, &Navigator::new(), 8);
+    assert_eq!(page_urls(&upper), page_urls(&got));
+}
+```
+
+A title word-start beats a substring of a title or of an address, even
+when the substring was visited later. This fails if a match in the
+middle of a word outranks a word that starts with the query.
+
+```rust
+#[test]
+fn a_title_word_start_beats_a_substring() {
+    let history = history_of(&[
+        ("https://other.example/item", "Handbook", 100),
+        ("https://other.example/booked", "Other", 200),
+        ("https://other.example/shop", "Bookshop", 1),
+    ]);
+    let got = suggest("book", &history, &Favorites::default(), &Navigator::new(), 8);
+    assert_eq!(page_urls(&got), ["https://other.example/shop", "https://other.example/booked", "https://other.example/item"]);
+    assert_eq!(got[0], Suggestion::Page { url: "https://other.example/shop".into(), title: "Bookshop".into() });
+}
+```
+
+The more recent visit wins when the fit is the same, and it wins over a
+favorite that was visited earlier. This fails if a favorite or an older
+visit leads.
+
+```rust
+#[test]
+fn a_more_recent_visit_leads_when_the_fit_ties() {
+    let history = history_of(&[
+        ("https://news.example/old", "Old", 1),
+        ("https://news.example/new", "New", 50),
+    ]);
+    let favorites = favorites_of(&[("https://news.example/old", "Old")]);
+    let got = suggest("news", &history, &favorites, &Navigator::new(), 8);
+    assert_eq!(page_urls(&got), ["https://news.example/new", "https://news.example/old"]);
+}
+```
+
+At the same visit time, a favorite comes before history. This fails if
+the history row leads when the visits are equally recent.
+
+```rust
+#[test]
+fn a_favorite_leads_when_the_visit_is_as_recent() {
+    let history = history_of(&[
+        ("https://news.example/hist", "Hist", 10),
+        ("https://news.example/fav", "Fav", 10),
+    ]);
+    let favorites = favorites_of(&[("https://news.example/fav", "Fav")]);
+    let got = suggest("news", &history, &favorites, &Navigator::new(), 8);
+    assert_eq!(page_urls(&got), ["https://news.example/fav", "https://news.example/hist"]);
+}
+```
+
+The same address is one row, whether it is in the history twice, a
+favorite and an open lane, and a fragment does not make another row. The
+title is the most recent visit's. An open lane that is nowhere else is
+still suggested. This fails if one address is listed twice, or an open
+page is skipped.
+
+```rust
+#[test]
+fn the_same_address_is_listed_once() {
+    let history = history_of(&[("https://example.com/", "Old", 1), ("https://example.com/#mid", "From history", 3)]);
+    let favorites = favorites_of(&[("https://example.com/#z", "Starred")]);
+    let lanes = lanes_of(&[("https://example.com/", "Open tab"), ("https://recipes.example/cook", "Recipes")]);
+    let got = suggest("example", &history, &favorites, &lanes, 8);
+    assert_eq!(page_urls(&got), ["https://example.com/", "https://recipes.example/cook"]);
+    assert_eq!(got[0], Suggestion::Page { url: "https://example.com/".into(), title: "From history".into() });
+    assert_eq!(got.iter().filter(|item| matches!(item, Suggestion::Page { url, .. } if url == "https://example.com/")).count(), 1);
+}
+```
+
+The list stops at `limit`, and the search row is last and counts. A
+complete address has no search row, so the limit is all pages. Empty
+text and a limit of zero suggest nothing. This fails if the search row
+is dropped, leads, or is extra past the limit.
+
+```rust
+#[test]
+fn suggestions_stop_at_the_limit_and_the_search_is_last() {
+    let history = history_of(&[
+        ("https://news.example/a", "A", 4),
+        ("https://news.example/b", "B", 3),
+        ("https://news.example/c", "C", 2),
+        ("https://news.example/d", "D", 1),
+    ]);
+    let none = Favorites::default();
+    let lanes = Navigator::new();
+    let got = suggest("news", &history, &none, &lanes, 3);
+    assert_eq!(got.len(), 3);
+    assert_eq!(page_urls(&got), ["https://news.example/a", "https://news.example/b"]);
+    assert_eq!(got[2].line(), "Search Brave for \"news\"");
+    let whole = suggest("news.example", &history, &none, &lanes, 2);
+    assert_eq!(page_urls(&whole), ["https://news.example/a", "https://news.example/b"]);
+    assert!(whole.iter().all(|item| !matches!(item, Suggestion::Search(_))));
+    assert!(suggest("  ", &history, &none, &lanes, 8).is_empty());
+    assert!(suggest("news", &history, &none, &lanes, 0).is_empty());
+    let only = suggest("zzzz", &history, &none, &lanes, 5);
+    assert_eq!(only.len(), 1);
+    assert_eq!(only[0].line(), "Search Brave for \"zzzz\"");
+}
+```
+
 ### Display
 
 `split_address` runs `display` and first checks its invariant, that the three
@@ -4732,18 +4994,20 @@ fn a_page_under_an_error_page_shows_its_pill_until_it_goes() {
 ```
 
 The one decision for every way an address comes from the user (M5 Q26):
-`user_address` is what the launcher's drop, the bar's drop and an
-address typed all go through (`main.md`). Where the engine shows no
+`address_only` is what the launcher's drop, the bar's drop and an
+address typed all go through, the last of those through `user_address`
+(`main.md`). Where the engine shows no
 folder, a folder is refused as one, whether it comes as a folder's
 `file:` URL with or without its closing slash, typed by hand with
 `file://`, or as a package (a folder named like `Some.app`, which Finder
 shows as one file); a file beside it, a web address and a `file:`
 address that isn't there go through, as the same URL a typed address
 would make. Where the engine shows folders, the folder goes through too.
-Text that isn't an address and an address the policy refuses keep their
-own reasons. This fails if one form of a folder's address is judged
-differently from another, if the platform's answer is ignored, or if
-`user_address` drops the address or policy checks.
+Text with a space is a search from the address field (D215) and is still
+refused as an address only (`address_only`). An address the policy
+refuses keeps the policy's reason. This fails if one form of a folder's
+address is judged differently from another, if the platform's answer is
+ignored, or if `user_address` drops the address or policy checks.
 
 ```rust
 #[test]
@@ -4767,7 +5031,11 @@ fn every_way_in_takes_one_folder_decision() {
     for taken in [&file_url, &gone_url, "https://example.com/", "example.com"] {
         assert_eq!(user_address(taken, false), Ok(normalize_input(taken).unwrap()), "{taken}");
     }
-    assert_eq!(user_address("not an address at all", false), Err(Refused::NotAnAddress));
+    assert_eq!(address_only("not an address at all", false), Err(Refused::NotAnAddress));
+    assert_eq!(
+        user_address("not an address at all", false),
+        Ok("https://search.brave.com/search?q=not%20an%20address%20at%20all".to_string())
+    );
     assert_eq!(user_address("", false), Err(Refused::NotAnAddress));
     assert_eq!(user_address(&format!("{dir_url}{}", "a".repeat(MAX_URL)), false), Err(Refused::NotAnAddress));
     assert_eq!(user_address("javascript:alert(1)", false), Err(Refused::Policy(crate::viewer::Reason::Script)));
@@ -10816,14 +11084,15 @@ fn a_damaged_file_is_left_and_set_aside_at_the_first_change() {
 
 ### The Home address
 
-A Home address is checked as the address field checks a typed one
-(`user_address`), and refused with the same reason, which the settings
-page shows as the field's notice would (`Refused::reason`): text that
-isn't an address, and an address the policy refuses. Empty is the
-launcher. A valid one is written as the field writes it. What home is
-follows the setting: the launcher while it is empty, the address
-otherwise. This fails if the setting takes what the field would refuse,
-or refuses what it would take.
+A Home address is checked as an address only (`address_only`, D215), and
+refused with that reason, which the settings page shows as the field's
+notice would (`Refused::reason`): a word, which the address field would
+search, and an address the policy refuses. Empty is the launcher. A
+valid one is written as the field writes it, and agrees with
+`user_address` because it is an address. What home is follows the
+setting: the launcher while it is empty, the address otherwise. This
+fails if the setting takes what an address check would refuse, or
+refuses what it would take, or if a word saved as Home becomes a search.
 
 ```rust
 #[test]
@@ -10832,7 +11101,10 @@ fn a_home_address_is_checked_as_a_typed_address() {
     assert_eq!(home_setting("  ", false), Ok(String::new()), "blank is the launcher");
     assert_eq!(home_setting("example.com", false), Ok("https://example.com/".to_string()));
     assert_eq!(home_setting("http://localhost:8080/home", false), user_address("http://localhost:8080/home", false));
-    for bad in ["hello", "javascript:alert(1)", "file:///etc/"] {
+    assert_eq!(home_setting("hello", false), Err(Refused::NotAnAddress));
+    assert_eq!(home_setting("hello", false), address_only("hello", false));
+    assert!(user_address("hello", false).unwrap().starts_with("https://search.brave.com/search?q="));
+    for bad in ["javascript:alert(1)", "file:///etc/"] {
         let refused = home_setting(bad, false).expect_err(bad);
         assert_eq!(Err(refused), user_address(bad, false), "the field's own answer for {bad}");
     }
@@ -12304,8 +12576,8 @@ fn an_item_opens_as_one_new_lane() {
 `place_lane` turns that launcher's row into the lane: the same row id, in
 the same place and the same section, its pages the addresses in order, at
 most three. The launcher's page keeps its id; each further page is a new
-id. An address `user_address` refuses is left out before the row is
-filled, and a fourth kept address is left out too. The row stays selected
+id. An address `address_only` refuses is left out before the row is
+filled (a favorite is never a search, D215), and a fourth kept address is left out too. The row stays selected
 and its first page is focused. This fails if the lane is a new row, the
 pages are out of order, or a refused address is opened.
 
@@ -12320,7 +12592,7 @@ fn a_lane_favorite_replaces_the_launcher_it_was_opened_from() {
     assert!(n.select("r5"));
     let before = row_ids(&n);
     let asked = ["https://a.example/", "not an address", "https://b.example/", "https://c.example/", "https://d.example/"];
-    let urls: Vec<String> = asked.iter().filter_map(|u| user_address(u, true).ok()).collect();
+    let urls: Vec<String> = asked.iter().filter_map(|u| address_only(u, true).ok()).collect();
     assert_eq!(urls.len(), 4, "the address that is not one is left out");
     assert!(urls.iter().all(|u| u.starts_with("https://")));
     assert!(n.place_lane("p5", &urls));

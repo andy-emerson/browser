@@ -1779,8 +1779,8 @@ use url::{Host, Url};
 ### Typed input
 
 `normalize_input` turns what the user typed into a URL to load, or `None` if
-it isn't an address. v1 has no search, so text that isn't an address is not
-sent anywhere; it is simply not loaded.
+it isn't an address. It only shapes an address. Whether other text is a
+search is `search_or_address` (D215), under "Searching from the address field".
 
 This function only shapes the text. It doesn't decide whether the URL may be
 loaded: a scheme is kept as typed, and a URL with credentials is kept with
@@ -3430,8 +3430,9 @@ addresses"). Nothing on it comes from a page. Three things are refused
 this way, each with its own heading (`Refused`), and a fourth is refused
 behind the bar's notice icon instead:
 
-- `NotAnAddress`: typed or dropped text that isn't an address (blank, not
-  one by `normalize_input`, or a URL longer than `MAX_URL`);
+- `NotAnAddress`: blank text, text that is an address but not one
+  `normalize_input` accepts, or a URL longer than `MAX_URL`. A search the
+  address field types is loaded instead (D215, `user_address`);
 - `Policy`: an address the request policy refuses as typed (D20), with
   the policy's reason;
 - `FromPage`: a `file:`, `data:` or `blob:` link dragged from one of our
@@ -3718,10 +3719,11 @@ left to the engine.
 
 It is one decision for every way an address comes from the user, the
 launcher's drop, the bar's and an address typed (M5 Q26), made in
-`user_address`, below, which all three go through (`main.md`, "Loading
-what the user asked for"); the refusal goes behind the bar's notice icon,
-as dropped text that isn't an address does, since there is no page to
-show in the row's place.
+`address_only`, below. A typed address reaches it through `user_address`;
+a drop, a favorite and a history item reach it directly (`main.md`,
+"Loading what the user asked for"). The refusal goes behind the bar's
+notice icon, as dropped text that isn't an address does, since there is
+no page to show in the row's place.
 
 ```rust
 pub fn refuses_folder(url: &str, loads_folders: bool) -> bool {
@@ -3734,19 +3736,93 @@ pub fn refuses_folder(url: &str, loads_folders: bool) -> bool {
 }
 ```
 
-`user_address` turns what the user typed, or dropped on the launcher or
-the bar, into the address to load, or says why it is refused: text that
-isn't an address (`normalize_input`, or a URL longer than `MAX_URL`), an
-address the request policy refuses as typed (`viewer::check`, D20), or a
-folder the engine shows nothing for (`refuses_folder`, with the
-platform's `loads_folders`). The policy is asked first, so an address
-it refuses says the policy's reason. The bound is on the URL made, since normalizing
-can lengthen the text (non-ASCII in a path is percent-encoded), and it is
-the one bound for typed and dropped text alike.
+## Searching from the address field
+
+`search_or_address` is what the address field does with typed text (D215).
+Text with a space, or with no dot and no scheme, is a search. `localhost`,
+an IP address and anything with a scheme stay addresses, and so does text
+that is empty after trimming. The strings are the text with surrounding
+whitespace removed. Brave Search is the only engine, and there is no
+setting for another.
 
 ```rust
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Typed {
+    Address(String),
+    Search(String),
+}
+
+pub fn search_or_address(input: &str) -> Typed {
+    let text = input.trim();
+    if text.is_empty() || stays_address(text) {
+        return Typed::Address(text.to_string());
+    }
+    if text.contains(char::is_whitespace) || !text.contains('.') {
+        Typed::Search(text.to_string())
+    } else {
+        Typed::Address(text.to_string())
+    }
+}
+```
+
+`stays_address` is the exception in that rule. A scheme is the one
+`has_scheme` already recognises, so `http://x`, `file:///tmp` and
+`about:blank` stay addresses. A host the URL parser reads as an IPv6
+address was typed in brackets. An IPv4 address has to be four numbers as
+typed (`looks_like_host`), the same line `normalize_input` draws. The name
+`localhost`, with or without a port, is a loopback name
+(`viewer::is_loopback`).
+
+```rust
+fn stays_address(text: &str) -> bool {
+    if has_scheme(text) {
+        return true;
+    }
+    let Ok(url) = Url::parse(&format!("http://{text}")) else { return false };
+    let Some(host) = url.host() else { return false };
+    match host {
+        Host::Ipv6(_) => true,
+        Host::Ipv4(_) => looks_like_host(text, &host),
+        Host::Domain(_) => crate::viewer::is_loopback(&host),
+    }
+}
+```
+
+`address_only` is the check a real address has always had, and the one a
+drop, a favorite, a history item and a Home address still take: they stay
+addresses (D215). `user_address` is the address field. It asks
+`search_or_address` first and, for a search, loads
+`https://search.brave.com/search?q=` plus the text percent-encoded
+(UTF-8, unreserved characters left as themselves). An address then takes
+the same checks as `address_only`: not one `normalize_input` accepts, or
+longer than `MAX_URL` once made, or the request policy refuses it as
+typed (`viewer::check`, D20), or it is a folder the engine shows nothing
+for (`refuses_folder`, with the platform's `loads_folders`). The policy
+is asked first, so an address it refuses says the policy's reason. The
+bound is on the URL made, since normalizing can lengthen the text
+(non-ASCII in a path is percent-encoded), and the search URL is bounded
+the same way.
+
+```rust
+pub fn address_only(input: &str, loads_folders: bool) -> Result<String, Refused> {
+    let url = normalize_input(input).ok_or(Refused::NotAnAddress)?;
+    accepted(url, loads_folders)
+}
+
 pub fn user_address(input: &str, loads_folders: bool) -> Result<String, Refused> {
-    let url = normalize_input(input).filter(|u| u.len() <= MAX_URL).ok_or(Refused::NotAnAddress)?;
+    match search_or_address(input) {
+        Typed::Search(text) if text.is_empty() => Err(Refused::NotAnAddress),
+        Typed::Search(text) => {
+            accepted(format!("https://search.brave.com/search?q={}", percent_encode(&text)), loads_folders)
+        }
+        Typed::Address(_) => address_only(input, loads_folders),
+    }
+}
+
+fn accepted(url: String, loads_folders: bool) -> Result<String, Refused> {
+    if url.len() > MAX_URL {
+        return Err(Refused::NotAnAddress);
+    }
     if let crate::viewer::Decision::Refuse(reason) = crate::viewer::check(&url, true) {
         return Err(Refused::Policy(reason));
     }
@@ -3754,6 +3830,156 @@ pub fn user_address(input: &str, loads_folders: bool) -> Result<String, Refused>
         return Err(Refused::Folder);
     }
     Ok(url)
+}
+
+fn percent_encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for b in text.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => out.push(b as char),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+```
+
+## What the address field suggests
+
+`suggest` is the list under the address field while the user types
+(D216). It filters the history (only the visits the trust settings
+recorded, which is all `History` holds), the favorites and the open
+lanes, on this machine: nothing is fetched. A page matches when the
+query is in its title or its address, ignoring case. Best fit is first:
+an address prefix (the address, or the address after its scheme, starts
+with the query) beats a title word-start (the query starts at the
+beginning of the title or after whitespace) beats a substring. A tie
+goes to the most recent visit, and then a favorite before a page that is
+only history or only open. A page with no visit is the oldest. The same
+address is listed once, in the form a favorite stores it when it has one
+(`favorite_address`), at most `limit` rows. The last row is
+`Search Brave for "<query>"` when the query is a search by D215, and it
+counts toward the limit. Empty text suggests nothing.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Suggestion {
+    Page { url: String, title: String },
+    Search(String),
+}
+
+impl Suggestion {
+    pub fn line(&self) -> String {
+        match self {
+            Suggestion::Search(query) => format!("Search Brave for \"{query}\""),
+            Suggestion::Page { title, url } => {
+                if title.is_empty() {
+                    url.clone()
+                } else {
+                    title.clone()
+                }
+            }
+        }
+    }
+}
+
+struct Found {
+    title: String,
+    at: u64,
+    favorite: bool,
+}
+
+pub fn suggest(input: &str, history: &History, favorites: &Favorites, open_lanes: &Navigator, limit: usize) -> Vec<Suggestion> {
+    let query = input.trim();
+    if query.is_empty() || limit == 0 {
+        return Vec::new();
+    }
+    let mut found: std::collections::HashMap<String, Found> = std::collections::HashMap::new();
+    for visit in history.visits() {
+        remember(&mut found, &visit.url, visit.title.as_deref().unwrap_or(""), visit.at, false);
+    }
+    for entry in favorites.entries() {
+        for page in entry {
+            remember(&mut found, &page.url, &page.title, 0, true);
+        }
+    }
+    for row in open_lanes.rows() {
+        for page in &row.pages {
+            remember(&mut found, &page.url, &page.title, 0, false);
+        }
+    }
+    let mut ranked: Vec<(u8, Found, String)> = found
+        .into_iter()
+        .filter_map(|(url, item)| match_tier(&url, &item.title, query).map(|tier| (tier, item, url)))
+        .collect();
+    ranked.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.at.cmp(&a.1.at)).then(b.1.favorite.cmp(&a.1.favorite)).then(a.2.cmp(&b.2)));
+    let show_search = matches!(search_or_address(query), Typed::Search(_));
+    let room = if show_search { limit.saturating_sub(1) } else { limit };
+    let mut out: Vec<Suggestion> = ranked
+        .into_iter()
+        .take(room)
+        .map(|(_, item, url)| Suggestion::Page { url, title: item.title })
+        .collect();
+    if show_search {
+        out.push(Suggestion::Search(query.to_string()));
+    }
+    out
+}
+
+fn remember(found: &mut std::collections::HashMap<String, Found>, url: &str, title: &str, at: u64, favorite: bool) {
+    if url.is_empty() {
+        return;
+    }
+    let url = favorite_address(url).unwrap_or_else(|| url.to_string());
+    match found.get_mut(&url) {
+        Some(have) => {
+            if at > have.at {
+                have.at = at;
+                if !title.is_empty() {
+                    have.title = title.to_string();
+                }
+            } else if have.title.is_empty() && !title.is_empty() {
+                have.title = title.to_string();
+            }
+            if favorite {
+                have.favorite = true;
+            }
+        }
+        None => {
+            found.insert(url, Found { title: title.to_string(), at, favorite });
+        }
+    }
+}
+
+fn match_tier(url: &str, title: &str, query: &str) -> Option<u8> {
+    let url = url.to_lowercase();
+    let title = title.to_lowercase();
+    let query = query.to_lowercase();
+    if address_prefix(&url, &query) {
+        Some(0)
+    } else if title_word_start(&title, &query) {
+        Some(1)
+    } else if url.contains(&query) || title.contains(&query) {
+        Some(2)
+    } else {
+        None
+    }
+}
+
+fn address_prefix(url: &str, query: &str) -> bool {
+    if url.starts_with(query) {
+        return true;
+    }
+    let Some((scheme, rest)) = url.split_once(':') else { return false };
+    let scheme_ok = !scheme.is_empty() && scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c));
+    scheme_ok && rest.trim_start_matches('/').starts_with(query)
+}
+
+fn title_word_start(title: &str, query: &str) -> bool {
+    if query.is_empty() {
+        return false;
+    }
+    title.match_indices(query).any(|(at, _)| at == 0 || title[..at].chars().next_back().is_some_and(char::is_whitespace))
 }
 ```
 
@@ -6764,11 +6990,11 @@ fn zoom_step(level: f64) -> Option<f64> {
 
 ### Checking what the user sets
 
-`home_setting` is a Home address as the user typed it, checked as the
-address field checks a typed address (`user_address`), so the setting
-takes what the field would open and refuses what it would refuse, with
-its reason: blank is the launcher, and a valid address is kept as the
-field writes it (`example.com` as `https://example.com/`).
+`home_setting` is a Home address as the user typed it, checked as an
+address only (`address_only`, D215): a search is only text typed in the
+address field, so a word saved as Home is refused rather than searched.
+Blank is the launcher, and a valid address is kept as the field writes
+it (`example.com` as `https://example.com/`).
 
 ```rust
 pub fn home_setting(input: &str, loads_folders: bool) -> Result<String, Refused> {
@@ -6776,7 +7002,7 @@ pub fn home_setting(input: &str, loads_folders: bool) -> Result<String, Refused>
     if input.is_empty() {
         return Ok(String::new());
     }
-    user_address(input, loads_folders)
+    address_only(input, loads_folders)
 }
 ```
 

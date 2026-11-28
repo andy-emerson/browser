@@ -1426,7 +1426,9 @@ impl Browser {
 ```
 
 An address typed in the bar is normalized (`ui::normalize_input`) and
-checked first: an address the policy refuses never reaches a page, and
+checked first. Text the field types that is a search (D215,
+`ui::search_or_address`) loads Brave Search; a drop stays an address
+(`ui::address_only`). An address the policy refuses never reaches a page, and
 the error page shows in the focused page's place, or the empty view's,
 instead (`show_refusal`, under "Refused addresses"; D141). An address
 that is taken leaves any error page there (`clear_refusal`). Text that
@@ -1469,7 +1471,7 @@ impl Browser {
 
     fn navigate_user(&mut self, input: &str, typed: bool) {
         let slot = self.focused().unwrap_or_default();
-        let url = match self.user_address(input) {
+        let url = match self.user_address(input, typed) {
             Ok(url) => url,
             Err(ui::Refused::NotAnAddress) if !typed => {
                 self.push_bar(ui::Refused::NotAnAddress.reason());
@@ -2241,7 +2243,8 @@ fn asked_urls(message: &PaneMessage) -> Vec<String> {
 
 `open_lane_here` is a lane favorite opened from a launcher row: opening
 a lane opens it in the launcher's place (`ui::Navigator::place_lane`).
-Each address is checked as a typed address is (`user_address`), and one
+Each address is checked as an address only (`address_only`, D215): a
+favorite is never a search. One
 the checks leave out is said as a drop says one (`dropped`): the first
 left out, behind the bar's notice icon when the others opened, or, with
 nothing left, as an address refused in that launcher, and the row is
@@ -2255,7 +2258,7 @@ impl Browser {
         let mut urls = Vec::new();
         let mut refused = None;
         for item in items {
-            match self.user_address(item) {
+            match self.user_address(item, false) {
                 Ok(url) => urls.push(url),
                 Err(why) => {
                     refused.get_or_insert((item.clone(), why));
@@ -2281,8 +2284,9 @@ impl Browser {
 `open_lane` opens a history item or a favorite, one page or a lane of
 two or three, as a new lane: New's lane (`ui::Navigator::new_launcher`,
 placed as New places one, and selected), filled with the item's
-addresses (`ui::Navigator::fill`), each checked first as a typed
-address is (`user_address`: an address edited by hand into a file, or
+addresses (`ui::Navigator::fill`), each checked first as an address
+only (`address_only`, D215: a history item or a favorite is never a
+search; an address edited by hand into a file, or
 one the policy now refuses, is left out). The pane shows the Open tab,
 where the new lane is, and the tab is saved with the lane. The lane's
 pages open as any shown page's do (`apply`), and the first takes the
@@ -2299,7 +2303,7 @@ impl Browser {
         let mut urls = Vec::new();
         let mut refused = None;
         for item in items {
-            match self.user_address(item) {
+            match self.user_address(item, false) {
                 Ok(url) => urls.push(url),
                 Err(why) => {
                     refused.get_or_insert((item.clone(), why));
@@ -2745,8 +2749,8 @@ browser through the platform's native drop, never the launcher's page
 (`wrapper::guard_drags`). It always comes from a launcher's current
 view: only a launcher's view is given the drop's sender
 (`wrapper::build_launcher`), and `is_current` has dropped one from a view
-since replaced; the navigator refuses any other page as well. Each item is checked as a typed address is
-(`user_address`): text that isn't an address, an address the policy
+since replaced; the navigator refuses any other page as well. Each item is checked as an address only
+(`address_only`, D215: a drop is never a search): text that isn't an address, an address the policy
 refuses, and one longer than a URL may be, are left out. So is a `file:`,
 `data:` or `blob:` address dragged from one of our web pages (`from_view`,
 D147), checked before the policy so that is the reason given: a page
@@ -2785,7 +2789,7 @@ impl Browser {
                 refused.get_or_insert((item, why));
                 continue;
             }
-            match self.user_address(item) {
+            match self.user_address(item, false) {
                 Ok(url) => urls.push(url),
                 Err(why) => {
                     refused.get_or_insert((item, why));
@@ -4537,14 +4541,16 @@ impl Browser {
 
 `user_address` turns what the user typed, or dropped on the launcher or the
 bar, into
-the address to load, and checks it as typed (`ui::user_address`): it
+the address to load. `search` is set only for text typed in the address
+field, which may be a Brave Search (D215, `ui::user_address`). A drop, a
+favorite and a history item pass false and stay addresses
+(`ui::address_only`). Either way it
 returns the address, or why it was refused (`ui::Refused`): that it isn't
 an address (blank, or a URL longer than a URL may be, `ui::MAX_URL`), why
 the request policy refuses it, or that it is a folder the engine shows
 nothing for (`ui::refuses_folder` with `wrapper::LOADS_FOLDERS`: on macOS;
-M5 Q26, the Agent's default, provisional). So the three ways an address
-comes from the user, the launcher's drop, the bar's and an address typed,
-take one decision. It
+M5 Q26, the Agent's default, provisional). The checks on a real address
+are the same wherever it came from. It
 is checked before loading, because some addresses (`javascript:`) never reach
 the engine's navigation check. That is the only check of its own a typed
 address gets; every navigation is also judged by the engine's hook
@@ -4553,8 +4559,12 @@ the engine's hook logs its refusals.
 
 ```rust
 impl Browser {
-    fn user_address(&self, input: &str) -> Result<String, ui::Refused> {
-        let checked = ui::user_address(input, wrapper::LOADS_FOLDERS);
+    fn user_address(&self, input: &str, search: bool) -> Result<String, ui::Refused> {
+        let checked = if search {
+            ui::user_address(input, wrapper::LOADS_FOLDERS)
+        } else {
+            ui::address_only(input, wrapper::LOADS_FOLDERS)
+        };
         let decision = match checked {
             Err(ui::Refused::Policy(reason)) => format!("{:?}", viewer::Decision::Refuse(reason)),
             Err(ui::Refused::Folder) => "Refuse(Folder)".to_string(),
