@@ -21,14 +21,11 @@ flowchart LR
   W4 --> W5["W5 Markdown editor"]
   W0 --> W6["W6 Table viewer"]
   W6 --> W7["W7 Table queries"]
-  W7 --> W8["W8 Flight SQL"]
   W2 --> W9["W9 Branching history"]
   W10["W10 Signing"]
   W0 --> W11["W11 Developer tools"]
   M4 --> M10["M10 Windows<br/>not v1"]
 
-  G37{{"G37 Where the table engine runs"}} -.-> W6
-  G38{{"G38 Flight SQL and trust"}} -.-> W8
 ```
 
 The Chromium track lives in `mako-browser`, with its own plans (C1 first). It uses this repository as its oracle (D213), so its milestones aren't on this map.
@@ -40,7 +37,7 @@ The Chromium track lives in `mako-browser`, with its own plans (C1 first). It us
 
 **Working** is M3 (D55). The critical path is M1 → M2 → M3. After it come two tracks (D213; the Human, 2026-11-27): this repository's milestones, each about two days of work, grouped by related features; and the Chromium track, catching up.
 
-**Ungated:** W1, W2, W3, W4, W5 (after W4), W9, W10 and W11 (W10 needs the Human's Apple developer account). W6–W8 on G37; and W8 on G38.
+**Ungated:** W1, W2, W3, W4, W5 (after W4), W6, W7 (after W6), W9, W10 and W11 (W10 needs the Human's Apple developer account). 
 
 v1 is the version ready for public release: M4–M6 and W1–W10 (D83 as regrouped 2026-11-27).
 
@@ -62,9 +59,8 @@ v1 is the version ready for public release: M4–M6 and W1–W10 (D83 as regroup
 | W3 | **Local files:** frames judged by their own address (D223); what local file pages may reach, kept (D88), with the Linux check D88 never had. Local search waits on G39. | Scenarios. | W0 | — | **Not started.** About two days (the Agent's estimate). |
 | W4 | **Markdown viewer:** a `.md` file opens as a rendered page (D47), by Pandoc's dialect with GitHub's additions (D225); the launcher gains a drop card, \"Drop a file here to open it\", outlined while a file is dragged over it, and opening the file picker when clicked. | Scenarios; screenshots. | W0 | — | **Not started.** About two days (the Agent's estimate). |
 | W5 | **Markdown editor** (D226): one view with an Edit/Preview toggle, or split into editor and live preview side by side; files in by upload (from the computer or a web page), out by download under their own name; the original file is never changed; closing with edits not downloaded asks first; a Markdown card in the launcher opens the editor on a new, empty document. | Scenarios: the toggle; an edit shows in the split preview; a download round-trips; the original untouched; the close prompt. | W4 | — | **Not started.** About two days (the Agent's estimate). |
-| W6 | **Table viewer:** a page kind with a grid like Excel's and a query bar where the formula bar is; it opens a local CSV, Parquet or JSON file. | Unit tests of reading; scenarios: open, scroll, select a cell. | W0 | G37 | **Not started.** About two days (the Agent's estimate). |
-| W7 | **Table queries:** SQL typed in the query bar runs over the open tables and fills the grid; errors show in the bar. | Unit tests of queries; scenarios. | W6 | G37 | **Not started.** About two days (the Agent's estimate). |
-| W8 | **Flight SQL:** connect to an Arrow Flight SQL server, query it from the bar, show the results in the grid. | A test server in the suite; scenarios. | W7 | G37, G38 | **Not started.** About two days (the Agent's estimate). |
+| W6 | **Table viewer** (D228, Polars): a page kind with a grid like Excel's and a query bar where the formula bar is; it opens a local CSV, Parquet or JSON file. | Unit tests of reading; scenarios: open, scroll, select a cell. | W0 | — | **Not started.** About two days (the Agent's estimate). |
+| W7 | **Table queries:** SQL typed in the query bar runs over the open tables and fills the grid; errors show in the bar. | Unit tests of queries; scenarios. | W6 | — | **Not started.** About two days (the Agent's estimate). |
 | W9 | **Branching history** (D50). | Unit tests; scenarios. | W2 | — | **Not started.** About two days (the Agent's estimate). |
 | W10 | **Signing:** Developer ID and notarization; passkey sign-in works. | A signed build passes Gatekeeper; the passkey step. | — | the Human's Apple developer account | **Not started.** About two days (the Agent's estimate). |
 | W11 | **Developer tools** (D220): a Develop menu hidden until turned on in Settings; Inspect opens the engine's tools for web pages only, never Mako's own; then what a page stored against the trust switch, what the blocker stopped, per-lane disable cache and offline. | Scenarios (the menu hidden by default; Inspect refused on our pages); Mac steps. | W0 | — | **Not started.** |
@@ -91,10 +87,9 @@ On 2026-11-27 the Human regrouped the milestones after M6: M7 (terminal) is W1, 
 | ID | Question | Gates | Source |
 |---|---|---|---|
 | G39 | Local search: what it means (file names and contents from the address field, Spotlight on the Mac; search within opened local folders; or nothing beyond D216's filter). Deferred by the Human until D216 is built and the options reconsidered (2026-11-28 09:21). | Local search (not yet in a milestone) | W3's planning |
-| G37 | Where the table engine runs, and which: in Rust with lanes sent to the page, or in the page; GlueSQL for local files and an Arrow Flight SQL client for servers are the Human's leaning; DataFusion ruled out as too large (the Human, 2026-11-27). | W6–W8 | Milestone regrouping, 2026-11-27 |
-| G38 | Flight SQL and trust: which servers, the local network or not, and where credentials live. | W8 | Milestone regrouping, 2026-11-27 |
 
 **Closed gates:**
+- **Closed for W6 and W7:** G37 (the table engine) by D228, 2026-11-28; G38 dropped with W8 (Flight SQL), which waits until databases are wanted.
 - **Closed for W4 and W5:** G35 (Markdown) by D225 and G36 (the editor) by D226, 2026-11-28.
 - **Closed for W1–W3:** G20 (drops onto the terminal) by D221, G22 (middle-click into the terminal) by D222, G17 (frames) by D223 and G31 (bookmarks) by D219, 2026-11-28.
 - **Closed in M6:** G15 (folders) by D199; G33 (a way out of a terminal) by D202; G32 (Chromium) by D213; G19 (passwords) moved to the Chromium track by D213; G26 folded into G31 and G27 (lean on wry) closed as overtaken by D213 (the Human, 2026-11-27); G34 (Settings on the bar) by D198, 2026-11-24, with the window's minimum width 600 px.

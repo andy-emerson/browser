@@ -2213,3 +2213,12 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Principles:** Trust is a customizable master switch; Familiarity (browsers keep their state). **Changes:** D154 ("the switch is never stored"), and through it WHAT's Launch and Trust sections and README's "how it starts every time", to be redrawn when it is built.
 - **Reopen trigger:** A shared-computer user is surprised by a trusted launch.
 
+### D228. The table viewer: files only, on Polars (G37)
+- **Question:** Where does the table viewer's engine run, and which engine?
+- **Options:** (a) GlueSQL with Arrow; (b) DuckDB embedded; (c) Polars, trimmed to the formats used, in Rust; (d) DuckDB compiled to WebAssembly in the page; Arrow alone with no SQL; Arrow with a SQL subset of our own. DataFusion was ruled out earlier as too large (the Human, 2026-11-27).
+- **Decision** (the Human, 2026-11-28 11:07): (c). The viewer opens files (CSV, Parquet, JSON, Arrow IPC), not databases. Polars runs in Rust, built with only the formats and SQL used; rows go to the page as it scrolls. The query bar takes Polars' SQL, a practical PostgreSQL-flavoured subset for querying (joins, `WITH`, window functions, aggregates; no `INSERT` or `UPDATE`). Arrow Flight SQL (W8) is dropped for now: databases are a later addition, as a client whose Arrow results become one more table in the same grid.
+- **Why:** Polars is a data-frame library, not a database: it reads files directly with no import and no database file, which is what the Human meant. It is Arrow-based, fast, MIT-licensed, and has the analysis functions a data viewer needs. Over GlueSQL and DuckDB: both are embedded databases, which the Human didn't want. Over the WebAssembly engine: a large script in our own page, with the data passing through the page. Over Arrow alone: no query bar.
+- **Principles:** One thing well; Minimalism (files only, databases later); Trust (data stays in Rust).
+- **Closes:** G37. **Drops for now:** W8 and its gate G38.
+- **Reopen trigger:** W6's first task finds Polars' added size or its speed unacceptable (a stop, back to the Human); or the Human wants databases.
+
