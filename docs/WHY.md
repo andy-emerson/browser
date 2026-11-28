@@ -1776,6 +1776,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Why:** Familiarity per system; one place to find every command and its key.
 - **Principles:** Familiarity, Simplicity.
 - **Settings and Keyboard Shortcuts as built:** see D188. Clear Browsing Data's semantics: see D188.
+- **Changed by:** D215 (searching from the address field is no longer excluded).
 
 ### D181. The Sidebar's width
 - **Question:** With lanes of up to three pages, how wide is the Sidebar?
@@ -2089,3 +2090,12 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Decision** (the Human, 2026-11-27 23:08): (a), for now.
 - **Why:** It is what is built and tested (`load-failures`); the Human will judge it in use.
 - **Reopen trigger:** The Human revisits it once it is built (his words, 2026-11-27).
+
+### D215. Searching from the address field (reopens D180's exclusion)
+- **Question:** What does the address field do with text that isn't an address?
+- **Options:** (a) nothing, as D180 has it; (b) search with a fixed engine; (c) search with an engine chosen in Settings, with a default.
+- **Decision** (the Human, 2026-11-27 23:09–23:20): (c), with Brave Search as the default. Text with a space, or with no dot and no scheme, is a search; `localhost`, IP addresses and anything with a scheme stay addresses. Autofill is the familiar kind, inside the trust model: suggestions from history, favorites and open lanes always show (they stay on the machine, and history holds only what the trust settings record); the search service's suggestions send keystrokes out, so they are a member of the trust switch, off while untrusted and on while trusted.
+- **Why:** Every browser searches from its address field, so the exclusion cost familiarity and bought nothing. Brave Search has its own index, profiles no one and offers an API. Over DuckDuckGo: mostly Bing's index, with its ads through Microsoft. Over Google: it profiles users.
+- **Principles:** Familiarity; trust is a customizable master switch.
+- **Changes:** D180.
+- **Reopen trigger:** Brave's results prove too weak in use, or its terms change.
