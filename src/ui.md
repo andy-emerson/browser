@@ -1032,12 +1032,14 @@ impl Navigator {
 
 `place_lane` is a lane favorite opened from a launcher row (M6 T48):
 opening a lane opens it in the launcher's place. The row keeps its id
-and its place, in its section or loose as it is, and its pages become
-the addresses given, in that order, at most `MAX_PAGES`, the rest left
-out. The launcher's page keeps its id and takes the first address, as
-in `fill`, and each further page is a new id, as `fill` gives one. The
-row stays selected and its first page is focused. Only a launcher, and
-only with an address: anything else is left as it is and the call
+and its place, in its section or loose as it is. The lane's pages take
+the launcher's place in the row, in order, starting at the launcher's
+index: its own page keeps its id and takes the first address, as in
+`fill`, and the others are inserted right after it, each a new id. Only
+as many fit in the room left, `MAX_PAGES` minus the row's other pages;
+the addresses beyond that are left out. The row stays selected and the
+first placed page, at the launcher's index, is focused. Only a launcher,
+and only with an address: anything else is left as it is and the call
 reports false. Checking the addresses is main's, as for a typed address.
 
 ```rust
@@ -1046,6 +1048,7 @@ impl Navigator {
         let Some((first, rest)) = urls.split_first() else { return false };
         let Some(s) = self.spot_of(id) else { return false };
         let row = self.row(s).id.clone();
+        let at = self.row(s).place_of(id).expect("the launcher is in its row");
         match self.page_mut(id) {
             Some(p) if p.is_launcher() => {
                 p.url = first.clone();
@@ -1053,13 +1056,13 @@ impl Navigator {
             }
             _ => return false,
         }
-        for url in rest.iter().take(MAX_PAGES - 1) {
+        let others = self.row(s).pages.len() - 1;
+        let room = MAX_PAGES.saturating_sub(others).saturating_sub(1);
+        for (n, url) in rest.iter().take(room).enumerate() {
             let page = Page { id: self.new_id(), title: String::new(), url: url.clone(), kind: Kind::Page, zoom: None };
-            let r = self.row_mut(s);
-            let at = r.pages.len();
-            r.insert_page(at, page);
+            self.row_mut(s).insert_page(at + 1 + n, page);
         }
-        self.selected = Some((row, 0));
+        self.selected = Some((row, at));
         true
     }
 }

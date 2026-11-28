@@ -12341,6 +12341,35 @@ fn a_lane_favorite_replaces_the_launcher_it_was_opened_from() {
 }
 ```
 
+A launcher that shares its row keeps the other pages. The lane starts at
+the launcher's index and takes only the room left, so a launcher second
+in a pair and a lane of three leaves three pages: the other page first,
+then the lane's first two, focused on the launcher's index. A launcher
+first in a pair and a lane of two leaves the lane's two pages, then the
+other page. This fails if the lane is appended past `MAX_PAGES`, or the
+focus stays on the row's first page when the launcher is not first.
+
+```rust
+#[test]
+fn a_lane_takes_the_launchers_place_when_the_row_is_shared() {
+    let urls = |n: &[&str]| n.iter().map(|u| (*u).to_string()).collect::<Vec<_>>();
+    let mut n = Navigator::from_rows(vec![row("pair", page("keep", Kind::Page), Some(page("launch", Kind::Launcher)))]);
+    assert!(n.place_lane("launch", &urls(&["https://a.example/", "https://b.example/", "https://c.example/"])));
+    let shared = get(&n, "pair").clone();
+    assert_eq!(shared.pages.len(), MAX_PAGES, "the other page counts against the room");
+    assert_eq!(page_ids(&shared), ["keep", "launch", "e1"]);
+    assert_eq!(shared.pages.iter().map(|p| p.url.as_str()).collect::<Vec<_>>(), ["https://keep.example/", "https://a.example/", "https://b.example/"]);
+    assert_eq!((n.selected(), focus(&n), focused(&n).as_deref()), (Some("pair"), 1, Some("launch")));
+
+    let mut n = Navigator::from_rows(vec![row("pair", page("launch", Kind::Launcher), Some(page("keep", Kind::Page)))]);
+    assert!(n.place_lane("launch", &urls(&["https://a.example/", "https://b.example/"])));
+    let shared = get(&n, "pair").clone();
+    assert_eq!(page_ids(&shared), ["launch", "e1", "keep"]);
+    assert_eq!(shared.pages.iter().map(|p| p.url.as_str()).collect::<Vec<_>>(), ["https://a.example/", "https://b.example/", "https://keep.example/"]);
+    assert_eq!((n.selected(), focus(&n), focused(&n).as_deref()), (Some("pair"), 0, Some("launch")));
+}
+```
+
 ### The history is kept in memory
 
 The visits the file holds are read at launch, with their titles and
