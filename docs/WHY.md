@@ -85,7 +85,7 @@ Where the platforms differ, a question can get a different answer on each platfo
 
 **The container decides** (the Human, 2026-11-25 11:31; recorded 2026-11-27 23:08): where one thing works inside another, the one it works inside decides how it looks. Websites follow Mako's Appearance, not the system's. Evidence: D208.
 
-**A debug build may add logging, never behaviour** (the Human, 2026-11-28 09:00–09:07): a debug or test build differs from the release build only in what it records. It opens no port, takes no extra command, and loosens no check. Tests drive the app from outside, as a person would. It applies to both tracks, this repository and `mako-browser`. Evidence: the removal of the Chromium track's test-only remote debugging port (2026-11-28). Open against it: this repository's `test-hooks` build (WHAT, "Test hooks") adds behaviour the integration suite drives (stand-in servers, exit timers, the pane's drag driver); how the principle applies to it is for the Human to rule.
+**A debug build may add logging, never behaviour** (the Human, 2026-11-28 09:00–09:07): a debug or test build differs from the release build only in what it records. It opens no port, takes no extra command, and loosens no check. Tests drive the app from outside, as a person would. It applies to both tracks, this repository and `mako-browser`. Evidence: the removal of the Chromium track's test-only remote debugging port (2026-11-28). **Scope** (the Human, 2026-11-28 09:15): it governs every build a person runs, debug or release. The `test-hooks` build (WHAT, "Test hooks") is outside it: it is never shipped or handed to anyone and exists only for the automated suite, which drives it with stand-in servers, exit timers and the pane's drag driver. Rejected: rewriting the suite to drive only from outside (weeks of work for no user-facing gain).
 
 Optimization isn't a principle. It's the one justified exception to Simplicity, and the root itself guides it: being better at the one thing. Evidence: D5, D11, D13, D31, D32, D37, D43, D44.
 
@@ -2136,3 +2136,19 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Why:** Two words for one feature. Over (c): two lists doing the same thing.
 - **Principles:** Minimalism, Familiarity. **Closes:** G31.
 - **Reopen trigger:** Users moving from another browser ask to import.
+
+### D220. Developer tools, their own milestone (W11)
+- **Question:** Which developer tools does Mako offer for web apps?
+- **Options:** (a) none; (b) the engine's own tools behind a Develop menu, Safari's pattern; (c) tools of our own.
+- **Decision** (the Human, 2026-11-28 09:05–09:15): (b) first, as its own milestone. A Develop menu, hidden until turned on in Settings, following each engine's familiar pattern; Inspect opens the engine's tools (Web Inspector on WebKit, DevTools on Chromium) for web pages only, never for Mako's own pages (D7). Then Mako's own additions: what a page has stored, shown against the trust switch; what the blocker stopped on it; per-lane "disable cache" and "offline". The tools may be done differently later; having them is enough now.
+- **Why:** Mako runs web apps, and the people building them need the tools. The engines provide them, so the cost is a menu and a setting. Hidden by default, as Safari, so other users never meet them.
+- **Principles:** Familiarity; Trust (our own pages stay closed to inspection).
+- **Reopen trigger:** The engines' tools prove wrong for Mako's lanes.
+
+### D221. Drops onto the terminal (G20)
+- **Question:** Does a terminal accept dropped files and text?
+- **Options:** (a) refuse them, as D45 has it; (b) accept them, checked like pastes.
+- **Decision** (the Human, 2026-11-28 09:15): (b). A dropped file becomes its path, quoted for the shell; dropped text goes through the same paste check as a paste (D45's reopen trigger).
+- **Why:** Every terminal accepts drops, and the paste check already guards what text may reach the shell.
+- **Principles:** Familiarity; Security (the paste check). **Changes:** D45. **Closes:** G20.
+- **Reopen trigger:** A drop finds a way past the paste check.

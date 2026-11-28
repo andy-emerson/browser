@@ -24,10 +24,10 @@ flowchart LR
   W7 --> W8["W8 Flight SQL"]
   W2 --> W9["W9 Branching history"]
   W10["W10 Signing"]
+  W0 --> W11["W11 Developer tools"]
   M4 --> M10["M10 Windows<br/>not v1"]
 
   G17{{"G17 Frames judged by their own origin"}} -.-> W3
-  G20{{"G20 Drops onto the terminal"}} -.-> W1
   G22{{"G22 Middle-click into the terminal"}} -.-> W1
   G35{{"G35 Markdown's rendering"}} -.-> W4
   G36{{"G36 The editor's write access"}} -.-> W5
@@ -44,7 +44,7 @@ The Chromium track lives in `mako-browser`, with its own plans (C1 first). It us
 
 **Working** is M3 (D55). The critical path is M1 → M2 → M3. After it come two tracks (D213; the Human, 2026-11-27): this repository's milestones, each about two days of work, grouped by related features; and the Chromium track, catching up.
 
-**Ungated:** W0, W9 and W10 (W10 needs the Human's Apple developer account). W1 waits on G20 and G22; W3 on G17; W4 on G35; W5 on G36; W6–W8 on G37; and W8 on G38.
+**Ungated:** W2, W9, W10 and W11 (W10 needs the Human's Apple developer account). W1 waits on G22; W3 on G17; W4 on G35; W5 on G36; W6–W8 on G37; and W8 on G38.
 
 v1 is the version ready for public release: M4–M6 and W1–W10 (D83 as regrouped 2026-11-27).
 
@@ -71,6 +71,7 @@ v1 is the version ready for public release: M4–M6 and W1–W10 (D83 as regroup
 | W8 | **Flight SQL:** connect to an Arrow Flight SQL server, query it from the bar, show the results in the grid. | A test server in the suite; scenarios. | W7 | G37, G38 | **Not started.** About two days (the Agent's estimate). |
 | W9 | **Branching history** (D50). | Unit tests; scenarios. | W2 | — | **Not started.** About two days (the Agent's estimate). |
 | W10 | **Signing:** Developer ID and notarization; passkey sign-in works. | A signed build passes Gatekeeper; the passkey step. | — | the Human's Apple developer account | **Not started.** About two days (the Agent's estimate). |
+| W11 | **Developer tools** (D220): a Develop menu hidden until turned on in Settings; Inspect opens the engine's tools for web pages only, never Mako's own; then what a page stored against the trust switch, what the blocker stopped, per-lane disable cache and offline. | Scenarios (the menu hidden by default; Inspect refused on our pages); Mac steps. | W0 | — | **Not started.** |
 | M10 | **Windows:** what the window research doesn't fold into M4; Windows. | To be planned. | M4 | — | **Not started.** Not part of v1 (D89). |
 
 ## Earlier milestone numbers
@@ -94,7 +95,6 @@ On 2026-11-27 the Human regrouped the milestones after M6: M7 (terminal) is W1, 
 | ID | Question | Gates | Source |
 |---|---|---|---|
 | G17 | A public page framed inside a local app is judged as part of that app (B1). Should frames be judged by their own origin? | W3 | Found in the M1 build; reach accepted for now by the Human, 2026-11-10 |
-| G20 | Drops onto the terminal: accept them, checked like pastes (D45's reopen trigger)? | W1 | Planning Simplify |
 | G22 | Middle-click into the terminal: on Linux a page's script can fill the middle-click buffer without a click; guard it with the paste check, or turn middle-click paste off in the terminal? (A4) | W1 | The old-M5 spike |
 | G35 | Markdown's rendering: in Rust or in the page, and which flavour. | W4 | Milestone regrouping, 2026-11-27 |
 | G36 | The Markdown editor's write access: which files may be written; saving as you type or on Save. | W5 | Milestone regrouping, 2026-11-27 |
@@ -102,7 +102,7 @@ On 2026-11-27 the Human regrouped the milestones after M6: M7 (terminal) is W1, 
 | G38 | Flight SQL and trust: which servers, the local network or not, and where credentials live. | W8 | Milestone regrouping, 2026-11-27 |
 
 **Closed gates:**
-- **Closed for W2:** G31 (bookmarks) by D219, 2026-11-28.
+- **Closed for W1 and W2:** G20 (drops onto the terminal) by D221 and G31 (bookmarks) by D219, 2026-11-28.
 - **Closed in M6:** G15 (folders) by D199; G33 (a way out of a terminal) by D202; G32 (Chromium) by D213; G19 (passwords) moved to the Chromium track by D213; G26 folded into G31 and G27 (lean on wry) closed as overtaken by D213 (the Human, 2026-11-27); G34 (Settings on the bar) by D198, 2026-11-24, with the window's minimum width 600 px.
 - **Closed in M5:**
   - G16 (which keys) by D166, 2026-11-22;
