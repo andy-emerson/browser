@@ -306,11 +306,57 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     star.title = starLabel;
   }
 
+  // The list under the field (D216). `suggestTyped` is what the user typed,
+  // without the inline completion. `suggestMoved` is whether ↑ or ↓ has
+  // chosen a row. `suggestDismissed` is a typed string whose completion
+  // Backspace removed, so the same text is not completed again.
+  // `suggestApplying` is set while this page writes the field, so that
+  // write is not sent as a new query. Nothing is fetched while typing.
+  let suggestTyped = "";
+  let suggestOpen = false;
+  let suggestMoved = false;
+  let suggestDismissed = null;
+  let suggestApplying = false;
+
+  function closeSuggest() {
+    suggestOpen = false;
+    suggestMoved = false;
+    if (input.selectionStart === suggestTyped.length && input.value.length > suggestTyped.length
+        && input.selectionEnd === input.value.length && input.value.startsWith(suggestTyped)) {
+      suggestApplying = true;
+      input.value = suggestTyped;
+      input.setSelectionRange(suggestTyped.length, suggestTyped.length);
+      suggestApplying = false;
+    }
+  }
+
+  function applySuggest(info) {
+    if (!info || info.query !== suggestTyped) return;
+    suggestOpen = !!info.open;
+    suggestMoved = !!info.moved;
+    if (suggestDismissed === suggestTyped) return;
+    const suffix = info.suffix || "";
+    const shown = suggestTyped + suffix;
+    const start = suggestTyped.length;
+    if (input.value === shown && input.selectionStart === start && input.selectionEnd === (suffix ? shown.length : start)) return;
+    suggestApplying = true;
+    input.value = shown;
+    input.setSelectionRange(start, suffix ? shown.length : shown.length);
+    suggestApplying = false;
+  }
+
   function activate() {
     display.hidden = true;
     input.hidden = false;
     // The field opens with the address it displays (a terminal has none).
+    // Writing it is not the user typing, so it does not ask for a list.
+    suggestApplying = true;
     input.value = state.url;
+    suggestApplying = false;
+    suggestTyped = input.value;
+    suggestDismissed = null;
+    suggestMoved = false;
+    suggestOpen = false;
     input.focus();
     input.select();
   }
@@ -319,6 +365,8 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     if (input.hidden) return;
     input.hidden = true;
     display.hidden = false;
+    suggestOpen = false;
+    suggestMoved = false;
     fit();
   }
 
@@ -366,6 +414,21 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     // Open address (⌘L/Ctrl+L, D166): Rust has given this view the keyboard;
     // the field opens with its address selected, so what is typed replaces it.
     openAddress() { activate(); },
+    // The list under the field (D216), as Rust ranked it. A stale answer,
+    // for text the field no longer holds, is ignored. Nothing was fetched.
+    suggest(info) {
+      if (!info || info.query === "") {
+        closeSuggest();
+        return;
+      }
+      if (info.query !== suggestTyped) return;
+      if (!info.open) {
+        closeSuggest();
+        return;
+      }
+      applySuggest(info);
+    },
+    deactivate() { deactivate(); },
     // The bar's state (`ui::ChromeState`).
     update(next) {
       state = next;
@@ -462,17 +525,58 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   $("star").addEventListener("click", () => send({ type: "toggle-favorite" }));
   display.addEventListener("click", activate);
   display.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); activate(); } });
+  input.addEventListener("input", () => {
+    if (suggestApplying) return;
+    // The completion still selected after the caret is not new typing.
+    if (suggestOpen && input.selectionStart === suggestTyped.length && input.value.startsWith(suggestTyped)
+        && input.selectionEnd === input.value.length && input.value.length > suggestTyped.length) return;
+    suggestTyped = input.value;
+    if (suggestDismissed !== suggestTyped) suggestDismissed = null;
+    suggestMoved = false;
+    send({ type: "suggest", input: suggestTyped });
+  });
   input.addEventListener("keydown", (e) => {
+    const completing = suggestOpen && input.selectionStart === suggestTyped.length
+      && input.selectionEnd === input.value.length && input.selectionEnd > input.selectionStart;
+    if (e.key === "Backspace" && completing) {
+      e.preventDefault();
+      suggestDismissed = suggestTyped;
+      suggestApplying = true;
+      input.value = suggestTyped;
+      input.setSelectionRange(suggestTyped.length, suggestTyped.length);
+      suggestApplying = false;
+      return;
+    }
+    if ((e.key === "ArrowDown" || e.key === "ArrowUp") && suggestOpen) {
+      e.preventDefault();
+      suggestMoved = true;
+      send({ type: "suggest-move", by: e.key === "ArrowDown" ? 1 : -1 });
+      return;
+    }
     if (e.key === "Enter") {
       e.preventDefault();
-      const value = input.value.trim();
-      if (value) send({ type: "navigate", input: value });
+      if (suggestMoved) send({ type: "suggest-open" });
+      else {
+        const value = input.value.trim();
+        if (value) send({ type: "navigate", input: value });
+      }
+      send({ type: "suggest", input: "" });
+      suggestOpen = false;
+      suggestMoved = false;
       deactivate();
     } else if (e.key === "Escape") {
+      send({ type: "suggest", input: "" });
+      suggestOpen = false;
+      suggestMoved = false;
       deactivate();
     }
   });
-  input.addEventListener("blur", () => { if (!state.emptyPage) deactivate(); });
+  input.addEventListener("blur", () => {
+    send({ type: "suggest", input: "" });
+    suggestOpen = false;
+    suggestMoved = false;
+    if (!state.emptyPage) deactivate();
+  });
   // The page never takes a drop (D7, D45): a drop from outside is taken
   // natively, out of the page's sight (wrapper::guard_drags; M5 T12), and
   // one from inside the bar does nothing.

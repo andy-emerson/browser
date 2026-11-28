@@ -319,6 +319,7 @@ pub enum AppEvent {
     Pane(PaneMessage, Option<u64>),
     PaneRefused(u64),
     Downloads(DownloadsMessage),
+    Suggest(ui::SuggestMessage),
     Settings(SettingsMessage),
     Popup(PopupMessage),
     PopupEnded,
@@ -747,6 +748,22 @@ pub fn build_downloads(container: &Container, proxy: EventLoopProxy<AppEvent>) -
 }
 ```
 
+The suggestion list (D216) is that same kind of trusted view, placed
+under the address field while the user is typing. It is served
+`/suggest.html`, which is the downloads page's bytes: the page draws
+the list when its path is that, and the downloads list otherwise, so
+one bundled page is both. Its messages are its own
+(`ui::parse_suggest`): a row's press, not the bar's keys. The keys stay
+in the field, and main keeps the view from taking them.
+
+```rust
+pub fn build_suggest(container: &Container, proxy: EventLoopProxy<AppEvent>) -> wry::Result<WebView> {
+    build_trusted_view(container, SUGGEST_PAGE, "suggest", proxy, None, None, |raw| {
+        ui::parse_suggest(raw).map(AppEvent::Suggest)
+    })
+}
+```
+
 The Settings window's page (D198) is the user's settings, in a trusted
 view of its own that fills the Settings window (`ViewWindow`, built by
 main; "The settings" there), the window opened by Settings… and the
@@ -962,6 +979,7 @@ The pages trusted views load, by their path on that origin:
 const BAR_PAGE: &str = "/index.html";
 const PANE_PAGE: &str = "/pane.html";
 const DOWNLOADS_PAGE: &str = "/downloads.html";
+const SUGGEST_PAGE: &str = "/suggest.html";
 const FIND_PAGE: &str = "/find.html";
 const POPUP_PAGE: &str = "/popup.html";
 const LAUNCHER_PAGE: &str = "/launcher.html";
@@ -1032,6 +1050,8 @@ fn bundled(path: &str) -> Option<(&'static [u8], &'static str, &'static str)> {
         BAR_PAGE => (include_bytes!("../../assets/chrome/index.html"), HTML, PAGE_CSP),
         PANE_PAGE => (include_bytes!("../../assets/chrome/pane.html"), HTML, PANE_CSP),
         DOWNLOADS_PAGE => (include_bytes!("../../assets/chrome/downloads.html"), HTML, PAGE_CSP),
+        // D216: the same page, drawn as the list under the address field when the path is this.
+        SUGGEST_PAGE => (include_bytes!("../../assets/chrome/downloads.html"), HTML, PAGE_CSP),
         FIND_PAGE => (include_bytes!("../../assets/chrome/find.html"), HTML, PAGE_CSP),
         POPUP_PAGE => (include_bytes!("../../assets/chrome/popup.html"), HTML, PAGE_CSP),
         LAUNCHER_PAGE => (include_bytes!("../../assets/launcher/launcher.html"), HTML, PAGE_CSP),

@@ -367,9 +367,10 @@ once the loop has ended, when there is no one left to tell.
   folder; nothing on Linux, where each view's context keeps its own), for
   each web page's icon watch (`icon_watch`, under "A web page"); and
 - in a test-hooks build only, what only the test hooks read (D59):
-  whether the bar's, the pane's, the downloads panel's, the Settings
-  window's and the popup's pages have said they are ready (`bar_ready`,
-  `pane_ready`, `panel_ready`, `settings_ready`, `popup_ready`; see "Our
+  whether the bar's, the pane's, the downloads panel's, the suggestion
+  list's, the Settings window's and the popup's pages have said they are
+  ready (`bar_ready`, `pane_ready`, `panel_ready`, `suggest_ready`,
+  `settings_ready`, `popup_ready`; see "Our
   views' navigation"), the number
   of the last state sent to the bar (`bar_seq`, `bar_number`), and
   whether the pane's state is being held back (`pane_held`, and
@@ -391,6 +392,7 @@ struct Browser {
     pane: WebView,
     panel: WebView,
     panel_menu: Rc<std::cell::Cell<bool>>,
+    suggest: WebView,
     popup: WebView,
     popup_sent: RefCell<Option<(Option<ui::PopupState>, Option<Rect>)>>,
     popup_seq: std::cell::Cell<u64>,
@@ -424,6 +426,8 @@ struct Browser {
     pane_ready: bool,
     #[cfg(feature = "test-hooks")]
     panel_ready: bool,
+    #[cfg(feature = "test-hooks")]
+    suggest_ready: bool,
     #[cfg(feature = "test-hooks")]
     settings_ready: bool,
     #[cfg(feature = "test-hooks")]
@@ -726,6 +730,8 @@ impl Browser {
         let pane = wrapper::build_pane(&container, proxy.clone()).expect("menu pane");
         let panel = wrapper::build_downloads(&container, proxy.clone()).expect("downloads panel");
         let panel_menu = wrapper::watch_menus(&panel);
+        let suggest = wrapper::build_suggest(&container, proxy.clone()).expect("suggestion list");
+        container.set_focusable(&suggest, false);
         let settings_window = open_settings_window(event_loop, &window);
         wrapper::set_appearance(&window, settings.appearance);
         testlog::event!("appearance", { "appearance": settings.appearance, "dark": wrapper::appearance_is_dark(&window) });
@@ -788,6 +794,7 @@ impl Browser {
             pane,
             panel_menu,
             panel,
+            suggest,
             popup,
             popup_sent: RefCell::new(None),
             popup_seq: std::cell::Cell::new(0),
@@ -820,6 +827,8 @@ impl Browser {
             pane_ready: false,
             #[cfg(feature = "test-hooks")]
             panel_ready: false,
+            #[cfg(feature = "test-hooks")]
+            suggest_ready: false,
             #[cfg(feature = "test-hooks")]
             settings_ready: false,
             #[cfg(feature = "test-hooks")]
@@ -1186,6 +1195,7 @@ impl Browser {
             Event::UserEvent(AppEvent::PaneRefused(seq)) => self.pane_refused(seq),
             Event::UserEvent(AppEvent::Card(place, ui::CardMessage::Ready {})) => self.card_ready(place),
             Event::UserEvent(AppEvent::Downloads(message)) => self.handle_downloads(message),
+            Event::UserEvent(AppEvent::Suggest(message)) => self.handle_suggest(message),
             Event::UserEvent(AppEvent::Settings(message)) => self.handle_settings(message),
             Event::UserEvent(AppEvent::Popup(message)) => self.handle_popup(message),
             Event::UserEvent(AppEvent::PopupEnded) => self.popup_ended(),
@@ -1361,6 +1371,9 @@ impl Browser {
             ChromeMessage::ToggleMenu {} => self.toggle_menu(),
             ChromeMessage::NoticePanel { open } => self.notice_panel(open),
             ChromeMessage::Navigate { input } => self.navigate_typed(&input),
+            ChromeMessage::Suggest { input } => self.suggest_typed(&input),
+            ChromeMessage::SuggestMove { by } => self.suggest_move(by),
+            ChromeMessage::SuggestOpen {} => self.open_moved_suggestion(),
             ChromeMessage::Back {} => self.act(ui::Command::Back),
             ChromeMessage::Forward {} => self.act(ui::Command::Forward),
             ChromeMessage::Reload {} => self.act(ui::Command::Reload),
@@ -1382,8 +1395,12 @@ impl Browser {
         let open = self.ui.downloads.toggle();
         let popup_closed = open && self.ui.close_popup().is_some();
         let panel_closed = open && self.ui.set_notice_open(false);
+        let suggest_closed = open && self.ui.close_suggest();
         self.arrange();
         self.push_downloads();
+        if suggest_closed {
+            self.push_suggest();
+        }
         if panel_closed {
             self.push_notice_panel();
         }
@@ -1466,6 +1483,9 @@ page.
 ```rust
 impl Browser {
     fn navigate_typed(&mut self, input: &str) {
+        if self.ui.close_suggest() {
+            self.push_suggest();
+        }
         self.navigate_user(input, true);
     }
 
@@ -1502,6 +1522,119 @@ impl Browser {
             self.stop(&page);
         }
         self.apply();
+    }
+}
+```
+
+While the address field has typed text (D216), the bar sends it
+(`suggest`) and Rust answers from what is already on the machine: the
+history, the favorites and the open lanes (`ui::suggest`, at most
+`ui::SUGGEST_LIMIT`). Nothing is fetched. The best page whose address,
+without its scheme, starts with the typed text is completed in the field
+(`ui::inline_completion`); a search row never is. The rows are drawn in
+the list's view, under the field. An empty field, or a query with no
+row, closes it. ↑↓ moves the highlight (`suggest_move`). Return opens
+the row the arrows moved to (`open_moved_suggestion`); a page loads as
+an address only (`address_only`, through `navigate_user` with search
+false) and the search row loads Brave (`user_address`). A press on a
+row does the same (`handle_suggest`). Opening one closes the list and
+the field. The other panels close when the list opens, so only one is
+open, and the notice panel's taller bar does not cover the list.
+
+```rust
+impl Browser {
+    fn suggest_typed(&mut self, input: &str) {
+        if input.is_empty() {
+            let was = self.ui.close_suggest();
+            self.push_suggest();
+            if was {
+                self.arrange_for(false);
+            }
+            return;
+        }
+        let rows = ui::suggest(input, &self.history, &self.ui.favorites, &self.ui.rows, ui::SUGGEST_LIMIT);
+        let suffix = ui::inline_completion(input, &rows).unwrap_or_default();
+        let was = self.ui.suggest_open();
+        let changed = self.ui.set_suggest(input, rows, suffix);
+        if self.ui.suggest_open() && !was {
+            let downloads = self.ui.downloads.close();
+            let popup = self.ui.close_popup().is_some();
+            let notice = self.ui.set_notice_open(false);
+            self.push_suggest();
+            self.arrange_for(false);
+            if downloads {
+                self.push_downloads();
+            }
+            if popup {
+                self.push_popup();
+            }
+            if notice {
+                self.push_notice_panel();
+            }
+            self.show_menus();
+        } else if changed {
+            self.push_suggest();
+            self.arrange_for(false);
+        } else {
+            self.push_suggest();
+        }
+    }
+
+    fn suggest_move(&mut self, by: i64) {
+        if self.ui.move_suggest(by as i32) {
+            self.push_suggest();
+        }
+    }
+
+    fn open_moved_suggestion(&mut self) {
+        let Some(row) = self.ui.moved_suggestion() else { return };
+        self.open_suggestion(row);
+    }
+
+    fn open_suggestion(&mut self, row: ui::Suggestion) {
+        let (input, search) = match &row {
+            ui::Suggestion::Page { url, .. } => (url.clone(), false),
+            ui::Suggestion::Search(query) => (query.clone(), true),
+        };
+        let url = self.user_address(&input, search).unwrap_or_default();
+        testlog::event!("suggest-open", { "url": &url, "search": search });
+        self.ui.close_suggest();
+        self.push_suggest();
+        self.arrange_for(false);
+        let _ = self.bar.evaluate_script("window.mako && window.mako.deactivate && window.mako.deactivate();");
+        self.navigate_user(&input, search);
+    }
+
+    fn handle_suggest(&mut self, message: ui::SuggestMessage) {
+        testlog::event!("suggest-message", { "message": format!("{message:?}") });
+        match message {
+            ui::SuggestMessage::Ready {} => {
+                #[cfg(feature = "test-hooks")]
+                ready_once(&mut self.suggest_ready, &self.suggest);
+                self.push_suggest();
+            }
+            ui::SuggestMessage::Pick { index } => {
+                if let Some(row) = self.ui.suggest_at(index as usize) {
+                    self.open_suggestion(row);
+                }
+            }
+        }
+    }
+
+    fn push_suggest(&self) {
+        let list = self.ui.suggest_list();
+        let field = self.ui.suggest_field();
+        let open = self.ui.suggest_open();
+        let query = field.as_ref().map(|f| f.query.clone()).unwrap_or_default();
+        let moved = field.as_ref().is_some_and(|f| f.moved);
+        testlog::event!("suggest", { "open": open, "query": query, "rows": list.rows.len(), "moved": moved });
+        let json = serde_json::to_string(&list).expect("the suggestion list serializes");
+        let _ = self.suggest.evaluate_script(&format!("window.mako && window.mako.show && window.mako.show({json});"));
+        let field_js = match &field {
+            Some(state) => serde_json::to_string(state).expect("the suggestion field serializes"),
+            None => "null".to_string(),
+        };
+        let _ = self.bar.evaluate_script(&format!("window.mako && window.mako.suggest && window.mako.suggest({field_js});"));
     }
 }
 ```
@@ -1818,7 +1951,7 @@ impl Browser {
     }
 
     fn open_popup(&mut self, popup: ui::Popup) {
-        let (downloads, notice) = (self.ui.downloads.is_open(), self.ui.notice_open());
+        let (downloads, notice, suggest) = (self.ui.downloads.is_open(), self.ui.notice_open(), self.ui.suggest_open());
         if !self.ui.open_popup(popup) {
             return;
         }
@@ -1833,6 +1966,9 @@ impl Browser {
         }
         if notice {
             self.push_notice_panel();
+        }
+        if suggest {
+            self.push_suggest();
         }
         self.show_menus();
     }
@@ -2355,7 +2491,8 @@ fn acts_elsewhere(event: &Event<'_, AppEvent>) -> bool {
             | AppEvent::FindPressed
             | AppEvent::DividerPressed
             | AppEvent::BarDropped { .. }
-            | AppEvent::View { event: ViewEvent::Clicked, .. },
+            | AppEvent::View { event: ViewEvent::Clicked, .. }
+            | AppEvent::Suggest(ui::SuggestMessage::Pick { .. }),
         ) => true,
         _ => false,
     }
@@ -3155,6 +3292,7 @@ impl Browser {
 
     fn panels_closed(&self) {
         self.push_downloads();
+        self.push_suggest();
         self.show_menus();
         self.push_popup();
     }
@@ -5040,6 +5178,7 @@ impl Browser {
                 "errors": errors, "downloads": rect_json(a.downloads),
                 "find": rect_json(a.find),
                 "popup": rect_json(self.shown_popup(&a)),
+                "suggest": rect_json(a.suggest),
             },
         );
         if self.shown_popup(&a).is_some() {
@@ -5050,6 +5189,10 @@ impl Browser {
         if a.downloads.is_some() {
             wrapper::focus(&self.panel);
             testlog::event!("downloads-focus", {});
+            return;
+        }
+        // The suggestion list (D216) never takes the keyboard: the field keeps it.
+        if a.suggest.is_some() {
             return;
         }
         if !keyboard {
@@ -5149,6 +5292,16 @@ impl Browser {
             }
             None => {
                 let _ = self.panel.set_visible(false);
+            }
+        }
+        match a.suggest {
+            Some(r) => {
+                wrapper::set_bounds(&self.suggest, r);
+                let _ = self.suggest.set_visible(true);
+                wrapper::raise(&self.suggest);
+            }
+            None => {
+                let _ = self.suggest.set_visible(false);
             }
         }
         match a.popup {
@@ -5492,6 +5645,7 @@ impl Browser {
         let _ = self.bar.set_visible(false);
         let _ = self.pane.set_visible(false);
         let _ = self.panel.set_visible(false);
+        let _ = self.suggest.set_visible(false);
         let _ = self.finder.set_visible(false);
         let _ = self.popup.set_visible(false);
         for divider in &self.dividers {
@@ -7777,6 +7931,11 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
             let at = browser.ui.layout(w, h).downloads;
             log_rects(&browser.panel, "downloads-rects", message.as_str().unwrap_or("").to_string(), at);
         }
+        "suggest-rects" => {
+            let (w, h) = size(&browser.window);
+            let at = browser.ui.layout(w, h).suggest;
+            log_rects(&browser.suggest, "suggest-rects", message.as_str().unwrap_or("").to_string(), at);
+        }
         "popup" => {
             if let Some(m) = mako::ui::parse_popup(&raw) {
                 browser.handle_popup(m);
@@ -7991,6 +8150,7 @@ fn log_rects(view: &WebView, event: &'static str, label: String, at: Option<Rect
                       disabled: el.disabled === true, checked: el.checked === true, \
                       focused: el === document.activeElement, \
                       value: el.tagName === 'INPUT' ? el.value : null, \
+                      sel: el.tagName === 'INPUT' ? [el.selectionStart, el.selectionEnd] : null, \
                       ring: getComputedStyle(el).outlineStyle, \
                       expanded: el.getAttribute('aria-expanded'), ground: getComputedStyle(el).backgroundColor, \
                       selected: el.getAttribute('aria-selected'), tabindex: el.getAttribute('tabindex'), \
@@ -8084,6 +8244,9 @@ fn log_ui_rects(browser: &mut Browser, label: String) {
     }
     if let Some(r) = a.downloads.filter(|_| browser.panel_ready) {
         asked.push(("downloads", &browser.panel, r));
+    }
+    if let Some(r) = a.suggest.filter(|_| browser.suggest_ready) {
+        asked.push(("suggest", &browser.suggest, r));
     }
     if let Some(r) = browser.shown_popup(&a).filter(|_| browser.popup_ready) {
         asked.push(("popup", &browser.popup, r));

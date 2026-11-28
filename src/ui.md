@@ -2119,6 +2119,10 @@ An arrangement is a rectangle for every view on screen:
   (D180), whichever is open, in a trusted view of its own over the
   others, or `None` while none is (`popup_panel`, under "The keys"). It
   is never open with the downloads panel.
+- `suggest`: the list under the address field (D216), a trusted view of
+  its own over the page, or `None` while the field has no typed text.
+  It is placed under the field (`suggest_panel`) and never takes the
+  keyboard: the keys stay in the field.
 
 ```rust
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2131,6 +2135,7 @@ pub struct Arrangement {
     pub downloads: Option<Rect>,
     pub find: Option<Rect>,
     pub popup: Option<Rect>,
+    pub suggest: Option<Rect>,
 }
 ```
 
@@ -2178,7 +2183,7 @@ fn arrange_under(bar: u32, window_width: u32, window_height: u32, pane_open: boo
     };
     let pane = pane_open.then_some(Rect { x: 0, y: bar, width: PANE_WIDTH, height: below });
     let bar = Rect { x: 0, y: 0, width, height: bar };
-    Arrangement { bar, pane, area, pages, dividers, downloads: None, find: None, popup: None }
+    Arrangement { bar, pane, area, pages, dividers, downloads: None, find: None, popup: None, suggest: None }
 }
 ```
 
@@ -2234,6 +2239,28 @@ pub const BUTTON_STEP: u32 = 38;
 pub fn downloads_panel(window_width: u32) -> Rect {
     let width = window_width.max(MIN_WIDTH);
     Rect { x: width - DOWNLOADS_INSET - BUTTON_STEP - DOWNLOADS_WIDTH, y: BAR_HEIGHT, width: DOWNLOADS_WIDTH, height: DOWNLOADS_HEIGHT }
+}
+```
+
+The suggestion list (D216) is the same kind of view, placed under the
+address field rather than under a button, and only while the user is
+typing. The field's left edge is the bar's padding, six buttons and the
+gaps before it, plus the field's own margin (`assets/chrome/index.html`:
+padding 8, button 34, gap 4, margin 4): `FIELD_X`. Three buttons follow
+it, so `FIELD_RIGHT` is the inset on its right. The list is that wide,
+its top the bar's bottom, and `SUGGEST_HEIGHT` tall, which is eight rows
+and still fits below the bar at the minimum height. Its height is fixed,
+as the downloads panel's is. Nothing is fetched to fill it.
+
+```rust
+pub const FIELD_X: u32 = 240;
+pub const FIELD_RIGHT: u32 = 126;
+pub const SUGGEST_HEIGHT: u32 = 256;
+pub const SUGGEST_LIMIT: usize = 8;
+
+pub fn suggest_panel(window_width: u32) -> Rect {
+    let width = window_width.max(MIN_WIDTH);
+    Rect { x: FIELD_X, y: BAR_HEIGHT, width: width - FIELD_X - FIELD_RIGHT, height: SUGGEST_HEIGHT }
 }
 ```
 
@@ -2621,7 +2648,14 @@ decides, makes the bar's view tall enough for it, and tells the bar's
 page. The star beside it (M6 T16) stars or unstars the shown page
 (`toggle-favorite`), which names nothing: it acts on the active viewer,
 as Home does, and only where the bar's state says the star applies
-(`Ui::toggle_favorite`).
+(`Ui::toggle_favorite`). While the user types in the field (D216), each
+change of the text is `suggest`, with that text as `input`, a string no
+longer than `MAX_URL` (an empty one closes the list). The arrow keys
+stay in the field and move the highlighted row (`suggest-move`, `by`
+only `1` or `-1`). Return on a row the arrows have moved to is
+`suggest-open`, which names nothing: Rust already holds the row. A
+Return that has not moved opens the field's text as `navigate` does
+today.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -2644,6 +2678,9 @@ pub enum ChromeMessage {
     ClosePopup {},
     NoticePanel { open: bool },
     ToggleFavorite {},
+    Suggest { input: String },
+    SuggestMove { by: i64 },
+    SuggestOpen {},
 }
 ```
 
@@ -2903,14 +2940,22 @@ pub const MAX_MESSAGE_BYTES: usize = 16 * 1024;
 ```
 
 Each view has its own parser, which reads the message with `parse_within`
-and then adds the checks its fields need. The bar's fields each have one
-check, so its parser adds none: a `navigate`'s input is an address or not
-by `user_address` (below, called by main's) alone, which bounds the URL it makes (`MAX_URL`)
-and answers blank or oversized text with its notice.
+and then adds the checks its fields need. A `navigate`'s input is an
+address or not by `user_address` (below, called by main's) alone, which
+bounds the URL it makes (`MAX_URL`) and answers blank or oversized text
+with its notice. The suggestion list's text (D216) is bounded here, as
+the string the field sends: longer than `MAX_URL` is dropped, and an
+empty one is kept so the list can close. `suggest-move` is only a step
+of one row up or down.
 
 ```rust
 pub fn parse(raw: &str) -> Option<ChromeMessage> {
-    parse_within(raw, MAX_MESSAGE_BYTES)
+    let message: ChromeMessage = parse_within(raw, MAX_MESSAGE_BYTES)?;
+    match &message {
+        ChromeMessage::Suggest { input } if input.len() > MAX_URL => None,
+        ChromeMessage::SuggestMove { by } if *by != 1 && *by != -1 => None,
+        _ => Some(message),
+    }
 }
 ```
 
@@ -2922,6 +2967,30 @@ list gives ids; its parser adds no check.
 ```rust
 pub fn parse_downloads(raw: &str) -> Option<DownloadsMessage> {
     parse_within(raw, MAX_MESSAGE_BYTES)
+}
+```
+
+The suggestion list (D216) has its own messages, as the downloads panel
+does: it may say it has loaded (`ready`), and a press on a row names
+that row's place (`pick`, `index`, counted from the top, within the
+eight the list holds). The bar's keys never come from this view. A
+`pick` past the list's limit is dropped here; a place the list does not
+currently hold is main's to ignore.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum SuggestMessage {
+    Ready {},
+    Pick { index: u64 },
+}
+
+pub fn parse_suggest(raw: &str) -> Option<SuggestMessage> {
+    let message: SuggestMessage = parse_within(raw, MAX_MESSAGE_BYTES)?;
+    match message {
+        SuggestMessage::Pick { index } if index >= SUGGEST_LIMIT as u64 => None,
+        other => Some(other),
+    }
 }
 ```
 
@@ -3983,6 +4052,37 @@ fn title_word_start(title: &str, query: &str) -> bool {
 }
 ```
 
+The best row is also completed in the field (D216), and only when it is
+a page whose address, with its scheme taken off, starts with the typed
+text. The comparison ignores ASCII case, one character at a time. What
+the field adds is the rest of that stored address, in the address's own
+casing, so typing replaces it and the typed letters stay as they were.
+A search row is never completed, nor is a page the typed text does not
+begin, nor an exact match, which has nothing to add. Nothing is fetched
+to decide this.
+
+```rust
+pub fn inline_completion(input: &str, suggestions: &[Suggestion]) -> Option<String> {
+    let Suggestion::Page { url, .. } = suggestions.first()? else { return None };
+    let bare: Vec<char> = without_scheme(url).chars().collect();
+    let typed: Vec<char> = input.chars().collect();
+    if typed.is_empty() || bare.len() <= typed.len() {
+        return None;
+    }
+    let same = typed.iter().zip(bare.iter()).all(|(a, b)| a.eq_ignore_ascii_case(b));
+    same.then(|| bare[typed.len()..].iter().collect())
+}
+
+fn without_scheme(url: &str) -> &str {
+    match url.split_once(':') {
+        Some((scheme, rest)) if !scheme.is_empty() && scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c)) => {
+            rest.trim_start_matches('/')
+        }
+        _ => url,
+    }
+}
+```
+
 `shown_safely` escapes what could make the text show other than it reads:
 control characters (Unicode's `Cc`, C0 and C1) and the bidi formatting
 characters (the marks U+061C, U+200E and U+200F, the embeddings and
@@ -4053,6 +4153,12 @@ bar's state are computed with:
 - `pane_handled`, the number of the last numbered pane message handled,
   for the pane's state;
 - `find`, the find bar (under "The find bar");
+- `suggest`, the list under the address field while the user is typing
+  (D216): the text they typed, the rows `suggest` ranked (at most
+  `SUGGEST_LIMIT`), the inline completion, which row is highlighted and
+  whether the arrows have moved to it. It is absent while the list is
+  closed. The best row starts highlighted, and a Return that has not
+  moved still opens the field's text;
 - `drag`, whether a press or a drag in the pane is going on, as far as
   main has heard, `preview`, the drop it shows, if it shows one (the
   Human's ruling S4; `preview_drop`, below), and `told_end`, whether main
@@ -4073,6 +4179,43 @@ asks for it to open or close and shows what it is told. A new bar page
 (loaded again, say after its web process ended) starts with its panel
 closed, so `forget_bar` closes it too, and the bar's view is its own
 height again.
+
+What the suggestion list holds while it is open (D216), and the two
+states main sends: the rows to the list's own view, and the completion
+to the address field. A page's row carries its address so the list can
+show it; a search row carries none. `moved` is whether ↑ or ↓ has left
+the best row, which is where the highlight starts.
+
+```rust
+struct Suggesting {
+    query: String,
+    rows: Vec<Suggestion>,
+    suffix: String,
+    highlight: usize,
+    moved: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SuggestRowState {
+    pub line: String,
+    pub url: String,
+    pub search: bool,
+    pub selected: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SuggestListState {
+    pub rows: Vec<SuggestRowState>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SuggestFieldState {
+    pub query: String,
+    pub suffix: String,
+    pub open: bool,
+    pub moved: bool,
+}
+```
 
 ```rust
 pub struct Ui {
@@ -4096,6 +4239,7 @@ pub struct Ui {
     drag: bool,
     preview: Option<PaneMessage>,
     told_end: std::cell::Cell<bool>,
+    suggest: Option<Suggesting>,
 }
 
 impl Ui {
@@ -4124,6 +4268,7 @@ impl Ui {
             drag: false,
             preview: None,
             told_end: std::cell::Cell::new(false),
+            suggest: None,
         }
     }
 
@@ -4156,6 +4301,73 @@ impl Ui {
     pub fn forget_bar(&mut self) {
         self.last_bar = None;
         self.notice_open = false;
+    }
+
+    pub fn suggest_open(&self) -> bool {
+        self.suggest.as_ref().is_some_and(|s| !s.rows.is_empty())
+    }
+
+    // Replaces the list for a new query (D216). The best row is
+    // highlighted and the arrows have not moved. Says whether the list
+    // opened or closed.
+    pub fn set_suggest(&mut self, query: &str, rows: Vec<Suggestion>, suffix: String) -> bool {
+        let was = self.suggest_open();
+        self.suggest = Some(Suggesting { query: query.to_string(), rows, suffix, highlight: 0, moved: false });
+        was != self.suggest_open()
+    }
+
+    // Moves the highlight by one row and marks it moved (D216). The
+    // ends stay put. Says whether a list was open to move.
+    pub fn move_suggest(&mut self, by: i32) -> bool {
+        let Some(list) = self.suggest.as_mut().filter(|s| !s.rows.is_empty()) else { return false };
+        let last = list.rows.len() - 1;
+        list.highlight = (list.highlight as i32 + by).clamp(0, last as i32) as usize;
+        list.moved = true;
+        true
+    }
+
+    // Closes the list (D216). Says whether it was open.
+    pub fn close_suggest(&mut self) -> bool {
+        let was = self.suggest_open();
+        self.suggest = None;
+        was
+    }
+
+    pub fn suggest_field(&self) -> Option<SuggestFieldState> {
+        let list = self.suggest.as_ref()?;
+        Some(SuggestFieldState {
+            query: list.query.clone(),
+            suffix: list.suffix.clone(),
+            open: !list.rows.is_empty(),
+            moved: list.moved,
+        })
+    }
+
+    pub fn suggest_list(&self) -> SuggestListState {
+        let Some(list) = self.suggest.as_ref() else { return SuggestListState { rows: Vec::new() } };
+        let rows = list
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(i, row)| {
+                let (url, search) = match row {
+                    Suggestion::Page { url, .. } => (url.clone(), false),
+                    Suggestion::Search(_) => (String::new(), true),
+                };
+                SuggestRowState { line: row.line(), url, search, selected: i == list.highlight }
+            })
+            .collect();
+        SuggestListState { rows }
+    }
+
+    // The row ↑↓ has moved to (D216), if it has moved.
+    pub fn moved_suggestion(&self) -> Option<Suggestion> {
+        let list = self.suggest.as_ref()?;
+        list.moved.then(|| list.rows.get(list.highlight).cloned()).flatten()
+    }
+
+    pub fn suggest_at(&self, index: usize) -> Option<Suggestion> {
+        self.suggest.as_ref()?.rows.get(index).cloned()
     }
 }
 ```
@@ -4201,10 +4413,11 @@ impl Ui {
         let bar = bar_height(window_height, self.notice_open && !open && self.popup.is_none());
         let downloads = open.then(|| downloads_panel(window_width));
         let popup = self.popup.map(|p| popup_panel(p, window_width, window_height));
+        let suggest = self.suggest_open().then(|| suggest_panel(window_width));
         let a = arrange_under(bar, window_width, window_height, self.pane_open(), content);
         let focused = rows.focused_page().map(|p| p.id.as_str());
         let find = self.find.page().filter(|&p| Some(p) == focused).and_then(|_| rows.focus_at()).and_then(|(_, at)| a.pages.get(at)).map(|&r| find_bar(r));
-        Arrangement { downloads, find, popup, ..a }
+        Arrangement { downloads, find, popup, suggest, ..a }
     }
 
     pub fn drag_divider(&mut self, window_width: u32, divider: usize, x: f64) -> bool {
@@ -9859,12 +10072,12 @@ new kind of viewer, saved in `navigator.toml`, a format that outlives
 the change, for a list read for a moment and closed with Escape (T9a's
 choice).
 
-`Ui::open_popup` opens one, closing the downloads panel and the notice
-panel (only one panel is open at a time), and says whether anything
-changed; `close_popup` closes it and says which was open; `close_panels`
-closes whichever of the popup and the downloads panel is open, and says
-whether one was. The Settings window is no panel: none of these close
-it.
+`Ui::open_popup` opens one, closing the downloads panel, the suggestion
+list (D216) and the notice panel (only one panel is open at a time), and
+says whether anything changed; `close_popup` closes it and says which
+was open; `close_panels` closes whichever of the popup, the downloads
+panel and the suggestion list is open, and says whether one was. The
+Settings window is no panel: none of these close it.
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -9892,9 +10105,10 @@ impl Ui {
     pub fn open_popup(&mut self, popup: Popup) -> bool {
         let changed = self.popup != Some(popup);
         let downloads = self.downloads.close();
+        let suggest = self.close_suggest();
         let notice = self.set_notice_open(false);
         self.popup = Some(popup);
-        changed || downloads || notice
+        changed || downloads || suggest || notice
     }
 
     pub fn close_popup(&mut self) -> Option<Popup> {
@@ -9903,7 +10117,8 @@ impl Ui {
 
     pub fn close_panels(&mut self) -> bool {
         let downloads = self.downloads.close();
-        self.close_popup().is_some() || downloads
+        let suggest = self.close_suggest();
+        self.close_popup().is_some() || downloads || suggest
     }
 }
 ```

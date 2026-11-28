@@ -3215,6 +3215,74 @@ fn suggestions_stop_at_the_limit_and_the_search_is_last() {
 }
 ```
 
+The inline completion (D216) is the rest of the best page's address,
+without its scheme, when that address starts with the typed text. The
+typed letters keep their case and the remainder keeps the address's.
+A search row adds nothing, and neither does an exact match.
+
+```rust
+#[test]
+fn the_best_page_is_completed_inline() {
+    let page = Suggestion::Page { url: "https://example.com/a".into(), title: "Example".into() };
+    let search = Suggestion::Search("example".into());
+    assert_eq!(inline_completion("example", std::slice::from_ref(&page)).as_deref(), Some(".com/a"));
+    assert_eq!(inline_completion("EXAMPLE", std::slice::from_ref(&page)).as_deref(), Some(".com/a"));
+    assert_eq!(inline_completion("https://example.com", std::slice::from_ref(&page)), None, "the scheme is not what was typed");
+    assert_eq!(inline_completion("example.com/a", std::slice::from_ref(&page)), None, "nothing past an exact match");
+    assert_eq!(inline_completion("other", std::slice::from_ref(&page)), None);
+    assert_eq!(inline_completion("example", std::slice::from_ref(&search)), None, "a search row is never completed");
+    assert_eq!(inline_completion("example", &[search, page]), None, "only the best row");
+    assert_eq!(inline_completion("", &[]), None);
+    let mixed = Suggestion::Page { url: "http://Example.com/Path".into(), title: String::new() };
+    assert_eq!(inline_completion("example", &[mixed]).as_deref(), Some(".com/Path"));
+}
+```
+
+The list sits under the address field (D216), only while it has rows.
+↑↓ moves the highlight and marks it moved, including a single row, and
+the completion stays the best row's. Closing it, or opening another
+panel, takes its place away.
+
+```rust
+#[test]
+fn the_suggestion_list_sits_under_the_field_and_moves() {
+    assert!(suggest_panel(MIN_WIDTH).height <= MIN_HEIGHT - BAR_HEIGHT, "it fits below the bar");
+    let wide = suggest_panel(1200);
+    assert_eq!(wide, Rect { x: FIELD_X, y: BAR_HEIGHT, width: 1200 - FIELD_X - FIELD_RIGHT, height: SUGGEST_HEIGHT });
+    assert_eq!(suggest_panel(10).width, MIN_WIDTH - FIELD_X - FIELD_RIGHT);
+    let alpha = Suggestion::Page { url: "http://localhost:8080/suggest-alpha".into(), title: "Alpha".into() };
+    let beta = Suggestion::Page { url: "http://localhost:8080/suggest-beta".into(), title: "Beta".into() };
+    let mut ui = Ui::new(Navigator::new(), String::new());
+    assert_eq!(ui.layout(1200, 800).suggest, None);
+    assert!(ui.set_suggest("localhost:8080/suggest", vec![alpha.clone(), beta.clone()], "-alpha".into()));
+    assert_eq!(ui.layout(1200, 800).suggest, Some(wide));
+    let field = ui.suggest_field().expect("open");
+    assert_eq!(field.suffix, "-alpha");
+    assert!(!field.moved);
+    assert!(ui.suggest_list().rows[0].selected);
+    assert!(!ui.suggest_list().rows[1].selected);
+    assert!(ui.moved_suggestion().is_none(), "Return has not moved yet");
+    assert!(ui.move_suggest(1));
+    assert_eq!(ui.moved_suggestion(), Some(beta.clone()));
+    assert_eq!(ui.suggest_field().expect("still open").suffix, "-alpha", "the completion stays the best row");
+    assert!(ui.suggest_list().rows[1].selected);
+    assert!(ui.move_suggest(-1));
+    assert_eq!(ui.moved_suggestion(), Some(alpha), "back at the top, still moved");
+    assert!(ui.close_suggest());
+    assert_eq!(ui.layout(1200, 800).suggest, None);
+    assert!(!ui.close_suggest());
+    assert!(ui.set_suggest("two words", vec![Suggestion::Search("two words".into())], String::new()));
+    assert!(ui.move_suggest(1), "the only row still counts as moved");
+    assert!(matches!(ui.moved_suggestion(), Some(Suggestion::Search(_))));
+    assert!(ui.open_popup(Popup::Menu));
+    assert!(!ui.suggest_open(), "another panel closes the list");
+    assert!(ui.set_suggest("two words", vec![Suggestion::Search("two words".into())], String::new()));
+    assert!(ui.close_panels());
+    assert!(!ui.suggest_open());
+    assert_eq!(ui.suggest_at(3), None);
+}
+```
+
 ### Display
 
 `split_address` runs `display` and first checks its invariant, that the three
@@ -4098,6 +4166,55 @@ fn drops_oversized_input() {
     let huge = format!(r#"{{"type":"back"}}{}"#, " ".repeat(MAX_MESSAGE_BYTES));
     assert!(serde_json::from_str::<serde_json::Value>(&huge).is_ok());
     assert_eq!(parse(&huge), None);
+}
+```
+
+The suggestion list's text (D216) is a string, kept at `MAX_URL` and
+dropped past it, including when the message itself is within the message
+limit. An empty string is kept, so the list can close. A move is only
+one row up or down. Opening the chosen row names nothing. The list's own
+`pick` is not a bar message, and a place past the eight rows is dropped.
+This fails if `suggest` is bounded like `navigate` (which is not), or
+not bounded at all.
+
+```rust
+#[test]
+fn suggest_text_is_a_bounded_string() {
+    assert_eq!(parse(r#"{"type":"suggest","input":"ex"}"#), Some(ChromeMessage::Suggest { input: "ex".into() }));
+    assert_eq!(parse(r#"{"type":"suggest","input":""}"#), Some(ChromeMessage::Suggest { input: String::new() }));
+    let at = "a".repeat(MAX_URL);
+    let raw = format!(r#"{{"type":"suggest","input":"{at}"}}"#);
+    assert!(raw.len() <= MAX_MESSAGE_BYTES);
+    assert_eq!(parse(&raw), Some(ChromeMessage::Suggest { input: at }));
+    let over = "a".repeat(MAX_URL + 1);
+    let raw = format!(r#"{{"type":"suggest","input":"{over}"}}"#);
+    assert!(raw.len() <= MAX_MESSAGE_BYTES, "the bound is the string's, not the message's");
+    assert_eq!(parse(&raw), None, "too long");
+    for raw in [
+        r#"{"type":"suggest"}"#,
+        r#"{"type":"suggest","input":1}"#,
+        r#"{"type":"suggest","input":"a","extra":1}"#,
+        r#"{"type":"suggest-move"}"#,
+        r#"{"type":"suggest-move","by":0}"#,
+        r#"{"type":"suggest-move","by":2}"#,
+        r#"{"type":"suggest-move","by":-2}"#,
+        r#"{"type":"suggest-move","by":"1"}"#,
+        r#"{"type":"suggest-open","input":"a"}"#,
+        "{",
+    ] {
+        assert_eq!(parse(raw), None, "malformed: {raw}");
+    }
+    assert_eq!(parse(r#"{"type":"suggest-move","by":1}"#), Some(ChromeMessage::SuggestMove { by: 1 }));
+    assert_eq!(parse(r#"{"type":"suggest-move","by":-1}"#), Some(ChromeMessage::SuggestMove { by: -1 }));
+    assert_eq!(parse(r#"{"type":"suggest-open"}"#), Some(ChromeMessage::SuggestOpen {}));
+    assert_eq!(parse_suggest(r#"{"type":"ready"}"#), Some(SuggestMessage::Ready {}));
+    assert_eq!(parse_suggest(r#"{"type":"pick","index":0}"#), Some(SuggestMessage::Pick { index: 0 }));
+    assert_eq!(parse_suggest(r#"{"type":"pick","index":7}"#), Some(SuggestMessage::Pick { index: 7 }));
+    assert_eq!(parse_suggest(r#"{"type":"pick","index":8}"#), None);
+    assert_eq!(parse_suggest(r#"{"type":"pick"}"#), None);
+    assert_eq!(parse_suggest(r#"{}"#), None);
+    assert_eq!(parse(r#"{"type":"pick","index":0}"#), None, "a row's press is the list's, not the bar's");
+    assert_eq!(parse_suggest(r#"{"type":"suggest","input":"a"}"#), None, "the list cannot type");
 }
 ```
 

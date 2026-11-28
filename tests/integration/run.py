@@ -32061,6 +32061,111 @@ def scenario_history_clear():
           (menu.get("label"), icon.get("visible"), gear.get("visible")))
 
 
+def scenario_address_suggest():
+    """D216: while an address is typed, the list under the field shows the
+    saved pages, best first, and the field completes the best one. Nothing
+    is fetched while typing. Down then Return opens the second row. Escape
+    closes the list. A search row asks for Brave Search."""
+    reset_server_log()
+    data = WORK / f"address-suggest-{time.time_ns()}"
+    data.mkdir(parents=True, exist_ok=True)
+    (data / "favorites.toml").write_text(
+        'version = 1\n\n[[favorite]]\nurl = "http://localhost:8080/suggest-alpha"\ntitle = "Alpha"\n'
+        '\n[[favorite]]\nurl = "http://localhost:8080/suggest-beta"\ntitle = "Beta"\n')
+    prefix = "localhost:8080/suggest"
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        if not logged(lambda e: e["event"] == "suggest-message" and e["detail"]["message"] == "Ready",
+                      "the suggestion list's page to be ready"):
+            return
+        before = list(paths())
+        click_field(wid)
+        t = time.time()
+        xdo("type", "--delay", "50", prefix)  # --delay: input pacing, not a wait
+        if not logged(lambda e: e["event"] == "suggest" and e["detail"].get("query") == prefix
+                      and e["detail"].get("open") is True and (e["detail"].get("rows") or 0) >= 2,
+                      "the list of the two favorites", after=t):
+            return
+        rows = our_items(st, "suggest-rects", "the two favorites") or []
+        field = next((i for i in (our_items(st, "bar-rects", "the completed field") or [])
+                      if i.get("mako") == "input#input"), None)
+        seen["rows"] = {i.get("mako"): i for i in rows}
+        seen["field"] = field
+        seen["quiet"] = paths() == before
+        t = time.time()
+        xdo("key", "Escape")
+        seen["escaped"] = logged(lambda e: e["event"] == "arrange" and e["detail"].get("suggest") is None,
+                                 "the list closed on Escape", after=t)
+        click_field(wid)
+        t = time.time()
+        xdo("type", "--delay", "50", prefix)  # --delay: input pacing, not a wait
+        if not logged(lambda e: e["event"] == "suggest" and e["detail"].get("query") == prefix
+                      and e["detail"].get("open") is True, "the list again", after=t):
+            return
+        t = time.time()
+        xdo("key", "Down")
+        if not logged(lambda e: e["event"] == "suggest" and e["detail"].get("query") == prefix
+                      and e["detail"].get("moved") is True, "the second row highlighted", after=t):
+            return
+        rows = our_items(st, "suggest-rects", "the second row") or []
+        seen["second"] = next((i for i in rows if i.get("mako") == "row-1"), None)
+        t = time.time()
+        xdo("key", "Return")
+        seen["beta"] = logged(lambda e: e["event"] == "page-load" and not e["detail"].get("started")
+                              and str(e["detail"].get("url", "")).endswith("/suggest-beta"),
+                              "the second favorite to load", after=t)
+        before = list(paths())
+        click_field(wid)
+        t = time.time()
+        xdo("type", "--delay", "50", "two words")  # --delay: input pacing, not a wait
+        if not logged(lambda e: e["event"] == "suggest" and e["detail"].get("query") == "two words"
+                      and e["detail"].get("open") is True, "the search row", after=t):
+            return
+        seen["search_quiet"] = paths() == before
+        rows = our_items(st, "suggest-rects", "the search row") or []
+        seen["search"] = next((i for i in rows if i.get("mako") == "row-0"), None)
+        t = time.time()
+        xdo("key", "Down")
+        if not logged(lambda e: e["event"] == "suggest" and e["detail"].get("query") == "two words"
+                      and e["detail"].get("moved") is True, "the search row chosen", after=t):
+            return
+        t = time.time()
+        xdo("key", "Return")
+        seen["brave"] = logged(
+            lambda e: e["event"] in ("suggest-open", "error-page", "page-load", "address")
+            and "search.brave.com" in json.dumps(e.get("detail")),
+            "Brave Search asked for", after=t)
+
+    steps_run(None, drive, data_dir=data)
+    row0 = (seen.get("rows") or {}).get("row-0") or {}
+    row1 = (seen.get("rows") or {}).get("row-1") or {}
+    field = seen.get("field") or {}
+    sel = field.get("sel")
+    check("address-suggest: the first row is the best favorite",
+          "suggest-alpha" in (row0.get("text") or "") and row0.get("selected") == "true", row0)
+    check("address-suggest: the second row is the other favorite",
+          "suggest-beta" in (row1.get("text") or ""), row1)
+    check("address-suggest: the field completes the best address, and the rest is selected",
+          field.get("value") == prefix + "-alpha" and isinstance(sel, list) and len(sel) == 2
+          and sel[0] == len(prefix) and sel[1] == len(prefix) + len("-alpha"), field)
+    check("address-suggest: typing fetched nothing", seen.get("quiet") is True)
+    check("address-suggest: Escape closes the list", bool(seen.get("escaped")))
+    second = seen.get("second") or {}
+    check("address-suggest: Down highlights the second row", second.get("selected") == "true", second)
+    check("address-suggest: Return opens that row", bool(seen.get("beta")))
+    search = seen.get("search") or {}
+    check("address-suggest: a search row is Search Brave, and typing it fetched nothing",
+          "Search Brave" in (search.get("text") or "") and seen.get("search_quiet") is True, search)
+    brave = seen.get("brave") or {}
+    detail = json.dumps(brave.get("detail") or {})
+    check("address-suggest: the search row asks for search.brave.com",
+          "search.brave.com" in detail and "two" in detail, brave.get("detail"))
+
+
 SCENARIOS = {
     "lifecycle": scenario_lifecycle,
     "logind-wake": scenario_logind_wake,
@@ -32195,6 +32300,7 @@ SCENARIOS = {
     "clear-data": scenario_clear_data,
     "new-page": scenario_new_page,
     "bar-drops": scenario_bar_drops,
+    "address-suggest": scenario_address_suggest,
     "new-on-bar": scenario_new_on_bar,
     "home": scenario_home,
     "favorites": scenario_favorites,
