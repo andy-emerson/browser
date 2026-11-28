@@ -2170,3 +2170,11 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Principles:** Trust, Security, Familiarity. **Closes:** G17.
 - **Reopen trigger:** A local app the user relies on needs a framed public page to reach its local services.
 
+### D224. Remote automation: a hidden switch, off by default
+- **Question:** Should the browser ever open the engine's remote debugging port, which lets a program outside it drive it?
+- **Options:** (a) never; (b) only by a launch switch, as Chrome, Edge and Firefox; (c) a setting in the hidden Develop menu, off by default, as Safari's "Allow Remote Automation".
+- **Decision** (the Human, 2026-11-28 09:00–09:28): (c), with the Develop menu (D220). Until then the port stays closed whatever the launch switches say (removed from the Chromium track's app, 2026-11-28).
+- **Why:** Only developers automating the browser need it, and Safari's pattern keeps it out of everyone else's way. Over (b): a launch switch is how malware has opened Chrome's port to read cookies (Chrome stopped honouring it on the default profile in 2025, from the Agent's knowledge, unchecked here).
+- **Principles:** Familiarity (Safari); Security; a debug build may add logging, never behaviour.
+- **Reopen trigger:** None.
+

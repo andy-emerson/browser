@@ -17,9 +17,9 @@ flowchart LR
   W0 --> W1["W1 Terminal"]
   W0 --> W2["W2 Sidebar and address field"]
   W0 --> W3["W3 Local files"]
-  W3 --> W4["W4 Markdown viewer"]
+  W0 --> W4["W4 Markdown viewer"]
   W4 --> W5["W5 Markdown editor"]
-  W3 --> W6["W6 Table viewer"]
+  W0 --> W6["W6 Table viewer"]
   W6 --> W7["W7 Table queries"]
   W7 --> W8["W8 Flight SQL"]
   W2 --> W9["W9 Branching history"]
@@ -62,9 +62,9 @@ v1 is the version ready for public release: M4–M6 and W1–W10 (D83 as regroup
 | W1 | **Terminal:** drops onto it, checked like pastes; the middle-click route guarded; a terminal's link opens in a page; shell and font settings. | Scenarios; Mac steps. | W0 | — | **Not started.** About two days (the Agent's estimate). |
 | W2 | **The address field and new lanes:** searching with Brave from the address field (D215); the list under the field filtering what's saved, best fit first, with inline completion (D216); new lanes at the top (D217); lanes added without visiting, loading only when selected (D218). | Unit tests (the address-or-search rule, the ranking); scenarios (the list's keys, nothing sent out while typing, unloaded lanes); Mac steps. | W0 | — | **Planning:** decisions closed 2026-11-28; the task list next. |
 | W3 | **Local files:** frames judged by their own address (D223); what local file pages may reach, kept (D88), with the Linux check D88 never had. Local search waits on G39. | Scenarios. | W0 | — | **Not started.** About two days (the Agent's estimate). |
-| W4 | **Markdown viewer:** a `.md` file opens as a rendered page (D47). | Scenarios; screenshots. | W3 | G35 | **Not started.** About two days (the Agent's estimate). |
+| W4 | **Markdown viewer:** a `.md` file opens as a rendered page (D47). | Scenarios; screenshots. | W0 | G35 | **Not started.** About two days (the Agent's estimate). |
 | W5 | **Markdown editor:** an editor page and a live preview side by side in one lane, saving to the file. | Scenarios: an edit shows in the preview; a save round-trips. | W4 | G36 | **Not started.** About two days (the Agent's estimate). |
-| W6 | **Table viewer:** a page kind with a grid like Excel's and a query bar where the formula bar is; it opens a local CSV, Parquet or JSON file. | Unit tests of reading; scenarios: open, scroll, select a cell. | W3 | G37 | **Not started.** About two days (the Agent's estimate). |
+| W6 | **Table viewer:** a page kind with a grid like Excel's and a query bar where the formula bar is; it opens a local CSV, Parquet or JSON file. | Unit tests of reading; scenarios: open, scroll, select a cell. | W0 | G37 | **Not started.** About two days (the Agent's estimate). |
 | W7 | **Table queries:** SQL typed in the query bar runs over the open tables and fills the grid; errors show in the bar. | Unit tests of queries; scenarios. | W6 | G37 | **Not started.** About two days (the Agent's estimate). |
 | W8 | **Flight SQL:** connect to an Arrow Flight SQL server, query it from the bar, show the results in the grid. | A test server in the suite; scenarios. | W7 | G37, G38 | **Not started.** About two days (the Agent's estimate). |
 | W9 | **Branching history** (D50). | Unit tests; scenarios. | W2 | — | **Not started.** About two days (the Agent's estimate). |
