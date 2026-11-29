@@ -736,7 +736,21 @@ impl Browser {
         let panel_menu = wrapper::watch_menus(&panel);
         let suggest = wrapper::build_suggest(&container, proxy.clone()).expect("suggestion list");
         container.set_focusable(&suggest, false);
+        // Realizing the view turns can-focus back on (`wrapper::pin_unfocused`).
+        wrapper::pin_unfocused(&suggest);
         let settings_window = open_settings_window(event_loop, &window);
+        // Escape and Ctrl+W close Settings before the page sees them, so
+        // WebKit cannot hand that key to the browser's window (`on_close_key`).
+        let settings_keys = proxy.clone();
+        settings_window.on_close_key(move |key, mods| {
+            let _ = settings_keys.send_event(AppEvent::Settings(ui::SettingsMessage::Key {
+                key,
+                ctrl: mods.ctrl,
+                shift: mods.shift,
+                alt: mods.alt,
+                meta: mods.command,
+            }));
+        });
         wrapper::set_appearance(&window, settings.appearance);
         testlog::event!("appearance", { "appearance": settings.appearance, "dark": wrapper::appearance_is_dark(&window) });
         let settings_view = wrapper::build_settings(&settings_window, proxy.clone()).expect("settings window's page");
@@ -1137,7 +1151,9 @@ browser ends:
 - The window gaining or losing the keyboard is logged for the tests
   (`window-focused`); losing it closes the downloads panel (D172), and
   the popup with it (`close_panels`), unless the panel's own right-click
-  menu is up (`panel_menu`): on Linux a menu's
+  menu is up (`panel_menu`). While Settings is open that close leaves
+  the keyboard where it is (`Handover::Kept`): handing it to the page
+  would take it back from Settings. On Linux a menu's
   grab is reported as the window losing the keyboard, and a right-click
   in a panel isn't the user leaving. The window getting the keyboard
   again clears the menus' marks too, as a menu's dismissal does, so they
@@ -1227,7 +1243,8 @@ impl Browser {
                 if focused {
                     self.panel_menu.set(false);
                 } else if !self.panel_menu.get() {
-                    self.close_panels(Handover::Page);
+                    let to = if self.settings_open { Handover::Kept } else { Handover::Page };
+                    self.close_panels(to);
                 }
                 if !focused {
                     self.end_drag_here("window");
@@ -1739,7 +1756,8 @@ has already given that view the keyboard, and the arrangement leaves it
 there: given back to the page, it would be taken from the address field
 just clicked into. Anything else gives it back to the focused page, as
 an arrangement does (or to the page's dialog, which takes it from
-there).
+there), except the browser's window losing the keyboard while Settings
+is open: the panels still close, and the keyboard stays with Settings.
 
 ```rust
 impl Browser {
@@ -3635,8 +3653,9 @@ The window is as the platforms and Safari have theirs, kept simple:
   back anyway; with none, as under the tests' Xvfb, nothing else does.
 - **The browser's window** loses the keyboard to it as to any other
   window: the downloads panel and the popup close then (`close_panels`,
-  "The event loop"); and closing that window or quitting ends the
-  browser, and the Settings window with it.
+  "The event loop"), and the keyboard stays with Settings; and closing
+  that window or quitting ends the browser, and the Settings window
+  with it.
 
 Settings changes apply live, each as it is made (below).
 
