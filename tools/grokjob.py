@@ -3,8 +3,15 @@
 
 A run that hits --max-turns or this script's timeout without committing reports
 status turn-cap or timeout and keeps that worktree and local branch.
---resume-worktree continues it. Resume compares HEAD to the base commit recorded
+A scope-violation also keeps that worktree and local branch, commits nothing,
+and pushes nothing. Its summary names the worktree and lists the out-of-scope
+files. --resume-worktree continues any of these: the scope check runs again,
+and a clean result commits and pushes as usual.
+Resume compares HEAD to the base commit recorded
 when the worktree was created, so a later move of origin/<base> is not a commit.
+
+A --scope pattern that matches no tracked file and no file the editor changed
+is named in the summary under scope_unmatched.
 
 Known limits:
 - After the editor's process group is killed, a grandchild that started its
@@ -36,8 +43,9 @@ TEST_RESULT = re.compile(r"test result:.*?(\d+) passed; (\d+) failed; (\d+) igno
 FAIL_KEYS = ("FAILED", "panicked", "error")
 GROK_WORD = re.compile(r"\bgrok\b", re.IGNORECASE)
 # Endings that leave no commit. The worktree and branch this run created are removed.
-# turn-cap and timeout are absent on purpose: those keep the worktree and local branch.
-DISCARD = {"dry-run", "checks-failed", "scope-violation", "no-changes", "grok-error"}
+# turn-cap, timeout, and scope-violation are absent on purpose: those keep the
+# worktree and local branch. Nothing is committed or pushed on those endings.
+DISCARD = {"dry-run", "checks-failed", "no-changes", "grok-error"}
 # SHA of the base commit this worktree was created from, inside its git dir.
 BASE_FILE = "grokjob-base"
 # Live editor process, so a signal can kill its group and keep its output.
@@ -60,13 +68,24 @@ def parse_args(argv=None):
                "[--max-turns N] [--retries N] "
                "[--timeout-min N] [--cargo-timeout-min N] [--dry-run] "
                "[--resume-worktree PATH]"),
-        description="Run one coding task in a fresh worktree and print a JSON summary.")
+        description=(
+            "Run one coding task in a fresh worktree and print a JSON summary. "
+            "Statuses turn-cap, timeout, and scope-violation keep the worktree and "
+            "local branch and do not commit or push. The summary names that worktree; "
+            "a scope-violation also lists the out-of-scope files. "
+            "--resume-worktree continues such a worktree: the scope check runs again, "
+            "and a clean result commits and pushes as usual. "
+            "A --scope pattern matching no tracked file and no changed file is "
+            "reported as scope_unmatched."))
     add = p.add_argument
     add("--repo", required=True, type=Path)
     add("--base", required=True)
     add("--branch", required=True)
     add("--brief", required=True, type=Path)
-    add("--scope", required=True, action="append", dest="scopes", metavar="GLOB")
+    add("--scope", required=True, action="append", dest="scopes", metavar="GLOB",
+        help=("Files the editor may change (repeatable). A pattern that matches no "
+              "tracked file and no file the editor changed is listed in the summary "
+              "as scope_unmatched"))
     add("--message", required=True, type=Path)
     add("--identity", choices=tuple(IDENTITIES), default="browser")
     add("--session-trailer", default="",
@@ -77,7 +96,9 @@ def parse_args(argv=None):
     add("--cargo-timeout-min", type=int, default=30, help="Minutes before cargo test or clippy is killed")
     add("--dry-run", action="store_true")
     add("--resume-worktree", type=Path, metavar="PATH",
-        help="Run grok --continue in this kept worktree, then check, commit, and push")
+        help=("Run grok --continue in a worktree kept after turn-cap, timeout, or "
+              "scope-violation, then check, commit, and push. A scope-violation "
+              "resume is checked against --scope again"))
     return p.parse_args(argv)
 
 
@@ -275,7 +296,7 @@ def setup_worktree(repo, base, branch):
 
 
 def adopt_worktree(repo, wt, branch, base):
-    """Reuse a worktree kept after a turn cap or timeout. Never creates or removes it."""
+    """Reuse a worktree kept after turn-cap, timeout, or scope-violation. Never creates or removes it."""
     canonical_branch(repo, branch)
     name = loop_name(branch)
     loop = repo / ".loop"
@@ -437,6 +458,39 @@ def changed_files(wt):
 
 def outside_scope(files, scopes):
     return [path for path in files if not any(fnmatch.fnmatch(path, glob) for glob in scopes)]
+
+
+def tracked_files(wt):
+    return [path for path in must(["git", "ls-files", "-z"], wt).stdout.split("\0") if path]
+
+
+def scope_unmatched(tracked, changed, scopes):
+    """Globs that match no tracked path and no path the editor changed."""
+    unmatched = []
+    for glob in scopes:
+        if any(fnmatch.fnmatch(path, glob) for path in tracked):
+            continue
+        if any(fnmatch.fnmatch(path, glob) for path in changed):
+            continue
+        unmatched.append(glob)
+    return unmatched
+
+
+def note_unmatched(state, wt, scopes, changed=None):
+    """Record scope_unmatched when a --scope pattern hits nothing we can see."""
+    if wt is None or not Path(wt).exists():
+        return
+    try:
+        tracked = tracked_files(wt)
+        if changed is None:
+            changed = changed_files(wt)
+    except Fail:
+        return
+    unmatched = scope_unmatched(tracked, changed, scopes)
+    if unmatched:
+        state["scope_unmatched"] = unmatched
+    else:
+        state.pop("scope_unmatched", None)
 
 
 def trim_failures(text, limit=40):
@@ -610,6 +664,7 @@ def main(argv=None):
         while True:
             files = changed_files(wt)
             state["files"], state["diffstat"] = files, diffstat(wt)
+            note_unmatched(state, wt, args.scopes, files)
             bad = outside_scope(files, args.scopes)
             if bad:
                 raise Fail("scope-violation", ["out of scope: " + path for path in bad])
@@ -618,6 +673,7 @@ def main(argv=None):
             state["failures"] = [] if ok else failures
             files = changed_files(wt)
             state["files"], state["diffstat"] = files, diffstat(wt)
+            note_unmatched(state, wt, args.scopes, files)
             bad = outside_scope(files, args.scopes)
             if bad:
                 raise Fail("scope-violation", ["out of scope: " + path for path in bad])
@@ -650,10 +706,11 @@ def main(argv=None):
         code = 0 if state["status"] in ("committed", "dry-run") else 1
     except Fail as exc:
         state["status"], state["failures"] = exc.status, exc.failures
-        if exc.status in ("turn-cap", "timeout") and wt is not None:
+        note_unmatched(state, wt, args.scopes)
+        if exc.status in ("turn-cap", "timeout", "scope-violation") and wt is not None:
             state["worktree"] = str(wt.resolve())
             state["branch"] = args.branch
-        if exc.status in ("grok-error", "timeout", "turn-cap"):
+        if exc.status in ("grok-error", "timeout", "turn-cap", "scope-violation"):
             record_files(state, wt)
     except KeyboardInterrupt:
         interrupted = True
@@ -661,12 +718,15 @@ def main(argv=None):
         record_files(state, wt)
     except Exception as exc:  # noqa: BLE001
         state["status"], state["failures"] = "error", [str(exc)]
-    if created and (interrupted or state["status"] in DISCARD):
+    # scope-violation stays (like turn-cap). A HEAD that already left the recorded
+    # base is still reclassified as grok-committed, and the worktree is kept.
+    keep_violation = created and state["status"] == "scope-violation"
+    if keep_violation or (created and (interrupted or state["status"] in DISCARD)):
         if tip_differs(repo, wt, args.branch, args.base):
             state["status"] = "grok-committed"
             state["failures"] = list(state["failures"]) + [
                 f"HEAD of {args.branch} differs from the recorded base; keeping the branch and worktree"]
-        else:
+        elif not keep_violation:
             try:
                 discard_created(repo, wt, args.branch)
             except Exception as exc:  # noqa: BLE001
