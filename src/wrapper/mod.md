@@ -412,7 +412,10 @@ What a page's view or shell reports:
 - `OpenBehind`: the user opened a link of the page in the background, by
   a middle click or a Ctrl/⌘-click (D166, D126), with its address, which
   the navigation policy has already allowed; the page itself didn't
-  navigate.
+  navigate. The lane waits unloaded until it is selected (D218).
+- `LinkLabel`: the link's address and its text, as the anchoring script
+  reported them (D218), so a lane opened behind can show that text before
+  the page loads. It may arrive before or after `OpenBehind`.
 - `Found`: the engine's answer to a find or a count in the page, naming
   what it answers (`ui::FindAnswer`, D139; past `ui::MAX_FIND_MATCHES`
   WebKit counts `u32::MAX`, its `kWKMoreThanMaximumMatchCount`).
@@ -443,6 +446,7 @@ pub enum ViewEvent {
     PtyExited(Ended),
     Background([u8; 3]),
     OpenBehind(String),
+    LinkLabel { url: String, title: String },
     Found(ui::FindAnswer),
     Selection(String),
     Icon(Option<Vec<u8>>),
@@ -1132,8 +1136,9 @@ opens behind is judged by `navigate` as a navigation of the page is,
 since its address comes from the page; if it is allowed, the page doesn't
 navigate, and the address goes to the event loop (`ViewEvent::OpenBehind`),
 where `main.rs` gives it a row of its own that
-waits (`open_behind`); if not, the refusal is told as any refused
-navigation's is. Each link's action is logged for the tests
+waits, unloaded, until it is selected (`open_behind`, D218); if not, the refusal is told as any refused
+navigation's is. The link's text, when the anchoring script has reported
+it (`LinkLabel`, below), is kept until that row is made. Each link's action is logged for the tests
 (`link-action`), with the button and the modifiers as the engine gives
 them (WebKitGTK's GDK button and modifier mask; WebKit's `buttonNumber`
 mask and `modifierFlags` on the Mac), so what each engine reports can be
@@ -1165,6 +1170,31 @@ reported, and last the platform holds back the presses the click guard
 stops (below, "The guard at the widget"): last, because a press it holds
 back goes to no handler connected after it, and the browser's own (the
 click's report, which moves the focus to the view) should still see it.
+
+The anchoring script reports the link under a press through the click
+guard's handler (D218). On Linux that handler keeps the last one
+(`note_link_title`); `take_link_title` is what `open_behind` reads when
+the row is made, if that report arrived first. A report that arrives
+later is `LinkLabel`. A Mac build has no such message, so the title
+stays empty until the page loads.
+
+```rust
+thread_local! {
+    static LINK_TEXT: std::cell::RefCell<Option<(String, String)>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(target_os = "linux")]
+pub fn note_link_title(url: &str, title: &str) {
+    let title = ui::bounded_title(title);
+    LINK_TEXT.with(|slot| *slot.borrow_mut() = Some((url.to_string(), title)));
+}
+
+pub fn take_link_title(url: &str) -> String {
+    LINK_TEXT.with(|slot| {
+        slot.borrow().as_ref().filter(|(kept, _)| kept == url).map(|(_, title)| title.clone()).unwrap_or_default()
+    })
+}
+```
 
 ```rust
 #[allow(clippy::too_many_arguments)]
@@ -1231,7 +1261,10 @@ pub fn build_content_view(
     )?;
     report_clicks(&view, to);
     report_dialogs(&view, to);
-    crate::wrapper::guard_presses(&view);
+    let titled = to.clone();
+    crate::wrapper::guard_presses(&view, move |url, title| {
+        titled.send(ViewEvent::LinkLabel { url: url.to_string(), title: title.to_string() });
+    });
     Ok(view)
 }
 ```

@@ -6979,9 +6979,10 @@ def scenario_pane_select_keys():
 #                       field holds the keyboard, its text selected.
 #   menus {items}       the menus' state as shown (ui::Ui::menu_items):
 #                       each item's command, title and whether enabled.
-#   open-behind {entry, url, page}
-#                       page `entry` had a link opened behind (D126): `page`
-#                       the new page's id, waiting in its row, unloaded.
+#   open-behind {entry, url, page, title}
+#                       page `entry` had a link opened behind (D126, D218):
+#                       `page` the new page's id, waiting in its row, unloaded
+#                       until that lane is selected. `title` is the link's text.
 
 KEYS_P = "http://localhost:8080/keys?name=P&prevent=1"  # takes every key it sees
 KEYS_Q = "http://localhost:8080/keys?name=Q"
@@ -7585,14 +7586,14 @@ BEHIND = "http://localhost:8080/behind"
 
 
 def scenario_open_behind():
-    """M5 part 2 T4 (D166, D126): a middle click on a link, then a
+    """M5 part 2 T4 (D166, D126, D218): a middle click on a link, then a
     Ctrl-click on another, by the real pointer, each open the link in a new
-    row in the background: after the page's row, the second after the
-    first, neither selected, and Ctrl+Return on a link that has the
-    keyboard does the same; the active viewer doesn't change (the row
-    shown and its focus stay, the page doesn't navigate); and neither page
-    is loaded (the server never sees it, and it has no view) until its row
-    is selected, when it loads. Control: a plain click on a third link
+    row after the page's row, the second after the first, neither selected,
+    and Ctrl+Return on a link that has the keyboard does the same. The lane
+    does not load until it is selected. While it waits, its pill shows the
+    link's text as the title and the link's address as the detail. The
+    active viewer doesn't change (the row shown and its focus stay, the
+    page doesn't navigate). Control: a plain click on a third link
     navigates the page itself, as before."""
     reset_server_log()
     data = WORK / f"behind-{time.time_ns()}"
@@ -7686,6 +7687,10 @@ def scenario_open_behind():
                and e["path"].startswith("/keys?name=BG")]
     check("open behind: neither page is loaded while its row waits (no view, nothing asked of the server)",
           tm is not None and not opened and not fetched, (opened, fetched))
+    waiting = next((p for r in pane.get("rows") or [] for p in row_pages(r)
+                    if p.get("detail") == "http://localhost:8080/keys?name=BG1"), None)
+    check("open behind: the waiting lane's pill shows the link text and the address, and the page is not running (D218)",
+          waiting is not None and waiting.get("title") == "first" and waiting.get("running") is False, waiting)
     check("open behind: the first loads once its row is selected", seen.get("selected_loaded")
           and any(e["path"] == "/keys?name=BG1" for e in srv), seen.get("selected_loaded"))
     check("open behind: control: a plain click on a link navigates the page itself", seen.get("plain"), seen.get("plain"))
@@ -7713,6 +7718,65 @@ def scenario_open_behind():
           synth.get("dispatched") and synth.get("navigated"), synth)
     check("open behind: a Ctrl-click the page makes itself (no user's gesture) opens no row behind", not behind, behind)
 
+
+def scenario_add_unvisited():
+    """D218: dragging a page favorite onto the Open tab adds an unloaded
+    lane there. The stand-in server sees no request for that page until
+    the lane is selected, and the favorite stays in the list."""
+    label = "add unvisited"
+    url = "http://localhost:8080/keys?name=UNVISITED"
+    data = WORK / f"add-unvisited-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", "http://localhost:8080/keys?name=STAY", "page"), None)])
+    (data / "favorites.toml").write_text(
+        f'version = 3\n\n[[item]]\nkind = "favorite"\nurl = "{url}"\ntitle = "Unvisited"\n')
+    reset_server_log()
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(loaded("e1"), "the open page to load")):
+            return
+        click_field(wid)
+        t = time.time()
+        xdo("key", "ctrl+b")
+        seen["fav"] = tab_sent("favorites", t, "the Favorites tab", lambda d: favorites_shown(d) == [[url]])
+        if not seen["fav"]:
+            return
+        raw = shows(lambda: pane_raw(st, f"add fav {time.time_ns()}"),
+                    lambda r: pane_spot(r, f"open-favorite {url}") is not None and pane_spot(r, "button#tab-open") is not None,
+                    "the favorite and the Open tab")
+        a, b = pane_spot(raw, f"open-favorite {url}"), pane_spot(raw, "button#tab-open")
+        origin = window_origin(wid)
+        if not (a and b and origin):
+            return
+        began = time.time()
+        pane_drag_real(origin[0] + a[0], origin[1] + a[1], origin[0] + b[0], origin[1] + b[1])
+        seen["added"] = logged(lambda e: e["event"] == "lane-added" and e["detail"].get("urls") == [url],
+                               "the lane added", after=began)
+        seen["pane"] = logged(lambda e: e["event"] == "pane" and e["detail"].get("tab") == "open"
+                              and any(p.get("title") == "Unvisited" and p.get("detail") == url and p.get("running") is False
+                                      for r in (e["detail"].get("rows") or []) for p in row_pages(r) if not r.get("selected")),
+                              "the unloaded lane on Open", after=began)
+        if not seen["pane"]:
+            return
+        rows = seen["pane"]["detail"]["rows"]
+        new = next(r for r in rows if any(p.get("detail") == url for p in row_pages(r)))
+        seen["unselected"] = new.get("selected") is not True and any(r.get("selected") and r.get("id") == "e2" for r in rows)
+        seen["quiet"] = not any(e["path"].startswith("/keys?name=UNVISITED") for e in server_log())
+        seen["still"] = url in (data / "favorites.toml").read_text()
+        t = time.time()
+        page = row_pages(new)[0]["id"]
+        if handled(st, "pane", {"type": "select", "row": new["id"]}):
+            seen["loaded"] = bool(logged(loaded(page), "the lane to load once selected", after=t))
+            seen["fetched"] = any(e["path"].startswith("/keys?name=UNVISITED") for e in server_log())
+
+    steps_run(None, with_setup([("pane", {"type": "select", "row": "e2"})], drive), data_dir=data)
+    check(f"{label}: the Favorites tab lists the favorite", bool(seen.get("fav")))
+    check(f"{label}: dropping it on Open adds an unloaded lane", bool(seen.get("added")) and bool(seen.get("pane")))
+    check(f"{label}: that lane is not selected, and the page's lane stays selected", bool(seen.get("unselected")))
+    check(f"{label}: the server was not asked for the page while the lane waited", bool(seen.get("quiet")))
+    check(f"{label}: the favorite stays in favorites.toml", bool(seen.get("still")))
+    check(f"{label}: selecting the lane loads the page", bool(seen.get("loaded")) and bool(seen.get("fetched")))
 
 
 # ------------------------------------------- M5 part 2, T5: find, zoom, print
@@ -32378,6 +32442,7 @@ SCENARIOS = {
     "keys-click-terminal": scenario_keys_click_terminal,
     "keys-way-out": scenario_keys_way_out,
     "open-behind": scenario_open_behind,
+    "add-unvisited": scenario_add_unvisited,
     "find": scenario_find,
     "find-field": scenario_find_field,
     "find-late-key": scenario_find_late_key,

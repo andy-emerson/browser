@@ -2126,7 +2126,10 @@ are `ui::Ui::favorites_section` and `Favorites::new_section`, and a
 change there is saved with the list (`favorites_changed`). An id the
 named list doesn't hold changes nothing. A new Favorites section clears
 the Favorites filter first, so the empty section is in the list the pane
-is sent and its name can be typed.
+is sent and its name can be typed. A drag from History or Favorites onto
+the Open list (`add-lane`, D218) adds that item's pages as one unloaded
+lane at the place named, with the titles the list holds, and shows the
+Open tab. The new lane is not selected, so nothing is fetched for it.
 
 ```rust
 const NEW_SECTION: &str = "New Section";
@@ -2204,6 +2207,23 @@ impl Browser {
             | PaneMessage::MoveOut { .. }
             | PaneMessage::MoveTo { .. }
             | PaneMessage::MoveOutTo { .. }) => self.ui.rows.apply_drop(&drop),
+            PaneMessage::AddLane { urls, section, at, .. } => match self.ui.added_pages(&urls, self.history.visits()) {
+                Some(pages) => {
+                    let msg = ui::PaneMessage::AddLane {
+                        urls: pages.iter().map(|(u, _)| u.clone()).collect(),
+                        titles: pages.iter().map(|(_, t)| t.clone()).collect(),
+                        section,
+                        at,
+                    };
+                    let made = self.ui.rows.apply_drop(&msg);
+                    if made {
+                        self.ui.rows.set_tab(ui::Tab::Open);
+                        testlog::event!("lane-added", { "urls": pages.iter().map(|(u, _)| u.clone()).collect::<Vec<_>>(), "count": pages.len() });
+                    }
+                    made
+                }
+                None => false,
+            },
             PaneMessage::Preview { .. } | PaneMessage::EndPress {} => unreachable!("handled before the match"),
             PaneMessage::Close { page } => self.ui.rows.close(&page),
             PaneMessage::NewSection { list } => {
@@ -2572,7 +2592,8 @@ impl Browser {
             }
             ViewEvent::LoadFailed { url, kind, message } => self.load_failed(id, url, kind, &message),
             ViewEvent::Background(rgb) => self.background_read(id.to_string(), rgb),
-            ViewEvent::OpenBehind(url) => self.open_behind(id, &url),
+            ViewEvent::OpenBehind(url) => self.open_behind(id, &url, &wrapper::take_link_title(&url)),
+            ViewEvent::LinkLabel { url, title } => self.name_unvisited(&url, &title),
             ViewEvent::Found(found) => self.found(id, found),
             ViewEvent::Selection(text) => self.use_selection(id, &text),
             ViewEvent::Icon(png) => {
@@ -3311,9 +3332,10 @@ impl Browser {
 }
 ```
 
-A link the user opened behind (D166, D126), by a middle click or a
+A link the user opened behind (D166, D126, D218), by a middle click or a
 Ctrl/⌘-click, comes from the page's view with its address, which the
-navigation policy has allowed (`wrapper/mod.md`, "Content views"). Its
+navigation policy has allowed (`wrapper/mod.md`, "Content views"), and
+the link's text when the page reported it (`take_link_title`). Its
 address comes from the page, so it may not be one a page can't hand the
 browser (D147, `ui::page_may_hand`: `file:`, `data:`, `blob:`), nor a
 `javascript:` one: in a row of its own it would be loaded as the user's,
@@ -3323,13 +3345,16 @@ as a page's refused navigation is (`navigation`, with the page's
 `entry`), and said behind the bar's notice icon if
 its page is the active one. Otherwise the navigator gives it a new row
 after the page's (`ui::Navigator::open_behind`), which `apply` saves and
-shows in the pane; it isn't shown, so it gets no view, and loads only
-when the user selects it (D126). The active viewer doesn't change. It is
-logged (`open-behind`) with the new page's id.
+shows in the pane; it isn't shown, so it gets no view and nothing is
+fetched for it, and it loads only when the user selects it (D201, D218).
+The active viewer doesn't change. It is logged (`open-behind`) with the
+new page's id. A link text that arrives after the row is made
+(`LinkLabel`) names that waiting page, and no page that already has a
+title or a view.
 
 ```rust
 impl Browser {
-    fn open_behind(&mut self, id: &str, url: &str) {
+    fn open_behind(&mut self, id: &str, url: &str, title: &str) {
         if !ui::page_may_hand(url) || url.starts_with("javascript:") {
             testlog::event!("navigation", { "entry": id, "url": url, "decision": "Refuse(FromPage)" });
             if self.focused().as_deref() == Some(id) {
@@ -3337,9 +3362,32 @@ impl Browser {
             }
             return;
         }
-        let Some(page) = self.ui.rows.open_behind(id, url) else { return };
-        testlog::event!("open-behind", { "entry": id, "url": url, "page": page });
+        let Some(page) = self.ui.rows.open_behind(id, url, title) else { return };
+        testlog::event!("open-behind", { "entry": id, "url": url, "page": page, "title": title });
         self.apply();
+    }
+
+    fn name_unvisited(&mut self, url: &str, title: &str) {
+        let title = ui::bounded_title(title);
+        if title.is_empty() {
+            return;
+        }
+        let ids: Vec<String> = self
+            .ui
+            .rows
+            .rows()
+            .into_iter()
+            .flat_map(|r| &r.pages)
+            .filter(|p| p.url == url && p.title.is_empty() && !self.running.contains_key(&p.id))
+            .map(|p| p.id.clone())
+            .collect();
+        let mut changed = false;
+        for id in ids {
+            changed |= self.ui.rows.set_title(&id, &title);
+        }
+        if changed {
+            self.push_pane();
+        }
     }
 }
 ```

@@ -1257,7 +1257,7 @@ fn rows_in_sections_take_part_like_loose_rows() {
     assert!(n.open_after("e3", opened.clone(), "https://n.example/"));
     let new = n.selected().unwrap().to_string();
     assert_eq!(section_rows(&n, "s1"), ["r2".to_string(), "r3".to_string(), new.clone()]);
-    let behind = n.open_behind("e1", "https://b.example/").unwrap();
+    let behind = n.open_behind("e1", "https://b.example/", "").unwrap();
     let behind_row = n.rows().iter().find(|r| r.pages[0].id == behind).unwrap().id.clone();
     assert_eq!(section_rows(&n, "s1"), ["r2".to_string(), behind_row, "r3".to_string(), new]);
     assert!(n.close("e3"));
@@ -1806,13 +1806,14 @@ written here before their code, against this shape:
   setting): the page `id`, a web page or a terminal, becomes the
   launcher in its place, keeping its id; a launcher stays as it is
   (false).
-- `open_behind(opener, url)` is a middle-click or a Ctrl/⌘-click on a
-  link (D126): a new web page of `url` in a single row after the opener's
+- `open_behind(opener, url, title)` is a middle-click or a Ctrl/⌘-click on a
+  link (D126, D218): a new web page of `url` in a single row after the opener's
   row, and after the rows the opener has already opened, so the order of
   the clicks is kept, beside the opener's row in its section; nothing
   else changes, the
   selection and the focus included, so the row waits, unloaded, until the
-  user selects it. Its page is recorded as opened by the opener
+  user selects it. `title` is the link's text, kept bounded, and empty
+  when the click carried none. Its page is recorded as opened by the opener
   (`openers`), as a page's new page is. It gives the new page's id, page
   id first, or none if the opener is gone.
 
@@ -1969,9 +1970,11 @@ fn only_the_users_last_closed_web_pages_reopen_last_first() {
 A link opened behind goes in a single row right after its opener's row,
 in the opener's section, and a second after the first, so they keep the
 order of the clicks; the selection and the focus don't move, so the new
-rows wait (D126). Its opener is recorded. An unknown opener opens
-nothing. This fails if the row is selected, put elsewhere, put before an
-earlier one from the same opener, or put in another section.
+rows wait, unloaded (D126, D218). The link's text is the page's title
+until it loads, and a blank text stays blank. Its opener is recorded. An
+unknown opener opens nothing. This fails if the row is selected, put
+elsewhere, put before an earlier one from the same opener, put in
+another section, or keeps a title the click did not carry.
 
 ```rust
 #[test]
@@ -1980,8 +1983,8 @@ fn a_link_opened_behind_waits_in_a_row_after_its_opener() {
     assert!(n.select("r2"));
     n.click(1);
     let before = (n.selected().map(str::to_string), focused(&n));
-    let a = n.open_behind("e2", "https://a.example/").expect("opened");
-    let b = n.open_behind("e2", "https://b.example/").expect("opened");
+    let a = n.open_behind("e2", "https://a.example/", "Alpha").expect("opened");
+    let b = n.open_behind("e2", "https://b.example/", "  ").expect("opened");
     let rows = n.rows();
     let at = rows.iter().position(|r| r.id == "r2").unwrap();
     assert_eq!(page_ids(rows[at + 1]), [a.as_str()]);
@@ -1990,9 +1993,89 @@ fn a_link_opened_behind_waits_in_a_row_after_its_opener() {
     assert_eq!(rows[at + 3].id, "r3");
     assert_eq!((n.selected().map(str::to_string), focused(&n)), before, "the selection and focus stay");
     let p = n.page(&a).unwrap();
-    assert_eq!((p.kind, p.url.as_str()), (Kind::Page, "https://a.example/"));
+    assert_eq!((p.kind, p.url.as_str(), p.title.as_str()), (Kind::Page, "https://a.example/", "Alpha"));
+    assert_eq!(n.page(&b).unwrap().title, "", "a blank link text stays blank");
     assert_eq!(n.openers.get(&a).map(String::as_str), Some("e2"));
-    assert_eq!(n.open_behind("nope", "https://c.example/"), None);
+    assert_eq!(n.open_behind("nope", "https://c.example/", "Gone"), None);
+}
+```
+
+A lane dropped in from History or Favorites waits the same way (D218):
+one row at the place given, in that section or loose, not selected, its
+pages in order with the titles they had. A lane of two is the lane
+favorite. An unknown section, no pages, or an empty address adds nothing.
+This fails if the lane is selected, its pages are reordered, or a refused
+drop changes the rows.
+
+```rust
+#[test]
+fn a_dropped_lane_waits_unloaded_where_it_was_put() {
+    let mut n = sample();
+    assert!(n.select("r1"));
+    let before = n.selected().map(str::to_string);
+    let pages = [("https://lane.example/a".into(), "Alpha".into()), ("https://lane.example/b".into(), "Beta".into())];
+    assert!(n.add_unloaded(Some("s1"), 1, &pages));
+    let added = n.rows().iter().find(|r| r.pages.iter().any(|p| p.url == "https://lane.example/a")).unwrap().id.clone();
+    assert_eq!(section_rows(&n, "s1")[1], added, "between the section's rows");
+    let got: Vec<(Kind, String)> = n
+        .rows()
+        .into_iter()
+        .find(|r| r.id == added)
+        .unwrap()
+        .pages
+        .iter()
+        .map(|p| (p.kind, p.title.clone()))
+        .collect();
+    assert_eq!(got, vec![(Kind::Page, "Alpha".into()), (Kind::Page, "Beta".into())]);
+    assert_eq!(n.selected().map(str::to_string), before, "the selection stays");
+    let snap = shape(&n);
+    assert!(!n.add_unloaded(Some("nope"), 0, &[("https://a.example/".into(), "A".into())]));
+    assert!(!n.add_unloaded(None, 0, &[]));
+    assert!(!n.add_unloaded(None, 0, &[("".into(), "A".into())]));
+    assert_eq!(shape(&n), snap, "a refused drop adds nothing");
+
+    let msg = PaneMessage::AddLane {
+        urls: vec!["https://z.example/".into()],
+        titles: vec!["Zed".into()],
+        section: None,
+        at: 0,
+    };
+    assert!(msg.is_drop());
+    assert!(n.apply_drop(&msg));
+    assert_eq!(n.rows()[0].pages[0].url, "https://z.example/");
+    assert_eq!(n.rows()[0].pages[0].title, "Zed");
+    assert_ne!(n.selected(), Some(n.rows()[0].id.as_str()), "the new lane is not selected");
+}
+```
+
+`added_pages` is the favorite the list holds, titles included, or the
+latest history visit of one address (D218). Anything else adds no lane.
+This fails if a lane favorite comes back as one page, an older visit
+wins, or an address neither list holds is accepted.
+
+```rust
+#[test]
+fn added_pages_are_the_favorite_or_the_latest_visit() {
+    let mut ui = Ui::new(sample(), String::new());
+    let pages = [("https://lane.example/a".into(), "Alpha".into()), ("https://lane.example/b".into(), "Beta".into())];
+    assert_eq!(ui.favorites.toggle_lane(&pages), Some(true));
+    let urls = vec!["https://lane.example/a".into(), "https://lane.example/b".into()];
+    assert_eq!(
+        ui.added_pages(&urls, &[]),
+        Some(vec![("https://lane.example/a".into(), "Alpha".into()), ("https://lane.example/b".into(), "Beta".into())])
+    );
+    let visits = vec![
+        Visit { url: "https://old.example/".into(), title: Some("Old".into()), at: 1 },
+        Visit { url: "https://old.example/".into(), title: Some("New".into()), at: 5 },
+        Visit { url: "https://none.example/".into(), title: None, at: 3 },
+    ];
+    assert_eq!(
+        ui.added_pages(&["https://old.example/".into()], &visits),
+        Some(vec![("https://old.example/".into(), "New".into())])
+    );
+    assert_eq!(ui.added_pages(&["https://none.example/".into()], &visits), Some(vec![("https://none.example/".into(), String::new())]));
+    assert_eq!(ui.added_pages(&["https://missing.example/".into()], &visits), None);
+    assert_eq!(ui.added_pages(&["javascript:alert(1)".into()], &[]), None);
 }
 ```
 
@@ -5706,12 +5789,42 @@ fn cards_go_where_pages_have_no_view() {
     ])));
     let mut ui = Ui::new(Navigator::from_items(items), String::new());
     assert!(ui.rows.set_title("b1", "Bright"));
-    assert_eq!(ui.card("b1"), Some(Card { title: "Bright".into(), detail: "b1.example".into() }));
+    assert_eq!(ui.card("b1"), Some(Card { title: "Bright".into(), detail: "https://b1.example/".into() }));
     assert_eq!(ui.card("nope"), None);
     assert_eq!(ui.card("e7"), Some(Card { title: "zsh".into(), detail: "Terminal".into() }));
     assert_eq!(ui.card("e8"), Some(Card { title: "New".into(), detail: "Launcher".into() }));
     let pill = ui.pane(|_| false).rows.into_iter().flat_map(|r| r.pages).find(|p| p.id == "e7").unwrap();
     assert_eq!((pill.title, pill.detail), ("zsh".to_string(), "Terminal".to_string()), "the pill's text");
+}
+```
+
+A lane added from Favorites is previewed as that lane (D218): the viewers
+show its pages, which have no views, so their cards show the titles and
+the addresses. The rows themselves stay on the lane that was selected, so
+the release does not load the new one. This fails if the preview shows
+the old lane, selects the new one in the rows, or a card shows a host
+instead of the address.
+
+```rust
+#[test]
+fn an_added_lane_is_previewed_as_unloaded_cards() {
+    let mut ui = Ui::new(three(), String::new());
+    assert!(ui.rows.select("t2"));
+    let before = (shape(&ui.rows), ui.rows.selected().map(str::to_string));
+    let drop = PaneMessage::AddLane {
+        urls: vec!["https://a.example/".into(), "https://b.example/".into()],
+        titles: vec!["A".into(), "B".into()],
+        section: None,
+        at: 0,
+    };
+    assert!(ui.preview_drop(Some(drop)));
+    let (shown, focus) = ui.on_screen();
+    assert_eq!(shown.len(), 2, "the new lane's two pages");
+    assert_eq!(focus.as_deref(), Some(shown[0].as_str()));
+    assert_eq!(ui.card(&shown[0]), Some(Card { title: "A".into(), detail: "https://a.example/".into() }));
+    assert_eq!(ui.card(&shown[1]), Some(Card { title: "B".into(), detail: "https://b.example/".into() }));
+    assert_eq!((shape(&ui.rows), ui.rows.selected().map(str::to_string)), before, "the rows stay");
+    assert!(ui.rows.rows().iter().all(|r| r.pages.iter().all(|p| p.url != "https://a.example/")));
 }
 ```
 
@@ -6049,7 +6162,8 @@ fn the_bar_is_sent_a_state_only_when_it_changed_or_has_a_notice() {
 The pane is sent every row, with the selected one marked, each page with
 its detail line and whether it runs, and the notice. A web page with no
 address yet, added to the sample as `r5`, has the detail "Empty"; a local
-file, `r6`, has "Local file", not "Empty", although it has no host either
+file, `r6`, shows its address while it is not running (D218), and "Local
+file" once it is, not "Empty", although it has no host either
 (D90); and a launcher, `r7`, is titled "New", whatever title its page
 holds, with the detail "Launcher", the kind of thing it is (Q17). All
 three are loose rows put between the sample's loose rows and its section.
@@ -6085,7 +6199,13 @@ fn the_pane_is_sent_the_rows_and_the_notice() {
         can_add_favorite: kind == Kind::Page && detail != "Empty",
     };
     assert_eq!(s.rows[0].pages, [pane_page("p1", "Terminal", Kind::Terminal, false, false)]);
-    assert_eq!(s.rows[5].pages, [pane_page("e1", "e1.example", Kind::Page, false, true), pane_page("e2", "e2.example", Kind::Page, true, false)]);
+    assert_eq!(
+        s.rows[5].pages,
+        [
+            pane_page("e1", "https://e1.example/", Kind::Page, false, true),
+            pane_page("e2", "e2.example", Kind::Page, true, false),
+        ]
+    );
     assert_eq!((s.rows[5].section.as_str(), s.rows[6].section.as_str(), s.rows[0].section.as_str()), ("s1", "s1", ""));
     let section = |id: &str, name: &str, collapsed, at| PaneSection { id: id.into(), name: name.into(), collapsed, at };
     assert_eq!(s.sections, [section("s1", "Local", false, 5), section("s9", "Empty", false, 7)]);
@@ -6098,7 +6218,8 @@ fn the_pane_is_sent_the_rows_and_the_notice() {
     assert_eq!((s.sections[0].name.as_str(), s.sections[0].at), ("First", 0));
     assert_eq!(s.sections[1], section("s1", "Local", true, 5));
     assert_eq!(s.rows[2].pages, [pane_page("p3", "Empty", Kind::Page, false, false)]);
-    assert_eq!(s.rows[3].pages, [pane_page("p4", "Local file", Kind::Page, false, false)]);
+    assert_eq!(s.rows[3].pages, [pane_page("p4", "file:///home/u/notes/index.html", Kind::Page, false, false)]);
+    assert_eq!(ui.pane(|_| true).rows[3].pages[0].detail, "Local file", "a running local file");
     assert_eq!(
         s.rows[4].pages,
         [PanePage {
@@ -13141,8 +13262,24 @@ fn the_tabs_messages_are_closed() {
     assert_eq!(ok(r#"{"type":"remove-favorite","urls":["https://a.example/"]}"#), PaneMessage::RemoveFavorite { urls: urls[..1].to_vec() });
     assert_eq!(
         parse_pane_numbered(r#"{"type":"move-favorite","urls":["https://a.example/","https://b.example/"],"at":0,"seq":7}"#),
-        Some((PaneMessage::MoveFavorite { urls, section: None, at: 0 }, Some(7)))
+        Some((PaneMessage::MoveFavorite { urls: urls.clone(), section: None, at: 0 }, Some(7)))
     );
+    assert_eq!(
+        ok(r#"{"type":"add-lane","urls":["https://a.example/"],"titles":["A"],"at":0}"#),
+        PaneMessage::AddLane { urls: urls[..1].to_vec(), titles: vec!["A".into()], section: None, at: 0 }
+    );
+    assert_eq!(
+        parse_pane_numbered(r#"{"type":"add-lane","urls":["https://a.example/","https://b.example/"],"titles":["A","B"],"section":"e9","at":1,"seq":3}"#),
+        Some((
+            PaneMessage::AddLane { urls: urls.clone(), titles: vec!["A".into(), "B".into()], section: Some("e9".into()), at: 1 },
+            Some(3),
+        ))
+    );
+    assert_eq!(
+        ok(r#"{"type":"add-lane","urls":["file:///tmp/a.html"],"titles":["Notes"],"at":2}"#),
+        PaneMessage::AddLane { urls: vec!["file:///tmp/a.html".into()], titles: vec!["Notes".into()], section: None, at: 2 }
+    );
+    assert!(parse_pane(r#"{"type":"preview","drop":{"type":"add-lane","urls":["https://a.example/"],"titles":["A"],"at":0}}"#).is_some());
     let long = "x".repeat(MAX_TITLE_CHARS + 1);
     let long_url = format!("https://a.example/{}", "a".repeat(MAX_URL));
     for raw in [
@@ -13169,6 +13306,10 @@ fn the_tabs_messages_are_closed() {
         r#"{"type":"move-favorite","urls":["https://a.example/"]}"#.to_string(),
         r#"{"type":"move-favorite","urls":["https://a.example/"],"at":-1}"#.to_string(),
         r#"{"type":"preview","drop":{"type":"move-favorite","urls":["https://a.example/"],"at":0}}"#.to_string(),
+        r#"{"type":"add-lane","urls":["https://a.example/"],"titles":["A","B"],"at":0}"#.to_string(),
+        r#"{"type":"add-lane","urls":["javascript:alert(1)"],"titles":[""],"at":0}"#.to_string(),
+        r#"{"type":"add-lane","urls":["https://a.example/"],"at":0}"#.to_string(),
+        r#"{"type":"add-lane","urls":["https://a.example/"],"titles":["A"],"at":0,"extra":1}"#.to_string(),
     ] {
         assert_eq!(parse_pane(&raw), None, "{raw}");
     }

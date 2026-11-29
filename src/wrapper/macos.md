@@ -1149,11 +1149,13 @@ pub fn watch_menus(_view: &WebView) -> Rc<Cell<bool>> {
 
 Not built on macOS yet (`wrapper/mod.md`, "The guard at the widget",
 Q37): no handler is registered, so the script's messages go nowhere and
-only its own guard runs, as before. The design, and what to check on a
+only its own guard runs, as before. A link's text (D218) is reported
+through that same handler, so on a Mac the lane opened behind keeps an
+empty title until the page loads. The design, and what to check on a
 Mac, are in the Mac list (M5, "T3 Q37").
 
 ```rust
-pub fn guard_presses(_view: &WebView) {}
+pub fn guard_presses(_view: &WebView, _note: impl Fn(&str, &str) + 'static) {}
 ```
 
 ## Keeping the focus

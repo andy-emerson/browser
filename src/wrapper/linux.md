@@ -1092,7 +1092,9 @@ content manager (wry gives each view its own) registered in the
 anchoring script's world only
 (`webkit_user_content_manager_register_script_message_handler_in_world`),
 so the page's own world has no `window.webkit` of ours. A message is
-`"<copy> 0"`, `"<copy> 1"`, or `"<copy> 1 <x> <y>"`; the copies whose last
+`"<copy> 0"`, `"<copy> 1"`, or `"<copy> 1 <x> <y>"`. A link the pointer is
+on is `"L"` then a tab, the link's address, a tab and its text (D218):
+that is kept for the lane opened behind, and is not a copy's report. The copies whose last
 message was a 1 are kept, except a 1 for a place at least a pixel from
 where the pointer now is on the screen, which was sent before that copy
 saw the pointer move. Where the pointer is comes from the widget's own
@@ -1132,7 +1134,7 @@ press held back still reaches those.
 ```rust
 const GUARD_HANDLER: &str = "makoGuard";
 
-pub fn guard_presses(view: &WebView) {
+pub fn guard_presses(view: &WebView, note: impl Fn(&str, &str) + 'static) {
     use javascriptcore::ValueExt;
     use webkit2gtk::{LoadEvent, UserContentManagerExt};
     let webview = view.webview();
@@ -1147,6 +1149,13 @@ pub fn guard_presses(view: &WebView) {
         let Some(text) = result.js_value().map(|value| value.to_str()) else {
             return;
         };
+        if let Some(rest) = text.strip_prefix("L\t") {
+            if let Some((href, title)) = rest.split_once('\t') {
+                super::note_link_title(href, title);
+                note(href, title);
+            }
+            return;
+        }
         let words: Vec<&str> = text.split(' ').collect();
         match words[..] {
             [copy, "1", x, y] => {

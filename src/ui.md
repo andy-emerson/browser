@@ -1207,14 +1207,19 @@ impl Navigator {
 
 `apply_drop` makes the move a drag's release sends (`PaneMessage::is_drop`),
 as main does when the drop comes, and says whether it was made; any other
-message is no drop, and changes nothing. A drag's preview (S4) is the same
-call made on a `trial`: a copy of the navigator that shares nothing with
-it, its ids counted from where the navigator's are but on a counter of
-its own, so a new row the preview makes takes no id from the navigator.
-What the viewers show during a drag is then what the drop will make, by
-the very rules the drop is made by: there is no second account of where a
-page lands or which row ends up selected. The copy keeps no openers and
-nothing to reopen, which no drop reads.
+message is no drop, and changes nothing. A lane added from History or
+Favorites (`AddLane`, D218) is one of those drops. The new row is not
+selected, so the release loads nothing. The preview's trial then selects
+that new row, and its pages, which have no views, are the placeholder
+cards D211 already draws. A drag's
+preview (S4) is the same call made on a `trial`: a copy of the navigator
+that shares nothing with it, its ids counted from where the navigator's
+are but on a counter of its own, so a new row the preview makes takes no
+id from the navigator. What the viewers show during a drag is then what
+the drop will make, by the very rules the drop is made by, except the
+lane added from History or Favorites: the trial selects that row so its
+cards are drawn, and the drop leaves it unselected (D218). The copy keeps
+no openers and nothing to reopen, which no drop reads.
 
 ```rust
 impl Navigator {
@@ -1227,6 +1232,10 @@ impl Navigator {
             PaneMessage::MoveOutTo { page, section, at } => self.move_out_to(page, section.as_deref(), *at),
             PaneMessage::MoveSection { list: SectionList::Open, section, at } => self.move_section(section, *at),
             PaneMessage::MoveSection { .. } => false,
+            PaneMessage::AddLane { urls, titles, section, at } => {
+                let pages: Vec<(String, String)> = urls.iter().cloned().zip(titles.iter().cloned()).collect();
+                self.add_unloaded(section.as_deref(), *at, &pages)
+            }
             _ => false,
         }
     }
@@ -1585,19 +1594,23 @@ impl Navigator {
 }
 ```
 
-`open_behind` is a link opened in the background, by a middle click or a
-Ctrl/⌘-click (D166, D126): a new web page of `url` in a single row after
-the opener's row, beside it in its section or loose as it is, and after
-the rows the opener has already opened right after it, so a run of such
-clicks keeps their order, as tabs opened in the background do. Nothing
-else changes, the selection and the focus included, so the row waits,
-with no view, until the user selects it (D126). The page is recorded as
-opened by its opener (`openers`), as a page's new page is. It gives the
-new page's id, taken before the row's, or none if the opener is gone.
+`open_behind` is a link opened without going to it, by a middle click or a
+Ctrl/⌘-click (D166, D126, D218): a new web page of `url` in a single row
+after the opener's row, beside it in its section or loose as it is, and
+after the rows the opener has already opened right after it, so a run of
+such clicks keeps their order. Nothing else changes, the selection and
+the focus included, so the row waits, with no view, until the user
+selects it (D201, D218: the same unloaded row a relaunch keeps, not a
+second kind of waiting). Its title is the link's text when the click
+carried any (`bounded_title`), and empty when it didn't, so the pill
+shows that text until the page loads and reports its own. The page is
+recorded as opened by its opener (`openers`), as a page's new page is.
+It gives the new page's id, taken before the row's, or none if the
+opener is gone.
 
 ```rust
 impl Navigator {
-    pub fn open_behind(&mut self, opener: &str, url: &str) -> Option<String> {
+    pub fn open_behind(&mut self, opener: &str, url: &str, title: &str) -> Option<String> {
         let s = self.spot_of(opener)?;
         let mut to = s.at + 1;
         while self
@@ -1609,9 +1622,48 @@ impl Navigator {
         let page = self.new_id();
         let row = self.new_id();
         self.openers.insert(page.clone(), opener.to_string());
-        let p = Page { id: page.clone(), title: String::new(), url: url.to_string(), kind: Kind::Page, zoom: None };
+        let p = Page { id: page.clone(), title: bounded_title(title), url: url.to_string(), kind: Kind::Page, zoom: None };
         self.insert_row(Spot { at: to, ..s }, Row::lone(row, p));
         Some(page)
+    }
+}
+```
+
+`add_unloaded` is a lane dropped in from History or Favorites (D218): one
+web page, or a lane favorite's pages in order, up to `MAX_PAGES`, put at
+`at` in `section` (or in the list, when `section` is none) and not
+selected. Each page keeps the title it had in that list. Nothing is
+opened, so the lane waits as a link opened behind does, and loads only
+when the user selects it (D201). An unknown section, no pages, more than
+`MAX_PAGES`, or an empty address or one longer than a URL is kept, adds
+nothing.
+
+```rust
+impl Navigator {
+    pub fn add_unloaded(&mut self, section: Option<&str>, at: usize, pages: &[(String, String)]) -> bool {
+        if pages.is_empty() || pages.len() > MAX_PAGES {
+            return false;
+        }
+        if pages.iter().any(|(url, _)| url.is_empty() || url.len() > MAX_URL) {
+            return false;
+        }
+        if section.is_some_and(|id| self.section_index(id).is_none()) {
+            return false;
+        }
+        let k = section.map(|id| self.section_index(id).expect("the section was just found"));
+        let row_pages = pages
+            .iter()
+            .map(|(url, title)| Page {
+                id: self.new_id(),
+                title: bounded_title(title),
+                url: url.clone(),
+                kind: Kind::Page,
+                zoom: None,
+            })
+            .collect();
+        let row = Row { id: self.new_id(), dividers: Vec::new(), pages: row_pages };
+        self.insert_row(Spot { section: k, at }, row);
+        true
     }
 }
 ```
@@ -2786,7 +2838,12 @@ favorite's drag, to place `at` of a section's favorites, or of the
 list's items when `section` is left out, counted as that list ends
 up), naming a favorite by its addresses, in order (`urls`). A drop
 on the Favorites tab during a drag in Open (`favorite-drop`) names the
-page or the lane dropped, by its id. Main adds it as a favorite and
+page or the lane dropped, by its id. A drag the other way (D218), from
+History or Favorites onto the Open list, between lanes or into a
+section, sends `add-lane`: the item's addresses and the titles the list
+showed, and the place, as `move-to` names one. Main adds that lane
+unselected, and only when the list holds the item. Main adds a drop on
+Favorites as a favorite and
 never removes one (`Ui::favorite_drop`): a page, or a lane of one,
 by the star's rule for that page, and a lane of two or three by Add
 Lane to Favorites. An id the rows don't hold, or a lane holding a
@@ -2864,6 +2921,13 @@ pub enum PaneMessage {
         section: Option<String>,
         at: usize,
     },
+    AddLane {
+        urls: Vec<String>,
+        titles: Vec<String>,
+        #[serde(default)]
+        section: Option<String>,
+        at: usize,
+    },
     ClearHistory {},
     FavoriteDrop { id: String },
     Command {
@@ -2888,6 +2952,7 @@ impl PaneMessage {
                 | PaneMessage::MoveTo { .. }
                 | PaneMessage::MoveOutTo { .. }
                 | PaneMessage::MoveSection { .. }
+                | PaneMessage::AddLane { .. }
         )
     }
 }
@@ -3063,6 +3128,11 @@ pub fn parse_pane_numbered(raw: &str) -> Option<(PaneMessage, Option<u64>)> {
         PaneMessage::OpenFavorite { urls } | PaneMessage::RemoveFavorite { urls } | PaneMessage::MoveFavorite { urls, .. } => {
             favorite_urls(urls)
         }
+        PaneMessage::AddLane { urls, titles, .. } => {
+            urls.len() == titles.len()
+                && titles.iter().all(|t| t.chars().count() <= MAX_TITLE_CHARS)
+                && (favorite_urls(urls) || (urls.len() == 1 && urls[0].len() <= MAX_URL && recorded(&urls[0])))
+        }
         PaneMessage::Command { command, .. } => *command == Command::ToggleLaneFavorite,
         _ => true,
     };
@@ -3102,7 +3172,7 @@ fn pane_ids(message: &PaneMessage) -> Vec<&String> {
         | PaneMessage::RemoveFavorite { .. }
         | PaneMessage::ClearHistory {} => vec![],
         PaneMessage::FavoriteDrop { id } | PaneMessage::Command { row: id, .. } => vec![id],
-        PaneMessage::MoveFavorite { section, .. } => section.iter().collect(),
+        PaneMessage::MoveFavorite { section, .. } | PaneMessage::AddLane { section, .. } => section.iter().collect(),
         PaneMessage::Preview { drop: Some(drop) } => pane_ids(drop),
         PaneMessage::Select { row, page: Some(page) } | PaneMessage::Press { row, page: Some(page) } => vec![row, page],
         PaneMessage::Select { row, page: None } | PaneMessage::Press { row, page: None } | PaneMessage::Move { row, .. } => {
@@ -3438,7 +3508,8 @@ pub struct PaneSection {
 
 A page has its id, its title, a `detail` line (the page's host, "Local
 file" for a `file:` page, "Empty" for any other page with no host,
-"Launcher" for a launcher, or "Terminal" for a terminal), its `kind`
+"Launcher" for a launcher, or "Terminal" for a terminal; until a web page
+is running, the line is its address, D218), its `kind`
 (`page`, `terminal` or `launcher`, the page's own, which the pane uses
 where the detail line would be the wrong test: a host is not a kind),
 whether it is
@@ -4493,7 +4564,10 @@ several, or going out of one into a new row, leaves that row selected,
 so it is shown without the page; a page reordered in its row shows the
 row in its new order; and a row or a section moved, or a lone page's row,
 shows the same row as before, which is still the one selected: a lane
-that isn't shown can't be dragged without being selected first.
+that isn't shown can't be dragged without being selected first. A lane
+added from History or Favorites is drawn on the trial only (D218): the
+viewers show its pages as placeholder cards, and the rows stay on the
+lane that was already selected.
 
 ```rust
 impl Ui {
@@ -4536,7 +4610,20 @@ impl Ui {
     pub fn previewed(&self) -> Option<Navigator> {
         let drop = self.preview.as_ref()?;
         let mut trial = self.rows.trial();
-        trial.apply_drop(drop).then_some(trial)
+        if !trial.apply_drop(drop) {
+            return None;
+        }
+        // D218: the added lane is drawn for the drag, and only here. The
+        // drop itself leaves the row that was selected, so the release
+        // does not load the new pages.
+        if matches!(drop, PaneMessage::AddLane { .. }) {
+            let known: Vec<String> = self.rows.rows().iter().map(|r| r.id.clone()).collect();
+            let added = trial.rows().into_iter().find(|r| !known.iter().any(|k| k == &r.id)).map(|r| r.id.clone());
+            if let Some(id) = added {
+                trial.select(&id);
+            }
+        }
+        Some(trial)
     }
 
     pub fn on_screen(&self) -> (Vec<String>, Option<String>) {
@@ -4559,7 +4646,9 @@ a card. `card` is what its card shows (`Card`): the page's title and the
 line under it, as its pill has them (`pane`, under "The state sent to the
 views"). It has no icon: a page's icon is kept only while its view runs
 (D170, `set_icon`), and a page with a card has none, so the card draws
-the pill's empty square in its place, and nothing is fetched for it.
+the pill's empty square in its place, and nothing is fetched for it. A
+card for a lane the drag is adding (D218) reads that lane from the
+preview, since those pages are not in the rows until the drop.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -4574,8 +4663,9 @@ pub fn card_places(shown: &[String], places: &[Rect], viewless: impl Fn(&str) ->
 
 impl Ui {
     pub fn card(&self, id: &str) -> Option<Card> {
-        let p = self.rows.page(id)?;
-        Some(Card { title: pill_title(p), detail: pill_detail(p) })
+        let trial = self.previewed();
+        let p = trial.as_ref().and_then(|n| n.page(id)).or_else(|| self.rows.page(id))?;
+        Some(Card { title: pill_title(p), detail: pill_detail_for(p, false) })
     }
 }
 ```
@@ -4834,7 +4924,7 @@ impl Ui {
 
     pub fn pane(&self, running: impl Fn(&str) -> bool) -> PaneState {
         let active = self.rows.focused_page().map(|p| p.id.clone());
-        let own = |p: &Page| (pill_title(p), pill_detail(p), self.icons.get(&p.id).cloned().unwrap_or_default());
+        let own = |p: &Page| (pill_title(p), pill_detail_for(p, running(&p.id)), self.icons.get(&p.id).cloned().unwrap_or_default());
         let page = |p: &Page| {
             let (title, detail, icon) = match self.errors.get(&p.id) {
                 Some(error) => (error.title.clone(), error.detail.clone(), String::new()),
@@ -4893,7 +4983,12 @@ A page's own title and the line under it, which its pill shows unless an
 error page is over it, and its placeholder card always shows (`card`; a
 page with an error page has that page in its place, never a card): a
 launcher's title is "New", and the line is the page's kind or where it
-is from, as `PanePage` says.
+is from, as `PanePage` says. Until a web page is running it has not been
+loaded (D201), so its pill's detail is the address itself and its title
+is whatever was known without a visit: the link text, or the history or
+favorite title (D218). Once it runs, the detail is the host line
+`pill_detail` names. A card is only drawn for a page with no view, so it
+uses that unloaded line.
 
 ```rust
 fn pill_title(p: &Page) -> String {
@@ -4912,6 +5007,14 @@ fn pill_detail(p: &Page) -> String {
             Ok(u) => u.host_str().map_or_else(|| "Empty".to_string(), str::to_string),
             Err(_) => "Empty".to_string(),
         },
+    }
+}
+
+fn pill_detail_for(p: &Page, running: bool) -> String {
+    if !running && p.kind == Kind::Page && !p.url.is_empty() {
+        p.url.clone()
+    } else {
+        pill_detail(p)
     }
 }
 ```
@@ -8928,7 +9031,11 @@ ones the Open list sends, and they act only on this list: an id it
 doesn't hold changes nothing, and a move of a section is refused while
 the filter is set, as a favorite's move is. Main calls this for a
 message whose list is favorites, and the Open list's methods for one
-whose list is open, whichever tab is shown.
+whose list is open, whichever tab is shown. The pages a History or
+Favorites drop may add (`added_pages`, D218) are the favorite the list
+holds for these addresses, titles included, or the one history visit of
+a single address. Anything else is not an item of either list, and adds
+no lane.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -8939,6 +9046,17 @@ pub enum TabAsked {
 }
 
 impl Ui {
+    pub fn added_pages(&self, urls: &[String], visits: &[Visit]) -> Option<Vec<(String, String)>> {
+        if let Some(fav) = self.favorites.find(urls) {
+            return Some(fav.iter().map(|f| (f.url.clone(), f.title.clone())).collect());
+        }
+        if urls.len() == 1 {
+            let visit = visits.iter().filter(|v| v.url == urls[0]).max_by_key(|v| v.at)?;
+            return Some(vec![(visit.url.clone(), visit.title.clone().unwrap_or_default())]);
+        }
+        None
+    }
+
     pub fn tab_asked(&mut self, message: &PaneMessage, visits: &[Visit]) -> TabAsked {
         match message {
             PaneMessage::OpenHistory { url } if visits.iter().any(|v| v.url == *url) => TabAsked::Open(vec![url.clone()]),
