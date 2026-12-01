@@ -3432,6 +3432,40 @@ fn the_suggestion_list_sits_under_the_field_and_moves() {
 }
 ```
 
+Return on the inline completion (D216) opens the completed row's stored
+address, scheme and all, as Safari and Chrome do. The field's text has
+lost the scheme: read again as typed, a `file:` address with no dot is
+a Brave search and an `http:` one becomes `https:`. The row is given
+only while the field's text is the query and the completion held for
+it, the arrows have not moved, and the best row is a page. This fails
+if accepting re-reads the visible text (the review of W2 task 5), or
+opens a row for text the user has typed past.
+
+```rust
+#[test]
+fn accepting_the_inline_completion_opens_the_stored_address() {
+    for (url, typed) in [("file:///tmp/notes", "tmp/no"), ("http://example.org/a", "example.o"), ("http://localhost:8080/x", "local")] {
+        let page = Suggestion::Page { url: url.into(), title: String::new() };
+        let rows = vec![page.clone(), Suggestion::Search(typed.into())];
+        let suffix = inline_completion(typed, &rows).expect("completed");
+        let shown = format!("{typed}{suffix}");
+        let mut ui = Ui::new(Navigator::new(), String::new());
+        ui.set_suggest(typed, rows, suffix.clone());
+        assert_eq!(ui.completed_suggestion(&shown), Some(page.clone()), "{url}");
+        assert_eq!(ui.completed_suggestion(typed), None, "{url}: the completion removed");
+        assert_eq!(ui.completed_suggestion(&format!("{shown}x")), None, "{url}: typed past it");
+        assert!(ui.move_suggest(1));
+        assert_eq!(ui.completed_suggestion(&shown), None, "{url}: the arrows moved; that is suggest-open's");
+    }
+    assert!(user_address("tmp/notes", false).unwrap().starts_with("https://search.brave.com/"), "the visible text of a file: row is a search");
+    assert_eq!(user_address("example.org/a", false).as_deref(), Ok("https://example.org/a"), "and of an http: row is https:");
+    let mut ui = Ui::new(Navigator::new(), String::new());
+    assert_eq!(ui.completed_suggestion("anything"), None, "no list");
+    ui.set_suggest("two words", vec![Suggestion::Search("two words".into())], String::new());
+    assert_eq!(ui.completed_suggestion("two words"), None, "a search row is never completed");
+}
+```
+
 ### Display
 
 `split_address` runs `display` and first checks its invariant, that the three
@@ -4319,12 +4353,16 @@ fn drops_oversized_input() {
 ```
 
 The suggestion list's text (D216) is a string, kept at `MAX_URL` and
-dropped past it, including when the message itself is within the message
-limit. An empty string is kept, so the list can close. A move is only
-one row up or down. Opening the chosen row names nothing. The list's own
+read as an empty one past it, including when the message itself is
+within the message limit, so the list held for shorter text closes
+rather than stays for ↑↓ and Return to open (the review of W2 task 5).
+An empty string is kept, so the list can close. A move is only
+one row up or down. Opening the chosen row names nothing. Accepting the
+inline completion names the field's text. The list's own
 `pick` is not a bar message, and a place past the eight rows is dropped.
-This fails if `suggest` is bounded like `navigate` (which is not), or
-not bounded at all.
+This fails if `suggest` is bounded like `navigate` (which is not), not
+bounded at all, or dropped past the bound, which leaves the old list
+open.
 
 ```rust
 #[test]
@@ -4338,7 +4376,17 @@ fn suggest_text_is_a_bounded_string() {
     let over = "a".repeat(MAX_URL + 1);
     let raw = format!(r#"{{"type":"suggest","input":"{over}"}}"#);
     assert!(raw.len() <= MAX_MESSAGE_BYTES, "the bound is the string's, not the message's");
-    assert_eq!(parse(&raw), None, "too long");
+    assert_eq!(parse(&raw), Some(ChromeMessage::Suggest { input: String::new() }), "too long closes the list");
+    let mut ui = Ui::new(Navigator::new(), String::new());
+    let page = Suggestion::Page { url: "https://example.com/a".into(), title: String::new() };
+    ui.set_suggest("ex", vec![page.clone(), page], "ample.com/a".into());
+    let Some(ChromeMessage::Suggest { input }) = parse(&raw) else { panic!("kept") };
+    if input.is_empty() {
+        ui.close_suggest();
+    }
+    assert!(!ui.move_suggest(1), "no old row to move to");
+    assert_eq!(ui.moved_suggestion(), None, "nor to open");
+    assert!(ui.suggest_field().is_none(), "the bar is told the list is closed");
     for raw in [
         r#"{"type":"suggest"}"#,
         r#"{"type":"suggest","input":1}"#,
@@ -4349,6 +4397,9 @@ fn suggest_text_is_a_bounded_string() {
         r#"{"type":"suggest-move","by":-2}"#,
         r#"{"type":"suggest-move","by":"1"}"#,
         r#"{"type":"suggest-open","input":"a"}"#,
+        r#"{"type":"suggest-accept"}"#,
+        r#"{"type":"suggest-accept","input":1}"#,
+        r#"{"type":"suggest-accept","input":"a","url":"file:///"}"#,
         "{",
     ] {
         assert_eq!(parse(raw), None, "malformed: {raw}");
@@ -4356,6 +4407,10 @@ fn suggest_text_is_a_bounded_string() {
     assert_eq!(parse(r#"{"type":"suggest-move","by":1}"#), Some(ChromeMessage::SuggestMove { by: 1 }));
     assert_eq!(parse(r#"{"type":"suggest-move","by":-1}"#), Some(ChromeMessage::SuggestMove { by: -1 }));
     assert_eq!(parse(r#"{"type":"suggest-open"}"#), Some(ChromeMessage::SuggestOpen {}));
+    assert_eq!(
+        parse(r#"{"type":"suggest-accept","input":"example.com/a"}"#),
+        Some(ChromeMessage::SuggestAccept { input: "example.com/a".into() })
+    );
     assert_eq!(parse_suggest(r#"{"type":"ready"}"#), Some(SuggestMessage::Ready {}));
     assert_eq!(parse_suggest(r#"{"type":"pick","index":0}"#), Some(SuggestMessage::Pick { index: 0 }));
     assert_eq!(parse_suggest(r#"{"type":"pick","index":7}"#), Some(SuggestMessage::Pick { index: 7 }));

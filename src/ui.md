@@ -2745,12 +2745,19 @@ page. The star beside it (M6 T16) stars or unstars the shown page
 as Home does, and only where the bar's state says the star applies
 (`Ui::toggle_favorite`). While the user types in the field (D216), each
 change of the text is `suggest`, with that text as `input`, a string no
-longer than `MAX_URL` (an empty one closes the list). The arrow keys
+longer than `MAX_URL` (an empty one closes the list; a longer one is read
+as an empty one, below). The arrow keys
 stay in the field and move the highlighted row (`suggest-move`, `by`
 only `1` or `-1`). Return on a row the arrows have moved to is
-`suggest-open`, which names nothing: Rust already holds the row. A
-Return that has not moved opens the field's text as `navigate` does
-today.
+`suggest-open`, which names nothing: Rust already holds the row. Return
+while the field shows the inline completion it was sent is
+`suggest-accept`, with the field's whole text as `input`: Rust opens the
+completed row's stored address, as Safari and Chrome do, rather than
+reading the visible text, which has lost the scheme (a `file:` address
+would read as a search, `http://` as `https://`). Rust opens the row
+only when that text is still the query and the completion it holds;
+otherwise the text goes as `navigate` would. Any other Return opens the
+field's text as `navigate`.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -2776,6 +2783,7 @@ pub enum ChromeMessage {
     Suggest { input: String },
     SuggestMove { by: i64 },
     SuggestOpen {},
+    SuggestAccept { input: String },
 }
 ```
 
@@ -3052,7 +3060,9 @@ and then adds the checks its fields need. A `navigate`'s input is an
 address or not by `user_address` (below, called by main's) alone, which
 bounds the URL it makes (`MAX_URL`) and answers blank or oversized text
 with its notice. The suggestion list's text (D216) is bounded here, as
-the string the field sends: longer than `MAX_URL` is dropped, and an
+the string the field sends: longer than `MAX_URL` is read as an empty
+one, so the list held for the shorter text before it closes and the bar
+is told so (an ↑↓ and Return after it then has no row to open), and an
 empty one is kept so the list can close. `suggest-move` is only a step
 of one row up or down.
 
@@ -3060,7 +3070,7 @@ of one row up or down.
 pub fn parse(raw: &str) -> Option<ChromeMessage> {
     let message: ChromeMessage = parse_within(raw, MAX_MESSAGE_BYTES)?;
     match &message {
-        ChromeMessage::Suggest { input } if input.len() > MAX_URL => None,
+        ChromeMessage::Suggest { input } if input.len() > MAX_URL => Some(ChromeMessage::Suggest { input: String::new() }),
         ChromeMessage::SuggestMove { by } if *by != 1 && *by != -1 => None,
         _ => Some(message),
     }
@@ -4495,6 +4505,23 @@ impl Ui {
 
     pub fn suggest_at(&self, index: usize) -> Option<Suggestion> {
         self.suggest.as_ref()?.rows.get(index).cloned()
+    }
+
+    // The row the field's inline completion stands for (D216), when
+    // `shown` is still the query and the completion held for it and the
+    // arrows have not moved: the best row, a page.
+    pub fn completed_suggestion(&self, shown: &str) -> Option<Suggestion> {
+        let list = self.suggest.as_ref()?;
+        if list.moved || list.suffix.is_empty() || shown.len() != list.query.len() + list.suffix.len() {
+            return None;
+        }
+        if !(shown.starts_with(&list.query) && shown.ends_with(&list.suffix)) {
+            return None;
+        }
+        match list.rows.first()? {
+            row @ Suggestion::Page { .. } => Some(row.clone()),
+            Suggestion::Search(_) => None,
+        }
     }
 }
 ```

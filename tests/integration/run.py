@@ -32529,16 +32529,27 @@ def scenario_history_clear():
 def scenario_address_suggest():
     """D216: while an address is typed, the list under the field shows the
     saved pages, best first, and the field completes the best one. Nothing
-    is fetched while typing. Down then Return opens the second row. Escape
-    closes the list. A search row asks for Brave Search."""
+    is fetched while typing: the test server hears nothing, and no view
+    navigates anywhere (every content view's navigation, to any host, is
+    logged as `navigation`). Down then Return opens the second row. Escape
+    closes the list. Return on the inline completion of a `file:` favorite
+    opens that file, its stored address, not the visible text (which has
+    lost the scheme). A search row asks for Brave Search."""
     reset_server_log()
     data = WORK / f"address-suggest-{time.time_ns()}"
     data.mkdir(parents=True, exist_ok=True)
+    gamma = data / "suggest-gamma.html"
+    gamma.write_text("<!doctype html><title>Gamma</title><p>gamma</p>")
+    gamma_url = gamma.as_uri()
     (data / "favorites.toml").write_text(
         'version = 1\n\n[[favorite]]\nurl = "http://localhost:8080/suggest-alpha"\ntitle = "Alpha"\n'
-        '\n[[favorite]]\nurl = "http://localhost:8080/suggest-beta"\ntitle = "Beta"\n')
+        '\n[[favorite]]\nurl = "http://localhost:8080/suggest-beta"\ntitle = "Beta"\n'
+        f'\n[[favorite]]\nurl = "{gamma_url}"\ntitle = "Gamma"\n')
     prefix = "localhost:8080/suggest"
-    seen = {}
+    # The file favorite's address without its scheme starts with this, and
+    # no other saved page's does.
+    file_typed = str(gamma).lstrip("/")[:len(str(WORK).lstrip("/"))]
+    seen = {"typing": []}
 
     def drive(st):
         wid = window_id()
@@ -32558,6 +32569,7 @@ def scenario_address_suggest():
         rows = our_items(st, "suggest-rects", "the two favorites") or []
         field = next((i for i in (our_items(st, "bar-rects", "the completed field") or [])
                       if i.get("mako") == "input#input"), None)
+        seen["typing"].append((t, time.time()))
         seen["rows"] = {i.get("mako"): i for i in rows}
         seen["field"] = field
         seen["quiet"] = paths() == before
@@ -32565,6 +32577,24 @@ def scenario_address_suggest():
         xdo("key", "Escape")
         seen["escaped"] = logged(lambda e: e["event"] == "arrange" and e["detail"].get("suggest") is None,
                                  "the list closed on Escape", after=t)
+        # Return on the inline completion of the file favorite (D216): the
+        # completed row's stored address opens, scheme and all.
+        click_field(wid)
+        t = time.time()
+        xdo("type", "--delay", "50", file_typed)  # --delay: input pacing, not a wait
+        if not logged(lambda e: e["event"] == "suggest" and e["detail"].get("query") == file_typed
+                      and e["detail"].get("open") is True, "the file favorite's list", after=t):
+            return
+        field = next((i for i in (our_items(st, "bar-rects", "the file favorite completed") or [])
+                      if i.get("mako") == "input#input"), None)
+        seen["typing"].append((t, time.time()))
+        seen["file_field"] = field
+        t = time.time()
+        xdo("key", "Return")
+        seen["file_open"] = logged(lambda e: e["event"] == "suggest-open", "the completion opened", after=t)
+        seen["file_load"] = logged(lambda e: e["event"] == "page-load" and e["detail"].get("started") is False
+                                   and "suggest-gamma" in str(e["detail"].get("url")),
+                                   "the file favorite to load", after=t)
         click_field(wid)
         t = time.time()
         xdo("type", "--delay", "50", prefix)  # --delay: input pacing, not a wait
@@ -32600,6 +32630,7 @@ def scenario_address_suggest():
                       and e["detail"].get("open") is True, "the search row", after=t):
             return
         after = content_paths()
+        seen["typing"].append((t, time.time()))
         seen["search_quiet"] = after == before
         seen["search_fetched"] = after[len(before):] if after[:len(before)] == before else after
         rows = our_items(st, "suggest-rects", "the search row") or []
@@ -32616,7 +32647,7 @@ def scenario_address_suggest():
             and "search.brave.com" in json.dumps(e.get("detail")),
             "Brave Search asked for", after=t)
 
-    steps_run(None, drive, data_dir=data)
+    log = steps_run(None, drive, data_dir=data)
     row0 = (seen.get("rows") or {}).get("row-0") or {}
     row1 = (seen.get("rows") or {}).get("row-1") or {}
     field = seen.get("field") or {}
@@ -32629,6 +32660,24 @@ def scenario_address_suggest():
           field.get("value") == prefix + "-alpha" and isinstance(sel, list) and len(sel) == 2
           and sel[0] == len(prefix) and sel[1] == len(prefix) + len("-alpha"), field)
     check("address-suggest: typing fetched nothing", seen.get("quiet") is True)
+    ev = events(log)
+    moved = [(e["event"], e["detail"].get("url")) for e in ev
+             if e["event"] in ("navigation", "page-load", "engine-load", "main-load-failed")
+             and any(a <= e["t"] <= b for a, b in seen["typing"])]
+    # The log does hold navigations (the rows opened), so an empty window
+    # is not a log that records none.
+    logs_them = any(e["event"] == "navigation" and "suggest-beta" in str(e["detail"].get("url")) for e in ev)
+    check("address-suggest: while typing, no view navigated to any host",
+          len(seen["typing"]) == 3 and moved == [] and logs_them,
+          {"windows": len(seen["typing"]), "moved": moved, "navigations logged": logs_them})
+    file_field = seen.get("file_field") or {}
+    file_open = (seen.get("file_open") or {}).get("detail") or {}
+    file_load = (seen.get("file_load") or {}).get("detail") or {}
+    check("address-suggest: the file favorite is completed inline without its scheme",
+          file_field.get("value") == gamma_url[len("file:///"):], file_field)
+    check("address-suggest: Return on the completion opens the file favorite's own address",
+          file_open.get("url") == gamma_url and file_open.get("search") is False
+          and file_load.get("url") == gamma_url, {"open": file_open, "load": file_load})
     check("address-suggest: Escape closes the list", bool(seen.get("escaped")))
     second = seen.get("second") or {}
     check("address-suggest: Down highlights the second row", second.get("selected") == "true", second)

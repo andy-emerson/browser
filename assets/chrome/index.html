@@ -312,7 +312,11 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   // Backspace removed, so the same text is not completed again.
   // `suggestApplying` is set while this page writes the field, so that
   // write is not sent as a new query. `suggestLive` is set once a query
-  // for typed text has been sent, until that list is closed. A blur or an
+  // for typed text has been sent, until that list is closed.
+  // `suggestSuffix` is the inline completion Rust last sent for
+  // `suggestTyped`: Return while the field shows exactly that opens the
+  // completed row's stored address (`suggest-accept`), not the visible
+  // text, which has lost the scheme. A blur or an
   // empty field sends nothing when nothing was typed: the list exists only
   // while typing. Nothing is fetched while typing.
   let suggestTyped = "";
@@ -321,10 +325,12 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   let suggestDismissed = null;
   let suggestApplying = false;
   let suggestLive = false;
+  let suggestSuffix = "";
 
   function closeSuggest() {
     suggestOpen = false;
     suggestMoved = false;
+    suggestSuffix = "";
     if (input.selectionStart === suggestTyped.length && input.value.length > suggestTyped.length
         && input.selectionEnd === input.value.length && input.value.startsWith(suggestTyped)) {
       suggestApplying = true;
@@ -349,8 +355,10 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     if (!info || info.query !== suggestTyped) return;
     suggestOpen = !!info.open;
     suggestMoved = !!info.moved;
+    suggestSuffix = "";
     if (suggestDismissed === suggestTyped) return;
     const suffix = info.suffix || "";
+    suggestSuffix = suffix;
     const shown = suggestTyped + suffix;
     const start = suggestTyped.length;
     if (input.value === shown && input.selectionStart === start && input.selectionEnd === (suffix ? shown.length : start)) return;
@@ -374,6 +382,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     suggestMoved = false;
     suggestOpen = false;
     suggestLive = false;
+    suggestSuffix = "";
     input.focus();
     input.select();
   }
@@ -550,6 +559,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     suggestTyped = input.value;
     if (suggestDismissed !== suggestTyped) suggestDismissed = null;
     suggestMoved = false;
+    suggestSuffix = "";
     if (!suggestTyped) {
       endSuggest();
       return;
@@ -563,6 +573,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     if (e.key === "Backspace" && completing) {
       e.preventDefault();
       suggestDismissed = suggestTyped;
+      suggestSuffix = "";
       suggestApplying = true;
       input.value = suggestTyped;
       input.setSelectionRange(suggestTyped.length, suggestTyped.length);
@@ -578,7 +589,9 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     if (e.key === "Enter") {
       e.preventDefault();
       if (suggestMoved) send({ type: "suggest-open" });
-      else {
+      else if (suggestOpen && suggestSuffix && input.value === suggestTyped + suggestSuffix) {
+        send({ type: "suggest-accept", input: input.value });
+      } else {
         const value = input.value.trim();
         if (value) send({ type: "navigate", input: value });
       }

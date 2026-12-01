@@ -1397,6 +1397,7 @@ impl Browser {
             ChromeMessage::Suggest { input } => self.suggest_typed(&input),
             ChromeMessage::SuggestMove { by } => self.suggest_move(by),
             ChromeMessage::SuggestOpen {} => self.open_moved_suggestion(),
+            ChromeMessage::SuggestAccept { input } => self.accept_completion(&input),
             ChromeMessage::Back {} => self.act(ui::Command::Back),
             ChromeMessage::Forward {} => self.act(ui::Command::Forward),
             ChromeMessage::Reload {} => self.act(ui::Command::Reload),
@@ -1565,7 +1566,11 @@ The list exists only while typing. ↑↓ moves the highlight
 (`suggest_move`). Return opens
 the row the arrows moved to (`open_moved_suggestion`); a page loads as
 an address only (`address_only`, through `navigate_user` with search
-false) and the search row loads Brave (`user_address`). A press on a
+false) and the search row loads Brave (`user_address`). Return on the
+field's inline completion opens the completed row the same way
+(`accept_completion`), by its stored address, scheme and all, never the
+text the field shows; if the field's text is no longer the query and
+completion Rust holds, it is typed text, as `navigate` is. A press on a
 row does the same (`handle_suggest`). Opening one closes the list and
 the field. The other panels close when the list opens, so only one is
 open, and the notice panel's taller bar does not cover the list.
@@ -1618,6 +1623,13 @@ impl Browser {
     fn open_moved_suggestion(&mut self) {
         let Some(row) = self.ui.moved_suggestion() else { return };
         self.open_suggestion(row);
+    }
+
+    fn accept_completion(&mut self, input: &str) {
+        match self.ui.completed_suggestion(input) {
+            Some(row) => self.open_suggestion(row),
+            None => self.navigate_typed(input),
+        }
     }
 
     fn open_suggestion(&mut self, row: ui::Suggestion) {
