@@ -3481,10 +3481,12 @@ def scenario_ui():
         type_and_wait(wid, "public.test:8443/public-page")
         press("62", "Back", two, "https://public.test:8443/public-page")
         # Not an address: the error page (M5 T9, D141), and the field keeps
-        # "hello"; Back (the second button) leaves it, to typed-two again.
-        type_and_wait(wid, "hello")
+        # the text; Back (the second button) leaves it, to typed-two again.
+        # (Not "hello", which is a search since D215.)
+        type_and_wait(wid, TYPED_NOT_AN_ADDRESS)
         screenshot("ui-4-notice")
-        held = logged(lambda e: e["event"] == "address" and e["detail"]["url"] == "hello", "the field to keep hello")
+        held = logged(lambda e: e["event"] == "address" and e["detail"]["url"] == TYPED_NOT_AN_ADDRESS,
+                      "the field to keep the typed non-address")
         if held and bar_ran(held):
             t = last["t"] = time.time()
             xdo("mousemove", "--window", wid, "62", "22", "click", "1")
@@ -3527,7 +3529,8 @@ def scenario_ui():
           'Navigate { input: "http://localhost:8080/typed-two?edited" }' in sent, sent[-4:])
     check("a non-address shows the error page (M5 T9, D141), and the field keeps it",
           any(e["event"] == "error-page" and e["detail"]["reason"].startswith("Not an address") for e in ev)
-          and any(e["event"] == "address" and e["detail"]["url"] == "hello" and e["detail"].get("refused") for e in ev), [])
+          and any(e["event"] == "address" and e["detail"]["url"] == TYPED_NOT_AN_ADDRESS and e["detail"].get("refused")
+                  for e in ev), [])
     check("Back leaves the error page, to the page under it (M5 T9)",
           any(e["event"] == "error-page-gone" for e in ev), [])
     sizes = [e["detail"] for e in ev if e["event"] == "layout"]
@@ -4165,8 +4168,9 @@ def scenario_terminal():
           r["pid"] is not None and r["alive_before"], (r["pid"], r["alive_before"]))
     check("close: control: the browser was still running when the shell was observed",
           r["browser_running"], r["browser_running"])
-    check("close: control: before the close, the file held e1 and e3 (e5's ended shell removed it)",
-          [p.get("id") for p in nav_pages(parse_nav(r["nav_before"]))] == ["e1", "e3"], r["nav_before"])
+    # New rows go at the top (D217): e3's row is above e1's.
+    check("close: control: before the close, the file held e3 and e1 (e5's ended shell removed it)",
+          [p.get("id") for p in nav_pages(parse_nav(r["nav_before"]))] == ["e3", "e1"], r["nav_before"])
     check("a shell ending by itself (e5) leaves the other terminals (e1, e3) running, e1's shell alive",
           r["running_after_e5"] == [["e1", "e3"]] and r["alive_before"], (r["running_after_e5"], r["proc"]))
     check("closing e1 stops it and selects the next row, e3's (e4), leaving the other terminal e3 running (D41, Q27)",
@@ -4343,7 +4347,9 @@ def shell_end_run(label, shell, pidfile=None, fifo=None):
         # Read by the dead-text check: no terminal is focused now, so
         # nothing must answer.
         st.send("screen")
-        t = st.send("bar", {"type": "navigate", "input": "hello"})
+        # Text still refused as not an address (D215 makes "hello" a search,
+        # which would make a row and shift the ids this run counts on).
+        t = st.send("bar", {"type": "navigate", "input": TYPED_NOT_AN_ADDRESS})
         wait_for(before, lambda e: e["event"] == "error-page" and e["detail"]["entry"] == "",
                  "the error page in the empty view", after=t)
         # No terminal must be made automatically after the end: the second
@@ -4949,9 +4955,11 @@ def scenario_navigator_writes():
         watch_on(first_select, 3.5)
         watch_on(clicked["left"], 1.6)
         # Each structural action, then 1 s: the checks read the file's
-        # state 0.9 s after each.
-        for message in [{"type": "move-out", "page": "e3", "to": 1},  # e2 = e1, then e7 = e3 (was an unpair of e2)
-                        {"type": "move", "row": "e6", "to": 0},
+        # state 0.9 s after each. New rows go at the top (D217), so the rows
+        # are e6, e2 here: e3 moves out to place 2, right after e2, and e2
+        # (not the top row any more) moves to the top.
+        for message in [{"type": "move-out", "page": "e3", "to": 2},  # e6, e2 = e1, e7 = e3 (was an unpair of e2)
+                        {"type": "move", "row": "e2", "to": 0},     # e2, e6, e7
                         {"type": "close", "page": "e5"}]:          # e6 goes
             done = handled(st, "pane", message)
             if not done:
@@ -5016,11 +5024,12 @@ def scenario_navigator_writes():
           at_unpair and sorted(at_unpair))
     # The claim, structural part: each action rewrites the file, which then
     # holds the version the browser writes, with the rows as they now are.
+    # New rows at the top (D217): e6 (the last made) is first.
     for label, t, want in [
-        ("moving e3 into e2 at place 1 (the right)", t_pair, [("e2", ["e1", "e3"]), ("e6", ["e5"])]),
+        ("moving e3 into e2 at place 1 (the right)", t_pair, [("e6", ["e5"]), ("e2", ["e1", "e3"])]),
         ("moving e3 out of e2 into a new row right after it", t_unpair,
-         [("e2", ["e1"]), ("e7", ["e3"]), ("e6", ["e5"])]),
-        ("moving e6 to the top", t_move, [("e6", ["e5"]), ("e2", ["e1"]), ("e7", ["e3"])]),
+         [("e6", ["e5"]), ("e2", ["e1"]), ("e7", ["e3"])]),
+        ("moving e2 to the top", t_move, [("e2", ["e1"]), ("e6", ["e5"]), ("e7", ["e3"])]),
         ("closing e5 (its row goes)", t_close, [("e2", ["e1"]), ("e7", ["e3"])]),
     ]:
         n = changes(t, t + 0.9) if ok else None
@@ -5471,6 +5480,13 @@ def scenario_notices():
 # M5 T9 (D141): the sentences the error page gives, as ui.md's Refused
 # gives them (the bar's notices' before T9).
 NOT_AN_ADDRESS_SENTENCE = "Not an address. Type a web address, such as example.com"
+# Typed text the address field still refuses as not an address. Since
+# D215 a word such as "hello" (no dot, no scheme) is a Brave search, so a
+# scenario that needs the refusal types this instead: it keeps its known
+# scheme (D215: anything with a scheme stays an address), and the space
+# makes it no URL (ui.md, `stays_address`; its unit test refuses
+# "HTTP://a b" the same way).
+TYPED_NOT_AN_ADDRESS = "http://a b"
 PLAIN_HTTP_REFUSED = "Refused: plain HTTP is only allowed on your local network"
 T9_PAGE = "http://localhost:8080/bright"
 # A point in the content area clear of the error page's text (window
@@ -5526,12 +5542,13 @@ def scenario_refusal_pages():
     A navigator with one row, e2 (e1, /bright):
 
     1. With nothing selected (the empty view, D54, which shows the
-       launcher), "hello" (not an address): the error page fills the
+       launcher), TYPED_NOT_AN_ADDRESS (not an address; "hello" is a
+       search since D215): the error page fills the
        content area, over the launcher; no row is made; Back leaves it,
        to the empty view, its launcher drawn again. The launcher's ground
        is the error page's grey, so the screen is read at the middle of
        its Terminal card's dark face.
-    2. e2 selected, e1 showing /bright, then in turn: "hello", a typed
+    2. e2 selected, e1 showing /bright, then in turn: TYPED_NOT_AN_ADDRESS, a typed
        `javascript:` URL, a public `http://` address, and (round 2) text
        holding a right-to-left override (U+202E), which the field and the
        page show escaped (%E2%80%AE). Each: the error
@@ -5550,7 +5567,8 @@ def scenario_refusal_pages():
     reset_server_log()
     data = WORK / f"t9-refusals-{time.time_ns()}"
     write_rows(data, [("e2", ("e1", T9_PAGE, "page"), None)])
-    cases = [("a typed non-address", "hello", "hello", "This isn't an address", NOT_AN_ADDRESS_SENTENCE),
+    cases = [("a typed non-address", TYPED_NOT_AN_ADDRESS, TYPED_NOT_AN_ADDRESS, "This isn't an address",
+              NOT_AN_ADDRESS_SENTENCE),
              ("a typed javascript: URL", "javascript:alert(1)", "javascript:alert(1)", "This address was refused",
               SCRIPT_REFUSED),
              ("a typed public http:// address", "http://public.test/", "http://public.test/",
@@ -5562,7 +5580,7 @@ def scenario_refusal_pages():
               "This isn't an address", NOT_AN_ADDRESS_SENTENCE)]
     # e1's pill over each one's error page (M6 T27): the host, or with
     # none the address as the error page shows it.
-    pill_titles = {"a typed non-address": "hello", "a typed javascript: URL": "javascript:alert(1)",
+    pill_titles = {"a typed non-address": TYPED_NOT_AN_ADDRESS, "a typed javascript: URL": "javascript:alert(1)",
                    "a typed public http:// address": "public.test",
                    "typed text with a right-to-left override": "abc%E2%80%AEdef.moc"}
     seen = {"cases": {}}
@@ -5594,7 +5612,7 @@ def scenario_refusal_pages():
             return shows(lambda: window_pixels(wid, [face]), ok, what) if face else None
 
         seen["launcher"] = at_face(lambda v: v == [screen_bg], "the empty view's launcher drawn (its Terminal card)")
-        r = refusal_run(st, "", "hello", "the empty view")
+        r = refusal_run(st, "", TYPED_NOT_AN_ADDRESS, "the empty view")
         seen["empty"] = {"t": r[0], "shown": r[1], "read": r[2], "held": r[3]}
         seen["empty"]["drawn"] = on_screen(lambda v: v == [error_bg], "the empty view's error page drawn")
         seen["empty"]["covered"] = at_face(lambda v: v is not None and v != [screen_bg],
@@ -5640,7 +5658,7 @@ def scenario_refusal_pages():
     em = seen.get("empty", {})
     sh, gone = em.get("shown"), em.get("gone")
     check(f"{label}, empty view: a typed non-address shows the error page in the empty view (its own place)",
-          bool(sh) and sh["detail"]["heading"] == "This isn't an address" and sh["detail"]["address"] == "hello"
+          bool(sh) and sh["detail"]["heading"] == "This isn't an address" and sh["detail"]["address"] == TYPED_NOT_AN_ADDRESS
           and sh["detail"]["reason"] == NOT_AN_ADDRESS_SENTENCE, sh and sh["detail"])
     arr = between(sh and sh["t"], gone and gone["t"], lambda e: e["event"] == "arrange")
     check(f"{label}, empty view: it is placed in the content area, and no row is selected or made",
@@ -5649,12 +5667,12 @@ def scenario_refusal_pages():
           arr[-1:] and arr[-1]["detail"])
     read = em.get("read")
     check(f"{label}, empty view: the page says what was refused and why (its text)",
-          bool(read) and all(x in read["detail"]["text"] for x in ("This isn't an address", "hello",
+          bool(read) and all(x in read["detail"]["text"] for x in ("This isn't an address", TYPED_NOT_AN_ADDRESS,
                                                                      NOT_AN_ADDRESS_SENTENCE)),
           read and read["detail"])
     held = between(sh and sh["t"], gone and gone["t"], lambda e: e["event"] == "address")
     check(f"{label}, empty view: the field holds the typed text throughout, with no notice",
-          bool(held) and all(field_holds("hello")(e) for e in held), [e["detail"] for e in held])
+          bool(held) and all(field_holds(TYPED_NOT_AN_ADDRESS)(e) for e in held), [e["detail"] for e in held])
     check(f"{label}, empty view: control: before the refusal the empty view's launcher is drawn (its Terminal card's "
           "dark face)", seen.get("launcher") == [screen_bg], (seen.get("face"), seen.get("launcher")))
     check(f"{label}, empty view: on screen, the error page is drawn over the launcher, and gone after Back, the "
@@ -5711,11 +5729,11 @@ def scenario_refusal_pages():
               bool(back) and back[0][:2] == ("bright", "localhost"), back[:1])
     check(f"{label}: control: e1's view was built once, at its row's selection", len(first_open) == 1,
           [e["detail"] for e in first_open])
-    refused = [a for _, _, a, _, _ in cases] + ["hello", "\u202e"]
+    refused = [a for _, _, a, _, _ in cases] + ["\u202e"]
     nav = read_nav(data)
     check(f"{label}: the file holds e2 (e1, {T9_PAGE}) at the end, and no refused address ever",
           nav is not None and [(p.get("id"), p.get("url")) for p in nav_pages(nav)] == [("e1", T9_PAGE)]
-          and not any(a in (data / "navigator.toml").read_text() for a in refused if a != "hello"),
+          and not any(a in (data / "navigator.toml").read_text() for a in refused),
           nav)
     in_field = [e["detail"]["notice"] for e in ev if e["event"] == "address" and e["detail"]["notice"]]
     check(f"{label}: no notice is given for any of them (they are error pages)", in_field == [], in_field)
@@ -10378,13 +10396,18 @@ def scenario_outside_drops():
               "file 1, then a new row of its own for file 2, then one for file 3, each alone; seven rows in all",
               len(prow) == 7 and prow[0] == (row, "T4 many 1", None) and prow[1][1:] == ("T4 many 2", None)
               and prow[2][1:] == ("T4 many 3", None) and len({r[0] for r in prow}) == 7, prow)
-        firsts = [saved_page(r, 0) or {} for r in saved_rows[:3] if isinstance(r, dict)]
-        check("T4: three files dropped at once: navigator.toml records the three rows at the top, in order, each a "
+        # The later launchers are each New's, made at the top (D217), so in
+        # the final file the three rows are together from the launcher's
+        # row on, not at the top.
+        at = next((i for i, r in enumerate(saved_rows) if isinstance(r, dict) and r.get("id") == row), None)
+        three = saved_rows[at:at + 3] if at is not None else []
+        firsts = [saved_page(r, 0) or {} for r in three if isinstance(r, dict)]
+        check("T4: three files dropped at once: navigator.toml records the three rows together, in order, each a "
               "single web page of its file's file:// URL, the first the launcher's row and entry",
               len(firsts) == 3 and [p.get("url") for p in firsts] == many_urls
-              and all(p.get("kind") == "page" for p in firsts) and saved_rows[0].get("id") == row
-              and firsts[0].get("id") == entry and all(saved_page(r, 1) is None for r in saved_rows[:3]),
-              saved_rows[:3])
+              and all(p.get("kind") == "page" for p in firsts)
+              and firsts[0].get("id") == entry and all(saved_page(r, 1) is None for r in three),
+              three or saved_rows)
     for name, url in (("link", "http://localhost:8080/bright"), ("address", "http://localhost:8080/red")):
         if name not in launchers:
             continue
@@ -21550,7 +21573,8 @@ def scenario_home():
        its place (row e2, selected, e1 focused and shown alone); the pane
        shows e1 as New's launcher ("New", "Launcher"); Home is greyed
        there, and the bar's `home` sent again changes nothing. An address
-       refused there ("hello") shows the error page over the launcher's
+       refused there (TYPED_NOT_AN_ADDRESS; "hello" is a search since
+       D215) shows the error page over the launcher's
        slot: Home is enabled on it (it isn't home), and a click clears the
        error page back to the launcher (error-page-gone, the bar told the
        launcher), ending and making nothing. An address typed with no
@@ -21616,10 +21640,10 @@ def scenario_home():
         seen["t_again"] = t = time.time()
         if handled(st, "bar", {"type": "home"}):
             watch_on(t, 1.0)  # the subject: nothing is stopped or made in that span
-        seen["t_refuse"] = t = st.send("bar", {"type": "navigate", "input": "hello"})
+        seen["t_refuse"] = t = st.send("bar", {"type": "navigate", "input": TYPED_NOT_AN_ADDRESS})
         shown = logged(lambda e: e["event"] == "error-page" and e["detail"]["entry"] == "e1",
                        "the error page over the launcher's slot", after=t)
-        held = shown and logged(lambda e: e["event"] == "address" and e["detail"]["url"] == "hello",
+        held = shown and logged(lambda e: e["event"] == "address" and e["detail"]["url"] == TYPED_NOT_AN_ADDRESS,
                                 "the bar told the error page", after=shown["t"])
         if not (held and bar_ran(held)):
             return
@@ -25230,12 +25254,14 @@ def failed_page(st, url, what):
 
 
 def refused_over(st, what):
-    """Types "hello" (not an address) over e1 and waits for its refusal's
-    error page and the bar to have run the state holding it; returns the
-    error-page event, or None."""
-    t = st.send("bar", {"type": "navigate", "input": "hello"})
-    shown = logged(is_error_page("e1", "hello"), f"the refusal's error page ({what})", after=t)
-    held = shown and logged(field_holds("hello"), f"the bar to hold hello ({what})", after=shown["t"])
+    """Types TYPED_NOT_AN_ADDRESS (not an address; "hello" is a search
+    since D215) over e1 and waits for its refusal's error page and the bar
+    to have run the state holding it; returns the error-page event, or
+    None."""
+    t = st.send("bar", {"type": "navigate", "input": TYPED_NOT_AN_ADDRESS})
+    shown = logged(is_error_page("e1", TYPED_NOT_AN_ADDRESS), f"the refusal's error page ({what})", after=t)
+    held = shown and logged(field_holds(TYPED_NOT_AN_ADDRESS), f"the bar to hold the typed text ({what})",
+                            after=shown["t"])
     return shown if held and bar_ran(held) else None
 
 
@@ -25247,19 +25273,20 @@ def scenario_error_page_back():
 
     1. A refused address over a failed new row: nothing selected, an
        address whose connection is refused makes e1 in a new row, and its
-       load fails; then "hello" typed over its error page. The address
+       load fails; then TYPED_NOT_AN_ADDRESS typed over its error page. The address
        was typed over the empty view's launcher (D54, the Human's ruling
        of 2026-11-24), so it goes as 2 does: Back is not greyed, and goes
        back to a launcher, e1 in its row (its launcher view opened, the
        bar in the launcher's state, the file holds e1 as a launcher).
     2. A refused address over a failed page from the launcher: New's
-       launcher e1, the address typed there fails, then "hello" over it.
+       launcher e1, the address typed there fails, then TYPED_NOT_AN_ADDRESS
+       over it.
        Back is not greyed, and goes back to the launcher (e1's launcher view
        opened again, the bar in the launcher's state, the file holds e1 as a
        launcher); e1's pill goes from the error page's straight to the
        launcher's (M6 T27).
     3. A trust flip over a failed page from the launcher: as 2, but the
-       switch flipped instead of "hello": the page's view is rebuilt and
+       switch flipped instead of the typed text: the page's view is rebuilt and
        its load fails again (a new error page). Back is still not greyed,
        and goes back to the launcher.
 
@@ -28197,7 +28224,8 @@ def scenario_history():
     def run3(st):
         if not bar_ready():
             return
-        f = flip(st, True)
+        # Run 2 quit trusted, so this launch is trusted already (D227).
+        f = trust_now(st, True)
         sel = f and handled(st, "pane", {"type": "select", "row": "e2"})
         if not (sel and finished(f"{b}/hist?n=c", sel["t"])):
             return
