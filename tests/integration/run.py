@@ -32536,7 +32536,8 @@ def scenario_address_suggest():
     opens that file, its stored address, not the visible text (which has
     lost the scheme). A search row asks for Brave Search. Down then Return
     on text too long to be an address, typed over an open list, is
-    refused with its notice."""
+    refused with its notice. Down and Return pressed at once after a
+    favorite's prefix open the row Down moved to."""
     reset_server_log()
     data = WORK / f"address-suggest-{time.time_ns()}"
     data.mkdir(parents=True, exist_ok=True)
@@ -32669,6 +32670,16 @@ def scenario_address_suggest():
                                      after=t)
         seen["over_refused"] = logged(lambda e: e["event"] == "error-page", "the long text refused", after=t)
         seen["over_t"] = t
+        # A prefix of the saved favorites, then Down and Return at once,
+        # in one key sequence with no delay: Down goes to Rust before its
+        # answer for the last character, Rust takes that `suggest` first,
+        # so the move lands on the new list and Return opens the row.
+        click_field(wid)
+        t = time.time()
+        quick = [{":": "colon", "/": "slash"}.get(c, c) for c in "localhost:8080/sugge"]
+        xdo("key", "--delay", "0", *quick, "Down", "Return")  # --delay 0: the keys before Rust's answer
+        seen["quick_t"] = t
+        seen["quick"] = logged(lambda e: e["event"] == "suggest-open", "the quick Down's row opened", after=t)
 
     MAX_URL = 8 * 1024  # ui::MAX_URL
     at_bound = "two words " + "a" * (MAX_URL - len("two words "))
@@ -32723,10 +32734,15 @@ def scenario_address_suggest():
     check("address-suggest: control: one byte more closes the list",
           bool(seen.get("over_closed")), seen.get("over_closed"))
     refused = (seen.get("over_refused") or {}).get("detail") or {}
-    opened = [e["detail"] for e in ev if e["event"] == "suggest-open" and e["t"] >= seen.get("over_t", float("inf"))]
+    opened = [e["detail"] for e in ev if e["event"] == "suggest-open"
+              and seen.get("over_t", float("inf")) <= e["t"] < seen.get("quick_t", float("inf"))]
     check("address-suggest: Down then Return on the long text is Return on it: refused, with its notice",
           str(refused.get("reason", "")).startswith("Not an address") and opened == [],
           {"refused": {k: (v[:60] if isinstance(v, str) else v) for k, v in refused.items()}, "suggest-open": opened})
+    quick = (seen.get("quick") or {}).get("detail") or {}
+    check("address-suggest: Down at once after a favorite's prefix, then Return, opens the row it moved to",
+          quick.get("url") in ("http://localhost:8080/suggest-alpha", "http://localhost:8080/suggest-beta")
+          and quick.get("search") is False, quick)
 
 
 SCENARIOS = {

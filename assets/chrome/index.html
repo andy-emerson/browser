@@ -318,8 +318,13 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   // completed row's stored address (`suggest-accept`), not the visible
   // text, which has lost the scheme. A blur or an
   // empty field sends nothing when nothing was typed: the list exists only
-  // while typing. Nothing is fetched while typing.
+  // while typing. Nothing is fetched while typing. `suggestWaiting` is
+  // set from each typed query until Rust answers it: ↑↓ go to Rust then
+  // too, since Rust takes the query before the move, so a quick ↓ moves
+  // on the new list; Return after them names the typed text, and Rust
+  // opens the moved row of that text's list or else the text itself.
   let suggestTyped = "";
+  let suggestWaiting = false;
   let suggestOpen = false;
   let suggestMoved = false;
   let suggestDismissed = null;
@@ -329,6 +334,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 
   function closeSuggest() {
     suggestOpen = false;
+    suggestWaiting = false;
     suggestMoved = false;
     suggestSuffix = "";
     if (input.selectionStart === suggestTyped.length && input.value.length > suggestTyped.length
@@ -353,8 +359,10 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 
   function applySuggest(info) {
     if (!info || info.query !== suggestTyped) return;
+    suggestWaiting = false;
     suggestOpen = !!info.open;
-    suggestMoved = !!info.moved;
+    // An answer sent before a quick ↓ reached Rust does not undo it.
+    suggestMoved = suggestMoved || !!info.moved;
     suggestSuffix = "";
     if (suggestDismissed === suggestTyped) return;
     const suffix = info.suffix || "";
@@ -560,16 +568,12 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     if (suggestDismissed !== suggestTyped) suggestDismissed = null;
     suggestMoved = false;
     suggestSuffix = "";
-    // The list shown is the last query's until Rust answers this one, and
-    // it may answer by closing it (text too long to be an address), so ↑↓
-    // and Return don't use it: Return opens the typed text, never a row of
-    // a list Rust has closed.
-    suggestOpen = false;
     if (!suggestTyped) {
       endSuggest();
       return;
     }
     suggestLive = true;
+    suggestWaiting = true;
     send({ type: "suggest", input: suggestTyped });
   });
   input.addEventListener("keydown", (e) => {
@@ -585,7 +589,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
       suggestApplying = false;
       return;
     }
-    if ((e.key === "ArrowDown" || e.key === "ArrowUp") && suggestOpen) {
+    if ((e.key === "ArrowDown" || e.key === "ArrowUp") && (suggestOpen || suggestWaiting)) {
       e.preventDefault();
       suggestMoved = true;
       send({ type: "suggest-move", by: e.key === "ArrowDown" ? 1 : -1 });
@@ -593,7 +597,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     }
     if (e.key === "Enter") {
       e.preventDefault();
-      if (suggestMoved) send({ type: "suggest-open" });
+      if (suggestMoved) send({ type: "suggest-open", input: suggestTyped });
       else if (suggestOpen && suggestSuffix && input.value === suggestTyped + suggestSuffix) {
         send({ type: "suggest-accept", input: input.value });
       } else {

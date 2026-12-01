@@ -1396,7 +1396,7 @@ impl Browser {
             ChromeMessage::Navigate { input } => self.navigate_typed(&input),
             ChromeMessage::Suggest { input } => self.suggest_typed(&input),
             ChromeMessage::SuggestMove { by } => self.suggest_move(by),
-            ChromeMessage::SuggestOpen {} => self.open_moved_suggestion(),
+            ChromeMessage::SuggestOpen { input } => self.open_chosen_suggestion(&input),
             ChromeMessage::SuggestAccept { input } => self.accept_completion(&input),
             ChromeMessage::Back {} => self.act(ui::Command::Back),
             ChromeMessage::Forward {} => self.act(ui::Command::Forward),
@@ -1566,9 +1566,11 @@ empty field, when nothing was typed closes the list in the page and
 sends no message: a click on a bar button blurs the field inside the
 bar's view, which Rust does not hear as the window losing the keyboard.
 The list exists only while typing. ↑↓ moves the highlight
-(`suggest_move`). Return opens
-the row the arrows moved to (`open_moved_suggestion`); a page loads as
-an address only (`address_only`, through `navigate_user` with search
+(`suggest_move`). Return after them opens
+the row the arrows moved to, when the list is for the typed text the
+bar sends with it (`open_chosen_suggestion`); otherwise, with no row
+moved or the list closed, it is Return on that text, as `navigate`. A
+page loads as an address only (`address_only`, through `navigate_user` with search
 false) and the search row loads Brave (`user_address`). Return on the
 field's inline completion opens the completed row the same way
 (`accept_completion`), by its stored address, scheme and all, never the
@@ -1613,9 +1615,11 @@ impl Browser {
         }
     }
 
-    fn open_moved_suggestion(&mut self) {
-        let Some(row) = self.ui.moved_suggestion() else { return };
-        self.open_suggestion(row);
+    fn open_chosen_suggestion(&mut self, input: &str) {
+        match self.ui.chosen_suggestion(input) {
+            Some(row) => self.open_suggestion(row),
+            None => self.navigate_typed(input),
+        }
     }
 
     fn accept_completion(&mut self, input: &str) {

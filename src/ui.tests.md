@@ -3085,6 +3085,11 @@ fn text_with_a_space_or_no_dot_and_no_scheme_is_a_search() {
         ("  what is 2+2?  ", "what is 2+2?", "what%20is%202%2B2%3F"),
         ("café", "café", "caf%C3%A9"),
         ("東京", "東京", "%E6%9D%B1%E4%BA%AC"),
+        ("nas:8080", "nas:8080", "nas%3A8080"),
+        ("chapter:12", "chapter:12", "chapter%3A12"),
+        ("john:316", "john:316", "john%3A316"),
+        ("error:404", "error:404", "error%3A404"),
+        ("price:100/month", "price:100/month", "price%3A100%2Fmonth"),
     ];
     for (input, trimmed, query) in searches {
         assert_eq!(search_or_address(input), Typed::Search(trimmed.into()), "{input}");
@@ -3168,16 +3173,17 @@ and `user:pass@nas:8080` have no dot and no space, and a user name alone
 (`bob@nas`) carries credentials too. Each is refused for its credentials,
 and no Brave URL is made from it. `@name`, with nothing before the `@`,
 carries none and is still a search. A single name typed with a port
-(`nas:8080`) is an intranet address, as `looks_like_host` has it, and
-`localhost:8080` stays one. A word, a colon and a word (`foo:bar`) has a
-scheme's form, so it stays an address, which the policy lets through as
-any typed scheme it doesn't refuse (WebKit then opens it or not). This
-fails if typed credentials or a name with a port are searched again (the
-second review of W2 task 5).
+(`nas:8080`) has no dot and no scheme, so it is a search (D215), as in
+the test above; `localhost:8080` stays an address. A word, a colon and a
+word (`foo:bar`) has a scheme's form, so it stays an address, which the
+policy lets through as any typed scheme it doesn't refuse (WebKit then
+opens it or not). This fails if typed credentials are searched again
+(the second review of W2 task 5), or a name with a port becomes an
+address.
 
 ```rust
 #[test]
-fn typed_credentials_and_a_name_with_a_port_are_addresses() {
+fn typed_credentials_are_addresses_and_a_name_with_a_port_is_a_search() {
     for input in ["user:pass@host", "user:pass@nas:8080", "  user:pass@host  ", "bob@nas", "a@b:c@host"] {
         assert_eq!(search_or_address(input), Typed::Address(input.trim().into()), "{input}");
         assert_eq!(
@@ -3188,14 +3194,12 @@ fn typed_credentials_and_a_name_with_a_port_are_addresses() {
     }
     assert_eq!(search_or_address("@name"), Typed::Search("@name".into()));
     assert_eq!(user_address("@name", false).as_deref(), Ok("https://search.brave.com/search?q=%40name"));
-    for (input, opens) in [
-        ("nas:8080", "http://nas:8080/"),
-        ("nas:8080/admin", "http://nas:8080/admin"),
-        ("localhost:8080", "http://localhost:8080/"),
-    ] {
-        assert_eq!(search_or_address(input), Typed::Address(input.into()), "{input}");
-        assert_eq!(user_address(input, false).as_deref(), Ok(opens), "{input}");
+    for input in ["nas:8080", "nas:8080/admin"] {
+        assert_eq!(search_or_address(input), Typed::Search(input.into()), "{input}");
     }
+    assert_eq!(search_or_address("localhost:8080"), Typed::Address("localhost:8080".into()));
+    assert_eq!(user_address("localhost:8080", false).as_deref(), Ok("http://localhost:8080/"));
+    assert_eq!(user_address("http://nas:8080", false).as_deref(), Ok("http://nas:8080/"), "with its scheme, an address");
     assert_eq!(search_or_address("nas:8080 admin"), Typed::Search("nas:8080 admin".into()), "a space still searches");
     assert_eq!(search_or_address("foo:bar"), Typed::Address("foo:bar".into()));
     assert_eq!(user_address("foo:bar", false).as_deref(), Ok("foo:bar"));
@@ -3214,8 +3218,8 @@ fn a_drop_a_favorite_and_a_history_item_stay_addresses() {
         assert_eq!(address_only(input, false), Err(Refused::NotAnAddress), "{input}");
     }
     assert_eq!(address_only("nas:8080", false).as_deref(), Ok("http://nas:8080/"));
-    assert!(user_address("example", false).is_ok(), "the field searches what a drop refuses");
-    for input in ["example.com", "  example.com  ", "localhost", "localhost:8080", "nas:8080", "127.0.0.1", "[::1]:3000", "about:blank", "http://x"] {
+    assert_ne!(user_address("nas:8080", false).as_deref(), address_only("nas:8080", false).as_deref());
+    for input in ["example.com", "  example.com  ", "localhost", "localhost:8080", "127.0.0.1", "[::1]:3000", "about:blank", "http://x"] {
         assert_eq!(address_only(input, false), user_address(input, false), "{input}");
         assert!(address_only(input, false).is_ok(), "{input}");
     }
@@ -3469,6 +3473,44 @@ fn the_suggestion_list_sits_under_the_field_and_moves() {
     assert!(ui.close_panels());
     assert!(!ui.suggest_open());
     assert_eq!(ui.suggest_at(3), None);
+}
+```
+
+Return after ↑↓ (`suggest-open`) opens the moved row only when the list
+is for the typed text it names (`chosen_suggestion`). The bar sends a
+quick ↓ before Rust has answered its last `suggest`, and Rust takes the
+`suggest` first, so the move lands on the new list and its row opens.
+With no row moved, with the list closed (text past `MAX_URL`), or with a
+list for other text, there is no row, and main makes it Return on the
+typed text, as `navigate`: a stale row is never opened and the text is
+never dropped. This fails if `suggest-open` opens the moved row of any
+list, or opens nothing when there is none.
+
+```rust
+#[test]
+fn return_after_the_arrows_opens_the_moved_row_of_the_typed_texts_list() {
+    let history = history_of(&[("https://example.com/a", "", 1), ("https://example.com/b", "", 2)]);
+    let mut ui = Ui::new(Navigator::new(), String::new());
+    // A quick ↓: `suggest` for the new text, then the move, then Return.
+    ui.type_suggest("exam", &history);
+    ui.type_suggest("examp", &history);
+    assert!(ui.move_suggest(1));
+    let row = ui.chosen_suggestion("examp").expect("the moved row of the new list");
+    assert_eq!(Some(row), ui.suggest_at(1));
+    assert_eq!(ui.chosen_suggestion("exam"), None, "another text's list is not opened");
+    // Typed again with no move: Return on the text.
+    ui.type_suggest("exampl", &history);
+    assert_eq!(ui.chosen_suggestion("exampl"), None, "no row moved");
+    // Closed by text too long to be an address, then ↓ and Return.
+    assert!(ui.move_suggest(1));
+    let over = "a".repeat(MAX_URL + 1);
+    let Some(ChromeMessage::Suggest { input }) = parse(&format!(r#"{{"type":"suggest","input":"{over}"}}"#)) else {
+        panic!("kept")
+    };
+    ui.type_suggest(&input, &history);
+    assert!(!ui.move_suggest(1));
+    assert_eq!(ui.chosen_suggestion(&over), None, "the list closed: Return on the text");
+    assert_eq!(ui.chosen_suggestion(""), None);
 }
 ```
 
@@ -4397,7 +4439,8 @@ read as an empty one past it, including when the message itself is
 within the message limit, so the list held for shorter text closes
 rather than stays for ↑↓ and Return to open (the review of W2 task 5).
 An empty string is kept, so the list can close. A move is only
-one row up or down. Opening the chosen row names nothing. Accepting the
+one row up or down. Opening the chosen row names the typed text.
+Accepting the
 inline completion names the field's text. The list's own
 `pick` is not a bar message, and a place past the eight rows is dropped.
 This fails if `suggest` is bounded like `navigate` (which is not), not
@@ -4428,6 +4471,7 @@ fn suggest_text_is_a_bounded_string() {
     assert!(!ui.suggest_open());
     assert!(!ui.move_suggest(1), "no old row to move to");
     assert_eq!(ui.moved_suggestion(), None, "nor to open");
+    assert_eq!(ui.chosen_suggestion(&over), None, "Return after ↓ is Return on the typed text");
     assert!(ui.suggest_field().is_none(), "the bar is told the list is closed");
     for raw in [
         r#"{"type":"suggest"}"#,
@@ -4438,7 +4482,9 @@ fn suggest_text_is_a_bounded_string() {
         r#"{"type":"suggest-move","by":2}"#,
         r#"{"type":"suggest-move","by":-2}"#,
         r#"{"type":"suggest-move","by":"1"}"#,
-        r#"{"type":"suggest-open","input":"a"}"#,
+        r#"{"type":"suggest-open"}"#,
+        r#"{"type":"suggest-open","input":1}"#,
+        r#"{"type":"suggest-open","input":"a","url":"file:///"}"#,
         r#"{"type":"suggest-accept"}"#,
         r#"{"type":"suggest-accept","input":1}"#,
         r#"{"type":"suggest-accept","input":"a","url":"file:///"}"#,
@@ -4448,7 +4494,7 @@ fn suggest_text_is_a_bounded_string() {
     }
     assert_eq!(parse(r#"{"type":"suggest-move","by":1}"#), Some(ChromeMessage::SuggestMove { by: 1 }));
     assert_eq!(parse(r#"{"type":"suggest-move","by":-1}"#), Some(ChromeMessage::SuggestMove { by: -1 }));
-    assert_eq!(parse(r#"{"type":"suggest-open"}"#), Some(ChromeMessage::SuggestOpen {}));
+    assert_eq!(parse(r#"{"type":"suggest-open","input":"ex"}"#), Some(ChromeMessage::SuggestOpen { input: "ex".into() }));
     assert_eq!(
         parse(r#"{"type":"suggest-accept","input":"example.com/a"}"#),
         Some(ChromeMessage::SuggestAccept { input: "example.com/a".into() })

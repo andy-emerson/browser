@@ -2751,8 +2751,15 @@ change of the text is `suggest`, with that text as `input`, a string no
 longer than `MAX_URL` (an empty one closes the list; a longer one is read
 as an empty one, below). The arrow keys
 stay in the field and move the highlighted row (`suggest-move`, `by`
-only `1` or `-1`). Return on a row the arrows have moved to is
-`suggest-open`, which names nothing: Rust already holds the row. Return
+only `1` or `-1`); the bar sends them while its list is open and while
+a query it sent is unanswered, since Rust takes each `suggest` before
+the move after it, so a quick ↓ moves on the new list. Return after the
+arrows is `suggest-open`, with the typed text (without the completion)
+as `input`: Rust opens the row the arrows moved to only when its list is
+for that text (`Ui::chosen_suggestion`). With no row moved, or the list
+closed (text too long to be an address), it is Return on the typed
+text, as `navigate`, so a stale row is never opened and the text is
+never dropped. Return
 while the field shows the inline completion it was sent is
 `suggest-accept`, with the field's whole text as `input`: Rust opens the
 completed row's stored address, as Safari and Chrome do, rather than
@@ -2785,7 +2792,7 @@ pub enum ChromeMessage {
     ToggleFavorite {},
     Suggest { input: String },
     SuggestMove { by: i64 },
-    SuggestOpen {},
+    SuggestOpen { input: String },
     SuggestAccept { input: String },
 }
 ```
@@ -3065,7 +3072,8 @@ bounds the URL it makes (`MAX_URL`) and answers blank or oversized text
 with its notice. The suggestion list's text (D216) is bounded here, as
 the string the field sends: longer than `MAX_URL` is read as an empty
 one, so the list held for the shorter text before it closes and the bar
-is told so (an ↑↓ and Return after it then has no row to open), and an
+is told so (an ↑↓ and Return after it then has no row to open, and
+Return is on the typed text), and an
 empty one is kept so the list can close. `suggest-move` is only a step
 of one row up or down.
 
@@ -3936,9 +3944,9 @@ pub fn refuses_folder(url: &str, loads_folders: bool) -> bool {
 
 `search_or_address` is what the address field does with typed text (D215).
 Text with a space, or with no dot and no scheme, is a search. `localhost`,
-an IP address and anything with a scheme stay addresses, as do, without
-a space, a single name with a port and text carrying credentials, and so
-does text that is empty after trimming. The strings are the text with surrounding
+an IP address and anything with a scheme stay addresses, as does, without
+a space, text carrying credentials, and so does text that is empty after
+trimming. The strings are the text with surrounding
 whitespace removed. Brave Search is the only engine, and there is no
 setting for another.
 
@@ -3976,13 +3984,15 @@ a space stays an address, and is refused as one, as before. A host the URL parse
 address was typed in brackets. An IPv4 address has to be four numbers as
 typed (`looks_like_host`), the same line `normalize_input` draws. The name
 `localhost`, with or without a port, is a loopback name
-(`viewer::is_loopback`). Text with no space also stays an address when
-it is a name `looks_like_host` accepts, which adds a single name typed
-with a port (`nas:8080`, an intranet address), or when it carries
-credentials (`user:pass@host`, or a user name alone, `bob@nas`): such
-text is an address the request policy refuses (D20), and is never sent
-to the search engine. An `@` with nothing before it (`@name`) carries
-none, and is still searched. A word, a colon and a word with no space
+(`viewer::is_loopback`). Any other single name is a search, with a
+port or not: text with no dot and no scheme is a search (D215), so
+`nas:8080`, `chapter:12`, `john:316` and `error:404` are searched, and
+an intranet name is reached with its scheme (`http://nas:8080`). Text
+with no space still stays an address when it carries credentials
+(`user:pass@host`, or a user name alone, `bob@nas`): such text is an
+address the request policy refuses (D20), and is never sent to the
+search engine. An `@` with nothing before it (`@name`) carries none,
+and is still searched. A word, a colon and a word with no space
 (`foo:bar`) has the form of a scheme (`has_scheme`), so it is an
 address, as before.
 
@@ -4000,7 +4010,7 @@ fn stays_address(text: &str) -> bool {
     match host {
         Host::Ipv6(_) => true,
         Host::Ipv4(_) => looks_like_host(text, &host),
-        Host::Domain(_) => crate::viewer::is_loopback(&host) || (bare && looks_like_host(text, &host)),
+        Host::Domain(_) => crate::viewer::is_loopback(&host),
     }
 }
 
@@ -4536,6 +4546,15 @@ impl Ui {
     pub fn moved_suggestion(&self) -> Option<Suggestion> {
         let list = self.suggest.as_ref()?;
         list.moved.then(|| list.rows.get(list.highlight).cloned()).flatten()
+    }
+
+    // The row `suggest-open` opens (D216): the row ↑↓ moved to, when the
+    // list is for `typed`, the text the field holds. `None` is Return on
+    // the typed text: no row moved, the list closed, or it is another
+    // text's.
+    pub fn chosen_suggestion(&self, typed: &str) -> Option<Suggestion> {
+        self.suggest.as_ref().filter(|s| s.query == typed)?;
+        self.moved_suggestion()
     }
 
     pub fn suggest_at(&self, index: usize) -> Option<Suggestion> {
