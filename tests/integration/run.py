@@ -4168,9 +4168,9 @@ def scenario_terminal():
           r["pid"] is not None and r["alive_before"], (r["pid"], r["alive_before"]))
     check("close: control: the browser was still running when the shell was observed",
           r["browser_running"], r["browser_running"])
-    # New rows go at the top (D217): e3's row is above e1's.
-    check("close: control: before the close, the file held e3 and e1 (e5's ended shell removed it)",
-          [p.get("id") for p in nav_pages(parse_nav(r["nav_before"]))] == ["e3", "e1"], r["nav_before"])
+    check("close: control: before the close, the file held e1 and e3, e2 moved to the top (e5's ended shell "
+          "removed it)",
+          [p.get("id") for p in nav_pages(parse_nav(r["nav_before"]))] == ["e1", "e3"], r["nav_before"])
     check("a shell ending by itself (e5) leaves the other terminals (e1, e3) running, e1's shell alive",
           r["running_after_e5"] == [["e1", "e3"]] and r["alive_before"], (r["running_after_e5"], r["proc"]))
     check("closing e1 stops it and selects the next row, e3's (e4), leaving the other terminal e3 running (D41, Q27)",
@@ -4191,7 +4191,8 @@ def proc_state(pid):
 def close_terminal_run():
     """Three terminals in three rows (e1 in e2, e3 in e4, e5 in e6); e5's
     shell then ends by itself (exit typed into it) while e1's and e3's run;
-    row e2 is selected again; e1's shell prints its PID; then e1 is closed by
+    row e2 is selected again and moved to the top (new rows are made at the
+    top, D217, so it was last); e1's shell prints its PID; then e1 is closed by
     the pane's close, leaving e3 running. Returns what was observed."""
     data = WORK / f"close-{time.time_ns()}"
     seen = {"pid": None, "alive_before": False, "proc": [], "gone_after": False, "browser_running": False,
@@ -4201,8 +4202,9 @@ def close_terminal_run():
     def watch(st):
         # Each step once the one before has shown: e1's shell prints its PID
         # (read off its screen), two more terminals, e5's shell ends (exit
-        # typed into it, the focused one), row e2 is selected again, the
-        # file is read, then e1 is closed and its shell's end awaited.
+        # typed into it, the focused one), row e2 is selected again and
+        # moved to the top, the file is read, then e1 is closed and its
+        # shell's end awaited.
         if not new_terminal(st):
             return
         st.send("type", "printf 'SH%s=%s;RDY%s\\n' -PID $$ X\r")
@@ -4219,7 +4221,13 @@ def close_terminal_run():
             return
         t = st.send("pane", {"type": "select", "row": "e2"})
         wait_for(before, lambda e: e["event"] == "arrange" and e["detail"]["selected"] == "e2", "row e2 selected", after=t)
+        # New rows go at the top (D217), so e2 is last; it is moved to the
+        # top, so that closing e1 has a next row (e4) to select.
         f = data / "navigator.toml"
+        if not handled(st, "pane", {"type": "move", "row": "e2", "to": 0}):
+            return
+        wait_until(lambda: f.exists() and [p.get("id") for p in nav_pages(parse_nav(f.read_text()))] == ["e1", "e3"],
+                   "the file to hold row e2 at the top", files=[data])
         seen["nav_before"] = f.read_text() if f.exists() else ""
         state = proc_state(pid)
         seen["proc"].append(("before", state))
@@ -5482,11 +5490,11 @@ def scenario_notices():
 NOT_AN_ADDRESS_SENTENCE = "Not an address. Type a web address, such as example.com"
 # Typed text the address field still refuses as not an address. Since
 # D215 a word such as "hello" (no dot, no scheme) is a Brave search, so a
-# scenario that needs the refusal types this instead: it keeps its known
-# scheme (D215: anything with a scheme stays an address), and the space
-# makes it no URL (ui.md, `stays_address`; its unit test refuses
-# "HTTP://a b" the same way).
-TYPED_NOT_AN_ADDRESS = "http://a b"
+# scenario that needs the refusal types this instead. It has a scheme and
+# no space, so it stays an address (ui.md, `stays_address`) whatever the
+# rule for a scheme followed by a space, and the URL parser fails it for
+# its empty host, so `normalize_input` refuses it as not an address.
+TYPED_NOT_AN_ADDRESS = "http://"
 PLAIN_HTTP_REFUSED = "Refused: plain HTTP is only allowed on your local network"
 T9_PAGE = "http://localhost:8080/bright"
 # A point in the content area clear of the error page's text (window
@@ -5731,9 +5739,12 @@ def scenario_refusal_pages():
           [e["detail"] for e in first_open])
     refused = [a for _, _, a, _, _ in cases] + ["\u202e"]
     nav = read_nav(data)
+    saved = (data / "navigator.toml").read_text() if (data / "navigator.toml").exists() else ""
+    # TYPED_NOT_AN_ADDRESS ("http://") begins every http address, so it is
+    # looked for as a whole TOML string; the others, anywhere in the text.
     check(f"{label}: the file holds e2 (e1, {T9_PAGE}) at the end, and no refused address ever",
           nav is not None and [(p.get("id"), p.get("url")) for p in nav_pages(nav)] == [("e1", T9_PAGE)]
-          and not any(a in (data / "navigator.toml").read_text() for a in refused),
+          and not any((f'"{a}"' if a == TYPED_NOT_AN_ADDRESS else a) in saved for a in refused),
           nav)
     in_field = [e["detail"]["notice"] for e in ev if e["event"] == "address" and e["detail"]["notice"]]
     check(f"{label}: no notice is given for any of them (they are error pages)", in_field == [], in_field)
@@ -10397,17 +10408,21 @@ def scenario_outside_drops():
               len(prow) == 7 and prow[0] == (row, "T4 many 1", None) and prow[1][1:] == ("T4 many 2", None)
               and prow[2][1:] == ("T4 many 3", None) and len({r[0] for r in prow}) == 7, prow)
         # The later launchers are each New's, made at the top (D217), so in
-        # the final file the three rows are together from the launcher's
-        # row on, not at the top.
+        # the final file they come first, newest first, and the three rows
+        # follow them together, from the launcher's row on.
         at = next((i for i, r in enumerate(saved_rows) if isinstance(r, dict) and r.get("id") == row), None)
         three = saved_rows[at:at + 3] if at is not None else []
         firsts = [saved_page(r, 0) or {} for r in three if isinstance(r, dict)]
-        check("T4: three files dropped at once: navigator.toml records the three rows together, in order, each a "
+        made_later = [launchers[n][1] for n in reversed(order[1:]) if n in launchers]
+        above = [r.get("id") if isinstance(r, dict) else r for r in saved_rows[:at or 0]]
+        check("T4: three files dropped at once: navigator.toml records above the launcher's row exactly the "
+              "launchers made later, newest first (D217), then the three rows together, in order, each a "
               "single web page of its file's file:// URL, the first the launcher's row and entry",
-              len(firsts) == 3 and [p.get("url") for p in firsts] == many_urls
+              at is not None and above == made_later
+              and len(firsts) == 3 and [p.get("url") for p in firsts] == many_urls
               and all(p.get("kind") == "page" for p in firsts)
               and firsts[0].get("id") == entry and all(saved_page(r, 1) is None for r in three),
-              three or saved_rows)
+              (above, made_later, three or saved_rows))
     for name, url in (("link", "http://localhost:8080/bright"), ("address", "http://localhost:8080/red")):
         if name not in launchers:
             continue
@@ -28145,7 +28160,7 @@ def scenario_history():
     the first run's text with one visit after it.
 
     Run 3, a relaunch with the file damaged (cut inside a table): the
-    browser starts, the file is set aside whole (history-damaged, a
+    browser starts trusted, as run 2 quit (D227), the file is set aside whole (history-damaged, a
     history.toml.damaged-* beside it), the pane says so, and a trusted
     visit starts a new file holding only it."""
     reset_server_log()
@@ -28224,7 +28239,11 @@ def scenario_history():
     def run3(st):
         if not bar_ready():
             return
-        # Run 2 quit trusted, so this launch is trusted already (D227).
+        # Run 2 quit trusted, so this launch is trusted already (D227): the
+        # bar's first trust is recorded for the check, and the run goes on
+        # trusted either way, so the checks after it still say something.
+        addr = logged(lambda e: e["event"] == "address", "the bar's trust at launch")
+        r["launch trust"] = addr and addr["detail"].get("trust")
         f = trust_now(st, True)
         sel = f and handled(st, "pane", {"type": "select", "row": "e2"})
         if not (sel and finished(f"{b}/hist?n=c", sel["t"])):
@@ -28233,6 +28252,8 @@ def scenario_history():
                             "the visit after the damaged file to be written", after=sel["t"])
 
     log = steps_run(None, run3, data_dir=data)
+    check(f"{label}: run 2 quit trusted, so run 3 launches trusted (D227)", r.get("launch trust") == "trusted",
+          r.get("launch trust"))
     ev = events(log)
     dam = [e["detail"] for e in ev if e["event"] == "history-damaged"]
     kept = sorted(p.name for p in data.glob("history.toml.damaged-*"))
