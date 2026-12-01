@@ -1169,6 +1169,8 @@ other pages of its row or to the bar.
 impl Container {
     pub fn set_focusable(&self, _view: &WebView, _on: bool) {}
 }
+
+pub fn pin_unfocused(_view: &WebView) {}
 ```
 
 ## Find, zoom and printing
@@ -1430,6 +1432,11 @@ impl ViewWindow {
     pub fn window(&self) -> &Window {
         &self.window
     }
+
+    // Linux takes the window's close keys before the page (`linux.md`).
+    // On the Mac, ⌘W is the menu bar's Close row, and Escape does not
+    // close Settings (`ui::closes_settings`).
+    pub fn on_close_key(&self, _on: impl Fn(mako::ui::SettingsKey, mako::ui::Mods) + 'static) {}
 
     pub fn show(&self, at: Option<tao::dpi::LogicalPosition<i32>>) {
         if let Some(at) = at {

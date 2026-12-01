@@ -29946,8 +29946,13 @@ def scenario_trust_at_launch():
         kept["message"] = logged(lambda e: e["event"] == "settings-message" and e["detail"]["message"] == want,
                                  "At launch set to always untrusted", after=t)
         kept["saved"] = logged(lambda e: e["event"] == "settings-saved", "the setting saved", after=t)
-        kept["still"] = logged(lambda e: e["event"] == "address" and e["detail"].get("trust") == "trusted",
-                               "the switch stays trusted this run", after=t)
+        # The switch did not change, so the bar sends no new address event
+        # (last_bar). A flip logs trust-changed, and the next address says
+        # untrusted. D227: this setting changes only the next launch.
+        watch_on(t, 0.5)
+        kept["flipped"] = [e["detail"] for e in events(CURRENT["log"]) if e["t"] >= t and (
+            e["event"] == "trust-changed"
+            or (e["event"] == "address" and e["detail"].get("trust") != "trusted"))]
 
     steps_run(None, run3, data_dir=data)
     check(f"{label}: a relaunch after a trusted quit starts trusted",
@@ -29960,9 +29965,10 @@ def scenario_trust_at_launch():
     except tomllib.TOMLDecodeError:
         doc = {}
     check(f"{label}: At launch set to always untrusted is saved, and this run stays trusted",
-          bool(kept.get("message")) and bool(kept.get("saved")) and bool(kept.get("still"))
+          bool(kept.get("message")) and bool(kept.get("saved")) and kept.get("flipped") == []
           and doc.get("trust-at-launch") == "always-untrusted"
-          and "trust-at-launch" not in (doc.get("trust") or {}), settings)
+          and "trust-at-launch" not in (doc.get("trust") or {}),
+          (kept.get("message"), kept.get("saved"), kept.get("flipped"), settings))
 
     forced = {}
 

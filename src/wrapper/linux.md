@@ -1327,6 +1327,28 @@ reaches the page under a box, by Tab or otherwise: its `Dialogs` keeps what
 (`Dialogs::set_focusable`, under "Dialogs"). The container also remembers the
 focused view, weakly, so a dropped view is forgotten.
 
+The suggestion list (D216) never takes the keyboard: the address field
+keeps it. WebKit turns `can-focus` back on when a view is realized, so
+`pin_unfocused` puts it back whenever something sets it, and a click on
+the list does not focus it either. A focused list would be one of the
+browser's own views, and Ctrl+W there is Close row.
+
+```rust
+pub fn pin_unfocused(view: &WebView) {
+    let webview = view.webview();
+    let pin = |w: &webkit2gtk::WebView| {
+        w.set_can_focus(false);
+        w.set_focus_on_click(false);
+    };
+    pin(&webview);
+    webview.connect_notify_local(Some("can-focus"), move |w, _| {
+        if w.can_focus() {
+            pin(w);
+        }
+    });
+}
+```
+
 ```rust
 impl Container {
     pub fn set_focusable(&self, view: &WebView, on: bool) {
@@ -1545,10 +1567,17 @@ window (`with_transient_for`), as GNOME's preferences windows are, so
 the window manager keeps it over the browser's window and puts it by
 it, and it goes when the browser does. Its one view is built into the
 window's own vertical box, which wry fills with it
-(`build_gtk` on a `gtk::Box` packs it to fill). None of the container's
-handlers are on it: it holds no outline, no focus lock and no browser
-keys, so every key goes to its page, which passes on those that may
-close it (`ui::closes_settings`).
+(`build_gtk` on a `gtk::Box` packs it to fill). It holds no outline and
+no focus lock. It does take the keys that close it (`on_close_key`,
+Escape and Ctrl+W, `ui::closes_settings`), before the page and before
+WebKit: the page answers a key by a message, and closing then gives the
+browser's window the keyboard back while WebKit may still be handing
+that same key on (`PageClientImpl::doneWithKeyEvent` gives it to
+whatever is focused then). On the browser's window that key is Close
+row (`Route::Now`), so the lane would close. Taken here, the key never
+reaches WebKit, the page, or the browser's window. Every other key
+still goes to the page, which passes on anything else that may close
+the window.
 
 `show` puts the window at `at`, if given, in GTK's own coordinates,
 which are logical pixels, before it is mapped, so it never appears
@@ -1578,6 +1607,29 @@ impl ViewWindow {
 
     pub fn window(&self) -> &Window {
         &self.window
+    }
+
+    // Escape and Ctrl+W close the window (`ui::closes_settings`). The
+    // handler runs on the window, before the focused view, so WebKit
+    // never sees the key and cannot hand it to the browser's window.
+    // `on` is given the key and its modifiers; main sends the same
+    // `SettingsMessage::Key` the page would have.
+    pub fn on_close_key(&self, on: impl Fn(mako::ui::SettingsKey, mako::ui::Mods) + 'static) {
+        self.window.gtk_window().connect_key_press_event(move |_w, event| {
+            let Some(chord) = chord_of(event.keyval(), event.hardware_keycode(), event.state()) else {
+                return glib::Propagation::Proceed;
+            };
+            if !mako::ui::closes_settings(mako::ui::System::Linux, chord) {
+                return glib::Propagation::Proceed;
+            }
+            let key = match chord.key {
+                mako::ui::Key::Escape => mako::ui::SettingsKey::Escape,
+                mako::ui::Key::Char('w') => mako::ui::SettingsKey::W,
+                _ => return glib::Propagation::Proceed,
+            };
+            on(key, chord.mods);
+            glib::Propagation::Stop
+        });
     }
 
     pub fn show(&self, at: Option<tao::dpi::LogicalPosition<i32>>) {
