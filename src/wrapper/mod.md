@@ -1174,7 +1174,9 @@ click's report, which moves the focus to the view) should still see it.
 The anchoring script reports the link under a press through the click
 guard's handler (D218). On Linux that handler keeps the last one
 (`note_link_title`); `take_link_title` is what `open_behind` reads when
-the row is made, if that report arrived first. A report that arrives
+the row is made, if that report arrived first, and taking it clears it,
+so a later link the script did not report gets no stale text. A report
+for another address is left for its own link. A report that arrives
 later is `LinkLabel`. A Mac build has no such message, so the title
 stays empty until the page loads.
 
@@ -1191,7 +1193,14 @@ pub fn note_link_title(url: &str, title: &str) {
 
 pub fn take_link_title(url: &str) -> String {
     LINK_TEXT.with(|slot| {
-        slot.borrow().as_ref().filter(|(kept, _)| kept == url).map(|(_, title)| title.clone()).unwrap_or_default()
+        let mut slot = slot.borrow_mut();
+        match slot.take() {
+            Some((kept, title)) if kept == url => title,
+            other => {
+                *slot = other;
+                String::new()
+            }
+        }
     })
 }
 ```

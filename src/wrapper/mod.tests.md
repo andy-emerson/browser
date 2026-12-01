@@ -12,7 +12,8 @@ inside `wrapper`, so `super::*` is the wrapper, private items included.
 They were written for M4's mutation gaps (M5 T7): mutants of these three
 that no test noticed. Each test says which. Others test what the bar
 does with a drop (`bar_drops`) without a window, the chosen downloads
-folder, and the kept sign-ins' rule (below).
+folder, the kept sign-ins' rule, and the link text kept for a link
+opened behind (below).
 
 ```rust
 use super::*;
@@ -453,5 +454,25 @@ fn left_is_what_answer_would_still_give_not_the_clears_filter() {
     kept.all.borrow_mut().push((trusted_key(3), "missed"));
     assert_eq!(kept.answerable(true), 1);
     assert_eq!(kept.answer(&trusted_key(3), |_| false), Some("missed"), "control: answer gives it too");
+}
+```
+
+## The link text kept for a link opened behind
+
+On Linux the anchoring script's report of a link's text is kept until
+the link's row is made (`take_link_title`, D218). Taking it clears it,
+so a second link to the same address that the script didn't report
+gets no stale text; a report for another address isn't the link's, and
+stays for its own. This fails if the take only reads (the review of W2
+task 5), or gives one link's text to another address.
+
+```rust
+#[cfg(target_os = "linux")]
+#[test]
+fn a_links_text_is_taken_once_and_only_for_its_own_address() {
+    note_link_title("https://a.example/", "Alpha");
+    assert_eq!(take_link_title("https://b.example/"), "", "another address gets nothing");
+    assert_eq!(take_link_title("https://a.example/"), "Alpha", "still kept for its own");
+    assert_eq!(take_link_title("https://a.example/"), "", "taken once");
 }
 ```

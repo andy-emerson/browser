@@ -2611,7 +2611,7 @@ impl Browser {
             ViewEvent::LoadFailed { url, kind, message } => self.load_failed(id, url, kind, &message),
             ViewEvent::Background(rgb) => self.background_read(id.to_string(), rgb),
             ViewEvent::OpenBehind(url) => self.open_behind(id, &url, &wrapper::take_link_title(&url)),
-            ViewEvent::LinkLabel { url, title } => self.name_unvisited(&url, &title),
+            ViewEvent::LinkLabel { url, title } => self.name_unvisited(id, &url, &title),
             ViewEvent::Found(found) => self.found(id, found),
             ViewEvent::Selection(text) => self.use_selection(id, &text),
             ViewEvent::Icon(png) => {
@@ -3367,8 +3367,9 @@ shows in the pane; it isn't shown, so it gets no view and nothing is
 fetched for it, and it loads only when the user selects it (D201, D218).
 The active viewer doesn't change. It is logged (`open-behind`) with the
 new page's id. A link text that arrives after the row is made
-(`LinkLabel`) names that waiting page, and no page that already has a
-title or a view.
+(`LinkLabel`) names the waiting pages that view opened behind with that
+address, and no page that already has a title or a view, nor one another
+view opened (`ui::Navigator::name_behind`).
 
 ```rust
 impl Browser {
@@ -3385,25 +3386,9 @@ impl Browser {
         self.apply();
     }
 
-    fn name_unvisited(&mut self, url: &str, title: &str) {
-        let title = ui::bounded_title(title);
-        if title.is_empty() {
-            return;
-        }
-        let ids: Vec<String> = self
-            .ui
-            .rows
-            .rows()
-            .into_iter()
-            .flat_map(|r| &r.pages)
-            .filter(|p| p.url == url && p.title.is_empty() && !self.running.contains_key(&p.id))
-            .map(|p| p.id.clone())
-            .collect();
-        let mut changed = false;
-        for id in ids {
-            changed |= self.ui.rows.set_title(&id, &title);
-        }
-        if changed {
+    fn name_unvisited(&mut self, id: &str, url: &str, title: &str) {
+        let running = &self.running;
+        if self.ui.rows.name_behind(id, url, title, |page| running.contains_key(page)) {
             self.push_pane();
         }
     }

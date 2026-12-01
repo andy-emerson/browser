@@ -7778,6 +7778,289 @@ def scenario_add_unvisited():
     check(f"{label}: the favorite stays in favorites.toml", bool(seen.get("still")))
     check(f"{label}: selecting the lane loads the page", bool(seen.get("loaded")) and bool(seen.get("fetched")))
 
+def behind_first(seen):
+    """Waits for /behind in e1 (shown), then middle-clicks its first link
+    by the real pointer (D218): sets seen["behind"] to the open-behind
+    event's detail (its new `page`, title "first"), or leaves it unset."""
+    wid = window_id()
+    if not (wid and bar_ready() and logged(loaded("e1"), "the links page to load")):
+        return None
+    a = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "arrange"][-1]
+    r = arranged_pages(a)[0]
+    t = time.time()
+    xdo("mousemove", "--window", wid, str(r[0] + 100), str(r[1] + 100), "click", "2")
+    one = logged(lambda e: e["event"] == "open-behind" and e["detail"]["entry"] == "e1", "the middle click opened behind", after=t)
+    seen["behind"] = one and one["detail"]
+    return wid if one else None
+
+
+def drop_favorite_on_open(st, wid, url, seen):
+    """Ctrl+B, then a real drag of the favorite `url` onto the Open tab
+    (as add-unvisited): sets seen["fav_added"] to the lane-added event."""
+    click_field(wid)
+    t = time.time()
+    xdo("key", "ctrl+b")
+    if not tab_sent("favorites", t, "the Favorites tab", lambda d: [url] in favorites_shown(d)):
+        return
+    raw = shows(lambda: pane_raw(st, f"fav drop {time.time_ns()}"),
+                lambda r: pane_spot(r, f"open-favorite {url}") is not None and pane_spot(r, "button#tab-open") is not None,
+                "the favorite and the Open tab")
+    a, b = pane_spot(raw, f"open-favorite {url}"), pane_spot(raw, "button#tab-open")
+    origin = window_origin(wid)
+    if not (a and b and origin):
+        return
+    began = time.time()
+    pane_drag_real(origin[0] + a[0], origin[1] + a[1], origin[0] + b[0], origin[1] + b[1])
+    seen["fav_added"] = logged(lambda e: e["event"] == "lane-added" and e["detail"].get("urls") == [url],
+                               "the favorite's lane added", after=began)
+
+
+def saved_page_of(data, url):
+    """The page table of `url` in the navigator.toml saved in `data`, or None."""
+    return next((p for p in nav_pages(read_nav(data)) if p.get("url") == url), None)
+
+
+def pane_page(detail, url):
+    """A pane state's page of `url` and its row: (row, page), or (None, None)."""
+    for r in (detail or {}).get("rows") or []:
+        for p in row_pages(r):
+            if p.get("detail") == url:
+                return r, p
+    return None, None
+
+
+def scenario_unvisited_relaunch():
+    """D218 (W2 task 5): unvisited lanes outlive a relaunch as they were.
+    Run 1 makes two, neither loaded: a middle click on /behind's first link
+    (titled by the link's text, "first") and a favorite dragged onto the
+    Open tab (titled as the favorite, "Kept favorite"); the run quits, and
+    its file holds both with those titles. Run 2 launches on that file:
+    both lanes are listed with their titles, not running, and the server
+    is asked for neither; selecting the link's lane loads it alone, and the
+    favorite's still waits until it is selected in turn."""
+    label = "unvisited relaunch"
+    link = "http://localhost:8080/keys?name=BG1"
+    fav = "http://localhost:8080/keys?name=UVFAV"
+    reset_server_log()
+    data = WORK / f"unvisited-relaunch-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", BEHIND, "page"), None)])
+    (data / "favorites.toml").write_text(
+        f'version = 3\n\n[[item]]\nkind = "favorite"\nurl = "{fav}"\ntitle = "Kept favorite"\n')
+    seen = {}
+
+    def run1(st):
+        wid = behind_first(seen)
+        if wid:
+            drop_favorite_on_open(st, wid, fav, seen)
+
+    steps_run(None, with_setup([("pane", {"type": "select", "row": "e2"})], run1), data_dir=data)
+    fetched1 = [e["path"] for e in server_log() if e["path"] in ("/keys?name=BG1", "/keys?name=UVFAV")]
+    check(f"{label}: control: run 1 opened the link behind and dropped the favorite on Open",
+          (seen.get("behind") or {}).get("title") == "first" and bool(seen.get("fav_added")), seen)
+    check(f"{label}: run 1 loaded neither lane", fetched1 == [], fetched1)
+    kept = (saved_page_of(data, link), saved_page_of(data, fav))
+    check(f"{label}: the file holds both lanes with their link and favorite titles",
+          (kept[0] or {}).get("title") == "first" and (kept[1] or {}).get("title") == "Kept favorite", kept)
+
+    reset_server_log()
+    seen2 = {}
+
+    def run2(st):
+        if not (window_id() and bar_ready() and logged(is_event("launcher-ready", entry=""), "the empty view's launcher")):
+            return
+        if not handled(st, "bar", {"type": "toggle-pane"}):
+            return
+        pane = logged(lambda e: e["event"] == "pane" and pane_page(e["detail"], link)[1] is not None
+                      and pane_page(e["detail"], fav)[1] is not None, "both lanes listed")
+        if not pane:
+            return
+        seen2["link"] = pane_page(pane["detail"], link)
+        seen2["fav"] = pane_page(pane["detail"], fav)
+        watch_on(time.time(), 1.5)
+        seen2["quiet"] = [e["path"] for e in server_log() if e["path"] in ("/keys?name=BG1", "/keys?name=UVFAV")]
+        row, page = seen2["link"]
+        t = time.time()
+        if handled(st, "pane", {"type": "select", "row": row["id"]}):
+            seen2["loaded"] = bool(logged(loaded(page["id"]), "the link's lane to load once selected", after=t))
+            watch_on(time.time(), 1.0)
+            seen2["after"] = [e["path"] for e in server_log() if e["path"] in ("/keys?name=BG1", "/keys?name=UVFAV")]
+
+    steps_run(None, run2, data_dir=data)
+    (_, lp), (_, fp) = seen2.get("link") or (None, None), seen2.get("fav") or (None, None)
+    check(f"{label}: relaunched, both lanes are listed with their titles, not running",
+          bool(lp) and bool(fp) and lp.get("title") == "first" and fp.get("title") == "Kept favorite"
+          and lp.get("running") is False and fp.get("running") is False, (lp, fp))
+    check(f"{label}: relaunched, the server is asked for neither until one is selected", seen2.get("quiet") == [], seen2.get("quiet"))
+    check(f"{label}: selecting the link's lane loads it, and the favorite's still waits",
+          bool(seen2.get("loaded")) and seen2.get("after") == ["/keys?name=BG1"], seen2.get("after"))
+
+
+def scenario_unvisited_close():
+    """D218 (W2 task 5): closing a lane that was never visited takes it
+    away and loads nothing. A middle click on /behind's first link opens it
+    behind; the pane's close of its page removes its row; no view was made
+    for it, the server never saw its address, the page's lane stays
+    selected, and the file saved at quit doesn't hold it."""
+    label = "unvisited close"
+    link = "http://localhost:8080/keys?name=BG1"
+    reset_server_log()
+    data = WORK / f"unvisited-close-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", BEHIND, "page"), None)])
+    seen = {}
+
+    def drive(st):
+        if not behind_first(seen):
+            return
+        page = seen["behind"]["page"]
+        seen["t"] = time.time()
+        if not handled(st, "pane", {"type": "close", "page": page}):
+            return
+        seen["pane"] = logged(lambda e: e["event"] == "pane" and pane_page(e["detail"], link)[1] is None,
+                              "the lane gone from the pane", after=seen["t"])
+        watch_on(time.time(), 1.5)
+        seen["end"] = time.time()
+
+    log = steps_run(None, with_setup([("pane", {"type": "select", "row": "e2"})], drive), data_dir=data)
+    ev = events(log)
+    page = (seen.get("behind") or {}).get("page")
+    check(f"{label}: control: the link was opened behind", bool(page), seen.get("behind"))
+    rows = ((seen.get("pane") or {}).get("detail") or {}).get("rows") or []
+    check(f"{label}: closing it removes its lane, and the page's lane stays selected",
+          bool(seen.get("pane")) and [[p.get("id") for p in row_pages(r)] for r in rows] == [["e1"]]
+          and [r["id"] for r in rows if r.get("selected")] == ["e2"], rows)
+    made = [e["detail"] for e in ev if e["event"] in ("entry-opened", "entry-stopped") and e["detail"].get("entry") == page]
+    fetched = [e["path"] for e in server_log() if e["path"] == "/keys?name=BG1"]
+    check(f"{label}: nothing was loaded for it, before or after the close (no view, nothing asked of the server)",
+          bool(page) and bool(seen.get("end")) and made == [] and fetched == [], (made, fetched))
+    check(f"{label}: the file saved at quit doesn't hold it", saved_page_of(data, link) is None, read_nav(data))
+
+
+def scenario_add_unvisited_history():
+    """D218 (W2 task 5): dragging a History item onto the Open tab adds an
+    unloaded lane, as a favorite's drag does (add-unvisited). From a
+    history.toml of one visit, Ctrl+H shows it; a real drag of its item onto
+    the Open tab adds a lane of its address, titled as the visit, not
+    selected and not running, the page's lane still selected; the server
+    sees no request for it until the lane is selected, which loads it."""
+    label = "add unvisited from history"
+    url = "http://localhost:8080/keys?name=UVHIST"
+    data = WORK / f"add-unvisited-history-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", "http://localhost:8080/keys?name=STAY", "page"), None)])
+    at = int(time.time()) - 60
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at))
+    (data / "history.toml").write_text(f'version = 1\n\n[[visit]]\nurl = "{url}"\ntitle = "From history"\ntime = {stamp}\n')
+    item = f"visit {local_day(at)} {url}"
+    reset_server_log()
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(loaded("e1"), "the open page to load")):
+            return
+        click_field(wid)
+        t = time.time()
+        xdo("key", "ctrl+h")
+        seen["hist"] = tab_sent("history", t, "the History tab", lambda d: [u for u, _ in history_shown(d)] == [url])
+        if not seen["hist"]:
+            return
+        raw = shows(lambda: pane_raw(st, f"hist drop {time.time_ns()}"),
+                    lambda r: pane_spot(r, item) is not None and pane_spot(r, "button#tab-open") is not None,
+                    "the history item and the Open tab")
+        a, b = pane_spot(raw, item), pane_spot(raw, "button#tab-open")
+        origin = window_origin(wid)
+        if not (a and b and origin):
+            return
+        began = time.time()
+        pane_drag_real(origin[0] + a[0], origin[1] + a[1], origin[0] + b[0], origin[1] + b[1])
+        seen["added"] = logged(lambda e: e["event"] == "lane-added" and e["detail"].get("urls") == [url],
+                               "the lane added", after=began)
+        seen["pane"] = logged(lambda e: e["event"] == "pane" and e["detail"].get("tab") == "open"
+                              and pane_page(e["detail"], url)[1] is not None, "the lane on Open", after=began)
+        if not seen["pane"]:
+            return
+        seen["row"], seen["page"] = pane_page(seen["pane"]["detail"], url)
+        seen["selected"] = [r["id"] for r in seen["pane"]["detail"]["rows"] if r.get("selected")]
+        watch_on(time.time(), 1.0)
+        seen["quiet"] = [e["path"] for e in server_log() if e["path"] == "/keys?name=UVHIST"]
+        t = time.time()
+        if handled(st, "pane", {"type": "select", "row": seen["row"]["id"]}):
+            seen["loaded"] = bool(logged(loaded(seen["page"]["id"]), "the lane to load once selected", after=t))
+            seen["fetched"] = any(e["path"] == "/keys?name=UVHIST" for e in server_log())
+
+    steps_run(None, with_setup([("pane", {"type": "select", "row": "e2"})], drive), data_dir=data)
+    page = seen.get("page") or {}
+    check(f"{label}: the History tab lists the visit", bool(seen.get("hist")))
+    check(f"{label}: dropping its item on Open adds a lane of its address, titled as the visit, not running",
+          bool(seen.get("added")) and page.get("title") == "From history" and page.get("running") is False, page)
+    check(f"{label}: that lane is not selected, and the page's lane stays selected", seen.get("selected") == ["e2"], seen.get("selected"))
+    check(f"{label}: the server was not asked for the page while the lane waited", seen.get("quiet") == [], seen.get("quiet"))
+    check(f"{label}: selecting the lane loads the page", bool(seen.get("loaded")) and bool(seen.get("fetched")))
+
+
+def scenario_open_behind_svg():
+    """D218 (W2 task 5): a middle click on an SVG link opens it behind
+    titled by its text, as an HTML link is. An SVG <a>'s `href` is not its
+    address (an animated string), so the anchoring script reads the
+    attribute; read as `href`, the text was reported for no address and
+    the lane waited untitled. Nothing is loaded for it."""
+    label = "open behind svg"
+    reset_server_log()
+    data = WORK / f"behind-svg-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", "http://localhost:8080/behind-svg", "page"), None)])
+    seen = {}
+
+    def drive(st):
+        if not behind_first(seen):
+            return
+        seen["pane"] = logged(lambda e: e["event"] == "pane" and pane_page(e["detail"], "http://localhost:8080/keys?name=SVG1")[1] is not None,
+                              "the SVG link's lane listed")
+        watch_on(time.time(), 1.0)
+
+    steps_run(None, with_setup([("pane", {"type": "select", "row": "e2"})], drive), data_dir=data)
+    behind = seen.get("behind") or {}
+    page = pane_page((seen.get("pane") or {}).get("detail"), "http://localhost:8080/keys?name=SVG1")[1] or {}
+    check(f"{label}: the SVG link opens behind, titled by its text",
+          behind.get("url") == "http://localhost:8080/keys?name=SVG1" and behind.get("title") == "svg link"
+          and page.get("title") == "svg link", (behind, page))
+    fetched = [e["path"] for e in server_log() if e["path"] == "/keys?name=SVG1"]
+    check(f"{label}: nothing is loaded for it", fetched == [] and page.get("running") is False, (fetched, page))
+
+
+def scenario_unvisited_untrusted_title():
+    """D218 with the shield's rule (R1; W2 task 5): while untrusted, an
+    unvisited lane's link text is kept in navigator.toml as any lane's
+    title is. R1 covers what a page's store keeps (cookies, site data,
+    sign-ins, icons) and history; the navigator keeps the user's lanes and
+    their titles whatever the switch. Untrusted from the file (no switch
+    kept), /behind loads in e1 (its own title, "behind") and a middle click
+    opens its first link behind (the link's text, "first"). At quit the
+    file holds both titles: the link text is treated as the loaded page's
+    own title is."""
+    label = "unvisited untrusted title"
+    link = "http://localhost:8080/keys?name=BG1"
+    reset_server_log()
+    data = WORK / f"unvisited-untrusted-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", BEHIND, "page"), None)])
+    seen = {}
+
+    def drive(st):
+        seen["address"] = logged(lambda e: e["event"] == "address" and e["detail"].get("trust") is not None, "the bar's trust")
+        if not behind_first(seen):
+            return
+        seen["titled"] = logged(lambda e: e["event"] == "pane" and any(p.get("id") == "e1" and p.get("title") == "behind"
+                                                                       for r in e["detail"].get("rows") or [] for p in row_pages(r)),
+                                "the loaded page's own title")
+
+    steps_run(None, with_setup([("pane", {"type": "select", "row": "e2"})], drive), data_dir=data)
+    check(f"{label}: control: the browser ran untrusted",
+          ((seen.get("address") or {}).get("detail") or {}).get("trust") == "untrusted", seen.get("address"))
+    check(f"{label}: control: the link was opened behind with its text, and the page had its own title",
+          (seen.get("behind") or {}).get("title") == "first" and bool(seen.get("titled")), seen.get("behind"))
+    kept = (saved_page_of(data, BEHIND), saved_page_of(data, link))
+    check(f"{label}: untrusted, the file keeps the loaded page's title and the unvisited lane's link text alike",
+          (kept[0] or {}).get("title") == "behind" and (kept[1] or {}).get("title") == "first", kept)
+
+
 
 # ------------------------------------------- M5 part 2, T5: find, zoom, print
 #
@@ -32449,6 +32732,11 @@ SCENARIOS = {
     "keys-way-out": scenario_keys_way_out,
     "open-behind": scenario_open_behind,
     "add-unvisited": scenario_add_unvisited,
+    "add-unvisited-history": scenario_add_unvisited_history,
+    "unvisited-relaunch": scenario_unvisited_relaunch,
+    "unvisited-close": scenario_unvisited_close,
+    "unvisited-untrusted-title": scenario_unvisited_untrusted_title,
+    "open-behind-svg": scenario_open_behind_svg,
     "find": scenario_find,
     "find-field": scenario_find_field,
     "find-late-key": scenario_find_late_key,

@@ -1629,6 +1629,37 @@ impl Navigator {
 }
 ```
 
+`name_behind` gives a link's text that arrived after its row was made
+(`LinkLabel`, `main.md`) to the pages `opener` opened behind with that
+address and no title yet, and to no other: a page another view opened,
+or one the user typed, keeps its own name, since the text came from
+`opener`'s page and is about its link. A page `loaded` says has a view is
+skipped too: its own title is on its way. It says whether any title
+changed; an empty text changes nothing.
+
+```rust
+impl Navigator {
+    pub fn name_behind(&mut self, opener: &str, url: &str, title: &str, loaded: impl Fn(&str) -> bool) -> bool {
+        let title = bounded_title(title);
+        if title.is_empty() {
+            return false;
+        }
+        let ids: Vec<String> = self
+            .all()
+            .flat_map(|r| &r.pages)
+            .filter(|p| p.url == url && p.title.is_empty() && !loaded(&p.id))
+            .filter(|p| self.openers.get(&p.id).is_some_and(|o| o == opener))
+            .map(|p| p.id.clone())
+            .collect();
+        let mut changed = false;
+        for id in ids {
+            changed |= self.set_title(&id, &title);
+        }
+        changed
+    }
+}
+```
+
 `add_unloaded` is a lane dropped in from History or Favorites (D218): one
 web page, or a lane favorite's pages in order, up to `MAX_PAGES`, put at
 `at` in `section` (or in the list, when `section` is none) and not

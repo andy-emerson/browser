@@ -456,6 +456,12 @@ addEventListener('drop', () => { told = false; });
 a { display: block; height: 200px; }</style>
 <a id=first href="/keys?name=BG1">first</a><a id=second href="/keys?name=BG2">second</a>
 <a id=third href="/keys?name=BG3">third</a>""",
+    # An SVG link (W2 task 5): its `href` is an animated string, not the
+    # address, so the anchoring script reads its attribute. A block 200 px
+    # tall at the top, to /keys?name=SVG1.
+    "/behind-svg": """<!doctype html><title>behind svg</title><style>body { margin: 0 }</style>
+<svg width="400" height="200"><a href="/keys?name=SVG1"><rect width="400" height="200" fill="#ccc"/>
+<text x="20" y="100">svg link</text></a></svg>""",
     # A Ctrl-click the page makes itself, as it loads (no user's gesture):
     # it must not open the link behind (D166, T4 review round 3).
     "/behind-synthetic": """<!doctype html><title>behind synthetic</title>

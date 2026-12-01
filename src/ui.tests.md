@@ -2000,6 +2000,33 @@ fn a_link_opened_behind_waits_in_a_row_after_its_opener() {
 }
 ```
 
+A link's text that arrives after its row (`name_behind`) names only the
+untitled, unloaded pages its own view opened behind with that address.
+The same address opened behind by another view, a page already titled,
+and one with a view keep what they have; an empty text changes nothing.
+This fails if a label from one view renames a page another view opened
+(the review of W2 task 5), or one already titled or loaded.
+
+```rust
+#[test]
+fn a_late_link_text_names_only_what_its_own_view_opened_behind() {
+    let mut n = sample();
+    let url = "https://a.example/";
+    let mine = n.open_behind("e2", url, "").expect("opened");
+    let theirs = n.open_behind("e1", url, "").expect("opened");
+    let loaded = n.open_behind("e2", url, "").expect("opened");
+    let titled = n.open_behind("e2", url, "Kept").expect("opened");
+    assert!(!n.name_behind("e2", url, "  ", |_| false), "an empty text changes nothing");
+    assert!(!n.name_behind("e3", url, "Other", |_| false), "a view that opened none of them names none");
+    assert_eq!(n.page(&mine).unwrap().title, "");
+    assert!(n.name_behind("e2", url, "Alpha", |p| p == loaded));
+    assert_eq!(n.page(&mine).unwrap().title, "Alpha");
+    assert_eq!(n.page(&theirs).unwrap().title, "", "another view's page keeps its name");
+    assert_eq!(n.page(&loaded).unwrap().title, "", "a loaded page waits for its own");
+    assert_eq!(n.page(&titled).unwrap().title, "Kept");
+}
+```
+
 A lane dropped in from History or Favorites waits the same way (D218):
 one row at the place given, in that section or loose, not selected, its
 pages in order with the titles they had. A lane of two is the lane
