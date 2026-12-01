@@ -3120,6 +3120,48 @@ fn text_with_a_space_or_no_dot_and_no_scheme_is_a_search() {
 }
 ```
 
+A word and a colon before a space is the start of a sentence, not a
+scheme: `TypeError: x is undefined`, `note: buy milk` and
+`re: meeting notes` are searches (D215: text with a space is a search).
+A real address with a scheme or a port still opens as one, and a
+`javascript:` address is refused as it was, with or without a space, as
+is `data:` text with a space. This fails if a known scheme followed by a
+space becomes a search, or if any word before a colon keeps text with a
+space from being searched (the review of W2 task 5).
+
+```rust
+#[test]
+fn a_word_and_a_colon_before_a_space_is_a_search_and_real_addresses_stay() {
+    let brave = |query: &str| format!("https://search.brave.com/search?q={query}");
+    for (input, query) in [
+        ("TypeError: x is undefined", "TypeError%3A%20x%20is%20undefined"),
+        ("note: buy milk", "note%3A%20buy%20milk"),
+        ("re: meeting notes", "re%3A%20meeting%20notes"),
+        ("  Re: meeting notes  ", "Re%3A%20meeting%20notes"),
+    ] {
+        assert_eq!(search_or_address(input), Typed::Search(input.trim().into()), "{input}");
+        assert_eq!(user_address(input, false), Ok(brave(query)), "{input}");
+    }
+    for (input, opens) in [
+        ("http://x", "http://x/"),
+        ("about:blank", "about:blank"),
+        ("mailto:a@b.c", "mailto:a@b.c"),
+        ("data:text/plain,hi", "data:text/plain,hi"),
+        ("file:///tmp/a.txt", "file:///tmp/a.txt"),
+        ("localhost:8080", "http://localhost:8080/"),
+        ("example.com:8080/path", "https://example.com:8080/path"),
+    ] {
+        assert_eq!(search_or_address(input), Typed::Address(input.into()), "{input}");
+        assert_eq!(user_address(input, true).as_deref(), Ok(opens), "{input}");
+    }
+    assert_eq!(user_address("javascript:alert(1)", false), Err(Refused::Policy(crate::viewer::Reason::Script)));
+    for input in ["javascript:alert( 1)", "JavaScript: alert(1)", "data:text/plain,two words", "HTTP://a b"] {
+        assert!(matches!(search_or_address(input), Typed::Address(_)), "{input} keeps its known scheme");
+        assert_eq!(user_address(input, false), Err(Refused::NotAnAddress), "{input} refused as before");
+    }
+}
+```
+
 A drop, a favorite and a history item are addresses only (`address_only`):
 the same text the address field would search is refused, and a real
 address is the one `user_address` would open. This fails if a saved item

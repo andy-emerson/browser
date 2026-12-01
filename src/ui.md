@@ -3949,8 +3949,16 @@ pub fn search_or_address(input: &str) -> Typed {
 ```
 
 `stays_address` is the exception in that rule. A scheme is the one
-`has_scheme` already recognises, so `http://x`, `file:///tmp` and
-`about:blank` stay addresses. A host the URL parser reads as an IPv6
+`has_scheme` already recognises, so `http://x`, `file:///tmp`,
+`mailto:a@b.c` and `about:blank` stay addresses. Text with a space keeps
+its scheme only when the scheme is one the browser knows
+(`known_scheme`): the URL standard's special schemes (`http`, `https`,
+`ws`, `wss`, `ftp`, `file`) and those `has_scheme` lets take an `@`
+(`about`, `blob`, `data`, `javascript`, `mailto`, `sms`, `tel`,
+`xmpp`). So a word and a colon at the start of a sentence,
+`TypeError: x is undefined`, `note: buy milk` or `re: meeting notes`,
+is a search, as the space says, while `javascript:` and `data:` text with
+a space stays an address, and is refused as one, as before. A host the URL parser reads as an IPv6
 address was typed in brackets. An IPv4 address has to be four numbers as
 typed (`looks_like_host`), the same line `normalize_input` draws. The name
 `localhost`, with or without a port, is a loopback name
@@ -3959,7 +3967,7 @@ typed (`looks_like_host`), the same line `normalize_input` draws. The name
 ```rust
 fn stays_address(text: &str) -> bool {
     if has_scheme(text) {
-        return true;
+        return !text.contains(char::is_whitespace) || known_scheme(text);
     }
     let Ok(url) = Url::parse(&format!("http://{text}")) else { return false };
     let Some(host) = url.host() else { return false };
@@ -3968,6 +3976,12 @@ fn stays_address(text: &str) -> bool {
         Host::Ipv4(_) => looks_like_host(text, &host),
         Host::Domain(_) => crate::viewer::is_loopback(&host),
     }
+}
+
+fn known_scheme(text: &str) -> bool {
+    const KNOWN: &[&str] =
+        &["http", "https", "ws", "wss", "ftp", "file", "about", "blob", "data", "javascript", "mailto", "sms", "tel", "xmpp"];
+    text.split_once(':').is_some_and(|(scheme, _)| KNOWN.contains(&scheme.to_ascii_lowercase().as_str()))
 }
 ```
 
@@ -3994,7 +4008,6 @@ pub fn address_only(input: &str, loads_folders: bool) -> Result<String, Refused>
 
 pub fn user_address(input: &str, loads_folders: bool) -> Result<String, Refused> {
     match search_or_address(input) {
-        Typed::Search(text) if text.is_empty() => Err(Refused::NotAnAddress),
         Typed::Search(text) => {
             accepted(format!("https://search.brave.com/search?q={}", percent_encode(&text)), loads_folders)
         }
