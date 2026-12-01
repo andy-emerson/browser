@@ -1151,7 +1151,6 @@ pub fn guard_presses(view: &WebView, note: impl Fn(&str, &str) + 'static) {
         };
         if let Some(rest) = text.strip_prefix("L\t") {
             if let Some((href, title)) = rest.split_once('\t') {
-                super::note_link_title(href, title);
                 note(href, title);
             }
             return;

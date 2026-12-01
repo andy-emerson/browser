@@ -1172,30 +1172,39 @@ back goes to no handler connected after it, and the browser's own (the
 click's report, which moves the focus to the view) should still see it.
 
 The anchoring script reports the link under a press through the click
-guard's handler (D218). On Linux that handler keeps the last one
-(`note_link_title`); `take_link_title` is what `open_behind` reads when
-the row is made, if that report arrived first, and taking it clears it,
-so a later link the script did not report gets no stale text. A report
-for another address is left for its own link. A report that arrives
+guard's handler (D218). On Linux that handler keeps the last one, with
+the key of the view that reported it (`note_link_title`);
+`take_link_title` is what `open_behind` reads when the row is made, for
+the view the link was opened from, if that report arrived first, and
+taking it clears it, so a later link the script did not report gets no
+stale text. A report for another address, or from another view (another
+page, or an earlier view of the same page), is left for its own link. A report that arrives
 later is `LinkLabel`. A Mac build has no such message, so the title
 stays empty until the page loads.
 
 ```rust
+struct LinkText {
+    page: String,
+    gen: u64,
+    url: String,
+    title: String,
+}
+
 thread_local! {
-    static LINK_TEXT: std::cell::RefCell<Option<(String, String)>> = const { std::cell::RefCell::new(None) };
+    static LINK_TEXT: std::cell::RefCell<Option<LinkText>> = const { std::cell::RefCell::new(None) };
 }
 
-#[cfg(target_os = "linux")]
-pub fn note_link_title(url: &str, title: &str) {
+pub fn note_link_title(view: &ViewKey, url: &str, title: &str) {
     let title = ui::bounded_title(title);
-    LINK_TEXT.with(|slot| *slot.borrow_mut() = Some((url.to_string(), title)));
+    let text = LinkText { page: view.page.clone(), gen: view.gen, url: url.to_string(), title };
+    LINK_TEXT.with(|slot| *slot.borrow_mut() = Some(text));
 }
 
-pub fn take_link_title(url: &str) -> String {
+pub fn take_link_title(view: &ViewKey, url: &str) -> String {
     LINK_TEXT.with(|slot| {
         let mut slot = slot.borrow_mut();
         match slot.take() {
-            Some((kept, title)) if kept == url => title,
+            Some(kept) if kept.page == view.page && kept.gen == view.gen && kept.url == url => kept.title,
             other => {
                 *slot = other;
                 String::new()
@@ -1272,6 +1281,7 @@ pub fn build_content_view(
     report_dialogs(&view, to);
     let titled = to.clone();
     crate::wrapper::guard_presses(&view, move |url, title| {
+        note_link_title(&titled.key, url, title);
         titled.send(ViewEvent::LinkLabel { url: url.to_string(), title: title.to_string() });
     });
     Ok(view)

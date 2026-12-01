@@ -1263,7 +1263,7 @@ impl Browser {
                 self.error_view_event(&key.page, event);
             }
             Event::UserEvent(AppEvent::View { key, event }) if self.is_current(&key) => {
-                self.handle_view(&key.page, event);
+                self.handle_view(&key, event);
             }
             _ => {}
         }
@@ -1513,21 +1513,21 @@ impl Browser {
         self.navigate_user(input, true);
     }
 
-    fn navigate_user(&mut self, input: &str, typed: bool) {
+    fn navigate_user(&mut self, input: &str, typed: bool) -> Option<String> {
         let slot = self.focused().unwrap_or_default();
         let url = match self.user_address(input, typed) {
             Ok(url) => url,
             Err(ui::Refused::NotAnAddress) if !typed => {
                 self.push_bar(ui::Refused::NotAnAddress.reason());
-                return;
+                return None;
             }
             Err(ui::Refused::Folder) => {
                 self.push_bar(ui::Refused::Folder.reason());
-                return;
+                return None;
             }
             Err(why) => {
                 self.show_refusal(slot, ui::refusal(input, why));
-                return;
+                return None;
             }
         };
         self.clear_refusal(&slot);
@@ -1546,6 +1546,7 @@ impl Browser {
             self.stop(&page);
         }
         self.apply();
+        Some(url)
     }
 }
 ```
@@ -1572,7 +1573,8 @@ field's inline completion opens the completed row the same way
 text the field shows; if the field's text is no longer the query and
 completion Rust holds, it is typed text, as `navigate` is. A press on a
 row does the same (`handle_suggest`). Opening one closes the list and
-the field. The other panels close when the list opens, so only one is
+the field, and logs `suggest-open` with the URL `navigate_user` says it
+loaded (empty when it was refused), so the address is made once. The other panels close when the list opens, so only one is
 open, and the notice panel's taller bar does not cover the list.
 
 ```rust
@@ -1637,13 +1639,12 @@ impl Browser {
             ui::Suggestion::Page { url, .. } => (url.clone(), false),
             ui::Suggestion::Search(query) => (query.clone(), true),
         };
-        let url = self.user_address(&input, search).unwrap_or_default();
-        testlog::event!("suggest-open", { "url": &url, "search": search });
         self.ui.close_suggest();
         self.push_suggest();
         self.arrange_for(false);
         let _ = self.bar.evaluate_script("window.mako && window.mako.deactivate && window.mako.deactivate();");
-        self.navigate_user(&input, search);
+        let url = self.navigate_user(&input, search).unwrap_or_default();
+        testlog::event!("suggest-open", { "url": &url, "search": search });
     }
 
     fn handle_suggest(&mut self, message: ui::SuggestMessage) {
@@ -1703,7 +1704,9 @@ impl Browser {
                 let slot = self.focused().unwrap_or_default();
                 self.show_refusal(slot, ui::refusal(item, why));
             }
-            None => self.navigate_user(item, false),
+            None => {
+                self.navigate_user(item, false);
+            }
         }
     }
 }
@@ -2591,7 +2594,8 @@ to `full_screen_changed`. A page that closed its window goes to
 
 ```rust
 impl Browser {
-    fn handle_view(&mut self, id: &str, event: ViewEvent) {
+    fn handle_view(&mut self, key: &wrapper::ViewKey, event: ViewEvent) {
+        let id = key.page.as_str();
         match event {
             ViewEvent::Terminal(message) => self.handle_terminal(id, message),
             ViewEvent::Launcher(message) => self.handle_launcher(id, message),
@@ -2622,7 +2626,7 @@ impl Browser {
             }
             ViewEvent::LoadFailed { url, kind, message } => self.load_failed(id, url, kind, &message),
             ViewEvent::Background(rgb) => self.background_read(id.to_string(), rgb),
-            ViewEvent::OpenBehind(url) => self.open_behind(id, &url, &wrapper::take_link_title(&url)),
+            ViewEvent::OpenBehind(url) => self.open_behind(id, &url, &wrapper::take_link_title(key, &url)),
             ViewEvent::LinkLabel { url, title } => self.name_unvisited(id, &url, &title),
             ViewEvent::Found(found) => self.found(id, found),
             ViewEvent::Selection(text) => self.use_selection(id, &text),
@@ -3365,7 +3369,8 @@ impl Browser {
 A link the user opened behind (D166, D126, D218), by a middle click or a
 Ctrl/⌘-click, comes from the page's view with its address, which the
 navigation policy has allowed (`wrapper/mod.md`, "Content views"), and
-the link's text when the page reported it (`take_link_title`). Its
+the link's text when that same view reported it (`take_link_title`, by
+the view's key). Its
 address comes from the page, so it may not be one a page can't hand the
 browser (D147, `ui::page_may_hand`: `file:`, `data:`, `blob:`), nor a
 `javascript:` one: in a row of its own it would be loaded as the user's,

@@ -544,7 +544,7 @@ section, or leaves the old selection or focus.
 
 ```rust
 #[test]
-fn new_makes_a_selected_launcher_row_after_the_last_top_level_row() {
+fn new_makes_a_selected_launcher_row_at_the_start_of_the_list() {
     let mut n = sample();
     assert!(n.select("r2"));
     n.click(1);

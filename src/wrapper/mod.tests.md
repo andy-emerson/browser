@@ -462,17 +462,21 @@ fn left_is_what_answer_would_still_give_not_the_clears_filter() {
 On Linux the anchoring script's report of a link's text is kept until
 the link's row is made (`take_link_title`, D218). Taking it clears it,
 so a second link to the same address that the script didn't report
-gets no stale text; a report for another address isn't the link's, and
-stays for its own. This fails if the take only reads (the review of W2
-task 5), or gives one link's text to another address.
+gets no stale text; a report for another address, or from another view
+(another page, or an earlier view of the same page), isn't the link's,
+and stays for its own. This fails if the take only reads, gives one
+link's text to another address, or gives one view's text to a lane
+opened behind another view (the review of W2 task 5).
 
 ```rust
-#[cfg(target_os = "linux")]
 #[test]
-fn a_links_text_is_taken_once_and_only_for_its_own_address() {
-    note_link_title("https://a.example/", "Alpha");
-    assert_eq!(take_link_title("https://b.example/"), "", "another address gets nothing");
-    assert_eq!(take_link_title("https://a.example/"), "Alpha", "still kept for its own");
-    assert_eq!(take_link_title("https://a.example/"), "", "taken once");
+fn a_links_text_is_taken_once_and_only_for_its_own_address_and_view() {
+    let view = |page: &str, gen| ViewKey { page: page.into(), gen };
+    note_link_title(&view("e1", 1), "https://a.example/", "Alpha");
+    assert_eq!(take_link_title(&view("e1", 1), "https://b.example/"), "", "another address gets nothing");
+    assert_eq!(take_link_title(&view("e2", 1), "https://a.example/"), "", "another page's view gets nothing");
+    assert_eq!(take_link_title(&view("e1", 2), "https://a.example/"), "", "a later view of the same page gets nothing");
+    assert_eq!(take_link_title(&view("e1", 1), "https://a.example/"), "Alpha", "still kept for its own view and address");
+    assert_eq!(take_link_title(&view("e1", 1), "https://a.example/"), "", "taken once");
 }
 ```
