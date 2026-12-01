@@ -1553,12 +1553,14 @@ impl Browser {
 
 While the address field has typed text (D216), the bar sends it
 (`suggest`) and Rust answers from what is already on the machine: the
-history, the favorites and the open lanes (`ui::suggest`, at most
-`ui::SUGGEST_LIMIT`). Nothing is fetched. The best page whose address,
-without its scheme, starts with the typed text is completed in the field
-(`ui::inline_completion`); a search row never is. The rows are drawn in
-the list's view, under the field. An empty field, or a query with no
-row, closes it. The field sends `suggest` for text the user typed, and
+history, the favorites and the open lanes (`Ui::type_suggest`, which
+ranks them with `ui::suggest`, at most `ui::SUGGEST_LIMIT`). Nothing is
+fetched. The best page whose address, without its scheme, starts with
+the typed text is completed in the field (`ui::inline_completion`); a
+search row never is. The rows are drawn in the list's view, under the
+field. An empty field, text too long to be an address (which `ui::parse`
+reads as empty), or a query with no row, closes it, and the bar is sent
+`null`. The field sends `suggest` for text the user typed, and
 sends an empty one only to close a list that query opened. A blur, or an
 empty field, when nothing was typed closes the list in the page and
 sends no message: a click on a bar button blurs the field inside the
@@ -1580,19 +1582,8 @@ open, and the notice panel's taller bar does not cover the list.
 ```rust
 impl Browser {
     fn suggest_typed(&mut self, input: &str) {
-        if input.is_empty() {
-            let was = self.ui.close_suggest();
-            self.push_suggest();
-            if was {
-                self.arrange_for(false);
-            }
-            return;
-        }
-        let rows = ui::suggest(input, &self.history, &self.ui.favorites, &self.ui.rows, ui::SUGGEST_LIMIT);
-        let suffix = ui::inline_completion(input, &rows).unwrap_or_default();
-        let was = self.ui.suggest_open();
-        let changed = self.ui.set_suggest(input, rows, suffix);
-        if self.ui.suggest_open() && !was {
+        let changed = self.ui.type_suggest(input, &self.history);
+        if changed && self.ui.suggest_open() {
             let downloads = self.ui.downloads.close();
             let popup = self.ui.close_popup().is_some();
             let notice = self.ui.set_notice_open(false);

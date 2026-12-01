@@ -2938,13 +2938,15 @@ fn credentials_in_input_are_kept_for_the_policy_to_refuse() {
 Credentials may hold an `@` themselves, so the host is what follows the
 last `@` in the typed authority. Here the host is an IPv4 address, which is
 an address only when typed as four numbers, so reading it from after the
-first `@` (`home:pw@1.2.3.4`, cut at its colon to `home`) would turn the
-input into a non-address instead of a URL refused for its credentials. This
-fails if `typed_host` looks for the first `@` instead of the last.
+first `@` (`home:pw@1.2.3.4`, cut at its colon to `home`) would judge the
+wrong text. The input is a URL refused for its credentials. This fails if
+`typed_host` looks for the first `@` instead of the last.
 
 ```rust
 #[test]
 fn credentials_holding_an_at_end_at_the_last_at() {
+    let ip = Host::Ipv4(std::net::Ipv4Addr::new(1, 2, 3, 4));
+    assert!(looks_like_host("me@home:pw@1.2.3.4", &ip), "the host is read after the last @");
     let got = normalize_input("me@home:pw@1.2.3.4");
     assert_eq!(host_of(got.as_deref().unwrap_or("")), "1.2.3.4", "{got:?}");
     assert_eq!(
@@ -3083,7 +3085,6 @@ fn text_with_a_space_or_no_dot_and_no_scheme_is_a_search() {
         ("  what is 2+2?  ", "what is 2+2?", "what%20is%202%2B2%3F"),
         ("café", "café", "caf%C3%A9"),
         ("東京", "東京", "%E6%9D%B1%E4%BA%AC"),
-        ("nas:8080", "nas:8080", "nas%3A8080"),
     ];
     for (input, trimmed, query) in searches {
         assert_eq!(search_or_address(input), Typed::Search(trimmed.into()), "{input}");
@@ -3162,6 +3163,45 @@ fn a_word_and_a_colon_before_a_space_is_a_search_and_real_addresses_stay() {
 }
 ```
 
+Typed credentials are an address, never a search (D20): `user:pass@host`
+and `user:pass@nas:8080` have no dot and no space, and a user name alone
+(`bob@nas`) carries credentials too. Each is refused for its credentials,
+and no Brave URL is made from it. `@name`, with nothing before the `@`,
+carries none and is still a search. A single name typed with a port
+(`nas:8080`) is an intranet address, as `looks_like_host` has it, and
+`localhost:8080` stays one. A word, a colon and a word (`foo:bar`) has a
+scheme's form, so it stays an address, which the policy lets through as
+any typed scheme it doesn't refuse (WebKit then opens it or not). This
+fails if typed credentials or a name with a port are searched again (the
+second review of W2 task 5).
+
+```rust
+#[test]
+fn typed_credentials_and_a_name_with_a_port_are_addresses() {
+    for input in ["user:pass@host", "user:pass@nas:8080", "  user:pass@host  ", "bob@nas", "a@b:c@host"] {
+        assert_eq!(search_or_address(input), Typed::Address(input.trim().into()), "{input}");
+        assert_eq!(
+            user_address(input, false),
+            Err(Refused::Policy(crate::viewer::Reason::Credentials)),
+            "{input} is refused for its credentials"
+        );
+    }
+    assert_eq!(search_or_address("@name"), Typed::Search("@name".into()));
+    assert_eq!(user_address("@name", false).as_deref(), Ok("https://search.brave.com/search?q=%40name"));
+    for (input, opens) in [
+        ("nas:8080", "http://nas:8080/"),
+        ("nas:8080/admin", "http://nas:8080/admin"),
+        ("localhost:8080", "http://localhost:8080/"),
+    ] {
+        assert_eq!(search_or_address(input), Typed::Address(input.into()), "{input}");
+        assert_eq!(user_address(input, false).as_deref(), Ok(opens), "{input}");
+    }
+    assert_eq!(search_or_address("nas:8080 admin"), Typed::Search("nas:8080 admin".into()), "a space still searches");
+    assert_eq!(search_or_address("foo:bar"), Typed::Address("foo:bar".into()));
+    assert_eq!(user_address("foo:bar", false).as_deref(), Ok("foo:bar"));
+}
+```
+
 A drop, a favorite and a history item are addresses only (`address_only`):
 the same text the address field would search is refused, and a real
 address is the one `user_address` would open. This fails if a saved item
@@ -3174,8 +3214,8 @@ fn a_drop_a_favorite_and_a_history_item_stay_addresses() {
         assert_eq!(address_only(input, false), Err(Refused::NotAnAddress), "{input}");
     }
     assert_eq!(address_only("nas:8080", false).as_deref(), Ok("http://nas:8080/"));
-    assert_ne!(user_address("nas:8080", false).as_deref(), address_only("nas:8080", false).as_deref());
-    for input in ["example.com", "  example.com  ", "localhost", "localhost:8080", "127.0.0.1", "[::1]:3000", "about:blank", "http://x"] {
+    assert!(user_address("example", false).is_ok(), "the field searches what a drop refuses");
+    for input in ["example.com", "  example.com  ", "localhost", "localhost:8080", "nas:8080", "127.0.0.1", "[::1]:3000", "about:blank", "http://x"] {
         assert_eq!(address_only(input, false), user_address(input, false), "{input}");
         assert!(address_only(input, false).is_ok(), "{input}");
     }
@@ -4377,13 +4417,15 @@ fn suggest_text_is_a_bounded_string() {
     let raw = format!(r#"{{"type":"suggest","input":"{over}"}}"#);
     assert!(raw.len() <= MAX_MESSAGE_BYTES, "the bound is the string's, not the message's");
     assert_eq!(parse(&raw), Some(ChromeMessage::Suggest { input: String::new() }), "too long closes the list");
+    // The path main takes: the parsed message's text to `type_suggest`.
+    let history = history_of(&[("https://example.com/a", "", 1), ("https://example.com/b", "", 2)]);
     let mut ui = Ui::new(Navigator::new(), String::new());
-    let page = Suggestion::Page { url: "https://example.com/a".into(), title: String::new() };
-    ui.set_suggest("ex", vec![page.clone(), page], "ample.com/a".into());
+    let Some(ChromeMessage::Suggest { input }) = parse(r#"{"type":"suggest","input":"ex"}"#) else { panic!("kept") };
+    assert!(ui.type_suggest(&input, &history), "control: the short text opens the list");
+    assert!(ui.move_suggest(1), "control: with a row to move to");
     let Some(ChromeMessage::Suggest { input }) = parse(&raw) else { panic!("kept") };
-    if input.is_empty() {
-        ui.close_suggest();
-    }
+    assert!(ui.type_suggest(&input, &history), "the oversized text closes it");
+    assert!(!ui.suggest_open());
     assert!(!ui.move_suggest(1), "no old row to move to");
     assert_eq!(ui.moved_suggestion(), None, "nor to open");
     assert!(ui.suggest_field().is_none(), "the bar is told the list is closed");

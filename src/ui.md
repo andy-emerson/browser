@@ -1887,7 +1887,10 @@ empty, or has whitespace inside it, is not an address. Text that starts
 with a scheme is parsed as it is, and returned in the parser's standard
 form. Text without one is parsed as if it followed `http://`, to read its
 host the way the engine would; text that doesn't parse that way, has no
-host, or doesn't look like an address, is not one. Then the scheme is
+host, or doesn't look like an address, is not one, unless it carries
+credentials (`user:pass@host`): that is an address whatever its host
+looks like, so the policy refuses it for its credentials (D20) rather
+than it being searched. Then the scheme is
 chosen: an address on the local machine or the local network (by
 `viewer::is_local_network`) gets `http://`, as in other browsers, since
 local apps, routers, printers and NAS boxes mostly serve plain HTTP and D9
@@ -1904,7 +1907,7 @@ pub fn normalize_input(input: &str) -> Option<String> {
     }
     let local = Url::parse(&format!("http://{input}")).ok()?;
     let host = local.host()?;
-    if !looks_like_host(input, &host) {
+    if !has_credentials(&local) && !looks_like_host(input, &host) {
         return None;
     }
     if crate::viewer::is_local_network(&host) {
@@ -3933,8 +3936,9 @@ pub fn refuses_folder(url: &str, loads_folders: bool) -> bool {
 
 `search_or_address` is what the address field does with typed text (D215).
 Text with a space, or with no dot and no scheme, is a search. `localhost`,
-an IP address and anything with a scheme stay addresses, and so does text
-that is empty after trimming. The strings are the text with surrounding
+an IP address and anything with a scheme stay addresses, as do, without
+a space, a single name with a port and text carrying credentials, and so
+does text that is empty after trimming. The strings are the text with surrounding
 whitespace removed. Brave Search is the only engine, and there is no
 setting for another.
 
@@ -3972,20 +3976,36 @@ a space stays an address, and is refused as one, as before. A host the URL parse
 address was typed in brackets. An IPv4 address has to be four numbers as
 typed (`looks_like_host`), the same line `normalize_input` draws. The name
 `localhost`, with or without a port, is a loopback name
-(`viewer::is_loopback`).
+(`viewer::is_loopback`). Text with no space also stays an address when
+it is a name `looks_like_host` accepts, which adds a single name typed
+with a port (`nas:8080`, an intranet address), or when it carries
+credentials (`user:pass@host`, or a user name alone, `bob@nas`): such
+text is an address the request policy refuses (D20), and is never sent
+to the search engine. An `@` with nothing before it (`@name`) carries
+none, and is still searched. A word, a colon and a word with no space
+(`foo:bar`) has the form of a scheme (`has_scheme`), so it is an
+address, as before.
 
 ```rust
 fn stays_address(text: &str) -> bool {
+    let bare = !text.contains(char::is_whitespace);
     if has_scheme(text) {
-        return !text.contains(char::is_whitespace) || known_scheme(text);
+        return bare || known_scheme(text);
     }
     let Ok(url) = Url::parse(&format!("http://{text}")) else { return false };
     let Some(host) = url.host() else { return false };
+    if bare && has_credentials(&url) {
+        return true;
+    }
     match host {
         Host::Ipv6(_) => true,
         Host::Ipv4(_) => looks_like_host(text, &host),
-        Host::Domain(_) => crate::viewer::is_loopback(&host),
+        Host::Domain(_) => crate::viewer::is_loopback(&host) || (bare && looks_like_host(text, &host)),
     }
+}
+
+fn has_credentials(url: &Url) -> bool {
+    !url.username().is_empty() || url.password().is_some()
 }
 
 fn known_scheme(text: &str) -> bool {
@@ -4451,6 +4471,21 @@ impl Ui {
         let was = self.suggest_open();
         self.suggest = Some(Suggesting { query: query.to_string(), rows, suffix, highlight: 0, moved: false });
         was != self.suggest_open()
+    }
+
+    // The list for the text the field sent (D216): main calls this for
+    // each `suggest` from the bar. Empty text closes it: the bar
+    // sends it to close a list, and `parse` reads text past `MAX_URL` as
+    // empty. Other text replaces it with the rows `suggest` finds among
+    // the history, the favorites and the open lanes, and their inline
+    // completion. Says whether the list opened or closed.
+    pub fn type_suggest(&mut self, input: &str, history: &History) -> bool {
+        if input.is_empty() {
+            return self.close_suggest();
+        }
+        let rows = suggest(input, history, &self.favorites, &self.rows, SUGGEST_LIMIT);
+        let suffix = inline_completion(input, &rows).unwrap_or_default();
+        self.set_suggest(input, rows, suffix)
     }
 
     // Moves the highlight by one row and marks it moved (D216). The

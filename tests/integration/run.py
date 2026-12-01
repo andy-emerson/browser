@@ -32534,7 +32534,9 @@ def scenario_address_suggest():
     logged as `navigation`). Down then Return opens the second row. Escape
     closes the list. Return on the inline completion of a `file:` favorite
     opens that file, its stored address, not the visible text (which has
-    lost the scheme). A search row asks for Brave Search."""
+    lost the scheme). A search row asks for Brave Search. Down then Return
+    on text too long to be an address, typed over an open list, is
+    refused with its notice."""
     reset_server_log()
     data = WORK / f"address-suggest-{time.time_ns()}"
     data.mkdir(parents=True, exist_ok=True)
@@ -32646,8 +32648,35 @@ def scenario_address_suggest():
             lambda e: e["event"] in ("suggest-open", "error-page", "page-load", "address")
             and "search.brave.com" in json.dumps(e.get("detail")),
             "Brave Search asked for", after=t)
+        # Text one byte too long to be an address: Rust closes the list
+        # for it, so Down then Return, typed at once after the last
+        # character and before Rust's answer can reach the bar, are Return
+        # on the typed text, which is refused with its notice. No row of
+        # the list Rust closed is asked for (the second review of W2 task
+        # 5). The text has a space, so
+        # at MAX_URL bytes its list holds the search row.
+        click_field(wid)
+        seen["seeded"] = clip.seed(at_bound)
+        t = time.time()
+        xdo("key", "ctrl+a", "ctrl+v")
+        if not logged(lambda e: e["event"] == "suggest" and e["detail"].get("query") == at_bound
+                      and e["detail"].get("open") is True, "the list for text of MAX_URL bytes", after=t):
+            return
+        t = time.time()
+        xdo("key", "--delay", "0", "a", "Down", "Return")  # --delay 0: the keys before Rust's answer
+        seen["over_closed"] = logged(lambda e: e["event"] == "suggest" and e["detail"].get("open") is False
+                                     and e["detail"].get("query") == "", "the list closed for the long text",
+                                     after=t)
+        seen["over_refused"] = logged(lambda e: e["event"] == "error-page", "the long text refused", after=t)
+        seen["over_t"] = t
 
-    log = steps_run(None, drive, data_dir=data)
+    MAX_URL = 8 * 1024  # ui::MAX_URL
+    at_bound = "two words " + "a" * (MAX_URL - len("two words "))
+    clip = Clipboard()
+    try:
+        log = steps_run(None, drive, data_dir=data)
+    finally:
+        clip.stop()
     row0 = (seen.get("rows") or {}).get("row-0") or {}
     row1 = (seen.get("rows") or {}).get("row-1") or {}
     field = seen.get("field") or {}
@@ -32690,6 +32719,14 @@ def scenario_address_suggest():
     detail = json.dumps(brave.get("detail") or {})
     check("address-suggest: the search row asks for search.brave.com",
           "search.brave.com" in detail and "two" in detail, brave.get("detail"))
+    check("address-suggest: control: the clipboard held the text of MAX_URL bytes", seen.get("seeded") is True)
+    check("address-suggest: control: one byte more closes the list",
+          bool(seen.get("over_closed")), seen.get("over_closed"))
+    refused = (seen.get("over_refused") or {}).get("detail") or {}
+    opened = [e["detail"] for e in ev if e["event"] == "suggest-open" and e["t"] >= seen.get("over_t", float("inf"))]
+    check("address-suggest: Down then Return on the long text is Return on it: refused, with its notice",
+          str(refused.get("reason", "")).startswith("Not an address") and opened == [],
+          {"refused": {k: (v[:60] if isinstance(v, str) else v) for k, v in refused.items()}, "suggest-open": opened})
 
 
 SCENARIOS = {
