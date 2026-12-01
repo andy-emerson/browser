@@ -31118,9 +31118,9 @@ def scenario_favorites():
 
     steps_run(None, run4, data_dir=data)
     items = seen.get("items") or []
-    focusable = [i for i in items if i.get("mako") == LAUNCHER_TERMINAL or str(i.get("mako")).startswith("favorite-")]
-    want = [LAUNCHER_TERMINAL] + [f"favorite-{k}-{n}" for n in range(len(cards) + 2) for k in ("open", "remove")]
-    check(f"{label}: the launcher's Tab order is Terminal, then each favorite and its Remove, in the list's order "
+    focusable = [i for i in items if i.get("mako") in (LAUNCHER_TERMINAL, DROP_CARD) or str(i.get("mako")).startswith("favorite-")]
+    want = [LAUNCHER_TERMINAL, DROP_CARD] + [f"favorite-{k}-{n}" for n in range(len(cards) + 2) for k in ("open", "remove")]
+    check(f"{label}: the launcher's Tab order is Terminal, the drop card (W4), then each favorite and its Remove, in the list's order "
           "(document order, and no element of the page sets a tabindex)",
           [i.get("mako") for i in focusable] == want and all(i.get("tabindex") is None for i in items)
           and "tabindex" not in (ROOT / "assets/launcher/launcher.html").read_text(),
@@ -31442,6 +31442,267 @@ def scenario_favorites_sections():
 # `tabindex` and `role` too.
 TABS_BASE = "http://localhost:8080/hist?n="
 TAB_IDS = {"open": "button#tab-open", "history": "button#tab-history", "favorites": "button#tab-favorites"}
+
+
+# ---------------------------------------------------------------- W4 T4: the drop card
+#
+# The launcher's drop card (main.md, "The drop card"): button#open-file in
+# its Start section, its face reading "Drop a file here to open it". The
+# test-log events read here, beside the launcher's own:
+#   launcher-drag {entry, over}    a drag the launcher would take came over
+#                                  it (true), or left it or was dropped (false)
+#   file-chooser {state, path}     the picker "open", "closed" (path null for
+#                                  a cancel), or "hook" (MAKO_TEST_FILE_CHOICE's
+#                                  answer, path null for a cancel), or "skipped"
+# ui-rects gives each launcher element's computed outline-style (`ring`).
+DROP_CARD = "button#open-file"
+DROP_CARD_TEXT = "Drop a file here to open it"
+
+
+def launcher_shows(st, name, what):
+    """Waits for the shown launcher's element `name` to be visible: asks our
+    views for their elements, again after each drawing, until it is.
+    Returns that answer's items, or None (a failed check)."""
+    deadline = time.monotonic() + WAIT
+    while True:
+        XCONN.drain()
+        since = XCONN.drawn_count
+        UI_ASKS["n"] += 1
+        items = ui_rects(st, f"{what} {UI_ASKS['n']}")
+        if items is None or [i for i in ui_shown(items, name) if i.get("view") == "launcher"]:
+            return items
+        left = deadline - time.monotonic()
+        if left <= 0 or not wait_until(lambda: XCONN.drawn_in(since, WINDOW_AREA), f"a drawing that may show {name} ({what})",
+                                       timeout=left, x=True, alive=CURRENT.get("proc")):
+            check(f"waited for the launcher's {name} to show ({what})", False, "not seen")
+            return None
+
+
+def drop_card_of(items):
+    """The launcher's drop card among a ui-rects answer's items, or {}."""
+    return next((i for i in items or [] if i.get("mako") == DROP_CARD and i.get("view") == "launcher"), {})
+
+
+def click_drop_card(st, wid, what):
+    """Waits for the shown launcher's drop card and clicks its middle with
+    the real pointer, then moves the pointer off it. Returns the time of the
+    click, or None."""
+    origin = window_origin(wid)
+    r = drop_card_of(launcher_shows(st, DROP_CARD, what)).get("rect")
+    if not (origin and isinstance(r, list) and len(r) == 4):
+        check(f"the drop card's place is known ({what})", False, r)
+        return None
+    t = time.time()
+    xdo("mousemove", str(origin[0] + int(r[0] + r[2] / 2)), str(origin[1] + int(r[1] + r[3] / 2)), "click", "1")
+    xdo("mousemove", "--window", wid, "700", "700")
+    return t
+
+
+def scenario_drop_card():
+    """W4 T4: the launcher has a drop card.
+
+    1. The empty view's launcher shows the card, button#open-file, beside
+       Terminal in Start, read as "Drop a file here to open it", not
+       outlined; Terminal's card is still first.
+    2. A native file dragged from another program (the drag source's file
+       window) over the launcher, held: the launcher is told the drag is
+       over it (launcher-drag true) and the card is outlined (its computed
+       outline-style solid); moved off the browser's window onto the
+       source's, still held: told it left (false) and the card not
+       outlined; released there, nothing opens.
+    3. The same file dragged again and dropped on the launcher: told the
+       drag is gone (false), and the file opens in the launcher's place, a
+       new row as for any drop on the empty view's launcher (D143): e1 in
+       e2 loads its file: address.
+    4. Clicks on the card of New's launchers (MAKO_TEST_FILE_CHOICE ["",
+       file]): each click sends the launcher's open-file; the first picker
+       answer, a cancel, opens nothing and leaves the launcher (e3); the
+       second, a file, opens it in that launcher's place (e3 loads its
+       file: address, still in row e4).
+    5. With the hook's answers spent, a click on the card of the next
+       launcher (e5) opens GTK's real file chooser ("Open File", transient
+       for the browser's window); Escape cancels it, and e5 stays a
+       launcher. A file picked through GTK's own dialog isn't driven here:
+       typed into its location field, the path was taken only some of the
+       time (Open stayed greyed while GTK checked it), so the picked file's
+       path is the hook's, the same answer the dialog hands on (main.md,
+       `pick_file`), as the Settings window's folder chooser is tested."""
+    if not DRAG_SOURCE.exists():
+        check("drop card: control: the drag source (examples/spike_pane_drag) was built", False, DRAG_SOURCE)
+        return
+    label = "W4 drop card"
+    files = []
+    for n in (1, 2):
+        f = WORK / f"w4-drop-card-{n}.html"
+        f.write_text(f"<!doctype html><title>W4 card file {n}</title><p>file {n}</p>")
+        files.append(f)
+    urls = ["file://" + str(f) for f in files]
+    src_out = WORK / f"w4-card-source-{time.time_ns()}.log"
+    seen = {}
+
+    def source_says(what):
+        return [ln for ln in (src_out.read_text(errors="replace").splitlines() if src_out.exists() else [])
+                if ln.startswith("IPC source ") and f'"ev":"{what}"' in ln]
+
+    def over_is(on, after):
+        return logged(lambda e: is_event("launcher-drag", over=on)(e) and e["t"] >= after,
+                      f"the launcher told the drag is {'over it' if on else 'gone'}", after=after)
+
+    def drive(st):
+        wid = window_id()
+        env = clean_env({"SPIKE_SECONDS": "300", "SPIKE_FILE": str(files[0])})
+        src = subprocess.Popen(["dbus-run-session", "--", str(DRAG_SOURCE)], env=env, cwd=str(WORK),
+                               stdout=open(src_out, "w"), stderr=subprocess.DEVNULL, start_new_session=True)
+        try:
+            fid = wait_until(lambda: xdo("search", "--onlyvisible", "--name", "spike-file-source").split(),
+                             "the drag source's file window", x=True, pids=[src.pid])
+            if not (wid and fid and bar_ready() and logged(is_event("launcher-ready", entry=""), "the empty view's launcher")):
+                return
+            bo, fo = window_origin(wid), window_origin(fid[0])
+            # 1. The card, at rest.
+            seen["rest"] = launcher_shows(st, DROP_CARD, "at rest")
+            # 2. A drag held over the launcher, then off it.
+            native, on_launcher, off = (fo[0] + 200, fo[1] + 20), (bo[0] + 300, bo[1] + 600), (fo[0] + 200, fo[1] + 60)
+            n = len(source_says("source-dragend"))
+            t = time.time()
+            path = [(native[0] + (on_launcher[0] - native[0]) * i // 20, native[1] + (on_launcher[1] - native[1]) * i // 20)
+                    for i in range(1, 21)]
+            began = press_and_begin(*native, path)
+            seen["began"] = bool(began)
+            if began:
+                # GTK sends a view a drag's motions late (drag_onto): a
+                # pixel's move after each drawing until the launcher hears.
+                end, nudge = time.monotonic() + WAIT, 0
+                while time.monotonic() < end and not (hit := next(
+                        (e for e in events(CURRENT.get("log")) if is_event("launcher-drag", over=True)(e) and e["t"] >= t),
+                        None)):
+                    nudge = 1 - nudge
+                    XCONN.drain()
+                    since = XCONN.drawn_count
+                    xdo("mousemove", str(on_launcher[0]), str(on_launcher[1] + nudge))
+                    wait_until(lambda: XCONN.drawn_in(since, (0, 0, 10000, 10000)), "a drawing after the move",
+                               x=True, alive=CURRENT.get("proc"))
+                seen["over"] = hit
+                if hit:
+                    seen["held"] = ui_rects(st, "drag held")
+                t = time.time()
+                for x, y in [(on_launcher[0], on_launcher[1] - 100), (off[0], off[1] + 100), off, (off[0] + 1, off[1])]:
+                    xdo("mousemove", str(x), str(y))
+                seen["left"] = over_is(False, t)
+                if seen["left"]:
+                    seen["after leave"] = ui_rects(st, "drag left")
+                t_release = time.time()
+                seen["released"] = release_and_end(began)
+                wait_until(lambda: len(source_says("source-dragend")) > n, "the source to end the held drag")
+                watch_on(t_release, 0.5)  # the subject: nothing opens from a drag released off the launcher
+                seen["after release"] = [e for e in events(CURRENT["log"]) if e["t"] >= t_release
+                                         and e["event"] in ("page-load", "launcher-message", "entry-opened")]
+            # 3. Dropped on the launcher.
+            n = len(source_says("source-dragend"))
+            t = seen["t drop"] = time.time()
+            seen["dropped"] = drag_onto("launcher", *native, *on_launcher)
+            wait_until(lambda: len(source_says("source-dragend")) > n, "the source to end the drop")
+            seen["gone"] = over_is(False, t)
+            seen["drop load"] = logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                                       and e["detail"]["entry"] == "e1" and e["detail"]["url"] == urls[0],
+                                       "the dropped file to load in the new row's e1", after=t)
+            # 4. The hook's answers: a cancel, then a file.
+            t = time.time()
+            if not (handled(st, "bar", {"type": "new"}) and made_home("e3", t, "New's launcher")):
+                return
+            for k, (what, want) in enumerate([("cancel", None), ("file", urls[1])]):
+                t = seen[f"t {what}"] = click_drop_card(st, wid, f"click {what}")
+                if not t:
+                    return
+                seen[f"msg {what}"] = logged(lambda e: is_event("launcher-message", entry="e3", message="OpenFile")(e),
+                                             f"the launcher's open-file ({what})", after=t)
+                seen[f"hook {what}"] = logged(is_event("file-chooser", state="hook"), f"the hook's answer ({what})", after=t)
+                if want is None:
+                    watch_on(time.time(), 0.5)  # the subject: a cancel opens nothing
+                    seen["after cancel"] = [e for e in events(CURRENT["log"]) if e["t"] >= t
+                                            and e["event"] in ("page-load", "entry-opened")]
+                    seen["still launcher"] = launcher_shows(st, DROP_CARD, "after the cancel")
+                else:
+                    seen["hook load"] = logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                                               and e["detail"]["entry"] == "e3" and e["detail"]["url"] == want,
+                                               "the picked file to load in e3", after=t)
+                    seen["hook pane"] = logged(lambda e: e["event"] == "pane"
+                                               and ("e4", ["e3"]) in pane_rows(e["detail"]),
+                                               "e3 still in its row e4", after=t)
+            # 5. The real chooser.
+            t = time.time()
+            if not (handled(st, "bar", {"type": "new"}) and made_home("e5", t, "New's second launcher")):
+                return
+            t = seen["t real"] = click_drop_card(st, wid, "click real")
+            if not t:
+                return
+            seen["real open"] = logged(is_event("file-chooser", state="open"), "the real chooser shown", after=t)
+
+            def choosers():
+                return xdo("search", "--onlyvisible", "--name", "^Open File$").split()
+            seen["chooser window"] = seen["real open"] and wait_until(choosers, "the file chooser on the display", x=True)
+            if not seen["chooser window"]:
+                return
+            cw = seen["chooser window"][0]
+            seen["transient"] = xprop(cw, "WM_TRANSIENT_FOR")
+            xdo("windowfocus", "--sync", cw)
+            screenshot("drop-card-chooser")
+            t = time.time()
+            xdo("key", "Escape")
+            seen["real closed"] = logged(is_event("file-chooser", state="closed"), "the chooser cancelled", after=t)
+            seen["chooser gone"] = wait_until(lambda: not choosers(), "the chooser off the display", x=True)
+            watch_on(time.time(), 0.5)  # the subject: a cancel in the real chooser opens nothing
+            seen["after real cancel"] = [e for e in events(CURRENT["log"]) if e["t"] >= t
+                                         and e["event"] in ("page-load", "entry-opened")]
+            seen["e5 stays"] = launcher_shows(st, DROP_CARD, "after the real chooser's cancel")
+            seen["end"] = time.time()
+        finally:
+            # A chooser left up (a failed step) is cancelled, so the run can end.
+            for w in xdo("search", "--onlyvisible", "--name", "^Open File$").split():
+                xdo("windowfocus", "--sync", w)
+                xdo("key", "Escape")
+            if src.poll() is None:
+                os.killpg(src.pid, 15)
+                if wait_proc(src, "the drag source, after SIGTERM", 10) is None:
+                    os.killpg(src.pid, 9)
+                    wait_proc(src, "the drag source, after SIGKILL", 10)
+
+    steps_run(None, drive, extra={"MAKO_TEST_FILE_CHOICE": json.dumps(["", str(files[1])])})
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    rest = seen.get("rest") or []
+    card = drop_card_of(rest)
+    starts = [i.get("mako") for i in rest if i.get("view") == "launcher" and i.get("mako") in (LAUNCHER_TERMINAL, DROP_CARD)]
+    check(f"{label}: the launcher shows the drop card, read as \"{DROP_CARD_TEXT}\", after Terminal in Start",
+          card.get("visible") is True and DROP_CARD_TEXT in (card.get("name") or "")
+          and starts == [LAUNCHER_TERMINAL, DROP_CARD], (card, starts))
+    check(f"{label}: ... not outlined at rest", card.get("ring") == "none", card.get("ring"))
+    held = drop_card_of(seen.get("held"))
+    check(f"{label}: a file dragged over the launcher tells it so, and the card is outlined (solid)",
+          bool(seen.get("over")) and held.get("ring") == "solid", (seen.get("over") and seen["over"]["detail"], held.get("ring")))
+    left = drop_card_of(seen.get("after leave"))
+    check(f"{label}: the drag leaving the launcher tells it so, and the outline goes",
+          bool(seen.get("left")) and left.get("ring") == "none", left.get("ring"))
+    check(f"{label}: ... and released off the launcher, nothing opens",
+          seen.get("released") is True and seen.get("after release") == [], seen.get("after release"))
+    gone, load = seen.get("gone"), seen.get("drop load")
+    check(f"{label}: a file dropped on the launcher ends the outline, and opens in the launcher's place (a new row, e1)",
+          seen.get("dropped") is True and bool(gone) and bool(load) and gone["t"] <= load["t"],
+          (gone and gone["t"], load and load["t"]))
+    check(f"{label}: a click on the card asks for the file picker (open-file), each time",
+          bool(seen.get("msg cancel")) and bool(seen.get("msg file")))
+    check(f"{label}: a cancelled pick opens nothing, and the launcher stays",
+          bool(seen.get("hook cancel")) and seen.get("after cancel") == [] and bool(seen.get("still launcher")),
+          seen.get("after cancel"))
+    check(f"{label}: a picked file opens in the launcher's place, its row unchanged",
+          bool(seen.get("hook load")) and bool(seen.get("hook pane")))
+    check(f"{label}: with no hook answer left, the click shows GTK's real file chooser, transient for the browser's window",
+          bool(seen.get("real open")) and bool(seen.get("chooser window")) and "window id" in (seen.get("transient") or ""),
+          seen.get("transient"))
+    closed = seen.get("real closed")
+    check(f"{label}: ... cancelled, it closes, opens nothing, and the launcher stays",
+          bool(closed) and closed["detail"].get("path") is None and bool(seen.get("chooser gone"))
+          and seen.get("after real cancel") == [] and bool(seen.get("e5 stays")),
+          (closed and closed["detail"], seen.get("after real cancel")))
 
 
 def pane_raw(st, label):
@@ -32199,6 +32460,7 @@ SCENARIOS = {
     "home": scenario_home,
     "favorites": scenario_favorites,
     "favorites-sections": scenario_favorites_sections,
+    "drop-card": scenario_drop_card,
     "sidebar-tabs": scenario_sidebar_tabs,
     "history-clear": scenario_history_clear,
     "settings": scenario_settings,

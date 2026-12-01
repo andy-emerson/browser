@@ -107,7 +107,7 @@ can't depend on the binary, and so its tests run as unit tests.
 
 Both modules offer the same items, in the order above: `Container` (with
 its `build`, `outline`, `arranging`, `add_divider`, `set_focusable`, `on_command`,
-`mark_keyboard` and `watch_full_screen`), `place`, `raise`, `Divider`
+`mark_keyboard`, `watch_full_screen` and `choose_file`), `place`, `raise`, `Divider`
 (with its `place`), `build_content`, `created`, `on_click`, `watch_menus`, `on_dialog`, `guard_drags`, `take_drops`, `LOADS_FOLDERS`,
 `SavedContext` (with its `wry` and `clear`), `saved_context`, `forget_kept_icons`, `on_store_freed`,
 `Finder` and `print`, `ContentRules` (with its `add_to` and `remove_from`), `RuleStore`, `rule_store`, `compile_content_rules`,
@@ -129,7 +129,7 @@ and `mock_capture`, and
 `build`, `window`, `show` and `choose_folder`). Where a platform can't do
 what an item asks, the item does less, and its file says so. What the
 platforms report back of full screen, `FullScreen`, is the same on both,
-so it is defined once, below, and so are `Drops` and `Carried`, what a
+so it is defined once, below, and so are `Takes`, `Drops` and `Carried`, what a
 view that takes drops from outside is given, `LoadFailed`, what each
 reports of a page's failed load, and `SavedStore` and `WebData`, the saved
 store as the rest of the browser sees it and what can be cleared of it.
@@ -260,6 +260,12 @@ that offers addresses or text, so the cursor shows a drop would be taken
 for any such drag, a file's included (M5 Q10, the Human, which ended
 Q18's refusal of a file dragged over the bar).
 
+`Takes` is what such a view is given: `take`, its `Drops`, and `over`,
+called with `true` when a drag it would take comes over the view and
+with `false` when that drag leaves it or is dropped, so the view can show
+that a drop would be taken (the launcher's drop card, W4) though its page
+never sees the drag. `over` may be called with the same value twice.
+
 ```rust
 pub struct Carried {
     pub items: Vec<String>,
@@ -267,6 +273,12 @@ pub struct Carried {
 }
 
 pub type Drops = Rc<dyn Fn(Carried) -> bool>;
+
+#[derive(Clone)]
+pub struct Takes {
+    pub take: Drops,
+    pub over: Rc<dyn Fn(bool)>,
+}
 ```
 
 ## Events
@@ -375,7 +387,11 @@ What a page's view or shell reports:
 - `Launcher`: a validated message from a launcher view's page (D118).
 - `ErrorPage`: a validated message from an error page's view (D141).
 - `Dropped`: what a drag from outside dropped on a launcher (`Drops`,
-  D143), unchecked, and whether it came from one of our views (D147).
+  D143), unchecked, and whether it came from one of our views (D147); or
+  the file the user picked from its drop card (W4), as a drop from
+  outside of that one file.
+- `DragOver`: a drag the launcher would take came over it (`true`), or
+  left it or was dropped (`false`) (`Takes::over`, W4).
 - `Clicked`: the user pressed a mouse button on the view.
 - `Dialog`: the page asked a dialog (an alert, a confirm, a prompt or a
   sign-in box), which the browser now shows over it
@@ -427,6 +443,7 @@ pub enum ViewEvent {
     Launcher(LauncherMessage),
     ErrorPage(ErrorPageMessage),
     Dropped { items: Vec<String>, from_view: bool },
+    DragOver(bool),
     Clicked,
     Dialog,
     PageLoad { started: bool, user: bool, url: String },
@@ -591,7 +608,7 @@ pub fn build_trusted_view(
     name: &'static str,
     proxy: EventLoopProxy<AppEvent>,
     setup: Option<String>,
-    takes: Option<Drops>,
+    takes: Option<Takes>,
     on_message: impl Fn(&str) -> Option<AppEvent> + 'static,
 ) -> wry::Result<WebView> {
     let page_url = format!("{ORIGIN}{page}");
@@ -678,7 +695,7 @@ the launcher has (`drag_test_hooks`, below).
 pub fn build_bar(container: &Container, proxy: EventLoopProxy<AppEvent>) -> wry::Result<WebView> {
     let (to, pressed) = (proxy.clone(), proxy.clone());
     // Fails only once the event loop has ended; nothing to do then.
-    let takes = bar_drops(move |event| drop(to.send_event(event)));
+    let takes = Takes { take: bar_drops(move |event| drop(to.send_event(event))), over: Rc::new(|_| {}) };
     let view = build_trusted_view(container, BAR_PAGE, "bar", proxy, drag_test_hooks(), Some(takes), |raw| {
         ui::parse(raw).map(AppEvent::Chrome)
     })?;
@@ -810,16 +827,21 @@ Its parser is the UI's (`ui::parse_launcher`). Clicks on it are reported
 like a content view's, so a click puts the focus on its place in the row (D38). It
 has the drag listener below as its setup script in a test-hooks build. It takes drops from outside (D118, D143): what one
 carried becomes `ViewEvent::Dropped`, with the same key, and is checked
-in `main.rs`.
+in `main.rs`. A drag it would take coming over it, and leaving or
+dropped, becomes `ViewEvent::DragOver`, with the same key, so main can
+outline its drop card (W4); the bar's drags show nothing of the kind.
 
 ```rust
 pub fn build_launcher(container: &Container, to: &ViewSender) -> wry::Result<WebView> {
     let me = to.clone();
-    let dropped = to.clone();
-    let takes: Drops = Rc::new(move |c: Carried| {
-        dropped.send(ViewEvent::Dropped { items: c.items, from_view: c.from_view });
-        true
-    });
+    let (dropped, over) = (to.clone(), to.clone());
+    let takes = Takes {
+        take: Rc::new(move |c: Carried| {
+            dropped.send(ViewEvent::Dropped { items: c.items, from_view: c.from_view });
+            true
+        }),
+        over: Rc::new(move |on| over.send(ViewEvent::DragOver(on))),
+    };
     let view = build_trusted_view(container, LAUNCHER_PAGE, "launcher", to.proxy.clone(), drag_test_hooks(), Some(takes), move |raw| {
         ui::parse_launcher(raw).map(|message| me.event(ViewEvent::Launcher(message)))
     })?;
