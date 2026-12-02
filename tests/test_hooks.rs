@@ -193,6 +193,9 @@ const HOOKS: &[&str] = &[
     "MAKO_TEST_FILE_CHOICE",
     // The pane's drag step and its script (main.md, `pane_drag`).
     "pane-drag",
+    // W4 T3: a Markdown worker held, as by a mount that stopped answering
+    // (wrapper/mod.md, `stall_for_test`).
+    "MAKO_TEST_MARKDOWN_STALL",
 ];
 
 fn contains(hay: &[u8], needle: &str) -> bool {

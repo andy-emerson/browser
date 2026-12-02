@@ -32116,6 +32116,98 @@ def scenario_markdown_fan_out():
           peak[1] - base[1] <= 256, (base, peak))
 
 
+def scenario_markdown_stall():
+    """W4 T3, a held worker: a read the viewer's workers can't come back
+    from (a mount that has stopped answering, played by the test hook
+    MAKO_TEST_MARKDOWN_STALL, which holds a worker 9 s on each image named
+    stall-*) holds no other Markdown view.
+
+    1. stall.md, typed into e1, asks for six stall-* images: three hold
+       the three workers (markdown-stall), the rest queue behind them.
+    2. Once every worker has been held past the pool's limit (5 s), a.md
+       is typed into a new row (e3): its page is answered (503, busy) within
+       2 s of the typing, not left waiting, and the queued stall images
+       are answered busy (503) too.
+    3. Once the held workers are free, a Reload of e3 serves a.md (200):
+       the workers come back.
+    4. Pages that aren't plain files: pipe.md (a named pipe) and zero.md
+       (a link to /dev/zero), each typed into a new row, are answered at
+       once (200, the page saying it couldn't be read) and no worker is
+       held by them (a.md served again after them)."""
+    root = markdown_tree("stall")
+    notes = root / "notes"
+    for i in range(1, 7):
+        (notes / f"stall-{i}.png").write_bytes(tiny_png())
+    (notes / "stall.md").write_text("# stall\n\n" + "".join(f"![](stall-{i}.png)\n" for i in range(1, 7)))
+    os.mkfifo(notes / "pipe.md")
+    os.symlink("/dev/zero", notes / "zero.md")
+    stall_url, a_url = "file://" + str(notes / "stall.md"), "file://" + str(notes / "a.md")
+    page = lambda name: "mako-md://local" + urllib.parse.quote(str(notes / name))
+    seen = {}
+
+    def held(after):
+        return [e for e in events(CURRENT["log"]) if e["event"] == "markdown-stall" and e["t"] >= after]
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t = seen["t stall"] = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": stall_url}):
+            return
+        seen["stall page"] = md_request(page("stall.md"), 200, t, "stall.md served")
+        seen["held"] = wait_until(lambda: len(held(t)) >= 3 and held(t), "three workers held")
+        if not seen["held"]:
+            return
+        first = seen["held"][0]["t"]
+        watch_on(first, 5.5)  # the subject: every worker held past the pool's limit (5 s)
+        t = time.time()
+        if not (handled(st, "bar", {"type": "new"}) and made_home("e3", t, "New")):
+            return
+        t = seen["t a"] = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": a_url}):
+            return
+        seen["a busy"] = md_request(page("a.md"), 503, t, "a.md answered busy")
+        seen["queued busy"] = wait_until(lambda: [e for e in events(CURRENT["log"]) if e["event"] == "markdown-request"
+                                                  and "stall-" in e["detail"]["url"] and e["detail"]["status"] == 503
+                                                  and e["t"] >= t] or None, "the queued stall images answered busy")
+        watch_on(first, 10)  # the subject: the held workers (9 s each) are free again
+        t = seen["t reload"] = time.time()
+        if handled(st, "bar", {"type": "reload"}):
+            seen["a served"] = md_request(page("a.md"), 200, t, "a.md served after the workers came back")
+        for n, name in enumerate(["pipe.md", "zero.md"]):
+            t = time.time()
+            if not (handled(st, "bar", {"type": "new"}) and made_home(f"e{5 + 2 * n}", t, f"New for {name}")):
+                return
+            t = seen[f"t {name}"] = time.time()
+            if not handled(st, "bar", {"type": "navigate", "input": "file://" + str(notes / name)}):
+                return
+            seen[name] = md_request(page(name), 200, t, f"{name} answered")
+        t = time.time()
+        if handled(st, "bar", {"type": "reload"}):
+            seen["after odd"] = md_request(page("zero.md"), 200, t, "zero.md answered again: no worker held")
+        seen["end"] = time.time()
+
+    log = steps_run(None, drive, extra={"MAKO_TEST_MARKDOWN_STALL": "stall-:9"})
+    ev = events(log)
+    label = "W4 markdown stall"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    check(f"{label}: control: three workers were held by the stall images", bool(seen.get("held")),
+          [e["detail"] for e in seen.get("held") or []])
+    a_busy = seen.get("a busy")
+    lag = a_busy and round(a_busy["t"] - seen["t a"], 2)
+    check(f"{label}: another view's page is answered within 2 s while every worker is held (busy)",
+          bool(a_busy) and lag <= 2, lag)
+    check(f"{label}: the jobs queued behind the held workers are answered busy, not left waiting",
+          bool(seen.get("queued busy")), [e["detail"]["url"] for e in seen.get("queued busy") or []])
+    check(f"{label}: once the workers are free, the page is served again", bool(seen.get("a served")))
+    odd = [seen.get(n) and round(seen[n]["t"] - seen[f"t {n}"], 2) for n in ("pipe.md", "zero.md")]
+    check(f"{label}: a named pipe and a link to /dev/zero as pages are answered at once, and hold no worker",
+          all(x is not None and x <= 2 for x in odd) and bool(seen.get("after odd")), odd)
+    stalls = [e["detail"]["url"] for e in ev if e["event"] == "markdown-stall"]
+    print(f"  {label}: held {len(stalls)} times; a.md busy after {lag} s; odd pages answered after {odd} s")
+
+
 def scenario_markdown_from_page():
     """W4 T3, D88: a local web page opens a .md file in the viewer only
     from its own folder or below, and only from the page itself, never
@@ -32126,13 +32218,22 @@ def scenario_markdown_from_page():
        Outside), nothing opens in the viewer, and the page stays.
     2. notes/frame.html, typed into a new row (e3), frames b.md (its own
        folder): the frame's request is refused (markdown-refused, Frame),
-       nothing opens in the viewer, and the page loads and stays."""
+       nothing opens in the viewer, and the page loads and stays.
+    3. notes/blank.html, typed into a new row (e5), has one target=_blank
+       link over the whole page, to b.md: a click asks for a new page
+       (new-window), which is refused before any view is made
+       (markdown-refused, NewWindow), the bar says so (its notice),
+       and no new row is made (no entry-opened after the click)."""
     root = markdown_tree("from-page")
     notes = root / "notes"
     (notes / "sub" / "up.html").write_text(
         "<!doctype html><title>up page</title>"
         "<a href=\"../a.md\" style=\"position:fixed;inset:0;display:block\">to ../a.md</a>")
     (notes / "frame.html").write_text("<!doctype html><title>frame page</title><iframe src=\"b.md\"></iframe>")
+    (notes / "blank.html").write_text(
+        "<!doctype html><title>blank page</title>"
+        "<a href=\"b.md\" target=\"_blank\" style=\"position:fixed;inset:0;display:block\">to b.md</a>")
+    blank_url = "file://" + str(notes / "blank.html")
     up_url = "file://" + str(notes / "sub" / "up.html")
     frame_url = "file://" + str(notes / "frame.html")
     a_url, b_url = "file://" + str(notes / "a.md"), "file://" + str(notes / "b.md")
@@ -32163,6 +32264,25 @@ def scenario_markdown_from_page():
         seen["frame page"] = logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
                                     and e["detail"]["url"] == frame_url, "frame.html loaded", after=t)
         watch_on(time.time(), 1)  # the subject: nothing opens in the viewer afterwards
+        t = time.time()
+        if not (handled(st, "bar", {"type": "new"}) and made_home("e5", t, "New for blank.html")):
+            return
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": blank_url}):
+            return
+        seen["blank"] = logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                               and e["detail"]["url"] == blank_url, "blank.html loaded", after=t)
+        if not seen["blank"]:
+            return
+        t = seen["t blank click"] = click_window(wid, 600, 400)
+        seen["blank refused"] = logged(lambda e: e["event"] == "markdown-refused" and e["detail"]["url"] == b_url
+                                       and e["detail"]["why"] == "NewWindow", "the new page for b.md refused", after=t)
+        seen["blank notice"] = logged(lambda e: e["event"] == "address" and e["detail"]["notice"]
+                                      == "Only Markdown files in this page's folder open from here", "the bar's notice",
+                                      after=t)
+        watch_on(time.time(), 1)  # the subject: no new row is made afterwards
+        seen["after blank"] = [e["detail"] for e in events(CURRENT["log"])
+                               if e["t"] >= t and e["event"] == "entry-opened"]
         seen["end"] = time.time()
 
     log = steps_run(None, drive)
@@ -32178,6 +32298,9 @@ def scenario_markdown_from_page():
           bool(seen.get("frame")) and seen["frame"]["detail"]["why"] == "Frame" and bool(seen.get("frame page")),
           seen.get("frame") and seen["frame"]["detail"])
     check(f"{label}: nothing opens in the viewer", opened == [] and handed == [], (opened, handed))
+    check(f"{label}: a target=_blank link to a .md is refused with the bar's notice, and makes no new row",
+          bool(seen.get("blank refused")) and bool(seen.get("blank notice")) and seen.get("after blank") == [],
+          seen.get("after blank"))
 
 
 def pane_raw(st, label):
@@ -32940,6 +33063,7 @@ SCENARIOS = {
     "markdown-ways-in": scenario_markdown_ways_in,
     "markdown-fan-out": scenario_markdown_fan_out,
     "markdown-from-page": scenario_markdown_from_page,
+    "markdown-stall": scenario_markdown_stall,
     "sidebar-tabs": scenario_sidebar_tabs,
     "history-clear": scenario_history_clear,
     "settings": scenario_settings,

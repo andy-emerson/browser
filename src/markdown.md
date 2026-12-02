@@ -25,6 +25,7 @@ use std::fmt::{self, Write as _};
 use std::fs::File;
 use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use comrak::html::{ChildRendering, Context};
@@ -644,29 +645,46 @@ const ORIGIN: &str = "mako-md://local";
 
 ### What the page may load
 
-`Reach` is one page's reach: its file, as named and as it resolved when
-the page was opened (`real`, symbolic links resolved), and its folder,
-the file's own folder with symbolic links resolved (`canonicalize`). A
-folder that can't be resolved (it was removed) is kept as written, and
-then nothing in it resolves either, so nothing loads.
+`Reach` is one page's reach: its file, as named and as it resolved the
+first time the page was read (`real`, symbolic links resolved), and its
+folder, the file's own folder with symbolic links resolved
+(`canonicalize`). A folder that can't be resolved (it was removed) is
+kept as written, and then nothing in it resolves either, so nothing
+loads.
+
+`Reach::of` touches no disk: it is called on the browser's thread, when a
+page opens (`main.md`), where a folder on a mount that has stopped
+answering would hold the whole window. The folder and the file are
+resolved the first time they are needed, which is on the viewer's
+workers (`wrapper/mod.md`, `markdown_worker`): the page's first read,
+or a link or image judged. Each is resolved once and kept for the
+page's life, so the file the page was first read from is the one every
+later read must find (`render`).
 
 ```rust
 #[derive(Debug, Clone)]
 pub struct Reach {
     file: PathBuf,
-    real: Option<PathBuf>,
-    folder: PathBuf,
+    parent: PathBuf,
+    real: OnceLock<Option<PathBuf>>,
+    folder: OnceLock<PathBuf>,
     page: String,
 }
 
 impl Reach {
     pub fn of(url: &str) -> Option<Reach> {
         let file = Url::parse(url).ok().filter(|u| u.scheme() == "file")?.to_file_path().ok()?;
-        let parent = file.parent()?;
-        let folder = parent.canonicalize().unwrap_or_else(|_| parent.to_path_buf());
+        let parent = file.parent()?.to_path_buf();
         let page = format!("{ORIGIN}{}", Url::from_file_path(&file).ok()?.path());
-        let real = file.canonicalize().ok();
-        Some(Reach { file, real, folder, page })
+        Some(Reach { file, parent, real: OnceLock::new(), folder: OnceLock::new(), page })
+    }
+
+    fn folder(&self) -> &Path {
+        self.folder.get_or_init(|| self.parent.canonicalize().unwrap_or_else(|_| self.parent.clone()))
+    }
+
+    fn real(&self) -> Option<&Path> {
+        self.real.get_or_init(|| self.file.canonicalize().ok()).as_deref()
     }
 
     pub fn page(&self) -> &str {
@@ -722,6 +740,7 @@ pub enum Refusal {
     Budget,
     Unasked,
     Unreadable,
+    Busy,
 }
 
 impl Reach {
@@ -746,40 +765,173 @@ impl Reach {
 
     fn local(&self, address: &str) -> Result<(PathBuf, File, PathBuf), Refusal> {
         let named = self.named(address)?;
-        let (file, real) = open_in(&self.folder, &named)?;
+        let (file, real) = open_in(self.folder(), &named)?;
         Ok((named, file, real))
     }
 }
 ```
 
-`open_in` opens a file for reading and judges it by what was opened: its
-path from the system (`fd_path`) in `folder` or below, and a plain file.
-The path is resolved and checked first as well, so nothing outside the
-folder is ever opened (opening a device can do something); that check
-alone would leave the race, so the opened file is checked again.
-It opens without blocking (`open_read`, `O_NONBLOCK`), so a named pipe
-left in the folder under an image's name can't hold the thread that
-opens it; for a plain file the flag changes nothing.
+`open_in` opens a file for reading, bounded by `folder`, and judges it by
+what was opened. Three rules hold whatever the disk does between steps:
+
+- **Nothing outside the folder is opened.** The name is resolved first
+  (`canonicalize`), and one that leads out of the folder is refused
+  before anything is opened. The resolved path, taken relative to the
+  folder, is then opened by the system with the folder as its bound
+  (`open_beneath`), so a link swapped in after the check still can't
+  lead out: the system refuses to leave the folder while it walks the
+  path.
+- **Only a plain file is opened for reading.** A device can do something
+  when it is opened, a named pipe can wait for a writer, and either can
+  be read without end, so neither may be: what the path names is held
+  first without being opened for reading, checked to be a plain file,
+  and only then opened, without blocking (`O_NONBLOCK`) and never as the
+  process's terminal (`O_NOCTTY`). A folder that holds devices (`/`
+  itself, or `/dev`) never opens one: `/dev/zero` is refused as
+  `NotFound`, as a missing file is.
+- **What is read is what was judged.** The opened file's own path from
+  the system (`fd_path`, every symbolic link resolved) must be in the
+  folder or below. The file is returned open, and every read is of it.
 
 ```rust
 pub fn open_in(folder: &Path, named: &Path) -> Result<(File, PathBuf), Refusal> {
-    if !named.canonicalize().map_err(|_| Refusal::NotFound)?.starts_with(folder) {
-        return Err(Refusal::Outside);
-    }
-    let file = open_read(named).map_err(|_| Refusal::NotFound)?;
+    let resolved = named.canonicalize().map_err(|_| Refusal::NotFound)?;
+    let inside = resolved.strip_prefix(folder).map_err(|_| Refusal::Outside)?;
+    let file = open_beneath(folder, inside)?;
     let real = fd_path(&file).ok_or(Refusal::NotFound)?;
     if !real.starts_with(folder) {
         return Err(Refusal::Outside);
     }
-    if !file.metadata().is_ok_and(|m| m.is_file()) {
-        return Err(Refusal::NotFound);
-    }
     Ok((file, real))
 }
 
-fn open_read(path: &Path) -> std::io::Result<File> {
+fn plain(file: &File) -> Result<(), Refusal> {
+    if file.metadata().is_ok_and(|m| m.is_file()) { Ok(()) } else { Err(Refusal::NotFound) }
+}
+```
+
+On Linux, `open_beneath` opens the folder, then the path inside it with
+`openat2` (Linux 5.6): `RESOLVE_BENEATH` refuses any step out of the
+folder (a `..` above it, an absolute symbolic link, a link that leads
+out), and `RESOLVE_NO_MAGICLINKS` refuses the `/proc` links that lead
+anywhere. It opens with `O_PATH`, which holds the file without opening it
+(a device's driver isn't called; `open(2)`), so the file is checked
+(`plain`, by `fstat`) before anything reads it. A plain file is then
+opened for reading through its own `/proc/self/fd` entry, which is the
+held file itself and can't be swapped, and checked again to be the same
+file (its device and inode).
+
+A kernel without `openat2` (`ENOSYS`: before 5.6, or a sandbox that
+filters it) gets `walk_beneath` instead: the path is opened one part at
+a time from the folder, each with `O_NOFOLLOW`, so no symbolic link is
+followed at all. The path was resolved first, so a file of the folder
+has none in it; one that appears after the check is refused.
+
+```rust
+#[cfg(target_os = "linux")]
+fn open_beneath(folder: &Path, inside: &Path) -> Result<File, Refusal> {
+    use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+    let dir = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_DIRECTORY)
+        .open(folder)
+        .map_err(|_| Refusal::NotFound)?;
+    let held = match openat2_beneath(&dir, inside) {
+        Err(e) if e.raw_os_error() == Some(libc::ENOSYS) => walk_beneath(&dir, inside),
+        Err(e) if matches!(e.raw_os_error(), Some(libc::EXDEV | libc::ELOOP)) => Err(Refusal::Outside),
+        held => held.map_err(|_| Refusal::NotFound),
+    }?;
+    plain(&held)?;
+    let file = reopen(&held).map_err(|_| Refusal::NotFound)?;
+    let (a, b) = (held.metadata().map_err(|_| Refusal::NotFound)?, file.metadata().map_err(|_| Refusal::NotFound)?);
+    if (a.dev(), a.ino()) != (b.dev(), b.ino()) {
+        return Err(Refusal::NotFound);
+    }
+    Ok(file)
+}
+
+#[cfg(target_os = "linux")]
+fn openat2_beneath(dir: &File, inside: &Path) -> std::io::Result<File> {
+    use std::os::fd::{AsRawFd as _, FromRawFd as _};
+    use std::os::unix::ffi::OsStrExt as _;
+    let name = std::ffi::CString::new(inside.as_os_str().as_bytes()).map_err(|_| std::io::ErrorKind::InvalidInput)?;
+    // SAFETY: `open_how` is plain integers, for which all zeros is valid (and the kernel's default for each).
+    let mut how: libc::open_how = unsafe { std::mem::zeroed() };
+    how.flags = (libc::O_PATH | libc::O_CLOEXEC) as u64;
+    how.resolve = libc::RESOLVE_BENEATH | libc::RESOLVE_NO_MAGICLINKS;
+    // SAFETY: `name` is NUL-terminated, `how` is an `open_how` of the size given, and both outlive the call.
+    let fd = unsafe {
+        libc::syscall(libc::SYS_openat2, dir.as_raw_fd(), name.as_ptr(), &raw const how, std::mem::size_of::<libc::open_how>())
+    };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: the call returned a new descriptor, which nothing else owns.
+    Ok(unsafe { File::from_raw_fd(fd as libc::c_int) })
+}
+
+#[cfg(target_os = "linux")]
+fn walk_beneath(dir: &File, inside: &Path) -> Result<File, Refusal> {
+    use std::os::fd::{AsRawFd as _, FromRawFd as _};
+    use std::os::unix::ffi::OsStrExt as _;
+    let parts: Vec<_> = inside.components().collect();
+    if parts.is_empty() || parts.iter().any(|c| !matches!(c, Component::Normal(_))) {
+        return Err(Refusal::NotFound);
+    }
+    let mut at: Option<File> = None;
+    for (n, part) in parts.iter().enumerate() {
+        let last = n + 1 == parts.len();
+        let name = std::ffi::CString::new(part.as_os_str().as_bytes()).map_err(|_| Refusal::NotFound)?;
+        let flags = libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC | if last { 0 } else { libc::O_DIRECTORY };
+        let from = at.as_ref().unwrap_or(dir).as_raw_fd();
+        // SAFETY: `name` is NUL-terminated and outlives the call; `from` is an open descriptor.
+        let fd = unsafe { libc::openat(from, name.as_ptr(), flags) };
+        if fd < 0 {
+            return Err(Refusal::NotFound);
+        }
+        // SAFETY: the call returned a new descriptor, which nothing else owns.
+        at = Some(unsafe { File::from_raw_fd(fd) });
+    }
+    at.ok_or(Refusal::NotFound)
+}
+
+#[cfg(target_os = "linux")]
+fn reopen(held: &File) -> std::io::Result<File> {
+    use std::os::fd::AsRawFd as _;
     use std::os::unix::fs::OpenOptionsExt as _;
-    std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path)
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(format!("/proc/self/fd/{}", held.as_raw_fd()))
+}
+```
+
+On macOS (unchecked: written from Apple's `open(2)` and `fcntl(2)`, and
+not yet built or run there), the resolved path is checked to be a plain
+file without following it (`symlink_metadata`), so a device is never
+opened, and then opened with `O_NOFOLLOW_ANY` (no symbolic link
+anywhere in the path; macOS 11), without blocking and never as the
+terminal, and checked again (`plain`); `open_in` then checks its path
+(`F_GETPATH`). macOS has no `O_PATH`, so a plain file swapped for a
+device node between the check and the open would be opened: making a
+device node takes the administrator, and the file is still refused
+before it is read.
+
+```rust
+#[cfg(target_os = "macos")]
+fn open_beneath(folder: &Path, inside: &Path) -> Result<File, Refusal> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let path = folder.join(inside);
+    if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_file()) {
+        return Err(Refusal::NotFound);
+    }
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW_ANY | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(&path)
+        .map_err(|_| Refusal::NotFound)?;
+    plain(&file)?;
+    Ok(file)
 }
 ```
 
@@ -789,7 +941,11 @@ file's path. On macOS it is `fcntl(F_GETPATH)`, which writes the path into
 a buffer of `MAXPATHLEN` bytes (Apple's `fcntl(2)`); unchecked: written
 from Apple's documentation, and not yet built or run on macOS, nor checked
 to give the same form of a path as `canonicalize` (both should give
-`/private/var/…` for `/var/…`).
+`/private/var/…` for `/var/…`). A file with more than one hard link has
+more than one path, and `F_GETPATH` names one of them, which need not be
+the one opened: a file of the folder that also has a name outside it can
+be refused as `Outside`. That fails safe: a file is refused, never let
+out.
 
 ```rust
 #[cfg(target_os = "linux")]
@@ -880,6 +1036,16 @@ the user followed (or the page's own first load):
   address with a query, a `mailto:` or any other scheme. The view stays
   where it is.
 
+The navigation handler runs on the browser's thread and must answer at
+once, so the judgement comes in two parts. `link_now` is everything that
+needs no disk: the page itself, a web address, another scheme, and an
+address refused by its name alone; its answer is the whole judgement.
+Where it has none (`None`), the address names a file of the folder that
+must be opened to be judged, and the view doesn't go ahead whatever the
+answer: `link` (`link_now`, then the file opened, `link_file`) is asked
+on a worker, and what it says decides only whether the file opens in the
+viewer or the bar says it was refused.
+
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Link {
@@ -891,16 +1057,27 @@ pub enum Link {
 
 impl Reach {
     pub fn link(&self, address: &str) -> Link {
+        self.link_now(address).unwrap_or_else(|| self.link_file(address))
+    }
+
+    pub fn link_now(&self, address: &str) -> Option<Link> {
         if self.is_page(address) {
-            return Link::Here;
+            return Some(Link::Here);
         }
-        let Ok(url) = Url::parse(address) else { return Link::Refused(Refusal::NotOurs) };
+        let Ok(url) = Url::parse(address) else { return Some(Link::Refused(Refusal::NotOurs)) };
         if matches!(url.scheme(), "http" | "https") {
-            return Link::Web(url.to_string());
+            return Some(Link::Web(url.to_string()));
         }
         if url.scheme() != SCHEME {
-            return Link::Refused(Refusal::Scheme);
+            return Some(Link::Refused(Refusal::Scheme));
         }
+        if let Err(why) = self.named(address) {
+            return Some(Link::Refused(why));
+        }
+        None
+    }
+
+    fn link_file(&self, address: &str) -> Link {
         match self.local(address) {
             Ok((named, _, real)) if is_md(&named) && is_md(&real) => match Url::from_file_path(&real) {
                 Ok(file) => Link::Markdown(file.to_string()),
@@ -922,11 +1099,18 @@ page itself opens one, from a link the user followed (`followed`): never
 a frame, and never the page's own script (`Frame`). Otherwise a frame of
 any local page could put a file from anywhere on the disk in the page's
 place. The wrapper says which navigations were followed links of the
-page (`wrapper/mod.md`, `judge`).
+page (`wrapper/mod.md`, `judge`). On macOS that can't be told from a
+link the page's script clicks, so there a script of the page can open a
+`.md` of its folder or below; the folder bound holds on both systems
+(`wrapper/mod.md`, `judge`).
 
 The file must be named `.md` as written and as resolved, and be a plain
 file in the folder or below once resolved; it opens as the `file:`
 address of the file it resolved to, as a Markdown page's link does.
+
+A refusal for `followed` needs no disk, so the wrapper asks it on the
+browser's thread; any other answer opens files and is asked on a worker
+(`wrapper/mod.md`, `judge`).
 
 ```rust
 pub fn opens_from(page: Option<&str>, target: &str, followed: bool) -> Result<String, Refusal> {
@@ -936,7 +1120,7 @@ pub fn opens_from(page: Option<&str>, target: &str, followed: bool) -> Result<St
     let from = page.and_then(Reach::of).ok_or(Refusal::Outside)?;
     let named = Url::parse(target).ok().filter(|u| u.scheme() == "file").and_then(|u| u.to_file_path().ok());
     let named = named.ok_or(Refusal::Scheme)?;
-    let (_, real) = open_in(&from.folder, &named)?;
+    let (_, real) = open_in(from.folder(), &named)?;
     if !(is_md(&named) && is_md(&real)) {
         return Err(Refusal::NotMarkdown);
     }
@@ -952,10 +1136,15 @@ calls it off the browser's thread, since a hostile megabyte takes about
 a second ("The `:::` guard"). A file larger than `MAX_BYTES` (4 MiB) is
 not read: the page says it is too large to show, so no file holds a
 thread for long. A file that can't be read says so, and so does one that
-is no longer the file the page was opened on: the file is opened, and
-read only if what was opened is the file `Reach::of` resolved (`real`),
-so a name swapped for a link to another file after the page was judged
-reads nothing. Text that isn't UTF-8 is read with each bad byte as
+is no longer the file the page was first read from: the file is opened
+by `open_in`, bounded by the folder of the file it resolved to, and read
+only if what was opened is that file (`real`), so a name swapped for a
+link to another file after the page was first read reads nothing. So the
+page is a plain file too, as a link's file and an image are: a named
+pipe or a device (a page that is a link to `/dev/zero`) is never read,
+and a device never opened. The bound is the resolved file's own folder,
+not the page's: a page that is itself a link to a file elsewhere (a
+dotfiles manager's) is shown, as the file the user opened. Text that isn't UTF-8 is read with each bad byte as
 U+FFFD, as browsers show a text file.
 
 ```rust
@@ -967,9 +1156,9 @@ impl Reach {
     }
 
     pub fn render(&self) -> String {
-        let opened = self.real.as_ref().and_then(|real| {
-            let file = open_read(&self.file).ok()?;
-            (fd_path(&file).as_ref() == Some(real)).then_some(file)
+        let opened = self.real().and_then(|real| {
+            let (file, at) = open_in(real.parent()?, &self.file).ok()?;
+            (at == real).then_some(file)
         });
         let body = match opened.map(|file| read_capped(file, MAX_BYTES)) {
             Some(Ok(Some(bytes))) => to_html(&String::from_utf8_lossy(&bytes)),
@@ -1064,6 +1253,12 @@ many.
   image cost more than the budget. One image is at most
   `MAX_IMAGE_BYTES` (32 MiB; `TooLarge`).
 
+`Serving::link` is `Reach::link` with that first rule; `link_now` is
+`Reach::link_now` with it, the part the browser's thread may ask. A
+refusal of `Busy` is never `Serving`'s: the wrapper gives it when its
+workers can't take a request or a link (`wrapper/mod.md`,
+`markdown_worker`).
+
 ```rust
 pub const MAX_IMAGE_BYTES: u64 = 32 << 20;
 pub const PAGE_BUDGET: u64 = 64 << 20;
@@ -1092,8 +1287,12 @@ impl Serving {
     }
 
     pub fn link(&self, address: &str) -> Link {
-        let link = self.reach.link(address);
-        if link == Link::Here {
+        self.link_now(address).unwrap_or_else(|| self.reach.link_file(address))
+    }
+
+    pub fn link_now(&self, address: &str) -> Option<Link> {
+        let link = self.reach.link_now(address);
+        if link == Some(Link::Here) {
             self.asked.store(true, Ordering::SeqCst);
         }
         link

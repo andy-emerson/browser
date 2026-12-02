@@ -1176,18 +1176,127 @@ fn reach_image(tree: &Tree, name: &str) -> (File, PathBuf, &'static str) {
 }
 ```
 
-A named pipe under an image's name is refused at once: opening it
-doesn't wait for a writer, so it can't hold a worker.
+A named pipe under an image's name is refused at once: it isn't a plain
+file, so it is never opened for reading and can't hold a worker.
 
 ```rust
 #[cfg(unix)]
 #[test]
 fn a_named_pipe_is_refused_without_waiting() {
     let tree = Tree::new("fifo", false);
-    let pipe = std::ffi::CString::new(tree.0.join("notes/pipe.png").into_os_string().into_encoded_bytes()).unwrap();
-    // SAFETY: a valid NUL-terminated path.
-    assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+    mkfifo(&tree.0.join("notes/pipe.png"));
     assert_eq!(tree.reach().image(&tree.at("pipe.png")).map(|(_, _, k)| k), Err(Refusal::NotFound));
+}
+```
+
+A page that isn't a plain file is never read: a named pipe (whose
+reader would wait for a writer, or read without end) and a link to
+`/dev/zero` (a device, which reads without end) each say they couldn't
+be read, at once. A page that is a link to a plain file elsewhere (a
+dotfiles manager's) is shown: its bound is the folder of the file it
+resolved to.
+
+```rust
+#[cfg(unix)]
+#[test]
+fn a_page_that_is_no_plain_file_is_not_read() {
+    let tree = Tree::new("page-kinds", false);
+    let notes = tree.0.join("notes");
+    mkfifo(&notes.join("pipe.md"));
+    std::os::unix::fs::symlink("/dev/zero", notes.join("zero.md")).unwrap();
+    std::os::unix::fs::symlink("../secret.md", notes.join("elsewhere.md")).unwrap();
+    let page = |name: &str| Reach::of(Url::from_file_path(notes.join(name)).unwrap().as_str()).unwrap().render();
+    let started = std::time::Instant::now();
+    has(&page("pipe.md"), "This file couldn't be read.");
+    has(&page("zero.md"), "This file couldn't be read.");
+    assert!(started.elapsed() < std::time::Duration::from_secs(2), "{:?}", started.elapsed());
+    has(&page("elsewhere.md"), "<h1 id=\"secret\">secret</h1>");
+}
+
+#[cfg(unix)]
+fn mkfifo(path: &Path) {
+    let c = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+    // SAFETY: a valid NUL-terminated path.
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+}
+```
+
+A folder that holds devices never opens one, not even to refuse it: in
+`/`, `/dev/zero` is refused. A named pipe shows that nothing is opened
+for reading: a writer waiting for a reader on it is still waiting after
+the pipe was refused, so the refusal never opened it.
+
+```rust
+#[cfg(target_os = "linux")]
+#[test]
+fn a_device_or_pipe_is_never_opened() {
+    assert_eq!(open_in(Path::new("/"), Path::new("/dev/zero")).map(|_| ()), Err(Refusal::NotFound));
+    assert_eq!(open_in(Path::new("/dev"), Path::new("/dev/null")).map(|_| ()), Err(Refusal::NotFound));
+    let tree = Tree::new("pipe-unopened", false);
+    let pipe = tree.0.join("notes/pipe.png");
+    mkfifo(&pipe);
+    let writer = {
+        let pipe = pipe.clone();
+        std::thread::spawn(move || std::fs::OpenOptions::new().write(true).open(pipe).map(drop))
+    };
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let folder = tree.0.join("notes").canonicalize().unwrap();
+    assert_eq!(open_in(&folder, &pipe).map(|_| ()), Err(Refusal::NotFound));
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(!writer.is_finished(), "the writer found a reader: the pipe was opened");
+    drop(File::open(&pipe).unwrap());
+    writer.join().unwrap().unwrap();
+}
+```
+
+Both ways of opening beneath the folder refuse a step out of it, and the
+walk (for a kernel without `openat2`) follows no symbolic link at all,
+even one that stays in the folder; `open_in` resolves names first, so a
+file of the folder reaches the walk with none in its path.
+
+```rust
+#[cfg(target_os = "linux")]
+#[test]
+fn opening_beneath_the_folder_never_leaves_it() {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let tree = Tree::new("beneath", true);
+    let dir = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_DIRECTORY)
+        .open(tree.0.join("notes"))
+        .unwrap();
+    assert!(openat2_beneath(&dir, Path::new("pic.png")).is_ok());
+    assert!(openat2_beneath(&dir, Path::new("in.png")).is_ok(), "a link that stays in the folder");
+    for out in ["../secret.png", "out.png", "outdir/secret.png", "/etc/passwd"] {
+        let e = openat2_beneath(&dir, Path::new(out)).expect_err(out);
+        assert!(matches!(e.raw_os_error(), Some(libc::EXDEV | libc::ELOOP)), "{out}: {e}");
+    }
+    assert!(walk_beneath(&dir, Path::new("pic.png")).is_ok_and(|f| plain(&f).is_ok()));
+    assert!(walk_beneath(&dir, Path::new("sub/d.png")).is_ok_and(|f| plain(&f).is_ok()));
+    for no in ["in.png", "out.png", "outdir/secret.png", "outdir/notes/pic.png", "../secret.png", ""] {
+        let held = walk_beneath(&dir, Path::new(no));
+        assert!(held.is_err() || held.is_ok_and(|f| plain(&f).is_err()), "{no}");
+    }
+}
+```
+
+A link's judgement on the browser's thread needs no disk: `link_now`
+answers the page itself, a web address, another scheme and an address
+refused by its name, and leaves a file of the folder (`None`) to be
+opened elsewhere, even one that isn't there.
+
+```rust
+#[test]
+fn what_needs_no_disk_is_judged_at_once() {
+    let reach = Reach::of("file:///nowhere/notes/a.md").unwrap();
+    let at = |rest: &str| format!("mako-md://local/nowhere/notes/{rest}");
+    assert_eq!(reach.link_now(&at("a.md#x")), Some(Link::Here));
+    assert_eq!(reach.link_now("https://example.com/"), Some(Link::Web("https://example.com/".to_string())));
+    assert_eq!(reach.link_now("mailto:a@example.com"), Some(Link::Refused(Refusal::Scheme)));
+    assert_eq!(reach.link_now(&at("b.md?x")), Some(Link::Refused(Refusal::Query)));
+    assert_eq!(reach.link_now(&at("..%2fb.md")), Some(Link::Refused(Refusal::Outside)));
+    assert_eq!(reach.link_now(&at("b.md")), None);
+    assert_eq!(reach.link(&at("b.md")), Link::Refused(Refusal::NotFound));
 }
 ```
 
