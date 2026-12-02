@@ -38,6 +38,9 @@ libc = "0.2"
 # Its default features are its command line and syntax highlighting, which
 # the browser doesn't use; `attributes` parses a heading's `{#id}`.
 comrak = { version = "1.2", default-features = false, features = ["attributes"] }
+# The Markdown viewer's maths, LaTeX to MathML Core (src/markdown.md,
+# "Maths"; D47). MIT.
+math-core = "0.9"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18"

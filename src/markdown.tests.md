@@ -122,11 +122,12 @@ fn every_construct_in_the_fixture_shows_as_its_element() {
         "<a href=\"https://example.com\">https://example.com</a>",
         "<a href=\"http://www.example.org\">www.example.org</a>",
         "<div class=\"markdown-alert markdown-alert-note\">",
-        "<a href=\"note\" data-wikilink=\"true\">note</a>",
-        "<a href=\"other\" data-wikilink=\"true\">Shown</a>",
-        "<span data-math-style=\"inline\">x^2</span>",
-        "<span data-math-style=\"display\">y</span>",
-        "<div data-math-style=\"display\">",
+        "<a href=\"note.md\">note</a>",
+        "<a href=\"other.md\">Shown</a>",
+        "<math><msup><mi>x</mi><mn>2</mn></msup></math>",
+        "<math display=\"block\"><mi>y</mi></math>",
+        "<math display=\"block\"><msubsup><mo",
+        "<table class=\"front-matter\">",
         "<code class=\"language-mermaid\">graph TD",
     ] {
         has(&html, needle);
@@ -171,19 +172,21 @@ fn a_heading_keeps_only_its_id() {
 }
 ```
 
-Front matter is not shown as Markdown: its lines are not a heading or a
-paragraph.
+Front matter is not shown as Markdown: its lines are a table
+("Front matter", below), not a heading or a paragraph.
 
 ```rust
 #[test]
 fn front_matter_is_not_shown_as_markdown() {
     let html = to_html(FIXTURE);
     lacks(&html, "title: Probe");
+    has(&html, "<tr><th>title</th><td>Probe</td></tr>");
 }
 ```
 
-Raw HTML is not rendered: no tag from the file reaches the page, and the
-text around an inline tag stays. A Mermaid block is code.
+Raw HTML is dropped: no tag from the file reaches the page, not even as
+a comment in its place, and the text around an inline tag stays. A
+Mermaid block is code.
 
 ```rust
 #[test]
@@ -192,8 +195,8 @@ fn raw_html_is_not_rendered_and_mermaid_is_code() {
     lacks(&html, "<script");
     lacks(&html, "<b ");
     lacks(&html, "onclick");
-    has(&html, "raw");
-    has(&html, " text</p>");
+    lacks(&html, "<!--");
+    has(&html, "<p>raw text</p>");
     has(&html, "<pre><code class=\"language-mermaid\">");
 }
 ```
@@ -327,7 +330,7 @@ fence after either is the one escaped.
 #[test]
 fn the_guard_counts_lines_as_comrak_does() {
     let html = to_html("---\nt: x\n---\n\n::: stray\n\nafter\n");
-    assert_eq!(html, "<p>::: stray</p>\n<p>after</p>\n");
+    has(&html, "</table>\n<p>::: stray</p>\n<p>after</p>\n");
     let html = to_html("::: a\r\none\r\n:::\r\n\r\n::: stray\r\n\r\nafter\r\n");
     has(&html, "<div class=\"a\">\n<p>one</p>\n</div>");
     has(&html, "<p>::: stray</p>\n<p>after</p>\n");
@@ -402,5 +405,369 @@ fn lines_and_escapes_keep_the_text_as_it_was() {
     assert_eq!(escape_openers("x\r\n> :::a\r\ny", &[(2, 3)]), "x\r\n> \\:::a\r\ny");
     assert_eq!(escape_openers("x:\n:::", &[(1, 1), (2, 1)]), "x\\:\n\\:::");
     assert_eq!(escape_openers("abc", &[(1, 9)]), "abc");
+}
+```
+
+## Safe HTML out
+
+### The hostile fixture
+
+Everything a Markdown file could use to run or embed something: raw
+script, frames, objects, SVG with script, event attributes, a style
+sheet, a refresh, a form; a `javascript:` (and `data:`, `vbscript:`,
+`file:`, `//host`) address in every Markdown link form (inline, angle
+brackets, references of all three kinds, autolinks, images, wiki links),
+with case, a tab, a character reference, a leading space and a control
+character; attribute breakouts in titles, footnote names, a callout
+title, a code block's language and a heading's attributes; and maths
+reaching for links, styles and raw tags.
+
+```rust
+const HOSTILE: &str = "<script>alert(1)</script>
+
+<iframe src=\"https://evil.example\"></iframe>
+
+<object data=\"x.swf\"></object><embed src=\"x.swf\">
+
+<svg onload=\"alert(1)\"><script>alert(1)</script></svg>
+
+<img src=x onerror=\"alert(1)\"> and <a href=\"javascript:alert(1)\">raw link</a>
+
+<style>body{background:url(https://evil.example)}</style><link rel=stylesheet href=x.css>
+<meta http-equiv=refresh content=\"0;url=javascript:alert(1)\">
+
+<form action=\"javascript:alert(1)\"><input type=submit></form>
+
+Inline <b onclick=\"alert(1)\">bold</b> and <!-- comment --> and <?php x ?> and <![CDATA[x]]>.
+
+[inline](javascript:alert(1)) [upper](JaVaScRiPt:alert(1)) [tab](<java\tscript:alert(1)>)
+[entity](&#106;avascript:alert(1)) [named](javascript&colon;alert(1)) [lead]( javascript:alert(1))
+[ctrl](<\u{1}javascript:alert(1)>) [vb](vbscript:msgbox(1)) [data](data:text/html,x)
+[file](file:///etc/passwd) [proto](//evil.example/x) [unc](\\\\\\\\evil.example\\\\x) [mixed](/\\\\evil.example)
+
+[ref][r] and [collapsed][] and [shortcut]
+
+[r]: javascript:alert(1)
+[collapsed]: data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==
+[shortcut]: vbscript:x \"title\"
+
+<javascript:alert(1)> <data:text/html,x> <mailto:a@example.com> <https://ok.example>
+
+![data image](data:image/png;base64,iVBORw0KGgo=) ![js](javascript:alert(1))
+![svg](<data:image/svg+xml,<svg onload=alert(1)>>) ![ok](pic.png) ![alt <b onclick=x>](pic.png)
+
+[title](https://ok.example \"\\\" onmouseover=\\\"alert(1)\") ![t](pic.png \"\\\"><script>alert(1)</script>\")
+
+[[javascript:alert(1)]] [[a\"onclick=\"x]] [[x|<script>alert(1)</script>]] [[../up]]
+
+Footnote[^a\"onmouseover=\"x] and ^[inline <script>alert(1)</script>].
+
+[^a\"onmouseover=\"x]: note <iframe src=x></iframe>
+
+> [!NOTE] <img src=x onerror=alert(1)>
+> body
+
+~~~\"><script>alert(1)</script>
+code <script>
+~~~
+
+## Heading {#a\"onclick=x .c onclick=alert(1)}
+
+::: x\"onclick=y
+div
+:::
+
+$\\href{javascript:alert(1)}{x}$ $\\color{red;background:url(https://evil.example)}{x}$
+$\\text{<iframe>}$ $\\class{x\" onclick=\"y}{z}$ $\\style{background:url(x)}{y}$ $a<b>c$
+$\\color{red}{x}$
+
+$$
+\\text{</math><script>alert(1)</script>}
+$$
+
+| a <script>x</script> |
+|---|
+| <iframe> |
+
+- [ ] <input onfocus=alert(1) autofocus>
+";
+```
+
+### What the output may hold
+
+`assert_inert` reads the HTML as a list of tags and text, and fails on
+anything that could run or embed. The check is written from the HTML
+and MathML Core element lists, not from the module's code:
+
+- every `<` starts a tag of the form comrak and math-core write (a name,
+  then attributes with double-quoted values); text holds no `<` or `>`;
+- every element is one of the set Markdown makes (`ELEMENTS`) or MathML
+  Core's (`MATHML`), so no `script`, `iframe`, `object`, `embed`, `svg`,
+  `style`, `link`, `meta` or `form`;
+- every attribute is one of a fixed set (`ATTRIBUTES`), so no `on…`
+  handler, `srcdoc`, `action`, `xlink:href` or `srcset`;
+- `href` is only on `a` and `src` only on `img`, and each is a web, mail,
+  relative or fragment address (`inert_address`); an `input` is a
+  disabled checkbox; a `style` (math-core's colour) names no `url(`.
+
+```rust
+const ELEMENTS: &[&str] = &[
+    "a", "blockquote", "br", "code", "dd", "del", "div", "dl", "dt", "em", "h1", "h2", "h3", "h4", "h5", "h6", "hr",
+    "img", "input", "li", "ol", "p", "pre", "section", "strong", "sub", "sup", "table", "tbody", "td", "th", "thead",
+    "tr", "ul",
+];
+
+const MATHML: &[&str] = &[
+    "math", "annotation", "merror", "mfrac", "mi", "mmultiscripts", "mn", "mo", "mover", "mpadded", "mphantom",
+    "mprescripts", "mroot", "mrow", "ms", "mspace", "msqrt", "mstyle", "msub", "msubsup", "msup", "mtable", "mtd",
+    "mtext", "mtr", "munder", "munderover", "none", "semantics",
+];
+
+const ATTRIBUTES: &[&str] = &[
+    "accent", "accentunder", "align", "alt", "aria-label", "checked", "class", "columnalign", "columnspan",
+    "data-footnote-backref", "data-footnote-backref-idx", "data-footnote-ref", "data-footnotes", "depth",
+    "disabled", "display", "displaystyle", "fence", "form", "height", "href", "id", "largeop", "lspace", "mathvariant",
+    "maxsize", "minsize", "movablelimits", "rowspan", "rspace", "scriptlevel", "separator", "src", "start", "stretchy",
+    "style", "symmetric", "title", "type", "voffset", "width",
+];
+
+fn inert_address(value: &str) -> bool {
+    let v = value.replace("&amp;", "&").to_ascii_lowercase();
+    let v = v.trim();
+    if v.starts_with("http://") || v.starts_with("https://") || v.starts_with("mailto:") || v.starts_with('#') {
+        return true;
+    }
+    let before_path = v.split(['/', '?', '#']).next().unwrap_or("");
+    !before_path.contains(':') && !v.starts_with("//") && !v.starts_with("\\\\") && !v.starts_with("/\\")
+        && !v.starts_with("\\/") && !v.chars().any(|c| c.is_control())
+}
+
+fn assert_inert(html: &str) {
+    let tag = regex::Regex::new(r#"<(/?)([a-zA-Z][a-zA-Z0-9-]*)((?:\s+[a-zA-Z][a-zA-Z0-9-]*(?:="[^"<>]*")?)*)\s*/?>"#).unwrap();
+    let attribute = regex::Regex::new(r#"([a-zA-Z][a-zA-Z0-9-]*)(?:="([^"]*)")?"#).unwrap();
+    let text = tag.replace_all(html, "");
+    assert!(!text.contains('<') && !text.contains('>'), "a stray < or > in:\n{text}");
+    for t in tag.captures_iter(html) {
+        let name = &t[2];
+        assert!(ELEMENTS.contains(&name) || MATHML.contains(&name), "element {name} in {}", &t[0]);
+        for a in attribute.captures_iter(&t[3]) {
+            let key = &a[1];
+            let value = a.get(2).map_or("", |v| v.as_str());
+            assert!(ATTRIBUTES.contains(&key), "attribute {key} in {}", &t[0]);
+            match key {
+                "href" => assert!(name == "a" && inert_address(value), "{}", &t[0]),
+                "src" => assert!(name == "img" && inert_address(value), "{}", &t[0]),
+                "style" => assert!(MATHML.contains(&name) && !value.to_ascii_lowercase().contains("url("), "{}", &t[0]),
+                "type" => assert!(name == "input" && value == "checkbox", "{}", &t[0]),
+                _ => {}
+            }
+        }
+        if name == "input" {
+            assert!(t[3].contains("disabled"), "{}", &t[0]);
+        }
+    }
+}
+
+#[test]
+fn the_hostile_fixture_comes_out_inert() {
+    let html = to_html(HOSTILE);
+    assert_inert(&html);
+    for refused in ["javascript", "vbscript", "data:", "file:", "evil.example\"", "<!--"] {
+        let in_attributes = html.split('"').skip(1).step_by(2).any(|v| v.to_ascii_lowercase().contains(refused));
+        assert!(!in_attributes, "{refused} in an attribute:\n{html}");
+    }
+}
+```
+
+The check catches what it should: each of these, if the module wrote it,
+fails `assert_inert`.
+
+```rust
+#[test]
+fn the_inert_check_refuses_what_could_run_or_embed() {
+    for bad in [
+        "<script>x</script>",
+        "<p onclick=\"x\">a</p>",
+        "<a href=\"javascript:x\">a</a>",
+        "<a href=\"JavaScript:x\">a</a>",
+        "<a href=\"//evil.example\">a</a>",
+        "<img src=\"data:image/png,x\" />",
+        "<iframe src=\"x\"></iframe>",
+        "<svg></svg>",
+        "<p>a < b</p>",
+        "<mrow style=\"background:url(x)\"></mrow>",
+        "<p src=\"x.png\">a</p>",
+        "<input type=\"text\" />",
+    ] {
+        let caught = std::panic::catch_unwind(|| assert_inert(bad)).is_err();
+        assert!(caught, "{bad} passed");
+    }
+    assert_inert("<p><a href=\"notes/a.md#b\">a</a> <img src=\"https://x.example/p.png\" alt=\"p\" /></p>");
+}
+```
+
+Refused links show their text, refused images their description, and
+what is allowed keeps its address.
+
+```rust
+#[test]
+fn refused_addresses_leave_their_text() {
+    let html = to_html(HOSTILE);
+    has(&html, "inline upper tab");
+    has(&html, "<p>ref and collapsed and shortcut</p>");
+    has(&html, "javascript:alert(1) data:text/html,x <a href=\"mailto:a@example.com\">");
+    has(&html, "<a href=\"https://ok.example\">https://ok.example</a>");
+    has(&html, "data image js");
+    has(&html, "<img src=\"pic.png\" alt=\"ok\" />");
+    has(&html, "<a href=\"https://ok.example\" title=\"&quot; onmouseover=&quot;alert(1)\">title</a>");
+}
+```
+
+### Raw HTML
+
+Every form of raw HTML is dropped, and the text between inline tags
+stays.
+
+```rust
+#[test]
+fn raw_html_is_dropped_with_nothing_in_its_place() {
+    let html = to_html(HOSTILE);
+    has(&html, "<p>Inline bold and  and  and .</p>");
+    lacks(&html, "raw HTML omitted");
+    lacks(&html, "<iframe");
+    lacks(&html, "<svg");
+}
+```
+
+### Links and images
+
+`is_web_address` against the forms that matter: kept are web, mail,
+relative and fragment addresses; refused is every other scheme, however
+it is written, and a path naming a host.
+
+```rust
+#[test]
+fn only_web_mail_and_relative_addresses_are_kept() {
+    for kept in [
+        "https://example.com",
+        "HTTP://example.com",
+        "mailto:a@example.com",
+        "notes/a.md",
+        "a.md#part",
+        "#part",
+        "?q=1",
+        "/abs/path.md",
+        "pic.png",
+        "a/b:c",
+        "a b:c",
+        "",
+    ] {
+        assert!(is_web_address(kept), "{kept:?} refused");
+    }
+    for refused in [
+        "javascript:alert(1)",
+        "JAVASCRIPT:alert(1)",
+        "java\tscript:alert(1)",
+        "java\nscript:alert(1)",
+        " javascript:alert(1)",
+        "\u{1}javascript:alert(1)",
+        "javascript:alert(1)\u{0}",
+        "vbscript:x",
+        "data:image/png;base64,x",
+        "file:///etc/passwd",
+        "ftp://example.com",
+        "blob:https://example.com/x",
+        "about:blank",
+        "x-custom+scheme.1:thing",
+        "//evil.example/x",
+        "\\\\evil.example\\x",
+        "/\\evil.example",
+        "\\/evil.example",
+    ] {
+        assert!(!is_web_address(refused), "{refused:?} kept");
+    }
+}
+```
+
+### Wiki links
+
+`wiki_href`: the folder and below, as `.md` files; never out of it.
+
+```rust
+#[test]
+fn wiki_links_stay_in_the_folder_and_below() {
+    for (target, href) in [
+        ("note", Some("note.md")),
+        ("notes/today", Some("notes/today.md")),
+        ("notes\\today", Some("notes/today.md")),
+        ("Note.MD", Some("Note.MD")),
+        ("my note", Some("my%20note.md")),
+        ("a?b#Some Heading", Some("a%3Fb.md#some-heading")),
+        ("#Here", Some("#here")),
+        ("café", Some("caf%C3%A9.md")),
+        ("./note", Some("./note.md")),
+        ("../up", None),
+        ("a/../../up", None),
+        ("/etc/passwd", None),
+        ("\\\\host\\share", None),
+        ("C:/x", None),
+        ("javascript:alert(1)", None),
+        ("a//b", None),
+        ("", None),
+    ] {
+        assert_eq!(wiki_href(target).as_deref(), href, "{target:?}");
+    }
+}
+
+#[test]
+fn a_wiki_link_is_a_link_or_its_text() {
+    let html = to_html("[[notes/a|Shown]] and [[../b|Up]] and [[c]]\n");
+    assert_eq!(html, "<p><a href=\"notes/a.md\">Shown</a> and Up and <a href=\"c.md\">c</a></p>\n");
+}
+```
+
+### Maths
+
+Inline and display maths are MathML; a formula math-core can't convert
+shows as its LaTeX in `code`, escaped.
+
+```rust
+#[test]
+fn maths_is_mathml_or_its_latex() {
+    let html = to_html("$\\frac{a}{b}$ and $\\nosuch<x>$\n\n$$\nx^2\n$$\n");
+    has(&html, "<math><mfrac><mi>a</mi><mi>b</mi></mfrac></math>");
+    has(&html, "<code class=\"math\">\\nosuch&lt;x&gt;</code>");
+    has(&html, "<math display=\"block\"><msup><mi>x</mi><mn>2</mn></msup></math>");
+}
+```
+
+### Front matter
+
+`front_matter_rows`: `key: value` lines, continued lines, comments, and
+a line with no key; the table escapes what it shows.
+
+```rust
+#[test]
+fn front_matter_is_read_as_rows() {
+    let rows = front_matter_rows("---\ntitle: A: B\ntags:\n  - a\n  - b\n# note\n\nloose line\nempty:\n---\n");
+    let expected: Vec<(String, Vec<String>)> = vec![
+        ("title".into(), vec!["A: B".into()]),
+        ("tags".into(), vec!["- a".into(), "- b".into()]),
+        (String::new(), vec!["loose line".into()]),
+        ("empty".into(), vec![]),
+    ];
+    assert_eq!(rows, expected);
+}
+
+#[test]
+fn front_matter_is_a_small_table() {
+    let html = to_html("---\ntitle: <b>x</b> & y\ntags:\n  - a\n  - b\n---\n\nText\n");
+    assert_eq!(
+        html,
+        "<table class=\"front-matter\">\n<tbody>\n\
+         <tr><th>title</th><td>&lt;b&gt;x&lt;/b&gt; &amp; y</td></tr>\n\
+         <tr><th>tags</th><td>- a<br />- b</td></tr>\n\
+         </tbody>\n</table>\n<p>Text</p>\n"
+    );
 }
 ```

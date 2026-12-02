@@ -6,6 +6,11 @@ This module is the turning: text in, HTML out. It uses nothing of the
 viewer, or of GTK and WebKit, so its tests (`markdown.tests.md`) run
 without a display.
 
+What it writes can't run or embed anything (D225, Trust): raw HTML in
+the file is dropped, links and images keep only web, mail and relative
+addresses, and maths becomes MathML, which WebKit draws without a script.
+"Safe HTML out" has each rule.
+
 The parser is comrak (the Human, 2026-12-01). Its dialect is D225's,
 narrowed by the same ruling to the forms GitHub and comrak share: Pandoc's
 own forms that comrak doesn't parse are not built here, and full Pandoc
@@ -14,10 +19,12 @@ text it was written as (D225).
 
 ```rust
 use std::collections::HashSet;
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 
+use comrak::html::{ChildRendering, Context};
 use comrak::nodes::{AstNode, NodeValue};
-use comrak::{Arena, Options};
+use comrak::{Anchorizer, Arena, Options};
+use math_core::{LatexToMathML, MathDisplay};
 ```
 
 ## What is turned on
@@ -38,9 +45,10 @@ option:
 - wiki links, `[[note]]` and `[[note|shown text]]` (Obsidian's order);
 - front matter between `---` lines at the top of the file.
 
-Raw HTML is never rendered: comrak's unsafe rendering stays off, so a tag
-in the file is not passed through. Mermaid diagrams need JavaScript, so a
-`mermaid` code block shows as code (D225). Neither needs an option.
+comrak's unsafe rendering, which passes raw HTML through, stays off; raw
+HTML is dropped by the writer ("Safe HTML out"). Mermaid diagrams need
+JavaScript, so a `mermaid` code block shows as code (D225), with no
+option.
 
 Heading attributes need comrak's `attributes` feature (`Cargo.toml`); it
 only parses them. comrak writes a heading's attributes into the page only
@@ -85,10 +93,10 @@ pub fn to_html(source: &str) -> String {
     let guarded = guard_fences(source, &options, MAX_ROUNDS);
     let arena = Arena::new();
     let root = comrak::parse_document(&arena, &guarded.text, &guarded.options);
-    let explicit = explicit_ids(root);
+    let state = State { ids: explicit_ids(root), maths: LatexToMathML::default() };
     let mut html = String::new();
     // Writing into a `String` can't fail, and none of our overrides fails.
-    let _ = Html::format_document(root, &guarded.options, &mut html, explicit);
+    let _ = Html::format_document(root, &guarded.options, &mut html, state);
     html
 }
 ```
@@ -283,14 +291,14 @@ fn explicit_ids<'a>(root: &'a AstNode<'a>) -> HashSet<String> {
         .collect()
 }
 
-fn heading_id<'a>(node: &'a AstNode<'a>, context: &mut comrak::html::Context<HashSet<String>>) -> String {
+fn heading_id<'a>(node: &'a AstNode<'a>, context: &mut Context<State>) -> String {
     if let Some(id) = node.data().attrs.as_ref().and_then(|a| a.id.clone()) {
         return id;
     }
     let text = node.collect_text();
     loop {
         let id = context.anchorizer.anchorize(&text);
-        if !context.user.contains(&id) {
+        if !context.user.ids.contains(&id) {
             return id;
         }
     }
@@ -299,11 +307,18 @@ fn heading_id<'a>(node: &'a AstNode<'a>, context: &mut comrak::html::Context<Has
 
 ## Writing the HTML
 
-comrak's own writer writes every node but headings. Its user state is the
-set of given heading ids.
+comrak's own writer writes every node but those below: headings
+("Headings"), and the nodes "Safe HTML out" checks or replaces. Its user
+state is the set of given heading ids and the maths converter.
 
 ```rust
-comrak::create_formatter!(Html<HashSet<String>>, {
+#[derive(Default)]
+struct State {
+    ids: HashSet<String>,
+    maths: LatexToMathML,
+}
+
+comrak::create_formatter!(Html<State>, {
     NodeValue::Heading(ref heading) => |context, node, entering| {
         if entering {
             context.cr()?;
@@ -316,19 +331,252 @@ comrak::create_formatter!(Html<HashSet<String>>, {
             context.lf()?;
         }
     },
+    NodeValue::HtmlBlock(_) | NodeValue::HtmlInline(_) => |entering| {
+        return Ok(if entering { ChildRendering::Skip } else { ChildRendering::HTML });
+    },
+    NodeValue::Link(ref link) | NodeValue::Image(ref link) => |context, node, entering| {
+        if is_web_address(&link.url) {
+            return comrak::html::format_node_default(context, node, entering);
+        }
+    },
+    NodeValue::WikiLink(ref wiki) => |context, entering| {
+        if let Some(href) = wiki_href(&wiki.url) {
+            if entering {
+                context.write_str("<a href=\"")?;
+                context.escape(&href)?;
+                context.write_str("\">")?;
+            } else {
+                context.write_str("</a>")?;
+            }
+        }
+    },
+    NodeValue::Math(ref math) => |context, entering| {
+        if entering {
+            write_maths(context, &math.literal, math.display_math)?;
+        }
+        return Ok(ChildRendering::Skip);
+    },
+    NodeValue::MathBlock(ref math) => |context, entering| {
+        if entering {
+            context.cr()?;
+            write_maths(context, &math.literal, true)?;
+            context.lf()?;
+        }
+        return Ok(ChildRendering::Skip);
+    },
+    NodeValue::FrontMatter(ref text) => |context, entering| {
+        if entering {
+            write_front_matter(context, text)?;
+        }
+    },
 });
 ```
 
-## What comrak costs
+## Safe HTML out
 
-comrak adds about 0.9 MB to the browser. Measured on Linux (x86_64,
-Rust 1.97, the release profile with symbols stripped), with a call of
-`to_html` added to `main` for the measurement only, since the browser
-doesn't call it yet and the linker drops what nothing calls:
+Only what Markdown makes reaches the page (D225): a file can't run or
+embed anything. Every element comrak writes is one of a fixed set, its
+text and attribute values escaped by comrak; what is left to check is
+what the file chooses: its raw HTML and its addresses.
+
+### Raw HTML
+
+Raw HTML is dropped, block and inline, with nothing in its place (comrak
+on its own leaves a comment). The text around an inline tag stays, so
+`<b>bold</b>` shows as `bold`. A raw tag in an image's description is
+part of its `alt` text, where comrak writes it escaped, as text.
+
+### Links and images
+
+A link or image keeps its address only when it is a web address, a mail
+address or a relative one: an `http:`, `https:` or `mailto:` address, a
+path, or a fragment. Anything else (`javascript:`, `data:`, `vbscript:`,
+`file:` and every other scheme) is refused: a refused link shows its text
+with no link, and a refused image shows its description as text.
+
+An address is read as WebKit reads it (the WHATWG URL standard): tabs and
+line breaks anywhere are dropped, and spaces and control characters at
+either end; the scheme is a letter, then letters, digits, `+`, `-` and
+`.`, up to a `:`. So `java\tscript:` is `javascript:`, and an address
+whose `:` comes after a `/`, `?` or `#`, or after a character no scheme
+holds, has no scheme and is relative. comrak has already turned
+character references into characters (`&#106;avascript:` is
+`javascript:`), so they hide nothing.
+
+A path that starts with two slashes, `//host/…` (in either slash), is
+refused too: from a file page it names a host, not a path. Which folders a
+relative path may reach is the local-file rule's (D88), applied by the
+engine when the page loads it, not here.
+
+```rust
+fn is_web_address(url: &str) -> bool {
+    let url: String = url.chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect();
+    let url = url.trim_matches(|c: char| c <= ' ');
+    if url.chars().take(2).filter(|c| matches!(c, '/' | '\\')).count() == 2 {
+        return false;
+    }
+    match scheme(url) {
+        Some(scheme) => ["http", "https", "mailto"].iter().any(|s| scheme.eq_ignore_ascii_case(s)),
+        None => true,
+    }
+}
+
+fn scheme(url: &str) -> Option<&str> {
+    let end = url.find(':')?;
+    let scheme = &url[..end];
+    let mut chars = scheme.chars();
+    let first = chars.next()?;
+    let valid = first.is_ascii_alphabetic() && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+    valid.then_some(scheme)
+}
+```
+
+### Wiki links
+
+A wiki link, `[[note]]`, opens the `.md` file of that name in the file's
+own folder or below (D225, D88): `[[note]]` is `note.md` and
+`[[notes/today]]` is `notes/today.md`; a target that already ends in
+`.md` keeps its name. A part after `#` is a heading in that file, as the
+heading's id would be made from its text ("Headings"), and
+`[[#Heading]]` alone is a heading of this file. The target is resolved
+from its text, not looked up on the disk, so a link to a file that isn't
+there is still a link (Obsidian's search of every folder for a name is
+not done).
+
+A target that could leave the folder is refused and shows as its text: a
+`..` part, an absolute path (`/`, `\`), or a `:` anywhere (a scheme or a
+drive, `C:`). So is an empty part (`a//b`) and an empty target. Every
+character but letters, digits and `-._~/` is percent-encoded, so a name
+with `?`, `#` or a space is still one path.
+
+```rust
+fn wiki_href(target: &str) -> Option<String> {
+    let (path, heading) = match target.split_once('#') {
+        Some((path, heading)) => (path.trim(), Some(heading.trim())),
+        None => (target.trim(), None),
+    };
+    let fragment = heading.map(|h| format!("#{}", Anchorizer::new().anchorize(h)));
+    if path.is_empty() {
+        return fragment;
+    }
+    let parts: Vec<&str> = path.split(['/', '\\']).collect();
+    if path.contains(':') || parts.iter().any(|p| p.is_empty() || *p == "..") {
+        return None;
+    }
+    let mut href = String::new();
+    for byte in parts.join("/").bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~/".contains(&byte) {
+            href.push(char::from(byte));
+        } else {
+            let _ = write!(href, "%{byte:02X}");
+        }
+    }
+    if !path.to_ascii_lowercase().ends_with(".md") {
+        href.push_str(".md");
+    }
+    href.push_str(fragment.as_deref().unwrap_or(""));
+    Some(href)
+}
+```
+
+### Maths
+
+`$…$` and `$$…$$` become MathML Core (D47), which WebKit draws as
+mathematics with no script. The converter is math-core 0.9 (MIT,
+LaTeX to MathML Core), with its default settings: no `\newcommand`
+carried from one formula to the next, and an unknown command an error.
+A formula it can't convert shows as its LaTeX, in a `code` element.
+
+math-core writes MathML elements and attributes only (no links: it has
+no `\href`), and escapes the formula's text; the hostile fixture's
+check (`markdown.tests.md`) holds it to that.
+
+```rust
+fn write_maths(context: &mut Context<State>, tex: &str, display: bool) -> fmt::Result {
+    let display = if display { MathDisplay::Block } else { MathDisplay::Inline };
+    match context.user.maths.convert_with_local_state(tex, display) {
+        Ok(result) => context.write_str(&result.mathml),
+        Err(_) => {
+            context.write_str("<code class=\"math\">")?;
+            context.escape(tex)?;
+            context.write_str("</code>")
+        }
+    }
+}
+```
+
+### Front matter
+
+Front matter shows as a small table, one row a key (D225). It is read as
+YAML's simplest form, not parsed as YAML: a line `key: value` is a row;
+an indented line, or one starting `-`, continues the row above it (a list
+or a long value), shown on a line of its own; a line starting `#` is a
+comment. Any other line is a row with no key. Values are text: nothing
+in them is read as Markdown.
+
+```rust
+fn front_matter_rows(text: &str) -> Vec<(String, Vec<String>)> {
+    let mut rows: Vec<(String, Vec<String>)> = Vec::new();
+    let mut lines = text.lines().map(str::trim_end).skip_while(|l| l.is_empty());
+    let _opening = lines.next();
+    for line in lines {
+        if line.trim() == "---" {
+            break;
+        }
+        let continues = line.starts_with([' ', '\t', '-']);
+        if line.trim().is_empty() || line.starts_with('#') {
+            continue;
+        }
+        match rows.last_mut() {
+            Some((_, values)) if continues => values.push(line.trim().to_string()),
+            _ => match line.split_once(':') {
+                Some((key, value)) => {
+                    let value = value.trim();
+                    let values = if value.is_empty() { Vec::new() } else { vec![value.to_string()] };
+                    rows.push((key.trim().to_string(), values));
+                }
+                None => rows.push((String::new(), vec![line.trim().to_string()])),
+            },
+        }
+    }
+    rows
+}
+
+fn write_front_matter(context: &mut Context<State>, text: &str) -> fmt::Result {
+    let rows = front_matter_rows(text);
+    if rows.is_empty() {
+        return Ok(());
+    }
+    context.cr()?;
+    context.write_str("<table class=\"front-matter\">\n<tbody>\n")?;
+    for (key, values) in rows {
+        context.write_str("<tr><th>")?;
+        context.escape(&key)?;
+        context.write_str("</th><td>")?;
+        for (n, value) in values.iter().enumerate() {
+            if n > 0 {
+                context.write_str("<br />")?;
+            }
+            context.escape(value)?;
+        }
+        context.write_str("</td></tr>\n")?;
+    }
+    context.write_str("</tbody>\n</table>\n")
+}
+```
+
+## What it costs
+
+comrak adds about 0.9 MB to the browser, and math-core about 0.3 MB more.
+Measured on Linux (x86_64, Rust 1.97, the release profile with symbols
+stripped), with a call of `to_html` on a formula added to `main` for the
+measurement only, since the browser doesn't call it yet and the linker
+drops what nothing calls:
 
 | `mako-browser`, stripped release | bytes |
 |---|---|
 | before this module (`a41aadb`) | 5,967,920 |
-| with comrak 1.2.0 and this module | 6,864,608 (+896,688) |
+| with comrak 1.2.0 and the parsing | 6,864,608 (+896,688) |
+| with math-core 0.9.0 and safe HTML out | 7,181,992 (+317,384 more) |
 
 A one-off measurement (2026-12-01); a later build may differ.
