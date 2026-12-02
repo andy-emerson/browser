@@ -1192,10 +1192,86 @@ page has (the look is W4's task 5). The file's own HTML was dropped by
 `to_html`, so it has no styles or scripts of its own.
 
 ```rust
-const STYLE: &str = "body { margin: 0; font: 16px/1.5 system-ui, sans-serif; } \
-main { max-width: 46em; margin: 0 auto; padding: 1em 2em 3em; } \
-img { max-width: 100%; } pre { overflow-x: auto; } \
-table { border-collapse: collapse; } th, td { border: 1px solid #8884; padding: 0.2em 0.5em; }";
+const STYLE: &str = r#"
+:root { color-scheme: light dark;
+  --bg: #ffffff; --text: #1e1e1e; --muted: #5f5f5f; --line: #dcdcdc; --rule: #b4b4b4;
+  --tint: #f4f4f4; --tint-strong: #e6e6e6; --select: #d2d2d2; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #1b1b1b; --text: #ededed; --muted: #a4a4a4; --line: #363636; --rule: #5a5a5a;
+    --tint: #262626; --tint-strong: #333333; --select: #484848; }
+}
+* { box-sizing: border-box; }
+html { background: var(--bg); color: var(--text); }
+body { margin: 0; font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, system-ui, sans-serif;
+  -webkit-text-size-adjust: 100%; overflow-wrap: break-word; }
+::selection { background: var(--select); color: var(--text); }
+main { max-width: calc(60ch + 48px); margin: 0 auto; padding: 40px 24px 96px; }
+main > :first-child { margin-top: 0; }
+p, ul, ol, dl, blockquote, pre, table, .markdown-alert, math[display="block"] { margin: 0 0 1em; }
+h1, h2, h3, h4, h5, h6 { margin: 1.8em 0 0.6em; font-weight: 600; line-height: 1.25; }
+h1 { font-size: 1.75em; letter-spacing: -0.01em; }
+h2 { font-size: 1.375em; padding-bottom: 0.3em; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.125em; }
+h4 { font-size: 1em; }
+h5, h6 { font-size: 0.8125em; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
+a { color: inherit; text-decoration: underline; text-decoration-color: var(--rule);
+  text-decoration-thickness: 1px; text-underline-offset: 0.18em; }
+a:hover { text-decoration-color: currentColor; }
+a:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; border-radius: 2px; }
+strong { font-weight: 600; }
+del { color: var(--muted); }
+sub, sup { font-size: 0.75em; line-height: 0; }
+hr { height: 0; margin: 2em 0; border: 0; border-top: 1px solid var(--line); }
+ul, ol { padding-left: 1.6em; }
+li + li, li > ul, li > ol { margin-top: 0.25em; }
+li > ul, li > ol { margin-bottom: 0; }
+ul:has(> li > input[type="checkbox"]:first-child) { padding-left: 0.2em; list-style: none; }
+input[type="checkbox"] { -webkit-appearance: none; appearance: none; width: 0.95em; height: 0.95em; margin: 0 0.45em 0 0;
+  vertical-align: -0.12em; border: 1.5px solid var(--muted); border-radius: 3px; background: transparent; opacity: 1; }
+input[type="checkbox"]:checked { border-color: var(--text); background: var(--text); box-shadow: inset 0 0 0 2px var(--bg); }
+code, pre, kbd, samp { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", monospace; }
+code { padding: 0.1em 0.35em; border-radius: 4px; background: var(--tint-strong); font-size: 0.875em;
+  -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+pre { padding: 12px 16px; overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--tint);
+  font-size: 0.875em; line-height: 1.5; white-space: pre; overflow-wrap: normal; }
+pre code { padding: 0; border-radius: 0; background: none; font-size: 1em; }
+blockquote { padding: 0 0 0 1em; border-left: 3px solid var(--rule); color: var(--muted); }
+blockquote > :last-child, .markdown-alert > :last-child, li > :last-child, dd > :last-child { margin-bottom: 0; }
+.markdown-alert { padding: 10px 16px 12px; border-left: 3px solid var(--rule); border-radius: 4px 8px 8px 4px;
+  background: var(--tint); }
+.markdown-alert-warning, .markdown-alert-caution { border-left-color: var(--text); background: var(--tint-strong); }
+.markdown-alert-title { display: flex; align-items: center; gap: 0.5em; margin: 0 0 0.35em; font-size: 0.8125em;
+  font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; }
+.markdown-alert-title::before { flex: none; display: inline-flex; align-items: center; justify-content: center;
+  width: 1.5em; height: 1.5em; border: 1.5px solid currentColor; border-radius: 50%;
+  font-size: 0.9em; line-height: 1; letter-spacing: 0; text-transform: none; }
+.markdown-alert-note .markdown-alert-title::before { content: "i"; font-family: Georgia, serif; font-style: italic; }
+.markdown-alert-tip .markdown-alert-title::before { content: "\2713"; }
+.markdown-alert-important .markdown-alert-title::before { content: "!"; border-radius: 4px; }
+.markdown-alert-warning .markdown-alert-title::before { content: "!"; background: var(--text); color: var(--bg);
+  border-color: var(--text); }
+.markdown-alert-caution .markdown-alert-title::before { content: "\2715"; background: var(--text); color: var(--bg);
+  border-color: var(--text); border-radius: 4px; }
+table { display: block; width: max-content; max-width: 100%; overflow-x: auto; border-collapse: collapse;
+  font-variant-numeric: tabular-nums; }
+th, td { padding: 0.4em 1em 0.4em 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+th:not([align]) { text-align: left; }
+th:last-child, td:last-child { padding-right: 0; }
+thead th { border-bottom-color: var(--rule); font-weight: 600; }
+table.front-matter { margin: 0 0 2em; font-size: 0.8125em; line-height: 1.45; color: var(--muted); }
+table.front-matter th, table.front-matter td { padding: 0.25em 1.5em 0.25em 0; border-bottom: 1px solid var(--line); }
+table.front-matter th { font-weight: 600; }
+dt { font-weight: 600; }
+dd { margin: 0.15em 0 0.75em 1.5em; }
+img { max-width: 100%; height: auto; }
+math { font-size: 1.1em; }
+math[display="block"] { display: block math; overflow-x: auto; overflow-y: hidden; padding: 0.25em 0; }
+.footnotes { margin-top: 3em; padding-top: 1em; border-top: 1px solid var(--line); font-size: 0.875em; color: var(--muted); }
+.footnotes ol { padding-left: 1.4em; }
+.footnotes p { margin: 0 0 0.4em; }
+.footnote-ref a, .footnote-backref { padding: 0 0.15em; text-decoration: none; }
+.footnote-ref a:hover, .footnote-backref:hover { text-decoration: underline; }
+"#;
 
 fn page_html(title: &str, body: &str) -> String {
     let mut title_text = String::new();
