@@ -4,6 +4,8 @@
 //! the find bar, the popup, the settings page, the launcher, the terminal
 //! page and the error page) is a grey, its
 //! red, green and blue equal, in both colour schemes, and so is every colour
+//! the Markdown viewer's style sheet names (`STYLE` in `src/markdown.md`,
+//! the only styles a viewed file has) and every colour
 //! our native code names (`src/wrapper/*.md`). Shape and greys
 //! carry what colour carried before: the selected row, the drop marker, the
 //! running dot and the notice.
@@ -86,6 +88,10 @@ const PAGES: &[(&str, usize, bool)] = &[
 /// it was read); the other files of `src/wrapper` name none now, and are
 /// read too.
 const NATIVE: &[(&str, usize)] = &[("linux.md", 26), ("macos.md", 6)];
+
+/// The fewest colours the Markdown viewer's style sheet names (the control
+/// that it was read): both schemes' tokens among them.
+const MARKDOWN_STYLE_FEWEST: usize = 16;
 
 /// AppKit's named colours that are the system's greys (their hue is none in
 /// either appearance): the ones the native code draws with.
@@ -442,4 +448,29 @@ fn the_bars_focus_rings_are_grey() {
     assert!(!colours.is_empty(), "the focus rules name no colour at all: {rules:?}");
     let colourful: Vec<_> = colours.iter().filter(|(_, (_, grey))| !grey).collect();
     assert!(colourful.is_empty(), "the bar's focus rings use colours that aren't greys: {colourful:?}");
+}
+
+/// The Markdown viewer's style sheet: the raw string of `const STYLE` in
+/// `src/markdown.md`'s Rust, which `page_html` puts in each viewed file's
+/// one `<style>` element.
+fn markdown_style() -> String {
+    let md = read("src/markdown.md");
+    let found = re(r##"(?s)const STYLE: &str = r#"(.*?)"#;"##).captures(&md);
+    found.expect("src/markdown.md has no `const STYLE: &str = r#\"…\"#;`")[1].to_string()
+}
+
+/// W4: a Markdown file reads in Mako's greys too. The viewer's style sheet
+/// is read as a page's is: every colour in its declarations a grey, a dark
+/// scheme to read, and `light dark` declared on its root. Fails if `STYLE`
+/// names a colour that isn't a grey, or can't be found or read.
+#[test]
+fn the_markdown_viewer_names_no_colour() {
+    let style = markdown_style();
+    let page = format!("<style>{style}</style>");
+    let found = colours_of_page(&page);
+    assert!(found.len() >= MARKDOWN_STYLE_FEWEST, "STYLE: only {} colours found: {found:?}", found.len());
+    assert!(style.contains("prefers-color-scheme: dark"), "STYLE: no dark scheme to read");
+    assert_eq!(root_scheme(&page).as_deref(), Some("light dark"), "STYLE: its root's color-scheme");
+    let colourful: Vec<&String> = found.iter().filter(|(_, grey)| !grey).map(|(c, _)| c).collect();
+    assert!(colourful.is_empty(), "the Markdown viewer's STYLE names colours that aren't greys: {colourful:?}");
 }
