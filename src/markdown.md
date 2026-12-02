@@ -2,9 +2,11 @@
 
 A `.md` file opens as a rendered page (D47): its Markdown is turned into
 HTML here, in Rust, and the view shows that HTML with no script of its own.
-This module is the turning: text in, HTML out. It uses nothing of the
-viewer, or of GTK and WebKit, so its tests (`markdown.tests.md`) run
-without a display.
+This module is the turning, text in and HTML out, and the viewer's
+reach: which addresses a Markdown page may load or open ("The viewer's
+reach"). It uses nothing of GTK and WebKit, so its tests
+(`markdown.tests.md`) run without a display; the view itself is the
+wrapper's (`wrapper/mod.md`, "The Markdown viewer").
 
 What it writes can't run or embed anything (D225, Trust): raw HTML in
 the file is dropped, links and images keep only web, mail and relative
@@ -20,11 +22,14 @@ text it was written as (D225).
 ```rust
 use std::collections::{HashMap, HashSet};
 use std::fmt::{self, Write as _};
+use std::io::Read as _;
+use std::path::{Component, Path, PathBuf};
 
 use comrak::html::{ChildRendering, Context};
 use comrak::nodes::{AstNode, NodeValue};
 use comrak::{Anchorizer, Arena, Options};
 use math_core::{LatexToMathML, MathDisplay};
+use url::Url;
 ```
 
 ## What is turned on
@@ -428,7 +433,7 @@ refused too: from a file page it names a host, not a path. Every other
 path is kept as written, an absolute one (`/etc/passwd`) as much as a
 relative one (`../notes.md`): which folders a path may reach is the
 local-file rule's (D88), enforced by the viewer when the page loads it
-(W4 task 3), not here.
+or the user follows it ("The viewer's reach"), not here.
 
 ```rust
 fn is_web_address(url: &str) -> bool {
@@ -588,6 +593,332 @@ fn write_front_matter(context: &mut Context<State>, text: &str) -> fmt::Result {
     }
     context.write_str("</tbody>\n</table>\n")
 }
+```
+
+## The viewer's reach
+
+A Markdown page is shown in a view of its own, the Markdown viewer (W4,
+D47; the view is the wrapper's, `wrapper/mod.md`). What that view may
+load or open is decided here, as plain Rust: the local-file rule (D88),
+a page reads its own folder and below, for images, and D225's links, a
+`.md` file opens in the viewer and a web address as a new lane.
+
+A Markdown page is a `file:` address whose file name ends in `.md`, in
+any case (`is_markdown`). It is a web page in the navigator, `kind =
+"page"` with that address, as a typed `file:` page always was: nothing
+new is saved, and main opens such an address in the viewer
+(`main.md`, "A Markdown page").
+
+```rust
+pub fn is_markdown(url: &str) -> bool {
+    Url::parse(url).ok().filter(|u| u.scheme() == "file").and_then(|u| u.to_file_path().ok()).is_some_and(|p| is_md(&p))
+}
+
+fn is_md(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("md"))
+}
+```
+
+### Addresses in the view
+
+The view never loads a `file:` address. Its page and everything the page
+asks for are served on a scheme of the browser's own, `mako-md`, on the
+host `local`, by the wrapper's handler, which answers only what `Reach`
+allows. A file's address there is its absolute path, as its `file:`
+address writes it: `/home/u/notes/a.md` is
+`mako-md://local/home/u/notes/a.md`. So the engine resolves a relative
+image or link as it would against the `file:` address, and the handler
+sees where it really points: `../x.png` from that page is
+`/home/u/x.png`, outside the folder, and an absolute `/etc/passwd` is
+`/etc/passwd`, not a file of the folder (with only the folder's own path
+in the address, both would have been clamped into the folder, and loaded
+a file the author didn't name).
+
+```rust
+pub const SCHEME: &str = "mako-md";
+const HOST: &str = "local";
+const ORIGIN: &str = "mako-md://local";
+```
+
+### What the page may load
+
+`Reach` is one page's reach: its file, and its folder, the file's own
+folder with symbolic links resolved (`canonicalize`). A folder that can't
+be resolved (it was removed) is kept as written, and then nothing in it
+resolves either, so nothing loads.
+
+```rust
+#[derive(Debug, Clone)]
+pub struct Reach {
+    file: PathBuf,
+    folder: PathBuf,
+    page: String,
+}
+
+impl Reach {
+    pub fn of(url: &str) -> Option<Reach> {
+        let file = Url::parse(url).ok().filter(|u| u.scheme() == "file")?.to_file_path().ok()?;
+        let parent = file.parent()?;
+        let folder = parent.canonicalize().unwrap_or_else(|_| parent.to_path_buf());
+        let page = format!("{ORIGIN}{}", Url::from_file_path(&file).ok()?.path());
+        Some(Reach { file, folder, page })
+    }
+
+    pub fn page(&self) -> &str {
+        &self.page
+    }
+
+    pub fn file(&self) -> &Path {
+        &self.file
+    }
+}
+```
+
+`local` reads an address of the view as a file of the folder: the path it
+names (`named`), and the file it really is (`real`). Each step refuses:
+
+- **Not ours.** Any address but `mako-md://local/…`, with no port, user
+  or password.
+- **Out of the folder by its name.** The path is percent-decoded, as
+  `file:` paths are (`Url::to_file_path`), and then any `..` or `.` part
+  is refused, so `%2e%2e/` and `..%2f` (decoded, `../`) are refused even
+  if the engine left them in. WebKit already resolves `..` and `%2e%2e`
+  before it asks (the WHATWG URL standard), so this is a second check.
+- **Not there.** The path's symbolic links are resolved
+  (`canonicalize`); a path that doesn't resolve is refused.
+- **Out of the folder by where it leads.** The resolved file must be in
+  the resolved folder or below. A symbolic link inside the folder that
+  leads out of it (`pic.png → /etc/passwd`, or a linked folder) is
+  refused; one that leads to another file of the folder is followed, and
+  judged as that file (an image's type is the file it leads to).
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    NotOurs,
+    Outside,
+    NotFound,
+    NotImage,
+    NotMarkdown,
+    Scheme,
+}
+
+impl Reach {
+    fn named(&self, address: &str) -> Result<PathBuf, Refusal> {
+        let url = Url::parse(address).map_err(|_| Refusal::NotOurs)?;
+        let ours = url.scheme() == SCHEME && url.host_str() == Some(HOST) && url.port().is_none();
+        if !ours || !url.username().is_empty() || url.password().is_some() {
+            return Err(Refusal::NotOurs);
+        }
+        let named = Url::parse(&format!("file://{}", url.path()))
+            .ok()
+            .and_then(|f| f.to_file_path().ok())
+            .ok_or(Refusal::Outside)?;
+        if named.components().any(|c| !matches!(c, Component::RootDir | Component::Normal(_))) {
+            return Err(Refusal::Outside);
+        }
+        Ok(named)
+    }
+
+    fn local(&self, address: &str) -> Result<(PathBuf, PathBuf), Refusal> {
+        let named = self.named(address)?;
+        let real = named.canonicalize().map_err(|_| Refusal::NotFound)?;
+        if !real.starts_with(&self.folder) {
+            return Err(Refusal::Outside);
+        }
+        if !real.is_file() {
+            return Err(Refusal::NotFound);
+        }
+        Ok((named, real))
+    }
+}
+```
+
+`is_page` says whether an address is the page itself (with any fragment
+or query): the file it names is the page's file, compared as named, so a
+page opened through a linked folder is still itself.
+
+```rust
+impl Reach {
+    pub fn is_page(&self, address: &str) -> bool {
+        self.named(address).is_ok_and(|n| n == self.file)
+    }
+}
+```
+
+An image loads when it is a file of the folder whose resolved name ends
+in an image's extension; it is served with that type. Nothing else of the
+folder is served: not another Markdown file, a text file or a page, so
+the view can read only images, whatever the HTML asks for.
+
+```rust
+impl Reach {
+    pub fn image(&self, address: &str) -> Result<(PathBuf, &'static str), Refusal> {
+        let (_, real) = self.local(address)?;
+        let kind = image_type(&real).ok_or(Refusal::NotImage)?;
+        Ok((real, kind))
+    }
+}
+
+pub fn image_type(path: &Path) -> Option<&'static str> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    Some(match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "avif" => "image/avif",
+        "bmp" => "image/bmp",
+        "ico" => "image/x-icon",
+        "svg" => "image/svg+xml",
+        _ => return None,
+    })
+}
+```
+
+An SVG is served as an image only: the view loads it from an `img`
+element, where an SVG's scripts never run, and a link to it is refused
+below, so it never opens as a document.
+
+### What a click may open
+
+`link` judges a navigation of the view, which with no script is a link
+the user followed (or the page's own first load):
+
+- **The page itself** (`Here`): its first load, or a link to a heading of
+  it (`#id`); the view goes ahead.
+- **Another `.md` file of the folder or below** (`Markdown`), by the same
+  steps as an image, and named `.md` both as written and as resolved: it
+  opens in the viewer, in this page's place, as its `file:` address
+  (the path as named, so the address shows the folder as the user knows
+  it). That page's reach is then its own folder (D88): from
+  `notes/sub/b.md`, a link back to `../a.md` is refused.
+- **A web address** (`Web`), `http:` or `https:`: it opens as a new lane
+  at the top (D225, D217), checked there as a typed address is.
+- **Anything else** (`Refused`): a file outside the folder, a file that
+  isn't Markdown (a `.txt`, a `.html`, an image), a missing file, a
+  `mailto:` or any other scheme. The view stays where it is.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Link {
+    Here,
+    Markdown(String),
+    Web(String),
+    Refused(Refusal),
+}
+
+impl Reach {
+    pub fn link(&self, address: &str) -> Link {
+        if self.is_page(address) {
+            return Link::Here;
+        }
+        let Ok(url) = Url::parse(address) else { return Link::Refused(Refusal::NotOurs) };
+        if matches!(url.scheme(), "http" | "https") {
+            return Link::Web(url.to_string());
+        }
+        if url.scheme() != SCHEME {
+            return Link::Refused(Refusal::Scheme);
+        }
+        match self.local(address) {
+            Ok((named, real)) if is_md(&named) && is_md(&real) => match Url::from_file_path(&named) {
+                Ok(file) => Link::Markdown(file.to_string()),
+                Err(()) => Link::Refused(Refusal::Outside),
+            },
+            Ok(_) => Link::Refused(Refusal::NotMarkdown),
+            Err(why) => Link::Refused(why),
+        }
+    }
+}
+```
+
+### The page
+
+`render` reads the file and makes the page the view shows: `to_html`'s
+HTML inside a document of ours, titled with the file's name. The wrapper
+calls it off the browser's thread, since a hostile megabyte takes about
+a second ("The `:::` guard"). A file larger than `MAX_BYTES` (4 MiB) is
+not read: the page says it is too large to show, so no file holds a
+thread for long. A file that can't be read says so. Text that isn't
+UTF-8 is read with each bad byte as U+FFFD, as browsers show a text
+file.
+
+```rust
+pub const MAX_BYTES: u64 = 4 << 20;
+
+impl Reach {
+    pub fn title(&self) -> String {
+        self.file.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+    }
+
+    pub fn render(&self) -> String {
+        let body = match read_capped(&self.file, MAX_BYTES) {
+            Ok(Some(bytes)) => to_html(&String::from_utf8_lossy(&bytes)),
+            Ok(None) => "<p>This file is too large to show: it is over 4 MB.</p>\n".to_string(),
+            Err(_) => "<p>This file couldn't be read.</p>\n".to_string(),
+        };
+        page_html(&self.title(), &body)
+    }
+}
+```
+
+`read_capped` reads a file whole, or `None` if it holds more than `max`
+bytes; it reads at most one byte past `max`, so a file that grows while
+it is read is caught too. The wrapper reads images with it as well.
+
+```rust
+pub fn read_capped(path: &Path, max: u64) -> std::io::Result<Option<Vec<u8>>> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?.take(max + 1).read_to_end(&mut bytes)?;
+    Ok((bytes.len() as u64 <= max).then_some(bytes))
+}
+```
+
+The document holds the policy the view is served with (`CSP`, below) in a
+`meta` element as well, so it holds even where an engine took no header
+from the handler; no referrer, so an image from the web isn't told the
+file's path (the page's address is its path); both colour schemes,
+following the system; and our one minimal stylesheet, the only styles a
+page has (the look is W4's task 5). The file's own HTML was dropped by
+`to_html`, so it has no styles or scripts of its own.
+
+```rust
+const STYLE: &str = "body { margin: 0; font: 16px/1.5 system-ui, sans-serif; } \
+main { max-width: 46em; margin: 0 auto; padding: 1em 2em 3em; } \
+img { max-width: 100%; } pre { overflow-x: auto; } \
+table { border-collapse: collapse; } th, td { border: 1px solid #8884; padding: 0.2em 0.5em; }";
+
+fn page_html(title: &str, body: &str) -> String {
+    let mut title_text = String::new();
+    for c in title.chars() {
+        match c {
+            '&' => title_text.push_str("&amp;"),
+            '<' => title_text.push_str("&lt;"),
+            '>' => title_text.push_str("&gt;"),
+            '"' => title_text.push_str("&quot;"),
+            c => title_text.push(c),
+        }
+    }
+    format!(
+        "<!doctype html>\n<html><head><meta charset=\"utf-8\">\
+         <meta http-equiv=\"Content-Security-Policy\" content=\"{CSP}\">\
+         <meta name=\"referrer\" content=\"no-referrer\">\
+         <meta name=\"color-scheme\" content=\"light dark\">\
+         <title>{title_text}</title><style>{STYLE}</style></head>\n<body><main>\n{body}</main></body></html>\n"
+    )
+}
+```
+
+The policy every answer of the handler carries, the page's and a
+refusal's alike: nothing loads but images, from the folder (the
+`mako-md` origin, which serves only the folder's images) or the web;
+styles only inline (ours); no form goes anywhere; no `base` element
+moves the page's addresses. No script source is listed, so none runs
+even where the engine runs scripts.
+
+```rust
+pub const CSP: &str = "default-src 'none'; img-src mako-md://local http: https:; style-src 'unsafe-inline'; \
+form-action 'none'; base-uri 'none'";
 ```
 
 ## What it costs

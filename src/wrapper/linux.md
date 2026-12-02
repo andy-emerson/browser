@@ -2687,6 +2687,43 @@ pub fn harden_content_view(view: &WebView) {
 }
 ```
 
+## The Markdown viewer's switches
+
+`no_scripts` turns JavaScript off in the Markdown viewer's view
+(`wrapper/mod.md`, "The Markdown viewer") before it loads anything: both
+of WebKitGTK's switches, `enable-javascript`, which runs no script at
+all, the browser's own included, and `enable-javascript-markup`, which
+stops the page's `script` elements, event handlers and `javascript:`
+addresses even if the first were turned on again. Seen in the
+`markdown-viewer` scenario: with the page served with no policy at all,
+its script and its `onerror` handler didn't run. With both switches left
+on by hand (one-off runs, 2026-12-01), they ran with no policy, and
+didn't with the policy: each of the two holds on its own here. The view's settings are
+its own: wry gives a view built with no related view a settings object
+of its own (`build_content`, above), so no other view's switches change.
+
+```rust
+pub fn no_scripts(view: &WebView) {
+    use webkit2gtk::SettingsExt;
+    if let Some(settings) = WebViewExt::settings(&view.webview()) {
+        settings.set_enable_javascript(false);
+        settings.set_enable_javascript_markup(false);
+    }
+}
+```
+
+`respond_from_thread` hands the Markdown viewer's answer, made on a
+thread of its own, to the engine. wry's asynchronous responder already
+hands it to GLib's main context, where WebKitGTK takes it
+(`MainContext::invoke`, in its `webkitgtk/web_context.rs`), so this only
+calls it.
+
+```rust
+pub fn respond_from_thread(responder: wry::RequestAsyncResponder, response: wry::http::Response<std::borrow::Cow<'static, [u8]>>) {
+    responder.respond(response);
+}
+```
+
 ## A page closing its window
 
 A page goes when its window goes, however it closes (D113). WebKit decides

@@ -2323,6 +2323,50 @@ nothing here needs to.
 pub fn harden_content_view(_view: &WebView) {}
 ```
 
+## The Markdown viewer's switches
+
+`no_scripts` turns JavaScript off in the Markdown viewer's view
+(`wrapper/mod.md`, "The Markdown viewer") before it loads anything, by
+both of WebKit's switches on its configuration: the page's content
+JavaScript (`WKWebpagePreferences.allowsContentJavaScript`, public since
+macOS 11, on the configuration's `defaultWebpagePreferences`), and
+JavaScript as a whole (`WKPreferences.javaScriptEnabled`, deprecated
+since macOS 11 but still honoured, from Apple's documentation), which
+the browser's own scripts in the view need not: it runs none there. A
+view's `configuration` is a copy, but its preferences objects are the
+view's own, as `build_content` found of `preferences` (above); that the
+web-page preferences are shared the same way is unchecked, and is why
+the older switch is set too. A view built by wry with no configuration
+of ours has preferences of its own, so no other view's switches change.
+
+Unchecked on a Mac: all of it, written from Apple's documentation. Each
+answer's policy (`markdown::CSP`, which names no script source) holds
+whatever the switches do.
+
+```rust
+pub fn no_scripts(view: &WebView) {
+    let webview: Retained<WKWebView> = Retained::into_super(view.webview());
+    unsafe {
+        let configuration = webview.configuration();
+        let _: () = msg_send![&*configuration.preferences(), setJavaScriptEnabled: false];
+        let page: Retained<AnyObject> = msg_send![&*configuration, defaultWebpagePreferences];
+        let _: () = msg_send![&*page, setAllowsContentJavaScript: false];
+    }
+}
+```
+
+`respond_from_thread` hands the Markdown viewer's answer, made on a
+thread of its own, to the engine on the main thread: WebKit's
+`WKURLSchemeTask` is answered there, and wry 0.57.1's responder calls it
+on whatever thread it is given (`wkwebview/class/url_scheme_handler.rs`),
+so the call is sent to the main queue (`dispatch2`). Unchecked on a Mac.
+
+```rust
+pub fn respond_from_thread(responder: wry::RequestAsyncResponder, response: wry::http::Response<std::borrow::Cow<'static, [u8]>>) {
+    dispatch2::DispatchQueue::main().exec_async(move || responder.respond(response));
+}
+```
+
 ## A page closing its window
 
 A page goes when its window goes (D113), as on Linux. WKWebView tells its

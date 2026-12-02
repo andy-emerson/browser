@@ -569,6 +569,25 @@ fn new_makes_a_selected_launcher_row_after_the_last_top_level_row() {
 }
 ```
 
+`new_launcher_first` makes the same launcher row, selected and focused,
+first in the list, before every row and section (D217), and leaves the
+rest in their order. This fails if it goes anywhere but first.
+
+```rust
+#[test]
+fn a_first_launcher_row_goes_before_everything() {
+    let mut n = sample();
+    assert!(n.select("r2"));
+    let id = n.new_launcher_first();
+    assert_eq!(&n.items()[1..], &sample_items()[..]);
+    let first = n.rows()[0];
+    assert_eq!(first.pages[0], Page { id: id.clone(), title: String::new(), url: String::new(), kind: Kind::Launcher, zoom: None });
+    assert_eq!(section_of(&n, &first.id), None);
+    assert_eq!(n.selected(), Some(first.id.as_str()));
+    assert_eq!(focused(&n), Some(id));
+}
+```
+
 Only a page of the launcher's kind is the launcher (UB-P1): a web page is
 not, with an address or with none (a page another page opened with no
 address), and a terminal is not. This fails if `is_launcher` is told by

@@ -113,7 +113,7 @@ its `build`, `outline`, `arranging`, `add_divider`, `set_focusable`, `on_command
 `Finder` and `print`, `ContentRules` (with its `add_to` and `remove_from`), `RuleStore`, `rule_store`, `compile_content_rules`,
 `load_content_rules`, `load_content_rules_later`, `forget_content_rules`,
 `content_rule_identifiers`,
-`harden_content_view`,
+`harden_content_view`, `no_scripts`, `respond_from_thread`,
 `forget_sign_ins`, `DOWNLOAD_HOOKS_ON_CONTEXT`,
 `on_close` and `CloseWatch`, `on_process_ended`,
 `FullScreenWatch`, `FULL_SCREEN_OWN_WINDOW`,
@@ -435,6 +435,13 @@ What a page's view or shell reports:
   selection for find (`Finder::selected_text`).
 - `Icon`: the page's icon changed (D170, `watch_icon`): the bytes of a
   PNG, or none when the page shows none.
+- `OpenMarkdown`: a Markdown file the page linked to, as its `file:`
+  address, to open in the Markdown viewer in the page's place: followed
+  from a Markdown page (`Reach::link`, which has checked it is in that
+  page's folder), or a web page's navigation to it (a local page's link,
+  `judge`), which the view didn't make (W4).
+- `OpenWeb`: a web address a Markdown page linked to, to open as a new
+  lane (D225, D217); main checks it as a typed address.
 
 ```rust
 #[derive(Debug)]
@@ -462,6 +469,8 @@ pub enum ViewEvent {
     Found(ui::FindAnswer),
     Selection(String),
     Icon(Option<Vec<u8>>),
+    OpenMarkdown(String),
+    OpenWeb(String),
 }
 ```
 
@@ -1238,6 +1247,168 @@ pub fn build_content_view(
 }
 ```
 
+### The Markdown viewer
+
+A Markdown page (W4, D47, D225) is shown in a view of its own: not a
+trusted view, since it shows a file's content, and not a content view,
+since nothing in it may run. What it may load and open is the library's
+(`viewer::markdown`, "The viewer's reach"); this is the view around it.
+Every part of the builder is part of its contract:
+
+- **No scripts.** The page has none: `to_html` drops the file's raw HTML,
+  and the page is ours around it. The engine runs none either:
+  JavaScript is turned off in the view before it loads anything
+  (`wrapper::no_scripts`, by platform), and every answer carries the
+  policy `markdown::CSP`, which names no script source. The view has no
+  message bridge (no IPC handler) and its developer tools are off.
+- **Its own scheme.** The page and every request it makes go to the
+  `mako-md` scheme, served by `serve_markdown` (below) from the page's
+  `Reach`: the page itself, rendered from the file, and the folder's
+  images; anything else gets a 404. The view never loads a `file:`
+  address, so the engine's own reach for file pages (D88's, which on
+  Linux was never checked) plays no part.
+- **Off the browser's thread.** The handler is wry's asynchronous one:
+  each request is answered on a thread of its own, where the file is read
+  (at most `markdown::MAX_BYTES`, 4 MiB; an image at most
+  `MAX_IMAGE_BYTES`, 32 MiB) and rendered, and the answer is handed back
+  to the engine on the main thread (`wrapper::respond_from_thread`). A
+  hostile file's second of rendering never holds the window.
+- **Data.** The view is incognito, as an untrusted page's: no cookies,
+  storage or cache on disk. The web images it loads are judged by the
+  same content rules as a web page's (the local-network guard, and the
+  block lists while blocking takes its safer form), which main adds
+  before the page loads (`main.md`, "A Markdown page").
+- **Navigation.** Every navigation is a link followed (there is no
+  script to start one) or the page's own first load. Each is judged by
+  `Reach::link`, logged (`markdown-link`), and only the page itself (its
+  load, a heading of it) goes ahead in the view. A `.md` file of the
+  folder becomes `ViewEvent::OpenMarkdown`, and a web address
+  `ViewEvent::OpenWeb`, for main to open; anything else is refused, and
+  the bar says so (`ViewEvent::Refused`).
+- **New windows** are denied, and drags from outside refused as on a
+  trusted view (`wrapper::guard_drags`). Clicks are reported, so a click
+  puts the focus on the page's place (D38), and the view is marked as a
+  page for the keys (`Container::mark_keyboard`): the page hears a key
+  before the browser takes it, as a web page does (D166).
+
+The view is built with no address; main loads the page
+(`wrapper::load_url`, with `Reach::page`) once it has added the content
+rules, so no request escapes them.
+
+```rust
+pub fn build_markdown_view(container: &Container, to: &ViewSender, reach: viewer::markdown::Reach) -> wry::Result<WebView> {
+    let reach = std::sync::Arc::new(reach);
+    let (served, judged, me) = (reach.clone(), reach, to.clone());
+    let builder = WebViewBuilder::new()
+        .with_incognito(true)
+        .with_devtools(false)
+        .with_asynchronous_custom_protocol(viewer::markdown::SCHEME.into(), move |_id, request, responder| {
+            let reach = served.clone();
+            std::thread::spawn(move || crate::wrapper::respond_from_thread(responder, serve_markdown(&reach, &request)));
+        })
+        .with_navigation_handler(move |url| follow_markdown(&judged, &me, url))
+        .with_document_title_changed_handler(pass_title(to))
+        .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+        .with_drag_drop_handler(|_| true);
+    let view = container.build(builder)?;
+    crate::wrapper::no_scripts(&view);
+    container.mark_keyboard(&view, ui::Holder::Page);
+    crate::wrapper::guard_drags(
+        &view,
+        || testlog::event!("drag-refused", { "view": "markdown" }),
+        || testlog::event!("drag-over", { "view": "markdown" }),
+        None,
+    );
+    report_clicks(&view, to);
+    Ok(view)
+}
+```
+
+`follow_markdown` is the view's navigation handler: `Reach::link`'s
+answer, logged with the page and the address, and acted on as above. A
+refused link's notice is the bar's, as a web page's refused navigation's
+is (D141).
+
+```rust
+const LINK_REFUSED: &str = "Only Markdown files in this file's folder, and web pages, open from here";
+
+fn follow_markdown(reach: &viewer::markdown::Reach, to: &ViewSender, url: String) -> bool {
+    use viewer::markdown::Link;
+    let link = reach.link(&url);
+    testlog::event!("markdown-link", { "entry": to.key.page, "url": url, "link": format!("{link:?}") });
+    match link {
+        Link::Here => return true,
+        Link::Markdown(file) => to.send(ViewEvent::OpenMarkdown(file)),
+        Link::Web(address) => to.send(ViewEvent::OpenWeb(address)),
+        Link::Refused(_) => to.send(ViewEvent::Refused(LINK_REFUSED)),
+    }
+    false
+}
+```
+
+`serve_markdown` answers one request, on its own thread: the page
+itself, rendered (`Reach::render`); an image of the folder
+(`Reach::image`), read whole if it isn't over `MAX_IMAGE_BYTES`; or a
+404. Every answer carries `markdown::CSP`, and each is logged
+(`markdown-request`) with the address, its status and, for a refusal,
+why.
+
+```rust
+const MAX_IMAGE_BYTES: u64 = 32 << 20;
+
+fn serve_markdown(reach: &viewer::markdown::Reach, request: &Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
+    let address = request.uri().to_string();
+    let (status, kind, body, why): (u16, &str, Vec<u8>, Option<String>) = if reach.is_page(&address) {
+        (200, "text/html; charset=utf-8", reach.render().into_bytes(), None)
+    } else {
+        match reach.image(&address) {
+            Ok((path, kind)) => match viewer::markdown::read_capped(&path, MAX_IMAGE_BYTES) {
+                Ok(Some(bytes)) => (200, kind, bytes, None),
+                Ok(None) => (404, "text/plain", b"too large".to_vec(), Some("TooLarge".to_string())),
+                Err(e) => (404, "text/plain", b"not found".to_vec(), Some(e.kind().to_string())),
+            },
+            Err(why) => (404, "text/plain", b"not found".to_vec(), Some(format!("{why:?}"))),
+        }
+    };
+    #[cfg(feature = "test-hooks")]
+    let (body, bare) = with_test_script(body, status == 200 && kind.starts_with("text/html"));
+    #[cfg(not(feature = "test-hooks"))]
+    let bare = false;
+    testlog::event!("markdown-request", { "url": address, "status": status, "refused": why });
+    let policy = if bare { "" } else { viewer::markdown::CSP };
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, kind)
+        .header("Content-Security-Policy", policy)
+        .body(Cow::Owned(body))
+        .expect("valid response")
+}
+```
+
+In a test-hooks build, `MAKO_TEST_MARKDOWN_SCRIPT` puts scripts into
+the page, which `to_html` never would, so the tests can see that none
+runs (`markdown-viewer`'s scenario): an inline `script` and an image
+whose `onerror` handler sets the title (its address, `x`, is refused).
+Set to `bare`, the page is served with no policy at all, header or
+`meta`, so only the view's own switch keeps them from running; set to
+anything else, with the policy as always. A plain build has no such
+hook.
+
+```rust
+#[cfg(feature = "test-hooks")]
+fn with_test_script(body: Vec<u8>, page: bool) -> (Vec<u8>, bool) {
+    let Some(mode) = std::env::var("MAKO_TEST_MARKDOWN_SCRIPT").ok().filter(|_| page) else { return (body, false) };
+    let bare = mode == "bare";
+    let mut html = String::from_utf8_lossy(&body).into_owned();
+    if bare {
+        let meta = format!("<meta http-equiv=\"Content-Security-Policy\" content=\"{}\">", viewer::markdown::CSP);
+        html = html.replace(&meta, "");
+    }
+    let scripts = "<script>document.title = 'script ran';</script><img src=\"x\" onerror=\"document.title = 'handler ran'\">";
+    (html.replace("</main>", &format!("{scripts}</main>")).into_bytes(), bare)
+}
+```
+
 ### The saved store
 
 Trusted pages keep their site data in WebKit's own saved store (D167),
@@ -1653,10 +1824,17 @@ fn record_page_load(to: &ViewSender, nav: &Rc<RefCell<ViewNavigator>>) -> impl F
 whoever started it. A navigation to the address just dropped on the page
 is refused first (D144, above), and logged as `Refuse(Dropped)`, with no
 notice: the user dropped it, and nothing in the page changed. Otherwise it
-is judged by the request policy (`allowed`, below). A refusal ends the
-blank-swap record of that address (`ViewNavigator::refused`, `ui.md`):
-the hook reports no failure, so nothing else would end it, and a later
-blank page would be read as WebKit's swap of the load.
+is judged by the request policy (`allowed`, below). An allowed navigation
+to a Markdown file (`markdown::is_markdown`: a local page's link to a
+`.md`; a web page can't reach a `file:` address) doesn't go ahead in the
+view: it is sent to main (`ViewEvent::OpenMarkdown`), which opens it in
+the Markdown viewer in the page's place (W4), and logged as
+`markdown-open`. The hook can't tell a frame from the page, so a local
+page that frames a `.md` file is replaced by it, in the viewer, where it
+runs nothing. A refusal ends the blank-swap record of that address
+(`ViewNavigator::refused`, `ui.md`): the hook reports no failure, so
+nothing else would end it, and a later blank page would be read as
+WebKit's swap of the load.
 
 ```rust
 fn judge(to: &ViewSender, nav: &RefCell<ViewNavigator>, url: String) -> bool {
@@ -1665,11 +1843,17 @@ fn judge(to: &ViewSender, nav: &RefCell<ViewNavigator>, url: String) -> bool {
         testlog::event!("navigation", { "entry": to.key.page, "url": url, "decision": "Refuse(Dropped)" });
         return false;
     }
-    if allowed(to, url.clone()) {
-        return true;
+    if !allowed(to, url.clone()) {
+        nav.borrow_mut().refused(&url);
+        return false;
     }
-    nav.borrow_mut().refused(&url);
-    false
+    if viewer::markdown::is_markdown(&url) {
+        testlog::event!("markdown-open", { "entry": to.key.page, "url": url });
+        nav.borrow_mut().refused(&url);
+        to.send(ViewEvent::OpenMarkdown(url));
+        return false;
+    }
+    true
 }
 ```
 

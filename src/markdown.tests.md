@@ -843,3 +843,307 @@ fn front_matter_is_a_small_table() {
     );
 }
 ```
+
+## The viewer's reach
+
+### Markdown pages
+
+A Markdown page is a `file:` address whose file name ends in `.md`, in
+any case, after percent-decoding; nothing else is, a web address to a
+`.md` included.
+
+```rust
+#[test]
+fn markdown_pages_are_md_files() {
+    for yes in ["file:///home/u/a.md", "file:///home/u/A.MD", "file:///home/u/a%2Emd", "file:///home/u/my%20notes/a.md"] {
+        assert!(is_markdown(yes), "{yes}");
+    }
+    for no in ["file:///home/u/a.md.txt", "file:///home/u/.md", "file:///home/u/a.markdown", "https://example.com/a.md", "a.md", ""] {
+        assert!(!is_markdown(no), "{no}");
+    }
+}
+```
+
+### Addresses in the view
+
+A page's address in the view is its absolute path on the `mako-md`
+scheme, encoded as its `file:` address is; a file that isn't there still
+has one.
+
+```rust
+#[test]
+fn a_page_is_served_at_its_own_path() {
+    let reach = Reach::of("file:///nowhere/my%20notes/a.md").expect("a file address");
+    assert_eq!(reach.page(), "mako-md://local/nowhere/my%20notes/a.md");
+    assert_eq!(reach.file(), Path::new("/nowhere/my notes/a.md"));
+    assert_eq!(reach.title(), "a.md");
+    assert!(reach.is_page("mako-md://local/nowhere/my%20notes/a.md#a-heading"));
+    assert!(Reach::of("https://example.com/a.md").is_none());
+}
+```
+
+### A folder to reach into
+
+`Tree` is a folder made for one test, removed when it ends:
+
+```text
+<tree>/secret.png, secret.md
+<tree>/notes/a.md          the page
+<tree>/notes/b.md, pic.png, notes.txt
+<tree>/notes/sub/c.md, sub/d.png
+```
+
+and, where `links` is asked for, symbolic links in `notes`: `in.png` to
+`pic.png`, `out.png` to `../secret.png`, `out.md` to `../secret.md`,
+`txt.md` to `notes.txt`, and `outdir` to the tree itself.
+
+```rust
+struct Tree(PathBuf);
+
+impl Tree {
+    fn new(tag: &str, links: bool) -> Tree {
+        let root = std::env::temp_dir().join(format!("mako-md-reach-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let notes = root.join("notes");
+        std::fs::create_dir_all(notes.join("sub")).unwrap();
+        for (path, text) in [
+            ("secret.png", "s"),
+            ("secret.md", "# secret"),
+            ("notes/a.md", "# A"),
+            ("notes/b.md", "# B"),
+            ("notes/pic.png", "p"),
+            ("notes/notes.txt", "t"),
+            ("notes/sub/c.md", "# C"),
+            ("notes/sub/d.png", "d"),
+        ] {
+            std::fs::write(root.join(path), text).unwrap();
+        }
+        if links {
+            symlinks(&root);
+        }
+        Tree(root)
+    }
+
+    fn reach(&self) -> Reach {
+        Reach::of(Url::from_file_path(self.0.join("notes/a.md")).unwrap().as_str()).unwrap()
+    }
+
+    fn at(&self, rest: &str) -> String {
+        format!("{}{rest}", self.reach().page().trim_end_matches("a.md"))
+    }
+}
+
+impl Drop for Tree {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+```
+
+Symbolic links are a Unix call; the library is built for Unix only
+(B32), and the test that uses them says so.
+
+```rust
+#[cfg(unix)]
+fn symlinks(root: &Path) {
+    let notes = root.join("notes");
+    for (link, to) in [
+        ("in.png", "pic.png"),
+        ("out.png", "../secret.png"),
+        ("out.md", "../secret.md"),
+        ("txt.md", "notes.txt"),
+        ("outdir", ".."),
+    ] {
+        std::os::unix::fs::symlink(to, notes.join(link)).unwrap();
+    }
+}
+
+#[cfg(not(unix))]
+fn symlinks(_root: &Path) {}
+```
+
+### Images
+
+An image of the folder or below loads, with its type; one outside it is
+refused, by `../`, by `%2e%2e/`, by `..%2f`, by an absolute path or by
+another host or scheme; so is a file that isn't an image, or isn't there.
+
+```rust
+#[test]
+fn images_load_from_the_folder_and_below_only() {
+    let tree = Tree::new("images", false);
+    let reach = tree.reach();
+    let real = |p: &str| tree.0.join(p).canonicalize().unwrap();
+    assert_eq!(reach.image(&tree.at("pic.png")), Ok((real("notes/pic.png"), "image/png")));
+    assert_eq!(reach.image(&tree.at("sub/d.png")), Ok((real("notes/sub/d.png"), "image/png")));
+    for (address, why) in [
+        (tree.at("../secret.png"), Refusal::Outside),
+        (tree.at("%2e%2e/secret.png"), Refusal::Outside),
+        (tree.at("%2E%2E/secret.png"), Refusal::Outside),
+        (tree.at("..%2fsecret.png"), Refusal::Outside),
+        (tree.at("sub/..%2F..%2Fsecret.png"), Refusal::Outside),
+        ("mako-md://local/etc/passwd".to_string(), Refusal::Outside),
+        ("mako-md://local/".to_string(), Refusal::Outside),
+        (tree.at("notes.txt"), Refusal::NotImage),
+        (tree.at("b.md"), Refusal::NotImage),
+        (tree.at("missing.png"), Refusal::NotFound),
+        (tree.at("sub"), Refusal::NotFound),
+        (tree.at("pic.png").replace("//local/", "//elsewhere/"), Refusal::NotOurs),
+        (tree.at("pic.png").replace("//local/", "//local:8080/"), Refusal::NotOurs),
+        (tree.at("pic.png").replace("//local/", "//me@local/"), Refusal::NotOurs),
+        (tree.at("pic.png").replace("mako-md:", "file:"), Refusal::NotOurs),
+        ("https://example.com/pic.png".to_string(), Refusal::NotOurs),
+    ] {
+        assert_eq!(reach.image(&address).map(|(_, k)| k), Err(why), "{address}");
+    }
+}
+```
+
+A symbolic link is followed and judged by where it leads: one to an image
+of the folder loads; one that leads out of the folder, a file or a
+folder, is refused.
+
+```rust
+#[cfg(unix)]
+#[test]
+fn symbolic_links_are_judged_by_where_they_lead() {
+    let tree = Tree::new("links", true);
+    let reach = tree.reach();
+    let pic = tree.0.join("notes/pic.png").canonicalize().unwrap();
+    assert_eq!(reach.image(&tree.at("in.png")), Ok((pic, "image/png")));
+    assert_eq!(reach.image(&tree.at("out.png")).map(|(_, k)| k), Err(Refusal::Outside));
+    assert_eq!(reach.image(&tree.at("outdir/secret.png")).map(|(_, k)| k), Err(Refusal::Outside));
+    assert_eq!(reach.image(&tree.at("outdir/notes/pic.png")).map(|(_, k)| k), Ok("image/png"), "back inside");
+    assert_eq!(reach.link(&tree.at("out.md")), Link::Refused(Refusal::Outside));
+    assert_eq!(reach.link(&tree.at("outdir/secret.md")), Link::Refused(Refusal::Outside));
+    assert_eq!(reach.link(&tree.at("txt.md")), Link::Refused(Refusal::NotMarkdown));
+}
+```
+
+A folder reached through a symbolic link is the folder it leads to: a
+page opened as `<link>/a.md` reaches the real folder's images, and is
+still itself.
+
+```rust
+#[cfg(unix)]
+#[test]
+fn a_linked_folder_is_its_real_folder() {
+    let tree = Tree::new("linked-folder", false);
+    let link = tree.0.join("alias");
+    std::os::unix::fs::symlink(tree.0.join("notes"), &link).unwrap();
+    let reach = Reach::of(Url::from_file_path(link.join("a.md")).unwrap().as_str()).unwrap();
+    assert!(reach.page().ends_with("/alias/a.md"), "{}", reach.page());
+    assert!(reach.is_page(reach.page()));
+    let pic = reach.page().replace("a.md", "pic.png");
+    assert_eq!(reach.image(&pic).map(|(_, k)| k), Ok("image/png"));
+    assert_eq!(reach.image(&reach.page().replace("a.md", "../secret.png")).map(|(_, k)| k), Err(Refusal::Outside));
+}
+```
+
+### Links
+
+The page itself, with a fragment, goes ahead; another `.md` of the folder
+or below opens as its `file:` address; a web address opens as a lane;
+everything else is refused: outside the folder (by `../`, encoded or
+not, or an absolute path), not Markdown, not there, or another scheme.
+
+```rust
+#[test]
+fn links_open_markdown_of_the_folder_and_web_pages_only() {
+    let tree = Tree::new("links-plain", false);
+    let reach = tree.reach();
+    let file = |p: &str| Url::from_file_path(tree.0.join(p)).unwrap().to_string();
+    assert_eq!(reach.link(reach.page()), Link::Here);
+    assert_eq!(reach.link(&tree.at("a.md#a")), Link::Here);
+    assert_eq!(reach.link(&tree.at("b.md")), Link::Markdown(file("notes/b.md")));
+    assert_eq!(reach.link(&tree.at("sub/c.md#x")), Link::Markdown(file("notes/sub/c.md")));
+    assert_eq!(reach.link("https://example.com/a?b#c"), Link::Web("https://example.com/a?b#c".to_string()));
+    assert_eq!(reach.link("http://example.com"), Link::Web("http://example.com/".to_string()));
+    for (address, why) in [
+        (tree.at("../secret.md"), Refusal::Outside),
+        (tree.at("%2e%2e/secret.md"), Refusal::Outside),
+        (tree.at("..%2Fsecret.md"), Refusal::Outside),
+        (format!("mako-md://local{}", Url::from_file_path(tree.0.join("secret.md")).unwrap().path()), Refusal::Outside),
+        (tree.at("notes.txt"), Refusal::NotMarkdown),
+        (tree.at("pic.png"), Refusal::NotMarkdown),
+        (tree.at("missing.md"), Refusal::NotFound),
+        ("mailto:a@example.com".to_string(), Refusal::Scheme),
+        ("file:///etc/passwd".to_string(), Refusal::Scheme),
+        ("javascript:alert(1)".to_string(), Refusal::Scheme),
+        ("data:text/html,x".to_string(), Refusal::Scheme),
+        ("not an address".to_string(), Refusal::NotOurs),
+    ] {
+        assert_eq!(reach.link(&address), Link::Refused(why), "{address}");
+    }
+}
+```
+
+A page opened from a link has its own folder: from `sub/c.md`, `../a.md`
+is out of reach.
+
+```rust
+#[test]
+fn a_linked_page_reaches_its_own_folder() {
+    let tree = Tree::new("own-folder", false);
+    let Link::Markdown(c) = tree.reach().link(&tree.at("sub/c.md")) else { panic!("c.md opens") };
+    let reach = Reach::of(&c).unwrap();
+    assert_eq!(reach.link(&reach.page().replace("c.md", "../a.md")), Link::Refused(Refusal::Outside));
+    assert_eq!(reach.image(&reach.page().replace("c.md", "d.png")).map(|(_, k)| k), Ok("image/png"));
+}
+```
+
+### The page
+
+The page is the file's HTML in our document: titled with the file's name
+(escaped), with the policy in a `meta` element, no referrer, and our
+stylesheet; the file's own script is gone. A file over `MAX_BYTES` isn't
+rendered, and a missing one says it couldn't be read.
+
+```rust
+#[test]
+fn the_page_is_our_document_around_the_files_html() {
+    let tree = Tree::new("render", false);
+    let file = tree.0.join("notes/<x>.md");
+    std::fs::write(&file, "# Hi\n\n<script>document.title = 'ran'</script>\n\n![p](pic.png)\n").unwrap();
+    let reach = Reach::of(Url::from_file_path(&file).unwrap().as_str()).unwrap();
+    let page = reach.render();
+    has(&page, "<title>&lt;x&gt;.md</title>");
+    has(&page, &format!("<meta http-equiv=\"Content-Security-Policy\" content=\"{CSP}\">"));
+    has(&page, "<meta name=\"referrer\" content=\"no-referrer\">");
+    has(&page, "<h1 id=\"hi\">Hi</h1>");
+    has(&page, "<img src=\"pic.png\" alt=\"p\" />");
+    lacks(&page, "<script");
+    lacks(&page, "'ran'");
+    assert_eq!(page.matches("<style>").count(), 1);
+
+    std::fs::write(&file, vec![b'a'; MAX_BYTES as usize + 1]).unwrap();
+    has(&reach.render(), "This file is too large to show");
+    std::fs::write(&file, vec![b'a'; MAX_BYTES as usize]).unwrap();
+    lacks(&reach.render(), "too large");
+    std::fs::remove_file(&file).unwrap();
+    has(&reach.render(), "This file couldn't be read.");
+}
+
+#[test]
+fn reading_is_capped() {
+    let tree = Tree::new("capped", false);
+    let f = tree.0.join("notes/pic.png");
+    assert_eq!(read_capped(&f, 1).unwrap(), Some(b"p".to_vec()));
+    assert_eq!(read_capped(&f, 0).unwrap(), None);
+    assert!(read_capped(&tree.0.join("none"), 1).is_err());
+}
+```
+
+The policy is the brief's: nothing but images from the folder's origin
+and the web, inline styles, no form target, no base; no script source.
+
+```rust
+#[test]
+fn the_policy_allows_images_and_our_styles_only() {
+    assert_eq!(
+        CSP,
+        "default-src 'none'; img-src mako-md://local http: https:; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'"
+    );
+    lacks(CSP, "script-src");
+}
+```

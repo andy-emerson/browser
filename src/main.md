@@ -507,11 +507,13 @@ struct Born {
 
 ### Running views
 
-A page's running view is a web page's, a launcher's or a terminal's.
+A page's running view is a web page's, a Markdown page's (W4), a
+launcher's or a terminal's.
 
 ```rust
 enum Running {
     Page(PageView),
+    Markdown(MarkdownView),
     Launcher(LauncherView),
     Terminal(TerminalView),
 }
@@ -532,6 +534,7 @@ impl Running {
     fn gen(&self) -> u64 {
         match self {
             Running::Page(p) => p.gen,
+            Running::Markdown(m) => m.gen,
             Running::Launcher(l) => l.gen,
             Running::Terminal(t) => t.gen,
         }
@@ -540,6 +543,7 @@ impl Running {
     fn view(&self) -> &WebView {
         match self {
             Running::Page(p) => &p.view,
+            Running::Markdown(m) => &m.view,
             Running::Launcher(l) => &l.view,
             Running::Terminal(t) => &t.view,
         }
@@ -551,6 +555,7 @@ impl Running {
                 let _ = bar.focus();
             }
             Running::Page(p) => wrapper::focus(&p.view),
+            Running::Markdown(m) => wrapper::focus(&m.view),
             Running::Terminal(t) => {
                 wrapper::focus(&t.view);
                 let _ = t.view.evaluate_script(&ToPage::Focus.script());
@@ -600,6 +605,20 @@ impl PageView {
     fn shown_url(&self) -> String {
         self.nav.borrow().shown(&wrapper::current_url(&self.view), wrapper::is_loading(&self.view))
     }
+}
+```
+
+A Markdown page's running view (W4; "A Markdown page") holds its
+generation, the web view, and the rule store that governs it, kept for
+as long as the page lives, as a web page's is. It has no navigator: its
+address is the page's in the rows, which changes only when main opens
+another file in its place.
+
+```rust
+struct MarkdownView {
+    gen: u64,
+    view: WebView,
+    _store: Rc<Store>,
 }
 ```
 
@@ -1451,7 +1470,11 @@ page it goes to (`ui::Navigator::typed`): the focused page, or with nothing
 selected a new page in a new row, with the address typed as its address,
 which it keeps if its load fails, as a browser's new tab keeps the address
 that failed (D174, "Refused addresses"). A web page with a view but
-nothing committed (one whose first load failed) loads it there too. Any other page is given a new view by
+nothing committed (one whose first load failed) loads it there too. A
+Markdown file's address is never loaded in a web page's view, and a
+Markdown page's view loads nothing else: either way the focused page is
+given the address (`typed`) and a new view, the Markdown viewer's or a
+web page's ("A Markdown page"). Any other page is given a new view by
 `apply`, which loads the address the navigator gave it; so a terminal's view
 is dropped first, which ends its shell (D42), and so is a launcher's, so the
 page typed replaces the launcher in its row (D118). With nothing selected
@@ -1487,14 +1510,15 @@ impl Browser {
         self.clear_refusal(&slot);
         let committed = |id: &String| matches!(self.running.get(id), Some(Running::Page(p)) if p.nav.borrow().committed().is_some());
         let over_empty = self.focused().is_none();
-        let page = match self.focused().filter(committed) {
+        let markdown = viewer::markdown::is_markdown(&url);
+        let page = match self.focused().filter(committed).filter(|_| !markdown) {
             Some(page) => page,
             None => self.ui.rows.typed(&url),
         };
         if over_empty {
             self.from_launcher.insert(page.clone());
         }
-        if matches!(self.running.get(&page), Some(Running::Page(_))) {
+        if !markdown && matches!(self.running.get(&page), Some(Running::Page(_))) {
             self.load_user(&page, &url);
         } else {
             self.stop(&page);
@@ -2280,7 +2304,8 @@ impl Browser {
 
 `open_lane` opens a history item or a favorite, one page or a lane of
 two or three, as a new lane: New's lane (`ui::Navigator::new_launcher`,
-placed as New places one, and selected), filled with the item's
+placed as New places one, or with `open_lane_at`'s `first` first in the
+list, `new_launcher_first`, and selected), filled with the item's
 addresses (`ui::Navigator::fill`), each checked first as a typed
 address is (`user_address`: an address edited by hand into a file, or
 one the policy now refuses, is left out). The pane shows the Open tab,
@@ -2295,6 +2320,10 @@ place. It is the user acting, so the bar's old notice goes.
 ```rust
 impl Browser {
     fn open_lane(&mut self, items: &[String]) {
+        self.open_lane_at(items, false);
+    }
+
+    fn open_lane_at(&mut self, items: &[String], first: bool) {
         let _ = self.bar.evaluate_script("window.mako && window.mako.clearNotice();");
         let mut urls = Vec::new();
         let mut refused = None;
@@ -2308,7 +2337,7 @@ impl Browser {
         }
         testlog::event!("open-lane", { "items": items, "urls": urls });
         self.ui.rows.set_tab(ui::Tab::Open);
-        let id = self.ui.rows.new_launcher();
+        let id = if first { self.ui.rows.new_launcher_first() } else { self.ui.rows.new_launcher() };
         let filled = self.ui.rows.fill(&id, &urls);
         self.apply();
         match refused {
@@ -2384,7 +2413,9 @@ and kept for the pane (`ui::Ui::set_icon`), which is sent its state if
 that changed it. A change of full screen goes
 to `full_screen_changed`. A page that closed its window goes to
 `page_closed`. A link the user opened behind goes to `open_behind` (under
-"The browser's commands").
+"The browser's commands"). A Markdown file a page linked to opens in its
+place (`open_markdown_here`), and a web page a Markdown page linked to as
+a new lane (`open_web_lane`; both under "A Markdown page").
 
 ```rust
 impl Browser {
@@ -2421,6 +2452,8 @@ impl Browser {
             ViewEvent::LoadFailed { url, kind, message } => self.load_failed(id, url, kind, &message),
             ViewEvent::Background(rgb) => self.background_read(id.to_string(), rgb),
             ViewEvent::OpenBehind(url) => self.open_behind(id, &url),
+            ViewEvent::OpenMarkdown(url) => self.open_markdown_here(id, &url),
+            ViewEvent::OpenWeb(url) => self.open_web_lane(&url),
             ViewEvent::Found(found) => self.found(id, found),
             ViewEvent::Selection(text) => self.use_selection(id, &text),
             ViewEvent::Icon(png) => {
@@ -3003,7 +3036,9 @@ row, D176):
 - **Reload**, **Stop**, **Back** and **Forward** act on the focused web
   page, as the bar's buttons do; while it shows the error page (D141),
   Back leaves it where there is something before it, Reload tries a
-  failed load again (D174), and Forward and Stop change nothing.
+  failed load again (D174), and Forward and Stop change nothing. On a
+  Markdown page Reload renders the file again ("A Markdown page"), and
+  the others change nothing.
 - **Home** makes the active viewer home (D169): a web page, a terminal,
   or one page of a row of two or three. What home is
   comes from one place, `ui::home_address`, given the setting (D180's
@@ -3113,6 +3148,7 @@ impl Browser {
             C::Reload if self.shows_refusal() => self.retry_refusal(),
             C::Forward | C::Stop if self.shows_refusal() => {}
             C::Forward => self.user_load(WebView::go_forward),
+            C::Reload if self.reload_markdown() => {}
             C::Reload => self.user_load(WebView::reload),
             C::Stop => self.stop_load(),
             C::Home => self.go_home(),
@@ -4171,7 +4207,8 @@ impl Browser {
 ## Opening a page's view
 
 `open` starts a page's view, with a new generation, as a web page's, a
-launcher's (D118) or a terminal's, as the page's kind says, and makes the `wrapper::ViewSender` every event of the view is
+Markdown page's (a web page whose address is a `.md` file's, W4), a
+launcher's (D118) or a terminal's, as the page's kind and address say, and makes the `wrapper::ViewSender` every event of the view is
 sent through, with the view's key. The empty id, which no page has, is
 the empty view's launcher ("The launcher"). It returns false if the view
 couldn't be built.
@@ -4193,6 +4230,7 @@ impl Browser {
             None => self.open_launcher(id, gen, &to),
             Some(page) => match page.kind {
                 Kind::Launcher => self.open_launcher(id, gen, &to),
+                Kind::Page if viewer::markdown::is_markdown(&page.url) => self.open_markdown(id, gen, &to, &page.url),
                 Kind::Page => self.open_page(id, gen, &to, &page.url),
                 Kind::Terminal => self.open_terminal(id, gen, &to),
             },
@@ -4389,6 +4427,117 @@ impl Browser {
             testlog::event!("full-screen", { "entry": page_id, "change": format!("{change:?}") });
             to.send(ViewEvent::FullScreen(change));
         })
+    }
+}
+```
+
+### A Markdown page
+
+A web page whose address is a Markdown file's (`markdown::is_markdown`,
+a `file:` address ending in `.md`) opens in the Markdown viewer (W4,
+D47, D225): `wrapper::build_markdown_view`, a view that runs no script
+and loads only what the page's reach allows (`markdown::Reach`, its
+folder's images and the web's). It stays a web page in the navigator,
+with that address, so the file saves it as a typed `file:` page always
+was and a relaunch opens it in the viewer again: no new kind of page is
+written (`ui.md`'s `Kind` is unchanged).
+
+Before it loads anything the view is given the content rules, as a web
+page's is: the local-network guard's in its own rule store, and the
+block lists' while blocking takes its safer form, in a store kept for as
+long as the page lives (`Maker::store_for`); so an image from the web is
+judged as a web page's would be. Then the page is loaded, on the view's
+own scheme (`Reach::page`).
+
+The four ways a `.md` file comes all end here: a drop on the launcher,
+or a file picked from its drop card (`dropped`, which puts the address
+in the launcher's page and lets `apply` open it), an address typed
+(`navigate_user`, which gives the page a new view rather than loading
+the file in a web page's), and a link followed, from a local web page
+(`wrapper::build_content_view`'s `judge`) or from another Markdown page
+(`wrapper::build_markdown_view`), both sent as `ViewEvent::OpenMarkdown`
+(`open_markdown_here`, below).
+
+What a web page has and a Markdown page doesn't: Back and Forward
+(opening a linked file replaces the page's view, so there is no history
+to go back through), find, zoom and printing (each acts on a web page's
+view only, and does nothing here), and the outline's own grey (the
+default grey is used: reading the page's background needs a script). A
+Reload renders the file again (`reload_markdown`, from `act`): the view
+asks for its page again, and the handler reads and renders the file.
+
+```rust
+impl Browser {
+    fn open_markdown(&mut self, id: &str, gen: u64, to: &wrapper::ViewSender, url: &str) -> bool {
+        let Some(reach) = viewer::markdown::Reach::of(url) else { return false };
+        let page = reach.page().to_string();
+        let view = match wrapper::build_markdown_view(&self.container, to, reach) {
+            Ok(v) => v,
+            Err(e) => {
+                open_failed(id, "markdown view failed", e);
+                return false;
+            }
+        };
+        let own = match wrapper::rule_store(&view) {
+            Ok(own) => own,
+            Err(e) => {
+                open_failed(id, "content rules failed to apply", e);
+                return false;
+            }
+        };
+        self.maker.rules.add_to(&own);
+        let store = self.maker.store_for(own, None);
+        self.maker.governing.borrow_mut().insert(id.to_string(), Rc::downgrade(&store));
+        if let Err(e) = wrapper::load_url(&view, &page) {
+            open_failed(id, "markdown page failed to load", e);
+            return false;
+        }
+        self.running.insert(id.to_string(), Running::Markdown(MarkdownView { gen, view, _store: store }));
+        testlog::event!("entry-opened", { "entry": id, "kind": "markdown", "url": url, "page": page });
+        true
+    }
+}
+```
+
+`open_markdown_here` opens a Markdown file a page linked to in that
+page's place (`ViewEvent::OpenMarkdown`): the page keeps its id and its
+place, and is given the file's address, with its title cleared until the
+new page's comes, and a new view (`apply`), as an address typed there
+would be; the navigator is saved. The address was checked where the
+link was judged (`Reach::link`, or the request policy for a web page's),
+and is checked once more as a typed one (`user_address`), as an address
+from a page always is before it is opened by the browser.
+
+`open_web_lane` opens a web address a Markdown page linked to as a new
+lane at the top (D225, D217: `ui::Navigator::new_launcher_first`),
+selected, as a favorite opens one (`open_lane_at`, which checks it as
+typed: plain `http:` to a public host is refused there, as anywhere).
+New and a favorite's lane still go after the last loose lane
+(`open_lane`): D217 isn't built for them yet.
+
+```rust
+impl Browser {
+    fn open_markdown_here(&mut self, id: &str, url: &str) {
+        let Ok(url) = self.user_address(url) else { return };
+        if self.ui.rows.page(id).is_none() {
+            return;
+        }
+        testlog::event!("markdown-here", { "entry": id, "url": url });
+        self.ui.rows.set_url(id, &url);
+        self.ui.rows.set_title(id, "");
+        self.stop(id);
+        self.apply();
+    }
+
+    fn reload_markdown(&self) -> bool {
+        let Some(Running::Markdown(m)) = self.focused().and_then(|id| self.running.get(&id)) else { return false };
+        let _ = m.view.reload();
+        true
+    }
+
+    fn open_web_lane(&mut self, url: &str) {
+        testlog::event!("markdown-web", { "url": url });
+        self.open_lane_at(&[url.to_string()], true);
     }
 }
 ```
@@ -6070,7 +6219,7 @@ impl Browser {
     fn end_web_pages(&mut self, keyboard: bool) {
         self.take_born();
         let pages: Vec<String> =
-            self.running.iter().filter(|(_, r)| matches!(r, Running::Page(_))).map(|(id, _)| id.clone()).collect();
+            self.running.iter().filter(|(_, r)| matches!(r, Running::Page(_) | Running::Markdown(_))).map(|(id, _)| id.clone()).collect();
         for id in &pages {
             if let Some(Running::Page(p)) = self.running.get(id) {
                 wrapper::end_page(&p.view);
@@ -8233,6 +8382,7 @@ fn log_focus_probe(browser: &Browser, label: String) {
     for (id, running) in &browser.running {
         let ready = match running {
             Running::Page(p) => !wrapper::current_url(&p.view).is_empty(),
+            Running::Markdown(m) => !wrapper::current_url(&m.view).is_empty(),
             Running::Launcher(l) => l.ready,
             Running::Terminal(t) => t.session.is_ready(),
         };

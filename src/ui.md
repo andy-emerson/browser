@@ -835,6 +835,12 @@ last loose row (`top_place`), selected and focused, and return its page's id. `t
 the page the URL went to, so main knows which view to load it in. The page's id is
 taken first, then the row's.
 
+`new_launcher_first` makes the same selected launcher row, but first in
+the list, before every row and section: where D217 puts a new lane. Only
+a web link followed from a Markdown page uses it so far (W4, D225); New
+and an address typed still go after the last loose row, as above, until
+D217 is built for them.
+
 `choose_terminal` is the launcher's Terminal button: it makes the launcher
 `id` a terminal, keeping its id and its place. Only the launcher can be
 chosen from; any other page, a web page that has an address or a terminal,
@@ -851,6 +857,10 @@ left as it is and the call reports false.
 impl Navigator {
     pub fn new_launcher(&mut self) -> String {
         self.push(Kind::Launcher, "")
+    }
+
+    pub fn new_launcher_first(&mut self) -> String {
+        self.push_at(Kind::Launcher, "", Spot { section: None, at: 0 })
     }
 
     pub fn choose_terminal(&mut self, id: &str) -> bool {
@@ -881,10 +891,14 @@ impl Navigator {
     }
 
     fn push(&mut self, kind: Kind, url: &str) -> String {
+        let place = self.top_place();
+        self.push_at(kind, url, place)
+    }
+
+    fn push_at(&mut self, kind: Kind, url: &str, place: Spot) -> String {
         let page = self.new_id();
         let id = self.new_id();
         let p = Page { id: page.clone(), title: String::new(), url: url.to_string(), kind, zoom: None };
-        let place = self.top_place();
         self.insert_row(place, Row::lone(id.clone(), p));
         self.selected = Some((id, 0));
         page
