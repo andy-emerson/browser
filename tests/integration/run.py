@@ -32109,12 +32109,12 @@ def table_reply(entry, kind, after, what, timeout=WAIT, **detail):
                   and all(e["detail"].get(k) == v for k, v in detail.items()), what, after=after, timeout=timeout)
 
 
-def table_typed(st, path, entry, what, kind="opened"):
-    """Types `path`'s file: address in the bar and waits for its grid: the
-    view opened as a table, its page ready, and the reader's `opened` (or
-    `kind`). Returns (the time typed, that reply) or (t, None)."""
+def table_typed(st, path, entry, what, kind="opened", address=None):
+    """Types `path`'s file: address (or `address`) in the bar and waits for
+    its grid: the view opened as a table, its page ready, and the reader's
+    `opened` (or `kind`). Returns (the time typed, that reply) or (t, None)."""
     t = time.time()
-    if not handled(st, "bar", {"type": "navigate", "input": "file://" + str(path)}):
+    if not handled(st, "bar", {"type": "navigate", "input": address or "file://" + str(path)}):
         return t, None
     opened = logged(is_event("entry-opened", entry=entry, kind="table"), f"{what} opened as a table", after=t)
     ready = opened and logged(is_event("grid-ready", entry=entry), f"{what}'s grid ready", after=t)
@@ -32276,7 +32276,12 @@ def scenario_table_select():
     drawn selected, its column letter and row number are marked, and the
     query bar names it B4 and shows its value. Then Down (B5), Right (C5),
     Home (A5), End (F5), Page Down (a screen lower, the row in view), Up,
-    and Ctrl+Home (A1): each named in the query bar with its value."""
+    and Ctrl+Home (A1): each named in the query bar with its value.
+
+    Then, relaunched with the count held back 4 s (MAKO_TEST_COUNT_DELAY_MS),
+    Ctrl+End before the count, and a click on a cell in view before it
+    comes: once counted, the clicked cell stays selected, and the grid
+    doesn't jump to the end (a selection cancels a jump still waiting)."""
     folder = table_folder()
     path = folder / "grid.csv"
     cols = 6
@@ -32315,7 +32320,35 @@ def scenario_table_select():
         seen["ctrl+Home"] = grid_cell_shown(st, "e1", t, "ctrl+Home", 0, 0)
         table_shot("table-select", mark)
 
+    def cancel(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t0, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t0, "the first rows")):
+            return
+        if grid_click(wid, grid_probe(st, "cancel first"), 0, 0) is None:
+            return
+        t = time.time()
+        xdo("key", "ctrl+End")
+        if not logged(lambda e: e["event"] == "grid-ask" and e["detail"]["entry"] == "e1" and e["detail"].get("row", 0) > 0,
+                      "Ctrl+End's cell asked for", after=t):
+            return
+        g = grid_probe(st, "cancel after ctrl+End")
+        shown = sorted(r for r, c in grid_cells(g) if c == 1)
+        if not shown:
+            check("tables: control: cells drawn after Ctrl+End", False, g and g.get("name"))
+            return
+        seen["cancel row"] = row = shown[0]
+        t = grid_click(wid, g, row, 1)
+        seen["cancel click"] = t and logged(lambda e: e["event"] == "grid-ask" and e["detail"]["entry"] == "e1"
+                                            and e["detail"].get("row") == row and e["detail"].get("col") == 1,
+                                            "the clicked cell asked for", after=t)
+        seen["cancel counted"] = table_reply("e1", "counted", t0, "counted, held back", rows=300, timeout=WAIT + 4)
+        seen["cancel"] = seen["cancel counted"] and grid_probe(st, "cancel counted")
+
     steps_run(None, drive)
+    steps_run(None, cancel, extra={"MAKO_TEST_COUNT_DELAY_MS": "4000"})
     label = "W6 table select"
     g = seen.get("click") or {}
     item = grid_item(g, "cell", 3, 1) or {}
@@ -32335,6 +32368,13 @@ def scenario_table_select():
           isinstance(row, int) and row > 20 and s.get("name") == f"F{row + 1}" and s.get("value") == f"r{row}c5"
           and grid_item(s, "cell", row, 5) is not None
           and u.get("name") == f"F{row}" and u.get("value") == f"r{row - 1}c5", (row, s.get("name"), u.get("name")))
+    row, clicked, counted = seen.get("cancel row"), seen.get("cancel click"), seen.get("cancel counted")
+    check(f"{label}: control: Ctrl+End and the click came before the held-back count",
+          bool(clicked) and bool(counted) and counted["t"] > clicked["t"], (clicked and clicked["t"], counted and counted["t"]))
+    c = seen.get("cancel") or {}
+    check(f"{label}: a click before the count cancels Ctrl+End's jump: the clicked cell stays selected once counted",
+          isinstance(row, int) and row < 299 and c.get("name") == f"B{row + 1}" and c.get("status") == "300 rows · 6 columns · CSV"
+          and (grid_item(c, "cell", row, 1) or {}).get("selected") is True, (row, c.get("name"), c.get("status")))
 
 
 def scenario_table_inert():
@@ -32348,9 +32388,12 @@ def scenario_table_inert():
     ⟨U+202E⟩ and the controls as their symbols (␇ ␛ ␊), each cell one
     line; the long value is drawn cut. Selected, the override's cell shows
     the same in the query bar, and the long one its text with a note that
-    it was cut."""
+    it was cut. A file whose name holds an override and a bell is named in
+    the pane with their stand-ins (odd⟨U+202E⟩name␇.csv)."""
     folder = table_folder()
     path = folder / "odd.csv"
+    named = folder / "odd\u202ename\x07.csv"
+    named.write_text("a\n1\n")
     long = "x" * 12000
     path.write_text('what,text\nmarkup,<b>bold</b><img src=x onerror=alert(1)>\nbidi,abc‮def\n'
                     f'controls,"bell\x07esc\x1b[31mred\nnext"\nlong,{long}\n', encoding="utf-8")
@@ -32368,6 +32411,11 @@ def scenario_table_inert():
         seen["bidi"] = t and grid_cell_shown(st, "e1", t, "bidi", 1, 1)
         t = grid_click(wid, g, 3, 1)
         seen["long"] = t and grid_cell_shown(st, "e1", t, "long", 3, 1)
+        t, opened = table_typed(st, named, "e1", "the oddly named file",
+                                address="file://" + urllib.parse.quote(str(named)))
+        seen["title"] = opened and logged(lambda e: e["event"] == "pane" and ("e1", "odd⟨U+202E⟩name␇.csv") in [
+            (p.get("id"), p.get("title")) for r in e["detail"].get("rows", []) for p in row_pages(r)],
+            "the pane names the oddly named file", after=t)
 
     steps_run(None, drive)
     label = "W6 table inert"
@@ -32390,6 +32438,8 @@ def scenario_table_inert():
     check(f"{label}: the cut value, selected, shows the reader's 10,000 characters with a note that it was cut",
           lg.get("value") == "x" * 10000 + "…" and "cut" in (lg.get("note") or "") and "10,000" in (lg.get("note") or ""),
           ((lg.get("value") or "")[-5:], len(lg.get("value") or ""), lg.get("note")))
+    check(f"{label}: a file's name in the pane shows its override and bell as their stand-ins",
+          bool(seen.get("title")))
 
 
 def scenario_table_errors():
@@ -32493,14 +32543,15 @@ def scenario_table_scroll():
     same as Parquet. For each: Ctrl+End selects the last cell (C1000000); the grid
     asks for the rows at the end, and the reader answers; the last row's
     values are drawn, numbered 1000000, and the query bar names it. The
-    CSV's count is shown as "counting…" until it is known (when the probe
-    comes before the count), and Ctrl+End before the count goes to the end
-    once it is. The time from the key to the end's rows answered is
-    printed (a measurement of this run, not a check), and a check bounds
-    it at 10 s (Parquet) and 30 s (CSV, which counts first), loose
-    enough for a debug build on a busy machine. Then the mouse wheel
-    scrolls up from the end, 30 steps: the grid asks for the rows coming
-    into view, and draws them with their values."""
+    CSV's count is held back 5 s (MAKO_TEST_COUNT_DELAY_MS), so its first
+    probe and its Ctrl+End both come before it: the probe sees
+    "counting…", and the key goes to the end once the count comes. The
+    time from the key to the end's rows answered is printed (a measurement
+    of this run, not a check), and a check bounds it at 10 s (Parquet) and
+    30 s (CSV, which counts first, 5 s of it held back), loose enough for a
+    debug build on a busy machine. Then the mouse wheel scrolls up from the
+    end, 30 steps: the grid asks for the rows coming into view, and draws
+    them with their values."""
     folder = table_folder()
     n = 1_000_000
     csv = folder / "million.csv"
@@ -32515,9 +32566,12 @@ def scenario_table_scroll():
         first = opened and table_reply("e1", "rows", t, f"{fmt}: the first rows")
         if not first:
             return
-        s = seen[fmt] = {"probe": grid_probe(st, f"{fmt} first")}
+        s = seen[fmt] = {"probe": grid_probe(st, f"{fmt} first"), "t probe": time.time()}
         g = s["probe"]
-        if grid_click(wid, g, 0, 0) is None or not table_reply("e1", "cell", t, f"{fmt}: A1's value", row=0, col=0):
+        if grid_click(wid, g, 0, 0) is None:
+            return
+        # The CSV's reader is held in its count, so A1's value waits for it.
+        if fmt == "Parquet" and not table_reply("e1", "cell", t, f"{fmt}: A1's value", row=0, col=0):
             return
         t, mark = time.time(), table_mark()
         s["t key"] = t
@@ -32555,7 +32609,7 @@ def scenario_table_scroll():
         seen["done"] = True
 
     try:
-        steps_run(None, drive)
+        steps_run(None, drive, extra={"MAKO_TEST_COUNT_DELAY_MS": "5000"})
     finally:
         for f in folder.iterdir():
             f.unlink()
@@ -32577,17 +32631,17 @@ def scenario_table_scroll():
               isinstance(lat, float) and lat < bound, lat)
         w = s.get("wheel") or {}
         rows_w = sorted({r for r, _ in grid_cells(w)})
-        check(f"{label}: {fmt}: ten wheel steps up from the end draw the rows above it, with their values",
+        check(f"{label}: {fmt}: 30 wheel steps up from the end draw the rows above it, with their values",
               bool(rows_w) and rows_w[-1] < last and all(grid_cells(w).get((r, 1)) == f"name{r}" for r in rows_w),
               rows_w[:2] + rows_w[-2:])
     c = seen.get("CSV") or {}
     probe = c.get("probe") or {}
     counted = c.get("counted")
     status = probe.get("status")
-    check(f"{label}: CSV: the count shows as counting… until it is known",
-          status == "counting… · 3 columns · CSV" or (status == "1,000,000 rows · 3 columns · CSV" and counted is not None),
-          status)
-    print(f"     CSV: the first probe saw {status!r}")
+    check(f"{label}: CSV: control: the first probe and Ctrl+End came before the count",
+          counted is not None and isinstance(c.get("t key"), float) and counted["t"] > c["t key"] > c.get("t probe", 1e18),
+          (c.get("t probe"), c.get("t key"), counted and counted["t"]))
+    check(f"{label}: CSV: the count shows as counting… before it is known", status == "counting… · 3 columns · CSV", status)
 
 
 SCENARIOS = {

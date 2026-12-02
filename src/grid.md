@@ -160,9 +160,11 @@ pub fn inert(text: &str) -> String {
 A grid's cell is a column wide, so it is sent at most `GRID_CHARS`
 characters of its inert text, and `…` after them when there was more
 (`shown`); the query bar is sent the whole value (`Reply::Cell`). Column
-names and the file's name are shown the same way. This is only the
-display's cut, and not the reader's (`Cell::cut`, below): every text this
-long is wider than its column anyway.
+names and the file's name are shown the same way, and a column's type
+(the tooltip over its name), which names a nested column's fields, is
+sent inert. This is only the display's cut, and not the reader's
+(`Cell::cut`, below): every text this long is wider than its column
+anyway.
 
 ```rust
 pub const GRID_CHARS: usize = 200;
@@ -399,7 +401,7 @@ fn serve(path: &Path, asks: &mpsc::Receiver<GridMessage>, reply: &impl Fn(Reply)
         .schema()
         .fields()
         .iter()
-        .map(|f| Column { name: shown(f.name()), kind: f.data_type().to_string(), numeric: f.data_type().is_numeric() })
+        .map(|f| Column { name: shown(f.name()), kind: inert(&f.data_type().to_string()), numeric: f.data_type().is_numeric() })
         .collect();
     let format = match table.format() {
         Format::Csv => "CSV",

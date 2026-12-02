@@ -394,7 +394,8 @@ body { display: flex; flex-direction: column; }
     render();
   }).observe(scroller);
 
-  // A click selects the cell under it.
+  // A click selects the cell under it. Like a key, it cancels a jump to
+  // the end still waiting on the count: the user has chosen another cell.
   pane.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 || !columns.length) return;
     const box = pane.getBoundingClientRect();
@@ -402,7 +403,10 @@ body { display: flex; flex-direction: column; }
     if (y < HEAD || x < numWidth) return;
     const row = first + Math.floor((y - HEAD + offset) / ROW);
     const col = columnAt(x - numWidth + scroller.scrollLeft);
-    if (row < count() && x - numWidth + scroller.scrollLeft < lefts[columns.length]) select(row, col);
+    if (row < count() && x - numWidth + scroller.scrollLeft < lefts[columns.length]) {
+      wantEnd = false;
+      select(row, col);
+    }
   });
 
   // The keys move the selection, as in a spreadsheet: the arrows by one

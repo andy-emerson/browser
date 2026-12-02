@@ -4354,7 +4354,9 @@ stays a web page in the navigator, with that address, so the file saves
 it as a typed `file:` page always was, and a relaunch opens it in the
 grid again: no new kind of page is written (`ui.md`'s `Kind` is
 unchanged). The page's title is the file's name, set here, as nothing
-else gives it one.
+else gives it one, made inert as the grid's texts are (`grid::inert`): a
+name's control and bidirectional characters show as their stand-ins in
+the pane, and an ordinary name is unchanged.
 
 The file is the page's address's, fixed as the view is built: the
 grid's page never names a file, and its messages are asks for rows and
@@ -4364,6 +4366,11 @@ count, the rows it asks for as they come into view, and the value of the
 cell selected (`grid::Reply`).
 
 Its `entry-opened` event names its kind, `table`.
+
+In a test-hooks build, `MAKO_TEST_COUNT_DELAY_MS` holds a count's reply
+(`counted` or `count-failed`) that long in the reader's thread before it
+is sent, as a long count would, so the tests can act (Ctrl+End, a click)
+before the count is known, on a file of any size (`test_count_delay`).
 
 ```rust
 impl Browser {
@@ -4378,13 +4385,28 @@ impl Browser {
         };
         chrome_nav(&view);
         if let Some(name) = path.file_name() {
-            self.ui.rows.set_title(id, &name.to_string_lossy());
+            self.ui.rows.set_title(id, &grid::inert(&name.to_string_lossy()));
         }
         let replies = to.clone();
-        let reader = grid::Reader::open(path, move |reply| replies.send(ViewEvent::TableReply(reply)));
+        let reader = grid::Reader::open(path, move |reply| {
+            #[cfg(feature = "test-hooks")]
+            test_count_delay(&reply);
+            replies.send(ViewEvent::TableReply(reply));
+        });
         self.running.insert(id.to_string(), Running::Table(TableView { gen, view, reader, pending: Some(Vec::new()) }));
         testlog::event!("entry-opened", { "entry": id, "kind": "table", "url": url });
         true
+    }
+}
+```
+
+```rust
+#[cfg(feature = "test-hooks")]
+fn test_count_delay(reply: &grid::Reply) {
+    if matches!(reply, grid::Reply::Counted { .. } | grid::Reply::CountFailed { .. }) {
+        if let Some(ms) = std::env::var("MAKO_TEST_COUNT_DELAY_MS").ok().and_then(|s| s.parse::<u64>().ok()) {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
     }
 }
 ```

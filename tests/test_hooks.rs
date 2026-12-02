@@ -189,6 +189,8 @@ const HOOKS: &[&str] = &[
     "MAKO_TEST_LOAD_FAIL_ON",
     // M5 part 2 T9b: the folder chooser's answers (main.md, "The settings").
     "MAKO_TEST_FOLDER_CHOICE",
+    // W6 T3: a table's count held back (main.md, `test_count_delay`).
+    "MAKO_TEST_COUNT_DELAY_MS",
     // The pane's drag step and its script (main.md, `pane_drag`).
     "pane-drag",
 ];

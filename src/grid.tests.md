@@ -431,6 +431,23 @@ fn a_bad_file_is_a_failure_and_no_panic() {
 }
 ```
 
+A column's type is sent inert. A nested column's type names its fields,
+which are the file's text; Arrow 60 writes them escaped as Rust does
+(`"a\u{202e}b"`), so this holds without `inert` today, and checks the
+guarantee against a later Arrow that writes them raw.
+
+```rust
+#[test]
+fn a_column_s_type_is_sent_inert() {
+    let folder = Folder::new("kind");
+    let path = folder.write("t.ndjson", concat!(r#"{"o":{"a\u202eb\u0007":1}}"#, "\n"));
+    let (_reader, replies) = reader(path);
+    let Reply::Opened { columns, .. } = replies.recv().unwrap() else { panic!("not opened") };
+    let kind = &columns[0].kind;
+    assert!(kind.starts_with("Struct(") && !kind.chars().any(|c| c == '\u{202e}' || c.is_control()), "{kind}");
+}
+```
+
 `answer` itself, on `Fake`: asks waiting together are answered as one,
 the cell first and then the last ask for rows; the count waits for the
 first rows; and the thread ends when its channel closes.
