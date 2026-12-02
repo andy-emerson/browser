@@ -974,8 +974,9 @@ fn images_load_from_the_folder_and_below_only() {
     let tree = Tree::new("images", false);
     let reach = tree.reach();
     let real = |p: &str| tree.0.join(p).canonicalize().unwrap();
-    assert_eq!(reach.image(&tree.at("pic.png")), Ok((real("notes/pic.png"), "image/png")));
-    assert_eq!(reach.image(&tree.at("sub/d.png")), Ok((real("notes/sub/d.png"), "image/png")));
+    let image = |a: &str| reach.image(a).map(|(_, real, kind)| (real, kind));
+    assert_eq!(image(&tree.at("pic.png")), Ok((real("notes/pic.png"), "image/png")));
+    assert_eq!(image(&tree.at("sub/d.png")), Ok((real("notes/sub/d.png"), "image/png")));
     for (address, why) in [
         (tree.at("../secret.png"), Refusal::Outside),
         (tree.at("%2e%2e/secret.png"), Refusal::Outside),
@@ -993,8 +994,10 @@ fn images_load_from_the_folder_and_below_only() {
         (tree.at("pic.png").replace("//local/", "//me@local/"), Refusal::NotOurs),
         (tree.at("pic.png").replace("mako-md:", "file:"), Refusal::NotOurs),
         ("https://example.com/pic.png".to_string(), Refusal::NotOurs),
+        (tree.at("pic.png?1"), Refusal::Query),
+        (tree.at("pic.png?"), Refusal::Query),
     ] {
-        assert_eq!(reach.image(&address).map(|(_, k)| k), Err(why), "{address}");
+        assert_eq!(image(&address).map(|(_, k)| k), Err(why), "{address}");
     }
 }
 ```
@@ -1010,10 +1013,10 @@ fn symbolic_links_are_judged_by_where_they_lead() {
     let tree = Tree::new("links", true);
     let reach = tree.reach();
     let pic = tree.0.join("notes/pic.png").canonicalize().unwrap();
-    assert_eq!(reach.image(&tree.at("in.png")), Ok((pic, "image/png")));
-    assert_eq!(reach.image(&tree.at("out.png")).map(|(_, k)| k), Err(Refusal::Outside));
-    assert_eq!(reach.image(&tree.at("outdir/secret.png")).map(|(_, k)| k), Err(Refusal::Outside));
-    assert_eq!(reach.image(&tree.at("outdir/notes/pic.png")).map(|(_, k)| k), Ok("image/png"), "back inside");
+    assert_eq!(reach.image(&tree.at("in.png")).map(|(_, real, k)| (real, k)), Ok((pic, "image/png")));
+    assert_eq!(reach.image(&tree.at("out.png")).map(|(_, _, k)| k), Err(Refusal::Outside));
+    assert_eq!(reach.image(&tree.at("outdir/secret.png")).map(|(_, _, k)| k), Err(Refusal::Outside));
+    assert_eq!(reach.image(&tree.at("outdir/notes/pic.png")).map(|(_, _, k)| k), Ok("image/png"), "back inside");
     assert_eq!(reach.link(&tree.at("out.md")), Link::Refused(Refusal::Outside));
     assert_eq!(reach.link(&tree.at("outdir/secret.md")), Link::Refused(Refusal::Outside));
     assert_eq!(reach.link(&tree.at("txt.md")), Link::Refused(Refusal::NotMarkdown));
@@ -1035,15 +1038,15 @@ fn a_linked_folder_is_its_real_folder() {
     assert!(reach.page().ends_with("/alias/a.md"), "{}", reach.page());
     assert!(reach.is_page(reach.page()));
     let pic = reach.page().replace("a.md", "pic.png");
-    assert_eq!(reach.image(&pic).map(|(_, k)| k), Ok("image/png"));
-    assert_eq!(reach.image(&reach.page().replace("a.md", "../secret.png")).map(|(_, k)| k), Err(Refusal::Outside));
+    assert_eq!(reach.image(&pic).map(|(_, _, k)| k), Ok("image/png"));
+    assert_eq!(reach.image(&reach.page().replace("a.md", "../secret.png")).map(|(_, _, k)| k), Err(Refusal::Outside));
 }
 ```
 
 ### Links
 
 The page itself, with a fragment, goes ahead; another `.md` of the folder
-or below opens as its `file:` address; a web address opens as a lane;
+or below opens as the `file:` address of the file it resolves to; a web address opens as a lane;
 everything else is refused: outside the folder (by `../`, encoded or
 not, or an absolute path), not Markdown, not there, or another scheme.
 
@@ -1052,7 +1055,7 @@ not, or an absolute path), not Markdown, not there, or another scheme.
 fn links_open_markdown_of_the_folder_and_web_pages_only() {
     let tree = Tree::new("links-plain", false);
     let reach = tree.reach();
-    let file = |p: &str| Url::from_file_path(tree.0.join(p)).unwrap().to_string();
+    let file = |p: &str| Url::from_file_path(tree.0.join(p).canonicalize().unwrap()).unwrap().to_string();
     assert_eq!(reach.link(reach.page()), Link::Here);
     assert_eq!(reach.link(&tree.at("a.md#a")), Link::Here);
     assert_eq!(reach.link(&tree.at("b.md")), Link::Markdown(file("notes/b.md")));
@@ -1072,6 +1075,8 @@ fn links_open_markdown_of_the_folder_and_web_pages_only() {
         ("javascript:alert(1)".to_string(), Refusal::Scheme),
         ("data:text/html,x".to_string(), Refusal::Scheme),
         ("not an address".to_string(), Refusal::NotOurs),
+        (tree.at("b.md?x"), Refusal::Query),
+        (tree.at("a.md?x"), Refusal::Query),
     ] {
         assert_eq!(reach.link(&address), Link::Refused(why), "{address}");
     }
@@ -1088,7 +1093,7 @@ fn a_linked_page_reaches_its_own_folder() {
     let Link::Markdown(c) = tree.reach().link(&tree.at("sub/c.md")) else { panic!("c.md opens") };
     let reach = Reach::of(&c).unwrap();
     assert_eq!(reach.link(&reach.page().replace("c.md", "../a.md")), Link::Refused(Refusal::Outside));
-    assert_eq!(reach.image(&reach.page().replace("c.md", "d.png")).map(|(_, k)| k), Ok("image/png"));
+    assert_eq!(reach.image(&reach.page().replace("c.md", "d.png")).map(|(_, _, k)| k), Ok("image/png"));
 }
 ```
 
@@ -1128,9 +1133,143 @@ fn the_page_is_our_document_around_the_files_html() {
 fn reading_is_capped() {
     let tree = Tree::new("capped", false);
     let f = tree.0.join("notes/pic.png");
-    assert_eq!(read_capped(&f, 1).unwrap(), Some(b"p".to_vec()));
-    assert_eq!(read_capped(&f, 0).unwrap(), None);
-    assert!(read_capped(&tree.0.join("none"), 1).is_err());
+    assert_eq!(read_capped(File::open(&f).unwrap(), 1).unwrap(), Some(b"p".to_vec()));
+    assert_eq!(read_capped(File::open(&f).unwrap(), 0).unwrap(), None);
+}
+```
+
+### What is read is what was judged
+
+The security review's race: a name checked, then swapped for a link out
+of the folder before it is read. An image is returned open, so swapping
+its name afterwards changes nothing read; the page is read only if what
+opens is the file the page was opened on; a link to a `.md` through a
+symbolic link opens the file it led to, not the link's name.
+
+```rust
+#[cfg(unix)]
+#[test]
+fn what_is_read_is_what_was_judged() {
+    let tree = Tree::new("swap", false);
+    let notes = tree.0.join("notes");
+    let (file, _, _) = reach_image(&tree, "pic.png");
+    std::fs::remove_file(notes.join("pic.png")).unwrap();
+    std::os::unix::fs::symlink("../secret.png", notes.join("pic.png")).unwrap();
+    assert_eq!(read_capped(file, 10).unwrap(), Some(b"p".to_vec()), "the file judged, not the link swapped in");
+    assert_eq!(tree.reach().image(&tree.at("pic.png")).map(|(_, _, k)| k), Err(Refusal::Outside));
+
+    let reach = tree.reach();
+    has(&reach.render(), "<h1 id=\"a\">A</h1>");
+    std::fs::remove_file(notes.join("a.md")).unwrap();
+    std::os::unix::fs::symlink("../secret.md", notes.join("a.md")).unwrap();
+    let page = reach.render();
+    has(&page, "This file couldn't be read.");
+    lacks(&page, "secret");
+
+    std::os::unix::fs::symlink("sub/c.md", notes.join("to-c.md")).unwrap();
+    let c = Url::from_file_path(notes.join("sub/c.md").canonicalize().unwrap()).unwrap().to_string();
+    assert_eq!(tree.reach().link(&tree.at("to-c.md")), Link::Markdown(c));
+}
+
+fn reach_image(tree: &Tree, name: &str) -> (File, PathBuf, &'static str) {
+    tree.reach().image(&tree.at(name)).expect("an image of the folder")
+}
+```
+
+A named pipe under an image's name is refused at once: opening it
+doesn't wait for a writer, so it can't hold a worker.
+
+```rust
+#[cfg(unix)]
+#[test]
+fn a_named_pipe_is_refused_without_waiting() {
+    let tree = Tree::new("fifo", false);
+    let pipe = std::ffi::CString::new(tree.0.join("notes/pipe.png").into_os_string().into_encoded_bytes()).unwrap();
+    // SAFETY: a valid NUL-terminated path.
+    assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+    assert_eq!(tree.reach().image(&tree.at("pipe.png")).map(|(_, _, k)| k), Err(Refusal::NotFound));
+}
+```
+
+### Serving the view
+
+The page is served once for each navigation to it, and never as an
+image of itself; the page's images share one budget, which a new
+navigation to the page renews; an image over `MAX_IMAGE_BYTES` is
+refused on its own.
+
+```rust
+#[test]
+fn the_page_is_served_only_for_a_navigation_to_it() {
+    let tree = Tree::new("serve-page", false);
+    let serving = Serving::new(tree.reach());
+    let page = serving.reach().page().to_string();
+    assert_eq!(serving.answer(&page), Answer::Refused(Refusal::Unasked), "no navigation yet");
+    assert_eq!(serving.link(&page), Link::Here);
+    assert!(matches!(serving.answer(&page), Answer::Page(_)));
+    assert_eq!(serving.answer(&page), Answer::Refused(Refusal::Unasked), "an img of the page itself");
+    assert_eq!(serving.answer(&format!("{page}?1")), Answer::Refused(Refusal::Query));
+    assert_eq!(serving.link(&format!("{page}#a")), Link::Here);
+    assert!(matches!(serving.answer(&page), Answer::Page(_)), "a reload after a heading's link");
+}
+
+#[test]
+fn images_share_the_pages_budget() {
+    let tree = Tree::new("serve-budget", false);
+    let notes = tree.0.join("notes");
+    std::fs::write(notes.join("big.png"), vec![0u8; 20 << 20]).unwrap();
+    std::fs::write(notes.join("huge.png"), vec![0u8; MAX_IMAGE_BYTES as usize + 1]).unwrap();
+    let serving = Serving::new(tree.reach());
+    let page = serving.reach().page().to_string();
+    let image = |name: &str| match serving.answer(&tree.at(name)) {
+        Answer::Image(bytes, kind) => Ok((bytes.len(), kind)),
+        Answer::Refused(why) => Err(why),
+        Answer::Page(_) => panic!("{name} served as the page"),
+    };
+    serving.link(&page);
+    assert!(matches!(serving.answer(&page), Answer::Page(_)));
+    assert_eq!(image("huge.png"), Err(Refusal::TooLarge));
+    assert_eq!(image("big.png"), Ok((20 << 20, "image/png")));
+    assert_eq!(image("%62ig.png"), Ok((20 << 20, "image/png")), "another spelling, the same file: it costs again");
+    assert_eq!(image("bi%67.png"), Ok((20 << 20, "image/png")));
+    assert_eq!(image("b%69g.png"), Err(Refusal::Budget), "64 MiB in all");
+    assert_eq!(image("pic.png"), Ok((1, "image/png")), "a small one still fits");
+    serving.link(&page);
+    assert!(matches!(serving.answer(&page), Answer::Page(_)));
+    assert_eq!(image("big.png"), Ok((20 << 20, "image/png")), "a reload renews the budget");
+}
+```
+
+### From a local web page
+
+A local page opens a `.md` of its own folder or below, from a link
+followed in the page itself; one outside the folder, one a frame or a
+script asks for, one that isn't Markdown, and any from a page that isn't
+local, are refused.
+
+```rust
+#[test]
+fn a_local_page_opens_markdown_of_its_folder_only() {
+    let tree = Tree::new("from-page", true);
+    let file = |p: &str| Url::from_file_path(tree.0.join(p)).unwrap().to_string();
+    let real = |p: &str| Url::from_file_path(tree.0.join(p).canonicalize().unwrap()).unwrap().to_string();
+    let page = file("notes/page.html");
+    let up = file("notes/sub/up.html");
+    assert_eq!(opens_from(Some(&page), &file("notes/b.md"), true), Ok(real("notes/b.md")));
+    assert_eq!(opens_from(Some(&page), &file("notes/sub/c.md"), true), Ok(real("notes/sub/c.md")));
+    assert_eq!(opens_from(Some(&up), &file("notes/sub/c.md"), true), Ok(real("notes/sub/c.md")));
+    for (from, to, followed, why) in [
+        (Some(page.as_str()), file("notes/b.md"), false, Refusal::Frame),
+        (Some(up.as_str()), file("notes/b.md"), true, Refusal::Outside),
+        (Some(page.as_str()), file("secret.md"), true, Refusal::Outside),
+        (Some(page.as_str()), file("notes/out.md"), true, Refusal::Outside),
+        (Some(page.as_str()), file("notes/txt.md"), true, Refusal::NotMarkdown),
+        (Some(page.as_str()), file("notes/missing.md"), true, Refusal::NotFound),
+        (Some("https://example.com/"), file("notes/b.md"), true, Refusal::Outside),
+        (None, file("notes/b.md"), true, Refusal::Outside),
+    ] {
+        assert_eq!(opens_from(from, &to, followed), Err(why), "{from:?} -> {to}");
+    }
 }
 ```
 

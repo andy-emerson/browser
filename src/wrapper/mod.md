@@ -435,11 +435,13 @@ What a page's view or shell reports:
   selection for find (`Finder::selected_text`).
 - `Icon`: the page's icon changed (D170, `watch_icon`): the bytes of a
   PNG, or none when the page shows none.
-- `OpenMarkdown`: a Markdown file the page linked to, as its `file:`
-  address, to open in the Markdown viewer in the page's place: followed
-  from a Markdown page (`Reach::link`, which has checked it is in that
-  page's folder), or a web page's navigation to it (a local page's link,
-  `judge`), which the view didn't make (W4).
+- `OpenMarkdown`: a Markdown file the page linked to, as the `file:`
+  address of the file it resolved to, to open in the Markdown viewer in
+  the page's place: followed from a Markdown page (`Reach::link`, which
+  has checked it is in that page's folder), or from a local web page
+  (`judge`, by `markdown::opens_from`: in the page's folder, from a link
+  the user followed in the page itself), which the view didn't make
+  (W4).
 - `OpenWeb`: a web address a Markdown page linked to, to open as a new
   lane (D225, D217); main checks it as a typed address.
 
@@ -1268,11 +1270,22 @@ Every part of the builder is part of its contract:
   address, so the engine's own reach for file pages (D88's, which on
   Linux was never checked) plays no part.
 - **Off the browser's thread.** The handler is wry's asynchronous one:
-  each request is answered on a thread of its own, where the file is read
-  (at most `markdown::MAX_BYTES`, 4 MiB; an image at most
-  `MAX_IMAGE_BYTES`, 32 MiB) and rendered, and the answer is handed back
-  to the engine on the main thread (`wrapper::respond_from_thread`). A
-  hostile file's second of rendering never holds the window.
+  each request is answered by one of a few shared workers
+  (`markdown_worker`, below), where the file is read (at most
+  `markdown::MAX_BYTES`, 4 MiB; an image at most
+  `markdown::MAX_IMAGE_BYTES`, 32 MiB) and rendered, and the answer is
+  handed back to the engine on the main thread
+  (`wrapper::respond_from_thread`). A hostile file's second of rendering
+  never holds the window, and a page that asks for thousands of images
+  queues them for the same few threads, rather than starting a thread
+  for each.
+- **Limits across the page's requests.** The handler answers from a
+  `markdown::Serving`: the page is served only for a navigation to it
+  (its load or a reload), never as an image of itself, and the page's
+  images together are held to a budget of bytes
+  (`markdown::PAGE_BUDGET`, 64 MiB), past which they are refused; an
+  address with a query is refused, so one file has one address
+  (`markdown.md`, "Serving the view").
 - **Data.** The view is incognito, as an untrusted page's: no cookies,
   storage or cache on disk. The web images it loads are judged by the
   same content rules as a web page's (the local-network guard, and the
@@ -1297,14 +1310,17 @@ rules, so no request escapes them.
 
 ```rust
 pub fn build_markdown_view(container: &Container, to: &ViewSender, reach: viewer::markdown::Reach) -> wry::Result<WebView> {
-    let reach = std::sync::Arc::new(reach);
-    let (served, judged, me) = (reach.clone(), reach, to.clone());
+    let serving = std::sync::Arc::new(viewer::markdown::Serving::new(reach));
+    let (served, judged, me) = (serving.clone(), serving, to.clone());
     let builder = WebViewBuilder::new()
         .with_incognito(true)
         .with_devtools(false)
         .with_asynchronous_custom_protocol(viewer::markdown::SCHEME.into(), move |_id, request, responder| {
-            let reach = served.clone();
-            std::thread::spawn(move || crate::wrapper::respond_from_thread(responder, serve_markdown(&reach, &request)));
+            let serving = served.clone();
+            markdown_worker(Box::new(move |worker| {
+                let response = if worker { serve_markdown(&serving, &request) } else { markdown_busy(&request) };
+                crate::wrapper::respond_from_thread(responder, response);
+            }));
         })
         .with_navigation_handler(move |url| follow_markdown(&judged, &me, url))
         .with_document_title_changed_handler(pass_title(to))
@@ -1325,16 +1341,17 @@ pub fn build_markdown_view(container: &Container, to: &ViewSender, reach: viewer
 ```
 
 `follow_markdown` is the view's navigation handler: `Reach::link`'s
-answer, logged with the page and the address, and acted on as above. A
+answer (through `Serving::link`, so the page's own load lets the page be
+served), logged with the page and the address, and acted on as above. A
 refused link's notice is the bar's, as a web page's refused navigation's
 is (D141).
 
 ```rust
 const LINK_REFUSED: &str = "Only Markdown files in this file's folder, and web pages, open from here";
 
-fn follow_markdown(reach: &viewer::markdown::Reach, to: &ViewSender, url: String) -> bool {
+fn follow_markdown(serving: &viewer::markdown::Serving, to: &ViewSender, url: String) -> bool {
     use viewer::markdown::Link;
-    let link = reach.link(&url);
+    let link = serving.link(&url);
     testlog::event!("markdown-link", { "entry": to.key.page, "url": url, "link": format!("{link:?}") });
     match link {
         Link::Here => return true,
@@ -1346,29 +1363,20 @@ fn follow_markdown(reach: &viewer::markdown::Reach, to: &ViewSender, url: String
 }
 ```
 
-`serve_markdown` answers one request, on its own thread: the page
-itself, rendered (`Reach::render`); an image of the folder
-(`Reach::image`), read whole if it isn't over `MAX_IMAGE_BYTES`; or a
-404. Every answer carries `markdown::CSP`, and each is logged
+`serve_markdown` answers one request, on a worker: `Serving::answer`'s
+page, rendered, or image of the folder, or a 404 with the refusal's
+reason. Every answer carries `markdown::CSP`, and each is logged
 (`markdown-request`) with the address, its status and, for a refusal,
 why.
 
 ```rust
-const MAX_IMAGE_BYTES: u64 = 32 << 20;
-
-fn serve_markdown(reach: &viewer::markdown::Reach, request: &Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
+fn serve_markdown(serving: &viewer::markdown::Serving, request: &Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
+    use viewer::markdown::Answer;
     let address = request.uri().to_string();
-    let (status, kind, body, why): (u16, &str, Vec<u8>, Option<String>) = if reach.is_page(&address) {
-        (200, "text/html; charset=utf-8", reach.render().into_bytes(), None)
-    } else {
-        match reach.image(&address) {
-            Ok((path, kind)) => match viewer::markdown::read_capped(&path, MAX_IMAGE_BYTES) {
-                Ok(Some(bytes)) => (200, kind, bytes, None),
-                Ok(None) => (404, "text/plain", b"too large".to_vec(), Some("TooLarge".to_string())),
-                Err(e) => (404, "text/plain", b"not found".to_vec(), Some(e.kind().to_string())),
-            },
-            Err(why) => (404, "text/plain", b"not found".to_vec(), Some(format!("{why:?}"))),
-        }
+    let (status, kind, body, why): (u16, &str, Vec<u8>, Option<String>) = match serving.answer(&address) {
+        Answer::Page(html) => (200, "text/html; charset=utf-8", html.into_bytes(), None),
+        Answer::Image(bytes, kind) => (200, kind, bytes, None),
+        Answer::Refused(why) => (404, "text/plain", b"not found".to_vec(), Some(format!("{why:?}"))),
     };
     #[cfg(feature = "test-hooks")]
     let (body, bare) = with_test_script(body, status == 200 && kind.starts_with("text/html"));
@@ -1376,12 +1384,75 @@ fn serve_markdown(reach: &viewer::markdown::Reach, request: &Request<Vec<u8>>) -
     let bare = false;
     testlog::event!("markdown-request", { "url": address, "status": status, "refused": why });
     let policy = if bare { "" } else { viewer::markdown::CSP };
+    markdown_response(status, kind, policy, body)
+}
+
+fn markdown_response(status: u16, kind: &str, policy: &str, body: Vec<u8>) -> Response<Cow<'static, [u8]>> {
     Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, kind)
         .header("Content-Security-Policy", policy)
         .body(Cow::Owned(body))
-        .expect("valid response")
+        .unwrap_or_else(|_| Response::new(Cow::Borrowed(&b""[..])))
+}
+```
+
+`markdown_worker` hands a request's answer to the viewer's workers:
+`MARKDOWN_WORKERS` threads (3), shared by every Markdown view and started
+the first time one is needed, which take the answers in turn from one
+queue. A page that asks for many things at once waits for them, three at
+a time, instead of starting a thread for each (the security review's
+fan-out: a page of a few hundred images had started a thread per
+request, to 270 threads). The job is told whether it runs on a worker:
+if no worker could be started, or the queue is gone, it runs at once,
+on the browser's thread, told it isn't, and answers `markdown_busy` (a
+503, read from nothing) rather than reading or rendering there. Nothing
+here panics on the browser's thread, which is in GLib's callback, where
+a panic can't unwind. A job that panics on a worker is caught there, so
+the worker lives on to take the next.
+
+```rust
+type MarkdownJob = Box<dyn FnOnce(bool) + Send>;
+
+const MARKDOWN_WORKERS: usize = 3;
+
+fn markdown_worker(job: MarkdownJob) {
+    static QUEUE: std::sync::OnceLock<Option<std::sync::mpsc::Sender<MarkdownJob>>> = std::sync::OnceLock::new();
+    let queue = QUEUE.get_or_init(|| {
+        let (send, take) = std::sync::mpsc::channel::<MarkdownJob>();
+        let take = std::sync::Arc::new(std::sync::Mutex::new(take));
+        let started = (0..MARKDOWN_WORKERS)
+            .filter(|n| {
+                let take = take.clone();
+                std::thread::Builder::new().name(format!("mako-md-{n}")).spawn(move || markdown_work(&take)).is_ok()
+            })
+            .count();
+        (started > 0).then_some(send)
+    });
+    match queue {
+        Some(send) => {
+            if let Err(std::sync::mpsc::SendError(job)) = send.send(job) {
+                job(false);
+            }
+        }
+        None => job(false),
+    }
+}
+
+fn markdown_work(take: &std::sync::Mutex<std::sync::mpsc::Receiver<MarkdownJob>>) {
+    loop {
+        let next = match take.lock() {
+            Ok(take) => take.recv(),
+            Err(_) => return,
+        };
+        let Ok(job) = next else { return };
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(true)));
+    }
+}
+
+fn markdown_busy(request: &Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
+    testlog::event!("markdown-request", { "url": request.uri().to_string(), "status": 503, "refused": "Busy" });
+    markdown_response(503, "text/plain", viewer::markdown::CSP, b"busy".to_vec())
 }
 ```
 
@@ -1825,18 +1896,50 @@ whoever started it. A navigation to the address just dropped on the page
 is refused first (D144, above), and logged as `Refuse(Dropped)`, with no
 notice: the user dropped it, and nothing in the page changed. Otherwise it
 is judged by the request policy (`allowed`, below). An allowed navigation
-to a Markdown file (`markdown::is_markdown`: a local page's link to a
-`.md`; a web page can't reach a `file:` address) doesn't go ahead in the
-view: it is sent to main (`ViewEvent::OpenMarkdown`), which opens it in
-the Markdown viewer in the page's place (W4), and logged as
-`markdown-open`. The hook can't tell a frame from the page, so a local
-page that frames a `.md` file is replaced by it, in the viewer, where it
-runs nothing. A refusal ends the blank-swap record of that address
+to a Markdown file (`markdown::is_markdown`; a web page can't reach a
+`file:` address, so this is a local page's) never goes ahead in the view.
+It is judged by D88's rule for a local page (`markdown::opens_from`): a
+`.md` in the page's own folder or below (the page showing, as the
+navigator last committed it), from a link the user followed in the page
+itself. Such a file is sent to main (`ViewEvent::OpenMarkdown`, as the
+file it resolved to), which opens it in the Markdown viewer in the page's
+place (W4), and logged as `markdown-open`. Anything else is refused and
+logged as `markdown-refused`, with why: a file outside the folder, and
+any `.md` a frame or the page's script asks for (`Frame`), which would
+otherwise put a file from anywhere on the disk in the page's place. A
+refused link the user followed says so in the bar; a frame's refusal is
+silent, as a frame's load is.
+
+Whether the navigation is a link the user followed in the page itself
+is the platform's to say, from the engine's navigation action, and it
+says so around its call to the judge (`judging`): on Linux, a link
+clicked (`LinkClicked`) by the user (`is_user_gesture`); WebKitGTK's
+action doesn't say which frame it is for, so a link the user clicks
+inside a local frame counts as the page's, judged by the page's folder,
+while a frame's own load, which is no click, is refused. On macOS, a
+link activated (`WKNavigationTypeLinkActivated`) whose target frame is
+the main frame (`targetFrame.isMainFrame`); unchecked: not yet built or
+run on macOS.
+
+A refusal ends the blank-swap record of that address
 (`ViewNavigator::refused`, `ui.md`): the hook reports no failure, so
 nothing else would end it, and a later blank page would be read as
 WebKit's swap of the load.
 
 ```rust
+thread_local! {
+    static FOLLOWED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub fn judging<R>(followed: bool, judge: impl FnOnce() -> R) -> R {
+    FOLLOWED.set(followed);
+    let judged = judge();
+    FOLLOWED.set(false);
+    judged
+}
+
+const PAGE_MARKDOWN_REFUSED: &str = "Only Markdown files in this page's folder open from here";
+
 fn judge(to: &ViewSender, nav: &RefCell<ViewNavigator>, url: String) -> bool {
     if nav.borrow_mut().refuses_drop(&url) {
         nav.borrow_mut().refused(&url);
@@ -1848,9 +1951,20 @@ fn judge(to: &ViewSender, nav: &RefCell<ViewNavigator>, url: String) -> bool {
         return false;
     }
     if viewer::markdown::is_markdown(&url) {
-        testlog::event!("markdown-open", { "entry": to.key.page, "url": url });
         nav.borrow_mut().refused(&url);
-        to.send(ViewEvent::OpenMarkdown(url));
+        let page = nav.borrow().committed().map(str::to_string);
+        match viewer::markdown::opens_from(page.as_deref(), &url, FOLLOWED.get()) {
+            Ok(file) => {
+                testlog::event!("markdown-open", { "entry": to.key.page, "url": file });
+                to.send(ViewEvent::OpenMarkdown(file));
+            }
+            Err(why) => {
+                testlog::event!("markdown-refused", { "entry": to.key.page, "url": url, "why": format!("{why:?}") });
+                if why != viewer::markdown::Refusal::Frame {
+                    to.send(ViewEvent::Refused(PAGE_MARKDOWN_REFUSED));
+                }
+            }
+        }
         return false;
     }
     true

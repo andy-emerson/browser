@@ -4429,8 +4429,12 @@ which judges it as before (wry 0.57.1 answers it, its navigation
 handler). Were wry's delegate gone, or not answering, the action is
 judged here with the same judge, and cancelled if it has no address or
 is refused: never allowed unjudged (review round 2).
-Every other call, the navigation's response among them,
-goes straight to wry's (`forwardingTargetForSelector:`).
+The judge is told, around the whole decision, whether the action is a
+link activated in the main frame (`followed_in_page`, `wrapper::judging`:
+a local page's link to a Markdown file needs it; `wrapper/mod.md`,
+`judge`); unchecked, not yet built or run on macOS. Every other call, the
+navigation's response among them, goes straight to wry's
+(`forwardingTargetForSelector:`).
 
 ```rust
 define_class!(
@@ -4487,26 +4491,28 @@ define_class!(
 
         #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
         fn decide_navigation(&self, webview: &AnyObject, action: &AnyObject, decide: &block2::DynBlock<dyn Fn(isize)>) {
-            let behind = &self.ivars().behind;
-            if let Some(url) = behind_link(action, &*behind.log) {
-                if behind.pressed.take() {
-                    if (behind.navigate)(url.clone()) {
-                        (behind.open)(url);
+            super::judging(followed_in_page(action), || {
+                let behind = &self.ivars().behind;
+                if let Some(url) = behind_link(action, &*behind.log) {
+                    if behind.pressed.take() {
+                        if (behind.navigate)(url.clone()) {
+                            (behind.open)(url);
+                        }
+                        return decide.call((WK_NAVIGATION_ACTION_POLICY_CANCEL,));
                     }
-                    return decide.call((WK_NAVIGATION_ACTION_POLICY_CANCEL,));
+                    crate::testlog::event!("behind-unpressed", { "url": url.as_str() });
                 }
-                crate::testlog::event!("behind-unpressed", { "url": url.as_str() });
-            }
-            match self.navigation_answering(sel!(webView:decidePolicyForNavigationAction:decisionHandler:)) {
-                Some(wry) => {
-                    let _: () = unsafe { msg_send![&*wry, webView: webview, decidePolicyForNavigationAction: action, decisionHandler: decide] };
+                match self.navigation_answering(sel!(webView:decidePolicyForNavigationAction:decisionHandler:)) {
+                    Some(wry) => {
+                        let _: () = unsafe { msg_send![&*wry, webView: webview, decidePolicyForNavigationAction: action, decisionHandler: decide] };
+                    }
+                    None => {
+                        let allowed = action_url(action).is_some_and(|url| (behind.navigate)(url));
+                        let policy = if allowed { WK_NAVIGATION_ACTION_POLICY_ALLOW } else { WK_NAVIGATION_ACTION_POLICY_CANCEL };
+                        decide.call((policy,));
+                    }
                 }
-                None => {
-                    let allowed = action_url(action).is_some_and(|url| (behind.navigate)(url));
-                    let policy = if allowed { WK_NAVIGATION_ACTION_POLICY_ALLOW } else { WK_NAVIGATION_ACTION_POLICY_CANCEL };
-                    decide.call((policy,));
-                }
-            }
+            })
         }
 
         #[unsafe(method(webViewDidClose:))]
@@ -4722,6 +4728,12 @@ fn mods_of(flags: objc2_app_kit::NSEventModifierFlags) -> mako::ui::Mods {
         alt: flags.contains(F::Option),
         command: flags.contains(F::Command),
     }
+}
+
+fn followed_in_page(action: &AnyObject) -> bool {
+    let kind: isize = unsafe { msg_send![action, navigationType] };
+    let frame: Option<Retained<AnyObject>> = unsafe { msg_send![action, targetFrame] };
+    kind == WK_NAVIGATION_TYPE_LINK_ACTIVATED && frame.is_some_and(|f| unsafe { msg_send![&*f, isMainFrame] })
 }
 
 fn action_url(action: &AnyObject) -> Option<String> {

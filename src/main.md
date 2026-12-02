@@ -4504,7 +4504,8 @@ page's place (`ViewEvent::OpenMarkdown`): the page keeps its id and its
 place, and is given the file's address, with its title cleared until the
 new page's comes, and a new view (`apply`), as an address typed there
 would be; the navigator is saved. The address was checked where the
-link was judged (`Reach::link`, or the request policy for a web page's),
+link was judged (`Reach::link`, or the request policy and
+`markdown::opens_from` for a web page's),
 and is checked once more as a typed one (`user_address`), as an address
 from a page always is before it is opened by the browser.
 

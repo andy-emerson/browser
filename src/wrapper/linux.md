@@ -599,8 +599,11 @@ there, so a handler connected after it would never see one, and the
 click that made the navigation, which the browser's open-behind needs, is
 only in WebKit's navigation action. The decision is as wry's was: the
 action's address is judged by `navigate`, and the navigation goes ahead
-(`use`) or not (`ignore`). An action with no request or no address is
-left to WebKit's default, which allows it, as wry left it.
+(`use`) or not (`ignore`), with the judge told whether the action is a
+link the user clicked (`wrapper::judging`, which a local page's link to a
+Markdown file needs: `wrapper/mod.md`, `judge`). An action with no
+request or no address is left to WebKit's default, which allows it, as
+wry left it.
 
 A link the user clicked with the middle button, or with Ctrl
 (`ui::opens_behind`, D166), is opened behind instead: only one the user
@@ -652,7 +655,7 @@ fn judge_navigations(
             on_link(i64::from(action.mouse_button()), &format!("{state:?}"));
         }
         if link && mako::ui::opens_behind(System::Linux, button, mods_of(state)) {
-            if navigate(url.clone()) {
+            if super::judging(true, || navigate(url.clone())) {
                 behind(url);
             }
             decision.ignore();
@@ -661,7 +664,7 @@ fn judge_navigations(
         if new_window {
             return false;
         }
-        if navigate(url) {
+        if super::judging(link, || navigate(url)) {
             decision.use_();
         } else {
             decision.ignore();

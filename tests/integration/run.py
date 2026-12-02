@@ -108,6 +108,7 @@ import urllib.parse
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 from pathlib import Path
 
@@ -32012,6 +32013,173 @@ def scenario_markdown_ways_in():
           bool(seen.get("handed")) and bool(seen.get("followed")) and in_web == [], in_web)
 
 
+def browser_stat():
+    """The browser process's (threads, RSS in MiB), from /proc: the one
+    process whose executable is BIN. None if it isn't running."""
+    for p in os.listdir("/proc"):
+        if not p.isdigit():
+            continue
+        try:
+            if os.readlink(f"/proc/{p}/exe") != str(BIN):
+                continue
+            d = dict(ln.split(":", 1) for ln in open(f"/proc/{p}/status") if ":" in ln)
+            return int(d["Threads"]), int(d["VmRSS"].split()[0]) // 1024
+        except (OSError, KeyError, ValueError):
+            continue
+    return None
+
+
+def scenario_markdown_fan_out():
+    """W4 T3, the security review's fan-out: one Markdown page that asks
+    for very many images can't make the browser start a thread per request
+    or hold more than its budget of image bytes.
+
+    dos.md asks for big.png (16 MiB) 60 times with a query each (distinct
+    to the engine, one file to the handler), 6 times under other spellings
+    of its name (%62ig.png and so on, no query), and for itself 400 times
+    with a query and once without. The browser's threads and RSS are
+    sampled from before the page opens until the requests have drained (a
+    sampler every 50 ms: what it measures has no event; D91).
+
+    Checked: the page is served once; no request with a query is served;
+    the page is never served as an image, and is served again for a
+    Reload; at most 4 of big.png's answers
+    (64 MiB, the page's budget) are served, and the rest are refused for
+    the budget; the browser's threads grow by at most 8 and its RSS by at
+    most 256 MiB over the baseline. The peaks are printed for the record."""
+    root = markdown_tree("fanout")
+    notes = root / "notes"
+    (notes / "big.png").write_bytes(tiny_png() + b"\0" * (16 << 20))
+    spellings = ["%62ig.png", "b%69g.png", "bi%67.png", "%62%69g.png", "b%69%67.png", "%62%69%67.png"]
+    (notes / "dos.md").write_text("# dos\n\n" + "".join(f"![](big.png?{i})\n" for i in range(60))
+                                  + "".join(f"![]({s})\n" for s in spellings)
+                                  + "![](dos.md)\n" + "".join(f"![](dos.md?{i})\n" for i in range(400)))
+    dos_url = "file://" + str(notes / "dos.md")
+    page = "mako-md://local" + urllib.parse.quote(str(notes / "dos.md"))
+    seen = {"samples": []}
+    stop = threading.Event()
+
+    def sampler():
+        while not stop.is_set():
+            s = browser_stat()
+            if s:
+                seen["samples"].append(s)
+            time.sleep(0.05)
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        seen["base"] = browser_stat()
+        th = threading.Thread(target=sampler, daemon=True)
+        th.start()
+        try:
+            t = seen["t"] = time.time()
+            if not handled(st, "bar", {"type": "navigate", "input": dos_url}):
+                return
+            seen["opened"] = md_opened("e1", dos_url, t, "dos.md in the viewer")
+            seen["page"] = md_request(page, 200, t, "the page served")
+            watch_on(t, 15)  # the subject: the requests drain, and the peaks are what they reached
+        finally:
+            stop.set()
+            th.join()
+        t = seen["t reload"] = time.time()
+        if handled(st, "bar", {"type": "reload"}):
+            seen["reload"] = md_request(page, 200, t, "the page served again for a Reload")
+        seen["end"] = time.time()
+
+    log = steps_run(None, drive)
+    ev = events(log)
+    label = "W4 markdown fan-out"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None and bool(seen.get("base")),
+          sorted(seen))
+    reqs = [e["detail"] for e in ev if e["event"] == "markdown-request" and seen.get("t", 0) <= e["t"] < seen.get("t reload", 0)]
+    served = [d for d in reqs if d["status"] == 200]
+    page_served = [d for d in served if d["url"] == page]
+    queried = [d for d in served if "?" in d["url"]]
+    big = [d for d in served if d["url"] != page]
+    budget = [d for d in reqs if d["refused"] == "Budget"]
+    samples = seen["samples"] or [(0, 0)]
+    base = seen.get("base") or (0, 0)
+    peak = (max(s[0] for s in samples), max(s[1] for s in samples))
+    print(f"  {label}: baseline threads/RSS MiB {base}, peak {peak}, requests {len(reqs)}, "
+          f"served {len(served)}, refused for the budget {len(budget)}")
+    check(f"{label}: the page opens and is served once, never as an image",
+          bool(seen.get("opened")) and len(page_served) == 1, len(page_served))
+    check(f"{label}: no request with a query is served", queried == [], queried[:3])
+    check(f"{label}: a Reload serves the page again", bool(seen.get("reload")))
+    check(f"{label}: at most the page's budget of image bytes is served (4 of 16 MiB), the rest refused for it",
+          len(big) <= 4 and len(budget) >= 2, (len(big), len(budget)))
+    check(f"{label}: the browser's threads stay bounded (at most 8 more than before the page)",
+          peak[0] - base[0] <= 8, (base, peak))
+    check(f"{label}: the browser's memory stays bounded (at most 256 MiB more than before the page)",
+          peak[1] - base[1] <= 256, (base, peak))
+
+
+def scenario_markdown_from_page():
+    """W4 T3, D88: a local web page opens a .md file in the viewer only
+    from its own folder or below, and only from the page itself, never
+    from a frame.
+
+    1. notes/sub/up.html, typed into e1, has one link over the whole page,
+       to ../a.md (outside its folder): a click is refused (markdown-refused,
+       Outside), nothing opens in the viewer, and the page stays.
+    2. notes/frame.html, typed into a new row (e3), frames b.md (its own
+       folder): the frame's request is refused (markdown-refused, Frame),
+       nothing opens in the viewer, and the page loads and stays."""
+    root = markdown_tree("from-page")
+    notes = root / "notes"
+    (notes / "sub" / "up.html").write_text(
+        "<!doctype html><title>up page</title>"
+        "<a href=\"../a.md\" style=\"position:fixed;inset:0;display:block\">to ../a.md</a>")
+    (notes / "frame.html").write_text("<!doctype html><title>frame page</title><iframe src=\"b.md\"></iframe>")
+    up_url = "file://" + str(notes / "sub" / "up.html")
+    frame_url = "file://" + str(notes / "frame.html")
+    a_url, b_url = "file://" + str(notes / "a.md"), "file://" + str(notes / "b.md")
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": up_url}):
+            return
+        seen["up"] = logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                            and e["detail"]["url"] == up_url, "up.html loaded", after=t)
+        if not seen["up"]:
+            return
+        t = seen["t click"] = click_window(wid, 600, 400)
+        seen["clicked"] = logged(lambda e: e["event"] == "markdown-refused" and e["detail"]["url"] == a_url,
+                                 "the link to ../a.md refused", after=t)
+        t = time.time()
+        if not (handled(st, "bar", {"type": "new"}) and made_home("e3", t, "New")):
+            return
+        t = seen["t frame"] = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": frame_url}):
+            return
+        seen["frame"] = logged(lambda e: e["event"] == "markdown-refused" and e["detail"]["url"] == b_url,
+                               "the frame's b.md refused", after=t)
+        seen["frame page"] = logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                                    and e["detail"]["url"] == frame_url, "frame.html loaded", after=t)
+        watch_on(time.time(), 1)  # the subject: nothing opens in the viewer afterwards
+        seen["end"] = time.time()
+
+    log = steps_run(None, drive)
+    ev = events(log)
+    label = "W4 markdown from a page"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    opened = [e["detail"] for e in ev if e["event"] == "entry-opened" and e["detail"].get("kind") == "markdown"]
+    handed = [e["detail"] for e in ev if e["event"] == "markdown-open"]
+    check(f"{label}: a local page's link to a .md outside its folder is refused",
+          bool(seen.get("clicked")) and seen["clicked"]["detail"]["why"] == "Outside",
+          seen.get("clicked") and seen["clicked"]["detail"])
+    check(f"{label}: a frame never opens the viewer, even for a .md of the page's own folder",
+          bool(seen.get("frame")) and seen["frame"]["detail"]["why"] == "Frame" and bool(seen.get("frame page")),
+          seen.get("frame") and seen["frame"]["detail"])
+    check(f"{label}: nothing opens in the viewer", opened == [] and handed == [], (opened, handed))
+
+
 def pane_raw(st, label):
     """Sends ["pane-rects", label] and waits for its answer: the raw
     items, by name ({name: item}), or None."""
@@ -32770,6 +32938,8 @@ SCENARIOS = {
     "drop-card": scenario_drop_card,
     "markdown-viewer": scenario_markdown_viewer,
     "markdown-ways-in": scenario_markdown_ways_in,
+    "markdown-fan-out": scenario_markdown_fan_out,
+    "markdown-from-page": scenario_markdown_from_page,
     "sidebar-tabs": scenario_sidebar_tabs,
     "history-clear": scenario_history_clear,
     "settings": scenario_settings,

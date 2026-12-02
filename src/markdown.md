@@ -22,8 +22,10 @@ text it was written as (D225).
 ```rust
 use std::collections::{HashMap, HashSet};
 use std::fmt::{self, Write as _};
+use std::fs::File;
 use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use comrak::html::{ChildRendering, Context};
 use comrak::nodes::{AstNode, NodeValue};
@@ -642,15 +644,17 @@ const ORIGIN: &str = "mako-md://local";
 
 ### What the page may load
 
-`Reach` is one page's reach: its file, and its folder, the file's own
-folder with symbolic links resolved (`canonicalize`). A folder that can't
-be resolved (it was removed) is kept as written, and then nothing in it
-resolves either, so nothing loads.
+`Reach` is one page's reach: its file, as named and as it resolved when
+the page was opened (`real`, symbolic links resolved), and its folder,
+the file's own folder with symbolic links resolved (`canonicalize`). A
+folder that can't be resolved (it was removed) is kept as written, and
+then nothing in it resolves either, so nothing loads.
 
 ```rust
 #[derive(Debug, Clone)]
 pub struct Reach {
     file: PathBuf,
+    real: Option<PathBuf>,
     folder: PathBuf,
     page: String,
 }
@@ -661,7 +665,8 @@ impl Reach {
         let parent = file.parent()?;
         let folder = parent.canonicalize().unwrap_or_else(|_| parent.to_path_buf());
         let page = format!("{ORIGIN}{}", Url::from_file_path(&file).ok()?.path());
-        Some(Reach { file, folder, page })
+        let real = file.canonicalize().ok();
+        Some(Reach { file, real, folder, page })
     }
 
     pub fn page(&self) -> &str {
@@ -675,32 +680,48 @@ impl Reach {
 ```
 
 `local` reads an address of the view as a file of the folder: the path it
-names (`named`), and the file it really is (`real`). Each step refuses:
+names (`named`), the file it really is (`real`), and that file, open. Each
+step refuses:
 
 - **Not ours.** Any address but `mako-md://local/…`, with no port, user
   or password.
+- **A query** (`?…`). The handler answers by path, so `pic.png?1` and
+  `pic.png?2` would be one file to it and two to the engine, which loads
+  and holds each: a page could make one large image cost as much as it
+  liked. A query is refused, so one path has one answer.
 - **Out of the folder by its name.** The path is percent-decoded, as
   `file:` paths are (`Url::to_file_path`), and then any `..` or `.` part
   is refused, so `%2e%2e/` and `..%2f` (decoded, `../`) are refused even
   if the engine left them in. WebKit already resolves `..` and `%2e%2e`
   before it asks (the WHATWG URL standard), so this is a second check.
-- **Not there.** The path's symbolic links are resolved
-  (`canonicalize`); a path that doesn't resolve is refused.
-- **Out of the folder by where it leads.** The resolved file must be in
-  the resolved folder or below. A symbolic link inside the folder that
-  leads out of it (`pic.png → /etc/passwd`, or a linked folder) is
-  refused; one that leads to another file of the folder is followed, and
-  judged as that file (an image's type is the file it leads to).
+- **Not there.** The file is opened (`open_in`); one that can't be is
+  refused.
+- **Out of the folder by where it leads.** The file is judged by what was
+  opened, not by its name: the opened file's own path (`fd_path`, which
+  the system gives for an open file, with every symbolic link resolved)
+  must be in the resolved folder or below, and it must be a plain file.
+  A symbolic link inside the folder that leads out of it
+  (`pic.png → /etc/passwd`, or a linked folder) is refused; one that
+  leads to another file of the folder is followed, and judged as that
+  file (an image's type is the file it leads to). Because what is read is
+  the file that was judged, a link swapped in after the check and before
+  the read changes nothing: the read is of the file already open.
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
     NotOurs,
+    Query,
     Outside,
     NotFound,
     NotImage,
     NotMarkdown,
     Scheme,
+    Frame,
+    TooLarge,
+    Budget,
+    Unasked,
+    Unreadable,
 }
 
 impl Reach {
@@ -709,6 +730,9 @@ impl Reach {
         let ours = url.scheme() == SCHEME && url.host_str() == Some(HOST) && url.port().is_none();
         if !ours || !url.username().is_empty() || url.password().is_some() {
             return Err(Refusal::NotOurs);
+        }
+        if url.query().is_some() {
+            return Err(Refusal::Query);
         }
         let named = Url::parse(&format!("file://{}", url.path()))
             .ok()
@@ -720,23 +744,77 @@ impl Reach {
         Ok(named)
     }
 
-    fn local(&self, address: &str) -> Result<(PathBuf, PathBuf), Refusal> {
+    fn local(&self, address: &str) -> Result<(PathBuf, File, PathBuf), Refusal> {
         let named = self.named(address)?;
-        let real = named.canonicalize().map_err(|_| Refusal::NotFound)?;
-        if !real.starts_with(&self.folder) {
-            return Err(Refusal::Outside);
-        }
-        if !real.is_file() {
-            return Err(Refusal::NotFound);
-        }
-        Ok((named, real))
+        let (file, real) = open_in(&self.folder, &named)?;
+        Ok((named, file, real))
     }
 }
 ```
 
-`is_page` says whether an address is the page itself (with any fragment
-or query): the file it names is the page's file, compared as named, so a
-page opened through a linked folder is still itself.
+`open_in` opens a file for reading and judges it by what was opened: its
+path from the system (`fd_path`) in `folder` or below, and a plain file.
+The path is resolved and checked first as well, so nothing outside the
+folder is ever opened (opening a device can do something); that check
+alone would leave the race, so the opened file is checked again.
+It opens without blocking (`open_read`, `O_NONBLOCK`), so a named pipe
+left in the folder under an image's name can't hold the thread that
+opens it; for a plain file the flag changes nothing.
+
+```rust
+pub fn open_in(folder: &Path, named: &Path) -> Result<(File, PathBuf), Refusal> {
+    if !named.canonicalize().map_err(|_| Refusal::NotFound)?.starts_with(folder) {
+        return Err(Refusal::Outside);
+    }
+    let file = open_read(named).map_err(|_| Refusal::NotFound)?;
+    let real = fd_path(&file).ok_or(Refusal::NotFound)?;
+    if !real.starts_with(folder) {
+        return Err(Refusal::Outside);
+    }
+    if !file.metadata().is_ok_and(|m| m.is_file()) {
+        return Err(Refusal::NotFound);
+    }
+    Ok((file, real))
+}
+
+fn open_read(path: &Path) -> std::io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path)
+}
+```
+
+`fd_path` is an open file's own path, as the system knows it. On Linux it
+is the link `/proc/self/fd/N`, which the kernel resolves to the opened
+file's path. On macOS it is `fcntl(F_GETPATH)`, which writes the path into
+a buffer of `MAXPATHLEN` bytes (Apple's `fcntl(2)`); unchecked: written
+from Apple's documentation, and not yet built or run on macOS, nor checked
+to give the same form of a path as `canonicalize` (both should give
+`/private/var/…` for `/var/…`).
+
+```rust
+#[cfg(target_os = "linux")]
+fn fd_path(file: &File) -> Option<PathBuf> {
+    use std::os::fd::AsRawFd as _;
+    std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).ok()
+}
+
+#[cfg(target_os = "macos")]
+fn fd_path(file: &File) -> Option<PathBuf> {
+    use std::os::fd::AsRawFd as _;
+    use std::os::unix::ffi::OsStrExt as _;
+    let mut buf = vec![0u8; libc::PATH_MAX as usize];
+    // SAFETY: F_GETPATH writes at most MAXPATHLEN (= PATH_MAX, 1024) bytes, NUL included, into `buf`.
+    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETPATH, buf.as_mut_ptr()) } == -1 {
+        return None;
+    }
+    let len = buf.iter().position(|&b| b == 0)?;
+    Some(PathBuf::from(std::ffi::OsStr::from_bytes(&buf[..len])))
+}
+```
+
+`is_page` says whether an address is the page itself (with any fragment,
+but no query): the file it names is the page's file, compared as named,
+so a page opened through a linked folder is still itself.
 
 ```rust
 impl Reach {
@@ -749,14 +827,15 @@ impl Reach {
 An image loads when it is a file of the folder whose resolved name ends
 in an image's extension; it is served with that type. Nothing else of the
 folder is served: not another Markdown file, a text file or a page, so
-the view can read only images, whatever the HTML asks for.
+the view can read only images, whatever the HTML asks for. The image is
+returned open, with its resolved path: it is read from that open file.
 
 ```rust
 impl Reach {
-    pub fn image(&self, address: &str) -> Result<(PathBuf, &'static str), Refusal> {
-        let (_, real) = self.local(address)?;
+    pub fn image(&self, address: &str) -> Result<(File, PathBuf, &'static str), Refusal> {
+        let (_, file, real) = self.local(address)?;
         let kind = image_type(&real).ok_or(Refusal::NotImage)?;
-        Ok((real, kind))
+        Ok((file, real, kind))
     }
 }
 
@@ -789,15 +868,17 @@ the user followed (or the page's own first load):
   it (`#id`); the view goes ahead.
 - **Another `.md` file of the folder or below** (`Markdown`), by the same
   steps as an image, and named `.md` both as written and as resolved: it
-  opens in the viewer, in this page's place, as its `file:` address
-  (the path as named, so the address shows the folder as the user knows
-  it). That page's reach is then its own folder (D88): from
-  `notes/sub/b.md`, a link back to `../a.md` is refused.
+  opens in the viewer, in this page's place, as the `file:` address of
+  the file it resolved to (`real`), so what opens is the file that was
+  judged, not whatever its name leads to by then. That page's reach is
+  then its own folder (D88): from `notes/sub/b.md`, a link back to
+  `../a.md` is refused.
 - **A web address** (`Web`), `http:` or `https:`: it opens as a new lane
   at the top (D225, D217), checked there as a typed address is.
 - **Anything else** (`Refused`): a file outside the folder, a file that
-  isn't Markdown (a `.txt`, a `.html`, an image), a missing file, a
-  `mailto:` or any other scheme. The view stays where it is.
+  isn't Markdown (a `.txt`, a `.html`, an image), a missing file, an
+  address with a query, a `mailto:` or any other scheme. The view stays
+  where it is.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -821,7 +902,7 @@ impl Reach {
             return Link::Refused(Refusal::Scheme);
         }
         match self.local(address) {
-            Ok((named, real)) if is_md(&named) && is_md(&real) => match Url::from_file_path(&named) {
+            Ok((named, _, real)) if is_md(&named) && is_md(&real) => match Url::from_file_path(&real) {
                 Ok(file) => Link::Markdown(file.to_string()),
                 Err(()) => Link::Refused(Refusal::Outside),
             },
@@ -832,6 +913,37 @@ impl Reach {
 }
 ```
 
+### From a local web page
+
+A local web page (a `file:` page in a web page's view) may open a `.md`
+file in the viewer too, by D88's rule for what a local page reaches: only
+a file in the page's own folder or below (`opens_from`). And only the
+page itself opens one, from a link the user followed (`followed`): never
+a frame, and never the page's own script (`Frame`). Otherwise a frame of
+any local page could put a file from anywhere on the disk in the page's
+place. The wrapper says which navigations were followed links of the
+page (`wrapper/mod.md`, `judge`).
+
+The file must be named `.md` as written and as resolved, and be a plain
+file in the folder or below once resolved; it opens as the `file:`
+address of the file it resolved to, as a Markdown page's link does.
+
+```rust
+pub fn opens_from(page: Option<&str>, target: &str, followed: bool) -> Result<String, Refusal> {
+    if !followed {
+        return Err(Refusal::Frame);
+    }
+    let from = page.and_then(Reach::of).ok_or(Refusal::Outside)?;
+    let named = Url::parse(target).ok().filter(|u| u.scheme() == "file").and_then(|u| u.to_file_path().ok());
+    let named = named.ok_or(Refusal::Scheme)?;
+    let (_, real) = open_in(&from.folder, &named)?;
+    if !(is_md(&named) && is_md(&real)) {
+        return Err(Refusal::NotMarkdown);
+    }
+    Url::from_file_path(&real).map(String::from).map_err(|()| Refusal::Outside)
+}
+```
+
 ### The page
 
 `render` reads the file and makes the page the view shows: `to_html`'s
@@ -839,9 +951,12 @@ HTML inside a document of ours, titled with the file's name. The wrapper
 calls it off the browser's thread, since a hostile megabyte takes about
 a second ("The `:::` guard"). A file larger than `MAX_BYTES` (4 MiB) is
 not read: the page says it is too large to show, so no file holds a
-thread for long. A file that can't be read says so. Text that isn't
-UTF-8 is read with each bad byte as U+FFFD, as browsers show a text
-file.
+thread for long. A file that can't be read says so, and so does one that
+is no longer the file the page was opened on: the file is opened, and
+read only if what was opened is the file `Reach::of` resolved (`real`),
+so a name swapped for a link to another file after the page was judged
+reads nothing. Text that isn't UTF-8 is read with each bad byte as
+U+FFFD, as browsers show a text file.
 
 ```rust
 pub const MAX_BYTES: u64 = 4 << 20;
@@ -852,24 +967,29 @@ impl Reach {
     }
 
     pub fn render(&self) -> String {
-        let body = match read_capped(&self.file, MAX_BYTES) {
-            Ok(Some(bytes)) => to_html(&String::from_utf8_lossy(&bytes)),
-            Ok(None) => "<p>This file is too large to show: it is over 4 MB.</p>\n".to_string(),
-            Err(_) => "<p>This file couldn't be read.</p>\n".to_string(),
+        let opened = self.real.as_ref().and_then(|real| {
+            let file = open_read(&self.file).ok()?;
+            (fd_path(&file).as_ref() == Some(real)).then_some(file)
+        });
+        let body = match opened.map(|file| read_capped(file, MAX_BYTES)) {
+            Some(Ok(Some(bytes))) => to_html(&String::from_utf8_lossy(&bytes)),
+            Some(Ok(None)) => "<p>This file is too large to show: it is over 4 MB.</p>\n".to_string(),
+            _ => "<p>This file couldn't be read.</p>\n".to_string(),
         };
         page_html(&self.title(), &body)
     }
 }
 ```
 
-`read_capped` reads a file whole, or `None` if it holds more than `max`
-bytes; it reads at most one byte past `max`, so a file that grows while
-it is read is caught too. The wrapper reads images with it as well.
+`read_capped` reads whole what it is given, or `None` if that holds more
+than `max` bytes; it reads at most one byte past `max`, so a file that
+grows while it is read is caught too. The viewer's images are read with
+it as well.
 
 ```rust
-pub fn read_capped(path: &Path, max: u64) -> std::io::Result<Option<Vec<u8>>> {
+pub fn read_capped(from: impl std::io::Read, max: u64) -> std::io::Result<Option<Vec<u8>>> {
     let mut bytes = Vec::new();
-    std::fs::File::open(path)?.take(max + 1).read_to_end(&mut bytes)?;
+    from.take(max + 1).read_to_end(&mut bytes)?;
     Ok((bytes.len() as u64 <= max).then_some(bytes))
 }
 ```
@@ -919,6 +1039,92 @@ even where the engine runs scripts.
 ```rust
 pub const CSP: &str = "default-src 'none'; img-src mako-md://local http: https:; style-src 'unsafe-inline'; \
 form-action 'none'; base-uri 'none'";
+```
+
+### Serving the view
+
+`Serving` is what the view's handler answers from, one for each view:
+its `Reach`, and two limits that hold across all of the page's requests,
+since one request at a time can't see a page asking for too much in
+many.
+
+- **The page is served once for each navigation to it.** The view asks
+  for its page when it loads or reloads it, which is a navigation, judged
+  first (`link`, `Here`), and that navigation lets the next request for
+  the page be served (`asked`). Anything else that asks for the page's
+  address, an `img` naming the file itself, is refused (`Unasked`): it
+  would render the file again for each, up to a second of work each
+  time. A navigation to a heading of the page (`#id`) asks nothing of
+  the handler and leaves the page askable once more: one render at most.
+- **A budget of image bytes** (`PAGE_BUDGET`, 64 MiB) for each serving
+  of the page: each image served is taken from it, and an image that
+  would overdraw it is refused (`Budget`). Images that differ only in
+  spelling (`%70ic.png` and `pic.png`, one file to the handler, two to
+  the engine) each cost their bytes, so no spelling makes one large
+  image cost more than the budget. One image is at most
+  `MAX_IMAGE_BYTES` (32 MiB; `TooLarge`).
+
+```rust
+pub const MAX_IMAGE_BYTES: u64 = 32 << 20;
+pub const PAGE_BUDGET: u64 = 64 << 20;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Answer {
+    Page(String),
+    Image(Vec<u8>, &'static str),
+    Refused(Refusal),
+}
+
+#[derive(Debug)]
+pub struct Serving {
+    reach: Reach,
+    asked: AtomicBool,
+    left: AtomicU64,
+}
+
+impl Serving {
+    pub fn new(reach: Reach) -> Serving {
+        Serving { reach, asked: AtomicBool::new(false), left: AtomicU64::new(PAGE_BUDGET) }
+    }
+
+    pub fn reach(&self) -> &Reach {
+        &self.reach
+    }
+
+    pub fn link(&self, address: &str) -> Link {
+        let link = self.reach.link(address);
+        if link == Link::Here {
+            self.asked.store(true, Ordering::SeqCst);
+        }
+        link
+    }
+
+    pub fn answer(&self, address: &str) -> Answer {
+        if self.reach.is_page(address) {
+            if !self.asked.swap(false, Ordering::SeqCst) {
+                return Answer::Refused(Refusal::Unasked);
+            }
+            self.left.store(PAGE_BUDGET, Ordering::SeqCst);
+            return Answer::Page(self.reach.render());
+        }
+        let (file, _, kind) = match self.reach.image(address) {
+            Ok(image) => image,
+            Err(why) => return Answer::Refused(why),
+        };
+        let cap = MAX_IMAGE_BYTES.min(self.left.load(Ordering::SeqCst));
+        let bytes = match read_capped(file, cap) {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) if cap < MAX_IMAGE_BYTES => return Answer::Refused(Refusal::Budget),
+            Ok(None) => return Answer::Refused(Refusal::TooLarge),
+            Err(_) => return Answer::Refused(Refusal::Unreadable),
+        };
+        let len = bytes.len() as u64;
+        match self.left.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(len)) {
+            Ok(_) => Answer::Image(bytes, kind),
+            Err(_) => Answer::Refused(Refusal::Budget),
+        }
+    }
+}
 ```
 
 ## What it costs
