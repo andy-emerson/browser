@@ -80,7 +80,7 @@ const PAGES: &[(&str, usize, bool)] = &[
     ("assets/chrome/settings.html", 20, true),
     ("assets/launcher/launcher.html", 10, true),
     ("assets/terminal/terminal.html", 4, false),
-    ("assets/table/table.html", 16, true),
+    ("assets/table/table.html", 20, true),
 ];
 
 /// The native files with the fewest colours each names (the control that
