@@ -1187,9 +1187,21 @@ The document holds the policy the view is served with (`CSP`, below) in a
 `meta` element as well, so it holds even where an engine took no header
 from the handler; no referrer, so an image from the web isn't told the
 file's path (the page's address is its path); both colour schemes,
-following the system; and our one minimal stylesheet, the only styles a
-page has (the look is W4's task 5). The file's own HTML was dropped by
-`to_html`, so it has no styles or scripts of its own.
+following the system; and our one style sheet, `STYLE`, the only styles
+a page has. The file's own HTML was dropped by `to_html`, so it has no
+styles or scripts of its own.
+
+The look is the Sidebar's (`assets/chrome/pane.html`): its greys for the
+text, the muted text, the lines and the selection, on a plain page, in
+light and dark, and no other colour (`tests/no_colour.rs`,
+`the_markdown_viewer_names_no_colour`). The text is the system's own
+font, code its monospace, in a centred column 60 characters wide. Links
+are underlined in grey, not coloured. GitHub's callouts are told apart
+by a glyph rather than by colour (a note's i and a tip's ✓ in a ring,
+an important one's ! in a box, a warning's ! and a caution's ✕ filled),
+and a task list's boxes are drawn by the sheet, empty or filled, not as
+the engine's controls. The sheet loads nothing: no web font, image or
+other sheet, so a page's look needs nothing from outside the browser.
 
 ```rust
 const STYLE: &str = r#"
