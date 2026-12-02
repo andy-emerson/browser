@@ -101,9 +101,6 @@ const CLOCK_READERS: &[(&str, &str)] = &[
     // M6 T16: a damaged favorites file set aside, named by the time.
     ("src/ui.md", "set_favorites_aside"),
     ("src/testlog.md", "write"),
-    // W4 T3: when a Markdown worker took its job, so a request isn't left
-    // behind workers held for good (wrapper/mod.md, `markdown_worker`).
-    ("src/wrapper/mod.md", "markdown_now"),
 ];
 
 fn forms_in(code: &str, forms: &[&'static str]) -> Vec<&'static str> {

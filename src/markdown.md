@@ -655,8 +655,8 @@ loads.
 `Reach::of` touches no disk: it is called on the browser's thread, when a
 page opens (`main.md`), where a folder on a mount that has stopped
 answering would hold the whole window. The folder and the file are
-resolved the first time they are needed, which is on the viewer's
-workers (`wrapper/mod.md`, `markdown_worker`): the page's first read,
+resolved the first time they are needed, which is on the view's
+reader (`wrapper/mod.md`, "One reader per view"): the page's first read,
 or a link or image judged. Each is resolved once and kept for the
 page's life, so the file the page was first read from is the one every
 later read must find (`render`).
@@ -1043,7 +1043,7 @@ address refused by its name alone; its answer is the whole judgement.
 Where it has none (`None`), the address names a file of the folder that
 must be opened to be judged, and the view doesn't go ahead whatever the
 answer: `link` (`link_now`, then the file opened, `link_file`) is asked
-on a worker, and what it says decides only whether the file opens in the
+on the view's reader thread, and what it says decides only whether the file opens in the
 viewer or the bar says it was refused.
 
 ```rust
@@ -1109,7 +1109,7 @@ file in the folder or below once resolved; it opens as the `file:`
 address of the file it resolved to, as a Markdown page's link does.
 
 A refusal for `followed` needs no disk, so the wrapper asks it on the
-browser's thread; any other answer opens files and is asked on a worker
+browser's thread; any other answer opens files and is asked on the view's reader thread
 (`wrapper/mod.md`, `judge`).
 
 ```rust
@@ -1255,9 +1255,9 @@ many.
 
 `Serving::link` is `Reach::link` with that first rule; `link_now` is
 `Reach::link_now` with it, the part the browser's thread may ask. A
-refusal of `Busy` is never `Serving`'s: the wrapper gives it when its
-workers can't take a request or a link (`wrapper/mod.md`,
-`markdown_worker`).
+refusal of `Busy` is never `Serving`'s: the wrapper gives it when the
+view's reader can't take a request or a link, its thread not started
+or the view closed (`wrapper/mod.md`, "One reader per view").
 
 ```rust
 pub const MAX_IMAGE_BYTES: u64 = 32 << 20;

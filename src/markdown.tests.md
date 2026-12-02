@@ -1177,7 +1177,7 @@ fn reach_image(tree: &Tree, name: &str) -> (File, PathBuf, &'static str) {
 ```
 
 A named pipe under an image's name is refused at once: it isn't a plain
-file, so it is never opened for reading and can't hold a worker.
+file, so it is never opened for reading and can't hold its view's reader.
 
 ```rust
 #[cfg(unix)]

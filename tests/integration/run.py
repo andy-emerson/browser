@@ -32117,95 +32117,154 @@ def scenario_markdown_fan_out():
 
 
 def scenario_markdown_stall():
-    """W4 T3, a held worker: a read the viewer's workers can't come back
-    from (a mount that has stopped answering, played by the test hook
-    MAKO_TEST_MARKDOWN_STALL, which holds a worker 9 s on each image named
-    stall-*) holds no other Markdown view.
+    """W4 T3, one reader per Markdown view (the Human's ruling of
+    2026-12-01): a read that never returns (a mount that has stopped
+    answering, played by the test hook MAKO_TEST_MARKDOWN_STALL, which
+    holds a view's reader HOLD s on each address whose last part starts
+    stall-) stalls only the view reading from it. There is no limit of
+    time or queue length to wait out.
 
-    1. stall.md, typed into e1, asks for six stall-* images: three hold
-       the three workers (markdown-stall), the rest queue behind them.
-    2. Once every worker has been held past the pool's limit (5 s), a.md
-       is typed into a new row (e3): its page is answered (503, busy) within
-       2 s of the typing, not left waiting, and the queued stall images
-       are answered busy (503) too.
-    3. Once the held workers are free, a Reload of e3 serves a.md (200):
-       the workers come back.
-    4. Pages that aren't plain files: pipe.md (a named pipe) and zero.md
+    1. stall.md, typed into e1, asks for six stall-* images: its reader
+       is held on the first (markdown-stall), and the rest wait behind it.
+    2. At once, before any time passes for anything to measure, a.md is
+       typed into a new row (e3); it asks for nothing more: its page is
+       answered (200) within 2 s.
+    3. Later in the hold, b.md is typed into a new row (e5): answered
+       (200) within 2 s too.
+    4. e1's own later requests wait: stall-2 is taken only once stall-1's
+       hold is over (stall-1 answered, then stall-2 held).
+    5. A late link: late.html, typed into a new row (e7), is one link over
+       the whole page to stall-late.md in its folder. A click holds the
+       view's reader (markdown-stall), and while it is held another
+       address (other.html) is typed into the same row, which commits in
+       the same view. In a second row (e9) late.html is clicked the same
+       way and left. When the holds end, e9's link opens the file in its
+       place (markdown-here), and e7's answer, for a page the view has
+       left, is dropped (markdown-late): other.html stays.
+    6. Pages that aren't plain files: pipe.md (a named pipe) and zero.md
        (a link to /dev/zero), each typed into a new row, are answered at
-       once (200, the page saying it couldn't be read) and no worker is
-       held by them (a.md served again after them)."""
+       once (200, the page saying it couldn't be read), and their readers
+       aren't held by them (zero.md served again for a Reload)."""
+    hold = 8
     root = markdown_tree("stall")
     notes = root / "notes"
     for i in range(1, 7):
         (notes / f"stall-{i}.png").write_bytes(tiny_png())
     (notes / "stall.md").write_text("# stall\n\n" + "".join(f"![](stall-{i}.png)\n" for i in range(1, 7)))
+    (notes / "stall-late.md").write_text("# late\n")
+    (notes / "late.html").write_text(
+        "<!doctype html><title>late page</title>"
+        "<a href=\"stall-late.md\" style=\"position:fixed;inset:0;display:block\">to stall-late.md</a>")
+    (notes / "other.html").write_text("<!doctype html><title>other page</title><p>other")
     os.mkfifo(notes / "pipe.md")
     os.symlink("/dev/zero", notes / "zero.md")
-    stall_url, a_url = "file://" + str(notes / "stall.md"), "file://" + str(notes / "a.md")
+    url = lambda name: "file://" + str(notes / name)
     page = lambda name: "mako-md://local" + urllib.parse.quote(str(notes / name))
+    late_md = str(notes / "stall-late.md")
     seen = {}
 
-    def held(after):
-        return [e for e in events(CURRENT["log"]) if e["event"] == "markdown-stall" and e["t"] >= after]
+    def stalls(after, part):
+        return [e for e in events(CURRENT["log"]) if e["event"] == "markdown-stall" and e["t"] >= after
+                and e["detail"]["url"].endswith(part)]
+
+    def new_row(st, entry, what):
+        t = time.time()
+        return handled(st, "bar", {"type": "new"}) and made_home(entry, t, what)
+
+    def typed(st, name):
+        t = seen[f"t {name}"] = time.time()
+        return t if handled(st, "bar", {"type": "navigate", "input": url(name)}) else None
+
+    def loaded(name, after):
+        return logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                      and e["detail"]["url"] == url(name), f"{name} loaded", after=after)
 
     def drive(st):
         wid = window_id()
         if not (wid and bar_ready()):
             return
-        t = seen["t stall"] = time.time()
-        if not handled(st, "bar", {"type": "navigate", "input": stall_url}):
+        t = typed(st, "stall.md")
+        if not t:
             return
         seen["stall page"] = md_request(page("stall.md"), 200, t, "stall.md served")
-        seen["held"] = wait_until(lambda: len(held(t)) >= 3 and held(t), "three workers held")
+        seen["held"] = wait_until(lambda: stalls(t, "stall-1.png") or None, "e1's reader held on stall-1")
         if not seen["held"]:
             return
         first = seen["held"][0]["t"]
-        watch_on(first, 5.5)  # the subject: every worker held past the pool's limit (5 s)
-        t = time.time()
-        if not (handled(st, "bar", {"type": "new"}) and made_home("e3", t, "New")):
+        if not new_row(st, "e3", "New for a.md"):
             return
-        t = seen["t a"] = time.time()
-        if not handled(st, "bar", {"type": "navigate", "input": a_url}):
+        t = typed(st, "a.md")
+        seen["a.md"] = t and md_request(page("a.md"), 200, t, "a.md served while e1 is held")
+        watch_on(first, 4)  # the subject: later in the hold, still within it
+        if not new_row(st, "e5", "New for b.md"):
             return
-        seen["a busy"] = md_request(page("a.md"), 503, t, "a.md answered busy")
-        seen["queued busy"] = wait_until(lambda: [e for e in events(CURRENT["log"]) if e["event"] == "markdown-request"
-                                                  and "stall-" in e["detail"]["url"] and e["detail"]["status"] == 503
-                                                  and e["t"] >= t] or None, "the queued stall images answered busy")
-        watch_on(first, 10)  # the subject: the held workers (9 s each) are free again
-        t = seen["t reload"] = time.time()
-        if handled(st, "bar", {"type": "reload"}):
-            seen["a served"] = md_request(page("a.md"), 200, t, "a.md served after the workers came back")
+        t = typed(st, "b.md")
+        seen["b.md"] = t and md_request(page("b.md"), 200, t, "b.md served while e1 is held")
+        seen["stall-2"] = wait_until(lambda: stalls(first, "stall-2.png") or None, "e1's reader takes stall-2",
+                                     timeout=hold + WAIT)
+        seen["stall-1 answered"] = logged(lambda e: e["event"] == "markdown-request"
+                                          and e["detail"]["url"] == page("stall-1.png"), "stall-1 answered", after=first)
+        for entry in ("e7", "e9"):
+            if not new_row(st, entry, f"New for late.html in {entry}"):
+                return
+            t = typed(st, "late.html")
+            if not (t and loaded("late.html", t)):
+                return
+            t = seen[f"t click {entry}"] = click_window(wid, 600, 400)
+            held = wait_until(lambda: stalls(t, "stall-late.md") or None, f"{entry}'s link held")
+            if not held:
+                return
+            seen[f"held {entry}"] = held[0]["t"]
+            if entry == "e7":
+                t = typed(st, "other.html")
+                seen["other"] = t and loaded("other.html", t)
+        seen["here e9"] = logged(is_event("markdown-here", entry="e9"), "e9's late link opens its file",
+                                 after=seen["held e9"], timeout=hold + WAIT)
+        seen["late e7"] = logged(is_event("markdown-late", entry="e7"), "e7's late answer dropped",
+                                 after=seen["held e7"], timeout=hold + WAIT)
+        watch_on(time.time(), 1)  # the subject: nothing replaces e7's page afterwards
+        seen["e7 after"] = [e["detail"] for e in events(CURRENT["log"]) if e["t"] >= seen["held e7"]
+                            and e["detail"].get("entry") == "e7" and (e["event"] == "markdown-here" or (
+                                e["event"] == "entry-opened" and e["detail"].get("kind") == "markdown"))]
         for n, name in enumerate(["pipe.md", "zero.md"]):
-            t = time.time()
-            if not (handled(st, "bar", {"type": "new"}) and made_home(f"e{5 + 2 * n}", t, f"New for {name}")):
+            if not new_row(st, f"e{11 + 2 * n}", f"New for {name}"):
                 return
-            t = seen[f"t {name}"] = time.time()
-            if not handled(st, "bar", {"type": "navigate", "input": "file://" + str(notes / name)}):
-                return
-            seen[name] = md_request(page(name), 200, t, f"{name} answered")
+            t = typed(st, name)
+            seen[name] = t and md_request(page(name), 200, t, f"{name} answered")
         t = time.time()
         if handled(st, "bar", {"type": "reload"}):
-            seen["after odd"] = md_request(page("zero.md"), 200, t, "zero.md answered again: no worker held")
+            seen["after odd"] = md_request(page("zero.md"), 200, t, "zero.md answered again: its reader not held")
         seen["end"] = time.time()
 
-    log = steps_run(None, drive, extra={"MAKO_TEST_MARKDOWN_STALL": "stall-:9"})
+    log = steps_run(None, drive, extra={"MAKO_TEST_MARKDOWN_STALL": f"stall-:{hold}"})
     ev = events(log)
     label = "W4 markdown stall"
     check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
-    check(f"{label}: control: three workers were held by the stall images", bool(seen.get("held")),
+    check(f"{label}: control: e1's reader was held by stall-1", bool(seen.get("held")),
           [e["detail"] for e in seen.get("held") or []])
-    a_busy = seen.get("a busy")
-    lag = a_busy and round(a_busy["t"] - seen["t a"], 2)
-    check(f"{label}: another view's page is answered within 2 s while every worker is held (busy)",
-          bool(a_busy) and lag <= 2, lag)
-    check(f"{label}: the jobs queued behind the held workers are answered busy, not left waiting",
-          bool(seen.get("queued busy")), [e["detail"]["url"] for e in seen.get("queued busy") or []])
-    check(f"{label}: once the workers are free, the page is served again", bool(seen.get("a served")))
+    lags = {n: seen.get(n) and round(seen[n]["t"] - seen[f"t {n}"], 2) for n in ("a.md", "b.md")}
+    check(f"{label}: a view opened at once, asking nothing more, is answered within 2 s while another's reader is held",
+          lags["a.md"] is not None and lags["a.md"] <= 2, lags)
+    check(f"{label}: a view opened later in the hold is answered within 2 s too",
+          lags["b.md"] is not None and lags["b.md"] <= 2, lags)
+    s1, s2 = seen.get("held") and seen["held"][0]["t"], seen.get("stall-2") and seen["stall-2"][0]["t"]
+    a1 = seen.get("stall-1 answered")
+    wait = s1 and s2 and round(s2 - s1, 2)
+    check(f"{label}: the held view's own later requests wait behind its held read (stall-2 taken after stall-1's {hold} s)",
+          bool(wait) and wait >= hold - 0.5 and bool(a1) and a1["t"] <= s2 + 0.5, (wait, a1 and a1["detail"]))
+    opens = [e["detail"]["url"] for e in ev if e["event"] == "markdown-open"]
+    check(f"{label}: control: both late links were judged to open stall-late.md",
+          opens.count(late_md) == 2 or opens.count("file://" + late_md) == 2, opens)
+    check(f"{label}: control: other.html committed in e7 while its link was held", bool(seen.get("other"))
+          and seen["other"]["t"] < (seen.get("late e7") or {"t": 0})["t"])
+    check(f"{label}: control: a late link on a page still showing opens its file (e9)", bool(seen.get("here e9")))
+    check(f"{label}: a late link's answer after the view committed another page is dropped (e7)",
+          bool(seen.get("late e7")) and seen.get("e7 after") == [], seen.get("e7 after"))
     odd = [seen.get(n) and round(seen[n]["t"] - seen[f"t {n}"], 2) for n in ("pipe.md", "zero.md")]
-    check(f"{label}: a named pipe and a link to /dev/zero as pages are answered at once, and hold no worker",
+    check(f"{label}: a named pipe and a link to /dev/zero as pages are answered at once, and hold no reader",
           all(x is not None and x <= 2 for x in odd) and bool(seen.get("after odd")), odd)
-    stalls = [e["detail"]["url"] for e in ev if e["event"] == "markdown-stall"]
-    print(f"  {label}: held {len(stalls)} times; a.md busy after {lag} s; odd pages answered after {odd} s")
+    print(f"  {label}: a.md/b.md answered after {lags} s; stall-2 taken {wait} s after stall-1; "
+          f"odd pages answered after {odd} s")
 
 
 def scenario_markdown_from_page():

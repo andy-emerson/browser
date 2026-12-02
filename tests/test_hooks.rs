@@ -196,6 +196,9 @@ const HOOKS: &[&str] = &[
     // W4 T3: a Markdown worker held, as by a mount that stopped answering
     // (wrapper/mod.md, `stall_for_test`).
     "MAKO_TEST_MARKDOWN_STALL",
+    // W4 T3: scripts put into a Markdown page, to see that none runs
+    // (wrapper/mod.md, `with_test_script`).
+    "MAKO_TEST_MARKDOWN_SCRIPT",
 ];
 
 fn contains(hay: &[u8], needle: &str) -> bool {

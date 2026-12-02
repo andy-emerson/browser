@@ -4743,6 +4743,16 @@ with no mark waits for the next save.
   (`asked`, below), until that load commits, fails or is stopped. It is
   how a page swapped for a blank one is told (below).
 
+It also counts the view's commits (`navigation`): a navigation id, new
+for every page the view commits, a reload or a return to the same
+address included. Work started for the page showing and answered later
+(a local page's link to a `.md` file, judged off the browser's thread,
+`wrapper/mod.md`, `judge`) carries the id it was started under, and is
+acted on only while the view's id is still that one, so a late answer
+never acts on the page that replaced the one that asked. The address
+alone wouldn't tell them apart: a page left and come back to has the
+same address.
+
 ```rust
 #[derive(Default)]
 pub struct ViewNavigator {
@@ -4750,6 +4760,7 @@ pub struct ViewNavigator {
     user: Vec<Option<String>>,
     dropped: Option<String>,
     asked: Option<String>,
+    commits: u64,
 }
 ```
 
@@ -4767,13 +4778,14 @@ address: a failure after a redirect is reported at the redirected
 address, and a page's own navigation that ends the browser's load
 reports that load failed, so no failure leaves it standing. `ended` is
 the page's web process ending, which ends its loads too. `committed`
-gives the page showing, if any.
+gives the page showing, if any, and `navigation` its navigation id.
 
 ```rust
 impl ViewNavigator {
     pub fn commit(&mut self, url: &str) -> bool {
         let first = self.committed.is_none();
         self.committed = Some(url.to_string());
+        self.commits = self.commits.wrapping_add(1);
         let marked = !self.user.is_empty();
         self.user.clear();
         self.asked = None;
@@ -4805,6 +4817,10 @@ impl ViewNavigator {
 
     pub fn committed(&self) -> Option<&str> {
         self.committed.as_deref()
+    }
+
+    pub fn navigation(&self) -> u64 {
+        self.commits
     }
 }
 ```

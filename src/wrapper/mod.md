@@ -441,7 +441,10 @@ What a page's view or shell reports:
   has checked it is in that page's folder), or from a local web page
   (`judge`, by `markdown::opens_from`: in the page's folder, from a link
   the user followed in the page itself), which the view didn't make
-  (W4).
+  (W4). A web page's carries `asked`, the navigation id of the page that
+  followed the link (`ViewNavigator::navigation`), so main can drop an
+  answer that comes after the view committed another page; a Markdown
+  page's carries none, its view showing one page for its life.
 - `OpenWeb`: a web address a Markdown page linked to, to open as a new
   lane (D225, D217); main checks it as a typed address.
 
@@ -471,7 +474,7 @@ pub enum ViewEvent {
     Found(ui::FindAnswer),
     Selection(String),
     Icon(Option<Vec<u8>>),
-    OpenMarkdown(String),
+    OpenMarkdown { file: String, asked: Option<u64> },
     OpenWeb(String),
 }
 ```
@@ -1210,8 +1213,8 @@ pub fn build_content_view(
     };
     let (menu, failed, marks, behind, link) = (to.clone(), to.clone(), nav.clone(), to.clone(), to.clone());
     let navigate = {
-        let nav = nav.clone();
-        move |url| judge(&judged, &nav, url)
+        let (nav, reader) = (nav.clone(), Reader::new(markdown_thread));
+        move |url| judge(&judged, &nav, &reader, url)
     };
     let view = crate::wrapper::build_content(
         container,
@@ -1269,20 +1272,20 @@ Every part of the builder is part of its contract:
   images; anything else gets a 404. The view never loads a `file:`
   address, so the engine's own reach for file pages (D88's, which on
   Linux was never checked) plays no part.
-- **Off the browser's thread.** Nothing of the view touches the disk
-  on the browser's thread. The handler is wry's asynchronous one: each
-  request is answered by one of a few shared workers (`markdown_worker`,
-  below), where the file is opened, read (at most
+- **Off the browser's thread, one reader per view.** Nothing of the view
+  touches the disk on the browser's thread. The handler is wry's
+  asynchronous one: each request goes to the view's own reading thread
+  (`MarkdownReader`, below), where the file is opened, read (at most
   `markdown::MAX_BYTES`, 4 MiB; an image at most
   `markdown::MAX_IMAGE_BYTES`, 32 MiB) and rendered, and the answer is
   handed back to the engine on the main thread
-  (`wrapper::respond_from_thread`); a link to a file is judged on a
-  worker too (`follow_markdown`). A hostile file's second of rendering
-  never holds the window; a page that asks for thousands of images
-  queues them for the same few threads, rather than starting a thread
-  for each; and a read that never returns (a mount that has stopped
-  answering) holds only its worker, while other views get a busy answer
-  (503) rather than none.
+  (`wrapper::respond_from_thread`); a link to a file is judged there
+  too (`follow_markdown`). A hostile file's second of rendering never
+  holds the window; a page that asks for thousands of images has them
+  read one after another on its one thread, rather than a thread for
+  each; and a read that never returns (a mount that has stopped
+  answering) stalls only the page reading from it, while every other
+  view reads on its own thread.
 - **Limits across the page's requests.** The handler answers from a
   `markdown::Serving`: the page is served only for a navigation to it
   (its load or a reload), never as an image of itself, and the page's
@@ -1297,7 +1300,7 @@ Every part of the builder is part of its contract:
   before the page loads (`main.md`, "A Markdown page").
 - **Navigation.** Every navigation is a link followed (there is no
   script to start one) or the page's own first load. Each is judged by
-  `Reach::link` (on a worker, where it must open a file), logged
+  `Reach::link` (on the view's reader, where it must open a file), logged
   (`markdown-link`), and only the page itself (its load, a heading of
   it) goes ahead in the view. A `.md` file of the
   folder becomes `ViewEvent::OpenMarkdown`, and a web address
@@ -1311,23 +1314,30 @@ Every part of the builder is part of its contract:
 
 The view is built with no address; main loads the page
 (`wrapper::load_url`, with `Reach::page`) once it has added the content
-rules, so no request escapes them.
+rules, so no request escapes them. It is returned with its reader, which
+main keeps with the view and drops with it (`main.md`, `MarkdownView`).
 
 ```rust
-pub fn build_markdown_view(container: &Container, to: &ViewSender, reach: viewer::markdown::Reach) -> wry::Result<WebView> {
+pub fn build_markdown_view(
+    container: &Container,
+    to: &ViewSender,
+    reach: viewer::markdown::Reach,
+) -> wry::Result<(WebView, MarkdownReader)> {
     let serving = std::sync::Arc::new(viewer::markdown::Serving::new(reach));
+    let reader = MarkdownReader::new();
     let (served, judged, me) = (serving.clone(), serving, to.clone());
+    let (reads, follows) = (reader.0.clone(), reader.0.clone());
     let builder = WebViewBuilder::new()
         .with_incognito(true)
         .with_devtools(false)
         .with_asynchronous_custom_protocol(viewer::markdown::SCHEME.into(), move |_id, request, responder| {
             let serving = served.clone();
-            markdown_worker(Box::new(move |worker| {
-                let response = if worker { serve_markdown(&serving, &request) } else { markdown_busy(&request) };
+            reads.run(Box::new(move |read| {
+                let response = if read { serve_markdown(&serving, &request) } else { markdown_busy(&request) };
                 crate::wrapper::respond_from_thread(responder, response);
             }));
         })
-        .with_navigation_handler(move |url| follow_markdown(&judged, &me, url))
+        .with_navigation_handler(move |url| follow_markdown(&judged, &follows, &me, url))
         .with_document_title_changed_handler(pass_title(to))
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
         .with_drag_drop_handler(|_| true);
@@ -1341,7 +1351,7 @@ pub fn build_markdown_view(container: &Container, to: &ViewSender, reach: viewer
         None,
     );
     report_clicks(&view, to);
-    Ok(view)
+    Ok((view, reader))
 }
 ```
 
@@ -1351,24 +1361,30 @@ on as above. It runs on the browser's thread, so it answers there only
 what needs no disk (`Serving::link_now`, which also lets the page's own
 load serve the page): the page itself goes ahead, and a web address or
 an address refused by its name alone is acted on at once. A file of the
-folder is judged on a worker (`markdown_worker`), where it is opened, and
-the view stays where it is meanwhile: a link to a file never goes ahead
-in the view, whatever the answer, so the answer only decides what is
-sent. If the workers are busy the link is refused (`Busy`). A refused
-link's notice is the bar's, as a web page's refused navigation's is
-(D141).
+folder is judged on the view's reader, where it is opened, after the
+page's requests before it, and the view stays where it is meanwhile: a
+link to a file never goes ahead in the view, whatever the answer, so the
+answer only decides what is sent. If the view's reader couldn't be
+started, the link is refused (`Busy`). A refused link's notice is the
+bar's, as a web page's refused navigation's is (D141).
+
+A file the link opens is sent as `OpenMarkdown` with no navigation id
+(`asked: None`): a Markdown view shows one page for its whole life
+(another file opens in a new view, with a new generation), so an answer
+that comes after the page was left is for a view that is gone, and main
+drops it by its generation as any old view's event.
 
 ```rust
 const LINK_REFUSED: &str = "Only Markdown files in this file's folder, and web pages, open from here";
 
-fn follow_markdown(serving: &std::sync::Arc<viewer::markdown::Serving>, to: &ViewSender, url: String) -> bool {
+fn follow_markdown(serving: &std::sync::Arc<viewer::markdown::Serving>, reader: &Reader, to: &ViewSender, url: String) -> bool {
     use viewer::markdown::{Link, Refusal};
     if let Some(link) = serving.link_now(&url) {
         return markdown_link(to, &url, link);
     }
     let (serving, to) = (serving.clone(), to.clone());
-    markdown_worker(Box::new(move |worker| {
-        let link = if worker { serving.link(&url) } else { Link::Refused(Refusal::Busy) };
+    reader.run(Box::new(move |read| {
+        let link = if read { serving.link(&url) } else { Link::Refused(Refusal::Busy) };
         markdown_link(&to, &url, link);
     }));
     false
@@ -1379,7 +1395,7 @@ fn markdown_link(to: &ViewSender, url: &str, link: viewer::markdown::Link) -> bo
     testlog::event!("markdown-link", { "entry": to.key.page, "url": url, "link": format!("{link:?}") });
     match link {
         Link::Here => return true,
-        Link::Markdown(file) => to.send(ViewEvent::OpenMarkdown(file)),
+        Link::Markdown(file) => to.send(ViewEvent::OpenMarkdown { file, asked: None }),
         Link::Web(address) => to.send(ViewEvent::OpenWeb(address)),
         Link::Refused(_) => to.send(ViewEvent::Refused(LINK_REFUSED)),
     }
@@ -1387,7 +1403,7 @@ fn markdown_link(to: &ViewSender, url: &str, link: viewer::markdown::Link) -> bo
 }
 ```
 
-`serve_markdown` answers one request, on a worker: `Serving::answer`'s
+`serve_markdown` answers one request, on the view's reader: `Serving::answer`'s
 page, rendered, or image of the folder, or a 404 with the refusal's
 reason. Every answer carries `markdown::CSP`, and each is logged
 (`markdown-request`) with the address, its status and, for a refusal,
@@ -1423,167 +1439,140 @@ fn markdown_response(status: u16, kind: &str, policy: &str, body: Vec<u8>) -> Re
 }
 ```
 
-`markdown_worker` hands a job to the viewer's workers: a request's answer
-(`serve_markdown`), or a link's file to judge (`follow_markdown`,
-`judge`). The job is told whether it runs on a worker; told it isn't, it
-runs at once on the browser's thread and answers without the disk: a
-request gets `markdown_busy` (a 503, read from nothing), a link is
-refused (`Busy`). Nothing here waits on the browser's thread, and
-nothing panics there (it is in GLib's callback, where a panic can't
-unwind); a job that panics on a worker is caught there, so the worker
-lives on to take the next.
+#### One reader per view
 
-The workers are `MARKDOWN_WORKERS` threads (3), shared by every Markdown
-view (`MarkdownPool`). A page that asks for many things at once waits
-for them, three at a time, instead of starting a thread for each (the
-security review's fan-out: a page of a few hundred images had started a
-thread per request, to 270 threads). A worker can be held for good: a
-read of a file on a network mount that has stopped answering blocks, and
-a blocked read can't be interrupted. So no job waits behind workers that
-may never come back:
+Every read of a Markdown view's files is done on that view's own thread,
+its reader (`MarkdownReader`), as the Human ruled on 2026-12-01: each
+open Markdown page gets one thread, which answers the page's requests in
+the order they came (the page itself, then its images, then any link to
+a file it judges) and ends when the view closes. A local web page that
+follows a link to a `.md` file has a reader of its own too, for judging
+those links (`judge`, below).
 
-- **The queue is bounded** (`MARKDOWN_QUEUE`, 256 jobs, more than a page
-  of a few hundred images asks for at once, since the first are answered
-  as the last are asked). A job that finds it full is answered at once
-  as busy.
-- **A worker held too long is stuck.** Each worker notes when it took
-  its job. When every worker has been on its job for more than
-  `MARKDOWN_STUCK_MS` (5 seconds; a hostile 4 MiB file renders in about
-  four), a new job is answered at once as busy, and so is every job
-  still queued, which would otherwise wait behind them. So another
-  view's page gets an answer, a 503 it can be reloaded from, rather
-  than none, and the window never waits. This knows the time and waits
-  on nothing (D138): the time is the clock's (`ui::Clock`), read in one
-  function, `markdown_now`, with no loop (`tests/no_timers.rs` lists
-  it). It is the wall clock, so a clock set back makes a worker look
-  freshly busy (jobs queue, as with no limit) and one set forward makes
-  every worker look stuck (jobs are answered busy until one is free).
-- **A pool that couldn't start is tried again.** If no worker thread
-  could be started, the job is answered as busy and the next job tries
-  again (`submit_markdown`), rather than the viewer staying without
-  workers until a restart. A pool whose workers have all gone (the
-  queue is disconnected) is dropped and started again the same way.
+Why one per view. A read can block for good: a read of a file on a
+network mount that has stopped answering never returns, and a blocked
+read can't be interrupted. No thread can be got back from it, so the
+design is to keep the harm where it falls rather than to detect it. A
+dead mount stalls only the page reading from it: its later requests wait
+behind the read, as they would in any program reading that file, and
+every other view keeps reading on its own thread. Two rejected ways
+detected it instead, a time after which a shared worker counted as stuck
+and a limit on a shared queue; the Human rejected both as arbitrary (how
+long is too long, how many is too many), and both needed a number that a
+slow but working disk, or a page of many images, could cross. So there
+is no clock here (nothing waits on one, D57, and nothing needs to read
+one), no rule of how long a thread has been busy, and no limit on the
+queue's length. The queue is bounded by what the page itself asks for:
+a page of at most 4 MiB names only so many images, and the bytes read
+for them are held to the page's budget (`markdown::PAGE_BUDGET`, 64 MiB;
+`markdown.md`, "Serving the view"); a page that asks for
+thousands of images has them answered one after another on its one
+thread, rather than starting a thread for each (the security review's
+fan-out, where a thread per request had reached 270 threads).
+
+What this costs, stated plainly. A thread stuck in the kernel stays
+there until its read returns, which may be never: closing the view
+doesn't end it. Closing drops the view's channel, so a thread that is
+only waiting for its next job ends at once, and one in the middle of a
+read ends once the read returns; until then it is one thread, holding
+nothing of the window's. So the browser's threads grow by one for each
+view whose reader is held at once, never by one per request.
+
+How it works:
+
+- **Started on the view's first job.** A reader starts its thread when
+  its first job comes (a Markdown view's first job is its page). If the
+  thread can't be started, that view's jobs are answered at once, as
+  busy, for the rest of its life: a request gets `markdown_busy` (a 503,
+  read from nothing), a link is refused (`Busy`); nothing panics. The
+  next view starts its own and tries again.
+- **Answered in order.** Jobs go to the thread on a channel and are run
+  one at a time, in the order sent. A job that panics on the thread is
+  caught there, so the thread lives on to take the next.
+- **Ended with the view.** `MarkdownReader` is held by main with the
+  view (`main.md`, `MarkdownView`); dropping it closes the reader: its
+  channel is dropped, so the thread ends once any read under way
+  returns, and a job that comes after (a request the engine still
+  makes) is answered at once as busy. A local web page's reader is held
+  by its navigation handler, and closes when the view's handlers are
+  dropped with it.
+- **Never waiting on the browser's thread.** Sending a job never blocks
+  (the channel has no fixed size), and the lock around it is only ever
+  taken on the browser's thread, briefly, so it is never held by a
+  thread that is reading. Nothing panics there (it is in GLib's
+  callback, where a panic can't unwind).
 
 ```rust
 type MarkdownJob = Box<dyn FnOnce(bool) + Send>;
 
-const MARKDOWN_WORKERS: usize = 3;
-const MARKDOWN_QUEUE: usize = 256;
-const MARKDOWN_STUCK_MS: u64 = 5000;
+type Spawn = fn(Box<dyn FnOnce() + Send>) -> std::io::Result<()>;
 
-fn markdown_worker(job: MarkdownJob) {
-    static POOL: std::sync::Mutex<Option<MarkdownPool>> = std::sync::Mutex::new(None);
-    let start = || MarkdownPool::start(MARKDOWN_WORKERS, MARKDOWN_QUEUE, MARKDOWN_STUCK_MS, &|n, work| {
-        std::thread::Builder::new().name(format!("mako-md-{n}")).spawn(work).map(drop)
-    });
-    for job in submit_markdown(&POOL, job, start) {
-        job(false);
+#[derive(Clone)]
+struct Reader {
+    state: std::sync::Arc<std::sync::Mutex<Reading>>,
+    spawn: Spawn,
+}
+
+enum Reading {
+    NotYet,
+    On(std::sync::mpsc::Sender<MarkdownJob>),
+    Closed,
+}
+
+pub struct MarkdownReader(Reader);
+
+impl MarkdownReader {
+    fn new() -> MarkdownReader {
+        MarkdownReader(Reader::new(markdown_thread))
     }
 }
 
-fn submit_markdown(
-    slot: &std::sync::Mutex<Option<MarkdownPool>>,
-    job: MarkdownJob,
-    start: impl FnOnce() -> Option<MarkdownPool>,
-) -> Vec<MarkdownJob> {
-    let Ok(mut pool) = slot.lock() else { return vec![job] };
-    if pool.is_none() {
-        *pool = start();
-    }
-    let Some(running) = pool.as_ref() else { return vec![job] };
-    match running.submit(job) {
-        Submitted::Queued => Vec::new(),
-        Submitted::Busy(now) => now,
-        Submitted::Gone(job) => {
-            *pool = None;
-            vec![job]
-        }
+impl Drop for MarkdownReader {
+    fn drop(&mut self) {
+        self.0.close();
     }
 }
-```
 
-`MarkdownPool` is the workers and their queue. `busy` holds, for each
-worker, when it took its job (`markdown_now`, milliseconds since the
-Unix epoch, at least 1), or 0 while it waits for one. `submit` never
-blocks: the queue's lock is only tried, and taken only when every
-worker is stuck, when no worker is waiting on it.
-
-```rust
-struct MarkdownPool {
-    send: std::sync::mpsc::SyncSender<MarkdownJob>,
-    take: std::sync::Arc<std::sync::Mutex<std::sync::mpsc::Receiver<MarkdownJob>>>,
-    busy: std::sync::Arc<Vec<std::sync::atomic::AtomicU64>>,
-    started: usize,
-    stuck_ms: u64,
+fn markdown_thread(work: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
+    std::thread::Builder::new().name("mako-md".into()).spawn(work).map(drop)
 }
 
-enum Submitted {
-    Queued,
-    Busy(Vec<MarkdownJob>),
-    Gone(MarkdownJob),
-}
-
-type Spawn<'a> = &'a dyn Fn(usize, Box<dyn FnOnce() + Send>) -> std::io::Result<()>;
-
-impl MarkdownPool {
-    fn start(workers: usize, queue: usize, stuck_ms: u64, spawn: Spawn) -> Option<MarkdownPool> {
-        use std::sync::atomic::AtomicU64;
-        let (send, take) = std::sync::mpsc::sync_channel::<MarkdownJob>(queue);
-        let take = std::sync::Arc::new(std::sync::Mutex::new(take));
-        let busy = std::sync::Arc::new((0..workers).map(|_| AtomicU64::new(0)).collect::<Vec<_>>());
-        let mut started = 0;
-        for n in 0..workers {
-            let (take, busy, slot) = (take.clone(), busy.clone(), started);
-            if spawn(n, Box::new(move || markdown_work(&take, &busy[slot]))).is_ok() {
-                started += 1;
-            }
-        }
-        (started > 0).then_some(MarkdownPool { send, take, busy, started, stuck_ms })
+impl Reader {
+    fn new(spawn: Spawn) -> Reader {
+        Reader { state: std::sync::Arc::new(std::sync::Mutex::new(Reading::NotYet)), spawn }
     }
 
-    fn submit(&self, job: MarkdownJob) -> Submitted {
-        use std::sync::mpsc::TrySendError;
-        if self.all_stuck() {
-            let mut now = self.queued();
-            now.push(job);
-            return Submitted::Busy(now);
-        }
-        match self.send.try_send(job) {
-            Ok(()) => Submitted::Queued,
-            Err(TrySendError::Full(job)) => Submitted::Busy(vec![job]),
-            Err(TrySendError::Disconnected(job)) => Submitted::Gone(job),
+    fn run(&self, job: MarkdownJob) {
+        if let Some(job) = self.send(job) {
+            job(false);
         }
     }
 
-    fn all_stuck(&self) -> bool {
-        let now = markdown_now();
-        self.busy[..self.started].iter().all(|took| {
-            let took = took.load(std::sync::atomic::Ordering::SeqCst);
-            took != 0 && now.saturating_sub(took) > self.stuck_ms
-        })
+    fn send(&self, job: MarkdownJob) -> Option<MarkdownJob> {
+        let Ok(mut state) = self.state.lock() else { return Some(job) };
+        if matches!(*state, Reading::NotYet) {
+            let (send, take) = std::sync::mpsc::channel::<MarkdownJob>();
+            *state = match (self.spawn)(Box::new(move || read_jobs(&take))) {
+                Ok(()) => Reading::On(send),
+                Err(_) => Reading::Closed,
+            };
+        }
+        match &*state {
+            Reading::On(send) => send.send(job).err().map(|refused| refused.0),
+            Reading::NotYet | Reading::Closed => Some(job),
+        }
     }
 
-    fn queued(&self) -> Vec<MarkdownJob> {
-        let Ok(take) = self.take.try_lock() else { return Vec::new() };
-        std::iter::from_fn(|| take.try_recv().ok()).collect()
+    fn close(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            *state = Reading::Closed;
+        }
     }
 }
 
-fn markdown_now() -> u64 {
-    u64::try_from(ui::Clock::unix_nanos() / 1_000_000).unwrap_or(u64::MAX).max(1)
-}
-
-fn markdown_work(take: &std::sync::Mutex<std::sync::mpsc::Receiver<MarkdownJob>>, busy: &std::sync::atomic::AtomicU64) {
-    use std::sync::atomic::Ordering;
-    loop {
-        let next = match take.lock() {
-            Ok(take) => take.recv(),
-            Err(_) => return,
-        };
-        let Ok(job) = next else { return };
-        busy.store(markdown_now(), Ordering::SeqCst);
+fn read_jobs(take: &std::sync::mpsc::Receiver<MarkdownJob>) {
+    while let Ok(job) = take.recv() {
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(true)));
-        busy.store(0, Ordering::SeqCst);
     }
 }
 
@@ -1617,11 +1606,12 @@ fn with_test_script(body: Vec<u8>, page: bool) -> (Vec<u8>, bool) {
 }
 ```
 
-`MAKO_TEST_MARKDOWN_STALL`, in a test-hooks build, holds a worker as a
+`MAKO_TEST_MARKDOWN_STALL`, in a test-hooks build, holds a reader as a
 read from a mount that has stopped answering would: set to
-`<prefix>:<seconds>`, a request whose last path part starts with
-`<prefix>` holds its worker that many seconds before it is answered,
-logged as `markdown-stall` (`markdown-stall`'s scenario).
+`<prefix>:<seconds>`, a request, or a local page's followed link to a
+`.md` file, whose last path part starts with `<prefix>` holds its
+view's reader that many seconds before it is answered, logged as
+`markdown-stall` (`markdown-stall`'s scenario).
 
 ```rust
 #[cfg(feature = "test-hooks")]
@@ -2077,10 +2067,23 @@ file it resolved to), which opens it in the Markdown viewer in the page's
 place (W4), and logged as `markdown-open`. The navigation is refused at
 once in the view whatever the answer; a frame's or a script's (no
 followed link) is judged at once too, since that needs no disk, and a
-followed link's file is opened and judged on one of the viewer's workers
-(`markdown_worker`), so a file on a mount that has stopped answering
-never holds the browser's thread; if the workers are busy, it is refused
-(`Busy`) and the bar says so. Anything else is refused and
+followed link's file is opened and judged on the view's own reader
+(`Reader`, "One reader per view": one thread for the view, started at
+its first such link, held by its navigation handler and ended with it),
+so a file on a mount that has stopped answering never holds the
+browser's thread, and holds only this page's later links; if the
+reader couldn't be started, the link is refused (`Busy`) and the bar
+says so.
+
+Since the answer comes later, the page may have moved on by then: the
+user typed another address, or a link of the page committed another
+page in the same view, which keeps its generation. So the answer
+carries the navigation id of the page that asked
+(`ViewNavigator::navigation`, the count of the view's commits, as it
+was when the link was followed), and main opens the file only if the
+view has committed nothing since (`main.md`, `open_markdown_here`); a
+late answer is dropped, logged as `markdown-late`, and never replaces
+the newer page. Anything else is refused and
 logged as `markdown-refused`, with why: a file outside the folder, and
 any `.md` a frame or the page's script asks for (`Frame`), which would
 otherwise put a file from anywhere on the disk in the page's place. A
@@ -2123,7 +2126,7 @@ pub fn judging<R>(followed: bool, judge: impl FnOnce() -> R) -> R {
 
 const PAGE_MARKDOWN_REFUSED: &str = "Only Markdown files in this page's folder open from here";
 
-fn judge(to: &ViewSender, nav: &RefCell<ViewNavigator>, url: String) -> bool {
+fn judge(to: &ViewSender, nav: &RefCell<ViewNavigator>, reader: &Reader, url: String) -> bool {
     if nav.borrow_mut().refuses_drop(&url) {
         nav.borrow_mut().refused(&url);
         testlog::event!("navigation", { "entry": to.key.page, "url": url, "decision": "Refuse(Dropped)" });
@@ -2135,19 +2138,26 @@ fn judge(to: &ViewSender, nav: &RefCell<ViewNavigator>, url: String) -> bool {
     }
     if viewer::markdown::is_markdown(&url) {
         nav.borrow_mut().refused(&url);
-        let page = nav.borrow().committed().map(str::to_string);
+        let (page, asked) = {
+            let nav = nav.borrow();
+            (nav.committed().map(str::to_string), nav.navigation())
+        };
         let followed = FOLLOWED.get();
         let to = to.clone();
-        let open = move |worker: bool| {
-            let judged = if worker {
+        let open = move |read: bool| {
+            let judged = if read {
+                #[cfg(feature = "test-hooks")]
+                if followed {
+                    stall_for_test(&url);
+                }
                 viewer::markdown::opens_from(page.as_deref(), &url, followed)
             } else {
                 Err(viewer::markdown::Refusal::Busy)
             };
-            page_markdown(&to, &url, judged);
+            page_markdown(&to, &url, judged, asked);
         };
         if followed {
-            markdown_worker(Box::new(open));
+            reader.run(Box::new(open));
         } else {
             open(true);
         }
@@ -2156,11 +2166,11 @@ fn judge(to: &ViewSender, nav: &RefCell<ViewNavigator>, url: String) -> bool {
     true
 }
 
-fn page_markdown(to: &ViewSender, url: &str, judged: Result<String, viewer::markdown::Refusal>) {
+fn page_markdown(to: &ViewSender, url: &str, judged: Result<String, viewer::markdown::Refusal>, asked: u64) {
     match judged {
         Ok(file) => {
             testlog::event!("markdown-open", { "entry": to.key.page, "url": file });
-            to.send(ViewEvent::OpenMarkdown(file));
+            to.send(ViewEvent::OpenMarkdown { file, asked: Some(asked) });
         }
         Err(why) => {
             testlog::event!("markdown-refused", { "entry": to.key.page, "url": url, "why": format!("{why:?}") });

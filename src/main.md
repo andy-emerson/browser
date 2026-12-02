@@ -609,16 +609,19 @@ impl PageView {
 ```
 
 A Markdown page's running view (W4; "A Markdown page") holds its
-generation, the web view, and the rule store that governs it, kept for
-as long as the page lives, as a web page's is. It has no navigator: its
-address is the page's in the rows, which changes only when main opens
-another file in its place.
+generation, the web view, the rule store that governs it, kept for
+as long as the page lives, as a web page's is, and its reader
+(`wrapper::MarkdownReader`), the one thread that reads its files, which
+dropping the view closes (`wrapper/mod.md`, "One reader per view"). It
+has no navigator: its address is the page's in the rows, which changes
+only when main opens another file in its place, in a new view.
 
 ```rust
 struct MarkdownView {
     gen: u64,
     view: WebView,
     _store: Rc<Store>,
+    _reader: wrapper::MarkdownReader,
 }
 ```
 
@@ -2452,7 +2455,7 @@ impl Browser {
             ViewEvent::LoadFailed { url, kind, message } => self.load_failed(id, url, kind, &message),
             ViewEvent::Background(rgb) => self.background_read(id.to_string(), rgb),
             ViewEvent::OpenBehind(url) => self.open_behind(id, &url),
-            ViewEvent::OpenMarkdown(url) => self.open_markdown_here(id, &url),
+            ViewEvent::OpenMarkdown { file, asked } => self.open_markdown_here(id, &file, asked),
             ViewEvent::OpenWeb(url) => self.open_web_lane(&url),
             ViewEvent::Found(found) => self.found(id, found),
             ViewEvent::Selection(text) => self.use_selection(id, &text),
@@ -4471,7 +4474,7 @@ impl Browser {
     fn open_markdown(&mut self, id: &str, gen: u64, to: &wrapper::ViewSender, url: &str) -> bool {
         let Some(reach) = viewer::markdown::Reach::of(url) else { return false };
         let page = reach.page().to_string();
-        let view = match wrapper::build_markdown_view(&self.container, to, reach) {
+        let (view, reader) = match wrapper::build_markdown_view(&self.container, to, reach) {
             Ok(v) => v,
             Err(e) => {
                 open_failed(id, "markdown view failed", e);
@@ -4492,7 +4495,7 @@ impl Browser {
             open_failed(id, "markdown page failed to load", e);
             return false;
         }
-        self.running.insert(id.to_string(), Running::Markdown(MarkdownView { gen, view, _store: store }));
+        self.running.insert(id.to_string(), Running::Markdown(MarkdownView { gen, view, _store: store, _reader: reader }));
         testlog::event!("entry-opened", { "entry": id, "kind": "markdown", "url": url, "page": page });
         true
     }
@@ -4509,6 +4512,17 @@ link was judged (`Reach::link`, or the request policy and
 and is checked once more as a typed one (`user_address`), as an address
 from a page always is before it is opened by the browser.
 
+The answer came from off the browser's thread, so the page that asked
+may have been left by the time it comes. One from a web page carries
+the navigation id of the page that followed the link (`asked`,
+`ViewNavigator::navigation`), and is acted on only if the page's view is
+still a web page's that has committed nothing since; one from a
+Markdown page carries none, and is acted on only if the page's view is
+still a Markdown one (its generation, already checked by `is_current`,
+names the one page it shows). Any other is late: it is logged
+(`markdown-late`) and dropped, so it never replaces the page the user
+went to since.
+
 `open_web_lane` opens a web address a Markdown page linked to as a new
 lane at the top (D225, D217: `ui::Navigator::new_launcher_first`),
 selected, as a favorite opens one (`open_lane_at`, which checks it as
@@ -4518,7 +4532,16 @@ New and a favorite's lane still go after the last loose lane
 
 ```rust
 impl Browser {
-    fn open_markdown_here(&mut self, id: &str, url: &str) {
+    fn open_markdown_here(&mut self, id: &str, url: &str, asked: Option<u64>) {
+        let still = match (self.running.get(id), asked) {
+            (Some(Running::Page(p)), Some(asked)) => p.nav.borrow().navigation() == asked,
+            (Some(Running::Markdown(_)), None) => true,
+            _ => false,
+        };
+        if !still {
+            testlog::event!("markdown-late", { "entry": id, "url": url });
+            return;
+        }
         let Ok(url) = self.user_address(url) else { return };
         if self.ui.rows.page(id).is_none() {
             return;

@@ -5915,6 +5915,32 @@ fn the_committed_page_is_the_last_commit() {
 }
 ```
 
+The navigation id an answer carries matches the view's only while
+nothing has committed since it was taken: another page, the same
+address again (a page left and come back to, or reloaded), and a
+navigation that is only marked, refused or failed (nothing committed)
+leaves it. This fails if a late answer for a page the view has left
+could still be acted on, or a page's own answer is dropped for nothing.
+
+```rust
+#[test]
+fn a_navigation_id_is_new_with_every_commit_and_only_then() {
+    let mut n = ViewNavigator::default();
+    n.commit("file:///notes/late.html");
+    let asked = n.navigation();
+    n.user_started(Some("file:///notes/other.html"));
+    n.refused("file:///notes/b.md");
+    n.failed("file:///notes/other.html");
+    assert_eq!(n.navigation(), asked, "nothing committed: the page that asked is still showing");
+    n.commit("file:///notes/other.html");
+    assert_ne!(n.navigation(), asked, "another page");
+    let other = n.navigation();
+    n.commit("file:///notes/late.html");
+    assert_ne!(n.navigation(), asked, "the same address again is a new page");
+    assert_ne!(n.navigation(), other);
+}
+```
+
 A dropped address refuses a navigation of the view only if it is to
 exactly that address, compared in the parser's standard form, and only
 once. A navigation to another address (an iframe's, say) is allowed and

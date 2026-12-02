@@ -456,124 +456,123 @@ fn left_is_what_answer_would_still_give_not_the_clears_filter() {
 }
 ```
 
-## The Markdown viewer's workers
+## The Markdown viewer's readers
 
-`MarkdownPool` never makes a job wait behind workers that may never come
-back (`markdown_worker`). Each test holds its workers on jobs that wait
-for a word from the test, as a read from a mount that has stopped
-answering would hold them. `pool` starts one with real threads; `ran`
-is a job that says whether it ran on a worker; `held` one that holds its
-worker until told.
+Each view's reader (`Reader`, "One reader per view") holds only its own
+view: a held read stalls the jobs behind it in that view and no other.
+Each test holds a reader on a job that waits for a word from the test,
+as a read from a mount that has stopped answering would. `ran` is a job
+that says whether it ran on a reader's thread; `held` one that holds its
+thread until told. `threads` starts real threads, `told_threads` real
+threads that say when they have ended (one test uses it), and
+`no_threads` can start none.
 
 ```rust
 type Said = std::sync::mpsc::Receiver<bool>;
 
-fn pool(workers: usize, queue: usize, stuck_ms: u64) -> MarkdownPool {
-    MarkdownPool::start(workers, queue, stuck_ms, &|_, work| {
-        std::thread::Builder::new().spawn(work).map(drop)
-    })
-    .expect("the workers start")
-}
+const WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 fn ran() -> (MarkdownJob, Said) {
     let (say, said) = std::sync::mpsc::channel();
-    (Box::new(move |worker| say.send(worker).unwrap()), said)
+    (Box::new(move |read| say.send(read).unwrap()), said)
 }
 
 fn held() -> (MarkdownJob, std::sync::mpsc::Sender<()>, Said) {
     let (go, wait) = std::sync::mpsc::channel::<()>();
     let (say, said) = std::sync::mpsc::channel();
-    let job: MarkdownJob = Box::new(move |worker| {
-        say.send(worker).unwrap();
+    let job: MarkdownJob = Box::new(move |read| {
+        say.send(read).unwrap();
         let _ = wait.recv();
     });
     (job, go, said)
 }
 
-fn now_busy(submitted: Submitted) -> Vec<MarkdownJob> {
-    match submitted {
-        Submitted::Busy(now) => now,
-        Submitted::Queued => panic!("queued, not answered at once"),
-        Submitted::Gone(_) => panic!("the pool is gone"),
-    }
+fn threads(work: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
+    std::thread::Builder::new().spawn(work).map(drop)
 }
 
-const WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+static ENDED: std::sync::Mutex<Option<std::sync::mpsc::Sender<()>>> = std::sync::Mutex::new(None);
+
+fn told_threads(work: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
+    let ended = ENDED.lock().unwrap().clone();
+    std::thread::Builder::new()
+        .spawn(move || {
+            work();
+            if let Some(ended) = ended {
+                let _ = ended.send(());
+            }
+        })
+        .map(drop)
+}
+
+fn no_threads(_: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
+    Err(std::io::Error::other("no threads"))
+}
 ```
 
-A full queue answers a new job at once, as busy; what was queued still
-runs on a worker once one is free.
+One view's held reader holds no other view: a second view's job runs at
+once on its own thread, while the first view's later job waits behind
+its held read, and runs, on its thread, once the read returns. No time
+passes in this test that any rule measures: there is none.
 
 ```rust
 #[test]
-fn a_full_queue_answers_at_once() {
-    let pool = pool(1, 1, 60_000);
+fn a_held_reader_stalls_only_its_own_view() {
+    let (a, b) = (Reader::new(threads), Reader::new(threads));
     let (hold, go, holding) = held();
-    assert!(matches!(pool.submit(hold), Submitted::Queued));
-    assert_eq!(holding.recv_timeout(WAIT), Ok(true));
-    let (queued, queued_ran) = ran();
-    assert!(matches!(pool.submit(queued), Submitted::Queued));
-    let (over, over_ran) = ran();
-    for job in now_busy(pool.submit(over)) {
-        job(false);
-    }
-    assert_eq!(over_ran.try_recv(), Ok(false), "answered at once, off the workers");
+    a.run(hold);
+    assert_eq!(holding.recv_timeout(WAIT), Ok(true), "a's read is under way");
+    let (a_later, a_later_ran) = ran();
+    a.run(a_later);
+    let (b_page, b_page_ran) = ran();
+    b.run(b_page);
+    assert_eq!(b_page_ran.recv_timeout(WAIT), Ok(true), "b is answered on its own thread");
+    assert!(a_later_ran.try_recv().is_err(), "a's later job waits behind a's held read");
     go.send(()).unwrap();
-    assert_eq!(queued_ran.recv_timeout(WAIT), Ok(true));
+    assert_eq!(a_later_ran.recv_timeout(WAIT), Ok(true), "and runs once it returns");
 }
 ```
 
-When every worker has been held past the pool's limit, a new job is
-answered at once, and so is every job queued behind them; while any
-worker is free of that, jobs queue as before.
+A view whose thread can't be started has its jobs answered at once, as
+busy, off any thread, and with no panic; the next view starts its own.
 
 ```rust
 #[test]
-fn stuck_workers_hold_no_one_else() {
-    let pool = pool(2, 8, 100);
-    let (hold1, go1, holding1) = held();
-    let (hold2, go2, holding2) = held();
-    assert!(matches!(pool.submit(hold1), Submitted::Queued));
-    assert!(matches!(pool.submit(hold2), Submitted::Queued));
-    assert_eq!((holding1.recv_timeout(WAIT), holding2.recv_timeout(WAIT)), (Ok(true), Ok(true)));
-    let (early, early_ran) = ran();
-    assert!(matches!(pool.submit(early), Submitted::Queued), "not stuck yet");
-    std::thread::sleep(std::time::Duration::from_millis(250));
-    let (late, late_ran) = ran();
-    let now = now_busy(pool.submit(late));
-    assert_eq!(now.len(), 2, "the queued job and the new one");
-    for job in now {
-        job(false);
+fn a_reader_that_cannot_start_answers_at_once_and_the_next_view_tries_again() {
+    let failed = Reader::new(no_threads);
+    for _ in 0..2 {
+        let (job, job_ran) = ran();
+        failed.run(job);
+        assert_eq!(job_ran.try_recv(), Ok(false), "answered at once, as busy");
     }
-    assert_eq!((early_ran.try_recv(), late_ran.try_recv()), (Ok(false), Ok(false)));
-    go1.send(()).unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(100));
+    let next = Reader::new(threads);
+    let (job, job_ran) = ran();
+    next.run(job);
+    assert_eq!(job_ran.recv_timeout(WAIT), Ok(true));
+}
+```
+
+Closing a view's reader (dropping its `MarkdownReader`) answers any job
+that comes after at once, as busy, and ends its thread once the read
+under way returns, and not before: a thread in the middle of a read
+stays until the read returns.
+
+```rust
+#[test]
+fn a_closed_reader_ends_once_its_read_returns() {
+    let (ended, end) = std::sync::mpsc::channel();
+    *ENDED.lock().unwrap() = Some(ended);
+    let reader = MarkdownReader(Reader::new(told_threads));
+    let handler = reader.0.clone();
+    let (hold, go, holding) = held();
+    handler.run(hold);
+    assert_eq!(holding.recv_timeout(WAIT), Ok(true));
+    drop(reader);
     let (after, after_ran) = ran();
-    assert!(matches!(pool.submit(after), Submitted::Queued), "a worker came back");
-    assert_eq!(after_ran.recv_timeout(WAIT), Ok(true));
-    go2.send(()).unwrap();
-}
-```
-
-A pool whose workers couldn't start answers the job as busy and is tried
-again for the next job, rather than kept as none; once one starts, jobs
-run on it.
-
-```rust
-#[test]
-fn a_pool_that_failed_to_start_is_tried_again() {
-    let slot = std::sync::Mutex::new(None);
-    let (first, first_ran) = ran();
-    let failed = |_: usize, _: Box<dyn FnOnce() + Send>| Err(std::io::Error::other("no threads"));
-    let now = submit_markdown(&slot, first, || MarkdownPool::start(2, 4, 60_000, &failed));
-    assert_eq!(now.len(), 1);
-    for job in now {
-        job(false);
-    }
-    assert_eq!(first_ran.try_recv(), Ok(false));
-    assert!(slot.lock().unwrap().is_none(), "nothing kept");
-    let (second, second_ran) = ran();
-    assert!(submit_markdown(&slot, second, || Some(pool(1, 4, 60_000))).is_empty());
-    assert_eq!(second_ran.recv_timeout(WAIT), Ok(true));
+    handler.run(after);
+    assert_eq!(after_ran.try_recv(), Ok(false), "a job after the view closed is answered at once");
+    assert!(end.try_recv().is_err(), "the thread stays while its read is under way");
+    go.send(()).unwrap();
+    assert_eq!(end.recv_timeout(WAIT), Ok(()), "and ends once it returns");
 }
 ```
