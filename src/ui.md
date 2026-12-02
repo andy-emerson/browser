@@ -2853,7 +2853,9 @@ is named by its address (`open-favorite`, `remove-favorite`, `url`). A
 lane is named by its pages' addresses in order (`open-lane`,
 `remove-lane`, `urls`). The two shapes stay apart from the pane's,
 which names every favorite by `urls`. Main acts on either only if that
-favorite is in the list.
+favorite is in the list. Its drop card (W4) may ask for the system's file
+picker (`open-file`); like `terminal` it names nothing, and the file
+comes from the picker, never from the page.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -2861,6 +2863,7 @@ favorite is in the list.
 pub enum LauncherMessage {
     Ready {},
     Terminal {},
+    OpenFile {},
     OpenFavorite { url: String },
     RemoveFavorite { url: String },
     OpenLane { urls: Vec<String> },
@@ -3074,7 +3077,7 @@ pub fn parse_launcher(raw: &str) -> Option<LauncherMessage> {
         LauncherMessage::OpenLane { urls } | LauncherMessage::RemoveLane { urls } => {
             (favorite_urls(urls) && urls.len() >= 2).then_some(message)
         }
-        LauncherMessage::Ready {} | LauncherMessage::Terminal {} => Some(message),
+        LauncherMessage::Ready {} | LauncherMessage::Terminal {} | LauncherMessage::OpenFile {} => Some(message),
     }
 }
 ```

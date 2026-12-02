@@ -1522,6 +1522,54 @@ impl ViewWindow {
 }
 ```
 
+## The file picker
+
+The launcher's drop card (W4) opens AppKit's own open panel
+(`NSOpenPanel`), choosing one file, no folders, run as a sheet on the
+browser's window (`beginSheetModalForWindow:completionHandler:`), as
+the folder chooser above is on the Settings window. Its answer comes to
+the completion handler: the file's path for `NSModalResponseOK` (1), if
+its URL is a file's, none otherwise; it is handed on (`done`). One sheet
+at a time on the window (`attachedSheet`): a second click while one is up
+does nothing, logged as skipped. Public API only (D160). The test log has
+`file-chooser` as it shows (`open`) and as it is answered (`closed`).
+
+Unchecked on a Mac: all of it, written from Apple's documentation.
+
+```rust
+impl Container {
+    pub fn choose_file(&self, title: &str, done: impl Fn(Option<PathBuf>) + 'static) {
+        let window = self.window.ns_window() as *mut AnyObject;
+        let sheet: *mut AnyObject = unsafe { msg_send![window, attachedSheet] };
+        if !sheet.is_null() {
+            crate::testlog::event!("file-chooser", { "state": "skipped" });
+            return;
+        }
+        unsafe {
+            let panel: Retained<AnyObject> = msg_send![objc2::class!(NSOpenPanel), openPanel];
+            let _: () = msg_send![&*panel, setCanChooseFiles: true];
+            let _: () = msg_send![&*panel, setCanChooseDirectories: false];
+            let _: () = msg_send![&*panel, setAllowsMultipleSelection: false];
+            let _: () = msg_send![&*panel, setMessage: &*NSString::from_str(title)];
+            let answered = panel.clone();
+            let handler = RcBlock::new(move |response: isize| {
+                let file = if response == 1 {
+                    let url: *mut NSURL = msg_send![&*answered, URL];
+                    url.as_ref().filter(|u| u.isFileURL()).and_then(|u| u.path()).map(|p| PathBuf::from(p.to_string()))
+                } else {
+                    None
+                };
+                let path = file.as_ref().map(|p| p.display().to_string());
+                crate::testlog::event!("file-chooser", { "state": "closed", "path": path });
+                done(file);
+            });
+            let _: () = msg_send![&*panel, beginSheetModalForWindow: window, completionHandler: &*handler];
+        }
+        crate::testlog::event!("file-chooser", { "state": "open" });
+    }
+}
+```
+
 ## The keys
 
 The browser's keys are its menu items' key equivalents here (under "The
@@ -1561,7 +1609,7 @@ pub fn guard_drags(
     view: &WebView,
     _on_refused: impl Fn() + 'static,
     _on_over: impl Fn() + 'static,
-    takes: Option<super::Drops>,
+    takes: Option<super::Takes>,
 ) {
     hook_link_menu(view);
     if let Some(takes) = takes {
@@ -1710,9 +1758,9 @@ may put off a little after wry takes it out of the window, the target
 takes nothing once its web view is out of the window (`carried`).
 
 ```rust
-fn take_natively(view: &WebView, takes: super::Drops) {
+fn take_natively(view: &WebView, takes: super::Takes) {
     let webview: Retained<WKWebView> = Retained::into_super(view.webview());
-    let ivars = DropTargetIvars { takes, view: objc2::rc::Weak::from_retained(&webview) };
+    let ivars = DropTargetIvars { takes: takes.take, over: takes.over, view: objc2::rc::Weak::from_retained(&webview) };
     let target = webview.mtm().alloc::<DropTarget>().set_ivars(ivars);
     let target: Retained<DropTarget> = unsafe { msg_send![super(target), initWithFrame: webview.frame()] };
     let types = unsafe { [NSPasteboardTypeURL, NSPasteboardTypeFileURL, NSPasteboardTypeString] };
@@ -1742,11 +1790,16 @@ static OVER_KEY: [u8; 1] = [0];
 
 `DropTarget` is that view. As a drag enters and moves it says "copy" if
 it would hand `takes` anything (`carried`), and at the drop it hands it
-over and answers whether `takes` took it.
+over and answers whether `takes` took it. A drag it would take entering
+tells `over` so (`Takes::over`, the launcher's drop card, W4); the drag
+leaving it (`draggingExited:`), dropped (`performDragOperation:`) or
+ended (`draggingEnded:`) tells it the drag is gone. Unchecked on a Mac:
+the outline written from AppKit's documentation of these calls.
 
 ```rust
 struct DropTargetIvars {
     takes: super::Drops,
+    over: Rc<dyn Fn(bool)>,
     view: objc2::rc::Weak<WKWebView>,
 }
 ```
@@ -1772,7 +1825,20 @@ define_class!(
         #[unsafe(method(draggingEntered:))]
         fn dragging_entered(&self, drag: &AnyObject) -> NSDragOperation {
             crate::testlog::event!("drag-on-drop-target", {});
+            if self.carried(drag).is_some() {
+                (self.ivars().over)(true);
+            }
             self.operation(drag)
+        }
+
+        #[unsafe(method(draggingExited:))]
+        fn dragging_exited(&self, _drag: Option<&AnyObject>) {
+            (self.ivars().over)(false);
+        }
+
+        #[unsafe(method(draggingEnded:))]
+        fn dragging_ended(&self, _drag: Option<&AnyObject>) {
+            (self.ivars().over)(false);
         }
 
         #[unsafe(method(draggingUpdated:))]
@@ -1782,6 +1848,7 @@ define_class!(
 
         #[unsafe(method(performDragOperation:))]
         fn perform_drag(&self, drag: &AnyObject) -> bool {
+            (self.ivars().over)(false);
             match self.carried(drag) {
                 Some(carried) => (self.ivars().takes)(carried),
                 None => false,
@@ -1842,7 +1909,7 @@ keeps every drag from WebKit and the page, and hands nothing to `takes`
 only logged.
 
 ```rust
-pub fn take_drops<'a>(builder: WebViewBuilder<'a>, _takes: &super::Drops) -> WebViewBuilder<'a> {
+pub fn take_drops<'a>(builder: WebViewBuilder<'a>, _takes: &super::Takes) -> WebViewBuilder<'a> {
     builder.with_drag_drop_handler(move |event| {
         if let wry::DragDropEvent::Drop { paths, .. } = event {
             crate::testlog::event!("drop-via-wry", { "paths": paths.len() });

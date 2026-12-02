@@ -2394,6 +2394,7 @@ impl Browser {
             ViewEvent::Launcher(message) => self.handle_launcher(id, message),
             ViewEvent::ErrorPage(_) => {}
             ViewEvent::Dropped { items, from_view } => self.dropped(id, &items, from_view),
+            ViewEvent::DragOver(on) => self.launcher_drag(id, on),
             ViewEvent::PtyOutput(bytes) => self.handle_output(id, bytes),
             ViewEvent::PtyExited(how) => self.shell_ended(id, how),
             ViewEvent::Clicked => self.clicked(id),
@@ -2689,7 +2690,8 @@ in its place); opening a lane opens it in the launcher's place
 dropped and `apply` building the pages); from the empty view's launcher
 it opens as a new lane (`open_lane`, under "The tabs' messages"); and
 removing either takes it off the list (`favorites_changed`, under "The
-favorites").
+favorites"). Its drop card (W4) asks for the file picker (`pick_file`,
+under "The drop card").
 
 ```rust
 impl Browser {
@@ -2723,6 +2725,10 @@ impl Browser {
                     Some(ui::Asked::Removed) => self.favorites_changed(),
                     None => {}
                 }
+            }
+            LauncherMessage::OpenFile {} => {
+                testlog::event!("launcher-message", { "entry": id, "message": "OpenFile" });
+                self.pick_file(id);
             }
             LauncherMessage::Terminal {} => {
                 testlog::event!("launcher-message", { "entry": id, "message": "Terminal" });
@@ -2823,6 +2829,80 @@ impl Browser {
         testlog::event!("navigation", { "url": url, "user": true, "decision": "Refuse(FromPage)" });
         Some(ui::Refused::FromPage)
     }
+}
+```
+
+### The drop card
+
+The launcher's drop card (W4) reads "Drop a file here to open it". A file
+dropped anywhere on the launcher is taken as any drop there is (above);
+the card shows that a drop would be taken, and a click on it opens the
+system's file picker. The launcher's page never sees the drag (D118), so
+it is told: a drag the launcher would take coming over it, and leaving
+it or dropped (`ViewEvent::DragOver`, from `wrapper::Takes::over`), sets
+the card's outline (`window.mako.dragging`), logged as `launcher-drag`
+with the page and whether the drag is over it. Such a drag is any the
+launcher takes, a link's or text's too: GTK says what a drag offers as it
+moves, not whether it is a file.
+
+A click on the card opens the picker over the browser's window
+(`wrapper::Container::choose_file`). The file picked is that launcher's
+as a file dropped on it from outside is: its `file:` address is sent as
+`ViewEvent::Dropped` with the launcher's view key, not from a page, so
+it opens in the launcher's place, checked as typed (`dropped`, D143), and
+as a local file page reads its own folder and below (D88). Keyed to the
+view, an answer that comes after that launcher was replaced (the user
+typed an address while the picker was up) is dropped by `is_current`,
+as a late drop would be. A cancel does nothing. Files come in by upload
+(D226): until the Markdown viewer is built, the file opens where a
+dropped file does. In a test-hooks build, `MAKO_TEST_FILE_CHOICE` names,
+as a JSON list, the files the picker answers in turn (an empty one for a
+cancel), as if picked, sent through the event loop as the real picker's
+answer is, and logged as `file-chooser` with the state `hook`; once they
+run out, the real picker shows, as the folder chooser's hook does
+("The settings").
+
+```rust
+impl Browser {
+    fn launcher_drag(&self, id: &str, on: bool) {
+        let Some(Running::Launcher(l)) = self.running.get(id) else { return };
+        testlog::event!("launcher-drag", { "entry": id, "over": on });
+        let _ = l.view.evaluate_script(&format!("window.mako && window.mako.dragging({on});"));
+    }
+
+    fn pick_file(&self, id: &str) {
+        let Some(Running::Launcher(l)) = self.running.get(id) else { return };
+        let to = wrapper::ViewSender::new(id, l.gen, self.proxy.clone());
+        let send = move |file: Option<PathBuf>| {
+            if let Some(url) = file.and_then(|f| url::Url::from_file_path(f).ok()) {
+                to.send(ViewEvent::Dropped { items: vec![url.to_string()], from_view: false });
+            }
+        };
+        #[cfg(feature = "test-hooks")]
+        if let Some(answer) = test_file_choice() {
+            testlog::event!("file-chooser", { "state": "hook", "path": answer.as_ref().map(|p| p.display().to_string()) });
+            send(answer);
+            return;
+        }
+        self.container.choose_file("Open File", send);
+    }
+}
+```
+
+```rust
+#[cfg(feature = "test-hooks")]
+fn test_file_choice() -> Option<Option<PathBuf>> {
+    use std::collections::VecDeque;
+    static LEFT: std::sync::Mutex<Option<VecDeque<String>>> = std::sync::Mutex::new(None);
+    let mut left = LEFT.lock().ok()?;
+    let queue = left.get_or_insert_with(|| {
+        std::env::var("MAKO_TEST_FILE_CHOICE")
+            .ok()
+            .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+            .unwrap_or_default()
+            .into()
+    });
+    queue.pop_front().map(|p| (!p.is_empty()).then(|| PathBuf::from(p)))
 }
 ```
 
@@ -4323,7 +4403,8 @@ There is no address field in it, since the bar's takes the address (see
 Its page (`assets/launcher/launcher.html`) is laid out as JupyterLab's
 launcher is: under a heading for each kind of thing, a grid of cards, one
 click each. **Start** holds the things it makes, Terminal now, naming the
-shell and the folder it starts in ("zsh in ~"); a kind added later is a card
+shell and the folder it starts in ("zsh in ~"), and the drop card, which
+opens a file dropped or picked ("The drop card", W4); a kind added later is a card
 there, and none is shown before it is built. **Favorites** holds every favorite (M6 T16), a page or a lane, each a card
 with a small control to remove it. A page opens in the launcher's place;
 a lane card opens a new lane. A favorite is shown by its title over its
@@ -8025,8 +8106,10 @@ names, by its `data-mako` or as `<tag>#<id>`, its rectangle as
 as `log_rects` reads them; its `tabindex`, if it sets one; its name
 as the page gives it (`name`): its `aria-label`, or else its text outside
 any child marked `aria-hidden`, which is what a screen reader reads for
-the launcher's cards; and whether the engine prefers dark for its page
-(`dark`, as `log_rects` gives it for the view).
+the launcher's cards; whether the engine prefers dark for its page
+(`dark`, as `log_rects` gives it for the view); and its computed
+`outline-style` (`ring`, as `log_rects` gives it: the launcher's drop
+card is outlined, `solid`, while a drag is over the launcher).
 
 ```rust
 #[cfg(feature = "test-hooks")]
@@ -8037,7 +8120,7 @@ const RECTS: &str = "[...document.querySelectorAll('[data-mako], [id]')].map((el
     const shown = [...el.childNodes].filter((n) => !(n.nodeType === 1 && n.getAttribute('aria-hidden') === 'true')); \
     return { mako: el.dataset.mako || el.tagName.toLowerCase() + '#' + el.id, rect: [r.x, r.y, r.width, r.height], \
              visible: seen, current: el.getAttribute('aria-current'), tabindex: el.getAttribute('tabindex'), \
-             dark: matchMedia('(prefers-color-scheme: dark)').matches, \
+             dark: matchMedia('(prefers-color-scheme: dark)').matches, ring: getComputedStyle(el).outlineStyle, \
              name: el.getAttribute('aria-label') || shown.map((n) => n.textContent.trim()).filter(Boolean).join(' ') }; })";
 ```
 
