@@ -3089,7 +3089,6 @@ fn text_with_a_space_or_no_dot_and_no_scheme_is_a_search() {
         ("chapter:12", "chapter:12", "chapter%3A12"),
         ("john:316", "john:316", "john%3A316"),
         ("error:404", "error:404", "error%3A404"),
-        ("price:100/month", "price:100/month", "price%3A100%2Fmonth"),
     ];
     for (input, trimmed, query) in searches {
         assert_eq!(search_or_address(input), Typed::Search(trimmed.into()), "{input}");
@@ -3126,24 +3125,32 @@ fn text_with_a_space_or_no_dot_and_no_scheme_is_a_search() {
 }
 ```
 
-A word and a colon before a space is the start of a sentence, not a
-scheme: `TypeError: x is undefined`, `note: buy milk` and
-`re: meeting notes` are searches (D215: text with a space is a search).
-A real address with a scheme or a port still opens as one, and a
-`javascript:` address is refused as it was, with or without a space, as
-is `data:` text with a space. This fails if a known scheme followed by a
-space becomes a search, or if any word before a colon keeps text with a
-space from being searched (the review of W2 task 5).
+Text with a space is a search, always (the Human, 2026-12-01): a word and
+a colon before a space is the start of a sentence, whatever the word, so
+`TypeError: x is undefined`, `note: buy milk`, `HTTP: the definitive
+guide`, `About: me`, `javascript: tutorial` and `mailto: x` are searches,
+and none is refused. A real address with a scheme or a port, and no
+space, still opens as one, and `javascript:` typed with no space is still
+refused. This fails if a scheme followed by a space keeps text from being
+searched, or if a typed `javascript:` address with no space is searched.
 
 ```rust
 #[test]
-fn a_word_and_a_colon_before_a_space_is_a_search_and_real_addresses_stay() {
+fn text_with_a_space_is_a_search_whatever_it_starts_with() {
     let brave = |query: &str| format!("https://search.brave.com/search?q={query}");
     for (input, query) in [
         ("TypeError: x is undefined", "TypeError%3A%20x%20is%20undefined"),
         ("note: buy milk", "note%3A%20buy%20milk"),
         ("re: meeting notes", "re%3A%20meeting%20notes"),
         ("  Re: meeting notes  ", "Re%3A%20meeting%20notes"),
+        ("HTTP: the definitive guide", "HTTP%3A%20the%20definitive%20guide"),
+        ("About: me", "About%3A%20me"),
+        ("javascript: tutorial", "javascript%3A%20tutorial"),
+        ("mailto: x", "mailto%3A%20x"),
+        ("JavaScript: alert(1)", "JavaScript%3A%20alert%281%29"),
+        ("data:text/plain,two words", "data%3Atext%2Fplain%2Ctwo%20words"),
+        ("HTTP://a b", "HTTP%3A%2F%2Fa%20b"),
+        ("user:pass@host x", "user%3Apass%40host%20x"),
     ] {
         assert_eq!(search_or_address(input), Typed::Search(input.trim().into()), "{input}");
         assert_eq!(user_address(input, false), Ok(brave(query)), "{input}");
@@ -3160,31 +3167,31 @@ fn a_word_and_a_colon_before_a_space_is_a_search_and_real_addresses_stay() {
         assert_eq!(search_or_address(input), Typed::Address(input.into()), "{input}");
         assert_eq!(user_address(input, true).as_deref(), Ok(opens), "{input}");
     }
-    assert_eq!(user_address("javascript:alert(1)", false), Err(Refused::Policy(crate::viewer::Reason::Script)));
-    for input in ["javascript:alert( 1)", "JavaScript: alert(1)", "data:text/plain,two words", "HTTP://a b"] {
-        assert!(matches!(search_or_address(input), Typed::Address(_)), "{input} keeps its known scheme");
-        assert_eq!(user_address(input, false), Err(Refused::NotAnAddress), "{input} refused as before");
+    for input in ["javascript:alert(1)", "JavaScript:alert(1)", "javascript:"] {
+        assert_eq!(search_or_address(input), Typed::Address(input.into()), "{input}");
+        assert_eq!(user_address(input, false), Err(Refused::Policy(crate::viewer::Reason::Script)), "{input}");
     }
+    assert_eq!(user_address("http://", false), Err(Refused::NotAnAddress), "a scheme with no host, no space");
 }
 ```
 
-Typed credentials are an address, never a search (D20): `user:pass@host`
-and `user:pass@nas:8080` have no dot and no space, and a user name alone
-(`bob@nas`) carries credentials too. Each is refused for its credentials,
-and no Brave URL is made from it. `@name`, with nothing before the `@`,
-carries none and is still a search. A single name typed with a port
-(`nas:8080`) has no dot and no scheme, so it is a search (D215), as in
-the test above; `localhost:8080` stays an address. A word, a colon and a
-word (`foo:bar`) has a scheme's form, so it stays an address, which the
-policy lets through as any typed scheme it doesn't refuse (WebKit then
-opens it or not). This fails if typed credentials are searched again
-(the second review of W2 task 5), or a name with a port becomes an
-address.
+Typed text with an `@` before its host is refused for credentials only
+when it carries a password (the Human, 2026-12-01): `user:pass@host`,
+`user:pass@nas:8080`, `a@b:c@host` and `https://user:pass@x` are
+addresses the policy refuses (D20), and no Brave URL is made from them.
+With a user name alone, or nothing before the `@`, text with no scheme
+is a search: `bob@nas`, `foo@bar`, `someone@example.com`, `@name`. An `@`
+in the path (`youtube.com/@channel`) is no credential. A typed URL with a
+scheme and a user name but no password (`https://bob@example.com`) is
+unchanged: an address, which the policy refuses for its user name. This
+fails if a password is searched, or a user name alone with no scheme is
+refused.
 
 ```rust
 #[test]
-fn typed_credentials_are_addresses_and_a_name_with_a_port_is_a_search() {
-    for input in ["user:pass@host", "user:pass@nas:8080", "  user:pass@host  ", "bob@nas", "a@b:c@host"] {
+fn typed_text_is_refused_for_credentials_only_with_a_password() {
+    let brave = |query: &str| format!("https://search.brave.com/search?q={query}");
+    for input in ["user:pass@host", "user:pass@nas:8080", "  user:pass@host  ", "a@b:c@host", "https://user:pass@x"] {
         assert_eq!(search_or_address(input), Typed::Address(input.trim().into()), "{input}");
         assert_eq!(
             user_address(input, false),
@@ -3192,15 +3199,58 @@ fn typed_credentials_are_addresses_and_a_name_with_a_port_is_a_search() {
             "{input} is refused for its credentials"
         );
     }
-    assert_eq!(search_or_address("@name"), Typed::Search("@name".into()));
-    assert_eq!(user_address("@name", false).as_deref(), Ok("https://search.brave.com/search?q=%40name"));
-    for input in ["nas:8080", "nas:8080/admin"] {
+    for (input, query) in [
+        ("bob@nas", "bob%40nas"),
+        ("foo@bar", "foo%40bar"),
+        ("someone@example.com", "someone%40example.com"),
+        ("@name", "%40name"),
+        ("bob@nas:8080/admin", "bob%40nas%3A8080%2Fadmin"),
+        ("user:@host", "user%3A%40host"),
+    ] {
+        assert_eq!(search_or_address(input), Typed::Search(input.into()), "{input}");
+        assert_eq!(user_address(input, false), Ok(brave(query)), "{input}");
+    }
+    assert_eq!(user_address("youtube.com/@channel", false).as_deref(), Ok("https://youtube.com/@channel"));
+    assert_eq!(search_or_address("https://bob@example.com"), Typed::Address("https://bob@example.com".into()));
+    assert_eq!(
+        user_address("https://bob@example.com", false),
+        Err(Refused::Policy(crate::viewer::Reason::Credentials)),
+        "a scheme and a user name: as before, refused for the user name"
+    );
+}
+```
+
+A single name typed with a port and a path is an address, and gets
+`http://` as a local name (D78; the Human, 2026-12-01): `nas:8080/admin`
+opens `http://nas:8080/admin`, as does `price:100/month`, which the
+Human accepted. With a port and no path it is a search: `nas:8080`,
+`chapter:12`, `error:404`. `localhost:8080` stays an address, and a name
+typed with its scheme is one too. A word, a colon and a word (`foo:bar`)
+has a scheme's form, so it stays an address, which the policy lets
+through as any typed scheme it doesn't refuse (WebKit then opens it or
+not). This fails if a name with a port and a path is searched, or a name
+with a port alone is opened.
+
+```rust
+#[test]
+fn a_name_with_a_port_and_a_path_is_an_address_and_with_a_port_alone_a_search() {
+    for (input, opens) in [
+        ("nas:8080/admin", "http://nas:8080/admin"),
+        ("nas:8080/noscheme-lan-name", "http://nas:8080/noscheme-lan-name"),
+        ("nas:8080/", "http://nas:8080/"),
+        ("nas:8080\\admin", "http://nas:8080/admin"),
+        ("price:100/month", "http://price:100/month"),
+        ("localhost:8080", "http://localhost:8080/"),
+        ("localhost:8080/x", "http://localhost:8080/x"),
+    ] {
+        assert_eq!(search_or_address(input), Typed::Address(input.into()), "{input}");
+        assert_eq!(user_address(input, false).as_deref(), Ok(opens), "{input}");
+    }
+    for input in ["nas:8080", "chapter:12", "error:404", "nas/admin", "nas:8080?x=1"] {
         assert_eq!(search_or_address(input), Typed::Search(input.into()), "{input}");
     }
-    assert_eq!(search_or_address("localhost:8080"), Typed::Address("localhost:8080".into()));
-    assert_eq!(user_address("localhost:8080", false).as_deref(), Ok("http://localhost:8080/"));
     assert_eq!(user_address("http://nas:8080", false).as_deref(), Ok("http://nas:8080/"), "with its scheme, an address");
-    assert_eq!(search_or_address("nas:8080 admin"), Typed::Search("nas:8080 admin".into()), "a space still searches");
+    assert_eq!(search_or_address("nas:8080/admin x"), Typed::Search("nas:8080/admin x".into()), "a space still searches");
     assert_eq!(search_or_address("foo:bar"), Typed::Address("foo:bar".into()));
     assert_eq!(user_address("foo:bar", false).as_deref(), Ok("foo:bar"));
 }

@@ -2035,6 +2035,15 @@ fn typed_host(input: &str) -> (&str, bool) {
 }
 ```
 
+Whether a parsed URL carries credentials: a user name, a password, or
+both.
+
+```rust
+fn has_credentials(url: &Url) -> bool {
+    !url.username().is_empty() || url.password().is_some()
+}
+```
+
 ### Display
 
 A URL for display is three runs of text: `domain` is emphasized, `before`
@@ -3943,12 +3952,13 @@ pub fn refuses_folder(url: &str, loads_folders: bool) -> bool {
 ## Searching from the address field
 
 `search_or_address` is what the address field does with typed text (D215).
-Text with a space, or with no dot and no scheme, is a search. `localhost`,
-an IP address and anything with a scheme stay addresses, as does, without
-a space, text carrying credentials, and so does text that is empty after
-trimming. The strings are the text with surrounding
-whitespace removed. Brave Search is the only engine, and there is no
-setting for another.
+Text with a space is a search, always, even when it starts with a scheme.
+Text without one is a search when it has no dot and no scheme, or when it
+carries a user name but no password. `localhost`, an IP address, anything
+with a scheme, a single name typed with a port and a path, and text
+carrying a password stay addresses, as does text that is empty after
+trimming. The strings are the text with surrounding whitespace removed.
+Brave Search is the only engine, and there is no setting for another.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3959,69 +3969,83 @@ pub enum Typed {
 
 pub fn search_or_address(input: &str) -> Typed {
     let text = input.trim();
-    if text.is_empty() || stays_address(text) {
-        return Typed::Address(text.to_string());
-    }
-    if text.contains(char::is_whitespace) || !text.contains('.') {
-        Typed::Search(text.to_string())
-    } else {
+    if text.is_empty() || (!text.contains(char::is_whitespace) && stays_address(text)) {
         Typed::Address(text.to_string())
+    } else {
+        Typed::Search(text.to_string())
     }
 }
 ```
 
-`stays_address` is the exception in that rule. A scheme is the one
-`has_scheme` already recognises, so `http://x`, `file:///tmp`,
-`mailto:a@b.c` and `about:blank` stay addresses. Text with a space keeps
-its scheme only when the scheme is one the browser knows
-(`known_scheme`): the URL standard's special schemes (`http`, `https`,
-`ws`, `wss`, `ftp`, `file`) and those `has_scheme` lets take an `@`
-(`about`, `blob`, `data`, `javascript`, `mailto`, `sms`, `tel`,
-`xmpp`). So a word and a colon at the start of a sentence,
-`TypeError: x is undefined`, `note: buy milk` or `re: meeting notes`,
-is a search, as the space says, while `javascript:` and `data:` text with
-a space stays an address, and is refused as one, as before. A host the URL parser reads as an IPv6
-address was typed in brackets. An IPv4 address has to be four numbers as
-typed (`looks_like_host`), the same line `normalize_input` draws. The name
-`localhost`, with or without a port, is a loopback name
-(`viewer::is_loopback`). Any other single name is a search, with a
-port or not: text with no dot and no scheme is a search (D215), so
-`nas:8080`, `chapter:12`, `john:316` and `error:404` are searched, and
-an intranet name is reached with its scheme (`http://nas:8080`). Text
-with no space still stays an address when it carries credentials
-(`user:pass@host`, or a user name alone, `bob@nas`): such text is an
-address the request policy refuses (D20), and is never sent to the
-search engine. An `@` with nothing before it (`@name`) carries none,
-and is still searched. A word, a colon and a word with no space
-(`foo:bar`) has the form of a scheme (`has_scheme`), so it is an
-address, as before.
+`stays_address` decides text with no space, by these rules in order:
+
+- **A scheme.** Text that starts with one, as `has_scheme` recognises it,
+  is an address: `http://x`, `file:///tmp`, `mailto:a@b.c`, `about:blank`,
+  and `javascript:alert(1)`, which the policy then refuses (D20). A word,
+  a colon and a word (`foo:bar`) has a scheme's form, so it is an address
+  too. With a space none of these is reached: `HTTP: the definitive
+  guide`, `About: me`, `javascript: tutorial` and `mailto: x` are
+  searches, as the space says.
+- **An `@` before the host.** Text whose typed authority (`typed_authority`)
+  has an `@` is an address only when it carries a password
+  (`typed_password`): `user:pass@host`, `user:pass@nas:8080` and
+  `a@b:c@host` are addresses the request policy refuses for their
+  credentials (D20), and are never sent to the search engine. A user
+  name alone (`bob@nas`, `foo@bar`, `someone@example.com`) or nothing
+  before the `@` (`@name`) is a search: it is most likely an e-mail
+  address or a handle. An `@` in the path (`youtube.com/@channel`) is not
+  in the authority, and doesn't count.
+- **The host.** A host the URL parser reads as an IPv6 address was typed
+  in brackets, and is an address. An IPv4 address has to be four numbers
+  as typed (`looks_like_host`), the line `normalize_input` draws. The
+  name `localhost`, with or without a port, is a loopback name
+  (`viewer::is_loopback`), and an address. Any other single name is an
+  address when typed with a port and a path (`nas:8080/admin`), which
+  `normalize_input` gives `http://` as a local name (D78); with a port and
+  no path (`nas:8080`, `chapter:12`, `error:404`) it is a search, and an
+  intranet name with no path is reached with its scheme
+  (`http://nas:8080`). So `price:100/month` is an address, which the
+  Human accepted (2026-12-01).
+- **Otherwise** text with a dot is an address, and text without one a
+  search.
 
 ```rust
 fn stays_address(text: &str) -> bool {
-    let bare = !text.contains(char::is_whitespace);
     if has_scheme(text) {
-        return bare || known_scheme(text);
-    }
-    let Ok(url) = Url::parse(&format!("http://{text}")) else { return false };
-    let Some(host) = url.host() else { return false };
-    if bare && has_credentials(&url) {
         return true;
     }
-    match host {
-        Host::Ipv6(_) => true,
-        Host::Ipv4(_) => looks_like_host(text, &host),
-        Host::Domain(_) => crate::viewer::is_loopback(&host),
+    if typed_authority(text).contains('@') {
+        return typed_password(text);
     }
+    let url = Url::parse(&format!("http://{text}")).ok();
+    let address = match url.as_ref().and_then(Url::host) {
+        Some(Host::Ipv6(_)) => true,
+        Some(host @ Host::Ipv4(_)) => looks_like_host(text, &host),
+        Some(host @ Host::Domain(_)) => crate::viewer::is_loopback(&host) || port_and_path(text),
+        None => false,
+    };
+    address || text.contains('.')
+}
+```
+
+`typed_password` says whether the typed authority carries a password: a
+`:` in the text before its last `@`, with something after it. The URL
+parser reads the same split, so it is the password the parsed URL has, and
+the one the policy refuses. `port_and_path` says whether the typed host has
+a port and the authority is followed by a path, a `/` (or a `\`, which the
+parser reads as one).
+
+```rust
+fn typed_password(text: &str) -> bool {
+    typed_authority(text)
+        .rsplit_once('@')
+        .and_then(|(userinfo, _)| userinfo.split_once(':'))
+        .is_some_and(|(_, password)| !password.is_empty())
 }
 
-fn has_credentials(url: &Url) -> bool {
-    !url.username().is_empty() || url.password().is_some()
-}
-
-fn known_scheme(text: &str) -> bool {
-    const KNOWN: &[&str] =
-        &["http", "https", "ws", "wss", "ftp", "file", "about", "blob", "data", "javascript", "mailto", "sms", "tel", "xmpp"];
-    text.split_once(':').is_some_and(|(scheme, _)| KNOWN.contains(&scheme.to_ascii_lowercase().as_str()))
+fn port_and_path(text: &str) -> bool {
+    let authority = typed_authority(text);
+    typed_host(text).1 && text[authority.len()..].starts_with(['/', '\\'])
 }
 ```
 
