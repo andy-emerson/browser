@@ -393,6 +393,59 @@ fn past_its_rounds_the_guard_turns_blocks_off() {
 }
 ```
 
+A broken block that its own fence closes has both fences escaped at once,
+so a run of them needs one round, not one per fence it frees. The guard's
+rounds shrink as the file grows: it parses at most `GUARD_BYTES` in all,
+or the file once when it is larger.
+
+```rust
+#[test]
+fn a_closed_broken_block_loses_both_fences_in_one_round() {
+    let options = options();
+    let source = ":::\n".repeat(1000);
+    let guarded = guard_fences(&source, &options, 2);
+    assert!(guarded.options.extension.block_directive);
+    assert_eq!(guarded.text, "\\:::\n".repeat(1000));
+    let guarded = guard_fences(":::: outer\n::: {.x}\ny\n:::\n::::\n", &options, 2);
+    assert_eq!(guarded.text, ":::: outer\n\\::: {.x}\ny\n\\:::\n::::\n");
+    has(&to_html(&guarded.text), "<div class=\"outer\">\n<p>::: {.x}\ny\n:::</p>\n</div>");
+}
+
+#[test]
+fn the_guard_parses_a_bounded_amount() {
+    assert_eq!(rounds_for(0), MAX_ROUNDS);
+    assert_eq!(rounds_for(10_000), MAX_ROUNDS);
+    assert_eq!(rounds_for(1 << 20), 2);
+    assert_eq!(rounds_for(GUARD_BYTES + 1), 1);
+    for len in [1, 1000, 100_000, 1 << 20, 50 << 20] {
+        assert!(rounds_for(len) * len <= GUARD_BYTES.max(len), "{len}");
+    }
+}
+```
+
+The bound in time, on a megabyte of each input that once made the guard
+slow (`":::\n"` repeated took 33 s in release), and of plain text. Timing
+depends on the machine and the build, so this test is run by hand
+(`cargo test --lib -- --ignored megabyte`); its bound is 3 s in release
+and 30 s in a debug build, each several times what it took when written
+(at most 1.3 s and 8 s).
+
+```rust
+#[test]
+#[ignore = "timing; run by hand in release"]
+fn a_megabyte_of_broken_fences_takes_about_a_second() {
+    let megabyte = |unit: &str| unit.repeat((1 << 20) / unit.len());
+    for unit in [":::\n", "::: a\n", "> ::: a\n> x\n\n", "::: a\n:::\n::: b\n", "plain words\n\n"] {
+        let text = megabyte(unit);
+        let start = std::time::Instant::now();
+        to_html(&text);
+        let took = start.elapsed();
+        let bound = std::time::Duration::from_secs(if cfg!(debug_assertions) { 30 } else { 3 });
+        assert!(took < bound, "{unit:?} took {took:?}");
+    }
+}
+```
+
 `lines` splits where comrak does, and `escape_openers` puts its backslash
 before the first colon at or after the column, keeping each line's own
 ending.
@@ -402,9 +455,9 @@ ending.
 fn lines_and_escapes_keep_the_text_as_it_was() {
     assert_eq!(lines("a\nb\r\nc\rd"), ["a", "b", "c", "d"]);
     assert_eq!(lines("a\n"), ["a", ""]);
-    assert_eq!(escape_openers("x\r\n> :::a\r\ny", &[(2, 3)]), "x\r\n> \\:::a\r\ny");
-    assert_eq!(escape_openers("x:\n:::", &[(1, 1), (2, 1)]), "x\\:\n\\:::");
-    assert_eq!(escape_openers("abc", &[(1, 9)]), "abc");
+    assert_eq!(escape_fences("x\r\n> :::a\r\ny", &[(2, 3)]), "x\r\n> \\:::a\r\ny");
+    assert_eq!(escape_fences("x:\n:::", &[(1, 1), (2, 1)]), "x\\:\n\\:::");
+    assert_eq!(escape_fences("abc", &[(1, 9)]), "abc");
 }
 ```
 
@@ -479,10 +532,14 @@ div
 
 $\\href{javascript:alert(1)}{x}$ $\\color{red;background:url(https://evil.example)}{x}$
 $\\text{<iframe>}$ $\\class{x\" onclick=\"y}{z}$ $\\style{background:url(x)}{y}$ $a<b>c$
-$\\color{red}{x}$
+$\\color{red}{x}$ $\\textsc{</span><script>x}$ $\\eqref{eq1}$
 
 $$
 \\text{</math><script>alert(1)</script>}
+$$
+
+$$
+\\begin{equation}x\\label{eq1}\\end{equation}
 $$
 
 | a <script>x</script> |
@@ -549,7 +606,10 @@ fn assert_inert(html: &str) {
     assert!(!text.contains('<') && !text.contains('>'), "a stray < or > in:\n{text}");
     for t in tag.captures_iter(html) {
         let name = &t[2];
-        assert!(ELEMENTS.contains(&name) || MATHML.contains(&name), "element {name} in {}", &t[0]);
+        assert!(ELEMENTS.contains(&name) || MATHML.contains(&name) || name == "span", "element {name} in {}", &t[0]);
+        if name == "span" {
+            assert!(attribute.captures_iter(&t[3]).all(|a| &a[1] == "style"), "{}", &t[0]);
+        }
         for a in attribute.captures_iter(&t[3]) {
             let key = &a[1];
             let value = a.get(2).map_or("", |v| v.as_str());
@@ -557,7 +617,11 @@ fn assert_inert(html: &str) {
             match key {
                 "href" => assert!(name == "a" && inert_address(value), "{}", &t[0]),
                 "src" => assert!(name == "img" && inert_address(value), "{}", &t[0]),
-                "style" => assert!(MATHML.contains(&name) && !value.to_ascii_lowercase().contains("url("), "{}", &t[0]),
+                "style" => assert!(
+                    (MATHML.contains(&name) || name == "span") && !value.to_ascii_lowercase().contains("url("),
+                    "{}",
+                    &t[0]
+                ),
                 "type" => assert!(name == "input" && value == "checkbox", "{}", &t[0]),
                 _ => {}
             }
@@ -572,6 +636,9 @@ fn assert_inert(html: &str) {
 fn the_hostile_fixture_comes_out_inert() {
     let html = to_html(HOSTILE);
     assert_inert(&html);
+    has(&html, "<span style=\"font-variant-caps: small-caps\">&lt;/span&gt;&lt;script&gt;x</span>");
+    has(&html, "id=\"eq1\"");
+    has(&html, "<a href=\"#eq1\">");
     for refused in ["javascript", "vbscript", "data:", "file:", "evil.example\"", "<!--"] {
         let in_attributes = html.split('"').skip(1).step_by(2).any(|v| v.to_ascii_lowercase().contains(refused));
         assert!(!in_attributes, "{refused} in an attribute:\n{html}");
@@ -598,6 +665,8 @@ fn the_inert_check_refuses_what_could_run_or_embed() {
         "<mrow style=\"background:url(x)\"></mrow>",
         "<p src=\"x.png\">a</p>",
         "<input type=\"text\" />",
+        "<span class=\"x\">a</span>",
+        "<span style=\"background:url(x)\">a</span>",
     ] {
         let caught = std::panic::catch_unwind(|| assert_inert(bad)).is_err();
         assert!(caught, "{bad} passed");

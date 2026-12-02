@@ -18,7 +18,7 @@ is a later, optional part. What comrak doesn't parse shows as the plain
 text it was written as (D225).
 
 ```rust
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::{self, Write as _};
 
 use comrak::html::{ChildRendering, Context};
@@ -90,7 +90,7 @@ there is no error to return.
 ```rust
 pub fn to_html(source: &str) -> String {
     let options = options();
-    let guarded = guard_fences(source, &options, MAX_ROUNDS);
+    let guarded = guard_fences(source, &options, rounds_for(source.len()));
     let arena = Arena::new();
     let root = comrak::parse_document(&arena, &guarded.text, &guarded.options);
     let state = State { ids: explicit_ids(root), maths: LatexToMathML::default() };
@@ -141,6 +141,11 @@ guard and shows as text. Nesting by different lengths (`::::` outside,
 
 ```rust
 const MAX_ROUNDS: usize = 16;
+const GUARD_BYTES: usize = 2 << 20;
+
+fn rounds_for(len: usize) -> usize {
+    (GUARD_BYTES / len.max(1)).clamp(1, MAX_ROUNDS)
+}
 
 struct Guarded {
     text: String,
@@ -153,18 +158,11 @@ fn guard_fences(source: &str, options: &Options<'static>, rounds: usize) -> Guar
         let arena = Arena::new();
         let root = comrak::parse_document(&arena, &text, options);
         let lines: Vec<&str> = lines(&text);
-        let broken: Vec<(usize, usize)> = root
-            .descendants()
-            .filter(|node| is_broken_block(node, &lines))
-            .map(|node| {
-                let start = node.data().sourcepos.start;
-                (start.line, start.column)
-            })
-            .collect();
+        let broken: Vec<(usize, usize)> = root.descendants().flat_map(|node| broken_fences(node, &lines)).collect();
         if broken.is_empty() {
             return Guarded { text, options: options.clone() };
         }
-        text = escape_openers(&text, &broken);
+        text = escape_fences(&text, &broken);
     }
     let mut options = options.clone();
     options.extension.block_directive = false;
@@ -182,21 +180,23 @@ second part matters because a closing line ends every block it closes: in
 same line, was never closed.
 
 ```rust
-fn is_broken_block<'a>(node: &'a AstNode<'a>, lines: &[&str]) -> bool {
+fn broken_fences<'a>(node: &'a AstNode<'a>, lines: &[&str]) -> Vec<(usize, usize)> {
     let data = node.data();
     let NodeValue::BlockDirective(ref block) = data.value else {
-        return false;
+        return Vec::new();
     };
-    if !is_plain_name(&block.info) {
-        return true;
-    }
-    let end = data.sourcepos.end.line;
+    let (start, end) = (data.sourcepos.start, data.sourcepos.end.line);
     let last = lines
         .get(end.wrapping_sub(1))
         .map_or("", |l| l.trim_start_matches([' ', '\t', '>']).trim_end());
     let own_fence = last.len() >= block.fence_length && last.bytes().all(|b| b == b':');
-    let inner_ends_there = node.descendants().skip(1).any(|n| n.data().sourcepos.end.line >= end);
-    end <= data.sourcepos.start.line || !own_fence || inner_ends_there
+    let inner_ends_there = node.last_child().is_some_and(|n| n.data().sourcepos.end.line >= end);
+    let closed = end > start.line && own_fence && !inner_ends_there;
+    match (closed, is_plain_name(&block.info)) {
+        (true, true) => Vec::new(),
+        (true, false) => vec![(start.line, start.column), (end, 1)],
+        (false, _) => vec![(start.line, start.column)],
+    }
 }
 
 fn is_plain_name(info: &str) -> bool {
@@ -242,7 +242,11 @@ taken from the text as it was parsed, so the lines are rebuilt from that
 text, keeping each line's own ending.
 
 ```rust
-fn escape_openers(text: &str, at: &[(usize, usize)]) -> String {
+fn escape_fences(text: &str, at: &[(usize, usize)]) -> String {
+    let mut columns: HashMap<usize, usize> = HashMap::with_capacity(at.len());
+    for &(line, column) in at {
+        columns.entry(line).or_insert(column);
+    }
     let mut out = String::with_capacity(text.len() + at.len());
     let mut line = 1;
     let mut rest = text;
@@ -250,8 +254,8 @@ fn escape_openers(text: &str, at: &[(usize, usize)]) -> String {
         let end = rest.find(['\n', '\r']).unwrap_or(rest.len());
         let ending = if rest[end..].starts_with("\r\n") { 2 } else { usize::from(end < rest.len()) };
         let content = &rest[..end];
-        match at.iter().find(|(l, _)| *l == line) {
-            Some(&(_, column)) => {
+        match columns.get(&line) {
+            Some(&column) => {
                 let from = column.saturating_sub(1).min(content.len());
                 let colon = content.get(from..).and_then(|s| s.find(':')).map(|i| from + i);
                 match colon {
