@@ -631,6 +631,10 @@ type (a word in a column of numbers, a JSON object where the sample had
 strings) shows as it is, and reading never fails on it. A JSON key that
 isn't in the sample is not a column, and its values are not shown.
 
+The sample's bytes that are not UTF-8 are each replaced with `�`, as a
+read replaces them (see `decode`), so such a byte near the start of a file
+doesn't stop it opening.
+
 A CSV file that starts with a NUL in its first 8 KB is binary (a Parquet
 or Arrow file, an image), refused before inference reads it as text. A
 byte order mark is skipped. In a CSV the header is the first record; the
@@ -665,7 +669,10 @@ impl Text {
             return error(format!("the {what} is longer than {} MB, too long to find the columns in", SAMPLE_BYTES >> 20));
         }
         file.seek(SeekFrom::Start(origin.offset))?;
-        let sample = BufReader::new((&file).take(sample_end - origin.offset));
+        let mut sample = Vec::new();
+        (&file).take(sample_end - origin.offset).read_to_end(&mut sample)?;
+        let sample = String::from_utf8_lossy(&sample);
+        let sample = sample.as_bytes();
         let schema = if csv {
             let format = arrow_csv::reader::Format::default().with_header(true).with_truncated_rows(true);
             format.infer_schema(sample, None)?.0
@@ -779,6 +786,7 @@ struct Fit {
     rows: usize,
     end: u64,
     widest: u64,
+    fields: u64,
     at_end: bool,
 }
 
@@ -804,9 +812,17 @@ impl Text {
         Ok(Window { start: a, batches, at_end: fit.at_end })
     }
 
+    fn per_byte(&self) -> u64 {
+        if self.csv {
+            2
+        } else {
+            3
+        }
+    }
+
     fn fit(&self, from: Mark, want: usize) -> Result<Fit> {
-        let per_byte = if self.csv { 2 } else { 3 };
-        let mut fit = Fit { rows: 0, end: from.offset, widest: 0, at_end: false };
+        let per_byte = self.per_byte();
+        let mut fit = Fit { rows: 0, end: from.offset, widest: 0, fields: 0, at_end: false };
         let mut fields = 0;
         let walked = walk(&self.file, from, from.offset + BUDGET as u64 / per_byte, self.csv, |record| {
             fields += record.fields;
@@ -815,6 +831,7 @@ impl Text {
             }
             fit.rows += 1;
             fit.end = record.end.offset;
+            fit.fields = fields;
             fit.widest = fit.widest.max(record.fields);
             fit.rows < want
         })?;
@@ -843,6 +860,22 @@ where the reader started, as "line N"; `relined` puts the file's own line
 number there, where the record begins. The JSON reader decodes every
 column with `AsText` (below).
 
+Both readers refuse bytes that are not UTF-8, and refuse them for the
+whole read, a block of rows. So when a read fails, `decode` reads its
+bytes again, and if they are not UTF-8, replaces each bad sequence with
+`�` (U+FFFD, Rust's `from_utf8_lossy`) and parses that text instead: the
+rows read, and only the bad field shows `�`. Bytes are replaced, never
+dropped, and only bytes from `0x80` up are, never the quotes, commas,
+brackets and line ends the walk counts records by, so the text holds the
+records the index counted and the reader must still find exactly that
+many. The index stays in the file's bytes; the replaced text lives only
+for the read. A `�` takes three bytes where the bad bytes took as few as
+one, so the text's cost is checked against the budget again before it is
+made; when it would pass, the whole read is that error, every row of it
+(`fit` measured the file's bytes, and a block of mostly bad bytes is
+rare enough not to fit again). A read that fails for any
+other reason, or whose bytes are UTF-8, keeps the reader's error.
+
 ```rust
 impl Text {
     fn decode(&self, from: Mark, fit: &Fit) -> Result<Vec<RecordBatch>> {
@@ -851,7 +884,32 @@ impl Text {
         }
         let mut file = &self.file;
         file.seek(SeekFrom::Start(from.offset))?;
-        let bytes = BufReader::new(file.take(fit.end - from.offset));
+        let failed = match self.parse(BufReader::new(file.take(fit.end - from.offset)), from, fit) {
+            Err(e) => e,
+            read => return read,
+        };
+        let mut bytes = Vec::new();
+        file.seek(SeekFrom::Start(from.offset))?;
+        file.take(fit.end - from.offset).read_to_end(&mut bytes)?;
+        if std::str::from_utf8(&bytes).is_ok() {
+            return Err(failed);
+        }
+        let replaced: usize = bytes
+            .utf8_chunks()
+            .map(|c| c.valid().len() + if c.invalid().is_empty() { 0 } else { '\u{FFFD}'.len_utf8() })
+            .sum();
+        if self.per_byte() * replaced as u64 + 16 * fit.fields > BUDGET as u64 {
+            return error(format!(
+                "these rows are too long to show: with their bytes that are not UTF-8 replaced, they would take more than the {} MB one read may hold",
+                BUDGET >> 20
+            ));
+        }
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        drop(bytes);
+        self.parse(text.as_bytes(), from, fit)
+    }
+
+    fn parse(&self, bytes: impl BufRead, from: Mark, fit: &Fit) -> Result<Vec<RecordBatch>> {
         let columns = self.text_schema.fields().len();
         let batches = if self.csv {
             let extra = (columns..fit.widest as usize).map(|k| Field::new(format!("extra {k}"), DataType::Utf8, true));

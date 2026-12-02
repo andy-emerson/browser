@@ -238,10 +238,10 @@ reader's interface asks its callers to (`table.md`, "The interface", and
   the row is a line holding the error, and the fetch goes on from the
   next row. So a row too long to read (the reader's "row N is too long to
   show") is one error line among the rows around it. Where the reader
-  fails a whole block of rows at once (a CSV byte that isn't UTF-8 fails
-  its block's read, as Arrow's reader reads a block), each row asked for
-  in that block is an error line: the reader can't say which of them
-  held the byte.
+  fails a whole block of rows at once (rows whose bytes that aren't UTF-8,
+  once replaced, would pass the budget; a file changed since it was
+  indexed), each row asked for in that block is an error line: the reader
+  can't say which of them is at fault.
 - **A cut cell is said to be cut.** `rows` gives a cell cut at the
   reader's `MAX_CHARS` with `…` added, but not that it was cut, which
   only `cell` says (`Cell::cut`). So each cell that ends in `…` is asked

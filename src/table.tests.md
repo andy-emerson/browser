@@ -504,8 +504,11 @@ fn csv_rows_of_the_wrong_length_are_padded_or_cut() {
 
 An error the CSV reader reports for a record names the file's line where
 that record begins, counted from the start of the file, not from where the
-read began: here every row takes two lines, and row 2050, in the third
-block, holds bytes that are not UTF-8.
+read began. Every record the reader is given has been walked and fits, so
+a real file rarely makes it fail (bytes that are not UTF-8 are replaced,
+below); the error is made here as Arrow words it, for the 1,027th record
+of a read that starts at row 2048, where every row takes two lines, so
+the record is row 3074 and starts at line 6150.
 
 ```rust
 #[test]
@@ -513,13 +516,83 @@ fn csv_errors_name_the_line_from_the_start_of_the_file() {
     let dir = folder("lines");
     let path = dir.join("lines.csv");
     let mut bytes = b"id,note\n".to_vec();
-    (0..2050).for_each(|i| bytes.extend(format!("{i},\"two\nlines\"\n").as_bytes()));
-    bytes.extend(b"2050,\xff\xfe\n2051,x\n");
+    (0..3100).for_each(|i| bytes.extend(format!("{i},\"two\nlines\"\n").as_bytes()));
     std::fs::write(&path, bytes).unwrap();
     let mut t = Table::open(&path).unwrap();
-    assert_eq!(t.rows(0, 1).unwrap(), [["0", "two\nlines"]]);
-    let e = t.rows(2049, 2052).unwrap_err();
-    assert!(e.0.contains("line 4102 "), "{e}");
+    assert_eq!(t.rows(2049, 2050).unwrap(), [["2049", "two\nlines"]]);
+    let Source::Text(text) = &t.source else { panic!("not text") };
+    let from = text.checkpoints[2];
+    let e = ArrowError::CsvError("incorrect number of fields for line 1027, expected 2 got 3".into());
+    assert_eq!(text.relined(from, e).0, "Csv error: incorrect number of fields for line 6150, expected 2 got 3");
+}
+```
+
+## Bytes that are not UTF-8
+
+A byte that is not UTF-8 shows as `�` in its field, and every row of its
+block reads, in CSV and JSON: here row 1500 of 3000, in the block of rows
+1024 to 2047, holds the byte `\xff` (and the JSON one, also a cut
+character, `\xe2\x82`). Each bad sequence is one `�`; the rest of the field
+and every other row are as the file has them, the count doesn't change,
+and the next block still starts at row 2048. A bad byte in the rows that
+opening samples for the columns doesn't stop the file opening. A row of
+20 MB of bad bytes fits the CSV budget as it is in the file (twice 20 MB)
+but not replaced (three bytes each): every read of its block is that
+error, since the walk that fits a read to the budget counts the file's
+bytes, not the replaced text.
+
+```rust
+#[test]
+fn a_byte_that_is_not_utf8_shows_as_a_replacement_character() {
+    let dir = folder("notutf8");
+    for ext in ["csv", "json"] {
+        let path = dir.join(format!("bad.{ext}"));
+        let mut bytes = if ext == "csv" { b"n,word\n".to_vec() } else { Vec::new() };
+        for r in 0..3000 {
+            let word = if r == 1500 { b"ab\xffcd\xe2\x82".to_vec() } else { format!("w{r}").into_bytes() };
+            if ext == "csv" {
+                bytes.extend(format!("{r},").as_bytes());
+                bytes.extend(&word);
+            } else {
+                bytes.extend(format!("{{\"n\":{r},\"word\":\"").as_bytes());
+                bytes.extend(&word);
+                bytes.extend(b"\"}");
+            }
+            bytes.push(b'\n');
+        }
+        std::fs::write(&path, bytes).unwrap();
+        let mut t = Table::open(&path).unwrap();
+        assert_eq!(t.row_count().unwrap(), 3000, "{ext}");
+        let rows = t.rows(1024, 2048).unwrap_or_else(|e| panic!("{ext}: {e}"));
+        assert_eq!(rows.len(), 1024, "{ext}");
+        for (k, row) in rows.iter().enumerate() {
+            let r = 1024 + k;
+            let word = if r == 1500 { "ab\u{FFFD}cd\u{FFFD}".to_string() } else { format!("w{r}") };
+            assert_eq!(row, &[r.to_string(), word], "{ext}");
+        }
+        for r in 1024..2048 {
+            assert!(t.cell(r, 1).is_ok(), "{ext}: row {r}");
+        }
+        assert_eq!(cell(&mut t, 1500, 1).as_deref(), Some("ab\u{FFFD}cd\u{FFFD}"), "{ext}");
+        assert_eq!(t.rows(2048, 2050).unwrap(), [["2048", "w2048"], ["2049", "w2049"]], "{ext}");
+        assert_eq!(t.row_count().unwrap(), 3000, "{ext}");
+        let path = dir.join(format!("early.{ext}"));
+        let body: &[u8] = if ext == "csv" { b"n,w\n1,a\xffb\n2,c\n" } else { b"{\"n\":1,\"w\":\"a\xffb\"}\n{\"n\":2,\"w\":\"c\"}\n" };
+        std::fs::write(&path, body).unwrap();
+        let mut t = Table::open(&path).unwrap_or_else(|e| panic!("{ext}: {e}"));
+        assert_eq!(t.rows(0, 2).unwrap(), [["1", "a\u{FFFD}b"], ["2", "c"]], "{ext}");
+    }
+    let path = dir.join("wide.csv");
+    let mut bytes = b"a\n1\n".to_vec();
+    bytes.extend(vec![0xff; 20 << 20]);
+    bytes.extend(b"\n3\n");
+    std::fs::write(&path, bytes).unwrap();
+    let mut t = Table::open(&path).unwrap();
+    assert_eq!(t.row_count().unwrap(), 3);
+    for a in 0..3 {
+        let e = t.rows(a, a + 1).unwrap_err();
+        assert!(e.0.starts_with("these rows are too long to show: with their bytes that are not UTF-8 replaced"), "{e}");
+    }
 }
 ```
 

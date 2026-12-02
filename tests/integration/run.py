@@ -32444,25 +32444,27 @@ def scenario_table_inert():
 
 def scenario_table_errors():
     """W6 T3: a row the reader can't read shows as an error, and the
-    others are kept; a file that can't be opened shows the error page.
+    others are kept; a byte that isn't UTF-8 shows as U+FFFD in its field;
+    a file that can't be opened shows the error page.
 
-    A CSV of 1,100 rows whose row 1,050 holds a byte that isn't UTF-8,
-    past the 1,000 rows the reader looks at to find the columns: Arrow's
-    reader fails the read of its block of 1,024 rows (rows 1,024 on), so
-    each of those rows is an error row, and the rows before stay rows.
-    Ctrl+End goes to the last cell (B1100), an error row; Page Up three times
-    brings the block's edge into view: rows 1,023 and before are cells
-    with their values, 1,024 and after error rows, each with its row
-    number. Then a file that isn't Parquet, and a pretty-printed JSON
-    file, typed in its place: the grid shows its error page with the
-    file's name and the reader's error, and the browser goes on (a third
-    file still opens)."""
+    A CSV of 1,100 rows, past the 1,000 rows the reader looks at to find
+    the columns: row 1,024, the first of its block of 1,024 rows, holds a
+    byte that isn't UTF-8, and the last row, 1,099, is longer than the
+    32 MB one CSV read may hold. Ctrl+End goes to the last cell (B1100),
+    whose row is an error row ("too long to show"), and it is the only
+    error row there. Page Up three times brings the block's edge into view:
+    every row there is cells with their values, row 1,024's word with
+    U+FFFD where the byte was. Then a file that isn't Parquet, and a
+    pretty-printed JSON file, typed in its place: the grid shows its error
+    page with the file's name and the reader's error, and the browser goes
+    on (a third file still opens)."""
     folder = table_folder()
     path = folder / "broken.csv"
     with open(path, "wb") as f:
         f.write(b"n,word\n")
-        for r in range(1100):
-            f.write(f"{r},w{r}\n".encode() if r != 1050 else b"1050,bad\xff\n")
+        for r in range(1099):
+            f.write(f"{r},w{r}\n".encode() if r != 1024 else b"1024,bad\xff\n")
+        f.write(b"1099," + b"x" * (33 << 20) + b"\n")
     bad = folder / "bad.parquet"
     bad.write_bytes(b"this is not a parquet file")
     pretty = folder / "pretty.json"
@@ -32507,10 +32509,12 @@ def scenario_table_errors():
     steps_run(None, drive)
     label = "W6 table errors"
     end = seen.get("end") or {}
-    rows_end = {i["row"] for i in end.get("items", []) if i["mako"] == "error-row"}
+    errs_end = {i["row"]: i["text"] for i in end.get("items", []) if i["mako"] == "error-row"}
     check(f"{label}: Ctrl+End goes to the last cell, its row shown as an error row",
-          end.get("name") == "B1100" and 1099 in rows_end and (end.get("note") or "").startswith("Error: "),
-          (end.get("name"), sorted(rows_end)[-3:], end.get("note")))
+          end.get("name") == "B1100" and (end.get("note") or "").startswith("Error: "),
+          (end.get("name"), end.get("note")))
+    check(f"{label}: the row too long to read is the only error row, with the reader's error",
+          list(errs_end) == [1099] and "too long to show" in errs_end[1099], errs_end)
     g = seen.get("edge") or {}
     errs = {i["row"]: i["text"] for i in g.get("items", []) if i["mako"] == "error-row"}
     cells = grid_cells(g)
@@ -32519,13 +32523,13 @@ def scenario_table_errors():
     before = [r for r in shown_rows if r < 1024]
     after = [r for r in shown_rows if r >= 1024]
     check(f"{label}: control: the block's edge is in view", bool(before) and bool(after), shown_rows[:3] + shown_rows[-3:])
-    check(f"{label}: rows before the block are kept, with their values",
-          all(cells.get((r, 0)) == str(r) and cells.get((r, 1)) == f"w{r}" for r in before) and not any(r in errs for r in before),
-          [(r, cells.get((r, 1))) for r in before[:3]])
-    check(f"{label}: each row of the failed block is an error row with the reader's error, and its row number",
-          all(r in errs and errs[r].startswith("Error: ") and "UTF-8" in errs[r] for r in after)
-          and all(numbers.get((r, None)) == str(r + 1) for r in after),
-          [(r, errs.get(r)) for r in after[:2]])
+    word = lambda r: "bad\ufffd" if r == 1024 else f"w{r}"
+    check(f"{label}: every row at the block's edge shows its values, none an error row",
+          not errs and all(cells.get((r, 0)) == str(r) and cells.get((r, 1)) == word(r)
+                           and numbers.get((r, None)) == str(r + 1) for r in shown_rows),
+          (sorted(errs), [(r, cells.get((r, 1))) for r in after[:2]]))
+    check(f"{label}: the byte that isn't UTF-8 shows as U+FFFD in its field", cells.get((1024, 1)) == "bad\ufffd",
+          cells.get((1024, 1)))
     for name in ("bad.parquet", "pretty.json"):
         s = seen.get(name) or {}
         fg = s.get("grid") or {}
