@@ -2,7 +2,7 @@
 //! D130 states for the shield): every colour our own pages name (every
 //! page the browser builds in: the bar, the rows pane, the downloads panel,
 //! the find bar, the popup, the settings page, the launcher, the terminal
-//! page and the error page) is a grey, its
+//! page, a table's grid and the error page) is a grey, its
 //! red, green and blue equal, in both colour schemes, and so is every colour
 //! our native code names (`src/wrapper/*.md`). Shape and greys
 //! carry what colour carried before: the selected row, the drop marker, the
@@ -80,6 +80,7 @@ const PAGES: &[(&str, usize, bool)] = &[
     ("assets/chrome/settings.html", 20, true),
     ("assets/launcher/launcher.html", 10, true),
     ("assets/terminal/terminal.html", 4, false),
+    ("assets/table/table.html", 16, true),
 ];
 
 /// The native files with the fewest colours each names (the control that

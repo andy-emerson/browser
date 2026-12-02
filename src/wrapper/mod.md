@@ -373,6 +373,9 @@ What a page's view or shell reports:
 
 - `Terminal`: a validated message from a terminal view's page.
 - `Launcher`: a validated message from a launcher view's page (D118).
+- `Grid`: a validated message from a table's grid page (W6; `grid.md`).
+- `TableReply`: a table's reader answered, or opened its file or counted
+  its rows (`grid::Reply`), for its grid page.
 - `ErrorPage`: a validated message from an error page's view (D141).
 - `Dropped`: what a drag from outside dropped on a launcher (`Drops`,
   D143), unchecked, and whether it came from one of our views (D147).
@@ -425,6 +428,8 @@ What a page's view or shell reports:
 pub enum ViewEvent {
     Terminal(TerminalMessage),
     Launcher(LauncherMessage),
+    Grid(grid::GridMessage),
+    TableReply(grid::Reply),
     ErrorPage(ErrorPageMessage),
     Dropped { items: Vec<String>, from_view: bool },
     Clicked,
@@ -456,13 +461,13 @@ is kept apart from the browser's trusted code (D7). Views come in two kinds:
 - **Trusted views** are the browser's own: the navigation bar, the rows
   pane, the downloads panel (D172), the Settings window's page (D198), the find
   bar (D139), the popup (the ☰ menu, Clear Browsing Data… and Keyboard
-  Shortcuts, D180), the launchers New opens (D118), the terminals and the
-  error pages (D141). They load only
+  Shortcuts, D180), the launchers New opens (D118), the terminals, the
+  tables' grids (W6) and the error pages (D141). They load only
   pages bundled into the browser, served from the browser's own `app`
   scheme with a strict Content-Security-Policy. Each gets a message bridge
   to Rust, and every message it sends is validated (by `ui.md` for every
-  one but a terminal, by `viewer.md` for a terminal) and dropped if
-  it isn't valid. They never navigate away from that page, never show
+  one but a terminal and a grid, by `viewer.md` for a terminal, by
+  `grid.md` for a grid) and dropped if it isn't valid. They never navigate away from that page, never show
   their page a drag from outside (D45; the launcher and the bar take one
   natively, D118, M5 T12), open no windows, have no developer tools, and keep no data on
   disk (D28).
@@ -525,7 +530,7 @@ use mako::ui::{
     ViewNavigator,
 };
 use mako::viewer::{Ended, TerminalMessage};
-use mako::{ui, viewer};
+use mako::{grid, ui, viewer};
 ```
 
 ### Trusted views
@@ -936,6 +941,27 @@ fn terminal_test_hooks() -> &'static str {
 }
 ```
 
+A table's grid (W6, `grid.md`) shows a CSV, Parquet, JSON or Arrow file
+held by its reader in Rust. Like a terminal there can be several, so its
+messages carry its view key, through `to`, and become `ViewEvent::Grid`;
+its parser is the grid's (`grid::parse_grid`), a closed set of asks for
+rows and cells that names no file, so a grid can ask only of the file its
+own reader holds (`main.md`, "A table"). Clicks on it are reported like a
+content view's, so a click puts the focus on its place in the row (D38).
+It takes no drops, and has no setup script: everything it shows comes in
+the reader's replies, as data (`grid::Reply::script`).
+
+```rust
+pub fn build_table(container: &Container, to: &ViewSender) -> wry::Result<WebView> {
+    let me = to.clone();
+    let view = build_trusted_view(container, TABLE_PAGE, "table", to.proxy.clone(), None, None, move |raw| {
+        grid::parse_grid(raw).map(|message| me.event(ViewEvent::Grid(message)))
+    })?;
+    report_clicks(&view, to);
+    Ok(view)
+}
+```
+
 ### The bundled pages
 
 Bundled pages are served from the origin `app://localhost`: the `app`
@@ -966,6 +992,7 @@ const FIND_PAGE: &str = "/find.html";
 const POPUP_PAGE: &str = "/popup.html";
 const LAUNCHER_PAGE: &str = "/launcher.html";
 const TERMINAL_PAGE: &str = "/terminal.html";
+const TABLE_PAGE: &str = "/table.html";
 const ERROR_PAGE: &str = "/error.html";
 const CARD_PAGE: &str = "/card.html";
 const SETTINGS_PAGE: &str = "/settings.html";
@@ -1000,10 +1027,11 @@ served with:
 
 - The bar, the pane, the downloads panel, the Settings window's page
   (`assets/chrome/settings.html`), the popup (D180), the find bar, the
-  launcher, the error page and the placeholder card
-  (`assets/chrome/card.html`) are single,
+  launcher, the error page, the placeholder card
+  (`assets/chrome/card.html`) and a table's grid are single,
   self-contained pages (the launcher's is `assets/launcher/launcher.html`,
-  the error page's `assets/error/error.html`). Their policy,
+  the error page's `assets/error/error.html`, the grid's
+  `assets/table/table.html`). Their policy,
   `PAGE_CSP`, allows nothing to load (`default-src 'none'`) except the
   styles and scripts written inline in the page itself.
 - The pane shows each page's icon (D170), which main sends it in its
@@ -1038,6 +1066,7 @@ fn bundled(path: &str) -> Option<(&'static [u8], &'static str, &'static str)> {
         ERROR_PAGE => (include_bytes!("../../assets/error/error.html"), HTML, PAGE_CSP),
         CARD_PAGE => (include_bytes!("../../assets/chrome/card.html"), HTML, PAGE_CSP),
         SETTINGS_PAGE => (include_bytes!("../../assets/chrome/settings.html"), HTML, PAGE_CSP),
+        TABLE_PAGE => (include_bytes!("../../assets/table/table.html"), HTML, PAGE_CSP),
         TERMINAL_PAGE => (include_bytes!("../../assets/terminal/terminal.html"), HTML, TERMINAL_CSP),
         "/terminal/xterm.js" => (include_bytes!("../../assets/terminal/vendor/xterm.js"), "text/javascript", TERMINAL_CSP),
         "/terminal/addon-fit.js" => {
@@ -2306,7 +2335,7 @@ impl ViewSender {
 
 ### Clicks
 
-A click on a content view, a launcher, a terminal or an error page is reported by the platform
+A click on a content view, a launcher, a terminal, a table's grid or an error page is reported by the platform
 (`wrapper::on_click`) and sent to the event loop as `Clicked`, with the
 view's key, so `main.rs` can move the focus to it (D38). A press on the
 pane is reported the same way, as `PaneClicked` (`build_pane`), so that it

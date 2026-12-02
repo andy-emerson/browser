@@ -27,7 +27,8 @@ what it means:
    before main acts on them (`parse`, `parse_pane`, `parse_launcher`,
    `parse_downloads`, `parse_popup`, `parse_find`, `parse_settings`,
    `parse_error_page`). A terminal's messages are the viewer's
-   (`viewer.md`), read the same way.
+   (`viewer.md`), and a table's grid's the grid's (`grid.md`), read the
+   same way.
 5. **The state sent back** to the bar and the pane is what they display
    (`ChromeState`, `PaneState`). `Ui` holds the rows with the rest of what
    the user controls (the pane, the pane's notice, the downloads list) and computes the layout and that state from it.
