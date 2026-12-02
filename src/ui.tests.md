@@ -4632,6 +4632,54 @@ fn suggest_text_is_a_bounded_string() {
 }
 ```
 
+The notices with buttons' messages (the Human, 2026-12-01) are part of
+the bar's closed set, checked as the others are: `notice-action` names a
+notice by its number and one of `NoticeAction`'s names, `notice-close`
+the number alone, and `notice-step` a step of one, back or on. Any other
+name, an id that isn't a whole number, a step of another size, or a
+field more is refused. This fails if the bar could name an action no
+kind has, or send anything but a number for the notice.
+
+```rust
+#[test]
+fn the_notice_messages_are_names_and_numbers_only() {
+    assert_eq!(
+        parse(r#"{"type":"notice-action","id":3,"action":"trust-now"}"#),
+        Some(ChromeMessage::NoticeAction { id: 3, action: NoticeAction::TrustNow })
+    );
+    assert_eq!(
+        parse(r#"{"type":"notice-action","id":1,"action":"settings"}"#),
+        Some(ChromeMessage::NoticeAction { id: 1, action: NoticeAction::Settings })
+    );
+    assert_eq!(parse(r#"{"type":"notice-close","id":2}"#), Some(ChromeMessage::NoticeClose { id: 2 }));
+    assert_eq!(parse(r#"{"type":"notice-step","by":1}"#), Some(ChromeMessage::NoticeStep { by: 1 }));
+    assert_eq!(parse(r#"{"type":"notice-step","by":-1}"#), Some(ChromeMessage::NoticeStep { by: -1 }));
+    for raw in [
+        r#"{"type":"notice-action","id":1}"#,
+        r#"{"type":"notice-action","action":"trust-now"}"#,
+        r#"{"type":"notice-action","id":1,"action":"trust"}"#,
+        r#"{"type":"notice-action","id":1,"action":"TrustNow"}"#,
+        r#"{"type":"notice-action","id":1,"action":"toggle-trust"}"#,
+        r#"{"type":"notice-action","id":1,"action":"close"}"#,
+        r#"{"type":"notice-action","id":"1","action":"settings"}"#,
+        r#"{"type":"notice-action","id":-1,"action":"settings"}"#,
+        r#"{"type":"notice-action","id":1.5,"action":"settings"}"#,
+        r#"{"type":"notice-action","id":1,"action":"settings","text":"x"}"#,
+        r#"{"type":"notice-close"}"#,
+        r#"{"type":"notice-close","id":"1"}"#,
+        r#"{"type":"notice-close","id":1,"action":"settings"}"#,
+        r#"{"type":"notice-step"}"#,
+        r#"{"type":"notice-step","by":0}"#,
+        r#"{"type":"notice-step","by":2}"#,
+        r#"{"type":"notice-step","by":-2}"#,
+        r#"{"type":"notice-step","by":1,"id":1}"#,
+    ] {
+        assert_eq!(parse(raw), None, "malformed: {raw}");
+    }
+    assert_eq!(parse_pane(r#"{"type":"notice-action","id":1,"action":"trust-now"}"#), None, "the bar's alone");
+}
+```
+
 ### The menu pane
 
 The pane's messages are the navigator's operations (D37, D40, D41, D43,
@@ -6488,6 +6536,165 @@ fn the_bar_is_sent_a_state_only_when_it_changed_or_has_a_notice() {
     assert!(ui.bar(BarPage::default(), false, "n").is_some(), "the same notice again");
     ui.rows.set_pane(true);
     assert!(ui.bar(BarPage::default(), false, "").is_some_and(|s| s.pane_open), "changed");
+}
+```
+
+### The notices with buttons
+
+The pager's state (the Human, 2026-12-01): notices are kept in the order
+they were found, newest last; a new one leaves the one shown shown; ‹
+and › step round and decide nothing; pressing a button or closing the
+notice shown removes it, the next one shows (the first after the last),
+and the count drops. A single notice has nothing to step to. This fails
+if anything advances by itself, a step removes a notice, or a removal
+shows anything but the next.
+
+```rust
+#[test]
+fn the_pager_adds_steps_and_removes_in_order() {
+    let mut n = Notices::default();
+    assert_eq!((n.count(), n.shown(), n.state()), (0, None, None), "none");
+    assert!(!n.step(1), "nothing to step");
+    let a = n.add(NoticeKind::TrustAtLaunch);
+    assert!(!n.step(1) && !n.step(-1), "one notice: no pager");
+    assert_eq!(n.state().map(|s| (s.at, s.of)), Some((1, 1)));
+    let b = n.add(NoticeKind::TrustAtLaunch);
+    let c = n.add(NoticeKind::TrustAtLaunch);
+    assert!(a < b && b < c, "ids grow");
+    assert_eq!((n.count(), n.shown().map(|s| s.0)), (3, Some(a)), "a new notice goes last; the shown stays");
+    assert!(n.step(1));
+    assert_eq!(n.state().map(|s| (s.id, s.at, s.of)), Some((b, 2, 3)));
+    assert!(n.step(1) && n.step(1), "round from the last to the first");
+    assert_eq!(n.shown().map(|s| s.0), Some(a));
+    assert!(n.step(-1), "‹ from the first is the last");
+    assert_eq!(n.shown().map(|s| s.0), Some(c));
+    assert_eq!(n.count(), 3, "stepping decides nothing");
+    assert!(n.close(c), "the ✕ of the shown one");
+    assert_eq!((n.count(), n.shown().map(|s| s.0)), (2, Some(a)), "after the last, the first shows");
+    assert_eq!(n.act(a, NoticeAction::TrustNow), Some(NoticeAction::TrustNow));
+    assert_eq!((n.count(), n.shown().map(|s| s.0)), (1, Some(b)), "the next one shows");
+    assert_eq!(n.state().map(|s| (s.at, s.of)), Some((1, 1)), "one left: no pager");
+    let d = n.add(NoticeKind::TrustAtLaunch);
+    assert_eq!(n.shown().map(|s| s.0), Some(b));
+    assert!(n.step(1) && n.close(d));
+    assert_eq!(n.shown().map(|s| s.0), Some(b));
+    assert_eq!(n.act(b, NoticeAction::Settings), Some(NoticeAction::Settings));
+    assert_eq!((n.count(), n.state()), (0, None), "none left");
+}
+```
+
+Rust acts only on the notice the bar shows, and only with an action its
+kind has: an id already gone, one never given, one the pager has
+stepped away from, or an action the kind hasn't, does nothing and
+removes nothing. An id is never reused, so a stale message can't name a
+newer notice. This fails if a stale or wrong message acts.
+
+```rust
+#[test]
+fn an_action_for_a_notice_not_showing_is_refused() {
+    let mut n = Notices::default();
+    assert_eq!(n.act(1, NoticeAction::TrustNow), None, "no notice at all");
+    assert!(!n.close(1));
+    let a = n.add(NoticeKind::TrustAtLaunch);
+    let b = n.add(NoticeKind::TrustAtLaunch);
+    assert_eq!(n.act(b, NoticeAction::TrustNow), None, "held, but not the one shown");
+    assert!(!n.close(b));
+    assert_eq!(n.act(b + 1, NoticeAction::Settings), None, "never given");
+    assert_eq!(n.count(), 2, "nothing removed");
+    assert_eq!(n.act(a, NoticeAction::TrustNow), Some(NoticeAction::TrustNow));
+    assert_eq!(n.act(a, NoticeAction::TrustNow), None, "already gone");
+    assert!(!n.close(a), "already gone");
+    let c = n.add(NoticeKind::TrustAtLaunch);
+    assert!(c > b, "a new notice has a new id");
+    assert_eq!(n.act(a, NoticeAction::Settings), None, "an old id names nothing new");
+    assert!(n.step(1));
+    assert_eq!(n.act(b, NoticeAction::Settings), None, "stepped away from");
+    assert_eq!(n.count(), 2);
+    assert!(n.close(c));
+    assert_eq!(n.count(), 1);
+}
+```
+
+The one kind, its text and its buttons, as the Human gave them; the
+bar's state carries them, with the id, and its place for the pager.
+Only a new notice opens the panel, once.
+
+```rust
+#[test]
+fn the_trust_at_launch_notice_reads_as_ruled() {
+    let k = NoticeKind::TrustAtLaunch;
+    assert_eq!(k.text(), "Your trust-at-launch setting couldn't be read, so Mako started untrusted.");
+    assert_eq!(k.actions(), &[NoticeAction::TrustNow, NoticeAction::Settings]);
+    assert_eq!((NoticeAction::TrustNow.label(), NoticeAction::Settings.label()), ("Trust now", "Settings"));
+    let mut ui = Ui::new(Navigator::new(), String::new());
+    assert!(!ui.notices.take_fresh());
+    let id = ui.notices.add(k);
+    assert!(ui.notices.take_fresh() && !ui.notices.take_fresh(), "once");
+    let state = ui.bar(BarPage::default(), false, "").expect("the bar's first state");
+    let json = serde_json::to_value(&state).unwrap();
+    assert_eq!(
+        json["held"],
+        serde_json::json!({
+            "id": id,
+            "text": k.text(),
+            "buttons": [{ "action": "trust-now", "label": "Trust now" }, { "action": "settings", "label": "Settings" }],
+            "at": 1,
+            "of": 1,
+        })
+    );
+    assert!(ui.notices.close(id));
+    let state = ui.bar(BarPage::default(), false, "").expect("a changed state is sent");
+    assert_eq!(state.held, None);
+}
+```
+
+At launch can't be read (the Human, 2026-12-01): a bad value, or a file
+that can't be read at all, is `launch_unread`, and is not in the pane's
+notice; a file with only that problem gives no pane notice, and is still
+set aside at the first change. No file (a first launch), a file without
+the key and a good value are all read. This fails if a bad value were
+taken for as-quit unreported, or the pane were given the trust-at-launch
+problem.
+
+```rust
+#[test]
+fn an_unread_trust_at_launch_is_told_apart() {
+    for text in ["version = 1\n", "version = 1\ntrust-at-launch = \"as-quit\"\n", "version = 1\ntrust-at-launch = \"always-untrusted\"\n"] {
+        let r = Settings::read(text, false);
+        assert!(!r.launch_unread && r.launch.is_none() && r.problems.is_empty(), "{text}: {r:?}");
+    }
+    let r = Settings::read("version = 1\nzoom = 7\ntrust-at-launch = \"always\"\n", false);
+    assert!(r.launch_unread, "{r:?}");
+    assert_eq!(r.problems.len(), 1, "the zoom's only: {r:?}");
+    assert!(r.problems[0].starts_with("zoom ("), "{r:?}");
+    assert!(r.launch.as_deref().is_some_and(|l| l.starts_with("trust-at-launch (")), "{r:?}");
+    for whole in ["not toml [", "zoom = 1.5\n", "version = 9\n"] {
+        let r = Settings::read(whole, false);
+        assert!(r.launch_unread && r.launch.is_none() && r.problems.len() == 1, "{whole}: {r:?}");
+    }
+
+    let dir = settings_folder("launch-unread");
+    let (file, _, notice) = SettingsFile::read(&dir, false);
+    assert!(!file.launch_unread() && notice.is_none(), "no file: a first launch");
+    std::fs::write(dir.join(SETTINGS_FILE), "version = 1\ntrust-at-launch = 3\n").unwrap();
+    let (mut file, s, notice) = SettingsFile::read(&dir, false);
+    assert!(file.launch_unread(), "a bad value");
+    assert_eq!(notice, None, "the bar's notice, not the pane's");
+    assert_eq!(s.trust_at_launch, TrustAtLaunch::AsQuit, "the setting itself at its default");
+    let changed = Settings { zoom: 1.5, ..s };
+    assert!(matches!(file.save(&changed), Saved::Written));
+    let kept = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).any(|e| {
+        e.file_name().to_string_lossy().starts_with("settings.toml.damaged-")
+    });
+    assert!(kept, "the file with the bad value is set aside at the first change");
+    std::fs::write(dir.join(SETTINGS_FILE), "version = 1\nzoom = 7\ntrust-at-launch = \"x\"\n").unwrap();
+    let (file, _, notice) = SettingsFile::read(&dir, false);
+    let notice = notice.expect("the zoom's notice");
+    assert!(file.launch_unread() && notice.contains("zoom") && !notice.contains("trust-at-launch"), "{notice}");
+    std::fs::write(dir.join(SETTINGS_FILE), "not toml [").unwrap();
+    let (file, _, notice) = SettingsFile::read(&dir, false);
+    assert!(file.launch_unread() && notice.is_some(), "a file not read at all: both");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 ```
 

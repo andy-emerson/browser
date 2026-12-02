@@ -30313,6 +30313,334 @@ def scenario_trust_at_launch():
     check(f"{label}: ... and nothing is loaded", nothing_loaded(forced), forced)
 
 
+# ------------------------------------------------- notices with buttons
+
+NOTICE_TAL = "Your trust-at-launch setting couldn't be read, so Mako started untrusted."
+NOTICE_PARTS = ["section#notice-panel", "p#notice-text", "button#notice", "div#notice-pager", "span#notice-count",
+                "button#notice-prev", "button#notice-next", "button#notice-act-0", "button#notice-act-1",
+                "button#notice-close"]
+
+
+def write_unread_launch(data, settings):
+    """A data folder whose navigator kept the switch trusted at quit (an
+    empty version-5 file, `trusted = true`) and whose settings.toml is
+    `settings`, text as given."""
+    data.mkdir(parents=True, exist_ok=True)
+    (data / "navigator.toml").write_text("version = 5\ntrusted = true\n")
+    if settings is not None:
+        (data / "settings.toml").write_text(settings)
+
+
+def notice_parts(st, label):
+    """The notice panel's parts in a fresh bar-rects answer `label`:
+    {name: raw item}, or {} with a failed wait."""
+    t = st.send("bar-rects", label)
+    e = logged(lambda e: e["event"] == "bar-rects" and e["detail"]["label"] == label, f"the bar's elements ({label})",
+               after=t)
+    if not e:
+        return {}
+    return {i.get("mako"): i for i in e["detail"]["items"] if isinstance(i, dict) and i.get("mako") in NOTICE_PARTS}
+
+
+def click_part(wid, parts, name):
+    """A real click on the bar's element `name` (from notice_parts), the
+    pointer moved off after. Returns the click's time, or None if it isn't
+    visible."""
+    item = parts.get(name) or {}
+    r = item.get("rect")
+    if not (item.get("visible") is True and isinstance(r, list)):
+        return None
+    bar = last_bar_rect(events(CURRENT.get("log")))
+    t = time.time()
+    xdo("mousemove", "--window", wid, str(int(bar[0] + r[0] + r[2] / 2)), str(int(bar[1] + r[1] + r[3] / 2)), "click", "1")
+    xdo("mousemove", "--window", wid, "600", "500")
+    return t
+
+
+def held_shown(after, what, want):
+    """Waits for an `address` event at or after `after` whose `held` is
+    `want(held)`, and for the bar's page to have run it; returns it."""
+    sent = logged(lambda e: e["event"] == "address" and want(e["detail"].get("held")), what, after=after)
+    return sent if sent and bar_ran(sent) else None
+
+
+def notice_launch(st, seen):
+    """Waits for the launch with the trust-at-launch notice: the bar ready,
+    its first state, the panel opened for the notice. Records them in
+    `seen`; returns the window, or None."""
+    wid = window_id()
+    if not (wid and bar_ready()):
+        return None
+    seen["address"] = logged(lambda e: e["event"] == "address", "the bar's first state")
+    seen["unread"] = logged(lambda e: e["event"] == "trust-at-launch-unread", "the unread setting logged")
+    seen["panel"] = logged(is_event("notice-panel", open=True), "the notice panel to open for the notice")
+    seen["held"] = seen["panel"] and held_shown(0, "the held notice shown", lambda h: bool(h))
+    return wid if seen["held"] else None
+
+
+def check_notice_shown(label, parts, of=1):
+    panel = parts.get("section#notice-panel") or {}
+    text = (parts.get("p#notice-text") or {}).get("text")
+    a0, a1 = parts.get("button#notice-act-0") or {}, parts.get("button#notice-act-1") or {}
+    x = parts.get("button#notice-close") or {}
+    icon = parts.get("button#notice") or {}
+    check(f"{label}: the panel shows the notice's text, then Trust now and Settings, then ✕ (Close notice)",
+          panel.get("visible") is True and text == NOTICE_TAL
+          and a0.get("visible") is True and a0.get("text") == "Trust now"
+          and a1.get("visible") is True and a1.get("text") == "Settings"
+          and x.get("visible") is True and x.get("label") == "Close notice"
+          and a0["rect"][0] < a1["rect"][0] < x["rect"][0],
+          {k: (v.get("visible"), v.get("text"), v.get("label"), v.get("rect")) for k, v in parts.items()})
+    check(f"{label}: the buttons are the bar's own (button elements), not disabled, the icon lit",
+          all(p.get("tag") == "button" and p.get("disabled") is False for p in (a0, a1, x))
+          and icon.get("disabled") is False and icon.get("label") == f"Notice: {NOTICE_TAL}", icon)
+    pager = parts.get("div#notice-pager") or {}
+    if of == 1:
+        check(f"{label}: a single notice shows no pager", pager.get("visible") is False, pager)
+
+
+def scenario_notice_trust_now():
+    """The Human's rulings of 2026-12-01: a trust-at-launch value that
+    can't be read launches untrusted, never as at quit, with a notice with
+    buttons in the bar's notice panel, which opens for it. The navigator
+    kept the switch trusted at quit; settings.toml says
+    `trust-at-launch = "sometimes"`.
+
+    1. The bar says untrusted; `trust-at-launch-unread` is logged; the pane
+       gets no notice for it.
+    2. The panel shows the notice's text, Trust now, Settings and ✕, with
+       no pager.
+    3. A click elsewhere (the address field, the click that takes a
+       text-only notice away) leaves it: the icon lit, the panel open, the
+       text and buttons there. Escape closes the field.
+    4. A real click on Trust now flips the switch to trusted, as the shield
+       does; the notice goes, the panel closes, the icon is greyed.
+
+    Fails before the rulings: the launch is trusted (as at quit) and the
+    bad value is only in the pane's notice."""
+    reset_server_log()
+    label = "notice trust now"
+    data = WORK / f"notice-trust-now-{time.time_ns()}"
+    write_unread_launch(data, 'version = 1\ntrust-at-launch = "sometimes"\n')
+    seen = {}
+
+    def drive(st):
+        wid = notice_launch(st, seen)
+        if not wid:
+            return
+        seen["shown"] = notice_parts(st, "tn shown")
+        screenshot("notice-trust-now")
+        t = seen["field"] = time.time()
+        click_field(wid)
+        watch_on(t, 0.5)  # the subject: the click must not take the notice away
+        seen["after-click"] = notice_parts(st, "tn after click")
+        xdo("key", "Escape")
+        seen["after-click-t"] = time.time()
+        t = click_part(wid, seen["after-click"], "button#notice-act-0")
+        if t is None:
+            return
+        seen["t"] = t
+        seen["action"] = logged(is_event("notice-action", action="trust-now"), "Trust now acted on", after=t)
+        seen["flip"] = flipped(True, t, "Trust now to trust")
+        seen["closed"] = logged(is_event("notice-panel", open=False), "the panel to close", after=t)
+        seen["gone"] = held_shown(t, "the notice gone", lambda h: h is None)
+        seen["after"] = notice_parts(st, "tn after")
+
+    steps_run(None, drive, data_dir=data)
+    ev = events(CURRENT["log"])
+    addr = (seen.get("address") or {}).get("detail") or {}
+    check(f"{label}: a bad trust-at-launch launches untrusted, though the switch was trusted at quit",
+          addr.get("trust") == "untrusted" and bool(seen.get("unread")), (addr, seen.get("unread")))
+    panes = [e["detail"].get("notice") for e in ev if e["event"] == "pane"]
+    check(f"{label}: the pane gets no notice for it", bool(panes) and all(n == "" for n in panes), panes)
+    check(f"{label}: the bar's notice panel opens for it, holding one notice",
+          bool(seen.get("panel")) and (seen.get("held") or {}).get("detail", {}).get("held", {}).get("of") == 1,
+          seen.get("held") and seen["held"]["detail"])
+    check_notice_shown(f"{label}: launch", seen.get("shown") or {})
+    after = seen.get("after-click") or {}
+    check(f"{label}: the notice survives a click elsewhere (the address field)",
+          bool(seen.get("field")) and (after.get("p#notice-text") or {}).get("text") == NOTICE_TAL
+          and (after.get("section#notice-panel") or {}).get("visible") is True
+          and (after.get("button#notice-act-0") or {}).get("visible") is True
+          and (after.get("button#notice") or {}).get("disabled") is False,
+          {k: (v.get("visible"), v.get("text")) for k, v in after.items()})
+    t0 = seen.get("field") or 0
+    gone_early = [e for e in ev if t0 and t0 <= e["t"] < (seen.get("t") or float("inf"))
+                  and ((e["event"] == "address" and e["detail"].get("held") is None) or e["event"] == "notice-closed")]
+    check(f"{label}: ... and Rust still holds it until Trust now", bool(seen.get("t")) and gone_early == [], gone_early)
+    check(f"{label}: Trust now flips the switch to trusted, as the shield does",
+          bool(seen.get("action")) and bool(seen.get("flip")), (seen.get("action"), seen.get("flip")))
+    a = seen.get("after") or {}
+    check(f"{label}: the notice then goes: the panel closes and the icon is greyed",
+          bool(seen.get("closed")) and bool(seen.get("gone")) and (a.get("section#notice-panel") or {}).get("visible") is False
+          and (a.get("button#notice") or {}).get("disabled") is True, {k: (v.get("visible"), v.get("disabled")) for k, v in a.items()})
+
+
+def scenario_notice_settings():
+    """As notice-trust-now, with Settings: a real click on it opens the
+    Settings window, and the notice goes; the switch stays untrusted."""
+    reset_server_log()
+    label = "notice settings"
+    data = WORK / f"notice-settings-{time.time_ns()}"
+    write_unread_launch(data, 'version = 1\ntrust-at-launch = 3\n')
+    seen = {}
+
+    def drive(st):
+        wid = notice_launch(st, seen)
+        if not wid:
+            return
+        seen["shown"] = notice_parts(st, "ns shown")
+        t = click_part(wid, seen["shown"], "button#notice-act-1")
+        if t is None:
+            return
+        seen["t"] = t
+        seen["action"] = logged(is_event("notice-action", action="settings"), "Settings acted on", after=t)
+        seen["window"] = logged(is_event("settings-window", open=True), "the Settings window to open", after=t)
+        seen["gone"] = held_shown(t, "the notice gone", lambda h: h is None)
+        watch_on(t, 0.5)  # the subject: no flip follows
+
+    steps_run(None, drive, data_dir=data)
+    ev = events(CURRENT["log"])
+    addr = (seen.get("address") or {}).get("detail") or {}
+    check(f"{label}: launched untrusted with the notice", addr.get("trust") == "untrusted" and bool(seen.get("held")), addr)
+    check_notice_shown(label, seen.get("shown") or {})
+    check(f"{label}: Settings opens the Settings window, and the notice goes",
+          bool(seen.get("action")) and bool(seen.get("window")) and bool(seen.get("gone")),
+          (seen.get("action"), seen.get("window"), seen.get("gone")))
+    flips = [e for e in ev if e["event"] == "trust-changed"]
+    check(f"{label}: ... and the switch stays untrusted", bool(seen.get("t")) and flips == [], flips)
+
+
+def scenario_notice_pager():
+    """Two notices (the test hooks' second, MAKO_TEST_EXTRA_NOTICE, beside
+    the trust-at-launch one): the pager reads "1 of 2"; › and ‹ step
+    without deciding (no action, no flip, no Settings, still two);
+    ‹ and › and the buttons are reached with Tab, in order, and read as
+    "Previous notice" and "Next notice, 1 of 2"; the ✕ closes the one
+    shown, leaving one, with no pager. A screenshot of the pager is taken
+    (notice-pager.png)."""
+    reset_server_log()
+    label = "notice pager"
+    data = WORK / f"notice-pager-{time.time_ns()}"
+    write_unread_launch(data, 'version = 1\ntrust-at-launch = "sometimes"\n')
+    seen = {}
+
+    def drive(st):
+        wid = notice_launch(st, seen)
+        if not wid:
+            return
+        first = seen["held"]["detail"]["held"]
+        seen["two"] = notice_parts(st, "np two")
+        # For the eye only, no check: the window is painted some time after
+        # the bar's page has laid it out (an earlier shot came out blank).
+        watch_on(time.time(), 1.0)
+        screenshot("notice-pager")
+        t = seen["t0"] = click_part(wid, seen["two"], "button#notice-next")
+        seen["next"] = t and held_shown(t, "› to step to 2 of 2",
+                                        lambda h: bool(h) and h["at"] == 2 and h["of"] == 2 and h["id"] != first["id"])
+        if not seen["next"]:
+            return
+        seen["at2"] = notice_parts(st, "np at 2")
+        t = click_part(wid, seen["at2"], "button#notice-prev")
+        seen["prev"] = t and held_shown(t, "‹ to step back to 1 of 2",
+                                        lambda h: bool(h) and h["at"] == 1 and h["of"] == 2 and h["id"] == first["id"])
+        if not seen["prev"]:
+            return
+        # Tab from ‹ (focused by its click) through the pager and the buttons.
+        seen["focus"] = []
+        for n in range(4):
+            xdo("key", "Tab")
+            parts = notice_parts(st, f"np tab {n}")
+            seen["focus"].append(next((k for k, v in parts.items() if v.get("focused")), None))
+        seen["at1"] = notice_parts(st, "np at 1")
+        seen["t1"] = time.time()
+        t = click_part(wid, seen["at1"], "button#notice-close")
+        seen["closed"] = t and logged(lambda e: e["event"] == "notice-closed" and e["detail"]["id"] == first["id"],
+                                      "the ✕ to close the first", after=t)
+        seen["one"] = t and held_shown(t, "one notice left", lambda h: bool(h) and h["of"] == 1)
+        seen["left"] = notice_parts(st, "np one left")
+
+    steps_run(None, drive, data_dir=data, extra={"MAKO_TEST_EXTRA_NOTICE": "1"})
+    ev = events(CURRENT["log"])
+    two = seen.get("two") or {}
+    count = (two.get("span#notice-count") or {})
+    nxt, prv = two.get("button#notice-next") or {}, two.get("button#notice-prev") or {}
+    check(f"{label}: two notices: the pager reads 1 of 2, with ‹ Previous notice and › Next notice, 1 of 2",
+          (two.get("div#notice-pager") or {}).get("visible") is True and count.get("text") == "1 of 2"
+          and prv.get("label") == "Previous notice" and nxt.get("label") == "Next notice, 1 of 2"
+          and prv.get("visible") is True and nxt.get("visible") is True,
+          (count, prv.get("label"), nxt.get("label")))
+    check_notice_shown(label, two, of=2)
+    at2 = seen.get("at2") or {}
+    check(f"{label}: › steps to 2 of 2 (the next notice), and ‹ back to 1 of 2",
+          bool(seen.get("next")) and (at2.get("span#notice-count") or {}).get("text") == "2 of 2"
+          and (at2.get("button#notice-next") or {}).get("label") == "Next notice, 2 of 2" and bool(seen.get("prev")),
+          ((at2.get("span#notice-count") or {}).get("text"), seen.get("next") and seen["next"]["detail"]["held"]))
+    t0, t1 = seen.get("t0") or 0, seen.get("t1") or 0
+    decided = [e["event"] for e in ev if t0 and t1 and t0 <= e["t"] < t1 and e["event"] in
+               ("notice-action", "notice-closed", "trust-changed", "settings-window", "notice-refused")]
+    steps = [e["detail"]["message"] for e in ev if t0 and t1 and t0 <= e["t"] < t1 and e["event"] == "chrome-message"]
+    check(f"{label}: stepping decides nothing (no action, no close, no flip, no Settings)",
+          bool(t1) and decided == [] and steps[:2] == ["NoticeStep { by: 1 }", "NoticeStep { by: -1 }"], (decided, steps))
+    check(f"{label}: Tab from ‹ reaches ›, Trust now, Settings and ✕ in order",
+          seen.get("focus") == ["button#notice-next", "button#notice-act-0", "button#notice-act-1", "button#notice-close"],
+          seen.get("focus"))
+    left = seen.get("left") or {}
+    check(f"{label}: the ✕ closes the notice shown, leaving one, with no pager",
+          bool(seen.get("closed")) and bool(seen.get("one"))
+          and (left.get("div#notice-pager") or {}).get("visible") is False
+          and (left.get("p#notice-text") or {}).get("text") == NOTICE_TAL
+          and (left.get("button#notice-act-0") or {}).get("visible") is True,
+          {k: (v.get("visible"), v.get("text")) for k, v in left.items()})
+
+
+def scenario_notice_launch_reads():
+    """What reading At launch gives at launch (the Human, 2026-12-01).
+
+    1. A first launch, no data at all: untrusted, no notice (none logged
+       unread, the bar holds none, the panel never opens).
+    2. settings.toml not TOML, the switch kept trusted at quit: untrusted,
+       with the notice, and the pane's notice still says the file couldn't
+       be read (the other settings' problem)."""
+    reset_server_log()
+    label = "notice launch reads"
+    first = {}
+    data = WORK / f"notice-first-{time.time_ns()}"
+
+    def run1(st):
+        if not bar_ready():
+            return
+        first["address"] = logged(lambda e: e["event"] == "address", "the bar's first state")
+        watch_on(time.time(), 0.5)  # the subject: no notice comes
+
+    steps_run(None, run1, data_dir=data)
+    ev = events(CURRENT["log"])
+    addr = (first.get("address") or {}).get("detail") or {}
+    held = [e["detail"].get("held") for e in ev if e["event"] == "address"]
+    noise = [e["event"] for e in ev if e["event"] in ("trust-at-launch-unread", "notice-panel")]
+    check(f"{label}: a first launch with no setting is untrusted and shows no notice",
+          addr.get("trust") == "untrusted" and bool(held) and all(h is None for h in held) and noise == [],
+          (addr, held, noise))
+
+    bad = {}
+    data = WORK / f"notice-not-toml-{time.time_ns()}"
+    write_unread_launch(data, "this isn't [ toml\n")
+
+    def run2(st):
+        notice_launch(st, bad)
+        bad["parts"] = notice_parts(st, "lr not toml")
+
+    steps_run(None, run2, data_dir=data)
+    ev = events(CURRENT["log"])
+    addr = (bad.get("address") or {}).get("detail") or {}
+    panes = [e["detail"].get("notice") for e in ev if e["event"] == "pane"]
+    check(f"{label}: settings.toml unreadable launches untrusted, though trusted at quit, with the notice",
+          addr.get("trust") == "untrusted" and bool(bad.get("held"))
+          and ((bad.get("parts") or {}).get("p#notice-text") or {}).get("text") == NOTICE_TAL, (addr, bad.get("held")))
+    check(f"{label}: ... and the pane still says the file couldn't be read",
+          any("Some settings couldn't be read" in (n or "") and "trust-at-launch" not in (n or "") for n in panes), panes)
+
+
 def scenario_trust_fixed_history():
     """M6 T28: the history's setting overrides the switch.
 
@@ -32945,6 +33273,10 @@ SCENARIOS = {
     "settings-lists": scenario_settings_lists,
     "trust-settings": scenario_trust_settings,
     "trust-at-launch": scenario_trust_at_launch,
+    "notice-trust-now": scenario_notice_trust_now,
+    "notice-settings": scenario_notice_settings,
+    "notice-pager": scenario_notice_pager,
+    "notice-launch-reads": scenario_notice_launch_reads,
     "appearance": scenario_appearance,
     "trust-fixed-history": scenario_trust_fixed_history,
     "trust-fixed-site-data": scenario_trust_fixed_site_data,

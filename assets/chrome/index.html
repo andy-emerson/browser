@@ -76,6 +76,20 @@ button:focus-visible, #downloads.keyboard:focus, #menu.keyboard:focus { outline:
    kept out of sight; the icon and its panel are what is seen. */
 #notice-live { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 #notice-text { margin: 0; font-size: 13px; line-height: 1.4; user-select: text; overflow-wrap: anywhere; }
+/* A notice with buttons (ui.md, "The notices with buttons"): its text,
+   then a row of the pager (several notices only), its buttons and its ✕.
+   The buttons are the bar's own, as text: our greys, our focus ring. */
+#notice-panel .box:has(#notice-controls:not([hidden])) { max-width: 560px; }
+#notice-body { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+#notice-controls { display: flex; align-items: center; gap: 6px; }
+#notice-controls button { width: auto; height: 26px; border-radius: 6px; font: inherit; font-size: 13px; }
+#notice-controls .act { padding: 0 10px; border: 1px solid var(--field-line); background: var(--field); color: var(--text); }
+#notice-controls .act:hover { background: var(--hover); }
+#notice-controls .icon { width: 26px; padding: 0; }
+#notice-controls svg { width: 14px; height: 14px; margin: 0; }
+#notice-count { font-size: 12px; color: var(--notice-text); min-width: 3.5em; text-align: center; }
+#notice-pager { display: flex; align-items: center; gap: 2px; margin-right: auto; }
+#notice-close { margin-left: auto; }
 svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .field { position: relative; flex: 1; min-width: 0; height: 32px; margin: 0 4px; }
 #display, #input { position: absolute; inset: 0; width: 100%; height: 100%; border: 1px solid var(--field-line);
@@ -184,7 +198,28 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 <section id="notice-panel" aria-label="Notice" hidden>
   <div class="box">
     <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5v.01"/></svg>
-    <p id="notice-text" data-mako-text></p>
+    <div id="notice-body">
+      <p id="notice-text" data-mako-text></p>
+      <!-- A notice with buttons only: the pager, while more than one is
+           held, then its buttons (at most two), then its ✕, in the order
+           the keyboard reaches them. -->
+      <div id="notice-controls" hidden>
+        <div id="notice-pager" hidden>
+          <button id="notice-prev" class="icon" type="button" aria-label="Previous notice" title="Previous notice">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>
+          </button>
+          <span id="notice-count" aria-hidden="true" data-mako-text></span>
+          <button id="notice-next" class="icon" type="button" aria-label="Next notice" title="Next notice">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18l6-6-6-6"/></svg>
+          </button>
+        </div>
+        <button id="notice-act-0" class="act" type="button" hidden data-mako-text></button>
+        <button id="notice-act-1" class="act" type="button" hidden data-mako-text></button>
+        <button id="notice-close" class="icon" type="button" aria-label="Close notice" title="Close notice">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </div>
+    </div>
   </div>
 </section>
 <script>
@@ -195,7 +230,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   const display = $("display"), input = $("input"), notice = $("notice"), panel = $("notice-panel");
   const [before, domain, after] = display.children;
   let state = { url: "", before: "", domain: "", after: "", loading: false, canGoBack: false, canGoForward: false,
-    notice: "", paneOpen: false, terminal: false, folder: "", emptyPage: false, nothingShown: false, trusted: false,
+    notice: "", held: null, paneOpen: false, terminal: false, folder: "", emptyPage: false, nothingShown: false, trusted: false,
     // The shield's words before Rust's first state: the button's label
     // (ui.md, shield_label: untrusted, nothing fixed). `render` copies it
     // to the tooltip.
@@ -468,6 +503,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
       state = next;
       render();
       if (state.notice) setNotice(state.notice);
+      else showNotice();
       // An empty new page, the launcher (D118), asks for an address. Once
       // it has gone (the user chose Terminal there) the field it opened
       // closes, unless the user is typing in it.
@@ -493,19 +529,79 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     asked = open;
     send({ type: "notice-panel", open });
   }
+  // Two kinds of notice share the icon and its panel. A text-only one
+  // (`transient`) is shown while it lasts, and goes at the next click or
+  // key (below). A notice with buttons (`state.held`, ui.md "The notices
+  // with buttons") is Rust's: it stays until one of its buttons or its ✕
+  // is pressed, and shows whenever no text-only notice does. Its id and
+  // a button's action name are all this page sends back; Rust checks
+  // both. Every text here is set as text.
+  let transient = "";
+  let announced = 0;
   function setNotice(text) {
+    transient = text;
+    if (text) $("notice-live").textContent = text;
+    showNotice();
+  }
+  function showNotice() {
+    const held = transient ? null : state.held;
+    const text = transient || (held ? held.text : "");
     $("notice-text").textContent = text;
-    $("notice-live").textContent = text;
+    // Read out as it comes: a text-only notice each time it is given
+    // (`setNotice`), a notice with buttons once, the first time it shows.
+    if (held && held.id !== announced) {
+      announced = held.id;
+      $("notice-live").textContent = held.text;
+    } else if (!text) $("notice-live").textContent = "";
+    $("notice-controls").hidden = !held;
+    if (held) {
+      const many = held.of > 1;
+      $("notice-pager").hidden = !many;
+      $("notice-count").textContent = many ? `${held.at} of ${held.of}` : "";
+      const next = many ? `Next notice, ${held.at} of ${held.of}` : "Next notice";
+      $("notice-next").setAttribute("aria-label", next);
+      $("notice-next").title = next;
+      for (let i = 0; i < 2; i++) {
+        const b = $("notice-act-" + i), button = held.buttons[i];
+        b.hidden = !button;
+        b.textContent = button ? button.label : "";
+        b.dataset.action = button ? button.action : "";
+      }
+    }
     notice.disabled = !text;
     const label = text ? `Notice: ${text}` : "No notice";
     notice.setAttribute("aria-label", label);
     notice.title = label;
     if (!text) askPanel(false);
   }
+  // The pressed control acts on the notice shown, by its id; if the
+  // keyboard was on a control that goes with it, it moves to the icon.
+  const heldId = () => (!transient && state.held ? state.held.id : null);
+  const keepFocus = () => {
+    const el = document.activeElement;
+    if (!panel.contains(el) || el.offsetParent !== null) return;
+    if (!notice.disabled) notice.focus();
+    else el.blur();
+  };
+  for (const i of [0, 1]) {
+    $("notice-act-" + i).addEventListener("click", (e) => {
+      const id = heldId(), action = e.currentTarget.dataset.action;
+      if (id !== null && action) send({ type: "notice-action", id, action });
+    });
+  }
+  $("notice-close").addEventListener("click", () => {
+    const id = heldId();
+    if (id !== null) send({ type: "notice-close", id });
+  });
+  $("notice-prev").addEventListener("click", () => send({ type: "notice-step", by: -1 }));
+  $("notice-next").addEventListener("click", () => send({ type: "notice-step", by: 1 }));
+  new MutationObserver(keepFocus).observe(panel, { attributes: true, subtree: true, attributeFilter: ["hidden"] });
   notice.addEventListener("click", () => { if (!notice.disabled) askPanel(!asked); });
   notice.addEventListener("keydown", (e) => { if (e.key === "Escape") askPanel(false); });
 
-  // A notice stays until the user's next action in this view: a click or a
+  // A text-only notice stays until the user's next action in this view
+  // (a notice with buttons stays through it: it goes only by its own
+  // buttons or ✕, and shows again once a text-only one goes): a click or a
   // key, which covers typing, dismissing with Escape and every navigation
   // started here (Enter, back, forward, reload). No timer hides it. Listened
   // for in the capture phase, before the action itself runs, so a notice the

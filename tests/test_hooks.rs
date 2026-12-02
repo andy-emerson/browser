@@ -189,6 +189,7 @@ const HOOKS: &[&str] = &[
     "MAKO_TEST_LOAD_FAIL_ON",
     // M5 part 2 T9b: the folder chooser's answers (main.md, "The settings").
     "MAKO_TEST_FOLDER_CHOICE",
+    "MAKO_TEST_EXTRA_NOTICE",
     // The pane's drag step and its script (main.md, `pane_drag`).
     "pane-drag",
 ];

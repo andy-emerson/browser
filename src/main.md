@@ -656,7 +656,16 @@ writes nothing of it. The
 trust switch starts as the settings say (D227): untrusted when At launch
 is Always untrusted, and otherwise as the navigator's file kept it
 (`trusted`, left out while off, so a file from before it and a first
-launch start untrusted). Nothing loads either way (D201).
+launch start untrusted). When At launch itself couldn't be read (a bad
+value, or `settings.toml` unreadable: `ui::SettingsFile::launch_unread`),
+it starts untrusted, never as at quit (the Human, 2026-12-01), and the
+bar is given the notice with buttons that says so
+(`ui::NoticeKind::TrustAtLaunch`, logged as `trust-at-launch-unread`),
+which the bar's notice panel opens on when the bar is ready ("Messages
+from the bar"); the pane's notice leaves it out. A first launch, with no
+settings file, has nothing unread and no notice. In a test-hooks build a
+second such notice may be added (`extra_notice`, under "Test hooks"),
+for the pager's tests. Nothing loads either way (D201).
 What it switches is the settings' (`trust`), read with them.
 The container is told to send the browser's
 commands from their keys to the event loop (`Container::on_command`; on
@@ -781,8 +790,14 @@ impl Browser {
         let mut ui = ui::Ui::new(rows, notice);
         ui.start_with(settings);
         ui.favorites = favorites;
-        let trusted = ui.settings.trust_at_launch.at_launch(ui.rows.trusted());
+        let unread = settings_file.launch_unread();
+        let trusted = !unread && ui.settings.trust_at_launch.at_launch(ui.rows.trusted());
         ui.rows.set_trusted(trusted);
+        if unread {
+            testlog::event!("trust-at-launch-unread", {});
+            ui.notices.add(ui::NoticeKind::TrustAtLaunch);
+        }
+        extra_notice(&mut ui);
         let maker = Maker {
             container: container.clone(),
             rules: Rc::new(rules),
@@ -1362,7 +1377,10 @@ to Add to / Remove from Favorites (`toggle_favorite`, under "The
 favorites"). The notice
 icon's panel (D141) opens and closes in the bar's view, made taller for
 it (`notice_panel`): the browser holds whether it is open, and the bar's
-page shows what it is told. While the error page shows (D141), Back
+page shows what it is told. A notice with buttons added at launch opens
+the panel once the bar is ready (`ui::Notices::take_fresh`), as the
+pane opens for its notice, so the user sees it; its buttons, its ✕ and
+its pager are `notice_action`, `notice_close` and `notice-step` (below). While the error page shows (D141), Back
 leaves it where there is something before it (`leave_refusal`), Reload
 tries a failed load's address again (`retry_refusal`, D174), and Forward
 and Stop, greyed in the bar, change nothing, nor does Reload on a refused
@@ -1384,6 +1402,9 @@ impl Browser {
                 let missing = self.ui.rows.shown().iter().any(|id| !self.running.contains_key(id));
                 self.push_bar(if missing { NOT_OPENED } else { "" });
                 self.push_downloads();
+                if self.ui.notices.take_fresh() {
+                    self.notice_panel(true);
+                }
             }
             ChromeMessage::TogglePane {} => self.act(ui::Command::ToggleRows),
             ChromeMessage::New {} => self.act(ui::Command::NewRow),
@@ -1393,6 +1414,13 @@ impl Browser {
             ChromeMessage::CloseDownloads {} | ChromeMessage::ClosePopup {} => self.close_panels(Handover::Kept),
             ChromeMessage::ToggleMenu {} => self.toggle_menu(),
             ChromeMessage::NoticePanel { open } => self.notice_panel(open),
+            ChromeMessage::NoticeAction { id, action } => self.notice_action(id, action),
+            ChromeMessage::NoticeClose { id } => self.notice_close(id),
+            ChromeMessage::NoticeStep { by } => {
+                if self.ui.notices.step(by) {
+                    self.push_bar("");
+                }
+            }
             ChromeMessage::Navigate { input } => self.navigate_typed(&input),
             ChromeMessage::Suggest { input } => self.suggest_typed(&input),
             ChromeMessage::SuggestMove { by } => self.suggest_move(by),
@@ -1462,6 +1490,52 @@ impl Browser {
         let open = self.ui.notice_open();
         testlog::event!("notice-panel", { "open": open });
         let _ = self.bar.evaluate_script(&format!("window.mako && window.mako.noticePanel({open});"));
+    }
+}
+```
+
+A notice with buttons (`ui::Notices`, under "The notices with buttons"
+in `ui.md`) is acted on only while it is the one the bar shows, and only
+with an action its kind has (`ui::Notices::act`); any other
+`notice-action` or `notice-close` is logged as `notice-refused` and does
+nothing. One taken is removed first, and the bar is sent the next, if
+any (`push_bar`), and then its action runs: Trust now flips the switch as the shield does
+(`toggle_trust`), only from untrusted, so a user who has trusted since
+isn't untrusted by it; Settings opens the Settings window
+(`open_settings`), on both systems. The ✕ removes it with no action.
+With none left and no text-only notice, which only the bar's page
+knows of, the bar's page asks for its panel to close (`notice-panel`),
+as it does when a text-only notice goes. The pager's ‹ and ›
+(`notice-step`) only change which notice shows. The panel opens by
+itself only once, for notices added at launch (`take_fresh`, under
+"Messages from the bar" above); otherwise only the icon opens it.
+
+```rust
+impl Browser {
+    fn notice_action(&mut self, id: u64, action: ui::NoticeAction) {
+        let Some(action) = self.ui.notices.act(id, action) else {
+            testlog::event!("notice-refused", { "id": id, "action": action });
+            return;
+        };
+        testlog::event!("notice-action", { "id": id, "action": action });
+        self.push_bar("");
+        match action {
+            ui::NoticeAction::TrustNow => {
+                if !self.maker.trusted.get() {
+                    self.toggle_trust();
+                }
+            }
+            ui::NoticeAction::Settings => self.open_settings(),
+        }
+    }
+
+    fn notice_close(&mut self, id: u64) {
+        if !self.ui.notices.close(id) {
+            testlog::event!("notice-refused", { "id": id, "action": "close" });
+            return;
+        }
+        testlog::event!("notice-closed", { "id": id });
+        self.push_bar("");
     }
 }
 ```
@@ -5866,8 +5940,9 @@ whatever is focused (D154). The state reaches the bar's page as a script
 (`update_bar`, below), numbered for the tests (`bar_number`). The test
 log's `address` event gives the shield as `trust`: `"trusted"` or
 `"untrusted"`, the launcher's state (`empty_page`) as `empty`, and
-whether the field holds a refused address as `refused`, and the star's
-state as `starrable` and `starred` (M6 T16).
+whether the field holds a refused address as `refused`, the star's
+state as `starrable` and `starred` (M6 T16), and the notice with buttons
+shown as `held`: its id and its place, `at` of `of`, or null.
 
 ```rust
 impl Browser {
@@ -5907,6 +5982,7 @@ impl Browser {
                 "starrable": state.starrable, "starred": state.starred,
                 "trust": if state.trusted { "trusted" } else { "untrusted" },
                 "shield": state.shield,
+                "held": state.held.as_ref().map(|h| serde_json::json!({ "id": h.id, "at": h.at, "of": h.of })),
             },
         );
         update_bar(&self.bar, &format!("window.mako && window.mako.update({json});"), seq);
@@ -7869,6 +7945,24 @@ fn start_address(browser: &mut Browser) {
     if let Ok(start) = std::env::var("MAKO_START_URL") {
         browser.handle_chrome(ChromeMessage::Navigate { input: start });
     }
+}
+```
+
+`extra_notice` adds one more notice with buttons at launch when
+`MAKO_TEST_EXTRA_NOTICE` is set, so the tests can see the pager with two
+notices. It adds no kind: the notice is a second `TrustAtLaunch`, whose
+Trust now and Settings act as the first's do. In a plain build it does
+nothing and the variable's name isn't in the binary
+(`tests/test_hooks.rs`).
+
+```rust
+fn extra_notice(ui: &mut ui::Ui) {
+    #[cfg(feature = "test-hooks")]
+    if std::env::var_os("MAKO_TEST_EXTRA_NOTICE").is_some() {
+        ui.notices.add(ui::NoticeKind::TrustAtLaunch);
+    }
+    #[cfg(not(feature = "test-hooks"))]
+    let _ = ui;
 }
 ```
 

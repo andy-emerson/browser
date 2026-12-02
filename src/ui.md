@@ -2752,7 +2752,11 @@ menu's items are the popup's messages, below: the bar can't choose one.
 The notice icon at the field's right end (D141) asks for its panel, which
 shows the notice, to open or close (`notice-panel`, with `open`); main
 decides, makes the bar's view tall enough for it, and tells the bar's
-page. The star beside it (M6 T16) stars or unstars the shown page
+page. A notice with buttons (under "The notices with buttons") sends
+`notice-action`, with the notice's `id` and the button's `action`, one
+of the names `NoticeAction` has (any other makes the message fail to
+parse); `notice-close`, its ✕, with the `id`; and `notice-step`, the
+pager's ‹ or ›, with `by` only `1` or `-1`. The star beside it (M6 T16) stars or unstars the shown page
 (`toggle-favorite`), which names nothing: it acts on the active viewer,
 as Home does, and only where the bar's state says the star applies
 (`Ui::toggle_favorite`). While the user types in the field (D216), each
@@ -2798,6 +2802,9 @@ pub enum ChromeMessage {
     ToggleMenu {},
     ClosePopup {},
     NoticePanel { open: bool },
+    NoticeAction { id: u64, action: NoticeAction },
+    NoticeClose { id: u64 },
+    NoticeStep { by: i64 },
     ToggleFavorite {},
     Suggest { input: String },
     SuggestMove { by: i64 },
@@ -3084,14 +3091,14 @@ one, so the list held for the shorter text before it closes and the bar
 is told so (an ↑↓ and Return after it then has no row to open, and
 Return is on the typed text), and an
 empty one is kept so the list can close. `suggest-move` is only a step
-of one row up or down.
+of one row up or down, and `notice-step` of one notice back or on.
 
 ```rust
 pub fn parse(raw: &str) -> Option<ChromeMessage> {
     let message: ChromeMessage = parse_within(raw, MAX_MESSAGE_BYTES)?;
     match &message {
         ChromeMessage::Suggest { input } if input.len() > MAX_URL => Some(ChromeMessage::Suggest { input: String::new() }),
-        ChromeMessage::SuggestMove { by } if *by != 1 && *by != -1 => None,
+        ChromeMessage::SuggestMove { by } | ChromeMessage::NoticeStep { by } if *by != 1 && *by != -1 => None,
         _ => Some(message),
     }
 }
@@ -3345,7 +3352,12 @@ page reads (`assets/chrome/index.html`).
 - `loading`, `can_go_back` and `can_go_forward` set the bar's buttons.
 - `notice` is a short message, such as that a shell ended with an error,
   or empty for none. The bar shows it behind its notice icon, never in the
-  address field (D141).
+  address field (D141). It is text only, and goes at the user's next
+  click or key in the bar.
+- `held` is the notice with buttons the bar shows, if any (`Notices`,
+  under "The notices with buttons"): one Rust holds until the user
+  presses one of its buttons or closes it, with its place among those
+  held, for the pager.
 - `pane_open` is whether the menu pane is open.
 - `terminal` is set when the focused page is a terminal, so there is no
   address to display: the field shows the terminal's icon, "Terminal" and
@@ -3404,6 +3416,7 @@ pub struct ChromeState {
     pub can_go_back: bool,
     pub can_go_forward: bool,
     pub notice: String,
+    pub held: Option<HeldNoticeState>,
     pub pane_open: bool,
     pub terminal: bool,
     pub folder: String,
@@ -3494,6 +3507,170 @@ impl MenuButton {
             ChromeMessage::OpenSettings {} => self == MenuButton::Settings,
             _ => true,
         }
+    }
+}
+```
+
+### The notices with buttons
+
+A notice with buttons (the Human, 2026-12-01) asks the user to decide
+something, so it stays in the bar's notice panel, unlike a text-only
+notice (`notice`, above), until the user presses one of its buttons or
+closes it with its ✕. Each kind of notice has a fixed set of actions,
+held here in Rust, at most two, shown as buttons after its text; its
+text is fixed too. The bar's page is sent a notice's id, its text and
+its buttons, and sends back only an action's name and that id
+(`notice-action`), or the id alone for the ✕ (`notice-close`). Rust acts
+only on the notice the bar is showing, and only with an action that kind
+has (`Notices::act`): a message for a notice already gone, or for one
+the pager has stepped away from, does nothing. The messages come only
+from the bar's own view, whose page is ours (level 1, D106), so a web
+page can't send them.
+
+The one kind is `TrustAtLaunch`: the `trust-at-launch` setting couldn't
+be read (`SettingsRead::launch_unread`), so Mako started untrusted.
+**Trust now** flips the switch as the shield does, and only from
+untrusted, so it never takes trust away; **Settings** opens the Settings
+window. A later notice (a damaged file, a bad setting) is one more kind,
+with its text and its actions.
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoticeKind {
+    TrustAtLaunch,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NoticeAction {
+    TrustNow,
+    Settings,
+}
+
+impl NoticeKind {
+    pub fn text(self) -> &'static str {
+        match self {
+            NoticeKind::TrustAtLaunch => "Your trust-at-launch setting couldn't be read, so Mako started untrusted.",
+        }
+    }
+
+    pub fn actions(self) -> &'static [NoticeAction] {
+        match self {
+            NoticeKind::TrustAtLaunch => &[NoticeAction::TrustNow, NoticeAction::Settings],
+        }
+    }
+}
+
+impl NoticeAction {
+    pub fn label(self) -> &'static str {
+        match self {
+            NoticeAction::TrustNow => "Trust now",
+            NoticeAction::Settings => "Settings",
+        }
+    }
+}
+```
+
+`Notices` holds the notices with buttons still open, in the order they
+were found, newest last, and which one the bar shows (`at`). Several
+are a pager, "‹ 2 of 3 ›": `step` moves one way or the other, round from
+the last to the first, and decides nothing. Nothing moves by itself: a
+new notice goes last and the one shown stays shown. Pressing a button or
+closing the notice removes it, and the next one shows (the first, after
+the last); the count drops. Ids are never reused in a run, so an old
+id never names a new notice. `fresh` is set when a notice is added, and
+taken when the bar's notice panel is opened for it, so the user sees it
+(`main.md`, "Messages from the bar").
+
+```rust
+#[derive(Debug, Default)]
+pub struct Notices {
+    held: Vec<(u64, NoticeKind)>,
+    at: usize,
+    last_id: u64,
+    fresh: bool,
+}
+
+impl Notices {
+    pub fn add(&mut self, kind: NoticeKind) -> u64 {
+        self.last_id += 1;
+        self.held.push((self.last_id, kind));
+        self.fresh = true;
+        self.last_id
+    }
+
+    pub fn count(&self) -> usize {
+        self.held.len()
+    }
+
+    pub fn shown(&self) -> Option<(u64, NoticeKind)> {
+        self.held.get(self.at).copied()
+    }
+
+    pub fn step(&mut self, by: i64) -> bool {
+        let n = self.held.len();
+        if n < 2 {
+            return false;
+        }
+        self.at = if by < 0 { (self.at + n - 1) % n } else { (self.at + 1) % n };
+        true
+    }
+
+    pub fn act(&mut self, id: u64, action: NoticeAction) -> Option<NoticeAction> {
+        let (shown, kind) = self.shown()?;
+        if shown != id || !kind.actions().contains(&action) {
+            return None;
+        }
+        self.remove_shown();
+        Some(action)
+    }
+
+    pub fn close(&mut self, id: u64) -> bool {
+        if self.shown().is_none_or(|(shown, _)| shown != id) {
+            return false;
+        }
+        self.remove_shown();
+        true
+    }
+
+    pub fn take_fresh(&mut self) -> bool {
+        std::mem::take(&mut self.fresh) && !self.held.is_empty()
+    }
+
+    fn remove_shown(&mut self) {
+        self.held.remove(self.at);
+        if self.at >= self.held.len() {
+            self.at = 0;
+        }
+    }
+}
+```
+
+The bar is sent the notice shown, if any: its id, its text, its buttons
+(each its action's name and label) and its place, `at` of `of`, which
+the bar's pager shows when `of` is more than one.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct NoticeButtonState {
+    pub action: NoticeAction,
+    pub label: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HeldNoticeState {
+    pub id: u64,
+    pub text: &'static str,
+    pub buttons: Vec<NoticeButtonState>,
+    pub at: usize,
+    pub of: usize,
+}
+
+impl Notices {
+    pub fn state(&self) -> Option<HeldNoticeState> {
+        let (id, kind) = self.shown()?;
+        let buttons = kind.actions().iter().map(|&action| NoticeButtonState { action, label: action.label() }).collect();
+        Some(HeldNoticeState { id, text: kind.text(), buttons, at: self.at + 1, of: self.held.len() })
     }
 }
 ```
@@ -4367,6 +4544,8 @@ bar's state are computed with:
   sent again;
 - `notice_open`, whether the bar's notice panel is open (D141), which makes
   the bar's view taller (`bar_height`);
+- `notices`, the notices with buttons still open and the one the bar
+  shows (`Notices`), which main changes directly;
 - `downloads`, the downloads list (below), which main changes directly;
   while it is open, the downloads panel shows it (`downloads_panel`).
 - `icons`, each page's icon (D170) as the pane is sent it, by page id: in
@@ -4465,6 +4644,7 @@ pub struct Ui {
     pane_handled: u64,
     last_bar: Option<ChromeState>,
     notice_open: bool,
+    pub notices: Notices,
     pub find: FindBar,
     icons: std::collections::HashMap<String, String>,
     errors: std::collections::HashMap<String, ErrorPill>,
@@ -4494,6 +4674,7 @@ impl Ui {
             pane_handled: 0,
             last_bar: None,
             notice_open: false,
+            notices: Notices::default(),
             find: FindBar::default(),
             icons: std::collections::HashMap::new(),
             errors: std::collections::HashMap::new(),
@@ -5102,6 +5283,7 @@ impl Ui {
             can_go_back: page.can_go_back,
             can_go_forward: page.can_go_forward,
             notice: notice.to_string(),
+            held: self.notices.state(),
             pane_open: self.pane_open(),
             terminal,
             folder: if terminal { page.folder } else { String::new() },
@@ -7443,20 +7625,47 @@ launch or since, each download passes it over for the system's folder
 (`main.md`, `push_settings`). A path not valid UTF-8 can't be in the
 file's text at all.
 
+At launch is read apart from the rest (`read`, giving a `SettingsRead`),
+since the switch at launch depends on it (the Human, 2026-12-01): a file
+that can't be read at all, or an At launch value that can't be used, is
+`launch_unread`, and Mako then starts untrusted, never as at quit, and
+says so with a notice with buttons in the bar ("The notices with
+buttons"), not in the pane: At launch's own problem is `launch`, kept
+out of `problems`, which the pane's notice lists. A key missing is no
+problem: a file from before the setting, or none at all (a first launch,
+`SettingsFile::read`), is the default, unreported. `from_toml` gives
+every problem in one list, At launch's last.
+
 ```rust
+#[derive(Debug, Clone, PartialEq)]
+pub struct SettingsRead {
+    pub settings: Settings,
+    pub problems: Vec<String>,
+    pub launch: Option<String>,
+    pub launch_unread: bool,
+}
+
 impl Settings {
     pub fn from_toml(text: &str, loads_folders: bool) -> (Settings, Vec<String>) {
+        let SettingsRead { settings, mut problems, launch, .. } = Settings::read(text, loads_folders);
+        problems.extend(launch);
+        (settings, problems)
+    }
+
+    pub fn read(text: &str, loads_folders: bool) -> SettingsRead {
         let mut s = Settings::default();
+        let whole = |s: Settings, why: String| SettingsRead { settings: s, problems: vec![why], launch: None, launch_unread: true };
         let table = match text.parse::<toml::Table>() {
             Ok(table) => table,
-            Err(e) => return (s, vec![format!("the file isn't TOML ({})", e.message())]),
+            Err(e) => return whole(s, format!("the file isn't TOML ({})", e.message())),
         };
         match table.get("version") {
             Some(toml::Value::Integer(v)) if *v == i64::from(SETTINGS_VERSION) => {}
-            Some(toml::Value::Integer(v)) => return (s, vec![format!("format version {v} isn't one this browser knows")]),
-            _ => return (s, vec!["the file has no format version".to_string()]),
+            Some(toml::Value::Integer(v)) => return whole(s, format!("format version {v} isn't one this browser knows")),
+            _ => return whole(s, "the file has no format version".to_string()),
         }
         let mut problems = Vec::new();
+        let mut launch = None;
         for (key, value) in &table {
             let why = match (key.as_str(), value) {
                 ("version", _) => None,
@@ -7505,13 +7714,13 @@ impl Settings {
                     }
                     Err(_) => Some(format!("{v} isn't system, light or dark")),
                 },
-                ("trust-at-launch", v) => match v.clone().try_into::<TrustAtLaunch>() {
-                    Ok(t) => {
-                        s.trust_at_launch = t;
-                        None
+                ("trust-at-launch", v) => {
+                    match v.clone().try_into::<TrustAtLaunch>() {
+                        Ok(t) => s.trust_at_launch = t,
+                        Err(_) => launch = Some(format!("{key} ({v} isn't as-quit or always-untrusted)")),
                     }
-                    Err(_) => Some(format!("{v} isn't as-quit or always-untrusted")),
-                },
+                    None
+                }
                 ("home" | "downloads", _) => Some("not text".to_string()),
                 ("option-as-meta", _) => Some("not true or false".to_string()),
                 _ => Some("not a setting this browser has".to_string()),
@@ -7520,7 +7729,8 @@ impl Settings {
                 problems.push(format!("{key} ({why})"));
             }
         }
-        (s, problems)
+        let launch_unread = launch.is_some();
+        SettingsRead { settings: s, problems, launch, launch_unread }
     }
 }
 ```
@@ -7655,6 +7865,7 @@ pub struct SettingsFile {
     saved: Option<String>,
     aside: bool,
     failure_reported: bool,
+    launch_unread: bool,
 }
 
 const SETTINGS_FILE: &str = "settings.toml";
@@ -7671,18 +7882,38 @@ hand: nothing is written at launch, and a relaunch reads it the same way.
 Only the first change of a setting sets it aside, renamed
 `settings.toml.damaged-<stamp>` (`set_aside`), before writing the
 settings in its place, so it is never written over. The notice says so.
+At launch is the exception (`Settings::read`): a file that can't be
+read, or whose At launch can't be, is `launch_unread`, which main asks
+for (`launch_unread`) to start untrusted and show the bar's notice; its
+own problem is not in the pane's notice, which is given only when
+another setting had one. The file is set aside at the first change
+either way. No file at all is a first launch: nothing is unread.
 
 ```rust
 impl SettingsFile {
     pub fn read(dir: &Path, loads_folders: bool) -> (SettingsFile, Settings, Option<String>) {
-        let file = |s: &Settings, aside| SettingsFile { dir: dir.to_path_buf(), saved: Some(s.to_toml()), aside, failure_reported: false };
-        let (settings, problems) = match std::fs::read_to_string(dir.join(SETTINGS_FILE)) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Settings::default(), Vec::new()),
-            Err(e) => (Settings::default(), vec![format!("the file couldn't be read ({e})")]),
-            Ok(text) => Settings::from_toml(&text, loads_folders),
+        let read = match std::fs::read_to_string(dir.join(SETTINGS_FILE)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                SettingsRead { settings: Settings::default(), problems: Vec::new(), launch: None, launch_unread: false }
+            }
+            Err(e) => SettingsRead {
+                settings: Settings::default(),
+                problems: vec![format!("the file couldn't be read ({e})")],
+                launch: None,
+                launch_unread: true,
+            },
+            Ok(text) => Settings::read(&text, loads_folders),
+        };
+        let SettingsRead { settings, problems, launch_unread, .. } = read;
+        let file = |s: &Settings, aside| SettingsFile {
+            dir: dir.to_path_buf(),
+            saved: Some(s.to_toml()),
+            aside,
+            failure_reported: false,
+            launch_unread,
         };
         if problems.is_empty() {
-            return (file(&settings, false), settings, None);
+            return (file(&settings, launch_unread), settings, None);
         }
         let notice = format!(
             "Some settings couldn't be read: {}. They are at their defaults. {SETTINGS_FILE} is left as it is \
@@ -7690,6 +7921,10 @@ impl SettingsFile {
             problems.join("; ")
         );
         (file(&settings, true), settings, Some(notice))
+    }
+
+    pub fn launch_unread(&self) -> bool {
+        self.launch_unread
     }
 }
 ```
