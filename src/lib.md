@@ -38,8 +38,13 @@ so each declaration names its generated file.
   local-network guard's content rules, the block lists' converter
   (`blocklist.md`), the terminal's messages, the paste guard, the
   terminal's session, and the shell in its pseudo-terminal.
+- `table`: the table viewer's reading layer (`table.md`): a CSV, Parquet,
+  newline-delimited JSON or Arrow IPC file opened for its column names and
+  types, a range of rows as display text, and one cell's value.
 
 ```rust
+#[path = "../tangled/table.rs"]
+pub mod table;
 #[path = "../tangled/ui.rs"]
 pub mod ui;
 #[path = "../tangled/viewer.rs"]
