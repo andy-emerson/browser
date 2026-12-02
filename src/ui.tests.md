@@ -3125,11 +3125,12 @@ fn text_with_a_space_or_no_dot_and_no_scheme_is_a_search() {
 }
 ```
 
-Text with a space is a search, always (the Human, 2026-12-01): a word and
+Text with a space and no password is a search, always (the Human, 2026-12-01): a word and
 a colon before a space is the start of a sentence, whatever the word, so
 `TypeError: x is undefined`, `note: buy milk`, `HTTP: the definitive
 guide`, `About: me`, `javascript: tutorial` and `mailto: x` are searches,
-and none is refused. A real address with a scheme or a port, and no
+and none is refused. So is `nas:8080 admin`, a name and port with a word
+after it. A real address with a scheme or a port, and no
 space, still opens as one, and `javascript:` typed with no space is still
 refused. This fails if a scheme followed by a space keeps text from being
 searched, or if a typed `javascript:` address with no space is searched.
@@ -3150,7 +3151,7 @@ fn text_with_a_space_is_a_search_whatever_it_starts_with() {
         ("JavaScript: alert(1)", "JavaScript%3A%20alert%281%29"),
         ("data:text/plain,two words", "data%3Atext%2Fplain%2Ctwo%20words"),
         ("HTTP://a b", "HTTP%3A%2F%2Fa%20b"),
-        ("user:pass@host x", "user%3Apass%40host%20x"),
+        ("nas:8080 admin", "nas%3A8080%20admin"),
     ] {
         assert_eq!(search_or_address(input), Typed::Search(input.trim().into()), "{input}");
         assert_eq!(user_address(input, false), Ok(brave(query)), "{input}");
@@ -3217,6 +3218,77 @@ fn typed_text_is_refused_for_credentials_only_with_a_password() {
         Err(Refused::Policy(crate::viewer::Reason::Credentials)),
         "a scheme and a user name: as before, refused for the user name"
     );
+}
+```
+
+A password is never searched, space or not (the Human, 2026-12-01, R5
+over R4): text with `name:password@` before a host in any of its words is
+refused for its credentials, with the policy's reason, and no Brave URL
+is made from it. An empty password, a user name alone, or an `@` in a
+path after the host is no password, so the text is a search as its space
+says. This fails if a password reaches a Brave URL, or text with no
+password is refused.
+
+```rust
+#[test]
+fn a_password_is_refused_with_or_without_a_space() {
+    let brave = |query: &str| format!("https://search.brave.com/search?q={query}");
+    for input in [
+        "https://user:pass@x y",
+        "user:pass@host x",
+        "admin:hunter2@router.local extra",
+        "  user:pass@host x  ",
+        "my login is user:pass@host",
+        "HTTPS://user:pass@x y",
+        "http://user:pass@ x",
+        "a@b:c@host x",
+    ] {
+        assert_eq!(search_or_address(input), Typed::Address(input.trim().into()), "{input}");
+        assert_eq!(
+            user_address(input, false),
+            Err(Refused::Policy(crate::viewer::Reason::Credentials)),
+            "{input} is refused for its credentials"
+        );
+    }
+    for (input, query) in [
+        ("user:@host x", "user%3A%40host%20x"),
+        ("bob@nas x", "bob%40nas%20x"),
+        ("example.com/a:b@c d", "example.com%2Fa%3Ab%40c%20d"),
+        ("https://bob@x y", "https%3A%2F%2Fbob%40x%20y"),
+    ] {
+        assert_eq!(search_or_address(input), Typed::Search(input.into()), "{input}");
+        assert_eq!(user_address(input, false), Ok(brave(query)), "{input}");
+    }
+}
+```
+
+A name with a port and a path is an address only when the name is one
+`normalize_input` accepts, so a malformed name is searched rather than
+classed as an address and refused: `-nas:8080/x`, `nas-:8080/x`. Text
+holding a zero-width, bidi or other hidden character, or a control
+character, never takes that route either, since the URL parser drops some
+of them from the host. This fails if any of these is classed as an
+address.
+
+```rust
+#[test]
+fn a_malformed_or_hidden_name_with_a_port_and_a_path_is_a_search() {
+    let brave = |query: &str| format!("https://search.brave.com/search?q={query}");
+    for (input, query) in [
+        ("-nas:8080/x", "-nas%3A8080%2Fx"),
+        ("nas-:8080/x", "nas-%3A8080%2Fx"),
+        ("nas\u{200B}:8080/x", "nas%E2%80%8B%3A8080%2Fx"),
+        ("nas\u{200D}:8080/x", "nas%E2%80%8D%3A8080%2Fx"),
+        ("nas\u{202E}:8080/x", "nas%E2%80%AE%3A8080%2Fx"),
+        ("nas\u{2066}:8080/x", "nas%E2%81%A6%3A8080%2Fx"),
+        ("nas\u{00AD}:8080/x", "nas%C2%AD%3A8080%2Fx"),
+        ("nas\u{FEFF}:8080/x", "nas%EF%BB%BF%3A8080%2Fx"),
+        ("nas:8080/\u{200B}x", "nas%3A8080%2F%E2%80%8Bx"),
+    ] {
+        assert_eq!(search_or_address(input), Typed::Search(input.into()), "{input:?}");
+        assert_eq!(user_address(input, false), Ok(brave(query)), "{input:?}");
+    }
+    assert_eq!(user_address("nas:8080/x", false).as_deref(), Ok("http://nas:8080/x"), "the control: a plain name opens");
 }
 ```
 

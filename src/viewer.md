@@ -745,6 +745,9 @@ does one added without a test. It covers:
   (`is_noncharacter`): U+FDD0 to U+FDEF, and the last two code points of
   each of the 17 planes, those whose low 16 bits are FFFE or FFFF.
 
+The address field reads the same table (`ui::search_or_address`): typed
+text holding one never takes the route that makes a bare name an address.
+
 Unassigned code points are not caught. Control characters and look-alike
 spaces are not in this list; `prepare_paste` tests them separately, with
 `char::is_control` and `char::is_whitespace`.
@@ -786,7 +789,7 @@ const HIDDEN: [(char, char); 29] = [
     ('\u{F0000}', '\u{10FFFF}'),    // private use planes
 ];
 
-fn is_hidden(c: char) -> bool {
+pub(crate) fn is_hidden(c: char) -> bool {
     is_noncharacter(c) || HIDDEN.iter().any(|&(first, last)| first <= c && c <= last)
 }
 

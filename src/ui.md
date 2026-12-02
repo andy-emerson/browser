@@ -3952,13 +3952,17 @@ pub fn refuses_folder(url: &str, loads_folders: bool) -> bool {
 ## Searching from the address field
 
 `search_or_address` is what the address field does with typed text (D215).
-Text with a space is a search, always, even when it starts with a scheme.
+Text carrying a password is never a search, space or not: some word of it
+holds `name:password@` before a host (`holds_password`), and it is an
+address the request policy refuses for its credentials (D20), so the
+password never reaches the search engine (the Human, 2026-12-01). Other
+text with a space is a search, always, even when it starts with a scheme.
 Text without one is a search when it has no dot and no scheme, or when it
 carries a user name but no password. `localhost`, an IP address, anything
-with a scheme, a single name typed with a port and a path, and text
-carrying a password stay addresses, as does text that is empty after
-trimming. The strings are the text with surrounding whitespace removed.
-Brave Search is the only engine, and there is no setting for another.
+with a scheme, and a single well-formed name typed with a port and a path
+stay addresses, as does text that is empty after trimming. The strings are
+the text with surrounding whitespace removed. Brave Search is the only
+engine, and there is no setting for another.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3969,11 +3973,38 @@ pub enum Typed {
 
 pub fn search_or_address(input: &str) -> Typed {
     let text = input.trim();
-    if text.is_empty() || (!text.contains(char::is_whitespace) && stays_address(text)) {
+    if text.is_empty() || holds_password(text) || (!text.contains(char::is_whitespace) && stays_address(text)) {
         Typed::Address(text.to_string())
     } else {
         Typed::Search(text.to_string())
     }
+}
+```
+
+`holds_password` reads each word of the text (split at whitespace) on
+its own. A word with a scheme, as `has_scheme` recognises it, is parsed,
+and holds a password when the URL has one: `https://user:pass@x`. If it
+doesn't parse (`http://user:pass@`, with no host), the text after the
+scheme and its slashes is read as a word without one, so a password
+isn't searched for want of a host. A word
+without one holds a password by `typed_password`, below: `user:pass@host`,
+`admin:hunter2@router.local`. A password must be non-empty, as the URL
+parser has it, so `user:@host x` and `bob@nas x` are searches. An `@` in a
+path after the host is not in the typed authority, so
+`example.com/a:b@c d` is a search. Every word is read, not only the first,
+since a password typed anywhere in a search would be sent with it.
+
+```rust
+fn holds_password(text: &str) -> bool {
+    text.split_whitespace().any(|word| {
+        if !has_scheme(word) {
+            return typed_password(word);
+        }
+        match Url::parse(word) {
+            Ok(url) => url.password().is_some(),
+            Err(_) => word.split_once(':').is_some_and(|(_, rest)| typed_password(rest.trim_start_matches(['/', '\\']))),
+        }
+    })
 }
 ```
 
@@ -4005,7 +4036,14 @@ pub fn search_or_address(input: &str) -> Typed {
   no path (`nas:8080`, `chapter:12`, `error:404`) it is a search, and an
   intranet name with no path is reached with its scheme
   (`http://nas:8080`). So `price:100/month` is an address, which the
-  Human accepted (2026-12-01).
+  Human accepted (2026-12-01). The name has to pass the check
+  `normalize_input` makes (`looks_like_host`), or the address would only
+  be refused: `-nas:8080/x` and `nas-:8080/x` are searches. Text holding
+  a control character or a hidden one (`viewer::is_hidden`: zero-width
+  characters, bidi controls and other format characters) never takes this
+  route, since the parser drops some of them from the host and the name
+  opened would not be the name shown: `nas`, U+200B, `:8080/x` is a
+  search.
 - **Otherwise** text with a dot is an address, and text without one a
   search.
 
@@ -4021,7 +4059,12 @@ fn stays_address(text: &str) -> bool {
     let address = match url.as_ref().and_then(Url::host) {
         Some(Host::Ipv6(_)) => true,
         Some(host @ Host::Ipv4(_)) => looks_like_host(text, &host),
-        Some(host @ Host::Domain(_)) => crate::viewer::is_loopback(&host) || port_and_path(text),
+        Some(host @ Host::Domain(_)) => {
+            crate::viewer::is_loopback(&host)
+                || (port_and_path(text)
+                    && looks_like_host(text, &host)
+                    && !text.chars().any(|c| c.is_control() || crate::viewer::is_hidden(c)))
+        }
         None => false,
     };
     address || text.contains('.')
@@ -4058,7 +4101,10 @@ addresses (D215). `user_address` is the address field. It asks
 the same checks as `address_only`: not one `normalize_input` accepts, or
 longer than `MAX_URL` once made, or the request policy refuses it as
 typed (`viewer::check`, D20), or it is a folder the engine shows nothing
-for (`refuses_folder`, with the platform's `loads_folders`). The policy
+for (`refuses_folder`, with the platform's `loads_folders`). Text with a
+space is an address only when it holds a password, and `normalize_input`
+takes no text with a space, so it is refused for its credentials here,
+with the reason the policy gives a password. The policy
 is asked first, so an address it refuses says the policy's reason. The
 bound is on the URL made, since normalizing can lengthen the text
 (non-ASCII in a path is percent-encoded), and the search URL is bounded
@@ -4074,6 +4120,9 @@ pub fn user_address(input: &str, loads_folders: bool) -> Result<String, Refused>
     match search_or_address(input) {
         Typed::Search(text) => {
             accepted(format!("https://search.brave.com/search?q={}", percent_encode(&text)), loads_folders)
+        }
+        Typed::Address(text) if text.contains(char::is_whitespace) => {
+            Err(Refused::Policy(crate::viewer::Reason::Credentials))
         }
         Typed::Address(_) => address_only(input, loads_folders),
     }
