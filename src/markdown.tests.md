@@ -296,10 +296,10 @@ fn the_attribute_form_shows_as_text() {
 }
 ```
 
-Two blocks nested with fences of the same length: the first closing fence
-closes both (comrak checks the outer block first), so the inner block,
-never closed by its own fence, and the second fence show as text, and
-what follows is outside every block.
+Two blocks nested with fences of the same length: comrak doesn't open the
+inner one, so its opening line is text inside the outer block, the first
+closing fence closes the outer block, the second shows as text, and what
+follows is outside every block.
 
 ```rust
 #[test]
@@ -446,7 +446,7 @@ fn a_megabyte_of_broken_fences_takes_about_a_second() {
 }
 ```
 
-`lines` splits where comrak does, and `escape_openers` puts its backslash
+`lines` splits where comrak does, and `escape_fences` puts its backslash
 before the first colon at or after the column, keeping each line's own
 ending.
 
@@ -473,7 +473,8 @@ brackets, references of all three kinds, autolinks, images, wiki links),
 with case, a tab, a character reference, a leading space and a control
 character; attribute breakouts in titles, footnote names, a callout
 title, a code block's language and a heading's attributes; and maths
-reaching for links, styles and raw tags.
+reaching for links, styles and raw tags, and writing its own `span`,
+`id` and in-page link.
 
 ```rust
 const HOSTILE: &str = "<script>alert(1)</script>
@@ -558,14 +559,16 @@ and MathML Core element lists, not from the module's code:
 
 - every `<` starts a tag of the form comrak and math-core write (a name,
   then attributes with double-quoted values); text holds no `<` or `>`;
-- every element is one of the set Markdown makes (`ELEMENTS`) or MathML
-  Core's (`MATHML`), so no `script`, `iframe`, `object`, `embed`, `svg`,
+- every element is one of the set Markdown makes (`ELEMENTS`), MathML
+  Core's (`MATHML`), or a `span` with only a `style` (math-core's
+  `\textsc`), so no `script`, `iframe`, `object`, `embed`, `svg`,
   `style`, `link`, `meta` or `form`;
 - every attribute is one of a fixed set (`ATTRIBUTES`), so no `on…`
   handler, `srcdoc`, `action`, `xlink:href` or `srcset`;
 - `href` is only on `a` and `src` only on `img`, and each is a web, mail,
   relative or fragment address (`inert_address`); an `input` is a
-  disabled checkbox; a `style` (math-core's colour) names no `url(`.
+  disabled checkbox; a `style` (math-core's colour, width or small
+  capitals) names no `url(`.
 
 ```rust
 const ELEMENTS: &[&str] = &[

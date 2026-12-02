@@ -119,13 +119,22 @@ The guard keeps comrak's own reading of the file and only corrects it: a
 `:::` block whose name isn't a plain name, or which its own fence doesn't
 close, is not a block. Its opening line gets a backslash before its first
 colon, `\:::`, which CommonMark reads as an escaped colon, so the line
-shows as the text it was written as, and the file is parsed again. That
-can free another fence (the opener's would-be closer may now open a block
-of its own), so the check repeats until the tree has no such block. Each
-round escapes at least one opening line, and an escaped line never opens a
-block again, so it ends; past `MAX_ROUNDS` (a file nested more than that
-deep in broken fences) `:::` blocks are turned off for the file, and every
-fence line shows as text.
+shows as the text it was written as; so does its closing line when its own
+fence closed it, since that fence, freed, would only open a nameless block
+of its own. Then the file is parsed again. Escaping can still free a fence
+(one that closed an inner block too, or one that comrak read as text
+inside an unclosed block), so the check repeats until the tree has no such
+block. Each round escapes at least one fence line, and an escaped line
+never opens a block again, so it ends.
+
+The rounds are bounded by the file's size, since each one parses the whole
+file: in all the guard parses at most `GUARD_BYTES` (2 MiB), or the file
+once when it is larger, and never more than `MAX_ROUNDS` times. A file
+that needs more rounds than that (broken fences nested deep, or a
+megabyte file with a broken fence that frees another) has `:::` blocks
+turned off, and every fence line shows as text. A megabyte of the worst
+inputs found takes about a second in release (`markdown.tests.md`, the
+timing test).
 
 Plain names are what Pandoc's `::: name` form and GitHub's readers share:
 one word of letters, digits, `-` and `_`. Pandoc's attribute form,
@@ -134,9 +143,11 @@ name, so it shows as text (D225: what the parser can't do shows as
 text).
 
 What isn't corrected: two blocks nested with fences of the same length.
-comrak checks the outer block's fence first, so the first closing line
-closes both, and the second closing line, a bare fence, is escaped by the
-guard and shows as text. Nesting by different lengths (`::::` outside,
+comrak opens no block inside one whose fence is as long, so in
+`::: a`, `::: b`, `x`, `:::`, `:::` the line `::: b` is text inside `a`,
+the first closing line closes `a`, and the second opens a block that
+nothing closes, which the guard escapes: `a` is kept, and `::: b` and the
+second `:::` show as text. Nesting by different lengths (`::::` outside,
 `:::` inside) works, as Pandoc writes it.
 
 ```rust
@@ -176,8 +187,10 @@ own fence" is read from the text: the block's last line is a bare run of
 at least as many colons as it opened with (after any `>` and spaces of
 the containers it sits in), and no block inside it ends on that line. The
 second part matters because a closing line ends every block it closes: in
-`::: a`, `::: b`, `:::`, the one fence closes `b`, and `a`, ending on the
-same line, was never closed.
+`::::: a`, `::: b`, `:::::`, the one fence closes both, and only the
+innermost, `b`, was closed by it; only its last child can end on that
+line, so that is the one checked. A broken block yields its opening line
+and, when its own fence closed it, its closing line.
 
 ```rust
 fn broken_fences<'a>(node: &'a AstNode<'a>, lines: &[&str]) -> Vec<(usize, usize)> {
@@ -236,10 +249,13 @@ fn lines(text: &str) -> Vec<&str> {
 }
 ```
 
-Escaping puts a backslash before the first colon at or after the block's
-starting column (comrak counts columns in bytes, from 1). Positions are
-taken from the text as it was parsed, so the lines are rebuilt from that
-text, keeping each line's own ending.
+Escaping puts a backslash before the first colon at or after a column
+(comrak counts columns in bytes, from 1): the block's starting column on
+an opening line, and column 1 on a closing line, whose container prefix
+(`>` and spaces) holds no colon. Positions are taken from the text as it
+was parsed, so the lines are rebuilt from that text, keeping each line's
+own ending. The lines to escape are looked up in a map, so a pass is
+linear in the text however many fences it escapes.
 
 ```rust
 fn escape_fences(text: &str, at: &[(usize, usize)]) -> String {
@@ -408,9 +424,11 @@ character references into characters (`&#106;avascript:` is
 `javascript:`), so they hide nothing.
 
 A path that starts with two slashes, `//host/…` (in either slash), is
-refused too: from a file page it names a host, not a path. Which folders a
-relative path may reach is the local-file rule's (D88), applied by the
-engine when the page loads it, not here.
+refused too: from a file page it names a host, not a path. Every other
+path is kept as written, an absolute one (`/etc/passwd`) as much as a
+relative one (`../notes.md`): which folders a path may reach is the
+local-file rule's (D88), enforced by the viewer when the page loads it
+(W4 task 3), not here.
 
 ```rust
 fn is_web_address(url: &str) -> bool {
@@ -491,9 +509,12 @@ LaTeX to MathML Core), with its default settings: no `\newcommand`
 carried from one formula to the next, and an unknown command an error.
 A formula it can't convert shows as its LaTeX, in a `code` element.
 
-math-core writes MathML elements and attributes only (no links: it has
-no `\href`), and escapes the formula's text; the hostile fixture's
-check (`markdown.tests.md`) holds it to that.
+math-core writes MathML elements and attributes, with three exceptions:
+`\textsc` writes a `span` with a `style` (small capitals) inside an
+`mtext`, `\label` gives an equation's cell an `id`, and `\eqref` writes a
+link to that id, `<a href="#…">`, inside an `mtext`. It has no `\href`, so
+it links nowhere but within the page, and it escapes the formula's text;
+the hostile fixture's check (`markdown.tests.md`) holds it to that.
 
 ```rust
 fn write_maths(context: &mut Context<State>, tex: &str, display: bool) -> fmt::Result {
