@@ -657,6 +657,29 @@ fn long_values_are_cut_for_display_and_cell_says_so() {
 }
 ```
 
+A cut that would fall inside an accented letter, after its base and
+before its combining accent, or inside a family emoji joined by
+zero-width joiners, moves back to before the letter or the emoji.
+
+```rust
+#[test]
+fn a_cut_does_not_split_an_accent_or_a_joined_emoji() {
+    let dir = folder("grapheme");
+    let path = dir.join("marks.csv");
+    let x = |n: usize| "x".repeat(n);
+    let accent = format!("{}e\u{301}\u{301}tail", x(MAX_CHARS - 1));
+    let joined = format!("{}\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}", x(MAX_CHARS - 2));
+    let before_joiner = format!("{}\u{1F468}\u{200D}\u{1F469}", x(MAX_CHARS - 1));
+    std::fs::write(&path, format!("s\n{accent}\n{joined}\n{before_joiner}\n")).unwrap();
+    let mut t = Table::open(&path).unwrap();
+    let rows = t.rows(0, 3).unwrap();
+    assert_eq!(rows[0][0], format!("{}…", x(MAX_CHARS - 1)));
+    assert_eq!(rows[1][0], format!("{}…", x(MAX_CHARS - 2)));
+    assert_eq!(rows[2][0], format!("{}…", x(MAX_CHARS - 1)));
+    assert_eq!(t.cell(0, 0).unwrap(), Some(Cell { text: format!("{}…", x(MAX_CHARS - 1)), cut: true }));
+}
+```
+
 A CSV or JSON row that would take more than the budget to read is an
 error for that row: a read from before it stops before it, and the rows
 after it read.
@@ -678,6 +701,34 @@ fn a_text_row_over_the_budget_is_an_error_for_that_row_only() {
         assert!(e.0.starts_with("row 1 is too long to show"), "{ext}: {e}");
         assert_eq!(t.rows(2, 3).unwrap(), [["3"]], "{ext}");
         assert_eq!(cell(&mut t, 2, 0).as_deref(), Some("3"), "{ext}");
+    }
+}
+```
+
+The same holds for the file's last row with no line end after it: a row
+over the budget by its number of fields alone (four million empty CSV
+fields, a JSON list of four million zeros), which is the error for that
+row, never an empty read as if the file ended before it.
+
+```rust
+#[test]
+fn a_last_text_row_over_the_budget_is_an_error_not_dropped() {
+    let dir = folder("lastrow");
+    for (ext, body, row) in [
+        ("csv", format!("a\n1\n2\n{}", ",".repeat(4_000_000)), 2),
+        ("json", format!("{{\"a\":1}}\n{{\"a\":[{}0]}}", "0,".repeat(4_000_000)), 1),
+    ] {
+        let path = dir.join(format!("last.{ext}"));
+        std::fs::write(&path, body).unwrap();
+        let mut t = Table::open(&path).unwrap();
+        assert_eq!(t.row_count().unwrap(), row + 1, "{ext}");
+        assert_eq!(t.rows(0, 10).unwrap().len(), row, "{ext}");
+        let message = format!("row {row} is too long to show");
+        let e = t.rows(row, row + 1).unwrap_err();
+        assert!(e.0.starts_with(&message), "{ext}: {e}");
+        let e = t.cell(row, 0).unwrap_err();
+        assert!(e.0.starts_with(&message), "{ext}: {e}");
+        assert_eq!(t.row_count().unwrap(), row + 1, "{ext}");
     }
 }
 ```
@@ -790,6 +841,66 @@ fn binary_reads_stay_within_the_budget() {
     compressed(Format::Parquet, &path, &[huge]);
     let e = Table::open(&path).unwrap().rows(0, 1).unwrap_err();
     assert!(e.0.starts_with("row 0 is too long to show"), "{e}");
+}
+```
+
+Text written with a dictionary, by a writer that recorded no decoded size,
+is what the footer can't bound: every row decodes to a whole dictionary
+value, here two values of `len` bytes taken in turn, beside an `id`
+column. The file is a few hundred bytes.
+
+```rust
+fn dictionary_parquet(path: &Path, len: usize, rows: usize) {
+    use arrow_array::{types::Int32Type, DictionaryArray, Int32Array};
+    let values: Vec<String> = (0..2).map(|k| format!("{k}{}", "a".repeat(len))).collect();
+    let keys = Int32Array::from((0..rows).map(|i| (i % 2) as i32).collect::<Vec<_>>());
+    let text = DictionaryArray::<Int32Type>::try_new(keys, Arc::new(StringArray::from(values))).unwrap();
+    let ids = Int64Array::from((0..rows as i64).collect::<Vec<_>>());
+    let batch = RecordBatch::try_from_iter(vec![("id", Arc::new(ids) as ArrayRef), ("s", Arc::new(text) as ArrayRef)]).unwrap();
+    let props = parquet::file::properties::WriterProperties::builder()
+        .set_compression(parquet::basic::Compression::ZSTD(Default::default()))
+        .set_dictionary_page_size_limit(1 << 30)
+        .set_statistics_enabled(parquet::file::properties::EnabledStatistics::None)
+        .build();
+    let options = parquet::arrow::arrow_writer::ArrowWriterOptions::new().with_properties(props).with_skip_arrow_metadata(true);
+    let mut w = parquet::arrow::ArrowWriter::try_new_with_options(File::create(path).unwrap(), batch.schema(), options).unwrap();
+    w.write(&batch).unwrap();
+    let meta = w.close().unwrap();
+    assert!(meta.row_groups()[0].columns()[1].unencoded_byte_array_data_bytes().is_none());
+}
+
+fn held(t: &Table) -> usize {
+    t.window.as_ref().map_or(0, |w| w.batches.iter().map(RecordBatch::get_array_memory_size).sum())
+}
+```
+
+With values of 1 MB, the footer's estimate says a block of rows fits,
+and decoding stops at the budget well before the end of the block: a read
+from further on starts at the row asked for. With values of 8 MB, what a
+read holds stays within the budget, and every read is at least its first
+row.
+
+```rust
+#[test]
+fn parquet_dictionary_text_reads_from_the_row_asked_within_the_budget() {
+    let dir = folder("pqdict");
+    for (mb, rows, points) in [(1, 2048, vec![0, 1000, 1023, 1500, 2047, 1024]), (8, 1024, vec![0, 500, 1023])] {
+        let path = dir.join(format!("dict{mb}.parquet"));
+        dictionary_parquet(&path, mb << 20, rows);
+        let mut shared = Table::open(&path).unwrap();
+        for a in points {
+            for t in [&mut Table::open(&path).unwrap(), &mut shared] {
+                let got = t.rows(a, a + 50).unwrap();
+                assert!(!got.is_empty(), "{mb} MB: rows({a}, {}) is empty", a + 50);
+                for (k, row) in got.iter().enumerate() {
+                    assert_eq!(row[0], (a + k).to_string(), "{mb} MB: row {}", a + k);
+                    assert!(row[1].starts_with(&format!("{}a", (a + k) % 2)), "{mb} MB: row {}", a + k);
+                }
+                assert!(held(t) <= BUDGET, "{mb} MB: rows({a}, ..) holds {} MB", held(t) >> 20);
+                assert_eq!(cell(t, a, 0), Some(a.to_string()), "{mb} MB");
+            }
+        }
+    }
 }
 ```
 

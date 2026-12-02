@@ -57,9 +57,11 @@ The whole interface the grid page (W6's third task) builds on:
 - `table.cell(row, col)`: that cell as a `Cell`, `None` for a null; a row
   or column past the end is an error.
 
-A value longer than `MAX_CHARS` characters is cut there for display, and
-`…` is added. `rows` gives the cut text; `cell` gives the same text with
-`cut` set, so the grid can say the value is longer than what it shows.
+A value longer than `MAX_CHARS` characters is cut there for display (or
+a little before, so as not to split an accented letter or a joined emoji;
+see `Capped`), and `…` is added. `rows` gives the cut text; `cell` gives
+the same text with `cut` set, so the grid can say the value is longer
+than what it shows.
 
 The reads take `&mut self`, since they extend the index and keep the last
 rows read.
@@ -194,7 +196,8 @@ checks what a read would take before it decodes, from what the file says
 about itself, and reads fewer rows when the rows asked for would take more:
 it starts at the first row asked for and stops before the budget. A single
 row that alone would take more is an error for that read, not an abort;
-the rows around it still read.
+the rows around it still read. A read from a row before the end never
+comes back empty: it is at least that row, or the error naming it.
 
 - **CSV and JSON:** a read first walks the bytes of its rows (see "Where
   records end") and counts their cost: the readers hold a field's text
@@ -205,13 +208,19 @@ the rows around it still read.
 - **Parquet:** the footer gives each row group's size per column: the
   uncompressed size of its pages, and, when the writer recorded it, the
   size of its text once decoded. A row group's estimate is, per column,
-  the largest of those and 8 bytes a value. The limit: a page whose header
-  claims more than the footer, or text written with a dictionary by a
-  writer that recorded no decoded size, can decode larger than the
-  estimate. As a second check the rows are decoded in at least eight
-  batches (of at most `STRIDE` rows), and the read stops after the batch
-  that passes the budget. Small batches also keep the reader's buffers,
-  which grow by doubling, small next to what they hold.
+  the largest of those and 8 bytes a value. The estimate chooses the rows
+  to read; it can be wrong, as text written with a dictionary by a writer
+  that recorded no decoded size decodes to a whole dictionary value a
+  row, and a page's header can claim more than the footer. So the rows
+  are decoded in batches, and kept only while together they fit (see
+  `decode`). Where the footer can't bound a column, a batch is sized from
+  the most one row of it could take (its dictionary, at most its pages'
+  size), so that what decodes at once stays within half the budget, or
+  one row when a row could take more. The limits: one row is decoded
+  before it is known to be too long, so a row of a list column holding
+  many copies of a large dictionary value can still take more than the
+  budget while it decodes; and such columns' rows are read a few at a
+  time, slower than the rest.
 - **Arrow IPC:** a record batch is decoded whole, so the budget is checked
   per batch: its body's length and, when compressed, the uncompressed
   length that prefixes each of its buffers. Arrow's decompression stops at
@@ -387,6 +396,14 @@ fn displayable(column: &ArrayRef) -> (ArrayRef, Option<Arc<str>>) {
 `Capped` takes what Arrow writes until `MAX_CHARS` characters, then refuses
 the rest, so a long value is never copied whole.
 
+A cut that would split a character as the reader sees it (a letter from
+its accent, one emoji of a joined family from the next) moves back to
+before it. Which code points continue the one before is a range check,
+`joins`, with no Unicode tables: the combining-mark blocks, the zero-width
+joiner, variation selectors, skin tones and emoji tags. A mark outside
+those blocks (most scripts' own vowel signs, say) can still be split from
+its letter, and two regional indicators (a flag) can be.
+
 ```rust
 struct Capped {
     text: String,
@@ -405,13 +422,38 @@ impl std::fmt::Write for Capped {
                 self.text.push_str(s);
                 Ok(())
             }
-            Some((at, _)) => {
+            Some((at, next)) => {
                 self.text.push_str(&s[..at]);
+                if joins(next) || self.text.ends_with(ZWJ) {
+                    while let Some(c) = self.text.pop() {
+                        if !joins(c) && !self.text.ends_with(ZWJ) {
+                            break;
+                        }
+                    }
+                }
                 (self.room, self.cut) = (0, true);
                 Err(std::fmt::Error)
             }
         }
     }
+}
+
+const ZWJ: char = '\u{200D}';
+
+fn joins(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x0300..=0x036F
+            | 0x1AB0..=0x1AFF
+            | 0x1DC0..=0x1DFF
+            | 0x200D
+            | 0x20D0..=0x20FF
+            | 0xFE00..=0xFE0F
+            | 0xFE20..=0xFE2F
+            | 0x1F3FB..=0x1F3FF
+            | 0xE0020..=0xE007F
+            | 0xE0100..=0xE01EF
+    )
 }
 ```
 
@@ -937,7 +979,9 @@ fn write_json(tape: &Tape<'_>, p: u32, out: &mut String) -> std::result::Result<
 ### Where records end
 
 `walk` reads from a mark and calls `each` with every record it finds,
-until `each` returns false (`Stopped`), the file ends (`End`), or it
+until `each` returns false (`Stopped`, even for the file's last record:
+`fit` refuses a last record over the budget this way, and must not be
+told the walk reached the end), the file ends (`End`), or it
 reaches the byte offset `limit` (`Limit`, so that a very long record
 doesn't hold up a walk that only wants the start of the file). A record
 is where it ends (the mark just past it), the line its content starts on,
@@ -1024,7 +1068,9 @@ fn walk_as<const CSV: bool>(file: &File, from: Mark, limit: u64, mut each: impl 
                 if !csv && !json.complete() {
                     return not_ndjson(line);
                 }
-                each(Record { end: Mark { offset: pos, line }, line: first, fields: fields + 1 });
+                if !each(Record { end: Mark { offset: pos, line }, line: first, fields: fields + 1 }) {
+                    return Ok(Walked::Stopped);
+                }
             }
             return Ok(Walked::End);
         }
@@ -1199,10 +1245,18 @@ impl Json {
 ## Parquet
 
 `ParquetFile` holds the file, its footer as Arrow's reader parsed it,
-`starts` (the first row of every row group, then the total) and `sizes`
-(each row group's estimated size once decoded; see "The memory budget").
-The footer fixes the schema, Arrow's types for Parquet's (a date column is
-a date).
+`starts` (the first row of every row group, then the total), `sizes`
+(each row group's estimated size once decoded) and `worst` (per row group,
+the most one row may take in the columns the estimate can't bound; see
+"The memory budget"). The footer fixes the schema, Arrow's types for
+Parquet's (a date column is a date).
+
+A column's estimate can't be trusted when its text is written with a
+dictionary and the writer recorded no decoded size: each row then decodes
+to a whole dictionary value, however small the pages are. A value is at
+most the dictionary page, which is inside the column's pages, so for such
+a column `worst` counts its uncompressed size once a row, or once a value
+for a column of lists (whose rows can hold any number of values).
 
 ```rust
 struct ParquetFile {
@@ -1210,28 +1264,40 @@ struct ParquetFile {
     meta: ArrowReaderMetadata,
     starts: Vec<usize>,
     sizes: Vec<u64>,
+    worst: Vec<u64>,
 }
 
 impl ParquetFile {
     fn open(file: File) -> Result<(SchemaRef, ParquetFile)> {
+        use parquet::basic::{Encoding, Type};
         let options = ArrowReaderOptions::new().with_offset_index_policy(PageIndexPolicy::Optional);
         let meta = ArrowReaderMetadata::load(&file, options)?;
         let mut starts = vec![0];
-        let mut sizes = Vec::new();
+        let (mut sizes, mut worst) = (Vec::new(), Vec::new());
         let mut total = 0usize;
         for group in meta.metadata().row_groups() {
             let rows = usize::try_from(group.num_rows()).or_else(|_| error("a row group has a negative row count"))?;
             total = total.checked_add(rows).map_or_else(|| error("the row count overflows"), Ok)?;
             starts.push(total);
-            let size = group.columns().iter().fold(0u64, |sum, column| {
+            let (mut size, mut most) = (0u64, 0u64);
+            for column in group.columns() {
                 let values = column.num_values().max(0) as u64;
+                let pages = column.uncompressed_size().max(0) as u64;
                 let decoded = column.unencoded_byte_array_data_bytes().unwrap_or(0).max(0) as u64 + 4 * values;
-                sum.saturating_add((column.uncompressed_size().max(0) as u64).max(decoded).max(8 * values))
-            });
+                size = size.saturating_add(pages.max(decoded).max(8 * values));
+                let unbounded = column.unencoded_byte_array_data_bytes().is_none()
+                    && matches!(column.column_type(), Type::BYTE_ARRAY | Type::FIXED_LEN_BYTE_ARRAY)
+                    && column.encodings().any(|e| matches!(e, Encoding::RLE_DICTIONARY | Encoding::PLAIN_DICTIONARY));
+                if unbounded {
+                    let per_row = if column.column_descr().max_rep_level() > 0 { values.max(1) } else { 1 };
+                    most = most.saturating_add(pages.saturating_mul(per_row));
+                }
+            }
             sizes.push(size);
+            worst.push(most);
         }
         let schema = meta.schema().clone();
-        Ok((schema, ParquetFile { file, meta, starts, sizes }))
+        Ok((schema, ParquetFile { file, meta, starts, sizes, worst }))
     }
 
     fn total(&self) -> usize {
@@ -1244,6 +1310,15 @@ impl ParquetFile {
 in the budget (at most `to`), from each group's size spread evenly over
 its rows. The groups holding rows `start` to `end` are those that start
 before `end`, from the last one starting at or before `start`.
+
+A read decodes the rows from `lo` when the estimate says they fit or
+reach `a`. The estimate can be wrong (see "The memory budget"), so
+`decode` stops at the budget wherever it is; when that is before `a`, or
+the estimate says the rows from `lo` stop before `a`, the read starts at
+`a` instead: the reader skips to it (`with_offset`, which the offset
+index, when the file has one, turns into skipped pages) and decodes from
+there. A row that alone passes the budget, by the estimate or decoded, is
+the error for that row.
 
 ```rust
 impl ParquetFile {
@@ -1277,32 +1352,76 @@ impl ParquetFile {
             return Ok(past_end);
         }
         let end = self.fit(lo, hi);
-        let (start, end) = if end >= hi.min(total) || end > a { (lo, end) } else { (a, self.fit(a, hi)) };
-        if start >= total {
-            return Ok(past_end);
-        }
-        if end == start {
-            return error(format!("row {start} is too long to show: it would take more than the {} MB one read may hold", BUDGET >> 20));
-        }
-        let first = self.group_of(start);
-        let chosen: Vec<usize> = (first..self.sizes.len()).take_while(|&g| self.starts[g] < end).collect();
-        let reader = ParquetRecordBatchReaderBuilder::new_with_metadata(self.file.try_clone()?, self.meta.clone())
-            .with_row_groups(chosen)
-            .with_offset(start - self.starts[first])
-            .with_limit(end - start)
-            .with_batch_size((end - start).div_ceil(8).min(STRIDE))
-            .build()?;
-        let (mut batches, mut bytes, mut got) = (Vec::new(), 0, 0);
-        for batch in reader {
-            let batch = batch?;
-            bytes += batch.get_array_memory_size();
-            got += batch.num_rows();
-            batches.push(batch);
-            if bytes > BUDGET {
-                break;
+        if end >= hi.min(total) || end > a {
+            let batches = self.decode(lo, end)?;
+            let got = batches.iter().map(RecordBatch::num_rows).sum::<usize>();
+            if lo + got > a || lo + got >= total {
+                return Ok(Window { start: lo, batches, at_end: lo + got >= total });
             }
         }
-        Ok(Window { start, batches, at_end: start + got >= total })
+        if a >= total {
+            return Ok(past_end);
+        }
+        let too_long = || error(format!("row {a} is too long to show: it would take more than the {} MB one read may hold", BUDGET >> 20));
+        let end = self.fit(a, hi);
+        if end == a {
+            return too_long();
+        }
+        let batches = self.decode(a, end)?;
+        let got = batches.iter().map(RecordBatch::num_rows).sum::<usize>();
+        if got == 0 {
+            return too_long();
+        }
+        Ok(Window { start: a, batches, at_end: a + got >= total })
+    }
+}
+```
+
+`decode(start, end)` decodes rows `start` to `end` in batches and keeps
+them while together they fit the budget: a batch that would pass it is
+dropped, and the rows kept stop before it. A batch's size is from the
+rows asked for (at least eight batches, of at most `STRIDE` rows) and, in
+row groups with a column the estimate can't bound, from the budget and
+`worst`: half the budget over the most one row may take, at least one
+row. A batch that is dropped while larger than one row is decoded again
+one row at a time, so the rows that fit are still kept, and a row is
+never dropped for its neighbours. So what is held is at most the budget,
+and what is decoding at once at most half the budget or one row.
+
+```rust
+impl ParquetFile {
+    fn decode(&self, start: usize, end: usize) -> Result<Vec<RecordBatch>> {
+        let groups = |from: usize| (from..self.sizes.len()).take_while(move |&g| self.starts[g] < end);
+        let worst = groups(self.group_of(start)).map(|g| self.worst[g]).max().unwrap_or(0);
+        let by_rows = (end - start).div_ceil(8).clamp(1, STRIDE);
+        let by_worst = (BUDGET as u64 / 2).checked_div(worst).map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
+        let mut size = by_rows.min(by_worst).max(1);
+        let (mut batches, mut bytes, mut row) = (Vec::new(), 0, start);
+        'read: while row < end {
+            let first = self.group_of(row);
+            let reader = ParquetRecordBatchReaderBuilder::new_with_metadata(self.file.try_clone()?, self.meta.clone())
+                .with_row_groups(groups(first).collect())
+                .with_offset(row - self.starts[first])
+                .with_limit(end - row)
+                .with_batch_size(size)
+                .build()?;
+            for batch in reader {
+                let batch = batch?;
+                let cost = batch.get_array_memory_size();
+                if bytes + cost > BUDGET {
+                    if size > 1 {
+                        size = 1;
+                        continue 'read;
+                    }
+                    break 'read;
+                }
+                bytes += cost;
+                row += batch.num_rows();
+                batches.push(batch);
+            }
+            break;
+        }
+        Ok(batches)
     }
 }
 ```
