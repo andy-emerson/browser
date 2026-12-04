@@ -175,10 +175,14 @@ registered types, passes over it (as for `Over`, below; unchecked on a
 Mac). No other view is dimmed (D176); the dimming D56 described was never
 built on macOS.
 
-The views main keeps over the others (the find bar, the downloads
-panel, D172, and the popup: `raise`, below) are drawn above the outline
-(the coordinator's ruling, T3), so there is nothing to leave out of its
-drawing (`keep_clear`, which Linux needs, does nothing here).
+The views main keeps over the others (the find bar, the notice pane,
+the downloads panel, D172, and the popup: `raise`, below) are drawn
+above the outline (the coordinator's ruling, T3), so there is nothing to
+leave out of its drawing (`keep_clear`, which Linux needs, does nothing
+here). The notice pane's place over the pages, and a press on it going
+to it rather than to the page beneath, are unchecked on a Mac: written
+to match Linux, where they are checked (`notice-float` in the
+integration tests).
 
 One outline view is made, the first time there is an outline, in the
 window's content view (`content_view`). Each time the outline is set it
@@ -260,7 +264,7 @@ impl Container {
         builder.with_bounds(UNPLACED).build_as_child(&*self.window)
     }
 
-    pub fn keep_clear(&self, _clear: [Option<Rect>; 3]) {}
+    pub fn keep_clear(&self, _clear: [Option<Rect>; 4]) {}
 
     pub fn outline(&self, outline: Option<Outline>) {
         let Some(mtm) = MainThreadMarker::new() else { return };
@@ -500,8 +504,9 @@ move a view may take its first responder, which main gives back. The
 drop targets laid over the bar and a launcher (`Over`, under "Dialogs";
 "Taking drops on the launcher and the bar") are left where they are,
 over their own views. Unchecked on a Mac: that a move keeps the view's
-first responder and its page, and that the find bar, the panel and the
-popup stay over the outline and the pages, in that order.
+first responder and its page, and that the find bar, the notice pane,
+the panel and the popup stay over the outline and the pages, in that
+order.
 
 ```rust
 thread_local! {

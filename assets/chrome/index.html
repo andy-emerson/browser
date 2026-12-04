@@ -29,7 +29,7 @@ button:disabled { opacity: 0.35; cursor: default; }
 /* The keyboard's focus rings are greys of our own, never the engine's,
    which is drawn in the system's accent colour (blue on a Mac; B56):
    no colour in our interface. */
-button:focus-visible, #downloads.keyboard:focus, #menu.keyboard:focus { outline: 2px solid var(--focus); outline-offset: -2px; }
+button:focus-visible, #downloads.keyboard:focus, #menu.keyboard:focus, #bell.keyboard:focus { outline: 2px solid var(--focus); outline-offset: -2px; }
 #rows[aria-expanded="true"] { background: var(--hover); }
 /* The shield (D130, D154, D171), a button of the bar right of the address
    field, the first there: the trust switch for the whole open web, not a
@@ -443,6 +443,13 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
       b.classList.add("keyboard");
       b.focus();
     },
+    // The notice pane closed on Escape: the keyboard comes back to the
+    // bell, with its ring, as for the downloads panel (focusDownloads).
+    focusBell() {
+      const b = $("bell");
+      b.classList.add("keyboard");
+      b.focus();
+    },
     // Open address (⌘L/Ctrl+L, D166): Rust has given this view the keyboard;
     // the field opens with its address selected, so what is typed replaces it.
     openAddress() { activate(); },
@@ -494,6 +501,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   $("menu").addEventListener("click", () => send({
     type: state.menuButton.opens === "settings" ? "open-settings" : "toggle-menu" }));
   $("menu").addEventListener("blur", () => $("menu").classList.remove("keyboard"));
+  $("bell").addEventListener("blur", () => $("bell").classList.remove("keyboard"));
   $("new").addEventListener("click", () => send({ type: "new" }));
   $("home").addEventListener("click", () => send({ type: "home" }));
   $("back").addEventListener("click", () => send({ type: "back" }));

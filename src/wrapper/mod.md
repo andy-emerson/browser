@@ -776,7 +776,8 @@ pub fn build_suggest(container: &Container, proxy: EventLoopProxy<AppEvent>) -> 
 
 The notice pane (the Human, 2026-12-04; `ui.md`, "The notices") is every
 notice, in a view of its own that main places down the window's right
-side while it is open, as the Sidebar is on the left. Its messages are
+side while it is open, over the pages' right edge, and raises above
+them (`raise`). Its messages are
 its own (`ui::parse_notices`): no other view can answer or acknowledge a
 notice, and it can send nothing else. A press on it is reported
 (`wrapper::on_click`) as `NoticesPressed`, which closes the downloads

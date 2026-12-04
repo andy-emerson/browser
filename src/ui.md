@@ -2232,8 +2232,9 @@ An arrangement is a rectangle for every view on screen:
   keyboard: the keys stay in the field.
 - `notices`: the notice pane (the Human, 2026-12-04), a trusted view of
   its own down the window's right side, below the bar, or `None` while it
-  is closed. It mirrors the Sidebar on the right: it pushes the content
-  area aside rather than lying over it, and closed it takes no space.
+  is closed. It always floats over the right edge of the page area, as
+  the panels do (`notices_panel`): it never pushes or narrows the pages,
+  whether or not the Sidebar is open.
 
 ```rust
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2253,14 +2254,13 @@ pub struct Arrangement {
 
 `arrange` is what main calls. The bar spans the full width at the top.
 Everything below the bar is split between the pane, if open, on the left,
-the notice pane, if open, on the right, and the content area, which takes
-all that remains between them. So the views never overlap, and together
-they cover the window exactly: the bar's height plus the area's height is
-the window's height, and the two panes' widths plus the area's width is
-the window's width. Then the views are placed in the area: a single page
-fills it, and a split is divided by `split_area`. The panels are the
-exception, over the others, and `arrange` gives them no place: the UI's
-`layout` does, while one is open.
+and the content area, which takes all that remains. So the views never
+overlap, and together they cover the window exactly: the bar's height plus
+the area's height is the window's height, and the pane's width plus the
+area's width is the window's width. Then the views are placed in the area:
+a single page fills it, and a split is divided by `split_area`. The panels
+and the notice pane are the exception, over the others, and `arrange`
+gives them no place: the UI's `layout` does, while one is open.
 
 A window smaller than the minimum is laid out as if it were the minimum. The
 views then extend past the window's edge and are clipped, which is better
@@ -2272,41 +2272,19 @@ for a usable page (300 pixels at the minimum width, D198).
 
 ```rust
 pub fn arrange(window_width: u32, window_height: u32, pane_open: bool, content: Content) -> Arrangement {
-    arrange_with(window_width, window_height, pane_open, false, content)
-}
-```
-
-`arrange_with` is the same with the notice pane open or closed
-(`notices_open`). The notice pane is `NOTICES_WIDTH` wide, the Sidebar's
-width, at the window's right edge. The window's minimum (D198) leaves the
-content 300 pixels beside one pane, not two: with both open in a window
-too narrow for both and a page of `MIN_PAGE_WIDTH`, the notice pane gives
-up width first, down to `NOTICES_MIN_WIDTH`, and only then does the
-content narrow, to 100 pixels at the minimum width (600 less 300 and
-200). The Agent's choice, not ruled (2026-12-04): the pane the user opened
-stays readable, and the window can be widened.
-
-```rust
-pub fn arrange_with(window_width: u32, window_height: u32, pane_open: bool, notices_open: bool, content: Content) -> Arrangement {
     let width = window_width.max(MIN_WIDTH);
     let height = window_height.max(MIN_HEIGHT);
     let below = height - BAR_HEIGHT;
     let pane_width = if pane_open { PANE_WIDTH } else { 0 };
-    let notices_width = if notices_open { notices_width(width - pane_width) } else { 0 };
-    let area = Rect { x: pane_width, y: BAR_HEIGHT, width: width - pane_width - notices_width, height: below };
+    let area = Rect { x: pane_width, y: BAR_HEIGHT, width: width - pane_width, height: below };
     let (pages, dividers) = match content {
         Content::None => (Vec::new(), Vec::new()),
         Content::Single => (vec![area], Vec::new()),
         Content::Split { edges } => split_area(area, &edges),
     };
     let pane = pane_open.then_some(Rect { x: 0, y: BAR_HEIGHT, width: PANE_WIDTH, height: below });
-    let notices = notices_open.then_some(Rect { x: width - notices_width, y: BAR_HEIGHT, width: notices_width, height: below });
     let bar = Rect { x: 0, y: 0, width, height: BAR_HEIGHT };
-    Arrangement { bar, pane, area, pages, dividers, downloads: None, find: None, popup: None, suggest: None, notices }
-}
-
-fn notices_width(beside_pane: u32) -> u32 {
-    NOTICES_WIDTH.min(beside_pane.saturating_sub(MIN_PAGE_WIDTH)).max(NOTICES_MIN_WIDTH)
+    Arrangement { bar, pane, area, pages, dividers, downloads: None, find: None, popup: None, suggest: None, notices: None }
 }
 ```
 
@@ -2383,12 +2361,24 @@ pub const PANE_WIDTH: u32 = 300;
 ```
 
 The notice pane on the right is the Sidebar's width (the Human,
-2026-12-04), and narrows to no less than `NOTICES_MIN_WIDTH` where the
-window can't hold both panes at full width (`arrange_with`).
+2026-12-04), at the window's right edge, below the bar and as tall as
+the Sidebar (`notices_panel`). It floats over the page area as the
+panels do (the Human, 2026-12-04): the pages keep their places whether it
+is open or not, so opening it moves no page, and a page under it is
+covered, not narrowed. At the minimum
+width with the Sidebar open (D198: 600 pixels), it covers all of the
+page area; the bell, or Escape, closes it again. It is placed by the
+window's size alone, laid out as the minimum for a smaller window, like
+everything else.
 
 ```rust
 pub const NOTICES_WIDTH: u32 = PANE_WIDTH;
-pub const NOTICES_MIN_WIDTH: u32 = 200;
+
+pub fn notices_panel(window_width: u32, window_height: u32) -> Rect {
+    let width = window_width.max(MIN_WIDTH);
+    let height = window_height.max(MIN_HEIGHT);
+    Rect { x: width - NOTICES_WIDTH, y: BAR_HEIGHT, width: NOTICES_WIDTH, height: height - BAR_HEIGHT }
+}
 ```
 
 The Settings window (D198 as the Human amended it, 2026-11-25: a window
@@ -3061,8 +3051,9 @@ say it has loaded (`ready`); answer a notice with one of its kind's
 actions (`act`, the notice's `id` and the action's name, one of those
 `NoticeAction` has: any other makes the message fail to parse);
 acknowledge one (`acknowledge`, its `id`), or every acknowledge-only one
-at once (`acknowledge-all`); and choose the order (`sort`, `newest`
-first or not). An id is a number only; whether it names a notice still
+at once (`acknowledge-all`); choose the order (`sort`, `newest`
+first or not); and close the pane (`close`, Escape while it has the
+keyboard). An id is a number only; whether it names a notice still
 open, and one of a kind that takes that answer, is the notices' to say
 (`Notices::act`, `Notices::acknowledge`), so a message for a notice
 already gone does nothing.
@@ -3076,6 +3067,7 @@ pub enum NoticesMessage {
     Acknowledge { id: u64 },
     AcknowledgeAll {},
     Sort { newest: bool },
+    Close {},
 }
 ```
 
@@ -3550,8 +3542,9 @@ A notice tells the user something happened that they didn't see happen:
 an address refused where no error page shows, a shell that ended with an
 error, a launch that started untrusted because its setting couldn't be
 read. Every notice is in the notice pane (the Human, 2026-12-04), our own
-trusted view down the window's right side, which the bell at the bar's
-right end opens and closes (`assets/chrome/notices.html`, `index.html`).
+trusted view floating over the right edge of the page area, which the
+bell at the bar's right end opens and closes (`assets/chrome/notices.html`,
+`index.html`; its place is `notices_panel`).
 Nothing is ever shown in the address field (D141), and nothing hides by
 itself: there are no timers (D57). A notice stays until one of three
 things:
@@ -3569,7 +3562,7 @@ title (the collapsed line), its details, its actions (none for an
 acknowledge-only kind) and its condition. A later feature adds a kind.
 The pane is sent each notice's id, its text, its time and its buttons,
 and sends back only an id, with an action's name (`act`) or none
-(`acknowledge`), or nothing at all (`acknowledge-all`, `sort`); Rust acts
+(`acknowledge`), or nothing at all (`acknowledge-all`, `sort`, `close`); Rust acts
 only on a notice still open, and only with an action its kind has. The
 messages come only from the notice pane's own view, whose page is ours
 (level 1, D106), so neither a web page nor another of our views can send
@@ -3606,6 +3599,16 @@ A kind with a condition tells of a state, so one of it is open at a
 time: adding another while one is open adds nothing (`Notices::add`).
 For `PageNotOpened` the state is one page's, so it is one per page
 (`same_state`).
+
+A kind without a condition tells of an event, which can come again.
+Identical notices merge into one with a count (the Human, 2026-12-04):
+one the same as a notice still open (the same kind, the same text, the
+same subject: equal `NoticeKind`s, which hold all three) adds nothing
+new, but counts that one up (`count`, shown as "×12" on its line),
+moves it to the newest place and gives it the new time. Acknowledging
+it removes it whatever its count. So a page that is refused again and
+again, a redirect loop to a refused address, makes one notice, not a
+list it fills.
 
 The pane's own notice (a damaged file read at launch, a save that
 failed) stays in the Sidebar, where it was: it is the Sidebar's state,
@@ -3716,14 +3719,20 @@ impl NoticeKind {
 }
 ```
 
-`Notices` holds the notices still open, in the order they came, each with
-its id and the time of day it came (`when`, as `clock_time` writes it),
-and the order the pane shows them in:
-newest first, the default, or oldest first (the Human, 2026-12-04; there
-is no reordering by hand). The order is by id, which follows the order of
-coming, so two notices in the same millisecond still sort. Ids count up
-from 1 and are never reused in a run, so an old id never names a new
-notice.
+`Notices` holds the notices still open, oldest first, each with its id,
+the time of day it last came (`when`, as `clock_time` writes it) and how
+many times it came (`count`, 1 for a notice that came once), and the
+order the pane shows them in: newest first, the default, or oldest first
+(the Human, 2026-12-04; there is no reordering by hand). The order is
+the order of coming, a merged notice's last coming its own, kept in the
+list itself, so two notices in the same millisecond still sort. Ids
+count up from 1 and are never reused in a run, so an old id never names
+a new notice; a merged notice keeps its id, so the pane's keyboard and
+expanded line stay on it, and a message for it still names it.
+
+`add` gives the id of the notice that holds what was added: a new one,
+or the open one it merged into; none when a state's notice is open
+already. `get` is a notice still open, by id.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3731,6 +3740,7 @@ pub struct Notice {
     pub id: u64,
     pub kind: NoticeKind,
     pub when: String,
+    pub count: u32,
 }
 
 #[derive(Debug, Default)]
@@ -3745,9 +3755,21 @@ impl Notices {
         if kind.has_condition() && self.open.iter().any(|n| n.kind.same_state(&kind)) {
             return None;
         }
+        if let Some(at) = self.open.iter().position(|n| n.kind == kind) {
+            let mut same = self.open.remove(at);
+            same.count = same.count.saturating_add(1);
+            same.when = when;
+            let id = same.id;
+            self.open.push(same);
+            return Some(id);
+        }
         self.last_id += 1;
-        self.open.push(Notice { id: self.last_id, kind, when });
+        self.open.push(Notice { id: self.last_id, kind, when, count: 1 });
         Some(self.last_id)
+    }
+
+    pub fn get(&self, id: u64) -> Option<&Notice> {
+        self.open.iter().find(|n| n.id == id)
     }
 
     pub fn count(&self) -> usize {
@@ -3794,7 +3816,6 @@ impl Notices {
 
     pub fn sorted(&self) -> Vec<&Notice> {
         let mut all: Vec<&Notice> = self.open.iter().collect();
-        all.sort_by_key(|n| n.id);
         if !self.oldest_first {
             all.reverse();
         }
@@ -3802,7 +3823,7 @@ impl Notices {
     }
 
     pub fn latest(&self) -> Option<&Notice> {
-        self.open.iter().max_by_key(|n| n.id)
+        self.open.last()
     }
 }
 ```
@@ -3813,13 +3834,15 @@ minutes on the 24-hour clock, local. The pane's page can't write it
 itself: our pages read no clock (`tests/no_timers.rs`).
 
 The notice pane is sent the notices in the order chosen, each its id, its
-title, its details, its time, whether it is acknowledge-only (a ✓ on its
-line) and its buttons (each its action's name and label, shown once its
-line is expanded); the order (`newest`), and how many are
-acknowledge-only, so the pane shows Acknowledge All only while one is
-open. The bar is sent the bell's state (`BellState`): the count, whether
-the pane is open, and the newest notice's id and words, which the bar's
-live region reads out when a newer one comes.
+title, its details, its time, its count, whether it is acknowledge-only
+(a ✓ on its line) and its buttons (each its action's name and label,
+shown once its line is expanded); the order (`newest`), and how many are
+acknowledge-only, so the pane greys out Acknowledge All while none is
+open. The bar is sent the bell's state (`BellState`): the count of
+notices open (a merged one counts once), whether the pane is open, and
+the newest notice's id and words, which the bar's live region reads out
+when a newer one comes: one with a higher id than any read before, so a
+notice merged again is not read out again.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -3834,6 +3857,7 @@ pub struct NoticeItemState {
     pub title: &'static str,
     pub detail: String,
     pub when: String,
+    pub count: u32,
     pub acknowledge: bool,
     pub buttons: Vec<NoticeButtonState>,
 }
@@ -3865,6 +3889,7 @@ impl Notices {
             title: n.kind.title(),
             detail: n.kind.detail(),
             when: n.when.clone(),
+            count: n.count,
             acknowledge: n.kind.acknowledge_only(),
             buttons: n.kind.actions().iter().map(|&action| NoticeButtonState { action, label: action.label() }).collect(),
         };
@@ -5058,11 +5083,11 @@ impl Ui {
 }
 ```
 
-`layout` is the arrangement (`arrange_with`) for a window of this size:
+`layout` is the arrangement (`arrange`) for a window of this size:
 the bar, the downloads panel over the rest while it is open
 (`downloads_panel`), the popup's open menu or panel over everything
-(`popup_panel`, for this system), the pane if open, the notice pane if
-open (`notices_open`), and the selected
+(`popup_panel`, for this system), the pane if open, the notice pane over
+the pages' right edge if open (`notices_open`, `notices_panel`), and the selected
 row's page (the one a drag's drop would select, while the pane previews
 it: "What the viewers show during a drag", below), full width, or its pages
 side by side at the row's split (`Navigator::split`), the find bar over
@@ -5096,16 +5121,17 @@ impl Ui {
         let downloads = self.downloads.is_open().then(|| downloads_panel(window_width));
         let popup = self.popup.map(|p| popup_panel(p, window_width, window_height));
         let suggest = self.suggest_open().then(|| suggest_panel(window_width));
-        let a = arrange_with(window_width, window_height, self.pane_open(), self.notices_open, content);
+        let notices = self.notices_open.then(|| notices_panel(window_width, window_height));
+        let a = arrange(window_width, window_height, self.pane_open(), content);
         let focused = rows.focused_page().map(|p| p.id.as_str());
         let find = self.find.page().filter(|&p| Some(p) == focused).and_then(|_| rows.focus_at()).and_then(|(_, at)| a.pages.get(at)).map(|&r| find_bar(r));
-        Arrangement { downloads, find, popup, suggest, ..a }
+        Arrangement { downloads, find, popup, suggest, notices, ..a }
     }
 
     pub fn drag_divider(&mut self, window_width: u32, divider: usize, x: f64) -> bool {
         let mut edges = self.rows.split();
         let Some(&old) = edges.get(divider) else { return false };
-        let area = arrange_with(window_width, 0, self.pane_open(), self.notices_open, Content::None).area;
+        let area = arrange(window_width, 0, self.pane_open(), Content::None).area;
         let edge = edge_in(area, &edges, divider, x);
         edges[divider] = edge;
         edge != old && self.rows.set_split(edges)
@@ -11040,8 +11066,9 @@ the change, for a list read for a moment and closed with Escape (T9a's
 choice).
 
 `Ui::open_popup` opens one, closing the downloads panel, the suggestion
-list (D216) (only one panel is open at a time; the notice pane is a
-pane, not a panel, and stays), and
+list (D216) (only one panel is open at a time; the notice pane is no
+panel: it floats as they do, but stays, closed only by the bell or by
+Escape in it), and
 says whether anything changed; `close_popup` closes it and says which
 was open; `close_panels` closes whichever of the popup, the downloads
 panel and the suggestion list is open, and says whether one was. The

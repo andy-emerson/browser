@@ -2648,6 +2648,23 @@ def make_handler(port):
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
+            if path == "/nav-repeat":
+                # /nav-repeat?n=<n>&to=<url>: sends the top-level page to
+                # <url> n times, 80 ms apart, from load (a redirect loop to
+                # an address the browser refuses, which leaves the page
+                # where it is each time), then reports /report/nav-repeat-done
+                # (`to` last: it takes the rest of the query).
+                from urllib.parse import parse_qs, unquote, urlsplit
+                target = unquote(self.path.split("to=", 1)[1]) if "to=" in self.path else ""
+                n = int(parse_qs(urlsplit(self.path.split("to=", 1)[0]).query).get("n", ["12"])[0])
+                body = (
+                    "<!doctype html><title>nav repeat</title><body><script>"
+                    f"let i = 0; const t = setInterval(() => {{ location.href = {json.dumps(target)};"
+                    f" if (++i >= {n}) {{ clearInterval(t); fetch('/report/nav-repeat-done'); }} }}, 80);"
+                    "</script>"
+                )
+                self._send(200, "text/html", body.encode())
+                return
             if path.startswith("/nav"):
                 # /nav?to=<url>: navigate the top-level page to <url> after load;
                 # /nav?post=1&to=<url>: submit a POST form to <url> instead;
