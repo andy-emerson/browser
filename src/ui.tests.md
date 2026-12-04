@@ -6190,7 +6190,7 @@ fn cards_go_where_pages_have_no_view() {
     ])));
     let mut ui = Ui::new(Navigator::from_items(items), String::new());
     assert!(ui.rows.set_title("b1", "Bright"));
-    assert_eq!(ui.card("b1"), Some(Card { title: "Bright".into(), detail: "https://b1.example/".into() }));
+    assert_eq!(ui.card("b1"), Some(Card { title: "Bright".into(), detail: "b1.example".into() }));
     assert_eq!(ui.card("nope"), None);
     assert_eq!(ui.card("e7"), Some(Card { title: "zsh".into(), detail: "Terminal".into() }));
     assert_eq!(ui.card("e8"), Some(Card { title: "New".into(), detail: "Launcher".into() }));
@@ -6200,11 +6200,12 @@ fn cards_go_where_pages_have_no_view() {
 ```
 
 A lane added from Favorites is previewed as that lane (D218): the viewers
-show its pages, which have no views, so their cards show the titles and
-the addresses. The rows themselves stay on the lane that was selected, so
+show its pages, which have no views, so their cards show the titles and,
+as the pills' lines do, the hosts, or "Local file" (the Human,
+2026-12-04). The rows themselves stay on the lane that was selected, so
 the release does not load the new one. This fails if the preview shows
-the old lane, selects the new one in the rows, or a card shows a host
-instead of the address.
+the old lane, selects the new one in the rows, or a card shows a full
+address.
 
 ```rust
 #[test]
@@ -6213,7 +6214,7 @@ fn an_added_lane_is_previewed_as_unloaded_cards() {
     assert!(ui.rows.select("t2"));
     let before = (shape(&ui.rows), ui.rows.selected().map(str::to_string));
     let drop = PaneMessage::AddLane {
-        urls: vec!["https://a.example/".into(), "https://b.example/".into()],
+        urls: vec!["https://a.example/path?q=1".into(), "file:///home/u/b.html".into()],
         titles: vec!["A".into(), "B".into()],
         section: None,
         at: 0,
@@ -6222,10 +6223,10 @@ fn an_added_lane_is_previewed_as_unloaded_cards() {
     let (shown, focus) = ui.on_screen();
     assert_eq!(shown.len(), 2, "the new lane's two pages");
     assert_eq!(focus.as_deref(), Some(shown[0].as_str()));
-    assert_eq!(ui.card(&shown[0]), Some(Card { title: "A".into(), detail: "https://a.example/".into() }));
-    assert_eq!(ui.card(&shown[1]), Some(Card { title: "B".into(), detail: "https://b.example/".into() }));
+    assert_eq!(ui.card(&shown[0]), Some(Card { title: "A".into(), detail: "a.example".into() }));
+    assert_eq!(ui.card(&shown[1]), Some(Card { title: "B".into(), detail: "Local file".into() }));
     assert_eq!((shape(&ui.rows), ui.rows.selected().map(str::to_string)), before, "the rows stay");
-    assert!(ui.rows.rows().iter().all(|r| r.pages.iter().all(|p| p.url != "https://a.example/")));
+    assert!(ui.rows.rows().iter().all(|r| r.pages.iter().all(|p| p.url != "https://a.example/path?q=1")));
 }
 ```
 

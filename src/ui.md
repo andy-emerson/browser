@@ -5242,10 +5242,10 @@ drag is over (main builds what is then shown), never because a drag
 passed over it, so a card is up only during a press or a drag. `card_places` is each such
 place: the page and its rectangle, for the pages `viewless` names, in the
 order shown. A page under an error page has that page in its place, not
-a card. `card` is what its card shows (`Card`): the page's title, as its
-pill has it (`pane`, under "The state sent to the views"), and the line
-under it, a web page's address, or for any other page its pill's line
-(`card_detail`). It has no icon: a page's icon is kept only while its view runs
+a card. `card` is what its card shows (`Card`): the page's title and the line
+under it, both as its pill has them (`pane`, under "The state sent to
+the views"): a web page's host, or "Local file", never its full address
+(the Human, 2026-12-04), and for any other page its kind. It has no icon: a page's icon is kept only while its view runs
 (D170, `set_icon`), and a page with a card has none, so the card draws
 the pill's empty square in its place, and nothing is fetched for it. A
 card for a lane the drag is adding (D218) reads that lane from the
@@ -5266,7 +5266,7 @@ impl Ui {
     pub fn card(&self, id: &str) -> Option<Card> {
         let trial = self.previewed();
         let p = trial.as_ref().and_then(|n| n.page(id)).or_else(|| self.rows.page(id))?;
-        Some(Card { title: pill_title(p), detail: card_detail(p) })
+        Some(Card { title: pill_title(p), detail: pill_detail(p) })
     }
 }
 ```
@@ -5590,9 +5590,7 @@ loaded (D201), so its title is whatever was known without a visit: the
 link text, or the history or favorite title (D218), and its pill's
 tooltip is its full address (`unloaded_address`; the Human, 2026-12-04:
 the second line is the site's name, as for any page, and the address
-shows on hover). A card is only drawn for a page with no view, and its
-line is that address (`card_detail`): the ruling names the Sidebar's
-line only.
+shows on hover). A page's placeholder card has the same line.
 
 ```rust
 fn pill_title(p: &Page) -> String {
@@ -5604,10 +5602,6 @@ fn pill_title(p: &Page) -> String {
 
 fn unloaded_address(p: &Page, running: bool) -> Option<&str> {
     (!running && p.kind == Kind::Page && !p.url.is_empty()).then_some(p.url.as_str())
-}
-
-fn card_detail(p: &Page) -> String {
-    unloaded_address(p, false).map_or_else(|| pill_detail(p), str::to_string)
 }
 
 fn pill_detail(p: &Page) -> String {
